@@ -81,12 +81,12 @@ void draw(const State &s,const Vertex *v,int count) {
     std::uint32_t rec[28]{};int box[4]{};
     check(prim_setup::triangle(rec,box,v,1728*16,1824*16,1,clip_x,clip_y,false,false), "nondegenerate projected triangle");
     std::uint32_t setup[12]{};setup[2]=10;setup[3]=1;setup[10]=clip_x;setup[11]=clip_y;
-    auto &view=scene_witness::live::SC;
-    view={true,true,1920,1080,640,448};
+    auto &view=scene_witness::live::scene_output;
+    view={1920,1080,640,448,true,0.75f};
     const bool wide=scene_witness::scene_unclipped_visible(setup,rec,0,nullptr);
-    view.widescreen=false;
+    view.x_scale=1.f;
     check(!scene_witness::scene_unclipped_visible(setup,rec,0,nullptr),"native SC off in 4:3 fallback");
-    view.widescreen=true;
+    view.x_scale=0.625f;
     setup[10]|=1;
     check(!scene_witness::scene_unclipped_visible(setup,rec,0,nullptr),"explicit scissor ownership retained");
     triangles.push_back({{v[0],v[1],v[2]},box[0]<=box[2] && box[1]<=box[3],wide});

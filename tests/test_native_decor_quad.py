@@ -6,6 +6,7 @@ import subprocess
 
 from test_instrumentation_composition import composed  # noqa: F401
 from test_native_scene_side_clip import ROOT, RT, body
+from test_pc_scene_sprite_owner import scope
 
 
 def compile_slice(source, number, ranges, *, name=None, stop=None, cases=''):
@@ -47,13 +48,15 @@ def test_real_decor_quad_packets(composed, tmp_path):
     assert entries
     hwdraw = (RT/'src/gs/gpu/hwdraw.cpp').read_text()
     helpers = []
-    for signature in ('float f(std::uint32_t u)', 'float scene_project_x(float x)',
-                      'bool scene_full_x_scissor(std::uint32_t word)', 'bool scene_unclipped_visible('):
-        lo = hwdraw.index(signature)
-        helpers.append(hwdraw[lo:hwdraw.index('\n}', lo)+2])
+    for signature in ('float f(std::uint32_t u)', 'float scene_project_x(',
+                      'bool scene_full_x_scissor(', 'bool scene_unclipped_visible('):
+        helpers.append(scope(hwdraw,signature))
     (tmp_path/'decor_scene_visibility.inc').write_text(
+        '#include "at1_camera_projection.hpp"\n#include "at1_scene_visibility.hpp"\n'
         'namespace scene_witness {\n'+helpers[0]+'\nnamespace live {\n'
-        'struct View { bool on,widescreen; unsigned width,height,logical_w,logical_h; }; View SC;\n'
+        'namespace at1_scene_visibility = ps2::at1_scene_visibility;\n'
+        'struct View { bool on=true; unsigned logical_w=64; float x_scale=1.f; }; View SC;\n'
+        +scope(hwdraw,'struct SceneOutput {')+' scene_output;\n'
         +'\n'.join(helpers[1:3])+'\n}\n'+helpers[3]+'\n}\n')
     (tmp_path/'native_decor_aot.inc').write_text(entries[0]+'\n'+''.join([
         compile_slice(player, '0015', [(0x157394, 0x157614)], cases='case 0x10000: return original_unit_0015(c,208u,depth);'),

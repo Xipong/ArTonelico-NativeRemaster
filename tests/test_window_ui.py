@@ -27,7 +27,7 @@ def test_window_hud_incremental_uploads(tmp_path):
     (tmp_path / 'window_hud_upload_functions.inc').write_text(scope(source, 'bool draw_window_ui(const at1::window_ui::Canvas &canvas,'))
     # Exercise the actual present-owner selection call, not a separate
     # test-only choice of which source frame consumes a staged HUD.
-    present = scope(source, 'bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)')
+    present = scope(source, 'bool present(const DisplaySource &src, std::uint64_t source, int aspect_override,')
     seals = [line.strip() for line in present.splitlines() if line.strip().startswith('g_window_pictures.seal(')]
     assert len(seals) == 1
     (tmp_path / 'window_hud_present_seal.inc').write_text(seals[0] + '\n')

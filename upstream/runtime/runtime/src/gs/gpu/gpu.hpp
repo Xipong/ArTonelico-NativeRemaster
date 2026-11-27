@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include "at1_camera_projection.hpp"
 #include <span>
 #include <vector>
 #include "at1_native_ui.hpp"
@@ -91,8 +93,10 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
 bool has_surface();
 // The bool remains "handled by GPU", not "shown" (an acquire can be dropped).
 // Nonzero frame: acknowledge the exact submitted snapshot after native present.
-// aspect_override: -1 uses the host preference, 0 fits 4:3, 1 fits 16:9.
-bool present(const DisplaySource &src, std::uint64_t source = 0, int aspect_override = -1);
+// aspect_override: -1 uses the host preference, 0 uses the original media
+// chart, 1 selects the source's native world chart.
+bool present(const DisplaySource &src, std::uint64_t source = 0, int aspect_override = -1,
+             std::optional<::at1::camera::AspectRatio> next_scene_aspect = {});
 // Render owner only. An open deadline can present with the source submission;
 // otherwise ingest and let the independent host deadline pump the retained one.
 void set_scheduled_presentation(bool enabled);

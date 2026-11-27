@@ -536,14 +536,20 @@ fn pc_scene_high_coverage(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
 
 fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let mode = prm(13u);
-    let native_wide = prm(23u) != 0u;
+    let projection = prm(23u);
     // Source and canonical canvases share their unmodified coordinates.
     // Only this native target integrates the wider horizontal view.
     let origin = vec2<f32>(f32(select(prm(2u),prm(25u),prm(27u)!=0u)),
                           f32(select(prm(3u),prm(26u),prm(27u)!=0u)));
     let source_extent = vec2<f32>(f32(prm(17u)), f32(prm(18u)));
-    let inverse_scale = source_extent / vec2<f32>(textureDimensions(pc_scene_color)) * vec2<f32>(select(1.0, 4.0/3.0, native_wide), 1.0);
-    let source_left = vec2<f32>(select(0.0, -source_extent.x/6.0, native_wide), 0.0);
+    let inverse_x = select(1.0, 4.0/3.0, projection == 1u);
+    var inverse_scale = source_extent / vec2<f32>(textureDimensions(pc_scene_color)) * vec2<f32>(inverse_x, 1.0);
+    var source_left = vec2<f32>(select(0.0, -source_extent.x/6.0, projection == 1u), 0.0);
+    if (projection > 1u) {
+        let xs = bitcast<f32>(projection);
+        inverse_scale.x /= xs;
+        source_left.x = -0.5 * (1.0-xs) * source_extent.x / xs;
+    }
     let width = prm(4u);
     let extent = vec2<f32>(f32(width), f32(prm(5u)));
     let lo = clamp(vec2<f32>(sample) * inverse_scale + source_left - origin, vec2<f32>(0.0), extent);
@@ -590,9 +596,15 @@ fn pc_scene_ct24_upload(p: vec2<u32>, alpha: u32) -> vec4<u32> {
     let extent = vec2<u32>(prm(17u), prm(18u));
     let pix2 = p * 2u + 1u;
     var x = pix2.x * extent.x / (2u * size.x);
-    if (prm(23u) != 0u) {
+    let projection = prm(23u);
+    if (projection == 1u) {
         // Invert x' = 3*x/4 + width/8 at the native sample center.
         x = (4u * pix2.x - size.x) * extent.x / (6u * size.x);
+    } else if (projection > 1u) {
+        let xs = bitcast<f32>(projection);
+        let centered = f32(i32(pix2.x)-i32(size.x)) / (2.0 * f32(size.x));
+        let source = (centered/xs+0.5)*f32(extent.x);
+        x = u32(max(0.0, floor(source)));
     }
     let y = pix2.y * extent.y / (2u * size.y);
     let origin = vec2<u32>(prm(2u), prm(3u));

@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_camera_projection.hpp"
 #include "at1_presented_history.hpp"
 #include "at1_field_floor_picker.hpp"
 #include "at1_source_ram_view.hpp"
@@ -73,6 +74,7 @@ struct Image {
     std::uint32_t camera{};
     bool wide{};
     Matrix matrix{};
+    float x_scale = ::at1::camera::classic_x_scale;
 };
 inline bool camera_capture(const Cpu&c,Ram ram,Image& out){
     const View r(ram);
@@ -125,7 +127,8 @@ public:
     void capture(const Cpu&c,Ram ram,std::uint64_t frame,std::uint64_t viewport,bool wide){
         capture_={};collected_={};
         if(!on_source_frame(ram,frame)||!viewport)return;
-        Image image{frame,viewport,area_,0,wide,{}};
+        Image image{frame,viewport,area_,0,wide,{},
+                    wide ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale};
         if(camera_capture(c,ram,image)){capture_=image;capture_sp_=c.r[29].w[0];}
     }
     void draw_done(const Cpu&c,Ram ram,std::uint64_t frame){
@@ -154,7 +157,9 @@ public:
         const auto p=position(ram,actor+96);
         if(!finite(p))return false;
         const double sx=double(x)*640/65536,sy=double(y)*448/65536;
-        const int gx=static_cast<int>(std::lround(16*(1728+(wide?(sx-80)/.75:sx))));
+        // Input can consume an older presented frame after a resize. Invert
+        // the chart captured with its original projection, not the live one.
+        const int gx=static_cast<int>(std::lround(16*(1728+::at1::camera::unproject_x(sx,640,i->x_scale))));
         const int gy=static_cast<int>(std::lround(16*(1824+sy)));
         goal_=::at1::field_grid::pick(ram,grid,i->matrix,gx,gy,p);
         if(goal_)expires_=last_+180;

@@ -327,6 +327,13 @@ int main(int argc,char **argv) {
     // pixels extend it to -192..832. Projector quantizes to 1/16.
     check(std::abs(wl+3072)<=2 && std::abs(wr-13312)<=2,
           "PLAYER preserves 64 logical pixels of geometry past each visible edge");
+    ::at1::camera::publish_x_scale(.625f);
+    const auto [al,ar]=extents(draw(crossing));
+    check(std::abs(al+4710)<=2 && std::abs(ar-14950)<=2,
+          "the authenticated clip writer uses the active 32:15 chart on both planes");
+    ::at1::camera::publish_x_scale(1.f);
+    same(classic,draw(crossing)); // same bound source, identity chart
+    ::at1::camera::publish_x_scale(.75f);
     for (const auto &p : fringes) {
         const auto roomy=draw(p);
         const auto resumed=draw(p,false,0,0,0,1,floor_slot,false,false,1.f,true,false,false,false,190);

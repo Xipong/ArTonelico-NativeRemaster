@@ -1,6 +1,7 @@
 #include "at1_ui_coordinates.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_battle_hud.hpp"
+#include "at1_encounter_gauge.hpp"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -66,6 +67,28 @@ int main() {
             if(wide) check(std::abs(ui::original_x(displayed)-x)<1e-12);
         }
     }
+    // The right edge is fixed for battle and encounter; the centre is
+    // fixed for text. Input and both 12.4 store producers follow the same
+    // live chart without changing Y/Z, including when the chart returns to 4:3.
+    constexpr std::uint64_t upper = 0x9123ffffa3210000ull;
+    constexpr std::uint64_t x = (1728+160)*16+1;
+    at1::camera::publish_x_scale(.5f);
+    check(ui::wide_gs_xyz(upper|x)==(upper|((1728+240)*16)));
+    check(ps2::at1_battle_hud::right_xyz(upper|x)==(upper|((1728+400)*16)));
+    check(ps2::at1_encounter_gauge::wide_x(x)==(1728+400)*16);
+    check(ui::wide_x(640,ui::Anchor::right)==640 && ui::wide_x(320)==320);
+    check(ui::original_x(ui::wide_x(80.125,ui::Anchor::right),ui::Anchor::right)==80.125);
+    const auto viewport=ui::normalized_viewport(true,21);
+    check(viewport.left==16384 && viewport.width==32768 && viewport.revision==21);
+    check(ui::to_host(viewport,{160,123}).x / 65536 * 640 == ui::wide_x(160));
+    check(ui::wide_numerator(160*24+1,320*24)==240*96+2);
+    // A queued render can continue to use its frozen projection after publication.
+    at1::camera::publish_x_scale(1.f);
+    check(ui::wide_x(160,ui::Anchor::center,.5f)==240 && ui::wide_x(160)==160);
+    check(ui::wide_gs_xyz(upper|x)==(upper|x));
+    check(ps2::at1_battle_hud::right_xyz(upper|x)==(upper|x));
+    check(ps2::at1_encounter_gauge::wide_x(x)==x);
+    at1::camera::publish_x_scale(.75f);
     // Exhaustively compare the integer transport rectangle to the exact
     // half-open logical hit. Fractional right edges used to lose one sample.
     for (int units : {16,64,96})

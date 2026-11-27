@@ -507,14 +507,13 @@ bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
     return chrome_descriptor_valid(sprite,arrow_left) && read<std::uint16_t>(sprite+10)==p.width &&
         read<std::uint16_t>(sprite+12)==p.height;
 }
-constexpr int presented_x24(std::int64_t x24,bool wide) {
-    // Native scene uses x * 3/4 + 80. Keep the exact fractional hit edge in
-    // fixed96, instead of sizing the widget itself for the presentation.
-    return int(wide ? ::at1::ui_coordinates::source::wide_numerator(x24,320*24) : 4*x24);
+constexpr int presented_x24(std::int64_t x24,bool wide,float x_scale=::at1::ui_coordinates::source::source_x_scale()) {
+    // Map only the hit edge in fixed96, not the size of the authored widget.
+    return int(wide ? ::at1::ui_coordinates::source::wide_numerator(x24,320*24,x_scale) : 4*x24);
 }
-constexpr std::array<int,4> plate_box(Plate p,int x,int y,bool wide) {
-    return {presented_x24(24*(x+p.x),wide),pointer_units*(y+p.y),
-            presented_x24(24*(x+p.x+p.width),wide),pointer_units*(y+p.y+p.height)};
+constexpr std::array<int,4> plate_box(Plate p,int x,int y,bool wide,float x_scale) {
+    return {presented_x24(24*(x+p.x),wide,x_scale),pointer_units*(y+p.y),
+            presented_x24(24*(x+p.x+p.width),wide,x_scale),pointer_units*(y+p.y+p.height)};
 }
 void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView &v,
                            unsigned selected, bool waiting) {
@@ -1024,13 +1023,13 @@ void root_list_step(Cpu &c,const PageBinding &b) {
 }
 }
 namespace {
-RootTarget root_display_target(RootTarget source, bool wide) {
+RootTarget root_display_target(RootTarget source, bool wide, float x_scale=::at1::camera::active_x_scale()) {
     if (!source.shown) return source;
     const auto &r=source.bounds16;
     // The native scene renderer applies this affine without rounding source
-    // XYZ16. Preserve its quarter-step residue in fixed64 display coordinates.
+    // XYZ16. Preserve subpixel hit edges in fixed64 display coordinates.
     const auto x=[&](int value) {
-        return wide ? int(::at1::ui_coordinates::source::wide_numerator(value,320*16)) : 4*value;
+        return wide ? int(::at1::ui_coordinates::source::wide_numerator(value,320*16,x_scale)) : 4*value;
     };
     source.bounds64={x(r[0]),4*r[1],x(r[2]),4*r[3]};
     return source;
@@ -1192,6 +1191,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const auto page_raster = bitmap ? language->bitmap : original_raster;
 
     PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
+    const auto x_scale=::at1::camera::active_x_scale();
     pointer.epoch=capture_view.epoch;pointer.wide=capture_view.view.widescreen;pointer.advanced=!is_root&&capture_view.view.advanced;pointer.audio=!is_root&&capture_view.view.audio;pointer.audio_levels=!is_root&&capture_view.view.audio_levels;pointer.controls=!is_root&&capture_view.view.controls;pointer.controls_page=capture_view.view.controls_page;pointer.key_capture=capture_view.view.key_capture;
     pointer.walls_available=!is_root&&capture_view.view.walls_available;
     pointer.soundtrack_available=!is_root&&capture_view.view.soundtrack_available;
@@ -1204,7 +1204,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
        root_draw.snapshot.viewport==pointer.viewport && root_draw.snapshot.wide==pointer.wide &&
        root_draw.context==context && root_draw.stack==sp) {
         for(unsigned slot=0;slot<pointer.original.size();++slot)
-            pointer.original[slot]=root_display_target(root_draw.snapshot.original[slot],pointer.wide);
+            pointer.original[slot]=root_display_target(root_draw.snapshot.original[slot],pointer.wide,x_scale);
     }
     for (unsigned slot = 0; slot < (is_root?1u:text_lines); ++slot) {
         const unsigned i=is_root?entry_index:slot;
@@ -1251,12 +1251,16 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         if (is_root || row) {
             if (quads.size()==first) return refuse(8);
             auto &box=pointer.bounds[is_root?0:i-1];
-            if (wide_child) box=plate_box(child_plate(i-1,true),origin_x,origin_y,true);
+            if (wide_child) {
+                const auto plate=child_plate(i-1,true);
+                box=plate_box(plate,origin_x,origin_y,true,x_scale);
+                pointer.source_bounds[i-1]=plate_box(plate,origin_x,origin_y,false,x_scale);
+            }
             else {
                 const auto left=canvas.x*24+ui::origin24(quads[first]);
                 const auto right=canvas.x*24+run_right24(std::span(quads).subspan(first));
-                box={presented_x24(left,pointer.wide),pointer_units*(canvas.y+y),
-                     presented_x24(right,pointer.wide),pointer_units*(canvas.y+y+int(style.size))};
+                box={presented_x24(left,pointer.wide,x_scale),pointer_units*(canvas.y+y),
+                     presented_x24(right,pointer.wide,x_scale),pointer_units*(canvas.y+y+int(style.size))};
             }
             std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
         }
@@ -1267,7 +1271,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             const auto p=child_plate(selected,true), left=child_arrow(p,false,true), right=child_arrow(p,true,true);
             if (child_chrome_at(h,arrow_slot,left,true) && child_chrome_at(h,arrow_slot+1,right,true)) {
                 pointer.arrow_row=selected;
-                pointer.arrows={plate_box(left,origin_x,origin_y,true),plate_box(right,origin_x,origin_y,true)};
+                pointer.arrows={plate_box(left,origin_x,origin_y,true,x_scale),plate_box(right,origin_x,origin_y,true,x_scale)};
+                pointer.source_arrows={plate_box(left,origin_x,origin_y,false,x_scale),plate_box(right,origin_x,origin_y,false,x_scale)};
             }
         }
     }
@@ -1289,6 +1294,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide &&
         pointer_draw.bounds==pointer.bounds && pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row &&
+        pointer_draw.source_bounds==pointer.source_bounds && pointer_draw.source_arrows==pointer.source_arrows &&
         pointer_draw.text==pointer.text && pointer_draw.original==pointer.original;
     if (!same) {
         if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
@@ -1393,15 +1399,11 @@ bool pointer_present(const PointerSnapshot &p,std::uint64_t surface,bool source_
     if(!surface || !pointer_matches(p) || (source_classic && (!p.wide || p.root)))return false;
     pointer_shown=p;pointer_surface=surface;
     if(source_classic) {
-        // A completed classic fallback used the unchanged source geometry.
-        // Only this ACK may select that hit map. The wide fixed96 edges came
-        // from exact fixed24 coordinates, so the inverse has no rounding.
-        const auto source_rect=[](auto &r) {
-            if(r[0]>=r[2] || r[1]>=r[3])return;
-            for(unsigned i:{0u,2u})r[i]=int((std::int64_t(r[i])-80*pointer_units)*4/3);
-        };
-        for(auto &r:pointer_shown.bounds)source_rect(r);
-        for(auto &r:pointer_shown.arrows)source_rect(r);
+        // A classic fallback painted the unchanged authored child geometry.
+        // Select the captured source edges; arbitrary projected fixed96
+        // edges need not have an exact inverse and the live chart may differ.
+        pointer_shown.bounds=p.source_bounds;
+        pointer_shown.arrows=p.source_arrows;
     }
     navigation_owner={p.owner,p.header,p.root?1u:2u,p.epoch,p.viewport,p.wide,p.advanced,p.audio,p.audio_levels,p.controls,p.packs,p.packs_available,p.controls_page,p.key_capture};
     navigation_renew(p.owner,p.header,pointer_binding,true);return true;

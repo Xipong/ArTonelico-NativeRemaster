@@ -171,7 +171,9 @@ private:
         return normalize_pointer(source_viewport(widescreen),x,y,nx,ny);
     }
     ClientViewport source_viewport(bool widescreen) const {
-        const auto r=ps2::native_video::fit(geometry_[0],geometry_[1],widescreen);
+        const auto [w,h,pw,ph] = geometry_;
+        const auto aspect = at1::camera::drawable_aspect(pw,ph,widescreen);
+        const auto r = ps2::native_video::client_viewport(ps2::native_video::fit(pw,ph,aspect),pw,ph,w,h);
         return {r.x,r.y,r.width,r.height};
     }
     ClientViewport classic_drawable() const {

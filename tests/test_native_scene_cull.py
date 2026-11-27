@@ -97,6 +97,23 @@ int main() {
         assert(dot(side, camera(sign * 511, 1024)) < 0);
         assert(dot(side, camera(sign * 513, 1024)) > 0);
     }
+    // At 8:3, the screen covers [-320,960) and the guard reaches
+    // (-448,1088). Keep the per-family left-inclusion distinction.
+    constexpr float ultra = at1::camera::x_scale({8,3});
+    static_assert(!visibility::horizontal(project(-321),project(-320),false,ultra));
+    static_assert(visibility::horizontal(project(-321),project(-320),true,ultra));
+    static_assert(!visibility::horizontal(project(960),project(961),true,ultra));
+    static_assert(!visibility::horizontal_apron(project(-470),project(-448),ultra));
+    static_assert(visibility::horizontal_apron(project(-470),project(-448)+1,ultra));
+    static_assert(visibility::horizontal_apron(project(1088)-1,project(1090),ultra));
+    static_assert(!visibility::horizontal_apron(project(1088),project(1090),ultra));
+    for (const auto &[scale,edge] : std::array{std::pair{.5f,768.0},std::pair{.875f,384.0/.875}}) {
+        const auto side = cull::widened_normal(camera(1024 / n, -320 / n),
+                                               camera(-1024 / n, -320 / n),scale);
+        assert(std::abs(dot(side,camera(edge,1024)))<1e-12);
+        assert(dot(side,camera(edge-.0625,1024))<0);
+        assert(dot(side,camera(edge+.0625,1024))>0);
+    }
     const auto tilted = [](double y, double z) {
         return std::array{0.0, .8*y + .6*z, .8*z - .6*y};
     };

@@ -50,9 +50,11 @@ struct Fixture {
         walk.remember(image); // the Coordinator only calls this after matching present ACK
         return true;
     }
-    bool click(std::uint64_t frame,bool wide=false,std::uint64_t viewport=5,double x=28,double z=42){
+    bool click(std::uint64_t frame,bool wide=false,std::uint64_t viewport=5,double x=28,double z=42,
+               double scale=.75){
         const double sx=320+512*x/(z+100),sy=124+25000/(z+100);
-        return walk.click(ram,frame,viewport,wide,int((wide?.75*sx+80:sx)*65536/640),int(sy*65536/448));
+        const double shown=wide?320+(sx-320)*scale:sx;
+        return walk.click(ram,frame,viewport,wide,int(shown*65536/640),int(sy*65536/448));
     }
 };
 }
@@ -93,6 +95,17 @@ int main(){
     check(f.capture(34)&&f.click(34),"fresh map camera");
     f.ready(36);c=f.move();check(!f.walk.drive(c,f.ram,36),"missed owner frame retires goal");
     check(!f.click(34),"missed frame retires pointer targets");
+    {
+        Fixture resized;
+        resized.ready(50);
+        at1::camera::publish_x_scale(.5f);
+        check(resized.capture(50,true),"ultrawide presented camera");
+        at1::camera::publish_x_scale(1.f);
+        check(resized.click(50,true,5,38,24,.5),"click uses the presented ultrawide chart");
+        c=resized.move();check(resized.walk.drive(c,resized.ram,50),"ultrawide click drives");
+        check(position(resized.ram,sp-112)[0]>26,"using 16:9 or the current chart would walk left");
+        at1::camera::publish_x_scale(.75f);
+    }
     Fixture redirected;
     redirected.ready(60);check(redirected.capture(60),"retarget camera");
     check(redirected.click(60)&&redirected.click(60,false,5,9,23),"new click before tick");

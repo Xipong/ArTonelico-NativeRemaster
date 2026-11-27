@@ -1297,6 +1297,7 @@ void scene_end_uploads() {}
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
+void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool, float) {}
 bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, const char **reason) {
     if (reason) *reason = "fixture";
     return false;

@@ -178,10 +178,11 @@ bool scene_writer_context(const Cpu &c) noexcept {
 }
 } // namespace
 
-std::uint32_t Patch::scene_clip_aperture(const Cpu &c) noexcept {
-    // A failed wide-camera proof selects the original planes in the same
-    // native owner. It never selects another clipper, renderer or callback.
-    if (!compose_ui() || g_watch_on || c.r[31].d[0] != 0x15b7d4u) return 0;
+std::uint32_t Patch::scene_clip_aperture(const Cpu &c, float x_scale) noexcept {
+    // Identity or failed source proof selects the original planes in the
+    // same native owner. Only the authenticated side-plane pair changes X.
+    if (x_scale == ::at1::camera::classic_x_scale || !compose_ui() || g_watch_on ||
+        c.r[31].d[0] != 0x15b7d4u) return 0;
     const unsigned sp=c.r[29].w[0],camera=c.r[4].w[0],poly=c.r[22].w[0];
     if(sp<0x100000u || sp>kRamSize-928u || (sp&15u) ||
        camera<0x100000u || camera>kRamSize-1156u || (camera&15u) ||
@@ -223,7 +224,9 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
     // Native chooses the early aperture on either outcome; the source
     // projection, delay slot and ordered writer are untouched.
     const bool source_visible=c.r[2].d[0]==0;
-    if (!compose_ui() || g_watch_on || c.pc != 0x1573e8u || c.r[31].d[0] != 0x1573e8u ||
+    const auto x_scale=::at1::camera::active_x_scale();
+    if (x_scale == ::at1::camera::classic_x_scale || !compose_ui() || g_watch_on ||
+        c.pc != 0x1573e8u || c.r[31].d[0] != 0x1573e8u ||
         (!source_visible && c.r[2].sd[0] != -1) || c.r[6].d[0] != 4 || c.r[12].d[0] != 4)
         return source_visible;
 
@@ -257,7 +260,7 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
         c.r[9].d[0] != reaches_bottom || c.r[10].d[0] != reaches_left ||
         xmin >= xmax || ymin >= ymax) return source_visible;
     const at1_scene_visibility::Bounds bounds{xmin,xmax,ymin,ymax};
-    const bool visible=!at1_scene_visibility::reject(bounds.early_decision(),!source_visible);
+    const bool visible=!at1_scene_visibility::reject(bounds.early_decision(x_scale),!source_visible);
     // Expensive writer checks are required only if the decision changes.
     // In particular a stock-accepted state-bearing/unknown packet is not
     // suppressed by a failed safety witness.
@@ -268,7 +271,8 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
 }
 
 Reg128 Patch::native_backdrop_tag(const Cpu &c, Reg128 tag) noexcept {
-    if (!compose_ui() || g_watch_on || tag.d[0] != at1_backdrop::fan_tag ||
+    if (::at1::camera::active_x_scale() == ::at1::camera::classic_x_scale ||
+        !compose_ui() || g_watch_on || tag.d[0] != at1_backdrop::fan_tag ||
         tag.d[1] != at1_backdrop::fan_regs) return tag;
     // The stage loader starts the +0x1c panorama at group zero's first item.
     // At tag storage the direct writer has already projected and reserved its
@@ -433,9 +437,10 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
     // Native owns horizontal visibility for authenticated completed projections
     // on either branch; other source decisions, including W/Y, remain intact.
     const bool source_visible=c.r[2].d[0]==0;
+    const auto x_scale=::at1::camera::active_x_scale();
     const unsigned count = continuation == 0x127e40 ? 2u :
         (continuation == 0x128144 || continuation == 0x1284f8 ? 4u : 0u);
-    if (!enabled_ || !active_frame_ || frame_movies_ || !count ||
+    if (x_scale == ::at1::camera::classic_x_scale || !enabled_ || !active_frame_ || frame_movies_ || !count ||
         c.pc != continuation || c.r[31].w[0] != continuation ||
         (!source_visible && c.r[2].sd[0] != -1) ||
         c.r[6].d[0] != count || c.r[12].d[0] != count ||
@@ -480,7 +485,7 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         xmin=std::min(xmin,static_cast<std::int32_t>(x));
         xmax=std::max(xmax,static_cast<std::int32_t>(x));
     }
-    const bool visible=at1_scene_visibility::horizontal(xmin,xmax,true);
+    const bool visible=at1_scene_visibility::horizontal(xmin,xmax,true,x_scale);
     if(visible && !source_visible)++frame_scene_;
     return visible;
 }
@@ -518,9 +523,8 @@ FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
 }
 
 namespace {
-// GS X = (native_x + 1728)*16. Native centre 320 therefore maps to 32768.
-// floor((3*X+32768)/4) == bias + (80 + .75*native_x)*16.
-// Both endpoints are transformed, including their subpixel residue. All upper
+// Map about the original native centre before quantizing to GS subpixels.
+// Both endpoints use the configured chart. All upper
 // 48 bits (Y/Z) and all separately emitted UV/colour/PRIM words stay identical.
 std::uint64_t centered_xyz(std::uint64_t xyz) noexcept {
     return ::at1::ui_coordinates::source::wide_gs_xyz(xyz);
@@ -589,8 +593,8 @@ bool dialogue_advance_sprite(std::uint32_t sp, std::uint32_t sprite) noexcept {
 }
 
 std::uint64_t right_anchored_xyz(std::uint64_t xyz) noexcept {
-    // Scale width AND distance from the right viewport edge by 3/4 before
-    // the wide blit. Anchor at guest X=640, not centre 320 or the quad edge.
+    // Scale width and distance from the right edge with the same chart.
+    // Anchor at guest X=640, not centre 320 or the quad edge.
     return (xyz & ~std::uint64_t(0xffff)) | at1_encounter_gauge::wide_x(std::uint32_t(xyz&0xffff));
 }
 

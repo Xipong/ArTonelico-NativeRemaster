@@ -7,6 +7,7 @@
 #include "scene_feedback_apron.hpp"
 #include "native_memory_bridge.hpp"
 #include "native_texture_cache.hpp"
+#include "at1_camera_projection.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "at1_ui_layout_data.hpp"
 #include "at1_window_ui.hpp"
@@ -875,6 +876,7 @@ struct Gen {
     int w = 0, h = 0;
     std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     bool widescreen = false;
+    float x_scale = ::at1::camera::classic_x_scale;
     native_memory::Layout memory_layout{};
     std::uint64_t scene_shadow_bytes = 0;
     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
@@ -977,6 +979,7 @@ TextureDecoder native_texture_decoder;
 struct Scene {
     bool on = false, valid = false, depth = false, widescreen = false;
     std::uint32_t width = 0, height = 0, logical_w = 0, logical_h = 0;
+    float x_scale = ::at1::camera::classic_x_scale;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, triangles = 0, rgba8_draws = 0;
     std::uint32_t sprites = 0, canvases = 0, ct16_effects = 0;
     bool non_movie_source = false;
@@ -1044,6 +1047,7 @@ bool any_retained_scene() {
 struct SceneOutput {
     std::uint32_t width{},height{},logical_w{},logical_h{};
     bool widescreen{};
+    float x_scale = ::at1::camera::classic_x_scale;
     bool operator==(const SceneOutput &) const = default;
 } scene_output;
 
@@ -1131,6 +1135,7 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     if (!t.invocation || !t.frame || !t.epoch || t.epoch < owner.epoch) return;
     if (t.epoch > owner.epoch) { owner.discard(); owner.epoch=t.epoch; owner.newest=0; }
     const bool current = !owner.closed && piece && SC.on && SC.valid && SC.gen && SC.widescreen &&
+        SC.x_scale<::at1::camera::classic_x_scale &&
         SC.logical_w==party_coords::width && SC.logical_h==party_coords::height;
     for(auto &g:owner.groups) if(g.count && g.ticket.invocation==t.invocation) {
         if (!current || g.retained || g.sealed || t!=g.ticket || g.gen!=SC.gen->id ||
@@ -1201,6 +1206,7 @@ void scene_portrait_record(const ScenePortrait &ticket, const PortraitPiece *pie
     }
     const unsigned total = source.reserved / 2;
     const bool valid = piece && !p.closed && SC.on && SC.valid && SC.gen && SC.widescreen && SC.logical_w == 640 &&
+        SC.x_scale<::at1::camera::classic_x_scale &&
         hud_packets::portrait_dx(source.family) && hud_packets::valid(source, hud_packets::bank_bytes) &&
         id.portrait_count && id.portrait_count < total && id.ordinal < total;
     for (auto &g : p.groups) {
@@ -1298,11 +1304,15 @@ void scene_portrait_close(bool prepare) {
                 last_draw = h.draw;
             }
             if (!valid) continue;
-            const auto phase = std::uint32_t(2 * hud_packets::portrait_dx(source.family)) | 1u;
+            const auto dx = hud_packets::portrait_dx(source.family);
             for (unsigned i = 0; i < g.count; ++i) {
                 const auto &h = g.pieces[i];
                 for (unsigned k = 0; k < h.x.size(); ++k) LV.vertices[h.vertex+k].x = h.x[k];
-                if (h.phase != kNoPortraitField) LV.setups[h.phase] = phase;
+                if (h.phase != kNoPortraitField) {
+                    const auto x_scale=LV.ops[h.draw].g->x_scale;
+                    LV.setups[h.phase] = x_scale==::at1::camera::wide_x_scale
+                        ? std::uint32_t(2 * dx) | 1u : std::bit_cast<std::uint32_t>(float(dx));
+                }
                 if (h.copy != kNoPortraitField) std::copy(h.copy_rect.begin(), h.copy_rect.end(), LV.ops[h.copy].rect);
             }
         }
@@ -1438,6 +1448,7 @@ Gen *writable_scene(Gen *old, bool discard_color = false) try {
     next->depth_view = old->depth_view;
     next->depth_owner = old->depth_owner;
     next->widescreen = old->widescreen;
+    next->x_scale = old->x_scale;
     next->memory_layout = old->memory_layout;
     auto *result = next.get();
     if (!discard_color) push_op(LOp::SceneFork,result).src = old;
@@ -1721,10 +1732,10 @@ bool scene_identity_feedback(const std::uint32_t *s, const std::uint32_t *r, boo
            f(r[18]) == (x+w)*16 && f(r[19]) == (y+h)*16;
 }
 
-std::int32_t scene_feedback_shift(std::int32_t delta16, std::uint32_t physical, std::uint32_t logical) {
-    const std::int64_t den = std::int64_t(logical)*16;
-    const std::int64_t num = std::int64_t(delta16)*physical + den/2;
-    return static_cast<std::int32_t>(num >= 0 ? num/den : -((-num+den-1)/den));
+std::int32_t scene_feedback_shift(std::int32_t delta16, std::uint32_t physical, std::uint32_t logical,
+                                  float x_scale = 1.0f) {
+    const double num = double(delta16)*physical*x_scale;
+    return static_cast<std::int32_t>(std::floor(num/(double(logical)*16) + 0.5));
 }
 
 bool scene_translated_feedback(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
@@ -1755,7 +1766,7 @@ bool scene_translated_feedback(const std::uint32_t *s, const std::uint32_t *r, b
     const double mx=dx!=0?16:0,my=dy!=0?16:0;
     if (u<mx || v<my || u1>std::min(SC.logical_w,1u<<tw)*16.0-mx ||
         v1>std::min(SC.logical_h,1u<<th)*16.0-my) return false;
-    offset[0]=scene_feedback_shift(static_cast<std::int32_t>(dx),SC.width*(SC.widescreen?3u:1u),SC.logical_w*(SC.widescreen?4u:1u));
+    offset[0]=scene_feedback_shift(static_cast<std::int32_t>(dx),SC.width,SC.logical_w,SC.x_scale);
     offset[1]=scene_feedback_shift(static_cast<std::int32_t>(dy),SC.height,SC.logical_h);
     return true;
 }
@@ -1764,12 +1775,14 @@ bool scene_translated_feedback(const std::uint32_t *s, const std::uint32_t *r, b
 // lane's nearest sample. Admit only exactly representable 8-bit dyadic phases;
 // then both ordered lerps fit float's 24-bit mantissa and FMA cannot alter a byte.
 bool scene_feedback_phase(std::int32_t delta16, std::uint32_t physical, std::uint32_t logical,
-                          std::int32_t &whole, std::uint32_t &phase8) {
-    const std::int64_t den=std::int64_t(logical)*16,num=std::int64_t(delta16)*physical;
-    const auto q=num>=0?num/den:-((-num+den-1)/den);
-    const auto remainder=num-q*den;
-    if ((remainder*256)%den) return false;
-    whole=static_cast<std::int32_t>(q);phase8=static_cast<std::uint32_t>(remainder*256/den);
+                          std::int32_t &whole, std::uint32_t &phase8,float x_scale = 1.0f) {
+    // Exact for the bounded delta, physical texture dimensions and binary32
+    // scale. Rounding physical*scale first can admit a nonexistent phase.
+    const double den=double(logical)*16,num=double(delta16)*physical*x_scale*256;
+    if (std::fmod(num,den)!=0) return false;
+    const double q=num/den;
+    whole=static_cast<std::int32_t>(std::floor(q/256));
+    phase8=static_cast<std::uint32_t>(q-whole*256.0);
     return true;
 }
 
@@ -1797,7 +1810,7 @@ bool scene_bilinear_feedback(const std::uint32_t *s,const std::uint32_t *r,bool 
     if (!scene_translated_feedback(point.data(),taps.data(),false,offset)) return false;
     const auto dx=static_cast<std::int32_t>(double(f(taps[15]))-double(f(r[4]))*16);
     const auto dy=static_cast<std::int32_t>(double(f(taps[16]))-double(f(r[5]))*16);
-    return scene_feedback_phase(dx,SC.width*(SC.widescreen?3u:1u),SC.logical_w*(SC.widescreen?4u:1u),offset[0],phase[0]) &&
+    return scene_feedback_phase(dx,SC.width,SC.logical_w,offset[0],phase[0],SC.x_scale) &&
            scene_feedback_phase(dy,SC.height,SC.logical_h,offset[1],phase[1]);
 }
 
@@ -1825,9 +1838,9 @@ bool scene_sprite_destination(const std::uint32_t *r, bool full_surface,
         if(!std::isfinite(first)||!std::isfinite(last)) return false;
         double lo = std::floor(std::min(first,last));
         double hi = std::ceil(std::max(first,last));
-        if (!axis && SC.widescreen && !full_surface) {
-            lo = 0.75 * lo + 0.125 * SC.logical_w + portrait_dx;
-            hi = 0.75 * hi + 0.125 * SC.logical_w + portrait_dx;
+        if (!axis && !full_surface) {
+            lo = ::at1::camera::project_x(lo,SC.logical_w,SC.x_scale) + portrait_dx;
+            hi = ::at1::camera::project_x(hi,SC.logical_w,SC.x_scale) + portrait_dx;
         }
         const auto logical = axis ? SC.logical_h : SC.logical_w;
         const auto physical = axis ? SC.height : SC.width;
@@ -1854,8 +1867,9 @@ bool scene_primitive_destination(const std::uint32_t *r,bool full_surface,
             hi=std::ceil(std::max(double(f(r[4+axis])),double(f(r[6+axis])))+1.5);
         } else { lo=static_cast<std::int32_t>(r[4+axis]);hi=lo+1; }
         if(!std::isfinite(lo)||!std::isfinite(hi)) return false;
-        if(!axis && SC.widescreen && !full_surface) {
-            lo=lo*0.75+0.125*SC.logical_w;hi=hi*0.75+0.125*SC.logical_w;
+        if(!axis && !full_surface) {
+            lo=::at1::camera::project_x(lo,SC.logical_w,SC.x_scale);
+            hi=::at1::camera::project_x(hi,SC.logical_w,SC.x_scale);
         }
         const auto logical=axis?SC.logical_h:SC.logical_w;
         const auto physical=axis?SC.height:SC.width;
@@ -1964,8 +1978,10 @@ bool scene_disjoint_effect(const std::uint32_t *s, const std::uint32_t *r, bool 
 
 // Native projection is applied only to owned PC vertices. Original GS
 // coordinates, packet bytes, raster scissors and framebuffer pitch stay intact.
-float scene_project_x(float x) {
-    return SC.widescreen ? at1_scene_visibility::project_x(x,float(SC.logical_w)) : x;
+float scene_project_x(float x, std::uint32_t logical_w = SC.logical_w, float x_scale = SC.x_scale) {
+    if (x_scale == ::at1::camera::classic_x_scale) return x;
+    if (x_scale == ::at1::camera::wide_x_scale) return at1_scene_visibility::project_x(x,float(logical_w));
+    return float(::at1::camera::project_x(x,logical_w,x_scale));
 }
 std::uint32_t scene_projected_edge(float edge, std::uint32_t size, std::uint32_t logical) {
     const double sample = std::ceil(double(edge)*size/logical - 0.5);
@@ -1992,7 +2008,7 @@ void scene_feedback_target_edges(std::size_t begin, const std::uint32_t *r, bool
     };
     const auto x_edge = [&](float at) {
         const float cell=std::ceil(at);
-        return edge(SC.widescreen && !full_surface ? scene_project_x(cell) : cell,SC.width,SC.logical_w);
+        return edge(!full_surface ? scene_project_x(cell) : cell,SC.width,SC.logical_w);
     };
     const auto y_edge = [&](float at) {
         return edge(std::ceil(at),SC.height,SC.logical_h);
@@ -2369,6 +2385,7 @@ static bool scene_resume_retained(SceneColorTarget color,std::uint32_t zbp,std::
     SC.width=SC.gen->w;SC.height=SC.gen->h;
     SC.logical_w=SC.gen->logical_w;SC.logical_h=SC.gen->logical_h;
     SC.widescreen=SC.gen->widescreen;
+    SC.x_scale=SC.gen->x_scale;
     SC.fbp=next.fbp; SC.fbw=next.fbw; SC.fpsm=next.fpsm;
     SC.zbp=next.zbp; SC.zpsm=next.zpsm;
     SC.color_pages=next.color_pages; SC.depth_pages=next.depth_pages;
@@ -2389,9 +2406,10 @@ static bool scene_resume_retained(SceneColorTarget color,std::uint32_t zbp,std::
     return true;
 }
 
-void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h, bool widescreen) {
+void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
+                  bool widescreen, float x_scale) {
     using namespace live;
-    const SceneOutput next{width,height,logical_w,logical_h,widescreen};
+    const SceneOutput next{width,height,logical_w,logical_h,widescreen,x_scale};
     SC.selection=nullptr;
     if(scene_output==next) return;
     authored_scene::invalidate_layout();
@@ -2405,9 +2423,16 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     native_targets.clear();
     scene_output=next;
     SC.width=width;SC.height=height;SC.logical_w=logical_w;SC.logical_h=logical_h;SC.widescreen=widescreen;
+    SC.x_scale=x_scale;
     SC.last_wide_source=SC.last_classic_title=SC.last_classic_gameplay=0;
     SC.classic_raster_source=false;
     scene_reset_work();
+}
+
+void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
+                  bool widescreen) {
+    scene_extent(width,height,logical_w,logical_h,widescreen,
+                 widescreen ? ::at1::camera::wide_x_scale : ::at1::camera::classic_x_scale);
 }
 
 namespace live {
@@ -2476,7 +2501,8 @@ bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int
     // working target may be a narrow offscreen pass while this draw belongs
     // to the wide display chart. Resolve attachment ownership in scene_batch.
     const auto &output = scene_output;
-    if (!SC.on || !output.widescreen || !output.width || !output.height ||
+    if (!SC.on || !output.widescreen || output.x_scale >= ::at1::camera::classic_x_scale ||
+        !output.width || !output.height ||
         !output.logical_w || !output.logical_h) return reject("no wide extent");
     if (s[2]*64u != output.logical_w || s[3] > 1) return reject("target layout");
     if (!scene_full_x_scissor(s[10],output.logical_w)) return reject("non-full horizontal scissor");
@@ -2493,7 +2519,7 @@ bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int
     if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(top) || !std::isfinite(bottom) ||
         !(left < right && top < bottom)) return reject("invalid projected bounds");
     const auto project = [&](float x) {
-        return at1_scene_visibility::project_x(x,float(output.logical_w))+portrait_dx;
+        return scene_project_x(x,output.logical_w,output.x_scale)+portrait_dx;
     };
     if (!(project(right) > 0 && project(left) < output.logical_w &&
           bottom > std::max(0.0f,clip_top) && top < std::min(float(output.logical_h),clip_bottom)))
@@ -2595,7 +2621,7 @@ static bool append_fringe(const FringeCandidate &c, Look look) {
     w[44] = static_cast<std::uint32_t>((c.current.tex0 >> 37) & 0x3fffu);
     w[48] = c.primitive[24];
     w[49] = look.sloped_depth;
-    w[50] = SC.widescreen;
+    w[50] = scene_x_projection(SC.x_scale);
     const auto first = static_cast<std::uint32_t>(LV.vertices.size());
     scene_shape_vertices(c.primitive.data(), si, look.sloped_depth);
     for (auto i = first; i < LV.vertices.size(); ++i) LV.vertices[i].x = scene_project_x(LV.vertices[i].x);
@@ -2738,7 +2764,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     }
     const auto source_width = canvas.width;
     const auto xbounds = [&] {
-        if (!SC.widescreen) return axis(x,x+source_width,target.left,target.right,SC.logical_w,SC.width);
+        if (SC.x_scale == ::at1::camera::classic_x_scale) return axis(x,x+source_width,target.left,target.right,SC.logical_w,SC.width);
         const auto left = std::max(x,target.left), right = std::min(x+source_width,target.right+1);
         if (left>=right) return std::pair{0u,0u};
         const auto floor_sample = std::uint32_t(std::max(0.0,std::floor(double(scene_project_x(float(x)))*SC.width/SC.logical_w)));
@@ -2748,7 +2774,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     }();
     const auto [x0,x1] = xbounds;
     const auto [y0, y1] = axis(y, y + canvas.height, target.top, target.bottom, SC.logical_h, SC.height);
-    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h, SC.widescreen,x,y};
+    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h, SC.widescreen,x,y,SC.x_scale};
     const auto width = x1 - x0, height = y1 - y0;
     auto *op = scene_canvas_op(*SC.gen, x0, y0, width, height);
     if (!op) return {};
@@ -2763,7 +2789,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
         observe.piece->canvas=true;
     }
     ++SC.canvases; // only a successfully owned, nonempty native draw qualifies
-    return {x0, y0, width, height, SC.logical_w, SC.logical_h, SC.widescreen,x,y};
+    return {x0, y0, width, height, SC.logical_w, SC.logical_h, SC.widescreen,x,y,SC.x_scale};
 }
 
 // Tests that reject every fragment, or mask both attachments, do not
@@ -2858,21 +2884,23 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         logical_h<=scene_output.logical_h;
     if(display_chart) logical_h=scene_output.logical_h;
     const bool wide=display_chart && scene_output.widescreen;
+    const float x_scale=display_chart ? scene_output.x_scale : ::at1::camera::classic_x_scale;
     bool same=SC.valid && SC.gen && b.fbp==SC.fbp && b.fbw==SC.fbw && b.fpsm==SC.fpsm &&
         b.zbp==SC.zbp && b.zpsm==SC.zpsm && SC.logical_w==logical_w && SC.logical_h>=logical_h &&
-        SC.widescreen==wide;
+        SC.widescreen==wide && SC.x_scale==x_scale;
     if(!same) {
         const SceneColorTarget target{b.fbp,b.fbw,b.fpsm};
         if(auto *retained=scene_retained_target(target,b.zbp,b.zpsm,true);
            retained && retained->gen->logical_w==logical_w && retained->gen->logical_h>=logical_h &&
-           retained->gen->widescreen==wide) same=scene_resume_retained(target,b.zbp,b.zpsm,true);
+           retained->gen->widescreen==wide && retained->gen->x_scale==x_scale)
+            same=scene_resume_retained(target,b.zbp,b.zpsm,true);
     }
     if(!same) {
         Gen *color_source=nullptr;
         const auto matching_color=[&](Gen *g,std::uint32_t bp,std::uint32_t bw,std::uint32_t psm) {
             const bool format=psm==b.fpsm || ((psm&~1u)==(b.fpsm&~1u) && (psm&15u)<=1u);
             return g && bp==b.fbp && bw==b.fbw && format && g->logical_w==logical_w &&
-                g->logical_h==logical_h && g->widescreen==wide;
+                g->logical_h==logical_h && g->widescreen==wide && g->x_scale==x_scale;
         };
         if(SC.valid && matching_color(SC.gen.get(),SC.fbp,SC.fbw,SC.fpsm)) color_source=SC.gen.get();
         for(const auto *bank:retained_scenes())
@@ -2881,6 +2909,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if(SC.gen) LV.retired.push_back(std::move(SC.gen));
         SC.fbp=b.fbp;SC.fbw=b.fbw;SC.fpsm=b.fpsm;SC.zbp=b.zbp;SC.zpsm=b.zpsm;
         SC.logical_w=logical_w;SC.logical_h=logical_h;SC.widescreen=wide;
+        SC.x_scale=x_scale;
         if(display_chart) {SC.width=scene_output.width;SC.height=scene_output.height;}
         else {
             const auto density=scene_output.logical_h ? double(scene_output.height)/scene_output.logical_h : double(LV.ctx.scale);
@@ -2891,14 +2920,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if(!SC.gen || !SC.gen->color_view || !SC.gen->depth_view || !SC.gen->depth_owner ||
            !SC.gen->depth_owner->integer_view || !SC.gen->depth_owner->snapshot_view) {refuse("native target allocation");return;}
         SC.gen->widescreen=wide;
+        SC.gen->x_scale=x_scale;
         SC.gen->memory_layout={b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,SC.logical_w,SC.logical_h,
-            SC.width,SC.height,LV.ctx.scale,wide,true,true};
+            SC.width,SC.height,LV.ctx.scale,scene_x_projection(x_scale),true,true};
         bool shared_depth=false;
         for(const auto *bank:retained_scenes()) {
             if(!bank->owned() || !bank->depth || !bank->gen || !same_depth_layout(*bank,b.fbw,b.zbp,b.zpsm) ||
                bank->gen->w!=int(SC.width) || bank->gen->h!=int(SC.height) ||
                bank->gen->logical_w!=SC.logical_w || bank->gen->logical_h!=SC.logical_h ||
-               bank->gen->widescreen!=wide) continue;
+               bank->gen->widescreen!=wide || bank->gen->x_scale!=x_scale) continue;
             SC.gen->depth_owner=bank->gen->depth_owner;
             SC.gen->depth=SC.gen->depth_owner->texture;SC.gen->depth_view=SC.gen->depth_owner->view;
             shared_depth=true;break;
@@ -2936,7 +2966,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             *xy=scene_edge(std::min(a&65535u,n),pixels,n);
             const auto end=scene_edge(std::min((a>>16)+1u,n),pixels,n);*wh=end>*xy ? end-*xy : 0;
         };
-        if(!SC.widescreen) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
+        if(SC.x_scale==::at1::camera::classic_x_scale) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
         else if(scene_full_x_scissor(s[10])) {sc[0]=0;sc[2]=SC.width;}
         else {sc[0]=scene_x_edge(float(s[10]&65535u));const auto end=scene_x_edge(float((s[10]>>16)+1u));sc[2]=end>sc[0] ? end-sc[0] : 0;}
         axis(s[11],SC.logical_h,SC.height,sc+1,sc+3);
@@ -2954,7 +2984,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             (s[10]>>16)>=SC.logical_w-1 && (s[11]>>16)>=SC.logical_h-1 &&
             f(r[4])<=0 && f(r[5])<=0 && f(r[4])+f(r[6])>=SC.logical_w && f(r[5])+f(r[7])>=SC.logical_h;
     };
-    const bool apron_batch=SC.widescreen && LV.ctx.scale==1 && !mipmapped && !b.surface_strips && !b.fringe && b.portraits.empty() && b.title_layer==TitleLayer::none;
+    const bool apron_batch=SC.widescreen && SC.x_scale<::at1::camera::classic_x_scale && LV.ctx.scale==1 &&
+        !mipmapped && !b.surface_strips && !b.fringe && b.portraits.empty() && b.title_layer==TitleLayer::none;
     bool opened=false;
     const std::uint32_t first=0;
     Look fringe_look;
@@ -3058,14 +3089,16 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const char *effect_refusal = nullptr;
         Gen *bank_copy = charted_source && !feedback ? native_source : nullptr;
         if (!charted_source && !feedback && (s[0] & (2u|16u)) == (2u|16u) && s[14] == 1 && s[12] != b.fbp) {
-            const scene_bank_copy::Chart chart{SC.logical_w, SC.logical_h, SC.width, SC.height, SC.widescreen};
+            const scene_bank_copy::Chart chart{SC.logical_w, SC.logical_h, SC.width, SC.height, SC.widescreen,SC.x_scale};
             DeferredScene *best = nullptr;
             for (auto *retained : retained_scenes()) {
                 if (!retained->owned() || !retained->non_movie_source || !retained->gen ||
                     retained->gen.get() == SC.gen.get() || retained->fbp != s[12] || retained->fbw != s[13] || retained->fpsm != s[14] ||
                     retained->gen->w != int(SC.width) || retained->gen->h != int(SC.height) ||
                     retained->color_pages != scene_pages(s[12],s[13],s[14],view)) continue;
-                const scene_bank_copy::Source owned{retained->fbp, retained->fbw, retained->fpsm, chart, true,
+                const auto &g=*retained->gen;
+                const scene_bank_copy::Chart source_chart{g.logical_w,g.logical_h,unsigned(g.w),unsigned(g.h),g.widescreen,g.x_scale};
+                const scene_bank_copy::Source owned{retained->fbp, retained->fbw, retained->fpsm, source_chart, true,
                     !(retained->color_pages & material_writes).any()};
                 if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture,l.native_compose || (s[0]&8u)).admit) continue;
                 if (!best || retained->boundary > best->boundary) best = retained;
@@ -3101,7 +3134,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (disjoint_effect) {
             const std::uint32_t logical[]{SC.logical_w,SC.logical_h}, physical[]{SC.width,SC.height};
             for (unsigned i=0; i<2; ++i) {
-                const auto edge = [&](int cell) { return i==0 && SC.widescreen ? scene_x_edge(float(cell)) : scene_edge(std::clamp(cell,0,int(logical[i])),physical[i],logical[i]); };
+                const auto edge = [&](int cell) { return i==0 && SC.x_scale!=::at1::camera::classic_x_scale ? scene_x_edge(float(cell)) : scene_edge(std::clamp(cell,0,int(logical[i])),physical[i],logical[i]); };
                 const auto lo=std::max(sc[i],edge(effect.lo[i]));
                 const auto hi=std::min(sc[i]+sc[i+2],edge(effect.hi[i]));
                 sc[i]=lo; sc[i+2]=hi>lo ? hi-lo : 0;
@@ -3125,7 +3158,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 const double lo=double(sc[axis])*logical/physical;
                 const double hi=double(sc[axis]+sc[axis+2])*logical/physical;
                 const auto uv = [&](double x) {
-                    if (!axis && SC.widescreen) x = (x-0.125*logical)/0.75;
+                    if (!axis && SC.x_scale==::at1::camera::wide_x_scale) x = (x-0.125*logical)/0.75;
+                    else if (!axis && SC.x_scale!=::at1::camera::classic_x_scale)
+                        x = ::at1::camera::unproject_x(x,logical,SC.x_scale);
                     return f(r[15+axis])+(f(r[18+axis])-f(r[15+axis]))*(x-f(r[4+axis]))/f(r[6+axis]);
                 };
                 effect.prim[4+axis]=std::bit_cast<std::uint32_t>(float(lo));
@@ -3141,7 +3176,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             (feedback || bank_copy || !(s[0]&(2u|4u)) || title_direct(r,s));
         const bool overwrite = full_clear(r, s, l);
         if (overwrite) { scene_portrait_discard(PortraitDiscard::Current); scene_party.discard_unsealed_picture(); }
-        auto dx = !l.native_compose && !(s[0]&8u) && portrait && SC.widescreen && SC.logical_w==640 && !feedback && !disjoint_effect && !full_surface &&
+        auto dx = !l.native_compose && !(s[0]&8u) && portrait && SC.widescreen && SC.x_scale<::at1::camera::classic_x_scale &&
+            SC.logical_w==640 && !feedback && !disjoint_effect && !full_surface &&
             scene_full_x_scissor(s[10]) && (r[1]&255u)==1 ? at1::hud_packets::portrait_dx(portrait->source.family) : 0;
         PortraitPiece shifted;
         bool fringe_added=false;
@@ -3209,14 +3245,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         w[40] = l.alpha_out ? 1u : 0u;
         w[48]=r[24];
         w[49]=l.sloped_depth;
-        w[50]=SC.widescreen;
+        w[50]=scene_x_projection(SC.x_scale);
         if(b.mipmaps.size()>=std::size_t(b.setup_count)*8)
             std::copy_n(b.mipmaps.data()+std::size_t(r[0])*8,8,w+52);
         if (charted_source) {
             w[41]=4096u;
             w[44]=native_source->logical_w;
             w[45]=native_source->logical_h;
-            w[46]=native_source->widescreen;
+            w[46]=scene_x_projection(native_source->x_scale);
             w[47]=native_source->memory_layout.fpsm;
         } else if (feedback || bank_copy) {
             w[41] = 8u; // exact physical sample from an ordered native color view
@@ -3236,7 +3272,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 w[42] = sprite_bounds[0]; w[43] = sprite_bounds[1];
                 w[44] = std::bit_cast<std::uint32_t>(cell_offset[0]);
                 w[45] = std::bit_cast<std::uint32_t>(cell_offset[1]);
-                w[46] = SC.width; w[47] = std::uint32_t(SC.widescreen);
+                w[46] = SC.width; w[47] = std::uint32_t(w[50]!=0u);
             } else {
                 w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]));
                 w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]));
@@ -3259,7 +3295,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                     w[44+axis]=std::bit_cast<std::uint32_t>(reverse ? bound+origin : bound-origin);
                 }
                 w[46]=SC.width;
-                w[47]=std::uint32_t(SC.widescreen);
+                w[47]=std::uint32_t(w[50]!=0u);
             }
         } else if (replacement_bounds) {
             w[41] = 4u;
@@ -3298,7 +3334,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             SC.feedback_apron={};
             continue;
         }
-        if (SC.widescreen && !full_surface && !projected_strip) {
+        if (SC.x_scale!=::at1::camera::classic_x_scale && !full_surface && !projected_strip) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
         if ((feedback || bank_copy) && primitive_kind==1) scene_feedback_target_edges(vertex_begin,r,full_surface);
@@ -3598,7 +3634,7 @@ SceneAttachment scene_attachment() {
         !SC.gen->color_view || !SC.gen->depth_view || LV.fringe_prepared || LV.cursor) return {};
     if (!writable_scene(SC.gen.get())) return {};
     return {SC.gen->color_view, SC.gen->depth_view, SC.gen->id,
-            SC.width, SC.height, SC.logical_w, SC.logical_h, SC.widescreen ? .75f : 1.f};
+            SC.width, SC.height, SC.logical_w, SC.logical_h, SC.x_scale};
 }
 
 SceneAttachment scene_attachment_for_color(SceneColorTarget target) {
@@ -3783,7 +3819,7 @@ bool scene_replace_rgb24_pair(SceneColorTarget target,std::span<const SceneRGB24
             setup[42]!=(639u<<16) || setup[43]!=(31u<<16)) return false;
     }
     const auto attachment=SceneAttachment{SC.gen->color_view,SC.gen->depth_view,SC.gen->id,
-        SC.width,SC.height,SC.logical_w,SC.logical_h,SC.widescreen ? .75f : 1.f};
+        SC.width,SC.height,SC.logical_w,SC.logical_h,SC.x_scale};
     auto work=prepare(context,attachment);
     if (!work) return false;
     const auto index=static_cast<unsigned>(LV.authored.size());
@@ -3837,7 +3873,11 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
     if (card_right<=0 || card_right>source::width*u) return;
     // Preserve the party card's authored right inset, but include the Burst
     // extent so a gauge extending further right can limit the entire move.
-    constexpr source::Rect aperture{-source::width*u/6,0,source::width*u*7/6,source::height*u};
+    const auto x_scale=seal.g->x_scale;
+    const auto project = [=](double x) {return ::at1::camera::project_x(x,source::width,x_scale);};
+    const auto apron = static_cast<int>(std::min(-::at1::camera::unproject_x(0,source::width,x_scale)*u,
+                                               double(INT32_MAX/4)));
+    const source::Rect aperture{-apron,0,source::width*u+apron,source::height*u};
     if (bounds.left<aperture.left || bounds.right>aperture.right) return;
     constexpr auto policy=at1::ui_layout::battle_party;
     if (policy.anchor==at1::ui_layout::SceneAnchor::authored) return;
@@ -3848,7 +3888,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
     // the indexed cell sampler's half-projected-pixel phase.
     const unsigned dx=unsigned(offset->dx16)/(2*u)*2;
     if (!dx) return;
-    const float projected=0.75f*dx;
+    const float projected=x_scale*dx;
     struct Edit { std::uint32_t x{}, width{}; };
     std::array<Edit,kScenePartyParts> edits{};
     std::size_t last_op=LV.cursor,last_vertex=0;
@@ -3864,12 +3904,12 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
                 op.param/sizeof(ScenePartyParam)>=detail::scene_params.size()) return;
             const auto &p=detail::scene_params[op.param/sizeof(ScenePartyParam)];
             if (p[0]!=g.target[0] || p[1]!=g.target[1] || p[11]!=g.target[2] || p[13]!=0 ||
-                p[17]!=source::width || p[18]!=source::height || p[23]!=1 || p[24]!=0 || p[27]!=1 ||
+                p[17]!=source::width || p[18]!=source::height || p[23]!=scene_x_projection(x_scale) || p[24]!=0 || p[27]!=1 ||
                 p[19]!=op.rect[0] || p[20]!=op.rect[1] || p[21]!=op.rect[2] || p[22]!=op.rect[3] ||
                 p[25]!=unsigned(r.left/u) || p[26]!=unsigned(r.top/u) ||
                 p[4]!=unsigned((r.right-r.left)/u) || p[5]!=unsigned((r.bottom-r.top)/u)) return;
-            const auto left=source::wide_x(r.left/double(u)+dx)*g.width/source::width;
-            const auto right=source::wide_x(r.right/double(u)+dx)*g.width/source::width;
+            const auto left=project(r.left/double(u)+dx)*g.width/source::width;
+            const auto right=project(r.right/double(u)+dx)*g.width/source::width;
             if (!(right>left) || left<0 || right>g.width) return;
             auto &e=edits[i];
             e.x=std::uint32_t(std::floor(left));
@@ -3889,8 +3929,8 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
             if (member.copy!=no_party_field) {
                 if (member.copy<LV.cursor || member.copy+1!=member.op ||
                     !owns(LV.ops[member.copy],LOp::Copy) || op.src!=op.g) return;
-                const auto x0=std::floor(source::wide_x(std::floor(r.left/double(u))+dx)*g.width/source::width)-1;
-                const auto x1=std::ceil(source::wide_x(std::ceil(r.left/double(u))+(r.right-r.left)/double(u)+dx)*g.width/source::width)+1;
+                const auto x0=std::floor(project(std::floor(r.left/double(u))+dx)*g.width/source::width)-1;
+                const auto x1=std::ceil(project(std::ceil(r.left/double(u))+(r.right-r.left)/double(u)+dx)*g.width/source::width)+1;
                 auto &e=edits[i];
                 e.x=std::uint32_t(std::max(0.0,x0));
                 const auto right=std::uint32_t(std::clamp(x1,0.0,double(g.width)));
@@ -3912,7 +3952,8 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
             p[19]=op.rect[0]=e.x; p[21]=op.rect[2]=e.width; p[25]+=dx;
         } else {
             for (unsigned k=0;k<6;++k) LV.vertices[member.vertex+k].x+=projected;
-            if (member.phase!=no_party_field) LV.setups[member.phase]=3*dx+1;
+            if (member.phase!=no_party_field) LV.setups[member.phase]=x_scale==::at1::camera::wide_x_scale
+                ? 3*dx+1 : std::bit_cast<std::uint32_t>(projected);
             if (member.copy!=no_party_field) {
                 auto &copy=LV.ops[member.copy]; copy.rect[0]=e.x; copy.rect[2]=e.width;
             }
@@ -3956,7 +3997,7 @@ static void scene_commit_feedback_aprons() {
         w[42] = tail;
         w[43] = pair.rgba;
         const auto project = [&](scene_feedback_apron::Point v) {
-            return scene_feedback_apron::Point{0.75f*v.x + 8.0f*pair.target[1],v.y};
+            return scene_feedback_apron::Point{scene_project_x(v.x,copy.g->logical_w,copy.g->x_scale),v.y};
         };
         for (unsigned i=0; i<4; ++i) {
             const auto a=project(pair.quad[i]), b=project(pair.quad[(i+1)&3u]);
@@ -3967,6 +4008,7 @@ static void scene_commit_feedback_aprons() {
             LV.setups[tail+3*i+2] = std::bit_cast<std::uint32_t>(-nx*a.x-ny*a.y);
         }
         LV.setups[tail+12] = static_cast<std::uint32_t>(copy.g->w);
+        LV.setups[tail+13] = scene_x_projection(copy.g->x_scale);
     }
     SC.feedback_apron = {};
     SC.completed_aprons.clear();

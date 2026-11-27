@@ -23,19 +23,24 @@ extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(
 }
 
 namespace ps2::gs::gpu {
-void fixture_bridge_plane_order() {
+void fixture_bridge_plane_order(bool custom_chart=false) {
     using namespace hw::native_memory;
     constexpr std::uint32_t bp=44u*32u, zbp=350u*32u;
     constexpr std::uint32_t old_rgb=0x4576a389, new_rgba=0xad2136a9, exact_z=0xba6530f1;
     auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.dimension=WGPUTextureDimension_2D;td.size={1,1,1};td.mipLevelCount=td.sampleCount=1;
+    td.dimension=WGPUTextureDimension_2D;td.size={custom_chart ? 8u : 1u,1,1};td.mipLevelCount=td.sampleCount=1;
     td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
     const auto make=[&](WGPUTextureFormat format,std::uint32_t data) {
         td.format=format;
         const auto t=wgpuDeviceCreateTexture(g_device,&td);
         auto dest=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dest.texture=t;
-        auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=4;bytes.rowsPerImage=1;
-        wgpuQueueWriteTexture(g_queue,&dest,&data,4,&bytes,&td.size);
+        auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=4*td.size.width;bytes.rowsPerImage=1;
+        // In the 0.5 chart the first source cell exports from column 3 at
+        // scale 1 and columns 2/3 at scale 2. Other columns distinguish the
+        // custom chart from the classic and legacy-wide projections.
+        const std::array pixels{custom_chart ? 0xdeadbeefu : data,0xdeadbeefu,g_scale==2 ? data : 0xdeadbeefu,data,
+                                0xdeadbeefu,0xdeadbeefu,0xdeadbeefu,0xdeadbeefu};
+        wgpuQueueWriteTexture(g_queue,&dest,pixels.data(),bytes.bytesPerRow,&bytes,&td.size);
         return std::pair{t,wgpuTextureCreateView(t,nullptr)};
     };
     const auto a=make(WGPUTextureFormat_RGBA8Unorm,old_rgb);
@@ -43,7 +48,8 @@ void fixture_bridge_plane_order() {
     const auto z=make(WGPUTextureFormat_R32Uint,exact_z);
     Bridge bridge;
     if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
-    Layout l{bp,1,PSMCT24,zbp,PSMZ32,1,1,1,1,g_scale,false,true,false};
+    Layout l{bp,1,PSMCT24,zbp,PSMZ32,custom_chart ? 2u : 1u,1,td.size.width,1,g_scale,
+        hw::scene_x_projection(custom_chart ? 0.5f : 1.0f),true,false};
     bridge.record(l,a.first,a.second,z.first,z.second);
     l.fpsm=PSMCT32;
     bridge.record(l,b.first,b.second,z.first,z.second);
@@ -651,6 +657,7 @@ int main(int argc, char **argv) {
         else if (name == "exact-blend") exact_blend();
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
+        else if (name == "bridge-custom-chart") fixture_bridge_plane_order(true);
         else if (name == "partial-alias-import") fixture_partial_alias_import();
         else if (name == "wide-after-offscreen") side_after_offscreen(true);
         else if (name == "classic-after-offscreen") side_after_offscreen(false);

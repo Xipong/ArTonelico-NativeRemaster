@@ -36,6 +36,7 @@ def source():
 #include <cstdio>
 #include <cstdlib>
 #include "hwdraw.hpp"
+#include "at1_camera_projection.hpp"
 #include "scene_feedback_apron.hpp"
 #include "native_memory_bridge.hpp"
 
@@ -103,6 +104,7 @@ struct {
             'static void scene_reset_work(', 'static void scene_retain_work(', 'void scene_extent(',
             'ScenePicture scene_picture(', 'void scene_submitted()', 'void scene_position(',
             'void scene_begin_uploads()', 'void scene_writer(', 'void scene_end_uploads()')),
+        scope(cpp[cpp.index('void scene_extent(')+1:], 'void scene_extent('),
         scope(cpp, 'std::bitset<512> pages_bytes('),
         '''} // namespace ps2::gs::gpu::hw
 namespace ps2::gs::gpu {

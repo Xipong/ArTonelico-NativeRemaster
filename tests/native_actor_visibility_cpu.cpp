@@ -163,6 +163,18 @@ int main(int argc,char **argv) { try {
             wide.finish_frame(frame);
         }
         check(wide.begin_frame(++frame),"negative source frame");
+        for (const auto x : {-210.f,800.f}) {
+            auto c=projected(pc,x,96);
+            check(c.r[2].sd[0]==-1 && !decision(c,pc),"16:9 actor outside");
+            ::at1::camera::publish_x_scale(.5f);
+            check(decision(c,pc),"same authenticated source actor visible on 8:3 chart");
+            auto y_outside=projected(pc,x,448);
+            check(!decision(y_outside,pc),"8:3 must retain source Y rejection");
+            ::at1::camera::publish_x_scale(1.f);
+            c=projected(pc,x,96);
+            check(!decision(c,pc),"identity chart retains source rejection in bound frame");
+            ::at1::camera::publish_x_scale(.75f);
+        }
         for (const auto edge : std::array<std::array<float,2>,4>{{{-138.625f,1},{-138.6875f,0},{746.625f,1},{746.6875f,0}}}) {
             auto c=projected(pc,edge[0],96);
             check(c.r[2].sd[0]==-1,"edge source must reject");

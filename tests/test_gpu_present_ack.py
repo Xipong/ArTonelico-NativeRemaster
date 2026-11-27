@@ -80,7 +80,7 @@ def presentation_scopes(source: str) -> str:
             }
         }'''),
         ('bool seal_pc_scene(', '''{
-            (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)classic_stamp;
+            (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)classic_stamp; (void)next_scene_aspect;
             // Scene resources are consumed only by the recording bodies omitted here.
             (void)g_scene_group; (void)g_scene_pixels; (void)g_scene_capacity;
             return fake::scene_promoted;

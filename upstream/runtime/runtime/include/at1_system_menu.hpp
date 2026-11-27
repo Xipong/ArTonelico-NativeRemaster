@@ -206,7 +206,7 @@ struct RootTarget {
     std::uint64_t tex0{};
     bool operator==(const RootTarget &) const = default;
 };
-inline constexpr int pointer_units=96; // exact fixed24 glyph pen after 3/4 X affine
+inline constexpr int pointer_units=96; // fine enough for the source fixed24 glyph pen
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
@@ -215,6 +215,8 @@ struct PointerSnapshot {
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel
     std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
+    std::array<std::array<int,4>,7> source_bounds{}; // authored child plates for a classic ACK
+    std::array<std::array<int,4>,2> source_arrows{};
     unsigned arrow_row = ::at1::pc_settings::row_count;
     std::array<std::array<std::uint8_t,61>,7> text{};
 };

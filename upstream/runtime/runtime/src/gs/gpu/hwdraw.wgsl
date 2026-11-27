@@ -105,11 +105,21 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     let p = 2 * vec2<i32>(pos) + vec2<i32>(1);
     let width = i32(setups[setup + 46u]);
     let xform = setups[setup + 47u];
-    let wide = (xform & 1u) != 0u;
-    let shift = bitcast<i32>(xform) >> 1u;
-    let n = select(p.x, 4 * p.x - width, wide) * i32(view.x) - 8 * shift * width;
-    let d = select(2, 6, wide) * width;
-    let x = select(n, n - d + 1, n < 0) / d;
+    var x: i32;
+    let projection = setups[setup + 50u];
+    if (projection > 1u) {
+        // Custom charts store the projected placement delta, not the
+        // historical 16:9 integer phase. 1u still denotes no relocation.
+        let placement = select(bitcast<f32>(xform), 0.0, xform == 1u);
+        let target_x = f32(p.x-width) * view.x / (2.0 * f32(width)) - placement;
+        x = i32(floor(target_x / bitcast<f32>(projection) + 0.5 * view.x));
+    } else {
+        let wide = (xform & 1u) != 0u;
+        let shift = bitcast<i32>(xform) >> 1u;
+        let n = select(p.x, 4 * p.x - width, wide) * i32(view.x) - 8 * shift * width;
+        let d = select(2, 6, wide) * width;
+        x = select(n, n - d + 1, n < 0) / d;
+    }
     let y = p.y * i32(view.y) / (2 * i32(view.z));
     // Reflect the integer source cell after undoing projection/placement.
     // Reflecting the continuous UV would still read the next V row too soon.
@@ -143,16 +153,33 @@ fn target_raw(x: i32, y: i32) -> u32 {
     return c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
 }
 
-// This is an extension only into the new 16:9 screen area. Retain each
+// 0/1 preserve the classic/16:9 setup ABI.
+fn scene_x_scale(projection: u32) -> f32 {
+    if (projection == 0u) { return 1.0; }
+    if (projection == 1u) { return 0.75; }
+    return bitcast<f32>(projection);
+}
+
+// Extend only into the horizontal apron. Retain each
 // side's own feedback sample: carry the authored attenuation envelope,
 // not an extrapolated UV or the color sampled by the authored quad.
 fn feedback_apron_gain(pos: vec2<f32>, b: u32) -> f32 {
     let tail = setups[b + 42u];
     let width = setups[tail + 12u];
-    let x8 = u32(pos.x) * 8u + 4u;
-    if (x8 >= width && x8 <= 7u * width) { return 1.0; }
-    let edge = width - min(x8, width) + max(x8, 7u * width) - 7u * width;
-    let u = f32(edge) / f32(width);
+    let projection = setups[tail + 13u];
+    var u: f32;
+    // Zero was previously an unused word in manually built apron records.
+    if (projection <= 1u) {
+        let x8 = u32(pos.x) * 8u + 4u;
+        if (x8 >= width && x8 <= 7u * width) { return 1.0; }
+        let edge = width - min(x8, width) + max(x8, 7u * width) - 7u * width;
+        u = f32(edge) / f32(width);
+    } else {
+        let margin = 0.5 * (1.0 - scene_x_scale(projection)) * f32(width);
+        let edge = margin - min(pos.x, f32(width) - pos.x);
+        if (edge <= 0.0) { return 1.0; }
+        u = edge / margin;
+    }
     let p = vec3<f32>(pos * view.xy / vec2<f32>(f32(width), view.z), 1.0);
     var outside = 0.0;
     for (var i = 0u; i < 4u; i++) {
@@ -559,7 +586,10 @@ fn native_pack16(value: vec4u) -> u32 {
 fn native_dither(in: VOut,b: u32) -> i32 {
     let physical=vec2f(textureDimensions(dst_tex));
     var logical=in.pos.xy*view.xy/physical;
-    if (setups[b+50u]!=0u) { logical.x=(logical.x-view.x*0.125)/0.75; }
+    if (setups[b+50u]!=0u) {
+        let xs=scene_x_scale(setups[b+50u]);
+        logical.x=(logical.x-view.x*(0.5*(1.0-xs)))/xs;
+    }
     let cell=vec2i(floor(logical))&vec2i(3);
     let index=u32(cell.y*4+cell.x);
     // Native intake packs the exact sixteen signed DIMX cells beside the
@@ -590,7 +620,10 @@ fn native_surface_tap(tex: Tex, b: u32, uv: vec2f) -> vec4f {
         return native_decoded_tap(0u,vec2i(floor(uv)));
     }
     var position=uv/logical;
-    if (setups[b+46u]!=0u) { position.x=position.x*0.75+0.125; }
+    if (setups[b+46u]!=0u) {
+        let xs=scene_x_scale(setups[b+46u]);
+        position.x=position.x*xs+0.5*(1.0-xs);
+    }
     let pixel=clamp(vec2i(floor(position*vec2f(dimensions))),vec2i(0),dimensions-vec2i(1));
     let value=vec4u(round(textureLoad(src_tex,pixel,0)*255.0));
     let format=setups[b+47u]&15u;
@@ -603,7 +636,10 @@ fn native_surface_wrapped_tap(tex: Tex,b: u32,pixel: vec2i,size: vec2i,mode: vec
     let dimensions=vec2f(textureDimensions(src_tex));
     let logical=vec2f(f32(setups[b+44u]),f32(setups[b+45u]));
     var normalized=(vec2f(pixel)+vec2f(0.5))/dimensions;
-    if(setups[b+46u]!=0u) { normalized.x=(normalized.x-0.125)/0.75; }
+    if(setups[b+46u]!=0u) {
+        let xs=scene_x_scale(setups[b+46u]);
+        normalized.x=(normalized.x-0.5*(1.0-xs))/xs;
+    }
     let uv=normalized*logical;
     let cell=vec2i(floor(uv));
     let addressed=vec2i(wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x),wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y));
@@ -617,7 +653,10 @@ fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: v
     }
     let logical=vec2f(f32(setups[b+44u]),f32(setups[b+45u]));
     var position=uv/logical;
-    if(setups[b+46u]!=0u) { position.x=position.x*0.75+0.125; }
+    if(setups[b+46u]!=0u) {
+        let xs=scene_x_scale(setups[b+46u]);
+        position.x=position.x*xs+0.5*(1.0-xs);
+    }
     let center=position*vec2f(textureDimensions(src_tex))-vec2f(0.5);
     let cell=vec2i(floor(center));
     let f=center-vec2f(cell);

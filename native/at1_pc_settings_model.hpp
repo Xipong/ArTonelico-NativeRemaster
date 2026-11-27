@@ -76,7 +76,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         return "Return to Audio settings";
     }
     if(view.advanced&&view.audio) {
-        if(selected==0)return view.next_widescreen?"Partial 16:9; restart only":"Original 4:3; restart only";
+        if(selected==0)return view.next_widescreen?"Match window; restart only":"Original 4:3; restart only";
         if(selected==1) {
             if(view.render_percent>100)return "Larger image, scaled down";
             if(view.render_percent<100)return "Smaller image, scaled up";
@@ -147,7 +147,7 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         }
     }
     if(view.advanced&&view.audio) {
-        std::snprintf(rows[0].data(),128,"Aspect: %s%s",view.next_widescreen?"16:9 (partial)":"4:3 (classic)",view.aspect_pending?" *":"");
+        std::snprintf(rows[0].data(),128,"Aspect: %s%s",view.next_widescreen?"Match window":"4:3 (classic)",view.aspect_pending?" *":"");
         std::snprintf(rows[1].data(),128,"Render: %d%% (%s)",view.render_percent,
             view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output");
         std::snprintf(rows[2].data(),128,"Advanced display");
@@ -244,7 +244,7 @@ inline constexpr Message note_translations[]{
     {"Device name is shortened", "audio.output.hint_name", U"Имя устройства сокращено", U"機器名を一部省略"},
     {"Return to display settings", "menu.return_to_display", U"К параметрам изображения", U"画面設定へ戻ります"},
     {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам", U"基本設定へ戻ります"},
-    {"Partial 16:9; restart only", "display.aspect.hint_wide", U"16:9 не везде; перезапуск", U"一部のみ16:9。再起動が必要"},
+    {"Match window; restart only", "display.aspect.hint_wide", U"По окну; перезапуск", U"ウィンドウに合わせる。再起動が必要"},
     {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск", U"元の4:3。再起動が必要"},
     {"Larger image, scaled down", "display.render.hint_supersample", U"Кадр крупнее, затем уменьшение", U"大きく描画してから縮小"},
     {"Smaller image, scaled up", "display.render.hint_upscale", U"Кадр мельче, затем увеличение", U"小さく描画してから拡大"},
@@ -456,7 +456,7 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
     if (displayed == "Language: Japanese") return pending_label("language.japanese", U"Язык: японский",U"言語: 日本語");
     if (displayed == "Language: Russian opening") return pending_label("language.russian", U"Язык: русский пролог",U"言語: ロシア語（序章）");
     if (displayed == "Language: unavailable") return pending_label("language.no_package", U"Язык: недоступен",U"言語: 変更不可");
-    if (displayed == "Aspect: 16:9 (partial)") return pending_label("display.aspect.wide", U"Формат: 16:9 (частично)",U"画面比率: 16:9（部分対応）");
+    if (displayed == "Aspect: Match window") return pending_label("display.aspect.wide", U"Формат: по окну",U"画面比率: ウィンドウに合わせる");
     if (displayed == "Aspect: 4:3 (classic)") return pending_label("display.aspect.classic", U"Формат: 4:3 (классика)",U"画面比率: 4:3（原寸比）");
     if (displayed.starts_with("Render: ")) {
         const auto render = displayed.substr(8);

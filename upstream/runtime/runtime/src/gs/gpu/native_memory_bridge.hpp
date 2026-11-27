@@ -23,7 +23,8 @@ namespace ps2::gs::gpu::hw::native_memory {
 struct Layout {
     std::uint32_t fbp{}, fbw{}, fpsm{}, zbp{}, zpsm{};
     std::uint32_t logical_w{}, logical_h{}, width{}, height{}, scale{1};
-    bool widescreen{}, color{}, depth{};
+    std::uint32_t x_projection{}; // legacy 0=classic, 1=16:9; otherwise f32 bits
+    bool color{}, depth{};
     std::uint32_t first_byte{}, last_byte{};
     bool partial{};
     bool valid() const noexcept {
@@ -183,7 +184,11 @@ fn export_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     let cell=id.xy/scale;
     let sample=(id.y%scale)*scale+(id.x%scale);
     var position=(vec2<f32>(id.xy)+vec2<f32>(0.5))/f32(scale);
-    if(p(10u)!=0u) { position.x=0.75*position.x+0.125*f32(logical.x); }
+    let projection=p(10u);
+    if(projection!=0u) {
+        let xs=select(bitcast<f32>(projection),0.75,projection==1u);
+        position.x=xs*position.x+0.5*(1.0-xs)*f32(logical.x);
+    }
     let size=vec2<u32>(p(7u),p(8u));
     let pixel=vec2<i32>(min(vec2<u32>(position*vec2<f32>(size)/vec2<f32>(logical)),size-vec2<u32>(1u)));
     if(p(11u)!=0u) {
@@ -328,7 +333,11 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     let size=vec2<u32>(p(7u),p(8u));if(any(id.xy>=size)) {return;}
     let logical=vec2<f32>(f32(p(5u)),f32(p(6u)));
     var source=(vec2<f32>(id.xy)+vec2<f32>(0.5))*logical/vec2<f32>(size);
-    if(p(10u)!=0u) {source.x=(source.x-0.125*logical.x)/0.75;}
+    let projection=p(10u);
+    if(projection!=0u) {
+        let xs=select(bitcast<f32>(projection),0.75,projection==1u);
+        source.x=(source.x-0.5*(1.0-xs)*logical.x)/xs;
+    }
     var rgba=vec4<u32>(0u);var z=0u;
     var write_color=p(11u)!=0u;var write_depth=p(12u)!=0u;
     if(all(source>=vec2<f32>(0.0)) && all(source<logical)) {
@@ -497,7 +506,7 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
             auto &s=*item.surface;
             const auto &l=item.layout;
             const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,
-                l.logical_w,l.logical_h,l.width,l.height,l.scale,unsigned(l.widescreen),unsigned(l.color),unsigned(l.depth)};
+                l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth)};
             WGPUBindGroupEntry e[5];
             for(unsigned i=0;i<5;++i) {e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
             e[0].buffer=memory;e[1].buffer=tables;e[2].textureView=s.color_view;
@@ -517,7 +526,7 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
                         WGPUTextureView before_color,WGPUTextureView before_depth,const Coverage *coverage=nullptr) {
         if(!l.valid() || !import_pipeline_ || !color || !depth) return;
         const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,l.logical_w,l.logical_h,
-            l.width,l.height,l.scale,unsigned(l.widescreen),unsigned(l.color),unsigned(l.depth),l.first_byte,l.last_byte,
+            l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth),l.first_byte,l.last_byte,
             coverage?2u:unsigned(l.partial)};
         WGPUBindGroupEntry e[8];
         for(unsigned i=0;i<8;++i){e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}

@@ -20,7 +20,7 @@ inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be
 inline constexpr std::uint32_t kProjection3dObservationPc = 0x003424c0;
 inline constexpr std::uint32_t kProjection2dObservationPc = 0x001a2520;
 
-// Fitted 16:9 viewport coordinates STILL use the native 640 x 448 domain.
+// Aspect-responsive presentation still uses the native 640 x 448 domain.
 // Map the UI layer only, never the world/mouse window to an invented 854 width.
 // Parent pointer hit tests must apply this inverse (or map both panel edges).
 inline constexpr double native_ui_to_screen_x(double x) noexcept { return ::at1::ui_coordinates::source::wide_x(x); }
@@ -48,11 +48,12 @@ inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16,
 }
 // Mix two symmetric unit side normals. Their difference is the camera's
 // horizontal component; only it shrinks. Normalize afterwards for epsilon
-// tests in the original clipper. 480 is the width of 4:3 within 640 at 16:9.
-inline constexpr double side_mix =
-    (1.0 - (double(at1_scene_visibility::horizontal_scale) * logical_width) / (logical_width + 2 * side_apron)) / 2;
+// tests in the original clipper. In source pixels the half-aperture is
+// (logical_width/2 + side_apron) / x_scale, matching the early bounds test.
 inline std::array<double, 3> widened_normal(const std::array<double, 3> &side,
-                                            const std::array<double, 3> &opposite) noexcept {
+                                            const std::array<double, 3> &opposite,
+                                            float x_scale = ::at1::camera::wide_x_scale) noexcept {
+    const double side_mix = (1.0 - double(x_scale) * logical_width / (logical_width + 2 * side_apron)) / 2;
     std::array<double, 3> result{};
     for (unsigned i = 0; i < result.size(); ++i)
         result[i] = (1 - side_mix) * side[i] + side_mix * opposite[i];
@@ -97,7 +98,7 @@ public:
     bool native_ui_active() const noexcept { return compose_ui(); }
     // Aperture choice only. The native cutter owns both ordinary and wide
     // geometry, including its real-budget continuation; there is no replay.
-    std::uint32_t scene_clip_aperture(const Cpu &) noexcept;
+    std::uint32_t scene_clip_aperture(const Cpu &, float x_scale) noexcept;
     // Resolve both outcomes of the authenticated decorative-list aperture
     // before the unchanged GIF writer. Unavailable proof preserves stock.
     bool native_decor_quad_visible(const Cpu &) noexcept;

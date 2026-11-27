@@ -1,5 +1,6 @@
 #pragma once
 
+#include "at1_ui_coordinates.hpp"
 #include <array>
 #include <cstdint>
 
@@ -20,7 +21,8 @@ inline constexpr std::int32_t kViewportWidth = 640;
 
 constexpr std::uint32_t wide_x(std::uint32_t x) noexcept {
     constexpr auto right = (kGsOriginX + kViewportWidth) << kGsFractionBits;
-    return (3 * x + right) / 4;
+    return static_cast<std::uint32_t>(::at1::ui_coordinates::source::floor_fixed(
+        ::at1::camera::project_x(x,2.0*right,::at1::ui_coordinates::source::source_x_scale())));
 }
 
 // Non-yielding spans in the field widget draw. The generated caller still

@@ -385,8 +385,31 @@ int main(int argc, char **argv) {
                   "source 4:3 fallback revoked independently presented native modal");
             {std::lock_guard lock(fake::mutex);fake::block=false;}
         }
+        fake::window_layer_encoded=false;fake::expected_window_frame=0;
+        fake::scene_promoted=true;
+        const ::at1::camera::AspectRatio deck{1280,800}, odd{1601,991};
+        g_hardware_scene_wide=true;g_hardware_scene_aspect=deck;
+        g_surface_width=1280;g_surface_height=800;::at1::camera::request_aspect(deck);
+        check(present(src,1020,1,deck),"native 16:10 source not handled");
+        post::drain();fake::expect_ack(++expected,1020,true,true);
+        check(g_picture.aspect==deck&&g_picture.blit[5]==1280&&g_picture.blit[6]==800,
+              "native 16:10 source did not fill its drawable");
+        g_surface_width=1601;g_surface_height=991;::at1::camera::request_aspect(odd);
+        check(present(src,1021,1,odd),"old chart must survive a pending resize");
+        post::drain();fake::expect_ack(++expected,1021,true,false);
+        check(g_picture.aspect==deck&&g_picture.blit[5]==1585&&g_picture.blit[6]==991,
+              "resize reinterpreted an already recorded source's aspect");
+        // The fake seal controls geometry; production adopts the stamped
+        // chart for the next recording after sealing the preceding frame.
+        g_hardware_scene_aspect=odd;
+        check(present(src,1022,1,odd),"odd-aspect scene not handled");
+        post::drain();fake::expect_ack(++expected,1022,true,true);
+        check(g_picture.aspect==odd&&g_picture.blit[5]==1601&&g_picture.blit[6]==991,
+              "odd drawable still uses a fixed 16:9 fit");
+        g_surface_width=1280;g_surface_height=720;g_hardware_scene_wide=false;
+        ::at1::camera::request_aspect(::at1::camera::classic_aspect);
         ps2::g_options.widescreen=false;fake::scene_promoted=false;
-        fake::window_layer_encoded=false;fake::expected_window_frame=0;fake::present_status=WGPUStatus_Success;
+        fake::present_status=WGPUStatus_Success;
         auto interlaced = src;
         interlaced.halved = true;
         for (unsigned i=0; i<2; ++i) {
