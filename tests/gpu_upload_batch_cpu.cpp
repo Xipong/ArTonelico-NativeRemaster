@@ -1339,7 +1339,9 @@ bool has_dirty_surfaces() { return false; } // This fixture doesn't produce nati
 void export_dirty_surfaces(WGPUCommandEncoder enc) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
 }
-void source_memory_written() {}
+void source_memory_written() { texture_import::invalidate(); }
+void source_memory_written(const std::bitset<512> &pages) { texture_import::versions.write(pages); }
+void source_palette_written(unsigned slot) { texture_import::versions.latch(slot); }
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after, WGPUComputePassEncoder pass,
                                    WGPUBindGroup, SceneEncodeChunks *chunks) {
     fake::check(fake::scene_prepared, "native scene work encoded before preparation");
