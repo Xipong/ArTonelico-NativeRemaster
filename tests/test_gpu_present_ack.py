@@ -65,7 +65,7 @@ def presentation_scopes(source: str) -> str:
         g_live_submissions.submit(cmd,"source",present_frame,0,motion_seal);
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
-        g_live_submissions.poll();
+        if (!present_view) g_live_submissions.poll();
     }
 }'''
     source = source.replace(submit, standin, 1)

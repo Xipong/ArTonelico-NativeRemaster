@@ -3131,6 +3131,20 @@ struct LiveSubmissions {
     }
 } g_live_submissions;
 
+template<bool RenderOwner = false>
+void poll_finished_present() {
+    // SurfacePresent is ordered after QueueSubmit, not after CPU delivery
+    // of queue-completion callbacks. Service those callbacks after release
+    // and before this CPU owner hands the queue/bookkeeping over.
+    if constexpr (RenderOwner) {
+        const GifWork::Scope detail(GifWork::poll);
+        wt::Scope scope(wt::kPoll);
+        g_live_submissions.poll();
+    } else {
+        g_live_submissions.poll(); // worker diagnostics stay in rb::post_poll_ns
+    }
+}
+
 // Register only after the exact command buffer reaches the real queue, on
 // whichever owner submitted it. The existing device polls deliver the status;
 // no new wait, pool allocation, present, or replay dependency.
@@ -3167,8 +3181,9 @@ void write_picture_uniform(const std::uint32_t (&words)[8], bool worker) {
     g_blit_valid = true;
 }
 
-// The calls submit() makes after recording, in the same order (upload_data, the parameter records, finish, submit, the timestamps' map,
-// the poll; then present()'s present and releases).
+// Ordered uploads, encoder finish and submit, optional timestamp map, and
+// present/release. Deliver opportunistic GPU receipts before CPU handoff;
+// for a surface job they are not a dependency of the actual present.
 void run(Job &j) {
     const auto profile = j.readback_profile;
     rb::Scope job_time(profile, rb::post_job_ns);
@@ -3209,7 +3224,7 @@ void run(Job &j) {
         cb.callback = query_mapped;
         wgpuBufferMapAsync(g_query_read, WGPUMapMode_Read, 0, 16, cb);
     }
-    {
+    if (!j.view) {
         rb::Scope polling(profile, rb::post_poll_ns);
         g_live_submissions.poll();
     }
@@ -3225,6 +3240,8 @@ void run(Job &j) {
         if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
+        rb::Scope polling(profile, rb::post_poll_ns);
+        poll_finished_present();
     } else if (j.present_frame) {
         // A tracked presentation that lost its view must retire negatively;
         // ordinary compute-only jobs are not failed presentation attempts.
@@ -3690,10 +3707,7 @@ void submit_retained_picture(WGPUTextureView view,std::uint64_t frame,const Reta
         wgpuCommandEncoderRelease(enc);
     }
     hw::memlog_tick(g_instance, g_queue, frame_count());
-    {
-        wt::Scope s(wt::kPoll);
-        g_live_submissions.poll();
-    }
+    // The inline caller polls after completing the acquired surface image.
 }
 
 // A direct-color draw does not read a palette. If the next load writes the
@@ -4281,7 +4295,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         cb.callback = query_mapped;
         wgpuBufferMapAsync(g_query_read, WGPUMapMode_Read, 0, 16, cb);
     }
-    {
+    if (!present_view) {
         const GifWork::Scope detail(GifWork::poll);
         wt::Scope s(wt::kPoll);
         g_live_submissions.poll();
@@ -8193,6 +8207,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         }
         wgpuTextureViewRelease(target);
         wgpuTextureRelease(st.texture);
+        poll_finished_present<true>();
     }
     ps2::hitch::enter_present_stage(nullptr);
     if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a picture whose hand-over took long, with the steps of it (docs/hitches.md)
@@ -8574,6 +8589,7 @@ PictureAdmission present_retained(bool handoff_idle) {
     if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);
+    poll_finished_present<true>();
     return PictureAdmission::completed;
 }
 

@@ -196,6 +196,9 @@ WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo
 }
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool sync, const WGPUSubmissionIndex *index) {
     if (sync && index) fake::waited.push_back(*index);
+    // The recording stand-in never emits a dependent prefix under acquire.
+    // A routine completion poll is not required to make a real surface ACK.
+    fake::check(!fake::outstanding_image || sync, "opportunistic poll before acquired image presented");
     if (fake::queue_empty || (sync && !index)) fake::complete_work(fake::submissions);
     else if (sync && index) fake::complete_work(*index);
     return fake::queue_empty;
