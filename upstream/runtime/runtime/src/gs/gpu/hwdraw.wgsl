@@ -108,6 +108,15 @@ fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     }
 }
 
+fn shifted_axis_cell(n: i32, d: i32, delta: f32) -> i32 {
+    // Integer quotient/remainder preserves the exact host sample centre.
+    // Subtract the chart shift before flooring, including across zero.
+    let q = select(n, n - d + 1, n < 0) / d;
+    let base = floor(delta);
+    let carry = fma(-(delta - base), f32(d), f32(n - q * d)) < 0.0;
+    return q - i32(base) - select(0, 1, carry);
+}
+
 fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     // Recover the integer GS cell at the host sample centre, including the
     // inverse of scene_project_x. Integer arithmetic keeps exact boundaries
@@ -115,6 +124,12 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     let p = 2 * vec2<i32>(pos) + vec2<i32>(1);
     let width = i32(setups[setup + 46u]);
     let xform = setups[setup + 47u];
+    let sampling = setups[setup + 41u];
+    let shifted = (sampling & 32768u) != 0u;
+    var displacement = vec2<f32>(0.0);
+    if (shifted) {
+        displacement = vec2<f32>(bitcast<f32>(setups[setup + 58u]), bitcast<f32>(setups[setup + 59u]));
+    }
     var x: i32;
     let projection = setups[setup + 50u];
     if (projection > 1u) {
@@ -122,18 +137,21 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
         // historical 16:9 integer phase. 1u still denotes no relocation.
         let placement = select(bitcast<f32>(xform), 0.0, xform == 1u);
         let target_x = f32(p.x-width) * view.x / (2.0 * f32(width)) - placement;
-        x = i32(floor(target_x / bitcast<f32>(projection) + 0.5 * view.x));
+        x = i32(floor(target_x / bitcast<f32>(projection) + 0.5 * view.x - displacement.x));
     } else {
         let wide = (xform & 1u) != 0u;
         let shift = bitcast<i32>(xform) >> 1u;
         let n = select(p.x, 4 * p.x - width, wide) * i32(view.x) - 8 * shift * width;
         let d = select(2, 6, wide) * width;
         x = select(n, n - d + 1, n < 0) / d;
+        if (shifted) { x = shifted_axis_cell(n, d, displacement.x); }
     }
-    let y = p.y * i32(view.y) / (2 * i32(view.z));
+    let ny = p.y * i32(view.y);
+    let dy = 2 * i32(view.z);
+    var y = ny / dy;
+    if (shifted) { y = shifted_axis_cell(ny, dy, displacement.y); }
     // Reflect the integer source cell after undoing projection/placement.
     // Reflecting the continuous UV would still read the next V row too soon.
-    let sampling = setups[setup + 41u];
     let mirror_u = (sampling & 1024u) != 0u;
     let mirror_v = (sampling & 8192u) != 0u;
     let cell=vec2<i32>(select(x, -x, mirror_u), select(y,-y,mirror_v)) + vec2<i32>(bitcast<i32>(setups[setup + 44u]), bitcast<i32>(setups[setup + 45u]));

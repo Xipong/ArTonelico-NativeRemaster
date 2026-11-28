@@ -993,6 +993,18 @@ struct SceneDepth {
 
 // An exact left-source tape. Only the producer-named shapes may move; the
 // untracked layers retain their original order, shaders, and material leases.
+// Capture only the source quad that *actually* selected the indexed unit
+// cell sampler. The origin and span are unprojected, unlike Vtx positions.
+struct MotionCellQuad {
+    std::array<std::int32_t,2> origin{}, span{};
+};
+struct MotionRunMark {
+    SceneMotionShape id;
+    std::optional<MotionCellQuad> cell_quad;
+};
+inline constexpr unsigned kMotionCellShift=1u<<15; // setup[41], only in isolated replay buffers
+inline constexpr unsigned kMotionCellShiftX=58, kMotionCellShiftY=59; // reserve inactive mip tail
+
 struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     struct Draw {
         Run run;
@@ -1000,6 +1012,7 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
         std::vector<Vtx> vertices;
         std::shared_ptr<DecodedTexture> texture;
         SceneMotionShape mark{};
+        std::optional<MotionCellQuad> cell_quad;
         bool self_source{}, destination{};
     };
     enum class Copy { source, color, depth, both };
@@ -1134,7 +1147,7 @@ struct SceneWork {
     std::vector<Vtx> vertices;
     std::vector<std::uint32_t> setups;
     std::vector<Run> runs;
-    std::unordered_map<std::uint32_t,SceneMotionShape> motion_runs; // exact relocated first vertex
+    std::unordered_map<std::uint32_t,MotionRunMark> motion_runs; // exact relocated first vertex
     std::vector<LOp> ops;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;
@@ -4055,7 +4068,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             if (mark!=b.motion_shapes.end() && mark->primitive==i && mark->part && mark->lifetime &&
                 LV.vertices.size()-vertex_begin==count && run.first_vertex==vertex_begin &&
                 !full_surface && !disjoint_effect && !feedback && !bank_copy && !fringe_added) try {
-                LV.motion_runs.emplace(run.first_vertex,*mark);
+                MotionRunMark motion{*mark,{}};
+                // The indexed helper already proved finite integral source
+                // edges, point sampling, an in-cell span and supported mirror.
+                // Never interpret another owner-cell shader mode as this one.
+                if (indexed_cells && (mark->part>>56)==0x51 && !w[52] && !w[kMotionCellShiftX] && !w[kMotionCellShiftY])
+                    motion.cell_quad=MotionCellQuad{{int(f(r[4])),int(f(r[5]))},{int(f(r[6])),int(f(r[7]))}};
+                LV.motion_runs.emplace(run.first_vertex,std::move(motion));
             } catch (const std::bad_alloc &) { /* canonical geometry is independent */ }
         }
         // The ordinary full-clear search selected `first`, but only here do
@@ -4898,6 +4917,30 @@ WGPUBindGroup render_group_of(Gen &g, WGPUBuffer view_buf, WGPUTextureView sourc
     return grp;
 }
 
+std::array<float,2> motion_cell_corner(const MotionCellQuad &quad,std::size_t vertex,
+        std::array<float,2> origin,unsigned width,float projection) noexcept {
+    constexpr std::array<unsigned,6> axes{0,1,2,1,3,2}; // scene_shape_vertices order
+    const auto edge=axes[vertex];
+    const auto x=origin[0]+((edge&1u) ? float(quad.span[0]) : 0.f);
+    const auto y=origin[1]+((edge&2u) ? float(quad.span[1]) : 0.f);
+    return {scene_project_x(x,width,projection),y};
+}
+
+bool motion_cell_quad_matches(const NativeMotionReplay::Draw &draw,const MotionCellQuad &quad,
+        const NativeMotionReplay &tape) noexcept {
+    const auto &setup=draw.setup;
+    constexpr auto mirror=native_sprite_sampling::kSceneIndexedMirrorU;
+    if (draw.vertices.size()!=6 || draw.run.shapes!=1 || !draw.texture ||
+        (setup[41]&~mirror)!=(4u|64u) || setup[46]!=tape.width || setup[47]!=unsigned(setup[50]!=0) ||
+        setup[50]!=scene_x_projection(tape.projection) || setup[52] || setup[kMotionCellShiftX] || setup[kMotionCellShiftY]) return false;
+    const std::array origin{float(quad.origin[0]),float(quad.origin[1])};
+    for (std::size_t i=0;i<draw.vertices.size();++i) {
+        const auto xy=motion_cell_corner(quad,i,origin,tape.logical_w,tape.projection);
+        if (draw.vertices[i].x!=xy[0] || draw.vertices[i].y!=xy[1]) return false;
+    }
+    return true;
+}
+
 const NativeMotionReplay::Draw *NativeMotionReplay::corresponding(const Draw &left,const char *&refused,
         bool &changed) const noexcept {
     const auto found=moving.find({left.mark.part,left.mark.shape});
@@ -4909,10 +4952,25 @@ const NativeMotionReplay::Draw *NativeMotionReplay::corresponding(const Draw &le
         left.vertices.size()!=right.vertices.size() || left.run.counts!=right.run.counts) {
         refused="state-or-topology"; return nullptr;
     }
+    if (bool(left.cell_quad)!=bool(right.cell_quad)) { refused="changed-cell-sampling-mode"; return nullptr; }
+    if (left.cell_quad) {
+        if (left.cell_quad->span!=right.cell_quad->span) { refused="changed-cell-span"; return nullptr; }
+        // Only translation changes coordinate origin. Reflection is applied
+        // after integer cell selection, so U changes sign only for mirror U.
+        for (unsigned axis=0;axis<2;++axis) {
+            const auto delta=right.cell_quad->origin[axis]-left.cell_quad->origin[axis];
+            const bool mirror_u=!axis && (left.setup[41]&native_sprite_sampling::kSceneIndexedMirrorU);
+            const auto a=std::bit_cast<std::int32_t>(left.setup[44+axis]);
+            const auto b=std::bit_cast<std::int32_t>(right.setup[44+axis]);
+            if (std::int64_t(b)-a!=(mirror_u ? delta : -delta)) { refused="changed-cell-origin-or-phase"; return nullptr; }
+        }
+    }
     for (unsigned j=0;j<kHwSetup;++j) {
         // Frame addresses and the CLUT slot are not shader inputs. Both
         // draws already proved the exact same immutable decoded material.
-        if (j!=1 && j!=5 && j!=22 && left.setup[j]!=right.setup[j]) { refused="effective-setup"; return nullptr; }
+        if (j!=1 && j!=5 && j!=22 && !(left.cell_quad && (j==44 || j==45)) && left.setup[j]!=right.setup[j]) {
+            refused="effective-setup"; return nullptr;
+        }
     }
     bool moved=false;
     for (std::size_t i=0;i<left.vertices.size();++i) {
@@ -4984,12 +5042,23 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
             const auto candidate=right->corresponding(*draw,reason,moved);
             if (moved) end=candidate;
         }
+        std::array<float,2> cell_origin{};
+        if (end && draw->cell_quad) {
+            auto setup=std::span(setups).last(kHwSetup);
+            setup[41]|=kMotionCellShift;
+            for (unsigned axis=0;axis<2;++axis) {
+                const auto from=float(draw->cell_quad->origin[axis]);
+                cell_origin[axis]=std::lerp(from,float(end->cell_quad->origin[axis]),alpha);
+                setup[kMotionCellShiftX+axis]=std::bit_cast<std::uint32_t>(cell_origin[axis]-from);
+            }
+        }
         for (std::size_t j=0;j<draw->vertices.size();++j) {
             auto v=draw->vertices[j];
             v.si=(v.si&0xc0000000u)|si;
             if (end) {
-                v.x=std::lerp(v.x,end->vertices[j].x,alpha);
-                v.y=std::lerp(v.y,end->vertices[j].y,alpha);
+                const auto xy=draw->cell_quad ? motion_cell_corner(*draw->cell_quad,j,cell_origin,logical_w,projection) :
+                    std::array{std::lerp(v.x,end->vertices[j].x,alpha),std::lerp(v.y,end->vertices[j].y,alpha)};
+                v.x=xy[0];v.y=xy[1];
             }
             vertices.push_back(v);
         }
@@ -6342,7 +6411,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     const auto start=std::exchange(slot,slot+draw.run_count);
                     if (LV.motion_audit && draw.motion_marked) for (auto j=start;j<slot;++j) {
                         if (const auto mark=LV.motion_runs.find(items[j].run->first_vertex);mark!=LV.motion_runs.end()) {
-                            const auto part=mark->second.part;
+                            const auto part=mark->second.id.part;
                             auto &seen=g.motion_seen[part>>56==0x51 ? 0 : part>>32==0x41435452 ? 1 : 2];
                             if (seen!=UINT32_MAX) ++seen;
                         }
@@ -6383,12 +6452,15 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                             replay.self_source=draw.src!=nullptr;
                             replay.destination=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
                             if (const auto mark=LV.motion_runs.find(run.first_vertex);mark!=LV.motion_runs.end()) {
-                                if (setup[41]&64u) { // retain draw, not an unproved owner-cell chart interpolation
+                                const auto &candidate=mark->second;
+                                if (candidate.cell_quad && motion_cell_quad_matches(replay,*candidate.cell_quad,t))
+                                    replay.cell_quad=candidate.cell_quad;
+                                if ((setup[41]&64u) && !replay.cell_quad) {
                                     if (g.motion_held_cells!=UINT32_MAX) ++g.motion_held_cells;
-                                } else if (!t.moving.emplace(NativeMotionReplay::PartKey{mark->second.part,mark->second.shape},t.actions.size()).second) {
+                                } else if (!t.moving.emplace(NativeMotionReplay::PartKey{candidate.id.part,candidate.id.shape},t.actions.size()).second) {
                                     g.motion_refusal="duplicate-source-part";
                                     g.motion.reset(); break;
-                                } else replay.mark=mark->second;
+                                } else replay.mark=candidate.id;
                             }
                             t.bytes+=extra;
                             if (texture) t.texture_keys.insert(texture);
