@@ -18,6 +18,7 @@
 #include "sprite_texture_bounds.hpp"
 
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "../gs.hpp"
@@ -2334,13 +2335,21 @@ Pg scene_pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, const Rect
     return p;
 }
 
-bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, bool rgba8) {
-    constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
-    if (rgba8 || (r[1] & 3u) != 1 || (s[0] & (texture | fixed_uv | bilinear)) != (texture | fixed_uv)) return false;
-    switch (s[14]) {
+constexpr bool scene_indexed_psm(std::uint32_t psm) noexcept {
+    switch (psm) {
     case 0x13: case 0x14: case 0x1B: case 0x24: case 0x2C: return true;
     default: return false;
     }
+}
+
+bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, bool rgba8) {
+    constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
+    return !rgba8 && (r[1]&3u)==1 && (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && scene_indexed_psm(s[14]);
+}
+
+bool motion_affine_indexed(const std::uint32_t *s) noexcept {
+    constexpr unsigned texture=2u, fixed_uv=16u, bilinear=16384u;
+    return !s[41] && !s[52] && (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv|bilinear) && scene_indexed_psm(s[14]);
 }
 
 unsigned scene_static_sprite_scale(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
@@ -2887,7 +2896,12 @@ static void prepare_scene_pipelines(bool parallel) {
     enum class Source { Stock, Rgba8, SnapshotRgba8, LocalizedTitleRgba8 };
     enum class Depth : std::uint32_t { Always = 1, GreaterEqual = 2 };
     enum class WriteZ { Masked, Always, AlphaFailDepthOnly };
-    struct Material { Blend blend; Source source; Depth depth; WriteZ write = WriteZ::Masked; };
+    enum class DepthPlane { Flat, Sloped };
+    struct Material {
+        Blend blend; Source source; Depth depth;
+        WriteZ write = WriteZ::Masked;
+        DepthPlane plane = DepthPlane::Flat;
+    };
     static constexpr Material profile[] = {
         {Blend::SourceOver, Source::Stock, Depth::Always},
         {Blend::SourceOver, Source::Rgba8, Depth::Always},
@@ -2899,6 +2913,9 @@ static void prepare_scene_pipelines(bool parallel) {
         {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly},
         {Blend::ReverseFix, Source::Stock, Depth::GreaterEqual}, // FIX subtractive material; live DX12 cold miss
         {Blend::AddSource, Source::LocalizedTitleRgba8, Depth::Always}, // first localized title sprite
+        // First sloped CT24 draws at the campaign transitions (DX12).
+        {Blend::SourceOver, Source::Stock, Depth::Always, WriteZ::Masked, DepthPlane::Sloped},
+        {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly, DepthPlane::Sloped},
     };
     struct Job { Look look; bool depth_only, alpha_only; std::uint32_t key; };
     constexpr std::size_t profile_capacity=std::size(profile)*3+32;
@@ -2927,6 +2944,7 @@ static void prepare_scene_pipelines(bool parallel) {
         auto look = classify(setup, true);
         if (!look.ok || look.skip) continue;
         look.scene_rgba8 = m.source != Source::Stock;
+        look.sloped_depth = m.plane == DepthPlane::Sloped;
         if (m.source == Source::SnapshotRgba8) use_gs_source_over(look);
         add(look, false);
         if (look.two_pass) add(look, true);
@@ -3028,6 +3046,8 @@ static bool init_scene(Context &ctx) {
     return SC.on = true;
 }
 
+namespace { bool field_capture_enabled(); }
+
 bool scene_init(Context &ctx) {
     if (!init_scene(ctx)) return false;
     // A DXC compiler belongs to its creation thread. Same-device batch
@@ -3035,6 +3055,19 @@ bool scene_init(Context &ctx) {
     const bool parallel = ctx.parallel_material_startup && std::thread::hardware_concurrency() >= 4 &&
         os::env("AT1_SERIAL_MATERIAL_STARTUP") != "1";
     prepare_scene_pipelines(parallel);
+    if (field_capture_enabled()) {
+        // Source 7414 first uses this ordinary field route. Prepare its
+        // fixed capture and direct-resolve variants on the device owner;
+        // there is no draw, upload, submission or presentation to warm.
+        const auto start=std::chrono::steady_clock::now();
+        const bool capture=field_pipelines_ok();
+        const bool direct=capture && field_direct_ok();
+        // Optional preparation must not swallow the normal live attempt.
+        if (!capture) g_gpu.field_pipeline_attempted=false;
+        if (!direct) g_gpu.field_direct_attempted=false;
+        std::fprintf(stderr,"[hw-field-startup] capture=%u direct=%u ms=%.3f\n",unsigned(capture),unsigned(direct),
+            std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+    }
     return true;
 }
 
@@ -4198,6 +4231,22 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         } else {
             w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
         }
+        const SceneMotionShape *motion_mark=nullptr;
+        std::optional<MotionCellQuad> motion_quad;
+        if (LV.motion_capture && !b.motion_shapes.empty()) {
+            const auto mark=std::ranges::lower_bound(b.motion_shapes,i,{},&SceneMotionShape::primitive);
+            if (mark!=b.motion_shapes.end() && mark->primitive==i && mark->part && mark->lifetime) {
+                motion_mark=&*mark;
+                const bool actor=motion_actor_part(mark->part);
+                const bool ordinary_actor=actor && (r[1]&255u)==1u && !l.scene_rgba8 && motion_affine_indexed(w);
+                // Owner-bound corners, before primitive expansion. Inherited
+                // TEX1 can select an affine bilinear sprite instead of the
+                // Qmap screen-cell/point atlas chart. Do not alter its sampler.
+                if (((indexed_cells && ((mark->part>>56)==0x51 || actor)) || (actor && w[41]==4u) || ordinary_actor) &&
+                    !w[52] && !w[kMotionCellShiftX] && !w[kMotionCellShiftY])
+                    motion_quad=MotionCellQuad{{f(r[4]),f(r[5])},{f(r[6]),f(r[7])}};
+            }
+        }
         if (fringe_added || LV.runs.size() == pending || !(LV.runs.back().look == l) ||
             (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
             LV.runs.back().native_effect != native_effect || std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
@@ -4324,23 +4373,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             run.vertices += count;
             ++run.shapes;
         }
-        if (LV.motion_capture && !b.motion_shapes.empty()) {
-            const auto mark=std::ranges::lower_bound(b.motion_shapes,i,{},&SceneMotionShape::primitive);
-            if (mark!=b.motion_shapes.end() && mark->primitive==i && mark->part && mark->lifetime)
-                pending_motion_owner=true; // a held owner cannot be baked into a fresh seed
-            if (mark!=b.motion_shapes.end() && mark->primitive==i && mark->part && mark->lifetime &&
-                LV.vertices.size()-vertex_begin==count && run.first_vertex==vertex_begin &&
+        if (motion_mark) {
+            pending_motion_owner=true; // a held owner cannot be baked into a fresh seed
+            if (LV.vertices.size()-vertex_begin==count && run.first_vertex==vertex_begin &&
                 !full_surface && !disjoint_effect && !feedback && !bank_copy && !fringe_added) try {
-                MotionRunMark motion{*mark,{}};
-                // Qmap unit cells use a screen-origin sampler; ordinary
-                // actors can also use the fixed-UV indexed atlas sampler.
-                // Capture the actual primitive origin in either case, never
-                // infer it from the atlas or from a projected bounding box.
-                const bool actor=motion_actor_part(mark->part);
-                if (((indexed_cells && ((mark->part>>56)==0x51 || actor)) || (actor && w[41]==4u)) &&
-                    !w[52] && !w[kMotionCellShiftX] && !w[kMotionCellShiftY])
-                    motion.cell_quad=MotionCellQuad{{f(r[4]),f(r[5])},{f(r[6]),f(r[7])}};
-                LV.motion_runs.emplace(run.first_vertex,std::move(motion));
+                LV.motion_runs.emplace(run.first_vertex,MotionRunMark{*motion_mark,motion_quad});
             } catch (const std::bad_alloc &) { /* canonical geometry is independent */ }
         }
         // The ordinary full-clear search selected `first`, but only here do
@@ -5228,7 +5265,7 @@ bool motion_cell_quad_matches(const NativeMotionReplay::Draw &draw,const MotionC
     constexpr auto mirror=native_sprite_sampling::kSceneIndexedMirrorU;
     const bool screen_cell=(setup[41]&~mirror)==(4u|64u);
     if (draw.vertices.size()!=6 || draw.run.shapes!=1 || !draw.texture ||
-        (!screen_cell && setup[41]!=4u) ||
+        (!screen_cell && setup[41]!=4u && !motion_affine_indexed(setup.data())) ||
         (screen_cell && (setup[46]!=tape.width || setup[47]!=unsigned(setup[50]!=0))) ||
         setup[50]!=scene_x_projection(tape.projection) || setup[52] || setup[kMotionCellShiftX] || setup[kMotionCellShiftY] ||
         !std::ranges::all_of(quad.span,[](float s) { return std::isfinite(s) && s>0; })) return false;
@@ -5309,6 +5346,7 @@ bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept {
     const char *example="none";
     const char *actor_held="none";
     const bool traced=trace || (right && right->trace);
+    const bool actor_audit=traced && ps2::motion_ingress::range().includes(picture);
     const auto result=[&](const char *reason,bool accepted=false) {
         if (traced)
             std::fprintf(stderr,"[motion-pair] left=%llu right=%llu result=%s left_parts=%zu right_parts=%zu matched=%u changed=%u held_example=%s actor_matched=%u actor_moved=%u actor_held_example=%s\n",
@@ -5327,6 +5365,20 @@ bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept {
         if (traced && motion_actor_part(draw.mark.part)) {
             if (match) { ++actor_matched; actor_moved+=moved; }
             else actor_held=example;
+            if (actor_audit) {
+                const auto j=right->moving.find({draw.mark.part,draw.mark.shape});
+                const auto *end=j==right->moving.end() ? nullptr : &std::get<Draw>(right->actions[j->second]);
+                // Projection and shader mode at the actual retained draw,
+                // scoped to the existing bounded ingress window.
+                std::fprintf(stderr,"[motion-actor-pair] left=%llu right=%llu part=%03llx result=%s indexed=%02x/%02x mode=%x/%x linear=%u/%u quad=%u/%u distinct_lease=%u origin=%g,%g/%g,%g\n",
+                    static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right->picture),
+                    static_cast<unsigned long long>(draw.mark.part&0xfffu),match ? moved ? "moving" : "stationary" : example,
+                    draw.setup[14],end ? end->setup[14] : 0,draw.setup[41],end ? end->setup[41] : 0,
+                    (draw.setup[0]>>14)&1u,end ? (end->setup[0]>>14)&1u : 0,
+                    unsigned(bool(draw.cell_quad)),unsigned(end && end->cell_quad),unsigned(end && draw.texture!=end->texture),
+                    draw.cell_quad ? draw.cell_quad->origin[0] : 0.,draw.cell_quad ? draw.cell_quad->origin[1] : 0.,
+                    end && end->cell_quad ? end->cell_quad->origin[0] : 0.,end && end->cell_quad ? end->cell_quad->origin[1] : 0.);
+            }
         }
     }
     return result(changed ? "moving" : matched ? "stationary" : "no-matching-part",changed!=0);

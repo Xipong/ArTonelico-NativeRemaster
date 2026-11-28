@@ -52,17 +52,21 @@ def main():
     env.pop('AT1_MODEL_MOTION_SHADOW', None)
     if args.authored_suffix:
         env['AT1_MODEL_MOTION_SHADOW'] = '1'
-    cases = ['complete-motion', 'owner-cell-motion', 'actor-cel-motion']
+    cases = ['complete-motion', 'owner-cell-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
     if not args.complete_motion_only:
         cases += ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
     if args.authored_suffix:
         cases.append('authored-suffix')
     failures = []
     for case in cases:
-        run = subprocess.run([binary, case], env=env, capture_output=True, text=True, timeout=120)
+        settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
+        run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr:
             failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
         else:
+            if settings:
+                assert ('left=52601 right=52602 part=000 result=moving indexed=13/13 mode=0/0 '
+                        'linear=1/1 quad=1/1 distinct_lease=1') in run.stderr, run.stderr
             print(run.stdout, end='', flush=True)
     if failures:
         raise RuntimeError('\n'.join(failures))
