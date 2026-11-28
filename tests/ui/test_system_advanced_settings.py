@@ -118,26 +118,26 @@ int main(int argc,char**argv){
  assert(page::row_commands(true)[1]==page::Command::interpolation_hz);
  const auto persisted = read_player(g_settings.path);
  const int cap = g_settings.current.fps;
- for (int rate : {120,144,165,200,240,480,0}) {
+ for (int rate : {120,144,165,200,240,360,0}) {
      assert(run(page::Command::interpolation_hz));
      assert(g_settings.draft.interpolation_hz==rate && g_settings.draft.fps==cap && calls==4);
  }
- assert(run(page::Command::interpolation_hz,-1) && g_settings.draft.interpolation_hz==480);
+ assert(run(page::Command::interpolation_hz,-1) && g_settings.draft.interpolation_hz==360);
  assert(run(page::Command::cancel) && calls==4 && read_player(g_settings.path)==persisted);
  assert(run(page::Command::begin)&&run(page::Command::display)&&run(page::Command::advanced));
  assert(run(page::Command::interpolation_hz,-1));
- assert(run(page::Command::apply)&&g_settings.preview&&live.interpolation_hz==480&&live.fps==cap);
+ assert(run(page::Command::apply)&&g_settings.preview&&live.interpolation_hz==360&&live.fps==cap);
  assert(read_player(g_settings.path)==persisted&&!run(page::Command::interpolation_hz));
  assert(g_settings.tick(101,false,setter) && live.interpolation_hz==0 && live.fps==cap);
  assert(read_player(g_settings.path)==persisted);
  assert(run(page::Command::interpolation_hz,-1));
- assert(run(page::Command::apply)&&run(page::Command::apply)&&g_settings.current.interpolation_hz==480);
- auto expected = persisted; expected["interpolation_hz"]="480";
+ assert(run(page::Command::apply)&&run(page::Command::apply)&&g_settings.current.interpolation_hz==360);
+ auto expected = persisted; expected["interpolation_hz"]="360";
  assert(read_player(g_settings.path)==expected);
  assert(run(page::Command::interpolation_hz) && run(page::Command::apply));
  assert(live.interpolation_hz==0 && live.fps==cap);
- assert(run(page::Command::cancel) && live.interpolation_hz==480 && read_player(g_settings.path)==expected);
- for(auto invalid : {"", "060", "0240", "60", "241", "481", "-120", "+120", "120 Hz", "120.0"}) {
+ assert(run(page::Command::cancel) && live.interpolation_hz==360 && read_player(g_settings.path)==expected);
+ for(auto invalid : {"", "060", "0240", "60", "241", "361", "480", "-120", "+120", "120 Hz", "120.0"}) {
      bool refused = false;
      try { (void)parse(std::string("[launcher]\ninterpolation_hz=")+invalid+"\n"); }
      catch(const std::runtime_error&) { refused = true; }

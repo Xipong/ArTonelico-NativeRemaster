@@ -603,7 +603,7 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
     constexpr std::uint64_t left_frame=1001, right_frame=1002;
     const auto origin=time(10s), first=origin+3ms;
     const auto grid=hp::motion_grid(hz);
-    const auto scheduled_interval = hz==480 ? 16'666'667ns : 16'700us;
+    const auto scheduled_interval = hz==360 ? 16'666'667ns : 16'700us;
     const auto last=first+(scheduled_rate ? scheduled_interval : grid*4);
     constexpr std::int64_t ee_a=923'814'650, ee_span=16'000'000;
     const unsigned right_epoch=scenario=="epoch-cut" ? 8 : 7;
@@ -645,7 +645,7 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
     } else if (scheduled_rate) {
         // Exercise the real window owner, lead, GPU receipt and surface admission.
         const auto shown=fake::presents;
-        const unsigned count=hz==480 ? 7 : 1;
+        const unsigned count=hz==360 ? 5 : 1;
         for (unsigned i=1;i<=count;++i) {
             const auto offset=hp::motion_grid(hz,i);
             const auto due=first+offset;

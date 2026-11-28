@@ -35,8 +35,8 @@ using Settings = std::map<std::string, std::string>;
 // valid; 0 removes only the presentation cap, never the game/audio limiter.
 inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox","immediate","relaxed"};
 inline const std::vector<int> audio_buffers{256,512,1024,2048};
-inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 480, 0};
-inline const std::vector<int> interpolation_rates{0,120,144,165,200,240,480};
+inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 360, 0};
+inline const std::vector<int> interpolation_rates{0,120,144,165,200,240,360};
 inline constexpr int default_render_percent=100;
 inline const std::vector<int> render_percentages{50,75,100,125,150,200};
 template<class Char> inline int parse_render_percent(std::basic_string_view<Char> text) {
@@ -49,7 +49,7 @@ inline void require(bool ok, const std::string &why) { if (!ok) throw std::runti
 inline bool valid_interpolation_hz(int value) {
     return std::find(interpolation_rates.begin(),interpolation_rates.end(),value)!=interpolation_rates.end();
 }
-inline constexpr auto interpolation_hz_error = "interpolation_hz must be 0, 120, 144, 165, 200, 240, or 480";
+inline constexpr auto interpolation_hz_error = "interpolation_hz must be 0, 120, 144, 165, 200, 240, or 360";
 inline int parse_interpolation_hz(std::string_view text) {
     require(!text.empty() && text.size()<=3 && (text.size()==1 || text.front()!='0'),interpolation_hz_error);
     int value=0;

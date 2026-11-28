@@ -38,9 +38,13 @@ unsigned subtitle_record=97;
 bool subtitle_batch{};
 constexpr std::array<unsigned,4> subtitle_edges{28,29,106,107};
 std::vector<std::uint8_t> original_rgb;
-std::uint64_t scratch_tex0() { return tbp|(1ull<<14)|(6ull<<26)|(std::uint64_t(shape.scale==2?8:9)<<30)|(1ull<<34); }
+bool opening_clut() { return trial==opening || trial==opening_wrong_name; }
+std::uint64_t scratch_tex0() {
+    return tbp|(1ull<<14)|(6ull<<26)|(std::uint64_t(shape.scale==2?8:9)<<30)|(1ull<<34)
+        |(std::uint64_t(opening_clut())<<61);
+}
 std::shared_ptr<const at1::hd::Image> first_image;
-unsigned sent, submitted, uploads, strips, kicks, texflushes, cleanup, whole_draws, overlays, presents, syncs, commits;
+unsigned sent, submitted, uploads, strips, kicks, texflushes, cluts, cleanup, whole_draws, overlays, presents, syncs, commits;
 
 void dispatch(queue::Header h, const std::uint8_t *data) {
     if (stage_fmv_gif(h,data)) return;
@@ -232,6 +236,7 @@ bool pull_native_capture_page(std::uint8_t *,unsigned,unsigned){ std::abort(); }
 void draw(const State &s,const Vertex *v,int count) {
     if(s.prim==6) {assert((trial==path1 || trial==path2) && kicks==39); ++overlays; return;}
     const auto i=kicks++;
+    assert(cluts==(opening_clut() ? i+1 : 0));
     const auto tex0=scratch_tex0();
     assert(count==2 && s.prim==0x156 && s.ctx[0].tex0==(i==39 && trial==texture ? tex0^(1ull<<34) : tex0) && uploads==i+1);
     assert(v[0].x==ox+i*shape.strip_dx() && v[1].x==v[0].x+shape.strip_dx());
@@ -245,7 +250,7 @@ void draw(const State &s,const Vertex *v,int count) {
 bool can_draw_fmv(){return trial!=backend || sent<40;}
 void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1::hd::Image> image) {
     ++whole_draws;
-    assert(texflushes==1 && uploads==1 && !strips && !kicks);
+    assert(texflushes==1 && uploads==1 && cluts==unsigned(opening_clut()) && !strips && !kicks);
     const auto w=shape.decoded_width(), h=shape.decoded_height();
     assert(whole.ctx[0].alpha==0x44 && (whole.ctx[0].tex0>>26&15u)==(shape.scale==2?9:10));
     assert(v[1].x==ox+width*16 && v[1].u==w*16+shape.phase());
@@ -313,7 +318,11 @@ void texflush(){assert(uploads==texflushes+1); ++texflushes;}
 void flush(){}
 void wait_idle(){}
 void local_copy(const State &){std::abort();}
-void load_clut(std::uint64_t,std::uint64_t){std::abort();}
+void load_clut(std::uint64_t tex0,std::uint64_t) {
+    assert(opening_clut() && tex0==scratch_tex0() && g_state.count==0);
+    assert(texflushes==uploads && uploads==cluts+1);
+    ++cluts;
+}
 void download(std::uint8_t*,unsigned,unsigned){std::abort();}
 bool download_async(std::uint8_t*,unsigned,unsigned,unsigned){std::abort();}
 void reset_title(){std::abort();}
@@ -397,7 +406,7 @@ int main(int argc,char **argv) {
         st32(ready_addr+12,w); st32(ready_addr+16,h); st16(0x00ae0000-5642,h);
         st32(gp-28688,w); // original descriptor reservation uses validated decoder width
         st32(object+412,shape.scale_bits()); st32(object+416,shape.scale_bits());
-        sent=submitted=uploads=strips=kicks=texflushes=cleanup=whole_draws=overlays=presents=syncs=commits=0;
+        sent=submitted=uploads=strips=kicks=texflushes=cluts=cleanup=whole_draws=overlays=presents=syncs=commits=0;
         if (trial==new_content) st32(decoded+image_bytes-4,0x81000027u);
         st32(builder,bank0); st32(builder+4,bank0); st32(builder+48,0); st32(builder+64,0);
         st32(source::current_record,vm ? 35u : record); // decoy blocking player selector
@@ -419,7 +428,7 @@ int main(int argc,char **argv) {
         gif::render_reset();
         g_state=State{};
         ad({{1,0x1a},{(std::uint64_t(oy)<<32)|ox,0x18},{(447ull<<48)|(639ull<<16),0x40},
-            {(10ull<<16),0x4c},{trial==depth ? 0ull : (1ull<<32),0x4e},
+            {(10ull<<16)|(std::uint64_t(opening_clut())<<24),0x4c},{trial==depth ? 0ull : (1ull<<32),0x4e},
             {0x44,0x42},{0x30000,0x47},{5,8},{1,0x46},{trial==roll_linear?0x60u:0u,0x14},
             {predecessor_q,0x01},{predecessor_st,0x02},{predecessor_fog,0x0a}});
         Cpu c{}; c.budget=300000; set32(c.r[28],gp);
@@ -443,6 +452,7 @@ int main(int argc,char **argv) {
         const unsigned expected=shape.strips()-unsigned(trial==missing);
         assert(uploads==shape.strips() && texflushes==expected-unsigned(trial==late_ad) && kicks==(accepted ? 0 : expected));
         assert(commits==unsigned(accepted) && whole_draws==unsigned(accepted) && strips==(accepted?0:expected));
+        assert(cluts==(opening_clut() ? expected : 0));
         if (valid) {
             // Shared end-state contract for default and original playback,
             // including values inherited by a following primitive or save.

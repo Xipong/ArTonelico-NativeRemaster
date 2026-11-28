@@ -922,8 +922,8 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         assert(live.can_record(next));
 
         constexpr unsigned final_ordinal=at1::scene_motion::max_interior_slots;
-        constexpr auto offset_480=14'583'334; // seventh intermediate on the 480 Hz grid
-        const auto due=t0+offset_480;
+        constexpr auto offset_360=13'888'889; // fifth intermediate on the 360 Hz grid
+        const auto due=t0+offset_360;
         gpu::MotionSlot fast{&live.right(),done,1,t0,due,due,b.deadline_ns,true,final_ordinal};
         live.warm_banks(1u<<(final_ordinal-1),done,make_group);
         assert(groups==4 && live.can_record(fast));
@@ -934,14 +934,14 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         fast.completed=drawing;
         const auto output=live.claim(fast);
         const auto sample=live.claimed_sample(fast);
-        assert(output && sample && sample->offset_ns==offset_480 && sample->span_ns==span);
+        assert(output && sample && sample->offset_ns==offset_360 && sample->span_ns==span);
         const auto rendered=readback(device,queue,ca,[&](WGPUCommandEncoder encoder) {
             auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture=output->color(); to.texture=ca.image;
             const WGPUExtent3D extent{width,height,1};
             wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
         });
-        assert(rendered[30*width+71]==blue && rendered[30*width+72]==red && rendered[30*width+52]==green);
+        assert(rendered[30*width+68]==blue && rendered[30*width+69]==red && rendered[30*width+52]==green);
         wgpuBindGroupLayoutRelease(bindings);
     }
 #if defined(AT1_MOTION_TEST_WRAP_NEW)

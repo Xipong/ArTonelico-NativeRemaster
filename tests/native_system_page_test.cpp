@@ -220,7 +220,7 @@ void service() {
             check(japanese && japanese_pages==2 && request.step==-1,"unexpected interpolation-ui command");
             settings.draft.interpolation_hz = host_settings::cycle(settings.draft.interpolation_hz, request.step,
                                                                    at1_player_settings::interpolation_rates);
-            check(settings.draft.interpolation_hz==480,"interpolation setting did not wrap from Off to 480 Hz");
+            check(settings.draft.interpolation_hz==360,"interpolation setting did not wrap from Off to 360 Hz");
             ++interpolation_commands;
             break;
         case menu::Command::apply:

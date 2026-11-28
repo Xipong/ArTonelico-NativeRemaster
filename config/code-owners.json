@@ -53,7 +53,7 @@
     {
       "id": "motion",
       "label": "Интерполяция движения, камера, постоянная сцена и частота вывода",
-      "aliases": ["camera", "interpolation", "motion", "world scene", "persistent scene", "240 hz", "240 гц", "480 hz", "480 гц", "animation cadence", "камера", "интерполяция", "движение", "плавность", "мировая сцена", "постоянная сцена"],
+      "aliases": ["camera", "interpolation", "motion", "world scene", "persistent scene", "240 hz", "240 гц", "360 hz", "360 гц", "animation cadence", "камера", "интерполяция", "движение", "плавность", "мировая сцена", "постоянная сцена"],
       "owners": [{"path": "upstream/runtime/engine/motion_presenter.cpp", "symbols": ["MotionPresenter::try_record"]}, {"path": "upstream/runtime/engine/scene_motion.cpp", "symbols": ["Pair::evaluate"]}, {"path": "upstream/runtime/engine/include/at1/motion_presenter.hpp", "symbols": ["MotionScene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp", "symbols": ["SceneMotionOutput"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["OrderedSceneFrame", "seal_motion", "OrderedSceneFrame::record_to"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["present_motion"]}, {"path": "upstream/runtime/host/presentation.hpp", "symbols": ["SourceEdge", "motion_window", "SourceTurn"]}],
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp", "symbols": ["post_present"]}, {"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["field_camera::world_matrix", "field_camera::publish"]}, {"path": "upstream/runtime/runtime/include/at1_scene_camera.hpp"}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp", "symbols": ["service_gpu_presentation"]}],

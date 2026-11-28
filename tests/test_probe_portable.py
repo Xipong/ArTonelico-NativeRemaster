@@ -451,8 +451,8 @@ def test_public_probe_uses_configured_language_and_checks_explicit_override(
 
 
 def test_presentation_settings_keep_request_grid_and_desktop_separate():
-    settings = '[present-settings] requested_cap=480 requested_motion_hz=480 motion_grid_hz=480 desktop_mode_hz=240'
+    settings = '[present-settings] requested_cap=360 requested_motion_hz=360 motion_grid_hz=360 desktop_mode_hz=240'
     assert module.presentation_settings('other log lines\r\n' + settings + '\r\n') == {
-        'requested_cap': 480, 'requested_motion_hz': 480, 'motion_grid_hz': 480, 'desktop_mode_hz': 240}
-    assert module.presentation_settings(settings.replace('motion_grid_hz=480', 'motion_grid_hz=60'))['motion_grid_hz'] == 60
+        'requested_cap': 360, 'requested_motion_hz': 360, 'motion_grid_hz': 360, 'desktop_mode_hz': 240}
+    assert module.presentation_settings(settings.replace('motion_grid_hz=360', 'motion_grid_hz=60'))['motion_grid_hz'] == 60
     assert module.presentation_settings(settings.replace('desktop_mode_hz=240', '')) == {}

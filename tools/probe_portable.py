@@ -234,7 +234,7 @@ def retain_motion_witness(data: Path, out: Path, interval: tuple[int, int]) -> d
             any(type(value.get(k)) is not int for k in fields)):
         raise ValueError('invalid motion witness receipt')
     left, right, slot, n, d, w, h = (value[k] for k in fields)
-    if (not interval[0] <= left < right <= interval[1] or right-left != 1 or not 1 <= slot <= 7 or
+    if (not interval[0] <= left < right <= interval[1] or right-left != 1 or not 1 <= slot <= 5 or
             not 0 < n < d or not 1 <= w <= 8192 or not 1 <= h <= 8192 or ((4*w+255)&~255)*h > 32<<20):
         raise ValueError('motion witness tokens, fraction, slot or texture extent refused')
     header = f'P6\n# native-wgpu-scene-before-window-hud\n{w} {h}\n255\n'.encode('ascii')
@@ -336,7 +336,7 @@ def parse_args():
     p.add_argument('--no-hd', action='store_true', help='exercise launcher HD disable override against configured INI')
     p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
-    p.add_argument('--interpolation-hz', type=int, choices=(0,120,144,165,200,240,480),
+    p.add_argument('--interpolation-hz', type=int, choices=(0,120,144,165,200,240,360),
                    help='one-run source-motion rate; 0 explicitly disables interpolation')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
     p.add_argument('--gpu-backend', choices=('vulkan','dx12'), help='request an exact native backend for this run')

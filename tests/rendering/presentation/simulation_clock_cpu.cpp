@@ -83,24 +83,24 @@ static void verify_causal_motion_clock() {
     assert(cap.effective_motion_rate(165)==165);
     cap.configure(240);
     assert(cap.effective_motion_rate(240)==240);
-    assert(cap.effective_motion_rate(480)==240);
-    cap.configure(480);
-    assert(cap.effective_motion_rate(480)==480 && cap.effective_motion_rate(240)==240);
+    assert(cap.effective_motion_rate(360)==240);
+    cap.configure(360);
+    assert(cap.effective_motion_rate(360)==360 && cap.effective_motion_rate(240)==240);
     assert(cap.begin(first));
     const auto at_60_hz=first+16'666'667ns;
-    for (unsigned ordinal=1; ordinal<=7; ++ordinal) {
-        const auto due=first+hp::motion_grid(480,ordinal);
-        const auto window=hp::motion_window(480,first,at_60_hz,first,due,ordinal-1);
+    for (unsigned ordinal=1; ordinal<=5; ++ordinal) {
+        const auto due=first+hp::motion_grid(360,ordinal);
+        const auto window=hp::motion_window(360,first,at_60_hz,first,due,ordinal-1);
         assert(window.ordinal==ordinal && window.deadline==due && window.expires<=at_60_hz);
-        assert(cap.deadline()==first+nanoseconds(ordinal*1'000'000'000ll/480));
+        assert(cap.deadline()==first+nanoseconds(ordinal*1'000'000'000ll/360));
         assert(cap.spare_before(due+100ns,at_60_hz));
         assert(cap.begin(due+100ns)); // small poll jitter retains phase
     }
     assert(cap.deadline()==first+16'666'666ns && cap.begin(at_60_hz));
-    assert(!hp::motion_window(480,first,at_60_hz,first,at_60_hz-1ns,7).ordinal);
-    assert(hp::motion_window(480,first,at_60_hz,first,first+13ms).ordinal==6);
-    assert(hp::motion_window(360,first,at_60_hz,first,first+13ms).ordinal==4);
-    assert(hp::motion_window(480,first,at_60_hz,first+8ms,first+8ms).ordinal==4);
+    assert(!hp::motion_window(360,first,at_60_hz,first,at_60_hz-1ns,5).ordinal);
+    assert(hp::motion_window(360,first,at_60_hz,first,first+15ms).ordinal==5);
+    assert(hp::motion_window(300,first,at_60_hz,first,first+13ms).ordinal==3);
+    assert(hp::motion_window(360,first,at_60_hz,first+8ms,first+8ms).ordinal==3);
     const auto production_a=first, production_b=first+16'500us;
     const auto receipt=production_b+17ms, source_b=receipt+13ms;
     const auto spare=hp::pair_midpoint(240,16'666'667ns,production_a,production_b,

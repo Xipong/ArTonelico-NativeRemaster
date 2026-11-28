@@ -46,7 +46,7 @@ struct SourceTime {
     bool operator==(const SourceTime &) const = default;
 };
 
-inline constexpr int max_rate_hz = 480;
+inline constexpr int max_rate_hz = 360;
 inline constexpr unsigned max_interior_slots = max_rate_hz / 60 - 1;
 inline constexpr bool supported_rate(int hz) noexcept {
     return hz == 0 || hz == 120 || hz == 144 || hz == 165 || hz == 200 || hz == 240 || hz == max_rate_hz;

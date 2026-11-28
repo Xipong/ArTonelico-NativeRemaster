@@ -13,7 +13,7 @@ const hp::Clock::time_point zero{};
 
 void rates_and_clock_independence() {
     const auto &rates = settings::presentation_rates;
-    for (int requested : {60, 120, 165, 200, 240, 480})
+    for (int requested : {60, 120, 165, 200, 240, 360})
         assert(std::count(rates.begin(), rates.end(), requested) == 1);
     assert(host_settings::cycle(165, 1, rates) == 200);
     assert(host_settings::cycle(240, -1, rates) == 200);
@@ -202,7 +202,7 @@ void scheduled_ownership_and_deadlines() {
     picture.completed(true, ack);
     assert(picture.available() && acks.size() == 3);
 
-    for (int rate : {60, 120, 165, 200, 240, 480}) {
+    for (int rate : {60, 120, 165, 200, 240, 360}) {
         hp::Boundary scheduler;
         scheduler.configure(rate);
         assert(scheduler.wait_timeout_ms(4, zero) == 0);

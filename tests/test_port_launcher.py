@@ -283,7 +283,7 @@ class LauncherTests(unittest.TestCase):
         original = b'[launcher]\ninterpolation_hz=240\nfps_limit=60\n'
         ini.write_bytes(original)
         args = ('--dry-run', '--frames', '10', '--user-data', builder.winpath(data))
-        for rate in (0, 144, 480):
+        for rate in (0, 144, 360):
             r, plan = self.call(*args, '--interpolation-hz', str(rate))
             self.assertEqual(r.returncode, 0, plan)
             self.assertFalse(plan['launched'])
