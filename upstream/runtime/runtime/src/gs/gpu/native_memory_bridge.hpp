@@ -767,6 +767,81 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         collect_sources(result,reads,high_lane);
         return result;
     }
+    static bool bounds_copy_plane(const Layout &l,unsigned bp,const unsigned *copy,unsigned scale) {
+        return bp==copy[0] && l.fbw==copy[1] && l.scale==scale && l.fbw &&
+               l.logical_w<=l.fbw*64 &&
+               copy[3]+copy[5]<=std::min(l.logical_w,2048u) &&
+               copy[4]+copy[6]<=std::min(l.logical_h,2048u) &&
+               bp/32+(l.logical_h-1)/32*l.fbw+(l.logical_w-1)/64+unsigned(bp%32!=0)<512;
+    }
+private:
+    const Surface *exact_copy_source(const unsigned *read,unsigned scale,const std::bitset<512> &pages) const {
+        const auto psm=read[2];
+        const bool depth=psm==0x31u;
+        if((psm!=0 && psm!=1 && !depth) || !read[5] || !read[6]) return nullptr;
+        const Surface *source=nullptr;
+        for(const auto &[key,s]:surfaces_) {
+            const bool color_hit=s.color_dirty && (s.color_pages&pages).any();
+            const bool depth_hit=s.depth_dirty && (s.depth_pages&pages).any();
+            if(depth ? color_hit : depth_hit) return nullptr;
+            if(!(depth?depth_hit:color_hit)) continue;
+            if(source) return nullptr;
+            const auto &l=s.layout;
+            const auto bp=depth ? l.zbp : l.fbp;
+            if((depth ? s.depth_excluded : s.color_excluded) ||
+               (depth ? l.zpsm : l.fpsm)!=psm || !bounds_copy_plane(l,bp,read,scale))
+                return nullptr;
+            source=&s;
+        }
+        return source;
+    }
+public:
+    // A direct RGBA copy must name both exact, independently owned textures.
+    // Non-identity charts can require a different sample at the destination;
+    // do not translate them by merely scaling the rectangle.
+    bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
+                             WGPUTexture destination,const Layout &dst,
+                             const unsigned *read,const unsigned *write,unsigned scale,
+                             const std::bitset<512> &reads,const std::bitset<512> &writes) {
+        if(read[2] || write[2] || write[7] || (reads&writes).any() || !dst.valid() ||
+           dst.fpsm || !bounds_copy_plane(dst,dst.fbp,write,scale)) return false;
+        const auto identity=[](const Layout &layout) {
+            return (layout.x_projection==0 || layout.x_projection==0x3f800000u) &&
+                   layout.width==layout.logical_w*layout.scale && layout.height==layout.logical_h*layout.scale;
+        };
+        if(!identity(dst)) return false;
+        const auto *source=exact_copy_source(read,scale,reads);
+        if(!source || !destination || source->color==destination || !identity(source->layout) ||
+           !(wgpuTextureGetUsage(source->color)&WGPUTextureUsage_CopySrc) ||
+           !(wgpuTextureGetUsage(destination)&WGPUTextureUsage_CopyDst)) return false;
+        const auto destination_pages=plane_pages(dst,false);
+        bool owned_destination=false;
+        for(const auto &[key,s]:surfaces_) {
+            if(s.layout.depth && (s.depth_pages&destination_pages).any()) return false;
+            if(!s.layout.color || (s.color_pages&destination_pages).none()) continue;
+            if(owned_destination || s.color!=destination || s.color_excluded ||
+               s.layout.fbp!=dst.fbp || s.layout.fbw!=dst.fbw || s.layout.fpsm!=dst.fpsm ||
+               s.layout.logical_w!=dst.logical_w || s.layout.logical_h!=dst.logical_h ||
+               s.layout.width!=dst.width || s.layout.height!=dst.height || s.layout.scale!=dst.scale ||
+               s.layout.x_projection!=dst.x_projection) return false;
+            owned_destination=true;
+        }
+        if(!owned_destination) return false;
+        if(pass) {
+            wgpuComputePassEncoderEnd(pass);
+            wgpuComputePassEncoderRelease(pass);
+            pass=nullptr;
+        }
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture=source->color;
+        from.origin={read[3]*scale,read[4]*scale,0};
+        to.texture=destination;
+        to.origin={write[3]*scale,write[4]*scale,0};
+        const WGPUExtent3D extent{read[5]*scale,read[6]*scale,1};
+        wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
+        return true;
+    }
     // Translate a fully covered 32-bit storage cell straight into the
     // existing copy scratch. CT24/Z24 read only their own lower 24 bits.
     // Aliased producers and packed exclusions still use ordered export.
@@ -774,28 +849,10 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
                                WGPUQueue queue,WGPUBuffer scratch,WGPUBuffer tables,
                                const unsigned *read,unsigned samples,
                                const std::bitset<512> &pages) {
-        const auto psm=read[2];
-        const bool depth=psm==0x31u;
-        if(!copy_plane_pipeline_ || (psm!=0 && psm!=1 && !depth) || !read[5] || !read[6]) return false;
-        const auto x=read[3], y=read[4], w=read[5], h=read[6];
-        const Surface *source=nullptr;
-        for(const auto &[key,s]:surfaces_) {
-            const bool color_hit=s.color_dirty && (s.color_pages&pages).any();
-            const bool depth_hit=s.depth_dirty && (s.depth_pages&pages).any();
-            if(depth ? color_hit : depth_hit) return false;
-            if(!(depth?depth_hit:color_hit)) continue;
-            if(source) return false;
-            const auto &l=s.layout;
-            const auto bp=depth ? l.zbp : l.fbp;
-            if((depth ? s.depth_excluded : s.color_excluded) ||
-               bp!=read[0] || l.fbw!=read[1] || (depth ? l.zpsm : l.fpsm)!=psm ||
-               l.scale!=samples || !l.fbw || l.logical_w>l.fbw*64 ||
-               x+w>std::min(l.logical_w,2048u) || y+h>std::min(l.logical_h,2048u) ||
-               bp/32+(l.logical_h-1)/32*l.fbw+(l.logical_w-1)/64+unsigned(bp%32!=0)>=512)
-                return false;
-            source=&s;
-        }
+        if(!copy_plane_pipeline_) return false;
+        const auto *source=exact_copy_source(read,samples,pages);
         if(!source) return false;
+        const auto x=read[3], y=read[4], w=read[5], h=read[6], psm=read[2];
         const auto &l=source->layout;
         const std::array<std::uint32_t,16> values{x,y,w,h,0,l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,psm};
         WGPUBindGroupEntry e[5];

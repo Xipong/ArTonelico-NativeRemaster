@@ -775,12 +775,12 @@ std::vector<U> palette(U bias) {
 }
 
 void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
-            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1) {
+            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1, U framebuffer = target) {
     State s{};
     s.prim = 6u | (blend ? 0x40u : 0u) | (tex_page ? 0x110u : 0u);
     s.prmodecont = s.colclamp = 1;
     auto &c = s.ctx[0];
-    c.frame = (target / page) | (1ull << 16) | (std::uint64_t(psm) << 24) | (std::uint64_t(fbmsk) << 32);
+    c.frame = (framebuffer / page) | (1ull << 16) | (std::uint64_t(psm) << 24) | (std::uint64_t(fbmsk) << 32);
     c.zbuf = open_depth ? (0x01000000u | 350u) : 1ull << 32;
     c.alpha = (blend & 255u) | (std::uint64_t(fix) << 32);
     if (tex_page)
@@ -1306,9 +1306,9 @@ void copy_native_color_source() {
     download(mirror.bytes.data(),output,8);
     equal(mirror.word(output),second,"flipped first copy cell");
     equal(mirror.word(output+4),ink,"flipped second copy cell");
-    download(mirror.bytes.data(),target,32);
+    download(mirror.bytes.data(),target,64);
     equal(mirror.word(target+4),ink,"copy changed its live source");
-    equal(mirror.word(target+16),second,"native renderer sampled the wrong destination");
+    equal(mirror.word(address32(target/256,1,4,0)),second,"native renderer sampled the wrong destination");
 }
 
 void copy_native_low_lanes() {
@@ -1337,6 +1337,49 @@ void copy_native_low_lanes() {
         download(mirror.bytes.data(),target,8);
         mirror.check(target,(sentinel&0xff000000u)|(ink&0xffffffu),"native color high lane changed");
     }
+}
+
+void copy_resident_attachments() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, untouched=0x904aaf21;
+    write_state(state_words(sentinel),1,palette(0x9fbc7031));
+    native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+    sprite(untouched,PSMCT32,0,false,0,0,0,0,PSMCT32,0,1,output);
+    sprite(ink);
+    wait_idle();
+    const auto resident=g_copy_resident, packed_reads=g_dispatches[kCopyRead], packed_writes=g_dispatches[kCopyWrite];
+    State s{};
+    s.bitbltbuf=target/256|(1ull<<16)|(std::uint64_t(output/256)<<32)|(1ull<<48);
+    s.trxreg=1|(1ull<<32);
+    local_copy(s);
+    wait_idle();
+    equal(g_copy_resident-resident,!eager,"resident atlas copy was not admitted");
+    equal(g_dispatches[kCopyRead]-packed_reads,eager,"resident copy ran packed read");
+    equal(g_dispatches[kCopyWrite]-packed_writes,eager,"resident copy ran packed write");
+    need(hw::has_dirty_surfaces()==!eager,"resident copy prematurely published its attachments");
+    sprite(0,PSMCT32,0,false,0,0,4,output/page);
+    Mirror mirror;
+    download(mirror.bytes.data(),output,8);
+    equal(mirror.word(output),ink,"resident destination did not receive the copied color");
+    equal(mirror.word(output+4),untouched,"resident copy touched an unrelated destination cell");
+    download(mirror.bytes.data(),target,64);
+    equal(mirror.word(target),ink,"resident copy changed the source");
+    equal(mirror.word(address32(target/256,1,4,0)),ink,"native sampler did not see the resident copy");
+    // A same-texture copy cannot acquire two independent attachment owners.
+    // It must preserve the original snapshot semantics, including overlap.
+    sprite(untouched,PSMCT32,0,false,0,0,2);
+    wait_idle();
+    const auto prior=g_copy_resident;
+    s.bitbltbuf=target/256|(1ull<<16)|(std::uint64_t(target/256)<<32)|(1ull<<48);
+    s.trxpos=2|(1ull<<32); // copy cells 2,3 onto cells 1,2
+    s.trxreg=2|(1ull<<32);
+    local_copy(s);
+    wait_idle();
+    equal(g_copy_resident-prior,0,"same-texture copy ignored source/destination alias");
+    download(mirror.bytes.data(),target,32);
+    equal(mirror.word(target+4),untouched,"overlap lost the first transferred cell");
+    equal(mirror.word(target+16),untouched,"overlap lost the second transferred cell");
+
 }
 
 void binding_reuse() {
@@ -1550,6 +1593,7 @@ int main(int argc, char **argv) {
         else if (name == "copy-export-scope") copy_export_scope();
         else if (name == "copy-native-source") copy_native_color_source();
         else if (name == "copy-native-low-lanes") copy_native_low_lanes();
+        else if (name == "copy-resident") copy_resident_attachments();
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
         else if (name == "render-pass-materials") render_pass_materials();

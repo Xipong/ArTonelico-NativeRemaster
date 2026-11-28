@@ -3948,7 +3948,7 @@ static bool original_rgb24_pair_requested() {
     return mode=="1" || mode=="unclamped";
 }
 
-std::uint64_t g_clut_export_deferred{}, g_upload_export_deferred{}, g_copy_export_deferred{}, g_copy_source_native{};
+std::uint64_t g_clut_export_deferred{}, g_upload_export_deferred{}, g_copy_export_deferred{}, g_copy_source_native{}, g_copy_resident{};
 
 static hw::texture_import::Pages transfer_rectangle_pages(const std::uint32_t *p) {
     hw::texture_import::Pages pages;
@@ -4312,6 +4312,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::scene);
         pass = hw::scene_encode(enc,upto,pass,g_group,&chunks);
     };
+    std::uint32_t resident_write_index=0;
     for (const Command &c : g_commands) {
         if (trace) ++trace->records[c.pipeline];
         if (card_work && hw::scene_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
@@ -4320,6 +4321,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
         record_rgb24();
         ++command_index;
+        if(command_index==resident_write_index) {
+            hw::source_memory_written(transfer_write_pages(c));
+            continue;
+        }
         if (native_command(c.pipeline)) continue;
         if (c.covered_clut) continue; // still service native operations at this index
         if (trace) ++trace->transfers[c.pipeline];
@@ -4350,6 +4355,20 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             else ++g_copy_export_deferred;
             return false;
         }();
+        if(needs_export && required && c.pipeline==kCopyRead && command_index<g_commands.size() &&
+           g_commands[command_index].pipeline==kCopyWrite) {
+            const auto &pair=g_commands[command_index];
+            const auto &read=g_param_records[c.param];
+            const auto &write=g_param_records[pair.param];
+            if(read[5]==write[5] && read[6]==write[6] &&
+               hw::copy_resident_color(enc,pass,command_index+1,read.data(),write.data(),g_scale,
+                                       *required,transfer_write_pages(pair))) {
+                resident_write_index=command_index+1;
+                ++g_copy_resident;
+                current=kPipelines;
+                continue;
+            }
+        }
         if (needs_export && required && c.pipeline==kCopyRead &&
             hw::copy_native_attachment(enc,pass,g_scratch,g_param_records[c.param].data(),g_scale,*required)) {
             ++g_copy_source_native;
