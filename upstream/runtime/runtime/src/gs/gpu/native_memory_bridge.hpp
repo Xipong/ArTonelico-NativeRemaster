@@ -360,7 +360,11 @@ fn export_pixel(sample_xy:vec2<u32>)->vec2<i32> {
 fn color_bytes(pixel:vec2<i32>)->vec4<u32> {
     return vec4<u32>(round(textureLoad(color,pixel,0)*255.0));
 }
-fn color_word(rgba:vec4<u32>)->u32 {
+fn halfword(psm:u32)->bool { return (psm&15u)==2u || (psm&15u)==10u; }
+fn color_word(rgba:vec4<u32>,psm:u32)->u32 {
+    if(halfword(psm)) {
+        return (rgba.x>>3u)|((rgba.y>>3u)<<5u)|((rgba.z>>3u)<<10u)|((rgba.w>>7u)<<15u);
+    }
     return rgba.x|(rgba.y<<8u)|(rgba.z<<16u)|(rgba.w<<24u);
 }
 @compute @workgroup_size(8,8)
@@ -371,12 +375,7 @@ fn export_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     let sample=(id.y%scale)*scale+(id.x%scale);
     let pixel=export_pixel(id.xy);
     if(p(11u)!=0u) {
-        let rgba=color_bytes(pixel);
-        var value=color_word(rgba);
-        if((p(2u)&15u)==2u || (p(2u)&15u)==10u) {
-            value=(rgba.x>>3u)|((rgba.y>>3u)<<5u)|((rgba.z>>3u)<<10u)|((rgba.w>>7u)<<15u);
-        }
-        store(address(p(2u),p(0u),p(1u),cell.x,cell.y),sample,value);
+        store(address(p(2u),p(0u),p(1u),cell.x,cell.y),sample,color_word(color_bytes(pixel),p(2u)));
     }
     if(p(12u)!=0u) {
         store(address(p(4u),p(3u),p(1u),cell.x,cell.y),sample,textureLoad(depth,pixel,0).x);
@@ -396,12 +395,13 @@ fn copy_native_plane(@builtin(global_invocation_id) id:vec3<u32>) {
     let pixel=export_pixel(xy);
     let psm=p(11u);
     var word=0u;
-    if(psm==49u) {
+    if((psm&48u)==48u) {
         word=textureLoad(depth,pixel,0).x;
     } else {
-        word=color_word(color_bytes(pixel));
+        word=color_word(color_bytes(pixel),psm);
     }
-    atomicStore(&memory[offset],word & select(0xffffffu,0xffffffffu,psm==0u));
+    let mask=select(select(0xffffffffu,0xffffffu,(psm&15u)==1u),65535u,halfword(psm));
+    atomicStore(&memory[offset],word & mask);
 }
 )WGSL";
 
@@ -768,17 +768,20 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         return result;
     }
     static bool bounds_copy_plane(const Layout &l,unsigned bp,const unsigned *copy,unsigned scale) {
+        const auto mode=copy[2]&15u;
+        const auto page_height=mode==2u || mode==10u ? 64u : 32u;
         return bp==copy[0] && l.fbw==copy[1] && l.scale==scale && l.fbw &&
                l.logical_w<=l.fbw*64 &&
                copy[3]+copy[5]<=std::min(l.logical_w,2048u) &&
                copy[4]+copy[6]<=std::min(l.logical_h,2048u) &&
-               bp/32+(l.logical_h-1)/32*l.fbw+(l.logical_w-1)/64+unsigned(bp%32!=0)<512;
+               bp/32+(l.logical_h-1)/page_height*l.fbw+(l.logical_w-1)/64+unsigned(bp%32!=0)<512;
     }
 private:
     const Surface *exact_copy_source(const unsigned *read,unsigned scale,const std::bitset<512> &pages) const {
         const auto psm=read[2];
-        const bool depth=psm==0x31u;
-        if((psm!=0 && psm!=1 && !depth) || !read[5] || !read[6]) return nullptr;
+        const bool depth=psm==0x30u || psm==0x31u || psm==0x32u || psm==0x3au;
+        const bool color=psm==0 || psm==1 || psm==2 || psm==0xau;
+        if((!color && !depth) || !read[5] || !read[6]) return nullptr;
         const Surface *source=nullptr;
         for(const auto &[key,s]:surfaces_) {
             const bool color_hit=s.color_dirty && (s.color_pages&pages).any();
@@ -842,8 +845,8 @@ public:
         wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
         return true;
     }
-    // Translate a fully covered 32-bit storage cell straight into the
-    // existing copy scratch. CT24/Z24 read only their own lower 24 bits.
+    // Read one fully covered native cell into linear copy scratch. Only
+    // its own color or integer-depth bits belong to this transfer.
     // Aliased producers and packed exclusions still use ordered export.
     bool copy_plane_to_scratch(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
                                WGPUQueue queue,WGPUBuffer scratch,WGPUBuffer tables,

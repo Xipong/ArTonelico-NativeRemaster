@@ -775,13 +775,13 @@ std::vector<U> palette(U bias) {
 }
 
 void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
-            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1, U framebuffer = target) {
+            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1, U framebuffer = target, U zpsm = PSMZ24) {
     State s{};
     s.prim = 6u | (blend ? 0x40u : 0u) | (tex_page ? 0x110u : 0u);
     s.prmodecont = s.colclamp = 1;
     auto &c = s.ctx[0];
     c.frame = (framebuffer / page) | (1ull << 16) | (std::uint64_t(psm) << 24) | (std::uint64_t(fbmsk) << 32);
-    c.zbuf = open_depth ? (0x01000000u | 350u) : 1ull << 32;
+    c.zbuf = open_depth ? (((zpsm&15u)<<24) | 350u) : 1ull << 32;
     c.alpha = (blend & 255u) | (std::uint64_t(fix) << 32);
     if (tex_page)
         c.tex0=tex_page*32u | (1ull<<14) | (std::uint64_t(tex_format)<<20) | (1ull<<26) | (1ull<<34) | (1ull<<35);
@@ -1339,6 +1339,33 @@ void copy_native_low_lanes() {
     }
 }
 
+void copy_native_halfwords() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, exact_depth=0x00432507u;
+    constexpr U expected_color=((ink&255u)>>3)|(((ink>>8&255u)>>3)<<5)|
+                                (((ink>>16&255u)>>3)<<10)|((ink>>31)<<15);
+    for (U psm : {PSMCT16, PSMCT16S, PSMZ16, PSMZ16S, PSMZ32}) {
+        const bool depth=(psm&0x30)==0x30;
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        sprite(ink,depth?PSMCT32:psm,0,depth,0,0,0,0,PSMCT32,psm==PSMZ32 ? exact_depth : exact_depth&0xffffu,1,target,psm);
+        wait_idle();
+        const auto before=g_copy_source_native, packed_reads=g_dispatches[kCopyRead];
+        State s{};
+        const U source=depth ? 350*page : target;
+        s.bitbltbuf=source/256|(1ull<<16)|(std::uint64_t(psm)<<24)|(std::uint64_t(output/256)<<32)|(1ull<<48);
+        s.trxreg=2|(1ull<<32);
+        local_copy(s);
+        wait_idle();
+        equal(g_copy_source_native-before,!eager,"native halfword/depth source did not replace packed read");
+        equal(g_dispatches[kCopyRead]-packed_reads,eager,"halfword/depth copy used packed read");
+        need(hw::has_dirty_surfaces()==!eager,"copy unnecessarily exported the source attachment");
+        Mirror mirror;
+        download(mirror.bytes.data(),output,8);
+        mirror.check(output,!depth ? expected_color : psm==PSMZ32 ? exact_depth : exact_depth&0xffffu,
+                     "copied halfword lost its RGB/alpha bits or integer depth");
+    }
+}
+
 void copy_resident_attachments() {
     const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
     constexpr U output=133*page, untouched=0x904aaf21;
@@ -1593,6 +1620,7 @@ int main(int argc, char **argv) {
         else if (name == "copy-export-scope") copy_export_scope();
         else if (name == "copy-native-source") copy_native_color_source();
         else if (name == "copy-native-low-lanes") copy_native_low_lanes();
+        else if (name == "copy-native-halfwords") copy_native_halfwords();
         else if (name == "copy-resident") copy_resident_attachments();
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
