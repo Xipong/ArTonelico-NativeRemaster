@@ -65,7 +65,7 @@ class HostPresentation(unittest.TestCase):
         # WGPU outcomes; GPU tests cover submission and ACK separately.
         source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
         self.assertIn('g_scheduled_gpu = threads;', source)
-        self.assertIn('ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu);', source)
+        self.assertIn('ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);', source)
         self.assertIn('if (g_scheduled_gpu) return;', source)
         self.assertIn('g_menu_redraw && !g_scheduled_gpu', source)
         self.assertIn('ps2::gs::gpu::suspend_presentation();', source)

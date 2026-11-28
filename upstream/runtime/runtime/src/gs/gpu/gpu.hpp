@@ -120,7 +120,7 @@ bool present(const DisplaySource &src, std::uint64_t source = 0, int aspect_over
              std::optional<::at1::camera::AspectRatio> next_scene_aspect = {}, std::int64_t ee_time_ns = -1);
 // Render owner only. An open deadline can present with the source submission;
 // otherwise ingest and let the independent host deadline pump the retained one.
-void set_scheduled_presentation(bool enabled);
+void set_scheduled_presentation(bool enabled, void (*wake_render)() = nullptr);
 void set_scheduled_surface_visible(bool visible);
 // Render owner: an unreleased successor would replace one eligible, exact
 // unsubmitted predecessor. No submission, timing or capture-policy change.
@@ -143,6 +143,7 @@ struct ScheduledMotionSlot {
     unsigned hz{}, ordinal{};
 };
 ScheduledMotionPair scheduled_motion_pair();
+void prepare_nominal_motion(const ScheduledMotionSlot &slot); // CPU recording only; never acquires or submits
 bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
 PresentationClock::time_point scheduled_source_deadline();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);

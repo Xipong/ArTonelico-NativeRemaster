@@ -3481,6 +3481,7 @@ namespace motion {
 std::optional<hw::SceneMotionFrame> recipe;
 std::uint64_t request{}, layout{};
 std::unique_ptr<SceneMotionOutput> output;
+void (*render_wake)(){}; // render owner, snapshotted into the one finish job
 // DX12 may spend longer in Finish than the entire optional window. This
 // lane owns one closed recording (or one result), not the submit worker,
 // native renderer, canonical encoder, surface, or any pointer ACK.
@@ -3538,6 +3539,7 @@ public:
         std::lock_guard lock(mutex_);
         key_=key;
         cost_=cost;
+        ready_wake_=render_wake;
         receipt_=recording.receipt;
         encoder_=std::move(recording.encoder);
         occupied_.store(true,std::memory_order_release);
@@ -3596,6 +3598,10 @@ private:
             }
             if (commands && !stop_ && !cancelled_ && end<key.expires) {
                 commands_=std::move(commands);
+                const auto notify=ready_wake_;
+                lock.unlock();
+                if (notify) notify();
+                lock.lock();
                 continue;
             }
             lock.unlock();
@@ -3619,6 +3625,7 @@ private:
     Encoder encoder_{nullptr,wgpuCommandEncoderRelease};
     Commands commands_{nullptr,wgpuCommandBufferRelease};
     bool tried_{},stop_{},cancelled_{};
+    void (*ready_wake_)(){};
     std::thread worker_;
 } optional_finish;
 // Only an immutable native replay may cross this finish-only boundary.
@@ -8983,7 +8990,8 @@ void reset_presentation() {
     post::g_blit_pending = false;
 }
 
-void set_scheduled_presentation(bool enabled) {
+void set_scheduled_presentation(bool enabled,void (*wake_render)()) {
+    motion::render_wake=enabled ? wake_render : nullptr;
     if (g_scheduled_presentation == enabled) return;
     reset_presentation();
     g_scheduled_presentation = enabled;
@@ -9196,9 +9204,10 @@ SceneMotionWitness &motion_witness() {
     return witness;
 }
 
-PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
+PictureAdmission present_motion(const ScheduledMotionSlot &requested,bool prepare_only=false) {
     if (!motion::enabled() || !requested.ordinal || requested.ordinal>3 ||
-        requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) || !post::try_idle())
+        requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) || !post::try_idle() ||
+        (prepare_only && !motion::async_finish))
         return PictureAdmission::no_work;
     const auto pair=scheduled_motion_pair();
     const bool adaptive=pair.midpoint!=PresentationClock::time_point{};
@@ -9210,7 +9219,13 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     if (adaptive && (requested.ordinal!=1 || requested.deadline!=pair.midpoint || requested.expires!=pair.midpoint_expires))
         return PictureAdmission::no_work;
     namespace hp=host_presentation;
-    const auto lead=adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead;
+    // The earlier turn can only prepare a future nominal slot on the existing
+    // finish worker. It neither changes the scheduled window nor enters WGPU
+    // queue admission; a due original always takes first refusal.
+    if (prepare_only && (adaptive || now+hp::motion_record_lead>=requested.deadline))
+        return PictureAdmission::no_work;
+    const auto lead=prepare_only ? hp::motion_grid(requested.hz) :
+        hp::Clock::duration(adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead);
     const auto count=[&](motion::ReceiptTotals::Turn why) { motion::totals.turn(pair.after,requested.ordinal,why); };
     count(motion::ReceiptTotals::offered_turn);
     auto &cap=hp::boundary;
@@ -9219,7 +9234,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         count(motion::ReceiptTotals::cap_blocked);
         return PictureAdmission::no_work;
     }
-    const bool spare=g_live_submissions.try_spare(/*refresh_completion=*/true);
+    const bool spare=!prepare_only && g_live_submissions.try_spare(/*refresh_completion=*/true);
     ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
         motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,
         std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count()};
@@ -9230,8 +9245,8 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     // Only the blit of the sole outstanding motion draw may use the
     // otherwise reserved credit. Its bank stays owned through that reader.
     const bool ordered=g_live_submissions.size==1 && draw.index && draw==tail && !draw.reached_by(slot.completed);
-    if (!spare && !ordered) count(motion::ReceiptTotals::queue_blocked);
-    if (!sources_ready) count(motion::ReceiptTotals::source_fence);
+    if (!prepare_only && !spare && !ordered) count(motion::ReceiptTotals::queue_blocked);
+    if (!prepare_only && !sources_ready) count(motion::ReceiptTotals::source_fence);
     now=PresentationClock::now();
     slot.now_ns=motion::ns(now);
     if (now>=requested.expires) return PictureAdmission::no_work;
@@ -9269,6 +9284,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         }
         return PictureAdmission::deferred;
     }
+    if (prepare_only) return PictureAdmission::no_work;
     if ((!spare && !ordered) || !sources_ready) return PictureAdmission::deferred;
     if (spare && early && motion::output->can_record(slot)) {
         ++motion::totals.record_attempted;
@@ -9349,6 +9365,11 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     return PictureAdmission::completed;
 }
 } // namespace
+
+void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
+    if (motion::async_finish && motion::optional_finish.idle() && !scheduled_picture_available())
+        (void)present_motion(slot,true);
+}
 
 ScheduledMotionPair scheduled_motion_pair() {
     if (!motion::enabled() || !g_surface || !g_surface_width || !g_surface_height ||

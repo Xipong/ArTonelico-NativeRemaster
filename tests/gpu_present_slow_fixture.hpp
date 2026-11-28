@@ -448,6 +448,46 @@ void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
     permit_finish();
     wait_count(gate.released,4,"a reset left optional work unretired");
     check(gate.queued==2,"a canceled renderer generation submitted optional work");
+    wait_idle();
+
+    // Start a nominal pose before the ordinary one-millisecond lead. The
+    // window's pre-GS turn may record but cannot acquire or submit anything.
+    set_scheduled_presentation(true,[] {
+        auto &finish=fake::optional_finish;
+        std::lock_guard lock(finish.mutex);
+        ++finish.wakes;
+        finish.cv.notify_all();
+    });
+    submit(origin+240ms,70,3ms);pump(origin+243ms);ack(7);
+    submit(origin+244ms,80,15'700us);
+    const auto nominal=scheduled_motion_pair();
+    const auto nominal_due=origin+243ms+hp::motion_grid(240);
+    check(nominal && nominal.midpoint==TestClock::time_point{} && nominal.after_deadline==origin+259'700us,
+          "early preparation fixture did not retain an exact nominal pair");
+    check(PresentationClock::now()+hp::motion_record_lead < nominal_due,
+          "nominal preparation fixture is already in the normal recording turn");
+    const auto nominal_submissions=fake::submissions, nominal_acquires=fake::acquisitions;
+    service_midpoint_before_native(nullptr);
+    wait_count(gate.entered,5,"nominal pre-GS turn did not start the optional finish worker");
+    check(fake::submissions==nominal_submissions && fake::acquisitions==nominal_acquires &&
+          fake::events().size()==7 && scheduled_source_deadline()==nominal.after_deadline,
+          "nominal CPU-only preparation consumed a GPU, drawable or source turn");
+    permit_finish();
+    wait_count(gate.wakes,1,"nominal finish was not published and did not wake the window");
+    set_time(nominal_due-hp::motion_record_lead);
+    const auto nominal_bound=real_now()+seconds(2);
+    do {
+        service_gpu_presentation(false);
+        std::this_thread::yield();
+    } while (fake::submissions==nominal_submissions && real_now()<nominal_bound);
+    check(fake::submissions==nominal_submissions+1 && fake::acquisitions==nominal_acquires,
+          "exact nominal finish was not submitted within its original slot");
+    set_time(nominal_due);
+    service_gpu_presentation(false);post::drain();
+    check(fake::acquisitions==nominal_acquires+1 && fake::events().size()==7,
+          "nominal pose did not present at its own turn independently of source ACK");
+    pump(nominal.after_deadline);ack(8);
+    std::puts("DX12 nominal finish: early CPU-only recording, unchanged slot and source ACK PASS");
     std::puts("DX12 optional finish: CPU preparation overlaps a pending source; submit and present retain exact fences PASS");
     std::puts("DX12 optional finish: late disposal, canonical progress, exact in-window queue and ACK PASS");
 }

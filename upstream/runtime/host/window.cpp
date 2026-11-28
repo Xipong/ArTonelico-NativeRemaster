@@ -1631,13 +1631,19 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
 }
 
 #ifdef PS2_GPU
-// A due or early-ready optional turn can be serviced first, but never park
-// GS work waiting for an interior timer or GPU completion.
+// Give the bounded finish worker an early nominal recording, without
+// waiting, polling the GPU or admitting it ahead of mandatory source work.
+// A due slow midpoint keeps its existing presentation turn.
 void service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) {
+    if (g_menu_redraw) return;
     const auto now=host_presentation::Clock::now();
     const auto work=next_motion_work(now);
-    if (work.adaptive && work.slot.ordinal && now>=work.wake)
-        service_gpu_presentation(false,trace,true);
+    if (!work.slot.ordinal) return;
+    if (work.adaptive) {
+        if (now>=work.wake) service_gpu_presentation(false,trace,true);
+    } else {
+        ps2::gs::gpu::prepare_nominal_motion(work.slot);
+    }
 }
 #endif
 
@@ -3334,7 +3340,7 @@ int run_window(const std::function<int()> &emulate) {
     const bool threads = !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
 #ifdef PS2_GPU
     g_scheduled_gpu = threads;
-    ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu);
+    ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);
 #endif
     std::fprintf(stderr, "[present] scheduling=%s; repeats are native presents, not new game pictures\n",
                  g_scheduled_gpu ? "independent WebGPU deadline" : "source-bound capture");
