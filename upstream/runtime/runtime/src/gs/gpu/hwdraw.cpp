@@ -26,6 +26,7 @@
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_camera.hpp"
 #include "at1_scene_visibility.hpp"
+#include "../../../../host/presentation.hpp"
 #ifdef AT1_SCENE_GEOMETRY_DIAG
 #include "../scene_geometry_diag.hpp"
 #endif
@@ -2164,8 +2165,14 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
         history->native->trace=LV.motion_audit==op.picture;
         // The canonical source is already recorded. Upload the previous
         // tape's geometry only when this seal proves a moving successor.
-        if (previous_native && !history->native->moving.empty())
-            previous_native->prepare_pair(*history->native,encoder);
+        if (previous_native && !history->native->moving.empty()) {
+            const auto deadline=host_presentation::source_edge.motion_deadline(op.picture);
+            // Geometry uploads for A/B are optional work. At an already
+            // missed source edge only seal B; B/C can still prepare later.
+            // The bench and offscreen source owners may have no host clock.
+            if (deadline==host_presentation::Clock::time_point{} || host_presentation::Clock::now()<deadline)
+                previous_native->prepare_pair(*history->native,encoder);
+        }
     }
     audit("complete");
     std::shared_ptr<const NativeMotionReplay> replay;
