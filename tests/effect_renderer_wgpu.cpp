@@ -187,6 +187,52 @@ void read_pixels(WGPUDevice device,WGPUQueue queue,const Texture &color,WGPUComm
     wgpuCommandBufferRelease(commands);
 }
 
+void exercise_image_ordinals(WGPUDevice device,WGPUQueue queue) {
+    gpu::Painter painter;
+    assert(painter.init(device,gpu::NearDepth::large));
+    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    const Texture color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment);
+    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    const auto tex=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{red}});
+    const auto wider=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{red,red}});
+    const std::array<author::Image,2> pair{{{0,author::Image::Rgba{tex},1,false},
+                                         {1,author::Image::Rgba{wider},1,false}}};
+    std::array<std::shared_ptr<gpu::ImageMaterial>,2> sampled;
+    assert(resources.acquire(pair,{},sampled));
+    for (bool shuffled:{false,true}) {
+        author::Group group;
+        group.surfaces.push_back({{0,0,side,side}});
+        std::array<gpu::EffectImage,256> prepared;
+        for (unsigned i=0;i<prepared.size();++i) {
+            const unsigned j=shuffled?(i*53u)%256u:i;
+            const auto id=static_cast<std::uint16_t>(j*257u);
+            auto source=pair[j==255]; source.ordinal=id;
+            group.images.push_back(source);
+            prepared[i]={id,sampled[j==255]->group()};
+        }
+        const std::array<author::SpriteVertex,4> corners{{{0,0,1,0,0},{16,0,1,16,0},
+            {0,16,1,0,16},{16,16,1,16,16}}};
+        group.passes.emplace_back(author::Clear{});
+        group.passes.emplace_back(author::ImageQuad{0,65535,corners,{},{}});
+        group.passes.emplace_back(author::ImageQuad{0,0,corners,{},{}});
+        std::array<std::size_t,2> indices{};
+        const auto plan=gpu::SceneRenderer::compile_direct(group,std::span(&target,1),prepared,indices);
+        assert(plan && plan->batches.size()==1 && plan->batches[0].draws.size()==2);
+        assert((indices==std::array<std::size_t,2>{1,2}));
+        assert(plan->batches[0].draws[0].material==sampled[1]->group());
+        assert(plan->batches[0].draws[1].material==sampled[0]->group());
+        assert(plan->vertices[1].u==.5f && plan->vertices[7].u==1.f);
+        auto missing=group;
+        std::get<author::ImageQuad>(missing.passes.back()).image=65534;
+        assert(!gpu::SceneRenderer::compile_direct(missing,std::span(&target,1),prepared,indices));
+        auto duplicate=group;
+        duplicate.images.back().ordinal=duplicate.images.front().ordinal;
+        prepared.back().ordinal=prepared.front().ordinal;
+        assert(!gpu::SceneRenderer::compile_direct(duplicate,std::span(&target,1),prepared,indices));
+    }
+}
+
 void exercise_world_aperture(WGPUDevice device,WGPUQueue queue) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
@@ -940,6 +986,7 @@ int main() {
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);
     exercise_world_aperture(device,queue);
+    exercise_image_ordinals(device,queue);
     exercise_vertex_stream(device,queue);
     wgpuDevicePoll(device,true,nullptr);
     assert(!errors.load());

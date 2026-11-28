@@ -247,9 +247,11 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     const bool complete_direct=!author_indices.empty();
     if (complete_direct && (source.passes.size()>author_indices.size()+1 || !SceneRenderer::accepts_direct(source)))
         return {}; // at most one index per authorized direct author
+    constexpr unsigned position_bits=8;
+    constexpr unsigned position_count=1u<<position_bits;
     if (source.passes.empty() || source.passes.size()>128 ||
         targets.empty() || targets.size()>32 || source.surfaces.size()!=targets.size() ||
-        source.images.size()!=images.size() || images.size()>256) return std::nullopt;
+        source.images.size()!=images.size() || images.size()>position_count) return std::nullopt;
     for (unsigned i=0;i<targets.size();++i) {
         const auto &clip=source.surfaces[i].clip;
         const auto &t=targets[i];
@@ -258,11 +260,38 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         for (unsigned j=0;j<i;++j)
             if (t.color==targets[j].color || t.depth==targets[j].depth) return std::nullopt;
     }
+    // Sort only a compact ordinal-to-position index, never the source or
+    // prepared bindings. Sparse 16-bit ordinals stay local to this group.
+    std::array<std::uint32_t,position_count> image_order;
+    const auto ordinals=std::span(image_order).first(images.size());
+    const auto ordinal=[](std::uint32_t entry) { return entry>>position_bits; };
+    const bool indexed=images.size()>8;
+    bool sorted=true;
     for (unsigned i=0;i<images.size();++i) {
         if (!images[i].sampled || images[i].ordinal!=source.images[i].ordinal || !texture_extent(source.images[i]))
             return std::nullopt;
-        for (unsigned j=0;j<i;++j) if (images[i].ordinal==images[j].ordinal) return std::nullopt;
+        if (!indexed) {
+            for (unsigned j=0;j<i;++j) if (images[i].ordinal==images[j].ordinal) return std::nullopt;
+            continue;
+        }
+        ordinals[i]=(std::uint32_t{images[i].ordinal}<<position_bits)|i;
+        if (i && images[i-1].ordinal==images[i].ordinal) return std::nullopt;
+        sorted &= i==0 || ordinals[i-1]<ordinals[i];
     }
+    if (!sorted) {
+        std::ranges::sort(ordinals);
+        if (std::ranges::adjacent_find(ordinals,{},ordinal)!=ordinals.end()) return std::nullopt;
+    }
+    const auto find_image=[&](std::uint16_t id) -> std::optional<unsigned> {
+        if (!indexed) {
+            const auto pos=std::ranges::find(images,id,&EffectImage::ordinal);
+            if (pos==images.end()) return std::nullopt;
+            return unsigned(pos-images.begin());
+        }
+        const auto pos=std::ranges::lower_bound(ordinals,id,{},ordinal);
+        if (pos==ordinals.end() || ordinal(*pos)!=id) return std::nullopt;
+        return *pos&(position_count-1);
+    };
     std::size_t vertices=0, snapshot_vertices=0;
     for (const auto &entry:source.passes) {
         std::size_t count=0;
@@ -340,10 +369,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const auto selected=std::span(quads).first(draw->pose.parts.size());
             if (!hse_geometry::build(draw->pose,draw->transform,selected,trig)) return std::nullopt;
             for (const auto &q:selected) {
-                const auto image=std::ranges::find(images,q.image,&EffectImage::ordinal);
-                if (image==images.end() || plan.vertices.size()+6>max_vertices ||
-                    !std::holds_alternative<Image::Indexed>(source.images[image-images.begin()].pixels) ||
-                    source.images[image-images.begin()].sampling!=Image::Sampling::premultiplied)
+                const auto image=find_image(q.image);
+                if (!image || plan.vertices.size()+6>max_vertices ||
+                    !std::holds_alternative<Image::Indexed>(source.images[*image].pixels) ||
+                    source.images[*image].sampling!=Image::Sampling::premultiplied)
                     return std::nullopt;
                 const unsigned first=plan.vertices.size();
                 plan.vertices.resize(first+6);
@@ -355,15 +384,15 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 tint[3]=hse_pose_2d::part_alpha(alpha,draw->pose.parts[&q-selected.data()].flags)/128.f;
                 if (!project_hse_quad(q,plane,tint,std::span<Vertex,6>(plan.vertices.data()+first,6)))
                     return std::nullopt;
-                emit(index,{},image->sampled,shading->paint,first,shading->policy);
+                emit(index,{},images[*image].sampled,shading->paint,first,shading->policy);
             }
             continue;
         }
         if (const auto *draw=std::get_if<ImageQuad>(&entry)) {
-            const auto image=std::ranges::find(images,draw->image,&EffectImage::ordinal);
+            const auto image=find_image(draw->image);
             const auto shading=resolve_material(draw->material);
-            if (image==images.end() || !shading || samples_surface(shading->paint)) return std::nullopt;
-            const auto &source_image=source.images[image-images.begin()];
+            if (!image || !shading || samples_surface(shading->paint)) return std::nullopt;
+            const auto &source_image=source.images[*image];
             if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
                 return std::nullopt;
             if (!valid_scissor(draw->scissor)) return std::nullopt;
@@ -371,22 +400,22 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const auto first=plan.vertices.size();
             if (!append_quad(plan,draw->vertices,clip,*tex,dest,draw->material.tint,false)) return std::nullopt;
             const auto clipped=scissor(draw->scissor,clip,dest);
-            if (clipped) emit(index,*clipped,image->sampled,shading->paint,first,shading->policy);
+            if (clipped) emit(index,*clipped,images[*image].sampled,shading->paint,first,shading->policy);
             else plan.vertices.resize(first);
             continue;
         }
         if (const auto *draw=std::get_if<MeshDraw>(&entry)) {
-            const auto image=std::ranges::find(images,draw->image,&EffectImage::ordinal);
+            const auto image=find_image(draw->image);
             const auto shading=resolve_material(draw->material);
-            if (image==images.end() || !shading || samples_surface(shading->paint)) return std::nullopt;
-            const auto &source_image=source.images[image-images.begin()];
+            if (!image || !shading || samples_surface(shading->paint)) return std::nullopt;
+            const auto &source_image=source.images[*image];
             if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
                 return std::nullopt;
             if (!valid_scissor(draw->scissor)) return std::nullopt;
             const auto first=plan.vertices.size();
             if (!append_mesh(plan,*draw,dest)) return std::nullopt;
             if (const auto clipped=scissor(draw->scissor,clip,dest))
-                emit(index,*clipped,image->sampled,shading->paint,first,shading->policy);
+                emit(index,*clipped,images[*image].sampled,shading->paint,first,shading->policy);
             else plan.vertices.resize(first);
             continue;
         }
