@@ -106,7 +106,7 @@ WGPUTexture replay_plane(WGPUTextureFormat format,WGPUTextureUsage usage) {
     return wgpuDeviceCreateTexture(g_device,&td);
 }
 
-void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case,bool mixed_case,bool actor_wave) {
+void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case,bool mixed_case,bool actor_wave,bool reuse_case) {
     build_tables();
     need(init(Mode::primary) && g_pc_scene,"replay renderer init");
     constexpr unsigned logical_w=640,logical_h=448;
@@ -138,7 +138,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
                 NativeMotionReplay::Draw draw{};
                 const bool owned_actor=series==31 && (j==17 || (actor_wave && j==0));
                 const bool translate=t==&r && (!actor || owned_actor) && (!mixed_case || j%2==0);
-                const unsigned x=ox+(field ? j%2 : (tiled_case ? 4u : 6u)*(j-12))+(translate ? 3u : 0u);
+                const unsigned x=ox+(field ? j%2 : reuse_case ? 0u : (tiled_case ? 4u : 6u)*(j-12))+(translate ? 3u : 0u);
                 // The first fallback draw sometimes overlaps its preceding
                 // field. Grouping snapshots across this boundary is illegal.
                 const unsigned y=oy+(field ? 0 : series==1 && j==12 ? 2 : 11)+(translate ? 1u : 0u);
@@ -147,6 +147,10 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
                 s[8]=64; s[9]=128; s[14]=qmap ? 0x13 : 0x1b; s[15]=0x0303;
                 s[23]=0xffff; s[48]=j%5==0 ? 58 : 64+j%4; s[49]=1;
                 if (!field) s[4]=0xf; // unsupported partial CT24 mask
+                if (reuse_case && !field) {
+                    if (j==15) s[48]=80; // a real exact-Z write must revoke the cached snapshot
+                    else s[0]|=32u;       // RGB still blends, but ZMSK preserves exact depth
+                }
                 draw.run.look=classify(s.data(),true); draw.run.look.sloped_depth=true;
                 draw.run.shapes=1; draw.run.snapshot_afail=1;
                 draw.run.scissor[2]=pw; draw.run.scissor[3]=ph;
@@ -173,6 +177,16 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
                                    {x1,float(y),16,128,78,120,a,104,24,1,255,0},
                                    {x0,float(y+8),0,128,78,120,a,8,104,1,255,0}};
                 }
+                if (reuse_case && series==17 && j==12) {
+                    // Read from series 16, drawn between the two freezes.
+                    // Only the later freeze can supply its pixels.
+                    draw.self_source=true;
+                    draw.cell_quad.reset();
+                    s[15]=0x0909u;
+                    s[41]=4096u; s[44]=logical_w; s[45]=logical_h;
+                    s[46]=scene_x_projection(projection); s[47]=1;
+                    for (auto &v:draw.vertices) { v.s=58.f*16; v.t=86.f*16; }
+                }
                 draw.run.vertices=draw.vertices.size();
                 draw.mark.part=owned_actor ? (j==17 ? 0x4143545200000001ull : 0x4143545200000002ull) : 1u+series*18+j;
                 draw.mark.lifetime=1;
@@ -181,7 +195,8 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
             }
         }
         // A feedback-copy boundary must neither join nor share a pass.
-        if (series==15) for (auto *t:{&l,&r}) t->actions.emplace_back(NativeMotionReplay::Copy::source);
+        if (series==15 || (reuse_case && series==16))
+            for (auto *t:{&l,&r}) t->actions.emplace_back(NativeMotionReplay::Copy::source);
     }
     need(l.moves_to(r),"actual fractional translation admitted");
     // The real frame already exercised these source pipelines. Keep shader
@@ -333,7 +348,13 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         <<" vertex_sets="<<state_vertices<<" blend_sets="<<state_blends<<" record_ms="
         <<std::chrono::duration<double,std::milli>(encoded-before).count()<<" finish_ms="
         <<std::chrono::duration<double,std::milli>(finished-encoded).count()<<'\n';
-    if (actor_wave && !serial) {
+    if (reuse_case) {
+        const auto full=std::uint64_t(pw)*ph;
+        std::cout<<"reused snapshots: RGBA="<<color_copies<<" Z="<<depth_copies
+                 <<" RGBA pixels="<<color_copy_pixels<<" exact Z pixels="<<depth_copy_pixels<<std::endl;
+        need(color_copy_pixels/full==(serial ? 2u : 1u),"only the observed full feedback copy is needed");
+        if (!serial) need(depth_copies<=127,"unchanged exact-Z ranges must reuse the copy");
+    } else if (actor_wave && !serial) {
         need(gather_clears==1 && render_passes>1 && render_passes<18 && draw_calls<36,
             "checkpoint suffix must exercise ordered field gather and ordinary replay");
     } else if (mixed_case) {
@@ -341,25 +362,25 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         need(limit_queries==0,"optional render must reuse immutable field alignment");
     } else if (tiled_case && !serial) {
         std::cout<<"tiled replay copied pixels: RGBA="<<color_copy_pixels<<" exact Z="<<depth_copy_pixels<<std::endl;
-        need(color_copies<=66 && depth_copies+1==color_copies,"tiled replay snapshots are coalesced");
+        need(color_copies<=66 && depth_copies==color_copies,"tiled replay snapshots are coalesced");
     } else if (authored_case) {
         const auto *snapshot=std::getenv("AT1_AUTHORED_DEPTH_SNAPSHOT_QA");
         const bool snapshot_qa=snapshot && std::string_view(snapshot)=="1";
-        need(color_copies==225 && depth_copies==224+unsigned(snapshot_qa),"authored replay exact-Z copy control");
+        need(color_copies==224 && depth_copies==224+unsigned(snapshot_qa),"authored replay exact-Z copy control");
     }
     else need(serial ? direct_passes==0 && gather_clears==0 && draw_calls==1152 && render_passes==576 && replay_bindings==576 &&
                   color_copies==577 && depth_copies==576 :
                   actor ? direct_passes==0 && gather_clears==0 && draw_calls==2 && render_passes==1 && replay_bindings==1 &&
                   color_copies==1 && depth_copies==1 :
                   direct_passes==0 && gather_clears==1 && draw_calls<900 && render_passes<=7 && replay_bindings<=37 &&
-                  color_copies<=225 && depth_copies+1==color_copies,
+                  color_copies<=224 && depth_copies==color_copies,
         "expected one field gather, ordered resolution and disjoint-copy savings");
     // The 32 field batches share their gather clip. Resolving each batch and
     // resuming its following draws needs at most two more clip changes.
-    if (!serial && !actor && !mixed_case) need(state_scissors<=1+2*32,
+    if (!serial && !actor && !mixed_case && !reuse_case) need(state_scissors<=1+2*32,
         "native pass commands reuse the effective scissor across field members");
     need(vertex_buffers==unsigned(serial)+unsigned(authored_case),"visual samples never allocate a vertex stream");
-    need(!implicit_uploads && (mixed_case || staged_copies==unsigned(serial ? 3 : actor && !actor_wave ? 1 : 2)),
+    need(!implicit_uploads && (mixed_case || reuse_case || staged_copies==unsigned(serial ? 3 : actor && !actor_wave ? 1 : 2)),
         "only view and moving field metadata upload in optional encoders");
     enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     constexpr std::size_t bytes=std::size_t(pw)*ph*4;
@@ -459,12 +480,12 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device,const WG
 }
 
 int main(int argc,char **argv) try {
-    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|actor-wave-serial|actor-wave-cut|authored|tiled-serial|tiled|mixed-serial|mixed [QUARTER] [ASPECT]");
+    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|actor-wave-serial|actor-wave-cut|authored|tiled-serial|tiled|mixed-serial|mixed|reuse-serial|reuse [QUARTER] [ASPECT]");
     const std::string_view route=argv[2];
     const unsigned quarter=argc>3 ? std::stoul(argv[3]) : 2;
     if (quarter>4) throw std::runtime_error("quarter outside [0,4]");
     const float projection=argc>4 ? std::stof(argv[4]) : .75f;
-    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"),route.starts_with("mixed"),route.starts_with("actor-wave"));
+    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"),route.starts_with("mixed"),route.starts_with("actor-wave"),route.starts_with("reuse"));
     if (route=="waves" && argc==3) ps2::gs::gpu::hw::abandoned_replays();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

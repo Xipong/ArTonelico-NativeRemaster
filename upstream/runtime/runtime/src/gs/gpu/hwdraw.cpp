@@ -6559,6 +6559,14 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     const auto advance_field=[&](std::size_t &w,std::size_t &b) {
         if (++b==waves[w].batches.size()) { ++w; b=0; }
     };
+    // Only claim coverage of the last actual copy. Color-only draws and
+    // changes of pass do not invalidate exact Z; any authoritative write
+    // or scratch-using import does.
+    Box cached_depth{};
+    const auto covered_depth=[&](Box box) {
+        return !serial && cached_depth.area() && box.x>=cached_depth.x && box.y>=cached_depth.y &&
+            box.x+box.w<=cached_depth.x+cached_depth.w && box.y+box.h<=cached_depth.y+cached_depth.h;
+    };
     const auto snapshot_frontier=[&](std::size_t i,const Draw &first) {
         finish_pass();
         // Coalesce adjacent destination-dependent operations into one pass
@@ -6582,7 +6590,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
                 return scene_snapshot_batch::disjoint({other,{},false},{box,{},false});
             })) break;
             boxes[count]=box;
-            planes[count++]=unsigned(color)|unsigned(depth)<<1;
+            planes[count++]=unsigned(color)|unsigned(depth && !covered_depth(box))<<1;
             const auto actions_covered=field ? field->count : 1;
             d+=actions_covered; j+=actions_covered; copied_until=j;
             if (field) advance_field(w,b);
@@ -6600,6 +6608,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
                 copy_box(plane ? target.depth_owner->integer : output.color(),
                          plane ? target.depth_owner->snapshot : target.shadow,region,WGPUTextureAspect_All);
+                if (plane) cached_depth=region;
             });
         }
         snapshot_groups+=count>1;
@@ -6608,6 +6617,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     for (std::size_t i=0;i<actions.size();++i) {
         const auto &action=actions[i];
         if (const auto i=std::get_if<Import>(&action)) {
+            cached_depth={};
             finish_pass();
             if(!record_native_import(encoder,target,output.color(),actual.color,actual.depth,
                     i->packed.get(),i->layout,i->coverage.get(),i->plan,false)) return false;
@@ -6616,6 +6626,15 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
         if (const auto c=std::get_if<Copy>(&action)) {
             finish_pass();
             if (*c==Copy::source) {
+                // Authored/native import work receives the live target, not
+                // frozen feedback. Only a retained self-source draw can read
+                // this lease, and the next copy unconditionally replaces it.
+                bool read=serial;
+                for (auto at=i+1;!read && at<actions.size();++at) {
+                    if (const auto next=std::get_if<Copy>(&actions[at]); next && *next==Copy::source) break;
+                    if (const auto next=std::get_if<Draw>(&actions[at]); next && next->self_source) read=true;
+                }
+                if (!read) continue;
                 make_source_snapshot(target);
                 if (!target.source_snapshot_view) return false;
                 copy(output.color(),target.source_snapshot);
@@ -6624,6 +6643,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
         }
         if (const auto a=std::get_if<Authored>(&action)) {
             finish_pass();
+            if (a->depth) cached_depth={};
             const bool snapshot=a->depth && !native_memory_bridge.direct_depth_sync();
             if (snapshot) copy(target.depth_owner->integer,target.depth_owner->snapshot);
             auto &renderer=scene_motion_renderer();
@@ -6680,6 +6700,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
                 commands.pipeline(g_gpu.field_pipelines[phase]);
                 commands.draw(3,0);
             }
+            cached_depth={}; // ordered resolve may write exact Z
             ++field_groups; field_members+=batch->count;
             i+=batch->count-1; n+=batch->count;
             advance_field(wave_index,batch_index);
@@ -6722,6 +6743,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
             paint(pipeline_for(look,false,false,nullptr,PipelineUse::Draw,!serial),look,false,false,at,count);
         }
         if (!valid) return false;
+        if (look.zwrite || look.two_pass) cached_depth={};
     }
     finish_pass();
     if (trace || right->trace) {
