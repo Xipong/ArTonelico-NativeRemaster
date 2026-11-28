@@ -102,4 +102,33 @@ inline const scene_source::Camera *find(unsigned context) noexcept {
         !std::memcmp(p.camera.projection.data(),PS2_RAM+context+144,sizeof p.camera.projection))return &p.camera;
     return nullptr;
 }
+// The ordinary field draw composes this exact world-to-clip matrix once
+// with the retail VU grouping. Picking can consume the matching camera
+// sample directly, not the per-object draw basis stored at context +208.
+using WorldMatrix = std::array<float,16>;
+struct WorldProjection {
+    unsigned context{};
+    std::uint64_t generation{}, sample{};
+    WorldMatrix matrix{};
+};
+inline WorldProjection world_projection{};
+
+inline void publish_world_projection(unsigned context) noexcept {
+    world_projection.context=0;
+    const auto *camera=find(context);
+    if(!camera || !span(context,1024) || (context&15u))return;
+    std::memcpy(world_projection.matrix.data(),PS2_RAM+context+960,sizeof(WorldMatrix));
+    world_projection.generation=camera->generation;
+    world_projection.sample=camera->sample;
+    world_projection.context=context;
+}
+
+inline const WorldMatrix *world_matrix(unsigned context) noexcept {
+    const auto &p=world_projection;
+    if(!context || p.context!=context || !span(context,1024))return nullptr;
+    const auto *camera=find(context);
+    if(!camera || p.generation!=camera->generation || p.sample!=camera->sample ||
+       std::memcmp(p.matrix.data(),PS2_RAM+context+960,sizeof p.matrix))return nullptr;
+    return &p.matrix;
+}
 } // namespace ps2::field_camera

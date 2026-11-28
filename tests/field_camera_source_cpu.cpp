@@ -167,15 +167,30 @@ void camera_math() {
 void publication_lifetime() {
     auto value=produce(17);
     const auto generation=value.camera.generation;
+    check(!field_camera::world_matrix(context),"unpublished world matrix admitted");
+    field_camera::publish_world_projection(context);
+    const auto *clip=field_camera::world_matrix(context);
+    check(clip && !std::memcmp(clip->data(),value.world_to_screen.data(),sizeof value.world_to_screen),
+          "picker's world matrix differs from the original draw producer");
+    auto world_clip=value.world_to_screen;world_clip[3][0]+=1;
+    write(context+960,world_clip);
+    check(!field_camera::world_matrix(context),"unpublished world matrix write reused stale sample");
+    write(context+960,value.world_to_screen);
+    write(context+208,world_clip);
+    check(field_camera::world_matrix(context),"per-object draw basis invalidated the world matrix");
+    field_camera::publish(value.cpu,context,source,world);
+    check(!field_camera::world_matrix(context),"same-generation camera refresh reused the old world sample");
+    field_camera::publish_world_projection(context);
+    check(field_camera::world_matrix(context),"fresh world sample refused");
     field_camera::cut(source);
-    check(!field_camera::find(context),"authored camera cut retained a live binding");
+    check(!field_camera::find(context) && !field_camera::world_matrix(context),"authored cut kept a stale camera or world matrix");
     field_camera::publish(value.cpu,context,source,world);
     check(field_camera::find(context),"camera was not republished after a cut");
     auto current=*field_camera::find(context);
     check(current.generation!=generation && current.sample>value.camera.sample,"camera cut reused its generation");
     check(!scene_camera::compatible(value.camera,current),"cut camera pair was admitted");
     atlas_dma::reset_epoch();
-    check(!field_camera::find(context),"reset retained a previous renderer camera");
+    check(!field_camera::find(context) && !field_camera::world_matrix(context),"reset retained a previous renderer camera");
     field_camera::publish(value.cpu,context,source,world);
     check(field_camera::find(context) && field_camera::find(context)->generation!=current.generation,
           "reset did not assign a fresh camera generation");

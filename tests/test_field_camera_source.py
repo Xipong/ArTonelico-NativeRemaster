@@ -16,6 +16,17 @@ PINS = {
 }
 
 
+def test_field_world_projection_consumer(tmp_path):
+    target = tmp_path / 'field-world-projection'
+    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
+               '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',
+               '-fsanitize=undefined', '-fno-sanitize-recover=all',
+               '-I', str(ROOT / 'upstream/runtime/runtime/include'),
+               str(ROOT / 'tests/field_world_projection_cpu.cpp'), '-o', str(target)]
+    subprocess.run(command, check=True, timeout=90)
+    subprocess.run([target], check=True, timeout=30)
+
+
 def test_field_camera_pose_matches_raw_constructor(tmp_path):
     elf, generated = os.environ.get('AT1_ELF'), os.environ.get('AT1_GENERATED')
     if not elf or not generated:

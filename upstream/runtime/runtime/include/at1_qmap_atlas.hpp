@@ -354,6 +354,7 @@ inline void prepare_field_world_camera(Cpu &c) {
         }
     };
     compose(960,144,80);
+    field_camera::publish_world_projection(camera);
     compose(208,960,16);
     set32(r[15],camera+208);
     ld128(r[15].w[0]&~15u,v.vf[20]);

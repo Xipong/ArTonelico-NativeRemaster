@@ -5,6 +5,7 @@
 #include "at1_title_source.hpp"
 #include "at1_source_ram_view.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_field_camera.hpp"
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
@@ -1616,7 +1617,12 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
         return;
     }
     if(owner_!=Owner::field)return;
-    if(pc==camera_pc) {field_.capture(c,ram,collection_token_,environment_.revision(),environment_.wide_layout());return;}
+    if(pc==camera_pc) {
+        const auto *world=ram.data()==PS2_RAM && ram.size()==kRamSize ?
+            field_camera::world_matrix(c.r[14].w[0]) : nullptr;
+        field_.capture(c,ram,collection_token_,environment_.revision(),environment_.wide_layout(),world);
+        return;
+    }
     if(pc==draw_done_pc) {field_.draw_done(c,ram,collection_token_);return;}
     if(pc!=drive_pc||!field_.on_source_frame(ram,collection_token_)||
        !motion_owner(c,ram,field_.stack(),drive_pc))return;
