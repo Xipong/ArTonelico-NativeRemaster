@@ -1,4 +1,5 @@
 #include "at1/wgpu_effect.hpp"
+#include "../runtime/include/at1_scene_camera.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,7 +18,13 @@ struct EffectRenderer::Storage {
     NearDepth depth{};
     Interpolation interpolation{};
     std::unique_ptr<TextureResourceManager> textures;
-    SceneRenderer geometry;
+    mutable SceneRenderer geometry;
+    mutable WGPUTextureView sampled_scene{};
+    mutable WGPUBindGroup sampled_material{};
+    ~Storage() {
+        if(sampled_material)wgpuBindGroupRelease(sampled_material);
+        if(sampled_scene)wgpuTextureViewRelease(sampled_scene);
+    }
     WGPULimits limits=WGPU_LIMITS_INIT;
 
     bool own_images(std::span<const Image> images, hse_source::Opacity opacity,
@@ -181,11 +188,18 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
 
     auto out=std::unique_ptr<Recording>(new Recording);
     out->owner_=storage_;
+    out->scene_=scene;out->scene_sample_=bindings.source[0];
+    out->source_owner_=plan->sprites.empty() || !source.generation ? 0 : source.owner;
+    out->source_lifetime_=source.generation;
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
+    if(!s.geometry.prepare_instances(*plan,s.painter.materials()))return {};
+    out->sprites_=std::move(plan->sprites);
     out->batches_=std::move(plan->batches);
     out->passes_.reserve(out->batches_.size());
-    out->vertices_=upload_geometry(plan->vertices,out->vertex_offset_);
-    if (!out->vertices_) return {};
+    if(!plan->vertices.empty()) {
+        out->vertices_=upload_geometry(plan->vertices,out->vertex_offset_);
+        if(!out->vertices_)return {};
+    }
     for (const auto &batch:out->batches_) {
         const bool scene_depth=batch.target.depth==scene.depth;
         if(scene_depth && batch.target.load==WGPULoadOp_Clear) out->writes_scene_depth_=true;
@@ -207,6 +221,109 @@ bool EffectRenderer::record(WGPUCommandEncoder encoder,const Recording &recordin
     if (!storage_ || !encoder || recording.owner_.lock().get()!=storage_.get()) return false;
     return storage_->painter.encode_validated_passes(encoder,
         {.vertices=recording.vertices_,.vertex_offset=recording.vertex_offset_},recording.vertex_count_,recording.passes_);
+}
+
+namespace {
+using Matrix=ps2::scene_source::Matrix;
+bool sprite_motion(const SpriteState &a,const SpriteState &b) noexcept {
+    return a.x!=b.x || a.y!=b.y || a.axis!=b.axis || a.tint!=b.tint ||
+        a.model!=b.model || a.view!=b.view || a.projection!=b.projection || a.params[2]!=b.params[2] ||
+        a.wave!=b.wave || a.box!=b.box;
+}
+std::optional<SpriteState> sample_sprite(const SpriteState &a,const SpriteState &b,double alpha) noexcept {
+    if(alpha==0)return a;if(alpha==1)return b;
+    if((a.params[3]!=b.params[3] && (a.params[3]>=2 || b.params[3]>=2)) || a.chart!=b.chart || a.params[0]!=b.params[0] || a.params[1]!=b.params[1])return {};
+    auto out=a;const auto t=static_cast<float>(alpha);
+    const auto mix=[&](float x,float y){return x+t*(y-x);};
+    const auto local=[](const SpriteState &s) {
+        if(s.params[3]==0)return Matrix{{{float(s.axis[2]),0,0,0},{0,float(s.axis[3]),0,0},
+            {0,0,1,0},{float(s.axis[0]),float(s.axis[1]),0,1}}};
+        return Matrix{{{s.x[1],s.y[1],0,0},{s.x[2],s.y[2],0,0},
+            {0,0,1,0},{s.x[0],s.y[0],0,1}}};
+    };
+    if(a.params[3]>=6) {
+        if(a.params[3]>=10 || a.wave[3]!=b.wave[3])return {};
+        constexpr float period=6.283184051513672f;
+        const auto delta=std::remainder(b.wave[0]-a.wave[0],period);
+        out.wave[0]=a.wave[0]+t*delta;
+        for(unsigned i=1;i<3;++i)out.wave[i]=mix(a.wave[i],b.wave[i]);
+        for(unsigned i=0;i<4;++i)out.box[i]=mix(a.box[i],b.box[i]);
+        out.x[3]=mix(a.x[3],b.x[3]);
+    } else {
+    const auto transform=ps2::scene_camera::evaluate_transform(local(a),local(b),alpha);
+    if(!transform)return {};
+    out.x={(*transform)[3][0],(*transform)[0][0],(*transform)[1][0],mix(a.x[3],b.x[3])};
+    out.y={(*transform)[3][1],(*transform)[0][1],(*transform)[1][1],a.y[3]};
+    if(out.params[3]==0)out.params[3]=1; // retain source integer quantization after parameter sampling
+    }
+    for(unsigned i=0;i<4;++i)out.tint[i]=mix(a.tint[i],b.tint[i]);
+    out.params[2]=mix(a.params[2],b.params[2]);
+    if(a.params[3]>=2) {
+        const auto model=ps2::scene_camera::evaluate_transform(a.model,b.model,alpha);
+        const auto view=ps2::scene_camera::evaluate_transform(a.view,b.view,alpha);
+        if(!model || !view)return {};
+        out.model=*model;out.view=*view;
+        for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row)
+            out.projection[col][row]=mix(a.projection[col][row],b.projection[col][row]);
+    }
+    // Atlas cel/flip changes are discrete. The left material and its exact
+    // UV interval remain together until the next original source sample.
+    return out;
+}
+}
+
+bool EffectRenderer::moves_to(const Recording &a,const Recording &b) const noexcept {
+    if(!a.source_owner_ || a.source_owner_!=b.source_owner_ || a.source_lifetime_!=b.source_lifetime_ ||
+       a.owner_.expired() || a.owner_.lock()!=b.owner_.lock())return false;
+    for(const auto &left:a.sprites_)for(const auto &right:b.sprites_)
+        if(left.author==right.author && left.part==right.part && sprite_motion(left.state,right.state) &&
+           sample_sprite(left.state,right.state,0.5))return true;
+    return false;
+}
+
+bool EffectRenderer::record_sample(WGPUCommandEncoder encoder,const Recording &left,const Recording *right,
+                                  double alpha,EffectTarget output) const {
+    if(!encoder || !std::isfinite(alpha) || alpha<0 || alpha>1)return false;
+    if(alpha==1 && right)return record_sample(encoder,*right,nullptr,0,output);
+    const auto owner=std::static_pointer_cast<const Storage>(left.owner_.lock());
+    if(!owner || !output.color || !output.depth || output.width!=left.scene_.width ||
+       output.height!=left.scene_.height || output.depth_max!=left.scene_.depth_max ||
+       output.x_scale!=left.scene_.x_scale)return false;
+    const bool pair=alpha>0 && right && left.source_owner_ && left.source_owner_==right->source_owner_ &&
+        left.source_lifetime_==right->source_lifetime_ && left.owner_.lock()==right->owner_.lock();
+    WGPUBindGroup scene_material{};
+    if(left.scene_sample_ && output.color!=left.scene_.color) {
+        if(owner->sampled_scene!=output.color) {
+            const auto material=owner->painter.create_material(owner->device,output.color,false);
+            if(!material)return false;
+            if(owner->sampled_material)wgpuBindGroupRelease(owner->sampled_material);
+            if(owner->sampled_scene)wgpuTextureViewRelease(owner->sampled_scene);
+            owner->sampled_material=material;owner->sampled_scene=output.color;wgpuTextureViewAddRef(output.color);
+        }
+        scene_material=owner->sampled_material;
+    }
+    auto batches=left.batches_;
+    std::vector<ScenePass> passes;passes.reserve(batches.size());
+    for(auto &batch:batches) {
+        if(batch.target.color==left.scene_.color)batch.target.color=output.color;
+        if(batch.target.depth==left.scene_.depth)batch.target.depth=output.depth;
+        for(auto &draw:batch.draws) {
+            if(scene_material && draw.material==left.scene_sample_)draw.material=scene_material;
+            if(!pair || !draw.sprite || draw.sprite_index>=left.sprites_.size())continue;
+            auto sampled=left.sprites_[draw.sprite_index];
+            const auto endpoint=std::ranges::find_if(right->sprites_,[&](const auto &candidate) {
+                return candidate.author==sampled.author && candidate.part==sampled.part;
+            });
+            if(endpoint==right->sprites_.end() || !sprite_motion(sampled.state,endpoint->state))continue;
+            const auto state=sample_sprite(sampled.state,endpoint->state,alpha);if(!state)continue;
+            sampled.state=*state;
+            draw.sprite=owner->geometry.sprite(owner->painter.materials(),sampled,true);
+            if(!draw.sprite)return false;
+        }
+        passes.push_back({batch.target,batch.draws,batch.samples_surface});
+    }
+    return owner->painter.encode_validated_passes(encoder,
+        {.vertices=left.vertices_,.vertex_offset=left.vertex_offset_},left.vertex_count_,passes);
 }
 
 bool EffectRenderer::record_batch(WGPUCommandEncoder encoder,std::span<const Recording *const> ordered) const {

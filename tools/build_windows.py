@@ -254,7 +254,7 @@ SLICE_NATIVE_SOURCES = native_mirrors(
     'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp',
     'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
     'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
-    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_source.hpp', 'at1_hip_scene.hpp',
     'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp',
     'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp',
     'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp',
@@ -571,12 +571,11 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
                                  mode='authored_effect') -> tuple[dict, dict]:
     """Authenticate the selected authored slice as an actual link in the AOT chain."""
     helper = authored_instrumenter(mode)
-    private = native.get('build_profile') == 'at1-private-authored-effects-v1'
     result, format_id = helper.RESULT, helper.FORMAT
     hooks = native.get(mode+'_hooks')
     path = generated / result
-    if (not isinstance(hooks, dict) or (not private and
-            (mode != 'authored_effect' or native.get('build_profile') != 'at1-native-pc-v1'))):
+    if (not isinstance(hooks, dict) or mode != 'authored_effect'
+            or native.get('build_profile') != 'at1-native-pc-v1'):
         raise ValueError('authored effect missing producer or invalid build profile')
     script = project / ('tools/instrument_'+mode+'_units.py')
     for p, key in ((script, 'script'), (path, 'receipt')):
@@ -591,7 +590,7 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
             or record.get('elf_sha256') != native.get('elf_sha256') or not isinstance(units, dict) or not units):
         raise ValueError('authored effect format/ELF/unit binding drift')
     if mode == 'authored_effect':
-        selected = helper.QUALIFICATION if private else helper.PRODUCTION
+        selected = helper.PRODUCTION
         if record.get('slice') != selected or set(units) != helper.units_for(selected):
             raise ValueError('authored effect selected slice drift')
         asset_script = project / 'tools/instrument_effect_asset_units.py'
@@ -665,23 +664,10 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
         previous = {**outputs, filename: digest(path)}
         result[mode] = {'script': file_binding(script), 'receipt': file_binding(path), 'adapter_sources': adapters}
     if ('authored_effect_hooks' in native or (generated/'at1-authored-effect-instrumentation.json').exists()
-            or native.get('build_profile') in ('at1-native-pc-v1', 'at1-private-authored-effects-v1')):
+            or native.get('build_profile') == 'at1-native-pc-v1'):
         if previous is None:
             raise ValueError('authored effect has no authenticated predecessor')
         previous, result['authored_effect'] = qualify_authored_transition(generated,native,previous,project)
-    model_present = ('native_model_author_hooks' in native or
-                     (generated/'at1-native_model_author-instrumentation.json').exists())
-    if model_present or native.get('qualify_native_models'):
-        if previous is None or 'authored_effect' not in result or native.get('qualify_native_models') is not True:
-            raise ValueError('HiP author requires the explicit private Shadow profile and predecessor')
-        previous, result['native_model_author'] = qualify_authored_transition(
-            generated,native,previous,project,mode='native_model_author')
-    if ('scene_geometry_hooks' in native or (generated/'at1-scene_geometry-instrumentation.json').exists()
-            or native.get('qualify_scene_geometry')):
-        if previous is None or 'authored_effect' not in result or native.get('qualify_scene_geometry') is not True:
-            raise ValueError('scene geometry requires the exact private authored-effects predecessor')
-        previous, result['scene_geometry'] = qualify_authored_transition(
-            generated,native,previous,project,mode='scene_geometry')
     if 'texture_label_hooks' in native:
         validate_texture_label_receipt(generated, runtime, native, project)
         path = generated / TEXTURE_LABEL_RECEIPT
@@ -1013,7 +999,8 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
             if '\\' in quoted or quoted.startswith('/') or ':' in quoted:
                 raise ValueError('unsupported quoted include in ' + name + ': ' + quoted)
             candidates = [(kind, posixpath.join(posixpath.dirname(name), quoted)),
-                          ('generated', quoted), ('runtime', 'runtime/include/' + quoted)]
+                          ('generated', quoted), ('runtime', 'runtime/include/' + quoted),
+                          ('runtime', 'engine/include/' + quoted)]
             for location, candidate in candidates:
                 candidate = posixpath.normpath(candidate)
                 if location == 'generated':
@@ -1056,7 +1043,9 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
             if item == '-c' and index + 1 < len(command) and command[index + 1].casefold() == source.casefold():
                 index += 2
                 continue
+            engine_include = posixpath.dirname(posixpath.dirname(include_windows.replace('\\', '/'))) + '/engine/include'
             item = item.replace(generated_windows, '$GENERATED').replace(include_windows, '$RUNTIME_INCLUDE')
+            item = item.replace(engine_include, '$ENGINE_INCLUDE')
             if profile_windows:
                 profile = profile_windows.replace('\\', '/')
                 if item.casefold() == ('-fprofile-use=' + profile).casefold():
@@ -1337,12 +1326,6 @@ def main() -> int:
                         help='persistent build cache (default: SDK_ROOT/at1-build-cache)')
     parser.add_argument('--no-build-cache', action='store_true',
                         help='disable the persistent Ninja workspace; build in fresh agent-storage')
-    parser.add_argument('--qualify-authored-effects', action='store_true',
-                        help='build the private source-bound native effect candidate (not exportable as PLAYER)')
-    parser.add_argument('--qualify-native-models', action='store_true',
-                        help='include HiP pre-VIF producer-only Shadow qualification')
-    parser.add_argument('--qualify-scene-geometry', action='store_true',
-                        help='include the private pre-GIF scene geometry path and ordered runtime diagnostics')
     parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
     caches = parser.add_mutually_exclusive_group()
     caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
@@ -1350,10 +1333,6 @@ def main() -> int:
     caches.add_argument('--game-cache-patch', type=Path, metavar='PRIOR_BUILD_DIR',
                         help='require compatible archive and compile changed units; refuse invalid or missing patch inputs')
     args = parser.parse_args()
-    if args.qualify_native_models and not args.qualify_authored_effects:
-        parser.error('--qualify-native-models requires --qualify-authored-effects')
-    if args.qualify_scene_geometry and not args.qualify_authored_effects:
-        parser.error('--qualify-scene-geometry requires --qualify-authored-effects')
     try:
         workspace_tools = build_workspace_tools()
         args.jobs = workspace_tools.default_jobs(args.jobs)
@@ -1438,16 +1417,8 @@ def main() -> int:
     # every executable. Source instrumentation is separate from user choices
     # such as language, opening skip and display aspect ratio.
     transform_order = list(NATIVE_TRANSFORMS)
-    if args.qualify_native_models:
-        from instrument_native_model_author_units import RESULT
-        transform_order.insert(-1, ('native_model_author', RESULT))
-        receipt['qualify_native_models'] = True
-    if args.qualify_scene_geometry:
-        from instrument_scene_geometry_units import RESULT
-        transform_order.insert(-1, ('scene_geometry', RESULT))
-        receipt['qualify_scene_geometry'] = True
     transforms = [(mode, hook_script(mode), result_name) for mode, result_name in transform_order]
-    receipt['build_profile'] = ('at1-private-authored-effects-v1' if args.qualify_authored_effects else 'at1-native-pc-v1')
+    receipt['build_profile'] = 'at1-native-pc-v1'
     for mode, script, _ in transforms:
         receipt[mode + '_hooks'] = {'script': {'path': str(script), **file_binding(script)},
                                    'interpreter': {'path': sys.executable, **file_binding(Path(sys.executable))}}
@@ -1547,11 +1518,10 @@ def main() -> int:
                                                          if options else 'instrument(source, destination, elf)')
             else:
                 binding = out / (mode + '-hooks-binding.json')
-                flags = ['--qualification'] if mode == 'authored_effect' and args.qualify_authored_effects else []
                 run([sys.executable, str(script), 'snapshot', '--input', str(stage), '--elf', str(elf),
-                     '--binding', str(binding), *flags])
+                     '--binding', str(binding)])
                 run([sys.executable, str(script), 'apply', '--input', str(stage), '--elf', str(elf),
-                     '--binding', str(binding), '--output', str(result), *flags])
+                     '--binding', str(binding), '--output', str(result)])
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
                 if mode in ('ui_text', 'name_text', 'texture_label'):
                     transformed = json.loads((result / result_name).read_text())

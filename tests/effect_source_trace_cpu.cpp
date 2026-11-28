@@ -163,8 +163,8 @@ static void typed_test() {
         for (unsigned i=0;i<generations;++i) {
             assert(std::get<model::Clear>(group.passes[i*3]).target==i+1);
             auto &paint=std::get<model::HseDraw>(group.passes[i*3+1]);
-            assert(paint.target==i+1 && paint.pose.parts.size()==1 && paint.pose.parts[0].image==11);
-            assert(paint.pose.duration==5 && paint.pose.x==3 && paint.material==model::Material{});
+            assert(paint.target==i+1 && paint.pose->parts.size()==1 && paint.pose->parts[0].image==11);
+            assert(paint.pose->duration==5 && paint.pose->x==3 && paint.material==model::Material{});
             auto &draw=std::get<model::SurfaceDraw>(group.passes[i*3+2]);
             assert(draw.source==i+1 && draw.target==0 && draw.material.tint[3]==0.5f);
             assert(draw.wave && draw.wave->phase_degrees==(axis ? int(i*9) : i==1 ? 7 : i==2 ? 9 : 0));

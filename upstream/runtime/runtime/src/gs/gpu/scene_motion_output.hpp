@@ -25,8 +25,8 @@ public:
         explicit operator bool() const noexcept { return bool(receipt); }
     };
     explicit SceneMotionOutput(WGPUDevice device) : device_(device), presenter_(device) {}
-    bool publish(const Source &source, ::at1::wgpu_scene::MotionReplay::Lease replay, bool link_previous=true) {
-        if (!presenter_.publish(source,std::move(replay),link_previous)) { reset(); return false; }
+    bool publish(const Source &source, ::at1::wgpu_scene::MotionScene::Lease scene, bool link_previous=true) {
+        if (!presenter_.publish(source,std::move(scene),link_previous)) { reset(); return false; }
         left_=std::move(right_);
         right_=source;
         attempted_={};

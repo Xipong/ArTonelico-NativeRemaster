@@ -111,7 +111,7 @@ using SurfaceId = std::uint32_t;
 
 struct HseDraw {
     SurfaceId target{};
-    hse_source::Pose pose;
+    std::shared_ptr<const hse_source::Pose> pose;
     hse_geometry::Transform transform;
     std::int32_t depth{}; // unconverted actor Z
     // Pose-part fades attenuate tint alpha in its authored 1/128-byte domain
@@ -144,6 +144,16 @@ struct ImageQuad {
     // Stable authored primitive and instance lifetime, never queue position or texture ID.
     // Unwitnessed identities remain zero and cannot qualify cross-tick motion.
     std::uint64_t motion_part{}, motion_lifetime{};
+    struct Source {
+        // Affine local part coefficients, before camera projection. All HSE
+        // parts share the renderer's immutable unit quad.
+        std::array<float,4> x{},y{};
+        std::array<std::int32_t,4> uv16{};
+        using Matrix=std::array<std::array<float,4>,4>;
+        Matrix model{},view{},projection{};
+        bool rectangle{},billboard{};
+    };
+    std::optional<Source> source{};
 };
 // The scene camera transforms authored mesh positions without a perspective
 // divide. WGPU owns clipping and interpolation; resource IDs remain local to
@@ -192,12 +202,23 @@ struct SurfaceDraw {
         bool projected{};
     };
     std::optional<Wave> wave;
+    struct Source {
+        ImageQuad::Source transform;
+        // Source strip interval and continuous wave parameters. Every band
+        // instances the same resident unit rectangle in authored order.
+        std::array<float,4> box{}; // x, y, width, height in local units
+        std::array<float,4> wave{}; // phase radians, radians/band, amplitude, band count
+        bool horizontal{};
+    };
+    std::optional<Source> resident{};
 };
 using Pass = std::variant<Clear,HseDraw,SurfaceDraw,ImageQuad,MeshDraw>;
 struct Group {
     std::vector<Surface> surfaces;
     std::vector<Image> images;
     std::vector<Pass> passes; // author order across all surfaces and consumers
+    std::uint64_t owner{},lifetime{}; // source allocation and world-resource generation
+    std::uint64_t generation{}; // witnessed reset/retirement generation of this effect instance
 };
 
 } // namespace at1::effect_author

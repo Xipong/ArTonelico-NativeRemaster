@@ -14,6 +14,7 @@ def sha(data):
 # Source camera pose is captured from the original temporary camera-world
 # matrix after all field simulation/shake and the view publication complete.
 FIELD_CAMERA_OWNER = 'unit_0028.cpp'
+LOOK_AT_CAMERA_OWNER = 'unit_0090.cpp'
 FIELD_CAMERA_SPANS = (
     ('unit_0028.cpp',0x1a1b4c,0x1a35b0,
      '46fb54bc06e0b6aada16ce80680e74662634deb4665762816fad691eca6f8cdd',
@@ -24,6 +25,12 @@ FIELD_CAMERA_SPANS = (
     ('unit_0090.cpp',0x341d88,0x341e60,
      '9477846aa81b16996d90931577739cec23c35318dbb13ef021fdf490c2a147d1',
      '8a33a2d591a2823c8594539d3dbe8642215cc17fe83d7be655900b89608ffe5b'),
+    ('unit_0090.cpp',0x342278,0x342328,
+     'b259c743db25e0366fd2b671429e01d249e32932116b0f726431d07c67105515',
+     '0b15fc21a21ae3972cbca3094caf06810f079332d531d22792ebf755e71096fa'),
+    ('unit_000B.cpp',0x12c9b8,0x12ca6c,
+     '07fe7b18802cda406b6e08c2441aa6d8277f5593f5108694384d39daa45009e6',
+     '426a0c1a0e8d1e885d362284a7151b1a8452eeaacd0a165b01bfc509fea44413'),
 )
 FIELD_CAMERA_HOOKS = (
     (0x1a1fa8,250,'publish(c,c.r[18].w[0]-80u,c.r[30].w[0],c.r[29].w[0]+32u,true)'),
@@ -57,6 +64,14 @@ def validate_field_camera(files,image):
         if sha(block(source,lo,hi).encode())!=aot or sha(image.read(lo,hi-lo))!=elf:
             raise ValueError(f'field camera source/ELF drift at {lo:08X}')
     instrument_field_camera(files[FIELD_CAMERA_OWNER].decode())
+    instrument_look_at_camera(files[LOOK_AT_CAMERA_OWNER].decode())
+
+
+def instrument_look_at_camera(source):
+    label='L_00342308:\n'
+    if source.count(label)!=1 or 'publish_look_at' in source:
+        raise ValueError('source look-at camera continuation drift')
+    return FIELD_CAMERA_INCLUDE+source.replace(label,label+'    ps2::field_camera::publish_look_at(c);\n',1)
 
 
 def instrument_field_camera(source):
@@ -105,8 +120,20 @@ SPRITE_SPANS = (
     ('unit_0009.cpp', 0x127abc, 0x128000, '1ef380b7a1d06ed70a9f33e50dde52c8f699585fc4e897eef41b673a01c12ca9', 'a0810ada8c2eda8b915ad280122e6bc41b216a2260a855db85225c28ee344712'),
     ('unit_000A.cpp', 0x128000, 0x1287d8, 'be8eca87ec05fd91eb4f2baf8f07b30a745033641a21af9fb8e4e01cedaca189', 'feaf570485c273297a4094d0c6c1a54a4d70282091295cc43efa075143919695'),
 )
-ACTOR_QUAD_RESERVES = (0x12820c, 0x1285c0)
-ACTOR_QUAD_HOOK = '    ps2::at1_scene_capture::actor_motion::reserve(c, 4);\n'
+# The source path enters before local corner construction. Material callbacks
+# remain in their original order; publication resumes at a real source label.
+ACTOR_SCENE_HOOKS = {
+    0x127abc: '    ps2::at1_scene_capture::actor_scene::begin(c);\n',
+    0x127ca4: '    if (ps2::at1_scene_capture::actor_scene::prepare(c)) goto L_00127E40;\n',
+    0x127ee0: ('    if (ps2::at1_scene_capture::actor_scene::active(c)) {\n'
+                '        if (!ps2::at1_scene_capture::actor_scene::flush(c, depth)) return;\n'
+                '        [[clang::musttail]] return unit_000A(c, 26u, depth);\n'
+                '    }\n'),
+    0x127efc: ('    if (ps2::at1_scene_capture::actor_scene::active(c)) {\n'
+                '        ps2::at1_scene_capture::actor_scene::submit(c);\n'
+                '        [[clang::musttail]] return unit_000A(c, 26u, depth);\n'
+                '    }\n'),
+}
 
 
 def sprite_block(source,lo,hi):
@@ -135,20 +162,20 @@ def instrument_sprite_capture(source,owner):
     pc,call=(0x127f08,'sprite_begin') if owner=='unit_0009.cpp' else (0x128728,'sprite_end')
     label=f'L_{pc:08X}:\n'
     if source.count(label)!=1:raise ValueError('sprite hook seam drift')
-    if owner == 'unit_000A.cpp':
-        for reserve in ACTOR_QUAD_RESERVES:
-            anchor=f'L_{reserve:08X}:\n'
-            if source.count(anchor)!=1:raise ValueError('actor quad reserve seam drift')
-            source=source.replace(anchor,anchor+ACTOR_QUAD_HOOK,1)
+    if owner == 'unit_0009.cpp':
+        for pc,hook in ACTOR_SCENE_HOOKS.items():
+            anchor=f'L_{pc:08X}:\n'
+            if source.count(anchor)!=1:raise ValueError('actor world source seam drift')
+            source=source.replace(anchor,anchor+hook,1)
     return '#include "at1_scene_capture.hpp"\n'+source.replace(label,label+f'    ps2::at1_scene_capture::{call}(c);\n',1)
 
 
 def inverse_sprite_capture(source):
     source=source.removeprefix('#include "at1_scene_capture.hpp"\n')
     for call in ('sprite_begin','sprite_end'):source=source.replace(f'    ps2::at1_scene_capture::{call}(c);\n','',1)
-    for reserve in ACTOR_QUAD_RESERVES:
-        anchor=f'L_{reserve:08X}:\n'
-        source=source.replace(anchor+ACTOR_QUAD_HOOK,anchor,1)
+    for pc,hook in ACTOR_SCENE_HOOKS.items():
+        anchor=f'L_{pc:08X}:\n'
+        source=source.replace(anchor+hook,anchor,1)
     return source
 
 
@@ -242,17 +269,18 @@ def instrument_qmap_field_basis(source,image=None):
     return '#include "at1_qmap_atlas.hpp"\n'+source
 
 
+WORLD_FREE_OWNER='unit_00B6.cpp'
+WORLD_FREE_SPAN=(0x3dbf5c,0x3dbfb4,'ed659708a84f7213df1c624d48f55f9602989bc2d7e180d873f5fb2b40823aab','354d5c833b62a3c3861644d24da1aead7d5856ec1fa56ff737ba10028812a73b')
+def instrument_world_free(source,image=None):
+    lo,hi,aot,elf=WORLD_FREE_SPAN
+    if sha(block(source,lo,hi).encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
+        raise ValueError('native scene allocation-free owner drift')
+    label=f'L_{lo:08X}:\n'
+    hook='    ps2::at1_geometry::world_allocation_freed(c.r[16].w[0], std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+    return '#include "at1_geometry.hpp"\n'+source.replace(label,label+hook,1)
+
+
 QMAP_OWNER = 'unit_0017.cpp'
-QMAP_SIDE_GATES = {
-    reg: (f'    if (c.r[{reg}].d[0] == 0ull) {{ c.r[16].d[0] = ld64((c.r[29].w[0] + 256u));'
-          '  goto L_0015CABC; }\n')
-    for reg in (11, 10)
-}
-QMAP_SPRITE_GATES = {
-    reg: (f'    if (c.r[{reg}].d[0] == 0ull) {{ c.r[16].d[0] = ld64((c.r[29].w[0] + 160u));'
-          '  goto L_0015C328; }\n')
-    for reg in (11, 10)
-}
 QMAP_SPANS = (
     (0x15c000, 0x15c33c, 1, '8918ea41c7bbbb27752aeacd0c6f7b23c342aceb50ee4798e95ab74dedb7ab24',
      '13528b89f6f8e77fb947ec77bea1616145d654f3b8d507c373ed9a3ecb47c63c'),
@@ -311,122 +339,18 @@ def instrument_qmap_atlas(source, image=None):
     source = source.replace(basis, 'L_0015F428:\n'
                             '    ps2::at1_qmap_atlas::prepare_field_record_basis<false>(c);\n'
                             + basis[basis.index(call):], 1)
-    prep = block(source, 0x15c33c, 0x15c4dc)
-    source = source.replace(prep, 'L_0015C33C:\n'
-                            '    ps2::at1_qmap_atlas::prepare_source_corners<4>(c);\n', 1)
-    # Compact Qmap records share the same native intake, with their original
-    # signed 16-bit source layout, homogeneous constants and alpha rule.
-    for kind, count, lo, hi in ((2,2,0x15cad0,0x15cc18),
-                                (4,2,0x15d184,0x15d2dc),
-                                (3,4,0x15d848,0x15da48)):
-        prep = block(source,lo,hi)
-        replacement = (f'L_{lo:08X}:\n'
-            f'    ps2::at1_qmap_atlas::prepare_source_corners<{count},{kind}>(c);\n')
-        if kind == 3:
-            if source.count('case 57u: goto L_0015D910;') != 1:
-                raise ValueError('Qmap compact quad intake continuation drift')
-            replacement += (f'    goto L_{hi:08X};\nL_0015D910:\n'
-                '    ps2::at1_qmap_atlas::prepare_source_corners<4,3,true>(c);\n')
-        source = source.replace(prep,replacement,1)
-    for lo,hi,entry in ((0x15cc18,0x15cca8,30),
-                       (0x15d2dc,0x15d36c,43),
-                       (0x15da48,0x15dad8,58)):
-        if source.count(f'case {entry}u: goto L_{lo:08X};') != 1:
-            raise ValueError('Qmap compact projection continuation drift')
-        projector = block(source,lo,hi)
-        source = source.replace(projector,f'L_{lo:08X}:\n'
-            f'    if (!ps2::at1_qmap_atlas::project_corners<0x{lo:08X}u>(c, '
-            '[](const ps2::Cpu &) noexcept {})) return;\n',1)
-    for lo,count,entry,finish in ((0x15cdd4,2,31,0x15d170),
-                                 (0x15d498,2,44,0x15d834),
-                                 (0x15dc14,4,59,0x15e020)):
-        label = f'L_{lo:08X}:\n'
-        if source.count(f'case {entry}u: goto L_{lo:08X};') != 1:
-            raise ValueError('Qmap compact clip continuation drift')
-        at = source.index(label)+len(label)
-        projected,saved = (96,160) if count==2 else (160,256)
-        gate = (f'    c.budget -= 2;\n    if (c.r[11].d[0] == 0ull) {{ '
-                f'c.r[16].d[0] = ld64((c.r[29].w[0] + {saved}u));  goto L_{finish:08X}; }}\n')
-        if source.count(gate) != 1:
-            raise ValueError('Qmap compact clip completion drift')
-        end = source.index('L_0015D510:\n',at) if lo==0x15d498 else source.index(gate,at)
-        replacement = (f'    if (!ps2::at1_qmap_atlas::accumulate_clip_flags<{projected},{count},'
-                       f'0x{lo:08X}u>(c)) return;\n')
-        if lo==0x15d498:
-            replacement += '    goto L_0015D514;\n'
-        source = source[:at]+replacement+source[end:]
-    for lo,hi,quad,handle,charge,kind in ((0x15d0ac,0x15d16c,False,20,48,2),
-                                    (0x15d770,0x15d830,False,20,48,4),
-                                    (0x15df0c,0x15e01c,True,40,68,3)):
-        emitter = block(source,lo,hi)
-        if not emitter.endswith(f'    c.budget -= {charge};\n'):
-            raise ValueError('Qmap compact packet writer drift')
-        source = source.replace(emitter,f'L_{lo:08X}:\n'
-            f'    ps2::at1_qmap_atlas::emit_qmap_packet<{str(quad).lower()},{handle}>(c);\n'
-            +(f'    ps2::at1_qmap_atlas::written_rect<{kind}>(c);\n' if not quad else '')
-            +f'    c.budget -= {charge};\n',1)
-    # Retire the authenticated 4-corner homogeneous projector, but retain
-    # the original dispatch target for a budget-preempted invocation.
-    projector = block(source, 0x15c4dc, 0x15c56c)
-    if source.count('case 16u: goto L_0015C4DC;') != 1:
-        raise ValueError('Qmap quad projector continuation drift')
-    source = source.replace(projector, 'L_0015C4DC:\n'
-                            '    if (!ps2::at1_qmap_atlas::project_quad_corners(c)) return;\n', 1)
-    # Keep the four horizontal/vertical decisions and writer continuation
-    # after retiring their pinned per-corner flag/depth loop.
-    clip_label = 'L_0015C6A8:\n'
-    first_gate = '    c.budget -= 2;\n' + QMAP_SIDE_GATES[11]
-    if source.count(clip_label) != 1 or source.count(first_gate) != 1 or \
-            source.count('case 17u: goto L_0015C6A8;') != 1:
-        raise ValueError('Qmap quad clip accumulator drift')
-    clip_start = source.index(clip_label) + len(clip_label)
-    clip_end = source.index(first_gate, clip_start)
-    source = (source[:clip_start] +
-              '    if (!ps2::at1_qmap_atlas::accumulate_clip_flags<160,4,0x15C6A8u>(c)) return;\n' +
-              source[clip_end:])
-    for lo, hi, gates, method in (
-        (0x15c33c, 0x15cad0, QMAP_SIDE_GATES, 'quad'),
-        (0x15c000, 0x15c33c, QMAP_SPRITE_GATES, 'sprite'),
-    ):
-        # These two horizontal branches are adjacent; there are no labels,
-        # writes, callbacks or preemption points between their tests.
-        gate_pair = ''.join('    c.budget -= 2;\n' + gates[r] for r in (11, 10))
-        if block(source, lo, hi).count(gate_pair) != 1 or source.count(gate_pair) != 1:
-            raise ValueError(f'Qmap {method} horizontal gates drift')
-        routed = gates[11].replace('c.r[11].d[0] == 0ull)',
-            f'ps2::at1_qmap_atlas::reject_{method}_horizontal(c, ps2::g_options.widescreen))')
-        source = source.replace(gate_pair, routed, 1)
-    # Both compact sprites use the identical PACKED shape but have their
-    # own exact return PC and source layout, including type 4 alpha state.
-    for kind,lo,hi,finish in ((2,0x15cad0,0x15d184,'L_0015D170'),
-                              (4,0x15d184,0x15d848,'L_0015D834')):
-        compact_gates = ''.join('    c.budget -= 2;\n' +
-            QMAP_SPRITE_GATES[r].replace('L_0015C328',finish) for r in (11,10))
-        compact = block(source,lo,hi)
-        if compact.count(compact_gates)!=1:
-            raise ValueError('Qmap compact sprite horizontal gates drift')
-        compact_wide = QMAP_SPRITE_GATES[11].replace('c.r[11].d[0] == 0ull)',
-            f'ps2::at1_qmap_atlas::reject_sprite_horizontal<{kind}>(c, ps2::g_options.widescreen))').replace(
-            'L_0015C328',finish)
-        source=source.replace(compact,compact.replace(compact_gates,compact_wide,1),1)
-    compact_quad = block(source,0x15d848,0x15e034)
-    quad_gates = ''.join('    c.budget -= 2;\n' +
-        QMAP_SIDE_GATES[r].replace('L_0015CABC','L_0015E020') for r in (11,10))
-    if compact_quad.count(quad_gates)!=1:
-        raise ValueError('Qmap compact quad horizontal gates drift')
-    quad_wide = QMAP_SIDE_GATES[11].replace('c.r[11].d[0] == 0ull)',
-        'ps2::at1_qmap_atlas::reject_compact_quad_horizontal(c, ps2::g_options.widescreen))').replace(
-        'L_0015CABC','L_0015E020')
-    source=source.replace(compact_quad,compact_quad.replace(quad_gates,quad_wide,1),1)
-    # The entire sprite unit is already pinned above. Keep the earlier
-    # material/reserve callbacks and replace only the actual emitter.
-    emitter = block(source, 0x15c264, 0x15c324)
-    if not emitter.endswith('    c.budget -= 48;\n'):
-        raise ValueError('Qmap sprite packet writer drift')
-    source = source.replace(emitter, 'L_0015C264:\n'
-        '    ps2::at1_qmap_atlas::emit_sprite_packet(c);\n'
-        '    ps2::at1_qmap_atlas::written_rect(c);\n'
-        '    c.budget -= 48;\n', 1)
+    # The five source owners retain their material/game callbacks and actual
+    # continuation PCs. Retire all CPU vertex projection, culling and packet
+    # authoring bodies; original and sampled frames share the same resource.
+    import re
+    for kind,lo,hi in ((0,0x15c000,0x15c33c),(1,0x15c33c,0x15cad0),
+                       (2,0x15cad0,0x15d184),(4,0x15d184,0x15d848),
+                       (3,0x15d848,0x15e034)):
+        original=block(source,lo,hi)
+        owned=''.join(f'L_{pc}:\n'
+            f'    ps2::at1_qmap_atlas::render_world<{kind}>(c, 0x{pc}u, depth);\n'
+            '    return;\n' for pc in re.findall(r'^L_([0-9A-F]{8}):$',original,re.MULTILINE))
+        source=source.replace(original,owned,1)
     # Replace the complete pinned per-item owner. Keep each authentic
     # resume entry and the exact tail-dispatch policy for the live kind table.
     roster = block(source, 0x15f730, 0x15f840)
@@ -448,18 +372,4 @@ def instrument_qmap_atlas(source, image=None):
         '    }\n'
         '    [[clang::musttail]] return dispatch(c, 0u, depth);\n')
     source = source.replace(roster, replacement, 1)
-    emitter = block(source, 0x15c9a8, 0x15cab8)
-    if not emitter.endswith('    c.budget -= 68;\n'):
-        raise ValueError('Qmap quad packet writer drift')
-    source = source.replace(emitter, 'L_0015C9A8:\n'
-        '    ps2::at1_qmap_atlas::emit_quad_packet(c);\n'
-        '    ps2::at1_qmap_atlas::written_quad(c);\n'
-        '    c.budget -= 68;\n', 1)
-    emitter = block(source, 0x15df0c, 0x15e01c)
-    if not emitter.endswith('    c.budget -= 68;\n'):
-        raise ValueError('Qmap compact quad packet writer drift')
-    source = source.replace(emitter, 'L_0015DF0C:\n'
-        '    ps2::at1_qmap_atlas::emit_qmap_packet<true,40>(c);\n'
-        '    ps2::at1_qmap_atlas::written_quad<3>(c);\n'
-        '    c.budget -= 68;\n', 1)
-    return '#include "at1_qmap_motion.hpp"\n#include "ps2/system.hpp"\n' + source
+    return '#include "at1_qmap_atlas.hpp"\n' + source

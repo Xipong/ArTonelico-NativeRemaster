@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from build_windows import authored_transition_units
-from instrument_authored_effect_units import EFFECT_UNITS, MODE5_READ_ONLY, QUALIFICATION, RESULT, SCOPES, SITES, SOURCE_HELPERS, apply, plan
+from instrument_authored_effect_units import EFFECT_UNITS, PRODUCTION, RESULT, SCOPES, SITES, SOURCE_HELPERS, apply, plan
 
 
 def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path):
@@ -21,21 +21,21 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     elf,generated=Path(elf),Path(generated)
     source=tmp_path/'predecessor'
     source.mkdir()
-    for name in sorted(set(SITES)|set(SCOPES)|set(SOURCE_HELPERS)|{MODE5_READ_ONLY,'unit_000B.cpp'}):
+    for name in sorted(set(SITES)|set(SCOPES)|set(SOURCE_HELPERS)|{'unit_0001.cpp','unit_000B.cpp','unit_0016.cpp','unit_008F.cpp'}):
         shutil.copyfile(generated/name,source/name)
     unrelated=source/'unit_00A0.cpp'
     unrelated.write_text('// unrelated producer must stay intact\n',encoding='ascii')
     # Compose an earlier transform outside the owned code region.
     dispatch=source/'unit_001F.cpp'
     dispatch.write_bytes(b'// independent predecessor observer\n'+dispatch.read_bytes())
-    binding,files=plan(source,elf,profile=QUALIFICATION)
+    binding,files=plan(source,elf,profile=PRODUCTION)
     assert set(binding['units'])==set(SITES)|set(SCOPES)
     assert all(before!=after for before,after in files.values())
-    assert 'unit_001E.cpp' not in files
-    before = {name: sha256((source/name).read_bytes()).hexdigest() for name in {*files, MODE5_READ_ONLY}}
-    assert authored_transition_units(before, binding['units'])['unit_001E.cpp'] == before['unit_001E.cpp']
+    assert 'unit_001E.cpp' in files
+    before = {name: sha256((source/name).read_bytes()).hexdigest() for name in files}
+    assert authored_transition_units(before, binding['units'])['unit_001E.cpp'] == binding['units']['unit_001E.cpp']['after']
     output=tmp_path/'authored'
-    apply(source,elf,output,binding,profile=QUALIFICATION)
+    apply(source,elf,output,binding,profile=PRODUCTION)
     actual={name:(output/name).read_bytes() for name in files}
     assert (output/RESULT).is_file()
     assert actual['unit_001F.cpp'].count(b'::stage_wave(c)')==1
@@ -43,18 +43,21 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     assert actual['unit_001F.cpp'].count(b'::stage_plain(c)')==2
     assert actual['unit_001F.cpp'].count(b'::stage_layered(c)')==1
     assert b'// independent predecessor observer' in actual['unit_001F.cpp']
-    assert actual['unit_0016.cpp'].count(b'::projected_wave_tag(')==1
-    assert actual['unit_0016.cpp'].count(b'::reuse_projected_vertex(')==1
-    assert actual['unit_0018.cpp'].count(b'::record_rotated(c)')==1
-    for hook in (b'::spawn(c)', b'::advance(c)', b'::link_sorted(c)'):
+    assert (output/'unit_0016.cpp').read_bytes()==(source/'unit_0016.cpp').read_bytes()
+    assert actual['unit_001E.cpp'].count(b'::surface(c,')==4
+    assert b'::record_rotated(c)' not in actual['unit_0018.cpp']
+    assert actual['unit_0018.cpp'].count(b'::retain_position(c)')==1
+    assert actual['unit_0018.cpp'].count(b'::prepare(c)')==1
+    assert actual['unit_0018.cpp'].count(b'::flush(c,depth)')==1
+    for hook in (b'::spawn(c)', b'::advance(c)'):
         assert actual['unit_0018.cpp'].count(hook)==1
     assert actual['unit_0018.cpp'].count(b'::clear_pool(c)')==2
-    assert (output/'unit_000B.cpp').read_bytes()==(source/'unit_000B.cpp').read_bytes()
-    assert actual['unit_0009.cpp'].count(b'::hse_regs(')==2
-    assert actual['unit_0009.cpp'].count(b'::projected_hse_regs(')==1
-    assert actual['unit_000A.cpp'].count(b'::projected_hse_regs(')==2
-    assert actual['unit_008F.cpp'].count(b'::clear_address(')==2
-    assert b'::suppress_projected_wave(' not in actual['unit_0016.cpp']
+    assert actual['unit_000B.cpp'].count(b'::camera_model(c)')==1
+    assert actual['unit_0009.cpp'].count(b'::hse_prepare(c)')==1
+    assert actual['unit_0009.cpp'].count(b'::projected_hse_prepare(c)')==1
+    assert b'::projected_hse_regs(' not in actual['unit_000A.cpp']
+    assert (output/'unit_008F.cpp').read_bytes()==(source/'unit_008F.cpp').read_bytes()
+    assert actual['unit_001E.cpp'].count(b'::clear_finish(c,depth)')==2
     assert (output/unrelated.name).read_bytes()==unrelated.read_bytes()
     for name,(before,after) in files.items():
         assert actual[name]==after and (source/name).read_bytes()==before
@@ -65,7 +68,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     wrong=deepcopy(binding)
     wrong['units']['unit_0009.cpp']['before']='0'*64
     with pytest.raises(ValueError,match='input binding drift'):
-        apply(source,elf,refused,wrong,profile=QUALIFICATION)
+        apply(source,elf,refused,wrong,profile=PRODUCTION)
     original=dispatch.read_bytes()
     dispatch.write_bytes(original.replace(b'L_0017F244:\n',b'L_0017F244:\n    /* drift */\n',1))
     with pytest.raises(ValueError,match='AOT body drift'):
@@ -83,8 +86,8 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         clean=path.read_bytes()
         assert clean.count(old)==1
         path.write_bytes(clean.replace(old,new,1))
-        with pytest.raises(ValueError,match='authored particle.*AOT body drift'):
-            plan(source,elf,profile=QUALIFICATION)
+        with pytest.raises(ValueError,match='particle.*AOT body drift'):
+            plan(source,elf,profile=PRODUCTION)
         path.write_bytes(clean)
 
     # Match the HSE lifetime hooks enabled in the real Windows translator.
@@ -124,7 +127,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         projected_body=add_visibility(projected_body,pc)
     projected.write_bytes(projected_body)
     hse.write_bytes(body)
-    composed, files=plan(source,elf,profile=QUALIFICATION)
+    composed, files=plan(source,elf,profile=PRODUCTION)
     assert composed!=binding and files[hse.name][1].count(b'ps2::at1_hse_dma_hooks::')==3
     assert files[hse.name][1].count(b'::sprite_begin(c)')==1
     assert files[projected.name][1].count(b'::sprite_end(c)')==1
@@ -158,11 +161,10 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     hse.write_bytes(body)
     default, production=plan(source,elf)
     assert set(default['units']) == set(SITES) | EFFECT_UNITS
-    with pytest.raises(ValueError,match='input binding drift'):
-        apply(source,elf,refused,composed)
+    assert default == composed
     published=tmp_path/'production'
     apply(source,elf,published,default)
-    for name in ('unit_0001.cpp','unit_0018.cpp'):
+    for name in ('unit_0001.cpp',):
         assert (published/name).read_bytes() == (source/name).read_bytes()
     for name in production:
         assert b'::at1_hse_pose_cut::' not in production[name][1]
@@ -176,10 +178,10 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
             f'ps2::at1_effect_graph_cut::Author::{author});\n').encode())==1
     assert final_dispatch.count(b'L_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n')==1
     assert final_dispatch.count(b'L_0017F24C:\n    ps2::at1_effect_graph_cut::finish(c);\n')==1
-    assert (published/'unit_001E.cpp').read_bytes() == (source/'unit_001E.cpp').read_bytes()
+    assert (published/'unit_001E.cpp').read_bytes() == production['unit_001E.cpp'][1]
     for name in EFFECT_UNITS - {hse.name}:
         assert production[name] == files[name]
-    assert production[hse.name][1].count(b'::hse_regs(') == 2
+    assert production[hse.name][1].count(b'::hse_prepare(c)') == 1
 
     for name,label in (('unit_0009.cpp',b'00127ABC'),('unit_000A.cpp',b'00128144'),
                        ('unit_000A.cpp',b'00128F2C')):
@@ -204,27 +206,25 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
 
     # A source call can remain identical while its helper changes. Every
     # newly retired author's implementation must still authenticate before
-    # any generated output is published, in both source-bound profiles.
+    # any generated output is published.
     for name,label in (('unit_001E.cpp',b'001799B0'),('unit_001F.cpp',b'0017E110')):
         helper=source/name
         original_helper=helper.read_bytes()
         anchor=b'L_'+label+b':\n'
         assert original_helper.count(anchor)==1
         helper.write_bytes(original_helper.replace(anchor,anchor+b'    /* changed helper */\n',1))
-        for profile in (QUALIFICATION,None):
-            with pytest.raises(ValueError,match='plain-effect AOT body drift'):
-                plan(source,elf,**({'profile':profile} if profile else {}))
+        with pytest.raises(ValueError,match='plain-effect AOT body drift'):
+            plan(source,elf)
         helper.write_bytes(original_helper)
 
-    # A vertical author's implementation is an authenticated input even
-    # though the transform leaves that unit byte-for-byte unchanged.
+    # Every removed wave writer remains an authenticated input.
     vertical=source/'unit_001E.cpp'
     original=vertical.read_bytes()
     anchor=b'L_0017BB2C:\n'
     assert original.count(anchor)==1
     vertical.write_bytes(original.replace(anchor,anchor+b'    /* changed author */\n',1))
     with pytest.raises(ValueError,match='mode-5 AOT body drift'):
-        plan(source,elf,profile=QUALIFICATION)
+        plan(source,elf,profile=PRODUCTION)
     with pytest.raises(ValueError,match='mode-5 AOT body drift'):
         plan(source,elf)
     with pytest.raises(ValueError,match='mode-5 AOT body drift'):

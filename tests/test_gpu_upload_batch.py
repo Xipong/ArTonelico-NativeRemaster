@@ -84,6 +84,9 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_ring_wrap_variable_sizes_pins_and_byte_exact_cache_hits(self):
         self.run_case('ring')
 
+    def test_persistent_texture_writes_only_on_cold_dirty_or_reset(self):
+        self.run_case('resident-images')
+
     def test_unaligned_copy_and_texture_footprints_include_the_last_physical_page(self):
         self.run_case('rendered-pages')
 

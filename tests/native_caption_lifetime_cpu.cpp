@@ -13,14 +13,6 @@
 #include <stdexcept>
 #include <vector>
 
-namespace at1::model_transport {
-struct Sender {
-    bool running() const { return false; }
-    int payload(std::uint32_t, std::span<const std::uint8_t>) {
-        throw std::runtime_error("unexpected model diagnostic");
-    }
-} sender;
-}
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
@@ -92,7 +84,6 @@ const std::uint8_t *source(std::uint32_t address) {
     return address & 0x80000000u ? g_spr + (address & (kScratchpadSize - 1))
                                  : g_ram + (address & (kRamSize - 16));
 }
-void model_marker(int) { throw std::runtime_error("unexpected model marker"); }
 
 #include "actual_dma.inc"
 }

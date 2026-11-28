@@ -235,16 +235,21 @@ struct Source {
     model::ClipTransform scene;
     bool scene_output{};
     std::optional<model::Scissor> scissor; // effective authored box, incl. inherited scene state
-    std::optional<effect_projection::Matrix> projection; // VF20..23, not fitted from the output
+    std::optional<effect_projection::Matrix> projection; // authored source chart, never fitted from output
     // Resolve game resources by the typed HSE animation table, animation/cel
     // and image slots. The returned geometry/images are owned independently
     // of the live resource table. No GIF-/GS-derived resource lookup.
     void *resources{};
-    std::optional<hse_source::Pose> (*pose)(void *, const Actor &){};
+    std::shared_ptr<const hse_source::Pose> (*pose)(void *, const Actor &){};
     std::shared_ptr<const hse_source::IndexedImage> (*image)(void *, std::uint16_t){};
     struct HseProjection {
         effect_projection::Matrix matrix; // source context +208, before per-actor scale
         bool sprites{}; // context +1156 selects two-corner axis parts
+        struct World {
+            effect_projection::Matrix model{},view{},projection{};
+            bool billboard{};
+        };
+        std::optional<World> world{}; // exact source camera, basis and world anchor
     };
     std::optional<HseProjection> hse_projection{};
     std::optional<model::Scissor> inherited_scissor{}; // direct HSE bypasses the helper's scissor setup
@@ -261,8 +266,24 @@ struct Source {
         }
     };
     HseMotion hse_motion{};
+    std::optional<HseProjection::World> world{};
 };
 
-using effect_projection::ProjectionBatch;
+namespace detail {
+inline std::optional<model::ImageQuad::Source> surface_source(const Source &source,std::uint32_t flags) {
+    if(!(flags&32) || !source.projection)return {};
+    model::ImageQuad::Source out;
+    out.rectangle=true;out.uv16={8,8,4104,4104};
+    if(source.world) {
+        out.model=source.world->model;out.view=source.world->view;out.projection=source.world->projection;
+        out.billboard=source.world->billboard;
+    } else {
+        for(unsigned i=0;i<4;++i)out.model[i][i]=out.view[i][i]=1;
+        out.projection=*source.projection;
+    }
+    return out;
+}
+}
+
 
 } // namespace at1::effect_recipe

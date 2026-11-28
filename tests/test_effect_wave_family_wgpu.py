@@ -17,7 +17,7 @@ def test_wave_family_retail_vulkan(tmp_path):
     library = (sdk/'lib/libwgpu_native.so').resolve(strict=True)
     binary = tmp_path/'wave-family-vulkan'
     subprocess.run([
-        os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1',
+        os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1', '-UNDEBUG',
         '-ffp-contract=off', '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_WAVE_FAMILY', '-DAT1_WAVE_FAMILY_WGPU',
         '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests', '-I', tmp_path,
         '-I', sdk/'include', ROOT/'tests/effect_recipe_cpu.cpp',

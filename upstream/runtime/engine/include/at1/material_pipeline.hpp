@@ -74,7 +74,8 @@ public:
     bool ready() const noexcept { return materials_ != nullptr; }
     bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
     WGPUBindGroup create_material(WGPUDevice, WGPUTextureView, bool linear) const;
-    WGPURenderPipeline select(Paint, const MaterialPolicy &, bool interpolated) const noexcept;
+    WGPURenderPipeline select(Paint, const MaterialPolicy &, bool interpolated,bool sprite=false) const noexcept;
+    WGPUBindGroup create_sprite(WGPUDevice,WGPUBuffer,std::uint64_t bytes) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
     static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
         return (std::uint32_t(policy.rgb_weight) << 11u) |
@@ -85,10 +86,10 @@ public:
 
 private:
     using Pipelines = std::array<std::array<WGPURenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
-    WGPUBindGroupLayout materials_{};
+    WGPUBindGroupLayout materials_{},sprites_{};
     NearDepth depth_ = NearDepth::small;
     std::array<WGPUSampler,2> samplers_{};
-    Pipelines pipelines_{}, interpolated_{};
+    Pipelines pipelines_{}, interpolated_{},sprite_pipelines_{};
 };
 
 } // namespace at1::wgpu_scene

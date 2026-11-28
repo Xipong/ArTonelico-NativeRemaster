@@ -117,6 +117,165 @@ fn interpolate_axis(a: f32, b: f32, t: f32) -> f32 {
     return VertexOut(vec4f(position, interpolate_axis(previous_w, w, t)), uv, tint, packed & 0xfffffu);
 }
 )";
+// A single immutable unit quad serves every HSE instance. Only these source
+// coefficients change. Integer alignment and EE truncating additions preserve
+// the authored half-pixel/atlas conventions before the target chart is applied.
+constexpr std::string_view sprite_vertex = R"(
+struct SpriteState {
+    x: vec4f, y: vec4f, uv: vec4f, tint: vec4f, chart: vec4f, params: vec4f,
+    axis: vec4i, model: mat4x4f, view: mat4x4f, projection: mat4x4f,
+    wave: vec4f, box: vec4f, clip: mat4x4f,
+}
+@group(2) @binding(0) var<uniform> sprite: SpriteState;
+fn ee_add(a: f32,b: f32) -> f32 {
+    var wa=bitcast<u32>(a);var wb=bitcast<u32>(b);
+    var ea=i32((wa>>23u)&255u);var eb=i32((wb>>23u)&255u);
+    var ma=select(0u,(wa&0x7fffffu)|0x800000u,ea!=0);
+    var mb=select(0u,(wb&0x7fffffu)|0x800000u,eb!=0);
+    if(mb==0u) { return select(bitcast<f32>((wa&wb)&0x80000000u),a,ma!=0u); }
+    if(ma==0u) { return b; }
+    if(eb>ea || (eb==ea && mb>ma)) {
+        let tw=wa;wa=wb;wb=tw;let te=ea;ea=eb;eb=te;let tm=ma;ma=mb;mb=tm;
+    }
+    let difference=ea-eb;
+    ma=ma<<1u;
+    mb=select((mb<<1u)>>u32(min(difference,31)),0u,difference>25);
+    if(((wa^wb)&0x80000000u)!=0u) {
+        ma=ma-mb;if(ma==0u) { return 0.0; }
+        let shift=countLeadingZeros(ma)-7u;ma=ma<<shift;ea=ea-i32(shift);
+    } else {
+        ma=ma+mb;if((ma&0x2000000u)!=0u) { ma=ma>>1u;ea=ea+1; }
+    }
+    let sign=wa&0x80000000u;
+    if(ea<=0) { return bitcast<f32>(sign); }
+    if(ea>255) { return bitcast<f32>(sign|0x7fffffffu); }
+    return bitcast<f32>(sign|(u32(ea)<<23u)|((ma>>1u)&0x7fffffu));
+}
+// EE multiplication truncates a 24-bit mantissa product and retains the
+// source multiplier's Booth correction; ordinary IEEE multiplication cannot
+// reproduce integer wave offsets near a truncation boundary.
+fn source_mul(a: f32,b: f32,booth: bool) -> f32 {
+    let wa=bitcast<u32>(a);let wb=bitcast<u32>(b);
+    let ea=(wa>>23u)&255u;let eb=(wb>>23u)&255u;
+    let sign=(wa^wb)&0x80000000u;
+    if(ea==0u || eb==0u) { return bitcast<f32>(sign); }
+    let ma=(wa&0x7fffffu)|0x800000u;let mb=(wb&0x7fffffu)|0x800000u;
+    let low=(ma&65535u)*(mb&65535u);
+    let middle=(ma>>16u)*(mb&65535u)+(ma&65535u)*(mb>>16u);
+    var lo=low+(middle<<16u);
+    var hi=(ma>>16u)*(mb>>16u)+(middle>>16u)+select(0u,1u,lo<low);
+    let correction=select(0u,(mb>>1u)&1u,booth);hi-=select(0u,1u,lo<correction);lo-=correction;
+    let large=(hi&0x8000u)!=0u;let shift=select(23u,24u,large);
+    let mantissa=(lo>>shift)|(hi<<(32u-shift));
+    let exponent=i32(ea)+i32(eb)-127+select(0,1,large);
+    if(exponent<=0) { return bitcast<f32>(sign); }
+    if(exponent>255) { return bitcast<f32>(sign|0x7fffffffu); }
+    return bitcast<f32>(sign|(u32(exponent)<<23u)|(mantissa&0x7fffffu));
+}
+fn ee_mul(a: f32,b: f32) -> f32 { return source_mul(a,b,true); }
+fn vu_mul(a: f32,b: f32) -> f32 { return source_mul(a,b,false); }
+fn vu_product(a: mat4x4f,b: vec4f) -> vec4f {
+    var out=vec4f(0.0);
+    for(var row=0u;row<4u;row++) {
+        var value=vu_mul(a[0][row],b.x);
+        value=ee_add(value,vu_mul(a[1][row],b.y));
+        value=ee_add(value,vu_mul(a[2][row],b.z));
+        out[row]=ee_add(value,vu_mul(a[3][row],b.w));
+    }
+    return out;
+}
+fn vu_reciprocal(value: f32) -> f32 {
+    let raw=bitcast<u32>(value);let sign=raw&0x80000000u;let exponent=(raw>>23u)&255u;
+    if(exponent==0u) { return bitcast<f32>(sign|0x7fffffffu); }
+    let divisor=(raw&0x7fffffu)|0x800000u;
+    if(divisor==0x800000u) { return bitcast<f32>(sign|((254u-exponent)<<23u)); }
+    // 2^47 / a 24-bit mantissa, with exact truncation. The integer remainder
+    // remains below 2^25, so the source reciprocal needs no f64 extension.
+    var remainder=0x800000u;var quotient=0u;
+    for(var i=0u;i<24u;i++) {
+        remainder=remainder<<1u;quotient=quotient<<1u;
+        if(remainder>=divisor) { remainder-=divisor;quotient|=1u; }
+    }
+    let e=253-i32(exponent);
+    if(e<=0) { return bitcast<f32>(sign); }
+    return bitcast<f32>(sign|(u32(e)<<23u)|(quotient&0x7fffffu));
+}
+fn sprite_screen(point: vec4f) -> vec3f {
+    let q=vu_reciprocal(point.w);
+    return trunc(vec3f(vu_mul(point.x,q)*16.0,vu_mul(point.y,q)*16.0,vu_mul(point.z,q)));
+}
+fn signed_coefficient(value: f32,positive: bool) -> f32 {
+    return bitcast<f32>(bitcast<u32>(value)^select(0x80000000u,0u,positive));
+}
+fn sprite_local(corner: vec2f) -> vec2f {
+    if(sprite.params.w==0.0) {
+        let signs=select(vec2i(-1),vec2i(1),corner>vec2f(0.0));
+        return vec2f(sprite.axis.xy+sprite.axis.zw*signs);
+    }
+    let x=ee_add(ee_add(sprite.x.x,signed_coefficient(sprite.x.y,corner.x>0.0)),
+        signed_coefficient(sprite.x.z,corner.y>0.0));
+    let y=ee_add(ee_add(sprite.y.x,signed_coefficient(sprite.y.y,corner.x>0.0)),
+        signed_coefficient(sprite.y.z,corner.y>0.0));
+    return select(vec2f(x,y),trunc(vec2f(x,y)),sprite.params.w==1.0 || sprite.y.w==1.0);
+}
+fn sprite_clip(point: vec2f) -> vec4f {
+    return vu_product(sprite.clip,vec4f(point,sprite.x.w,1.0));
+}
+fn wave_diagonal(band: u32) -> vec4f {
+    var angle=ee_add(sprite.wave.x,ee_mul(f32(i32(band)-128),sprite.wave.y));
+    let pi=3.141592025756836;
+    if(angle>=pi) { angle=ee_add(angle,-2.0*pi); }
+    else if(angle< -pi) { angle=ee_add(angle,2.0*pi); }
+    let offset=trunc(ee_mul(sprite.wave.z,sin(angle)));
+    let horizontal=sprite.params.w==7.0 || sprite.params.w==9.0;
+    let a=sprite.box.xy+select(vec2f(f32(band),offset),vec2f(offset,f32(band)),horizontal);
+    let b=a+select(vec2f(1.0,sprite.box.w),vec2f(sprite.box.z,1.0),horizontal);
+    return vec4f(a,b);
+}
+@vertex fn vs_sprite(@location(0) xyz: vec3f,@location(1) uv: vec2f,
+                     @location(2) unused_tint: vec4f,@location(3) unused_w: f32,
+                     @builtin(instance_index) instance: u32) -> VertexOut {
+    if(sprite.params.w==10.0) {
+        return VertexOut(vec4f(xyz.x,-xyz.y,0.0,1.0),uv,sprite.tint,instance);
+    }
+    let wave=sprite.params.w>=6.0;
+    var point=sprite_local(xyz.xy);
+    var texcoord=sprite.uv.xy+uv*sprite.uv.zw;
+    var alpha_test=instance;
+    var diagonal=vec4f(0.0);
+    if(wave) {
+        diagonal=wave_diagonal(instance);
+        point=select(diagonal.xy,diagonal.zw,xyz.xy>vec2f(0.0));
+        let horizontal=sprite.params.w==7.0 || sprite.params.w==9.0;
+        let start=f32(instance*256u/u32(sprite.wave.w))/256.0+0.001953125;
+        texcoord=select(vec2f(start+uv.x/256.0,uv.y+0.001953125),
+            vec2f(uv.x+0.001953125,start+uv.y/256.0),horizontal);
+        alpha_test=u32(sprite.axis.x);
+    }
+    var position=vec4f((point.x-sprite.chart.x-sprite.chart.z)*sprite.params.x/sprite.chart.z,
+        (sprite.chart.w-(point.y-sprite.chart.y))/sprite.chart.w,sprite.params.z,1.0);
+    if(sprite.params.w>=2.0) {
+        var visible=true;
+        var screen=vec3f(0.0);
+        if(wave || sprite.params.w==3.0 || sprite.params.w==5.0) {
+            var a=sprite_local(vec2f(-1.0));var b=sprite_local(vec2f(1.0));
+            if(wave) { a=diagonal.xy;b=diagonal.zw; }
+            let pa=sprite_clip(a);let pb=sprite_clip(b);
+            let sa=sprite_screen(pa);let sb=sprite_screen(pb);
+            screen=vec3f(select(sa.x,sb.x,xyz.x>0.0),select(sa.y,sb.y,xyz.y>0.0),sb.z);
+            visible=pa.w>0.0 && pb.w>0.0;
+        } else {
+            let source=sprite_clip(point);
+            visible=source.w>0.0;screen=sprite_screen(source);
+        }
+        position=vec4f((screen.x-sprite.chart.x-sprite.chart.z)*sprite.params.x/sprite.chart.z,
+            (sprite.chart.w-(screen.y-sprite.chart.y))/sprite.chart.w,screen.z*sprite.params.y,1.0);
+        if(!visible) { position=vec4f(2.0,2.0,2.0,1.0); }
+    }
+    return VertexOut(position,texcoord,sprite.tint,alpha_test);
+}
+
+)";
 constexpr WGPUStringView name(std::string_view value) { return {value.data(), value.size()}; }
 constexpr WGPUBlendComponent blend(WGPUBlendFactor src, WGPUBlendFactor dst) {
     return {WGPUBlendOperation_Add, src, dst};
@@ -124,7 +283,7 @@ constexpr WGPUBlendComponent blend(WGPUBlendFactor src, WGPUBlendFactor dst) {
 
 WGPURenderPipeline pipeline(WGPUDevice device, WGPUShaderModule module,
                             WGPUPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
-                            bool interpolate) {
+                            bool interpolate,bool sprite=false) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
@@ -179,7 +338,7 @@ WGPURenderPipeline pipeline(WGPUDevice device, WGPUShaderModule module,
     auto desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
     desc.vertex.module = module;
-    desc.vertex.entryPoint = name(interpolate ? "vs_interpolated" : "vs");
+    desc.vertex.entryPoint = name(sprite ? "vs_sprite" : interpolate ? "vs_interpolated" : "vs");
     desc.vertex.bufferCount = interpolate ? 2 : 1;
     desc.vertex.buffers = vertices;
     desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
@@ -210,7 +369,7 @@ std::optional<ResolvedMaterial> resolve_material(const effect_author::Material &
 MaterialPipeline::~MaterialPipeline() { reset(); }
 
 void MaterialPipeline::reset() {
-    for (auto *set : {&pipelines_, &interpolated_}) for (auto &variants : *set) for (auto &p : variants) {
+    for (auto *set : {&pipelines_, &interpolated_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
         if (p) wgpuRenderPipelineRelease(p);
         p = nullptr;
     }
@@ -220,6 +379,8 @@ void MaterialPipeline::reset() {
     }
     if (materials_) wgpuBindGroupLayoutRelease(materials_);
     materials_ = nullptr;
+    if(sprites_)wgpuBindGroupLayoutRelease(sprites_);
+    sprites_=nullptr;
 }
 
 bool MaterialPipeline::init(WGPUDevice device, NearDepth depth, Interpolation interpolation) {
@@ -254,7 +415,17 @@ bool MaterialPipeline::init(WGPUDevice device, NearDepth depth, Interpolation in
     layout_desc.bindGroupLayoutCount = 2;
     const auto coverage_layout=wgpuDeviceCreatePipelineLayout(device,&layout_desc);
     if (!coverage_layout) { wgpuPipelineLayoutRelease(layout); reset(); return false; }
-    const auto create = [&](Pipelines &set, std::string_view code, bool interpolate) {
+    auto sprite_entry=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    sprite_entry.visibility=WGPUShaderStage_Vertex;sprite_entry.buffer.type=WGPUBufferBindingType_Uniform;
+    sprite_entry.buffer.hasDynamicOffset=true;sprite_entry.buffer.minBindingSize=sizeof(SpriteState);
+    auto sprite_desc=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
+    sprites_=wgpuDeviceCreateBindGroupLayout(device,&sprite_desc);
+    const WGPUBindGroupLayout sprite_groups[]{materials_,materials_,sprites_};
+    layout_desc.bindGroupLayouts=sprite_groups;layout_desc.bindGroupLayoutCount=3;
+    const auto sprite_layout=sprites_ ? wgpuDeviceCreatePipelineLayout(device,&layout_desc) : nullptr;
+    if(!sprite_layout) { wgpuPipelineLayoutRelease(layout);wgpuPipelineLayoutRelease(coverage_layout);reset();return false; }
+    const auto create = [&](Pipelines &set, std::string_view code, bool interpolate,bool sprite=false) {
         auto wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
         wgsl.code = name(code);
         auto module_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -266,8 +437,8 @@ bool MaterialPipeline::init(WGPUDevice device, NearDepth depth, Interpolation in
                 for (unsigned write = 0; ready && write < set[i].size(); ++write) {
                     auto &variant = set[i][write];
                     const auto paint=static_cast<Paint>(i);
-                    variant = pipeline(device, module, reads_backdrop(paint) ? coverage_layout : layout,
-                                       paint, depth_, write != 0, interpolate);
+                    variant = pipeline(device, module, sprite ? sprite_layout : reads_backdrop(paint) ? coverage_layout : layout,
+                                       paint, depth_, write != 0, interpolate,sprite);
                     ready = variant != nullptr;
                 }
             }
@@ -281,8 +452,10 @@ bool MaterialPipeline::init(WGPUDevice device, NearDepth depth, Interpolation in
         motion.append(motion_vertex);
         ready = create(interpolated_, motion, true);
     }
+    if(ready) { std::string code(shader);code.append(sprite_vertex);ready=create(sprite_pipelines_,code,false,true); }
     wgpuPipelineLayoutRelease(layout);
     wgpuPipelineLayoutRelease(coverage_layout);
+    wgpuPipelineLayoutRelease(sprite_layout);
     if (!ready) reset();
     return ready;
 }
@@ -300,10 +473,17 @@ WGPUBindGroup MaterialPipeline::create_material(WGPUDevice device,WGPUTextureVie
     return wgpuDeviceCreateBindGroup(device, &desc);
 }
 
+WGPUBindGroup MaterialPipeline::create_sprite(WGPUDevice device,WGPUBuffer buffer,std::uint64_t bytes) const {
+    if(!sprites_ || !device || !buffer || bytes!=sizeof(SpriteState))return nullptr;
+    auto entry=WGPU_BIND_GROUP_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+    auto desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
+    return wgpuDeviceCreateBindGroup(device,&desc);
+}
+
 WGPURenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
-                                            bool interpolated) const noexcept {
+                                            bool interpolated,bool sprite) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
-    const auto &set = interpolated ? interpolated_ : pipelines_;
+    const auto &set = sprite ? sprite_pipelines_ : interpolated ? interpolated_ : pipelines_;
     return set[static_cast<unsigned>(paint)][policy.writes_depth(paint)];
 }
 

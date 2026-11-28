@@ -21,7 +21,7 @@ def test_actual_alternate_flush_lifecycle():
     assert 'L_00106B6C:\n' + hook.FLUSH_INSERTION not in native
     assert 'L_00106BF4:\n' + hook.FLUSH_INSERTION in native
     assert hook.inverse_flush(native) == source
-    assert native.count(hook.QMAP_DMA_ARM) == len(hook.QMAP_DMA_RETURNS)
+    assert "at1_qmap_atlas::arm" not in native
     with unittest.TestCase().assertRaises(ValueError):
         hook.instrument_flush(native)
     # Terminal join itself is inside the authenticated source span.
@@ -45,7 +45,7 @@ def test_actual_alternate_flush_lifecycle():
         # translation unit too, so it must declare every symbol it introduces.
         (p / 'unit_0001.cpp').write_text(native)
         include = '-I' + str(ROOT / 'upstream/runtime/runtime/include')
-        r = subprocess.run(['clang++', '-std=c++20', '-DPS2_GPU', '-fsyntax-only',
+        r = subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-DPS2_GPU', '-fsyntax-only',
                             include, '-I' + raw, str(p / 'unit_0001.cpp')], capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + r.stderr
         (p / 'test.cpp').write_text(cpp)

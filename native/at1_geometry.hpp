@@ -3,13 +3,20 @@
 // Ordered native geometry command. This is a new wire ABI, reconstructed from
 // the recovered producer tests; it is not an alias for the GS vertex format.
 #include <array>
+#include <algorithm>
+#include <atomic>
+#include "at1_scene_source.hpp"
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <map>
 #include <span>
+#include <vector>
 
 namespace ps2::gs { struct State; }
+namespace ps2 { struct Cpu; }
 namespace ps2::at1_geometry {
 enum class Family : unsigned { floor, decor, backdrop, qmap, hip, actor, vfx, hud, offscreen };
 inline constexpr unsigned world=1u, texture_write=2u, source_plane=4u, atlas_cell=8u;
@@ -31,14 +38,226 @@ struct Vertex {
 struct Draw {
     Header header{};
     std::array<Vertex,max_vertices> vertices{};
-    // Namespaced part and owning lifetime. Zero/zero is an ordinary draw,
-    // not a candidate for matching across pictures.
-    std::uint64_t motion_part{}, motion_lifetime{};
 };
 // Bound only by the native render owner during initialization. No source
 // author may publish commands without a consumer that understands this ABI.
 using Consumer=bool (*)(const gs::State &,const Draw &);
 inline Consumer consumer=nullptr;
+// Source-owned world resources use the same ordered renderer owner without
+// producing a GIF envelope. The producer completes pending material writes
+// before calling this boundary. The callee must retain an owned copy before
+// returning; immutable geometry remains shared across source frames.
+using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
+inline std::atomic<WorldSubmit> world_submit{};
+using WorldMaterial=bool (*)(Cpu &,unsigned,const scene_source::MaterialTail &);
+inline std::atomic<WorldMaterial> world_material{};
+using WorldRetire=void (*)(std::uint32_t,unsigned);
+inline std::atomic<WorldRetire> world_retire{};
+using WorldUvPrepare=bool (*)(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &);
+using WorldUvResolve=bool (*)(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
+                             std::span<std::array<std::uint32_t,2>>);
+inline std::atomic<WorldUvPrepare> world_uv_prepare{};
+inline std::atomic<WorldUvResolve> world_uv_resolve{};
+using WorldMeshPrepare=bool (*)(const scene_source::WorldMeshResource &);
+inline std::atomic<WorldMeshPrepare> world_mesh_prepare{};
+inline auto &world_epoch=scene_source::world_epoch;
+
+// CPU ownership of immutable authored meshes. Revisions follow writes to the
+// actual source resource, independently of camera, packet, and render frames.
+// Ordinary lookups do not read or copy the vertex bytes again.
+class WorldResources {
+    struct Entry {
+        unsigned bytes{};
+        std::uint64_t lifetime{};
+        bool dirty{true};
+        std::vector<std::uint8_t> source;
+        std::shared_ptr<const scene_source::WorldGeometry> geometry;
+        std::shared_ptr<const scene_source::WorldMaterial> material;
+        std::shared_ptr<const void> object;
+        std::vector<std::pair<std::uint32_t,unsigned>> geometry_ranges;
+        using MaterialParent=std::weak_ptr<const scene_source::WorldMaterial>;
+        std::map<MaterialParent,std::shared_ptr<const scene_source::WorldMaterial>,
+                 std::owner_less<MaterialParent>> material_variants;
+    };
+    std::map<std::uint32_t,Entry> entries_;
+    // Page-local addresses index the same leases, including a prepared model
+    // part that encloses its individual mesh/material resources.
+    std::array<std::vector<std::uint32_t>,scene_source::world_page_count> pages_;
+    std::uint64_t epoch_{}, revision_{}, lifetime_{};
+    std::uint32_t first_{UINT32_MAX};
+    std::uint64_t last_{};
+public:
+    std::uint64_t lifetime(std::uint32_t address) const noexcept {
+        const auto it=entries_.find(address);
+        return it==entries_.end() ? 0 : it->second.lifetime;
+    }
+    void clear() noexcept {
+        entries_.clear();first_=UINT32_MAX;last_=0;
+        for(auto &page:pages_)page.clear();
+        scene_source::world_source_pages.fill(false);
+        epoch_=world_epoch.load(std::memory_order_acquire);
+    }
+    void written(std::uint32_t address,unsigned bytes) noexcept {
+        const auto begin=address&0x1fffffffu;
+        const std::uint64_t end=std::uint64_t(begin)+bytes;
+        if(!bytes || begin>=last_ || end<=first_)return;
+        const auto first=begin>>scene_source::world_page_shift;
+        const auto last=(end-1)>>scene_source::world_page_shift;
+        for(auto page=first;page<=last && page<pages_.size();++page)
+            for(const auto source:pages_[page]) {
+                const auto it=entries_.find(source);
+                if(it==entries_.end() || source>=end ||
+                   std::uint64_t(source)+it->second.bytes<=begin)continue;
+                auto &entry=it->second;
+                if(entry.geometry_ranges.empty())entry.dirty=true;
+                else for(const auto &[at,size]:entry.geometry_ranges)
+                    if(at<end && std::uint64_t(at)+size>begin){entry.dirty=true;break;}
+            }
+    }
+    void geometry_ranges(std::uint32_t address,
+            std::vector<std::pair<std::uint32_t,unsigned>> ranges) {
+        const auto it=entries_.find(address);
+        if(it!=entries_.end())it->second.geometry_ranges=std::move(ranges);
+    }
+    void release(std::uint32_t address,unsigned bytes) noexcept {
+        if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
+        const auto begin=address&0x1fffffffu;
+        const std::uint64_t end=std::uint64_t(begin)+bytes;
+        if(!bytes)return;
+        if(const auto retire=world_retire.load(std::memory_order_acquire))retire(begin,bytes);
+        if(begin>=last_ || end<=first_)return;
+        bool retired=false;
+        // Free is cold. Include enclosing source-part leases, whose start
+        // precedes the released individual geometry/material allocation.
+        auto it=entries_.begin();
+        while(it!=entries_.end() && it->first<end) {
+            if(std::uint64_t(it->first)+it->second.bytes>begin) {
+                it=entries_.erase(it);retired=true;
+            } else ++it;
+        }
+        if(!retired)return;
+        first_=UINT32_MAX;last_=0;
+        for(auto &page:pages_)page.clear();
+        scene_source::world_source_pages.fill(false);
+        for(const auto &[source,entry]:entries_) {
+            first_=std::min(first_,source);
+            last_=std::max(last_,std::uint64_t(source)+entry.bytes);
+            const auto last=(std::uint64_t(source)+entry.bytes-1)>>scene_source::world_page_shift;
+            for(auto page=source>>scene_source::world_page_shift;
+                page<=last && page<scene_source::world_page_count;++page)
+                {scene_source::world_source_pages[page]=true;pages_[page].push_back(source);}
+        }
+    }
+    std::uint64_t next_revision() noexcept {return ++revision_;}
+    template<class T> std::shared_ptr<const T> find_object(std::uint32_t address) {
+        if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
+        const auto it=entries_.find(address);
+        return it!=entries_.end() && !it->second.dirty ?
+            std::static_pointer_cast<const T>(it->second.object) : std::shared_ptr<const T>{};
+    }
+    template<class T,class Read,class Decode>
+    std::shared_ptr<const T> get_object(std::uint32_t address,unsigned bytes,Read &&read,Decode &&decode) {
+        auto &entry=source_entry(address,bytes);
+        if(!entry.dirty && entry.object)return std::static_pointer_cast<const T>(entry.object);
+        const std::span<const std::uint8_t> input=read();
+        if(input.size()!=bytes)return {};
+        if(entry.object && std::equal(input.begin(),input.end(),entry.source.begin(),entry.source.end())) {
+            entry.dirty=false;return std::static_pointer_cast<const T>(entry.object);
+        }
+        auto value=std::make_shared<T>();
+        const auto previous=std::static_pointer_cast<const T>(entry.object);
+        if constexpr(requires {decode(*value,input,previous);}) {
+            if(!decode(*value,input,previous))return {};
+        } else if(!decode(*value,input))return {};
+        entry.source.assign(input.begin(),input.end());entry.object=value;entry.dirty=false;
+        return value;
+    }
+    template<class Read,class Decode>
+    std::shared_ptr<const scene_source::WorldMaterial> get_material(
+            std::uint32_t address,unsigned bytes,Read &&read,Decode &&decode,
+            std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
+        auto &entry=source_entry(address,bytes);
+        if(entry.dirty || !entry.material) {
+            const std::span<const std::uint8_t> input=read();
+            if(input.size()!=bytes)return {};
+            if(!entry.material || !std::equal(input.begin(),input.end(),entry.source.begin(),entry.source.end())) {
+                auto material=std::make_shared<scene_source::WorldMaterial>();
+                if(!decode(*material,input))return {};
+                material->revision=++revision_;
+                entry.source.assign(input.begin(),input.end());
+                entry.material=std::move(material);entry.material_variants.clear();
+            }
+            entry.dirty=false;
+        }
+        if(!parent || parent->registers.empty())return entry.material;
+        const typename Entry::MaterialParent key=parent;
+        if(const auto it=entry.material_variants.find(key);it!=entry.material_variants.end())return it->second;
+        for(auto it=entry.material_variants.begin();it!=entry.material_variants.end();)
+            if(it->first.expired())it=entry.material_variants.erase(it);else ++it;
+        auto merged=std::make_shared<scene_source::WorldMaterial>();
+        merged->registers=parent->registers;
+        merged->registers.insert(merged->registers.end(),entry.material->registers.begin(),entry.material->registers.end());
+        merged->revision=++revision_;
+        entry.material_variants.emplace(key,merged);
+        return merged;
+    }
+    template<class Read,class Decode>
+    std::shared_ptr<const scene_source::WorldGeometry> get(
+            std::uint32_t address,unsigned bytes,Read &&read,Decode &&decode,
+            std::uint64_t resource=0) {
+        auto &entry=source_entry(address,bytes);
+        if(!entry.dirty && entry.geometry)return entry.geometry;
+        const std::span<const std::uint8_t> input=read();
+        if(input.size()!=bytes)return {};
+        if(entry.geometry && std::equal(input.begin(),input.end(),entry.source.begin(),entry.source.end())) {
+            entry.dirty=false;return entry.geometry;
+        }
+        auto geometry=std::make_shared<scene_source::WorldGeometry>();
+        if(!decode(*geometry,input))return {};
+        geometry->revision=++revision_;
+        if(!scene_source::valid(*geometry))return {};
+        if(resource)if(const auto prepare=world_mesh_prepare.load(std::memory_order_acquire))
+            if(!prepare({resource,entry.lifetime,geometry}))return {};
+        entry.source.assign(input.begin(),input.end());
+        entry.geometry=std::move(geometry);entry.dirty=false;
+        return entry.geometry;
+    }
+private:
+    Entry &source_entry(std::uint32_t address,unsigned bytes) {
+        if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
+        auto &entry=entries_.try_emplace(address).first->second;
+        if(!entry.lifetime)entry.lifetime=++lifetime_;
+        if(entry.bytes!=bytes) {
+            entry.bytes=bytes;entry.dirty=true;
+            const auto first=address>>scene_source::world_page_shift;
+            const auto end=(std::uint64_t(address)+bytes-1)>>scene_source::world_page_shift;
+            for(auto page=first;page<=end && page<scene_source::world_page_count;++page) {
+                scene_source::world_source_pages[page]=true;
+                auto &addresses=pages_[page];
+                if(std::find(addresses.begin(),addresses.end(),address)==addresses.end())addresses.push_back(address);
+            }
+        }
+        first_=std::min(first_,address);last_=std::max(last_,std::uint64_t(address)+bytes);
+        return entry;
+    }
+};
+inline WorldResources world_resources;
+inline void world_resource_written(std::uint32_t address,unsigned bytes) {
+    world_resources.written(address,bytes);
+}
+inline void observe_world_resources() noexcept {
+    scene_source::world_write_observer.store(world_resource_written,std::memory_order_release);
+}
+// The SDK free owner supplies the actual chunk extent before coalescing.
+// Native meshes are retired with that allocation, including same-address
+// reuse whose source bytes happen to be identical.
+inline void world_allocation_freed(std::uint32_t allocation,std::span<const std::uint8_t> ram) noexcept {
+    const auto address=allocation&0x1fffffffu;
+    if(address<8 || address>ram.size() || ram.size()-address<4)return;
+    std::uint32_t bytes;std::memcpy(&bytes,ram.data()+address-4,4);bytes&=~1u;
+    if(bytes<8 || bytes>ram.size()-(address-8))return;
+    world_resources.release(address-8,bytes);
+}
 struct KickClaim {
     const Draw &draw;
     unsigned assembled_kind;
@@ -59,9 +278,9 @@ public:
     KickScope &operator=(const KickScope &)=delete;
 };
 
-constexpr unsigned payload_qwords(unsigned n,bool motion=false) noexcept {return 3+2*n+unsigned(motion);}
-constexpr unsigned qwords(unsigned n,bool motion=false) noexcept {return 1+payload_qwords(n,motion);}
-constexpr unsigned max_payload=payload_qwords(max_vertices,true);
+constexpr unsigned payload_qwords(unsigned n) noexcept {return 3+2*n;}
+constexpr unsigned qwords(unsigned n) noexcept {return 1+payload_qwords(n);}
+constexpr unsigned max_payload=payload_qwords(max_vertices);
 // PACKED NOP with one register. The ignored register nibbles hold a versioned
 // discriminator. Old scanners can count payload words without interpreting
 // any of the command as A+D or image data.
@@ -74,8 +293,7 @@ constexpr bool envelope(std::uint64_t lo,std::uint64_t hi) noexcept {
 }
 inline bool valid(const Draw &d) noexcept {
     const auto &h=d.header;
-    if(bool(d.motion_part)!=bool(d.motion_lifetime) ||
-       h.prim>0x7ff || h.family>unsigned(Family::offscreen) ||
+    if(h.prim>0x7ff || h.family>unsigned(Family::offscreen) ||
        (h.flags&~(world|texture_write|source_plane|atlas_cell)) ||
        !std::isfinite(h.x_scale) || h.x_scale<=0 || h.x_scale>1 ||
        !h.count || h.count>max_vertices) return false;
@@ -97,7 +315,7 @@ inline bool valid(const Draw &d) noexcept {
     }
     return true;
 }
-using Wire=std::array<std::uint8_t,qwords(max_vertices,true)*16>;
+using Wire=std::array<std::uint8_t,qwords(max_vertices)*16>;
 inline void put(std::span<std::uint8_t> b,unsigned word,std::uint32_t v) noexcept {
     for(unsigned i=0;i<4;++i)b[4*word+i]=std::uint8_t(v>>(8*i));
 }
@@ -107,13 +325,12 @@ inline std::uint32_t get(std::span<const std::uint8_t> b,unsigned word) noexcept
 inline unsigned encode(const Draw &d,Wire &out) noexcept {
     if(!valid(d))return 0;
     const auto &h=d.header;
-    const bool motion=d.motion_part!=0;
-    put(out,0,std::uint32_t(tag_base|payload_qwords(h.count,motion)));put(out,1,std::uint32_t(tag_base>>32));
+    put(out,0,std::uint32_t(tag_base|payload_qwords(h.count)));put(out,1,std::uint32_t(tag_base>>32));
     put(out,2,std::uint32_t(tag_regs));put(out,3,std::uint32_t(tag_regs>>32));
     const std::uint32_t words[]={h.prim,std::uint32_t(h.tex0),std::uint32_t(h.tex0>>32),
         std::bit_cast<std::uint32_t>(h.x_scale),h.flags,h.count,h.family,
         std::bit_cast<std::uint32_t>(h.cell.left),std::bit_cast<std::uint32_t>(h.cell.top),
-        std::bit_cast<std::uint32_t>(h.cell.right),std::bit_cast<std::uint32_t>(h.cell.bottom),unsigned(motion)};
+        std::bit_cast<std::uint32_t>(h.cell.right),std::bit_cast<std::uint32_t>(h.cell.bottom),0};
     for(unsigned i=0;i<header_words;++i)put(out,4+i,words[i]);
     for(unsigned i=0;i<h.count;++i){
         const auto &v=d.vertices[i];
@@ -122,12 +339,7 @@ inline unsigned encode(const Draw &d,Wire &out) noexcept {
             std::bit_cast<std::uint32_t>(v.q),v.fog};
         for(unsigned j=0;j<vertex_words;++j)put(out,4+header_words+i*vertex_words+j,w[j]);
     }
-    if(motion) {
-        const unsigned k=4+header_words+h.count*vertex_words;
-        put(out,k,std::uint32_t(d.motion_part));put(out,k+1,std::uint32_t(d.motion_part>>32));
-        put(out,k+2,std::uint32_t(d.motion_lifetime));put(out,k+3,std::uint32_t(d.motion_lifetime>>32));
-    }
-    return qwords(h.count,motion);
+    return qwords(h.count);
 }
 // The pending state belongs to one ordered stream/path, never a global
 // producer pointer. It contains only owned bytes and can be serialized.
@@ -153,18 +365,12 @@ inline bool append(Pending &p,unsigned index,unsigned total,std::span<const std:
     d.header={get(b,0),std::uint64_t(get(b,1))|(std::uint64_t(get(b,2))<<32),
         f(3),get(b,4),get(b,5),get(b,6),{s(7),s(8),s(9),s(10)}};
     const auto version=get(b,11);
-    if(version>1 || d.header.count>max_vertices || payload_qwords(d.header.count,version!=0)!=total){
+    if(version || d.header.count>max_vertices || payload_qwords(d.header.count)!=total){
         p.reset();return false;
     }
     for(unsigned i=0;i<d.header.count;++i){
         const unsigned k=header_words+i*vertex_words;
         d.vertices[i]={f(k),f(k+1),get(b,k+2),get(b,k+3),f(k+4),f(k+5),f(k+6),get(b,k+7)};
-    }
-    if(version) {
-        const unsigned k=header_words+d.header.count*vertex_words;
-        d.motion_part=get(b,k)|(std::uint64_t(get(b,k+1))<<32);
-        d.motion_lifetime=get(b,k+2)|(std::uint64_t(get(b,k+3))<<32);
-        if(!d.motion_part || !d.motion_lifetime){p.reset();return false;}
     }
     if(!valid(d)){p.reset();return false;}
     p.draw=d;p.complete=true;return true;

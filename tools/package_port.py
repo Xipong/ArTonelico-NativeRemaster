@@ -85,7 +85,7 @@ SLICE_OPTIONAL_GROUPS = (
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp', 'at1_native_lzr.cpp',
                       'at1_native_strings.hpp', 'at1_native_strings.cpp',
-                      'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp',
+                      'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp', 'at1_scene_source.hpp', 'at1_hip_scene.hpp',
                       'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
@@ -118,9 +118,9 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/nativ
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
-    '00127F08', '00128728', '001B248C', '001B24B0',
+    '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00127F08', '00128728', '001B248C', '001B24B0',
     '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
-    '003D7064', '003D70DC', '003D7158', '003D7178',
+    '003D7064', '003D70DC', '003D7158', '003D7178', '003DBF5C',
     '0010694C', '00126790', '00125C00', '001DB6E8',
     '0014EFE4', '0014F0D4', '0014F4A0', '0014FDA8', '002DBAF0',
     '002DBB60', '002DBB7C', '002DD488', '002DD6C0', '001003C0',
@@ -128,9 +128,8 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
 
 
 RESOURCE_OPTIONAL_HOOK_PCS = {
-    'at1_qmap_atlas.hpp': {'0015C000', '0015C008', '0015C724', '0015C72C', '0015CAB8'},
-    'at1_qmap_motion.hpp': {'0015C324'},
-    'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134'},
+    'at1_qmap_atlas.hpp': {'0015C000', '0015C33C', '0015CAD0', '0015D184', '0015D848', '0015F730'},
+    'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134', '00342308'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
     'at1_event_script.hpp': {'00195D4C', '00195DA0'},
     'at1_event_vm.hpp': {'00194FD0', '00195040'},
@@ -1687,6 +1686,7 @@ def archive_slice_adapters(mode, canonical, tools, resource_inputs):
         inputs = ()
     elif mode == 'resource':
         modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+                   'at1_scene_source.hpp', 'at1_hip_scene.hpp',
                    'at1_scene_provenance.hpp', 'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp',
                    'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp',
                    'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp',

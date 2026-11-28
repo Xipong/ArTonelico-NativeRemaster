@@ -24,7 +24,6 @@ int main() {
     using namespace ps2;
     namespace cut=at1_effect_graph_cut;
     constexpr unsigned root=0x100000,owner=0x18000,actor=0x19000,caller=0x1db8e8;
-    const Reg128 original{{cut::wave_tag,cut::wave_regs}};
     st64(0x992a50,cut::wave_tag);st64(0x992a58,cut::wave_regs);
     st64(0xa76df0,0x60bb400000008001ULL);st64(0xa76df8,0xa0ba400000008001ULL);
     st64(0xa76e00,cut::hse_quad_regs);
@@ -48,11 +47,9 @@ int main() {
         for (unsigned outer=0;outer<(direct ? 1u : 3u);++outer) {
             const bool middle=outer==0;
             const unsigned owner_sp=direct ? root : root-1376;
-            const unsigned wrapper=owner_sp-128,leaf=wrapper-112-112;
+            const unsigned wrapper=owner_sp-128,leaf=wrapper;
             const auto make_leaf=[&](Cpu &c) {
-                c.r[29].d[0]=leaf;c.r[31].d[0]=0x158038;c.pc=0x15806c;
-                st64(leaf+104,0x17b62c);
-                st64(leaf+112+96,middle ? 0x179d14 : 0x17af74);
+                c.r[29].d[0]=leaf;c.r[31].d[0]=middle ? 0x179d14 : 0x17af74;c.pc=0x17b454;
                 st64(wrapper+104,direct ? return_pc : middle ? 0x17e41c : outer==1 ? 0x17e2d4 : 0x17e5dc);
                 if (direct) st64(wrapper+32,owner);
                 else { st64(owner_sp+1360,return_pc);st64(owner_sp+1344,owner); }
@@ -63,29 +60,25 @@ int main() {
             {
                 cut::Scoped active(c,true,true,author);
                 assert(cut::pending());make_leaf(c);
-                const auto changed=cut::projected_wave_tag(c,original,0x20000);
-                assert(changed.d[0]==original.d[0]);
-                assert(changed.d[1]==cut::detail::no_kick(original.d[1],6));
-                assert(changed.d[1]!=original.d[1]);
+                assert(cut::surface_owned(c,0));
                 c.pc|=kUnwind;cut::after_dispatch(c,7,false);c.pc&=~kUnwind;
             }
             const auto unchanged=[&](const Cpu &cpu) {
-                const auto value=cut::projected_wave_tag(cpu,original,0x20000);
-                assert(std::memcmp(&value,&original,sizeof value)==0);
+                assert(!cut::surface_owned(cpu,0));
             };
             unchanged(c); // an expired C++ scope grants no authority
             cut::before_dispatch(c,8,false);unchanged(c);
             cut::before_dispatch(c,7,true);unchanged(c);
             cut::before_dispatch(c,7,false);
-            assert(cut::projected_wave_tag(c,original,0x20000).d[1]!=original.d[1]);
+            assert(cut::surface_owned(c,0));
             auto foreign=c;unchanged(foreign);
             // A source-looking leaf must not escape the exact admitted owner.
             st64(root+8,caller+8);unchanged(c);st64(root+8,caller);
             st64(wrapper+104,0x17e8b4);unchanged(c);make_leaf(c);
             const auto offset=direct ? wrapper+32 : owner_sp+1344;
             st64(offset,owner+8);unchanged(c);st64(offset,owner);
-            st64(leaf+112+96,0x179d54);unchanged(c);make_leaf(c);
-            st64(leaf+104,0x17be5c);unchanged(c);make_leaf(c);
+            c.r[31].d[0]=0x179d54;unchanged(c);make_leaf(c);
+            c.r[31].d[0]=0x17be5c;unchanged(c);make_leaf(c);
             const auto layout=gs::authored_scene::layout.load();
             gs::authored_scene::invalidate_layout();unchanged(c);
             gs::authored_scene::layout.store(layout);
@@ -94,11 +87,10 @@ int main() {
             // register headers and side effects for the following producer.
             c.r[29].d[0]=wrapper-96;c.r[31].d[0]=0x17b324;
             st64(wrapper-96+88,middle ? 0x179b38 : 0x17ad00);
-            assert(cut::clear_address(c,5)==13);assert(cut::clear_address(c,4)==4);
+            assert(cut::clear_owned(c));
             c.r[29].d[0]=wrapper-144;
             st64(wrapper-144+120,middle ? 0x179bc4 : 0x17ad90);
-            assert(cut::hse_regs(c,cut::hse_sprite_regs)==cut::detail::no_kick(cut::hse_sprite_regs,6));
-            assert(cut::hse_regs(c,cut::hse_quad_regs)==cut::detail::no_kick(cut::hse_quad_regs,10));
+            assert(cut::hse_owned(c));
 
             // Opaque HSE bypasses the scratch surface and has a different
             // source frame. Only the same acknowledged owner may retire it.
@@ -106,15 +98,12 @@ int main() {
             c.r[29].d[0]=projected;
             st64(projected+296,0x127a58);
             st64(projected+352+72,middle ? 0x179a80 : 0x17aff8);
-            for (auto regs:{cut::projected_hse_sprite_regs,cut::projected_hse_quad_regs}) {
-                assert(cut::projected_hse_regs(c,regs)!=regs);
-                st64(projected+296,0x1b5294);assert(cut::projected_hse_regs(c,regs)==regs);
-                st64(projected+296,0x127a58);
-                st64(projected+352+72,0x179bc4);assert(cut::projected_hse_regs(c,regs)==regs);
-                st64(projected+352+72,middle ? 0x179a80 : 0x17aff8);
-                st64(root+8,caller+8);assert(cut::projected_hse_regs(c,regs)==regs);st64(root+8,caller);
-            }
-            assert(cut::projected_hse_regs(c,cut::hse_sprite_regs)==cut::hse_sprite_regs);
+            assert(cut::projected_hse_owned(c));
+            st64(projected+296,0x1b5294);assert(!cut::projected_hse_owned(c));
+            st64(projected+296,0x127a58);
+            st64(projected+352+72,0x179bc4);assert(!cut::projected_hse_owned(c));
+            st64(projected+352+72,middle ? 0x179a80 : 0x17aff8);
+            st64(root+8,caller+8);assert(!cut::projected_hse_owned(c));st64(root+8,caller);
 
             c.r[29].d[0]=root;c.r[16].d[0]=owner;
             cut::finish(c,author);assert(!cut::pending());

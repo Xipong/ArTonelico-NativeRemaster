@@ -24,8 +24,7 @@ def test_hip_matrix_ref_writer(tmp_path, monkeypatch):
     generated = Path(generated)
     source = (generated / name).read_bytes().decode('ascii')
     lo, hi, _ = adapter.HIP_MATRIX_REF
-    assert all(name in adapter.units_for(profile)
-               for profile in (adapter.PRODUCTION, adapter.QUALIFICATION))
+    assert name in adapter.units_for(adapter.PRODUCTION)
     changed = adapter.graph_unit(name, source)
     assert changed.count('::write_matrix_ref(c);') == 1
     assert 'L_0032EE1C:' in changed and 'L_0032EF80:' in changed

@@ -41,15 +41,15 @@ std::vector<double> sampled_alphas;
 std::vector<at1::scene_motion::Sample> sampled_times;
 unsigned scene_x=0,scene_lifetime=1,midpoint_draws=0,scene_work=500;
 std::optional<double> last_midpoint;
-class Quad final : public scene::MotionReplay {
+class Quad final : public scene::MotionScene {
 public:
     Quad(unsigned x,unsigned lifetime):x_(x),lifetime_(lifetime),work_(scene_work) {}
     std::size_t work_units() const noexcept override { return work_; }
-    bool moves_to(const MotionReplay &right) const noexcept override {
+    bool moves_to(const MotionScene &right) const noexcept override {
         const auto *r=dynamic_cast<const Quad *>(&right);
         return r && lifetime_==r->lifetime_ && x_!=r->x_;
     }
-    bool record_to(const MotionReplay &right,at1::scene_motion::Sample sample,
+    bool record_to(const MotionScene &right,at1::scene_motion::Sample sample,
                    WGPUCommandEncoder encoder,const scene::HeldSceneTarget &) const override {
         check(moves_to(right) && sample.alpha()>0 && sample.alpha()<1,
               "stationary, cut or invalid interior pose reached encoding");

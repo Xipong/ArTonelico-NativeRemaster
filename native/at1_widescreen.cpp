@@ -12,7 +12,6 @@
 #include "ps2/fpu.hpp"
 #include "ps2/mmi.hpp"
 #include "at1_q38_source.hpp"
-#include "at1_backdrop.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -158,26 +157,6 @@ bool scene_position_finite(const Reg128 &p) noexcept {
     return true;
 }
 
-// Check a vertex that will actually be projected, using the original
-// transform at 157AB8 before its reciprocal/quantization.
-bool scene_projection_ok(const Vu0Regs &vu0, const Reg128 &p, bool output) noexcept {
-    if (!scene_position_finite(p)) return false;
-    const auto projected = [&](unsigned lane) {
-        auto v = fp::mul(vu0.vf[20].w[lane], p.w[0]);
-        for (unsigned i = 1; i < 4; ++i)
-            v = fp::add(v, fp::mul(vu0.vf[20+i].w[lane], p.w[i]));
-        return std::bit_cast<float>(v);
-    };
-    const float w = projected(3);
-    if (!std::isfinite(w) || w <= 1.f/64.f) return false;
-    if (!output) return true;
-    for (unsigned k = 0; k < 2; ++k) {
-        const float xy = projected(k) / w;
-        if (!std::isfinite(xy) || xy < 1.f || xy > 4094.f) return false;
-    }
-    return true;
-}
-
 // Authenticate the original writer's ABI and address ranges. This is not a
 // reservation: occupancy, a pending TEX/CLUT, and the remaining EE budget
 // are deliberately not admission tiers. The retained writer alone owns
@@ -260,76 +239,6 @@ std::uint32_t Patch::scene_clip_aperture(const Cpu &c, float x_scale) noexcept {
         std::abs(dot(bottom,left)-dot(bottom,right))<.005;
     ++frame_scene_;
     return 1u | (widen_bottom ? 2u : 0u);
-}
-
-bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
-    // Only the completed original projector supplies authoritative XY.
-    // Native chooses the early aperture on either outcome; the source
-    // projection, delay slot and ordered writer are untouched.
-    const bool source_visible=c.r[2].d[0]==0;
-    const auto x_scale=::at1::camera::active_x_scale();
-    if (x_scale == ::at1::camera::classic_x_scale || !compose_ui() || g_watch_on ||
-        c.pc != 0x1573e8u || c.r[31].d[0] != 0x1573e8u ||
-        (!source_visible && c.r[2].sd[0] != -1) || c.r[6].d[0] != 4 || c.r[12].d[0] != 4)
-        return source_visible;
-
-    // Stack ownership (writer 224, list item 400, iterator 32); authenticate
-    // the specific stage-caller path, never a texture, stage ID or list address.
-    const auto sp = c.r[29].w[0], poly = c.r[18].w[0], camera = c.r[17].w[0];
-    if (sp < 0x100000u || sp > kRamSize-656u || (sp & 15u) ||
-        poly < 0x100000u || poly > kRamSize-352u || (poly & 15u) ||
-        camera < 0x100000u || camera > kRamSize-4u || (camera & 15u) ||
-        c.r[4].d[0] != sp+32u || c.r[5].d[0] != poly+176u ||
-        ld64(sp+216) != 0x15ab60u || ld64(sp+224+384) != 0x15aad4u ||
-        ld64(sp+224+400+16) != 0x1ddaacu || ld32(camera) != c.r[16].d[0] ||
-        ld8(poly+336) != 4u) return source_visible;
-
-    constexpr int x_origin = scene_cull::source_origin_x16;
-    constexpr int y_origin = scene_cull::source_origin_y16;
-    int xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-        Reg128 p;
-        ld128(poly+176+16*i, p);
-        if (!scene_projection_ok(c.vu0, p, false)) return source_visible;
-        const unsigned out = sp+32+16*i;
-        const auto x = ld32(out), y = ld32(out+4);
-        if (x > 65535u || y > 65535u || (ld32(out+12) & 0x80000000u)) return source_visible;
-        xmin = std::min(xmin, int(x)); xmax = std::max(xmax, int(x));
-        ymin = std::min(ymin, int(y)); ymax = std::max(ymax, int(y));
-    }
-    const bool reaches_left = xmax >= x_origin, reaches_right = xmin < x_origin + scene_cull::logical_width*16;
-    const bool reaches_top = ymax >= y_origin, reaches_bottom = ymin < y_origin + scene_cull::logical_height*16;
-    if (c.r[7].d[0] != reaches_top || c.r[8].d[0] != reaches_right ||
-        c.r[9].d[0] != reaches_bottom || c.r[10].d[0] != reaches_left ||
-        xmin >= xmax || ymin >= ymax) return source_visible;
-    const at1_scene_visibility::Bounds bounds{xmin,xmax,ymin,ymax};
-    const bool visible=!at1_scene_visibility::reject(bounds.early_decision(x_scale),!source_visible);
-    // Expensive writer checks are required only if the decision changes.
-    // In particular a stock-accepted state-bearing/unknown packet is not
-    // suppressed by a failed safety witness.
-    if (visible==source_visible) return visible;
-    if (!scene_writer_context(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338))) return source_visible;
-    if (visible) ++frame_scene_;
-    return visible;
-}
-
-Reg128 Patch::native_backdrop_tag(const Cpu &c, Reg128 tag) noexcept {
-    if (::at1::camera::active_x_scale() == ::at1::camera::classic_x_scale ||
-        !compose_ui() || g_watch_on || tag.d[0] != at1_backdrop::fan_tag ||
-        tag.d[1] != at1_backdrop::fan_regs) return tag;
-    // The stage loader starts the +0x1c panorama at group zero's first item.
-    // At tag storage the direct writer has already projected and reserved its
-    // ordinary four-vertex fan; no new guest draw or bank reservation is needed.
-    const auto sp = c.r[29].w[0];
-    if (sp < 0x100000u || sp > kRamSize - 656u || (sp & 15u) ||
-        ld64(sp+216) != 0x15ab60u || ld64(sp+608) != 0x15aad4u ||
-        ld64(sp+224+400) != 0 ||
-        ld64(sp+224+400+16) != 0x1ddaacu) return tag;
-    const auto stage = ld64(sp+224+400+8);
-    if (stage < 0x100000u || stage > kRamSize - (160u+368u) ||
-        c.r[18].d[0] != stage+176u || ld16(stage+164u) != 1u) return tag;
-    tag.d[0] |= at1_backdrop::extend_left;
-    return tag;
 }
 
 namespace {

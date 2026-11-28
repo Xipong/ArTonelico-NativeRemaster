@@ -2,6 +2,7 @@
 #include "at1/material_pipeline.hpp"
 #include "at1/hse_pose_2d.hpp"
 #include "at1/texture_resource_manager.hpp"
+#include "../runtime/include/ps2/fpu.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -106,6 +107,80 @@ SceneRenderer::SceneRenderer(WGPUDevice device,WGPUQueue queue) noexcept : devic
 SceneRenderer::~SceneRenderer() {
     for (auto &entry:vertex_cache) if (entry.buffer) wgpuBufferRelease(entry.buffer);
     if (vertex_page) wgpuBufferRelease(vertex_page);
+    if(unit_quad_)wgpuBufferRelease(unit_quad_);
+    if(sprite_page_)wgpuBufferRelease(sprite_page_);
+    if(sprite_group_)wgpuBindGroupRelease(sprite_group_);
+}
+
+std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipeline &materials,
+                                                              const EffectPlan::Sprite &source,bool sampled) {
+    if(source.lifetime && source.lifetime!=sprite_epoch_) { sprites_.clear();sprite_epoch_=source.lifetime; }
+    const SpriteKey key{source.owner,source.author,source.part};
+    if(const auto it=sprites_.find(key);it!=sprites_.end() && it->second.lifetime==source.lifetime &&
+       it->second.state==source.state)return it->second.parameters;
+    auto state=source.state;
+    if(state.params[3]>=2 && state.params[3]<10) {
+        const auto product=[](const auto &matrix,const auto &vector) {
+            std::array<float,4> result{};
+            for(unsigned row=0;row<4;++row) {
+                auto value=ps2::fp::mul(std::bit_cast<std::uint32_t>(matrix[0][row]),std::bit_cast<std::uint32_t>(vector[0]));
+                for(unsigned col=1;col<4;++col)value=ps2::fp::add(value,
+                    ps2::fp::mul(std::bit_cast<std::uint32_t>(matrix[col][row]),std::bit_cast<std::uint32_t>(vector[col])));
+                result[row]=std::bit_cast<float>(value);
+            }
+            return result;
+        };
+        auto model=state.model;
+        if(state.params[3]==4 || state.params[3]==5 || state.params[3]==8 || state.params[3]==9)
+            model[3]=product(state.view,model[3]);
+        else for(unsigned col=0;col<4;++col)model[col]=product(state.view,state.model[col]);
+        for(unsigned col=0;col<4;++col)state.clip[col]=product(state.projection,model[col]);
+    }
+    if(!unit_quad_) {
+        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;desc.size=6*sizeof(Vertex);
+        desc.usage=WGPUBufferUsage_Vertex;desc.mappedAtCreation=true;
+        unit_quad_=wgpuDeviceCreateBuffer(device_,&desc);if(!unit_quad_)return {};
+        auto *out=static_cast<Vertex *>(wgpuBufferGetMappedRange(unit_quad_,0,desc.size));
+        if(!out) { wgpuBufferRelease(unit_quad_);unit_quad_=nullptr;return {}; }
+        for(unsigned i=0;i<6;++i) {
+            const auto n=triangles[i];out[i]={n&1 ? 1.f : -1.f,n&2 ? 1.f : -1.f,0,
+                n&1 ? 1.f : 0.f,n&2 ? 1.f : 0.f,1,1,1,1};
+        }
+        wgpuBufferUnmap(unit_quad_);
+    }
+    // Each state occupies one immutable aligned range. Old recordings retain
+    // the exact lease; advancing animation never overwrites an in-flight pose.
+    constexpr std::uint32_t stride=512,page_bytes=256*1024;
+    static_assert(sizeof(SpriteState)<=stride);
+    if(!sprite_page_ || sprite_tail_>page_bytes-stride) {
+        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;desc.size=page_bytes;
+        desc.usage=WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst;
+        const auto page=wgpuDeviceCreateBuffer(device_,&desc);if(!page)return {};
+        const auto group=materials.create_sprite(device_,page,sizeof(SpriteState));
+        if(!group){wgpuBufferRelease(page);return {};}
+        if(sprite_page_)wgpuBufferRelease(sprite_page_);
+        if(sprite_group_)wgpuBindGroupRelease(sprite_group_);
+        sprite_page_=page;sprite_group_=group;sprite_tail_=0;
+    }
+    auto lease=std::make_shared<SpriteParameters>();
+    lease->vertices=unit_quad_;wgpuBufferAddRef(unit_quad_);
+    lease->buffer=sprite_page_;wgpuBufferAddRef(sprite_page_);
+    lease->group=sprite_group_;wgpuBindGroupAddRef(sprite_group_);
+    lease->offset=sprite_tail_;sprite_tail_+=stride;
+    wgpuQueueWriteBuffer(queue_,sprite_page_,lease->offset,&state,sizeof state);
+    // A visual sample owns its transient parameters. Preserve the source
+    // state's lease so an unchanged next original frame stays zero-write.
+    if(!sampled)sprites_[key]={source.state,source.lifetime,lease};
+    return lease;
+}
+
+bool SceneRenderer::prepare_instances(EffectPlan &plan,const MaterialPipeline &materials) {
+    for(auto &batch:plan.batches)for(auto &draw:batch.draws)if(draw.sprite_index!=UINT32_MAX) {
+        if(draw.sprite_index>=plan.sprites.size())return false;
+        draw.sprite=sprite(materials,plan.sprites[draw.sprite_index]);
+        if(!draw.sprite)return false;
+    }
+    return true;
 }
 
 bool SceneRenderer::cacheable(const std::vector<Vertex> &vertices) noexcept {
@@ -296,16 +371,17 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     for (const auto &entry:source.passes) {
         std::size_t count=0;
         if (const auto *draw=std::get_if<HseDraw>(&entry)) {
-            if (draw->pose.parts.size()>127) return std::nullopt;
-            count=6*draw->pose.parts.size();
+            if (!draw->pose || draw->pose->parts.size()>127) return std::nullopt;
+            count=0; // immutable resident unit geometry; only instance parameters follow
         } else if (const auto *draw=std::get_if<SurfaceDraw>(&entry)) {
             if (draw->sprites.size()>max_vertices/6 || draw->quads.size()>max_vertices/6) return std::nullopt;
+            if(draw->resident)continue;
             count=6*(draw->sprites.size()+draw->quads.size());
             if (draw->material.uses_surface_coverage()) {
                 snapshot_vertices+=count;
                 count+=count;
             }
-        } else if (std::holds_alternative<ImageQuad>(entry)) count=6;
+        } else if (const auto *draw=std::get_if<ImageQuad>(&entry)) count=draw->source ? 0 : 6;
         else if (const auto *draw=std::get_if<MeshDraw>(&entry)) count=draw->count;
         if (count>max_vertices-vertices) return std::nullopt;
         vertices+=count;
@@ -333,7 +409,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         auto &b=plan.batches.back();
         if (b.draws.empty()) b.target.scissor=rect;
         b.samples_surface |= samples_surface;
-        if (!complete_direct && !b.draws.empty() && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
+        if (!complete_direct && !b.draws.empty() && b.draws.back().sprite_index==UINT32_MAX && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
             b.draws.back().backdrop==backdrop &&
             b.draws.back().first+b.draws.back().count==first) b.draws.back().count+=count;
         else b.draws.push_back({material,first,count,paint,policy,backdrop});
@@ -363,28 +439,27 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const auto z=depth(draw->depth,dest);
             if (draw->projection || !shading || samples_straight(shading->paint) ||
                 samples_surface(shading->paint) || !z) return std::nullopt;
-            const PlaneTransform plane{(-1.f-float(double(clip.x16)/(8*clip.width)))*dest.x_scale,
-                1.f+float(double(clip.y16)/(8*clip.height)),2.f*dest.x_scale/clip.width,0,0,-2.f/clip.height,*z};
-            std::array<hse_geometry::Quad,127> quads;
-            const auto selected=std::span(quads).first(draw->pose.parts.size());
-            if (!hse_geometry::build(draw->pose,draw->transform,selected,trig)) return std::nullopt;
-            for (const auto &q:selected) {
-                const auto image=find_image(q.image);
-                if (!image || plan.vertices.size()+6>max_vertices ||
-                    !std::holds_alternative<Image::Indexed>(source.images[*image].pixels) ||
-                    source.images[*image].sampling!=Image::Sampling::premultiplied)
-                    return std::nullopt;
-                const unsigned first=plan.vertices.size();
-                plan.vertices.resize(first+6);
-                auto tint=draw->material.tint;
-                // HSE tint alpha is an authored byte in 1/128 units. The
-                // part's low flag bits attenuate that byte before texturing,
-                // with integer truncation; atlas opacity is a separate input.
-                const auto alpha=static_cast<std::uint8_t>(std::lround(tint[3]*128.f));
-                tint[3]=hse_pose_2d::part_alpha(alpha,draw->pose.parts[&q-selected.data()].flags)/128.f;
-                if (!project_hse_quad(q,plane,tint,std::span<Vertex,6>(plan.vertices.data()+first,6)))
-                    return std::nullopt;
-                emit(index,{},images[*image].sampled,shading->paint,first,shading->policy);
+            for(const auto &part:draw->pose->parts) {
+                const auto instance=hse_geometry::instance(*draw->pose,part,draw->transform,trig);
+                const auto image=find_image(part.image);
+                if(!instance || !image || !std::holds_alternative<Image::Indexed>(source.images[*image].pixels) ||
+                   source.images[*image].sampling!=Image::Sampling::premultiplied)return std::nullopt;
+                SpriteState state;
+                state.x=instance->x;state.y=instance->y;state.axis=instance->axis;
+                state.uv={instance->uv16[0]/4096.f,instance->uv16[1]/4096.f,
+                    (instance->uv16[2]-instance->uv16[0])/4096.f,(instance->uv16[3]-instance->uv16[1])/4096.f};
+                state.tint=draw->material.tint;
+                const auto alpha=static_cast<std::uint8_t>(std::lround(state.tint[3]*128.f));
+                state.tint[3]=hse_pose_2d::part_alpha(alpha,part.flags)/128.f;
+                state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
+                state.params={dest.x_scale,0,*z,instance->quantize ? 1.f : 0.f};
+                const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
+                plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),part.offset});
+                if(previous!=index || (plan.batches.back().target.scissor!=Rect{} && !plan.batches.back().draws.empty()))
+                    push(index,{},WGPULoadOp_Load,{});
+                auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor={};
+                Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
+                batch.draws.push_back(std::move(item));
             }
             continue;
         }
@@ -397,6 +472,34 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 return std::nullopt;
             if (!valid_scissor(draw->scissor)) return std::nullopt;
             const auto tex=texture_extent(source_image);
+            if(draw->source) {
+                const auto clipped=scissor(draw->scissor,clip,dest);
+                if(!clipped)continue;
+                const auto &instance=*draw->source;
+                const auto finite=[](const auto &value) { return std::ranges::all_of(value,[](float x){return std::isfinite(x);}); };
+                if(!finite(instance.x) || !finite(instance.y))return {};
+                for(const auto *matrix:{&instance.model,&instance.view,&instance.projection})
+                    if(!std::ranges::all_of(*matrix,finite))return {};
+                SpriteState state;
+                state.x=instance.x;state.y=instance.y;state.tint=draw->material.tint;
+                state.uv={instance.uv16[0]/float(tex->width*16),instance.uv16[1]/float(tex->height*16),
+                    (instance.uv16[2]-instance.uv16[0])/float(tex->width*16),
+                    (instance.uv16[3]-instance.uv16[1])/float(tex->height*16)};
+                state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
+                state.params={dest.x_scale,float(1.0/(1.0+dest.depth_max)),0,
+                    float(2+unsigned(instance.rectangle)+2*unsigned(instance.billboard))};
+                state.model=instance.model;state.view=instance.view;state.projection=instance.projection;
+                const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
+                plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),
+                    static_cast<std::uint32_t>(draw->motion_part)});
+                if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
+                    push(index,*clipped,WGPULoadOp_Load,{});
+                auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
+                Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
+                batch.draws.push_back(std::move(item));
+                if(complete_direct)author_indices[emitted++]=author_index;
+                continue;
+            }
             const auto first=plan.vertices.size();
             if (!append_quad(plan,draw->vertices,clip,*tex,dest,draw->material.tint,false)) return std::nullopt;
             const auto clipped=scissor(draw->scissor,clip,dest);
@@ -430,6 +533,53 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (!clipped) continue;
         const auto &tex=source.surfaces[draw.source].clip;
         const TextureExtent size{tex.width,tex.height};
+        if(draw.resident) {
+            if(!draw.sprites.empty() || !draw.quads.empty())return {};
+            const auto &resident=*draw.resident;const auto &instance=resident.transform;
+            const auto finite=[](const auto &value) { return std::ranges::all_of(value,[](float x){return std::isfinite(x);}); };
+            if(!finite(instance.x) || !finite(instance.y) || !finite(resident.wave) || !finite(resident.box))return {};
+            for(const auto *matrix:{&instance.model,&instance.view,&instance.projection})
+                if(!std::ranges::all_of(*matrix,finite))return {};
+            const bool wave=resident.wave[3]>0;
+            if(wave && (resident.wave[3]>8192 || std::floor(resident.wave[3])!=resident.wave[3] ||
+                resident.box[2]<=0 || resident.box[3]<=0 || resident.wave[1]<=0 || draw.material.uses_surface_coverage()))return {};
+            WGPUBindGroup backdrop{};
+            if(draw.material.uses_surface_coverage()) {
+                if(snapshots.size()!=targets.size())return {};
+                const auto &snapshot=snapshots[index];
+                if(!snapshot.color || !snapshot.depth || !snapshot.sampled || !snapshot.original)return {};
+                for(const auto &t:targets)if(snapshot.color==t.color || snapshot.depth==t.depth)return {};
+                SpriteState copy;copy.params[3]=10;copy.uv={0,0,1,1};copy.tint={1,1,1,1};
+                const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
+                plan.sprites.push_back({copy,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),UINT32_MAX});
+                Draw item{snapshot.original,0,6,Paint::solid,{{},DepthWrite::disabled}};item.sprite_index=slot;
+                // The GPU owns the projected extent. Copy the effective
+                // source scissor once before this ordered surface consumer.
+                plan.batches.push_back({{snapshot.color,snapshot.depth,WGPULoadOp_Clear,{},*clipped},{std::move(item)},true});
+                previous=targets.size();backdrop=snapshot.sampled;
+            }
+            SpriteState state;state.x=instance.x;state.y=instance.y;state.tint=draw.material.tint;
+            state.uv={instance.uv16[0]/float(size.width*16),instance.uv16[1]/float(size.height*16),
+                (instance.uv16[2]-instance.uv16[0])/float(size.width*16),
+                (instance.uv16[3]-instance.uv16[1])/float(size.height*16)};
+            state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
+            state.params={dest.x_scale,float(1.0/(1.0+dest.depth_max)),0,
+                float(wave ? 6+unsigned(resident.horizontal)+2*unsigned(instance.billboard) :
+                    2+unsigned(instance.rectangle)+2*unsigned(instance.billboard))};
+            state.axis[0]=static_cast<std::int32_t>(MaterialPipeline::packed_policy(shading->policy));
+            state.model=instance.model;state.view=instance.view;state.projection=instance.projection;
+            state.wave=resident.wave;state.box=resident.box;
+            const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
+            plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),0});
+            if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
+                push(index,*clipped,WGPULoadOp_Load,{});
+            auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
+            batch.samples_surface=true;
+            Draw item{targets[draw.source].sampled,0,6,shading->paint,shading->policy,backdrop};
+            item.sprite_index=slot;item.instances=wave ? static_cast<unsigned>(resident.wave[3]) : 0;
+            batch.draws.push_back(std::move(item));
+            continue;
+        }
         if (draw.material.uses_surface_coverage()) {
             if (snapshots.size()!=targets.size()) return std::nullopt;
             const auto &snapshot=snapshots[index];
@@ -501,7 +651,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             if (!quad.culled && !append_quad(plan,quad.vertices,clip,size,dest,draw.material.tint,true)) return std::nullopt;
         emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,true);
     }
-    if (plan.batches.empty() || (plan.vertices.empty() && !complete_direct)) return std::nullopt;
+    if (plan.batches.empty() || (plan.vertices.empty() && plan.sprites.empty() && !complete_direct)) return std::nullopt;
     return plan;
 }
 

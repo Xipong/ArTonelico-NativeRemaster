@@ -164,6 +164,42 @@ void camera_math() {
     }
 }
 
+void battle_camera() {
+    constexpr unsigned global=0xc26870;
+    Camera previous{};
+    for(unsigned i=0;i<128;++i) {
+        // The global camera constructor consumes a direction, not a target.
+        // Its original normalization and inverse publish the genuine pose.
+        const float yaw=float(int(i%31)-15)*0.09f,pitch=float(int(i%17)-8)*0.05f;
+        const Vector eye{float(i)*1.25f,float(i%13)*-0.5f,12.f-float(i),1};
+        const Vector direction{std::sin(yaw)*std::cos(pitch),std::sin(pitch),
+                               std::cos(yaw)*std::cos(pitch),0};
+        const Vector up{0.15f,1.f,0.125f,0};
+        const Matrix projection{{{512,0,0,0},{0,-512,0,0},{2048,2048,0,1},{0,0,4096,0}}};
+        write(global,projection);write(global+400,eye);write(global+416,direction);write(global+432,up);
+        Cpu c{};c.vu0.vf[0].f[3]=1;c.budget=1000000;
+        set32(c.r[29],stack);set32(c.r[31],0x12c9dc);set32(c.r[4],global+64);
+        set32(c.r[5],global+400);set32(c.r[6],global+416);set32(c.r[7],global+432);
+        retail_math(c,179,0);
+        check(c.pc==0x12c9dc && c.r[29].w[0]==stack,"battle camera guest continuation changed");
+        const auto view=read<Matrix>(global+64);
+        const auto *camera=field_camera::find_matrices(view,projection);
+        check(camera,"genuine battle source pose was refused");
+        check(same_bits(camera->view,view) && same_bits(camera->projection,projection) &&
+              same_bits(camera->axes,read<Basis>(stack-176)) &&
+              same_bits(camera->eye,read<Vector>(stack-128)),"battle camera pose was reconstructed");
+        check(camera->identity==((std::uint64_t(global)<<32)|(global+400)) &&
+              field_camera::source_view(c,*camera),"battle camera identity or source inverse changed");
+        if(previous.sample) {
+            check(scene_camera::compatible(previous,*camera),"battle camera motion lost source continuity");
+            const auto midpoint=scene_camera::evaluate(previous,*camera,0.5);
+            check(midpoint && midpoint->view!=previous.view && midpoint->view!=camera->view,
+                  "battle camera midpoint reused an endpoint");
+        }
+        previous=*camera;
+    }
+}
+
 void publication_lifetime() {
     auto value=produce(17);
     const auto generation=value.camera.generation;
@@ -189,7 +225,7 @@ void publication_lifetime() {
     auto current=*field_camera::find(context);
     check(current.generation!=generation && current.sample>value.camera.sample,"camera cut reused its generation");
     check(!scene_camera::compatible(value.camera,current),"cut camera pair was admitted");
-    atlas_dma::reset_epoch();
+    scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     check(!field_camera::find(context) && !field_camera::world_matrix(context),"reset retained a previous renderer camera");
     field_camera::publish(value.cpu,context,source,world);
     check(field_camera::find(context) && field_camera::find(context)->generation!=current.generation,
@@ -222,8 +258,8 @@ void publication_lifetime() {
 int main(int argc,char **argv) {
     try {
         check(argc==2,"retail ELF argument required");load_elf(argv[1]);
-        camera_math();publication_lifetime();
-        std::puts("raw field camera: 2048 source poses, exact publication and lifetime guards PASS");
+        camera_math();battle_camera();publication_lifetime();
+        std::puts("raw field camera: 2048 field and 128 battle source poses, exact publication and lifetime guards PASS");
         return 0;
     } catch(const std::exception &error) {
         std::fprintf(stderr,"raw field camera: FAIL: %s\n",error.what());return 1;

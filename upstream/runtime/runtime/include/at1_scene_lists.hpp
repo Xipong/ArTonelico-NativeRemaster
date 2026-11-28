@@ -1,8 +1,8 @@
 #pragma once
 
 #include "at1_scene_visibility.hpp"
-#include "at1_backdrop.hpp"
 #include "at1_field_camera.hpp"
+#include "at1_geometry.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -173,24 +173,57 @@ inline void transform(Cpu &c,unsigned source) {
     transform_preloaded(c);
 }
 
-// The floor's local coordinates are still guest-authored; consume their
-// current exact bits, not a reconstruction
-// from rounded screen positions. ST is loaded after the transformed position
-// store as in the original ABI (a continuation can inspect the guest frame).
-struct FloorLocalCorner {
-    Reg128 xyzw;
-    Reg128 st;
-    void to_clip_input(Cpu &c,unsigned record,unsigned ordinal,unsigned frame) {
-        const auto offset=16*ordinal;
-        ld128((record+176+offset)&~15u,xyzw);
-        c.vu0.vf[4]=xyzw;
-        transform_preloaded(c);
-        st128(frame+32+offset,c.vu0.vf[5]);
-        ld128((record+16+offset)&~15u,st);
-        c.r[6]=st;
-        st128(frame+352+offset,st);
+inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigned record) {
+    if(!field_camera::span(record,352))return {};
+    at1_geometry::observe_world_resources();
+    return at1_geometry::world_resources.get(record+16,321,
+        [=]{return std::span<const std::uint8_t>{PS2_RAM+record+16,321};},
+        [](scene_source::WorldGeometry &geometry,std::span<const std::uint8_t> bytes) {
+            const auto read=[&]<class T>(unsigned offset) {
+                T value;std::memcpy(&value,bytes.data()+offset,sizeof value);return value;
+            };
+            geometry.count=bytes[320];geometry.topology=scene_source::WorldTopology::fan;
+            if(geometry.count<3 || geometry.count>10)return false;
+            for(unsigned i=0;i<geometry.count;++i) {
+                auto &vertex=geometry.vertices[i];
+                vertex.local=read.template operator()<scene_source::Vector>(160+16*i);
+                vertex.uv=read.template operator()<std::array<float,2>>(16*i);
+                vertex.rgba=0x80808080u;
+            }
+            return true;
+        },(0x46ull<<56)|(record+16));
+}
+// The guest continuation frame stores source pose values rather than a host
+// pointer, so a state save during a material callback resumes the same draw.
+inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
+    const auto &pose=field_camera::floor_pose;
+    const auto *camera=field_camera::resolve(context);
+    if(!camera && pose.context)camera=field_camera::resolve(pose.context);
+    if(!camera || !pose.context)throw std::runtime_error("Floor source camera is not published");
+    if(!floor_geometry(record))throw std::runtime_error("Invalid native floor resource");
+    const auto sp=c.r[29].w[0];
+    for(unsigned i=0;i<16;++i) {
+        std::uint32_t value;std::memcpy(&value,reinterpret_cast<const std::uint8_t *>(pose.model.data())+4*i,4);
+        st32(sp+4*i,value);
     }
-};
+    for(unsigned i=0;i<sizeof(*camera)/4;++i) {
+        std::uint32_t value;std::memcpy(&value,reinterpret_cast<const std::uint8_t *>(camera)+4*i,4);
+        st32(sp+64+4*i,value);
+    }
+}
+inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
+    scene_source::WorldDraw draw;
+    draw.geometry=floor_geometry(record);
+    draw.resource=(0x46ull<<56)|(record+16);draw.instance=(0x46ull<<56)|record;
+    draw.lifetime=at1_geometry::world_resources.lifetime(record+16);
+    draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::qmap_quad;
+    std::memcpy(&draw.source.camera,PS2_RAM+c.r[29].w[0]+64,sizeof draw.source.camera);
+    std::memcpy(draw.model.data(),PS2_RAM+c.r[29].w[0],sizeof draw.model);
+    draw.frame=draw.source.camera.sample;draw.source.anchor={0,0,0,1};
+    draw.space=scene_source::WorldSpace::world;draw.tint=0;
+    for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
+    return draw;
+}
 inline void camera_matrix(Cpu &c,unsigned model) {
     for(unsigned column=0;column<4;++column) ld128(0xc26930+16*column,c.vu0.vf[4+column]);
     for(unsigned column=0;column<4;++column) {
@@ -483,7 +516,6 @@ inline bool init_depth_buckets(Cpu &c) {
     const auto base=c.r[29].w[0];
     while(c.r[13].w[0]<linked) {
         const auto index=c.r[13].w[0];
-#ifndef AT1_HSE_SHADOW
         if(!g_watch_on && !(base&3u) && base<=kRamSize-32768 && c.budget>=16) {
             const auto end=index+std::min(linked-index,unsigned(c.budget)/8);
             const auto first=base+8*index;
@@ -495,7 +527,6 @@ inline bool init_depth_buckets(Cpu &c) {
             c.budget-=8*int(end-index);
             continue;
         }
-#endif
         const auto bucket=base+8*index;
         st32(bucket,bucket+8); st32(bucket+4,0);
         set32(c.r[13],index+1); c.budget-=8;
@@ -745,133 +776,13 @@ inline void collect_models(Cpu &c,unsigned pc,unsigned depth) {
     bad_entry(c,pc);
 }
 
-namespace field_motion {
-using namespace at1_backdrop::field_motion;
-using Topology=std::array<unsigned,4>;
-struct Birth {
-    unsigned source{}, image{}, slot{};
-    std::uint64_t life{}, floor_life{};
-    Topology topology{};
-};
-inline std::map<unsigned,Birth> births;
-inline std::uint64_t epoch{}, next_life{};
-struct Clip {
-    const Cpu *cpu{};
-    unsigned stack{}, record{}, planes{}, mode{}, active{}, finished{};
-    std::uint64_t life{};
-    float scale{};
-    Topology topology{};
-};
-inline Clip clip;
 
-inline bool ram(unsigned a,unsigned bytes) noexcept { return a>=0x100000u && a<=kRamSize-bytes; }
-inline bool current() {
-    const auto now=scratch_revision::snapshot64(0).epoch;
-    if(epoch!=now) { births.clear(); clip={}; epoch=now; }
-    return epoch && !g_watch_on;
-}
-inline std::uint64_t new_life() noexcept { return next_life==UINT64_MAX ? 0 : ++next_life; }
-inline Birth *find(unsigned record) {
-    if(!current()) return nullptr;
-    auto it=births.find(record);
-    return it!=births.end() && it->second.life && ld32(record)==it->second.source &&
-        ld16(record+4)==1 && ld8(record+352)==4 && ld16(record+356)==it->second.slot ? &it->second : nullptr;
-}
-inline void begin_birth(unsigned record,unsigned source,unsigned image) {
-    if(!current() || !ram(record,368) || (record&15u) || !ram(source,48) || !ram(image,20) ||
-       ld16(record+4)!=1 || ld16(image)>=0x1055) return;
-    // Bound non-serialized EE storage. Exhaustion cannot make a new lifetime
-    // look like a recycled one; untracked records retain their ordinary path.
-    if(births.size()<16384) births.insert_or_assign(record,Birth{source,image,ld16(image)});
-}
-inline void finish_birth(unsigned record,unsigned image,unsigned caller) {
-    if(caller!=0x15a5dc && caller!=0x15a398 && caller!=0x15a680 &&
-       caller!=0x15a198 && caller!=0x15a9e0) return;
-    if(!current()) return;
-    auto it=births.find(record);
-    if(it!=births.end() && it->second.image==image && it->second.slot==ld16(image) && !it->second.life)
-        it->second.life=new_life();
-}
-
-inline void begin_clip(const Cpu &c,unsigned stack,unsigned mode,unsigned planes,unsigned record,float scale) {
-    clip={};
-    if(ld64(stack+920)!=0x15b7d4 || !planes || planes>Topology{}.size()) return;
-    if(const auto *birth=find(record)) clip={&c,stack,record,planes,mode,0,0,birth->life,scale};
-}
-inline bool owns_clip(const Cpu &c,unsigned stack) noexcept { return clip.cpu==&c && clip.stack==stack; }
-inline void clip_edge(const Cpu &c,bool intersection) noexcept {
-    const unsigned sp=c.r[29].w[0], edge=c.r[20].w[0];
-    if(owns_clip(c,sp+176) && ld64(sp+152)==0x157a70 && clip.active<clip.planes && edge<max_corners)
-        clip.topology[clip.active]|=1u<<(edge+(intersection?max_corners:0));
-}
-
-inline void mark(unsigned display,unsigned record,unsigned corners,Layer layer,std::uint64_t life,float scale) {
-    motion_ingress::ee.hit(motion_ingress::Family::field,motion_ingress::Step::owned);
-    if(!life || corners<3 || corners>max_corners || !std::isfinite(scale) || scale<=0 || scale>1) return;
-    const auto end=ld32(display),bank=ld32(display+4), bytes=tag_bytes+corners*corner_bytes;
-    if((bank!=kScratchpadBase && bank!=kScratchpadBase+8192) || (end&15u) ||
-       end<bank+32+bytes || end>bank+8192) return;
-    const auto fan=end-bytes;
-    const auto lo=ld64(fan);
-    const auto stock=(at1_backdrop::fan_tag&~0x7fffull)|corners;
-    if(ld64(fan+8)!=at1_backdrop::fan_regs ||
-       (lo!=stock && !(layer==Layer::backdrop && corners==4 && lo==(stock|at1_backdrop::extend_left)))) return;
-    const auto tex0=ld64(fan-16);
-    const auto descriptor=0xadeae0u+320u*ld16(record+356);
-    if(tex0!=ld64(descriptor+32)) return;
-    const auto payload=encode({record,layer,life,tex0,scale});
-    for(unsigned i=0;i<2;++i) {
-        const auto at=fan+tag_bytes+16+i*corner_bytes;
-        Reg128 rgba;
-        ld128(at,rgba);
-        for(unsigned byte=0;byte<12;++byte) {
-            const unsigned j=i*12+byte, shift=8*(1+byte%3);
-            const auto lane=(payload[j/4]>>(8*(j%4)))&255u;
-            rgba.w[byte/3]=(rgba.w[byte/3]&~(255u<<shift))|(lane<<shift);
-        }
-        st128(at,rgba);
-    }
-    st64(fan,lo|flag);
-    motion_ingress::ee.hit(motion_ingress::Family::field,motion_ingress::Step::stamped);
-}
-inline void finish_floor(const Cpu &c) {
-    motion_ingress::ee.hit(motion_ingress::Family::field,motion_ingress::Step::writer);
-    const unsigned sp=c.r[29].w[0];
-    if(!owns_clip(c,sp) || clip.finished!=clip.planes) return;
-    const auto ended=clip;
-    clip={};
-    auto *birth=find(ended.record);
-    if(!birth || birth->life!=ended.life || c.r[22].w[0]!=ended.record+16 ||
-       !ram(c.r[21].w[0],52) || ::at1::camera::active_x_scale()!=ended.scale) return;
-    auto topology=ended.topology;
-    topology[0]|=(ended.planes<<20)|(ended.mode<<24)|(c.r[20].w[0]<<28);
-    // Equal vertex count does not establish correspondence: prove the same
-    // ordered keep/intersect operation at every input edge of each plane.
-    if(!birth->floor_life || birth->topology!=topology) {
-        birth->topology=topology;
-        birth->floor_life=new_life();
-    }
-    mark(c.r[21].w[0],ended.record,c.r[20].w[0],Layer::floor,birth->floor_life,ended.scale);
-}
-inline void finish_direct(const Cpu &c,unsigned writer) {
-    motion_ingress::ee.hit(motion_ingress::Family::field,motion_ingress::Step::writer);
-    const bool backdrop=writer==0x157614;
-    const unsigned sp=c.r[29].w[0], poly=c.r[backdrop?16:18].w[0],display=c.r[backdrop?17:16].w[0];
-    if(!ram(sp,656) || !ram(poly-16,368) || !ram(display,52) ||
-       ld64(sp+216)!=(backdrop?0x15b6f8u:0x15ab60u) || ld64(sp+608)!=(backdrop?0x15b66cu:0x15aad4u)) return;
-    const bool panorama=!backdrop && ld64(sp+640)==0x1ddaacu && ld64(sp+624)==0;
-    if(const auto *birth=find(poly-16))
-        mark(display,poly-16,4,backdrop || panorama ? Layer::backdrop : Layer::decor,
-             birth->life,::at1::camera::active_x_scale());
-}
-} // namespace field_motion
 
 namespace detail {
 inline std::uint32_t signed_half(unsigned address) {
     return static_cast<std::uint32_t>(static_cast<std::int16_t>(ld16(address)));
 }
 inline void init_field(unsigned record,unsigned kind) {
-    field_motion::births.erase(record);
     st16(record+4,static_cast<std::uint16_t>(kind));
     st8(record+6,0); st8(record+7,0);
 }
@@ -883,7 +794,6 @@ inline unsigned field_source(const Cpu &c) {
 }
 inline void field_args(Cpu &c,unsigned record,unsigned image,unsigned source,
                        unsigned x,unsigned y,unsigned width,unsigned height) {
-    field_motion::begin_birth(record,source,image);
     set32(c.r[4],record); c.r[5].d[0]=0; set32(c.r[6],image);
     c.f[12]=fp::cvt_s_w(x); c.f[13]=fp::cvt_s_w(y); c.f[14]=0;
     c.f[15]=fp::cvt_s_w(width); c.f[16]=fp::cvt_s_w(height);
@@ -1084,6 +994,8 @@ inline void author_fields(Cpu &c,unsigned pc,unsigned depth) {
     }
 }
 
+inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(unsigned);
+
 // Native field geometry author: both STQ and fixed-UV layouts use the original
 // texture-resource callback, with four positions/UVs authored here directly.
 inline void field_quad(Cpu &c,unsigned pc,unsigned depth) {
@@ -1133,7 +1045,7 @@ inline void field_quad(Cpu &c,unsigned pc,unsigned depth) {
                 st32(base+24+16*i,c.f[20]); st32(base+28+16*i,0);
             }
             st8(base+336,4); st16(base+340,ld16(image)); st8(base+337,ld8(image+14)); st8(base+338,c.r[20].w[0]);
-            field_motion::finish_birth(base-16,image,ld32(c.r[29].w[0]+40));
+            (void)detail::floor_geometry(base);
             c.budget-=51;
         } else {
             const auto left=fp::cvt_w_s(c.f[21])<<4,right=(fp::cvt_w_s(c.f[23])<<4)+16;
@@ -1144,6 +1056,7 @@ inline void field_quad(Cpu &c,unsigned pc,unsigned depth) {
                 st32(base+24+16*i,0); st32(base+28+16*i,0);
             }
             st16(base+144,ld16(image)); st8(base+146,ld8(image+14)); st8(base+147,c.r[20].w[0]); c.budget-=35;
+            (void)fixed_field_geometry(base);
         }
         pc=0x15bad4;
     }
@@ -1186,152 +1099,168 @@ inline void field_list(Cpu &c,unsigned pc,unsigned depth,FieldList list) {
     bad_entry(c,pc);
 }
 namespace detail {
-inline void clip_delta(Cpu &c,unsigned a,unsigned b,unsigned out) {
-    ld128(a&~15u,c.vu0.vf[4]);ld128(b&~15u,c.vu0.vf[5]);
-    vu::sub4<1>(c.vu0,14,4,4,5);st128(out&~15u,c.vu0.vf[4]);
-}
-inline void clip_dot(Cpu &c,unsigned a,unsigned b,unsigned resume) {
-    set32(c.r[4],a);set32(c.r[5],b);set32(c.r[31],resume);
-    ld128(a&~15u,c.vu0.vf[4]);ld128(b&~15u,c.vu0.vf[5]);
-    vu::mul4<0>(c.vu0,14,5,4,5);
-    vu::addbc4<0>(c.vu0,8,5,5,c.vu0.vf[5].w[1]);
-    vu::addbc4<1>(c.vu0,8,5,5,c.vu0.vf[5].w[2]);
-    c.r[2]=c.vu0.vf[5];c.f[0]=c.r[2].w[0];c.budget-=9;c.pc=resume;
-}
-inline void clip_capacity(const Cpu &c) {
-    if(c.r[22].w[0]>=10) throw std::runtime_error("Native field polygon exceeds its source workspace");
-}
-inline void clip_intersection(Cpu &c) {
-    clip_capacity(c);
-    field_motion::clip_edge(c,true);
-    const auto sp=c.r[29].w[0],index=c.r[22].w[0];
-    // Keep the original two rounded VU operations and W lane: delta*t,
-    // then +previous. A host FMA changes the exact source intersection.
-    for(unsigned attribute=0;attribute<2;++attribute) {
-        const auto output=ld32(sp+64+4*attribute)+16*index;
-        ld128(sp+16*attribute,c.vu0.vf[4]);set32(c.r[8],c.f[1]);c.vu0.vf[5]=c.r[8];
-        vu::mulbc4<1>(c.vu0,14,4,4,c.vu0.vf[5].w[0]);st128(output&~15u,c.vu0.vf[4]);
-        ld128(output&~15u,c.vu0.vf[4]);ld128(c.r[16+attribute].w[0]&~15u,c.vu0.vf[5]);
-        vu::add4<1>(c.vu0,14,4,4,5);st128(output&~15u,c.vu0.vf[4]);
-    }
-    set32(c.r[22],index+1);c.budget-=26;
-}
-inline void clip_current(Cpu &c) {
-    clip_capacity(c);
-    field_motion::clip_edge(c,false);
-    const auto sp=c.r[29].w[0],out=c.r[22].w[0],in=c.r[20].w[0];
-    ld128((c.r[21].w[0]+16*in)&~15u,c.r[6]);st128((ld32(sp+64)+16*out)&~15u,c.r[6]);
-    ld128((c.r[23].w[0]+16*in)&~15u,c.r[6]);st128((ld32(sp+68)+16*out)&~15u,c.r[6]);
-    set32(c.r[22],out+1);c.budget-=12;
-}
-inline void clip_normal(Cpu &c,unsigned mode,unsigned plane,unsigned normal,unsigned parent_sp) {
-    Reg128 n;ld128(normal&~15u,n);
-    const auto xyz=[](const Reg128 &v) {
-        return std::array<double,3>{std::bit_cast<float>(v.w[0]),std::bit_cast<float>(v.w[1]),std::bit_cast<float>(v.w[2])};
-    };
-    std::array<double,3> result;
-    if((mode&1u) && plane<2) {
-        Reg128 opposite;ld128((plane ? normal-16 : normal+16)&~15u,opposite);
-        const auto x_scale=std::bit_cast<float>(ld32(parent_sp+844));
-        result=at1_widescreen::scene_cull::widened_normal(xyz(n),xyz(opposite),x_scale);
-    } else if((mode&2u) && plane==3) {
-        Reg128 near;ld128((normal-16)&~15u,near);
-        result=at1_widescreen::scene_cull::widened_bottom_normal(xyz(n),xyz(near));
-    } else { set32(c.r[18],normal);return; }
-    for(unsigned i=0;i<3;++i)n.w[i]=std::bit_cast<std::uint32_t>(float(result[i]));
-    // This native frame owns its plane throughout preemption. Camera RAM
-    // and the original near origin/normal remain unchanged.
-    st128(c.r[29].w[0]+48,n);set32(c.r[18],c.r[29].w[0]+48);
-}
 inline unsigned field_texture(Cpu &c,unsigned slot) {
     mmi::mult(c,0,slot,320);return 0xadeae0u+c.lo.w[0];
 }
 } // namespace detail
 
-// Source polygon/plane clipping, now an ordinary native edge algorithm for
-// every input. Positions and ST advance together; each completed edge is a
-// scheduler boundary. There is no bounded replay, copied Cpu or guest fallback.
-inline void clip_field_plane(Cpu &c,unsigned pc,unsigned /*depth*/) {
-    for(;;) switch(pc) {
-    case 0x15884c: {
-        const auto parent_sp=c.r[29].w[0],plane=c.r[16].w[0],normal=c.r[7].w[0];
-        const auto mode=c.r[31].w[0]==0x157a70 ? ld32(parent_sp+840) : 0u;
-        detail::save(c,176,80,detail::saved_model_regs);
-        const auto sp=c.r[29].w[0];st32(sp+160,c.f[20]);st32(sp+64,c.r[4].w[0]);st32(sp+68,c.r[5].w[0]);
-        c.r[19].d[0]=c.r[6].d[0];c.r[30].d[0]=c.r[8].d[0];
-        c.r[21].d[0]=c.r[9].d[0];c.r[23].d[0]=c.r[10].d[0];
-        set32(c.r[16],c.r[9].w[0]+16*c.r[8].w[0]-16);
-        set32(c.r[17],c.r[10].w[0]+16*c.r[8].w[0]-16);
-        c.r[20].d[0]=c.r[22].d[0]=0;
-        detail::clip_normal(c,mode,plane,normal,parent_sp);c.budget-=27;
-        if(c.r[30].sd[0]<=0) {pc=0x158b20;continue;}
-        if(c.r[30].w[0]>10) throw std::runtime_error("Native field polygon has invalid source vertex count");
-        c.budget-=1;pc=0x1588bc;continue;
-    }
-    case 0x1588bc: {
-        const auto sp=c.r[29].w[0],i=c.r[20].w[0];
-        detail::clip_delta(c,c.r[21].w[0]+16*i,c.r[16].w[0],sp);
-        detail::clip_delta(c,c.r[23].w[0]+16*i,c.r[17].w[0],sp+16);
-        c.budget-=15;detail::clip_dot(c,c.r[18].w[0],sp,0x1588f8);pc=0x1588f8;continue;
-    }
-    case 0x1588f8:
-        c.f[20]=c.f[0];c.f[0]=ld32(0xa77bc4);
-        fpu_compare(c,fp::key(c.f[20])<=fp::key(c.f[0]));c.budget-=7;
-        if(!(c.fcr31&kFpuCondition)) {pc=0x15894c;continue;}
-        c.f[0]=ld32(0xa77bc8);fpu_compare(c,fp::key(c.f[0])<=fp::key(c.f[20]));c.budget-=5;
-        if(!(c.fcr31&kFpuCondition)) {pc=0x158950;continue;}
-        detail::clip_delta(c,c.r[19].w[0],c.r[21].w[0]+16*c.r[20].w[0],c.r[29].w[0]+32);
-        set32(c.r[4],c.r[29].w[0]+32);c.budget-=9;pc=0x1589d8;continue;
-    case 0x15894c: c.budget-=1;pc=0x158950;continue;
-    case 0x158950:
-        c.budget-=2;detail::clip_dot(c,c.r[18].w[0],c.r[16].w[0],0x158958);pc=0x158958;continue;
-    case 0x158958: {
-        const auto n=c.r[18].w[0],origin=c.r[19].w[0];
-        c.f[1]=ld32(n)^fp::kSign;c.f[2]=ld32(origin);c.f[4]=ld32(n+4);c.f[3]=ld32(origin+4);
-        c.facc=fp::ee::mul(c.fcr31,c.f[1],c.f[2]);c.f[2]=ld32(n+8);c.f[1]=ld32(origin+8);
-        c.facc=fp::ee::msub(c.fcr31,c.facc,c.f[4],c.f[3]);
-        c.f[1]=fp::ee::msub(c.fcr31,c.facc,c.f[2],c.f[1]);
-        c.f[0]=fp::ee::add(c.fcr31,c.f[0],c.f[1])^fp::kSign;
-        c.f[1]=fp::ee::div(c.fcr31,c.f[0],c.f[20]);c.f[0]=0;
-        fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));c.budget-=19;
-        if(c.fcr31&kFpuCondition) {pc=0x1589b8;continue;}
-        c.f[0]=ld32(0xa77bcc);fpu_compare(c,fp::key(c.f[0])<=fp::key(c.f[1]));c.budget-=5;c.f[0]=0;
-        pc=(c.fcr31&kFpuCondition) ? 0x1589b8 : 0x1589f8;continue;
-    }
-    case 0x1589b8:
-        detail::clip_delta(c,c.r[19].w[0],c.r[21].w[0]+16*c.r[20].w[0],c.r[29].w[0]+32);
-        set32(c.r[4],c.r[29].w[0]+32);c.budget-=8;pc=0x1589d8;continue;
-    case 0x1589d8:
-        c.budget-=2;detail::clip_dot(c,c.r[4].w[0],c.r[18].w[0],0x1589e0);pc=0x1589e0;continue;
-    case 0x1589e0:
-        c.f[1]=0;fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));c.budget-=4;
-        if(!(c.fcr31&kFpuCondition)) {pc=0x158b08;continue;}
-        c.budget-=2;pc=0x158ad4;continue;
-    case 0x1589f8:
-        fpu_compare(c,fp::key(c.f[0])<fp::key(c.f[20]));c.budget-=3;
-        if(!(c.fcr31&kFpuCondition)) {pc=0x158a6c;continue;}
-        detail::clip_intersection(c);pc=0x158b04;continue;
-    case 0x158a6c: detail::clip_intersection(c);pc=0x158ad4;continue;
-    case 0x158ad4: detail::clip_current(c);pc=0x158b04;continue;
-    case 0x158b04: c.budget-=1;pc=0x158b08;continue;
-    case 0x158b08:
-        set32(c.r[16],c.r[21].w[0]+16*c.r[20].w[0]);set32(c.r[17],c.r[23].w[0]+16*c.r[20].w[0]);
-        set32(c.r[20],c.r[20].w[0]+1);set32(c.r[15],16*c.r[20].w[0]);c.budget-=6;
-        if(c.r[20].sd[0]<c.r[30].sd[0]) {
-            if(detail::pause(c,0x1588bc)) return;
-            pc=0x1588bc;continue;
-        }
-        pc=0x158b20;continue;
-    case 0x158b20:
-        c.r[2].d[0]=c.r[22].d[0];c.f[20]=ld32(c.r[29].w[0]+160);c.budget-=14;
-        detail::restore(c,176,80,detail::saved_model_regs);return;
-    default: bad_entry(c,pc);return;
-    }
+// The sole retail caller is now the resident floor owner. Retain its
+// dispatch address as an invalid continuation, not a second clip pipeline.
+inline void clip_field_plane(Cpu &c,unsigned pc,unsigned) { bad_entry(c,pc); }
+
+// Both original field mesh formats are resources. STQ polygons share the
+// floor resource; fixed-UV strips use their authored signed 10.4 UV words.
+inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(unsigned record) {
+    if(!field_camera::span(record,148))return {};
+    at1_geometry::observe_world_resources();
+    return at1_geometry::world_resources.get(record+16,128,
+        [=]{return std::span<const std::uint8_t>(PS2_RAM+record+16,128);},
+        [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> bytes) {
+            mesh.count=4;mesh.topology=scene_source::WorldTopology::strip;
+            for(unsigned i=0;i<4;++i) {
+                auto &vertex=mesh.vertices[i];
+                std::memcpy(vertex.local.data(),bytes.data()+64+16*i,16);
+                for(unsigned axis=0;axis<2;++axis) {
+                    std::int32_t uv;std::memcpy(&uv,bytes.data()+16*i+4*axis,4);
+                    vertex.uv[axis]=float(uv)/16.f;
+                }
+                vertex.rgba=0x80808080u;
+            }
+            return true;
+        },(0x46ull<<56)|(record+16));
 }
 
-// Complete floor world-transform -> polygon clip -> projection -> packet
-// author. Only genuine texture/CLUT/allocator services use guest dispatch.
-// All geometry loops retain their original guest continuation and real budget.
+struct FieldDirect {
+    unsigned entry,clut,texture,untextured,palette,flush,finish,restore;
+    unsigned frame,data_reg,display_reg,tag;
+    bool fixed,background;
+};
+inline constexpr FieldDirect decor_fan{0x157394,0x157420,0x157450,0x157460,0x1574ac,0x1574f8,0x1575fc,0x1575fc,224,18,16,0x9929c0,false,false};
+inline constexpr FieldDirect backdrop_fan{0x157614,0x15776c,0x15779c,0x1577ac,0x1577f8,0x157844,0x157948,0x15794c,224,16,17,0x9929e0,false,true};
+inline constexpr FieldDirect decor_strip{0x155eb8,0x155f40,0x155f70,0x155f80,0x155fcc,0x155fec,0x156108,0x156108,128,17,16,0x9928b0,true,false};
+inline constexpr FieldDirect backdrop_strip{0x15611c,0x156264,0x156294,0x1562a4,0x1562f0,0x156310,0x15642c,0x156430,128,17,16,0x9928d0,true,true};
+
+inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect flow) {
+    auto &r=c.r;
+    const auto saved=flow.frame==224 ? 192u : 96u;
+    const auto handle_at=flow.fixed ? 144u : 340u;
+    const auto context_at=flow.fixed ? 147u : 338u;
+    const auto palette_at=flow.fixed ? 146u : 337u;
+    const auto table=[&] {
+        r[5].sd[0]=std::int16_t(ld16(r[flow.data_reg].w[0]+handle_at));
+        return detail::field_texture(c,r[5].w[0]);
+    };
+    if(pc==flow.entry) {
+        set32(r[29],r[29].w[0]-flow.frame);
+        const auto sp=r[29].w[0];
+        st64(sp+saved,r[16].d[0]);st64(sp+saved+8,r[17].d[0]);
+        if(flow.frame==224)st64(sp+saved+16,r[18].d[0]);
+        st64(sp+saved+(flow.frame==224 ? 24 : 16),r[31].d[0]);
+        st32(sp,r[4].w[0]);
+        const auto panorama=flow.entry==0x157394 && field_camera::span(sp,656) &&
+            ld64(sp+216)==0x15ab60u && ld64(sp+608)==0x15aad4u &&
+            ld64(sp+624)==0 && ld64(sp+640)==0x1ddaacu;
+        const auto stage=panorama ? ld32(sp+632) : 0u;
+        st32(sp+4,panorama && field_camera::span(stage,528) && r[5].w[0]==stage+176 && ld16(stage+164)==1);
+        r[flow.data_reg].d[0]=r[5].d[0];
+        set32(r[flow.display_reg],ld32(r[4].w[0]));
+        const auto record=r[flow.data_reg].w[0];
+        if(!(flow.fixed ? fixed_field_geometry(record) : detail::floor_geometry(record)))
+            throw std::runtime_error("Invalid authored environment mesh");
+        c.budget-=10;goto material;
+    }
+    if(pc==flow.clut)goto texture;
+    if(pc==flow.texture || pc==flow.untextured)goto palette;
+    if(pc==flow.palette)goto flush;
+    if(pc==flow.flush)goto submit;
+    if(pc==flow.finish)goto finish;
+    if(pc==flow.restore)goto restore;
+    bad_entry(c,pc);return;
+material:
+    if(ld16(table()+16)>=2) {
+        r[4].d[0]=r[flow.display_reg].d[0];
+        r[5].sd[0]=std::int8_t(ld8(r[flow.data_reg].w[0]+palette_at));
+        if(!detail::invoke(c,0x10e194,flow.clut,depth))return;
+    }
+texture: {
+        const auto resource=table();
+        if(std::int32_t(ld32(resource))>=0) {
+            r[4].d[0]=ld16(resource);r[5].d[0]=ld16(resource+26);
+            if(!detail::invoke(c,0x10d954,flow.texture,depth))return;
+        } else {
+            r[4].d[0]=r[flow.display_reg].d[0];
+            if(!detail::invoke(c,0x10cbd4,flow.untextured,depth))return;
+        }
+    }
+palette: {
+        const auto resource=table();
+        if(ld16(resource+16) && (std::int32_t(ld32(resource+4))<0 || ld16(resource+304)!=ld16(resource+306))) {
+            r[4].d[0]=r[flow.display_reg].d[0];
+            if(!detail::invoke(c,0x10cd80,flow.palette,depth))return;
+        }
+    }
+flush: {
+        const auto display=r[flow.display_reg].w[0];
+        if(ld32(display)!=ld32(display+4)) {
+            r[4].d[0]=r[flow.display_reg].d[0];
+            if(!detail::invoke(c,0x10694c,flow.flush,depth))return;
+        }
+    }
+submit: {
+        const auto sp=r[29].w[0],record=r[flow.data_reg].w[0],context=ld32(sp);
+        const auto *camera=field_camera::resolve(context);
+        if(!camera)throw std::runtime_error("Environment source camera is not published");
+        scene_source::WorldDraw draw;
+        draw.geometry=flow.fixed ? fixed_field_geometry(record) : detail::floor_geometry(record);
+        draw.resource=(0x46ull<<56)|(record+16);
+        draw.instance=(0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
+        draw.lifetime=at1_geometry::world_resources.lifetime(record+16);
+        draw.frame=camera->sample;draw.source.version=scene_source::qmap_version;
+        draw.extend_left=ld32(sp+4)!=0;
+        draw.source.kind=scene_source::qmap_quad;draw.source.camera=*camera;
+        if(ld32(context+1156)) {
+            draw.space=scene_source::WorldSpace::billboard;
+            std::memcpy(draw.source.anchor.data(),PS2_RAM+context+64,16);
+            std::memcpy(draw.source.billboard.data(),PS2_RAM+context+336,48);
+        } else {
+            draw.space=scene_source::WorldSpace::world;draw.source.anchor={0,0,0,1};
+            std::memcpy(draw.model.data(),PS2_RAM+context+16,64);
+        }
+        draw.tint=0;
+        for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
+        const auto ctx=ld8(record+context_at);
+        if(ctx>1)throw std::runtime_error("Invalid environment material context");
+        draw.tex0=ld64(table()+32);
+        draw.prim=unsigned((ld64(flow.tag+16*ctx)>>47)&0x7ff);
+        const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
+        if(!consumer || !consumer(c,r[flow.display_reg].w[0],draw))
+            throw std::runtime_error("Environment native scene submission failed");
+        if(flow.fixed) {
+            scene_source::MaterialTail tail;
+            tail.mask=scene_source::material_prim|scene_source::material_tex0|
+                      scene_source::material_rgbaq|scene_source::material_uv;
+            tail.prim=draw.prim;tail.tex0=draw.tex0;
+            tail.rgbaq=std::uint64_t(draw.tint)|(std::uint64_t(0x3f800000u)<<32);
+            tail.uv=std::uint64_t(ld32(record+64)&0x3fffu)|
+                    (std::uint64_t(ld32(record+68)&0x3fffu)<<16);
+            const auto retire=at1_geometry::world_material.load(std::memory_order_acquire);
+            if(!retire || !retire(c,r[flow.display_reg].w[0],tail))
+                throw std::runtime_error("Environment material retirement failed");
+        }
+    }
+finish:
+    r[16].d[0]=ld64(r[29].w[0]+saved);
+restore:
+    const auto sp=r[29].w[0];r[17].d[0]=ld64(sp+saved+8);
+    if(flow.frame==224)r[18].d[0]=ld64(sp+saved+16);
+    r[31].d[0]=ld64(sp+saved+(flow.frame==224 ? 24 : 16));
+    c.budget-=6;set32(r[29],sp+flow.frame);c.pc=r[31].w[0];
+}
+
+// Persistent floor source owner. The native renderer projects and clips the
+// shared local polygon; this path keeps only source material/CLUT callbacks
+// and their exact continuation ABI. It never writes projected vertices or
+// constructs a draw packet.
 inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
     for(;;) switch(pc) {
     case 0x157960:
@@ -1343,62 +1272,12 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         c.r[22].d[0]=c.r[5].d[0];st32(c.r[29].w[0]+832,c.r[6].w[0]);
         c.r[30].d[0]=c.r[7].d[0];st32(c.r[29].w[0]+836,c.r[8].w[0]);
         c.budget-=7;pc=0x15799c;continue;
-    case 0x15799c:
-        for(unsigned i=0;i<4;++i)st64(c.r[29].w[0]+8*i,ld64(0x992a00+8*i));
+    case 0x15799c: {
         set32(c.r[21],ld32(c.r[4].w[0]));
-        c.r[13].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+336));c.r[16].d[0]=0;c.budget-=15;
-        if(c.r[13].sd[0]<=0) {pc=0x157a30;continue;}
-        if(c.r[13].w[0]>10) throw std::runtime_error("Native field source exceeds ten vertices");
-        set32(c.r[11],c.r[29].w[0]+32);set32(c.r[12],c.r[29].w[0]+352);
-        c.r[15].d[0]=0;c.budget-=3;pc=0x1579e4;continue;
-    case 0x1579e4: {
-        const auto i=c.r[16].w[0];
-        detail::FloorLocalCorner input;
-        input.to_clip_input(c,c.r[22].w[0],i,c.r[29].w[0]);
-        set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=19;
-        if(c.r[16].sd[0]<c.r[13].sd[0]) {if(detail::pause(c,0x1579e4)) return;continue;}
-        pc=0x157a30;continue;
-    }
-    case 0x157a30: {
-        set32(c.r[18],c.r[29].w[0]+32);set32(c.r[19],c.r[29].w[0]+192);
-        set32(c.r[17],c.r[29].w[0]+352);set32(c.r[23],c.r[29].w[0]+512);
-        c.r[20].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+336));c.r[16].d[0]=0;
-        const auto x_scale=::at1::camera::active_x_scale();
-        const auto aperture=at1_widescreen::session().scene_clip_aperture(c,x_scale);
-        st32(c.r[29].w[0]+840,aperture);
-        field_motion::begin_clip(c,c.r[29].w[0],aperture,ld32(c.r[29].w[0]+836),c.r[22].w[0]-16,x_scale);
-        // Retain the same chart for both side planes across budget preemption.
-        if(aperture&1u) st32(c.r[29].w[0]+844,std::bit_cast<std::uint32_t>(x_scale));
-        c.budget-=6;pc=0x157a48;continue;
-    }
-    case 0x157a48:
-        if(field_motion::owns_clip(c,c.r[29].w[0])) field_motion::clip.active=c.r[16].w[0];
-        set32(c.r[6],ld32(c.r[29].w[0]+832)+16*c.r[16].w[0]);set32(c.r[7],c.r[30].w[0]+16*c.r[16].w[0]);
-        c.r[4].d[0]=c.r[19].d[0];c.r[5].d[0]=c.r[23].d[0];c.r[8].d[0]=c.r[20].d[0];
-        c.r[9].d[0]=c.r[18].d[0];c.r[10].d[0]=c.r[17].d[0];c.budget-=10;
-        set32(c.r[31],0x157a70);c.pc=0x15884c;clip_field_plane(c,0x15884c,depth);
-        if(c.pc!=0x157a70) return;
-        pc=0x157a70;continue;
-    case 0x157a70:
-        if(field_motion::owns_clip(c,c.r[29].w[0])) ++field_motion::clip.finished;
-        c.r[20].d[0]=c.r[2].d[0];c.budget-=3;
-        if(c.r[2].sd[0]<3) {pc=0x157cf8;continue;}
-        set32(c.r[16],c.r[16].w[0]+1);c.budget-=5;
-        if(c.r[16].sd[0]>=std::int32_t(ld32(c.r[29].w[0]+836))) {pc=0x157aa8;continue;}
-        std::swap(c.r[18].d[0],c.r[19].d[0]);std::swap(c.r[17].d[0],c.r[23].d[0]);c.budget-=6;
-        if(detail::pause(c,0x157a48)) return;
-        pc=0x157a48;continue;
-    case 0x157aa8:
-        c.r[16].d[0]=0;c.budget-=2;
-        if(c.r[2].sd[0]<=0) {pc=0x157afc;continue;}
-        set32(c.r[13],c.r[29].w[0]+672);c.r[15].d[0]=0;c.budget-=2;pc=0x157ab8;continue;
-    case 0x157ab8: {
-        const auto i=c.r[16].w[0];ld128((c.r[19].w[0]+16*i)&~15u,c.vu0.vf[4]);
-        field_camera::project_column<20,5,false>(c.vu0,c.vu0.vf[4]);
-        field_camera::finish_qmap_corner(c.vu0,c.vu0.vf[0].w[3]);
-        st128(c.r[29].w[0]+672+16*i,c.vu0.vf[6]);
-        set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=17;
-        if(c.r[16].sd[0]<c.r[20].sd[0]) {if(detail::pause(c,0x157ab8)) return;continue;}
+        c.r[20].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+336));
+        c.budget-=3;
+        if(c.r[20].sd[0]<3) {pc=0x157cf8;continue;}
+        detail::begin_floor_draw(c,c.r[22].w[0],c.r[4].w[0]);
         pc=0x157afc;continue;
     }
     case 0x157afc: {
@@ -1434,47 +1313,27 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
     case 0x157bb4:
         c.budget-=2;if(!detail::invoke(c,0x10cd80,0x157bbc,depth)) return;pc=0x157bbc;continue;
     case 0x157bbc: c.r[15].d[0]=c.r[20].d[0]|32768u;c.budget-=1;pc=0x157bc0;continue;
-    case 0x157bc0: {
-        st64(0x59b9a0,c.r[15].d[0]|(3ull<<60));set32(c.r[16],3*c.r[20].w[0]+3);
-        const auto used=ld32(c.r[21].w[0]+48)+c.r[16].w[0];st32(c.r[21].w[0]+48,used);c.budget-=14;
-        if(used<512) {c.r[15].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+338));pc=0x157c08;continue;}
-        c.r[4].d[0]=c.r[21].d[0];c.budget-=2;
-        if(!detail::invoke(c,0x10694c,0x157c00,depth)) return;
-        pc=0x157c00;continue;
-    }
-    case 0x157c00:
-        st32(c.r[21].w[0]+48,c.r[16].w[0]);c.r[15].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+338));
-        c.budget-=2;pc=0x157c08;continue;
-    case 0x157c08: {
-        const auto output=ld32(c.r[21].w[0]);Reg128 context;
-        ld128((c.r[29].w[0]+16*c.r[15].w[0])&~15u,context);st128(output&~15u,context);
-        st32(c.r[21].w[0],output+16);set32(c.r[13],output);
-        const auto slot=static_cast<std::int16_t>(ld16(c.r[22].w[0]+340));
-        detail::field_texture(c,slot);c.r[14].d[0]=c.lo.d[0];c.r[15].sd[0]=0xae0000;
-        c.budget-=12;pc=0x157c38;continue;
-    }
-    case 0x157c38: {
-        const auto texture=c.r[14].w[0]+c.r[15].w[0]-5408;
-        st64(c.r[13].w[0]+16,ld64(texture+32));
-        auto output=ld32(c.r[21].w[0]);st32(c.r[21].w[0],output+8);st64(output+8,0);
-        output=ld32(c.r[21].w[0]);st32(c.r[21].w[0],output+8);
-        Reg128 tag;ld128(0x59b9a0,tag);st128((output+8)&~15u,tag);
-        st32(c.r[21].w[0],ld32(c.r[21].w[0])+16);c.r[16].d[0]=0;c.budget-=19;
-        if(c.r[20].sd[0]<=0) {pc=0x157cf8;continue;}
-        set32(c.r[14],ld32(c.r[21].w[0]));c.budget-=1;pc=0x157c88;continue;
-    }
-    case 0x157c88: {
-        const auto i=c.r[16].w[0],projection=c.r[29].w[0]+672+16*i,output=c.r[14].w[0];
-        c.f[0]=fp::cvt_s_w(ld32(projection+12));ld128((c.r[23].w[0]+16*i)&~15u,c.vu0.vf[4]);
-        set32(c.r[8],c.f[0]);c.vu0.vf[5]=c.r[8];vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[0]);
-        vu::mulbc4<1>(c.vu0,14,4,4,c.vu0.q);st128(output&~15u,c.vu0.vf[4]);
-        st32(c.r[21].w[0],output+16);ld128(c.r[22].w[0]&~15u,c.r[15]);st128((output+16)&~15u,c.r[15]);
-        st32(c.r[21].w[0],output+32);ld128(projection&~15u,c.r[15]);st128((output+32)&~15u,c.r[15]);
-        st32(c.r[21].w[0],output+48);set32(c.r[16],i+1);c.budget-=28;
-        if(c.r[16].sd[0]<c.r[20].sd[0]) {
-            set32(c.r[14],ld32(c.r[21].w[0]));if(detail::pause(c,0x157c88)) return;continue;
+    case 0x157bc0:
+        // Only flush actual pending resource/setup writes. Once these are
+        // unchanged the following source frames enqueue a resource reference
+        // and pose directly, without a bank reservation or geometry upload.
+        c.r[4].d[0]=c.r[21].d[0];
+        if(ld32(c.r[21].w[0])!=ld32(c.r[21].w[0]+4)) {
+            if(!detail::invoke(c,0x10694c,0x157c00,depth))return;
         }
-        field_motion::finish_floor(c);
+        pc=0x157c00;continue;
+    case 0x157c00: {
+        const auto record=c.r[22].w[0];
+        auto draw=detail::floor_draw(c,record);
+        const auto slot=static_cast<std::int16_t>(ld16(record+340));
+        const auto texture=detail::field_texture(c,slot);
+        const auto context=ld8(record+338);
+        if(context>1)throw std::runtime_error("Native floor has invalid material context");
+        draw.tex0=ld64(texture+32);
+        draw.prim=unsigned((ld64(0x992a00+16*context)>>47)&0x7ffu);
+        const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
+        if(!submit || !submit(c,c.r[21].w[0],draw))
+            throw std::runtime_error("Native floor world resource publication failed");
         pc=0x157cf8;continue;
     }
     case 0x157cf8:
@@ -1701,221 +1560,5 @@ inline void prepare(Cpu &c,Prepare state,std::uint32_t depth) {
     finish();
 }
 
-// Standard HiP Shape draw's live per-part scheduling. The exact VIF setup
-// seam and post-loop command finalizer still own their original side effects.
-// A native decision returns to the existing frontier, never issues a second
-// mesh or treats a state-bearing packet as geometry-only.
-enum class DrawPart { initial, select, selected, material, matrix, committed, next, increment };
-enum class DrawEdge { stop, setup_matrix, finish, fail, restore };
-
-template<UnitFn sdk,UnitFn shape>
-inline DrawEdge draw_part(Cpu &c,DrawPart state,std::uint32_t depth) {
-    auto &r=c.r;
-    const auto callback=[&](UnitFn fn,unsigned slot,unsigned target,unsigned next) {
-        if(depth>=kMaxDepth) { c.pc=target;return false; }
-        fn(c,slot,depth+1);
-        return c.pc==next;
-    };
-    if(state==DrawPart::initial) {
-        r[3].d[0]=r[2].d[0];
-        c.budget-=3;
-        const bool failed=r[3].d[0]!=0;
-        r[31].d[0]=ld64(r[29].w[0]+80);
-        if(failed) return DrawEdge::restore;
-        set32(r[4],ld32(r[17].w[0]+12));
-        set32(r[2],ld32(r[4].w[0]+12));
-        r[2].d[0]=r[3].sd[0]<r[2].sd[0];
-        c.budget-=5;
-        r[18].d[0]=0;
-        if(!r[2].d[0]) return DrawEdge::finish;
-        set32(r[19],UINT32_MAX);
-        c.budget-=2;
-        state=DrawPart::select;
-    }
-    for(;;) {
-        switch(state) {
-        case DrawPart::select:
-            c.budget-=2;
-            set32(r[31],0x337e38);
-            r[5].d[0]=r[18].d[0];
-            if(!callback(shape,342,0x33b998,0x337e38)) return DrawEdge::stop;
-            [[fallthrough]];
-        case DrawPart::selected: {
-            r[16].d[0]=r[2].d[0];
-            c.budget-=3;
-            if(r[16].d[0]) {
-                set32(r[2],ld32(r[16].w[0]+8));
-                r[2].d[0]&=1;
-                c.budget-=4;
-                if(r[2].d[0]) {
-                    set32(r[4],ld32(r[17].w[0]+12));
-                    state=DrawPart::increment;
-                    continue;
-                }
-                set32(r[3],ld32(r[17].w[0]+52));
-                --c.budget;
-            } else {
-                set32(r[3],ld32(r[17].w[0]+52));
-            }
-            set32(r[2],r[3].w[0]+(r[18].w[0]<<2));
-            set32(r[4],ld32(r[2].w[0]));
-            c.budget-=5;
-            if(r[4].d[0]==r[19].d[0]) {
-                set32(r[2],ld32(r[16].w[0]+12));
-                return DrawEdge::setup_matrix;
-            }
-            c.budget-=2;
-            set32(r[31],0x337e74);
-            if(!callback(sdk,264,0x32ef80,0x337e74)) return DrawEdge::stop;
-            [[fallthrough]];
-        }
-        case DrawPart::material:
-            r[3].d[0]=r[2].d[0];
-            c.budget-=3;
-            r[2].d[0]=r[3].d[0];
-            if(r[3].d[0]) return DrawEdge::fail;
-            set32(r[2],ld32(r[16].w[0]+12));
-            --c.budget;
-            return DrawEdge::setup_matrix;
-        case DrawPart::matrix:
-            r[3].d[0]=r[2].d[0];
-            c.budget-=3;
-            r[2].d[0]=r[3].d[0];
-            if(r[3].d[0]) return DrawEdge::fail;
-            set32(r[2],ld32(r[16].w[0]+12));
-            set32(r[3],ld32(r[17].w[0]+56));
-            set32(r[2],r[3].w[0]+(r[2].w[0]<<2));
-            c.budget-=6;
-            set32(r[31],0x337ebc);
-            set32(r[4],ld32(r[2].w[0]));
-            if(!callback(sdk,264,0x32ef80,0x337ebc)) return DrawEdge::stop;
-            [[fallthrough]];
-        case DrawPart::committed:
-            r[3].d[0]=r[2].d[0];
-            c.budget-=3;
-            r[2].d[0]=r[3].d[0];
-            if(r[3].d[0]) return DrawEdge::fail;
-            [[fallthrough]];
-        case DrawPart::next:
-            set32(r[4],ld32(r[17].w[0]+12));
-            --c.budget;
-            [[fallthrough]];
-        case DrawPart::increment:
-            set32(r[18],r[18].w[0]+1);
-            set32(r[2],ld32(r[4].w[0]+12));
-            r[2].d[0]=r[18].sd[0]<r[2].sd[0];
-            c.budget-=5;
-            if(!r[2].d[0]) return DrawEdge::finish;
-            if(c.budget<0 && preempt(c)) {
-                c.pc=0x337e30|kUnwind;
-                return DrawEdge::stop;
-            }
-            state=DrawPart::select;
-            break;
-        default:
-            return DrawEdge::stop;
-        }
-    }
-}
-
-// Outer standard Shape submission. These are the source command brackets
-// around draw_part(), not permission to drop or replace any packet write.
-enum class DrawSubmission { begin, opened, finish, flushed, closed, restore_return, restore_frame };
-enum class DrawBoundary { stop, parts };
-
-template<UnitFn sdk>
-inline DrawBoundary draw_submission(Cpu &c,DrawSubmission state,std::uint32_t depth) {
-    constexpr std::uint64_t tag=(0x10000000ull<<32)|32769u;
-    auto &r=c.r;
-    const auto callback=[&](unsigned slot,unsigned target,unsigned next) {
-        if(depth>=kMaxDepth) { c.pc=target;return false; }
-        sdk(c,slot,depth+1);
-        return c.pc==next;
-    };
-    const auto failed=[&] {
-        r[3].d[0]=r[2].d[0];
-        c.budget-=3;
-        const bool error=r[3].d[0]!=0;
-        r[31].d[0]=ld64(r[29].w[0]+80);
-        return error;
-    };
-    if(state==DrawSubmission::begin) {
-        set32(r[29],r[29].w[0]-96);
-        st64(r[29].w[0]+16,r[17].d[0]);
-        st64(r[29].w[0]+80,r[31].d[0]);
-        r[17].d[0]=r[4].d[0];
-        st64(r[29].w[0]+64,r[20].d[0]);
-        st64(r[29].w[0]+48,r[19].d[0]);
-        st64(r[29].w[0]+32,r[18].d[0]);
-        c.budget-=9;
-        set32(r[31],0x337dc4);
-        st64(r[29].w[0],r[16].d[0]);
-        if(!callback(211,0x32e4c0,0x337dc4)) return DrawBoundary::stop;
-        state=DrawSubmission::opened;
-    }
-    if(state==DrawSubmission::opened) {
-        if(failed()) state=DrawSubmission::restore_frame;
-        else {
-            set32(r[20],0xa80000);
-            r[4].d[0]=tag;
-            set32(r[2],r[20].w[0]+14256);
-            st64(r[2].w[0],r[4].d[0]);
-            set32(r[5],26);set32(r[3],14);
-            st64(r[2].w[0]+24,r[5].d[0]);
-            r[4].d[0]=r[2].d[0];
-            st64(r[2].w[0]+8,r[3].d[0]);
-            set32(r[5],2);
-            c.budget-=14;
-            set32(r[31],0x337e08);
-            st64(r[2].w[0]+16,0);
-            if(!callback(298,0x32f710,0x337e08)) return DrawBoundary::stop;
-            return DrawBoundary::parts;
-        }
-    }
-    if(state==DrawSubmission::finish) {
-        c.budget-=2;
-        set32(r[31],0x337ee8);
-        if(!callback(247,0x32eb28,0x337ee8)) return DrawBoundary::stop;
-        state=DrawSubmission::flushed;
-    }
-    if(state==DrawSubmission::flushed) {
-        if(failed()) state=DrawSubmission::restore_frame;
-        else {
-            set32(r[2],r[20].w[0]+14256);
-            set32(r[4],14);set32(r[5],1);
-            r[3].d[0]=tag;
-            set32(r[6],26);
-            st64(r[2].w[0]+40,r[4].d[0]);
-            st64(r[2].w[0]+48,r[5].d[0]);
-            set32(r[4],r[2].w[0]+32);
-            st64(r[2].w[0]+32,r[3].d[0]);
-            set32(r[5],2);
-            c.budget-=14;
-            set32(r[31],0x337f2c);
-            st64(r[2].w[0]+56,r[6].d[0]);
-            if(!callback(298,0x32f710,0x337f2c)) return DrawBoundary::stop;
-            state=DrawSubmission::closed;
-        }
-    }
-    if(state==DrawSubmission::closed) {
-        if(failed()) state=DrawSubmission::restore_frame;
-        else {
-            c.budget-=2;
-            set32(r[31],0x337f40);
-            if(!callback(215,0x32e538,0x337f40)) return DrawBoundary::stop;
-            state=DrawSubmission::restore_return;
-        }
-    }
-    if(state==DrawSubmission::restore_return) {
-        r[31].d[0]=ld64(r[29].w[0]+80);
-        --c.budget;
-    }
-    for(unsigned reg=20;reg>=16;--reg)
-        r[reg].d[0]=ld64(r[29].w[0]+16*(reg-16));
-    c.budget-=7;
-    set32(r[29],r[29].w[0]+96);
-    c.pc=r[31].w[0];
-    return DrawBoundary::stop;
-}
 } // namespace hip_shape
 } // namespace ps2::at1_scene_lists

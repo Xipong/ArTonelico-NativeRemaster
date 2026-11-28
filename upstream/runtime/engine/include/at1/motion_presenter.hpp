@@ -42,27 +42,27 @@ struct MotionCamera {
     bool operator==(const MotionCamera &) const = default;
 };
 
-// An immutable, complete recording recipe for one sealed renderer picture.
-// The renderer owns operation order, draw identity and resource lifetimes.
-// Replay keeps all left-side operations (including untracked static draws)
-// and interpolates only the exact corresponding tagged draws toward right.
-class MotionReplay {
+// Immutable state of one sealed renderer picture. Persistent scene owners
+// retain mesh/material handles and object/camera state here; sampling never
+// advances the game or rebuilds world geometry. Ordered transient layers can
+// implement the same interface while their resource owners are migrated.
+class MotionScene {
 public:
-    using Lease = std::shared_ptr<const MotionReplay>;
-    // True only for a compatible successor with actual tracked motion.
-    virtual bool moves_to(const MotionReplay &right) const noexcept = 0;
+    using Lease = std::shared_ptr<const MotionScene>;
+    // True only for a compatible successor with actual camera/object motion.
+    virtual bool moves_to(const MotionScene &right) const noexcept = 0;
     // Relative recording cost for scheduling; zero means unknown.
     virtual std::size_t work_units() const noexcept { return 0; }
     // Called on the left with a strict interior sample and a disjoint output.
-    // Only encode, never submit. For replay using reusable scratch, callers
+    // Only encode, never submit. When using reusable scratch, callers
     // must submit on the same ordered queue or release the previous command
     // buffer/encoder before any further recording may reuse that scratch.
-    virtual bool record_to(const MotionReplay &right, scene_motion::Sample,
+    virtual bool record_to(const MotionScene &right, scene_motion::Sample,
                            WGPUCommandEncoder, const HeldSceneTarget &) const = 0;
     // Report only the matrix actually used by record_to, with complete world
     // coverage. Unknown or mixed camera ownership deliberately has no receipt.
-    virtual std::optional<MotionCamera> camera_at(const MotionReplay &,scene_motion::Sample) const noexcept { return {}; }
-    virtual ~MotionReplay() = default;
+    virtual std::optional<MotionCamera> camera_at(const MotionScene &,scene_motion::Sample) const noexcept { return {}; }
+    virtual ~MotionScene() = default;
 };
 
 // Indexed queue completion from the existing render owner, on a non-reused
@@ -117,10 +117,10 @@ public:
     [[nodiscard]] ScenePlayback::SourceTicket publish(const MotionSource &, const EffectRenderer &,
         const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
     // Admits a source, not necessarily a moving pair. A cut may seed a new
-    // pair; authored tickets and renderer replays never pair with each other.
+    // pair; authored tickets and renderer scene states never pair with each other.
     // An already expired interval needs the exact right source for the next
     // pair, but no matching, geometry planning or recording for this one.
-    [[nodiscard]] bool publish(const MotionSource &, MotionReplay::Lease, bool link_previous=true);
+    [[nodiscard]] bool publish(const MotionSource &, MotionScene::Lease, bool link_previous=true);
     bool paired() const noexcept;
     // Pair-local spare presentation window. Neither canonical deadline nor GPU
     // receipt is rewritten. Its visual sample follows the same clock mapping.
@@ -171,7 +171,7 @@ private:
             return bank && slot.deadline_ns==deadline_ns && slot.expires_ns==expires_ns;
         }
     };
-    bool admit_source(const MotionSource &, bool replay) noexcept;
+    bool admit_source(const MotionSource &, bool scene) noexcept;
     [[nodiscard]] HeldSceneTarget::Lease take(const MotionSlot &, MotionFence exact_tail) noexcept;
     void advance_source(const MotionSource &) noexcept;
     bool window_valid(const MotionSlot &, bool prepare) const noexcept;
@@ -182,7 +182,7 @@ private:
     const std::uint64_t owner_;
     MotionSource left_, right_;
     std::int64_t midpoint_due_{}, midpoint_expires_{};
-    MotionReplay::Lease left_replay_, right_replay_; // left exists only for a qualified replay pair
+    MotionScene::Lease left_scene_, right_scene_; // left exists only for a qualified scene pair
     // Preparation of the next slot may overlap presentation of the previous
     // one. Pin their independent receipts and both attachments until retirement.
     std::array<PendingSlot,3> slots_{};

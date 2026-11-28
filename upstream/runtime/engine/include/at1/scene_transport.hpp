@@ -76,13 +76,17 @@ public:
         static_assert(std::is_nothrow_invocable_r_v<bool, Post, const Ticket &>);
         if (!stamp) return Publish::invalid_stamp;
         if (!next_serial_) return Publish::exhausted; // never reuse a ticket
-        for (std::size_t i = 0; i < slots_.size(); ++i) {
+        for (std::size_t examined = 0; examined < slots_.size(); ++examined) {
+            const auto i=(next_slot_+examined)%slots_.size();
             auto &slot = slots_[i];
             if (slot.serial.load(std::memory_order_acquire)) continue;
             const Ticket ticket{next_serial_++, i};
             slot.work.emplace(Item{stamp, std::move(group)});
             slot.serial.store(ticket.serial, std::memory_order_release);
-            if (std::invoke(std::forward<Post>(post), ticket)) return Publish::queued;
+            if (std::invoke(std::forward<Post>(post), ticket)) {
+                next_slot_=(i+1)%slots_.size();
+                return Publish::queued;
+            }
             Release release{slot}; // a refused ticket cannot have a consumer
             group = std::move(slot.work->group);
             return Publish::bus_refused;
@@ -114,6 +118,7 @@ public:
 
 private:
     std::array<Slot, Capacity> slots_;
+    std::size_t next_slot_{}; // producer only; avoid rescanning each occupied prefix
     std::uint64_t next_serial_ = 1; // producer only, survives reset_quiescent()
 };
 

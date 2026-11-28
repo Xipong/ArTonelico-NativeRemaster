@@ -8,13 +8,13 @@ namespace at1::effect_recipe::detail {
 // float coordinates, uses a source camera and emits either a screen sprite
 // or a four-corner strip. Reusing the 2D author's quantized corners changes
 // odd extents, pivots, mirroring and the source's coarse clipping.
-struct HsePartGeometry {
-    std::array<effect_projection::FloatCorner,4> corners{};
-    std::array<std::array<std::int32_t,2>,4> uv{};
-    unsigned count{};
+struct HsePartInstance {
+    std::array<float,4> x{},y{};
+    std::array<std::int32_t,4> uv16{};
+    bool rectangle{};
 };
 
-inline std::optional<HsePartGeometry> projected_hse_part(const hse_source::Pose &pose,
+inline std::optional<HsePartInstance> projected_hse_instance(const hse_source::Pose &pose,
         const hse_source::Part &part,const Actor &actor,bool sprites,hse_geometry::Trig trig={}) noexcept {
     if (!part.width || !part.height || part.u+part.width>256 || part.v+part.height>256 || part.image>32767)
         return {};
@@ -34,7 +34,7 @@ inline std::optional<HsePartGeometry> projected_hse_part(const hse_source::Pose 
     const bool flip_x=bit(actor.flags,1),flip_y=bit(actor.flags,2);
     const auto combined=int(part.rotation)+actor.rotation;
     const bool rotated=combined%4096!=0 && combined%4096!=4095;
-    HsePartGeometry out;
+    HsePartInstance out;
     const auto uv=[](unsigned first,unsigned size,bool flip) {
         // The projected writer adds one complete atlas period to both
         // reverse endpoints. Remove that common period before passing the
@@ -44,19 +44,12 @@ inline std::optional<HsePartGeometry> projected_hse_part(const hse_source::Pose 
     };
     const auto us=uv(part.u,part.width,bool(part.flags&1)!=(!rotated && flip_x));
     const auto vs=uv(part.v,part.height,bool(part.flags&2)!=(!rotated && flip_y));
-    for (unsigned i=0;i<4;++i) out.uv[i]={us[i&1],vs[(i>>1)&1]};
+    out.uv16={us[0],vs[0],us[1],vs[1]};
     if (!rotated) {
         if (flip_x) x=neg(x);
         if (flip_y) y=neg(y);
-        const auto x0=sub(x,hx),x1=add(x,hx),y0=sub(y,hy),y1=add(y,hy);
-        if (sprites) {
-            out.corners={{{value(x0),value(y0),0},{value(x1),value(y1),0},{},{}}};
-            out.count=2;
-        } else {
-            out.corners={{{value(x0),value(y0),0},{value(x1),value(y0),0},
-                          {value(x0),value(y1),0},{value(x1),value(y1),0}}};
-            out.count=4;
-        }
+        out.x={value(x),value(hx),0,0};out.y={value(y),0,value(hy),0};
+        out.rectangle=sprites;
         return out;
     }
     if (!trig.sample) return {};
@@ -81,12 +74,8 @@ inline std::optional<HsePartGeometry> projected_hse_part(const hse_source::Pose 
     if (!angle || !(std::abs(angle->sin)<=1) || !(std::abs(angle->cos)<=1)) return {};
     sn=std::bit_cast<std::uint32_t>(angle->sin);
     cs=std::bit_cast<std::uint32_t>(angle->cos);
-    for (unsigned i=0;i<4;++i) {
-        const auto dx=(i&1) ? hx : neg(hx),dy=(i&2) ? hy : neg(hy);
-        out.corners[i]={value(add(add(x,mul(dx,sn)),mul(dy,cs))),
-                        value(add(sub(y,mul(dx,cs)),mul(dy,sn))),0};
-    }
-    out.count=4;
+    out.x={value(x),value(mul(hx,sn)),value(mul(hy,cs)),0};
+    out.y={value(y),value(neg(mul(hx,cs))),value(mul(hy,sn)),0};
     return out;
 }
 
@@ -107,15 +96,15 @@ inline bool append_projected_hse(model::Group &group,const Actor &actor,Source &
         if (!scaled) return false;
         source.hse_projection->matrix=*scaled;
         source.projection=*scaled;
+        if(source.hse_projection->world) {
+            auto &model=source.hse_projection->world->model;
+            for(unsigned row=0;row<4;++row) { model[0][row]*=actor.sx;model[1][row]*=actor.sy; }
+            source.world=source.hse_projection->world;
+        }
     }
-    auto projector=effect_projection::Projector::prepare({actor.flags,source.projection});
-    if (!projector) return false;
     for (const auto &part:pose->parts) {
-        const auto local=projected_hse_part(*pose,part,actor,source.hse_projection->sprites,trig);
+        const auto local=projected_hse_instance(*pose,part,actor,source.hse_projection->sprites,trig);
         if (!local) return false;
-        const auto projected=projector->project_hse(local->corners,local->count);
-        if (!projected) return false;
-        if (projected->culled) continue;
         if (std::ranges::find(group.images,part.image,&model::Image::ordinal)==group.images.end()) {
             auto image=source.image(source.resources,part.image);
             if (!image || image->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height)
@@ -130,10 +119,19 @@ inline bool append_projected_hse(model::Group &group,const Actor &actor,Source &
         // index (the preceding parts may have been clipped or filtered).
         draw.motion_part=source.hse_motion.part_id(actor.animation,part.offset);
         if (draw.motion_part) draw.motion_lifetime=source.hse_motion.lifetime;
-        for (unsigned i=0;i<4;++i) {
-            const auto &p=projected->corners[i];
-            draw.vertices[i]={p.x16,p.y16,p.z,local->uv[i][0],local->uv[i][1]};
+        model::ImageQuad::Source instance;
+        instance.x=local->x;instance.y=local->y;instance.uv16=local->uv16;
+        instance.rectangle=local->rectangle;
+        if(const auto &world=source.hse_projection->world) {
+            instance.model=world->model;instance.view=world->view;instance.projection=world->projection;
+            instance.billboard=world->billboard;
+        } else {
+            // Standalone source users may supply a complete authored chart;
+            // runtime owners always publish the separate world camera above.
+            for(unsigned i=0;i<4;++i)instance.model[i][i]=instance.view[i][i]=1;
+            instance.projection=*source.projection;
         }
+        draw.source=instance;
         group.passes.emplace_back(std::move(draw));
     }
     return true;

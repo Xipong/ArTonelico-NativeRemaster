@@ -29,11 +29,11 @@ static void equal_plain_group(const model::Group &candidate,const model::Group &
             const auto &other=std::get<model::HseDraw>(b);
             assert(paint->target==other.target && paint->material==other.material);
             assert(paint->depth==other.depth && paint->color_mask==other.color_mask);
-            assert(paint->pose.duration==other.pose.duration && paint->pose.parts.size()==other.pose.parts.size());
-            assert(paint->pose.cel_count==other.pose.cel_count && paint->pose.group==other.pose.group &&
-                   paint->pose.x==other.pose.x && paint->pose.y==other.pose.y);
-            for (std::size_t j=0;j<paint->pose.parts.size();++j) {
-                const auto &x=paint->pose.parts[j], &y=other.pose.parts[j];
+            assert(paint->pose->duration==other.pose->duration && paint->pose->parts.size()==other.pose->parts.size());
+            assert(paint->pose->cel_count==other.pose->cel_count && paint->pose->group==other.pose->group &&
+                   paint->pose->x==other.pose->x && paint->pose->y==other.pose->y);
+            for (std::size_t j=0;j<paint->pose->parts.size();++j) {
+                const auto &x=paint->pose->parts[j], &y=other.pose->parts[j];
                 assert(x.offset==y.offset && x.flags==y.flags && x.size_flags==y.size_flags && x.image==y.image);
                 assert(x.u==y.u && x.v==y.v && x.width==y.width && x.height==y.height && x.rotation==y.rotation);
                 assert(x.x==y.x && x.y==y.y && x.x_scale==y.x_scale && x.y_scale==y.y_scale);
@@ -44,7 +44,7 @@ static void equal_plain_group(const model::Group &candidate,const model::Group &
             assert(paint->transform.rotation==other.transform.rotation && paint->transform.flip_x==other.transform.flip_x &&
                    paint->transform.flip_y==other.transform.flip_y);
         } else {
-            const auto &draw=std::get<model::SurfaceDraw>(a), &other=std::get<model::SurfaceDraw>(b);
+            const auto draw=expanded_surface(std::get<model::SurfaceDraw>(a)),other=expanded_surface(std::get<model::SurfaceDraw>(b));
             assert(draw.source==other.source && draw.target==other.target);
             assert(draw.material==other.material && draw.scissor==other.scissor);
             assert(!draw.wave && !other.wave);
@@ -121,6 +121,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
             set32(source_call.r[4],actor); set32(source_call.r[5],1);
             set32(source_call.r[7],std::bit_cast<std::uint32_t>(phase)); set32(source_call.r[29],sp-16);
             st64(sp-8,0x130448);
+            bind_source_camera(source_call,src,owner);
             const auto bound=at1_effect_recipe_binding::bind_plain(source_call,{src.scene,src.scissor},session);
             assert(bound.value);
             equal_plain_group(bound.value->group,*compiled);
@@ -167,7 +168,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         at1_wave_family_wgpu_compare(*observed.group,*compiled,mode,0);
 #endif
         for (const auto &pass:compiled->passes) if (const auto *draw=std::get_if<model::SurfaceDraw>(&pass))
-            for (const auto &sprite:draw->sprites) { if (sprite.culled) ++culled; else ++visible; }
+            for (const auto &sprite:expanded_surface(*draw).sprites) { if (sprite.culled) ++culled; else ++visible; }
     }
     // The source's alpha-128 direct-HSE branch also needs the context matrix.
     // Without that input it must refuse before committing a partial group.
@@ -228,6 +229,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         set32(c.r[4],owner); set32(c.r[16],owner); set32(c.r[29],sp); set32(c.r[28],gp); set32(c.r[31],0x130448);
         auto source_call=c;
         set32(source_call.r[29],sp-16); st64(sp-8,0x130448);
+        bind_source_camera(source_call,src,owner);
         const auto bound=at1_effect_recipe_binding::bind_layered(source_call,{src.scene,src.scissor},session);
         assert(bound.value);
         equal_plain_group(bound.value->group,*compiled);
@@ -295,6 +297,6 @@ static void plain_retail_test(Resources &res,recipe::Source src,
     const auto accepted=recipe::compile_layered(overlap,src);
     assert(accepted);
     const auto &paint=std::get<model::HseDraw>(accepted->passes[1]);
-    assert(paint.pose.parts.size()==2 && paint.material.blend==model::Material::Blend::source_over_replace_alpha);
+    assert(paint.pose->parts.size()==2 && paint.material.blend==model::Material::Blend::source_over_replace_alpha);
     res.bytes=original_resource;
 }

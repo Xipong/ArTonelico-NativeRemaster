@@ -65,60 +65,35 @@ int main(){
     compare_floor(address,address+16);
     std::memcpy(PS2_RAM+address+960,P.data(),64);
 
-    // Exercise the production local→world transform and actual plane clip.
-    // A translated world quad crosses X=0; a resumed edge must preserve
-    // the same intersection/UV order and the shared output camera.
-    constexpr unsigned record=0x170000,frame=0x180000,plane=0x190000;
+    // The floor keeps authored local geometry resident. Pose and tint are
+    // instance state, including when a yielding material callback resumes
+    // from the serialized guest frame rather than a host-only pending map.
+    constexpr unsigned record=0x170000,frame=0x180000;
     const scene_source::Matrix corners{{{-8,-2,4,1},{2,-2,4,1},{2,2,4,1},{-8,2,4,1}}};
     const scene_source::Matrix tex{{{0,0,1,0},{1,0,1,0},{1,1,1,0},{0,1,1,0}}};
     std::memcpy(PS2_RAM+record+176,corners.data(),64);
     std::memcpy(PS2_RAM+record+16,tex.data(),64);
-    const auto put=[](unsigned addr,float f){st32(addr,std::bit_cast<unsigned>(f));};
-    put(plane+16,1);put(0xa77bc4,0.00001f);put(0xa77bc8,-0.00001f);put(0xa77bcc,1);
-    struct FloorClipResult {std::array<Reg128,12> lanes;at1_scene_lists::field_motion::Topology edges;};
-    const auto one_floor=[&](bool pause) {
-        Cpu floor{};set32(floor.r[16],address+16);set32(floor.r[18],address);
-        field_camera::load_floor_basis(floor);
-        floor.vu0.vf[0].w[3]=0x3f800000;
-        for(unsigned i=0;i<4;++i) {
-            at1_scene_lists::detail::FloorLocalCorner local;
-            local.to_clip_input(floor,record,i,frame);
-        }
-        set32(floor.r[4],frame+192);set32(floor.r[5],frame+512);
-        set32(floor.r[6],plane);set32(floor.r[7],plane+16);set32(floor.r[8],4);
-        set32(floor.r[9],frame+32);set32(floor.r[10],frame+352);
-        set32(floor.r[29],frame);set32(floor.r[31],0x157a70);
-        st32(frame+840,0);
-        at1_scene_lists::field_motion::clip={&floor,frame,record,1,0,0,0,1,1.f,{}};
-        floor_yield=pause;floor.budget=pause?-100:10000;
-        at1_scene_lists::clip_field_plane(floor,0x15884c,0);
-        if(pause) {
-            assert(floor.pc==(0x1588bc|kUnwind));
-            floor.budget=10000;at1_scene_lists::clip_field_plane(floor,0x1588bc,0);
-        }
-        assert(floor.pc==0x157a70 && floor.r[2].w[0]==4);
-        FloorClipResult result{};
-        auto &out=result.lanes;
-        std::memcpy(out.data(),PS2_RAM+frame+192,64);
-        std::memcpy(out.data()+4,PS2_RAM+frame+512,64);
-        unsigned on_plane=0,preserved=0;
-        for(unsigned i=0;i<4;++i) {
-            const auto x=std::bit_cast<float>(out[i].w[0]);
-            if(std::abs(x)<0.0001f)++on_plane;
-            if(x==-4.f)++preserved;
-            field_camera::project_column<20,5,false>(floor.vu0,out[i]);
-            field_camera::finish_qmap_corner(floor.vu0,floor.vu0.vf[0].w[3]);
-            out[8+i]=floor.vu0.vf[6];
-        }
-        assert(on_plane==2 && preserved==2);
-        result.edges=at1_scene_lists::field_motion::clip.topology;
-        assert(std::popcount(result.edges[0])==4);
-        at1_scene_lists::field_motion::clip={};
-        return result;
-    };
-    const auto ordinary=one_floor(false),resumed=one_floor(true);
-    assert(!std::memcmp(ordinary.lanes.data(),resumed.lanes.data(),sizeof ordinary.lanes) &&
-           ordinary.edges==resumed.edges);
+    st8(record+336,4);
+    for(unsigned lane=0;lane<4;++lane)st32(record+4*lane,128);
+    Cpu floor{};set32(floor.r[16],address+16);set32(floor.r[18],address);
+    set32(floor.r[29],frame);
+    field_camera::load_floor_basis(floor);
+    at1_scene_lists::detail::begin_floor_draw(floor,record,address);
+    const auto first=at1_scene_lists::detail::floor_draw(floor,record);
+    assert(first.geometry && first.geometry->count==4);
+    for(unsigned vertex=0;vertex<4;++vertex) {
+        assert(first.geometry->vertices[vertex].local==corners[vertex]);
+        assert(first.geometry->vertices[vertex].uv[0]==tex[vertex][0]);
+        assert(first.geometry->vertices[vertex].uv[1]==tex[vertex][1]);
+    }
+    const auto saved_model=first.model;
+    field_camera::floor_pose={};
+    st32(record,64); // changed tint never dirties the vertex resource
+    const auto resumed=at1_scene_lists::detail::floor_draw(floor,record);
+    assert(resumed.geometry==first.geometry && resumed.model==saved_model && resumed.tint!=first.tint);
+    st32(record+176,std::bit_cast<unsigned>(-9.f));
+    const auto changed=at1_scene_lists::detail::floor_draw(floor,record);
+    assert(changed.geometry!=first.geometry && first.geometry->vertices[0].local[0]==-8.f);
 
     using namespace at1_field_pointer;
     constexpr unsigned stack=0x160000;

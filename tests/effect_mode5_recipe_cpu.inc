@@ -59,8 +59,7 @@ static void mode5_cpu_test() {
     assert(in && in->count==3 && in->actor.image_slots[0]==11);
     auto plan=recipe::plan_mode5(*in,true);
     assert(plan);
-    recipe::ProjectionBatch batch;
-    auto group=recipe::Compiler::compile(*in,src,&batch);
+    auto group=recipe::Compiler::compile(*in,src);
     assert(group && group->surfaces.size()==3 && group->images.size()==1);
     unsigned clears=0,paints=0,waves=0,sprites=0,projected=0;
     for (const auto &pass:group->passes) {
@@ -70,13 +69,13 @@ static void mode5_cpu_test() {
         }
         if (const auto *draw=std::get_if<model::SurfaceDraw>(&pass)) {
             assert(draw->target==0 && draw->source>0 && draw->source<3);
-            projected+=draw->sprites.size();
+            projected+=draw->resident ? unsigned(std::max(1.f,draw->resident->wave[3])) : draw->sprites.size();
             if (draw->wave) { ++waves; assert(draw->wave->axis==at1::effect_wave::Axis::vertical_bands); }
             else ++sprites;
         }
     }
     assert(clears==2 && paints==2 && waves==4 && sprites==2);
-    assert(batch.waves.size()==waves && batch.surfaces.size()==sprites && batch.retained_strips==projected);
+    assert(projected>sprites && "wave bands are resident instances, not CPU-projected vertices");
     auto missing=src; missing.projection.reset();
     assert(!recipe::Compiler::compile(*in,missing));
     auto invalid=*in; invalid.actor.material.rgba[3]=128;
@@ -117,16 +116,16 @@ static void mode5_compare(const model::Group &native,const model::Group &retail)
             assert(paint->transform.origin.x16==other.transform.origin.x16 && paint->transform.origin.y16==other.transform.origin.y16);
             assert(paint->transform.x_scale==other.transform.x_scale && paint->transform.y_scale==other.transform.y_scale);
             assert(paint->transform.rotation==other.transform.rotation && paint->transform.flip_x==other.transform.flip_x && paint->transform.flip_y==other.transform.flip_y);
-            assert(paint->pose.cel_count==other.pose.cel_count && paint->pose.group==other.pose.group && paint->pose.duration==other.pose.duration);
-            assert(paint->pose.x==other.pose.x && paint->pose.y==other.pose.y && paint->pose.parts.size()==other.pose.parts.size());
-            for (unsigned j=0;j<paint->pose.parts.size();++j) {
-                const auto &u=paint->pose.parts[j], &v=other.pose.parts[j];
+            assert(paint->pose->cel_count==other.pose->cel_count && paint->pose->group==other.pose->group && paint->pose->duration==other.pose->duration);
+            assert(paint->pose->x==other.pose->x && paint->pose->y==other.pose->y && paint->pose->parts.size()==other.pose->parts.size());
+            for (unsigned j=0;j<paint->pose->parts.size();++j) {
+                const auto &u=paint->pose->parts[j], &v=other.pose->parts[j];
                 assert(u.offset==v.offset && u.flags==v.flags && u.size_flags==v.size_flags);
                 assert(u.image==v.image && u.u==v.u && u.v==v.v && u.width==v.width && u.height==v.height);
                 assert(u.rotation==v.rotation && u.x==v.x && u.y==v.y && u.x_scale==v.x_scale && u.y_scale==v.y_scale);
             }
         } else {
-            const auto &draw=std::get<model::SurfaceDraw>(a), &other=std::get<model::SurfaceDraw>(b);
+            const auto draw=expanded_surface(std::get<model::SurfaceDraw>(a)),other=expanded_surface(std::get<model::SurfaceDraw>(b));
             assert(draw.source==other.source && draw.target==other.target && draw.material==other.material && draw.scissor==other.scissor);
             assert(draw.wave.has_value()==other.wave.has_value() && draw.sprites.size()==other.sprites.size() && draw.quads.size()==other.quads.size());
             assert(draw.quads.empty());
@@ -189,6 +188,7 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
         set32(c.r[4],owner);set32(c.r[16],owner);set32(c.r[29],sp);set32(c.r[28],gp);
         st64(sp+8,0x1db8e8);
+        bind_source_camera(c,src,owner);
         const auto memory_before_bind=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
         auto bound=binding::bind_mode5(c,{src.scene,src.scissor},session);
         assert(std::memcmp(memory_before_bind.data(),g_ram,kRamSize)==0);

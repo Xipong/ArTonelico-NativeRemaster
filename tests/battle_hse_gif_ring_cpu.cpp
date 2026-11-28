@@ -19,7 +19,7 @@ int main() {
         claim.fill(100+i);
         wire_header.fill(50+i);
         ring.hold();
-        if(i&1) ring.post_with_trailer(kGifAtlas,3,11,gif.data(),gif.size(),wire_header.data(),wire_header.size(),
+        if(i&1) ring.post_with_trailer(kGifNative,3,11,gif.data(),gif.size(),wire_header.data(),wire_header.size(),
                                        claim.data(),claim.size());
         else ring.post_with_trailer(kGif,3,11,gif.data(),gif.size(),claim.data(),claim.size());
         gif.fill(0xff);
@@ -28,7 +28,7 @@ int main() {
         assert(!ring.peek(h,p));
         ring.flush();
         const unsigned header_size=i&1 ? wire_header.size() : 0;
-        assert(ring.peek(h,p) && h.type==(header_size ? kGifAtlas : kGif) &&
+        assert(ring.peek(h,p) && h.type==(header_size ? kGifNative : kGif) &&
                h.arg0==3 && h.arg1==11 && h.bytes==216+header_size);
         for (unsigned j=0;j<176;++j) assert(p[j]==i);
         for (unsigned j=176;j<176+header_size;++j) assert(p[j]==50+i);
@@ -39,9 +39,9 @@ int main() {
     // Optional metadata must not trigger a heap spill when the original fits.
     std::array<std::uint8_t,240> full{};
     full.back()=123;
-    ring.post_with_trailer(kGifAtlas,3,15,full.data(),full.size(),wire_header.data(),wire_header.size(),
+    ring.post_with_trailer(kGifNative,3,15,full.data(),full.size(),wire_header.data(),wire_header.size(),
                            claim.data(),claim.size());
-    assert(ring.peek(h,p) && h.type==kGifAtlas && h.arg1==15 && h.bytes==full.size());
+    assert(ring.peek(h,p) && h.type==kGifNative && h.arg1==15 && h.bytes==full.size());
     assert(std::memcmp(p,full.data(),full.size())==0);
     ring.pop(h);
     assert(ring.empty());

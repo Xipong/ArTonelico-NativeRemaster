@@ -326,6 +326,11 @@ public:
                 draw->wave
 #endif
             ) {
+                if(draw->resident) {
+                    const auto axis_index=axis==at1::effect_wave::Axis::horizontal_bands ? 0u : 1u;
+                    if(draw->wave)draw->resident->box[axis_index]+=24;
+                    else (axis_index ? draw->resident->transform.y : draw->resident->transform.x)[0]+=24;
+                }
                 for (auto &sprite:draw->sprites) for (auto &vertex:sprite.vertices) {
                     if (axis==at1::effect_wave::Axis::horizontal_bands) vertex.x16+=16*24;
                     else vertex.y16+=16*24;

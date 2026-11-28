@@ -253,7 +253,7 @@ Source-тест исполняет три настоящих callsite и сра�
 ```sh
 python -B tests/run_portable.py --compiler clang++ --aot \
   --suite test_game_source_bindings.py --suite test_instrumentation_composition.py \
-  --suite test_native_decor_quad.py --suite test_native_scene_side_clip.py \
+  --suite test_native_geometry_contract.py --suite test_native_scene_side_clip.py \
   --suite test_new_game_readback_source.py --suite test_text_font_validation.py \
   --suite test_native_help_layout.py --suite test_native_packet_transport.py \
   --suite test_native_source_presentation.py --suite test_pr2_resource_composition.py \

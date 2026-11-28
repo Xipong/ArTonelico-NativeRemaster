@@ -142,9 +142,9 @@ def test_floor_camera_aperture_accepts_triangles_without_reading_a_fourth_vertex
     path = root / 'upstream/runtime/runtime/src/at1_widescreen.cpp'
     text = path.read_text()
     assert text == (root / 'native/at1_widescreen.cpp').read_text()
-    helper = text[text.index('float clip_float('):text.index('// Check a vertex')]
-    proof = text[text.index('std::uint32_t Patch::scene_clip_aperture('):
-                 text.index('bool Patch::native_decor_quad_visible(')]
+    from test_gpu_present_ack import scope
+    helper = scope(text, 'float clip_float(') + scope(text, 'bool scene_position_finite(')
+    proof = scope(text, 'std::uint32_t Patch::scene_clip_aperture(')
     code = r'''
 #include "at1_camera_projection.hpp"
 #include <array>

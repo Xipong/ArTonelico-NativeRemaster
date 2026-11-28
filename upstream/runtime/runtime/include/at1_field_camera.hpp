@@ -2,7 +2,7 @@
 // Field camera publications from the five authenticated unit_0028 builders.
 // Their temporary camera-world matrix is the source of pose; context +144
 // is a separate projection and is never decomposed to invent a camera.
-#include "at1_atlas_dma.hpp"
+#include "at1_scene_source.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include <array>
@@ -79,8 +79,8 @@ inline Reg128 fixed_corner(const Reg128 &clip) noexcept {
 // Qmap's billboard columns are already authored in camera space. Only the
 // anchor is transformed into camera space by the view. Applying the field
 // picker's P*V to the entire local quad, or reassociating P*(V*anchor),
-// changes the result. The native atlas kick still matches these fixed words
-// against the exact original primitive before it may take ownership.
+// changes the result. This value-only helper is the CPU oracle used by the
+// source/GPU contracts; production world geometry is projected by the shader.
 template<std::size_t Count,unsigned Kind>
 inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Count> &out) noexcept {
     if(source.version!=scene_source::qmap_version || source.kind!=Kind ||
@@ -120,7 +120,7 @@ inline std::uint32_t generation_serial{};
 inline unsigned next{};
 inline bool span(unsigned p,unsigned n) noexcept {return p && p<=kRamSize-n;}
 inline bool current_epoch() noexcept {
-    const auto id=atlas_dma::epoch.load(std::memory_order_relaxed);
+    const auto id=scene_source::world_epoch.load(std::memory_order_relaxed);
     if(!id || id>UINT32_MAX)return false;
     if(producer_epoch!=id) {
         producer_epoch=id;cameras={};generation_serial=next=0;
@@ -203,6 +203,86 @@ inline const scene_source::Camera *find(unsigned context) noexcept {
         !std::memcmp(p.camera.projection.data(),PS2_RAM+context+144,sizeof p.camera.projection))return &p.camera;
     return nullptr;
 }
+
+// The model camera shares the actual field publication when the source
+// matrices agree. This also admits the independently authored battle camera
+// below, without extracting a pose from a projected matrix.
+inline const scene_source::Camera *find_matrices(const scene_source::Matrix &view,
+                                                const scene_source::Matrix &projection) noexcept {
+    if(g_watch_on || !current_epoch())return nullptr;
+    for(const auto &entry:cameras)if(entry.camera.generation &&
+        !std::memcmp(entry.camera.view.data(),view.data(),sizeof view) &&
+        !std::memcmp(entry.camera.projection.data(),projection.data(),sizeof projection))
+        return &entry.camera;
+    return nullptr;
+}
+
+// 12C9B8 supplies position, direction and up to the retail 342278 camera
+// constructor. Its guest frame contains the original world pose immediately
+// after 341D88 publishes the inverse view. Capture that source value before
+// the constructor restores its frame; all normal game stores remain intact.
+inline void publish_look_at(const Cpu &cpu) noexcept {
+    constexpr unsigned context=0xc26870,source=context+400;
+    const auto sp=cpu.r[29].w[0];
+    if(g_watch_on || !span(sp,176) || cpu.r[20].w[0]!=context+64 ||
+       ld64(sp+160)!=0x12c9dcu || !current_epoch())return;
+    scene_source::Camera value;
+    value.identity=(std::uint64_t(context)<<32)|source;
+    std::memcpy(value.view.data(),PS2_RAM+context+64,sizeof value.view);
+    std::memcpy(value.projection.data(),PS2_RAM+context,sizeof value.projection);
+    std::memcpy(value.axes.data(),PS2_RAM+sp,sizeof value.axes);
+    std::memcpy(value.eye.data(),PS2_RAM+sp+48,sizeof value.eye);
+    value.bias_zoom={0,0,1,0};
+    if(!scene_source::finite(value.view) || !scene_source::finite(value.projection) ||
+       !scene_source::finite(value.axes) || !scene_source::finite(value.eye) ||
+       value.eye[3]!=1.f || !source_view(cpu,value))return;
+    Publication *slot=nullptr;
+    for(auto &entry:cameras)if(entry.context==context){slot=&entry;break;}
+    if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
+    if(!slot)slot=&cameras[next++%cameras.size()];
+    value.generation=slot->context==context && slot->source==source ? slot->camera.generation : 0;
+    if(!value.generation) {
+        if(generation_serial==UINT32_MAX)return;
+        value.generation=(producer_epoch<<32)|++generation_serial;
+    }
+    if(publication_serial==UINT64_MAX)return;
+    value.sample=++publication_serial;
+    *slot={context,source,value};
+}
+// Other authored contexts (battle, orthographic background and interface
+// scenes) already publish an exact view/projection pair in the same source
+// ABI. They can render resident geometry before a camera-pose author has been
+// recovered for that context. Hold those exact matrices and cut on any change;
+// never infer an intermediate camera pose from a projected object or matrix.
+inline const scene_source::Camera *hold_matrices(unsigned context,const scene_source::Matrix &view,
+                                               const scene_source::Matrix &projection) noexcept {
+    if(g_watch_on || !context || !current_epoch() || generation_serial==UINT32_MAX ||
+       publication_serial==UINT64_MAX || !scene_source::finite(view) || !scene_source::finite(projection))return nullptr;
+    for(auto &entry:cameras)if(entry.context==context && !entry.source && entry.camera.generation &&
+        !std::memcmp(entry.camera.view.data(),view.data(),sizeof view) &&
+        !std::memcmp(entry.camera.projection.data(),projection.data(),sizeof projection))return &entry.camera;
+    scene_source::Camera value;
+    value.view=view;value.projection=projection;value.identity=std::uint64_t(context)<<32;
+    value.generation=(producer_epoch<<32)|++generation_serial;value.sample=++publication_serial;
+    // A fixed marker permits object interpolation under an unchanged source
+    // view. A changed matrix has a new generation and keeps its exact endpoint.
+    value.axes={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
+    value.eye={0,0,0,1};value.bias_zoom={0,0,1,0};
+    Publication *slot=nullptr;
+    for(auto &entry:cameras)if(entry.context==context){slot=&entry;break;}
+    if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
+    if(!slot)slot=&cameras[next++%cameras.size()];
+    *slot={context,0,value};return &slot->camera;
+}
+inline const scene_source::Camera *resolve(unsigned context) noexcept {
+    if(const auto *published=find(context))return published;
+    if((context&15u) || !span(context,208))return nullptr;
+    scene_source::Matrix view,projection;
+    std::memcpy(view.data(),PS2_RAM+context+80,sizeof view);
+    std::memcpy(projection.data(),PS2_RAM+context+144,sizeof projection);
+    return hold_matrices(context,view,projection);
+}
+
 // The ordinary field draw composes this exact world-to-clip matrix once
 // with the retail VU grouping. Picking can consume the matching camera
 // sample directly, not the per-object draw basis stored at context +208.
@@ -236,8 +316,19 @@ inline const WorldMatrix *world_matrix(unsigned context) noexcept {
 // Use the same immutable P*V sample as field picking; the physical +960
 // read remains authoritative for direct continuations, stale/orphaned
 // publications and unusual guest/scratch layouts.
+struct FloorPose {
+    unsigned context{};
+    scene_source::Matrix model{};
+    scene_source::Camera camera{};
+};
+inline FloorPose floor_pose{};
 inline void load_floor_basis(Cpu &c) {
     const auto model=c.r[16].w[0],context=c.r[18].w[0];
+    floor_pose={};
+    if(span(model,64))if(const auto *camera=resolve(context)) {
+        floor_pose.context=context;floor_pose.camera=*camera;
+        std::memcpy(floor_pose.model.data(),PS2_RAM+model,sizeof floor_pose.model);
+    }
     for(unsigned i=0;i<4;++i)ld128((model+16*i)&~15u,c.vu0.vf[16+i]);
     set32(c.r[15],context+960u);
     if(!(context&15u) && context<=kRamSize-1024 && model==context+16u) {

@@ -34,9 +34,6 @@ bool g_watch_on=false;
 std::uint32_t g_watch_base{},g_watch_end{};
 void watch_hit(unsigned addr,unsigned,const char*) { watches.at(watch_count++)=addr; }
 void slow_st32(unsigned,std::uint32_t) { throw std::runtime_error("unexpected address"); }
-#ifdef AT1_HSE_SHADOW
-namespace at1_hse_shadow { void bank_written(std::uint32_t,std::uint32_t) noexcept {} }
-#endif
 bool preempt(Cpu &cpu) {
     ++pauses;
     inspect(cpu.r[29].w[0],cpu.r[13].w[0]);

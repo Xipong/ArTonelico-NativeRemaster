@@ -32,8 +32,8 @@ struct Resources {
     hse::Pose pose;
     std::shared_ptr<hse::IndexedImage> image=std::make_shared<hse::IndexedImage>();
     Resources() { image->indices.resize(65536); }
-    static auto get_pose(void *p,const recipe::Actor &) -> std::optional<hse::Pose> {
-        return static_cast<Resources *>(p)->pose;
+    static auto get_pose(void *p,const recipe::Actor &) -> std::shared_ptr<const hse::Pose> {
+        return std::make_shared<const hse::Pose>(static_cast<Resources *>(p)->pose);
     }
     static auto get_image(void *p,std::uint16_t) -> std::shared_ptr<const hse::IndexedImage> {
         return static_cast<Resources *>(p)->image;
@@ -79,6 +79,29 @@ void matrix_to_memory(const Matrix &m) {
         st32(context+208+16*col+4*row,std::bit_cast<std::uint32_t>(m[col][row]));
 }
 
+struct EvaluatedPart {
+    std::array<at1::effect_projection::FloatCorner,4> corners{};
+    unsigned count{};
+};
+// Test oracle only: expand the source coefficients with exact EE additions.
+// Production retains the same unit mesh and evaluates these values on GPU.
+EvaluatedPart evaluate(const recipe::detail::HsePartInstance &part) {
+    EvaluatedPart out;out.count=part.rectangle ? 2 : 4;
+    std::uint32_t status{};
+    const auto axis=[&](const auto &a,unsigned corner) {
+        const auto sign=[](float value,bool positive) {
+            return std::bit_cast<std::uint32_t>(value)^(positive ? 0u : fp::kSign);
+        };
+        return std::bit_cast<float>(fp::ee::add(status,fp::ee::add(status,std::bit_cast<std::uint32_t>(a[0]),
+            sign(a[1],corner&1)),sign(a[2],corner&2)));
+    };
+    for(unsigned i=0;i<out.count;++i) {
+        const auto corner=part.rectangle && i==1 ? 3u : i;
+        out.corners[i]={axis(part.x,corner),axis(part.y,corner),0};
+    }
+    return out;
+}
+
 unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,Matrix context_matrix,Matrix active) {
     install(actor,pose,sprites);
     matrix_to_memory(context_matrix);
@@ -110,10 +133,11 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
         assert(std::bit_cast<std::uint32_t>(source.hse_projection->matrix[col][row])==ld32(context+208+16*col+4*row));
     }
     for (unsigned i=0;i<pose.parts.size();++i) {
-        const auto local=recipe::detail::projected_hse_part(pose,pose.parts[i],actor,sprites,{nullptr,trig});
-        assert(local && local->count==gen::locals[i].count);
-        for (unsigned j=0;j<local->count;++j) {
-            const auto &p=local->corners[j];
+        const auto local=recipe::detail::projected_hse_instance(pose,pose.parts[i],actor,sprites,{nullptr,trig});
+        assert(local);const auto expanded=evaluate(*local);
+        assert(expanded.count==gen::locals[i].count);
+        for (unsigned j=0;j<expanded.count;++j) {
+            const auto &p=expanded.corners[j];
             assert(std::bit_cast<std::uint32_t>(p.x)==gen::locals[i].corners[j].w[0]);
             assert(std::bit_cast<std::uint32_t>(p.y)==gen::locals[i].corners[j].w[1]);
             assert(std::bit_cast<std::uint32_t>(p.z)==gen::locals[i].corners[j].w[2]);
@@ -123,14 +147,18 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
         const auto &draw=std::get<model::ImageQuad>(group.passes[i]);
         const auto &production=std::get<model::ImageQuad>(compiled->passes[i]);
         assert(production.material==draw.material && production.image==draw.image);
+        assert(production.source && draw.source);
+        const auto &parameters=*draw.source;
+        assert(production.source->x==parameters.x && production.source->y==parameters.y &&
+               production.source->uv16==parameters.uv16 && production.source->projection==parameters.projection);
+        const auto local=evaluate({parameters.x,parameters.y,parameters.uv16,parameters.rectangle});
+        auto projector=at1::effect_projection::Projector::prepare({actor.flags,parameters.projection});
+        assert(projector);const auto projected=projector->project_hse(local.corners,local.count);assert(projected);
         const auto [packet,count]=gen::packets[i];
         assert(draw.material.tint[3]==ld32(packet+44)/128.f);
         for (unsigned j=0;j<4;++j) {
             const unsigned x=count==2 ? j&1 : j,y=count==2 ? (j>>1)&1 : j;
-            const auto &vertex=draw.vertices[j];
-            const auto &authored=production.vertices[j];
-            assert(authored.x16==vertex.x16 && authored.y16==vertex.y16 && authored.z==vertex.z &&
-                   authored.u16==vertex.u16 && authored.v16==vertex.v16);
+            const auto &vertex=projected->corners[j];
             assert(vertex.x16==static_cast<int>(ld32(packet+64+32*x)));
             assert(vertex.y16==static_cast<int>(ld32(packet+68+32*y)));
             assert(vertex.z==static_cast<int>(ld32(packet+72+32*(count==2 ? 1 : j))));
@@ -140,8 +168,8 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
             // endpoints, including the exactly-4096 endpoint at atlas zero.
             if (u0>4096) u-=4096;
             if (v0>4096) v-=4096;
-            assert(draw.vertices[j].u16==static_cast<int>(u));
-            assert(draw.vertices[j].v16==static_cast<int>(v));
+            assert(parameters.uv16[(j&1) ? 2 : 0]==static_cast<int>(u));
+            assert(parameters.uv16[(j&2) ? 3 : 1]==static_cast<int>(v));
         }
     }
     return group.passes.size();
@@ -234,7 +262,7 @@ int main(int argc,char **argv) {
     // The low-level geometry API still requires an explicit exact feed;
     // production compilation supplies the verified value-only implementation.
     pose.parts[0].rotation=327;
-    assert(!recipe::detail::projected_hse_part(pose,pose.parts[0],actor,false));
+    assert(!recipe::detail::projected_hse_instance(pose,pose.parts[0],actor,false));
 
     // Exercise the 2D build-local angle reuse with authored RAM records in
     // this existing raw-AOT fixture. No archive, retained run or image data

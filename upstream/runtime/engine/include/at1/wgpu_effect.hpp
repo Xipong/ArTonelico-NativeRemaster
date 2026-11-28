@@ -16,6 +16,8 @@ public:
     public:
         ~Recording();
         bool writes_scene_depth() const noexcept { return writes_scene_depth_; }
+        std::uint64_t source_owner() const noexcept { return source_owner_; }
+        std::uint64_t source_lifetime() const noexcept { return source_lifetime_; }
         Recording(const Recording &) = delete;
         Recording &operator=(const Recording &) = delete;
     private:
@@ -26,6 +28,10 @@ public:
         std::uint64_t vertex_offset_{};
         std::uint32_t vertex_count_{};
         bool writes_scene_depth_{};
+        std::uint64_t source_owner_{},source_lifetime_{};
+        EffectTarget scene_{};
+        WGPUBindGroup scene_sample_{}; // borrowed from the recording's retained draw bindings
+        std::vector<EffectPlan::Sprite> sprites_;
         std::vector<EffectPlan::Batch> batches_;
         std::vector<ScenePass> passes_;
     };
@@ -43,6 +49,12 @@ public:
     std::unique_ptr<Recording> prepare(const effect_author::Group &source, EffectTarget scene,
         hse_source::Opacity opacity, hse_geometry::Trig trig = {});
     bool record(WGPUCommandEncoder encoder, const Recording &recording) const;
+    // Source and interpolated pictures share immutable mesh/material leases.
+    // Sampling writes only changed instance parameters and retargets the main
+    // attachment; it never compiles an authored draw stream or uploads vertices.
+    bool moves_to(const Recording &,const Recording &) const noexcept;
+    bool record_sample(WGPUCommandEncoder,const Recording &left,const Recording *right,
+                       double alpha,EffectTarget output) const;
     // One consecutive run at a single ordered consumer position. Callers
     // must end the run before any work not owned by this renderer.
     static constexpr std::size_t max_recordings = 32;
