@@ -57,7 +57,8 @@ int main() {
             if actual!=expected: raise ValueError(message)
         names=('at1_native_music.hpp','at1_native_music.cpp','at1_audio_contract.hpp','at1_audio_codec.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                'at1_audio_guest_read.inc','at1_audio_trace.inc','at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc')
-        mapping={'native/'+n:'runtime/'+('src/' if n.endswith('.cpp') else 'include/')+n for n in names}
+        mapping={'native/'+n:('native/' if n.endswith(('.cpp','.inc')) else 'runtime/include/')+n
+                 for n in names}
         scope={'Path':Path,'json':json,'digest':digest,'file_binding':binding,
                'same_binding':same_binding,'resource_manifest_binding':lambda _: {},
                'SLICE_NATIVE_SOURCES':mapping,'SLICE_RECEIPTS':{'audio':'audio.json'},
@@ -68,7 +69,7 @@ int main() {
             temp=Path(temp); project=temp/'project'; runtime=temp/'runtime'; generated=temp/'generated'
             generated.mkdir()
             for public,staged in mapping.items():
-                for path in (project/public,runtime/staged):
+                for path in ((project/public,) if public == staged else (project/public,runtime/staged)):
                     path.parent.mkdir(parents=True,exist_ok=True)
                     path.write_bytes((ROOT/public).read_bytes())
             script=project/'tools/instrument_audio_units.py';script.parent.mkdir(parents=True)
@@ -96,6 +97,12 @@ int main() {
             with self.assertRaisesRegex(ValueError,'staged source drift'):
                 validate(generated,runtime,native,project)
             target.write_bytes(original)
+            fragment = project/'native/at1_audio_adx.inc'
+            contents = fragment.read_bytes()
+            fragment.write_bytes(contents+b'// changed\n')
+            with self.assertRaisesRegex(ValueError,'canonical source drift'):
+                validate(generated,runtime,native,project)
+            fragment.write_bytes(contents)
             (project/'native/at1_audio_contract.hpp').write_bytes(original+b'// changed\n')
             with self.assertRaisesRegex(ValueError,'canonical source drift'):
                 validate(generated,runtime,native,project)

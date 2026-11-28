@@ -19,8 +19,7 @@ class LoopContract(unittest.TestCase):
         for name in ('at1_native_music.hpp','at1_audio_loop_contract.hpp'):
             self.assertEqual((ROOT/'native'/name).read_bytes(),
                              (ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
-        self.assertEqual((ROOT/'native/at1_audio_loop.inc').read_bytes(),
-                         (ROOT/'upstream/runtime/runtime/include/at1_audio_loop.inc').read_bytes())
+        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_audio_loop.inc').exists())
         for tool in ('build_windows.py','package_port.py','instrument_audio_units.py'):
             self.assertIn('at1_audio_loop_contract.hpp',(ROOT/'tools'/tool).read_text())
 

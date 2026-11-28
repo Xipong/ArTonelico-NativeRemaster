@@ -68,19 +68,19 @@ class TraceModules(unittest.TestCase):
             self.assertNotEqual(mutant.returncode,0,'trace ELF-binding mutation must be observable')
             self.assertIn('wrong ELF accepted',mutant.stderr)
 
-    def test_runtime_mirrors_and_fragment_inventory(self):
+    def test_single_owner_fragment_inventory(self):
         for name,directory in [('at1_native_music.cpp','src'),
                                *((name,'include') for name in MODULES)]:
-            self.assertEqual((ROOT/'native'/name).read_bytes(),
-                (ROOT/'upstream/runtime/runtime'/directory/name).read_bytes())
+            self.assertTrue((ROOT/'native'/name).is_file())
+            self.assertFalse((ROOT/'upstream/runtime/runtime'/directory/name).exists())
         for tool in ('build_windows.py','package_port.py','instrument_audio_units.py'):
             text=(ROOT/'tools'/tool).read_text()
             for name in MODULES:
                 self.assertIn(name,text)
 
-    def test_staged_source_compiles_without_canonical_include_path(self):
+    def test_production_source_compiles_with_runtime_include_path(self):
         runtime=ROOT/'upstream/runtime/runtime'
         subprocess.run(['g++','-std=c++20','-fsyntax-only','-I'+str(runtime/'include'),
-                        str(runtime/'src/at1_native_music.cpp')],check=True)
+                        str(ROOT/'native/at1_native_music.cpp')],check=True)
 
 if __name__=='__main__':unittest.main()

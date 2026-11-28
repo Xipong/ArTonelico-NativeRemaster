@@ -42,7 +42,8 @@ class NativeSourceMapping(unittest.TestCase):
                        *(p for p, path in MAPPING['package_native_sources']().items() if p == path),
                        'native/at1_battle_pointer.cpp'):
             self.assertNotIn(public, pairs)
-            self.assertFalse((ROOT / 'upstream/runtime/runtime/src' / Path(public).name).exists())
+            retired = MAPPING['native_mirrors'](Path(public).name)[public]
+            self.assertFalse((ROOT / 'upstream/runtime' / retired).exists())
             self.assertTrue(MAPPING['direct_native_source'](ROOT, ROOT / 'upstream/runtime',
                 (ROOT / 'upstream/runtime/CMakeLists.txt').read_text(), public).is_file())
         self.assertNotIn('native/at1_hd_sampling.wgsl', pairs)

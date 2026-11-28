@@ -1720,6 +1720,11 @@ def verify_native_profile(archive, manifest, names, required):
             cmake = 'upstream/runtime/CMakeLists.txt'
             if cmake in names and _NATIVE_SOURCES.direct_cmake_source(public).encode() not in archive.read(cmake):
                 fail('archive native CMake consumer missing: ' + public)
+            if public.endswith('.inc'):
+                owner = 'native/at1_native_music.cpp'
+                marker = ('#include "' + Path(public).name + '"').encode()
+                if owner in names and archive.read(owner).splitlines().count(marker) != 1:
+                    fail('archive native audio fragment consumer missing or repeated: ' + public)
     builder = build_helper()
     for name in builder.FMV_PRODUCER_HEADERS:
         value = bound.get(name)
@@ -1749,7 +1754,7 @@ def verify_native_profile(archive, manifest, names, required):
                     fail('archive UI layout generated header mismatch: ' + member)
         cmake = 'upstream/runtime/CMakeLists.txt'
         if cmake in names and any(name.encode() not in archive.read(cmake)
-                for name in mappings.values() if name.endswith('.cpp')):
+                for public, name in mappings.items() if public != name and name.endswith('.cpp')):
             fail('archive native CMake consumer missing')
         required.update('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)
         return

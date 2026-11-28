@@ -52,14 +52,13 @@ class AdxModule(unittest.TestCase):
                                         'wrong adapter timing/seed must change the CPU/RAM result')
                     self.assertIn('Assertion',mutant.stderr)
 
-    def test_staged_api_symbols_and_mirror(self):
+    def test_canonical_api_symbols(self):
         runtime=ROOT/'upstream/runtime/runtime'
-        self.assertEqual((ROOT/'native/at1_audio_adx.inc').read_bytes(),
-                         (runtime/'include/at1_audio_adx.inc').read_bytes())
+        self.assertFalse((runtime/'include/at1_audio_adx.inc').exists())
         with tempfile.TemporaryDirectory() as temp:
             temp=Path(temp);reference=temp/'expanded.cpp';reference.write_text(adapter_source(ROOT))
             objects=[]
-            for name,source,include in [('staged',runtime/'src/at1_native_music.cpp',runtime/'include'),
+            for name,source,include in [('canonical',ROOT/'native/at1_native_music.cpp',runtime/'include'),
                                         ('expanded',reference,ROOT/'native')]:
                 obj=temp/(name+'.o')
                 subprocess.run(['g++','-std=c++20','-O0','-c','-I'+str(include),

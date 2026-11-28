@@ -80,7 +80,7 @@ HD_NATIVE_SOURCES = {
 }
 HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
 SLICE_NATIVE_SOURCES = {
-    public: public if public.endswith('.cpp') else staged
+    public: public if public.endswith(('.cpp', '.inc')) else staged
     for public, staged in native_mirrors(
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
@@ -179,7 +179,9 @@ DIRECT_NATIVE_SOURCES = ('native/at1_fastboot.cpp', 'native/at1_widescreen.cpp')
 
 
 def direct_cmake_source(public: str) -> str:
-    return '${AT1_NATIVE_SOURCE_DIR}/' + Path(public).name
+    # Private audio fragments are included by the canonical music TU.
+    name = 'at1_native_music.cpp' if public.endswith('.inc') else Path(public).name
+    return '${AT1_NATIVE_SOURCE_DIR}/' + name
 
 
 def direct_native_source(project: Path, runtime: Path, cmake: str, public: str) -> Path:
@@ -189,6 +191,10 @@ def direct_native_source(project: Path, runtime: Path, cmake: str, public: str) 
     retired = runtime / native_mirrors(Path(public).name)[public]
     if retired.exists() or retired.is_symlink():
         raise ValueError('retired native runtime mirror: ' + public)
+    if public.endswith('.inc'):
+        owner = _file(project, 'native/at1_native_music.cpp').read_text()
+        if owner.splitlines().count('#include "' + Path(public).name + '"') != 1:
+            raise ValueError('native audio fragment missing or repeated in its owner: ' + public)
     return _file(project, public)
 
 
