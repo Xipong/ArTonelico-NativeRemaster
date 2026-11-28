@@ -353,6 +353,61 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     assert(!renderer.prepare(source,target,{0,255,255}));
 }
 
+void exercise_resident_working_set(WGPUDevice device,WGPUQueue queue) {
+    gpu::Painter painter;
+    assert(painter.init(device,gpu::NearDepth::large));
+    const Texture color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    constexpr std::array<gpu::Vertex,6> quad{{{-1,-1,1,0,0,1,1,1,1},{1,-1,1,1,0,1,1,1,1},
+        {-1,1,1,0,1,1,1,1,1},{1,-1,1,1,0,1,1,1,1},{1,1,1,1,1,1,1,1,1},{-1,1,1,0,1,1,1,1,1}}};
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
+    bd.size=sizeof(quad);bd.usage=WGPUBufferUsage_Vertex;bd.mappedAtCreation=true;
+    const auto vertices=wgpuDeviceCreateBuffer(device,&bd);assert(vertices);
+    std::copy(quad.begin(),quad.end(),static_cast<gpu::Vertex *>(wgpuBufferGetMappedRange(vertices,0,sizeof(quad))));
+    wgpuBufferUnmap(vertices);
+    const auto render=[&](const auto &material,Pixel expected) {
+        const gpu::Draw draw{material->group(),0,6,gpu::Paint::solid,{}};
+        const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(encoder);
+        assert(painter.encode(encoder,{color.view,depth.view,WGPULoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
+        read_pixels(device,queue,color,encoder,expected,expected);
+        wgpuCommandEncoderRelease(encoder);
+    };
+    bool retained=true;
+    for (const auto [count,extent]:std::array<std::array<unsigned,2>,2>{{{64,1},{8,1024}}}) {
+        gpu::TextureResourceManager resources(painter.materials(),device,queue);
+        const auto pixel=[](unsigned i) {return Pixel{static_cast<std::uint8_t>(1+3*i),static_cast<std::uint8_t>(128+i),5,255};};
+        const auto image=[&](unsigned i) {
+            auto p=std::make_shared<author::RgbaImage>();p->width=p->height=extent;
+            p->pixels.resize(std::size_t(extent)*extent,pixel(i));
+            return author::Image{static_cast<std::uint16_t>(i),author::Image::Rgba{p},1,false};
+        };
+        std::vector<author::Image> initial;
+        for (unsigned i=0;i<count;++i) initial.push_back(image(i));
+        std::vector<std::shared_ptr<gpu::ImageMaterial>> previous(count),current(count);
+        assert(resources.acquire(initial,{},previous));
+        std::vector<author::Image> next{image(count)};
+        next.insert(next.end(),initial.begin(),initial.end()-1);
+        const auto before=uploads;
+        assert(resources.acquire(next,{},current));
+        const auto reuploads=uploads-before;
+        std::cout<<"resident working set: images="<<count<<" extent="<<extent
+                 <<" changed=1 uploads="<<reuploads<<std::endl;
+        retained&=reuploads==1;
+        for (unsigned i=1;i<count;++i) retained&=current[i]==previous[i-1];
+        // Malformed requests cannot publish a partial new result or churn the
+        // cache, even when their first image would otherwise be a miss.
+        auto invalid=next;invalid[0]=image(count+1);invalid[1].ordinal=invalid[0].ordinal;
+        const auto accepted=current;const auto valid_uploads=uploads;
+        assert(!resources.acquire(invalid,{},current) && current==accepted && uploads==valid_uploads);
+        resources.reset();
+        render(previous.back(),pixel(count-1)); // evicted source still lives in its recording
+        render(current.front(),pixel(count));
+        render(current.back(),pixel(count-2));
+    }
+    wgpuBufferRelease(vertices);
+    assert(retained && "one changed image must not evict the rest of an admitted working set");
+}
+
 void exercise_indexed_upload(WGPUDevice device,WGPUQueue queue) {
     namespace src=at1::hse_source;
     gpu::Painter painter;
@@ -729,6 +784,7 @@ int main() {
     exercise(device,queue);
     exercise_typed_material(device,queue);
     exercise_internal_coverage_snapshot(device,queue);
+    exercise_resident_working_set(device,queue);
     exercise_indexed_upload(device,queue);
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);

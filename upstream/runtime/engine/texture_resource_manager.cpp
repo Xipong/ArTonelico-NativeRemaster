@@ -178,19 +178,29 @@ bool TextureResourceManager::prepare_surfaces(std::span<const TextureExtent> siz
     return prepare(surfaces_,sizes) && prepare(snapshots_,snapshots);
 }
 
-std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &image,
-        TextureExtent size, hse_source::Opacity alpha) {
-    const auto indexed = std::get_if<Image::Indexed>(&image.pixels);
+TextureResourceManager::ImageKey TextureResourceManager::image_key(const Image &image,
+        hse_source::Opacity alpha) noexcept {
     // RGBA already owns its alpha; only indexed TIM decoding uses opacity.
-    if (!indexed) alpha = {};
+    if (!std::holds_alternative<Image::Indexed>(image.pixels)) alpha = {};
     const auto id=std::visit([](const auto &p)->const void * { return p.get(); },image.pixels);
-    const ImageKey key{id,image.generation,
+    return {id,image.generation,
         unsigned(image.pixels.index())|unsigned(image.linear)<<2|unsigned(image.sampling)<<3,
         unsigned(alpha.zero)|(unsigned(alpha.unflagged)<<8)|(unsigned(alpha.flagged)<<16)};
+}
+
+std::shared_ptr<ImageMaterial> TextureResourceManager::cached_material(const ImageKey &key) {
     if (const auto found=image_index_.find(key);found!=image_index_.end()) {
         cache_.splice(cache_.begin(),cache_,found->second);
         return found->second->gpu;
     }
+    return {};
+}
+
+std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &image,
+        TextureExtent size, hse_source::Opacity alpha) {
+    const auto indexed = std::get_if<Image::Indexed>(&image.pixels);
+    const auto key=image_key(image,alpha);
+    if (auto cached=cached_material(key)) return cached;
     auto replacement = std::make_shared<ImageMaterial>();
     auto &expanded=expanded_scratch_;
     std::span<const hse_source::Pixel> rgba;
@@ -234,8 +244,15 @@ bool TextureResourceManager::acquire(std::span<const Image> images, hse_source::
         sizes[i] = *size;
     }
     std::array<std::shared_ptr<ImageMaterial>,max_images> acquired;
+    // Protect the whole admitted working set before the first miss can evict
+    // an older entry. Uploading in request order can otherwise evict a warm
+    // image requested later, causing a full reload after one image changes.
+    // The validated set fits both limits, so misses can retire inactive LRU
+    // entries without displacing any of these retained materials.
+    for (std::size_t i = 0; i < images.size(); ++i)
+        acquired[i] = cached_material(image_key(images[i],opacity));
     for (std::size_t i = 0; i < images.size(); ++i) {
-        acquired[i] = material(images[i], sizes[i], opacity);
+        if (!acquired[i]) acquired[i] = material(images[i], sizes[i], opacity);
         if (!acquired[i]) return false;
     }
     std::copy_n(acquired.begin(), images.size(), output.begin());

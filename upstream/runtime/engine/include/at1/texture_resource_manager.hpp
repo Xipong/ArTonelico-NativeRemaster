@@ -126,6 +126,8 @@ private:
         std::shared_ptr<ImageMaterial> gpu;
         std::uint64_t bytes{};
     };
+    static ImageKey image_key(const effect_author::Image &, hse_source::Opacity) noexcept;
+    std::shared_ptr<ImageMaterial> cached_material(const ImageKey &);
     std::shared_ptr<ImageMaterial> material(const effect_author::Image &, TextureExtent,
                                            hse_source::Opacity);
     std::optional<std::uint64_t> surface_bytes(std::span<const TextureExtent>,
