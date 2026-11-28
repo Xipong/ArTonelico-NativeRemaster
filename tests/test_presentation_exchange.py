@@ -10,8 +10,9 @@ def test_presentation_exchange(tmp_path):
   source=ROOT/'native'/header
   path='native/'+header
   assert path in pointer.DESKTOP_SOURCES
-  assert build.DESKTOP_NATIVE_SOURCES[path]=='runtime/include/'+header
-  assert source.read_bytes()==(ROOT/'upstream/runtime/runtime/include'/header).read_bytes()
+  assert build.DESKTOP_NATIVE_SOURCES[path]==path
+  assert source.is_file()
+  assert not (ROOT/'upstream/runtime/runtime/include'/header).exists()
  exe=tmp_path/'exchange'
  cmd=shlex.split(os.environ.get('CXX','g++'))+['-std=c++20','-Wall','-Wextra','-Werror','-pthread','-I'+str(ROOT/'native'),str(ROOT/'tests/presentation_exchange.cpp'),'-o',str(exe)]
  if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1':cmd+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']

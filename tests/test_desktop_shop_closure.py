@@ -64,7 +64,7 @@ int main() {
 }
 ''')
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O0',
-               '-I' + str(tmp_path / 'runtime/include'), str(probe),
+               '-I' + str(tmp_path / 'runtime/include'), '-I' + str(tmp_path / 'native'), str(probe),
                str(tmp_path / 'native/at1_shop_pointer.cpp'),
                str(tmp_path / 'native/at1_pointer.cpp'), '-o', str(tmp_path / 'shop-link')]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)

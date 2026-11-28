@@ -30,11 +30,14 @@ def produced_recipe(tmp_path,monkeypatch,desktop=True):
     result=recipe.instrument(tmp_path/'source',tmp_path/'output',tmp_path/'no-elf',desktop_modal=desktop)
     runtime=tmp_path/'runtime'
     runtime.mkdir()
-    (runtime/'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(n) for n in names if n.endswith('.cpp')))
-    for name in names:
-        if name.endswith('.cpp'):continue
-        staged=runtime/'runtime/include'/Path(name).name
-        staged.parent.mkdir(parents=True,exist_ok=True);staged.write_bytes((project/name).read_bytes())
+    mappings=build.RECIPE_DESKTOP_NATIVE_SOURCES
+    assert set(mappings)==names
+    (runtime/'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(n)
+                                                   for n, staged in mappings.items() if n==staged))
+    for name, staged in mappings.items():
+        if name==staged:continue
+        target=runtime/staged
+        target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes((project/name).read_bytes())
     return runtime,result
 
 

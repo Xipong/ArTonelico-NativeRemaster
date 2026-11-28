@@ -15,9 +15,10 @@ class TitleLoadSourceInterface(unittest.TestCase):
             env=os.environ.copy();env['ASAN_OPTIONS']=env.get('ASAN_OPTIONS','')+':detect_leaks=0'
             p=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30,env=env)
             self.assertEqual(p.returncode,0,p.stdout+p.stderr);self.assertIn('title Load source equivalence PASS',p.stdout)
-    def test_component_mirror_and_staging_contract(self):
-        self.assertEqual((ROOT/'native/at1_title_source.hpp').read_bytes(),(ROOT/'upstream/runtime/runtime/include/at1_title_source.hpp').read_bytes())
+    def test_component_source_ownership(self):
+        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_title_source.hpp').exists())
         build=module('source_ui_build',ROOT/'tools/build_windows.py');pointer=module('source_ui_pointer',ROOT/'tools/instrument_pointer_units.py')
-        self.assertEqual(build.DESKTOP_NATIVE_SOURCES['native/at1_title_source.hpp'],'runtime/include/at1_title_source.hpp')
+        self.assertEqual(build.DESKTOP_NATIVE_SOURCES['native/at1_title_source.hpp'],'native/at1_title_source.hpp')
         self.assertIn('native/at1_title_source.hpp',pointer.DESKTOP_SOURCES)
+        self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_title_source.hpp',(ROOT/'upstream/runtime/CMakeLists.txt').read_text())
 if __name__=='__main__':unittest.main()

@@ -20,12 +20,14 @@ def prepare(tmp_path,monkeypatch,module):
     script.parent.mkdir(parents=True);script.write_text('invented script identity\n')
     monkeypatch.setattr(module,'__file__',str(script))
     runtime=tmp_path/'runtime';runtime.mkdir()
-    names=set(n for sources in profiles.SOURCE_PROFILES.values() for n in sources)
-    (runtime/'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(n) for n in names if n.endswith('.cpp')))
-    for public in names:
+    mappings={public: staged for profile in profiles.SOURCE_PROFILES
+              for public,staged in profiles.staged_sources(profile).items()}
+    (runtime/'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(n)
+                                                   for n,staged in mappings.items() if n==staged))
+    for public,staged in mappings.items():
         p=project/public;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(public+'\n')
-        if p.suffix=='.cpp':continue
-        q=runtime/'runtime/include'/p.name
+        if public==staged:continue
+        q=runtime/staged
         q.parent.mkdir(parents=True,exist_ok=True);q.write_bytes(p.read_bytes())
     files={'unit_0007.cpp':b'invented input\n'}
     monkeypatch.setattr(module,'read_inputs',lambda _:dict(files))

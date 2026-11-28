@@ -15,9 +15,10 @@ class DrawEvidenceBuffer(unittest.TestCase):
             env=os.environ.copy();env['ASAN_OPTIONS']=env.get('ASAN_OPTIONS','')+':detect_leaks=0'
             p=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30,env=env)
             self.assertEqual(p.returncode,0,p.stdout+p.stderr);self.assertIn('draw evidence parity PASS',p.stdout)
-    def test_component_mirror_and_staging_contract(self):
-        self.assertEqual((ROOT/'native/at1_draw_evidence_buffer.hpp').read_bytes(),(ROOT/'upstream/runtime/runtime/include/at1_draw_evidence_buffer.hpp').read_bytes())
+    def test_component_source_ownership(self):
+        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_draw_evidence_buffer.hpp').exists())
         build=module('source_ui_build',ROOT/'tools/build_windows.py');pointer=module('source_ui_pointer',ROOT/'tools/instrument_pointer_units.py')
-        self.assertEqual(build.DESKTOP_NATIVE_SOURCES['native/at1_draw_evidence_buffer.hpp'],'runtime/include/at1_draw_evidence_buffer.hpp')
+        self.assertEqual(build.DESKTOP_NATIVE_SOURCES['native/at1_draw_evidence_buffer.hpp'],'native/at1_draw_evidence_buffer.hpp')
         self.assertIn('native/at1_draw_evidence_buffer.hpp',pointer.DESKTOP_SOURCES)
+        self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_draw_evidence_buffer.hpp',(ROOT/'upstream/runtime/CMakeLists.txt').read_text())
 if __name__=='__main__':unittest.main()
