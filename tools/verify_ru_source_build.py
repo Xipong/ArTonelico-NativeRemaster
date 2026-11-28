@@ -330,7 +330,7 @@ def main():
         report['verification_tool_snapshot_sha256'] = frozen
         sys.path.insert(0, str(source / 'tools'))
         package = module(source / 'tools/package_port.py', '_at1_source_check_package')
-        # Compile only the admitted archive's tools and native mirrors.
+        # Compile only the admitted archive's tools and canonical native sources.
         shutil.rmtree(source / 'tools')
         report['source'] = extract_source(args.source_archive, source, package)
         runtime = source / 'upstream/runtime'

@@ -4,24 +4,18 @@
 
 `eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, а для неподготовленных VU-программ остаётся интерпретатор. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
-## Канонические исходники и зеркала
+## Канонические исходники
 
-Редактируйте канонический исходник в `native/` или `src/`, а не
-соответствующую tracked runtime-копию. Полный mapping определён в
-`tools/native_sources.py::tracked_mirrors`; выполняйте из корня:
+Native-адаптеры компилируются напрямую из `native/`; runtime-only код
+редактируется на месте в `upstream/runtime`. Не восстанавливайте старые копии
+и не создавайте symlinks. Проверка владения исходниками:
 
 ```sh
-python tools/native_sources.py --list
-python tools/native_sources.py --sync
 python tools/native_sources.py --check
 ```
 
-Синхронизация оставшихся зеркал обязательна до обновления runtime binding и сборки.
-Не создавайте symlinks. HD Consumer, DDS и шейдер
-`upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl` имеют единственные production-исходники;
-их редактируют напрямую, без синхронизации копий.
 Для UI layouts и resource manifest сначала выполните их штатную регенерацию.
-Build/package используют общий mapping и сохраняют прежнюю область binding.
+Build/package используют общий mapping канонических исходников и сохраняют область binding.
 
 ## Windows CI
 

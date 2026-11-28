@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Canonical project -> runtime source map and retained mirror maintenance.
+"""Canonical source ownership and receipt inventories for the native PC player.
 
-Keys are relative to the project; destinations are relative to the runtime tree
-(upstream/runtime in a normal checkout or SOURCE archive). Receipt profiles also include files with a single runtime owner; those files
-never enter mirror maintenance. Only remaining distinct canonical/runtime
-pairs need synchronization.
+Project adapters compile directly; runtime-owned sources remain in runtime.
+Former duplicate paths are rejected rather than populated.
 """
 from __future__ import annotations
 
 import argparse
 import importlib.util
-import json
 from pathlib import Path
 import sys
 
@@ -213,7 +210,7 @@ def direct_native_source(project: Path, runtime: Path, cmake: str, public: str) 
 
 
 def tracked_mirrors() -> dict[str, str]:
-    """All retained tracked byte-identical copies, including receipt groups."""
+    """Unexpected duplicate mappings; the supported build must have none."""
     return {public: staged for public, staged in package_native_sources().items()
             if public not in (staged, 'upstream/runtime/' + staged)}
 
@@ -224,86 +221,46 @@ def runtime_native_path(name: str) -> str:
     return mapped if mapped is not None else native_mirrors(name)['native/' + name]
 
 
-def _file(root: Path, name: str, *, missing_ok: bool = False) -> Path:
+def _file(root: Path, name: str) -> Path:
     path = root.absolute() / name
     if any(parent.is_symlink() for parent in (path, *path.parents)):
         raise ValueError('canonical native/runtime source is a symlink: ' + str(path))
     if not path.is_file():
-        if not (missing_ok and not path.exists()):
-            raise ValueError('canonical native/runtime source missing or not regular: ' + str(path))
+        raise ValueError('canonical native/runtime source missing or not regular: ' + str(path))
     return path
 
 
-def mirror_errors(project: Path, runtime: Path, sources: dict[str, str]) -> list[str]:
-    """Exact byte identity; missing files and symlink ancestors fail closed."""
-    errors = []
-    for public, staged in sources.items():
+def check(root: Path, runtime: Path | None = None) -> list[str]:
+    """Reject duplicate source mappings and restored retired copies."""
+    runtime = root / 'upstream/runtime' if runtime is None else runtime
+    errors = ['duplicate native source mapping: ' + public + ' -> ' + staged
+              for public, staged in tracked_mirrors().items()]
+    try:
+        cmake = _file(runtime, 'CMakeLists.txt').read_text(encoding='utf-8')
+    except (OSError, ValueError) as error:
+        return errors + [str(error)]
+    sources = package_native_sources()
+    for public in sorted(set(DIRECT_NATIVE_SOURCES) |
+                         {name for name, owner in sources.items() if name == owner}):
         try:
-            canonical, mirror = _file(project, public), _file(runtime, staged)
-            if canonical.read_bytes() != mirror.read_bytes():
-                errors.append('canonical native/runtime source mismatch: ' + staged)
+            direct_native_source(root, runtime, cmake, public)
         except (OSError, ValueError) as error:
             errors.append(str(error))
     return errors
 
 
-def check(root: Path, runtime: Path | None = None) -> list[str]:
-    """Report all retained mirror drift without writes."""
-    runtime = root / 'upstream/runtime' if runtime is None else runtime
-    return mirror_errors(root, runtime, tracked_mirrors())
-
-
-def sync(root: Path, runtime: Path | None = None) -> int:
-    """Copy canonical bytes to retained mirrors.
-
-    Preflight the entire source/destination list before writing anything. A
-    missing mirror can be restored if its real parent directory exists.
-    """
-    runtime = root / 'upstream/runtime' if runtime is None else runtime
-    errors = []
-    pending = []
-    for public, staged in tracked_mirrors().items():
-        try:
-            data = _file(root, public).read_bytes()
-            destination = _file(runtime, staged, missing_ok=True)
-            if not destination.parent.is_dir():
-                raise ValueError('mirror parent missing: ' + str(destination.parent))
-            if not destination.exists() or destination.read_bytes() != data:
-                pending.append((destination, data))
-        except (OSError, ValueError) as error:
-            errors.append(str(error))
-    if errors:
-        raise ValueError('\n'.join(errors))
-    for destination, data in pending:
-        destination.write_bytes(data)
-    return len(pending)
-
-
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--check', action='store_true', help='read-only check of all retained copies')
-    mode.add_argument('--sync', action='store_true', help='copy canonical sources to retained mirrors, then check')
-    mode.add_argument('--list', action='store_true', help='show canonical, runtime paths and retained receipt groups')
+    parser.add_argument('--check', action='store_true', required=True,
+                        help='reject duplicate mappings and restored retired sources')
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--runtime', type=Path, help='runtime tree (default: PROJECT/upstream/runtime)')
     args = parser.parse_args(argv)
-    if args.list:
-        print(json.dumps({'runtime_prefix': 'upstream/runtime',
-                          'mirrors': [{'canonical': canonical, 'runtime': staged,
-                                       'retained_for': 'runtime and package receipt'}
-                                      for canonical, staged in sorted(tracked_mirrors().items())]}, indent=2))
-        return 0
-    try:
-        if args.sync:
-            print(f'Synchronized {sync(args.project, args.runtime)} canonical consumer file(s).')
-        errors = check(args.project, args.runtime)
-    except (OSError, ValueError) as error:
-        errors = [str(error)]
+    errors = check(args.project, args.runtime)
     if errors:
         print('\n'.join(errors), file=sys.stderr)
         return 1
-    print(f'Checked {len(tracked_mirrors())} mirrors.')
+    print('Canonical native source ownership OK.')
     return 0
 
 

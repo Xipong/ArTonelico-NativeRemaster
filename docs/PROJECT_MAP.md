@@ -13,7 +13,7 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 Локально, без сборки/сети: `python tools/locate.py render`, `python tools/locate.py "мерцание трава"`, `python tools/locate.py --symbol LiveSubmissions`, `python tools/locate.py --tests presentation`.
 Реестр [config/code-owners.json](../config/code-owners.json) хранит RU/EN aliases, канонические entry points, адаптеры, потребителей, контракты и ближайшие проверки.
 Эта карта генерируется: правь реестр, затем `python tools/locate.py --write-map` и `python tools/locate.py --check`. Номера строк не являются контрактом.
-Точные оставшиеся runtime-зеркала определяются `tools/native_sources.py`; навигатор показывает только канонические пути, а `--mirrors` добавляет точные runtime mappings из общего источника.
+Native-адаптеры подключаются напрямую; `tools/native_sources.py` проверяет отсутствие дубликатов.
 Windows CI вызывает штатный build driver; workflow в `.github/workflows/` входит в Git, не в SOURCE ZIP.
 
 <!-- Generated from config/code-owners.json. Do not edit owner routes manually. -->
@@ -144,6 +144,6 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 ## Где НЕ искать владельца
 
 - Generated AOT, private captures, retail inputs, сборки, исторические recovery и private runtime snapshots — не канонические исходники. Для AOT меняй source transform и соблюдай порядок `NATIVE_TRANSFORMS`.
-- Runtime-зеркала не редактируй вручную; используй `python tools/native_sources.py --sync`. Runtime-only код host/engine/render/audio редактируется на месте. Точные соответствия определяет общий mapping.
+- Native-адаптеры редактируй в `native/`, runtime-only код host/engine/render/audio — на месте. Не восстанавливай удалённые runtime-копии.
 - Vendor и тестовые reference implementations/fixtures — не production owners. Не изменяй их вместо исправления реально исполняемого потребителя.
 - Не считай пропуск retail/SDK fixtures успешным тестом; Windows PLAYER и игровой прогон остаются отдельной проверкой. Полные receipts и история принадлежат Git/PR или private storage.
