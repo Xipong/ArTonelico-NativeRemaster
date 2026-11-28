@@ -101,6 +101,12 @@ inline void retire_for_guest_reset() {
 inline bool range(unsigned address, unsigned size) {
     return address >= 0x100000 && address <= kRamSize-size && !(address & 15);
 }
+// 1b5034 calls the 16-byte 127a88 wrapper. The 352-byte projected
+// writer saves the wrapper return, not the return of the actor call.
+inline bool field_sprite_caller(unsigned sp) noexcept {
+    return range(sp,352+16) && load<std::uint64_t>(PS2_RAM+sp+296)==0x127ab0u &&
+        load<std::uint64_t>(PS2_RAM+sp+352)==0x1b5294u;
+}
 inline bool source_matches() {
     // Build uses complete ELF/AOT SHA-256 bindings. This bounded FNV check also
     // refuses ordinary live code drift; it is not a cryptographic attestation.
@@ -164,22 +170,26 @@ inline void reserve(const Cpu &c,unsigned vertices) noexcept {
     // A diagnostic run owns the unannotated packet byte-for-byte.
     if(!frame_number || g_watch_on || enabled.load(std::memory_order_relaxed) || c.r[30].w[0]!=context) return;
     const auto sp=c.r[29].w[0], actor=c.r[20].w[0]-64u, part=c.r[19].w[0], packet=c.r[13].w[0];
-    if(!range(sp,352) || !range(actor,kActorBytes) || (part&3u) || part<0x100000u || part>kRamSize-28u ||
-       load<std::uint64_t>(PS2_RAM+sp+296)!=0x1b5294u || packet<kScratchpadBase) return;
+    if(!field_sprite_caller(sp) || !range(actor,kActorBytes) || (part&3u) || part<0x100000u || part>kRamSize-28u ||
+       packet<kScratchpadBase) return;
     const auto offset=packet-kScratchpadBase, size=48u+32u*vertices;
     if((offset&15u) || offset>=kScratchpadSize || offset%8192u>8192u-size) return;
     const auto writer=load<unsigned>(PS2_RAM+context);
     if(!range(writer,52) || c.r[16].w[0]!=writer || load<unsigned>(PS2_RAM+writer)!=packet) return;
     const auto ordinal=load<unsigned>(PS2_RAM+sp+208);
     if(ordinal>=max_parts || ordinal>=load<unsigned>(PS2_RAM+sp+196)) return;
-    unsigned slot=0;
+    // The full field wrapper can be called directly as well as by the
+    // 1..29 registry loop. Its actual uniquely registered actor owns this
+    // packet, including the primary actor in slot zero, never a guessed slot.
+    unsigned slot=kActors;
     for(unsigned i=0;i<kActors;++i) if(load<unsigned>(PS2_RAM+scene_registry_revision::base+i*4)==actor) {
-        if(!i || slot) return; // slot 0 does not go through this draw; duplicates are ambiguous
+        if(slot!=kActors) return;
         slot=i;
     }
+    if(slot==kActors) return;
     const auto registration=scene_registry_revision::snapshot(slot);
     const auto frame=frame_number();
-    if(!slot || !registration.epoch || !frame) return;
+    if(!registration.epoch || !frame) return;
     if(frame!=checked_frame) { checked_frame=frame;code_valid=source_matches(); }
     if(!code_valid) return;
     const auto scratch=scratch_revision::snapshot80(offset).epoch;
@@ -192,7 +202,7 @@ inline void finish(const Cpu &c) noexcept {
     const auto p=std::exchange(pending,{});
     if(!p.vertices || g_watch_on || frame_number()!=p.frame || c.r[29].w[0]!=p.sp ||
        c.r[20].w[0]!=p.actor+64 || c.r[30].w[0]!=context || c.r[19].w[0]!=p.component ||
-       c.r[12].w[0]!=p.packet || load<unsigned>(PS2_RAM+p.sp+208)!=p.ordinal ||
+       c.r[12].w[0]!=p.packet || !field_sprite_caller(p.sp) || load<unsigned>(PS2_RAM+p.sp+208)!=p.ordinal ||
        load<unsigned>(PS2_RAM+context)!=p.writer ||
        load<unsigned>(PS2_RAM+scene_registry_revision::base+p.slot*4)!=p.actor ||
        scene_registry_revision::snapshot(p.slot)!=p.registration) return;
@@ -241,7 +251,7 @@ inline bool decode(std::span<const std::uint8_t> packet,at1_geometry::Draw &out)
     const auto part=w(40)>>16;
     const auto lifetime=std::uint64_t(w(44)>>8)|(std::uint64_t(w(48)>>14)<<24)|
         (std::uint64_t(w(52)>>14)<<42)|(std::uint64_t(w(80)>>14)<<60);
-    if(part<max_parts || part>=kActors*max_parts || !lifetime ||
+    if(part>=kActors*max_parts || !lifetime ||
        lifetime<minimum_lifetime.load(std::memory_order_acquire)) return false;
     at1_geometry::Draw d{};
     d.header={vertices==2?0x156u:0x154u,load<std::uint64_t>(packet.data()+16),
@@ -309,8 +319,8 @@ inline void sprite_begin(const Cpu &c) {
     if(sprite_pending.active)++pending.sprite_rejected;
     sprite_pending={};
     const unsigned sp=c.r[29].w[0], ptr=c.r[13].w[0], actor=c.r[20].w[0]-64u;
-    if(g_watch_on||!pending_epoch||scratch_revision::snapshot80(0).epoch!=pending_epoch||!range(sp,352)||c.r[30].w[0]!=0xd01850||
-       load<unsigned>(PS2_RAM+sp+296)!=0x1b5294||!range(actor,kActorBytes)||
+    if(g_watch_on||!pending_epoch||scratch_revision::snapshot80(0).epoch!=pending_epoch||!field_sprite_caller(sp)||
+       c.r[30].w[0]!=0xd01850||!range(actor,kActorBytes)||
        ptr<0x70000000u||ptr>0x70004000u-112u||(ptr&15)||
        (ptr&8191u)>8192-112||!source_matches()) {++pending.sprite_rejected;return;}
     bool found=false;for(const auto &a:pending.actors)found|=a.source_address==actor;
@@ -323,7 +333,7 @@ inline void sprite_end(const Cpu &c) {
     const auto owner=sprite_pending;sprite_pending={};
     if(g_watch_on||scratch_revision::snapshot80(0).epoch!=pending_epoch||c.r[29].w[0]!=owner.stack||c.r[20].w[0]!=owner.actor+64||
        c.r[30].w[0]!=owner.context||c.r[19].w[0]!=owner.component||c.r[12].w[0]!=owner.packet||
-       load<unsigned>(PS2_RAM+owner.stack+296)!=0x1b5294||
+       !field_sprite_caller(owner.stack)||
        load<unsigned>(PS2_RAM+owner.stack+208)!=owner.index||
        (frame_number&&frame_number()!=pending.source_frame)||!source_matches()) {++pending.sprite_rejected;return;}
     const auto *packet=PS2_SPR+(owner.packet-0x70000000u);

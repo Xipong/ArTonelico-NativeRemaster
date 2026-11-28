@@ -154,6 +154,94 @@ int main(int argc,char **argv){try{
     check(!atlas_dma::scratch_cells::has_pending());
  }
  std::cout<<"PASS exact scratch atlas-cell claims through both banks/queues\n";
+ // The exact writer's two source ordinals are independent of atlas apron
+ // eligibility. Compare against stock packet bytes and GS raster intake.
+ for(unsigned mode=0;mode<3;++mode)for(unsigned transport=0;transport<3;++transport)
+ for(bool apron:{true,false}) {
+    fresh(mode);atlas_dma::reset_epoch();
+    atlas_dma::quad_lifetimes::enabled.store(true,std::memory_order_relaxed);
+    const unsigned dst=transport ? kScratchpadBase+(transport-1)*8192 : bank;
+    auto *p=transport ? g_spr+(dst-kScratchpadBase) : g_ram+dst;
+    auto first=seed();
+    const auto run=[&](auto write,Cpu cpu,int dx,bool foreign=false) {
+        gs::g_state={};gs::g_state.prmodecont=foreign?0:1;
+        admitted.clear();gs::gpu::triangles.clear();gs::gpu::quad_endpoints.clear();
+        st32(display,dst);st32(display+4,dst);st32(display+48,0);
+        st32(display+64,transport?transport-1:0);
+        for(unsigned i=0;i<4;++i)st32(data+12*i,std::bit_cast<unsigned>(float(int(xs[i])+dx)/16));
+        st16(data+48,96*16+8u*unsigned(!apron)); // valid source UV, not a cell edge
+        write(cpu,15,0);
+        check(ld32(display)==dst+176 && ld32(display+48)==11);
+    };
+    const auto submit=[&](unsigned count=11,bool arm=true) {
+        if(transport && arm)at1_qmap_atlas::arm(display,count);
+        ps2::dma_fixture::g_ch[2].chcr=1;
+        ps2::dma_fixture::deliver(2,transport?0x80000000u+dst-kScratchpadBase:dst,count);
+        flush();
+    };
+    const auto &seen=gs::gpu::quad_endpoints;
+    run(writer_original,first,0);
+    std::array<std::uint8_t,176> original;
+    std::memcpy(original.data(),p,original.size());
+    submit();
+    check(seen.empty() && gs::gpu::triangles.size()==2);
+    const auto stock=gs::gpu::triangles;
+    const auto stock_prim=gs::g_state.prim, stock_rgba=gs::g_state.rgbaq;
+
+    run(writer,first,0);
+    check(!std::memcmp(original.data(),p,original.size()));
+    submit();
+    check(seen.size()==2 && admitted.size()==(apron?2u:0u));
+    check(gs::gpu::triangles==stock && gs::g_state.prim==stock_prim && gs::g_state.rgbaq==stock_rgba && gs::g_state.count==2);
+    check(seen[0].ordinal==0 && seen[1].ordinal==1 && seen[0].part==seen[1].part && seen[0].lifetime==seen[1].lifetime);
+    const auto start=seen[0];
+
+    run(writer,first,16);
+    check(std::memcmp(original.data(),p,original.size()));
+    std::memcpy(p+176,p,176); // byte-identical, unowned neighboring draw
+    submit(22);
+    check(seen.size()==2 && seen[0].part==start.part && seen[0].lifetime==start.lifetime);
+    check(gs::gpu::triangles.size()==4);
+    auto shifted=stock;
+    for(auto &t:shifted)for(auto &v:t)v[0]+=16;
+    check(std::equal(shifted.begin(),shifted.end(),gs::gpu::triangles.begin()));
+    check(std::equal(shifted.begin(),shifted.end(),gs::gpu::triangles.begin()+2));
+
+    // Same-byte slot, descriptor and resource writes are rebindings; pose
+    // updates above are not. Neither bank identity nor addresses alone suffice.
+    auto life=start.lifetime;
+    for(auto at:{slot,0x4f56e0u,0x4f4ffcu,display+128}) {
+        st32(at,ld32(at));
+        run(writer,first,16);
+        submit();
+        check(seen.size()==2 && seen[0].part==start.part && seen[0].lifetime!=life);
+        life=seen[0].lifetime;
+    }
+
+    run(writer,first,0,true);
+    submit();
+    check(seen.empty() && admitted.empty() && gs::gpu::triangles.size()==2);
+
+    auto unowned=first;
+    unowned.r[16].w[0]=0; // exact stock packet, no original list slot
+    run(writer,unowned,0);
+    check(!std::memcmp(original.data(),p,original.size()));
+    submit();
+    check(seen.empty() && admitted.empty() && gs::gpu::triangles==stock);
+
+    run(writer,first,0);
+    if(transport)scratch_revision::written(dst-kScratchpadBase+160,16);
+    else st32(dst+160,ld32(dst+160));
+    submit();
+    check(seen.empty() && admitted.empty() && gs::gpu::triangles==stock);
+
+    run(writer,first,0);
+    atlas_dma::reset_epoch();
+    submit();
+    check(seen.empty() && admitted.empty() && gs::gpu::triangles==stock);
+    atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
+ }
+ std::cout<<"PASS Qmap quad motion proof uses the two original kicks with or without cell apron\n";
  // Every authenticated wide-only quad emits its original ordered packet.
  // resident/pending textures and CLUT, RAM/scratch packets and live half-texel
  // UVs, including a legitimate charge surplus.

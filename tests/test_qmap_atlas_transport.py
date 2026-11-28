@@ -45,7 +45,11 @@ def test_qmap_atlas_writer(tmp_path, unused):
     writer = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',writer)
     cpu = source().rsplit('\nint main(',1)[0]
     cpu = cpu.replace('if((s.prim&7u)!=4 || needed!=3)return;\n    Triangle t;',
-                      'if(!((s.prim&7u)==4 && needed==3) && !((s.prim&7u)==6 && needed==2))return;\n    Triangle t{};')
+                      '''if(!((s.prim&7u)==4 && needed==3) && !((s.prim&7u)==6 && needed==2))return;
+    if (const auto q=atlas_dma::quad_kick::match(s,vertices,needed)) quad_endpoints.push_back(*q);
+    Triangle t{};''')
+    cpu = cpu.replace('std::vector<Triangle> triangles;',
+                      'std::vector<Triangle> triangles;\nstd::vector<atlas_dma::quad_kick::Endpoint> quad_endpoints;')
     # Execute the production render/VU queue arms; queue pumping remains under
     # test control as in the existing actual GS assembly fixture.
     gs = (RT/'src/gs/gs.cpp').read_text()

@@ -6123,6 +6123,10 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     }
     if (g_pc_scene && !cell && q38_neighbour) append_fringe_neighbour(b,rec,q38_neighbour,std::move(fringe_proof),st);
     else append_batch_shape(b,rec);
+    // The original Qmap quad still owns atlas sampling and ordinary raster.
+    // Attach its exact source witness only after the stock primitive is appended.
+    if (!native && atlas_dma::quad_kick::active && hw::scene_motion_capturing())
+        if (const auto q=atlas_dma::quad_kick::match(st,v,count)) motion={0,q->ordinal,q->part,q->lifetime};
     if (motion.part && hw::scene_motion_capturing()) try {
         motion.primitive=static_cast<std::uint32_t>(b.prims.size()/kPrimWords-1);
         b.motion.push_back(motion);
@@ -8220,6 +8224,7 @@ void suspend_presentation() {
     retire_older_picture();
     motion::clear();
     hw::scene_motion_capture(false);
+    atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
     g_last_native_source=0;
 }
 
@@ -8249,8 +8254,10 @@ void set_scheduled_surface_visible(bool visible) {
     static const bool fuse = [] { const char *v=std::getenv("AT1_FUSE_DX12_SOURCE"); return !v || std::strcmp(v,"0")!=0; }();
     g_scheduled_window_visible = visible;
     g_scheduled_surface_visible = fuse && visible && post::mode()==2 && std::strcmp(g_shader_backend,"dx12")==0;
-    hw::scene_motion_capture(motion::enabled());
-    if (!motion::enabled() && (motion::recipe || g_picture.motion_deadline!=PresentationClock::time_point{})) motion::clear();
+    const bool capture_motion=motion::enabled();
+    hw::scene_motion_capture(capture_motion);
+    atlas_dma::quad_lifetimes::enabled.store(capture_motion,std::memory_order_relaxed);
+    if (!capture_motion && (motion::recipe || g_picture.motion_deadline!=PresentationClock::time_point{})) motion::clear();
 }
 
 bool pending_source_precedes(std::uint64_t next_source) {

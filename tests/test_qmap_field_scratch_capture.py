@@ -78,7 +78,7 @@ static void cell_wire() {
     Message m{};
     m.epoch=epoch.load();m.qwc=quad_words;m.count=1;
     const Cell cell{8,16,15,31};
-    m.claims[0]={0,cell};
+    m.claims[0]={0,{cell,1,{}}};
     const auto store=[&]<class T>(unsigned offset,T value) {
         std::memcpy(m.stream.data()+offset,&value,sizeof value);
     };

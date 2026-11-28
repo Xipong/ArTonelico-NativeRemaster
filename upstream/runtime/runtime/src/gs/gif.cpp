@@ -199,8 +199,8 @@ struct GsSink {
             const auto ctx=unsigned((tag.d[0]>>56)&1u);
             if (tag.d[0]==qmap::sprite_header(ctx) && tag.d[1]==qmap::sprite_registers(ctx))
                 census(motion_ingress::Family::qmap_sprite,7,remaining>=3 && load<unsigned>(data+40)==qmap::sprite_marker);
-            if (tag.d[0]==(0xa0ba400000008001ull|(std::uint64_t(ctx)<<56)) && tag.d[1]==0xffffff4343434361ull+16u*ctx)
-                census(motion_ingress::Family::qmap_quad,atlas_dma::quad_words,false); // atlas cells have no motion stamp
+            if (tag.d[0]==atlas_dma::quad_tag(ctx) && tag.d[1]==atlas_dma::quad_regs(ctx))
+                census(motion_ingress::Family::qmap_quad,atlas_dma::quad_words,false); // motion mark is out-of-band
         }
         // A field actor stamp can be read only at this real, complete PATH3
         // tag. Split/unmarked packets remain stock; their stamped bits are
@@ -478,12 +478,27 @@ struct AtlasSink : GsSink {
             GsSink::packed_run(data,count,regs,nreg,reg);return;
         }
         const auto ctx=atlas_dma::context(data-16);
-        motion_ingress::gs.hit(motion_ingress::Family::qmap_quad,motion_ingress::Step::decoded); // cell receipt only
-        const atlas_dma::Kick kick{owned->cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+        const auto &proof=owned->proof;
+        auto motion=proof.motion;
+        if(motion.part) {
+            constexpr auto family=motion_ingress::Family::qmap_quad;
+            motion_ingress::gs.hit(family,motion_ingress::Step::marked);
+            if(atlas_dma::current(motion.lifetime>>32))motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
+            else motion={};
+        }
+        const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+        const auto endpoint=[&](unsigned ordinal) {
+            const auto i=7+2*ordinal;
+            const atlas_dma::quad_kick::Scope tracked(motion,data,ordinal);
+            if(proof.apron) {
+                const atlas_dma::Scope apron(cell);
+                gs::write_packed_run(data+i*16,1,regs,nreg,i);
+            } else gs::write_packed_run(data+i*16,1,regs,nreg,i);
+        };
         gs::write_packed_run(data,7,regs,nreg,0);
-        { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+7*16,1,regs,nreg,7); }
+        endpoint(0);
         gs::write_packed_run(data+8*16,1,regs,nreg,8);
-        { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+9*16,1,regs,nreg,9); }
+        endpoint(1);
     }
 };
 
@@ -812,7 +827,7 @@ void transfer_atlas(const atlas_dma::Message &m) {
 void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
     if(atlas_dma::original_bytes(qwc,wire).empty())return;
-    // The VU owns PATH3 hold accounting. Validate the bounded cell receipt
+    // The VU owns PATH3 hold accounting. Validate the bounded quad receipt
     // in place and forward it; render is the first typed consumer.
     if(gs::queue::active() && gs::queue::role()==gs::queue::Role::Vu) {
         const auto view=atlas_dma::view_wire(qwc,wire);
@@ -846,7 +861,7 @@ void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint
         return;
     }
     // The queue owns the original GIF prefix until walk ends. Only the
-    // small, potentially unaligned cell claims need an aligned copy.
+    // small, potentially unaligned claims need an aligned copy.
     std::array<atlas_dma::Claim,atlas_dma::capacity> claims;
     std::memcpy(claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
     AtlasSink sink{GsSink{3},payload,std::span(claims).first(view.header.count)};

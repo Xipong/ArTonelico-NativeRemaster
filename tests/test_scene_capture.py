@@ -45,6 +45,15 @@ def test_scene_capture_real_wrapper(tmp_path):
         with pytest.raises(ValueError):hooks.instrument_sprite_capture(changed,owner)
         with pytest.raises(ValueError):hooks.instrument_sprite_capture(text.replace(f'L_{lo:08X}:\n',f'L_{lo:08X}:\n    c.budget -= 1;\n'),owner)
         units[owner]=(text,changed)
+    # Run the real wrapper allocation and both saved-return stores. The
+    # packet fixture begins at the authenticated writer seam, not the entry.
+    first=units['unit_0009.cpp'][0]
+    wrapper=hooks.block(first,0x127a88,0x127abc)
+    lines=wrapper.splitlines()
+    branch=next(line for line in lines if '0x00127AB0u' in line)
+    link=branch[branch.index('c.r[31].sd[0] = '):branch.index(';')+1]
+    projected=first.split('L_00127ABC:\n',1)[1].split('    st32((c.r[29].w[0] + 340u)',1)[0]
+    output+='void field_sprite_stack(ps2::Cpu &c) {using namespace ps2;\n'+'\n'.join(lines[1:3])+link+projected+'}\n'
     for index,name in enumerate(('original_sprite','observed_sprite')):
         first=units['unit_0009.cpp'][index]
         body=first[first.index('L_00127F08:\n'):]

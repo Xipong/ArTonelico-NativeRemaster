@@ -53,38 +53,67 @@ inline std::optional<atlas_dma::Cell> source_cell(const Source &owner) noexcept 
     return cell;
 }
 
+namespace quad_motion {
+inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned sp,unsigned slot,
+        unsigned data,unsigned display,const std::uint8_t *packet) noexcept {
+    if(!atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed) || g_watch_on)return {};
+    using atlas_dma::word;
+    const auto *ram=PS2_RAM;
+    const auto chart=c.r[18].w[0];
+    const auto ctx=ram[data+67];
+    const auto table=0xadeae0u+owner.handle*320u;
+    if((sp&15u) || !chart || chart>kRamSize-4 || word<unsigned>(ram+chart)!=display ||
+       ctx>1 || table>kRamSize-320 || !atlas_dma::quad_header(packet,ctx) ||
+       std::memcmp(packet,ram+sp+16*ctx,16) || std::memcmp(packet+16,ram+sp+224,16) ||
+       word<std::uint64_t>(packet+32)!=word<std::uint64_t>(ram+table+32) || word<std::uint64_t>(packet+40))return {};
+    for(unsigned i=0;i<4;++i) {
+        const auto *uv=packet+48+32*i;
+        if(std::memcmp(uv,ram+sp+96+16*i,16) || std::memcmp(uv+16,ram+sp+160+16*i,16))return {};
+    }
+    const auto row=unsigned(owner.row-ram);
+    const auto life=atlas_dma::quad_lifetimes::bind({slot,word<unsigned>(ram+slot),row,data,chart});
+    return life ? atlas_dma::Motion{atlas_dma::quad_namespace|atlas_dma::quad_bit|(std::uint64_t(row)<<25)|slot,life}
+                : atlas_dma::Motion{};
+}
+} // namespace quad_motion
+
 // Only invoked after the last original store of the authenticated 15c33c
 // PACKED writer, not on its common (also reachable by culling) epilogue label.
 inline void written_quad(const Cpu &c) noexcept {
-    motion_ingress::ee.hit(motion_ingress::Family::qmap_quad,motion_ingress::Step::writer);
+    constexpr auto family=motion_ingress::Family::qmap_quad;
+    motion_ingress::ee.hit(family,motion_ingress::Step::writer);
     if(!atlas_dma::consumer)return;
     const auto *ram=PS2_RAM;
     using atlas_dma::word;
     const auto span=[](std::uint32_t p,unsigned n){return p && p<=kRamSize-n;};
     const auto sp=c.r[29].w[0], display=c.r[17].w[0], data=c.r[16].w[0];
     if(!span(sp,288)||!span(display,52)||word<std::uint32_t>(ram+sp+280)!=0x15f7b0u) return;
-    const auto owner=source(word<unsigned>(ram+sp+256),data);
+    const auto slot=word<unsigned>(ram+sp+256);
+    const auto owner=source(slot,data);
     if(!owner)return;
     const auto cell=source_cell(*owner);
-    if(!cell)return;
-    motion_ingress::ee.hit(motion_ingress::Family::qmap_quad,motion_ingress::Step::owned);
     const auto end=word<std::uint32_t>(ram+display), begin=word<std::uint32_t>(ram+display+4);
-    if((begin&15) || end<begin || end-begin<atlas_dma::quad_bytes ||
+    if((begin&15) || (end&15) || end<begin || end-begin<atlas_dma::quad_bytes ||
        end-begin>atlas_dma::bank_bytes)return;
     const auto at=end-atlas_dma::quad_bytes;
     // No yields/foreign calls between the original stores and this hook.
     // The same authentic writer uses RAM and the two SPR banks.
-    if(begin==kScratchpadBase || begin==kScratchpadBase+atlas_dma::bank_bytes) {
+    const bool scratch=begin==kScratchpadBase || begin==kScratchpadBase+atlas_dma::bank_bytes;
+    if(scratch) {
         if(!span(display,68) || word<unsigned>(ram+display+64)!=(begin-kScratchpadBase)/atlas_dma::bank_bytes)return;
-        const auto offset=at-kScratchpadBase;
-        atlas_dma::scratch_cells::stage(display,offset,
-            std::span<const std::uint8_t,atlas_dma::quad_bytes>(PS2_SPR+offset,atlas_dma::quad_bytes),*cell);
-    } else if(span(begin,atlas_dma::quad_bytes) && end<=kRamSize) {
-        atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),*cell);
-    }
+    } else if(!span(begin,atlas_dma::quad_bytes) || end>kRamSize)return;
+    const auto *packet=scratch ? PS2_SPR+(at-kScratchpadBase) : ram+at;
+    const std::span<const std::uint8_t,atlas_dma::quad_bytes> bytes(packet,atlas_dma::quad_bytes);
+    atlas_dma::Proof proof;
+    if(cell && atlas_dma::quad(bytes,*cell)) {proof.cell=*cell;proof.apron=1;}
+    proof.motion=quad_motion::source_proof(c,*owner,sp,slot,data,display,packet);
+    if(!proof.apron && !proof.motion.part)return;
+    motion_ingress::ee.hit(family,motion_ingress::Step::owned);
+    const bool staged=scratch ? atlas_dma::scratch_cells::stage(display,at-kScratchpadBase,bytes,proof) : atlas_dma::stage(at,bytes,proof);
+    if(staged && proof.motion.part)motion_ingress::ee.hit(family,motion_ingress::Step::stamped);
 }
 
-// The ordinary writer alone publishes scratch cell receipts.
+// The ordinary writer alone publishes scratch quad receipts.
 inline void arm(std::uint32_t display,std::uint32_t dma_qwc) noexcept {
     if(!display || display>kRamSize-8 || !atlas_dma::scratch_cells::has_pending()) return;
     const auto bank=atlas_dma::word<std::uint32_t>(PS2_RAM+display+4);
