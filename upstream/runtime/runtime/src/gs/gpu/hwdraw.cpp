@@ -4275,11 +4275,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool title_blend = !rgba8.empty() && rgba8[7] == kOwnedRgba && l.blend && l.mask &&
                                  s[3] == 1 && !l.pabe_pass && ((s[7] >> 12) & 0x3ffu) == 0x44u;
         if (title_blend || scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
-        // Exact GEQUAL still reads primitive-local Z. Ordinary unmasked CT32
-        // overwrites all RGBA lanes and never reads the old color, including
-        // when textured. Keep special samplers and every alpha/blend gate on
-        // the original path. Coverage and color LoadOp are unchanged.
-        constexpr auto color_dependency_flags=8u|64u|128u|1024u|4096u|65536u; // ABE/ATE/DATE/PABE/FBA/DTHE
+        // Integer Z and integer color are independent dependencies. A
+        // material which writes source color and has only whole-byte masks
+        // can keep masked lanes in the actual native color attachment.
+        // No destination image is needed merely because Z is exact.
         const bool plain_material=ordinary && !b.wide_only && !b.frozen_snapshot && !b.surface_strips &&
             !feedback && !bank_copy && !disjoint_effect && !l.scene_rgba8;
         const bool flat_source_z=(triangle && f(r[25])==0.f && f(r[26])==0.f) || primitive_kind==1;
@@ -4288,29 +4287,28 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // A depth writer must already output sample_depth explicitly. A
         // read-only compare may use it without altering any stored Z.
         const bool flat_z16s=compare_candidate && s[6]==0x3au && s[23]==0xffffu && (l.sloped_depth || !l.zwrite);
-        bool depth_snapshot_only=ordinary && triangle && !b.wide_only && !b.frozen_snapshot &&
-            !feedback && !bank_copy && !disjoint_effect && !l.scene_rgba8 &&
-            l.native_compose && l.ztest==1 && l.mask==15u && s[3]==0u && s[4]==0u && s[6]==0x30u &&
-            !(s[0]&color_dependency_flags);
+        bool depth_snapshot_only=false;
         const auto modes=s[7];
         const auto a=(modes>>12)&3u,b_op=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
         const bool source_rgb=!(s[0]&8u) || (a<3u && b_op<3u && c<3u && d==0u &&
             (a==b_op || (c==2u && (s[9]&255u)==0u)));
-        if (plain_material && l.native_compose && s[3]==1u && !(s[0]&128u) && source_rgb && !force_snapshot_z()) {
-            // No destination-dependent blend or DATE. Hardware preserves
-            // complete masked bytes and the physical alpha lane, including
-            // RGB_ONLY and FBA. This proof is independent of Z format.
-            unsigned rgb=0;
+        // CT24 never writes physical alpha, even for RGB_ONLY. CT32
+        // alpha may need the old byte on an AFAIL branch; keep alpha-tested
+        // CT32 and the existing DIMX reference control on their ordered path.
+        const bool ct32=s[3]==0u && !(s[0]&(64u|65536u));
+        const bool ct24=s[3]==1u && !force_snapshot_z();
+        if (plain_material && l.native_compose && (ct32 || ct24) && !(s[0]&128u) && source_rgb) {
+            unsigned channels=0;
             bool whole_bytes=true;
-            for (unsigned i=0;i<3;++i) {
+            for (unsigned i=0;i<(ct32 ? 4u : 3u);++i) {
                 const auto lane=(s[4]>>(i*8))&255u;
                 whole_bytes &= lane==0u || lane==255u;
-                if (!lane) rgb|=1u<<i;
+                if (!lane) channels|=1u<<i;
             }
-            if (whole_bytes) { l.mask &= rgb; depth_snapshot_only=true; }
+            if (whole_bytes) { l.mask &= channels; depth_snapshot_only=true; }
         }
         // Integer color composition is not itself a read dependency. The
-        // CT24 proof above can eliminate old RGBA while ZTST=ALWAYS needs
+        // attachment mask above can eliminate old RGBA while ZTST=ALWAYS needs
         // no exact-depth snapshot. Do not split their render pass with an
         // empty Copy operation; their ordered writes stay in the attachment.
         const bool copy_destination = l.gs_source_over || (l.native_compose && !backdrop_draw &&

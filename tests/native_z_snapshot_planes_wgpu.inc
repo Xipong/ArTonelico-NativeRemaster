@@ -69,6 +69,14 @@ void native_z_only_snapshot_order() {
         blend.prim|=0x40u;
         blend.ctx[0].alpha=0x68u|(64ull<<32); // Cd + floor(Cs/2)
         emit(blend,24,2,base+1,0);
+        auto partial=text;
+        partial.ctx[0].frame|=0x0f000000ull<<32; // bit mask, not a whole byte
+        emit(partial,36,2,base+1,0);
+        auto source_only=text;
+        source_only.prim|=0x40u;
+        source_only.ctx[0].alpha=0x24u; // (Cs-Cd)*FIX/128+Cs, FIX=0
+        source_only.ctx[0].frame|=0x0000ff00ull<<32;
+        emit(source_only,48,2,base+1,1);
 
         hw::scene_position(position+1);
         need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,651},true).width==w,
@@ -99,9 +107,9 @@ void native_z_only_snapshot_order() {
     };
     const auto joined=run(false), reference=run(true);
     need(joined.rgba==reference.rgba && joined.depth==reference.depth,"Z-only snapshots changed RGBA or packed Z32");
-    need(joined.copies==std::array{3u,99u} && reference.copies==std::array{99u,99u} &&
+    need(joined.copies==std::array{3u,101u} && reference.copies==std::array{101u,101u} &&
          joined.bytes[1]==reference.bytes[1] && joined.bytes[0]<reference.bytes[0],
-         "only masked/DATE/blend RGB copies may remain; all ordered Z copies must remain");
+         "only partial-bit/DATE/destination-blend RGB copies may remain; all ordered Z copies must remain");
     const auto rgb=[&](unsigned x,unsigned y) {
         return joined.rgba[(2*y+1)*h/(2*height)*w+(2*x+1)*w/(2*width)];
     };
@@ -109,7 +117,10 @@ void native_z_only_snapshot_order() {
     need(rgb(3,12)==sources[0] && z(3,12)==base+1 && rgb(13,12)==bg && z(13,12)==base,
          "exact Z oracle missed a newly written depth or the one-ULP rejection");
     need(rgb(3,3)==(bg&0xff000000u)+(sources[0]&0xffffffu) && rgb(13,3)==sources[1] && rgb(25,3)==0x984d2f2d,
-         "masked alpha, DATE and blend must read the actual destination RGBA");
+         "masked alpha, DATE and blend must preserve the actual destination RGBA");
+    need(rgb(37,3)==((bg&0x0f000000u)|(sources[0]&~0x0f000000u)) &&
+         rgb(49,3)==((bg&0x0000ff00u)|(sources[1]&~0x0000ff00u)),
+         "partial-bit merge or native whole-byte source-only blend lost destination lanes");
     std::cout<<"PASS QHD exact-Z snapshots: RGB calls "<<reference.copies[0]<<" -> "<<joined.copies[0]
              <<", Z calls "<<joined.copies[1]<<", "<<reference.bytes[0]-joined.bytes[0]
              <<" RGB bytes skipped, exact RGBA and packed Z32\n";
