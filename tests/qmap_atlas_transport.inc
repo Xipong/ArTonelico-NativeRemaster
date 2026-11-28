@@ -38,8 +38,10 @@ using namespace ps2;
 // ACTUAL ORIGINAL WRITER
 // sprite_original
 // sprite_wide
-// compact_sprite_original
-// compact_sprite_wide
+// compact_sprite_2_original
+// compact_sprite_2_wide
+// compact_sprite_4_original
+// compact_sprite_4_wide
 // ACTUAL EMPTY FLUSHES
 // ACTUAL CACHED SETUP
 
@@ -471,13 +473,20 @@ int main(int argc,char **argv){try{
     ::at1::camera::publish_x_scale(1.f);
     check(run(sprite_wide,side,true)==0);
     ::at1::camera::publish_x_scale(.75f);
+    for(const unsigned kind:{2u,4u}) {
+    const auto original=kind==4 ? compact_sprite_4_original : compact_sprite_2_original;
+    const auto wide=kind==4 ? compact_sprite_4_wide : compact_sprite_2_wide;
     const auto compact=[&](auto writer,int dx,float scale,bool vertical=true,bool owner=true,
-                          unsigned return_pc=0x15f7c4) {
+                          unsigned return_pc=0) {
+        if(!return_pc)return_pc=kind==4 ? 0x15f7ec : 0x15f7c4;
         auto c=seed();
-        st32(slot,0x562740);st8(slot+32,2);
+        st32(slot,0x562740);st8(slot+32,kind);
         st32(display,dest);st32(display+4,dest);st32(display+48,0);st32(display+64,bank_index);st32(display+100,0);
         st16(data+20,sprite_handle);st8(data+23,0);st16(data+30,0);st8(data+34,255);
-        st32(0xa77d08,0x44200000);st32(0xa77d0c,0x43e00000);
+        st16(data+24,0);
+        st8(data+47,77);
+        st32(kind==4?0xa77d14:0xa77d08,0x44200000);
+        st32(kind==4?0xa77d18:0xa77d0c,0x43e00000);
         c.budget=100000;c.r[29].w[0]=sp-192;c.r[16].w[0]=data;c.r[17].w[0]=display+128;c.r[18].w[0]=display;
         std::memcpy(g_ram+sp-192,sprite_headers.data(),sprite_headers.size());
         st64(sp-32,slot);st64(sp-24,0);st64(sp-16,0);st64(sp-8,return_pc);
@@ -499,18 +508,18 @@ int main(int argc,char **argv){try{
     };
     constexpr float wide14=::at1::camera::x_scale({14,9});
     const int compact_side=right?16500:0;
-    check(compact(compact_sprite_original, center,1)==112);
+    check(compact(original, center,1)==112);
     std::array<std::uint8_t,112> compact_center;
     std::memcpy(compact_center.data(),packet,compact_center.size());
-    check(compact(compact_sprite_wide,center,1)==112 && !std::memcmp(compact_center.data(),packet,112));
-    check(compact(compact_sprite_original,compact_side,.75f)==0);
-    check(compact(compact_sprite_wide,compact_side,1)==0);
-    check(compact(compact_sprite_wide,compact_side,wide14)==0);
-    check(compact(compact_sprite_wide,right?16000:1000,wide14)==112);
-    check(compact(compact_sprite_wide,compact_side,.75f,false)==0);
-    check(compact(compact_sprite_wide,compact_side,.75f,true,false)==0);
-    check(compact(compact_sprite_wide,compact_side,.75f,true,true,0x15f79c)==0);
-    check(compact(compact_sprite_wide,compact_side,.75f)==112);
+    check(compact(wide,center,1)==112 && !std::memcmp(compact_center.data(),packet,112));
+    check(compact(original,compact_side,.75f)==0);
+    check(compact(wide,compact_side,1)==0);
+    check(compact(wide,compact_side,wide14)==0);
+    check(compact(wide,right?16000:1000,wide14)==112);
+    check(compact(wide,compact_side,.75f,false)==0);
+    check(compact(wide,compact_side,.75f,true,false)==0);
+    check(compact(wide,compact_side,.75f,true,true,0x15f79c)==0);
+    check(compact(wide,compact_side,.75f)==112);
     gs::gpu::triangles.clear();gs::g_state.prmodecont=1;
     gif::render(3,packet,7);
     check(gs::gpu::triangles.size()==1);
@@ -518,6 +527,8 @@ int main(int argc,char **argv){try{
     check(compact_rect[0][0]==unsigned(22350+compact_side) && compact_rect[1][0]==unsigned(25966+compact_side));
     check(compact_rect[0][1]==26397 && compact_rect[1][1]==29693 && compact_rect[0][2]==1890 && compact_rect[1][2]==1832);
     check(compact_rect[0][3]==2288 && compact_rect[1][3]==4096 && compact_rect[0][4]==0 && compact_rect[1][4]==1648);
+    if(kind==4)check(compact_rect[0][9]==77 && compact_rect[1][9]==77);
+    }
     ::at1::camera::publish_x_scale(.75f);
     // Same retail writer, same display role and descriptor, independently
     // projected source position. Bind without relying on equal packet hashes.
