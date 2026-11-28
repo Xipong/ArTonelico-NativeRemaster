@@ -403,6 +403,16 @@ int main(int argc,char **argv){try{
     }
     writer(authored,15,0);
     check(!std::memcmp(&authored,&c,sizeof c) && !std::memcmp(packet,original_packet.data(),176));
+    std::array<Reg128,4> projected;
+    check(field_camera::qmap_corners(source,projected));
+    for(unsigned i=0;i<4;++i) {
+        const auto *xy=original_packet.data()+64+32*i;
+        const auto &q=projected[i];
+        check(q.w[0]==atlas_dma::word<std::uint16_t>(xy) &&
+              q.w[1]==atlas_dma::word<std::uint16_t>(xy+4) &&
+              (std::int32_t(q.w[2])<0?0u:q.w[2]&0xffffffu)==
+                  ((atlas_dma::word<std::uint32_t>(xy+8)>>4)&0xffffffu));
+    }
     if(scratch)at1_qmap_atlas::arm(display,11);
     ps2::dma_fixture::g_ch[2].chcr=1;
     ps2::dma_fixture::deliver(2,scratch?0x80000000u:bank,11);

@@ -50,7 +50,7 @@ void draw(const State &s, const Vertex *v, int count);
 bool draw_native_geometry(const State &,const at1_geometry::Draw &);
 // Ordered atlas kick only. False leaves the existing GS raster owner intact.
 bool draw_native_atlas_kick(const State &,const Vertex *,int,const atlas_dma::Kick &,
-                            const at1_geometry::Shape &,const atlas_dma::quad_kick::Endpoint &);
+                            const atlas_dma::quad_kick::Endpoint &);
 // Caller proves the authored RGB bytes and exact position of this sprite in
 // the original stream. False means the caller must draw the original sprite.
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t> rgb);

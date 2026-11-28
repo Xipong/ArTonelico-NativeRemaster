@@ -20,20 +20,14 @@ unsigned native_atlas_accept_mask{};
 bool native_atlas_epoch_cut{};
 std::vector<unsigned> native_atlas_attempts;
 bool draw_native_atlas_kick(const State &state,const Vertex *v,int count,const atlas_dma::Kick &binding,
-                            const at1_geometry::Shape &shape,const atlas_dma::quad_kick::Endpoint &endpoint) {
+                            const atlas_dma::quad_kick::Endpoint &endpoint) {
     const auto ordinal=endpoint.ordinal;
     native_atlas_attempts.push_back(ordinal);
-    const auto ctx=(shape.prim>>9)&1;
-    if(count!=3 || shape.count!=3 || ordinal>1 || state.ctx[ctx].tex0!=binding.tex0 ||
-       (state.prim&7)!=4 || (shape.prim&7)!=3 || &binding!=atlas_dma::active ||
+    if(count!=3 || ordinal>1 || state.ctx[(binding.attr>>9)&1].tex0!=binding.tex0 ||
+       (state.prim&7)!=4 || &binding!=atlas_dma::active ||
        !atlas_dma::quad_kick::active || &endpoint!=&atlas_dma::quad_kick::active->endpoint ||
        !endpoint.part || !endpoint.lifetime || endpoint.source.kind!=scene_source::qmap_quad)std::abort();
-    for(unsigned i=0;i<3;++i) {
-        const auto rgba=unsigned(v[i].r)|(unsigned(v[i].g)<<8)|(unsigned(v[i].b)<<16)|(unsigned(v[i].a)<<24);
-        const auto &p=shape.vertices[i];
-        if(p.x!=float(v[i].x)/16 || p.y!=float(v[i].y)/16 || p.z!=v[i].z ||
-           p.u!=float(v[i].u) || p.v!=float(v[i].v) || p.fog!=v[i].f || p.rgba!=rgba)std::abort();
-    }
+    for(unsigned i=0;i<3;++i) if(v[i].x>65535u || v[i].y>65535u || v[i].z>0xffffffu)std::abort();
     if(!ordinal && native_atlas_epoch_cut)atlas_dma::reset_epoch();
     return native_atlas_accept_mask&(1u<<ordinal);
 }

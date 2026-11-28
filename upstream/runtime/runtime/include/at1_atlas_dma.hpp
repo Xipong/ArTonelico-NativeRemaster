@@ -468,6 +468,7 @@ struct Scope {
 };
 
 namespace quad_kick {
+enum class CameraResult : std::uint8_t { pending, refused, ready };
 struct Endpoint {
     std::uint32_t ordinal;
     std::uint64_t part, lifetime;
@@ -477,6 +478,9 @@ struct Kick {
     Endpoint endpoint;
     const std::uint8_t *payload;
     bool consumed{};
+    CameraResult camera_result{};
+    // Same immutable source camera for both synchronous strip triangles.
+    std::array<std::array<std::uint32_t,3>,4> camera_xyz{};
 };
 inline thread_local Kick *active;
 // Both XYZF kicks of a complete tag share one validated endpoint. Its

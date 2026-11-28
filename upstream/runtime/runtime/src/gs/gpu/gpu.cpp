@@ -3,6 +3,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_atlas_dma.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_q38_source.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
@@ -6584,30 +6585,49 @@ static bool replace_native_geometry_kick(const State &st,const at1_geometry::Dra
 
 
 bool draw_native_atlas_kick(const State &st,const Vertex *stock,int count,const atlas_dma::Kick &binding,
-                           const at1_geometry::Shape &source,const atlas_dma::quad_kick::Endpoint &endpoint) {
-    const auto *proof=atlas_dma::quad_kick::active;
+                           const atlas_dma::quad_kick::Endpoint &endpoint) {
+    using atlas_dma::quad_kick::CameraResult;
+    auto *proof=atlas_dma::quad_kick::active;
     const auto attr=(st.prmodecont&1u)?st.prim:((st.prim&7u)|(st.prmode&~7ull));
     const auto ctx=unsigned(attr>>9)&1u;
     if (!g_pc_scene || atlas_dma::active!=&binding || !proof || proof->consumed || &proof->endpoint!=&endpoint ||
         !atlas_dma::current(endpoint.lifetime>>32) || endpoint.ordinal>1 || !endpoint.part ||
         endpoint.source.version!=scene_source::qmap_version || endpoint.source.kind!=scene_source::qmap_quad ||
-        !stock || count!=3 || source.count!=3 || attr!=(0x174u|(ctx<<9)) ||
-        source.prim!=((attr&~7u)|3u) || binding.attr!=attr || st.ctx[ctx].tex0!=binding.tex0) return false;
-    auto shape=source;
+        !stock || count!=3 || attr!=(0x174u|(ctx<<9)) ||
+        binding.attr!=attr || st.ctx[ctx].tex0!=binding.tex0) return false;
+
+    if (proof->camera_result==CameraResult::pending) {
+        std::array<Reg128,4> corners;
+        proof->camera_result=CameraResult::refused;
+        if (field_camera::qmap_corners(endpoint.source,corners)) {
+            for (unsigned i=0;i<4;++i) {
+                const auto &p=corners[i];
+                if (p.w[0]>65535u || p.w[1]>65535u || std::int32_t(p.w[3])<=0) return false;
+                // Before PACKED, the original writer clamps negative Z and
+                // the GS XYZF lane stores a 24-bit depth.
+                proof->camera_xyz[i]={p.w[0],p.w[1],std::int32_t(p.w[2])<0?0u:p.w[2]&0xffffffu};
+            }
+            proof->camera_result=CameraResult::ready;
+        }
+    }
+    if (proof->camera_result!=CameraResult::ready) return false;
+
     const auto &target=st.ctx[ctx];
-    const auto x0=float(target.xyoffset&65535u)/16.f;
-    const auto y0=float((target.xyoffset>>32)&65535u)/16.f;
+    const auto x0=float(target.xyoffset&65535u)/16.f, y0=float((target.xyoffset>>32)&65535u)/16.f;
+    at1_geometry::Shape shape{unsigned(attr&~7ull)|3u,3,{}};
     for (unsigned i=0;i<3;++i) {
-        const auto &v=stock[i];const auto &src=source.vertices[i];
+        const auto &v=stock[i];
+        const auto &p=proof->camera_xyz[endpoint.ordinal+i];
+        // This first source-camera owner only substitutes exact stock
+        // endpoints. Unsupported rounding or a changed camera leaves GS in
+        // charge of the original draw, including its existing wide route.
+        if (p[0]!=v.x || p[1]!=v.y || p[2]!=v.z) return false;
         const auto rgba=unsigned(v.r)|(unsigned(v.g)<<8)|(unsigned(v.b)<<16)|(unsigned(v.a)<<24);
-        if (v.x>65535u || v.y>65535u || src.x!=float(v.x)/16.f || src.y!=float(v.y)/16.f ||
-            src.z!=v.z || src.rgba!=rgba || src.fog!=v.f ||
-            src.u!=float(v.u) || src.v!=float(v.v) || src.q!=1.f) return false;
-        shape.vertices[i].x-=x0;shape.vertices[i].y-=y0;
+        shape.vertices[i]={float(p[0])/16.f-x0,float(p[1])/16.f-y0,p[2],rgba,
+                           float(v.u),float(v.v),1.f,v.f};
     }
     // Keep the strip PRIM, actual TEX0 and live CLUT slot in the ordinary
-    // material planner. Only the triangle record switches to typed input.
-    // An unproved clamp or empty ordinary scissor declines atomically.
+    // material planner. Only the triangle projection comes from the camera.
     const KickMotion marks{endpoint.ordinal,endpoint.part,endpoint.lifetime};
     return draw_impl(st,stock,count,&binding.cell,&shape,&marks,true);
 }

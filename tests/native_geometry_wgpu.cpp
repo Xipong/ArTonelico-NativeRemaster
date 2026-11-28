@@ -68,48 +68,67 @@ void indexed_atlas_kicks() {
         else need(g_clut_slot!=first_clut,"test did not change palette slots");
         const atlas_dma::Kick witness{cell,c.tex0,unsigned(s.prim)};
         const atlas_dma::Scope scope(witness);
-        for(bool typed:{false,true}) for(unsigned order=0;order<2;++order) {
+        for(bool typed:{false,true}) {
             const unsigned base_x=typed?64u:32u,base_y=24+version*20;
-            Vertex stock[3]{};
-            at1_geometry::Shape d{unsigned(s.prim&~7ull)|3u,3,{}};
-            for(unsigned i=0;i<3;++i) {
-                const unsigned k=order+i;
-                auto &v=stock[i];
-                v.x=(1728+base_x+(k&1)*8)*16;v.y=(1824+base_y+(k>>1)*8)*16;
-                v.z=z+version;v.u=(1+(k&1)*2)*16;v.v=(1+(k>>1)*2)*16;
-                v.r=v.g=v.b=v.a=128;v.f=255;v.q=1.f;
-                d.vertices[i]={float(v.x)/16,float(v.y)/16,v.z,0x80808080u,float(v.u),float(v.v),1.f,v.f};
-            }
-            if (!typed) {draw_atlas_cell_u(s,stock,3,cell);continue;}
-            const auto before=g_batch.prims.size();
             atlas_dma::Proof source{};
             source.motion={81,(atlas_dma::epoch.load()<<32)|1u};
-            source.source.version=scene_source::qmap_version;source.source.kind=scene_source::qmap_quad;
-            source.source.camera.identity=source.source.camera.generation=source.source.camera.sample=1;
+            auto &qmap=source.source;
+            qmap.version=scene_source::qmap_version;qmap.kind=scene_source::qmap_quad;
+            auto &camera=qmap.camera;
+            camera.identity=camera.generation=camera.sample=1;
+            for(unsigned i=0;i<4;++i) camera.view[i][i]=camera.projection[i][i]=1.f;
+            camera.view[3]={2,4,6,1};
+            camera.projection[3][3]=2.f;
+            camera.eye={-2,-4,-6,1};camera.bias_zoom={0,0,1,0};
+            for(unsigned i=0;i<3;++i) camera.axes[i][i]=qmap.billboard[i][i]=1.f;
+            qmap.anchor={4,4,4,1}; // V*anchor = {6,8,10,1}, followed by a divide by W=2.
+            for(unsigned i=0;i<4;++i)
+                qmap.local[i]={float(2*(1728+base_x+(i&1)*8)-6),
+                    float(2*(1824+base_y+(i>>1)*8)-8),float(2*(z+version)-10),1.f};
             const std::array<std::uint8_t,atlas_dma::quad_bytes> source_storage{};
             atlas_dma::quad_kick::Packet tracked(source,source_storage.data()+16);
-            const atlas_dma::quad_kick::Armed armed(tracked,order);
-            need(atlas_dma::quad_kick::active,"typed atlas scope setup");
-            const auto &endpoint=atlas_dma::quad_kick::active->endpoint;
-            auto unowned=witness;unowned.cell.right++;
-            need(!draw_native_atlas_kick(s,stock,3,unowned,d,endpoint) && g_batch.prims.size()==before,
-                "unowned atlas cell accepted");
-            auto wrong=d;wrong.vertices[0].u+=1;stock[0].u+=1;
-            need(!draw_native_atlas_kick(s,stock,3,witness,wrong,endpoint) && g_batch.prims.size()==before,
-                "unsupported cell sampler accepted");
-            stock[0].u-=1;
-            need(draw_native_atlas_kick(s,stock,3,witness,d,endpoint),"exact atlas kick was not recorded");
-            const auto *record=g_batch.prims.data()+g_batch.prims.size()-kPrimWords;
-            const auto *setup=g_batch.setups.data()+record[0]*kSetupWords;
-            need(record[24]==z+version && setup[18]==(1u|2u<<16) && setup[22]==g_clut_slot,
-                "typed atlas record lost exact Z, cell or live palette slot");
-            if(version) {
-                need(!g_batch.motion.empty(),"motion capture lost the accepted atlas kick");
-                const auto &mark=g_batch.motion.back();
-                need(mark.primitive==g_batch.prims.size()/kPrimWords-1 && mark.shape==order &&
-                    mark.part==endpoint.part && mark.lifetime==endpoint.lifetime,
-                    "ordered atlas kick lost its motion identity");
-            } else need(g_batch.motion.empty(),"untracked atlas kick allocated a motion entry");
+            for(unsigned order=0;order<2;++order) {
+                Vertex stock[3]{};
+                for(unsigned i=0;i<3;++i) {
+                    const unsigned k=order+i;
+                    auto &v=stock[i];
+                    v.x=(1728+base_x+(k&1)*8)*16;v.y=(1824+base_y+(k>>1)*8)*16;
+                    v.z=z+version;v.u=(1+(k&1)*2)*16;v.v=(1+(k>>1)*2)*16;
+                    v.r=v.g=v.b=v.a=128;v.f=255;v.q=1.f;
+                }
+                if (!typed) {draw_atlas_cell_u(s,stock,3,cell);continue;}
+                const auto before=g_batch.prims.size();
+                if(!order) {
+                    auto shifted=source;
+                    shifted.source.camera.projection[3][0]+=4.f;
+                    atlas_dma::quad_kick::Packet other(shifted,source_storage.data()+16);
+                    const atlas_dma::quad_kick::Armed wrong_camera(other,order);
+                    need(!draw_native_atlas_kick(s,stock,3,witness,other.claim.endpoint) &&
+                         g_batch.prims.size()==before,"mismatched camera claimed the old atlas triangle");
+                }
+                const atlas_dma::quad_kick::Armed armed(tracked,order);
+                need(atlas_dma::quad_kick::active,"typed atlas scope setup");
+                const auto &endpoint=tracked.claim.endpoint;
+                auto unowned=witness;unowned.cell.right++;
+                need(!draw_native_atlas_kick(s,stock,3,unowned,endpoint) && g_batch.prims.size()==before,
+                    "unowned atlas cell accepted");
+                stock[0].u+=1;
+                need(!draw_native_atlas_kick(s,stock,3,witness,endpoint) && g_batch.prims.size()==before,
+                    "unsupported cell sampler accepted");
+                stock[0].u-=1;
+                need(draw_native_atlas_kick(s,stock,3,witness,endpoint),"exact atlas camera kick was not recorded");
+                const auto *record=g_batch.prims.data()+g_batch.prims.size()-kPrimWords;
+                const auto *setup=g_batch.setups.data()+record[0]*kSetupWords;
+                need(record[24]==z+version && setup[18]==(1u|2u<<16) && setup[22]==g_clut_slot,
+                    "typed atlas record lost exact Z, cell or live palette slot");
+                if(version) {
+                    need(!g_batch.motion.empty(),"motion capture lost the accepted atlas kick");
+                    const auto &mark=g_batch.motion.back();
+                    need(mark.primitive==g_batch.prims.size()/kPrimWords-1 && mark.shape==order &&
+                        mark.part==endpoint.part && mark.lifetime==endpoint.lifetime,
+                        "ordered atlas kick lost its motion identity");
+                } else need(g_batch.motion.empty(),"untracked atlas kick allocated a motion entry");
+            }
         }
     }
     flush_all();
@@ -142,7 +161,7 @@ void indexed_atlas_kicks() {
         const auto offset=depth*256+(x/64+y/32*10)*8192+g_offz32[y%32][x%64];
         need(memory[offset/4]==z+version,"typed or stock atlas exact depth was lost");
     }
-    std::cout<<"PASS typed atlas: both contexts, both strips, live CLUT and exact color/depth\n";
+    std::cout<<"PASS typed atlas: source camera, both contexts and strips, live CLUT and exact color/depth\n";
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");

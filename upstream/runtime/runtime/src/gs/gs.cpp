@@ -1942,16 +1942,7 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
                 if(const auto *endpoint=atlas_dma::quad_kick::peek(s,s.queue,needed);
                    endpoint && endpoint->source.version==scene_source::qmap_version &&
                    endpoint->source.kind==scene_source::qmap_quad) {
-                    // Carry only this triangle, and borrow the live atlas and
-                    // source proofs at this ordered kick. Nothing is retained
-                    // beyond the native batch's own material/geometry values.
-                    at1_geometry::Shape shape{unsigned((cell->attr&~7ull)|3u),3,{}};
-                    for(unsigned i=0;i<3;++i) {
-                        const auto &v=s.queue[i];
-                        const auto rgba=unsigned(v.r)|(unsigned(v.g)<<8)|(unsigned(v.b)<<16)|(unsigned(v.a)<<24);
-                        shape.vertices[i]={float(v.x)/16,float(v.y)/16,v.z,rgba,float(v.u),float(v.v),1.f,v.f};
-                    }
-                    accepted=gpu::draw_native_atlas_kick(s,s.queue,needed,*cell,shape,*endpoint);
+                    accepted=gpu::draw_native_atlas_kick(s,s.queue,needed,*cell,*endpoint);
                     if(accepted)claim->consumed=true;
                 }
                 if(!accepted)atlas_dma::consumer(s,s.queue,needed,cell->cell);
