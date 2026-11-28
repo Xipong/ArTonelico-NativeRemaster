@@ -21,8 +21,3 @@ def test_prepared_encounter_source(tmp_path):
     result = subprocess.run([str(program)], check=True, capture_output=True, text=True, timeout=60,
                             env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
     assert '101 prepared encounter inputs + 14 atomic refusal cases' in result.stdout
-
-
-def test_encounter_source_mirrors():
-    assert (ROOT / 'native/at1_encounter_gauge.hpp').read_bytes() == (
-        ROOT / 'upstream/runtime/runtime/include/at1_encounter_gauge.hpp').read_bytes()

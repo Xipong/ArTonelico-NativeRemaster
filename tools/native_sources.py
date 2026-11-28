@@ -2,10 +2,9 @@
 """Canonical project -> runtime source map and retained mirror maintenance.
 
 Keys are relative to the project; destinations are relative to the runtime tree
-(upstream/runtime in a normal checkout or SOURCE archive). Receipt profiles
-retain their existing scopes. Additional tracked copies are explicitly listed:
-they remain live for direct runtime CMake, source provenance or CPU fixtures.
-Do not edit destinations; edit the canonical sources and synchronize.
+(upstream/runtime in a normal checkout or SOURCE archive). Receipt profiles also include files with a single runtime owner; those files
+never enter mirror maintenance. Only remaining distinct canonical/runtime
+pairs need synchronization.
 """
 from __future__ import annotations
 
@@ -155,21 +154,12 @@ def native_profile_sources() -> dict:
         **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
         **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp', 'at1_scene_lists.hpp', 'at1_geometry.hpp'),
         **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
+        **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
+            'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
+            'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp', 'at1_encounter_hud_assets.hpp',
+            'at1_encounter_hud_qa.hpp')},
         'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp',
     }
-
-
-# These copies are outside the old build/package receipt groups. They are
-# not free-standing reference implementations: the runtime builds or includes
-# them while component fixtures use the canonical native/ implementation.
-# Keep the historical receipt schema unchanged; check these pairs separately.
-RETAINED_COMPONENT_MIRRORS = {
-    # Authored HUD producer/consumer and encounter/battle packet fixtures.
-    **native_mirrors('at1_authored_hud.hpp', 'at1_battle_hud.hpp',
-                     'at1_caption_geometry.hpp',
-                     'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp',
-                     'at1_encounter_hud_assets.hpp', 'at1_encounter_hud_qa.hpp'),
-}
 
 
 def package_native_sources() -> dict[str, str]:
@@ -181,7 +171,7 @@ def package_native_sources() -> dict[str, str]:
 
 def tracked_mirrors() -> dict[str, str]:
     """All retained tracked byte-identical copies, including receipt groups."""
-    return {public: staged for public, staged in {**package_native_sources(), **RETAINED_COMPONENT_MIRRORS}.items()
+    return {public: staged for public, staged in package_native_sources().items()
             if public != 'upstream/runtime/' + staged}
 
 
@@ -309,11 +299,9 @@ def main(argv=None) -> int:
     parser.add_argument('--runtime', type=Path, help='runtime tree (default: PROJECT/upstream/runtime)')
     args = parser.parse_args(argv)
     if args.list:
-        profile = package_native_sources()
         print(json.dumps({'runtime_prefix': 'upstream/runtime',
                           'mirrors': [{'canonical': canonical, 'runtime': staged,
-                                       'retained_for': ('runtime and package receipt' if canonical in profile
-                                                        else 'runtime and component fixtures')}
+                                       'retained_for': 'runtime and package receipt'}
                                       for canonical, staged in sorted(tracked_mirrors().items())],
                           'embedded': embedded_sources()}, indent=2))
         return 0

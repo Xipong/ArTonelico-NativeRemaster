@@ -723,14 +723,6 @@ def validate_native_sources(args, runtime: dict) -> dict:
         return contained(args.runtime_source, name).read_bytes()
     refuse_retired_pak_sources(bound, read_runtime)
     result = {}
-    # The remaining tracked component copies do not alter the historical native
-    # source receipt schema, but the exported runtime must still match them.
-    errors = _NATIVE_SOURCES.mirror_errors(args.project, args.runtime_source, _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS)
-    if errors:
-        fail(errors[0])
-    for public, staged in _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS.items():
-        if digest(contained(args.project, public)) != bound.get(staged):
-            fail('canonical native source missing from runtime binding: ' + staged)
     for public, staged in package_native_sources().items():
         canonical = digest(contained(args.project, public))
         if digest(contained(args.runtime_source, staged)) != canonical:
@@ -2255,16 +2247,6 @@ def verify_archive(path: Path) -> dict:
                     required.add(BUNDLED_ART_TOOL)
                 if b"with_name('native_sources.py')" in exporter:
                     required.update(('tools/native_sources.py', 'tools/input_source_profiles.py'))
-                    for public, staged in _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS.items():
-                        mirror = 'upstream/runtime/' + staged
-                        required.update((public, mirror))
-                        if public in names and manifest['files'][public]['sha256'] != bound.get(staged):
-                            fail('archive retained canonical/runtime source mismatch: ' + public)
-                        if mirror in names and manifest['files'][mirror]['sha256'] != bound.get(staged):
-                            fail('archive retained canonical/runtime source mismatch: ' + mirror)
-                        cmake = 'upstream/runtime/CMakeLists.txt'
-                        if staged.endswith('.cpp') and cmake in names and staged.encode() not in archive.read(cmake):
-                            fail('archive native CMake consumer missing: ' + staged)
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
             campaign = campaign_source_files(names.__contains__, archive.read)

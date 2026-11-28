@@ -31,7 +31,7 @@ def source_identity():
 
 @pytest.fixture
 def staged(tmp_path, source_identity):
-    names = {*builder.native_source_tools().tracked_mirrors().values(), *builder.HD_NATIVE_SOURCES.values(), *exporter.ADX_SOURCES,
+    names = {*exporter.package_native_sources().values(), *exporter.ADX_SOURCES,
              *builder.FMV_PRODUCER_HEADERS, *exporter.COMPONENT_CONSUMERS,
              SHADER, 'CMakeLists.txt'}
     for name in names:

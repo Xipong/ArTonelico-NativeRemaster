@@ -186,5 +186,3 @@ def test_retail_battle_hud_headless(retail_battle_producer, tmp_path):
     (obj/'battle-lists.bin').write_bytes(state)
     (obj/'battle-rows.txt').write_text(captured_rows(trace, elf.read_bytes()))
     subprocess.run([binary, elf, obj/'battle-lists.bin', obj/'battle-rows.txt'], check=True, timeout=20)
-    assert (ROOT/'native/at1_battle_hud.hpp').read_bytes() == (
-        ROOT/'upstream/runtime/runtime/include/at1_battle_hud.hpp').read_bytes()

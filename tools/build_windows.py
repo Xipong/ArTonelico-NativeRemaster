@@ -289,13 +289,6 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
     if complete:
         sources = native_profile_sources()
-    if complete:
-        errors = _NATIVE_SOURCES.mirror_errors(project, runtime, _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS)
-        if errors:
-            raise ValueError(errors[0])
-        for staged in _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS.values():
-            if staged.endswith('.cpp') and staged not in cmake_source:
-                raise ValueError('native source absent from runtime CMake consumer: ' + staged)
     if 'native/at1_ui_layout_data.hpp' in sources:
         ui_layout_tools().check_generated(project, runtime)
     for public, staged in sources.items():

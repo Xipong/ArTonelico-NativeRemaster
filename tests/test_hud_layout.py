@@ -31,8 +31,9 @@ def copy_headers(tmp_path):
     # Quoted includes resolve beside each production header. Isolate only
     # source headers, then compile both generated profiles through those exact
     # consumers without modifying the checkout or weakening source guards.
-    for header in (ROOT/'native').glob('*.hpp'):
-        shutil.copy2(header,includes/header.name)
+    for directory in (ROOT/'upstream/runtime/runtime/include', ROOT/'native'):
+        for header in directory.glob('*.hpp'):
+            shutil.copy2(header,includes/header.name)
     return includes
 
 
@@ -85,6 +86,5 @@ def test_edited_artwork_and_caption_render_consumers(tmp_path):
 
 
 def test_hud_layout_mirrors():
-    for name in ('at1_hud_layout.hpp','at1_authored_hud.hpp','at1_encounter_hud.hpp',
-                 'at1_hud_canvas.hpp','at1_ui_canvas.hpp','at1_window_ui.hpp'):
+    for name in ('at1_hud_layout.hpp','at1_hud_canvas.hpp','at1_ui_canvas.hpp','at1_window_ui.hpp'):
         assert (ROOT/'native'/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include'/name).read_bytes()

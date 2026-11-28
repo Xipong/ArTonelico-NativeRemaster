@@ -526,8 +526,7 @@ def expected_transform_events():
 def stage_complete_native_runtime(runtime):
     original = ROOT / 'upstream/runtime'
     mappings = {**module.native_profile_sources(), **module.DESKTOP_NATIVE_SOURCES,
-                **module.RECIPE_DESKTOP_NATIVE_SOURCES,
-                **module.native_source_tools().RETAINED_COMPONENT_MIRRORS}
+                **module.RECIPE_DESKTOP_NATIVE_SOURCES}
     for public, staged in mappings.items():
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1403,9 +1402,10 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     for name in names:
         shutil.copy2(generated / name, cache['old'] / name)
     extras = ({'native/'+n: 'runtime/include/'+n for n in
-               ['at1_fastboot.hpp', 'at1_widescreen.hpp', 'at1_encounter_gauge.hpp']} if desktop else {})
+               ['at1_fastboot.hpp', 'at1_widescreen.hpp']} if desktop else {})
     if desktop:
         extras.update(module.BATTLE_NATIVE_SOURCES)
+        extras['upstream/runtime/runtime/include/at1_encounter_gauge.hpp'] = 'runtime/include/at1_encounter_gauge.hpp'
     for public, staged in {**(module.DESKTOP_NATIVE_SOURCES if desktop else module.POINTER_NATIVE_SOURCES), **extras,
                            'native/at1_text_overlay.hpp': 'runtime/include/at1_text_overlay.hpp'}.items():
         path = cache['runtime'] / staged

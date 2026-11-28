@@ -37,7 +37,7 @@ def test_encounter_retirement_trace_is_opt_in_and_bounded(tmp_path):
         '    at1::encounter_hud_qa::retired(frame,7,16,2,0x010a008cu);\n'
         '}\n')
     binary = tmp_path / 'encounter-qa'
-    subprocess.run(['g++', '-std=c++20', '-Werror', '-I' + str(ROOT / 'native'),
+    subprocess.run(['g++', '-std=c++20', '-Werror', '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     str(source), '-o', str(binary)], check=True, timeout=45)
     env = {k: v for k, v in os.environ.items() if k != 'AT1_QA_ENCOUNTER_KICKS'}
     ordinary = subprocess.run([str(binary)], capture_output=True, text=True, env=env, check=True, timeout=5)

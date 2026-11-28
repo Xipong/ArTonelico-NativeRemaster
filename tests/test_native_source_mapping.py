@@ -50,7 +50,10 @@ class NativeSourceMapping(unittest.TestCase):
         self.assertEqual(list(package['package_native_sources']().items()), list(MAPPING['package_native_sources']().items()))
         self.assertEqual(package['HD_NATIVE_SOURCES'], build['HD_NATIVE_SOURCES'])
         self.assertEqual(build['HD_NATIVE_SOURCES'], MAPPING['HD_NATIVE_SOURCES'])
-        self.assertTrue(set(MAPPING['RETAINED_COMPONENT_MIRRORS']).isdisjoint(package['package_native_sources']()))
+        for public, staged in package['package_native_sources']().items():
+            if public == 'upstream/runtime/' + staged:
+                self.assertNotIn(public, MAPPING['tracked_mirrors']())
+                self.assertTrue((ROOT / public).is_file())
 
     def test_check_reports_drift_and_missing_then_sync_restores_only_mirrors(self):
         with tempfile.TemporaryDirectory(prefix='at1-mirrors-') as temp:
