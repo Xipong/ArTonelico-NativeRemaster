@@ -133,6 +133,7 @@ def prepare_notices(root, output, prepare):
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache, optimization=None):
     helpers=build_helpers()
     from build_windows import bootstrap_entries,retail_aot_args,apply_api_transform,NATIVE_TRANSFORMS,font_profile_tools,build_optimization_tools
+    from native_sources import direct_native_source
     from source_tree_binding import capture
     optimization=optimization or build_optimization_tools().Optimization()
     llvm,cc,cmake,ninja,sdl,wgpu=(sdk[name] for name in ('llvm','cc','cmake','ninja','sdl','wgpu'))
@@ -144,12 +145,16 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     font_tools=font_profile_tools()
     font_reader=Path(font_tools.READER).name
     reader_sha=native_binding['files'].get(font_reader)
-    if reader_sha and runtime_binding['files'].get('runtime/include/'+font_reader)!=reader_sha:
-        raise ValueError('font profile canonical/runtime source binding mismatch')
+    if reader_sha:
+        cmake_source=(runtime_source/'CMakeLists.txt').read_text(encoding='utf-8')
+        reader=direct_native_source(src,runtime_source,cmake_source,font_tools.READER)
+        if digest(reader)!=reader_sha:
+            raise ValueError('font profile canonical source binding mismatch')
     font_assets=font_tools.admit(src) if reader_sha else None
     runtime=workspace.source/'upstream/runtime';build=workspace.build
     cache['runtime_sources']=helpers.sync_tree(runtime_source,runtime,names=runtime_binding['files'])
-    cache['native_sources']=helpers.sync_tree(src/'native',workspace.source/'native',names=native_binding['files'])
+    native=workspace.source/'native'
+    cache['native_sources']=helpers.sync_tree(src/'native',native,names=native_binding['files'])
     cache['workspace']=str(workspace.root)
     cache['workspace_reused']=workspace.reused
     timings['source_sync']=round(time.perf_counter()-started,3)
@@ -158,6 +163,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
                '-DCMAKE_CXX_FLAGS=-ffp-contract=off','-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
                f'-DCMAKE_CXX_COMPILER={cc}',f'-DCMAKE_MAKE_PROGRAM={ninja}',
                f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DPS2_WGPU_DIR={wgpu}',
+               f'-DAT1_NATIVE_SOURCE_DIR={native}',f'-DPS2_EMBEDDED_PLAYER_SOURCE={native / "port_launcher.cpp"}',
                '-DPS2_GAME_LIB=','-DPS2_RUNTIME_LIB=']
     started=time.perf_counter()
     # Keep separate retained graphs: removing game targets from the player
@@ -167,7 +173,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     translator_configure[translator_configure.index('-B')+1]=translator_build
     # The translator is a build tool, not part of the trained player workload.
     translator_configure.extend(build_optimization_tools().Optimization().cmake_options())
-    run(*translator_configure,'-DPS2_GENERATED=')
+    run(*translator_configure,'-DPS2_TRANSLATOR_ONLY=ON','-DPS2_GENERATED=')
     run(cmake,'--build',translator_build,'--target','eerecomp','--parallel',jobs)
     timings['translator']=round(time.perf_counter()-started,3)
     started=time.perf_counter()

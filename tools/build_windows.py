@@ -315,6 +315,8 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **({'native/at1_player_settings.hpp': 'native/at1_player_settings.hpp'} if settings else {})}
     if complete:
         sources = native_profile_sources()
+        for name in _NATIVE_SOURCES.SCENE_CAMERA_HEADERS:
+            _NATIVE_SOURCES._file(runtime, name)
         for public in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES:
             result[public] = digest(_NATIVE_SOURCES.direct_native_source(project, runtime, cmake_source, public))
     if 'native/at1_ui_layout_data.hpp' in sources:

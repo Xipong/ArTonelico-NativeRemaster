@@ -742,7 +742,8 @@ def validate_native_sources(args, runtime: dict) -> dict:
             fail('retired native runtime mirror in source binding: ' + public)
         result[public] = digest(_NATIVE_SOURCES.direct_native_source(args.project, args.runtime_source, cmake, public))
     builder = build_helper()
-    for name in (*(staged for public, staged in mappings.items() if public != staged), *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS):
+    for name in (*(staged for public, staged in mappings.items() if public != staged),
+                 *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
         source = contained(args.runtime_source, name)
         if digest(source) != bound.get(name):
             fail('native runtime source binding missing: ' + name)
@@ -1725,15 +1726,15 @@ def verify_native_profile(archive, manifest, names, required):
                 if owner in names and archive.read(owner).splitlines().count(marker) != 1:
                     fail('archive native audio fragment consumer missing or repeated: ' + public)
     builder = build_helper()
-    for name in builder.FMV_PRODUCER_HEADERS:
+    for name in (*builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
         value = bound.get(name)
         if not isinstance(value, str) or not SHA.fullmatch(value):
-            fail('archive FMV producer runtime source binding missing: ' + name)
+            fail('archive producer runtime source binding missing: ' + name)
         if manifest['kind'] == 'source':
             member = 'upstream/runtime/' + name
             required.add(member)
             if member in names and manifest['files'][member]['sha256'] != value:
-                fail('archive FMV producer runtime source binding mismatch: ' + member)
+                fail('archive producer runtime source binding mismatch: ' + member)
     if manifest['kind'] == 'source':
         # Validate authoring inputs with this verifier's trusted implementation;
         # never import or execute the helper bundled inside an untrusted ZIP.

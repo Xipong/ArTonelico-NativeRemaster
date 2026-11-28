@@ -85,6 +85,11 @@ HD_NATIVE_SOURCES = {
                  'pcsx2_replacement_key.hpp', 'replacement_stream.hpp', 'hwdraw.wgsl')
 }
 HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
+# These owners are runtime headers, not former copies of native adapters.
+# Keep them in the runtime binding (scene-camera math is also used by SOURCE tests).
+SCENE_CAMERA_HEADERS = ('runtime/include/at1_field_camera.hpp',
+                        'runtime/include/at1_scene_source.hpp',
+                        'runtime/include/at1_scene_camera.hpp')
 SLICE_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
     for name in (
@@ -244,6 +249,11 @@ def check(root: Path, runtime: Path | None = None) -> list[str]:
                          {name for name, owner in sources.items() if name == owner}):
         try:
             direct_native_source(root, runtime, cmake, public)
+        except (OSError, ValueError) as error:
+            errors.append(str(error))
+    for name in SCENE_CAMERA_HEADERS:
+        try:
+            _file(runtime, name)
         except (OSError, ValueError) as error:
             errors.append(str(error))
     return errors

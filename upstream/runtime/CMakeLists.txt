@@ -601,8 +601,11 @@ if(PS2_GENERATED)
         target_link_libraries(ps2run PRIVATE ${CMAKE_DL_LIBS})
     endif()
     if(WIN32)
-        set(PS2_EMBEDDED_PLAYER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../native/port_launcher.cpp"
+        set(PS2_EMBEDDED_PLAYER_SOURCE ""
             CACHE FILEPATH "Source of the embedded Ar tonelico Windows entry")
+        if(NOT PS2_EMBEDDED_PLAYER_SOURCE)
+            set(PS2_EMBEDDED_PLAYER_SOURCE "${AT1_NATIVE_SOURCE_DIR}/port_launcher.cpp")
+        endif()
         if(NOT EXISTS "${PS2_EMBEDDED_PLAYER_SOURCE}")
             message(FATAL_ERROR "The native Windows player requires its embedded entrypoint source")
         endif()
