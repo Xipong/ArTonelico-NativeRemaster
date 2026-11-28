@@ -133,3 +133,37 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert 'kind2 author: 8192 exact asset' in result.stdout
     assert 'kind3 author: 8192 exact asset' in result.stdout
     assert 'kind4 author: 8192 exact asset' in result.stdout
+
+
+def test_qmap_compact_projectors_match_retail(tmp_path):
+    elf,units=os.environ.get('AT1_ELF'),os.environ.get('AT1_GENERATED')
+    if not elf or not units:
+        pytest.skip('requires exact retail AT1_ELF and raw AT1_GENERATED')
+    assert hashlib.sha256(Path(elf).read_bytes()).hexdigest() == (
+        '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
+    raw=(Path(units)/'unit_0017.cpp').read_text()
+    assert hashlib.sha256(raw.encode()).hexdigest() == (
+        'a45c3b39d4a3aef0d102bc0c763441f6d98a65f914a0147b7521bb05b469c599')
+    for kind,begin,end,clip in ((2,0x15cc18,0x15cca8,0x15cdd4),
+                              (3,0x15da48,0x15dad8,0x15dc14),
+                              (4,0x15d2dc,0x15d36c,0x15d498)):
+        a,b=f'L_{begin:08X}:\n',f'L_{end:08X}:\n'
+        projection=raw[raw.index(a):raw.index(b)]+b+'    return;\n'
+        (tmp_path/f'retail_qmap_kind{kind}_project.inc').write_text(projection)
+        a=f'L_{clip:08X}:\n'
+        start=raw.index(a)
+        if kind==4:
+            body=raw[start:raw.index('L_0015D510:\n',start)]+'L_0015D514:\n'
+        else:
+            gate='    c.budget -= 2;\n    if (c.r[11].d[0] == 0ull)'
+            body=raw[start:raw.index(gate,start)]
+        (tmp_path/f'retail_qmap_kind{kind}_clip.inc').write_text(body+'    return;\n')
+    compiler=shlex.split(os.environ.get('CXX') or 'clang++')
+    include=ROOT/'upstream/runtime/runtime/include'
+    exe=tmp_path/'qmap-compact-projection'
+    subprocess.run([*compiler,'-std=c++20','-O2','-mavx2','-ffp-contract=off',
+                    '-Wall','-Wextra','-Werror',f'-I{include}',f'-I{tmp_path}',
+                    ROOT/'tests/qmap_compact_projection_cpu.cpp','-o',exe],check=True,timeout=90)
+    result=subprocess.run([exe],capture_output=True,text=True,timeout=25)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert '24576 exact projection/clip states' in result.stdout

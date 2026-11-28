@@ -194,6 +194,33 @@ def instrument_qmap_atlas(source, image=None):
             replacement += (f'    goto L_{hi:08X};\nL_0015D910:\n'
                 '    ps2::at1_qmap_atlas::prepare_source_corners<4,3,true>(c);\n')
         source = source.replace(prep,replacement,1)
+    for lo,hi,entry in ((0x15cc18,0x15cca8,30),
+                       (0x15d2dc,0x15d36c,43),
+                       (0x15da48,0x15dad8,58)):
+        if source.count(f'case {entry}u: goto L_{lo:08X};') != 1:
+            raise ValueError('Qmap compact projection continuation drift')
+        projector = block(source,lo,hi)
+        source = source.replace(projector,f'L_{lo:08X}:\n'
+            f'    if (!ps2::at1_qmap_atlas::project_corners<0x{lo:08X}u>(c, '
+            '[](const ps2::Cpu &) noexcept {})) return;\n',1)
+    for lo,count,entry,finish in ((0x15cdd4,2,31,0x15d170),
+                                 (0x15d498,2,44,0x15d834),
+                                 (0x15dc14,4,59,0x15e020)):
+        label = f'L_{lo:08X}:\n'
+        if source.count(f'case {entry}u: goto L_{lo:08X};') != 1:
+            raise ValueError('Qmap compact clip continuation drift')
+        at = source.index(label)+len(label)
+        projected,saved = (96,160) if count==2 else (160,256)
+        gate = (f'    c.budget -= 2;\n    if (c.r[11].d[0] == 0ull) {{ '
+                f'c.r[16].d[0] = ld64((c.r[29].w[0] + {saved}u));  goto L_{finish:08X}; }}\n')
+        if source.count(gate) != 1:
+            raise ValueError('Qmap compact clip completion drift')
+        end = source.index('L_0015D510:\n',at) if lo==0x15d498 else source.index(gate,at)
+        replacement = (f'    if (!ps2::at1_qmap_atlas::accumulate_clip_flags<{projected},{count},'
+                       f'0x{lo:08X}u>(c)) return;\n')
+        if lo==0x15d498:
+            replacement += '    goto L_0015D514;\n'
+        source = source[:at]+replacement+source[end:]
     # Retire the authenticated 4-corner homogeneous projector, but retain
     # the original dispatch target for a budget-preempted invocation.
     projector = block(source, 0x15c4dc, 0x15c56c)
