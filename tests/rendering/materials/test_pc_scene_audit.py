@@ -154,7 +154,8 @@ int main() {
             src, exe = Path(tmp) / 'fit.cpp', Path(tmp) / 'fit'
             src.write_text(code)
             subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                            '-I', str(runtime / 'include'), '-o', str(exe), str(src)], check=True)
+                            '-I', str(ROOT / 'native'), '-I', str(runtime / 'include'),
+                            '-o', str(exe), str(src)], check=True)
             proc = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
         summary = AUDIT.summarize(proc.stderr.splitlines(), (1, 2))
         self.assertEqual(summary['fitted_rects'], {'pc': {}, 'gs': {}, 'native': {'2558x1439+0,0': 1},
@@ -167,13 +168,13 @@ int main() {
                 "#include <cassert>\n#include <string>\n#include <stdexcept>\n"
                 "using W = std::wstring;\n")
         for signature in ("[[noreturn]] void fail(", "void require(", "uint64_t decimal(",
-                          "uint64_t validate_scene_audit("):
+                          "uint64_t validate_source_range("):
             code += scope(launcher, signature) + "\n"
         code += scope(path.read_text(), "struct SceneAudit {") + ";\n"
         code += """
 int main() {
-    assert(validate_scene_audit(L"400,403") == 403);
-    assert(validate_scene_audit(L"18446744073709551615,18446744073709551615") == UINT64_MAX);
+    assert(validate_source_range(L"400,403", "--scene-audit", 1) == 403);
+    assert(validate_source_range(L"18446744073709551615,18446744073709551615", "--scene-audit", 1) == UINT64_MAX);
     auto max_range = SceneAudit::parse("18446744073709551615,18446744073709551615");
     assert(max_range.take(UINT64_MAX) && !max_range.take(UINT64_MAX));
     auto a = SceneAudit::parse("400,403");
@@ -185,7 +186,7 @@ int main() {
                                "+1,2", "000000000000000000001,2"}) {
         assert(!SceneAudit::parse(s).first);
         bool rejected = false;
-        try { (void)validate_scene_audit(W(s.begin(), s.end())); }
+        try { (void)validate_source_range(W(s.begin(), s.end()), "--scene-audit", 1); }
         catch (const std::runtime_error &) { rejected = true; }
         assert(rejected);
     }

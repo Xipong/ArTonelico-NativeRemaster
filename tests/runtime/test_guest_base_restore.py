@@ -27,7 +27,8 @@ def test_guest_base_restore(tmp_path):
     exe = tmp_path / 'guest-base'
     subprocess.run([os.environ.get('CXX') or shutil.which('g++'), '-std=c++20', '-O0', '-g',
                     '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                    '-include', str(root / 'tests/ee_pending_gcc.hpp'), '-I'+str(runtime / 'include'), '-I'+str(tmp_path),
+                    '-include', str(root / 'tests/ee_pending_gcc.hpp'),
+                    '-I'+str(runtime / 'include'), '-I'+str(root / 'native'), '-I'+str(tmp_path),
                     str(root / 'tests/runtime/guest_base_restore.cpp'), str(runtime / 'src/dispatch.cpp'),
                     '-o', str(exe)], check=True, text=True, timeout=120)
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}

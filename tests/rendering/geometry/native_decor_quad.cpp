@@ -104,6 +104,8 @@ void draw(const State &s,const Vertex *v,int count) {
     check(!scene_witness::scene_unclipped_visible(setup,rec,0,nullptr),"explicit scissor ownership retained");
     triangles.push_back({{v[0],v[1],v[2]},box[0]<=box[2] && box[1]<=box[3],wide});
 }
+bool draw_native_qmap_kick(const State &, const Vertex *, int, const atlas_dma::Kick *,
+                           const atlas_dma::quad_kick::Endpoint &) { unexpected(); }
 bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { unexpected(); }
 bool pull_native_capture_page(std::uint8_t *, unsigned, unsigned) { unexpected(); }

@@ -1,20 +1,63 @@
-
-import sys
+"""Exercise the live PC scene descriptor validator with exact payload bounds."""
+import os
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
 
-import unittest,subprocess,tempfile,os
-from test_pc_scene_sprite_owner import scope
-ROOT=Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from cpp_source import scope
+
+ROOT = Path(__file__).resolve().parents[3]
+RUNTIME = ROOT / 'upstream/runtime'
+GPU = RUNTIME / 'runtime/src/gs/gpu'
+
+
 class Bounds(unittest.TestCase):
- def test_payload(self):
-  s=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp').read_text()
-  code='#include <span>\n#include <cstdint>\n#include <cassert>\n'+scope(s,'bool scene_replacement_payload(')
-  code+='''int main(){unsigned h[8]={3,5,7,0,0,5,7,1};
-  for(unsigned f=1;f<=4;++f)for(unsigned flag:{0u,256u}){h[7]=f|flag;unsigned n=f==4?35:f==1?8:16;assert(scene_replacement_payload(h,3+n));assert(!scene_replacement_payload(h,2+n));}
-  h[7]=4|512;assert(!scene_replacement_payload(h,1000));h[7]=5;assert(!scene_replacement_payload(h,1000));
-  h[7]=4;h[1]=0;assert(!scene_replacement_payload(h,1000));h[1]=8193;assert(!scene_replacement_payload(h,~0u));h[1]=5;h[5]=2;assert(!scene_replacement_payload(h,1000));h[5]=5;h[0]=~0u;assert(!scene_replacement_payload(h,1000));
-  assert(!scene_replacement_payload(std::span(h,7),1000));}'''
-  with tempfile.TemporaryDirectory() as d:
-   p=Path(d);(p/'t.cpp').write_text(code);subprocess.run(['g++','-std=c++20','-include','initializer_list','-fsanitize=address,undefined','-no-pie',str(p/'t.cpp'),'-o',str(p/'t')],check=True);subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
-if __name__=='__main__':unittest.main()
+    def test_payload(self):
+        source = scope((GPU / 'hwdraw.cpp').read_text(), 'bool scene_replacement_payload(')
+        code = '#include "hwdraw.hpp"\n#include <cassert>\nusing namespace ps2::gs::gpu::hw;\n' + source
+        code += r'''
+int main() {
+    unsigned h[8] = {3,5,7,0,0,5,7,1};
+    for (unsigned format = 1; format <= 5; ++format) for (unsigned flag : {0u, 256u}) {
+        h[7] = format | flag;
+        const unsigned words = format >= 4 ? 35 : format == 1 ? 8 : 16;
+        assert(scene_replacement_payload(h, 3 + words));
+        assert(!scene_replacement_payload(h, 2 + words));
+    }
+    h[7] = 4 | 512;  // Owned RGBA is not a DDS with arbitrary dimensions.
+    assert(!scene_replacement_payload(h, 1000));
+    h[7] = 6;
+    assert(!scene_replacement_payload(h, 1000));
+    h[7] = 4;
+    h[1] = 0;
+    assert(!scene_replacement_payload(h, 1000));
+    h[1] = 8193;
+    assert(!scene_replacement_payload(h, ~0u));
+    h[1] = 5;
+    h[5] = 2;
+    assert(!scene_replacement_payload(h, 1000));
+    h[5] = 5;
+    h[0] = ~0u;
+    assert(!scene_replacement_payload(h, 1000));
+    assert(!scene_replacement_payload(std::span(h, 7), 1000));
+}
+'''
+        includes = (GPU, RUNTIME / 'runtime/include', RUNTIME / 'engine/include',
+                    ROOT / 'native', ROOT / 'tests/vendor/wgpu-native/include')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            cpp, binary = path / 'scene-bc.cpp', path / 'scene-bc'
+            cpp.write_text(code)
+            subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
+                            *['-I' + str(include) for include in includes],
+                            str(cpp), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+
+
+if __name__ == '__main__':
+    unittest.main()

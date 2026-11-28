@@ -93,7 +93,8 @@ def test_emitted_switch_consumer(toolchain, tmp_path):
         subprocess.run([translator, elf, '--out', generated, *options], check=True, timeout=60)
         exe = tmp_path / f'consumer-{name}'
         subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                        '-I', RUNTIME/'runtime/include', ROOT/'tests/runtime/recompiler_indexed_jump_table.cpp',
+                        '-I', RUNTIME/'runtime/include', '-I', ROOT/'native',
+                        ROOT/'tests/runtime/recompiler_indexed_jump_table.cpp',
                         RUNTIME/'runtime/src/dispatch.cpp', *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
         subprocess.run([exe, name], check=True, timeout=10)
 

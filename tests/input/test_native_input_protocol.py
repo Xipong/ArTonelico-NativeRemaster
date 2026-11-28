@@ -11,6 +11,8 @@ import sys
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[2]
 HOST=ROOT/'upstream/runtime/host'
+EE_CONSUMER=Path('tests/runtime/test_ee_hotload.py')
+WIN32_CONSUMER=Path('tests/run_desktop_input.py')
 sys.path.insert(0,str(ROOT/'tools'))
 import package_port
 
@@ -86,9 +88,9 @@ def test_source_package_collector_preserves_new_host_dependency(tmp_path):
 
 
 
-def load_consumer(name):
+def load_consumer(path):
     import importlib.util
-    spec=importlib.util.spec_from_file_location('receipt_'+name,ROOT/'tests'/(name+'.py'))
+    spec=importlib.util.spec_from_file_location('receipt_'+path.stem,ROOT/path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 
 
@@ -96,8 +98,9 @@ def stage_consumer_sources(tmp_path,current):
     project=tmp_path/'project';runtime=project/'upstream/runtime'
     for name in ('host/window.cpp','host/keymap.cpp','host/keymap.hpp','host/desktop_input.hpp','host/native_snapshot.hpp','host/at1_host_input.hpp','host/at1_cursor.hpp','runtime/src/hw.cpp','runtime/src/kernel.cpp','runtime/src/system.cpp','runtime/src/dispatch.cpp','runtime/src/os.cpp','runtime/src/quick_keys.inc','runtime/include/example.hpp'):
         p=runtime/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('// isolated receipt input\n')
-    for name in ('ee_hotload.cpp','ee_hotload_stubs.cpp','ee_pending_gcc.hpp','test_ee_hotload.py','run_desktop_input.py','desktop_input_win32.cpp'):
-        p=project/'tests'/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('// isolated receipt input\n')
+    for path in (EE_CONSUMER,WIN32_CONSUMER,'tests/ee_hotload.cpp','tests/ee_hotload_stubs.cpp',
+                 'tests/ee_pending_gcc.hpp','tests/desktop_input_win32.cpp'):
+        p=project/path;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('// isolated receipt input\n')
     (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// input prompt fixture\n')
     (runtime/'host/desktop_pointer.hpp').write_bytes((HOST/'desktop_pointer.hpp').read_bytes() if current else b'// historical self-contained transport\n')
     if current:
@@ -110,11 +113,11 @@ def test_actual_ee_receipt_source_inventory(tmp_path):
     from types import SimpleNamespace
     # Execute the original consumer, with only its compiler/executable boundary
     # replaced. This proves metadata flow, not EE gameplay or compilation.
-    consumer=load_consumer('test_ee_hotload')
+    consumer=load_consumer(EE_CONSUMER)
     for current in (False,True):
         base=tmp_path/str(current);project,runtime=stage_consumer_sources(base,current)
         out=base/'out';out.mkdir()
-        with patch.object(consumer,'__file__',str(project/'tests/runtime/test_ee_hotload.py')), patch.dict(os.environ,{'AT1_RUNTIME':str(runtime),'CXX':'fake-cxx'},clear=True), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='hot-load cache: 0 failed',stderr='')) as run:
+        with patch.object(consumer,'__file__',str(project/EE_CONSUMER)), patch.dict(os.environ,{'AT1_RUNTIME':str(runtime),'CXX':'fake-cxx'},clear=True), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='hot-load cache: 0 failed',stderr='')) as run:
             consumer.test_ee_hotload(out)
             receipt=json.loads((out/'ee-hotload.json').read_text())
             key=str(runtime/'host/native_input_protocol.hpp')
@@ -130,13 +133,13 @@ def test_actual_ee_receipt_source_inventory(tmp_path):
 
 def test_actual_win32_receipt_source_inventory(tmp_path):
     from types import SimpleNamespace
-    consumer=load_consumer('run_desktop_input')
+    consumer=load_consumer(WIN32_CONSUMER)
     for current in (False,True):
         base=tmp_path/str(current);project,runtime=stage_consumer_sources(base,current)
         sdk=base/'sdk';sdl=sdk/'ps2-native-deps/windows-x64/sdl2/bin';sdl.mkdir(parents=True);(sdl/'SDL2.dll').write_bytes(b'fixture-not-executable')
         out=base/'out';out.mkdir();(out/'desktop-input.exe').write_bytes(b'fixture-not-executable')
         environment={'AGENT_OUT_DIR':str(out),'AGENT_RUN_DIR':str(out)}
-        with patch.object(consumer,'__file__',str(project/'tests/run_desktop_input.py')), patch.dict(os.environ,environment,clear=True), patch.object(sys,'argv',['run_desktop_input.py','--runtime',str(runtime),'--sdk-root',str(sdk)]), patch.object(consumer,'winpath',side_effect=lambda p:str(p)), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run:
+        with patch.object(consumer,'__file__',str(project/WIN32_CONSUMER)), patch.dict(os.environ,environment,clear=True), patch.object(sys,'argv',[WIN32_CONSUMER.name,'--runtime',str(runtime),'--sdk-root',str(sdk)]), patch.object(consumer,'winpath',side_effect=lambda p:str(p)), patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run:
             assert consumer.main()==0
             receipt=json.loads((out/'desktop-input-receipt.json').read_text())
             key=str(runtime/'host/native_input_protocol.hpp')

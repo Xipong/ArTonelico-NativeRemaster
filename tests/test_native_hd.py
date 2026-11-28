@@ -43,7 +43,7 @@ class NativeHD(unittest.TestCase):
                      '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             cls.flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-        cls.includes = ['-I'+str(p) for p in (cls.out, G, R/'runtime/src', R/'runtime/include', P/'native', P/'src', P/'tests', WGPU/'include')]
+        cls.includes = ['-I'+str(p) for p in (cls.out, G, R/'runtime/src', R/'runtime/include', R/'engine/include', P/'native', P/'src', P/'tests', WGPU/'include')]
         cls.binary = cls.compile(P/'tests/native_hd_cpu.cpp', 'native-hd')
 
     @classmethod

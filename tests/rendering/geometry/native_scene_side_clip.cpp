@@ -89,6 +89,8 @@ void draw(const State &s, const Vertex *vertices, int count) {
           "native GS material and original triangle fan");
     triangles.push_back({vertices[0],vertices[1],vertices[2]});
 }
+bool draw_native_qmap_kick(const State &, const Vertex *, int, const atlas_dma::Kick *,
+                           const atlas_dma::quad_kick::Endpoint &) { unexpected(); }
 bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }
 void consume_title_sprite(const State &, const Vertex *) { unexpected(); }
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { unexpected(); }

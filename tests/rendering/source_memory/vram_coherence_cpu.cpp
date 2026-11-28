@@ -12,7 +12,9 @@
 constexpr std::uint32_t kMemorySize = 4u << 20, kClutSlots = 2048;
 std::uint8_t g_memory[kMemorySize];
 std::vector<std::uint32_t> g_swizzle;
-bool g_dec_on = true;
+// The producer's source-identity gate is always on in PLAYER; allow the
+// original disabled-identity control when exercising the extracted predicate.
+bool g_source_identity = true;
 // Fake only the external owners; keep the production certificate and its checks.
 struct PaletteOwner {
     bool on = false;
@@ -110,7 +112,9 @@ void clut_oracle() {
         for (unsigned i = 0; i < g_current_clut.count; ++i) {
             const auto page = g_current_clut.pages[i];
             remember_current_clut(r.data(), false);
+            const auto previous_stamp = g_id.touched[page];
             stamp_pages({std::uint64_t(page) * 8192 + kMemorySize, std::uint64_t(page) * 8192 + kMemorySize + 1}, true);
+            require(g_id.touched[page] > previous_stamp, "changed page not stamped");
             require(!current_clut_reusable(r.data()), "wrapped draw/copy invalidation ignored");
             remember_current_clut(r.data(), false);
             g_batch = {}; g_batch.prims.push_back(1); g_batch.fbp = page * 32;
@@ -129,7 +133,7 @@ void clut_oracle() {
             require(current_clut_reusable(r.data()), "unrelated page needlessly invalidated palette"); unrelated = true;
         }
         g_hd.on = true; require(!current_clut_reusable(r.data()), "unsupported VRAM owner accepted"); g_hd.on = false;
-        g_dec_on = false; require(!current_clut_reusable(r.data()), "disabled cache accepted certificate"); g_dec_on = true;
+        g_source_identity = false; require(!current_clut_reusable(r.data()), "disabled source identities accepted certificate"); g_source_identity = true;
         everything_fresh(); require(!current_clut_reusable(r.data()), "savestate invalidation ignored");
         ++clut_cases;
     }

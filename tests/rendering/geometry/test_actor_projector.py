@@ -29,6 +29,7 @@ def test_native_actor_projector_matches_retail_aot(tmp_path, monkeypatch):
     executable = tmp_path / ('actor-projector.exe' if sys.platform == 'win32' else 'actor-projector')
     command = [*shlex.split(os.environ.get('AT1_VISIBILITY_CXX') or os.environ.get('CXX', 'clang++')),
                '-std=c++20', '-O2', '-ffp-contract=off',
+               '-I' + str(ROOT / 'native'),
                '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                '-I' + str(tmp_path), str(ROOT / 'tests/rendering/geometry/actor_projector_cpu.cpp'),
                '-o', str(executable)]

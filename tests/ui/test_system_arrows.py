@@ -5,7 +5,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import os
-import re
 import shlex
 import subprocess
 import tempfile
@@ -25,11 +24,8 @@ class OriginalSystemArrows(unittest.TestCase):
         sources={f'unit_{x}.cpp':(Path(generated)/f'unit_{x}.cpp').read_text() for x in ('0001','0004','0005','0006','0007','0008','000C','0073','00B5')}
         ui.validate_page_aot(profile,sources)
         header=ui.system_page_prefix(page)
-        helper=(ROOT/'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
-        header+='\nnamespace ps2 {\n'+re.search(r'^inline void set32\([^\n]+\n',helper,re.M).group()+'}\n'
-        header+='namespace ps2 {\n'+re.search(r'inline void fpu_compare\(.*?\n}',helper,re.S).group()+'\n}\n'
-        header+='namespace gen { using namespace ps2; constexpr unsigned kMaxDepth=192;\n'
-        header+='void fixture_external(Cpu&,unsigned,unsigned,unsigned); void dispatch(Cpu&,unsigned,unsigned);\n'
+        header+='\n#include "ps2/generated.hpp"\nnamespace gen { using namespace ps2;\n'
+        header+='void fixture_external(Cpu&,unsigned,unsigned,unsigned);\n'
         for u in ('0001','0003','0004','0005','0007','000E','0073'):
             header+=f'void unit_{u}(Cpu&,std::uint32_t,std::uint32_t);\n'
         for u in ('0001','0003','0007','000E'):

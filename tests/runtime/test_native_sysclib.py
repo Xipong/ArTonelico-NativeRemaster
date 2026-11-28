@@ -12,7 +12,8 @@ def test_native_sysclib_handlers(tmp_path):
     output = tmp_path / 'native-sysclib'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-               '-I' + str(runtime / 'runtime/include'), '-I' + str(runtime / 'runtime/src'),
+               '-I' + str(runtime / 'runtime/include'), '-I' + str(root / 'native'),
+               '-I' + str(runtime / 'runtime/src'),
                str(root / 'tests/runtime/native_sysclib_cpu.cpp'), '-o', str(output)]
     if os.environ.get('AT1_SYSCLIB_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']

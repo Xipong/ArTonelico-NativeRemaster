@@ -1563,8 +1563,7 @@ WGPUFuture wgpuBufferMapAsync(WGPUBuffer b, WGPUMapMode, std::size_t offset, std
     const bool download = b == ps2::gs::gpu::g_readback || b == ps2::gs::gpu::g_pending.buffer;
     if (download) {
         if (const auto state = ps2::gs::gpu::post::g_state) {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            fake::check(!state->busy, "download map preceded post::drain");
+            fake::check(!state->busy.load(std::memory_order_acquire), "download map preceded post::drain");
         }
     }
     b->map = WGPUBufferImpl::pending; ++fake::maps;

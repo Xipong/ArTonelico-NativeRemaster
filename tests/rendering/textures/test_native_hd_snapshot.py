@@ -18,7 +18,7 @@ def test_original_and_selected_texture_snapshots(tmp_path):
     if os.environ.get('AT1_HD_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
     includes = ['-I' + str(p) for p in (tmp_path, gpu, runtime / 'runtime/src',
-                runtime / 'runtime/include', ROOT / 'native', ROOT / 'src',
+                runtime / 'runtime/include', runtime / 'engine/include', ROOT / 'native',
                 ROOT / 'tests', wgpu / 'include')]
     result = subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *flags, *includes,
                              str(ROOT / 'tests/rendering/textures/native_hd_snapshot_cpu.cpp'),

@@ -119,7 +119,7 @@ def test_retail_scene_polygon_side_clip(tmp_path):
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     *['-I'+str(p) for p in (tmp_path, RT/'include', RT/'src', ROOT/'native')],
                     str(ROOT/'tests/rendering/geometry/native_scene_side_clip.cpp'), str(RT/'src/gs/gs.cpp'),
-                    str(RT/'src/gs/gif.cpp'), str(RT/'src/at1_widescreen.cpp'),
+                    str(RT/'src/gs/gif.cpp'), str(ROOT/'native/at1_widescreen.cpp'),
                     str(RT/'src/dispatch.cpp'), str(RT/'src/os.cpp'), '-o', str(binary)],
                    check=True, timeout=120)
     run = subprocess.run([str(binary), str(elf)], capture_output=True, text=True, timeout=30,

@@ -18,9 +18,9 @@ def test_real_submit_descriptor_policy_does_not_mutate_guest_setup():
     assert 'sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)' in source
     assert 'art_sampling_flags' not in source
     assert 'art_profiles' not in source
-    gpu=ROOT/'upstream/runtime/runtime/src/gs/gpu'
-    assert 'let fmt = data[h + 7u] & 255u;' in (gpu/'gs.wgsl').read_text()
-    assert '(data[h + 7u] & 256u) != 0u' in (gpu/'gs.wgsl').read_text()
-    hw=(gpu/'hwdraw.wgsl').read_text()
+    # The PC scene shader is the only replacement sampler. HDQuality exercises
+    # descriptor decoding and nearest/bilinear taps against the Pillow oracle.
+    hw=(GPU/'hwdraw.wgsl').read_text()
     sampler=hw.split('fn pc_hd_sample(',1)[1].split('fn ',1)[0]
     assert '(scene_arena[setups[b + 42u] + 7u] & 256u) != 0u' in sampler
+    assert 'material && (scene_arena[image + 7u] & 256u) == 0u' in hw

@@ -18,11 +18,13 @@ def test_ee_pending(tmp_path):
     seam = project / 'tests/ee_pending_gcc.hpp'
     bound = sources + [seam, Path(__file__)] + list((runtime / 'runtime/include').rglob('*.hpp'))
     bound += list((runtime / 'runtime/src').rglob('*.hpp')) + [runtime / 'runtime/src/quick_keys.inc']
+    bound += sorted((project / 'native').glob('*.hpp'))
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}
     exe = tmp_path / 'ee-pending'
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
     command = [*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
-               '-include', str(seam), '-I' + str(runtime / 'runtime/include'), '-I' + str(runtime / 'runtime/src'),
+               '-include', str(seam), '-I' + str(runtime / 'runtime/include'),
+               '-I' + str(project / 'native'), '-I' + str(runtime / 'runtime/src'),
                *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)]
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     subprocess.run(command, check=True, capture_output=True, text=True, timeout=180, env=env)

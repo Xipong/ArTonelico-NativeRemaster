@@ -287,7 +287,7 @@ def test_actual_text_fastboot_widescreen_composition_preserves_all_prior_bytes(t
             restored = after.removeprefix(wide.INCLUDE.encode())
             assert restored != after, name
             for _, step in wide.Q38_STEPS[name]:
-                call = f'    {wide.SESSION}.observe_q38(c, ps2::at1_widescreen::Patch::Q38Step::{step});\n'.encode()
+                call = wide.q38_step_call(step).encode()
                 assert restored.count(call) == 1, (name, step)
                 restored = restored.replace(call, b'', 1)
             assert restored == before, name

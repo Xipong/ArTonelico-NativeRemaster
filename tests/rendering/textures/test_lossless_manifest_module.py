@@ -1,14 +1,14 @@
 """Manifest admission stays transactional while separated from PCM ownership."""
 from pathlib import Path
-import ast,shutil,subprocess,tempfile,unittest
+import runpy,shutil,subprocess,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[3]
 class ManifestModule(unittest.TestCase):
  def test_standalone_dependency_closure(self):
   name='runtime/src/iop/native_lossless_manifest.inc'
-  for tool in ('build_windows.py','package_port.py'):
-   tree=ast.parse((ROOT/'tools'/tool).read_text())
-   declaration=next(n for n in tree.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id=='ADX_SOURCES')
-   self.assertEqual(ast.literal_eval(declaration.value).count(name),1)
+  builder, exporter = (runpy.run_path(str(ROOT/'tools'/tool))['ADX_SOURCES']
+                       for tool in ('build_windows.py','package_port.py'))
+  self.assertEqual(builder, exporter)
+  self.assertEqual(builder.count(name),1)
   runtime=ROOT/'upstream/runtime/runtime/src/iop'
   with tempfile.TemporaryDirectory() as td:
    td=Path(td);(td/'vendor').mkdir()

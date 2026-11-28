@@ -29,7 +29,8 @@ def pipeline(tmp_path_factory):
     subprocess.run([
         *shlex.split(os.environ.get("CXX", "clang++")), *flags,
         "-I" + str(gpu), "-I" + str(RUNTIME / "runtime/src"),
-        "-I" + str(RUNTIME / "runtime/include"), "-I" + str(WGPU / "include"),
+        "-I" + str(RUNTIME / "runtime/include"), "-I" + str(RUNTIME / "engine/include"),
+        "-I" + str(PROJECT / "native"), "-I" + str(WGPU / "include"),
         str(PROJECT / "tests/rendering/source_memory/gpu_pipeline_upload_coverage_cpu.cpp"),
         str(gpu / "at1_hd_textures.cpp"), "-o", str(binary)
     ], check=True, timeout=180)

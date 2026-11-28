@@ -26,6 +26,9 @@ def build_exe(tmp):
     transport = transport.replace(dummy_read, '')
     band = 'bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>)'
     transport = transport.replace(band+' { std::abort(); }', band+';')
+    # GIF-only fixtures stub Qmap; here gpu.cpp supplies the same symbol.
+    qmap = scope(transport, 'bool draw_native_qmap_kick(')
+    transport = transport.replace(qmap, qmap.split('{', 1)[0].rstrip() + ';', 1)
     gs = (RT/'src/gs/gs.cpp').read_text()
     begin = gs.index('std::uint32_t g_off32[')
     tables = gs[begin:gs.index('void raise(std::uint32_t bit)', begin)]
@@ -41,7 +44,7 @@ def build_exe(tmp):
                     '-no-pie', '-pthread', '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-Wl,--gc-sections',
                     *['-I'+str(p) for p in (tmp, HERE, ROOT/'native', RT/'include', RT/'src', RT/'src/gs',
-                                            sdk/'include')],
+                                            RT.parent/'engine/include', sdk/'include')],
                     *map(str, [tmp/'transport.cpp', tmp/'renderer.cpp', gpu/'at1_hd_textures.cpp']),
                     '-o', str(exe)], check=True, timeout=180)
     return exe

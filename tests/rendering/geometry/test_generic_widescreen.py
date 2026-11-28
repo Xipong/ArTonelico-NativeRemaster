@@ -36,14 +36,15 @@ def main():
     tail=init.split('set32(c.r[14], 0u + 1u);',1)[1]
     assert 'set32(c.r[14],' not in tail and 'c.r[14].d[0] =' not in tail
     out,hooks=wide.composition_transform(files,True)
-    # The original 20 PCs plus the newer battle HUD, visibility, encounter
-    # and portrait seams. An added hook cannot mask a missing original hook.
+    # Pin the full composition roster independently of the transform, including
+    # the native model collection spans. Additions cannot mask a missing hook.
     assert hooks.keys() == set(
         '0010F784 0010F7BC 001149AC 00114A00 00114E98 00114F14 00115C58 00115C8C '
         '0011A110 00131E28 00131ED8 0011A1B0 00120C90 00120C98 001329B4 001329C8 '
         '0014D554 00114490 001146EC 0011471C '
-        '00120590 001205C0 001209C8 001209D0 0014FCEC 00150118 00150194 001502B0 '
-        '00150304 001503B8 00150438 001504F4 00114914 0011660C 00118B58 001CAD50 001CADB4 001CAE58'.split())
+        '00120590 001205C0 001209C8 001209D0 '
+        '00114914 0011660C 00118B58 001CAD50 001CADB4 001CAE58 '
+        '0014F4BC 0014FE1C 00150000 001500B8 001505E8'.split())
     # Observer hashes authenticate only known wrappers; never strip actual stores.
     observed=ui.instrument_native_list(out['unit_0005.cpp'].decode())
     assert observed.count('.party_panel_xyz(')==out['unit_0005.cpp'].decode().count('.party_panel_xyz(')

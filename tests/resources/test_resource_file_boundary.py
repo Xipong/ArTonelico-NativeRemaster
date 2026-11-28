@@ -54,7 +54,7 @@ def test_isolated_transport_and_independent_admission(tmp_path):
         rows.append((label,False,False))
     include=tmp_path/'include';include.mkdir()
     for name in ('at1_resource_file.hpp','at1_resource_file.cpp','at1_resource_package.hpp','at1_resource_package.cpp',
-                 'at1_resource_manifest.hpp','at1_resource_identity.hpp','at1_resource_provider.hpp'):
+                 'at1_resource_manifest.hpp','at1_resource_identity.hpp','at1_resource_provider.hpp','at1_sha256.hpp'):
         shutil.copyfile(ROOT/'native'/name,include/name)
     strings=','.join(json.dumps(receipt[k]) for k in ('elf_sha256','blob_sha256','pack_sha256'))
     ints=','.join(str(receipt[k])+'u' for k in ('blob_bytes','asset_count','root_ordinal','root_sector','root_size','inner_elf_offset'))

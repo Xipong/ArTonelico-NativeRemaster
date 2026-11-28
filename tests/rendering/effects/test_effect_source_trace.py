@@ -63,7 +63,8 @@ def test_effect_source_trace(tmp_path):
     binary = tmp_path/'effect_source_trace_cpu'
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX',os.environ.get('CXX','clang++')), '-std=c++20', '-O1', '-ffp-contract=off',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(RUNTIME), '-I'+str(tmp_path),
-                    '-I'+str(ENGINE/'include'), str(ROOT/'tests/rendering/effects/effect_source_trace_cpu.cpp'),
+                    '-I'+str(ROOT/'native'), '-I'+str(ENGINE/'include'),
+                    str(ROOT/'tests/rendering/effects/effect_source_trace_cpu.cpp'),
                     str(ENGINE/'effect_wave.cpp'), '-o', str(binary)], check=True)
     def run(value):
         result = subprocess.run([str(binary),str(elf)], text=True, capture_output=True, timeout=20,

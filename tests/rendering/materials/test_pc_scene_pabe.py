@@ -56,7 +56,8 @@ class Pabe(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    binary=Path(d)/'pipeline-trace'
    subprocess.run(['g++','-std=c++20','-O1','-Wno-subobject-linkage','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-                   '-pthread','-I'+str(runtime/'include'),'-I'+str(runtime.parent/'engine/include'),
+                   '-pthread','-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),'-I'+str(runtime/'src'),
+                   '-I'+str(runtime.parent/'engine/include'),
                    '-I'+str(ROOT/'tests/vendor/wgpu-native/include'),
                    str(ROOT/'tests/rendering/materials/pc_scene_pipeline_trace_cpu.cpp'),'-o',str(binary)],check=True)
    env={k:v for k,v in os.environ.items() if not k.startswith('PS2_')}

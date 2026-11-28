@@ -4,7 +4,7 @@ ROOT=Path(__file__).resolve().parents[3]
 def test_native_bulk(tmp_path):
     parts=[]
     for filename in ['at1_native_memory.cpp','at1_native_lzr.cpp']:
-        source=(ROOT/'upstream/runtime/runtime/src'/filename).read_text()
+        source=(ROOT/'native'/filename).read_text()
         source='\n'.join(l for l in source.splitlines() if not l.startswith('#include "'))
         # Existing world registry call is observed only in this isolated fixture.
         # This is not a production replacement of world-registry tracking.

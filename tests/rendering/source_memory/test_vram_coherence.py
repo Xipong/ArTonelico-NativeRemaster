@@ -41,7 +41,7 @@ def source_slice():
     chunks += [scope(gpu, 'struct CurrentClut {') + ' g_current_clut;']
     chunks += [scope(gpu, sig) for sig in (
         'bool clut_source_trackable(', 'bool clut_pages_unchanged(', 'bool current_clut_source_unchanged(',
-        'bool current_clut_reusable(', 'void remember_current_clut(', 'std::uint64_t palette_id(',
+        'bool current_clut_reusable(', 'void remember_current_clut(',
     )]
     return '\n\n'.join(chunks)
 

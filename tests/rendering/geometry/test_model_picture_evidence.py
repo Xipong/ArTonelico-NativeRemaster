@@ -14,12 +14,14 @@ def test_model_picture_evidence(tmp_path):
     cpp = r'''
 #include "model_picture_evidence.hpp"
 #include "at1_camera_projection.hpp"
+#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/native_pointer.hpp"
 #include <cassert>
 #include <cstring>
 
 namespace hw=ps2::gs::gpu::hw;
 namespace author=at1::effect_author;
+namespace motion_ingress=ps2::motion_ingress;
 using ps2::at1_native_model_ingress::PoseWitness;
 using at1::scene_transport::Stamp;
 

@@ -36,15 +36,25 @@ class HDQuality(unittest.TestCase):
         cls.out = Path(os.environ['AGENT_OUT_DIR'])
         # Reuse the established literal lowering contract; this is arithmetic
         # evidence, not Naga/backend validation.
-        wgsl = (GPU/'hwdraw.wgsl').read_text().split('// BEGIN HD SAMPLING\n', 1)[1].split('// END HD SAMPLING\n', 1)[0]
-        text = re.sub(r'//[^\n]*', '', wgsl)
-        text = re.sub(r'override HAS_HD: bool = false;', '', text)
-        text = text.replace('vec3<u32>', 'U3')
+        wgsl = re.sub(r'//[^\n]*', '', (GPU/'hwdraw.wgsl').read_text())
+        # Lower only the live base sampler and its dependencies. The separate
+        # derivative/material footprint path is not part of this CPU oracle.
+        def definition(start):
+            match = re.search(rf'^{start}.*?^\}}', wgsl, re.M | re.S)
+            if match is None:
+                raise RuntimeError(f'No shader definition for {start}')
+            return match[0]
+
+        names = ('unpack', 'pc_hd_wrap', 'pc_hd_rgb565', 'pc_hd_decode',
+                 'pc_hd_tap', 'pc_hd_texture', 'pc_hd_linear', 'pc_round_sample', 'pc_hd_sample')
+        text = '\n'.join([definition(r'struct SceneTexture \{') + ';',
+                          *(definition(rf'fn {name}\(') for name in names)])
+        text = re.sub(r'(?m)^(\s+)(\w+): ([\w<>]+),$', r'\1\3 \2;', text.replace('vec3<u32>', 'U3'))
         def function(m):
-            params = re.sub(r'(\w+): (\w+)', r'\2 \1', m[2])
+            params = re.sub(r'(\w+): ([\w<>]+)', r'\2 \1', m[2])
             return m[3]+' '+m[1]+'('+params+') {'
-        text = re.sub(r'fn (\w+)\(([^)]*)\) -> (\w+) \{', function, text)
-        text = re.sub(r'\b(?:let|var) (\w+) =', r'auto \1 =', text)
+        text = re.sub(r'fn (\w+)\(([^)]*)\) -> ([\w<>]+) \{', function, text)
+        text = re.sub(r'\b(?:let|var) (\w+)\s*=', r'auto \1 =', text)
         text = re.sub(r'case (\d+u) \{', r'case \1: {', text)
         text = text.replace('default {', 'default: {').replace('switch m {', 'switch (m) {')
         (cls.out/'native_hd_sampling_cpu.hpp').write_text(text)
@@ -53,10 +63,12 @@ class HDQuality(unittest.TestCase):
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
         command = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
-                   *['-I'+str(p) for p in (cls.out, GPU, P/'native', P/'src', P/'tests')],
+                   *['-I'+str(p) for p in (cls.out, GPU, P/'native')],
                    str(P/'tests/rendering/textures/hd_quality_native.cpp'), str(GPU/'at1_hd_textures.cpp'),
                    '-o', str(cls.binary)]
-        subprocess.run(command, check=True, capture_output=True, text=True, timeout=180)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
 
     def decode(self, path):
         proc = subprocess.run([str(self.binary), str(path), str(self.out/'cpu.rgba'),
@@ -71,19 +83,23 @@ class HDQuality(unittest.TestCase):
             reference = image.convert('RGBA').tobytes()
         (cpu, shader), samples = self.decode(path)
         self.assertEqual(cpu, shader, 'CPU and production WGSL arithmetic differ')
-        expected_sampling = 9*8*4*2 if width%4 == 0 and height%4 == 0 else 0
+        expected_sampling = 9*8*4*2*2 if width%4 == 0 and height%4 == 0 else 0
         self.assertEqual(len(samples), expected_sampling, 'fractional/filter reference cases were not executed')
         rgba = np.frombuffer(reference, np.uint8).reshape(height, width, 4)
-        for mx, my, linear, u, v, result in samples:
-            mx, my, linear, result = map(int, (mx, my, linear, result))
+        # The guest texture exponent controls addressing; the replacement can
+        # end before that power-of-two domain, so bound each tap to its image.
+        domain_w = 1 << (width-1).bit_length()
+        domain_h = 1 << (height-1).bit_length()
+        for mx, my, linear, painted, u, v, result in samples:
+            mx, my, linear, painted, result = map(int, (mx, my, linear, painted, result))
             # Independent reference operates on Pillow's fully decoded image,
             # not BC blocks or production hd_wrap/hd_tap/CPU decoder helpers.
             def tap(x, y):
-                x = min(max(x, 0), width-1) if mx else x % width
-                y = min(max(y, 0), height-1) if my else y % height
-                return rgba[y, x].astype(np.float64)
+                x = max(x, 0) if mx else x % domain_w
+                y = max(y, 0) if my else y % domain_h
+                return rgba[min(y, height-1), min(x, width-1)].astype(np.float64)
             x, y = float(u)*4, float(v)*4
-            if linear:
+            if linear and not painted:
                 x -= 0.5; y -= 0.5
                 ix, iy = int(np.floor(x)), int(np.floor(y))
                 fx, fy = x-ix, y-iy
@@ -92,7 +108,7 @@ class HDQuality(unittest.TestCase):
                 expected = np.floor(top*(1-fy) + bottom*fy + 0.5).astype(np.uint8).tobytes()
             else:
                 expected = tap(int(np.floor(x)), int(np.floor(y))).astype(np.uint8).tobytes()
-            self.assertEqual(result.to_bytes(4, 'little'), expected, (mx, my, linear, u, v))
+            self.assertEqual(result.to_bytes(4, 'little'), expected, (mx, my, linear, painted, u, v))
         a = np.frombuffer(cpu, np.uint8).astype(np.int16).reshape(-1, 4)
         b = np.frombuffer(reference, np.uint8).astype(np.int16).reshape(-1, 4)
         error = np.abs(a-b)
@@ -128,6 +144,21 @@ class HDQuality(unittest.TestCase):
                 source = bytearray(dds(4, 4, fourcc, block))
                 struct.pack_into('<I', source, 80, 5)  # FOURCC | ALPHAPIXELS
                 path = self.out/'alpha-hint.dds'; path.write_bytes(source)
+                self.compare(path, source)
+
+    def test_lossless_rgba_and_bgra_use_the_same_sampling_policy(self):
+        width, height = 12, 4
+        for bgra in (False, True):
+            with self.subTest(bgra=bgra):
+                channels = [(13*x, 23*y, 97, 9*x+6*y) for y in range(height) for x in range(width)]
+                payload = b''.join(bytes((b, g, r, a) if bgra else (r, g, b, a)) for r, g, b, a in channels)
+                header = bytearray(dds(width, height, b'\0'*4, payload)[:128])
+                struct.pack_into('<I', header, 8, 0x100f)  # pitch, not compressed linear size
+                struct.pack_into('<I', header, 20, width*4)
+                red, blue = (0xff0000, 0xff) if bgra else (0xff, 0xff0000)
+                struct.pack_into('<7I', header, 80, 0x41, 0, 32, red, 0xff00, blue, 0xff000000)
+                source = bytes(header) + payload
+                path = self.out/'lossless.dds'; path.write_bytes(source)
                 self.compare(path, source)
 
     def test_dx10_straight_unorm_uses_existing_bc_formats(self):

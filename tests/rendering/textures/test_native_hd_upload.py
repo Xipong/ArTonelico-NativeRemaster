@@ -19,7 +19,8 @@ def compile_fixture(output, source=None, sanitize=True):
     if sanitize:
         flags += ['-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
     includes = ['-I' + str(path) for path in (output.parent, gpu, runtime / 'runtime/src',
-                runtime / 'runtime/include', ROOT / 'native', ROOT / 'src', ROOT / 'tests', vendor / 'include')]
+                runtime / 'runtime/include', runtime / 'engine/include', ROOT / 'native', ROOT / 'tests',
+                vendor / 'include')]
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *flags, *includes,
                     str(ROOT / 'tests/rendering/textures/native_hd_upload_cpu.cpp'), str(source or gpu / 'at1_hd_textures.cpp'),
                     '-o', str(output)], check=True, timeout=180)

@@ -292,6 +292,7 @@ def test_qmap_field_native_visibility_and_guards(tmp_path):
     exe = tmp_path / 'capture'
     subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    '-I' + str(ROOT / 'native'),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/include'), str(source), '-o', str(exe)],
                    check=True, timeout=90)
     subprocess.run([str(exe)], check=True, timeout=30,

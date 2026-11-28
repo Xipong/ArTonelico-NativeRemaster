@@ -50,25 +50,28 @@ int main(int argc,char **argv) { try {
     if(fallback) { std::puts("HD_QUALITY_ORIGINAL_FALLBACK PASS");return 0; }
     const auto &im=*replacement;
     bind(im,im.width,im.height);
-    Setup s;s.tw=std::bit_width(im.width-1);s.th=std::bit_width(im.height-1);
+    setups[15]=std::bit_width(im.width-1)|(std::bit_width(im.height-1)<<8);
+    const auto texture=pc_hd_texture(0);
     std::ofstream cpu(argv[2],std::ios::binary),shader(argv[3],std::ios::binary);
     for(u32 y=0;y<im.height;++y) for(u32 x=0;x<im.width;++x) {
-        const auto a=at1::hd::decode_texel(im,x,y),b=hd_tap(s,i32(x),i32(y));
+        const auto a=at1::hd::decode_texel(im,x,y),b=pack(pc_hd_tap(texture,{i32(x),i32(y)}));
         cpu.write(reinterpret_cast<const char*>(&a),4);
         shader.write(reinterpret_cast<const char*>(&b),4);
     }
     if(!cpu || !shader) throw std::runtime_error("cannot write owned outputs");
     if(im.width%4==0 && im.height%4==0) {
         const auto sw=im.width/4,sh=im.height/4;
-        bind(im,sw,sh);s.tw=std::bit_width(sw-1);s.th=std::bit_width(sh-1);
+        bind(im,sw,sh);setups[15]=std::bit_width(sw-1)|(std::bit_width(sh-1)<<8);
         const float us[]={-0.125f,0.f,0.0625f,0.125f,0.1875f,0.25f,float(sw)-0.0625f,float(sw),float(sw)+0.125f};
         const float vs[]={-0.125f,0.f,0.0625f,0.125f,0.1875f,float(sh)-0.0625f,float(sh),float(sh)+0.125f};
-        for(u32 mx:{0u,1u}) for(u32 my:{0u,1u}) for(u32 linear:{0u,1u}) {
-            s.modes=(mx<<24)|(my<<26);s.flags=linear?F_BILINEAR:0;
+        for(u32 mx:{0u,1u}) for(u32 my:{0u,1u}) for(u32 linear:{0u,1u}) for(u32 painted:{0u,1u}) {
+            setups[7]=(mx<<24)|(my<<26);
+            const auto profile=painted?at1::hd::ArtProfile::painted2d:at1::hd::ArtProfile::original_filter;
+            scene_arena[7]=at1::hd::art_descriptor_format(profile,im.format);
             for(float v:vs) for(float u:us)
-                std::printf("HD_SAMPLE %u %u %u %.9g %.9g %u\n",mx,my,linear,u,v,sample_hd(s,u,v));
+                std::printf("HD_SAMPLE %u %u %u %u %.9g %.9g %u\n",mx,my,linear,painted,u,v,sample(u,v,linear!=0));
         }
     }
-    std::printf("HD_QUALITY_DECODE %ux%u BC%u GPU=NOT_RUN\n",im.width,im.height,im.format);
+    std::printf("HD_QUALITY_DECODE %ux%u format=%u GPU=NOT_RUN\n",im.width,im.height,im.format);
     return 0;
 } catch(const std::exception&e) { std::fprintf(stderr,"HD_QUALITY_REFUSED %s\n",e.what());return 1; } }

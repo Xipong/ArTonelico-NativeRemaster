@@ -11,9 +11,10 @@ import zipfile
 import pytest
 import test_package_port as ep
 ROOT=Path(__file__).resolve().parents[2]
-CLOSURE=('tools/input_source_profiles.py','tools/build_windows.py','tools/instrument_pointer_units.py',
-         'tools/instrument_recipe_pointer_units.py','tools/instrument_battle_pointer_units.py',
-         'tools/instrument_menu_keyboard_units.py','tools/instrument_fastboot_units.py')
+CONSUMERS=('tools/build_windows.py','tools/instrument_pointer_units.py',
+           'tools/instrument_recipe_pointer_units.py','tools/instrument_battle_pointer_units.py')
+CLOSURE=('tools/input_source_profiles.py',*CONSUMERS,'tools/instrument_menu_keyboard_units.py',
+         'tools/instrument_fastboot_units.py','tools/native_sources.py','tools/build_optimization.py')
 
 
 def test_source_manifest_helper_is_shipped_hashed_and_required(tmp_path,monkeypatch):
@@ -28,11 +29,12 @@ def test_source_manifest_helper_is_shipped_hashed_and_required(tmp_path,monkeypa
             data=archive.read('tools/input_source_profiles.py')
             manifest=json.loads(archive.read('package-manifest.json'))
             assert manifest['files']['tools/input_source_profiles.py']['sha256']==hashlib.sha256(data).hexdigest()
-            # Real build module can import only its helper outside the repository.
+            # Use only the exported tools; isolated Python cannot borrow from the checkout.
             export=tmp_path/'isolated';export.mkdir()
             for name in CLOSURE:
                 (export/Path(name).name).write_bytes(archive.read(name))
-        subprocess.run([sys.executable,'-I',str(export/'build_windows.py'),'--help'],check=True,capture_output=True,timeout=15)
+        help_result=subprocess.run([sys.executable,'-I',str(export/'build_windows.py'),'--help'],capture_output=True,text=True,timeout=15)
+        assert help_result.returncode==0,help_result.stdout+help_result.stderr
         code='import sys;sys.path.insert(0,'+repr(str(export))+');import instrument_pointer_units, instrument_recipe_pointer_units, instrument_battle_pointer_units, instrument_menu_keyboard_units'
         subprocess.run([sys.executable,'-I','-c',code],check=True,capture_output=True,timeout=15)
         missing=case.rewrite_archive({'tools/input_source_profiles.py':None})
@@ -46,9 +48,8 @@ def test_source_manifest_helper_is_shipped_hashed_and_required(tmp_path,monkeypa
                 target.writestr(entry,data)
         with pytest.raises(ValueError,match='binding|hash|size|inventory'):
             ep.port.verify_archive(corrupt)
-        consumers=CLOSURE[1:-2]
-        for retained in consumers:
-            changes={name:None for name in consumers if name!=retained}
+        for retained in CONSUMERS:
+            changes={name:None for name in CONSUMERS if name!=retained}
             changes['tools/input_source_profiles.py']=None
             missing=case.rewrite_archive(changes)
             with pytest.raises(ValueError,match='required archive inventory missing'):

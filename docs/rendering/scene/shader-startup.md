@@ -42,10 +42,12 @@ Vulkan запускает тяжёлые compute-варианты вместе; 
 ```sh
 python -m pytest -q tests/test_shader_startup.py
 AT1_SHADER_STARTUP_SANITIZE=1 CXX=g++ python -m pytest -q tests/test_shader_startup.py
-python tests/run_shader_startup_wgpu.py --backend vulkan --require-dual-source --work-dir "$AGENT_OUT_DIR/shader-validation"
-python tests/run_texture_style_wgpu.py --work-dir "$AGENT_OUT_DIR/sampler-validation"
+python tests/run_shader_startup_wgpu.py --backend vulkan --work-dir "$AGENT_OUT_DIR/shader-validation"
+WGPU_BACKEND_TYPE=Vulkan python tests/run_texture_style_wgpu.py --work-dir "$AGENT_OUT_DIR/sampler-validation"
 ```
 
-Используйте среду с закреплённым `wgpu` (связка Python `wgpu==0.33.0` и SDK 29.0.1.1). CPU fixture подменяет C API и проверяет ветки отказа/cleanup. Offscreen runner сравнивает версию с манифестом, компилирует shipping WGSL, проверяет layout/entry points, mip, canvas, single/dual и presentation; JSON содержит adapter и хеши исходников. Правьте production-шейдер `upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl` напрямую; тест различает BC3 и RGBA8, nearest и bilinear, RGB и alpha (контроль nearest BC3 — `0x000000ff`). Успех на llvmpipe — не Windows PLAYER.
+Используйте среду с закреплённым `wgpu` (связка Python `wgpu==0.33.0` и SDK 29.0.1.1). CPU fixture подменяет C API и проверяет ветки отказа/cleanup. Проверка запуска компилирует текущие `source_memory.wgsl`, `hwdraw.wgsl`, blit, overlay и window UI. Она проверяет раскладки, source-memory entry points, canvas и нативные RGB/HD pipelines с целочисленной плоскостью Z. JSON содержит adapter и хеши исходников.
+
+`run_texture_style_wgpu.py` исполняет `pc_hd_sample` из [production `hwdraw.wgsl`](../../../upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl) в отдельном compute probe. Readback сравнивает все четыре канала BC3/RGBA8 с независимыми значениями: painted nearest — `0x000000ff`, обычная bilinear — `0x200040bf`. Фактический backend указан в `sampler-validation/report.json`. Успех на llvmpipe — не Windows PLAYER.
 
 Для сравнения startup: RX 6800 XT, обычный painter, internal 4×, DX12/FXC против Vulkan в отдельных холодных процессах, затем повтор с прогретым драйвером. Оставьте одинаковыми WGSL, trust/FMA, `PS2_SCALE`, `PS2_SHARP_2D`, `PS2_TILE`, потоки, окно, ввод и captures. Запишите API/GPU/compiler, module/plain/mip ms, время до первого кадра и disc, отдельно steady-state. Сравните FMV, меню, первую сцену и бой, включая края, палитру и blend; нужен отдельный потребитель mip. Ноль mip draws в прологе не проверяет уровни.

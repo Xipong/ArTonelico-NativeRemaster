@@ -22,7 +22,15 @@ def test_exact_z_snapshot_is_needed_only_for_shader_depth_reads(tmp_path):
     assert producers
     for producer in producers:
         assert re.match(r"[^;]+;\s*copy\.copy_exact_depth\s*=\s*scene_copy_exact_depth\(\w+\);", producer)
-    assert "if(op.copy_exact_depth) {\n                from.texture" in draw
+    # Both the single-copy and grouped-copy paths use the same plane gate;
+    # an attachment comparison can remove a previously requested exact copy.
+    copies = draw[draw.index("case LOp::Copy: {"):draw.index("if (trace_copies) for (unsigned i=0;i<count;++i)")]
+    assert "if (needed(at,plane)) regions[region_count++]=rect(LV.ops[at]);" in copies
+    assert "const bool exact=needed(begin,2);" in copies
+    assert "if (exact) emit_copy(rect(op),2u);" in copies
+    assert "from.texture=plane==2 ? op.g->depth_owner->integer" in copies
+    assert "to.texture=plane==2 ? op.g->depth_owner->snapshot" in copies
+    plane_gate = copies[copies.index("const auto needed="):copies.index("if (snapshot_census &&")]
     source = tmp_path / "snapshot-planes.cpp"
     source.write_text("""
 #include <cassert>
@@ -35,6 +43,18 @@ int main() {
         assert(scene_copy_exact_depth({false, true, z}) == (z != 0));
         assert(scene_copy_exact_depth({true, true, z}));
     }
+    enum class ZCompare { snapshot, attachment, attachment_fused };
+    struct Copy { bool copy_color, copy_exact_depth; };
+    struct { Copy ops[3]; } LV{{{true, false}, {}, {false, true}}};
+    const unsigned begin = 0;
+    ZCompare z_compare[]{ZCompare::snapshot, ZCompare::snapshot};
+""" + plane_gate + """
+    assert(needed(0, 1) && !needed(0, 2));
+    assert(!needed(2, 1) && needed(2, 2));
+    z_compare[1] = ZCompare::attachment;
+    assert(!needed(2, 2));
+    z_compare[1] = ZCompare::attachment_fused;
+    assert(!needed(2, 2));
 }
 """)
     binary = tmp_path / "snapshot-planes"
@@ -48,10 +68,12 @@ int main() {
 def test_scene_binding_reuse_requires_all_live_handles_to_match(tmp_path):
     root = Path(__file__).resolve().parents[3]
     draw = (root / "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp").read_text()
-    cache = draw[draw.index("struct SceneBindingKey {"):draw.index("WGPUBindGroup src_group_of(")]
+    cache = draw[draw.index("struct SceneBindingKey {"):draw.index("WGPUBindGroup create_scene_material_group(")]
     source = tmp_path / "scene-bindings.cpp"
     source.write_text(r"""
+#include <array>
 #include <cassert>
+#include <cstdint>
 #include <initializer_list>
 #include <utility>
 using WGPUBuffer = int *;
@@ -73,7 +95,7 @@ int main() {
                         &base[5], &base[6], &base[7]};
     const auto create = [] { ++live_groups; ++created; return new int(created); };
     {
-        LastSceneBinding cache;
+        SceneBindings cache;
         bool hit = true;
         auto first = cache.get(key, create, hit);
         assert(*first == 1 && !hit && live_groups == 1);
@@ -86,7 +108,8 @@ int main() {
         unsigned i=0;
         for (auto field: fields) {
             key.*field=&other[i++];
-            assert(*cache.get(key, create, hit)==int(i+1) && !hit && live_groups==1);
+            assert(*cache.get(key, create, hit)==int(i+1) && !hit);
+            assert(live_groups + released == created);
         }
     }
     assert(created==9 && released==created && live_groups==0);

@@ -21,7 +21,7 @@ builder, exporter, tree = map(load_tool, ('build_windows', 'package_port', 'sour
 
 RUNTIME = ROOT / 'upstream/runtime'
 HD = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'
-MIRROR = builder.HD_NATIVE_SOURCES[HD]
+HD_RUNTIME_SOURCE = builder.HD_NATIVE_SOURCES[HD]
 SHADER = 'runtime/src/gs/gpu/hwdraw.wgsl'
 
 @pytest.fixture(scope='module')
@@ -32,7 +32,8 @@ def source_identity():
 @pytest.fixture
 def staged(tmp_path, source_identity):
     names = {*(path for public, path in exporter.package_native_sources().items() if public != path), *exporter.ADX_SOURCES,
-             *builder.FMV_PRODUCER_HEADERS, *exporter.COMPONENT_CONSUMERS,
+             *builder.FMV_PRODUCER_HEADERS, *builder._NATIVE_SOURCES.SCENE_CAMERA_HEADERS,
+             *exporter.COMPONENT_CONSUMERS,
              SHADER, 'CMakeLists.txt'}
     for name in names:
         path = tmp_path / name
@@ -44,7 +45,7 @@ def build(runtime):
     return builder.validate_native_sources(runtime, ui_text_hooks=True, name_text_hooks=True,
                                            battle_pointer_hooks=True, texture_label_hooks=True)
 
-def test_builder_exporter_share_hd_inventory_and_exact_mirrors(staged):
+def test_builder_exporter_share_hd_inventory_and_exact_bytes(staged):
     runtime, identity, args = staged
     assert builder.HD_NATIVE_SOURCES == exporter.HD_NATIVE_SOURCES
     assert builder.HD_SAMPLING_SOURCE == exporter.HD_SAMPLING_SOURCE
@@ -55,7 +56,7 @@ def test_builder_exporter_share_hd_inventory_and_exact_mirrors(staged):
 @pytest.mark.parametrize('drift', ['missing', 'bytes', 'symlink', 'binding', 'shader', 'cmake'])
 def test_partial_or_stale_hd_refused_at_build_and_export(staged, drift):
     runtime, identity, args = staged
-    path = runtime / MIRROR
+    path = runtime / HD_RUNTIME_SOURCE
     if drift == 'missing':
         path.unlink()
     elif drift == 'bytes':
@@ -63,12 +64,12 @@ def test_partial_or_stale_hd_refused_at_build_and_export(staged, drift):
     elif drift == 'symlink':
         path.unlink(); path.symlink_to(ROOT / HD)
     elif drift == 'binding':
-        del identity['source_files'][MIRROR]
+        del identity['source_files'][HD_RUNTIME_SOURCE]
     elif drift == 'shader':
         (runtime / SHADER).write_text('// missing HD sampler\n')
     else:
         cmake = runtime / 'CMakeLists.txt'
-        cmake.write_text(cmake.read_text().replace(MIRROR, ''))
+        cmake.write_text(cmake.read_text().replace(HD_RUNTIME_SOURCE, ''))
     if drift != 'binding':
         with pytest.raises(ValueError):
             build(runtime)
@@ -79,7 +80,7 @@ def test_partial_or_stale_hd_refused_at_build_and_export(staged, drift):
 def test_player_requires_hd_consumer_even_without_external_texture_pack(staged, textures):
     runtime, identity, args = staged
     args.textures = textures
-    for mirror in builder.HD_NATIVE_SOURCES.values():
-        (runtime / mirror).unlink()
+    for source in builder.HD_NATIVE_SOURCES.values():
+        (runtime / source).unlink()
     with pytest.raises((ValueError, FileNotFoundError)):
         exporter.validate_native_sources(args, identity)

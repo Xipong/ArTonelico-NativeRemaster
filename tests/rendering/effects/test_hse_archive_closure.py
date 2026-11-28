@@ -16,7 +16,7 @@ RECEIPT = 'diagnostics/build/' + port.SLICE_RECEIPTS['resource']
 
 # Actual transforms and exporter, with the existing explicit synthetic PE/native
 # compilation boundary. No original/generated game bytes are checked in.
-from test_native_slice_pipeline import export_fixture, composed, export_args, write_zip
+from test_native_slice_pipeline import composed, export_args, export_baseline, export_fixture, write_zip
 
 @pytest.mark.parametrize('player', [False, True])
 def test_current_hse_archive_omission_and_drift(export_fixture, player):

@@ -1,5 +1,4 @@
 """Desktop without Recipe still requires Coordinator's compiled Shop bridges."""
-import importlib.util
 import os
 from pathlib import Path
 import shlex
@@ -53,6 +52,9 @@ def test_no_recipe_real_desktop_shop_dependency(tmp_path):
 
 def test_real_shop_bridge_link_uses_canonical_desktop_sources(tmp_path):
     stage(tmp_path)
+    # The isolated compile also needs the camera header used by UI coordinates.
+    projection = 'native/at1_camera_projection.hpp'
+    shutil.copy2(ROOT / projection, tmp_path / projection)
     coordinator = (tmp_path / 'native/at1_desktop_pointer.hpp').read_text()
     assert '#include "at1_shop_pointer.hpp"' in coordinator
     probe = tmp_path / 'shop-link.cpp'

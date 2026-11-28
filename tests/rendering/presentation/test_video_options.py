@@ -24,6 +24,7 @@ class NativeContract(unittest.TestCase):
             raise RuntimeError('an existing C++17 compiler is required')
         subprocess.run(compiler + ['-std=c++17', '-Wall', '-Wextra', '-Werror',
                                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                                   '-I' + str(ROOT / 'native'),
                                    str(ROOT / 'native/video_options_test.cpp'), '-o', str(cls.binary)], check=True)
 
     @classmethod

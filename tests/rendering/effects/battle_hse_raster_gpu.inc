@@ -83,7 +83,8 @@ void fixture_finish(bool success,bool per_submit){
 namespace ps2::gs::gpu::hw {
 bool scene_color_write_isolated(SceneColorTarget, std::uint64_t, std::uint64_t) { fake::forbidden(); return false; }
 SceneAttachment scene_attachment_for_color(SceneColorTarget) { fake::forbidden(); return {}; }
-bool scene_append(std::uint64_t, std::shared_ptr<const void>, RecordSceneWork, SceneDepthAccess) { fake::forbidden(); return false; }
+bool scene_append(std::uint64_t, std::shared_ptr<const void>, RecordSceneWork, SceneDepthAccess,
+                  const ::at1::effect_author::Group *) { fake::forbidden(); return false; }
 }
 extern "C" WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice,const WGPUShaderModuleDescriptor *) { fake::forbidden(); return nullptr; }
 extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice,const WGPURenderPipelineDescriptor *) { fake::forbidden(); return nullptr; }

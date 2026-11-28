@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_isolated_package_implementation(tmp_path):
     include = tmp_path/'include';include.mkdir()
     for name in ('at1_resource_package.hpp', 'at1_resource_manifest.hpp',
-                 'at1_resource_identity.hpp', 'at1_resource_provider.hpp'):
+                 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_sha256.hpp'):
         shutil.copyfile(ROOT/'native'/name, include/name)
     # No include path to native/ or runtime/. No guest stubs or linker GC may
     # mask dependencies. This is the production implementation, not a mock.
@@ -129,8 +129,8 @@ def test_production_translation_unit_delivery():
     builder=package_port.build_helper()
     public='native/at1_resource_package.cpp'
     staged='runtime/src/at1_resource_package.cpp'
-    assert builder.SLICE_NATIVE_SOURCES[public] == public
+    assert builder._NATIVE_SOURCES.package_native_sources()[public] == public
     assert not (ROOT/'upstream/runtime'/staged).exists()
     assert public in resource_profile.build_inputs(ROOT)
-    assert 'at1_resource_package.cpp' in package_port.SLICE_NATIVE_FILES
+    assert 'at1_resource_package.cpp' in package_port.COMPONENT_NATIVE_FILES
     assert '${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp' in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()

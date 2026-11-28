@@ -19,7 +19,7 @@ class LosslessDDS(unittest.TestCase):
             exe = Path(tmp) / 'dds'
             cmd = shlex.split(os.environ.get('CXX', 'g++')) + [
                 '-std=c++20', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
-                '-I' + str(GPU), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                '-I' + str(GPU), '-I' + str(ROOT / 'native'),
                 str(Path(__file__).with_name('lossless_dds.cpp')),
                 str(GPU / 'at1_hd_textures.cpp'), '-Wl,--gc-sections', '-o', str(exe)]
             if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':

@@ -17,7 +17,8 @@ def test_ee_icache(tmp_path):
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
     subprocess.run([*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
                     '-include', str(project / 'tests/ee_pending_gcc.hpp'),
-                    '-I' + str(runtime / 'runtime/include'), '-I' + str(runtime / 'runtime/src'),
+                    '-I' + str(runtime / 'runtime/include'), '-I' + str(project / 'native'),
+                    '-I' + str(runtime / 'runtime/src'),
                     *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)],
                    check=True, capture_output=True, text=True, timeout=180)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
