@@ -17,8 +17,8 @@ def test_original_model_cull_and_callers(tmp_path):
     if not generated or not elf.is_file():
         pytest.skip('exact original AT1_ELF and raw AT1_GENERATED required')
     sys.path.insert(0, str(ROOT / 'tools'))
+    import instrument_text_units as text_units
     import instrument_widescreen_units as wide
-    import instrument_text_units as text
     data = elf.read_bytes()
     assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
     digests = {
@@ -31,26 +31,21 @@ def test_original_model_cull_and_callers(tmp_path):
     }
     raw = {unit: (Path(generated) / f'unit_{unit}.cpp').read_text() for unit in digests}
     for unit, digest in digests.items(): assert hashlib.sha256(raw[unit].encode()).hexdigest() == digest
-    assert hashlib.sha256(raw['0013'].encode()).hexdigest() == wide.COMPOSITION_UNITS['unit_0013.cpp']
-    assert hashlib.sha256(raw['0014'].encode()).hexdigest() == '0caf6b81a85f1db6e42d12d6c127fb5c06af2602ecb4899441ed2b2f459a8a61'
     text_folder = tmp_path / 'text-aot'
-    text.instrument(generated, text_folder, elf, text.snapshot(generated, elf))
-    files = {n: (text_folder / n).read_bytes() for n in wide.COMPOSITION_UNITS}
+    text_units.instrument(generated, text_folder, elf, text_units.snapshot(generated, elf))
+    files = {name: (text_folder / name).read_bytes() for name in wide.COMPOSITION_UNITS}
     transformed, hooks = wide.composition_transform(files, apply=True)
-    changed = transformed['unit_0013.cpp'].decode()
-    sorted_changed = transformed[wide.SORTED_MODEL_UNIT].decode()
-    assert wide.composition_original('unit_0013.cpp', changed) == raw['0013']
-    assert wide.composition_original(wide.SORTED_MODEL_UNIT, sorted_changed) == raw['0014']
-    assert {'0014FCEC', *wide.SORTED_MODEL_CHANGES} <= hooks.keys()
-    assert wide.MODEL_VISIBILITY_NEW in changed and wide.MODEL_VISIBILITY_OLD not in changed
-    assert sorted_changed.count(wide.SORTED_MODEL_INSERT_NATIVE) == 1
-    assert 'sorted_model_depth(' not in sorted_changed
-    with pytest.raises(ValueError):
-        wide.composition_original(wide.SORTED_MODEL_UNIT, sorted_changed.replace('if (native_admission.reject)', 'if (!native_admission.reject)', 1))
-    for drift in (changed.replace('!ps2::at1_widescreen::session().native_model_visible(', 'ps2::at1_widescreen::session().native_model_visible(', 1),
-                  changed.replace('native_model_visible(c,', 'native_model_visible(c /*drift*/,', 1),
-                  changed.replace('c.budget -=', 'c.budget +=', 1)):
-        with pytest.raises(ValueError): wide.composition_original('unit_0013.cpp', drift)
+    for unit, owner in (('0013', 'project_model'), ('0014', 'sort_models')):
+        name = f'unit_{unit}.cpp'
+        native = transformed[name].decode()
+        assert wide.composition_original(name, native) == raw[unit]
+        assert f'ps2::at1_scene_lists::{owner}(c,' in native
+        for lo, _, method in wide.SCENE_LIST_SPANS[name]:
+            assert hooks[f'{lo:08X}']['kind'] == f'native scene collection {method}'
+            assert hooks[f'{lo:08X}']['legacy_body_executable'] is False
+        with pytest.raises(ValueError, match='inverse body drift'):
+            wide.composition_original(name, native.replace(
+                f'::{owner}(c,', f'::{owner}(c /*drift*/,', 1))
 
     def span(unit, start, end):
         text = raw[unit]
@@ -71,9 +66,6 @@ def test_original_model_cull_and_callers(tmp_path):
     tail = '    [[clang::musttail]] return unit_008F(c, 1u, depth);\n}\n\n}\n'
     assert clip.endswith(tail)
     parts['original_clip'] = clip[:-len(tail)] + span('008F', 0x33c000, 0x33c018)
-    parts['native_model'] = changed[changed.index('L_0014FCCC:\n'):changed.index('L_0014FD2C:\n')]
-    parts['native_sorted'] = sorted_changed[sorted_changed.index('L_001500B8:\n'):
-                                           sorted_changed.index('L_001505E8:\n')]
     cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
     for name, body in parts.items():
@@ -82,8 +74,7 @@ def test_original_model_cull_and_callers(tmp_path):
         assert not re.search(r'\bdepth\b', body)
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
-        resume = 'if (c.pc == 0x14fcec) goto L_0014FCEC;\n' if name in ('original_model', 'native_model') else ''
-        output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n' + resume + body + '} }\n'
+        output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n' + body + '} }\n'
     (tmp_path / 'model_visibility_aot.inc').write_text(output)
     sys.path.insert(0, str(ROOT / 'tests'))
     from native_model_shape_extract import write_shape_aot
@@ -98,3 +89,13 @@ def test_original_model_cull_and_callers(tmp_path):
                     str(ROOT / 'tests/native_model_visibility_cpu.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary), str(elf)], check=True,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_native_buckets_on_budget_boundaries(tmp_path):
+    binary = tmp_path / 'native-buckets'
+    compiler = os.environ.get('AT1_VISIBILITY_CXX', 'g++')
+    subprocess.run([compiler, '-std=c++20', '-mavx2', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
+                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    str(ROOT / 'tests/native_depth_buckets_cpu.cpp'), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))
