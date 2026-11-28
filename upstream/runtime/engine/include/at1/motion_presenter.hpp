@@ -6,7 +6,7 @@ namespace at1::wgpu_scene {
 
 // Presentation ownership: immutable source leases, interior deadlines,
 // queue receipts and exclusive intermediate targets. Geometry evaluation
-// stays with the scene renderer; no simulation clock is visible to this owner.
+// stays with the scene renderer. This owner never advances simulation.
 // Pin actual color AND depth allocations, not just the working target's
 // extent. The bank owner must not write/destroy either texture while leased.
 // Construct off the optional presentation path (this creates two views).
@@ -33,6 +33,15 @@ private:
     EffectTarget views_;
 };
 
+// The exact camera evaluated for a complete picture. An individual world
+// draw cannot certify this receipt for a mixed scene. It carries no input
+// authority; the EE pointer owner must match its captured source identity.
+struct MotionCamera {
+    std::uint64_t identity{}, generation{}, left_sample{}, right_sample{};
+    std::array<float,16> world_to_screen{}; // column-major source chart
+    bool operator==(const MotionCamera &) const = default;
+};
+
 // An immutable, complete recording recipe for one sealed renderer picture.
 // The renderer owns operation order, draw identity and resource lifetimes.
 // Replay keeps all left-side operations (including untracked static draws)
@@ -50,6 +59,9 @@ public:
     // buffer/encoder before any further recording may reuse that scratch.
     virtual bool record_to(const MotionReplay &right, scene_motion::Sample,
                            WGPUCommandEncoder, const HeldSceneTarget &) const = 0;
+    // Report only the matrix actually used by record_to, with complete world
+    // coverage. Unknown or mixed camera ownership deliberately has no receipt.
+    virtual std::optional<MotionCamera> camera_at(const MotionReplay &,scene_motion::Sample) const noexcept { return {}; }
     virtual ~MotionReplay() = default;
 };
 
@@ -65,10 +77,11 @@ struct MotionFence {
 
 struct MotionSource {
     std::uint64_t token{}; // actual picture token, not the draw interval / VBlank
-    std::int64_t deadline_ns{};
+    std::int64_t deadline_ns{}; // scheduled source presentation, host steady clock
     MotionFence sealed;
     HeldSceneTarget::Lease target;
     std::int64_t produced_ns{}; // indexed source handoff, not fence completion or display
+    scene_motion::SourceTime timeline; // immutable EE source timestamp and epoch
     bool operator==(const MotionSource &) const = default;
 };
 
@@ -79,8 +92,9 @@ struct MotionSlot {
     MotionFence completed;
     std::uint64_t shown_token{};
     std::int64_t shown_ns{}, now_ns{}, deadline_ns{}, expires_ns{};
-    // Positive authority from the render owner. False for any source work or
-    // attempt due, capture, menu, transition, or absence of a spare GPU/surface slot.
+    // Positive authority from the render owner. False for source work due,
+    // capture, menu or transition. CPU preparation needs no queue credit;
+    // submission/presentation still require a spare GPU/surface slot.
     bool spare{};
     unsigned ordinal{1}; // owner-assigned interior slot, 1..3 within a source pair
     // Optional recording lead only. It never advances the presentation window.
@@ -104,20 +118,22 @@ public:
         const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
     // Admits a source, not necessarily a moving pair. A cut may seed a new
     // pair; authored tickets and renderer replays never pair with each other.
-    [[nodiscard]] bool publish(const MotionSource &, MotionReplay::Lease);
+    // An already expired interval needs the exact right source for the next
+    // pair, but no matching, geometry planning or recording for this one.
+    [[nodiscard]] bool publish(const MotionSource &, MotionReplay::Lease, bool link_previous=true);
     bool paired() const noexcept;
-    // Pair-local presentation window. Neither canonical deadline nor GPU
-    // receipt is rewritten; the admitted pose uses the exact geometry midpoint.
+    // Pair-local spare presentation window. Neither canonical deadline nor GPU
+    // receipt is rewritten. Its visual sample follows the same clock mapping.
     [[nodiscard]] bool arm_midpoint(std::int64_t ready_ns,std::int64_t due_ns,std::int64_t expires_ns) noexcept;
     bool can_prepare(const MotionSlot &slot) const noexcept { return window_valid(slot,true); }
 
-    // Presenter's clock proposes windows on the sealed pair's host deadlines.
-    // A plan is not a reservation; the owner still supplies live MotionSlots
-    // and must fall back to the canonical source when an opportunity is lost.
-    [[nodiscard]] scene_motion::DeadlinePlan plan_deadlines(int hz, std::int64_t phase_ns) const noexcept;
+
     // Caller owns a disjoint optional encoder and an exclusive, preallocated
-    // output bank. Keep that bank exclusive through the optional submission
-    // and any downstream consumer, even if the qualification is retired.
+    // output bank. Immutable sources must be submitted in the same queue
+    // epoch, but CPU recording may overlap their execution. Readiness still
+    // requires the exact source and output completions. Keep the bank exclusive
+    // through the optional submission and any downstream consumer, even if
+    // the qualification is retired.
     [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &, WGPUCommandEncoder,
                                              HeldSceneTarget::Lease output);
     [[nodiscard]] MotionRecording try_record(const MotionSlot &, WGPUCommandEncoder,
@@ -126,12 +142,21 @@ public:
     // transferring a worker receipt back to the render owner if needed.
     [[nodiscard]] bool submitted(MotionRecording, MotionFence) noexcept;
     [[nodiscard]] HeldSceneTarget::Lease take_ready(const MotionSlot &) noexcept;
-    MotionFence queued_draw(const MotionSlot &) const noexcept;
-    // Same-queue GPU consumer only, after an exclusive queue-owner check.
-    // The supplied receipt is the actual tail to append after, not completion.
-    [[nodiscard]] HeldSceneTarget::Lease take_ordered(const MotionSlot &,MotionFence tail) noexcept;
+    // The caller owns the queue and appends the blit behind this exact tail.
+    [[nodiscard]] HeldSceneTarget::Lease take_ordered(const MotionSlot &, MotionFence tail) noexcept;
+    // Only a claimed, completed recording exposes its camera. The caller
+    // publishes it to input after a successful surface present, never on draw
+    // submission, acquire failure, expiry fallback or a source ACK.
+    std::optional<MotionCamera> claimed_camera(const MotionSlot &) const noexcept;
+    std::optional<scene_motion::Sample> claimed_sample(const MotionSlot &) const noexcept;
     // The presentation owner rechecks the exact slot once more after acquire.
     bool eligible(const MotionSlot &) const noexcept;
+    bool ready(const MotionSlot &) const noexcept;
+    MotionFence queued_draw(const MotionSlot &slot) const noexcept {
+        if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.held || *slot.held!=right_) return {};
+        const auto &entry=slots_[slot.ordinal-1];
+        return entry.matches(slot) && !entry.expired ? entry.submitted : MotionFence{};
+    }
 
 private:
     struct PendingSlot {
@@ -140,14 +165,16 @@ private:
         MotionFence submitted;
         std::int64_t deadline_ns{}, expires_ns{};
         bool expired{};
+        std::optional<MotionCamera> camera;
+        scene_motion::Sample sample;
         bool matches(const MotionSlot &slot) const noexcept {
             return bank && slot.deadline_ns==deadline_ns && slot.expires_ns==expires_ns;
         }
     };
     bool admit_source(const MotionSource &, bool replay) noexcept;
+    [[nodiscard]] HeldSceneTarget::Lease take(const MotionSlot &, MotionFence exact_tail) noexcept;
     void advance_source(const MotionSource &) noexcept;
     bool window_valid(const MotionSlot &, bool prepare) const noexcept;
-    [[nodiscard]] HeldSceneTarget::Lease take(const MotionSlot &,MotionFence,bool exact_tail) noexcept;
     MotionRecording try_record(const MotionSlot &, const EffectRenderer *, WGPUCommandEncoder,
                                HeldSceneTarget::Lease);
     void retire() noexcept;

@@ -10,15 +10,20 @@ GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp'
 def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):
     gpu = GPU.read_text()
     admit = gpu[gpu.index('bool scheduled_repeat_due('):gpu.index('bool capture_source_pending(')]
-    tracker = gpu[gpu.index('struct LiveSubmissions {'):gpu.index('// Register only after the exact command buffer')]
+    tracker_start = gpu.index('struct LiveSubmissions {')
+    tracker_end = gpu.index('} g_live_submissions;', tracker_start) + len('} g_live_submissions;')
+    tracker = gpu[tracker_start:tracker_end] + '\n'
     handoff_begin = gpu.find('bool try_idle()', gpu.index('namespace post {', gpu.index('struct LiveSubmissions')))
     handoff = gpu[handoff_begin:gpu.index('void drain()', handoff_begin)] if handoff_begin >= 0 else ''
     cpp = r'''
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 using WGPUSubmissionIndex=std::uint64_t;
 using WGPUCommandBuffer=int;
@@ -30,6 +35,18 @@ bool wgpuDevicePoll(int,bool wait,const WGPUSubmissionIndex *) {
     ++polls; blocking_polls+=wait; return empty;
 }
 std::uint64_t wgpuQueueSubmitForIndex(int,int,const WGPUCommandBuffer *) {return ++sequence;}
+enum WGPUQueueWorkDoneStatus { WGPUQueueWorkDoneStatus_Success };
+using WGPUStringView=int;
+enum { WGPUCallbackMode_AllowProcessEvents };
+struct WGPUQueueWorkDoneCallbackInfo {
+    unsigned mode{};
+    void *userdata1{};
+    void (*callback)(WGPUQueueWorkDoneStatus,WGPUStringView,void *,void *){};
+};
+#define WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT {}
+// This fixture drives only the driver's empty-queue verdict. Completion
+// receipts and delayed polling are covered in the full GPU handoff fixture.
+void wgpuQueueOnSubmittedWorkDone(int,const WGPUQueueWorkDoneCallbackInfo &) {}
 void require_live_device() {}
 struct LiveStep {
     enum Kind { fence, queue };
@@ -56,7 +73,7 @@ namespace { PictureAdmission present_retained(bool handoff_idle) { assert(handof
 '''
     cpp += tracker + r'''
 namespace post {
-struct State { std::mutex mutex; bool busy{}; } state, *g_state=&state;
+struct State { std::atomic<bool> busy{false}; } state, *g_state=&state;
 '''
     cpp += handoff + r'''
 void drain() {
@@ -79,7 +96,7 @@ int main() {
     assert(!scheduled_repeat_due());
     assert(present_scheduled_picture(true,false)==Result::no_work && !polls);
     retry();
-    g_live_submissions.submit(1);
+    for (unsigned i=1; i<LiveSubmissions::limit(); ++i) g_live_submissions.submit(1);
     assert(present_scheduled_picture(true,false)==Result::deferred);
     assert(polls==1 && !blocking_polls && !presents && !drains); // preserve a source credit
     empty=true;
@@ -114,4 +131,7 @@ int main() {
     source.write_text(cpp)
     subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                     '-Werror', '-pthread', source, '-o', target], check=True, timeout=30)
-    subprocess.run([target], check=True, timeout=10)
+    env = os.environ.copy()
+    env.pop('AT1_GPU_SUBMISSION_DEPTH_QA', None)
+    subprocess.run([target], env=env, check=True, timeout=10)
+    subprocess.run([target], env=env | {'AT1_GPU_SUBMISSION_DEPTH_QA': '4'}, check=True, timeout=10)

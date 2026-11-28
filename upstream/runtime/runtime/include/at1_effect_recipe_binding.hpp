@@ -111,7 +111,8 @@ class HseMotionActors {
             (effect-start)%effect_size || ram(effect,effect_size).empty()) return {};
         return static_cast<unsigned>((effect-start)/effect_size);
     }
-    static Binding binding(std::uint32_t effect,std::uint32_t owner) noexcept {
+    static Binding binding(std::uint32_t effect,std::uint32_t owner,
+                           std::uint32_t resolved_registry=0) noexcept {
         const auto pool=read<std::uint32_t>(pool_slot);
         if (!pool || owner<pool || (owner-pool)%owner_size || (owner-pool)/owner_size>=100 ||
             ram(owner,owner_size).empty() || read<std::uint8_t>(owner+26)!=1 ||
@@ -121,7 +122,7 @@ class HseMotionActors {
         if (read<std::uint32_t>(effect+8)!=actor) return {};
         const auto table=read<std::uint32_t>(actor+8);
         const auto resource=read<std::uint16_t>(actor+122);
-        const auto registry=hse_owner(table,resource);
+        const auto registry=resolved_registry ? resolved_registry : hse_owner(table,resource);
         if (!registry) return {};
         return {effect,owner,actor,table,registry,resource};
     }
@@ -169,13 +170,15 @@ public:
         }
     }
     recipe::Source::HseMotion current(std::uint32_t effect,std::uint32_t actor,std::uint32_t table,
-                                      std::uint16_t resource) noexcept {
+                                      std::uint16_t resource,std::uint32_t resolved_registry) noexcept {
         if (!machine_) return {};
         const auto i=index(effect);
         if (!i || !active_[*i].registry) return {};
         const auto &b=active_[*i];
+        // A snapshot in this synchronous bind already resolved this table and
+        // resource. Still compare the live pool link and actor fields below.
         if (b.effect!=effect || b.actor!=actor || b.table!=table || b.resource!=resource ||
-            binding(effect,b.owner)!=b) { retire(*i); return {}; }
+            binding(effect,b.owner,resolved_registry)!=b) { retire(*i); return {}; }
         return {lifetime_.current(*i+1).epoch,resource};
     }
 };
@@ -188,14 +191,12 @@ struct Resources {
     std::vector<std::uint8_t> hse;
     Refusal refusal{};
 
-    bool snapshot_hse() {
+    bool snapshot_hse(std::uint32_t owner) {
         // 0x125dfc stores the result of 0x12a828 in actor+8. The latter
         // looks up actor+122 (u16) in this 32-slot registry. It allocates
         // separate spans of n*20, n*648, n*4 bytes under the same owner.
         // 0x12ae30 writes counts and per-group pointers into the selected
         // 648-byte row and roots the HSE allocation in owner+12.
-        const auto owner=hse_owner(table,resource_id);
-        if (!owner) return false;
         const auto n=read<std::uint16_t>(owner+16);
         const auto arena=read<std::uint32_t>(owner+8), allocations=read<std::uint32_t>(owner+12);
         if (animation<0 || animation>=n || n>49 || (arena&15) || (allocations&15) ||
@@ -343,13 +344,16 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
             if constexpr (Kind==Author::mode5) return plan->leading.paint || plan->trailing.paint;
             else return plan->leading.paint || plan->middle.paint || plan->trailing.paint;
         }();
-        if ((painted || direct_hse) &&
-            input->actor.animation>=0 && !res.snapshot_hse()) return reject(res.refusal);
+        std::uint32_t resolved_registry=0;
+        if ((painted || direct_hse) && input->actor.animation>=0) {
+            resolved_registry=detail::hse_owner(res.table,res.resource_id);
+            if (!resolved_registry || !res.snapshot_hse(resolved_registry)) return reject(res.refusal);
+        }
         res.refusal=Refusal::none;
         recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
         source.inherited_scissor=scene.inherited;
         if (direct_hse) {
-            if (motion) source.hse_motion=motion->current(effect,actor,input->actor.animation_table,resource_id);
+            if (motion) source.hse_motion=motion->current(effect,actor,res.table,res.resource_id,resolved_registry);
             constexpr auto context=0x00d01850u;
             std::array<std::uint8_t,64> stored{};
             if (!detail::copy(context+208,stored) || detail::ram(context+1156,4).empty())

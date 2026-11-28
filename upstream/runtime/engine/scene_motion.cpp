@@ -50,20 +50,18 @@ bool supported_rate(int hz) noexcept {
     return hz == 0 || hz == 120 || hz == 144 || hz == 165 || hz == 200 || hz == 240;
 }
 
-DeadlinePlan plan_deadlines(int hz, std::int64_t phase, std::int64_t left, std::int64_t right) noexcept {
-    DeadlinePlan plan{};
-    // The saved setting has a fixed menu of rates; the host may present on
-    // a slower (including custom) output grid without disabling interpolation.
-    if (hz <= 0 || hz > 240 || phase < 0 || left < phase || right <= left ||
-        right - left > nominal_pair_limit_ns) return plan;
-    auto index = slot_at(left - phase,hz) + 1;
-    auto due = deadline_at(phase,index,hz);
-    for (unsigned i = 0; i < plan.size() && due && *due < right; ++i) {
-        const auto next = deadline_at(phase,++index,hz);
-        plan[i] = {*due, next ? std::min(*next,right) : right, i+1};
-        due = next;
-    }
-    return plan;
+std::optional<Sample> sample_at(SourceTime left, SourceTime right, std::int64_t a,
+                               std::int64_t b, std::int64_t due) noexcept {
+    if (left.time_ns<0 || right.time_ns<=left.time_ns || left.epoch!=right.epoch ||
+        a<0 || b<=a || due<a || due>b) return {};
+    const auto span=right.time_ns-left.time_ns;
+    if (span>nominal_pair_limit_ns) return {};
+    if (due==a) return Sample{0,span};
+    if (due==b) return Sample{span,span};
+    // Only the source-relative offset is rounded. Absolute times (including
+    // long-running sessions) are never converted to floating point.
+    const auto phase=double(due-a)/double(b-a);
+    return Sample{std::llround(phase*double(span)),span};
 }
 
 bool valid_pose(const ScenePose &pose) noexcept {

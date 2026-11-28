@@ -1543,7 +1543,7 @@ MotionWork next_motion_work(host_presentation::Clock::time_point now) {
     const bool adaptive=pair.midpoint!=hp::Clock::time_point{};
     if (!pair.before || !pair.after ||
         hp::source_edge.motion_deadline(pair.before) != pair.before_deadline ||
-        (!adaptive && hp::source_edge.motion_deadline(pair.after) != pair.after_deadline) || now >= pair.after_deadline) return {};
+        hp::source_edge.motion_deadline(pair.after) != pair.after_deadline || now >= pair.after_deadline) return {};
     auto &turn = g_window_motion;
     if (pair.before != turn.before || pair.after != turn.after) turn = {pair.before,pair.after};
     const auto window = adaptive ? (!turn.consumed && now<pair.midpoint_expires ?
@@ -1631,17 +1631,19 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
 }
 
 #ifdef PS2_GPU
-// Do not start an indivisible GS/driver job between the early submission and
-// its short presentation opportunity. The event pump still runs each pass;
-// neither a queued GS message nor an SDL event is required to poll the fence.
-bool service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) {
-    namespace hp=host_presentation;
-    const auto now=hp::Clock::now();
+// Give the bounded finish worker an early nominal recording, without
+// waiting, polling the GPU or admitting it ahead of mandatory source work.
+// A due slow midpoint keeps its existing presentation turn.
+void service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) {
+    if (g_menu_redraw) return;
+    const auto now=host_presentation::Clock::now();
     const auto work=next_motion_work(now);
-    if (!work.adaptive || !work.slot.ordinal || now<work.slot.deadline-hp::slow_motion_record_lead) return false;
-    service_gpu_presentation(false,trace,true);
-    const auto next=next_motion_work(hp::Clock::now());
-    return next.adaptive && next.slot.ordinal && next.slot.after==work.slot.after;
+    if (!work.slot.ordinal) return;
+    if (work.adaptive) {
+        if (now>=work.wake) service_gpu_presentation(false,trace,true);
+    } else {
+        ps2::gs::gpu::prepare_nominal_motion(work.slot);
+    }
 }
 #endif
 
@@ -3338,7 +3340,7 @@ int run_window(const std::function<int()> &emulate) {
     const bool threads = !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
 #ifdef PS2_GPU
     g_scheduled_gpu = threads;
-    ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu);
+    ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);
 #endif
     std::fprintf(stderr, "[present] scheduling=%s; repeats are native presents, not new game pictures\n",
                  g_scheduled_gpu ? "independent WebGPU deadline" : "source-bound capture");
@@ -3461,7 +3463,6 @@ int run_window(const std::function<int()> &emulate) {
         // A short queue budget near the deadline prevents a continuous producer
         // from starving the native presenter. No EE/audio pacing moves here.
         double budget = 8.0;
-        bool midpoint_turn = false;
 #ifdef PS2_GPU
         if (g_scheduled_gpu) {
             const bool visible = g_window && !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN));
@@ -3482,7 +3483,7 @@ int run_window(const std::function<int()> &emulate) {
                                                   ps2::gs::gpu::scheduled_picture_needs_present())))
             budget = host_presentation::boundary.work_budget_ms(8.0);
         else if (g_scheduled_gpu && host_presentation::source_edge.motion_hz()) {
-            midpoint_turn=service_midpoint_before_native(trace_slow || trace_prior ? present_trace.get() : nullptr);
+            service_midpoint_before_native(trace_slow || trace_prior ? present_trace.get() : nullptr);
             const auto now = host_presentation::Clock::now();
             const auto work = next_motion_work(now);
             const auto source = ps2::gs::gpu::scheduled_source_deadline();
@@ -3497,7 +3498,7 @@ int run_window(const std::function<int()> &emulate) {
 #endif
         const bool capture_held = capture_holds_source();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        const auto rendered = capture_held || midpoint_turn ? ps2::Rendered::idle : ps2::render_pending(true, no_readback, show_speed, budget);
+        const auto rendered = capture_held ? ps2::Rendered::idle : ps2::render_pending(true, no_readback, show_speed, budget);
         const bool idle = rendered == ps2::Rendered::idle;
         const auto marker = trace_window ? ps2::picture_frame() : 0;
         const bool trace_marker = trace_window && ps2::tail_trace::includes(marker);

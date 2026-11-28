@@ -10,6 +10,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -34,6 +38,15 @@ std::size_t last_size = 0;
 unsigned checks = 0, reads = 0, callbacks = 0, completions = 0, wakes = 0, switches = 0, blocks = 0;
 bool fail = false, short_read = false, have_thread = false;
 k::Thread waiter{};
+struct AsyncRead {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool enabled{}, entered{}, proceed{}, finished{}, fail{};
+    unsigned calls{}, ee_requests{};
+    std::uint64_t mount=1;
+    std::thread::id owner;
+} async_read;
+
 void check(bool value, const char *why) { ++checks; if (!value) throw std::runtime_error(why); }
 std::uint8_t pattern(std::uint64_t at) { return static_cast<std::uint8_t>(at * 13 + at / 257); }
 void stage(std::uint64_t at, void *out, std::size_t n) {
@@ -95,6 +108,33 @@ void read_native_bytes(std::uint64_t offset, std::size_t n, const ByteSink &sink
     fixture::stage(offset, bytes.data(), n);
     sink(0, bytes.data(), n);
 }
+NativeRead prepare_native_read(std::uint64_t offset, std::size_t n) {
+    auto &a=fixture::async_read;
+    if (!a.enabled) return {};
+    return {a.mount, [offset,n](void *out) {
+        auto &a=fixture::async_read;
+        std::unique_lock lock(a.mutex);
+        ++a.calls;
+        a.entered=true;
+        a.cv.notify_all();
+        if (std::this_thread::get_id()==a.owner ||
+            !a.cv.wait_for(lock,std::chrono::seconds(2),[&] { return a.proceed; })) {
+            a.finished=true;
+            a.cv.notify_all();
+            throw std::runtime_error("async fixture did not enter the controlled worker");
+        }
+        auto *dst=static_cast<std::uint8_t *>(out);
+        for (std::size_t i=0; i<n; ++i) dst[i]=fixture::pattern(offset+i);
+        a.finished=true;
+        a.cv.notify_all();
+        if (a.fail) throw std::runtime_error("installed source failed after staging");
+    }};
+}
+NativeRead prepare_native_ee_read(std::uint32_t sector, std::uint32_t count) {
+    ++fixture::async_read.ee_requests;
+    return prepare_native_read(std::uint64_t(sector)*kSector,std::size_t(count)*kSector);
+}
+bool native_read_current(std::uint64_t mount) { return mount==fixture::async_read.mount; }
 bool read_native_movie(std::uint32_t, std::uint32_t, const ByteSink &) { return false; }
 std::optional<Entry> find(const std::string &path) {
     return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false}} : std::nullopt;
@@ -234,6 +274,141 @@ void asynchronous(bool fsv) {
         check(reads == prior_reads + 1, "routed destination reads installed bytes exactly once per attempt");
     }
 }
+void overlapping_jobs() {
+    auto &a = async_read;
+    clear(); k::install_cdvd(); k::install_cdvdfsv();
+    {
+        std::lock_guard lock(a.mutex);
+        a.owner = std::this_thread::get_id();
+        a.enabled = true;
+        a.entered = a.proceed = a.finished = a.fail = false;
+    }
+    constexpr auto offset = 31u * ps2::disc::kSector;
+    constexpr auto slow_dst = 0x801ffff1u, fast_dst = 0x40001u;
+    call("cdvdman", 37, {0x12340, 0, 0, 0});
+    have_thread = true; waiter.id = 7;
+    start(false, slow_dst, 2);
+    call("cdvdman", 11);
+    {
+        std::unique_lock lock(a.mutex);
+        check(a.cv.wait_for(lock, std::chrono::seconds(2), [&] { return a.entered; }), "first host read has the credit");
+    }
+
+    // The shorter FSV request is due first. It must use the ordinary reader
+    // while the earlier CDVD's host read is still stuck, not steal its credit.
+    start(true, fast_dst, 1);
+    check(scheduled.size() == 2 && scheduled[1].at < scheduled[0].at, "original due order reverses submission order");
+    want(fast_dst, offset, ps2::disc::kSector);
+    clock = scheduled[1].at;
+    jobs.at(scheduled[1].job.kind)(scheduled[1].job);
+    published(fast_dst, offset, ps2::disc::kSector);
+    check(reads == 1 && completions == 1 && !callbacks && !wakes && k::cd_busy(), "earlier due FSV only completes itself");
+
+    before_read.assign(iop::g_ram, iop::g_ram + iop::kRamSize);
+    want(slow_dst, offset, 2 * ps2::disc::kSector);
+    {
+        std::lock_guard lock(a.mutex);
+        check(a.calls == 1 && !a.finished, "one host request remains in flight");
+        a.proceed = true;
+    }
+    a.cv.notify_all();
+    clock = scheduled[0].at;
+    jobs.at(scheduled[0].job.kind)(scheduled[0].job);
+    published(slow_dst, offset, 2 * ps2::disc::kSector);
+    check(reads == 1 && completions == 1 && callbacks == 1 && wakes == 1 && switches == 1 && !k::cd_busy(),
+          "original CDVD job alone publishes staged bytes and wakes its waiter and callback");
+    a.enabled = false;
+}
+
+void host_overlap(bool remount, std::string_view route) {
+    auto &a=async_read;
+    a.owner=std::this_thread::get_id();
+    constexpr std::uint32_t dst=0x801ffff1, ee=ps2::kRamSize-17, offset=31u*ps2::disc::kSector;
+    const bool fsv=route!="cdvd", to_ee=route=="ee" || route=="stream";
+    constexpr unsigned read_rpc=0x80000595u;
+    for (unsigned mode=0; mode<3; ++mode) {
+        clear(); k::install_cdvd(); k::install_cdvdfsv();
+        std::fill_n(ps2::g_ram+ee-1,18,0xa5);
+        {
+            std::lock_guard lock(a.mutex);
+            a.enabled=true;
+            a.entered=a.proceed=a.finished=false;
+            a.fail=mode==1;
+        }
+        iop::g_watch_hi=1; // preserve scheduled-owner wrapped/watched writes
+        if (!to_ee) want(dst,offset,ps2::disc::kSector);
+        const auto calls=a.calls, ee_requests=a.ee_requests;
+        if (!to_ee) start(fsv,dst,1);
+        else {
+            auto issue=[&](unsigned method,unsigned command) {
+                const std::uint32_t args[4]={31,1,ee,command};
+                std::memcpy(ps2::g_ram+0x100,args,sizeof args);
+                return servers.at(read_rpc)(method,0x100,sizeof args,0x200,4);
+            };
+            if (route=="stream") check(issue(9,1) && !issue(9,2),"original EE stream start/read contract");
+            else check(!issue(1,0),"EE RPC stays pending");
+        }
+        check(a.ee_requests==ee_requests+unsigned(to_ee),"EE uses named movie-aware resolver only");
+        check(scheduled.size()==1 && scheduled.front().at==clock+(fsv?600:650) && !reads && !stores,
+              "worker must leave exact guest due job and untouched RAM");
+        const auto edge=scheduled.front();
+        {
+            std::unique_lock lock(a.mutex);
+            check(a.cv.wait_for(lock,std::chrono::seconds(2),[&] { return a.entered; }),
+                  "host read did not start before the guest ran its due job");
+            check(a.calls==calls+1 && !a.finished && std::equal(before_read.begin(),before_read.end(),iop::g_ram),
+                  "worker published or altered guest memory");
+        }
+        check(std::all_of(ps2::g_ram+ee-1,ps2::g_ram+ee+17,[](auto value) {return value==0xa5;}),
+              "even a clipped EE publication waits for the original job");
+        if (mode==0) {
+            auto unrelated=edge.job;++unrelated.c;
+            check(!k::await_disc_read(unrelated),"a different destination cannot steal the worker result");
+            unrelated=edge.job;unrelated.kind=unrelated.kind==k::kJobCdRead?k::kJobFsvRead:k::kJobCdRead;
+            check(!k::await_disc_read(unrelated),"a different job kind cannot steal the worker result");
+        }
+        if (mode==2 && remount) ++a.mount;
+        if (mode==2 && !remount) {
+            const auto bytes=saved(false);
+            ps2::state::Reader reader(bytes.data(),bytes.size());
+            reader.set_version(12);
+            k::cdvd_state(reader); // guest queue separately restores the exact old job
+        }
+        // Prove stale ownership doesn't wait on the still-blocked worker.
+        if (mode>=2) {
+            clock=edge.at;
+            jobs.at(edge.job.kind)(edge.job);
+            check(reads==1 && !k::cd_busy(), "stale or restored job did not use original due reader");
+        }
+        {
+            std::unique_lock lock(a.mutex);
+            a.proceed=true;
+            a.cv.notify_all();
+            check(a.cv.wait_for(lock,std::chrono::seconds(2),[&] { return a.finished; }), "controlled host read stalled");
+        }
+        if (mode<2) {
+            clock=edge.at;
+            bool failed=false;
+            try { jobs.at(edge.job.kind)(edge.job); } catch (const std::runtime_error &) { failed=true; }
+            if (mode==1)
+                check(failed && (fsv || k::cd_busy()) && !reads && !stores && !completions &&
+                      std::equal(before_read.begin(),before_read.end(),iop::g_ram),
+                      "failed worker read must reach original job with no RAM/callback side effects");
+            else check(!failed && !reads && !k::cd_busy(), "ready worker bytes did not avoid due I/O");
+        }
+        if (mode!=1 && !to_ee) published(dst,offset,ps2::disc::kSector);
+        if (to_ee) {
+            check(ps2::g_ram[ee-1]==0xa5,"EE staged read corrupted its start guard");
+            for (unsigned i=0;i<17;++i)
+                check(ps2::g_ram[ee+i]==(mode==1?0xa5:pattern(offset+i)),"exact clipped EE payload");
+        }
+        if (fsv) check(completions==unsigned(mode!=1),"FSV completes exactly once after read success");
+        // Put restore/remount last; the canceled worker may briefly retain
+        // its one credit after delivery. Let it dispose before the next test.
+        a.enabled=false;
+    }
+}
+
 void stream() {
     clear(); k::install_cdvd();
     check(call("cdvdman", 57, {1, 0x40001, 0, 0}).r[2] == 0 && reads == 0, "inactive stream unchanged");
@@ -251,9 +426,11 @@ void stream() {
     published(dst, offset + 2 * ps2::disc::kSector, ps2::disc::kSector);
 }
 }
-int main() {
+int main(int argc, char **argv) {
     try {
         fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream();
+        fixture::overlapping_jobs();
+        fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
         std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":4,\"checks\":" << fixture::checks << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

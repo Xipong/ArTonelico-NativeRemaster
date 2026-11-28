@@ -216,6 +216,9 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'native/at1_authored_hud.hpp', 'native/at1_encounter_hud.hpp', 'native/at1_encounter_hud_assets.hpp',
                    'native/at1_encounter_hud_qa.hpp',
                    'upstream/runtime/runtime/include/at1_q38_source.hpp',
+                   'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
+                   'upstream/runtime/runtime/include/at1_field_camera.hpp',
+                   'upstream/runtime/runtime/include/at1_scene_source.hpp',
                    'upstream/runtime/runtime/include/at1_backdrop.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
@@ -292,6 +295,49 @@ def elf_binding(elf):
             'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(WORDS.items())}}
 
 
+FLOOR_CAMERA_SITES = {
+    'unit_000C.cpp': (0x1300b4, '    c.budget -= 9;\n'),
+    'unit_0037.cpp': (0x1ddc88, '    c.r[5].sd[0] = static_cast<std::int32_t>(0x00060000u);\n'),
+}
+FLOOR_CAMERA_LOADS = '08dd311c59faa1370b20324a9ddae632616c226f97103cd2b9e9b1870a56447c'
+FLOOR_CAMERA_INCLUDE = '#include "at1_field_camera.hpp"\n'
+FLOOR_CAMERA_CALL = '    ps2::field_camera::load_floor_basis(c);\n'
+
+
+def floor_camera_span(source, owner):
+    pc, tail = FLOOR_CAMERA_SITES[owner]
+    label = f'L_{pc:08X}:\n'
+    if source.count(label) != 1:
+        raise ValueError('floor camera entry drift: ' + owner)
+    a = source.index(label) + len(label)
+    return a, source.index(tail, a)
+
+
+def floor_camera_transform(source, owner):
+    a, b = floor_camera_span(source, owner)
+    if sha(source[a:b].encode()) != FLOOR_CAMERA_LOADS:
+        raise ValueError('floor camera register loads drift: ' + owner)
+    return FLOOR_CAMERA_INCLUDE + source[:a] + FLOOR_CAMERA_CALL + source[b:]
+
+
+def floor_camera_original(source, owner):
+    """Invert only the camera rewrite for a successor's full-unit check."""
+    if not source.startswith(FLOOR_CAMERA_INCLUDE) or source.count(FLOOR_CAMERA_CALL) != 1:
+        raise ValueError('floor camera producer drift: ' + owner)
+    prior = source[len(FLOOR_CAMERA_INCLUDE):]
+    a, b = floor_camera_span(prior, owner)
+    if prior[a:b] != FLOOR_CAMERA_CALL:
+        raise ValueError('floor camera rewritten span drift: ' + owner)
+    def loads(register, first):
+        return ''.join(f'    ld128((c.r[{register}].w[0]'
+                       + (f' + {i*16}u' if i else '')
+                       + f') & ~15u, c.vu0.vf[{first+i}]);\n' for i in range(4))
+    original = prior[:a] + loads(16, 16) + '    set32(c.r[15], c.r[18].w[0] + 960u);\n' + loads(15, 20) + prior[b:]
+    if floor_camera_transform(original, owner) != source:
+        raise ValueError('floor camera producer replay drift: ' + owner)
+    return original
+
+
 def sites(files):
     texts = {n: b.decode('utf-8', errors='strict') for n, b in files.items() if n.endswith(('.cpp', '.hpp'))}
     if RECEIPT_NAME in files or any('at1_widescreen' in text for text in texts.values()):
@@ -350,6 +396,10 @@ def sites(files):
              'original_instructions_preserved': True} for pc, method in BATTLE_BURST_SITES}
     _, scene_clip = scene_clip_transform(files)
     _, q38 = q38_transform(files)
+    for owner, (pc, _) in FLOOR_CAMERA_SITES.items():
+        floor_camera_transform(texts[owner], owner)
+        hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'authored field floor camera basis',
+                             'statement_sha256': FLOOR_CAMERA_LOADS}
     return dict(hooks, **composition, **visibility, **portrait, **scene_clip, **q38, **burst)
 
 
@@ -407,18 +457,137 @@ def q38_transform(files):
         if owner not in files or sha(files[owner]) != Q38_UNIT_PINS[owner]:
             raise ValueError('pinned Q38 AOT unit drift: ' + owner)
         source = files[owner].decode()
+        if owner == 'unit_0016.cpp':
+            enter, projector = 'L_0015BCB0:\n', 'L_0015BDC8:\n'
+            if (source.count(enter) != 1 or source.count(projector) != 1 or
+                    source.count('case 183u: goto L_0015BCB0;') != 1):
+                raise ValueError('Qmap sprite corner source drift')
+            begin, end = source.index(enter) + len(enter), source.index(projector)
+            if end <= begin:
+                raise ValueError('Qmap sprite corner order drift')
+            source = source[:begin] + '    ps2::at1_qmap_atlas::prepare_source_corners<2>(c);\n' + source[end:]
+            hooks['0015BCB0'] = {'unit': owner, 'kind': 'native Qmap local corner source',
+                                  'end': '0015BDC8', 'legacy_body_executable': False}
+        if owner == 'unit_0018.cpp':
+            first, resume = 'L_00161000:\n', 'L_00161040:\n'
+            call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00161080u);'
+            anchor = 'L_00161080:\n'
+            if (not all(source.count(x) == 1 for x in (first, resume, call, anchor)) or
+                    source.count('case 64u: goto L_00161000;') != 1 or
+                    source.count('case 65u: goto L_00161040;') != 1):
+                raise ValueError('Qmap field-list matrix source or entry drift')
+            begin, split, end, after = (source.index(x) for x in (first, resume, call, anchor))
+            if not begin < split < end < after:
+                raise ValueError('Qmap field-list matrix order drift')
+            source = (source[:begin] + first +
+                      '    ps2::at1_qmap_atlas::prepare_field_list_basis(c);\n'
+                      '    goto at1_qmap_field_list_dispatch;\n' + resume +
+                      '    ps2::at1_qmap_atlas::resume_field_list_basis(c);\n'
+                      'at1_qmap_field_list_dispatch:\n' + source[end:])
+            hooks['00161000'] = {'unit': owner, 'kind': 'native Qmap field-list matrix source',
+                                  'end': '00161080', 'legacy_body_executable': False}
+            selected = ('    set32(c.r[15], c.r[16].w[0] + 16u);\n'
+                        '    ld128((c.r[15].w[0]) & ~15u, c.r[6]);\n'
+                        '    st128((c.r[19].w[0]) & ~15u, c.r[6]);\n')
+            call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00161314u);'
+            if source.count(selected) != 1 or source.count(call) != 1 or source.index(selected) >= source.index(call):
+                raise ValueError('Qmap selected record matrix source drift')
+            source = (source[:source.index(selected)] +
+                      '    ps2::at1_qmap_atlas::prepare_field_record_basis<true>(c);\n' +
+                      source[source.index(call):])
+            quad, quad_end = 'L_00161470:\n', 'L_00161548:\n'
+            finish = 'L_0016180C:\n'
+            sprite, sprite_finish = 'L_001613C0:\n', 'L_00161400:\n'
+            if (any(source.count(x) != 1 for x in (sprite, sprite_finish, quad)) or
+                    source.count('case 73u: goto L_001613C0;') != 1 or
+                    source.count('case 74u: goto L_00161400;') != 1):
+                raise ValueError('Qmap local sprite author drift')
+            begin, resume, end = source.index(sprite)+len(sprite), source.index(sprite_finish), source.index(quad)
+            if not begin < resume < end:
+                raise ValueError('Qmap local sprite author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_sprite(c);\n' +
+                      sprite_finish + '    ps2::at1_qmap_atlas::finish_local_sprite(c);\n'
+                      '    goto L_0016180C;\n' + source[end:])
+            hooks['001613C0'] = {'unit': owner, 'kind': 'native Qmap local sprite corners and atlas UV',
+                                  'end': '00161400', 'legacy_body_executable': False}
+            hooks['00161400'] = {'unit': owner, 'kind': 'native Qmap local sprite atlas UV and material',
+                                  'end': '00161470', 'legacy_body_executable': False}
+            if (any(source.count(x) != 1 for x in (quad, quad_end, finish)) or
+                    source.count('case 75u: goto L_00161470;') != 1):
+                raise ValueError('Qmap local quad author drift')
+            begin, end = source.index(quad)+len(quad), source.index(quad_end)
+            if end <= begin:
+                raise ValueError('Qmap local quad author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_quad(c);\n'
+                      '    goto L_0016180C;\n' + source[end:])
+            hooks['00161470'] = {'unit': owner, 'kind': 'native Qmap asset local corners and atlas UV',
+                                  'end': '00161548', 'legacy_body_executable': False}
+            pair, pair_resume, compact = 'L_00161628:\n', 'L_001616D0:\n', 'L_00161708:\n'
+            if source.count('case 76u: goto L_00161548;') != 1 or source.count(pair) != 1:
+                raise ValueError('Qmap plain compact pair author drift')
+            begin, end = source.index(quad_end) + len(quad_end), source.index(pair)
+            if end <= begin:
+                raise ValueError('Qmap plain compact pair author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_plain_pair(c);\n'
+                      '    goto L_0016180C;\n' + source[end:])
+            hooks['00161548'] = {'unit': owner, 'kind': 'native Qmap asset plain compact local pair and atlas UV',
+                                  'end': '00161628', 'legacy_body_executable': False}
+            init = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u);'
+            if (any(source.count(x) != 1 for x in (pair, pair_resume, compact, init)) or
+                    source.count('case 77u: goto L_00161628;') != 1 or
+                    source.count('case 78u: goto L_001616D0;') != 1):
+                raise ValueError('Qmap compact pair author drift')
+            begin, call_at, resume, end = (source.index(pair) + len(pair), source.index(init),
+                                           source.index(pair_resume) + len(pair_resume), source.index(compact))
+            if not begin < call_at < resume < end:
+                raise ValueError('Qmap compact pair author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_pair(c);\n' +
+                      source[call_at:resume] + '    ps2::at1_qmap_atlas::finish_local_compact_pair(c);\n'
+                      '    goto L_0016180C;\n' + source[end:])
+            hooks['00161628'] = {'unit': owner, 'kind': 'native Qmap asset compact local pair and atlas UV',
+                                  'end': '001616D0', 'legacy_body_executable': False}
+            hooks['001616D0'] = {'unit': owner, 'kind': 'native Qmap compact pair initializer continuation',
+                                  'end': '00161708', 'legacy_body_executable': False}
+            if (source.count(compact) != 1 or source.count('case 79u: goto L_00161708;') != 1):
+                raise ValueError('Qmap compact quad author drift')
+            begin, end = source.index(compact)+len(compact), source.index(finish)
+            if end <= begin:
+                raise ValueError('Qmap compact quad author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_quad(c);\n' +
+                      source[end:])
+            hooks['00161708'] = {'unit': owner, 'kind': 'native Qmap asset compact local corners and atlas UV',
+                                  'end': '0016180C', 'legacy_body_executable': False}
         for pc, step in steps:
             label = f'L_{pc:08X}:\n'
             if source.count(label) != 1:
                 raise ValueError('Q38 AOT boundary drift: ' + label)
             at = source.index(label) + len(label)
             if step == 'W':
-                end = source.index('\nL_', at)
-                body = source[at:end]
-                divide = '    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n'
-                if body.count(divide) != 1:
-                    raise ValueError('Q38 original W divide drift')
-                at += body.index(divide)
+                # Exact whole-unit pin above also authenticates the two
+                # corner homogeneous loop and its source/continuation.
+                finish = 'L_0015BE58:\n'
+                if source.count(finish) != 1 or source.count('case 184u: goto L_0015BDC8;') != 1:
+                    raise ValueError('Qmap sprite projection continuation drift')
+                end = source.index(finish, at)
+                observer = q38_step_call(step).strip()
+                replacement = ('    if (!ps2::at1_qmap_atlas::project_corners<0x15BDC8u>(c, '
+                               '[](const ps2::Cpu &c) { ' + observer + ' })) return;\n')
+                source = source[:at] + replacement + source[end:]
+                hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'native Qmap sprite projection and read-only W observer',
+                                      'end': '0015BE58', 'legacy_body_executable': False}
+                clip_label = 'L_0015BF84:\n'
+                transfer = '    [[clang::musttail]] return unit_0017(c, 1u, depth);\n'
+                if source.count(clip_label) != 1 or source.count(transfer) != 1 or \
+                        source.count('case 185u: goto L_0015BF84;') != 1:
+                    raise ValueError('Qmap sprite clip accumulator drift')
+                clip_start = source.index(clip_label) + len(clip_label)
+                clip_end = source.index(transfer, clip_start)
+                source = (source[:clip_start] +
+                          '    if (!ps2::at1_qmap_atlas::accumulate_clip_flags<96,2,0x15BF84u>(c)) return;\n' +
+                          source[clip_end:])
+                hooks['0015BF84'] = {'unit': owner, 'kind': 'native Qmap sprite clip flags and depth',
+                                     'end': '0015C000', 'legacy_body_executable': False}
+                continue
             emit = q38_step_call(step)
             source = source[:at] + emit + source[at:]
             hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'read-only Q38 source ' + step,
@@ -428,7 +597,10 @@ def q38_transform(files):
             for lo,hi,method in SCENE_LIST_SPANS[owner]:
                 hooks[f'{lo:08X}']={'unit':owner,'kind':'native scene collection '+method,
                                    'end':f'{hi:08X}','legacy_body_executable':False}
-        transformed[owner] = (INCLUDE + source).encode()
+        prefix = INCLUDE
+        if owner in ('unit_0016.cpp', 'unit_0018.cpp'):
+            prefix += '#include "at1_qmap_atlas.hpp"\n'
+        transformed[owner] = (prefix + source).encode()
     return transformed, hooks
 
 
@@ -977,6 +1149,8 @@ def instrument(folder, output, elf, binding):
     transformed[SCENE_CLIP_OWNER], _ = scene_clip_transform(files)
     q38, _ = q38_transform(files)
     transformed.update(q38)
+    for owner in FLOOR_CAMERA_SITES:
+        transformed[owner] = floor_camera_transform(transformed[owner].decode(), owner).encode()
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),

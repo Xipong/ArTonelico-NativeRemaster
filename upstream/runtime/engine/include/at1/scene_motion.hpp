@@ -38,6 +38,14 @@ struct Sample {
     double alpha() const noexcept { return static_cast<double>(offset_ns) / static_cast<double>(span_ns); }
 };
 
+// Authored simulation time. Zero is a valid first epoch; a negative time is
+// missing evidence, never a reason to borrow a presentation timestamp.
+struct SourceTime {
+    std::uint64_t epoch{};
+    std::int64_t time_ns{-1};
+    bool operator==(const SourceTime &) const = default;
+};
+
 bool supported_rate(int hz) noexcept;
 inline constexpr std::int64_t nominal_pair_limit_ns = 50'000'000;
 // Only the production presenter may use this bound, with measured adjacent
@@ -45,19 +53,11 @@ inline constexpr std::int64_t nominal_pair_limit_ns = 50'000'000;
 inline constexpr std::int64_t measured_pair_limit_ns = 90'000'000;
 inline constexpr std::int64_t adaptive_slack_ns = 8'000'000;
 inline constexpr std::int64_t adaptive_max_delay_ns = measured_pair_limit_ns / 2 + adaptive_slack_ns;
-struct DeadlineWindow {
-    std::int64_t deadline_ns{}, expires_ns{};
-    unsigned ordinal{}; // zero means the slot is unused; never a source endpoint
-};
-using DeadlinePlan = std::array<DeadlineWindow,3>;
-
-// Immutable proposal for two already-qualified source deadlines in the host's
-// monotonic domain. Keep phase fixed across pairs, including fractional rates.
-// If an unusually long pair contains extra refresh opportunities, only admit
-// the first three and expire the last at the next refresh, not at the source.
-// This does not reserve a swap, issue an ACK, or change simulation pacing.
-[[nodiscard]] DeadlinePlan plan_deadlines(int hz, std::int64_t phase_ns,
-                                         std::int64_t left_ns, std::int64_t right_ns) noexcept;
+// Map a time chosen by the existing host scheduler onto the known source
+// interval. The two original deadlines stay fixed, and no poll/ACK/submit
+// timestamp affects the visual phase. Endpoints map exactly to A and B.
+[[nodiscard]] std::optional<Sample> sample_at(SourceTime left, SourceTime right,
+    std::int64_t left_due_ns, std::int64_t right_due_ns, std::int64_t due_ns) noexcept;
 
 // A clear-only pose is a valid source, but it cannot form a moving pair.
 bool valid_pose(const ScenePose &pose) noexcept;

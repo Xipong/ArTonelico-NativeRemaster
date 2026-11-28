@@ -216,10 +216,10 @@ inline bool solid(const Pair &p,const CanvasSpace &space,std::uint32_t rgba,Imag
 
 // Authenticate source lifetimes before transferring values to the UI canvas.
 // Composition, retention and rollback belong exclusively to that owner.
-inline bool append(ui_canvas::Hud &canvas,const Pair &p,const CanvasSpace &space,
-                   const ImageQuad &image,Submit submit) {
+template<class Image> requires std::is_same_v<std::remove_cvref_t<Image>,ImageQuad>
+inline bool append(ui_canvas::Hud &canvas,const Pair &p,const CanvasSpace &space,Image &&image,Submit submit) {
     return metadata(p,space) && hud_packets::current(p) &&
-        canvas.append({space,p.first.frame,p.first.epoch},image,submit);
+        canvas.append({space,p.first.frame,p.first.epoch},std::forward<Image>(image),submit);
 }
 inline bool prepend_authored(ui_canvas::Hud &canvas,const window_ui::Canvas &base,Submit submit) {
     return base.owner_epoch==hud_packets::epoch.load(std::memory_order_acquire) &&

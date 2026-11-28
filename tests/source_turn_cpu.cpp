@@ -6,6 +6,7 @@
 #include <cassert>
 #include <deque>
 #include <iostream>
+#include <utility>
 
 namespace hp = host_presentation;
 using namespace std::chrono;
@@ -25,6 +26,7 @@ struct Header { unsigned type,arg0; };
 struct Ring {
     std::deque<Header> pending;
     unsigned pops=0, wakes=0;
+    nanoseconds message_cost{};
     bool peek(Header &h,const std::uint8_t *&) {
         if (pending.empty()) return false;
         h=pending.front(); return true;
@@ -45,14 +47,14 @@ std::atomic<bool> g_device_lost{false},g_present_inflight{false};
 std::atomic<std::uint64_t> g_pending_present_source{0};
 auto &g_pending_present_frame=g_pending_present_source;
 std::uint64_t native_pointer_source_frame(std::uint64_t token){return token;}
-struct { bool available; std::uint64_t frame; } g_picture{};
+struct { bool available; std::uint64_t frame, revision; } g_picture{};
+std::uint64_t g_motion_shown_successor_revision{};
 bool scheduled_picture_needs_present(){return g_pending_present_frame.load()!=0;}
 bool scheduled_repeat_due(){return false;}
+bool midpoint_drawable=false;
+bool pending_midpoint_turn(){return std::exchange(midpoint_drawable,false);}
 void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
-bool midpoint_ready{};
-bool pending_midpoint_turn(){return midpoint_ready;}
-namespace motion { struct { std::uint64_t after{}; bool presented{}; } midpoint; }
 hp::Clock::time_point scheduled_source_deadline(){return {};}
 PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const ScheduledMotionSlot *slot){
     assert(!allow_repeat && !redraw && !slot);
@@ -65,7 +67,7 @@ PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const S
 }
 void seal(unsigned frame){
     if (const auto unseen=g_pending_present_frame.exchange(frame)) retired.push_back(unseen);
-    g_picture={true,frame};
+    g_picture={true,frame,g_picture.revision+1};
 }
 bool scheduled_picture_available(){
     return g_scheduled_presentation && g_picture.available && g_surface && g_surface_width && g_surface_height &&
@@ -91,8 +93,8 @@ struct Fixture {
         hp::boundary.configure(0);hp::boundary.configure(cap);
         gpu::g_scheduled_presentation=gpu::g_scheduled_window_visible=gpu::g_surface=gpu::allow_submit=true;
         gpu::g_device_lost=gpu::g_present_inflight=false;
-        gpu::g_picture={};gpu::g_pending_present_frame=0;
-        gpu::motion::midpoint={};
+        gpu::g_picture={};gpu::g_pending_present_frame=0;gpu::midpoint_drawable=false;
+        gpu::g_motion_shown_successor_revision=0;
         shown.clear();retired.clear();q::ring={};gs::g_presented=0;
         assert(hp::boundary.begin(now)); // f9 uses the slot before f10 is sealed
         now+=3ms;
@@ -131,6 +133,22 @@ int main(){
         service_gpu_presentation(true);
         assert((shown==Frames{10,11}) && retired.empty());
     }
+    {
+        Fixture f;
+        now-=2ms;  // No ordinary source turn is due.
+        q::ring.pending.push_front({q::kGif,0});
+        gpu::midpoint_drawable=true; // the owner has a finished, drawable midpoint
+        assert(f.render()==Rendered::busy && q::ring.pending.front().type==q::kGif);
+        assert(q::ring.pops==1 && gs::g_presented==1);
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+    }
+    {
+        Fixture f;
+        now-=2ms;
+        gpu::midpoint_drawable=true;
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+        assert(gpu::midpoint_drawable); // markers never consume an optional turn
+    }
     for (int cap : {30,60,240}) {
         Fixture f(cap);
         if(cap==60) now=hp::boundary.deadline()-100us; // equal rate, even a near slot does not stall GS
@@ -140,11 +158,20 @@ int main(){
     {
         Fixture f;
         now=hp::boundary.deadline();
-        gpu::motion::midpoint={10,true};
+        gpu::g_motion_shown_successor_revision=gpu::g_picture.revision;
         assert(hp::source_edge.release(11));
         assert(f.render()==Rendered::busy && q::ring.pending.front().arg0==11);
+        assert(q::ring.pops==1 && shown.empty() && retired.empty());
+        service_gpu_presentation(false);
         service_gpu_presentation(false);
         assert(shown==Frames{10} && f.render()==Rendered::presented && retired.empty());
+    }
+    {
+        Fixture f;
+        now=hp::boundary.deadline();
+        gpu::g_motion_shown_successor_revision=gpu::g_picture.revision+1; // unrelated or replaced seal
+        assert(hp::source_edge.release(11));
+        assert(f.render()==Rendered::presented && retired==Frames{10} && shown.empty());
     }
     {
         Fixture f;
@@ -169,14 +196,38 @@ int main(){
         if(veto==5) gpu::g_pending_present_frame=0; // pixels a repeat can reuse aren't a source token
         assert(f.render()==Rendered::presented && q::ring.pending.empty());
     }
+    // The real render-ring ingress must yield after an expensive complete
+    // message, even with fewer than eight items and a ready picture waiting.
+    // These costs are controlled wall time, not a hardware timing claim.
+    for (const auto cost : {250us, 2000us, 20000us}) {
+        Fixture f;
+        q::ring.pending.clear();
+        q::ring.message_cost=cost;
+        for (unsigned i=0;i<7;++i) q::ring.pending.push_back({q::kGif,i});
+        const auto begin=now;
+        if (gs::render_turn(f.source_turn,.25)!=Rendered::busy ||
+            q::ring.pending.size()!=6 || now-begin!=cost) {
+            std::cerr<<"render slice crossed its budget before returning to the presenter\n";
+            return 2;
+        }
+        now=std::max(now,hp::boundary.deadline());
+        service_gpu_presentation(false);
+        assert(shown==Frames{10}); // host gets a legal turn before the next item
+        assert(gs::g_presented==1 && q::ring.wakes==1); // no fabricated source ACK
+        for (unsigned i=1;i<7;++i) {
+            assert(q::ring.pending.front().arg0==i); // FIFO ownership survives the yield
+            const auto result=gs::render_turn(f.source_turn,0.0);
+            assert(result==(i==6 ? Rendered::idle : Rendered::busy));
+        }
+        assert(q::ring.pending.empty()); // a zero budget still makes progress
+    }
     {
         Fixture f;
-        q::ring.pending.push_front({q::kGif,12});
-        const auto popped=q::ring.pops;
-        gpu::midpoint_ready=true;
-        assert(f.render()==Rendered::busy && q::ring.pops==popped && q::ring.pending.front().arg0==12);
-        gpu::midpoint_ready=false;
-        assert(hp::source_edge.release(11)); // disarm the independent original-source marker guard
-        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+        q::ring.pending.clear();
+        q::ring.message_cost=100us;
+        for (unsigned i=0;i<7;++i) q::ring.pending.push_back({q::kGif,i});
+        const auto begin=now;
+        assert(gs::render_turn(f.source_turn,.25)==Rendered::busy);
+        assert(now-begin==300us && q::ring.pending.size()==4);
     }
 }

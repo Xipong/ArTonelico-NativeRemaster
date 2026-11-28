@@ -15,6 +15,7 @@
 #include "at1/motion_presenter.hpp"
 #include "at1/rgb24_title_layer.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_scene_source.hpp"
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
@@ -110,6 +111,8 @@ enum class TitleLayer { none, begin, end, whole };
 struct SceneMotionShape {
     std::uint32_t primitive{}, shape{};
     std::uint64_t part{}, lifetime{};
+    scene_source::Qmap source{}; // value-owned proof from the original local-geometry author
+    std::array<std::uint32_t,2> xy_offset{}; // actual GS XYOFFSET, in sixteenths
 };
 // Private scene-arena material tags. They are not DDS format codes.
 inline constexpr std::uint32_t kOwnedRgba = 0x204u;
@@ -334,11 +337,20 @@ inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
 }
 // Query after encoding preceding native work, even while a pass is open.
 bool has_dirty_surfaces();
+bool copy_resident_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,unsigned frontier,bool spare,
+                         WGPUBuffer scratch,std::uint64_t scratch_bytes,const unsigned *read,const unsigned *write,unsigned scale,
+                         const std::bitset<512> &reads,const std::bitset<512> &writes);
+bool copy_native_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUBuffer scratch,
+                       const unsigned *read,unsigned scale,const std::bitset<512> &pages);
+WGPUBuffer gather_native_palette(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
+                                 WGPUBuffer records,unsigned first,unsigned count,unsigned scale,
+                                 const std::bitset<512> &pages);
 bool dirty_surfaces_touch(const std::bitset<512> &pages);
 // Close any open pass, encode the preceding native work, then call at a
 // source-memory read/write boundary. Packed bytes are an export of native
 // attachments and never an independent raster result.
-void export_dirty_surfaces(WGPUCommandEncoder enc);
+// With a classified footprint, retain any disjoint dirty alias components.
+void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required_pages=nullptr);
 void source_memory_written();
 void source_memory_written(const std::bitset<512> &pages);
 void source_palette_written(const std::uint32_t *record);

@@ -2,6 +2,7 @@
 
 #include "at1_scene_visibility.hpp"
 #include "at1_backdrop.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -20,6 +21,104 @@
 // Object callbacks still have their original arguments, return PCs and order.
 // The generated EE list/projection bodies are not an execution fallback.
 namespace ps2::at1_scene_lists {
+
+// Actor sprite/strip projector (retail 0x128f2c). The inputs are local
+// homogeneous vertices and the source camera in VF20..VF23. The output is
+// the original projected scratch contract consumed by the packet author;
+// no material selection or packet/target ownership is inferred here.
+enum class ActorProjectionEntry { begin, vertex, finish_y };
+
+inline void project_actor(Cpu &c,ActorProjectionEntry entry) {
+    auto &r=c.r;
+    auto &vf=c.vu0;
+    const auto returned=[&](int clocks) {
+        c.budget-=clocks;
+        c.pc=r[31].w[0];
+    };
+    const auto reject=[&] {
+        set32(r[2],UINT32_MAX);
+        returned(2);
+    };
+    bool project=true;
+    if(entry==ActorProjectionEntry::begin) {
+        r[7].d[0]=r[8].d[0]=r[9].d[0]=r[10].d[0]=r[12].d[0]=0;
+        c.budget-=6;
+        project=r[6].sd[0]>0;
+        if(project) {set32(r[11],1);--c.budget;}
+    }
+    bool finish_y=entry==ActorProjectionEntry::finish_y;
+    while(project) {
+        if(!finish_y) {
+            const auto offset=r[12].w[0]<<4;
+            const auto dst=r[4].w[0]+offset, src=r[5].w[0]+offset;
+            set32(r[14],dst);set32(r[15],src);
+            ld128(src&~15u,vf.vf[4]);
+            vu::mulabc4<0>(vf,15,20,vf.vf[4].w[0]);
+            vu::maddabc4<0>(vf,15,21,vf.vf[4].w[1]);
+            vu::maddabc4<0>(vf,15,22,vf.vf[4].w[2]);
+            vu::maddbc4<0>(vf,15,5,23,vf.vf[4].w[3]);
+            vu::div(vf,vf.vf[0].w[3],vf.vf[5].w[3]);
+            vu::mulbc4<1>(vf,14,5,5,vf.q);
+            vu::ftoi4(vf,15,6,5,4);
+            vu::ftoi4(vf,3,6,5,0);
+            st128(dst&~15u,vf.vf[6]);
+
+            // Keep the real EE reads: the source ABI checks the scratch
+            // address as supplied, including unaligned and watched callers.
+            set32(r[15],ld32(dst+12));
+            c.budget-=19;
+            if(r[15].sd[0]<0) return reject();
+            set32(r[15],ld32(dst));
+            r[13].d[0]=65535;
+            c.budget-=3;
+            if(r[15].sd[0]<0) return reject();
+            r[15].d[0]=r[15].sd[0]>65535;
+            c.budget-=3;
+            if(r[15].d[0]) return reject();
+            set32(r[15],ld32(dst+4));
+            const bool negative_y=r[15].sd[0]<0;
+            r[15].d[0]=r[15].sd[0]>65535;
+            c.budget-=3;
+            if(negative_y) return reject();
+            set32(r[14],offset);
+            c.budget-=2;
+            if(r[15].d[0]) return reject();
+
+            set32(r[14],dst);
+            set32(r[15],std::uint32_t((std::int32_t(ld32(dst))>>4)-1728));
+            set32(r[14],std::uint32_t((std::int32_t(ld32(dst+4))>>4)-1824));
+            r[13].d[0]=r[15].sd[0]<0;
+            if(!r[13].d[0]) r[10].d[0]=r[11].d[0];
+            r[15].d[0]=r[15].sd[0]<640;
+            if(r[15].d[0]) r[8].d[0]=r[11].d[0];
+            r[15].d[0]=r[14].sd[0]<0;
+            c.budget-=12;
+        }
+        finish_y=false;
+        if(!r[15].d[0]) r[7].d[0]=r[11].d[0];
+        r[14].d[0]=r[14].sd[0]<448;
+        set32(r[12],r[12].w[0]+1u);
+        r[15].d[0]=r[12].sd[0]<r[6].sd[0];
+        c.budget-=6;
+        if(r[14].d[0]) r[9].d[0]=r[11].d[0];
+        if(!r[15].d[0]) break;
+        if(c.budget<0 && preempt(c)) {
+            c.pc=0x00128F48u|kUnwind;
+            return;
+        }
+    }
+    set32(r[2],UINT32_MAX);
+    // These classic flags are caller-visible ABI. The authenticated
+    // widescreen caller uses the shared camera for horizontal admission.
+    for(const unsigned flag:{10u,8u,7u}) {
+        c.budget-=2;
+        if(!r[flag].d[0]) return returned(2);
+    }
+    c.budget-=2;
+    if(r[9].d[0]) r[2].d[0]=0;
+    else --c.budget;
+    returned(2);
+}
 namespace detail {
 inline constexpr std::array<unsigned,10> saved_model_regs{16,17,18,19,20,21,22,23,30,31};
 inline constexpr unsigned display=0xade9c0;
@@ -66,13 +165,32 @@ inline void camera_args(Cpu &c,bool background) {
     if(background) c.f[14]=fp::ee::mul(c.fcr31,c.f[14],c.f[20]);
     c.f[15]=ld32(0xa77af0);
 }
-inline void transform(Cpu &c,unsigned source,unsigned destination) {
-    ld128(source&~15u,c.vu0.vf[4]);
-    vu::mulabc4<0>(c.vu0,15,16,c.vu0.vf[4].w[0]);
-    vu::maddabc4<0>(c.vu0,15,17,c.vu0.vf[4].w[1]);
-    vu::maddabc4<0>(c.vu0,15,18,c.vu0.vf[4].w[2]);
-    vu::maddbc4<1>(c.vu0,15,destination,19,c.vu0.vf[4].w[3]);
+inline void transform_preloaded(Cpu &c) {
+    field_camera::project_column<16,5,true>(c.vu0,c.vu0.vf[4]);
 }
+inline void transform(Cpu &c,unsigned source) {
+    ld128(source&~15u,c.vu0.vf[4]);
+    transform_preloaded(c);
+}
+
+// The floor's local coordinates are still guest-authored; consume their
+// current exact bits, not a reconstruction
+// from rounded screen positions. ST is loaded after the transformed position
+// store as in the original ABI (a continuation can inspect the guest frame).
+struct FloorLocalCorner {
+    Reg128 xyzw;
+    Reg128 st;
+    void to_clip_input(Cpu &c,unsigned record,unsigned ordinal,unsigned frame) {
+        const auto offset=16*ordinal;
+        ld128((record+176+offset)&~15u,xyzw);
+        c.vu0.vf[4]=xyzw;
+        transform_preloaded(c);
+        st128(frame+32+offset,c.vu0.vf[5]);
+        ld128((record+16+offset)&~15u,st);
+        c.r[6]=st;
+        st128(frame+352+offset,st);
+    }
+};
 inline void camera_matrix(Cpu &c,unsigned model) {
     for(unsigned column=0;column<4;++column) ld128(0xc26930+16*column,c.vu0.vf[4+column]);
     for(unsigned column=0;column<4;++column) {
@@ -129,7 +247,7 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
     const auto sp=c.r[29].w[0],object=c.r[17].w[0];
     while(c.r[13].w[0]<8) {
         const auto vertex=sp+16*c.r[13].w[0];
-        detail::transform(c,object+144+16*c.r[13].w[0],5);
+        detail::transform(c,object+144+16*c.r[13].w[0]);
         vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
         c.r[8].d[0]=0x450e000045140000ull;
         c.r[9].d[0]=0x44e4000044d80000ull;
@@ -144,18 +262,27 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
         st128(vertex&~15u,c.vu0.vf[6]);
         const auto x=c.vu0.vf[6].sw[0],y=c.vu0.vf[6].sw[1];
         const auto custom=ld32(object+304);
-        const bool point_inside=use_apron ? at1_scene_visibility::overlaps_apron(x,x,y,y,x_scale)
-                                          : (cfc2(c,16)&192u)==0;
+        const bool classic_inside=(c.vu0.status&192u)==0;
+        const bool wide_inside=use_apron && at1_scene_visibility::overlaps_apron(x,x,y,y,x_scale);
+        const bool front=!use_apron || fp::key(c.vu0.vf[5].w[3])>0;
         c.budget-=32;
-        if(point_inside) {
+        if(front && (use_apron ? wide_inside : classic_inside)) {
             c.budget-=3;
-            if(!custom) { c.budget-=2; finish(false); return; }
-            c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
-            c.f[0]=ld32(custom+36);
-            fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));
-            c.budget-=8;
-            if(c.fcr31&kFpuCondition) { finish(false); return; }
-            c.budget-=1;
+            if(!custom) {
+                // The retail centre can keep its early acceptance. A corner
+                // admitted only by widening must still pass the old far test.
+                if(classic_inside || fp::key(fp::cvt_s_w(c.vu0.vf[6].w[3]))<=
+                                     fp::key(ld32(0xc26870+456))) {
+                    c.budget-=2; finish(false); return;
+                }
+            } else {
+                c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
+                c.f[0]=ld32(custom+36);
+                fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));
+                c.budget-=8;
+                if(c.fcr31&kFpuCondition) { finish(false); return; }
+                c.budget-=1;
+            }
         }
         c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
         c.f[0]=ld32(custom ? custom+36 : 0xc26870+456);
@@ -163,7 +290,7 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=custom ? 10 : 9;
         if(c.fcr31&kFpuCondition) set32(c.r[18],c.r[18].w[0]+1);
         c.budget-=5;
-        if(c.vu0.vf[6].sw[3]<0) {
+        if(!front || c.vu0.vf[6].sw[3]<0) {
             st32(vertex,65536u-c.vu0.vf[6].w[0]);
             st32(vertex+4,65536u-c.vu0.vf[6].w[1]);
             set32(c.r[19],c.r[19].w[0]+1);
@@ -347,6 +474,38 @@ inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
     }
 }
 
+namespace detail {
+// Sort-list workspace is guest-visible across callbacks. Batch only the
+// prefix that cannot reach a preemption callback. The watched/slow path and
+// the first over-budget iteration retain the individual writes.
+inline bool init_depth_buckets(Cpu &c) {
+    constexpr unsigned linked=4095;
+    const auto base=c.r[29].w[0];
+    while(c.r[13].w[0]<linked) {
+        const auto index=c.r[13].w[0];
+#ifndef AT1_HSE_SHADOW
+        if(!g_watch_on && !(base&3u) && base<=kRamSize-32768 && c.budget>=16) {
+            const auto end=index+std::min(linked-index,unsigned(c.budget)/8);
+            const auto first=base+8*index;
+            note_scratch_write(first,8*(end-index));
+            auto *dst=g_ram+first;
+            for(auto i=index;i<end;++i,dst+=8)
+                store(dst,std::uint64_t(base+8*(i+1)));
+            set32(c.r[13],end);
+            c.budget-=8*int(end-index);
+            continue;
+        }
+#endif
+        const auto bucket=base+8*index;
+        st32(bucket,bucket+8); st32(bucket+4,0);
+        set32(c.r[13],index+1); c.budget-=8;
+        if(c.r[13].w[0]<linked && pause(c,0x150110)) return false;
+    }
+    st32(base+32760,0); st32(base+32764,0); c.budget-=5;
+    return true;
+}
+} // namespace detail
+
 // Stable retail bucket order: reverse insertion within each of the 4096 depth
 // buckets, followed by the 2/3, 1 and 4 material passes. Native visibility writes
 // the ordinary visibility/depth fields, so every type uses the same list and
@@ -363,13 +522,7 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
         c.r[23].d[0]=c.r[2].d[0]; c.r[13].d[0]=0; c.budget-=8;
         [[fallthrough]];
     case 0x150110:
-        while(c.r[13].w[0]<4095) {
-            const auto bucket=c.r[29].w[0]+8*c.r[13].w[0];
-            st32(bucket,bucket+8); st32(bucket+4,0);
-            set32(c.r[13],c.r[13].w[0]+1); c.budget-=8;
-            if(c.r[13].w[0]<4095 && detail::pause(c,0x150110)) return;
-        }
-        st32(c.r[29].w[0]+32760,0); st32(c.r[29].w[0]+32764,0); c.budget-=5;
+        if(!detail::init_depth_buckets(c)) return;
         pc=0x150118; continue;
     case 0x150118:
         c.r[17].d[0]=c.r[21].d[0]=0;
@@ -392,7 +545,7 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
         const auto object=ld32(c.r[16].w[0]);
         st32(object+108,c.r[2].d[0]!=0); c.budget-=6;
         if(c.r[2].d[0] || !ld32(object+512)) { pc=0x1502a0; continue; }
-        detail::transform(c,object+144,5);
+        detail::transform(c,object+144);
         st128((object+112)&~15u,c.vu0.vf[5]); c.budget-=17;
         const auto sp=c.r[29].w[0];
         if(!c.r[21].d[0]) {
@@ -1199,9 +1352,9 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         set32(c.r[11],c.r[29].w[0]+32);set32(c.r[12],c.r[29].w[0]+352);
         c.r[15].d[0]=0;c.budget-=3;pc=0x1579e4;continue;
     case 0x1579e4: {
-        const auto i=c.r[16].w[0];detail::transform(c,c.r[22].w[0]+176+16*i,5);
-        st128(c.r[29].w[0]+32+16*i,c.vu0.vf[5]);
-        ld128((c.r[22].w[0]+16+16*i)&~15u,c.r[6]);st128(c.r[29].w[0]+352+16*i,c.r[6]);
+        const auto i=c.r[16].w[0];
+        detail::FloorLocalCorner input;
+        input.to_clip_input(c,c.r[22].w[0],i,c.r[29].w[0]);
         set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=19;
         if(c.r[16].sd[0]<c.r[13].sd[0]) {if(detail::pause(c,0x1579e4)) return;continue;}
         pc=0x157a30;continue;
@@ -1241,10 +1394,9 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         set32(c.r[13],c.r[29].w[0]+672);c.r[15].d[0]=0;c.budget-=2;pc=0x157ab8;continue;
     case 0x157ab8: {
         const auto i=c.r[16].w[0];ld128((c.r[19].w[0]+16*i)&~15u,c.vu0.vf[4]);
-        vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
-        vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
-        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
-        vu::ftoi4(c.vu0,15,6,5,4);vu::ftoi4(c.vu0,3,6,5,0);st128(c.r[29].w[0]+672+16*i,c.vu0.vf[6]);
+        field_camera::project_column<20,5,false>(c.vu0,c.vu0.vf[4]);
+        field_camera::finish_qmap_corner(c.vu0,c.vu0.vf[0].w[3]);
+        st128(c.r[29].w[0]+672+16*i,c.vu0.vf[6]);
         set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=17;
         if(c.r[16].sd[0]<c.r[20].sd[0]) {if(detail::pause(c,0x157ab8)) return;continue;}
         pc=0x157afc;continue;
@@ -1334,4 +1486,436 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
     default: bad_entry(c,pc);return;
     }
 }
+
+// HiP Shape owners used by stock (non-shadow) model assembly before VIF.
+// These selectors traverse live variable-length section/mesh descriptors,
+// not captured projected vertices. They preserve the SDK's wrapping pointer
+// and continuation ABI; validation of material/packet contents is elsewhere.
+namespace hip_shape {
+struct Record {
+    std::uint32_t address;
+    auto count_word() const { return ld32(address+4); }
+    static auto sized_record_bytes(std::uint32_t count) { return (count<<2)+16u; }
+    std::uint32_t next(std::uint32_t count) const { return address+sized_record_bytes(count); }
+};
+
+enum class Entry { block, next_block, section, next_section, section_mesh, mesh, next_mesh };
+
+inline void locate(Cpu &c,Entry entry) {
+    auto &r=c.r;
+    const auto returned=[&](unsigned cursor) {
+        c.budget-=2;
+        r[2].d[0]=r[cursor].d[0];
+        c.pc=r[31].w[0];
+    };
+    const auto yielded=[&](std::uint32_t resume) {
+        if(c.budget>=0 || !preempt(c)) return false;
+        c.pc=resume|kUnwind;
+        return true;
+    };
+    if(entry==Entry::block || entry==Entry::next_block) {
+        if(entry==Entry::block) {
+            set32(r[4],r[4].w[0]+16);
+            c.budget-=2;
+            if(r[5].sd[0]<=0) return returned(4);
+        }
+        do {
+            const Record record{r[4].w[0]};
+            const auto count=record.count_word();
+            set32(r[5],r[5].w[0]-1);
+            set32(r[2],Record::sized_record_bytes(count));
+            set32(r[4],record.next(count));
+            c.budget-=7;
+            if(!r[5].d[0]) break;
+            if(yielded(0x33b7d8)) return;
+        } while(true);
+        return returned(4);
+    }
+    const auto mesh_begin=[&] {
+        // A section header carries two quadword spans. The second contains
+        // VIF flag bits, not length; those bits must not move the cursor.
+        set32(r[2],ld32(r[6].w[0]+16));
+        set32(r[4],ld32(r[6].w[0]+12));
+        r[2].d[0]&=32767u;
+        set32(r[2],r[4].w[0]+r[2].w[0]);
+        set32(r[3],(r[2].w[0]+2u)<<4);
+        set32(r[6],r[6].w[0]+r[3].w[0]);
+    };
+    if(entry==Entry::mesh || entry==Entry::next_mesh) {
+        if(entry==Entry::mesh) {
+            set32(r[6],r[4].w[0]+16);
+            mesh_begin();
+            c.budget-=9;
+            if(r[5].sd[0]<=0) return returned(6);
+            --c.budget;
+        }
+        do {
+            const Record record{r[6].w[0]};
+            const auto count=record.count_word();
+            set32(r[5],r[5].w[0]-1);
+            set32(r[2],Record::sized_record_bytes(count));
+            set32(r[6],record.next(count));
+            c.budget-=7;
+            if(!r[5].d[0]) break;
+            if(yielded(0x33b8b0)) return;
+        } while(true);
+        return returned(6);
+    }
+    if(entry==Entry::section) {
+        set32(r[6],r[4].w[0]+16);
+        r[8].d[0]=0;
+        c.budget-=3;
+        if(r[5].sd[0]<=0) return returned(6);
+        set32(r[9],Record{r[6].w[0]}.count_word());
+        --c.budget;
+    }
+    bool resume_mesh=entry==Entry::section_mesh;
+    for(;;) {
+        bool walk_meshes=true;
+        if(!resume_mesh) {
+            r[7].d[0]=0;
+            set32(r[6],r[6].w[0]+16);
+            mesh_begin();
+            c.budget-=10;
+            walk_meshes=r[9].sd[0]>0;
+            set32(r[4],r[8].w[0]+1);
+            if(walk_meshes) c.budget-=2;
+        }
+        resume_mesh=false;
+        if(walk_meshes) {
+            do {
+                const Record record{r[6].w[0]};
+                const auto count=record.count_word();
+                set32(r[7],r[7].w[0]+1);
+                r[3].d[0]=r[7].sd[0]<r[9].sd[0];
+                set32(r[2],Record::sized_record_bytes(count));
+                set32(r[6],record.next(count));
+                c.budget-=8;
+                if(!r[3].d[0]) break;
+                if(yielded(0x33b840)) return;
+            } while(true);
+            c.budget-=2;
+        } else c.budget-=2;
+        r[8].d[0]=r[4].d[0];
+        r[2].d[0]=r[8].sd[0]<r[5].sd[0];
+        c.budget-=3;
+        if(!r[2].d[0]) return returned(6);
+        set32(r[9],Record{r[6].w[0]}.count_word());
+        if(yielded(0x33b810)) return;
+    }
+}
+
+// Shape instance preparation owns the cache-table allocation and per-part
+// construction order before VIF, not the later mesh raster. The SDK callbacks
+// are the very same direct AOT functions and keep their original return PCs.
+enum class Prepare { begin, allocated, allocation_error, part, part_done };
+
+template<UnitFn sdk,UnitFn shape>
+inline void prepare(Cpu &c,Prepare state,std::uint32_t depth) {
+    auto &r=c.r;
+    const auto callback=[&](UnitFn fn,unsigned slot,unsigned target,unsigned next) {
+        if(depth>=kMaxDepth) { c.pc=target;return false; }
+        fn(c,slot,depth+1);
+        return c.pc==next;
+    };
+    const auto finish=[&] {
+        r[17].d[0]=ld64(r[29].w[0]+16);
+        r[16].d[0]=ld64(r[29].w[0]);
+        c.budget-=4;
+        set32(r[29],r[29].w[0]+48);
+        c.pc=r[31].w[0];
+    };
+    if(state==Prepare::begin) {
+        set32(r[29],r[29].w[0]-48);
+        st64(r[29].w[0]+16,r[17].d[0]);
+        st64(r[29].w[0]+32,r[31].d[0]);
+        r[17].d[0]=r[4].d[0];
+        st64(r[29].w[0],r[16].d[0]);
+        set32(r[4],16);
+        set32(r[2],ld32(r[17].w[0]));
+        set32(r[5],ld32(r[2].w[0]+12));
+        c.budget-=10;
+        set32(r[31],0x337d30);
+        set32(r[5],r[5].w[0]<<2);
+        if(!callback(sdk,77,0x32ce60,0x337d30)) return;
+        state=Prepare::allocated;
+    }
+    if(state==Prepare::allocated) {
+        c.budget-=2;
+        const bool allocated=r[2].d[0]!=0;
+        st32(r[17].w[0]+56,r[2].w[0]);
+        if(!allocated) {
+            c.budget-=2;
+            set32(r[31],0x337d40);
+            r[4].d[0]=0;
+            if(!callback(shape,167,0x337098,0x337d40)) return;
+            state=Prepare::allocation_error;
+        }
+    }
+    if(state==Prepare::allocation_error) {
+        c.budget-=2;
+        r[31].d[0]=ld64(r[29].w[0]+32);
+        return finish();
+    }
+    const auto part_count=[&] {
+        set32(r[3],ld32(r[17].w[0]));
+        set32(r[2],ld32(r[3].w[0]+12));
+    };
+    bool has_part=true;
+    if(state==Prepare::allocated) {
+        part_count();
+        c.budget-=4;
+        has_part=r[2].sd[0]>0;
+        r[16].d[0]=0;
+        if(has_part) { r[4].d[0]=r[17].d[0];c.budget-=2; }
+    }
+    while(has_part) {
+        if(state!=Prepare::part_done) {
+            c.budget-=2;
+            set32(r[31],0x337d68);
+            r[5].d[0]=r[16].d[0];
+            if(!callback(shape,258,0x337bf8,0x337d68)) return;
+        }
+        state=Prepare::part;
+        c.budget-=2;
+        const bool failed=r[2].d[0]!=0;
+        set32(r[16],r[16].w[0]+1);
+        if(failed) {
+            r[31].d[0]=ld64(r[29].w[0]+32);
+            --c.budget;
+            return finish();
+        }
+        part_count();
+        r[2].d[0]=r[16].sd[0]<r[2].sd[0];
+        c.budget-=5;
+        r[4].d[0]=r[17].d[0];
+        has_part=r[2].d[0]!=0;
+        if(has_part && c.budget<0 && preempt(c)) {
+            c.pc=0x337d60|kUnwind;
+            return;
+        }
+    }
+    r[2].d[0]=0;
+    r[31].d[0]=ld64(r[29].w[0]+32);
+    c.budget-=2;
+    finish();
+}
+
+// Standard HiP Shape draw's live per-part scheduling. The exact VIF setup
+// seam and post-loop command finalizer still own their original side effects.
+// A native decision returns to the existing frontier, never issues a second
+// mesh or treats a state-bearing packet as geometry-only.
+enum class DrawPart { initial, select, selected, material, matrix, committed, next, increment };
+enum class DrawEdge { stop, setup_matrix, finish, fail, restore };
+
+template<UnitFn sdk,UnitFn shape>
+inline DrawEdge draw_part(Cpu &c,DrawPart state,std::uint32_t depth) {
+    auto &r=c.r;
+    const auto callback=[&](UnitFn fn,unsigned slot,unsigned target,unsigned next) {
+        if(depth>=kMaxDepth) { c.pc=target;return false; }
+        fn(c,slot,depth+1);
+        return c.pc==next;
+    };
+    if(state==DrawPart::initial) {
+        r[3].d[0]=r[2].d[0];
+        c.budget-=3;
+        const bool failed=r[3].d[0]!=0;
+        r[31].d[0]=ld64(r[29].w[0]+80);
+        if(failed) return DrawEdge::restore;
+        set32(r[4],ld32(r[17].w[0]+12));
+        set32(r[2],ld32(r[4].w[0]+12));
+        r[2].d[0]=r[3].sd[0]<r[2].sd[0];
+        c.budget-=5;
+        r[18].d[0]=0;
+        if(!r[2].d[0]) return DrawEdge::finish;
+        set32(r[19],UINT32_MAX);
+        c.budget-=2;
+        state=DrawPart::select;
+    }
+    for(;;) {
+        switch(state) {
+        case DrawPart::select:
+            c.budget-=2;
+            set32(r[31],0x337e38);
+            r[5].d[0]=r[18].d[0];
+            if(!callback(shape,342,0x33b998,0x337e38)) return DrawEdge::stop;
+            [[fallthrough]];
+        case DrawPart::selected: {
+            r[16].d[0]=r[2].d[0];
+            c.budget-=3;
+            if(r[16].d[0]) {
+                set32(r[2],ld32(r[16].w[0]+8));
+                r[2].d[0]&=1;
+                c.budget-=4;
+                if(r[2].d[0]) {
+                    set32(r[4],ld32(r[17].w[0]+12));
+                    state=DrawPart::increment;
+                    continue;
+                }
+                set32(r[3],ld32(r[17].w[0]+52));
+                --c.budget;
+            } else {
+                set32(r[3],ld32(r[17].w[0]+52));
+            }
+            set32(r[2],r[3].w[0]+(r[18].w[0]<<2));
+            set32(r[4],ld32(r[2].w[0]));
+            c.budget-=5;
+            if(r[4].d[0]==r[19].d[0]) {
+                set32(r[2],ld32(r[16].w[0]+12));
+                return DrawEdge::setup_matrix;
+            }
+            c.budget-=2;
+            set32(r[31],0x337e74);
+            if(!callback(sdk,264,0x32ef80,0x337e74)) return DrawEdge::stop;
+            [[fallthrough]];
+        }
+        case DrawPart::material:
+            r[3].d[0]=r[2].d[0];
+            c.budget-=3;
+            r[2].d[0]=r[3].d[0];
+            if(r[3].d[0]) return DrawEdge::fail;
+            set32(r[2],ld32(r[16].w[0]+12));
+            --c.budget;
+            return DrawEdge::setup_matrix;
+        case DrawPart::matrix:
+            r[3].d[0]=r[2].d[0];
+            c.budget-=3;
+            r[2].d[0]=r[3].d[0];
+            if(r[3].d[0]) return DrawEdge::fail;
+            set32(r[2],ld32(r[16].w[0]+12));
+            set32(r[3],ld32(r[17].w[0]+56));
+            set32(r[2],r[3].w[0]+(r[2].w[0]<<2));
+            c.budget-=6;
+            set32(r[31],0x337ebc);
+            set32(r[4],ld32(r[2].w[0]));
+            if(!callback(sdk,264,0x32ef80,0x337ebc)) return DrawEdge::stop;
+            [[fallthrough]];
+        case DrawPart::committed:
+            r[3].d[0]=r[2].d[0];
+            c.budget-=3;
+            r[2].d[0]=r[3].d[0];
+            if(r[3].d[0]) return DrawEdge::fail;
+            [[fallthrough]];
+        case DrawPart::next:
+            set32(r[4],ld32(r[17].w[0]+12));
+            --c.budget;
+            [[fallthrough]];
+        case DrawPart::increment:
+            set32(r[18],r[18].w[0]+1);
+            set32(r[2],ld32(r[4].w[0]+12));
+            r[2].d[0]=r[18].sd[0]<r[2].sd[0];
+            c.budget-=5;
+            if(!r[2].d[0]) return DrawEdge::finish;
+            if(c.budget<0 && preempt(c)) {
+                c.pc=0x337e30|kUnwind;
+                return DrawEdge::stop;
+            }
+            state=DrawPart::select;
+            break;
+        default:
+            return DrawEdge::stop;
+        }
+    }
+}
+
+// Outer standard Shape submission. These are the source command brackets
+// around draw_part(), not permission to drop or replace any packet write.
+enum class DrawSubmission { begin, opened, finish, flushed, closed, restore_return, restore_frame };
+enum class DrawBoundary { stop, parts };
+
+template<UnitFn sdk>
+inline DrawBoundary draw_submission(Cpu &c,DrawSubmission state,std::uint32_t depth) {
+    constexpr std::uint64_t tag=(0x10000000ull<<32)|32769u;
+    auto &r=c.r;
+    const auto callback=[&](unsigned slot,unsigned target,unsigned next) {
+        if(depth>=kMaxDepth) { c.pc=target;return false; }
+        sdk(c,slot,depth+1);
+        return c.pc==next;
+    };
+    const auto failed=[&] {
+        r[3].d[0]=r[2].d[0];
+        c.budget-=3;
+        const bool error=r[3].d[0]!=0;
+        r[31].d[0]=ld64(r[29].w[0]+80);
+        return error;
+    };
+    if(state==DrawSubmission::begin) {
+        set32(r[29],r[29].w[0]-96);
+        st64(r[29].w[0]+16,r[17].d[0]);
+        st64(r[29].w[0]+80,r[31].d[0]);
+        r[17].d[0]=r[4].d[0];
+        st64(r[29].w[0]+64,r[20].d[0]);
+        st64(r[29].w[0]+48,r[19].d[0]);
+        st64(r[29].w[0]+32,r[18].d[0]);
+        c.budget-=9;
+        set32(r[31],0x337dc4);
+        st64(r[29].w[0],r[16].d[0]);
+        if(!callback(211,0x32e4c0,0x337dc4)) return DrawBoundary::stop;
+        state=DrawSubmission::opened;
+    }
+    if(state==DrawSubmission::opened) {
+        if(failed()) state=DrawSubmission::restore_frame;
+        else {
+            set32(r[20],0xa80000);
+            r[4].d[0]=tag;
+            set32(r[2],r[20].w[0]+14256);
+            st64(r[2].w[0],r[4].d[0]);
+            set32(r[5],26);set32(r[3],14);
+            st64(r[2].w[0]+24,r[5].d[0]);
+            r[4].d[0]=r[2].d[0];
+            st64(r[2].w[0]+8,r[3].d[0]);
+            set32(r[5],2);
+            c.budget-=14;
+            set32(r[31],0x337e08);
+            st64(r[2].w[0]+16,0);
+            if(!callback(298,0x32f710,0x337e08)) return DrawBoundary::stop;
+            return DrawBoundary::parts;
+        }
+    }
+    if(state==DrawSubmission::finish) {
+        c.budget-=2;
+        set32(r[31],0x337ee8);
+        if(!callback(247,0x32eb28,0x337ee8)) return DrawBoundary::stop;
+        state=DrawSubmission::flushed;
+    }
+    if(state==DrawSubmission::flushed) {
+        if(failed()) state=DrawSubmission::restore_frame;
+        else {
+            set32(r[2],r[20].w[0]+14256);
+            set32(r[4],14);set32(r[5],1);
+            r[3].d[0]=tag;
+            set32(r[6],26);
+            st64(r[2].w[0]+40,r[4].d[0]);
+            st64(r[2].w[0]+48,r[5].d[0]);
+            set32(r[4],r[2].w[0]+32);
+            st64(r[2].w[0]+32,r[3].d[0]);
+            set32(r[5],2);
+            c.budget-=14;
+            set32(r[31],0x337f2c);
+            st64(r[2].w[0]+56,r[6].d[0]);
+            if(!callback(298,0x32f710,0x337f2c)) return DrawBoundary::stop;
+            state=DrawSubmission::closed;
+        }
+    }
+    if(state==DrawSubmission::closed) {
+        if(failed()) state=DrawSubmission::restore_frame;
+        else {
+            c.budget-=2;
+            set32(r[31],0x337f40);
+            if(!callback(215,0x32e538,0x337f40)) return DrawBoundary::stop;
+            state=DrawSubmission::restore_return;
+        }
+    }
+    if(state==DrawSubmission::restore_return) {
+        r[31].d[0]=ld64(r[29].w[0]+80);
+        --c.budget;
+    }
+    for(unsigned reg=20;reg>=16;--reg)
+        r[reg].d[0]=ld64(r[29].w[0]+16*(reg-16));
+    c.budget-=7;
+    set32(r[29],r[29].w[0]+96);
+    c.pc=r[31].w[0];
+    return DrawBoundary::stop;
+}
+} // namespace hip_shape
 } // namespace ps2::at1_scene_lists

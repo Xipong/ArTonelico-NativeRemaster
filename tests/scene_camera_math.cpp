@@ -1,0 +1,128 @@
+#include "at1_scene_camera.hpp"
+#include <cassert>
+#include <cstring>
+#include <limits>
+#include <numbers>
+
+using namespace ps2::scene_source;
+namespace camera=ps2::scene_camera;
+namespace {
+bool near(float a,float b,float tolerance=0.00003f) { return std::abs(a-b)<=tolerance; }
+Basis rotation(unsigned axis,double degrees) {
+    const double radians=degrees*std::numbers::pi/180;
+    const float s=float(std::sin(radians)),c=float(std::cos(radians));
+    Basis m{{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    const unsigned j=(axis+1)%3,k=(axis+2)%3;
+    m[j][j]=m[k][k]=c;
+    m[j][k]=s;m[k][j]=-s;
+    return m;
+}
+Camera make(unsigned axis=1,double degrees=0,std::uint64_t sample=1) {
+    Camera c{};
+    c.identity=(std::uint64_t(0x18000)<<32)|0x28000;
+    c.generation=(std::uint64_t(1)<<32)|7;
+    c.sample=sample;c.axes=rotation(axis,degrees);c.eye={0,0,0,1};c.bias_zoom={0,0,1,0};
+    c.view=camera::view_from_pose(c.axes,c.eye,c.bias_zoom);
+    c.projection={{{640,0,0,0},{0,640,0,0},{2048,2048,128,1},{0,0,1,0}}};
+    return c;
+}
+Vector transform(const Matrix &m,const Vector &p) {
+    Vector result{};
+    for(unsigned row=0;row<4;++row)
+        for(unsigned col=0;col<4;++col) result[row]+=m[col][row]*p[col];
+    return result;
+}
+void compare(const Matrix &a,const Matrix &b,float tolerance=0.00003f) {
+    for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row)
+        assert(near(a[col][row],b[col][row],tolerance));
+}
+}
+int main() {
+    // Rotation invariants cover every trace/maximum-diagonal quaternion branch
+    // and both directions across the +/-180 cut. The expected midpoint comes
+    // from an independent angle, not the implementation's quaternion helpers.
+    for(unsigned axis=0;axis<3;++axis)for(int degree=-180;degree<180;++degree) {
+        auto a=make(axis,degree,10),b=make(axis,degree+24,11);
+        const auto held=camera::evaluate(a,a,.5f);
+        assert(held && std::memcmp(&held->view,&a.view,sizeof(Matrix))==0 &&
+            std::memcmp(&held->projection,&a.projection,sizeof(Matrix))==0);
+        for(float alpha:{0.f,.25f,.5f,.75f,1.f}) {
+            const auto e=camera::evaluate(a,b,alpha);assert(e);
+            assert(e->identity==a.identity && e->generation==a.generation && e->alpha==alpha);
+            if(alpha==0 || alpha==1) {
+                const auto &source=alpha==0?a:b;
+                assert(std::memcmp(&e->view,&source.view,sizeof(Matrix))==0);
+                assert(std::memcmp(&e->projection,&source.projection,sizeof(Matrix))==0);
+            }
+            Basis axes{};
+            for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)axes[col][row]=e->view[row][col];
+            assert(camera::detail::rigid(axes));
+            if(alpha==.5f)compare(e->view,make(axis,degree+12).view);
+        }
+    }
+    for(unsigned axis=0;axis<3;++axis) {
+        auto a=make(axis,179,1),b=make(axis,-179,2);
+        compare(camera::evaluate(a,b,.5f)->view,make(axis,180).view);
+        auto back=camera::evaluate(b,Camera{a.identity,a.generation,3,a.view,a.projection,a.axes,a.eye,a.bias_zoom},.5f);
+        assert(back);compare(back->view,make(axis,180).view);
+    }
+    auto a=make(),b=make(1,0,2);
+    assert(camera::evaluate(a,a,.5f)); // an object may move under a held camera
+    a.eye={8,-4,20,1};b.eye={12,8,40,1};
+    a.bias_zoom={2,-8,1,0};b.bias_zoom={6,4,2,0};
+    a.view=camera::view_from_pose(a.axes,a.eye,a.bias_zoom);
+    b.view=camera::view_from_pose(b.axes,b.eye,b.bias_zoom);
+    for(unsigned i=0;i<3;++i)b.projection[i][i]*=2;
+    for(float alpha:{0.f,.25f,.5f,.75f,1.f}) {
+        const auto e=camera::evaluate(a,b,alpha);assert(e);
+        const Vector eye={8+4*alpha,-4+12*alpha,20+20*alpha,1};
+        const auto p=transform(e->view,eye);
+        assert(near(p[0],2+4*alpha) && near(p[1],-8+12*alpha) && near(p[2],0) && p[3]==1);
+        assert(near(e->projection[0][0],640*(1+alpha)));
+        // The exact matrices used for rendering give picking the same chart.
+        const Vector world={30,10,120,1};
+        const auto direct=transform(e->projection,transform(e->view,world));
+        const auto combined=transform(e->world_to_screen,world);
+        for(unsigned i=0;i<4;++i)assert(near(direct[i],combined[i],.05f));
+    }
+    const auto reject=[&](auto change){auto bad=b;change(bad);assert(!camera::evaluate(a,bad,.5f));};
+    reject([](Camera &c){++c.identity;});
+    reject([](Camera &c){++c.generation;});
+    reject([](Camera &c){c.sample=1;});
+    reject([](Camera &c){c.axes[0][0]=-1;}); // reflection is not a rotation
+    reject([](Camera &c){c.axes[2][2]=2;});
+    reject([](Camera &c){c.eye[3]=0;});
+    reject([](Camera &c){c.bias_zoom[2]=0;});
+    reject([](Camera &c){c.projection[2][3]=0;});
+    reject([](Camera &c){c.projection[3][2]=2;});
+    reject([](Camera &c){c.eye[0]=std::numeric_limits<float>::infinity();});
+    reject([](Camera &c){c.view[0][0]=std::numeric_limits<float>::quiet_NaN();});
+    for(float alpha:{-.01f,1.01f,std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN()})
+        assert(!camera::evaluate(a,b,alpha));
+
+    Qmap q{};
+    q.version=qmap_version; q.kind=qmap_quad;
+    q.anchor={0,0,40,1};
+    q.billboard=rotation(1,0);
+    q.local={Vector{-2,-2,0,1},Vector{2,-2,0,1},Vector{-2,2,0,1},Vector{2,2,0,1}};
+    q.camera=make();
+    auto next=q;next.camera=make(1,8,2);
+    const auto envelope=camera::qmap_envelope(q,next);
+    assert(envelope && envelope->flat_depth);
+    auto deformed=next;deformed.local[2][2]=1;
+    assert(!camera::qmap_envelope(q,deformed));
+    auto cut=next;++cut.camera.generation;
+    assert(!camera::qmap_envelope(q,cut));
+
+    // Both endpoints have positive representable W, but with rotating view
+    // and moving eye the midpoint is behind the original projector plane.
+    q.camera=make(1,60,1);next.camera=make(1,-60,2);
+    q.camera.eye={-100,0,50,1};next.camera.eye={100,0,50,1};
+    for (auto *c:{&q.camera,&next.camera}) {
+        c->view=camera::view_from_pose(c->axes,c->eye,c->bias_zoom);
+        assert(transform(c->view,q.anchor)[2]>1);
+    }
+    const auto halfway=camera::evaluate(q.camera,next.camera,.5f);
+    assert(halfway && transform(halfway->view,q.anchor)[2]<0);
+    assert(!camera::qmap_envelope(q,next));
+}

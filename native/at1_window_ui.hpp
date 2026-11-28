@@ -69,12 +69,11 @@ struct PresentTicket {
 };
 inline std::mutex display_mutex;
 inline ui_coordinates::DisplayMetrics current_display{};
-inline std::array<PresentTicket,8> successful_presents{};
-inline unsigned present_cursor{};
+inline std::array<PresentTicket,2> displayed_tickets{}; // HUD, then modal
 inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordinates::DisplayMetrics &b);
 inline void publish_display(ui_coordinates::DisplayMetrics value) {
     std::lock_guard lock(display_mutex);
-    if(!same_display(value,current_display))successful_presents={};
+    if(!same_display(value,current_display))displayed_tickets={};
     current_display=value;
 }
 inline ui_coordinates::DisplayMetrics display() {
@@ -85,19 +84,26 @@ inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordi
     return a.revision==b.revision && a.client_width==b.client_width && a.client_height==b.client_height &&
         a.drawable_width==b.drawable_width && a.drawable_height==b.drawable_height;
 }
-inline void reset_presented() { std::lock_guard lock(display_mutex);successful_presents={}; }
-// Render-completion owner only. Admission/submission never certifies a picture.
-inline void record_presented(PresentTicket ticket,bool success) {
+inline void reset_presented() { std::lock_guard lock(display_mutex);displayed_tickets={}; }
+// A complete native present replaces the visible UI atomically, including
+// empty layers. Sealing a source only transfers a drawable candidate and
+// cannot retire the previous image. Failed attempts leave it untouched.
+inline void commit_presented(const std::array<PresentTicket,2> &tickets,bool success) {
+    if(!success)return;
     std::lock_guard lock(display_mutex);
-    if(!ticket.frame || !ticket.owner_epoch || ticket.revision!=current_display.revision)return;
-    auto it=std::find(successful_presents.begin(),successful_presents.end(),ticket);
-    if(!success) {if(it!=successful_presents.end())*it={};return;}
-    if(it==successful_presents.end())successful_presents[present_cursor++%successful_presents.size()]=ticket;
+    displayed_tickets={};
+    for(unsigned i=0;i<tickets.size();++i) {
+        const auto &ticket=tickets[i];
+        if(ticket.frame && ticket.owner_epoch && ticket.revision==current_display.revision &&
+           static_cast<unsigned>(ticket.layer)==i)
+            displayed_tickets[i]=ticket;
+    }
 }
 inline bool presented(std::uint64_t frame,std::uint64_t revision,std::uint64_t owner_epoch,Layer layer=Layer::modal) {
     std::lock_guard lock(display_mutex);
-    if(!frame || !owner_epoch || revision!=current_display.revision)return false;
-    return std::find(successful_presents.begin(),successful_presents.end(),PresentTicket{frame,revision,owner_epoch,layer})!=successful_presents.end();
+    const auto i=static_cast<unsigned>(layer);
+    return i<displayed_tickets.size() && frame && owner_epoch && revision==current_display.revision &&
+           displayed_tickets[i]==PresentTicket{frame,revision,owner_epoch,layer};
 }
 inline bool valid_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates::RectD r) {
     return std::isfinite(r.left) && std::isfinite(r.top) && std::isfinite(r.right) && std::isfinite(r.bottom) &&
@@ -266,9 +272,8 @@ public:
     }
     void seal(std::uint64_t frame) {
         if(frame && frame==last_frame_)return; // same retained source
-        // Caller has drained the preceding presentation. A new source cannot
-        // keep interaction proof for a page absent from this picture.
-        reset_presented();
+        // Move only ownership of sealed candidates. Actual screen receipts
+        // advance separately on successful native presentation.
         shown_={};
         for(unsigned i=0;i<2;++i) {
             if(frame && pending_[i] && pending_[i]->packet.frame==frame)shown_[i]=std::move(pending_[i]);

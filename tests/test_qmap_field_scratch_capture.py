@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CPU = r'''
 #include "at1_qmap_atlas.hpp"
 #include <cassert>
+#include <vector>
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
@@ -75,12 +76,13 @@ struct Owner {
 // Stale or malformed metadata may not discard the original GIF prefix.
 static void cell_wire() {
     using namespace atlas_dma;
+    std::array<std::uint8_t,quad_bytes> stream{};
     Message m{};
-    m.epoch=epoch.load();m.qwc=quad_words;m.count=1;
+    m.epoch=epoch.load();m.qwc=quad_words;m.count=1;m.stream=stream;
     const Cell cell{8,16,15,31};
     m.claims[0]={0,{cell,1,{}}};
     const auto store=[&]<class T>(unsigned offset,T value) {
-        std::memcpy(m.stream.data()+offset,&value,sizeof value);
+        std::memcpy(stream.data()+offset,&value,sizeof value);
     };
     store(0,0xa0ba400000008001ull);
     store(8,0xffffff4343434361ull);
@@ -89,22 +91,27 @@ static void cell_wire() {
         store((3+2*i)*16,16u*((i&1)?cell.right+1u:cell.left));
         store((3+2*i)*16+4,16u*((i&2)?cell.bottom+1u:cell.top));
     }
-    WireBuffer storage;
-    const auto wire=encode(m,storage);
-    assert(wire.size()==quad_bytes+sizeof(WireHeader)+sizeof(Claim));
-    assert(view_wire(m.qwc,wire).valid());
+    assert(valid(m));
+    const WireHeader prefix{m.epoch,m.count,0};
+    std::vector<std::uint8_t> storage(quad_bytes+sizeof(prefix)+sizeof(Claim));
+    std::memcpy(storage.data(),stream.data(),quad_bytes);
+    std::memcpy(storage.data()+quad_bytes,&prefix,sizeof prefix);
+    std::memcpy(storage.data()+quad_bytes+sizeof prefix,m.claims.data(),sizeof(Claim));
+    const std::span<const std::uint8_t> wire(storage);
     Message received{};
     assert(decode(m.qwc,wire,received) && received.count==1 && received.qwc==m.qwc);
-    assert(!std::memcmp(received.stream.data(),m.stream.data(),quad_bytes));
+    assert(received.stream.data()==wire.data() && received.stream.size()==quad_bytes);
     assert(!std::memcmp(&received.claims[0],&m.claims[0],sizeof(Claim)));
     // A front queue item can be unaligned: validation uses copied values.
-    WireBuffer unaligned(1);
+    std::vector<std::uint8_t> unaligned(1);
     unaligned.insert(unaligned.end(),wire.begin(),wire.end());
-    assert(view_wire(m.qwc,std::span(unaligned).subspan(1)).valid());
+    assert(decode(m.qwc,std::span(unaligned).subspan(1),received));
     const auto preserved=[&] {
         assert(original_bytes(m.qwc,storage).size()==quad_bytes);
         assert(!std::memcmp(original_bytes(m.qwc,storage).data(),m.stream.data(),quad_bytes));
     };
+    auto truncated=m;truncated.stream=m.stream.first(quad_bytes-16);
+    assert(!valid_stream(truncated) && !valid(truncated));
     const auto original=storage;
     auto header=word<WireHeader>(storage.data()+quad_bytes);
     header.reserved=1;
@@ -116,6 +123,15 @@ static void cell_wire() {
     storage=original;
     reset_epoch();
     assert(!decode(m.qwc,storage,received));preserved();
+
+    // Real RAM admission does not create a private payload before posting.
+    // The matched interval belongs to this DMA call and the claim is single-use.
+    constexpr unsigned address=0x10200;
+    assert(stage(address,stream,m.claims[0].proof));
+    Message sealed{};
+    assert(seal(address,stream,true,sealed) && valid(sealed));
+    assert(sealed.stream.data()==stream.data() && sealed.stream.size()==stream.size());
+    assert(!seal(address,stream,true,sealed));
 }
 int main() {
     cell_wire();
@@ -137,10 +153,12 @@ int main() {
                 const auto before=shape.cpu;
                 const auto cursor=atlas_dma::word<unsigned>(g_ram+shape.display);
                 assert(at1_qmap_atlas::visibility(shape.cpu,true)==(visible?Decision::visible:Decision::outside));
-                for(unsigned reg:{10u,11u}) {
-                    assert(at1_qmap_atlas::reject_visibility(shape.cpu,true,reg)==!visible);
-                    assert(at1_qmap_atlas::reject_visibility(shape.cpu,false,reg)==(shape.cpu.r[reg].d[0]==0));
-                }
+                auto candidate=shape.cpu;
+                assert(at1_qmap_atlas::reject_quad_horizontal(candidate,true)==!visible);
+                assert(candidate.budget==before.budget-(visible ? 4 : 2));
+                candidate=shape.cpu;
+                assert(at1_qmap_atlas::reject_quad_horizontal(candidate,false)==(flags!=3u));
+                assert(candidate.budget==before.budget-((flags&1u) ? 4 : 2));
                 assert(!std::memcmp(&before,&shape.cpu,sizeof before));
                 assert(atlas_dma::word<unsigned>(g_ram+shape.display)==cursor);
             }
@@ -148,8 +166,11 @@ int main() {
         shape.cpu.r[10].d[0]=0;shape.cpu.r[11].d[0]=1;
         put(shape.sp+172,0u);
         assert(at1_qmap_atlas::visibility(shape.cpu,true)==Decision::unavailable);
-        assert(at1_qmap_atlas::reject_visibility(shape.cpu,true,10));
-        assert(!at1_qmap_atlas::reject_visibility(shape.cpu,true,11));
+        {
+            auto candidate=shape.cpu;
+            assert(at1_qmap_atlas::reject_quad_horizontal(candidate,true));
+            assert(candidate.budget==shape.cpu.budget-4);
+        }
         put(shape.sp+172,1u);
         put(shape.descriptor+12,40u);
         assert(at1_qmap_atlas::visibility(shape.cpu,true)==Decision::unavailable);
@@ -184,8 +205,9 @@ int main() {
         const auto decision=[&] { return at1_qmap_atlas::visibility(s.cpu,true); };
         const auto fallback=[&] {
             assert(decision()==Decision::unavailable);
-            for(unsigned reg:{10u,11u})
-                assert(at1_qmap_atlas::reject_visibility(s.cpu,true,reg)==(s.cpu.r[reg].d[0]==0));
+            auto candidate=s.cpu;
+            assert(at1_qmap_atlas::reject_quad_horizontal(candidate,true)==
+                   (!s.cpu.r[11].d[0] || !s.cpu.r[10].d[0]));
         };
         assert(decision()==Decision::visible);
         // Nearly full valid bank, pending texture/CLUT, negative EE budget:

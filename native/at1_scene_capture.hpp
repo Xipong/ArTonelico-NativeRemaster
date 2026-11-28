@@ -157,6 +157,29 @@ inline bool code_valid{};
 
 inline unsigned ordinal_id(unsigned slot,unsigned part) noexcept { return slot * max_parts + part; }
 
+// Consecutive parts of one actor use the same table. Reuse only an exact
+// byte-for-byte witness of the whole table: a new duplicate in any other
+// slot revokes uniqueness, even if that write bypassed the registry observer.
+struct SlotWitness {
+    std::array<std::uint32_t,kActors> table{};
+    unsigned actor{}, slot{kActors};
+    unsigned unique_slot(unsigned address) noexcept {
+        static_assert(kActors==scene_registry_revision::slots);
+        constexpr auto bytes=kActors*sizeof(std::uint32_t);
+        const auto *source=PS2_RAM+scene_registry_revision::base;
+        if (actor==address && std::memcmp(table.data(),source,bytes)==0) return slot;
+        std::memcpy(table.data(),source,bytes);
+        actor=address;
+        slot=kActors;
+        for (unsigned i=0;i<kActors;++i) if (table[i]==address) {
+            if (slot!=kActors) { slot=kActors; break; }
+            slot=i;
+        }
+        return slot;
+    }
+};
+inline SlotWitness slot_witness;
+
 inline bool stock(std::span<const std::uint8_t> packet,unsigned vertices) noexcept {
     return (vertices==2 || vertices==4) && packet.size()==48u+32u*vertices &&
         load<std::uint64_t>(packet.data())==(vertices==2?sprite_tag:strip_tag) &&
@@ -181,11 +204,7 @@ inline void reserve(const Cpu &c,unsigned vertices) noexcept {
     // The full field wrapper can be called directly as well as by the
     // 1..29 registry loop. Its actual uniquely registered actor owns this
     // packet, including the primary actor in slot zero, never a guessed slot.
-    unsigned slot=kActors;
-    for(unsigned i=0;i<kActors;++i) if(load<unsigned>(PS2_RAM+scene_registry_revision::base+i*4)==actor) {
-        if(slot!=kActors) return;
-        slot=i;
-    }
+    const auto slot=slot_witness.unique_slot(actor);
     if(slot==kActors) return;
     const auto registration=scene_registry_revision::snapshot(slot);
     const auto frame=frame_number();
@@ -283,6 +302,7 @@ inline at1_geometry::Draw triangle(const at1_geometry::Draw &strip,unsigned ordi
 
 inline void reset_actor_motion() noexcept {
     actor_motion::pending={}; actor_motion::checked_frame=0; actor_motion::code_valid=false;
+    actor_motion::slot_witness={};
     // A queued packet from a discarded source may fall back, but cannot
     // supply motion across reset. Resource keys also include registry epoch.
     const auto last=actor_motion::next_lifetime;

@@ -43,7 +43,7 @@ def main():
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
     if field:
-        for alias in ('rgb-alias', 'depth-alias'):
+        for alias in ('rgb-alias', 'depth-alias', 'varied'):
             results = []
             for route in ('serial', 'snapshot', 'direct'):
                 image = out / f'{alias}-{route}'
@@ -57,18 +57,34 @@ def main():
                 print(result.stdout, end='', flush=True)
                 results.append(image.read_bytes())
             assert all(result == results[0] for result in results[1:]), f'{alias}: RGBA8/R32Uint/Depth32Float must match bitwise'
+        sparse = []
+        for route in ('serial', 'snapshot'):
+            image = out / f'sparse-{route}'
+            result = subprocess.run([binary, image, route, 'sparse'],
+                                    env=env | {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'},
+                                    capture_output=True, text=True, timeout=120)
+            if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
+                raise RuntimeError(f'sparse {route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+            print(result.stdout, end='', flush=True)
+            sparse.append(image.read_bytes())
+        assert sparse[0] == sparse[1], 'sparse frontier RGBA8/R32Uint/Depth32Float must match bitwise'
         return
     for layout in ('32', '16s'):
         results = []
-        for route in ('snapshot', 'attachment'):
-            image = out / route
-            settings = {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'} if route == 'snapshot' else {}
-            result = subprocess.run([binary, image, route, layout], env=env | settings, capture_output=True, text=True, timeout=120)
-            if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
-                raise RuntimeError(f'{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
-            print(result.stdout, end='', flush=True)
-            results.append(image.read_bytes())
-        assert results[0] == results[1], 'RGBA8/R32Uint/Depth32Float must match bitwise'
+        for authored in ('snapshot', 'in-place'):
+            for route in ('snapshot', 'attachment'):
+                image = out / f'{layout}-{authored}-{route}'
+                settings = {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'} if route == 'snapshot' else {}
+                if authored == 'snapshot':
+                    settings['AT1_AUTHORED_DEPTH_SNAPSHOT_QA'] = '1'
+                result = subprocess.run([binary, image, route, layout, authored], env=env | settings,
+                                        capture_output=True, text=True, timeout=120)
+                if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
+                    raise RuntimeError(f'{layout}/{authored}/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+                print(result.stdout, end='', flush=True)
+                results.append(image.read_bytes())
+        assert all(result == results[0] for result in results[1:]), 'RGBA8/R32Uint/Depth32Float must match bitwise'
+
 
 
 if __name__ == '__main__':

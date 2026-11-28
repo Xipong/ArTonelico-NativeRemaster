@@ -25,26 +25,42 @@ std::optional<TextureExtent> texture_extent(const Image &image) noexcept {
 
 ImageMaterial::~ImageMaterial() {
     if (group_) wgpuBindGroupRelease(group_);
-    if (texture_) wgpuTextureRelease(texture_);
+    if (view_) wgpuTextureViewRelease(view_);
+}
+
+bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,WGPUDevice device,
+                                 const ImageMaterial &source,bool linear) {
+    if (view_ || !device || !source.view_) return false;
+    const auto group=materials.create_material(device,source.view_,linear);
+    if (!group) return false;
+    // The immutable view keeps its texture alive. Both sampler variants
+    // independently retain the same view after either cache entry retires.
+    wgpuTextureViewAddRef(source.view_);
+    view_=source.view_;
+    group_=group;
+    encoding_=source.encoding_;
+    return true;
 }
 
 bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device, WGPUQueue queue,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
+    if (view_ || !device || !queue) return false;
+    auto limits=WGPU_LIMITS_INIT;
+    if (wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success) return false;
     std::vector<std::byte> scratch;
-    return upload_reusing(materials,device,queue,width,height,rgba,linear,encoding,scratch);
+    return upload_reusing(materials,device,queue,width,height,rgba,linear,encoding,
+                          limits.maxTextureDimension2D,scratch);
 }
 
 bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice device,WGPUQueue queue,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
-        bool linear,Encoding encoding,std::vector<std::byte> &prepared) {
-    if (texture_ || !device || !queue || !width || !height ||
+        bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
+    if (view_ || !device || !queue || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
-    auto limits=WGPU_LIMITS_INIT;
-    if (wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success ||
-        width>limits.maxTextureDimension2D || height>limits.maxTextureDimension2D ||
-        width>UINT32_MAX/4 || rgba.size()!=std::uint64_t(width)*4*height) return false;
+    if (width>max_extent || height>max_extent || width>UINT32_MAX/4 ||
+        rgba.size()!=std::uint64_t(width)*4*height) return false;
 
     prepared.clear();
     for (std::size_t i=0;encoding==Encoding::premultiply && i<rgba.size();i+=4) {
@@ -66,8 +82,11 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice 
     if (!texture) return false;
     const auto view=wgpuTextureCreateView(texture,nullptr);
     const auto group=materials.create_material(device,view,linear);
-    if (view) wgpuTextureViewRelease(view);
-    if (!group) { wgpuTextureRelease(texture); return false; }
+    if (!group) {
+        if (view) wgpuTextureViewRelease(view);
+        wgpuTextureRelease(texture);
+        return false;
+    }
 
     auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture=texture;
@@ -75,7 +94,8 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice 
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
     wgpuQueueWriteTexture(queue,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
-    texture_=texture;
+    wgpuTextureRelease(texture); // view_ retains the uploaded texture
+    view_=view;
     group_=group;
     encoding_=encoding;
     return true;
@@ -176,45 +196,66 @@ bool TextureResourceManager::prepare_surfaces(std::span<const TextureExtent> siz
     return prepare(surfaces_,sizes) && prepare(snapshots_,snapshots);
 }
 
-std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &image,
-        TextureExtent size, hse_source::Opacity alpha) {
-    const auto indexed = std::get_if<Image::Indexed>(&image.pixels);
+TextureResourceManager::ImageKey TextureResourceManager::image_key(const Image &image,
+        hse_source::Opacity alpha) noexcept {
     // RGBA already owns its alpha; only indexed TIM decoding uses opacity.
-    if (!indexed) alpha = {};
+    if (!std::holds_alternative<Image::Indexed>(image.pixels)) alpha = {};
     const auto id=std::visit([](const auto &p)->const void * { return p.get(); },image.pixels);
-    const ImageKey key{id,image.generation,
-        unsigned(image.pixels.index())|unsigned(image.linear)<<2|unsigned(image.sampling)<<3,
+    return {id,image.generation,
+        unsigned(image.pixels.index())|(image.linear?linear_sampler_bit:0u)|unsigned(image.sampling)<<3,
         unsigned(alpha.zero)|(unsigned(alpha.unflagged)<<8)|(unsigned(alpha.flagged)<<16)};
+}
+
+std::shared_ptr<ImageMaterial> TextureResourceManager::cached_material(const ImageKey &key) {
     if (const auto found=image_index_.find(key);found!=image_index_.end()) {
         cache_.splice(cache_.begin(),cache_,found->second);
         return found->second->gpu;
     }
+    return {};
+}
+
+std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &image,
+        TextureExtent size, hse_source::Opacity alpha, const ImageKey &key) {
+    const auto indexed = std::get_if<Image::Indexed>(&image.pixels);
+    if (auto cached=cached_material(key)) return cached;
     auto replacement = std::make_shared<ImageMaterial>();
-    auto &expanded=expanded_scratch_;
-    std::span<const hse_source::Pixel> rgba;
-    if (indexed) {
-        expanded.resize(std::size_t(size.width)*size.height);
-        // The palette has 256 colors; expanding straight pixels and then
-        // premultiplying in upload repeats that work for all 65536 pixels.
-        if (!hse_source::expand(**indexed, alpha, expanded,hse_source::AlphaEncoding::premultiplied)) return {};
-        rgba = expanded;
-    } else rgba = std::get<Image::Rgba>(image.pixels)->pixels;
-    const auto encoding = indexed ? ImageMaterial::Encoding::already_premultiplied :
-        image.sampling == Image::Sampling::straight_alpha128 ?
-        ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
-    if (!replacement->upload_reusing(materials_, device_, queue_, size.width, size.height,
-                             std::as_bytes(rgba), image.linear, encoding,premultiply_scratch_)) return {};
-    const auto bytes = rgba.size_bytes();
-    while (cached_bytes_+bytes>image_budget || cache_.size()>=max_images) {
+    const auto peer=sampling_peer(key);
+    const auto sibling=image_index_.find(peer);
+    bool shares_resident=sibling!=image_index_.end();
+    if (shares_resident) {
+        // Do not promote this unrequested binding over the admitted working
+        // set. It may be the next eviction victim once its texture is shared.
+        if (!replacement->reuse_texture(materials_,device_,*sibling->second->gpu,image.linear)) return {};
+    } else {
+        auto &expanded=expanded_scratch_;
+        std::span<const hse_source::Pixel> rgba;
+        if (indexed) {
+            expanded.resize(std::size_t(size.width)*size.height);
+            // The palette has 256 colors; expanding straight pixels and then
+            // premultiplying in upload repeats that work for all 65536 pixels.
+            if (!hse_source::expand(**indexed, alpha, expanded,hse_source::AlphaEncoding::premultiplied)) return {};
+            rgba = expanded;
+        } else rgba = std::get<Image::Rgba>(image.pixels)->pixels;
+        const auto encoding = indexed ? ImageMaterial::Encoding::already_premultiplied :
+            image.sampling == Image::Sampling::straight_alpha128 ?
+            ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
+        if (!replacement->upload_reusing(materials_, device_, queue_, size.width, size.height,
+                                 std::as_bytes(rgba), image.linear, encoding,max_extent_,premultiply_scratch_)) return {};
+    }
+    // Sampler variants share one immutable texture. The last cached
+    // binding owns its byte charge; the binding-count cap is unchanged.
+    const auto bytes = std::uint64_t(size.width)*size.height*sizeof(hse_source::Pixel);
+    while (cached_bytes_+(shares_resident?0:bytes)>image_budget || cache_.size()>=max_images) {
         const auto &oldest=cache_.back();
+        if (oldest.key==peer) shares_resident=false;
+        if (!image_index_.contains(sampling_peer(oldest.key))) cached_bytes_-=oldest.bytes;
         image_index_.erase(oldest.key);
-        cached_bytes_-=oldest.bytes;
         cache_.pop_back();
     }
     cache_.push_front({key,image,replacement,bytes});
     try { image_index_.emplace(key,cache_.begin()); }
     catch (...) { cache_.pop_front(); throw; }
-    cached_bytes_+=bytes;
+    if (!shares_resident) cached_bytes_+=bytes;
     return replacement;
 }
 
@@ -223,17 +264,63 @@ bool TextureResourceManager::acquire(std::span<const Image> images, hse_source::
     if (!ready() || images.size() > max_images || output.size() < images.size()) return false;
     std::uint64_t bytes = 0;
     std::array<TextureExtent,max_images> sizes{};
+    std::array<ImageKey,max_images> keys{};
+    // Admission is local to the request. The texture index ignores the
+    // sampler, while ordinals must stay unique even for shared texels.
+    // Slots store input index + 1; at most half can be occupied.
+    static_assert(max_images < UINT8_MAX && (max_images & (max_images-1))==0);
+    constexpr std::size_t mask=2*max_images-1;
+    const bool indexed=images.size()>24;
+    std::array<std::uint8_t,mask+1> ordinals, textures;
+    if (indexed) { ordinals.fill(0); textures.fill(0); }
+    const auto texels=[](ImageKey key) {
+        key.mode &= ~linear_sampler_bit;
+        return key;
+    };
     for (std::size_t i = 0; i < images.size(); ++i) {
         const auto size = texture_extent(images[i]);
-        if (!size || size->width > max_extent_ || size->height > max_extent_ ||
-            std::uint64_t(size->width)*size->height > (image_budget-bytes)/4) return false;
-        for (std::size_t j = 0; j < i; ++j) if (images[i].ordinal == images[j].ordinal) return false;
-        bytes += 4ull*size->width*size->height;
+        if (!size || size->width > max_extent_ || size->height > max_extent_) return false;
+        keys[i]=image_key(images[i],opacity);
+        bool repeated=false;
+        if (indexed) {
+            const auto id=images[i].ordinal;
+            auto ordinal_slot=(id^(id>>7))&mask;
+            while (const auto o=ordinals[ordinal_slot]) {
+                if (images[o-1].ordinal==id) return false;
+                ordinal_slot=(ordinal_slot+1)&mask;
+            }
+            ordinals[ordinal_slot]=static_cast<std::uint8_t>(i+1);
+            const auto image=texels(keys[i]);
+            auto texture_slot=ImageHash{}(image)&mask;
+            while (const auto t=textures[texture_slot]) {
+                if (texels(keys[t-1])==image) { repeated=true; break; }
+                texture_slot=(texture_slot+1)&mask;
+            }
+            if (!repeated) textures[texture_slot]=static_cast<std::uint8_t>(i+1);
+        } else {
+            const auto peer=sampling_peer(keys[i]);
+            for (std::size_t j = 0; j < i; ++j) {
+                if (images[i].ordinal == images[j].ordinal) return false;
+                repeated |= keys[j]==keys[i] || keys[j]==peer;
+            }
+        }
+        if (!repeated) {
+            const auto pixels=std::uint64_t(size->width)*size->height;
+            if (pixels>(image_budget-bytes)/4) return false;
+            bytes+=4*pixels;
+        }
         sizes[i] = *size;
     }
     std::array<std::shared_ptr<ImageMaterial>,max_images> acquired;
+    // Protect the whole admitted working set before the first miss can evict
+    // an older entry. Uploading in request order can otherwise evict a warm
+    // image requested later, causing a full reload after one image changes.
+    // The validated set fits both limits, so misses can retire inactive LRU
+    // entries without displacing any of these retained materials.
+    for (std::size_t i = 0; i < images.size(); ++i)
+        acquired[i] = cached_material(keys[i]);
     for (std::size_t i = 0; i < images.size(); ++i) {
-        acquired[i] = material(images[i], sizes[i], opacity);
+        if (!acquired[i]) acquired[i] = material(images[i], sizes[i], opacity,keys[i]);
         if (!acquired[i]) return false;
     }
     std::copy_n(acquired.begin(), images.size(), output.begin());

@@ -35,9 +35,49 @@ extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder
     __real_wgpuCommandEncoderCopyTextureToTexture(enc,src,dst,size);
 }
 
+namespace {
+bool capture_material_planes{};
+unsigned capture_material_scale=1;
+std::array<WGPUTexture,3> material_planes{};
+}
+extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *);
+extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
+    const auto tex=__real_wgpuDeviceCreateTexture(d,desc);
+    if (capture_material_planes && (desc->usage & WGPUTextureUsage_RenderAttachment) &&
+        (desc->usage & WGPUTextureUsage_CopySrc) && desc->size.width==64*capture_material_scale && desc->size.height==32*capture_material_scale) {
+        constexpr std::array formats{WGPUTextureFormat_RGBA8Unorm,WGPUTextureFormat_R32Uint,WGPUTextureFormat_Depth32Float};
+        for (unsigned i=0;i<formats.size();++i) if (desc->format==formats[i] && !material_planes[i]) {
+            material_planes[i]=tex;
+            wgpuTextureAddRef(tex);
+        }
+    }
+    return tex;
+}
+
 namespace ps2::gs::gpu {
 void fixture_bridge_plane_order(bool custom_chart=false) {
     using namespace hw::native_memory;
+    // Redundant exclusions retain the immutable GPU upload. A wider mask
+    // must replace it while command groups may still hold the old buffer.
+    Coverage excluded,narrow;
+    std::bitset<512> shared;shared.set(1);
+    constexpr unsigned word=2048u+77u;
+    excluded.range(8192,16384,PSMCT24);
+    narrow.mark(word,0x42);
+    const auto first_exclusion=excluded.buffer(g_device,g_queue);
+    wgpuBufferAddRef(first_exclusion);
+    excluded.merge(narrow,shared);
+    if(excluded.bytes()!=512*4 || excluded.buffer(g_device,g_queue)!=first_exclusion)
+        throw std::runtime_error("narrow repeat invalidated its uniform exclusion");
+    narrow.mark(word,0x80000000u);
+    excluded.merge(narrow,shared);
+    const auto wide_exclusion=excluded.buffer(g_device,g_queue);
+    if(excluded.bytes()!=2560*4 || wide_exclusion==first_exclusion)
+        throw std::runtime_error("wider exclusion did not replace its GPU snapshot");
+    excluded.merge(narrow,shared);
+    if(excluded.buffer(g_device,g_queue)!=wide_exclusion)
+        throw std::runtime_error("sparse repeat invalidated its immutable exclusion");
+    wgpuBufferRelease(first_exclusion);
     constexpr std::uint32_t bp=44u*32u, zbp=350u*32u;
     constexpr std::uint32_t old_rgb=0x4576a389, new_rgba=0xad2136a9, exact_z=0xba6530f1;
     auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -167,6 +207,43 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(pair);
         check(g_vram,bp*256u*g_scale*g_scale,new_rgba,"paired export lost color");
         check(g_vram,(l.zbp*256u+tables[2048])*g_scale*g_scale,exact_z,"paired export lost depth");
+    }
+    if(!custom_chart) {
+        bridge.forget_sources();
+        // Three dirty planes chain by physical-page aliases (270:271 ->
+        // 271:272 -> 272:273). Only the newest member of the sorted map
+        // directly sees requested page 273; closure must reach backward.
+        constexpr unsigned a_base=270*32+30,b_base=271*32+16,c_base=272*32+8,d_base=340*32;
+        l.logical_w=64;l.logical_h=32;l.zbp=zbp;l.color=true;l.depth=false;
+        l.fpsm=PSMCT32;l.fbp=c_base;bridge.record(l,b.first,b.second,z.first,z.second);
+        l.fbp=b_base;bridge.record(l,a.first,a.second,z.first,z.second);
+        l.fbp=a_base;bridge.record(l,b.first,b.second,z.first,z.second);
+        l.fbp=d_base;bridge.record(l,a.first,a.second,z.first,z.second);
+        const auto submit=[](WGPUCommandEncoder enc) {
+            const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+            wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+        };
+        std::bitset<512> requested,written,expected_pages;
+        requested.set(273);
+        for(unsigned page=270;page<=273;++page)expected_pages.set(page);
+        const auto count=dispatches;
+        const auto selected=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        if(!bridge.export_dirty(selected,g_queue,g_vram,g_tables,&requested,&written) ||
+           written!=expected_pages || bridge.dirty_plane_count()!=1 || dispatches-count!=3)
+            throw std::runtime_error("requested page did not retain exactly its transitive alias closure");
+        submit(selected);
+        const auto byte=[&](unsigned base){return base*256u*g_scale*g_scale;};
+        check(g_vram,byte(b_base),new_rgba,"older middle plane overwrote latest first/second alias");
+        check(g_vram,byte(c_base),old_rgb,"oldest third plane overwrote later second/third alias");
+        check(g_vram,byte(c_base+31),new_rgba,"third plane lost independent tail");
+        check(g_vram,byte(d_base),0x6d583412u,"unrelated plane was packed early");
+        const auto remaining=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        if(!bridge.export_dirty(remaining,g_queue,g_vram,g_tables) || bridge.has_dirty_planes() || dispatches-count!=4)
+            throw std::runtime_error("full consumer lost remaining independent plane");
+        submit(remaining);
+        check(g_vram,byte(d_base),old_rgb,"remaining plane was not eventually published");
+        l.logical_w=1;l.logical_h=1;
+        std::puts("transitive packed export retained one unrelated native plane");
     }
     // Reuse these views across enough independent dispatches to roll the
     // aligned parameter page before any of this work is submitted.
@@ -699,13 +776,13 @@ std::vector<U> palette(U bias) {
 }
 
 void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
-            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1) {
+            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1, U framebuffer = target, U zpsm = PSMZ24, U depth_page = 350u, U y = 0) {
     State s{};
     s.prim = 6u | (blend ? 0x40u : 0u) | (tex_page ? 0x110u : 0u);
     s.prmodecont = s.colclamp = 1;
     auto &c = s.ctx[0];
-    c.frame = (target / page) | (1ull << 16) | (std::uint64_t(psm) << 24) | (std::uint64_t(fbmsk) << 32);
-    c.zbuf = open_depth ? (0x01000000u | 350u) : 1ull << 32;
+    c.frame = (framebuffer / page) | (1ull << 16) | (std::uint64_t(psm) << 24) | (std::uint64_t(fbmsk) << 32);
+    c.zbuf = open_depth ? (((zpsm&15u)<<24) | depth_page) : 1ull << 32;
     c.alpha = (blend & 255u) | (std::uint64_t(fix) << 32);
     if (tex_page)
         c.tex0=tex_page*32u | (1ull<<14) | (std::uint64_t(tex_format)<<20) | (1ull<<26) | (1ull<<34) | (1ull<<35);
@@ -719,7 +796,8 @@ void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
     }
     v[0].x = x * 16;
     v[1].x = (x+2) * 16;
-    v[1].y = 1 * 16;
+    v[0].y = y * 16;
+    v[1].y = (y+1) * 16;
     ++g_setup_generation;
     draw(s, v.data(), v.size());
 }
@@ -875,6 +953,139 @@ void latched_palette_reuse() {
     constexpr U expected[]{a0,a255,a0,a255,a0,changed,b0,changed,changed,changed};
     for(U x=0;x<std::size(expected);++x)
         equal(mirror.word(address32(target/256,1,x,0))&0xffffffu,expected[x]&0xffffffu,"latched indexed texel");
+}
+
+void disjoint_import_retains_native() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U other=326u*page;
+    write_state(state_words(sentinel),1,palette(0x9fbc7031u));
+    std::bitset<512> target_pages;target_pages.set(target/page);
+    sprite(ink);
+    wait_idle();
+    need(hw::dirty_surfaces_touch(target_pages),"first framebuffer did not retain its native producer");
+    sprite(next,PSMCT32,0,false,0,0,0,0,PSMCT32,0,1,other);
+    wait_idle();
+    need(hw::dirty_surfaces_touch(target_pages)==!eager,"disjoint framebuffer import exported the first native producer");
+    upload(other,second,1);
+    wait_idle();
+    need(hw::dirty_surfaces_touch(target_pages)==!eager,"disjoint DMA import exported the first native producer");
+    Mirror m;
+    download(m.bytes.data(),target,8);
+    m.check(target,ink,"retained first framebuffer changed");
+    download(m.bytes.data(),other,8);
+    equal(m.word(other),second,"partial transfer lost its new value");
+    equal(m.word(other+4),next,"partial transfer lost its untouched native neighbor");
+}
+
+void native_palette_latch() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U bp=target/256u, other=326u*32u;
+    const auto seed=palette(0x9fbc7031u);
+    auto packed=state_words(sentinel);
+    for(U x=0;x<16;++x)packed[address32(other,1,x,0)/4]=0x80152031u+x;
+    write_state(packed,1,seed);
+    sprite(ink);
+    sprite(next,PSMCT32,0,false,0,0,2);
+    wait_idle();
+    need(hw::has_dirty_surfaces(),"native palette producer was not retained");
+    for(U x=0;x<4;++x)packed[address32(bp,1,x,0)/4]=x<2?ink:next;
+
+    std::vector<U> tables;swizzle_tables(tables);
+    std::array<U,kClutEntries> expected{};
+    std::copy_n(seed.begin(),kClutEntries,expected.begin());
+    const auto read=[&](U base,U format,U x,U y) {
+        const bool half=format==PSMCT16 || format==PSMCT16S;
+        const U ph=half?64u:32u, table=half?(format==PSMCT16?4096u:8192u):0u;
+        const U byte=(base*256u+(x/64u+y/ph)*8192u+tables[table+(y%ph)*64u+(x&63u)])&0x3fffffu;
+        const U word=packed[byte/4];
+        return half?(word>>((byte&2u)*8u))&65535u:format==PSMCT24?word&0xffffffu:word;
+    };
+    const auto load=[&](U base,U format,bool full,bool csm,U csa) {
+        load_clut((std::uint64_t(full?PSMT8H:PSMT4HL)<<20)|(std::uint64_t(base)<<37)|
+                  (std::uint64_t(format)<<51)|(std::uint64_t(csm)<<55)|(std::uint64_t(csa)<<56),1);
+        for(U k=0;k<(full?256u:16u);++k) {
+            const U j=full?((k&~0x18u)|((k&8u)<<1u)|((k&16u)>>1u)):k;
+            const U x=csm?k:full?j&15u:j&7u, y=csm?0u:full?j>>4u:j>>3u;
+            const U start=csm?csa*16u:full?0u:(csa&15u)*16u;
+            expected[(start+k)&511u]=read(base,format,x,y);
+        }
+    };
+    const auto before=g_clut_source_native;
+    load(bp,PSMCT32,true,false,0);
+    // More than one CLUT_CHUNK, mixing packed and native producers,
+    // CSM1 permutations, CSM2 rows and typed halfword aliases.
+    for(U i=0;i<16;++i)load(other,PSMCT32,false,true,16+i);
+    load(bp,PSMCT24,false,true,29);
+    load(bp,PSMCT16,false,true,30);
+    load(bp,PSMCT16S,false,true,31);
+    wait_idle();
+    equal(g_clut_source_native-before,eager?0u:1u,"native CLUT command admission");
+    need(hw::has_dirty_surfaces()==!eager,"palette latch needlessly exported the framebuffer");
+    std::array<U,kClutEntries> actual{};
+    need(read_back(g_clut,sizeof(actual),actual.data(),std::uint64_t(g_clut_slot)*sizeof(actual)),
+         "native palette readback failed");
+    for(U i=0;i<kClutEntries;++i)equal(actual[i],expected[i],"ordered native palette entry");
+}
+
+void wrapped_palette_epochs() {
+    constexpr U epochs=5, indices=320u*32u, other=326u*32u, partial_bp=327u*32u;
+    const auto cbp=[](U e) { return (330u+e)*32u; };
+    const auto color=[](U e) { return 0x80418230u+e*0x307u; };
+    const auto partial_color=[](U entry) { return 0x80231ce0u+entry; };
+    auto packed=state_words(sentinel);
+    const auto put=[&](U bp,U x,U y,U value) {packed[address32(bp,1,x,y)/4]=value;};
+    put(indices,0,0,0);
+    for (U y=0;y<16;++y) for (U x=0;x<16;++x) {
+        put(other,x,y,0x80e1a249u);
+        for (U e=0;e<epochs;++e) put(cbp(e),x,y,color(e));
+    }
+    for (U x=0;x<16;++x) put(partial_bp,x,0,partial_color(x));
+    const auto seed=palette(0x9fbc7031u);
+    // Start immediately before wrap, then run more than a whole ring of real
+    // allocations with no readback between logical submissions.
+    const U start=kClutSlots-2;
+    g_clut_slot=g_clut_cursor=start;
+    write_state(packed,1,seed);
+    const auto full=[](U bp) {
+        load_clut((std::uint64_t(PSMT8H)<<20)|(std::uint64_t(bp)<<37),0);
+    };
+    const auto partial=[](U csa) {
+        load_clut((std::uint64_t(PSMT4HL)<<20)|(std::uint64_t(partial_bp)<<37)|
+                  (1ull<<55)|(std::uint64_t(csa)<<56),1);
+    };
+    const auto indexed_draw=[](U x) {
+        sprite(0x80808080u,PSMCT32,0,false,0,0,x,indices/32,PSMT8H);
+        emit_all();
+    };
+    for (U e=0;e<epochs;++e) {
+        if (e) {
+            const auto serial=g_serial;
+            partial(29); // 513th load: cut, then seed from previous selected slot
+            need(g_serial!=serial && g_clut_loads==1,"partial load did not cut the full logical epoch");
+            indexed_draw(2*e-1);
+        }
+        full(cbp(e));
+        const auto selected=g_clut_slot;
+        full(other);
+        emit_pre();
+        full(cbp(e));
+        need(g_clut_slot==selected && g_clut_cursor!=selected,"historical full latch was not rebound");
+        for (U i=g_clut_loads;i<kClutSubmitLoads;++i) partial(30+(i&1));
+        need(g_clut_loads==kClutSubmitLoads,"unexpected physical palette count");
+        indexed_draw(2*e);
+    }
+    std::vector<U> vram, actual;
+    U scale{};
+    read_state(vram,scale,actual);
+    need(scale==1 && g_clut_slot==(start+epochs*kClutSubmitLoads)%kClutSlots,"palette cursor did not wrap");
+    for (U i=0;i<kClutEntries;++i) {
+        const U expected=i<256 ? color(epochs-1) : i>=464 ? partial_color(i&15) : seed[i];
+        equal(actual[i],expected,"wrapped palette entry");
+    }
+    for (U x=0;x<2*epochs-1;++x)
+        equal(vram[address32(target/256,1,x,0)/4]&0xffffffu,color(x/2)&0xffffffu,"old indexed import pixel");
+    std::printf("wrapped palette depth=%u mode=%d epochs=%u loads=%u checked_entries=%u\n",
+                LiveSubmissions::limit(),post::mode(),epochs,epochs*kClutSubmitLoads,kClutEntries);
 }
 
 void paired_scene_epochs(bool include_upload) {
@@ -1095,6 +1306,465 @@ void native_copy_upload() {
     equal(mirror.word(target + 4), drawn, "one-cell host write damaged sibling");
 }
 
+void copy_export_scope() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page;
+    constexpr U green_mask=0xff00;
+    constexpr U drawn=(sentinel & (0xff000000u|green_mask)) | (ink & (0x00ffffffu&~green_mask));
+    constexpr U exact_depth=0x00432507u;
+    U dispatches=0;
+    for(unsigned which=0;which<6;++which) {
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        upload(dest,first,2);
+        sprite(ink,PSMCT24,green_mask,which==5,0,0,0,0,PSMCT32,exact_depth);
+        wait_idle();
+        need(hw::has_dirty_surfaces(),"case has no live native owner to test");
+        const auto before=g_copy_export_deferred;
+        if (which==0) copy(dest,output);                         // both sides disjoint
+        if (which==1) copy(target,output);                       // source overlap
+        if (which>=2) {
+            State s{};
+            const bool wrapped=which==3, unknown=which==4, depth=which==5;
+            const U source=wrapped?target:depth?350*page:dest, destination=which==2?target:output;
+            s.bitbltbuf=source/256|(1ull<<16)|(std::uint64_t(destination/256)<<32)|(1ull<<48);
+            if(which==2)s.bitbltbuf|=std::uint64_t(PSMCT24)<<56; // needs destination's old alpha
+            if(unknown)s.bitbltbuf|=std::uint64_t(0x3f)<<24;    // unsupported footprint
+            if(depth)s.bitbltbuf|=std::uint64_t(PSMZ24)<<24;
+            if(wrapped)s.trxpos=2047;                          // second pixel wraps onto target
+            s.trxreg=2|(1ull<<32);
+            local_copy(s);
+        }
+        wait_idle();
+        const U deferred=eager ? 0u : which==0 ? 2u : which==2 || which==5 ? 1u : 0u;
+        equal(g_copy_export_deferred-before,deferred,"stroke uses wrong copy export boundary");
+        dispatches+=deferred;
+        need(hw::has_dirty_surfaces()==(!eager && (which==0 || which==5)),"copy lost its dirty attachment ownership");
+        Mirror mirror;
+        if(which!=2) {
+            download(mirror.bytes.data(),output,8);
+            if(which==3) {
+                equal(mirror.word(output),sentinel,"wrapped source prefix");
+                equal(mirror.word(output+4),drawn,"wrapped source lost native subword");
+            } else mirror.check(output,which==1?drawn:which==5?exact_depth:first,"copied pixels");
+        }
+        download(mirror.bytes.data(),target,8);
+        mirror.check(target,which==2 ? (drawn&0xff000000u)|(first&0xffffffu) : drawn,
+                     "deferred native color or destination alpha was lost");
+    }
+    std::printf("copy export deferred=%u\n",dispatches);
+}
+
+void copy_native_color_source() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, second=0x904aaf21;
+    write_state(state_words(sentinel),1,palette(0x9fbc7031));
+    sprite(ink);
+    sprite(second,PSMCT32,0,false,0,0,2);
+    wait_idle();
+    need(hw::has_dirty_surfaces(),"source framebuffer is not authoritative");
+    const auto before=g_copy_source_native;
+    const auto packed_reads=g_dispatches[kCopyRead];
+    State s{};
+    s.bitbltbuf=target/256|(1ull<<16)|(std::uint64_t(output/256)<<32)|(1ull<<48);
+    s.trxpos=1|(1ull<<59); // nonzero source origin, then flip the two distinct cells
+    s.trxreg=2|(1ull<<32);
+    local_copy(s);
+    wait_idle();
+    equal(g_copy_source_native-before,!eager,"fully-owned copy did not select the direct source");
+    equal(g_dispatches[kCopyRead]-packed_reads,eager,"direct source ran the old packed read");
+    need(hw::has_dirty_surfaces()==!eager,"copy needlessly published the native source");
+    // A subsequent renderer consumer must see the same destination, then a
+    // packed CPU read must see both destination order and unmodified source.
+    sprite(0,PSMCT32,0,false,0,0,4,output/page);
+    Mirror mirror;
+    download(mirror.bytes.data(),output,8);
+    equal(mirror.word(output),second,"flipped first copy cell");
+    equal(mirror.word(output+4),ink,"flipped second copy cell");
+    download(mirror.bytes.data(),target,64);
+    equal(mirror.word(target+4),ink,"copy changed its live source");
+    equal(mirror.word(address32(target/256,1,4,0)),second,"native renderer sampled the wrong destination");
+}
+
+void copy_native_low_lanes() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, exact_depth=0x00432507u;
+    for (bool depth : {false,true}) {
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        upload(output,first,2);
+        sprite(ink,PSMCT24,0,depth,0,0,0,0,PSMCT32,exact_depth);
+        wait_idle();
+        const auto before=g_copy_source_native, packed_reads=g_dispatches[kCopyRead];
+        const U source=depth ? 350*page : target;
+        State s{};
+        s.bitbltbuf=source/256|(1ull<<16)|(std::uint64_t(depth?PSMZ24:PSMCT24)<<24)
+                    |(std::uint64_t(output/256)<<32)|(1ull<<48)|(std::uint64_t(PSMCT24)<<56);
+        s.trxreg=2|(1ull<<32);
+        local_copy(s);
+        wait_idle();
+        equal(g_copy_source_native-before,!eager,"native low-lane source did not replace packed read");
+        equal(g_dispatches[kCopyRead]-packed_reads,eager,"native low-lane source still used packed read");
+        need(hw::has_dirty_surfaces()==!eager,"copy needlessly published its source");
+        Mirror mirror;
+        download(mirror.bytes.data(),output,8);
+        mirror.check(output,(first&0xff000000u)|((depth?exact_depth:ink)&0xffffffu),
+                     "native low-lane value or destination alpha changed");
+        download(mirror.bytes.data(),target,8);
+        mirror.check(target,(sentinel&0xff000000u)|(ink&0xffffffu),"native color high lane changed");
+    }
+}
+
+void copy_native_halfwords() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, exact_depth=0x00432507u;
+    constexpr U expected_color=((ink&255u)>>3)|(((ink>>8&255u)>>3)<<5)|
+                                (((ink>>16&255u)>>3)<<10)|((ink>>31)<<15);
+    for (U psm : {PSMCT16, PSMCT16S, PSMZ16, PSMZ16S, PSMZ32}) {
+        const bool depth=(psm&0x30)==0x30;
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        sprite(ink,depth?PSMCT32:psm,0,depth,0,0,0,0,PSMCT32,psm==PSMZ32 ? exact_depth : exact_depth&0xffffu,1,target,psm);
+        wait_idle();
+        const auto before=g_copy_source_native, packed_reads=g_dispatches[kCopyRead];
+        State s{};
+        const U source=depth ? 350*page : target;
+        s.bitbltbuf=source/256|(1ull<<16)|(std::uint64_t(psm)<<24)|(std::uint64_t(output/256)<<32)|(1ull<<48);
+        s.trxreg=2|(1ull<<32);
+        local_copy(s);
+        wait_idle();
+        equal(g_copy_source_native-before,!eager,"native halfword/depth source did not replace packed read");
+        equal(g_dispatches[kCopyRead]-packed_reads,eager,"halfword/depth copy used packed read");
+        need(hw::has_dirty_surfaces()==!eager,"copy unnecessarily exported the source attachment");
+        Mirror mirror;
+        download(mirror.bytes.data(),output,8);
+        mirror.check(output,!depth ? expected_color : psm==PSMZ32 ? exact_depth : exact_depth&0xffffu,
+                     "copied halfword lost its RGB/alpha bits or integer depth");
+    }
+}
+
+void copy_resident_color_formats(bool from_depth=false) {
+    constexpr U output=133*page, from=target/256, to=output/256;
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    const auto half=[](U psm) {return psm==PSMCT16 || psm==PSMCT16S;};
+    const auto raw=[&](U rgba,U psm) {
+        if(!half(psm)) return rgba & (psm==PSMCT24?0xffffffu:~0u);
+        return ((rgba&255u)>>3)|(((rgba>>8&255u)>>3)<<5)|(((rgba>>16&255u)>>3)<<10)|((rgba>>31)<<15);
+    };
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    const auto address=[&](U bp,U psm,U x,U y) {
+        return half(psm) ? bp*256+tables[(psm==PSMCT16?4096:8192)+64*y+x] : address32(bp,1,x,y);
+    };
+    constexpr std::array<U,4> palette_loss{0xa6b71983u,0x6cbf5c02u,0x1376aabfu,0xfc9d442du};
+    constexpr std::array<U,4> formats{PSMCT32,PSMCT24,PSMCT16,PSMCT16S};
+    constexpr std::array<U,4> depths{PSMZ32,PSMZ24,PSMZ16,PSMZ16S};
+    const auto zmask=[](U z) { return z==PSMZ32 ? ~0u : z==PSMZ24 ? 0xffffffu : 0xffffu; };
+    for (U sp:(from_depth?depths:formats)) for(U dp:formats) {
+        // Reverse both axes for distinctly marked cells, across both raw
+        // width and swizzle changes. Retain all native sample lanes.
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+        sprite(ink,dp,0,false,0,0,2,0,PSMCT32,0,1,output);
+        sprite(ink,dp,0,false,0,0,2,0,PSMCT32,0,1,output,PSMZ24,350,1);
+        for(U i=0;i<4;++i)
+            sprite(palette_loss[i],from_depth?PSMCT32:sp,0,from_depth,0,0,i%2,0,PSMCT32,
+                   from_depth?palette_loss[i]&zmask(sp):0,1,target,from_depth?sp:PSMZ24,350,i/2);
+        wait_idle();
+        const auto count=g_copy_resident,reads=g_dispatches[kCopyRead],writes=g_dispatches[kCopyWrite];
+        State st{};
+        st.bitbltbuf=(from_depth?350u*32u:from)|(1ull<<16)|(std::uint64_t(sp)<<24)|
+            (std::uint64_t(to)<<32)|(1ull<<48)|(std::uint64_t(dp)<<56);
+        st.trxpos=(2ull<<32)|(3ull<<59);
+        st.trxreg=2|(2ull<<32);
+        local_copy(st);
+        wait_idle();
+        equal(g_copy_resident-count,!eager,"directed mixed-format color copy not admitted");
+        equal(g_dispatches[kCopyRead]-reads,eager,"directed mixed-format copy used packed read");
+        equal(g_dispatches[kCopyWrite]-writes,eager,"directed mixed-format copy used packed write");
+        Mirror m;
+        download(m.bytes.data(),output,128);
+        const U mask=half(dp)?65535u:dp==PSMCT24?0xffffffu:~0u;
+        for(U i=0;i<4;++i) {
+            const U actual=m.word(address(to,dp,2+i%2,i/2));
+            const auto word=from_depth?palette_loss[3-i]&zmask(sp):raw(palette_loss[3-i],sp);
+            equal(actual&mask,word&mask,"directed copy changed the native source bit pattern");
+            if(dp==PSMCT24) equal(actual>>24,sentinel>>24,"mixed-format CT24 copy changed destination high byte");
+        }
+    }
+}
+
+void copy_resident_rgb24() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, from=target/256, to=output/256;
+    constexpr U green=0x01bcfe11, orange=0xf32ae7ff;
+    auto initial=state_words(sentinel);
+    initial[address32(to,1,2,0)/4]=0x27111111;
+    initial[address32(to,1,3,0)/4]=0xce222222;
+    initial[address32(to,1,4,0)/4]=0xb7333333;
+    write_state(initial,1,palette(0x9fbc7031));
+    native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+    capture_material_scale=g_scale;capture_material_planes=true;
+    sprite(ink,PSMCT24,0,false,0,0,2,0,PSMCT32,0,1,output);
+    sprite(ink,PSMCT24,0,false,0,0,4,0,PSMCT32,0,1,output);
+    wait_idle();
+    capture_material_planes=false;
+    const auto color_plane=std::exchange(material_planes[0],nullptr);
+    for(auto &plane:material_planes) {
+        if(plane) wgpuTextureRelease(plane);
+        plane=nullptr;
+    }
+    need(color_plane,"native CT24 attachment not captured");
+    const auto pixels=[color_plane] {
+        auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;bd.size=256;bd.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
+        const auto b=wgpuDeviceCreateBuffer(g_device,&bd);
+        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=color_plane;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=b;to.layout={0,256,1};
+        const WGPUExtent3D size{6*g_scale,1,1};
+        wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&size);
+        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+        std::array<U,64> result{};
+        need(read_back(b,sizeof(result),result.data()),"native CT24 color readback failed");
+        wgpuBufferRelease(b);
+        return result;
+    };
+    const auto before=pixels();
+    sprite(green);
+    sprite(orange,PSMCT32,0,false,0,0,2);
+    wait_idle();
+    const auto resident=g_copy_resident, reads=g_dispatches[kCopyRead], writes=g_dispatches[kCopyWrite];
+    const auto copy=[](U sbase,U spsm,U sx,U dx) {
+        State s{};
+        s.bitbltbuf=sbase|(1ull<<16)|(std::uint64_t(spsm)<<24)|
+            (std::uint64_t(to)<<32)|(1ull<<48)|(std::uint64_t(PSMCT24)<<56);
+        s.trxreg=2|(1ull<<32);
+        s.trxpos=sx|(std::uint64_t(dx)<<32);
+        local_copy(s);
+    };
+    copy(from,PSMCT32,1,2); // source alpha differs from both destinations
+    copy(to,PSMCT24,2,3);   // overlapping copy must observe the previous one
+    wait_idle();
+    equal(g_copy_resident-resident,2u*!eager,"native RGB-only transfer was not admitted");
+    equal(g_dispatches[kCopyRead]-reads,2u*eager,"RGB-only transfer used packed read");
+    equal(g_dispatches[kCopyWrite]-writes,2u*eager,"RGB-only transfer used packed write");
+    need(hw::has_dirty_surfaces()==!eager,"native RGB-only transfer exported its attachments");
+    const auto after=pixels();
+    for (unsigned i=0;i<6*g_scale;++i) {
+        equal(after[i]>>24,before[i]>>24,"RGB-only copy changed alpha in the native attachment");
+        const auto x=i/g_scale;
+        const auto color=x==2 || x==3 ? green : x==4 ? orange : before[i];
+        equal(after[i]&0xffffffu,color&0xffffffu,"RGB-only copy rendered the wrong native sample");
+    }
+    wgpuTextureRelease(color_plane);
+    Mirror m;
+    download(m.bytes.data(),output,128);
+    equal(m.word(address32(to,1,2,0)),0x27bcfe11,"RGB-only copy lost the first destination alpha");
+    equal(m.word(address32(to,1,3,0)),0xcebcfe11,"RGB-only overlap did not preserve its own alpha");
+    equal(m.word(address32(to,1,4,0)),0xb72ae7ff,"RGB-only overlap lost the second source color");
+    equal(m.word(address32(to,1,5,0)),0x6d52be8e,"RGB-only transfer touched a neighboring pixel");
+}
+
+void copy_resident_halfwords() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, base=target/256, dst=output/256;
+    constexpr U rare=0xffbbea13, unchanged=0xae437bf7;
+    const auto rgba5551=[](U v) {
+        return ((v&255u)>>3)|(((v>>8&255u)>>3)<<5)|(((v>>16&255u)>>3)<<10)|((v>>31)<<15);
+    };
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    const auto address=[&](U bp,U psm,U x) {
+        return bp*256+tables[(psm==PSMCT16 ? 4096 : 8192)+x];
+    };
+    const auto blit=[](U sbp,U sf,U dbp,U df,U sx,U dx,U w) {
+        State s{};
+        s.bitbltbuf=sbp|(1ull<<16)|(std::uint64_t(sf)<<24)|
+            (std::uint64_t(dbp)<<32)|(1ull<<48)|(std::uint64_t(df)<<56);
+        s.trxreg=w|(1ull<<32);
+        s.trxpos=sx|(std::uint64_t(dx)<<32);
+        local_copy(s);
+    };
+    for (const U psm : {PSMCT16, PSMCT16S}) {
+        const U other=psm==PSMCT16 ? PSMCT16S : PSMCT16;
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+        sprite(unchanged,other,0,false,0,0,34,0,PSMCT32,0,1,output);
+        sprite(ink,psm);
+        sprite(rare,psm,0,false,0,0,2);
+        wait_idle();
+        const auto resident=g_copy_resident, reads=g_dispatches[kCopyRead], writes=g_dispatches[kCopyWrite];
+        blit(base,psm,base,psm,1,2,2);
+        blit(base,psm,dst,other,2,33,2);
+        wait_idle();
+        equal(g_copy_resident-resident,2u*!eager,"native RGB5551 transfer was not admitted");
+        equal(g_dispatches[kCopyRead]-reads,2u*eager,"RGB5551 transfer used packed read");
+        equal(g_dispatches[kCopyWrite]-writes,2u*eager,"RGB5551 transfer used packed write");
+        need(hw::has_dirty_surfaces()==!eager,"native RGB5551 transfer exported its attachments");
+        Mirror m;
+        download(m.bytes.data(),output,page);
+        equal(m.word(address(dst,other,33))&65535u,rgba5551(ink),"RGB5551 overlap lost the first pixel");
+        equal(m.word(address(dst,other,34))&65535u,rgba5551(rare),"RGB5551 overlap lost the second pixel or alpha");
+        equal(m.word(address(dst,other,35))&65535u,rgba5551(unchanged),"RGB5551 transfer wrote the neighboring halfword");
+    }
+}
+
+void copy_resident_attachments() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, untouched=0x904aaf21;
+    write_state(state_words(sentinel),1,palette(0x9fbc7031));
+    native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+    sprite(untouched,PSMCT32,0,false,0,0,0,0,PSMCT32,0,1,output);
+    sprite(ink);
+    wait_idle();
+    const auto resident=g_copy_resident, packed_reads=g_dispatches[kCopyRead], packed_writes=g_dispatches[kCopyWrite];
+    State s{};
+    s.bitbltbuf=target/256|(1ull<<16)|(std::uint64_t(output/256)<<32)|(1ull<<48);
+    s.trxreg=1|(1ull<<32);
+    local_copy(s);
+    wait_idle();
+    equal(g_copy_resident-resident,!eager,"resident atlas copy was not admitted");
+    equal(g_dispatches[kCopyRead]-packed_reads,eager,"resident copy ran packed read");
+    equal(g_dispatches[kCopyWrite]-packed_writes,eager,"resident copy ran packed write");
+    need(hw::has_dirty_surfaces()==!eager,"resident copy prematurely published its attachments");
+    sprite(0,PSMCT32,0,false,0,0,4,output/page);
+    Mirror mirror;
+    download(mirror.bytes.data(),output,8);
+    equal(mirror.word(output),ink,"resident destination did not receive the copied color");
+    equal(mirror.word(output+4),untouched,"resident copy touched an unrelated destination cell");
+    download(mirror.bytes.data(),target,64);
+    equal(mirror.word(target),ink,"resident copy changed the source");
+    equal(mirror.word(address32(target/256,1,4,0)),ink,"native sampler did not see the resident copy");
+    // Copy on the same texture must snapshot the entire source before the
+    // first write. Distinct cells expose an accidental feedback copy.
+    sprite(untouched,PSMCT32,0,false,0,0,2);
+    constexpr U second=0xf12cbb41;
+    sprite(second,PSMCT32,0,false,0,0,4);
+    wait_idle();
+    const auto prior=g_copy_resident, before_read=g_dispatches[kCopyRead], before_write=g_dispatches[kCopyWrite];
+    s.bitbltbuf=target/256|(1ull<<16)|(std::uint64_t(target/256)<<32)|(1ull<<48);
+    s.trxpos=3|(4ull<<32); // copy cells 3,4 onto cells 4,5
+    s.trxreg=2|(1ull<<32);
+    local_copy(s);
+    // Immediately consume the overlapping copy in another transfer, across
+    // padded scratch rows. The second row was never touched by a draw.
+    s.trxpos=4|(6ull<<32)|(1ull<<48);
+    s.trxreg=2|(2ull<<32);
+    local_copy(s);
+    wait_idle();
+    equal(g_copy_resident-prior,2u*!eager,"same-texture copy bypassed the native snapshot");
+    equal(g_dispatches[kCopyRead]-before_read,2u*eager,"same-texture copy ran packed read");
+    equal(g_dispatches[kCopyWrite]-before_write,2u*eager,"same-texture copy ran packed write");
+    need(hw::has_dirty_surfaces()==!eager,"same-texture copy prematurely exported its attachment");
+    download(mirror.bytes.data(),target,128);
+    equal(mirror.word(address32(target/256,1,6,1)),untouched,"chained copy did not observe its producer");
+    equal(mirror.word(address32(target/256,1,7,1)),second,"chained copy lost the second pixel");
+    equal(mirror.word(address32(target/256,1,6,2)),sentinel,"copy row padding leaked into the next row");
+    equal(mirror.word(address32(target/256,1,3,0)),untouched,"overlap changed its untouched source cell");
+    equal(mirror.word(address32(target/256,1,4,0)),untouched,"overlap lost the first transferred cell");
+    equal(mirror.word(address32(target/256,1,5,0)),second,"overlap did not snapshot the second transferred cell");
+
+}
+
+void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    const U mask=format==PSMZ32 ? 0xffffffffu : format==PSMZ24 ? 0xffffffu : 0xffffu;
+    const bool from_color=source_format<=PSMCT16S;
+    const auto source_bits=[&](U rgba) {
+        if(source_format==PSMCT16 || source_format==PSMCT16S)
+            return ((rgba&255u)>>3)|(((rgba>>8&255u)>>3)<<5)|(((rgba>>16&255u)>>3)<<10)|((rgba>>31)<<15);
+        const U source_mask=source_format==PSMZ32 || source_format==PSMCT32 ? 0xffffffffu :
+                            source_format==PSMZ24 || source_format==PSMCT24 ? 0xffffffu : 0xffffu;
+        return rgba&source_mask;
+    };
+    const bool reverse=format!=PSMZ32 || source_format!=PSMZ32;
+    constexpr U output=133*page, src_z=350u, dst_z=351u;
+    constexpr U rare=0xfabc1234u, low=0x225555u, unchanged=0x112233u, tail=0x667788u, old=0xb3445566u;
+    write_state(state_words(sentinel),1,palette(0x9fbc7031));
+    native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+    capture_material_scale=g_scale;
+    capture_material_planes=true;
+    sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,unchanged&mask,1,output,format,dst_z);
+    sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,old,1,output,format,dst_z);
+    sprite(ink,PSMCT32,0,true,0,0,4,0,PSMCT32,tail&mask,1,output,format,dst_z);
+    wait_idle();
+    if (format!=PSMZ32) {
+        // Exercise preserved non-lane bits even though ordinary Z24/Z16
+        // sprites initialize only their declared bit range.
+        need(material_planes[1],"native depth attachment not captured");
+        const std::vector<U> raw(2*g_scale*g_scale,old);
+        auto raw_dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        raw_dst.texture=material_planes[1];raw_dst.origin={2*g_scale,0,0};
+        const WGPUTexelCopyBufferLayout data{0,8*g_scale,g_scale};
+        const WGPUExtent3D size{2*g_scale,g_scale,1};
+        wgpuQueueWriteTexture(g_queue,&raw_dst,raw.data(),raw.size()*sizeof(U),&data,&size);
+    }
+    capture_material_planes=false;
+    if (from_color) {
+        sprite(rare,source_format);
+        sprite(low,source_format,0,false,0,0,2);
+    } else {
+        sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,source_bits(rare),1,target,source_format,src_z);
+        sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,source_bits(low),1,target,source_format,src_z);
+    }
+    wait_idle();
+    const auto resident=g_copy_resident, reads=g_dispatches[kCopyRead], writes=g_dispatches[kCopyWrite];
+    const auto blit=[&](U from,U to,U sx,U dx,U source_format,bool flip=false) {
+        State s{};
+        s.bitbltbuf=from*32u|(1ull<<16)|(std::uint64_t(source_format)<<24)|
+            (std::uint64_t(to*32u)<<32)|(1ull<<48)|(std::uint64_t(format)<<56);
+        s.trxreg=2|(1ull<<32);
+        s.trxpos=sx|(std::uint64_t(dx)<<32)|(std::uint64_t(flip)<<59);
+        local_copy(s);
+    };
+    blit(from_color?target/page:src_z,dst_z,1,2,source_format);
+    blit(dst_z,dst_z,2,3,format,reverse); // overlap must snapshot the already-published exact destination
+    wait_idle();
+    equal(g_copy_resident-resident,2u*!eager,"native raw depth writes were not admitted");
+    equal(g_dispatches[kCopyRead]-reads,2u*eager,"native depth transfer used packed read");
+    equal(g_dispatches[kCopyWrite]-writes,2u*eager,"native depth transfer used packed write");
+    need(hw::has_dirty_surfaces()==!eager,"native depth transfer exported the attachment");
+
+    const unsigned w=64*g_scale,h=32*g_scale;
+    const std::uint64_t bytes=std::uint64_t(w)*h*4;
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT; bd.size=3*bytes;
+    bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
+    const auto buffer=wgpuDeviceCreateBuffer(g_device,&bd);
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    for (unsigned i=0;i<material_planes.size();++i) {
+        need(material_planes[i],"native local depth transfer needs retained color/exact/float planes");
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=material_planes[i];
+        if(i==2) from.aspect=WGPUTextureAspect_DepthOnly;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={i*bytes,w*4,h};
+        const WGPUExtent3D size{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    }
+    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    std::vector<U> image(3*w*h);
+    need(read_back(buffer,bd.size,image.data()),"read native color and exact/float depth");
+    const auto masked=[&](U value) { return value&mask; };
+    const auto keep=(old&~mask);
+    const U a=source_bits(rare),b=source_bits(low);
+    const std::array expected{masked(unchanged),masked(unchanged),keep|masked(a),
+        keep|masked(reverse?b:a),masked(reverse?a:b),masked(tail)};
+    for(unsigned y=0;y<g_scale;++y) for(unsigned x=0;x<expected.size()*g_scale;++x) {
+        const auto at=y*w+x;
+        const auto z=expected[x/g_scale];
+        equal(image[at],ink,"depth copy changed independent color");
+        equal(image[w*h+at],z,"depth copy lost raw bits or overwrote an untargeted sample");
+        equal(image[2*w*h+at],std::bit_cast<U>(float(std::min(z,0xffffffu))/16777216.f),
+              "depth copy did not restore the hardware depth");
+    }
+    std::uint64_t digest=1469598103934665603ull;
+    for(auto p:image) {digest^=p;digest*=1099511628211ull;}
+    std::printf("resident depth three-plane witness=%016llx packed read/write=%llu/%llu\n",
+        static_cast<unsigned long long>(digest),static_cast<unsigned long long>(g_dispatches[kCopyRead]-reads),
+        static_cast<unsigned long long>(g_dispatches[kCopyWrite]-writes));
+    wgpuBufferRelease(buffer);
+    for(auto &tex:material_planes) {wgpuTextureRelease(tex);tex=nullptr;}
+}
+
 void binding_reuse() {
     // Consecutive native draws share the bind group, but still observe
     // their own setup and retain the last ordered color write.
@@ -1117,6 +1787,49 @@ void render_pass_materials() {
     Mirror mirror;
     download(mirror.bytes.data(),target,8);
     mirror.check(target,tex_b,"fused run used the wrong decoded source or order");
+}
+
+void circular_materials() {
+    constexpr U first_tex=410, distinct=12, draws=32, w=64, h=32;
+    const auto ink=[](U i) {return 0x80704030u+i*0x00050503u;};
+    for (unsigned i=0;i<distinct;++i) upload((first_tex+i)*page,ink(i),2);
+    native_scene_extent(w,h,w,h,false,{});
+    ps2::tail_trace::source_frame=1;
+    capture_material_planes=true;
+    for (unsigned i=0;i<draws;++i)
+        sprite(0,PSMCT32,0,true,0,0,2*i,first_tex+i%distinct,PSMCT32,100+i);
+    flush_all();
+    submit();
+    capture_material_planes=false;
+    constexpr std::uint64_t bytes=w*h*4;
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT; bd.size=3*bytes;
+    bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
+    const auto buffer=wgpuDeviceCreateBuffer(g_device,&bd);
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    for (unsigned i=0;i<material_planes.size();++i) {
+        need(material_planes[i], "native material rotation did not capture all attachments");
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture=material_planes[i];
+        if (i==2) from.aspect=WGPUTextureAspect_DepthOnly;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buffer; to.layout={i*bytes,w*4,h};
+        const WGPUExtent3D size{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    }
+    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    std::array<U,3*w*h> image{};
+    need(read_back(buffer,bd.size,image.data()),"native material color and two depth planes readback");
+    for (unsigned x=0;x<w;++x) {
+        equal(image[x],ink(x/2%distinct),"ordered circular color");
+        equal(image[w*h+x],100+x/2,"ordered circular exact Z");
+        equal(image[2*w*h+x],std::bit_cast<U>((100+x/2)/16777216.f),"ordered circular hardware Z");
+    }
+    std::uint64_t identity=1469598103934665603ull;
+    for (auto v:image) {identity^=v;identity*=1099511628211ull;}
+    std::printf("ordered circular three-plane witness=%016llx\n",static_cast<unsigned long long>(identity));
+    wgpuBufferRelease(buffer);
+    for (auto tex:material_planes) wgpuTextureRelease(tex);
 }
 
 void render_pass_alias() {
@@ -1260,9 +1973,30 @@ int main(int argc, char **argv) {
         else if (name == "authored-async") cache_after_native_author(true);
         else if (name == "upload-copy") upload_copy();
         else if (name == "native-copy-upload") native_copy_upload();
+        else if (name == "copy-export-scope") copy_export_scope();
+        else if (name == "copy-native-source") copy_native_color_source();
+        else if (name == "copy-native-low-lanes") copy_native_low_lanes();
+        else if (name == "copy-native-halfwords") copy_native_halfwords();
+        else if (name == "copy-resident-color-formats") copy_resident_color_formats();
+        else if (name == "copy-resident-rgb24") copy_resident_rgb24();
+        else if (name == "copy-resident-halfwords") copy_resident_halfwords();
+        else if (name == "copy-resident") copy_resident_attachments();
+        else if (name == "copy-resident-z32") copy_resident_depth();
+        else if (name == "copy-resident-z-to-color") copy_resident_color_formats(true);
+        else if (name == "copy-resident-color-to-z") {
+            for(U dp:{PSMZ32,PSMZ24,PSMZ16,PSMZ16S})
+                for(U sp:{PSMCT32,PSMCT24,PSMCT16,PSMCT16S}) copy_resident_depth(dp,sp);
+        }
+        else if (name == "copy-resident-z32-from-z24") copy_resident_depth(PSMZ32,PSMZ24);
+        else if (name == "copy-resident-z32-from-z16") copy_resident_depth(PSMZ32,PSMZ16);
+        else if (name == "copy-resident-z32-from-z16s") copy_resident_depth(PSMZ32,PSMZ16S);
+        else if (name == "copy-resident-z24") copy_resident_depth(PSMZ24);
+        else if (name == "copy-resident-z16") copy_resident_depth(PSMZ16);
+        else if (name == "copy-resident-z16s") copy_resident_depth(PSMZ16S);
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
         else if (name == "render-pass-materials") render_pass_materials();
+        else if (name == "circular-materials") circular_materials();
         else if (name == "render-pass-alias") render_pass_alias();
         else if (name == "exact-blend") exact_blend();
         else if (name == "exact-blend-clipped") exact_blend_clipped();
@@ -1274,6 +2008,9 @@ int main(int argc, char **argv) {
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "scoped-texture-reuse") scoped_texture_reuse();
         else if (name == "latched-palette-reuse") latched_palette_reuse();
+        else if (name == "disjoint-import-native") disjoint_import_retains_native();
+        else if (name == "native-palette-latch") native_palette_latch();
+        else if (name == "wrapped-palette-epochs") wrapped_palette_epochs();
         else if (name == "paired-scene-epochs") paired_scene_epochs(false);
         else if (name == "paired-scene-epochs-upload") paired_scene_epochs(true);
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();

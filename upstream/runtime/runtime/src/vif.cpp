@@ -387,6 +387,28 @@ constexpr FastUnpack kFastMode[4][4][2] = {
 
 constexpr const FastUnpack (*kFastUnpack[4])[4][2] = {kFastMode<0>, kFastMode<1>, kFastMode<2>, kFastMode<3>};
 
+// Unmasked V4-32 with no gaps and STMOD=0 does not transform the
+// incoming quadwords. VIF input is owned by EE DMA, the VU queue, or
+// the pending stream, never by VU data memory. NUM is at most 256,
+// no larger than either unit's data memory, so there is at most one wrap.
+void unpack_linear_qwords(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr,
+                          const std::uint8_t *bytes, std::uint32_t num) {
+    const std::uint32_t start = addr & (wrap - 1);
+    const std::uint32_t head = std::min(num, wrap - start);
+    std::memcpy(mem + start * 16, bytes, head * 16);
+    if (head != num) std::memcpy(mem, bytes + head * 16, (num - head) * 16);
+}
+
+// In a skipping cycle only the gap is irregular; the WL source
+// quadwords themselves are contiguous and untransformed.
+void unpack_strided_qwords(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr,
+                           std::uint32_t wl, std::uint32_t cl,
+                           const std::uint8_t *bytes, std::uint32_t num) {
+    for (; num > wl; num -= wl, bytes += wl * 16, addr += cl)
+        unpack_linear_qwords(mem, wrap, addr, bytes, wl);
+    unpack_linear_qwords(mem, wrap, addr, bytes, num);
+}
+
 void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
     const bool dry = c.dry;
@@ -418,7 +440,13 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
     std::uint8_t *mem = dry ? g_dry_run : vu_data(unit);
     const std::uint32_t wrap = vu_qwords(unit);
     if (!masked && !(wl > cl) && !(vn == 3 && vl == 3)) {
-        kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
+        const auto *bytes = reinterpret_cast<const std::uint8_t *>(data);
+        if (vn == 3 && vl == 0 && u.mode == 0 && (cl == wl || (num >= 8 && num <= wl)))
+            unpack_linear_qwords(mem, wrap, addr, bytes, num);
+        else if (vn == 3 && vl == 0 && u.mode == 0 && wl >= 8 && num > wl)
+            unpack_strided_qwords(mem, wrap, addr, wl, cl, bytes, num);
+        else
+            kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, bytes, num, u.row);
         u.num = 0;
         return;
     }
@@ -522,10 +550,26 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
         const auto *src = reinterpret_cast<const std::uint8_t *>(data);
         // A MPG upload spans at most one wrap. Compare and copy whole
         // contiguous runs, avoiding a branch per instruction pair.
-        const auto upload = [](std::uint8_t *dst, const std::uint8_t *in, std::uint32_t n) {
-            if (std::memcmp(dst, in, n) == 0) return false;
-            std::memcpy(dst, in, n);
-            return true;
+        const auto upload = [code](std::uint32_t offset, const std::uint8_t *in, std::uint32_t n) {
+            std::uint32_t dirty=0;
+            auto *dst=code+offset;
+            if (std::memcmp(dst,in,n)==0) return dirty;
+            // Changed uploads often include unchanged neighbouring
+            // programs. Compare by page only on the mixed-page miss;
+            // the common identical bulk upload already returned above.
+            if((offset&511u)+n<=512u) {
+                std::memcpy(dst,in,n);
+                return vu::code_page_mask(offset,n);
+            }
+            while(n) {
+                const auto take=std::min(n,512u-(offset&511u));
+                if(std::memcmp(dst,in,take)!=0) {
+                    std::memcpy(dst,in,take);
+                    dirty|=vu::code_page_mask(offset,take);
+                }
+                dst+=take;in+=take;offset+=take;n-=take;
+            }
+            return dirty;
         };
         std::uint32_t pages = 0;
         const auto src_address = reinterpret_cast<std::uintptr_t>(src);
@@ -539,9 +583,8 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
                 pages |= vu::code_page_mask(dst, 8);
             }
         } else {
-            if (upload(code + at, src, head)) pages |= vu::code_page_mask(at, head);
-            if (bytes != head && upload(code, src + head, bytes - head))
-                pages |= vu::code_page_mask(0, bytes - head);
+            pages|=upload(at,src,head);
+            if(bytes!=head) pages|=upload(0,src+head,bytes-head);
         }
         if (pages) vu::code_changed(unit, pages);
         break;
@@ -665,16 +708,39 @@ static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint3
         else out.post(gs::queue::kVif1, count, 0, words, count * 4);
     }
     Unit &u = state(unit);
-    g_hist[hist_index(unit)].received += count;
-    if (u.pending.empty() && !u.stalled) {
-        const std::size_t pos = run(unit, words, count, g_hist[hist_index(unit)].received - count, capture);
-        if (pos < count) u.pending.assign(words + pos, words + count);
-        return;
+    History &h = g_hist[hist_index(unit)];
+    std::uint64_t base = h.received;
+    h.received += count;
+    if (!u.pending.empty() && !u.stalled) {
+        // An unstalled run keeps only its final, incomplete command.
+        // Finish that command in owned storage, not the rest of this DMA feed.
+        const std::size_t old = u.pending.size();
+        const std::size_t command_words = 1 + data_words(u.pending.front(), u);
+        if (old >= command_words) {
+            // A restored FIFO need not have been left by this parser.
+            if (count) u.pending.insert(u.pending.end(), words, words + count);
+            process(unit);
+            return;
+        }
+        const std::size_t missing = command_words - old;
+        const std::size_t take = std::min<std::size_t>(count, missing);
+        if (take) u.pending.insert(u.pending.end(), words, words + take);
+        if (take < missing) return;
+        run(unit, u.pending.data(), u.pending.size(), base - old);
+        u.pending.clear();
+        // A capture can qualify only on an originally self-contained feed.
+        capture = nullptr;
+        words += take;
+        count -= static_cast<std::uint32_t>(take);
+        base += take;
     }
-    const std::size_t old = u.pending.size();
-    u.pending.resize(old + static_cast<std::size_t>(count));
-    std::memcpy(u.pending.data() + old, words, static_cast<std::size_t>(count) * 4);
-    process(unit);
+    if (!count) return;
+    if (!u.stalled) {
+        const std::size_t pos = run(unit, words, count, base, capture);
+        if (pos < count) u.pending.assign(words + pos, words + count);
+    } else {
+        u.pending.insert(u.pending.end(), words, words + count);
+    }
 }
 
 void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {

@@ -34,6 +34,17 @@ bool read_boot_program(std::string &program, std::string &why);
 // backing-source error. A failed multi-extent read may have filled part
 // of out; guest consumers must publish their staging buffer only on success.
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
+// Render/IOP owner prepares an exact worker read against the held mounted
+// layout. The worker only calls read; the owner checks mount before publishing.
+struct NativeRead {
+    std::uint64_t mount{};
+    std::function<void(void *)> read;
+};
+NativeRead prepare_native_read(std::uint64_t offset, std::size_t size);
+// Use the installed EE movie mapping for full named-file ranges. Mixed
+// movie/layout ranges keep their existing synchronous publication path.
+NativeRead prepare_native_ee_read(std::uint32_t sector, std::uint32_t count);
+bool native_read_current(std::uint64_t mount);
 using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;
 // Stage the exact logical range. Closed mount, source and allocation
 // errors throw before the first callback. The sink

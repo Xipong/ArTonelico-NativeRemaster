@@ -93,7 +93,16 @@ void seed_pool_fixture() {
         need(g.motion && g.motion->native && g.motion->native->seed,"retained production prefix");
         auto &t=*g.motion->native;
         t.moving.emplace(NativeMotionReplay::PartKey{1,0},0);
-        t.actions.emplace_back(NativeMotionReplay::Draw{});
+        NativeMotionReplay::Draw retained{};
+        retained.setup[0]=2048; retained.setup[3]=1; retained.setup[6]=0x30; retained.setup[7]=1u<<8;
+        retained.run.look=classify(retained.setup.data(),true);
+        retained.run.vertices=3; retained.run.shapes=1;
+        retained.run.scissor[2]=g.w; retained.run.scissor[3]=g.h;
+        retained.vertices={{2,2,0,255,128,64,128,0,0,1,255,0},
+                           {6,2,0,255,128,64,128,0,0,1,255,0},
+                           {2,6,0,255,128,64,128,0,0,1,255,0}};
+        retained.mark={0,0,1,1};
+        t.actions.emplace_back(std::move(retained));
         live::seal_motion(encoder,op,true);
         auto frame=hw::take_scene_motion(token,layout);
         need(frame && frame->replay && frame->target,"real sealed native endpoint");

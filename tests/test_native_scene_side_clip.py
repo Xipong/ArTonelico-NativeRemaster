@@ -134,6 +134,8 @@ def test_native_attachment_nonwriters_are_classified_before_material(tmp_path):
     hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
     start = hw.index('struct SceneWrites {')
     end = hw.index('\nvoid scene_batch(', start)
+    scissor_start = hw.index('bool scene_full_x_scissor(')
+    scissor_end = hw.index('\n}', scissor_start) + 2
     code = r'''
 #include <cassert>
 #include <cstdint>
@@ -147,7 +149,22 @@ struct SceneBatch {
     const std::uint32_t *setups;
     std::uint32_t setup_count;
 };
-''' + hw[start:end] + r'''
+namespace live {
+struct DepthOwner { void *texture{}, *view{}, *integer{}, *integer_view{}; };
+struct Gen {
+    int scale{},w{},h{};
+    unsigned logical_w{},logical_h{};
+    void *color{},*color_view{},*depth{},*depth_view{};
+    DepthOwner *depth_owner{};
+};
+struct Geometry {
+    unsigned fbp{},fbw{},fpsm{},zbp{},zpsm{},width{},height{},logical_w{},logical_h{};
+    DepthOwner *depth{};
+} SC;
+}
+using live::SC;
+float f(std::uint32_t bits) {return std::bit_cast<float>(bits);}
+''' + hw[scissor_start:scissor_end] + hw[start:end] + r'''
 int main() {
     constexpr unsigned zte=512,zmsk=32,ate=64,date=128;
     std::array<std::uint32_t,40> s{};
@@ -193,21 +210,30 @@ int main() {
     setups[40]=zte;setups[47]=0x100u;
     assert(scene_batch_writes(batch).color && scene_batch_writes(batch).depth);
     shapes[28]=2;assert(!scene_batch_writes(batch).valid);
-    shapes={};s={};s[0]=zte;s[3]=1;s[4]=0xffffffu;s[6]=0x3a;
-    s[7]=0x100u;s[10]=639u<<16;s[11]=447u<<16;s[23]=65535u;
+    // The old depth-only seed was removed. The replacement is a paired
+    // CT32/Z32 backdrop and additionally validates live attachment ownership.
+    int color{},color_view{},depth{},depth_view{},integer{},integer_view{};
+    live::DepthOwner owner{&depth,&depth_view,&integer,&integer_view};
+    SC={12,10,0,24,0x30,1920,1080,640,448,&owner};
+    live::Gen gen{1,1920,1080,640,448,&color,&color_view,&depth,&depth_view,&owner};
+    shapes={};s={};s[0]=zte|2048u;s[1]=12;s[2]=10;s[5]=24;s[6]=0x30;
+    s[7]=0x100u;s[10]=639u<<16;s[11]=447u<<16;
     shapes[1]=1;shapes[6]=std::bit_cast<unsigned>(640.f);
     shapes[7]=std::bit_cast<unsigned>(448.f);
-    const auto seed=[&]{return scene_full_depth_seed(shapes.data(),s.data(),640,448);};
+    const auto seed=[&]{return scene_full_ct32_backdrop(gen,shapes.data(),s.data());};
     assert(seed());
     for(unsigned forbidden:{2u,4u,8u,32u,64u,128u,1024u}) {
-        s[0]=zte|forbidden;assert(!seed());
+        s[0]=(zte|2048u)|forbidden;assert(!seed());
     }
-    s[0]=zte;
+    s[0]=zte;assert(!seed());s[0]=zte|2048u;
     s[7]=0x200u;assert(!seed());s[7]=0x100u;
     s[7]|=2u<<28;assert(!seed());s[7]=0x100u;
-    s[6]=0x30;assert(!seed());s[6]=0x3a;
+    s[6]=0x3a;assert(!seed());s[6]=0x30;
     s[11]=446u<<16;assert(!seed());s[11]=447u<<16;
-    shapes[24]=65536;assert(!seed());shapes[24]=0;
+    s[4]=0xffffffu;assert(!seed());s[4]=0;
+    gen.depth=&color;assert(!seed());gen.depth=&depth;
+    owner.integer_view=nullptr;assert(!seed());owner.integer_view=&integer_view;
+    gen.w=1919;assert(!seed());gen.w=1920;
     shapes[6]=std::bit_cast<unsigned>(639.f);assert(!seed());
 }
 '''
@@ -219,10 +245,10 @@ int main() {
                     '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
     subprocess.run([str(binary)],check=True,timeout=5)
     body=hw[hw.index('void scene_batch('):hw.index('ScenePicture scene_picture(')]
-    assert body.index('!effects.any()') < body.index('bool same = SC.valid')
-    assert body.index('!source_access.valid') < body.index('bool same = SC.valid')
+    assert body.index('!effects.any()') < body.index('bool same=SC.valid')
+    assert body.index('!source_access.valid') < body.index('bool same=SC.valid')
     assert 'scene_batch_uses_depth' not in hw
-    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify_scene(s, decodable_of(s))')
+    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
 
 
 def test_retained_bank_depth_authority(tmp_path):

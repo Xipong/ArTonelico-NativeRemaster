@@ -95,6 +95,7 @@ public:
         bool needs_backdrop_{}; // NativePose supplies immutable images, not destination snapshots.
         std::optional<AuthoredState> authored_;
         WGPUBuffer buffer_{};
+        std::uint64_t vertex_offset_{};
     };
     using SourceTicket = std::shared_ptr<const Source>;
 
@@ -141,7 +142,8 @@ private:
         const effect_author::Group &, EffectTarget, hse_source::Opacity, bool measured);
     bool record_authored_sample(const EffectRenderer &, WGPUCommandEncoder, PoseTarget, EffectTarget,
                                 scene_motion::Sample) const;
-    SourceTicket publish(const NativePose &, std::optional<AuthoredState>, bool measured = false);
+    SourceTicket publish(const NativePose &, std::optional<AuthoredState>, bool measured = false,
+                         const EffectRenderer *renderer = nullptr,std::vector<Vertex> *owned_vertices = nullptr);
     bool record_pair(std::int64_t now_ns, const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &);
     bool record_sample(scene_motion::Sample, const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &) const;
     WGPUDevice device_{};

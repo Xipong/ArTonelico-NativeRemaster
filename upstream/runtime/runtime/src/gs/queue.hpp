@@ -36,10 +36,15 @@ public:
     // current batch unpublished and does not reserve a message.
     [[nodiscard]] bool try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
                                 const void *data, std::uint32_t bytes) noexcept;
-    // One item, with an optional bounded trailer. If adding it would spill,
-    // post only the original payload; observation must not force allocation.
+    // A single nonblocking reservation for two required source ranges.
+    [[nodiscard]] bool try_post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                                      const void *first, std::uint32_t first_bytes,
+                                      const void *second, std::uint32_t second_bytes) noexcept;
+    // One item, with an optional bounded trailer (up to two borrowed ranges).
+    // If adding it would spill, post only the original payload.
     void post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
-                           const void *trailer, std::uint32_t trailer_bytes);
+                           const void *trailer, std::uint32_t trailer_bytes,
+                           const void *records=nullptr, std::uint32_t records_bytes=0);
     // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchBytes
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.
     void hold() { holding_ = true; }
@@ -63,9 +68,10 @@ public:
     static constexpr std::uint32_t kSpilled = 0x80000000u;
 
 private:
-    template<bool WithTrailer=false, bool WaitForSpace=true>
+    template<unsigned Segments=1, bool WaitForSpace=true>
     bool put(const Header &header, const void *data, std::uint32_t ring_bytes,
-             const void *trailer=nullptr, std::uint32_t trailer_bytes=0);
+             const void *trailer=nullptr, std::uint32_t trailer_bytes=0,
+             const void *records=nullptr, std::uint32_t records_bytes=0);
     void note_post(Type type, std::uint32_t bytes);
     void post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
                       const void *second = nullptr, std::uint32_t second_bytes = 0);

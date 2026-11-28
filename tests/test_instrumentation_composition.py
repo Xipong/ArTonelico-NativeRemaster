@@ -308,7 +308,12 @@ def test_current_pipeline_preserves_real_callbacks(composed):
             prefix = f'L_{pc:08X}:\n'
             if (name, pc) == ('unit_000A.cpp', 0x128728):
                 prefix += '    ps2::at1_scene_capture::sprite_end(c);\n'
+            if name == 'unit_000A.cpp' and pc in (0x12820C, 0x1285C0):
+                # Reserve the actor span before the existing HSE observer
+                # and before the writer advances the original cursor.
+                prefix += '    ps2::at1_scene_capture::actor_motion::reserve(c, 4);\n'
             assert final[name].count(prefix+call) == 1
+            assert final[name].count(call) == 1
     assert final['unit_0007.cpp'].count('ps2::at1_battle_pointer::scoped_read(c, ps2::at1_desktop_pointer::session().selector_pressed(') == 1
     names = modules['name_text']
     for pc, owner in receipts['name_text']['hooks'].items():
@@ -332,6 +337,8 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     expected_resource_hooks.update(f'{pc:08X}' for pc, _, _ in modules['resource'].ITEM_EFFECT_HOOKS.values())
     expected_resource_hooks.update(('0015C000', '0015C008', '0015C324', '0015C724', '0015C72C', '0015CAB8',
                                     '00195D4C', '00195DA0', '00194FD0', '00195040'))
+    expected_resource_hooks.update(('001A1FA8', '001A271C', '001A2964', '001A2C98',
+                                    '001A3024', '001A3134', '001A350C'))
     assert set(receipts['resource']['hooks']) == expected_resource_hooks
     # The final production graph retains saved entry identities, but never
     # reintroduces either replaced instruction body after later transforms.
@@ -343,9 +350,12 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         assert body.count(f'ps2::{owner}(c,') == len(continuations)
         assert all(token not in body for token in ('ld8(', 'ld64(', 'ld128(', 'st8(', 'st64(', 'st128('))
     assert final['unit_0017.cpp'].count(
+        'L_0015C9A8:\n    ps2::at1_qmap_atlas::emit_quad_packet(c);\n'
         '    ps2::at1_qmap_atlas::written_quad(c);\n'
         '    c.budget -= 68;\nL_0015CAB8:\n') == 1
-    assert final['unit_0017.cpp'].count('!ps2::at1_qmap_atlas::sprite_visible(c, ps2::g_options.widescreen)') == 2
+    for pc in (0x15CC18, 0x15D2DC, 0x15DA48):
+        assert final['unit_0017.cpp'].count(
+            f'L_{pc:08X}:\n    if (!ps2::at1_qmap_atlas::project_corners<0x{pc:08X}u>') == 1
     audio_hooks = receipts['audio']['hooks']
     assert len(audio_hooks) == 37
     for pc in modules['audio'].HOOKS:
@@ -626,7 +636,7 @@ def test_scene_sprite_preserves_the_authenticated_battle_observer(composed):
 
 def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(composed):
     modules, receipts, stages, report = composed
-    ui = modules['ui_text']
+    ui, wide = modules['ui_text'], modules['widescreen']
     profile = ui.load_profile()
     owners = {f"unit_{span['unit']}.cpp" for span in profile.menu_evidence['source_spans']
               if span['name'] in ui.PAGE_BODY_NAMES}
@@ -644,11 +654,15 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
     text_pc = next(pc for pc, owner in receipts['text']['hooks'].items() if owner == name)
     observer = f'ps2::at1_text::observe(c, 0x{text_pc}u)'
     assert wide_source.count(observer) == 1
+    assert wide_source.count(wide.FLOOR_CAMERA_CALL) == 1
     for bad in (
             wide_source.replace(seam, 'text_xyz(c.r[15].d[0])', 1),
             wide_source.replace(observer, observer.replace('observe', 'foreign'), 1),
             wide_source + '// foreign predecessor edit outside glyph body\n',
-            wide_source.replace(modules['widescreen'].INCLUDE, '', 1)):
+            wide_source.replace(wide.INCLUDE, '', 1),
+            wide_source.replace(wide.FLOOR_CAMERA_CALL, wide.FLOOR_CAMERA_CALL * 2, 1),
+            wide_source.replace(wide.FLOOR_CAMERA_INCLUDE, '', 1),
+            wide.floor_camera_original(wide_source, name)):
         with pytest.raises(ValueError, match='System glyph'):
             ui.page_glyph_original(bad)
         with pytest.raises(ValueError, match='complete AOT body drift: glyph_packet'):
@@ -656,6 +670,7 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
     # Authentication retains both adjacent observers and unchanged source XYZ stores.
     ui_source = (stages['ui_text']/name).read_text()
     assert ui_source.count(seam) == wide_source.count(seam)
+    assert ui_source.count(wide.FLOOR_CAMERA_CALL) == 1
     assert (stages['battle_pointer']/name).read_text() == wide_source
     report['page_glyph_wide_predecessor_and_foreign_edit_refusals'] = 'PASS'
 

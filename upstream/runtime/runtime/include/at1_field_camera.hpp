@@ -1,0 +1,252 @@
+#pragma once
+// Field camera publications from the five authenticated unit_0028 builders.
+// Their temporary camera-world matrix is the source of pose; context +144
+// is a separate projection and is never decomposed to invent a camera.
+#include "at1_atlas_dma.hpp"
+#include "ps2/generated.hpp"
+#include "ps2/memory.hpp"
+#include <array>
+#include <bit>
+#include <cstring>
+
+namespace ps2::field_camera {
+// Source camera projection uses the retail VU accumulation grouping, not
+// host matrix multiplication/FMA. Mask/flag differences belong to the live
+// source point: composition records final flags, a Qmap corner does not.
+template<unsigned First,unsigned Result,bool Flags>
+inline void project_column(Vu0Regs &v,const Reg128 &input) noexcept {
+    vu::mulabc4<0>(v,15,First,input.w[0]);
+    vu::maddabc4<0>(v,15,First+1,input.w[1]);
+    vu::maddabc4<0>(v,15,First+2,input.w[2]);
+    vu::maddbc4<Flags>(v,15,Result,First+3,input.w[3]);
+}
+
+inline void finish_qmap_corner(Vu0Regs &v,std::uint32_t one) noexcept {
+    vu::div(v,one,v.vf[5].w[3]);
+    vu::mulbc4<true>(v,14,5,5,v.q);
+    vu::ftoi4(v,15,6,5,4);
+    vu::ftoi4(v,3,6,5,0);
+}
+
+// Value-only form for the render worker: the VU's temporary registers and
+// MAC/sticky flags are not observable here. Keep its exact lane arithmetic,
+// using the integer fallback for exponent-255/limit cases as the live VU does.
+inline Reg128 source_product(const std::array<Reg128,4> &m,const Reg128 &x) noexcept {
+    u32x4 bad{};
+    auto r=vu::v4::mul(m[0].uw4,vu::v4::splat(x.w[0]),bad);
+    for(unsigned j=1;j<3;++j)
+        r=vu::v4::madd(r,m[j].uw4,vu::v4::splat(x.w[j]),bad);
+    const auto w=x.w[3];
+    if(w==0x3f800000u) {
+        // Multiplication by one preserves the normal lanes and flushes
+        // signed denormals, exactly like the retail operation.
+        bad|=(u32x4)((m[3].uw4&0x7f800000u)==0x7f800000u);
+        r=vu::v4::add(r,m[3].uw4,bad);
+    } else if(!(w&fp::kAbs)) {
+        // The original add of signed zero leaves nonzero lanes intact.
+        // A zero sum retains a minus sign only if both zeros are negative.
+        const auto product_sign=(m[3].uw4^vu::v4::splat(w))&fp::kSign;
+        const auto zero=(u32x4)((r&fp::kAbs)==0u);
+        r&=~zero|product_sign;
+    } else {
+        r=vu::v4::madd(r,m[3].uw4,vu::v4::splat(w),bad);
+    }
+    Reg128 result;
+    result.uw4=r;
+    for(auto lanes=vu::v4::tops(bad);lanes;lanes&=lanes-1) {
+        const auto i=std::countr_zero(lanes);
+        auto value=fp::mul(m[0].w[i],x.w[0]);
+        for(unsigned j=1;j<4;++j)value=fp::add(value,fp::mul(m[j].w[i],x.w[j]));
+        result.w[i]=value;
+    }
+    return result;
+}
+
+inline Reg128 fixed_corner(const Reg128 &clip) noexcept {
+    const auto q=fp::div(0x3f800000u,clip.w[3]).value;
+    u32x4 bad{};
+    Reg128 divided=clip,result;
+    divided.uw4=vu::v4::mul(clip.uw4,vu::v4::splat(q),bad);
+    for(auto lanes=vu::v4::tops(bad)&7u;lanes;lanes&=lanes-1) {
+        const auto i=std::countr_zero(lanes);
+        divided.w[i]=fp::mul(clip.w[i],q);
+    }
+    for(unsigned i=0;i<3;++i)result.w[i]=fp::to_fixed(divided.w[i],i==2 ? 0 : 4);
+    result.w[3]=fp::to_fixed(clip.w[3],0);
+    return result;
+}
+
+// Qmap's billboard columns are already authored in camera space. Only the
+// anchor is transformed into camera space by the view. Applying the field
+// picker's P*V to the entire local quad, or reassociating P*(V*anchor),
+// changes the result. The native atlas kick still matches these fixed words
+// against the exact original primitive before it may take ownership.
+template<std::size_t Count,unsigned Kind>
+inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Count> &out) noexcept {
+    if(source.version!=scene_source::qmap_version || source.kind!=Kind ||
+       !scene_source::valid(source) || source.anchor[3]!=1.f)return false;
+    for(const auto &column:source.billboard)if(column[3]!=0.f)return false;
+    for(unsigned i=0;i<Count;++i)if(source.local[i][3]!=1.f)return false;
+
+    std::array<Reg128,4> view,projection,placed;
+    Reg128 anchor,local;
+    std::memcpy(view.data(),source.camera.view.data(),64);
+    std::memcpy(projection.data(),source.camera.projection.data(),64);
+    std::memcpy(&anchor,source.anchor.data(),16);
+    std::memcpy(placed.data(),source.billboard.data(),48);
+    placed[3]=source_product(view,anchor);
+    for(auto &column:placed)column=source_product(projection,column);
+    for(unsigned i=0;i<Count;++i) {
+        std::memcpy(&local,source.local[i].data(),16);
+        out[i]=fixed_corner(source_product(placed,local));
+    }
+    return true;
+}
+
+inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &out) noexcept {
+    return qmap_projected<4,scene_source::qmap_quad>(source,out);
+}
+inline bool qmap_rect_corners(const scene_source::Qmap &source,std::array<Reg128,2> &out) noexcept {
+    return qmap_projected<2,scene_source::qmap_rectangle>(source,out);
+}
+
+struct Publication {
+    unsigned context{}, source{};
+    scene_source::Camera camera{};
+};
+inline std::array<Publication,16> cameras{};
+inline std::uint64_t producer_epoch{}, publication_serial{};
+inline std::uint32_t generation_serial{};
+inline unsigned next{};
+inline bool span(unsigned p,unsigned n) noexcept {return p && p<=kRamSize-n;}
+inline bool current_epoch() noexcept {
+    const auto id=atlas_dma::epoch.load(std::memory_order_relaxed);
+    if(!id || id>UINT32_MAX)return false;
+    if(producer_epoch!=id) {
+        producer_epoch=id;cameras={};generation_serial=next=0;
+    }
+    return true;
+}
+inline void cut(unsigned source) noexcept {
+    if(!current_epoch())return;
+    for(auto &p:cameras) if(p.source==source)p.camera.generation=0;
+}
+
+inline void cut_yaw(const Cpu &cpu) noexcept {
+    if(cpu.r[31].w[0]!=0x1a2994u)cut(cpu.r[4].w[0]);
+}
+
+// Check the captured source against the actual view using the original
+// 341D88 multiply/add/subtract grouping, then the field owner's EE bias
+// additions. This is once per camera publication, never per draw/vertex.
+inline bool source_view(const Cpu &cpu,const scene_source::Camera &camera) noexcept {
+    Vu0Regs v{};
+    std::memcpy(&v.vf[5],camera.eye.data(),16);
+    v.vf[4].w[3]=v.vf[5].w[3];
+    v.vf[9]=v.vf[4];
+    scene_source::Matrix expected{};
+    for(unsigned column=0;column<3;++column) {
+        for(unsigned row=0;row<3;++row)
+            std::memcpy(&v.vf[6+column].w[row],&camera.axes[row][column],4);
+        std::memcpy(expected[column].data(),&v.vf[6+column],16);
+    }
+    vu::mulabc4<0>(v,14,6,v.vf[5].w[0]);
+    vu::maddabc4<0>(v,14,7,v.vf[5].w[1]);
+    vu::maddbc4<0>(v,14,4,8,v.vf[5].w[2]);
+    vu::sub4<1>(v,14,4,9,4);
+    auto fcr=cpu.fcr31;
+    for(unsigned axis=0;axis<2;++axis) {
+        std::uint32_t bias;std::memcpy(&bias,&camera.bias_zoom[axis],4);
+        v.vf[4].w[axis]=fp::ee::add(fcr,v.vf[4].w[axis],bias);
+    }
+    std::memcpy(expected[3].data(),&v.vf[4],16);
+    return !std::memcmp(expected.data(),camera.view.data(),sizeof expected);
+}
+
+inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned world,bool cut=false) noexcept {
+    if(g_watch_on || (context&15u) || (source&15u) || (world&15u) ||
+       !span(context,1184) || !span(source,264) || !span(world,64) || !current_epoch())return;
+    const auto overlaps=[](unsigned a,unsigned n,unsigned b,unsigned m){return a<b+m && b<a+n;};
+    if(overlaps(context,1184,source,264) || overlaps(context,1184,world,64) || overlaps(source,264,world,64))return;
+    scene_source::Camera value;
+    value.identity=(std::uint64_t(context)<<32)|source;
+    std::memcpy(value.view.data(),PS2_RAM+context+80,sizeof value.view);
+    std::memcpy(value.projection.data(),PS2_RAM+context+144,sizeof value.projection);
+    std::memcpy(value.axes.data(),PS2_RAM+world,sizeof value.axes);
+    std::memcpy(value.eye.data(),PS2_RAM+world+48,sizeof value.eye);
+    std::memcpy(value.bias_zoom.data(),PS2_RAM+source+128,8);
+    std::memcpy(&value.bias_zoom[2],PS2_RAM+source+232,4);
+    if(!scene_source::finite(value.view) || !scene_source::finite(value.projection) ||
+       !scene_source::finite(value.axes) || !scene_source::finite(value.eye) ||
+       !scene_source::finite(value.bias_zoom) || value.eye[3]!=1.f ||
+       value.axes[0][3]!=0.f || value.axes[1][3]!=0.f || value.axes[2][3]!=0.f ||
+       !source_view(cpu,value))return;
+    Publication *slot=nullptr;
+    for(auto &p:cameras) if(p.context==context){slot=&p;break;}
+    if(!slot) for(auto &p:cameras) if(!p.context){slot=&p;break;}
+    if(!slot)slot=&cameras[next++%cameras.size()];
+    value.generation=slot->context==context && slot->source==source && !cut ? slot->camera.generation : 0;
+    if(!value.generation) {
+        if(generation_serial==UINT32_MAX)return;
+        value.generation=(producer_epoch<<32)|++generation_serial;
+    }
+    if(publication_serial==UINT64_MAX)return;
+    value.sample=++publication_serial;
+    *slot={context,source,value};
+}
+
+inline const scene_source::Camera *find(unsigned context) noexcept {
+    if(g_watch_on || !current_epoch() || generation_serial==UINT32_MAX ||
+       publication_serial==UINT64_MAX || !span(context,208))return nullptr;
+    for(const auto &p:cameras) if(p.context==context && p.camera.generation &&
+        !std::memcmp(p.camera.view.data(),PS2_RAM+context+80,sizeof p.camera.view) &&
+        !std::memcmp(p.camera.projection.data(),PS2_RAM+context+144,sizeof p.camera.projection))return &p.camera;
+    return nullptr;
+}
+// The ordinary field draw composes this exact world-to-clip matrix once
+// with the retail VU grouping. Picking can consume the matching camera
+// sample directly, not the per-object draw basis stored at context +208.
+using WorldMatrix = std::array<float,16>;
+struct WorldProjection {
+    unsigned context{};
+    std::uint64_t generation{}, sample{};
+    WorldMatrix matrix{};
+};
+inline WorldProjection world_projection{};
+
+inline void publish_world_projection(unsigned context) noexcept {
+    world_projection.context=0;
+    const auto *camera=find(context);
+    if(!camera || !span(context,1024) || (context&15u))return;
+    std::memcpy(world_projection.matrix.data(),PS2_RAM+context+960,sizeof(WorldMatrix));
+    world_projection.generation=camera->generation;
+    world_projection.sample=camera->sample;
+    world_projection.context=context;
+}
+
+inline const WorldMatrix *world_matrix(unsigned context) noexcept {
+    const auto &p=world_projection;
+    if(!context || p.context!=context || !span(context,1024))return nullptr;
+    const auto *camera=find(context);
+    if(!camera || p.generation!=camera->generation || p.sample!=camera->sample ||
+       std::memcmp(p.matrix.data(),PS2_RAM+context+960,sizeof p.matrix))return nullptr;
+    return &p.matrix;
+}
+// The two floor-roster entries load this basis before any polygon culling.
+// Use the same immutable P*V sample as field picking; the physical +960
+// read remains authoritative for direct continuations, stale/orphaned
+// publications and unusual guest/scratch layouts.
+inline void load_floor_basis(Cpu &c) {
+    const auto model=c.r[16].w[0],context=c.r[18].w[0];
+    for(unsigned i=0;i<4;++i)ld128((model+16*i)&~15u,c.vu0.vf[16+i]);
+    set32(c.r[15],context+960u);
+    if(!(context&15u) && context<=kRamSize-1024 && model==context+16u) {
+        if(const auto *world=world_matrix(context)) {
+            std::memcpy(c.vu0.vf+20,world->data(),64);
+            return;
+        }
+    }
+    for(unsigned i=0;i<4;++i)ld128((c.r[15].w[0]+16*i)&~15u,c.vu0.vf[20+i]);
+}
+
+} // namespace ps2::field_camera

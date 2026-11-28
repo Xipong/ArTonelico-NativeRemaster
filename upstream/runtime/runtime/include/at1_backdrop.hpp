@@ -15,6 +15,16 @@ inline constexpr std::uint64_t fan_regs = 0xfffffffffffff512ull;
 inline constexpr std::uint64_t extend_left = 0x01543142ull << 16;
 inline constexpr unsigned fan_payload = 12;
 
+// Source reflection uses raw 12.4 GS coordinates, before XYOFFSET or
+// drawable projection. Both owners must make the same rectangle decision.
+inline bool reflect_left(const std::array<unsigned,4> &x,const std::array<unsigned,4> &y,
+                         unsigned origin) noexcept {
+    const auto edge=x[0],right=x[1];
+    return edge<origin && origin-edge<(640u*16u+5u)/6u && right>origin &&
+        2u*edge>=right && x[2]==right && x[3]==edge &&
+        y[0]==y[1] && y[2]==y[3] && y[0]<y[3];
+}
+
 // Ordinary field-quad handoff: only the tag's reserved bits and the high 24
 // bits of each PACKED RGBA lane change. Even fragmented/refused PATH3 runs
 // therefore retain exactly the original GS writes and raster kicks.

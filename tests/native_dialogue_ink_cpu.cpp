@@ -1,7 +1,10 @@
 // Production dialogue painter with controlled guest RAM and font/output boundaries.
 // No game, GDI or GPU is executed: this checks real canvas admission and RAM continuation.
 #include "../upstream/runtime/runtime/src/at1_ui_text.cpp"
+#include "../upstream/runtime/runtime/src/at1_name_text.cpp"
+#include <chrono>
 #include <iostream>
+#include <tuple>
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
@@ -18,23 +21,27 @@ void slow_st16(std::uint32_t,std::uint16_t) { throw std::runtime_error("MMIO st1
 void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("MMIO st32"); }
 void slow_st64(std::uint32_t,std::uint64_t) { throw std::runtime_error("MMIO st64"); }
 namespace at1_text {
-char32_t translated_glyph_scalar(std::uint16_t pair) { return pair==0x8446 ? U'Ё' : 0; }
-bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t ptr) { return slot==0xc3fb98 && ptr==0x1740000; }
+unsigned translated_scalar_lookups{};
+bool layout_live=true;
+char32_t translated_glyph_scalar(std::uint16_t pair) { ++translated_scalar_lookups;return pair==0x8446 ? U'Ё' : 0; }
+bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t ptr) { return layout_live && slot==0xc3fb98 && ptr==0x1740000; }
 }
 }
 
 using namespace ps2;
 namespace labels=ps2::at1_ui_text;
+namespace speaker=ps2::at1_name_text;
 namespace ui=at1::native_ui;
 namespace {
 constexpr unsigned frame=0x1700000,slot=0xc3fb98,text=slot+64,ctx=0x1720000,source=slot+244;
 constexpr labels::MenuCodepoint codec[]{{0x8341,U'ア'},{0x8343,U'イ'}};
 unsigned submitted{};
+const std::uint32_t *last_pixels{};
 ui::Canvas captured;
 void check(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
 bool submit(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid submitted dialogue");
-    ++submitted;captured=canvas;return true;
+    ++submitted;last_pixels=canvas.rgba.data();captured=canvas;return true;
 }
 bool refuse(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid rejected dialogue");
@@ -55,6 +62,26 @@ bool fine_cross(char32_t,ui::LabelGlyph &out) {
         (*tile)[7*48+i/2]|=0xf<<(4*(i&1));
     }
     out={tile,ui::high_ink_bounds(*tile),96,96};return true;
+}
+bool dialogue_cached_outline(char32_t,ui::HighGlyph &tile,int &advance) {
+    tile.fill(255);advance=96;return true;
+}
+bool speaker_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
+    // Outline inside the original 116x24 box, with per-codepoint metrics and
+    // partial coverage so that changed names, subpixels and fade change RGBA.
+    advance=36+int(ch%8);
+    const auto right=32+int(ch%6);
+    for(int y=12;y<84;++y) for(int x=6;x<right;++x)
+        tile[y*48+x/2]|=(x==6 || y==12 ? 8 : 15)<<(4*(x&1));
+    return ch!=U'?';
+}
+bool uncached_speaker(char32_t ch,ui::LabelGlyph &glyph) {
+    return labels::bundled_label_glyph(ch,glyph);
+}
+bool other_speaker_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
+    if(!speaker_outline(ch,tile,advance)) return false;
+    tile[40*48+10]=0;
+    return true;
 }
 bool allocation_refusal(char32_t,ui::LabelGlyph &) { throw std::bad_alloc(); }
 unsigned menu_glyphs{}, translated_glyphs{};
@@ -181,6 +208,184 @@ int main(int argc,char **argv) { try {
             }
         }
         check(submitted==4,"one render receipt required for each admitted canvas");
+    } else if(scenario=="speaker-ink") {
+        constexpr auto name=U"Лайнер";
+        constexpr int x=200*16+3,y=75*16+5;
+        constexpr unsigned tint=0x4060c0;
+        check(labels::label_renderer.bind(speaker_outline,80),"speaker outline bind");
+        const auto draw=[&](unsigned id,std::u32string_view text,int x16,int y16,unsigned rgb,
+                            unsigned opacity,ui::LabelRaster raster) {
+            labels::label_font=raster;
+            ui::Canvas scratch;
+            const auto *canvas=labels::prepare_speaker_name(id,text,x16,y16,rgb,opacity,scratch);
+            check(canvas && submit(*canvas),"speaker canvas refused or invalid");
+        };
+        const auto equal_pixels=[](const ui::Canvas &a,const ui::Canvas &b) {
+            return a.x==b.x && a.y==b.y && a.width==b.width && a.height==b.height &&
+                   a.raster_scale==b.raster_scale && a.rgba==b.rgba;
+        };
+        const auto reference=[&](unsigned id,std::u32string_view text,int x16,int y16,unsigned rgb,unsigned opacity) {
+            draw(id,text,x16,y16,rgb,opacity,uncached_speaker);return captured;
+        };
+        const auto stock=reference(1,name,x,y,tint,128);
+        draw(1,name,x,y,tint,128,labels::bundled_label_glyph);
+        check(equal_pixels(captured,stock),"speaker cold ink differs from the painter");
+        // Both caller scratch objects remain alive so repeated allocation or
+        // copy cannot appear to be reuse of the same pixel buffer.
+        ui::Canvas first,second;
+        const auto *a=labels::prepare_speaker_name(1,name,x,y,tint,128,first);
+        const auto *b=labels::prepare_speaker_name(1,name,x,y,tint,128,second);
+        check(a && a==b && b->rgba.data()==last_pixels && first.rgba.empty() && second.rgba.empty(),
+              "steady speaker reallocated and repainted native ink");
+        for(const auto &[text,x16,y16,rgb,opacity]:std::array<std::tuple<std::u32string_view,int,int,unsigned,unsigned>,4>{{
+                {U"Лайнер",x,y,tint,64}, {U"Лайнер",x+21,y+2,tint,128},
+                {U"Лайнер",x,y,0x112233u,128}, {U"Лаймар",x,y,tint,128}}}) {
+            const auto expected=reference(1,text,x16,y16,rgb,opacity);
+            check(!equal_pixels(expected,stock),"speaker control did not alter pixels or bounds");
+            draw(1,text,x16,y16,rgb,opacity,labels::bundled_label_glyph);
+            check(equal_pixels(captured,expected),"changed speaker reused stale ink");
+        }
+        for(const auto edit:{"Лаймар","???"}) {
+            labels::parse_label_edits(std::string("AT1-NATIVE-LABELS-1\nspeaker.1=")+edit+"\n");
+            const auto expected=reference(1,name,x,y,tint,128);
+            check(equal_pixels(expected,stock)==(std::string_view(edit)=="???"),"speaker edit control did not distinguish fallback");
+            draw(1,name,x,y,tint,128,labels::bundled_label_glyph);
+            check(equal_pixels(captured,expected),"speaker edit or fallback differs from the painter");
+        }
+        labels::prepare_label_font();
+        check(labels::label_renderer.bind(other_speaker_outline,80),"changed speaker outline bind");
+        const auto rebound=reference(1,name,x,y,tint,128);
+        check(!equal_pixels(rebound,stock),"speaker face control did not alter pixels");
+        draw(1,name,x,y,tint,128,labels::bundled_label_glyph);
+        check(equal_pixels(captured,rebound),"speaker retained pixels from the previous font");
+
+        // Exercise the live producer/receipt with a controlled original
+        // caller frame, name record, slot and resident source identities.
+        speaker::state.configured=true;
+        speaker::state.mode=at1_text::Mode::present;
+        auto &row=speaker::state.rows.emplace_back();
+        row.id=1;row.source=0x9b1ca0;row.text=name;
+        row.original={0x83,0x41,0};row.image.resize(20);row.target={0x84,0x46,0};
+        std::copy(row.original.begin(),row.original.end(),g_ram+row.source);
+        for(const auto &word:speaker::words) st32(word[0],word[1]);
+        st32(0x58efe0,speaker::panel);
+        st32(speaker::panel+16,200);
+        st32(speaker::record,speaker::sprite);st16(speaker::record+4,21);st16(speaker::record+6,7);
+        st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
+        st16(slot+28,100);st16(slot+42,1);st8(0xc265dc,128);
+        st32(frame+8,slot+16);st32(frame+32,0x11907c);st32(frame+48,0x1401ec);
+        Cpu caller{};
+        caller.pc=0x116588;caller.r[29].w[0]=frame;caller.r[31].w[0]=0x1163f4;caller.r[28].w[0]=0xa7ea70;
+        caller.r[4].d[0]=caller.r[19].d[0]=ctx;
+        caller.r[5].d[0]=caller.r[16].d[0]=speaker::record;
+        caller.r[6].d[0]=caller.r[18].d[0]=1728*16+x-21*16;
+        caller.r[7].d[0]=caller.r[17].d[0]=1824*16+y;
+        const auto before=submitted;
+        auto active=caller;
+        check(speaker::draw_high(active)==2 && active.pc==0x1163f4 && submitted==before+1,
+              "speaker author did not wait for its native receipt");
+        const auto *warm=last_pixels;
+        active=caller;
+        check(speaker::draw_high(active)==2 && submitted==before+2 && last_pixels==warm,
+              "same authored speaker did not share ink and submit again");
+        ui::install(refuse,nullptr);
+        active=caller;
+        check(speaker::draw_high(active)==0 && active.pc==caller.pc && submitted==before+3,
+              "warm speaker suppressed native refusal fallback");
+        st8(0xc265dc,0);
+        check(speaker::draw_high(active)==2 && submitted==before+3,"hidden speaker submitted stale ink");
+    } else if(scenario=="speaker-bench") {
+        constexpr auto name=U"Лайнер";
+        check(labels::label_renderer.bind(speaker_outline,80),"speaker outline bind");
+        labels::label_font=labels::bundled_label_glyph;
+        constexpr unsigned count=600;
+        unsigned sum=0;
+        const auto prepare_name=[&] {
+            ui::Canvas scratch;
+            const auto *canvas=labels::prepare_speaker_name(1,name,200*16+3,75*16+5,0x4060c0,128,scratch);
+            check(canvas,"benchmark ink refused");
+            sum+=canvas->rgba.size();
+        };
+        prepare_name();
+        const auto start=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<count;++i) prepare_name();
+        const auto elapsed=std::chrono::steady_clock::now()-start;
+        std::cout<<"speaker-ink count="<<count<<" samples="<<sum/(count+1)<<" ns/call="
+                 <<std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()/count<<'\n';
+    } else if(scenario=="stable-ink") {
+        labels::label_font=labels::bundled_label_glyph;
+        check(labels::label_renderer.bind(dialogue_cached_outline,96),"steady outline binding");
+        const auto draw=[&](unsigned x,unsigned opacity,std::span<const labels::MenuCodepoint> pairs=codec) {
+            cpu=prepare();
+            check(labels::begin_dialogue(cpu,pairs),"steady dialogue not admitted");
+            record(0,x,20);
+            st8(frame+67,opacity);
+            return labels::finish_dialogue(cpu,false,pairs);
+        };
+        check(draw(20,128)==2 && submitted==1,"initial ink did not submit");
+        const auto first=labels::dialogue_cache.ink;
+        check(first && first->canvas.rgba.data()==last_pixels,"first ink buffer was copied instead of retained");
+        check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.rgba.data() &&
+              labels::dialogue_cache.ink==first,"identical dialogue did not resubmit the exact immutable canvas");
+        ui::install(refuse,nullptr);
+        check(draw(20,128)==3 && submitted==3 && labels::dialogue_cache.ink==first &&
+              ld32(frame+labels::dialogue_mark)==labels::dialogue_replay,
+              "cached ink bypassed the live receipt or the original replay");
+        ui::install(submit,nullptr);
+        check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.rgba.data() &&
+              labels::dialogue_cache.ink==first,"faded ink reused or evicted the opaque canvas");
+        check(draw(21,128)==2 && submitted==5 && labels::dialogue_cache.ink!=first && captured.x==21,
+              "changed geometry reused the stale canvas");
+        const auto moved=labels::dialogue_cache.ink;
+        constexpr labels::MenuCodepoint remapped[]{{0x8341,U'カ'},{0x8343,U'イ'}};
+        check(draw(21,128,remapped)==2 && submitted==6 && labels::dialogue_cache.ink!=moved,
+              "same guest bytes reused an unrelated Unicode mapping");
+        labels::prepare_label_font();
+        check(!labels::dialogue_cache.ink,"font reset left a stale dialogue lease");
+    } else if(scenario=="translated-source-proof") {
+        constexpr unsigned translated=0x1740000;
+        labels::set_dialogue_font(at1_text::NativeFontConfig{});
+        labels::dialogue_font_override=labels::bundled_label_glyph;
+        check(labels::label_renderer.bind(dialogue_cached_outline,96),"translated source fixture font");
+        st32(text,translated);
+        st8(translated,0x84);st8(translated+1,0x46);st8(translated+2,0);
+        auto &lookups=at1_text::translated_scalar_lookups;
+        check(labels::begin_dialogue(cpu,codec) && lookups==1,"cold layout skipped glyph admission");
+        record(0,20,20);
+        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==1,"translated body not submitted");
+        const auto initial=captured;
+        const auto *ink=last_pixels;
+        lookups=0;
+        check(labels::begin_dialogue(cpu,codec) && lookups==0,"same live layout recomputed glyph admission");
+        record(0,20,20);
+        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==2 && last_pixels==ink &&
+              captured.rgba==initial.rgba,"warm proof changed the body or cached the render receipt");
+
+        st32(frame+2096,42);
+        at1_text::layout_live=false;
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42,"revoked slot consumed a warm proof");
+        at1_text::layout_live=true;
+        st8(slot+19,1);
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42,"hidden slot consumed a warm proof");
+        st8(slot+19,0);
+        st8(translated+2,'I');st8(translated+3,'M'); // terminator changed in place
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42,"new control inherited an old proof");
+        st8(translated+2,0x84);st8(translated+3,0x46);st8(translated+4,0);
+        lookups=0;
+        check(labels::begin_dialogue(cpu,codec) && lookups==2,"changed body did not validate both glyphs");
+        record(0,20,20);record(1,42,20);
+        st8(frame+67,64); // opacity and reveal remain authored per invocation
+        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==3 &&
+              captured.width>initial.width && captured.rgba.front()==0x40ffffffu,
+              "source proof reused ink across an authored glyph/fade change");
+
+        labels::prepare_label_font();
+        labels::dialogue_font_override=labels::bundled_label_glyph;
+        check(labels::label_renderer.bind([](char32_t,ui::HighGlyph &,int &){return false;},96),
+              "replacement fixture font");
+        st32(frame+2096,42);lookups=0;
+        check(!labels::begin_dialogue(cpu,codec) && lookups==1 && ld32(frame+2096)==42 && submitted==3,
+              "rebound face inherited proof for a missing glyph");
     } else if(scenario=="saved-continuation") {
         check(labels::begin_dialogue(cpu,codec),"font-ready dialogue not admitted");
         record(0,0,0);

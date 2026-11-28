@@ -388,13 +388,60 @@ int main(int argc,char **argv) {
         auto other=p;other.first.owner=other.second.owner=0x9999;other.first.family=other.second.family=packets::Family::encounter;
         check(hud::append(builder,other,s,two,submit) && admitted.images.size()==2 && same(admitted.images[0],one) && same(admitted.images[1],two),"different HUD owners keep original source order in one frame");
         check(builder.pending().images[0].pixels.data()==first_pixels,"accepted append does not deep-copy the earlier image");
+        at1::ui_canvas::Hud transfer;
+        auto first_owned=one;
+        const auto *first_owned_pixels=first_owned.pixels.data();
+        check(hud::append(transfer,p,s,std::move(first_owned),submit) &&
+              transfer.pending().images[0].pixels.data()==first_owned_pixels &&
+              same(transfer.pending().images[0],one),"new owned HUD frame adopts producer pixels");
+        auto second_owned=two;
+        const auto *second_owned_pixels=second_owned.pixels.data();
+        check(hud::append(transfer,p,s,std::move(second_owned),submit) &&
+              transfer.pending().images[0].pixels.data()==first_owned_pixels &&
+              transfer.pending().images[1].pixels.data()==second_owned_pixels &&
+              same(transfer.pending().images[1],two),"same-frame owned append does not recopy either image");
+        allow=false;
+        auto declined=one;
+        check(!hud::append(transfer,p,s,std::move(declined),submit) &&
+              transfer.pending().images.size()==2 &&
+              transfer.pending().images[0].pixels.data()==first_owned_pixels &&
+              transfer.pending().images[1].pixels.data()==second_owned_pixels,
+              "refused owned append keeps both accepted images");
+        allow=true;admitted=builder.pending();
         const auto retained=builder.pending();const auto previous_submit=submits;
         allow=false;check(!hud::append(builder,p,s,one,submit) && same(builder.pending(),retained) && same(admitted,retained) && submits==previous_submit+1,"rejected same-frame GPU candidate is atomic");
         const auto no_storage=[](const ui::Canvas &)->bool {throw std::bad_alloc{};};
         check(!hud::append(builder,p,s,one,no_storage) && same(builder.pending(),retained) &&
               builder.pending().images[0].pixels.data()==first_pixels,"allocation failure rolls back in-place append");
+        auto base=retained;base.authored_hud_base=true;base.images={two};
+        const auto *second_pixels=builder.pending().images[1].pixels.data();
+        const auto preserved=[&] {
+            return same(builder.pending(),retained) && !builder.pending().authored_hud_base &&
+                builder.pending().images[0].pixels.data()==first_pixels &&
+                builder.pending().images[1].pixels.data()==second_pixels;
+        };
+        check(!hud::prepend_authored(builder,base,submit) && preserved(),
+              "refused authored base restores exact overlay pixel buffers");
+        check(!hud::prepend_authored(builder,base,no_storage) && preserved(),
+              "throwing authored base restores exact overlay pixel buffers");
+        auto overfull=base;overfull.images.resize(255,two);
+        const auto before_full=submits;
+        check(!hud::prepend_authored(builder,overfull,submit) && preserved() && submits==before_full,
+              "oversized merge is rejected without losing prior overlay ownership");
+        allow=true;
+        check(hud::prepend_authored(builder,base,submit) && admitted.images.size()==3 &&
+              admitted.authored_hud_base && same(admitted.images[0],two) &&
+              same(admitted.images[1],one) && same(admitted.images[2],two),
+              "late authored base remains beneath ordered overlays");
+        check(builder.pending().images[1].pixels.data()==first_pixels &&
+              builder.pending().images[2].pixels.data()==second_pixels && base.images.size()==1 &&
+              base.images[0].pixels==two.pixels,
+              "accepted authored base takes overlays without copying or mutating its supplied base");
+        check(!hud::prepend_authored(builder,base,submit), "duplicate authored base still refused");
+        const auto merged=builder.pending();
+        allow=false;
         auto next=p;next.first.frame=next.second.frame=62;
-        check(!hud::append(builder,next,s,one,submit) && same(builder.pending(),retained),"rejected next frame retains previous builder state");
+        check(!hud::append(builder,next,s,one,submit) && same(builder.pending(),merged),"rejected next frame retains previous builder state");
         allow=true;check(hud::append(builder,next,s,two,submit) && builder.pending().images.size()==1 && builder.pending().frame==62,"new source starts complete new canvas");
         check(!hud::append(builder,p,s,one,submit),"older source of same epoch cannot supersede pending");
         auto invalid=one;invalid.pixels.clear();const auto before_invalid=builder.pending();const auto before_calls=submits;
@@ -407,7 +454,7 @@ int main(int argc,char **argv) {
         packets::epoch.store(8);check(!hud::append(builder,next,s,one,submit),"stale source lifetime epoch rejected");
         next.first.epoch=next.second.epoch=8;next.first.frame=next.second.frame=1;
         check(hud::append(builder,next,s,one,submit) && builder.pending().frame==1 && builder.pending().owner_epoch==8,"new lifetime allows restarted source counter");
-        ui::record_presented({1,s.display.revision,8,ui::Layer::hud},true);
+        ui::commit_presented({ui::PresentTicket{1,s.display.revision,8,ui::Layer::hud},{}},true);
         builder.reset();check(builder.pending().frame==0 && builder.pending().images.empty(),"builder reset clears only its accumulator");
         check(ui::presented(1,s.display.revision,8,ui::Layer::hud),"builder reset cannot forge or clear renderer receipts");
         for(unsigned i=0;i<256;++i)check(hud::append(builder,next,s,one,submit),"bounded complete HUD candidate admitted");

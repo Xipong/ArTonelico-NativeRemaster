@@ -77,58 +77,21 @@ int main() {
     const auto crossed = clock.next(*second_pair,end+20'833'334,end);
     assert(crossed && crossed->offset_ns == 20'833'334-end);
 
-    // Precompute the same phase grid for the render owner. Source endpoints
-    // are never interpolation slots, even when they fall exactly on the grid.
-    constexpr std::int64_t phase = 27'000'000;
-    constexpr std::int64_t period60 = 16'666'667;
-    for (const int hz : {120,144,165,200,240}) {
-        assert(clock.configure(hz));
-        clock.reset(phase);
-        unsigned minimum = 4, maximum = 0;
-        for (std::int64_t frame = 0; frame != 600; ++frame) {
-            const auto l = phase + (frame*second + 59)/60;
-            const auto r = phase + ((frame+1)*second + 59)/60;
-            auto fit_left = left, fit_right = right;
-            fit_left.time_ns = l;
-            fit_right.time_ns = r;
-            const auto motion = Pair::bind(fit_left,fit_right);
-            assert(motion);
-            const auto plan = plan_deadlines(hz,phase,l,r);
-            unsigned n = 0;
-            auto last = l;
-            for (const auto &slot : plan) {
-                if (!slot.ordinal) break;
-                assert(slot.ordinal == ++n && slot.deadline_ns > l &&
-                       slot.deadline_ns >= last && slot.deadline_ns < slot.expires_ns && slot.expires_ns <= r);
-                const auto index = (((slot.deadline_ns-phase)*hz) / second);
-                assert(slot.deadline_ns == phase + (index*second + hz-1)/hz);
-                assert(slot.expires_ns == std::min(r,phase+((index+1)*second + hz-1)/hz));
-                const auto sample = clock.next(*motion,slot.deadline_ns,0);
-                assert(sample && l+sample->offset_ns==slot.deadline_ns);
-                last = slot.expires_ns;
-            }
-            minimum = std::min(minimum,n);
-            maximum = std::max(maximum,n);
-        }
-        if (hz==240) assert(minimum==3 && maximum==3);
-        if (hz==144 || hz==165) assert(minimum==2 && maximum==3);
-    }
-    const auto missed = plan_deadlines(240,phase,phase,phase+40'000'000);
-    assert(missed.back().ordinal==3 && missed.back().expires_ns==phase+period60);
-    assert(!plan_deadlines(241,phase,phase,phase+period60).front().ordinal);
-    // A slower output cap limits the grid rather than switching interpolation off.
-    const auto capped=plan_deadlines(60,phase,phase,phase+33'000'000);
-    assert(capped[0].ordinal==1 && capped[0].deadline_ns==phase+16'666'667 && !capped[1].ordinal);
-    assert(!plan_deadlines(0,phase,phase,phase+period60).front().ordinal);
-    assert(!plan_deadlines(240,phase,phase-1,phase+period60).front().ordinal);
-    assert(!plan_deadlines(240,phase,phase,phase+50'000'001).front().ordinal);
-    assert(!plan_deadlines(240,phase,phase+1,phase).front().ordinal);
-    assert(!plan_deadlines(240,std::numeric_limits<std::int64_t>::max()-1,
-        std::numeric_limits<std::int64_t>::max()-1,std::numeric_limits<std::int64_t>::max()).front().ordinal);
-    constexpr auto limited = std::numeric_limits<std::int64_t>::max();
-    const auto far_plan = plan_deadlines(240,limited-5'000'000,limited-5'000'000,limited);
-    assert(far_plan.front().deadline_ns==limited-833'333 && far_plan.front().expires_ns==limited &&
-           !far_plan[1].ordinal);
+    // A late/jittered host interval is a different clock, even at large
+    // absolute epochs. The reader gets the authored span and exact endpoints.
+    constexpr auto host_a=std::numeric_limits<std::int64_t>::max()-30'000'000;
+    constexpr auto host_b=host_a+20'000'000;
+    constexpr SourceTime stamp_a{0,18'000'000}, stamp_b{0,34'000'000};
+    const auto sample_a=sample_at(stamp_a,stamp_b,host_a,host_b,host_a);
+    const auto sample_b=sample_at(stamp_a,stamp_b,host_a,host_b,host_b);
+    assert(sample_a && sample_a->alpha()==0 && sample_b && sample_b->alpha()==1);
+    const auto selected=sample_at(stamp_a,stamp_b,host_a,host_b,host_a+5'000'000);
+    assert(selected && selected->offset_ns==4'000'000 && selected->span_ns==16'000'000);
+    assert(!sample_at(stamp_a,stamp_b,host_a,host_b,host_a-1));
+    assert(!sample_at(stamp_a,stamp_b,host_a,host_b,host_b+1));
+    assert(!sample_at(stamp_a,stamp_b,host_b,host_a,host_a));
+    assert(!sample_at(stamp_a,stamp_a,host_a,host_b,host_a));
+    assert(!sample_at(stamp_a,{1,stamp_b.time_ns},host_a,host_b,host_a));
 
     auto bad = right;
     ++bad.continuity; assert(!Pair::bind(left,bad));

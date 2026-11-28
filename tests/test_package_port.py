@@ -555,7 +555,13 @@ class ExportTests(unittest.TestCase):
             port.verify_archive(self.destination)
 
     def test_runtime_only_qmap_owner_in_source_and_player(self):
-        staged = 'runtime/include/at1_qmap_atlas.hpp'
+        self.check_runtime_only_scene_owner('at1_qmap_atlas.hpp', '0015CAB8')
+
+    def test_runtime_only_camera_owner_in_source_and_player(self):
+        self.check_runtime_only_scene_owner('at1_field_camera.hpp', '001A350C')
+
+    def check_runtime_only_scene_owner(self, owner, hook):
+        staged = 'runtime/include/' + owner
         for source in (True, False):
             with self.subTest(source=source):
                 self.call(source=source)
@@ -563,17 +569,17 @@ class ExportTests(unittest.TestCase):
                     manifest = json.loads(archive.read('package-manifest.json'))
                     self.assertEqual(manifest['provenance']['runtime_source']['source_files'][staged],
                                      port.digest(self.runtime / staged))
-                    self.assertNotIn('native/at1_qmap_atlas.hpp', manifest['provenance']['canonical_native_sources'])
+                    self.assertNotIn('native/' + owner, manifest['provenance']['canonical_native_sources'])
                     self.assertEqual('upstream/runtime/' + staged in archive.namelist(), source)
                     if not source:
                         receipt = json.loads(archive.read('diagnostics/build/at1-resource-instrumentation.json'))
-                        self.assertIn('0015CAB8', receipt['hooks'])
+                        self.assertIn(hook, receipt['hooks'])
                 if source:
                     bad = self.rewrite_archive({'upstream/runtime/' + staged: b'changed owner'})
                     error = 'complete runtime source binding mismatch'
                 else:
                     # A self-consistent runtime identity without this owner may
-                    # not attest a receipt containing the current Qmap hook.
+                    # not attest a receipt containing the current scene hook.
                     def remove_owner(manifest):
                         del manifest['provenance']['runtime_source']['source_files'][staged]
                         rebind_archive_runtime(manifest)

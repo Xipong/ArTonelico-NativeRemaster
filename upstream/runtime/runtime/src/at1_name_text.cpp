@@ -257,14 +257,18 @@ int draw_high(Cpu &c) {
     const auto index=unsigned(row-state.rows.data());
     std::uint32_t rgb=0;
     for(unsigned ch=0;ch<3;++ch) rgb|=std::min(255u,(unsigned(tint(index,ch))*255+64)/128)<<(8*ch);
-    ui::Canvas canvas;
-    if(!at1_ui_text::paint_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,canvas) || !submit(canvas)) return 0;
+    ui::Canvas scratch;
+    const auto *canvas=at1_ui_text::prepare_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,scratch);
+    if(!canvas) return 0;
+    const auto density=canvas->raster_scale;
+    const auto ink_x=canvas->x,ink_y=canvas->y;
+    if(!submit(*canvas)) return 0;
     ++stats.matched;++stats.native_draws;
     const auto bit=1u<<index;
     if(!(state.reported_native&bit)) {
         state.reported_native|=bit;
         std::fprintf(stderr,"[at1-name] native speaker id=%u density=%u at=%d,%d\n",
-                     row->id,canvas.raster_scale,canvas.x,canvas.y);
+                     row->id,density,ink_x,ink_y);
     }
     c.pc=caller;
     return 2;

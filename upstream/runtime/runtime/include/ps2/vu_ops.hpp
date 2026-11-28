@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -101,16 +102,21 @@ inline std::uint32_t branch_target(std::uint32_t lo, std::uint32_t pc, std::uint
 }
 
 inline std::vector<std::uint32_t> reachable(const std::uint8_t *code, std::uint32_t mask, std::uint32_t entry) {
-    std::vector<std::uint8_t> seen((mask + 1) / 8, 0);
-    std::vector<std::uint32_t> work{entry & mask}, out;
-    while (!work.empty()) {
-        std::uint32_t pc = work.back();
-        work.pop_back();
+    // VU0 has 512 instruction pairs; VU1 has 2048. A bitmap both
+    // suppresses repeats during the walk and produces canonical PC order.
+    assert(mask == 4095u || mask == 16383u);
+    std::array<std::uint64_t, 32> seen{};
+    std::vector<std::uint32_t> work;
+    std::uint32_t count = 0;
+    std::uint32_t pc = entry & mask;
+    for (;;) {
         int stop_after = -1;
         for (int guard = 0; guard < 4096; ++guard) {
-            if (seen[pc >> 3]) break;
-            seen[pc >> 3] = 1;
-            out.push_back(pc);
+            auto &word = seen[pc >> 9];
+            const auto bit = std::uint64_t{1} << ((pc >> 3) & 63u);
+            if (word & bit) break;
+            word |= bit;
+            ++count;
             if (stop_after == 0) break;
             if (stop_after > 0) --stop_after;
             std::uint32_t lo, hi;
@@ -124,9 +130,16 @@ inline std::vector<std::uint32_t> reachable(const std::uint8_t *code, std::uint3
             }
             pc = (pc + 8u) & mask;
         }
+        if (work.empty()) break;
+        pc = work.back();
+        work.pop_back();
     }
-    std::vector<std::uint32_t> sorted(out);
-    std::sort(sorted.begin(), sorted.end());
+    std::vector<std::uint32_t> sorted;
+    sorted.reserve(count);
+    for (std::uint32_t word = 0; word <= (mask >> 9); ++word) {
+        for (auto bits = seen[word]; bits; bits &= bits - 1)
+            sorted.push_back((word << 9) | (std::countr_zero(bits) << 3) | (entry & 7u));
+    }
     return sorted;
 }
 
@@ -478,7 +491,45 @@ inline bool reads_q(std::uint32_t hi) {
 
 enum QRead : std::uint8_t { kQDynamic, kQNew, kQOld };
 
-inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint32_t pc) {
+// One-based links encode the source PC, including zero, for both VU
+// memories. Prepending in source order gives the reverse branch order
+// formerly obtained by pushing the ascending list onto a LIFO stack.
+class QBranchIndex {
+    static constexpr unsigned capacity=2048;
+    std::array<std::uint16_t,capacity> heads_{}, next_;
+public:
+    struct Cursor {
+        const std::uint16_t *next{};
+        std::uint32_t mask{};
+        std::uint16_t link{};
+        explicit operator bool() const { return link!=0; }
+        std::uint32_t pop() {
+            const auto slot=(std::uint32_t(link)*8u)&mask;
+            link=next[link-1];
+            return slot;
+        }
+    };
+    void rebuild(const std::uint8_t *code,std::uint32_t mask) {
+        assert((mask&7u)==7u && (mask>>3)<capacity);
+        heads_.fill(0);
+        for(std::uint32_t at=0; at<=mask; at+=8) {
+            std::uint32_t lo,hi;
+            std::memcpy(&lo,code+at,4);
+            std::memcpy(&hi,code+at+4,4);
+            if((hi&0x80000000u) || !is_branch(lo) || is_jump_register(lo)) continue;
+            auto &head=heads_[branch_target(lo,at,mask)>>3];
+            const auto index=at>>3;
+            next_[index]=head;
+            head=static_cast<std::uint16_t>(index+1);
+        }
+    }
+    Cursor reverse(std::uint32_t at,std::uint32_t mask) const {
+        return {next_.data(),mask,heads_[(at&mask)>>3]};
+    }
+};
+
+template<class Branches>
+inline QRead q_read_kind_with_branches(const std::uint8_t *code, std::uint32_t mask, std::uint32_t pc, Branches branches) {
     const auto load = [&](std::uint32_t a, std::uint32_t &lo, std::uint32_t &hi) {
         std::memcpy(&lo, code + (a & mask), 4);
         std::memcpy(&hi, code + (a & mask) + 4, 4);
@@ -488,69 +539,79 @@ inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint
         load(pc, lo, hi);
         if (waits_q(lo, hi) || q_unit_latency(lo, hi)) return kQNew;
     }
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> jumps;
-    for (std::uint32_t a = 0; a <= mask; a += 8) {
-        std::uint32_t lo, hi;
-        load(a, lo, hi);
-        if (!(hi & 0x80000000u) && is_branch(lo) && !is_jump_register(lo)) jumps.emplace_back(branch_target(lo, a, mask), (a + 8u) & mask);
-    }
-    const auto preds = [&](std::uint32_t y) {
-        std::vector<std::uint32_t> out;
-        std::uint32_t lo, hi;
-        load(y - 16u, lo, hi);
-        const bool jumped = !(hi & 0x80000000u) && is_branch(lo) && (is_unconditional(lo) || is_jump_register(lo));
-        if (!jumped && !(hi & 0x40000000u)) out.push_back((y - 8u) & mask);
-        for (const auto &[target, slot] : jumps)
-            if (target == (y & mask)) out.push_back(slot);
-        return out;
+    const auto &jumps=branches();
+    struct Frame {
+        std::uint32_t pc{};
+        decltype(jumps.reverse(pc,mask)) incoming{};
+        bool fallthrough{};
     };
-    const auto complete = [&](const std::vector<std::uint32_t> &back, std::uint32_t latency) {
-        std::vector<std::uint32_t> order;
-        const std::uint32_t div = back.back();
-        for (std::uint32_t k = 3; k > 0; --k) order.push_back((div - 8u * k) & mask);
-        order.insert(order.end(), back.rbegin(), back.rend());
-        std::uint32_t ready[32][4] = {}, vi_ready[16] = {};
-        std::uint32_t cycle = 0, issued = 0;
-        for (std::size_t i = 0; i < order.size(); ++i) {
-            std::uint32_t lo, hi;
-            load(order[i], lo, hi);
-            const VfUse u = vf_use(lo, hi);
-            cycle = issue(u, cycle + 1u, ready, vi_ready);
-            if (i == 3) issued = cycle;
-            retire(u, cycle, ready, vi_ready);
-        }
-        return cycle >= issued + latency;
+    // At depth 16 the original traversal stops before expanding, even
+    // for a cycle. Keep one path and lazy predecessor cursors instead of
+    // allocating copies of the path for every pending branch.
+    std::array<Frame,16> path;
+    unsigned depth=1;
+    path[0].pc=pc&mask;
+    const auto complete = [&](std::uint32_t latency) {
+        const auto div=path[depth-1].pc;
+        std::uint32_t ready[32][4]={}, vi_ready[16]={}, cycle=0;
+        const auto step=[&](std::uint32_t at) {
+            std::uint32_t lo,hi;
+            load(at,lo,hi);
+            const auto u=vf_use(lo,hi);
+            cycle=issue(u,cycle+1u,ready,vi_ready);
+            retire(u,cycle,ready,vi_ready);
+        };
+        for(unsigned k=3;k;--k)step(div-8u*k);
+        step(div);
+        const auto issued=cycle;
+        for(unsigned i=depth-1;i;--i)step(path[i-1].pc);
+        return cycle>=issued+latency;
     };
-    bool any_new = false, any_old = false;
-    unsigned budget = 4096;
-    std::vector<std::vector<std::uint32_t>> stack{{pc & mask}};
-    while (!stack.empty()) {
-        if (!--budget) return kQDynamic;
-        const std::vector<std::uint32_t> path = std::move(stack.back());
-        stack.pop_back();
-        const std::uint32_t at = path.back();
-        if (path.size() > 1) {
-            std::uint32_t lo, hi;
-            load(at, lo, hi);
-            if (const std::uint32_t latency = q_unit_latency(lo, hi)) {
-                (complete(path, latency) ? any_new : any_old) = true;
-                continue;
+    bool any_new=false,any_old=false,enter=true;
+    unsigned budget=4096;
+    while(depth) {
+        auto &frame=path[depth-1];
+        const auto at=frame.pc;
+        if(enter) {
+            if(!--budget)return kQDynamic;
+            std::uint32_t lo,hi;
+            if(depth>1) {
+                load(at,lo,hi);
+                if(const auto latency=q_unit_latency(lo,hi)) {
+                    (complete(latency)?any_new:any_old)=true;
+                    --depth;enter=false;continue;
+                }
+                if(waits_q(lo,hi) || depth==path.size()) {
+                    any_new=true;
+                    --depth;enter=false;continue;
+                }
             }
-            if (waits_q(lo, hi) || path.size() > 15) {
-                any_new = true;
-                continue;
-            }
+            load(at-16u,lo,hi);
+            const bool jumped=!(hi&0x80000000u) && is_branch(lo) &&
+                              (is_unconditional(lo) || is_jump_register(lo));
+            frame.fallthrough=!jumped && !(hi&0x40000000u);
+            frame.incoming=jumps.reverse(at,mask);
+            if(!frame.fallthrough && !frame.incoming)any_new=true;
+            if(any_new && any_old)return kQDynamic;
         }
-        const std::vector<std::uint32_t> from = preds(at);
-        if (from.empty()) any_new = true;
-        for (std::uint32_t p : from) {
-            std::vector<std::uint32_t> next = path;
-            next.push_back(p);
-            stack.push_back(std::move(next));
+        enter=true;
+        if(frame.incoming)path[depth++].pc=frame.incoming.pop();
+        else if(frame.fallthrough) {
+            frame.fallthrough=false;
+            path[depth++].pc=(at-8u)&mask;
+        } else {
+            --depth;enter=false;
         }
-        if (any_new && any_old) return kQDynamic;
     }
     return any_old ? kQOld : kQNew;
+}
+
+inline QRead q_read_kind(const std::uint8_t *code,std::uint32_t mask,std::uint32_t pc) {
+    QBranchIndex index;
+    return q_read_kind_with_branches(code,mask,pc,[&]() -> const QBranchIndex & {
+        index.rebuild(code,mask);
+        return index;
+    });
 }
 
 inline std::uint64_t program_key(const std::uint8_t *code, const std::vector<std::uint32_t> &pcs, std::uint32_t entry) {

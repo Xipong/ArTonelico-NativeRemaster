@@ -30,13 +30,16 @@ def test_qmap_atlas_writer(tmp_path, unused):
     old = (raw/'unit_0017.cpp').read_text()
     new = instrument_qmap_atlas(old,image)
     assert 'before_material_upload' not in new
+    assert new.count('ps2::at1_qmap_atlas::emit_quad_packet(c);') == 1
     assert new.count('ps2::at1_qmap_atlas::written_quad(c);') == 1
-    assert new.count('ps2::at1_qmap_atlas::written_sprite(c);') == 1
-    for reg, gate in QMAP_SIDE_GATES.items():
-        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
-            f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u))')
-        assert new.count(routed) == 1
-        assert 'route_side(c,' not in new
+    assert new.count('ps2::at1_qmap_atlas::written_rect(c);') == 1
+    assert new.count(QMAP_SIDE_GATES[11].replace('c.r[11].d[0] == 0ull)',
+        'ps2::at1_qmap_atlas::reject_quad_horizontal(c, ps2::g_options.widescreen))')) == 1
+    assert new.count('reject_sprite_horizontal(c, ps2::g_options.widescreen)') == 1
+    assert new.count('ps2::at1_qmap_atlas::written_quad<3>(c);') == 1
+    for kind in (2,4):
+        assert new.count(f'ps2::at1_qmap_atlas::written_rect<{kind}>(c);') == 1
+    assert 'route_side(c,' not in new
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift'):
         instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:', 'c.budget -= 69;\nL_0015CAB8:', 1),image)
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift at 0015C000'):
@@ -44,8 +47,8 @@ def test_qmap_atlas_writer(tmp_path, unused):
     writer = part(new,0x15c33c,0x15cad0)
     writer = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',writer)
     cpu = source().rsplit('\nint main(',1)[0]
-    cpu = cpu.replace('if((s.prim&7u)!=4 || needed!=3)return;\n    Triangle t;',
-                      '''if(!((s.prim&7u)==4 && needed==3) && !((s.prim&7u)==6 && needed==2))return;
+    cpu = cpu.replace('if(((s.prim&7u)!=4 && (s.prim&7u)!=5) || needed!=3)return;\n    Triangle t;',
+                      '''if(!(((s.prim&7u)==4 || (s.prim&7u)==5) && needed==3) && !((s.prim&7u)==6 && needed==2))return;
     if (const auto q=atlas_dma::quad_kick::match(s,vertices,needed)) quad_endpoints.push_back(*q);
     Triangle t{};''')
     cpu = cpu.replace('std::vector<Triangle> triangles;',
@@ -68,10 +71,78 @@ def test_qmap_atlas_writer(tmp_path, unused):
     fixture = original_fixture.replace('// ACTUAL WRITER',wrap('writer',writer))
     fixture = fixture.replace('// ACTUAL ORIGINAL WRITER',wrap('writer_original',re.sub(
         r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'test_callee(c,0x\1,\2)',part(old,0x15c33c,0x15cad0))))
+    for suffix, text in (('original', old), ('native', new)):
+        compact = part(text,0x15d848,0x15e034)
+        compact = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',compact)
+        fixture=fixture.replace(f'// compact_camera_{suffix}',wrap(f'compact_camera_{suffix}',
+            'if(entry==57u)goto L_0015D910;\n'+compact))
     for name, text in (('sprite_original', old), ('sprite_wide', new)):
         sprite = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
                         part(text,0x15c000,0x15c33c))
-        fixture = fixture.replace(f'// {name}', wrap(name,sprite))
+        fixture = fixture.replace(f'// {name}', wrap(name,'if(entry==14u)goto L_0015C324;\n'+sprite))
+    # The full-precision rectangle crosses the real AOT unit boundary.
+    # Execute both halves, excluding only the read-only Q38 telemetry hooks.
+    from instrument_widescreen_units import Q38_STEPS, q38_transform, q38_step_call
+    transformed, _ = q38_transform({name: (raw/name).read_bytes() for name in Q38_STEPS})
+    sprite_unit = 'unit_0016.cpp'
+    for suffix, text, target in (
+        ('original', (raw/sprite_unit).read_text(), 'sprite_original'),
+        ('native', transformed[sprite_unit].decode(), 'sprite_wide'),
+    ):
+        rect = text.split('L_0015BCB0:\n',1)[1].rsplit('\n}',2)[0]
+        for _, step in Q38_STEPS[sprite_unit]:
+            rect = rect.replace(q38_step_call(step), '')
+            rect = rect.replace(q38_step_call(step).strip(), '')
+        rect = rect.replace('[[clang::musttail]] return unit_0017(c, 1u, depth);',
+                            f'return {target}(c, 1u, depth);')
+        rect = rect.replace('[[clang::musttail]] return unit_0017(c, 14u, depth);',
+                            f'return {target}(c, 14u, depth);')
+        assert 'unit_0017(' not in rect and '.observe_q38(' not in rect
+        name = f'camera_rect_0_{suffix}'
+        fixture = fixture.replace(f'// {name}',wrap(name,rect))
+    for kind, begin, end in ((2,0x15cad0,0x15d184),(4,0x15d184,0x15d848)):
+        for suffix, text in (('original',old),('native',new)):
+            rect = part(text,begin,end)
+            rect = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'test_callee(c,0x\1,\2)',rect)
+            name = f'camera_rect_{kind}_{suffix}'
+            fixture = fixture.replace(f'// {name}',wrap(name,rect))
+    # Enter after the real compact sprite projection/flag accumulator to
+    # compare the same stock-rejected source values in both packet writers.
+    for kind, before_original, before_wide, end in (
+        (2,'L_0015CE40:','L_0015CDD4:','L_0015D184:'),
+        (4,'L_0015D514:','L_0015D514:','L_0015D848:'),
+    ):
+        for suffix, text in (('original', old), ('wide', new)):
+            begin = before_original if suffix=='original' else before_wide
+            compact = text.split(begin, 1)[1].split(end, 1)[0]
+            gate = '    if (' + ('c.r[11].d[0] == 0ull)' if suffix=='original' else
+                f'ps2::at1_qmap_atlas::reject_sprite_horizontal<{kind}>(c, ps2::g_options.widescreen))')
+            start = compact.index(gate) - (len('    c.budget -= 2;\n') if suffix=='original' else 0)
+            compact = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
+                             compact[start:])
+            name=f'compact_sprite_{kind}_{suffix}'
+            fixture = fixture.replace(f'// {name}',wrap(name,compact))
+    for suffix, text in (('original', old), ('wide', new)):
+        compact = text.split('L_0015DC14:',1)[1].split('L_0015E034:',1)[0]
+        gate = '    if (' + ('c.r[11].d[0] == 0ull)' if suffix=='original' else
+            'ps2::at1_qmap_atlas::reject_compact_quad_horizontal(c, ps2::g_options.widescreen))')
+        start = compact.index(gate) - (len('    c.budget -= 2;\n') if suffix=='original' else 0)
+        compact = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
+                         compact[start:])
+        name=f'compact_quad_{suffix}'
+        fixture=fixture.replace(f'// {name}',wrap(name,compact))
+    # Run the exact consumer aperture predicate as well as the actual
+    # GIF/GS assembly. Only supply the active output and framebuffer view.
+    hwdraw=(RT/'src/gs/gpu/hwdraw.cpp').read_text()
+    aperture = ('namespace wide_consumer {\n'
+                'struct Chart { bool on=true,widescreen=true; unsigned width=1920,height=1080,'
+                'logical_w=640,logical_h=448;float x_scale=.75f; };\n'
+                'namespace live { Chart SC,scene_output; }\nusing namespace live;\n'
+                'float f(std::uint32_t x) {return std::bit_cast<float>(x); }\n' +
+                '\n'.join(scope(hwdraw, finder) for finder in (
+                    'float scene_project_x(', 'bool scene_full_x_scissor(', 'bool scene_unclipped_visible(')) +
+                '\n}\n')
+    fixture=fixture.replace('// ACTUAL WIDE CONSUMER',aperture)
     flush_original = (raw/'unit_0001.cpp').read_text()
     production_flush = labels.instrument_flush(flush_original)
     assert labels.inverse_flush(production_flush) == flush_original
@@ -102,7 +173,8 @@ def test_qmap_atlas_writer(tmp_path, unused):
     fixture = fixture.replace('// ACTUAL CACHED SETUP',setup_table.group()+'\n'+wrap('cached_setup',setup_dispatch+setup))
     payload = tmp_path/'source.bin'
     payload.write_bytes(image.read(0x992c78,32) + image.read(0x4f56e0,20) + image.read(0x4f4ffc,20) + image.read(0x992a80,48)
-                        + image.read(0x992c58,32) + image.read(0x562740,16) + image.read(0x561ac0,20))
+                        + image.read(0x992cd8,32) + image.read(0x992c58,32) + image.read(0x562740,16) + image.read(0x561ac0,20)
+                        + image.read(0x992c98,32) + image.read(0x992cb8,32))
     unit = tmp_path/'qmap.cpp'
     fixture = fixture.replace('\nint main(', f'\n#line {main_line} "{fixture_path}"\nint main(', 1)
     unit.write_text(cpu+'\n'+fixture)
@@ -112,3 +184,11 @@ def test_qmap_atlas_writer(tmp_path, unused):
                     '-I'+str(RT/'include'),'-I'+str(RT/'src'),'-I'+str(RT/'src/gs'),'-I'+str(ROOT/'native'),
                     str(unit),'-o',str(exe)],check=True,timeout=120)
     subprocess.run([str(exe),str(payload)],check=True,timeout=45)
+
+
+def test_qmap_lifetime_lease_hints(tmp_path):
+    exe = tmp_path/'qmap-lease-hints'
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror',
+                    '-I'+str(RT/'include'),str(Path(__file__).with_name('qmap_lease_hints_cpu.cpp')),
+                    '-o',str(exe)],check=True,timeout=45)
+    subprocess.run([str(exe)],check=True,timeout=15)

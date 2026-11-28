@@ -121,7 +121,7 @@ int main() {
     for(unsigned boundary=0;boundary<3;++boundary) {
         state.publish_environment(false,true);bridge.publish(surface);
         const auto before=bridge.environment();
-        at1::window_ui::record_presented({frame,before.viewport_revision,99},true);
+        at1::window_ui::commit_presented({at1::window_ui::PresentTicket{},at1::window_ui::PresentTicket{frame,before.viewport_revision,99}},true);
         mouse(SDL_MOUSEBUTTONDOWN,50,360);
         assert(at1::window_ui::presented(frame,before.viewport_revision,99));
         if(boundary==0) {

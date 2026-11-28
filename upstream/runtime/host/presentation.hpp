@@ -70,26 +70,26 @@ public:
         // unchanged limit must not grant an extra frame or shift cadence.
         if (period == period_) return;
         period_ = period;
-        armed_ = false;
         deadline_write_ = deadline_used_ = 0;
         deadline_resyncs_ = 0;
+        next_.store(unarmed,std::memory_order_release);
     }
     bool ready(Clock::time_point now = Clock::now()) const {
-        std::lock_guard lock(mutex_);
-        return !period_.count() || !armed_ || now >= next_;
+        return now >= observed_deadline();
     }
     // Predict begin() without spending the slot: an optional present must
     // leave the exact succeeding original an open slot at its own deadline.
     bool spare_before(Clock::time_point now,Clock::time_point original) const {
         std::lock_guard lock(mutex_);
-        if(now>=original || (armed_ && period_.count() && now<next_)) return false;
-        const auto phase=armed_ && now-next_<period_ ? next_ : now;
+        const auto next=next_.load(std::memory_order_relaxed);
+        if(now>=original || now<next) return false;
+        const auto phase=next!=unarmed && now-next<period_ ? next : now;
         return !period_.count() || period_<=original-phase;
     }
     // Optional trace of the existing cap; does not reserve a slot.
     Clock::time_point deadline() const {
-        std::lock_guard lock(mutex_);
-        return period_.count() && armed_ ? next_ : Clock::time_point{};
+        const auto next=observed_deadline();
+        return next!=unarmed ? next : Clock::time_point{};
     }
     int effective_motion_rate(int requested) const {
         if (requested != 120 && requested != 144 && requested != 165 && requested != 200 && requested != 240) return 0;
@@ -107,39 +107,40 @@ public:
         std::lock_guard lock(mutex_);
         constexpr auto second = std::chrono::nanoseconds(std::chrono::seconds(1)).count();
         if (!source_hz || period_.count() >= (second + source_hz - 1) / source_hz) return {};
-        const auto slot = period_.count() && armed_ ? std::max(next_, now) : now;
+        const auto slot = std::max(next_.load(std::memory_order_relaxed), now);
         return slot - now <= std::chrono::milliseconds(2) ? slot : Clock::time_point{};
     }
     // Render-owner waits must wake for the next presentation deadline even if
     // the EE/VU queues are empty. Round DOWN: the final sub-ms tail is yielded,
     // never a fixed sleep that quantizes 165/200/240 Hz to the source cadence.
     int wait_timeout_ms(int maximum, Clock::time_point now = Clock::now()) const {
-        std::lock_guard lock(mutex_);
-        if (!period_.count() || !armed_ || now >= next_) return 0;
-        return std::min(maximum, int(std::chrono::duration_cast<std::chrono::milliseconds>(next_ - now).count()));
+        const auto next=observed_deadline();
+        if (now >= next) return 0;
+        return std::min(maximum, int(std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count()));
     }
     double work_budget_ms(double maximum, Clock::time_point now = Clock::now()) const {
-        std::lock_guard lock(mutex_);
-        if (!period_.count() || !armed_) return std::min(maximum, 0.25);
-        return std::min(maximum, std::max(0.25, std::chrono::duration<double, std::milli>(next_ - now).count()));
+        const auto next=observed_deadline();
+        if (now >= next) return std::min(maximum, 0.25);
+        return std::min(maximum, std::max(0.25, std::chrono::duration<double, std::milli>(next - now).count()));
     }
     // Call immediately BEFORE the actual SDL_RenderPresent/wgpuSurfacePresent.
     // No sleep or source-clock change. Keep phase across normal source jitter,
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {
         std::lock_guard lock(mutex_);
-        if (period_.count() && armed_) {
-            if (now < next_) { ++capped_; return false; }
-            const auto late = now - next_;
+        if (!period_.count()) return true;
+        const auto next=next_.load(std::memory_order_relaxed);
+        Clock::time_point following;
+        if (next!=unarmed) {
+            if (now < next) { ++capped_; return false; }
+            const auto late = now - next;
             deadline_late_[deadline_write_++ % deadline_late_.size()] = std::chrono::duration<double, std::milli>(late).count();
             deadline_used_ = std::min(deadline_used_ + 1, deadline_late_.size());
-            if (late < period_) next_ += period_;
-            else {
-                ++deadline_resyncs_;
-                next_ = now + period_;
-            }
-        } else next_ = now + period_;
-        armed_ = true;
+            if (late < period_) following=next+period_;
+            else { ++deadline_resyncs_; following=now+period_; }
+        }
+        else following=now+period_;
+        next_.store(following,std::memory_order_release);
         return true;
     }
     // Call only AFTER the native presentation result is known; acquire failure
@@ -185,8 +186,14 @@ private:
     mutable std::mutex mutex_;
     std::atomic<std::uint64_t> ee_{0};
     std::chrono::nanoseconds period_{};
-    Clock::time_point next_{}, last_{};
-    bool armed_{}, have_present_{};
+    // The planner sees one whole deadline without contending with the
+    // submit worker's native completion counters. Only begin/configure
+    // change it; period+deadline admission still remains under the mutex.
+    static constexpr auto unarmed=Clock::time_point::min();
+    std::atomic<Clock::time_point> next_{unarmed};
+    Clock::time_point observed_deadline() const { return next_.load(std::memory_order_acquire); }
+    Clock::time_point last_{};
+    bool have_present_{};
     std::uint64_t presents_{}, failed_{}, capped_{}, intervals_{};
     double interval_ms_{};
     std::array<double, 240> gaps_{}; // bounded recent successful-present intervals
@@ -232,7 +239,7 @@ inline bool begin() { return boundary.begin(); }
 // remain owned by the render thread, and this never counts an ACK.
 class SourceEdge {
 public:
-
+    struct MotionTiming { Clock::time_point deadline{}; Clock::duration nominal_period{}; };
     void defer(std::uint64_t source) noexcept { held_.store(source,std::memory_order_release); }
     bool eligible(std::uint64_t source) const noexcept {
         return !source || held_.load(std::memory_order_acquire)!=source;
@@ -262,17 +269,18 @@ public:
             natural > Clock::time_point::max() - nominal_source_period) return;
         std::lock_guard lock(motion_mutex_);
         if (motion_hz() && epoch == motion_epoch_)
-            timings_[source % timings_.size()] = {source, natural + nominal_source_period};
+            timings_[source % timings_.size()] = {source, {natural + nominal_source_period,nominal_source_period}};
     }
-    Clock::time_point motion_deadline(std::uint64_t source) const {
+    MotionTiming motion_timing(std::uint64_t source) const {
         if (!source || !motion_hz()) return {};
         std::lock_guard lock(motion_mutex_);
         const auto &entry = timings_[source % timings_.size()];
-        return entry.source == source ? entry.deadline : Clock::time_point{};
+        return entry.source == source ? entry.timing : MotionTiming{};
     }
+    Clock::time_point motion_deadline(std::uint64_t source) const { return motion_timing(source).deadline; }
 
 private:
-    struct Timing { std::uint64_t source{}; Clock::time_point deadline{}; };
+    struct Timing { std::uint64_t source{}; MotionTiming timing{}; };
     std::atomic<std::uint64_t> held_{0};
     std::atomic<int> motion_hz_{0};
     mutable std::mutex motion_mutex_;
@@ -305,58 +313,37 @@ inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_poi
     return false;
 }
 
-// The geometry midpoint need not occupy the midpoint of two already-passed
-// host deadlines. Only a certified exact pair with an actual A ACK may use
-// this short render-only triplet: prepare now, try one pose, reserve B's turn.
+// Only a certified exact pair with an actual A ACK may use one short spare
+// turn. This plans transport only, not a fixed geometry midpoint. The
+// already-established exact B deadline never moves.
 struct PairMidpoint {
-    Clock::time_point due{}, expires{}, successor{};
+    Clock::time_point due{}, expires{};
     explicit operator bool() const noexcept { return due!=Clock::time_point{}; }
 };
-// Reserve one canonical turn per measured adjacent source. Uneven or slower
-// production can contribute fractional spare cap time, never a burst. A cut
-// discards all accumulated credit; the live cap must still approve the turn.
-class MotionHeadroom {
-public:
-    bool observe(int hz,Clock::duration gap) noexcept {
-        if (hz!=hz_) { hz_=hz; credit_={}; }
-        if (hz<=0 || hz>240 || gap<=Clock::duration{} || gap>slow_motion_limit) { credit_={}; return false; }
-        const auto grid=motion_grid(hz);
-        credit_=std::clamp(credit_+gap-grid,Clock::duration{},grid+grid/2);
-        return credit_>=grid;
-    }
-    void spend() noexcept {
-        if (hz_>0) credit_=std::max(Clock::duration{},credit_-motion_grid(hz_));
-    }
-private:
-    int hz_{};
-    Clock::duration credit_{};
-};
-inline PairMidpoint pair_midpoint(int hz, Clock::time_point left_produced,
+inline PairMidpoint pair_midpoint(int hz, Clock::duration nominal, Clock::time_point left_produced,
         Clock::time_point right_produced, Clock::time_point shown, Clock::time_point now,
         Clock::time_point natural, Clock::time_point cap_deadline) {
     using namespace std::chrono;
-    if (hz<=0 || hz>240 || left_produced<=Clock::time_point{} ||
+    if (hz<=0 || hz>240 || nominal<=Clock::duration{} || left_produced<=Clock::time_point{} ||
         right_produced<=left_produced || now<right_produced || now-right_produced>slow_motion_limit ||
         shown<left_produced || shown>now || now-shown>slow_motion_limit) return {};
     const auto grid=motion_grid(hz), gap=right_produced-left_produced;
-    // Ordinary source cadence can still miss the natural window. The output
-    // grid and earned headroom, not the simulation period, fund this turn.
-    if (gap<=grid || gap>slow_motion_limit) return {};
+    // Near-nominal source production can still miss the nominal display
+    // window. Only actual output turns and the unchanged B deadline matter.
+    if (gap<2*grid+2ms || gap>slow_motion_limit) return {};
     const auto lead=std::clamp<Clock::duration>(gap/3,5ms,slow_motion_record_lead);
     constexpr auto grace=2ms;
     // Final submit/receipt publication is mandatory work, not optional
     // display residency. Spend at most one measured source interval
     // after the exact moving pair is available to the render owner.
     const auto bound=std::min<Clock::duration>(gap,gap/2+nanoseconds(::at1::scene_motion::adaptive_slack_ns));
-    if (now>Clock::time_point::max()-bound-grid) return {};
+    if (now>Clock::time_point::max()-bound) return {};
     const auto limit=now+bound;
     const auto due=std::max(now+lead,cap_deadline);
-    if (due-now>slow_motion_record_lead || due>limit || limit-due<grace) return {};
-    // Expiry bounds optional waiting. The original uses its first lawful
-    // cap edge after a visible midpoint; its separate turn isn't time spent
-    // waiting for optional GPU work.
-    const auto expires=due+std::min<Clock::duration>(4ms,limit-due);
-    return {due,expires,std::max(natural,expires+grid)};
+    if (due-now>slow_motion_record_lead || due>limit || limit-due<grace+grid) return {};
+    const auto expires=due+grace;
+    if (natural<=expires || natural-expires<grid) return {};
+    return {due,expires};
 }
 
 struct MotionWindow {

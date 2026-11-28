@@ -22,8 +22,10 @@ void set_dialogue_font(const at1_text::NativeFontConfig &font);
 // The producer authenticates the speaker, translated row, authored box and
 // fade. This uses the same outline face and sample lattice as menu text.
 bool label_font_ready();
-bool paint_speaker_name(unsigned id, std::u32string_view translated, int x16, int y16,
-                        std::uint32_t rgb, unsigned opacity, ::at1::native_ui::Canvas &);
+// Borrow for synchronous submission only: storage is scratch or the EE label
+// cache, and may be invalidated by another preparation or a font reset.
+const ::at1::native_ui::Canvas *prepare_speaker_name(unsigned id, std::u32string_view translated,
+    int x16, int y16, std::uint32_t rgb, unsigned opacity, ::at1::native_ui::Canvas &scratch);
 
 // Exact plain C-strings and CP932 character identities recovered from the ELF.
 struct MenuLabel { std::uint32_t source; std::array<std::uint16_t, 8> pairs; };

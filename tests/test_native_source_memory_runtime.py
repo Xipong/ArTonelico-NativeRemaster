@@ -78,9 +78,26 @@ def native_runtime(tmp_path_factory):
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'source-memory-runtime'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-Wl,--wrap=wgpuCommandEncoderBeginComputePass',
-                    '-Wl,--wrap=wgpuComputePassEncoderDispatchWorkgroups', '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
+                    '-Wl,--wrap=wgpuComputePassEncoderDispatchWorkgroups', '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture',
+                    '-Wl,--wrap=wgpuDeviceCreateTexture', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
                    check=True, timeout=90)
     return binary
+
+
+@pytest.mark.parametrize('mode', (1, 2))
+def test_wrapped_palette_epochs(native_runtime, tmp_path, mode):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE='1', PS2_TILE_THREAD='0',
+               PS2_GPU_SUBMIT_THREAD=str(mode), XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    case = 'wrapped-palette-epochs'
+    for depth in (2, 3, 4):
+        selected = env if depth == 2 else env | {'AT1_GPU_SUBMISSION_DEPTH_QA': str(depth)}
+        result = subprocess.run([native_runtime, case], env=selected, capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
+        assert f'wrapped palette depth={depth} mode={mode} epochs=5 loads=2560 checked_entries=512' in log, log
 
 
 @pytest.mark.parametrize('mode', (1, 2))
@@ -123,6 +140,49 @@ def test_paired_scene_epochs(native_runtime, tmp_path, mode):
 
 
 @pytest.mark.parametrize('scale', (1, 2))
+def test_latched_palette_reads_native_attachments(native_runtime, tmp_path, scale):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
+               PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
+               XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    for eager in (0, 1):
+        for case in ('native-palette-latch', 'disjoint-import-native'):
+            result = subprocess.run([native_runtime, case],
+                                    env=env | {'AT1_PACKED_EXPORT_EAGER_QA': str(eager)},
+                                    capture_output=True, text=True, timeout=120)
+            log = result.stdout + result.stderr
+            assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
+
+
+@pytest.mark.parametrize('scale', (1, 2))
+def test_local_copy_exports_only_for_intersecting_packed_pages(native_runtime, tmp_path, scale):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
+               PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
+               XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    for eager in (0, 1):
+        result = subprocess.run([native_runtime, 'copy-export-scope'],
+                                env=env | {'AT1_PACKED_EXPORT_EAGER_QA': str(eager)},
+                                capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        assert result.returncode == 0 and 'Validation Error' not in log, log
+        assert f'copy export deferred={0 if eager else 4}' in log, log
+        for case in ('copy-native-source', 'copy-native-low-lanes', 'copy-native-halfwords', 'copy-resident', 'copy-resident-halfwords', 'copy-resident-rgb24',
+                     'copy-resident-color-formats', 'copy-resident-z32', 'copy-resident-z-to-color', 'copy-resident-color-to-z',
+                     'copy-resident-z32-from-z24', 'copy-resident-z32-from-z16', 'copy-resident-z32-from-z16s', 'copy-resident-z24',
+                     'copy-resident-z16', 'copy-resident-z16s'):
+            result = subprocess.run([native_runtime, case],
+                                    env=env | {'AT1_PACKED_EXPORT_EAGER_QA': str(eager)},
+                                    capture_output=True, text=True, timeout=120)
+            log = result.stdout + result.stderr
+            assert result.returncode == 0 and 'Validation Error' not in log, log
+
+
+@pytest.mark.parametrize('scale', (1, 2))
 @pytest.mark.parametrize('case', ('sync', 'async', 'authored-sync', 'authored-async',
                                  'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order',
                                  'bridge-custom-chart',
@@ -130,7 +190,7 @@ def test_paired_scene_epochs(native_runtime, tmp_path, mode):
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
                                  'packed-texture-import', 'mip-chain', 'complete-import', 'scoped-texture-reuse', 'latched-palette-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
-                                 'render-pass-materials', 'render-pass-alias', 'exact-blend',
+                                 'render-pass-materials', 'circular-materials', 'render-pass-alias', 'exact-blend',
                                  'exact-blend-clipped', 'exact-blend-depth'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
@@ -139,6 +199,9 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
     env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
                PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
                XDG_CACHE_HOME=str(tmp_path / 'cache'), AT1_RENDER_TAIL_TRACE='1:3' if case == 'exact-blend-clipped' else '1:2')
+    if case == 'authored-mixed-depth':
+        # This case asserts a snapshot. Capable adapters otherwise use direct sync.
+        env['AT1_AUTHORED_DEPTH_SNAPSHOT_QA'] = '1'
     result = subprocess.run([native_runtime, case], env=env, capture_output=True, text=True, timeout=120)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
@@ -153,10 +216,16 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
     if case == 'latched-palette-reuse':
         imports = events('scene-texture-import', 1)
         assert (sum(m for m, _ in imports), sum(h for _, h in imports)) == (4, 1), log
+        residency = events('scene-texture-residency', 1)
+        assert residency and all(size > 0 and evictions == 0 for size, evictions in residency), log
+        assert sum(revisions for revisions, _ in events('scene-texture-revised', 1)) >= 1, log
     if case == 'render-pass-materials':
         assert events('scene-render-passes', 1) == [(1, 8)], log
         # The two alternating real texture handles need only two descriptors.
         assert events('scene-bind-groups', 1) == [(2, 6)], log
+    if case == 'circular-materials':
+        assert events('scene-render-passes', 1) == [(1, 32)], log
+        assert events('scene-bind-groups', 1) == [(12, 20)], log
     if case == 'render-pass-alias':
         assert sum(passes for passes, _ in events('scene-render-passes', 1)) == 2, log
     if case == 'exact-blend':

@@ -4,6 +4,8 @@
 // a complete candidate. It has no guest addresses or source-packet state.
 #include "at1_window_ui.hpp"
 #include <new>
+#include <type_traits>
+#include <utility>
 
 namespace at1::ui_canvas {
 struct Frame {
@@ -26,13 +28,35 @@ public:
         try {
             // A field base precedes overlays even when it arrives after them.
             auto next=base;
-            if(same)next.images.insert(next.images.end(),pending_.images.begin(),pending_.images.end());
-            if(!window_ui::valid(next) || !submit(next))return false;
-            pending_=std::move(next);return true;
+            if(!same) {
+                if(!submit(next))return false; // base already validated above
+                pending_=std::move(next);return true;
+            }
+            // Only this render-owned candidate borrows the former accumulator.
+            // The submitter builds its own packet; it never retains ImageQuad
+            // references. Reserve first so moving the owned pixels cannot throw.
+            static_assert(std::is_nothrow_move_constructible_v<window_ui::ImageQuad> &&
+                          std::is_nothrow_move_assignable_v<window_ui::ImageQuad>);
+            const auto base_count=next.images.size();
+            next.images.reserve(base_count+pending_.images.size());
+            for(auto &image:pending_.images)next.images.push_back(std::move(image));
+            const auto restore=[&]() noexcept {
+                for(std::size_t i=0;i<pending_.images.size();++i)
+                    pending_.images[i]=std::move(next.images[base_count+i]);
+            };
+            try {
+                if(window_ui::valid(next) && submit(next)) {
+                    pending_=std::move(next);return true;
+                }
+            } catch (...) {restore();throw;}
+            restore();return false;
         } catch(const std::bad_alloc &) {return false;}
     }
 
-    bool append(const Frame &frame,const window_ui::ImageQuad &image,window_ui::Submit submit) {
+    // The caller may transfer fresh pixels, or retain an lvalue while the
+    // accumulator owns its copy. Neither case changes the submit transaction.
+    template<class Image> requires std::is_same_v<std::remove_cvref_t<Image>,window_ui::ImageQuad>
+    bool append(const Frame &frame,Image &&image,window_ui::Submit submit) {
         if(!submit || !frame.number || !frame.epoch || !ui_coordinates::valid(frame.space) ||
            frame.space.display!=window_ui::display())return false;
         if(pending_.frame && frame.epoch==pending_.owner_epoch && frame.number<pending_.frame)return false;
@@ -45,13 +69,13 @@ public:
             if(!continuation) {
                 window_ui::Canvas next;
                 next.space=frame.space;next.frame=frame.number;next.owner_epoch=frame.epoch;
-                next.layer=window_ui::Layer::hud;next.images.push_back(image);
+                next.layer=window_ui::Layer::hud;next.images.push_back(std::forward<Image>(image));
                 if(!window_ui::valid(next) || !submit(next))return false;
                 pending_=std::move(next);return true;
             }
             // No deep copy of all previously accepted images is needed. Both
             // refusal and a throwing renderer leave the last receipt intact.
-            pending_.images.push_back(image);
+            pending_.images.push_back(std::forward<Image>(image));
             try {
                 if(window_ui::valid(pending_) && submit(pending_))return true;
             } catch (...) {

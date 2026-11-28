@@ -71,9 +71,9 @@ std::uint32_t stream_full() {
 
 std::uint64_t delay(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200); }
 
-void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
-    const std::uint32_t at = dst & (ps2::kRamSize - 1);
-    const auto bytes = static_cast<std::size_t>(count) * disc::kSector;
+void read_to_ee(const Job &job) {
+    const std::uint32_t at = job.c & (ps2::kRamSize - 1);
+    const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
     const auto admitted = std::min<std::size_t>(bytes, ps2::kRamSize - at);
     const ps2::at1_bulk_write_epoch::Write mutation(admitted != 0);
     const auto publish = [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
@@ -81,9 +81,15 @@ void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
     };
     // The retail SFD reader still supplies LSN packets. Resolve their movie
     // payload to held, named files without changing the RPC/job/decoder ABI.
-    if (bytes && !disc::read_native_movie(sector, count, publish))
-        disc::read_native_bytes(std::uint64_t{sector} * disc::kSector, bytes, publish);
+    if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
+    else if (bytes && !disc::read_native_movie(job.a, job.b, publish))
+        disc::read_native_bytes(std::uint64_t{job.a} * disc::kSector, bytes, publish);
     ps2::watch_span(at, static_cast<std::uint32_t>(admitted), "cdvd:read");
+}
+
+void schedule_read(const Job &job) {
+    schedule(now() + delay(job.b),job);
+    stage_disc_read(job);
 }
 
 }
@@ -95,12 +101,13 @@ void install_cdvdfsv() {
     g_stream_banks = 0;
     register_job(kJobFsvRead, [](const Job &j) {
         if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] stream write lsn %u count %u to 0x%08X\n", j.a, j.b, j.c);
-        read_to_ee(j.a, j.b, j.c);
+        read_to_ee(j);
         sif::complete_call(0x80000595u);
     });
     register_job(kJobFsvComplete, [](const Job &) { sif::complete_call(0x80000595u); });
     register_job(kJobFsvIopRead, [](const Job &j) {
-        read_disc_to_iop(j.a, j.b, j.c);
+        if (auto data=await_disc_read(j)) publish_read(j.c,data.get(),std::size_t(j.b)*disc::kSector);
+        else read_disc_to_iop(j.a,j.b,j.c);
         sif::complete_call(0x80000595u);
     });
     sif::register_hle_server(0x80000592u, [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
@@ -152,7 +159,7 @@ void install_cdvdfsv() {
         case 0x01:
             if (ret_size >= 4) set_ee32(ret, 0);
             count = ee_sectors(dst, count);
-            schedule(now() + delay(count), Job{kJobFsvRead, sector, count, dst});
+            schedule_read(Job{kJobFsvRead, sector, count, dst});
             return false;
         case 0x04: set_ee32(ret, 1); return true;
         case 0x05: return true;
@@ -169,7 +176,7 @@ void install_cdvdfsv() {
                 const std::uint32_t pos = g_stream_pos;
                 g_stream_pos += count;
                 set_ee32(ret, count);
-                schedule(now() + delay(count), Job{kJobFsvRead, pos, count, dst});
+                schedule_read(Job{kJobFsvRead, pos, count, dst});
                 return false;
             }
             case 3: g_streaming = false; set_ee32(ret, 1); return true;
@@ -185,7 +192,7 @@ void install_cdvdfsv() {
         case 0x0D:
             if (ret_size >= 4) set_ee32(ret, 0);
             count = iop_sectors(dst, count);
-            schedule(now() + delay(count), Job{kJobFsvIopRead, sector, count, dst});
+            schedule_read(Job{kJobFsvIopRead, sector, count, dst});
             return false;
         case 0x0E: set_ee32(ret, 2); return true;
         default:

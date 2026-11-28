@@ -5,6 +5,7 @@
 #include "at1_title_source.hpp"
 #include "at1_source_ram_view.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_field_camera.hpp"
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
@@ -236,6 +237,7 @@ void Coordinator::cancel() {
 }
 void Coordinator::reset_timeline(std::uint32_t timeline) {
     reset_lifetimes();
+    transport_.reset_scene_timeline(timeline);
     presentation_.reset_timeline(timeline);
     choice_.reset_timeline(timeline);
     dialogue_.bind_boot(enabled_ ? at1_pointer::retail_sha256 : std::string_view{});
@@ -1369,7 +1371,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 continue;
             }
             field_.remember(s.field);
-            transport_.publish({desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true});
+            desktop_input::Surface field_surface{desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true};
+            field_surface.world_pick=true;
+            transport_.publish(field_surface);
             continue;
         }
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) {
@@ -1616,7 +1620,12 @@ void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> 
         return;
     }
     if(owner_!=Owner::field)return;
-    if(pc==camera_pc) {field_.capture(c,ram,collection_token_,environment_.revision(),environment_.wide_layout());return;}
+    if(pc==camera_pc) {
+        const auto *world=ram.data()==PS2_RAM && ram.size()==kRamSize ?
+            field_camera::world_matrix(c.r[14].w[0]) : nullptr;
+        field_.capture(c,ram,collection_token_,environment_.revision(),environment_.wide_layout(),world);
+        return;
+    }
     if(pc==draw_done_pc) {field_.draw_done(c,ram,collection_token_);return;}
     if(pc!=drive_pc||!field_.on_source_frame(ram,collection_token_)||
        !motion_owner(c,ram,field_.stack(),drive_pc))return;

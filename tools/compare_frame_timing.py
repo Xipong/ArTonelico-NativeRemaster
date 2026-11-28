@@ -14,6 +14,7 @@ import math
 from pathlib import Path
 import re
 import statistics
+from typing import IO
 import zipfile
 
 COLUMNS = ('frame', 'wall_ms', 'cpu_ms', 'wait_window_ms', 'wait_sound_ms',
@@ -79,15 +80,19 @@ def summarize(rows: dict[int, dict], start: int, end: int) -> dict:
     }
 
 
+def native_log(archive: zipfile.ZipFile) -> IO[bytes]:
+    names = [name for name in archive.namelist() if Path(name).name == 'native.log']
+    if len(names) != 1:
+        raise ValueError('exactly one native.log required: '+str(archive.filename))
+    return archive.open(names[0])
+
+
 def load_source_ack_trace(path: Path) -> tuple[list[tuple[int, int]], bool, str]:
     """Successful application presents of a tracked source, not ETW or scanout."""
     overflow = False
     journal = 'absent'
     with zipfile.ZipFile(path) as archive:
-        names = [name for name in archive.namelist() if Path(name).name == 'native.log']
-        if len(names) != 1:
-            raise ValueError('exactly one native.log required: '+str(path))
-        with archive.open(names[0]) as log:
+        with native_log(archive) as log:
             events = []
             for line in log:
                 if line.startswith(b'[native-source-ack-route]'):
@@ -117,6 +122,77 @@ def load_source_acks(path: Path) -> list[tuple[int, int]]:
     if not events:
         raise ValueError('no native source acknowledgements: '+str(path))
     return events
+
+
+def load_motion_presents(path: Path) -> tuple[list[tuple[int, int, int, int]], int | None]:
+    sample = re.compile(rb'\[motion-output\] hz=([0-9]+) before=([0-9]+) after=([0-9]+) '
+                        rb'slot=([0-9]+) deadline_ns=([0-9]+) shown_ns=([0-9]+)')
+    completed = re.compile(rb'\[motion-output\] source=[0-9]+ admitted=[0-9]+ refused=[0-9]+ '
+                           rb'interior=([0-9]+)(?: .*)?')
+    events = []
+    total = None
+    with zipfile.ZipFile(path) as archive, native_log(archive) as log:
+        for line in log:
+            if line.startswith(b'[motion-output] hz='):
+                row = sample.fullmatch(line.rstrip(b'\r\n'))
+                if not row:
+                    raise ValueError('malformed successful motion present')
+                _, before, after, slot, _, shown = map(int, row.groups())
+                events.append((before, after, slot, shown))
+            elif line.startswith(b'[motion-output] source='):
+                row = completed.fullmatch(line.rstrip(b'\r\n'))
+                if not row or total is not None:
+                    raise ValueError('malformed or duplicate motion shutdown summary')
+                total = int(row[1])
+    return events, total
+
+
+def summarize_motion_presents(source_trace: tuple[list[tuple[int, int]], bool, str],
+                              motion_trace: tuple[list[tuple[int, int, int, int]], int | None],
+                              first: int, last: int) -> dict:
+    acks, overflow, journal = source_trace
+    events, total = motion_trace
+    sources = {}
+    for token, time in sorted(acks, key=lambda event: event[1]):
+        if first <= token <= last:
+            sources.setdefault(token, time)
+    samples = [e for e in events if first <= e[0] and e[1] <= last]
+    keys = {(a, b, slot) for a, b, slot, _ in events}
+    times = sorted([*sources.values(), *(ts for *_, ts in samples)])
+    source_order = list(sources)
+    invalid = (journal == 'invalid' or len(keys) != len(events) or (total is not None and len(events) > total) or
+               len(set(times)) != len(times) or source_order != sorted(source_order) or
+               any(not (0 < a < b and slot > 0 and ts > 0) for a, b, slot, ts in events))
+    missing_pair = False
+    for a, b, _, ts in samples:
+        if a not in sources or b not in sources:
+            missing_pair = True
+        elif not sources[a] < ts < sources[b]:
+            invalid = True
+    complete = (not invalid and not missing_pair and not overflow and journal == 'complete' and
+                total == len(events) and first < last and first in sources and last in sources)
+    gaps = sorted((b-a)/NS_PER_MS for a, b in pairwise(times)) if complete else []
+    n = len(gaps)
+    span = sources[last] - sources[first] if complete else None
+
+    def low(fraction: float) -> float | None:
+        return 1000./statistics.mean(gaps[-math.ceil(n*fraction):]) if n else None
+
+    return {
+        'scope': 'successful application presents, not physical scanout or a pixel-uniqueness comparison',
+        'status': 'invalid' if invalid else 'complete' if complete else 'incomplete',
+        'source_journal': journal, 'source_overflow': overflow,
+        'motion_logged_route': len(events), 'motion_reported_route': total,
+        'source_presents': len(sources), 'motion_presents': len(samples),
+        'missing_motion_endpoint_ack': missing_pair,
+        'source_hz': (len(sources)-1)*1e9/span if span else None,
+        'distinct_hz': n*1e9/span if span else None,
+        'p50_ms': statistics.median(gaps) if n else None,
+        'p95_ms': gaps[math.ceil(n*.95)-1] if n else None,
+        'p99_ms': gaps[math.ceil(n*.99)-1] if n else None,
+        'max_ms': gaps[-1] if n else None,
+        'one_percent_low_hz': low(.01), 'point_one_percent_low_hz': low(.001),
+    }
 
 
 def source_ack_intervals(
@@ -189,6 +265,69 @@ def strict_route_budget(events: list[tuple[int, int]], first: int, last: int, *,
     }
 
 
+def load_route_phases(path: Path) -> tuple[list[dict], str, int]:
+    """Read existing sparse CPU-side journal, never infer absence means zero cost."""
+    event = re.compile(rb'\[route-step\] phase=([!-~]+) route=([!-~]+) frame=(\d+) '
+                       rb'commands=(\d+) queued=(\d+) begin=(-?\d+) end=(-?\d+)')
+    footer = re.compile(rb'\[route-steps\] records=(\d+) dropped=(\d+)')
+    phases = []
+    dropped = 0
+    state = 'absent'
+    with zipfile.ZipFile(path) as archive:
+        with native_log(archive) as log:
+            for line in log:
+                if line.startswith(b'[route-step]'):
+                    m = event.fullmatch(line.rstrip(b'\r\n'))
+                    if not m or len(phases)>=4096:
+                        raise ValueError('malformed or oversized route phase journal')
+                    frame, commands, queued, start, end = map(int,m.groups()[2:])
+                    if end < start:
+                        raise ValueError('route phase ends before it begins')
+                    if state != 'invalid':
+                        state = 'partial' if state in ('absent', 'partial') else 'invalid'
+                    phases.append({'phase':m[1].decode('ascii'), 'route':m[2].decode('ascii'),
+                                   'context_frame':frame, 'commands':commands, 'queued':queued,
+                                   'begin_ns':start, 'end_ns':end})
+                elif line.startswith(b'[route-steps]'):
+                    m = footer.fullmatch(line.rstrip(b'\r\n'))
+                    if not m or state not in ('absent', 'partial') or int(m[1]) != len(phases):
+                        state = 'invalid'
+                    else:
+                        dropped = int(m[2])
+                        state = 'truncated' if dropped else 'complete'
+    return phases, state, dropped
+
+
+def attach_route_phases(report: dict, events: list[tuple[int, int]], path: Path) -> None:
+    phases, state, dropped = load_route_phases(path)
+    report['phase_journal'] = {'status':state, 'records':len(phases), 'dropped':dropped,
+                               'scope':'sparse CPU-side phases on the same monotonic clock; not GPU execution'}
+    if state in ('absent','invalid'):
+        return
+    first_time = {}
+    for token,time in events:
+        first_time[token] = min(time,first_time.get(token,time))
+    for gap in report['worst_intervals']:
+        first, last = first_time[gap['previous']], first_time[gap['next']]
+        clips = []
+        for entry in phases:
+            start, end = max(first,entry['begin_ns']), min(last,entry['end_ns'])
+            if start < end:
+                clips.append((start,end,entry))
+        # A nested finish/poll can overlap drain. Count the union, not a
+        # sum of phases. This does not assert causality or total CPU/GPU work.
+        covered = 0
+        right = first
+        for start,end,_ in sorted(clips,key=lambda c:(c[0],c[1])):
+            covered += max(0,end-max(right,start))
+            right = max(right,end)
+        clipped = sorted(clips,key=lambda c:c[1]-c[0],reverse=True)
+        gap['recorded_phase_coverage_ns'] = covered
+        gap['phase_overlap_count'] = len(clips)
+        gap['largest_phase_overlaps'] = [dict(entry, overlap_ns=end-start)
+                                         for start,end,entry in clipped[:8]]
+
+
 def app_budget(report: dict, *, max_gap_ms: float | None = None) -> dict:
     """Judge one preselected active window, not scanout or release readiness."""
     median_limit, p99_limit = 25, 20
@@ -212,6 +351,8 @@ def main() -> int:
     p.add_argument('--range', action='append', dest='ranges', default=[])
     p.add_argument('--source-acks', action='store_true',
                    help='compare novel application source gaps from instrumented before/after probe archives')
+    p.add_argument('--motion-presents', action='store_true',
+                   help='join successful motion presents to source ACKs in explicit ranges; reconcile complete journals')
     p.add_argument('--require-source-budget', action='store_true',
                    help='exit 1 if the candidate misses the application budget in any explicit range')
     p.add_argument('--strict-20ms', action='store_true',
@@ -221,6 +362,8 @@ def main() -> int:
                              help='require a complete source journal with every interval below 18 ms')
     route_limit.add_argument('--strict-route-ms', type=int, dest='route_ms', metavar='MS',
                              help='require every source interval strictly below this many milliseconds; no missing sources')
+    p.add_argument('--route-phases', action='store_true',
+                   help='attach recorded CPU phase overlap to the worst strict source ACK gaps')
     p.add_argument('--route-range', action='append', metavar='FIRST:LAST',
                    help='inclusive expected source tokens for a strict route (not inferred from observed ACKs)')
     a = p.parse_args()
@@ -240,11 +383,16 @@ def main() -> int:
         route_bounds = route_first, route_last
     elif a.route_range:
         p.error('--route-range requires --strict-18ms or --strict-route-ms')
+    if a.route_phases and route_bounds is None:
+        p.error('--route-phases requires a strict source route')
     if (a.require_source_budget or a.strict_20ms) and not (a.source_acks and a.ranges):
         p.error('source budget checks need --source-acks and at least one explicit --range')
+    if a.motion_presents and not (a.source_acks and a.ranges):
+        p.error('--motion-presents needs --source-acks and at least one explicit --range')
     before, after = load(a.before), load(a.after)
     paths = {'before': a.before, 'after': a.after}
     acks = {}
+    traces = {}
     if route_bounds is not None:
         first, last = route_bounds
         # A candidate may run extra EE ticks after LAST so its final queued
@@ -257,7 +405,12 @@ def main() -> int:
         if before.keys() != after.keys():
             raise ValueError('before/after frame identities differ')
         if a.source_acks:
-            acks = {label: load_source_acks(path) for label, path in paths.items()}
+            if a.motion_presents:
+                traces = {label: (load_source_ack_trace(path), load_motion_presents(path))
+                          for label, path in paths.items()}
+                acks = {label: source[0] for label, (source, _) in traces.items()}
+            else:
+                acks = {label: load_source_acks(path) for label, path in paths.items()}
         ranges = a.ranges or [f'{next(iter(before))}:{next(reversed(before))}']
     result = {'percentiles': 'nearest rank',
               'scope': 'logged refresh intervals only; process CPU is not GPU time; workload counts retained',
@@ -281,6 +434,11 @@ def main() -> int:
             limit = 20 if a.strict_20ms else None
             result['ranges'][name]['app_budget'] = {label: app_budget(report, max_gap_ms=limit)
                                                    for label, report in reports.items()}
+        if traces:
+            result['ranges'][name]['motion_presents'] = {
+                label: summarize_motion_presents(source, motion, first, last)
+                for label, (source, motion) in traces.items()
+            }
     if route_bounds is not None:
         route_first, route_last = route_bounds
         assert a.route_ms is not None
@@ -294,6 +452,8 @@ def main() -> int:
             events, overflow, journal = load_source_ack_trace(path)
             route[label] = strict_route_budget(events, route_first, route_last, overflow=overflow, journal=journal,
                                                limit_ns=route['exclusive_limit_ns'])
+            if a.route_phases:
+                attach_route_phases(route[label],events,path)
         result['source_ack_route'] = route
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')

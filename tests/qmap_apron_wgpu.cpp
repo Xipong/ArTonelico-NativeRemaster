@@ -4,6 +4,7 @@
 #undef main
 #include "gs/gpu/native_texture_cache.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_scene_camera.hpp"
 #include <string_view>
 #include <unordered_map>
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -1091,6 +1092,18 @@ void complete_motion_regression() {
     need(a_pose->replay->moves_to(*b_pose->replay),"exact native scene pair refused");
     const auto [control,no_motion]=native_frame(first+9,24,false);
     const auto before=read_color(original_a.color), after=read_color(original_b.color), reference=read_color(control.color);
+    const auto reference_z=control_depth;
+    const auto [quarter_control,quarter_no_motion]=native_frame(first+10,18,false);
+    const auto quarter_reference=read_color(quarter_control.color);
+    const auto quarter_z=control_depth;
+    td.format=s::Painter::color_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
+    const auto quarter_out=wgpuDeviceCreateTexture(g_device,&td);
+    td.format=s::Painter::depth_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
+    const auto quarter_depth=wgpuDeviceCreateTexture(g_device,&td);
+    const auto quarter_target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX-1,quarter_out,quarter_depth,0xffffff);
+    need(bool(quarter_target),"second independent intermediate target");
     need(before[14*w+13]!=reference[14*w+13] && after[14*w+39]!=reference[14*w+39] &&
          reference[14*w+25]!=before[14*w+25] && reference[14*w+25]!=after[14*w+25],
          "control does not exercise vacated and newly covered pixels");
@@ -1098,20 +1111,27 @@ void complete_motion_regression() {
         "control does not exercise left hold against disappeared/spawned/retinted parts");
     need((reference[4*w+4]&0xffffffu)==(clear_rgba&0xffffffu) && (reference[4*w+14]&0xffffffu)==0xa09870u,
         "Z16S exact GEQUAL witness did not distinguish Z=899 from the seeded Z=900");
-    need(control_depth[4*w+4]==std::bit_cast<unsigned>(900.f/16777216.f),"Z16S seed lost the independent float-depth value");
+    need(reference_z[4*w+4]==std::bit_cast<unsigned>(900.f/16777216.f),"Z16S seed lost the independent float-depth value");
     need(((reference[14*w+26]>>24)&15u)==9 && (reference[14*w+26]&0xffffffu)!=(clear_rgba&0xffffffu),
         "covered high alpha nibble did not leave the midpoint geometry RGB independent");
-    need(control_depth[12*w+25]==std::bit_cast<unsigned>(2100.f/16777216.f),"ordered Z16S upload did not reach the control");
+    need(reference_z[12*w+25]==std::bit_cast<unsigned>(2100.f/16777216.f),"ordered Z16S upload did not reach the control");
     // Rewrite the source texture before submitting the retained midpoint. It
     // must still consume the texture version used by the two real endpoints.
     material_pixels.fill(0x8000e010);
     upload_motion_material();
     source_edits(0x55,7000); // change the same physical packed source after both endpoint seals
-    encode([&](auto encoder){return a_pose->replay->record_to(*b_pose->replay,{1,2},encoder,*target);});
+    encode([&](auto encoder){
+        return a_pose->replay->record_to(*b_pose->replay,{1,2},encoder,*target) &&
+            a_pose->replay->record_to(*b_pose->replay,{1,4},encoder,*quarter_target);
+    });
     need(read_color(out)==reference,"production mixed native midpoint did not equal the independent raster");
-    need(probe.read(target->views().depth,w,h)==control_depth,"mixed midpoint lost ordered float Z");
+    need(probe.read(target->views().depth,w,h)==reference_z,"mixed midpoint lost ordered float Z");
+    need(quarter_reference!=reference && read_color(quarter_out)==quarter_reference,
+        "second fraction of one prepared pair did not match its independent raster");
+    need(probe.read(quarter_target->views().depth,w,h)==quarter_z,"second slot reused stale exact depth");
     need(read_color(original_a.color)==before && read_color(original_b.color)==after,"midpoint mutated the endpoint colors");
-    const auto [rebound,rebound_pose]=native_frame(first+10,36,true,78,true);
+    wgpuTextureRelease(quarter_depth); wgpuTextureRelease(quarter_out);
+    const auto [rebound,rebound_pose]=native_frame(first+11,36,true,78,true);
     need(!b_pose->replay->moves_to(*rebound_pose->replay),"sprite rebound despite its changed lifetime");
     wgpuTextureRelease(depth); wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
@@ -1327,7 +1347,302 @@ void owner_cell_motion_regression() {
     frame(52507,right_pos,other_bank,0,Reset::opaque_abe,Tail::own_z);
     wgpuTextureRelease(depth); wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
-    std::cout<<"Owner-cell Qmap motion: 600 ordered actions, delayed bank seals retain private Z16S, exact signed midpoints; own tail invalidates\n";
+    std::cout<<"Owner-cell Qmap motion: delayed bank seals retain private Z16S, exact signed midpoints; own tail invalidates\n";
+}
+
+// Distinct source-authored positions with the exact field composition
+// descriptor, so this witnesses the sampled gather path rather than just
+// ordinary source batching. Compare the complete independent endpoint raster.
+void ordered_field_motion_regression() {
+    namespace s=::at1::wgpu_scene;
+    namespace geometry=::ps2::at1_geometry;
+    constexpr unsigned w=64,h=48,n=8,tbp=0x2200,idx=0x8b;
+    constexpr std::uint64_t first=60801;
+    hw::scene_reset(); hw::scene_extent(w,h,w,h);
+    std::array<std::uint32_t,4> indices{};
+    indices.fill(idx<<24);
+    apron_upload(tbp,1,PSMCT32,2,2,indices.data(),sizeof indices);
+    flush_all(); submit();
+    std::array<std::uint32_t,kClutEntries> palette{};
+    palette[idx]=0x808e471fu;
+    wgpuQueueWriteBuffer(g_queue,g_clut,std::uint64_t(g_clut_slot)*sizeof(palette),palette.data(),sizeof(palette));
+    hw::source_memory_written();
+    hw::scene_motion_capture(true);
+    const auto layout=authored_scene::layout.load();
+    const auto frame=[&](std::uint64_t token,unsigned left,bool mark) {
+        hw::scene_motion_audit(token);
+        auto ground=state(0,PSMCT24);
+        ground.ctx[0].scissor=(std::uint64_t(w-1)<<16)|(std::uint64_t(h-1)<<48);
+        ground.ctx[0].zbuf=0x0a000080u;
+        ground.ctx[0].test=0x30000;
+        auto bg=make_sprite({0,0,w,h},0x80603040u);
+        bg[0].z=bg[1].z=900;
+        auto back=ground;
+        back.ctx[0].frame|=0x8cu;
+        queue_state(back,bg,0); submit();
+        queue_state(ground,bg,0); submit();
+        auto field=ground;
+        field.prim=0x173u;
+        field.texa=1u<<15;
+        field.fogcol=0x005f9182u;
+        auto &c=field.ctx[0];
+        c.tex0=tbp | (1ull<<14) | (std::uint64_t(PSMT8H)<<20) | (1ull<<26) | (1ull<<30) | (1ull<<34);
+        c.tex1=1u<<5;
+        c.alpha=0x44u | (128ull<<32);
+        c.test=0x50000u | (1u<<12) | (64u<<4) | (5u<<1) | 1u;
+        for (unsigned i=0;i<n;++i) {
+            c.clamp=i&1 ? 6 : 5;
+            geometry::Draw draw{};
+            draw.header={unsigned(field.prim),c.tex0,1,geometry::world,3,unsigned(geometry::Family::floor)};
+            if (mark) {
+                draw.motion_part=(0x46ull<<56)+i+1;
+                draw.motion_lifetime=77;
+            }
+            const unsigned rgba=(i&1 ? 0x98784e80u : 0x3f408080u);
+            const float x=float(left+i%2);
+            for (unsigned j=0;j<3;++j)
+                draw.vertices[j]={x+(j==1 ? 16.f : 0.f),8.f+(j==2 ? 16.f : 0.f),960u+i+(j==1 ? 16u : 0u),
+                    rgba,0.25f,0.25f,1.f,255};
+            need(draw_native_geometry(field,draw),"field triangle intake");
+        }
+        flush_all(); submit();
+        const auto depth_view=hw::scene_attachment().depth;
+        hw::scene_motion_audit(token);
+        hw::scene_picture({0,1,PSMCT24,0,0,w,h,0,false,false,token,false,true,true},true,true);
+        auto target=hw::scene_seal_texture();
+        need(bool(target),"field source target");
+        submit();
+        auto pose=hw::take_scene_motion(token,layout);
+        hw::scene_extent(w,h,w,h);
+        return std::tuple{std::move(target),std::move(pose),depth_view};
+    };
+    const auto [left,left_pose,left_depth]=frame(first,8,true);
+    const auto [right,right_pose,right_depth]=frame(first+1,28,true);
+    need(left_pose && right_pose && left_pose->replay && right_pose->replay &&
+         left_pose->replay->moves_to(*right_pose->replay),"authored field motion pair lost");
+    const auto [reference,ref_pose,ref_depth]=frame(first+2,18,false);
+    ApronDepthProbe depth_probe;
+    const auto reference_z=depth_probe.read(ref_depth,w,h);
+    const auto make_target=[](WGPUTextureFormat format,WGPUTextureUsage usage) {
+        auto d=WGPU_TEXTURE_DESCRIPTOR_INIT; d.dimension=WGPUTextureDimension_2D;d.size={w,h,1};
+        d.format=format; d.usage=usage;return wgpuDeviceCreateTexture(g_device,&d);
+    };
+    const auto out=make_target(s::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|
+        WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding);
+    const auto z=make_target(s::Painter::depth_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|
+        WGPUTextureUsage_CopyDst);
+    auto target=s::HeldSceneTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff);
+    need(bool(target),"independent field motion output");
+    const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto passes=render_passes;
+    need(left_pose->replay->record_to(*right_pose->replay,{1,2},enc,*target),"ordered field motion recording");
+    need(render_passes-passes<n,"sampled field fell back to a pass per triangle");
+    const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&cmd);
+    wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(enc);
+    const auto read_color=[&](WGPUTexture t) {
+        const auto buf=make_buffer(w*h*4,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto capture=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=t;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
+        const WGPUExtent3D size{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(capture,&from,&to,&size);
+        const auto commands=wgpuCommandEncoderFinish(capture,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(capture);
+        std::array<unsigned,w*h> words{};
+        need(read_replay_buffer(buf,sizeof words,words.data()),"field motion readback");
+        wgpuBufferRelease(buf);return words;
+    };
+    const auto midpoint=read_color(out);
+    need(midpoint==read_color(reference.color) && midpoint!=read_color(left.color) &&
+         midpoint!=read_color(right.color),"sampled ordered field pixels disagree with independent renderer");
+    need(depth_probe.read(target->views().depth,w,h)==reference_z,"sampled ordered field depth mismatch");
+    wgpuTextureRelease(z);wgpuTextureRelease(out);
+    hw::scene_motion_capture(false);
+    std::cout<<"Sampled ordered CT24 field: exact independent RGBA and depth with fewer passes than serial.\n";
+}
+
+void world_qmap_motion_regression(float x_scale, std::uint64_t first, bool affine=false) {
+    using namespace scene_source;
+    namespace scene=::at1::wgpu_scene;
+    constexpr unsigned w=128,h=80,tbp=0x2200;
+
+    const auto source=[affine](double t) {
+        Qmap q{};
+        q.version=qmap_version;q.kind=qmap_quad;
+        q.anchor={-8.375f,1.125f,42.f,1.f};
+        const float slope=affine ? 2.f : 1.f;
+        q.local={Vector{-11,-8,0,1},Vector{11,-8,slope,1},Vector{-11,8,0,1},Vector{11,8,slope,1}};
+        q.billboard={Vector{1,0,0,0},Vector{0,1,0,0},Vector{0,0,1,0}};
+        auto &c=q.camera;
+        c.identity=c.generation=1;c.sample=t==0 ? 1 : 2;
+        // Independent one-axis solution of the shortest-path quaternion
+        // interpolation, not scene_camera::evaluate or the GPU formula.
+        const auto yaw=2*std::atan2(t*std::sin(-0.19),1-t+t*std::cos(-0.19));
+        const auto x=float(std::cos(yaw)), z=float(std::sin(yaw));
+        c.axes={Vector{x,0,-z,0},Vector{0,1,0,0},Vector{z,0,x,0}};
+        c.eye={float(t*9.5),float(t*3.125),float(t*7.25),1};
+        c.bias_zoom={0,0,affine ? float(1+t/4) : 1.f,0};
+        c.view={Vector{x,0,z,0},Vector{0,1,0,0},Vector{-z,0,x,0},
+                Vector{-x*c.eye[0]+z*c.eye[2],-c.eye[1],-z*c.eye[0]-x*c.eye[2],1}};
+        c.projection={Vector{112,0,0,0},Vector{0,98,0,0},Vector{2048,2048,1300,1},Vector{0,0,-2048,0}};
+        if (affine) {
+            // Retail field context +144: camera-space XY plus GS center,
+            // and reversed Z (4096 - zoom*cameraZ), divided by W=1024.
+            const auto z=c.bias_zoom[2]*1024;
+            c.projection={Vector{z,0,0,0},Vector{0,z,0,0},Vector{0,0,-z,0},Vector{2097152,2097152,4194304,1024}};
+        }
+        return q;
+    };
+    if (affine) {
+        auto a=source(0), b=source(1);
+        const auto envelope=scene_camera::qmap_envelope(a,b);
+        need(envelope && !envelope->flat_depth,"retail affine sweep did not certify sloped Z");
+        auto foreign=b;
+        foreign.camera.projection[3][3]=a.camera.projection[3][3]=512;
+        need(!scene_camera::qmap_envelope(a,foreign),"different projection W admitted");
+        a=source(0);
+        a.anchor[2]=b.anchor[2]=-1000;
+        b.camera.axes=a.camera.axes;
+        b.camera.view=a.camera.view;
+        b.camera.eye={0,0,8000,1}; b.camera.view[3][2]=-8000;
+        const auto zoom=[](Qmap &m,float factor) {
+            m.camera.bias_zoom[2]=factor;
+            m.camera.projection[0][0]=m.camera.projection[1][1]=1024*factor;
+            m.camera.projection[2][2]=-1024*factor;
+        };
+        zoom(a,9000); zoom(b,1000);
+        // Both endpoints have representable Z ~9M. The authored camera
+        // translation and zoom yield Z ~25M at alpha=.5: do not wrap it.
+        need(scene_camera::qmap_envelope(a,a) && scene_camera::qmap_envelope(b,b) &&
+             !scene_camera::qmap_envelope(a,b),"affine Z must be bounded over the whole sweep");
+    }
+    hw::scene_reset(); hw::scene_extent(w,h,w,h,true,x_scale);
+    const std::array<unsigned,4> texels{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
+    apron_upload(tbp,1,PSMCT32,2,2,texels.data(),sizeof texels);
+    flush_all(); submit();
+    hw::scene_motion_capture(true);
+    const auto layout=authored_scene::layout.load();
+    const auto frame=[&](std::uint64_t token,const Qmap &q,bool claimed) {
+        hw::scene_motion_audit(token);
+        auto ground=state(0,PSMCT24);
+        ground.ctx[0].frame=2ull<<16|std::uint64_t(PSMCT24)<<24;
+        ground.ctx[0].scissor=(std::uint64_t(w-1)<<16)|(std::uint64_t(h-1)<<48);
+        ground.ctx[0].zbuf=0x0a000080u;
+        ground.ctx[0].test=0x30000;
+        auto bg=make_sprite({0,0,w,h},0x80603040u);
+        bg[0].z=bg[1].z=900;
+        auto back=ground; back.ctx[0].frame|=0x8cu;
+        queue_state(back,bg,0); submit();
+        queue_state(ground,bg,0); submit();
+        auto field=ground;
+        field.prim=0x174u;
+        field.fogcol=0x005f9182u;
+        auto &c=field.ctx[0];
+        c.xyoffset=(std::uint64_t(2048-h/2)<<36)|(std::uint64_t(2048-w/2)<<4);
+        c.tex0=tbp|(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+        c.tex1=1u<<5;
+        c.alpha=0x44u|(128ull<<32);
+        c.test=0x50000u;
+        std::array<Reg128,4> corners;
+        need(field_camera::qmap_corners(q,corners),"original Qmap projector");
+        std::array<Vertex,4> v{};
+        for (unsigned i=0;i!=4;++i) {
+            const auto &p=corners[i];
+            v[i].x=p.w[0]; v[i].y=p.w[1]; v[i].z=std::max(0,std::int32_t(p.w[2]));
+            v[i].u=4+(i%2)*23; v[i].v=5+(i/2)*23;
+            v[i].r=118; v[i].g=111; v[i].b=126; v[i].a=87; v[i].f=231;
+        }
+        // The real XYZF2 owner consumes a scoped, exact producer receipt.
+        // Stock control has identical input but does not transfer ownership.
+        atlas_dma::Proof proof{};
+        proof.source=q;
+        proof.motion={atlas_dma::quad_namespace|atlas_dma::quad_bit|1,
+            (atlas_dma::epoch.load()<<32)|1};
+        atlas_dma::quad_kick::Packet packet(proof,nullptr);
+        for (unsigned i=0;i<2;++i) {
+            if (claimed) {
+                const atlas_dma::quad_kick::Armed armed(packet,i);
+                need(draw_native_qmap_kick(field,v.data()+i,3,nullptr,packet.claim.endpoint),"native Qmap XYZF2 owner refused");
+            } else draw(field,v.data()+i,3);
+        }
+        flush_all(); submit();
+        // The intermediate must still obey this later, nearer writer.
+        auto near=ground;
+        near.ctx[0].test=0x50000u;
+        auto blocker=make_sprite({63,27,9,29},0x809c2859u);
+        blocker[0].z=blocker[1].z=affine ? 4060 : 1411;
+        queue_state(near,blocker,0);
+        flush_all(); submit();
+        hw::scene_motion_audit(token);
+        const auto depth_view=hw::scene_attachment().depth;
+        const auto picture=hw::scene_picture({0,2,PSMCT24,0,0,w,h,0,false,false,token,false,true,true},true,true);
+        if (picture.width!=w || picture.height!=h) {
+            std::cerr<<"Qmap picture "<<token<<" "<<picture.reason<<" "<<picture.width<<'x'<<picture.height<<" detail";
+            for (auto d:picture.detail) std::cerr<<' '<<std::hex<<d;
+            std::cerr<<std::dec<<'\n';
+        }
+        auto target=hw::scene_seal_texture();
+        need(bool(target) && depth_view,"Qmap source seal");
+        ApronDepthProbe probe;
+        submit();
+        auto pose=hw::take_scene_motion(token,layout);
+        const auto depth=probe.read(depth_view,w,h);
+        hw::scene_extent(w,h,w,h,true,x_scale);
+        return std::tuple{std::move(target),std::move(pose),depth};
+    };
+    const auto read_color=[&](WGPUTexture t) {
+        const auto buf=make_buffer(w*h*4,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=t;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
+        const WGPUExtent3D size{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        const auto cmds=wgpuCommandEncoderFinish(encoder,nullptr);
+        wgpuQueueSubmit(g_queue,1,&cmds);
+        wgpuCommandBufferRelease(cmds);wgpuCommandEncoderRelease(encoder);
+        std::array<unsigned,w*h> words{};
+        need(read_replay_buffer(buf,sizeof words,words.data()),"Qmap color readback");
+        wgpuBufferRelease(buf);return words;
+    };
+    const auto [left,left_pose,left_z]=frame(first,source(0),true);
+    const auto [right,right_pose,right_z]=frame(first+1,source(1),true);
+    need(left_pose && right_pose && left_pose->replay && right_pose->replay &&
+        left_pose->replay->moves_to(*right_pose->replay),"no sampled pre-projection Qmap pair");
+    const auto rgba_a=read_color(left.color),rgba_b=read_color(right.color);
+    need(rgba_a!=rgba_b && left_z!=right_z,"Qmap source images were stationary");
+    const auto make=[](WGPUTextureFormat fmt,WGPUTextureUsage usage) {
+        auto d=WGPU_TEXTURE_DESCRIPTOR_INIT;d.dimension=WGPUTextureDimension_2D;d.size={w,h,1};
+        d.format=fmt;d.usage=usage;return wgpuDeviceCreateTexture(g_device,&d);
+    };
+    const auto out=make(scene::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|
+        WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding);
+    const auto z=make(scene::Painter::depth_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|
+        WGPUTextureUsage_CopyDst);
+    const auto target=scene::HeldSceneTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
+    need(bool(target),"world Qmap motion output");
+    ApronDepthProbe probe;
+    unsigned n=0;
+    for (const auto sample:{::at1::scene_motion::Sample{1,4},{1,2},{3,4},{23,61}}) {
+        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        need(left_pose->replay->record_to(*right_pose->replay,sample,enc,*target),"GPU Qmap camera sample");
+        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+        const auto rgba=read_color(out);
+        const auto depth=probe.read(target->views().depth,w,h);
+        const auto [reference,unused,expected_z]=frame(first+2+n++,source(sample.alpha()),false);
+        need(rgba==read_color(reference.color) && depth==expected_z,"Qmap GPU sample differs from independent source camera/raster");
+        need(rgba!=rgba_a && rgba!=rgba_b,"Qmap sample repeated a source image");
+    }
+    const auto [control_a,unused_a,control_z_a]=frame(first+6,source(0),false);
+    const auto [control_b,unused_b,control_z_b]=frame(first+7,source(1),false);
+    need(read_color(control_a.color)==rgba_a && read_color(control_b.color)==rgba_b &&
+        control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
+    wgpuTextureRelease(z);wgpuTextureRelease(out);
+    hw::scene_motion_capture(false);
+    std::cout<<"Qmap local strip: exact source controls and four intermediate poses (RGBA and depth), projection "
+             <<x_scale<<(affine ? " affine W=1024\n" : " perspective W=Z\n");
 }
 
 void actor_cel_motion_regression(bool ordinary) {
@@ -1469,6 +1784,14 @@ int field_regression(std::string_view test) {
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }
     if (test=="target-pressure") { retained_target_pressure(); return 0; }
     if (test=="complete-motion") { complete_motion_regression(); return 0; }
+    if (test=="ordered-field-motion") { ordered_field_motion_regression(); return 0; }
+    if (test=="world-qmap-motion") {
+        world_qmap_motion_regression(1.f,69801);       // 4:3
+        world_qmap_motion_regression(5.f/6,69809);     // 16:10
+        world_qmap_motion_regression(3.f/4,69817);     // 16:9
+        world_qmap_motion_regression(3.f/4,69825,true); // retail affine 16:9
+        return 0;
+    }
     if (test=="owner-cell-motion") { owner_cell_motion_regression(); return 0; }
     if (test=="actor-cel-motion" || test=="ordinary-actor-cel-motion") { actor_cel_motion_regression(test=="ordinary-actor-cel-motion"); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -1478,7 +1801,7 @@ int field_regression(std::string_view test) {
         return 0;
     }
 #endif
-    throw std::runtime_error("unknown field regression");
+    throw std::runtime_error("unknown native field regression");
 }
 }
 }

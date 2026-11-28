@@ -8,6 +8,7 @@ bool stage_scene(std::uint64_t);
 ps2::gs::gpu::hw::SceneMotionFrame take_scene(std::uint64_t,std::uint64_t);
 }
 #include "gpu_present_scopes.cpp"
+#include <functional>
 #include <stdexcept>
 
 namespace fake {
@@ -35,18 +36,32 @@ struct OptionalFinish {
     std::condition_variable cv;
     std::thread::id render_owner;
     WGPUCommandEncoder encoder{};
-    unsigned entered{}, finished{}, released{}, queued{};
+    unsigned entered{}, finished{}, released{}, queued{}, wakes{};
     bool allowed{};
 } optional_finish;
 std::uintptr_t encoder_id=20000;
 bool queue_empty = true;
+bool trace_present_completion=false;
+std::vector<std::string_view> present_completion_steps;
+WGPUSubmissionIndex poll_completed_index{};
 std::vector<WGPUSubmissionIndex> waited;
+struct WorkDone { WGPUSubmissionIndex index; WGPUQueueWorkDoneCallbackInfo callback; };
+std::vector<WorkDone> completion;
+void complete_work(WGPUSubmissionIndex through) {
+    while (!completion.empty() && completion.front().index<=through) {
+        const auto cb=completion.front().callback;
+        completion.erase(completion.begin());
+        cb.callback(WGPUQueueWorkDoneStatus_Success,{},cb.userdata1,cb.userdata2);
+    }
+}
 bool outstanding_image = false;
 WGPUSurfaceGetCurrentTextureStatus acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
 WGPUStatus present_status = WGPUStatus_Success;
 bool missing_texture = false, missing_view = false;
+std::function<void()> after_acquire;
 bool lose_on_submit = false, lose_on_present = false;
 bool lose_on_acquire = false, lose_on_view = false;
+bool lose_on_oldest_fence = false;
 std::uint64_t expected_window_frame=0;bool expected_window_receipt=false,window_ack_valid=true;
 at1::window_ui::Layer expected_window_layer=at1::window_ui::Layer::modal;
 struct Draw {
@@ -94,7 +109,8 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool source_vie
     if(frame==fake::expected_window_frame)
         fake::window_ack_valid=at1::window_ui::presented(frame,at1::window_ui::display().revision,77,fake::expected_window_layer)==fake::expected_window_receipt;
     fake::acks.push_back({frame, success,source_viewport_matches});
-    if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view || fake::present_status==WGPUStatus_Error)
+    if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view ||
+        fake::lose_on_oldest_fence || fake::present_status==WGPUStatus_Error)
         std::fprintf(stderr, "terminal source ACK %llu %d\n", static_cast<unsigned long long>(frame), int(success));
 }
 }
@@ -109,6 +125,7 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface, WGPUSurfaceTexture *out) {
                                                out->status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
     if (fake::lose_on_acquire)
         ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+    if (auto callback=std::exchange(fake::after_acquire,{})) callback();
 }
 WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureViewDescriptor *) {
     fake::check(!fake::lose_on_acquire, "texture-view creation after terminal acquire callback");
@@ -127,6 +144,7 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface) {
     fake::check(fake::outstanding_image, "present without an admitted acquired image");
     fake::outstanding_image = false;
     ++fake::presents;
+    if (fake::trace_present_completion) fake::present_completion_steps.push_back("present");
     fake::inside_present = false;
     if (fake::lose_on_present)
         ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
@@ -150,6 +168,7 @@ void wgpuTextureRelease(WGPUTexture texture) {
     fake::check(!fake::outstanding_image || fake::missing_view, "acquired image released without present/discard");
     fake::outstanding_image = false;
     ++fake::texture_releases;
+    if (fake::trace_present_completion) fake::present_completion_steps.push_back("release");
 }
 void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer, std::uint64_t, const void *, std::size_t) {}
 WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandEncoderDescriptor *) {
@@ -215,8 +234,27 @@ void wgpuCommandBufferRelease(WGPUCommandBuffer cmd) {
     f.cv.notify_all();
 }
 void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
+WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo callback) {
+    fake::completion.push_back({WGPUSubmissionIndex(fake::submissions),callback});
+    return {};
+}
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool sync, const WGPUSubmissionIndex *index) {
     if (sync && index) fake::waited.push_back(*index);
+    if (sync && index && fake::lose_on_oldest_fence) {
+        fake::check(!fake::acquisitions,"surface acquired before oldest-fence wait");
+        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+        return false;
+    }
+    if (fake::trace_present_completion) {
+        fake::check(!sync && !index,"optional completion poll blocked on a queue fence");
+        fake::present_completion_steps.push_back("poll");
+    }
+    // The recording stand-in never emits a dependent prefix under acquire.
+    // A routine completion poll is not required to make a real surface ACK.
+    fake::check(!fake::outstanding_image || sync, "opportunistic poll before acquired image presented");
+    if (fake::queue_empty || (sync && !index)) fake::complete_work(fake::submissions);
+    else if (sync && index) fake::complete_work(*index);
+    else if (fake::poll_completed_index) fake::complete_work(std::exchange(fake::poll_completed_index,0));
     return fake::queue_empty;
 }
 WGPUFuture wgpuBufferMapAsync(WGPUBuffer, WGPUMapMode, std::size_t, std::size_t, WGPUBufferMapCallbackInfo) { std::abort(); }
@@ -261,10 +299,10 @@ int main(int argc, char **argv) {
         LiveSubmissions busy;
         fake::queue_empty = false;
         const auto start = fake::submissions;
-        for (unsigned i=0; i<LiveSubmissions::limit+3; ++i) {
+        for (unsigned i=0; i<LiveSubmissions::limit()+3; ++i) {
             busy.admit(); busy.submit(reinterpret_cast<WGPUCommandBuffer>(12)); busy.poll();
         }
-        check(busy.size == LiveSubmissions::limit, "in-flight queue was not bounded");
+        check(busy.size == LiveSubmissions::limit(), "in-flight queue was not bounded");
         check(fake::waited == std::vector<WGPUSubmissionIndex>{unsigned(start+1),unsigned(start+2),unsigned(start+3)},
               "queue throttling must wait for the oldest indexed submit only");
         check(busy.completed==fake::waited.back() && busy.completed<busy.last,
@@ -272,12 +310,41 @@ int main(int argc, char **argv) {
         fake::queue_empty = true;
         busy.poll(); busy.admit();
         check(!busy.size && fake::waited.size()==3,"empty poll must retire the window without a blocking wait");
+
+        fake::queue_empty=false;
+        const auto command=reinterpret_cast<WGPUCommandBuffer>(12);
+        busy.bind_queue();
+        const auto first=busy.submit(command);
+        busy.submit(command);
+        fake::complete_work(first); busy.poll();
+        check(busy.completed==first && busy.size==1,"exact callback did not retire a busy queue's completed prefix");
+        busy.admit();
+        check(fake::waited.size()==3,"confirmed completion did not restore submission credit");
+        const auto abandoned=busy.last;
+        busy.bind_queue();
+        const auto current=busy.submit(command);
+        fake::complete_work(abandoned); busy.poll();
+        check(busy.completed==0 && busy.size==1,"abandoned queue epoch retired a live credit");
+        fake::complete_work(current); busy.poll();
+        check(busy.completed==current && !busy.size,"current queue epoch did not complete");
+        fake::queue_empty=true;
         g_surface = reinterpret_cast<WGPUSurface>(1);
         g_surface_width = 1280; g_surface_height = 720;
         g_video_limits.maxTextureDimension2D = 16384;
         DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
         if (argc > 1) {
-            if (std::string_view(argv[1]) == "slow-motion") { verify_slow_schedule(src); return 0; }
+            if (std::string_view(argv[1]) == "retained-visibility") {
+                check(argc==3,"retained visibility backend missing");
+                verify_retained_visibility(src,argv[2]); return 0;
+            }
+            if (std::string_view(argv[1]) == "field-history") { verify_field_history(src); return 0; }
+            if (std::string_view(argv[1]) == "runtime-motion") {
+                check(argc==3,"runtime motion scenario missing");
+                verify_runtime_motion(src,argv[2]); return 0;
+            }
+            if (std::string_view(argv[1]) == "slow-motion") {
+                verify_slow_schedule(src,argc>2 ? argv[2] : ""); return 0;
+            }
             if (std::string_view(argv[1]) == "optional-finish") { verify_optional_finish(src); return 0; }
             if (std::string_view(argv[1]) == "motion-no-candidate") {
                 constexpr std::uint64_t frame=41;
@@ -324,6 +391,11 @@ int main(int argc, char **argv) {
             const std::string_view where=argv[1];
             fake::lose_on_acquire = where=="lose-on-retained-acquire" || where=="lose-on-acquire";
             fake::lose_on_view = where=="lose-on-retained-view" || where=="lose-on-view";
+            if (where=="lose-on-oldest-fence") {
+                fake::queue_empty=false;
+                for (unsigned i=0;i<LiveSubmissions::limit();++i) { submit(); post::drain(); }
+                fake::lose_on_oldest_fence=true;
+            }
             if(where=="surface-error" || where=="retained-surface-error") fake::present_status=WGPUStatus_Error;
             const bool retained=where=="lose-on-retained-acquire" || where=="lose-on-retained-view" || where=="retained-surface-error";
             if (retained) set_scheduled_presentation(true);
@@ -462,14 +534,15 @@ int main(int argc, char **argv) {
         };
         for(unsigned kind=0;kind<3;++kind) {
             const std::uint64_t frame=900+kind;
-            stage_layer(frame,ui::Layer::modal,kind==1?0:83,1);
+            stage_layer(frame,ui::Layer::modal,kind==2?0:83,1);
             check(!ui::presented(frame,9,77),"submission invented a native receipt");
             fake::expected_window_frame=frame;fake::expected_window_receipt=kind==0;
-            fake::acquire=kind==2?WGPUSurfaceGetCurrentTextureStatus_Outdated:WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+            fake::acquire=kind==1?WGPUSurfaceGetCurrentTextureStatus_Outdated:WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
             check(present(src,frame),"window layer source not handled");post::drain();
             check(fake::window_ack_valid,"window layer native acknowledgement must precede pointer ACK");
-            fake::expect_ack(++expected,frame,kind!=2);
+            fake::expect_ack(++expected,frame,kind!=1);
             check(ui::presented(frame,9,77)==(kind==0),"window receipt ignored render/present outcome");
+            check(ui::presented(900,9,77)==(kind<2),"failed acquire retired visible UI or blank present kept it");
         }
         fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
         // Native scene refusal changes only the source image to centered 4:3.
@@ -498,6 +571,8 @@ int main(int argc, char **argv) {
                 std::unique_lock lock(fake::mutex);
                 check(fake::cv.wait_for(lock,std::chrono::seconds(3),[]{return fake::inside_present;}),
                       "wide-source async present did not reach worker");
+                check(!promoted || (ui::presented(1000,9,77) && ui::presented(1000,9,77,ui::Layer::hud) &&
+                          !ui::presented(1001,9,77)), "queued successor retired displayed layers before native completion");
                 // A later mutable picture cannot change the submitted job's
                 // geometry verdict. The worker owns its immutable bool/receipt.
                 g_picture.source_viewport_matches=!promoted;
@@ -668,7 +743,8 @@ int main(int argc, char **argv) {
         scheduled(false);
         post::drain();
         fake::expect_ack(++expected,1081,true);
-        check(ui::presented(1081,10,77,ui::Layer::hud) && fake::encoded_draws.size()==2 &&
+        check(!ui::presented(1080,10,77,ui::Layer::hud) &&
+              ui::presented(1081,10,77,ui::Layer::hud) && fake::encoded_draws.size()==2 &&
               fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(85) && fake::encoded_draws[1].instances==2,
               "canonical successor did not switch to its own HUD");
         fake::expected_window_frame=0;
@@ -741,6 +817,23 @@ int main(int argc, char **argv) {
         post::drain();
         check(present_overlay_change() && fake::presents==legacy_presents_before+1,
               "legacy menu submitted the same overlay again after completion");
+        if (post::g_state) {
+            // Exercise back-to-back handoffs with and without giving the
+            // worker a head start. Every job must be consumed once before
+            // its encoder field may be reused by the render owner.
+            const auto before=fake::submissions;
+            constexpr unsigned turns=4096;
+            for(unsigned turn=0;turn<turns;++turn) {
+                g_live_submissions.admit();
+                auto &job=post::slot();
+                job.enc=reinterpret_cast<WGPUCommandEncoder>(11);
+                post::go();
+                if (turn % 2) std::this_thread::yield();
+                post::drain();
+                check(post::try_idle() && !job.enc,"submit handed back an unfinished job");
+            }
+            check(fake::submissions==before+int(turns),"lost or repeated submit wake");
+        }
         check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
         std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks, expected);
         return 0;

@@ -1,3 +1,4 @@
+#include <deque>
 // Actual production upload, cache ring, pre-op grouping, submit and download.
 // Only the WebGPU C boundary is interpreted on the CPU; no graphics API opens.
 #include "gs/gpu/gpu.cpp"
@@ -1169,16 +1170,17 @@ void aspect() {
     std::printf("aspect mode=%d pictures=%zu (-1/0/1, both preferences, canonical 4:3 fallback, immutable queued viewport/blit)\n", post::mode(), pictures.size());
 }
 void submission_pressure() {
-    constexpr int depth = 2; // the production live-work bound, not the swapchain hint
+    const unsigned depth = LiveSubmissions::limit();
+    observed_fence_budget = depth;
     const DisplaySource src{0, 10, 0, 0, 0, 640, 448, false, {}};
     const auto enqueue = [&] { push_display(src, display_params(src, 0)); submit(); };
     hold_fences = true;
-    for (int i = 0; i < depth; ++i) enqueue();
+    for (unsigned i = 0; i < depth; ++i) enqueue();
     post::drain();
-    check(submits == depth && oldest_waits.empty(), "live queue throttled before reaching its limit");
+    check(unsigned(submits) == depth && oldest_waits.empty(), "live queue throttled before reaching its limit");
     // No surface acquire to throttle the source; partial completion must free
     // only one slot. Multiple wraps also catch stale or newest-index waits.
-    for (int i = 0; i < 3 * depth; ++i) enqueue();
+    for (unsigned i = 0; i < 3 * depth; ++i) enqueue();
     post::drain();
     check(oldest_waits.size() == 3 * depth, "full queue did not wait once per new submission");
     for (std::size_t i = 0; i < oldest_waits.size(); ++i)
@@ -1197,14 +1199,14 @@ void submission_pressure() {
 
     empty_on_wait = true;
     const auto before = oldest_waits.size();
-    for (int i = 0; i < depth; ++i) enqueue();
+    for (unsigned i = 0; i < depth; ++i) enqueue();
     post::drain();
     check(oldest_waits.size() == before + 1, "an empty-queue result did not free all slots");
     hold_fences = false;
     enqueue(); post::drain(); // nonblocking poll reports queue empty
     hold_fences = true;
     const auto recovered = oldest_waits.size();
-    for (int i = 0; i < depth; ++i) enqueue();
+    for (unsigned i = 0; i < depth; ++i) enqueue();
     post::drain();
     check(oldest_waits.size() == recovered, "idle poll left stale occupancy in the live queue");
     g_present_capture.configure(WGPUTextureUsage_CopySrc, WGPUTextureFormat_RGBA8Unorm);
@@ -1215,7 +1217,7 @@ void submission_pressure() {
     check(oldest_waits.size() == recovered + depth, "arming exact capture must retire the existing backlog before new work");
     present_again(); post::drain();
     check(oldest_waits.size() == recovered + depth + 1, "capture must keep one GPU submission in flight before acquire");
-    std::printf("submission-pressure: mode=%d depth=%d indexed waits=%zu\n", post::mode(), depth, oldest_waits.size());
+    std::printf("submission-pressure: mode=%d depth=%u indexed waits=%zu\n", post::mode(), depth, oldest_waits.size());
 }
 void repeat_pending_work() {
     namespace hp = host_presentation;
@@ -1367,6 +1369,8 @@ ScenePlayback::ScenePlayback(WGPUDevice,std::int64_t delay) : delay_ns_(delay) {
 ScenePlayback::~ScenePlayback() = default;
 MotionPresenter::MotionPresenter(WGPUDevice device) : playback_(device,0), owner_(0) { fake::unexpected_motion(); }
 void MotionPresenter::reset() noexcept { fake::unexpected_motion(); }
+bool MotionPresenter::paired() const noexcept { fake::unexpected_motion(); }
+bool MotionPresenter::arm_midpoint(std::int64_t, std::int64_t, std::int64_t) noexcept { fake::unexpected_motion(); }
 bool MotionPresenter::publish(const MotionSource &, MotionReplay::Lease) { fake::unexpected_motion(); }
 ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &, const EffectRenderer &, const AuthoredPose &,
     const effect_author::Group &, hse_source::Opacity) { fake::unexpected_motion(); }
@@ -1414,7 +1418,7 @@ void scene_motion_audit(std::uint64_t) noexcept {} // no native scene to inspect
 std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t,std::uint64_t) noexcept { fake::unexpected_motion(); }
 ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { fake::unexpected_motion(); }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
-SceneTexture scene_seal_texture() { fake::forbidden(); return {}; }
+SceneTexture scene_seal_texture(SceneTextureDestination, void *) { fake::forbidden(); return {}; }
 void scene_reset(bool source_replaced) {
     if (!fake::scene_reset_observer) fake::forbidden();
     fake::scene_reset_observer(source_replaced);
@@ -1442,8 +1446,15 @@ void scene_submitted() {
     fake::scene_cursor = 0;
 }
 bool has_dirty_surfaces() { return false; } // This fixture doesn't produce native color/depth planes.
+bool copy_resident_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,unsigned,bool,
+                              WGPUBuffer,std::uint64_t,const unsigned *,const unsigned *,unsigned,
+                              const std::bitset<512> &,const std::bitset<512> &) { fake::forbidden(); return false; }
+bool copy_native_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuffer,
+                            const unsigned *,unsigned,const std::bitset<512> &) { fake::forbidden(); return false; }
+WGPUBuffer gather_native_palette(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuffer,
+                                unsigned,unsigned,unsigned,const std::bitset<512> &) { fake::forbidden(); return nullptr; }
 bool dirty_surfaces_touch(const std::bitset<512> &) { fake::forbidden(); return false; }
-void export_dirty_surfaces(WGPUCommandEncoder enc) {
+void export_dirty_surfaces(WGPUCommandEncoder enc,const std::bitset<512> *) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
 }
 void source_memory_written() { texture_import::invalidate(); }
@@ -1564,12 +1575,7 @@ WGPUFuture wgpuBufferMapAsync(WGPUBuffer b, WGPUMapMode, std::size_t offset, std
     fake::check(b->map == WGPUBufferImpl::unmapped || b->map == WGPUBufferImpl::failed, "duplicate map of a busy buffer");
     fake::check(b->copy_submit > 0 && offset + size <= b->bytes.size(), "map preceded its copy submit");
     const bool download = b == ps2::gs::gpu::g_readback || b == ps2::gs::gpu::g_pending.buffer;
-    if (download) {
-        if (const auto state = ps2::gs::gpu::post::g_state) {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            fake::check(!state->busy, "download map preceded post::drain");
-        }
-    }
+    if (download) fake::check(ps2::gs::gpu::post::try_idle(), "download map preceded post::drain");
     b->map = WGPUBufferImpl::pending; ++fake::maps;
     fake::pending_maps.push_back({b, cb, download ? fake::next_map_status : WGPUMapAsyncStatus_Success});
     if (download) fake::next_map_status = WGPUMapAsyncStatus_Success;
@@ -1583,8 +1589,14 @@ const void *wgpuBufferGetConstMappedRange(WGPUBuffer b, std::size_t offset, std:
 }
 void wgpuBufferUnmap(WGPUBuffer b) { fake::check(b->map == WGPUBufferImpl::mapped, "unmap without completed map"); b->map = WGPUBufferImpl::unmapped; ++fake::unmaps; }
 #ifndef AT1_HSE_SCENE_FIXTURE
+namespace fake {
+struct WorkDone { WGPUSubmissionIndex index; WGPUQueueWorkDoneCallbackInfo callback; };
+std::deque<WorkDone> work_done;
+}
 WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo cb) {
-    cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2); return {};
+    if (fake::hold_fences) fake::work_done.push_back({WGPUSubmissionIndex(fake::submits),cb});
+    else cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2);
+    return {};
 }
 #endif
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *index) {
@@ -1596,6 +1608,13 @@ WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *in
     if (wait) { ++fake::blocking_polls; fake::complete_maps(); }
     if (!fake::hold_fences || (wait && (!index || fake::empty_on_wait))) fake::retired = fake::submits;
     else if (wait && index) fake::retired = *index;
+#ifndef AT1_HSE_SCENE_FIXTURE
+    while (!fake::work_done.empty() && fake::work_done.front().index<=fake::retired) {
+        const auto cb=fake::work_done.front().callback;
+        fake::work_done.pop_front();
+        cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2);
+    }
+#endif
     return fake::retired == WGPUSubmissionIndex(fake::submits);
 }
 void wgpuInstanceProcessEvents(WGPUInstance) { fake::complete_maps(); }
@@ -1645,6 +1664,9 @@ void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder p, std::uint32_t, std::uint
 void wgpuRenderPassEncoderEnd(WGPURenderPassEncoder) {}
 void wgpuRenderPassEncoderRelease(WGPURenderPassEncoder p) { delete p; }
 WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *) { fake::forbidden(); return nullptr; }
+WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice, const WGPUShaderModuleDescriptor *) { fake::forbidden(); return nullptr; }
+void wgpuDevicePushErrorScope(WGPUDevice, WGPUErrorFilter) { fake::forbidden(); }
+WGPUFuture wgpuDevicePopErrorScope(WGPUDevice, WGPUPopErrorScopeCallbackInfo) { fake::forbidden(); return {}; }
 void wgpuShaderModuleRelease(WGPUShaderModule) { fake::forbidden(); }
 }
 int main(int argc, char **argv) {

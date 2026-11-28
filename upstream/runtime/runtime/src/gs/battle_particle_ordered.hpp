@@ -9,7 +9,6 @@ namespace ps2::gs::battle_particle_ordered {
 namespace transport = ::at1::scene_transport;
 constexpr unsigned bank_qwc=512, primitive_qwc=11;
 constexpr std::uint64_t header=0xa0ba400000008001ULL, registers=0xffffff4343434316ULL;
-constexpr auto without_kick=registers|0x0000008080808000ULL;
 
 // Permit a full dense source interval in flight without raising the renderer's
 // existing authored-op budget. Original GIF is the fallback on either limit.
@@ -41,6 +40,8 @@ inline void retire(Trailer m) noexcept {
 bool offer(transport::Stamp stamp,::at1::effect_author::Group &&group,
            std::span<const std::uint8_t> original);
 
+// Applies the fixed producer's ordered state after native raster admission.
+void apply_committed_state(const std::uint8_t *data,unsigned qwc);
 // Render owner only. Both ends of this range are EOP boundaries. An accepted
 // replacement is already recorded before we can suppress any raster kick.
 template<class Draw>
@@ -55,12 +56,6 @@ void render(Trailer m,const std::uint8_t *data,unsigned qwc,transport::Stamp sta
         if (item.group.passes.size()==qwc/primitive_qwc) accepted=draw(item.group,qwc/primitive_qwc);
     });
     if (!accepted) return gif::render(3,data,qwc);
-    std::array<std::uint8_t,bank_qwc*16> state_only;
-    std::memcpy(state_only.data(),data,16*qwc);
-    // Set ADC on the four original packed XYZF2 writes. Preserve the GIF
-    // descriptors and every other lane, including PRIM, UV and TEX0/CLD.
-    for (unsigned i=0;i<qwc;i+=primitive_qwc)
-        for (unsigned j=4;j<=10;j+=2) state_only[16*(i+j)+13]|=0x80u;
-    gif::render(3,state_only.data(),qwc);
+    apply_committed_state(data,qwc);
 }
 }

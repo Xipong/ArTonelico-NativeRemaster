@@ -331,9 +331,9 @@ std::shared_ptr<Consumer::Payload> Consumer::retain_payload(PayloadIndex &payloa
     if (auto payload=matching_payload(payloads,blocks,digest)) return payload;
     auto payload=std::make_shared<Payload>();
     payload->blocks=blocks;
-    // Retired groups cannot pin source images, and their weak index entries
-    // must not accumulate across a long campaign's sequence of textures.
-    std::erase_if(payloads,[](const auto &entry) {return entry.second.expired();});
+    // Reserve the first membership before publication. A failed allocation
+    // must not leave an expired weak node in the index between admissions.
+    payload->reserve_user();
     payloads.emplace(digest,payload);
     return payload;
 }
@@ -1138,12 +1138,18 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     // merely because its payload has already been copied into a GPU arena.
     while (fresh && stats_.cachebytes-locale_extra_ > budget_-n) {
         std::shared_ptr<Payload> victim;
-        for (const auto &[digest,weak]:payloads_) {
-            (void)digest;
-            if (auto candidate=weak.lock(); candidate && candidate->evictable(used_through) &&
-                (!victim || candidate->last_used()<victim->last_used())) victim=std::move(candidate);
+        auto victim_index=payloads_.end();
+        for (auto it=payloads_.begin();it!=payloads_.end();++it) {
+            if (auto candidate=it->second.lock(); candidate && candidate->evictable(used_through) &&
+                (!victim || candidate->last_used()<victim->last_used())) {
+                victim=std::move(candidate);
+                victim_index=it;
+            }
         }
         require(bool(victim),"HD cache ownership changed during admission");
+        // The whole payload group is retired together. Erase exactly its
+        // index node, not all colliding digests or unrelated residents.
+        payloads_.erase(victim_index);
         stats_.cachebytes-=victim->blocks.size()*4;
         while (!victim->users.empty()) {
             const auto it=cache_.find(*victim->users.back()->key);
@@ -1344,14 +1350,19 @@ SourceMatch Consumer::source_match(const Request &r) {
 }
 bool Consumer::can_fit(std::size_t bytes,std::uint64_t used_through) const {
     if (bytes>budget_) return false;
-    if (stats_.cachebytes-locale_extra_<=budget_-bytes) return true;
-    auto pinned=stats_.cachebytes;
+    const auto accounted=stats_.cachebytes-locale_extra_;
+    const auto allowed=budget_-bytes;
+    if (accounted<=allowed) return true;
+    auto needed=accounted-allowed;
     for (const auto &[digest,weak]:payloads_) {
         (void)digest;
-        if (auto payload=weak.lock(); payload && payload->evictable(used_through))
-            pinned-=payload->blocks.size()*4;
+        if (auto payload=weak.lock(); payload && payload->evictable(used_through)) {
+            const auto reclaimed=payload->blocks.size()*4;
+            if (reclaimed>=needed) return true;
+            needed-=reclaimed;
+        }
     }
-    return pinned-locale_extra_<=budget_-bytes;
+    return false;
 }
 void Consumer::report() const {
     if (!enabled_) return;

@@ -69,6 +69,14 @@ void native_z_only_snapshot_order() {
         blend.prim|=0x40u;
         blend.ctx[0].alpha=0x68u|(64ull<<32); // Cd + floor(Cs/2)
         emit(blend,24,2,base+1,0);
+        auto partial=text;
+        partial.ctx[0].frame|=0x0f000000ull<<32; // bit mask, not a whole byte
+        emit(partial,36,2,base+1,0);
+        auto source_only=text;
+        source_only.prim|=0x40u;
+        source_only.ctx[0].alpha=0x24u; // (Cs-Cd)*FIX/128+Cs, FIX=0
+        source_only.ctx[0].frame|=0x0000ff00ull<<32;
+        emit(source_only,48,2,base+1,1);
 
         hw::scene_position(position+1);
         need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,651},true).width==w,
@@ -99,9 +107,9 @@ void native_z_only_snapshot_order() {
     };
     const auto joined=run(false), reference=run(true);
     need(joined.rgba==reference.rgba && joined.depth==reference.depth,"Z-only snapshots changed RGBA or packed Z32");
-    need(joined.copies==std::array{3u,99u} && reference.copies==std::array{99u,99u} &&
+    need(joined.copies==std::array{3u,101u} && reference.copies==std::array{101u,101u} &&
          joined.bytes[1]==reference.bytes[1] && joined.bytes[0]<reference.bytes[0],
-         "only masked/DATE/blend RGB copies may remain; all ordered Z copies must remain");
+         "only partial-bit/DATE/destination-blend RGB copies may remain; all ordered Z copies must remain");
     const auto rgb=[&](unsigned x,unsigned y) {
         return joined.rgba[(2*y+1)*h/(2*height)*w+(2*x+1)*w/(2*width)];
     };
@@ -109,10 +117,96 @@ void native_z_only_snapshot_order() {
     need(rgb(3,12)==sources[0] && z(3,12)==base+1 && rgb(13,12)==bg && z(13,12)==base,
          "exact Z oracle missed a newly written depth or the one-ULP rejection");
     need(rgb(3,3)==(bg&0xff000000u)+(sources[0]&0xffffffu) && rgb(13,3)==sources[1] && rgb(25,3)==0x984d2f2d,
-         "masked alpha, DATE and blend must read the actual destination RGBA");
+         "masked alpha, DATE and blend must preserve the actual destination RGBA");
+    need(rgb(37,3)==((bg&0x0f000000u)|(sources[0]&~0x0f000000u)) &&
+         rgb(49,3)==((bg&0x0000ff00u)|(sources[1]&~0x0000ff00u)),
+         "partial-bit merge or native whole-byte source-only blend lost destination lanes");
     std::cout<<"PASS QHD exact-Z snapshots: RGB calls "<<reference.copies[0]<<" -> "<<joined.copies[0]
              <<", Z calls "<<joined.copies[1]<<", "<<reference.bytes[0]-joined.bytes[0]
              <<" RGB bytes skipped, exact RGBA and packed Z32\n";
+}
+
+void native_compose_without_snapshot_order() {
+    constexpr unsigned w=3200,h=1800,count=96,zbp=0x80u*32,depth_bytes=2u*8192;
+    constexpr unsigned source=0x2000u,texel=0x983c2840u,bg=0x712f1b0du,base=0xa0000123u;
+    struct Result {
+        std::vector<unsigned> rgba;
+        std::array<unsigned,depth_bytes/4> depth;
+        unsigned passes{};
+        std::array<unsigned,2> copies{};
+    };
+    const auto run=[&](bool serial) {
+        hw::scene_reset(true);
+        hw::scene_extent(w,h,width,height);
+        wgpuQueueWriteBuffer(g_queue,g_vram,source*256,&texel,4);
+        hw::source_memory_written();
+        auto seed=state(0,PSMCT32);
+        seed.ctx[0].zbuf=0x80u;
+        seed.ctx[0].test=0x30000;
+        auto background=make_sprite({0,0,width,height},bg);
+        for (auto &v:background) {v.z=base;v.a=bg>>24;}
+        queue_state(seed,background,0);
+        seal_submit();
+
+        auto s=state(0,PSMCT24);
+        s.prim=0x113;
+        s.ctx[0].zbuf=0x80u; // exact Z32 forces native composition even with ALWAYS
+        s.ctx[0].tex0=source|(1ull<<14)|(1ull<<34)|(1ull<<35);
+        for (unsigned i=0;i<count;++i) {
+            // FB_ONLY alternates passing and failing alpha thresholds. The
+            // color still overwrites; failed alpha must leave exact Z intact.
+            s.ctx[0].test=0x30000u|(1u<<12)|((i%2 ? 200u : 100u)<<4)|(5u<<1)|1u;
+            const auto cell=i==1 ? 0u : i;
+            std::array<Vertex,3> v{};
+            for (unsigned j=0;j<v.size();++j) {
+                v[j].x=16*(2+cell%12*5+(j==1 ? 5:0));
+                v[j].y=16*(2+cell/12*5+(j==2 ? 4:0));
+                v[j].u=v[j].v=8;v[j].z=base+i+1;v[j].q=1;
+            }
+            ++g_setup_generation;
+            draw(s,v.data(),v.size());
+            auto &b=g_batch;
+            need(b.prims.size()==kPrimWords && b.setups.size()==kSetupWords,"one native ALWAYS triangle expected");
+            hw::scene_position(serial ? i+1 : 1);
+            hw::scene_batch({b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,
+                b.zte,b.zwrite,b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
+            reset_batch();
+        }
+        hw::scene_position(count+1);
+        need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,652},true).width==w,
+             "native ALWAYS triangles must retain the 3200x1800 attachment");
+        const auto image=hw::scene_seal_texture();
+        need(bool(image),"native ALWAYS triangles failed to seal");
+        hw::scene_prepare(nullptr);
+        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto before_passes=render_passes;
+        const auto before_copies=seal_copy_planes;
+        count_seal_work=true;
+        need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"native ALWAYS triangles left a compute pass");
+        count_seal_work=false;
+        hw::export_dirty_surfaces(encoder);
+        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+        hw::scene_submitted();
+        Result result;
+        result.passes=render_passes-before_passes;
+        for (unsigned i=0;i<2;++i) result.copies[i]=seal_copy_planes[i]-before_copies[i];
+        result.rgba=seal_read(image);
+        need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256),"native ALWAYS packed Z readback");
+        return result;
+    };
+    const auto batched=run(false),reference=run(true);
+    need(batched.rgba==reference.rgba && batched.depth==reference.depth,
+         "coalescing destination-independent composition changed RGBA or exact Z32");
+    need(batched.copies==reference.copies && batched.passes<8 && reference.passes>=count,
+         "destination-independent native composition still starts a render pass per primitive");
+    const auto pixel=batched.rgba[(2*3+1)*h/(2*height)*w+(2*3+1)*w/(2*width)];
+    need(pixel==((bg&0xff000000u)|(texel&0xffffffu)) &&
+         batched.depth[g_offz32[3][3]/4]==base+1,
+         "CT24 alpha preservation or FB_ONLY exact-depth ordering was lost");
+    std::cout<<"PASS 3200x1800 destination-independent native composition: "<<reference.passes
+             <<" -> "<<batched.passes<<" render passes, exact RGBA and packed Z32\n";
 }
 }
 }

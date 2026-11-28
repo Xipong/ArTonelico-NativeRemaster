@@ -104,6 +104,22 @@ public:
         surface_ = {};
         size_ = 0; capture_={};surface_admitted_=false;++epoch_;
     }
+    // The presenter owns the visible image; only EE publishes its input
+    // surface. A mixed motion image has no complete field camera receipt.
+    // Do not enqueue a new world click against the last original. Cancel and
+    // already queued source clicks retain their original input authority.
+    void shown_scene(std::uint32_t timeline, std::uint64_t source, bool mixed_motion) {
+        std::lock_guard lock(mutex_);
+        if (!source || timeline!=scene_timeline_ || source<shown_scene_) return;
+        shown_scene_=source;
+        mixed_scene_=mixed_motion;
+    }
+    void reset_scene_timeline(std::uint32_t timeline) {
+        std::lock_guard lock(mutex_);
+        scene_timeline_=timeline;
+        shown_scene_=0;
+        mixed_scene_=false;
+    }
     void cancel_drag() { std::lock_guard lock(mutex_);cancel_drag_locked(); }
     // Normalize under the same lock that selects the live surface. A source
     // menu uses the original fitted scene; native UI owns the whole window.
@@ -153,6 +169,8 @@ private:
         if (!fresh(frame)) return {surface_.kind != SurfaceKind::none, 0, 0};
         PointerResult result{true, 0, surface_.generation};
         if (x < 0 || y < 0 || x >= 65536 || y >= 65536) return result;
+        if (!right && surface_.world_pick &&
+            (mixed_scene_ || (shown_scene_ && surface_.frame!=shown_scene_))) return result;
         if(!right && surface_.kind==SurfaceKind::menu && surface_.drag_owner && allowed()) {
             for(const auto &r:surface_.drag_regions)if(r.target && x>=r.bounds[0] && x<r.bounds[2] && y>=r.bounds[1] && y<r.bounds[3]) {
                 if(!++gesture_)++gesture_;
@@ -249,6 +267,9 @@ private:
     std::function<void(const PointerDispatch &)> event_sink_;
     Surface surface_{};
     HostEnvironment environment_{};
+    std::uint32_t scene_timeline_{};
+    std::uint64_t shown_scene_{};
+    bool mixed_scene_{};
     bool surface_admitted_{};
     std::array<PointerCommand, 16> commands_{};
     unsigned size_{};

@@ -78,7 +78,7 @@ private:
     struct Streams {
         WGPUBuffer vertices{}, previous{}; // current supplies XYZ and all shading attributes
         std::uint32_t fraction_bits{};
-        std::uint64_t vertex_offset{}; // byte offset in the current stream only
+        std::uint64_t vertex_offset{}, previous_offset{}; // two immutable ranges
     };
     struct RecordingView {
         Streams streams;
@@ -86,6 +86,12 @@ private:
         std::span<const ScenePass> passes;
     };
     struct DrawState {
+        struct VertexRange {
+            WGPUBuffer buffer{};
+            std::uint64_t offset{},size{};
+            bool operator==(const VertexRange &) const = default;
+        };
+        std::array<VertexRange,2> streams{};
         WGPURenderPipeline pipeline{};
         WGPUBindGroup material{};
         WGPUBindGroup backdrop{};
@@ -94,13 +100,17 @@ private:
     using Clip = std::array<std::uint32_t,4>;
     // ScenePlayback has already validated the owned source streams and the
     // exact output pass. Unlike encode_clipped, this is not a general encoder.
-    bool encode_interpolated(WGPUCommandEncoder, const Pass &, WGPUBuffer previous, WGPUBuffer current,
+    bool encode_interpolated(WGPUCommandEncoder, const Pass &, Streams,
                              std::uint32_t vertex_count, double fraction, std::span<const Draw>,
                              std::span<const Clip>) const;
     bool encode_clipped(WGPUCommandEncoder, const Pass &, Streams, std::uint32_t vertex_count,
                         std::span<const Draw>, std::span<const Clip>) const;
     bool encode_passes(WGPUCommandEncoder, Streams, std::uint32_t vertex_count,
                        std::span<const ScenePass>) const;
+    // An owning Recording may use this only after valid_passes succeeds
+    // on its final immutable ranges and draw list.
+    bool encode_validated_passes(WGPUCommandEncoder, Streams, std::uint32_t vertex_count,
+                                 std::span<const ScenePass>) const;
     // Only EffectRenderer can certify ordered work with owned immutable images
     // and explicit reads of its temporary attachments.
     bool encode_recordings(WGPUCommandEncoder, std::span<const RecordingView>) const;

@@ -34,6 +34,13 @@ def retail_cxx():
     return [compiler]
 
 
+def synthetic_scene_body(owner):
+    """Invent entry/resume statements for the current native owner boundaries."""
+    spans = wide.SCENE_LIST_SPANS[owner]
+    labels = sorted({pc for lo, hi, _ in spans for pc in (lo, lo + 4, hi)})
+    return ''.join(f'L_{pc:08X}:\n    c.legacy += 1;\n' for pc in labels)
+
+
 def put_sources(folder):
     folder.mkdir()
     (folder / 'units.hpp').write_text('#pragma once\n')
@@ -103,9 +110,8 @@ def put_sources(folder):
             source += ''.join(f'L_{pc:08X}:\n' for pc,_ in wide.PORTRAIT_INVOKE_SITES)
         path.write_text(source)
     (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR +
-        'L_0014FCCC:\nL_0014FCEC:\n' + wide.MODEL_VISIBILITY_OLD + 'L_0014FD2C:\n')
-    (folder / wide.SORTED_MODEL_UNIT).write_text('#include "units.hpp"\n' + ''.join(
-        f'L_{pc}:\n{old}' for pc, (old, _) in wide.SORTED_MODEL_CHANGES.items()))
+        synthetic_scene_body('unit_0013.cpp'))
+    (folder / 'unit_0014.cpp').write_text('#include "units.hpp"\n' + synthetic_scene_body('unit_0014.cpp'))
     (folder / wide.GAUGE_UNIT).write_text('#include "units.hpp"\n' + ''.join(
         f'L_{start:08X}:\n    // fake prep\n    c.budget -= {budget};\n'
         f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{resume:08X}u); fake_draw(); }}\n'
@@ -116,10 +122,52 @@ def put_sources(folder):
         (folder / owner).write_text('#include "units.hpp"\n')
     (folder / wide.BATTLE_BURST_OWNER).write_text('#include "units.hpp"\n' + ''.join(
         f'L_{pc:08X}:\n' for pc, _ in wide.BATTLE_BURST_SITES))
-    for owner,steps in wide.Q38_STEPS.items():
-        (folder / owner).write_text('#include "units.hpp"\n' + ''.join(f'L_{pc:08X}:\n' +
-            ('    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n    c.budget -= 1;\nL_0015BE58:\n' if step=='W' else '')
-            for pc,step in steps))
+    # Invent complete boundaries for the native corner/basis/projector stages.
+    # These are dispatch seams, not retail bodies or a second implementation.
+    (folder / 'unit_0016.cpp').write_text('#include "units.hpp"\n' +
+        'case 183u: goto L_0015BCB0;\ncase 184u: goto L_0015BDC8;\ncase 185u: goto L_0015BF84;\n' +
+        synthetic_scene_body('unit_0016.cpp') +
+        'L_0015BCB0:\n    c.legacy += 1;\nL_0015BDC8:\n'
+        '    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n    c.budget -= 1;\n'
+        'L_0015BE58:\n    c.legacy += 1;\nL_0015BF84:\n    c.legacy += 1;\n'
+        '    [[clang::musttail]] return unit_0017(c, 1u, depth);\n')
+    (folder / 'unit_0017.cpp').write_text('#include "units.hpp"\n' + ''.join(
+        f'L_{pc:08X}:\n' for pc, _ in wide.Q38_STEPS['unit_0017.cpp']))
+    (folder / 'unit_0018.cpp').write_text('#include "units.hpp"\n' + ''.join(
+        f'case {entry}u: goto L_{pc:08X};\n' for entry, pc in (
+            (64, 0x161000), (65, 0x161040), (73, 0x1613c0), (74, 0x161400),
+            (75, 0x161470), (76, 0x161548), (77, 0x161628), (78, 0x1616d0), (79, 0x161708))) +
+        'L_00160F0C:\nL_00160FB8:\nL_00161000:\n    c.legacy += 1;\n'
+        'L_00161040:\n    c.legacy += 1;\n'
+        '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00161080u); fake_call(); }\n'
+        'L_00161080:\nL_00161094:\n'
+        '    set32(c.r[15], c.r[16].w[0] + 16u);\n'
+        '    ld128((c.r[15].w[0]) & ~15u, c.r[6]);\n'
+        '    st128((c.r[19].w[0]) & ~15u, c.r[6]);\n'
+        '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00161314u); fake_call(); }\n'
+        'L_00161314:\nL_001613C0:\n    c.legacy += 1;\nL_00161400:\n    c.legacy += 1;\n'
+        'L_00161470:\n    c.legacy += 1;\nL_00161548:\n    c.legacy += 1;\n'
+        'L_00161628:\n    c.legacy += 1;\n'
+        '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u); fake_call(); }\n'
+        'L_001616D0:\n    c.legacy += 1;\nL_00161708:\n    c.legacy += 1;\nL_0016180C:\n')
+    loads = (
+        '    ld128((c.r[16].w[0]) & ~15u, c.vu0.vf[16]);\n'
+        '    ld128((c.r[16].w[0] + 16u) & ~15u, c.vu0.vf[17]);\n'
+        '    ld128((c.r[16].w[0] + 32u) & ~15u, c.vu0.vf[18]);\n'
+        '    ld128((c.r[16].w[0] + 48u) & ~15u, c.vu0.vf[19]);\n'
+        '    set32(c.r[15], c.r[18].w[0] + 960u);\n'
+        '    ld128((c.r[15].w[0]) & ~15u, c.vu0.vf[20]);\n'
+        '    ld128((c.r[15].w[0] + 16u) & ~15u, c.vu0.vf[21]);\n'
+        '    ld128((c.r[15].w[0] + 32u) & ~15u, c.vu0.vf[22]);\n'
+        '    ld128((c.r[15].w[0] + 48u) & ~15u, c.vu0.vf[23]);\n'
+    )
+    for name, entry, continuation in (
+        ('unit_000C.cpp', '001300B4', '    c.budget -= 9;\n'),
+        ('unit_0037.cpp', '001DDC88', '    c.r[5].sd[0] = static_cast<std::int32_t>(0x00060000u);\n'),
+    ):
+        path = folder / name
+        prefix = path.read_text() if path.exists() else '#include "units.hpp"\n'
+        path.write_text(prefix + f'L_{entry}:\n' + loads + continuation)
     return folder
 
 
@@ -155,6 +203,64 @@ def bound(tmp_path, synthetic_elf, monkeypatch):
 
 def contents(folder):
     return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+@pytest.mark.parametrize('owner', sorted(wide.SCENE_LIST_SPANS))
+def test_native_scene_entries_and_resumes_replace_the_complete_body(owner, tmp_path):
+    original = synthetic_scene_body(owner)
+    transformed = wide.scene_list_stage(original, owner)
+    assert wide.scene_list_stage(transformed, owner, inverse=True) == original
+    live = transformed.removeprefix(wide.SCENE_LIST_INCLUDE)
+    assert 'c.legacy += 1;' not in ''.join(
+        live[live.index(f'// AT1_NATIVE_SCENE_BEGIN {lo:08X} '):
+             live.index(f'// AT1_NATIVE_SCENE_END {lo:08X} {hi:08X}')]
+        for lo, hi, _ in wide.SCENE_LIST_SPANS[owner])
+    methods = sorted({method.partition(',')[0] for _, _, method in wide.SCENE_LIST_SPANS[owner]})
+    method_ids = {method: index + 1 for index, method in enumerate(methods)}
+    families = {'': 0, 'decor': 1, 'backdrop': 2, 'floor': 3}
+    entries = [(pc, method_ids[method.partition(',')[0]], families[method.partition(',')[2]])
+               for lo, _, method in wide.SCENE_LIST_SPANS[owner] for pc in (lo, lo + 4)]
+    mocks = '\n'.join(
+        f'void {method}(Cpu &c, unsigned pc, unsigned depth' +
+        (', unsigned family' if method == 'field_list' else '') + ') {' +
+        f' ++c.calls; c.pc=pc; c.depth=depth; c.method={method_ids[method]}; c.family=' +
+        ('family' if method == 'field_list' else '0') + '; }'
+        for method in methods)
+    dispatch = ''.join(f'case 0x{pc:08X}: goto L_{pc:08X};\n' for pc, _, _ in entries)
+    expectations = ','.join(f'{{0x{pc:08X}, {method}, {family}}}' for pc, method, family in entries)
+    unit = '''#include <array>
+#include <cstdlib>
+struct Cpu { unsigned calls{}, legacy{}, pc{}, depth{}, method{}, family{}; };
+namespace ps2::at1_scene_lists {
+constexpr unsigned decor=1, backdrop=2, floor=3;
+''' + mocks + '''
+}
+void candidate(Cpu &c, unsigned pc, unsigned depth) {
+switch(pc) {
+''' + dispatch + '''default: std::abort();
+}
+''' + live + '''
+}
+int main() {
+const unsigned cases[][3]={''' + expectations + '''};
+for (const auto &item : cases) {
+ Cpu c; candidate(c,item[0],7);
+ if(c.calls!=1 || c.legacy || c.pc!=item[0] || c.depth!=7 || c.method!=item[1] || c.family!=item[2]) return 1;
+}
+}
+'''
+    source, binary = tmp_path / 'scene-owner.cpp', tmp_path / 'scene-owner'
+    source.write_text(unit)
+    subprocess.run([*retail_cxx(), '-std=c++20', '-O1', str(source), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+    # A missing unconditional return would execute the next continuation too.
+    source.write_text(unit.replace('    return;\n', '', 1))
+    subprocess.run([*retail_cxx(), '-std=c++20', '-O1', str(source), '-o', str(binary)], check=True)
+    assert subprocess.run([str(binary)], check=False).returncode == 1
+    first = wide.SCENE_LIST_SPANS[owner][0][0]
+    corrupted = transformed.replace(f'(c, 0x{first:08X}u, depth', f'(c, 0x{first+4:08X}u, depth', 1)
+    with pytest.raises(ValueError, match='inverse body drift'):
+        wide.scene_list_stage(corrupted, owner, inverse=True)
 
 
 def test_battle_hud_delay_slot_observes_both_branch_outcomes(bound, tmp_path):
@@ -241,15 +347,22 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
     assert changed == {'unit_0090.cpp', 'unit_0028.cpp', wide.BATTLE_BURST_OWNER,
-                       *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, *wide.Q38_STEPS}
+                       *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, *wide.Q38_STEPS, *wide.FLOOR_CAMERA_SITES}
+    cameras = {owner: wide.floor_camera_original((output / owner).read_text(), owner)
+               for owner in wide.FLOOR_CAMERA_SITES}
+    assert cameras['unit_0037.cpp'] == before['unit_0037.cpp'].decode()
     assert wide.battle_burst_original((output / wide.BATTLE_BURST_OWNER).read_text()).encode() == before[wide.BATTLE_BURST_OWNER]
     assert set(result['hooks']) == {
         '003424C0', '001A2520', '0010F784', '0010F7BC', '00127E40', '00128144', '001284F8',
         '00114490', '001146EC', '0011471C', '00114914', '001149AC', '00114A00',
         '00114E98', '00114F14', '0011660C', '00118B58', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
-        '001CAD50', '001CADB4', '001CAE58', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
-        *wide.SORTED_MODEL_CHANGES,
+        '001CAD50', '001CADB4', '001CAE58', '00120590', '001205C0', '001209C8', '001209D0',
+        *(f'{lo:08X}' for owner in ('unit_0013.cpp', 'unit_0014.cpp', 'unit_0016.cpp')
+          for lo, _, _ in wide.SCENE_LIST_SPANS[owner]),
+        '0015BCB0', '0015BF84', '00161000', '001613C0', '00161400', '00161470',
+        '00161548', '00161628', '001616D0', '00161708',
+        '001300B4', '001DDC88',
         *(f'{pc:08X}' for pc,_ in wide.PORTRAIT_INVOKE_SITES),
         *(f'{pc:08X}' for pc,_ in wide.BATTLE_BURST_SITES),
         *(f'{pc:08X}' for steps in wide.Q38_STEPS.values() for pc,_ in steps),
@@ -272,10 +385,10 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     for owner in wide.COMPOSITION_UNITS:
         if owner == wide.GAUGE_UNIT:
             continue
-        if owner == wide.SORTED_MODEL_UNIT:
+        if owner == 'unit_0014.cpp':
             assert wide.composition_original(owner, (output / owner).read_text()) == before[owner].decode()
             continue
-        restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        restored = (cameras[owner] if owner in cameras else (output / owner).read_text()).removeprefix(wide.INCLUDE)
         if owner in ('unit_0003.cpp', 'unit_0005.cpp'):
             assert restored.startswith(wide.BATTLE_HUD_INCLUDE)
             restored = restored.removeprefix(wide.BATTLE_HUD_INCLUDE)
@@ -478,6 +591,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     assert binding['files']['unit_0028.cpp'] == 'abb3d488bd063d72309291d8f13f09873ae90608afe2aa00d7a0e539df4c12c4'
     result = wide.instrument(source, output, elf, binding)
     guards = []
+    q38 = wide.q38_transform({name: (source/name).read_bytes() for name in wide.Q38_STEPS})[0]
     text_guard = re.compile(rb'if \(ps2::at1_text::observe\(c, 0x[0-9A-F]+u\)\) return;')
     for name in binding['files']:
         before, after = (source / name).read_bytes(), (output / name).read_bytes()
@@ -490,10 +604,16 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
             assert wide.battle_burst_original(after.decode()).encode() == before
         elif name == wide.SCENE_CLIP_OWNER:
             assert after == wide.scene_clip_transform({n: (source/n).read_bytes() for n in wide.SCENE_CLIP_UNITS})[0]
+        elif name == 'unit_0017.cpp':
+            assert wide.q38_sprite_original(after.decode()).encode() == before
         elif name in wide.Q38_STEPS:
-            without_hooks = re.sub(rb'^    ps2::at1_widescreen::session\(\)\.observe_q38\(c, ps2::at1_widescreen::Patch::Q38Step::\w+\);\n',b'',after,flags=re.M)
-            assert without_hooks.removeprefix(wide.INCLUDE.encode()) == before
+            # Field corners, projection/clip and list traversal now belong to
+            # native authors. The complete bound replacement is required;
+            # removing observer calls no longer reconstructs these units.
+            assert after == q38[name]
         elif name not in ('unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS):
+            if name in wide.FLOOR_CAMERA_SITES:
+                after = wide.floor_camera_original(after.decode(), name).encode()
             assert before == after
     assert len(guards) == 9
     assert result['input'] == wide.snapshot(source, elf)  # complete source unchanged

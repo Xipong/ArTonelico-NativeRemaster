@@ -76,14 +76,14 @@ struct Image {
     Matrix matrix{};
     float x_scale = ::at1::camera::classic_x_scale;
 };
-inline bool camera_capture(const Cpu&c,Ram ram,Image& out){
+inline bool camera_capture(const Cpu&c,Ram ram,Image& out,const Matrix *qualified=nullptr){
     const View r(ram);
     const auto sp=c.r[29].w[0],context=r.u32(camera_slot);
     if(!context||(context&15)||!r.range(context,1024)||!r.range(sp,48)||
        r.u32(sp+32)!=draw_done_pc||c.r[14].w[0]!=context||
        std::uint64_t(context)+208!=c.r[15].w[0])return false;
     for(unsigned i=0;i<16;++i){
-        out.matrix[i]=std::bit_cast<float>(r.u32(context+960+4*i));
+        out.matrix[i]=qualified ? (*qualified)[i] : std::bit_cast<float>(r.u32(context+960+4*i));
         if(!std::isfinite(out.matrix[i]))return false;
     }
     // Clip W must depend on world position in the qualified perspective path.
@@ -124,12 +124,12 @@ public:
         return frame&&last_==frame&&area_==area(ram);
     }
     std::uint32_t stack()const{return stack_;}
-    void capture(const Cpu&c,Ram ram,std::uint64_t frame,std::uint64_t viewport,bool wide){
+    void capture(const Cpu&c,Ram ram,std::uint64_t frame,std::uint64_t viewport,bool wide,const Matrix *qualified=nullptr){
         capture_={};collected_={};
         if(!on_source_frame(ram,frame)||!viewport)return;
         Image image{frame,viewport,area_,0,wide,{},
                     wide ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale};
-        if(camera_capture(c,ram,image)){capture_=image;capture_sp_=c.r[29].w[0];}
+        if(camera_capture(c,ram,image,qualified)){capture_=image;capture_sp_=c.r[29].w[0];}
     }
     void draw_done(const Cpu&c,Ram ram,std::uint64_t frame){
         if(c.r[31].w[0]==draw_done_pc&&std::uint64_t(capture_sp_)+48==c.r[29].w[0]&&

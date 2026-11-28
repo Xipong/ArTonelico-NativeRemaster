@@ -1,5 +1,6 @@
 #include "at1_model_transport.hpp"
 #include "at1_backdrop.hpp"
+#include "at1_atlas_dma.hpp"
 #include "at1_geometry.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_title_backdrop.hpp"
@@ -1933,10 +1934,19 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
             } else if(endpoint) [[unlikely]] {
                 const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
                 gpu::draw(s, s.queue, needed);
-            } else if (const auto *cell=atlas_dma::active; cell && prim==4 && needed==3 &&
-                       ((s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull)))==cell->attr &&
-                       s.ctx[(cell->attr>>9)&1u].tex0==cell->tex0 && atlas_dma::consumer) [[unlikely]] {
-                atlas_dma::consumer(s,s.queue,needed,cell->cell);
+            } else if (prim==4 && needed==3 && (atlas_dma::active || atlas_dma::quad_kick::active)) [[unlikely]] {
+                const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
+                const auto *cell=atlas_dma::active;
+                if(cell && (attr!=cell->attr || s.ctx[(attr>>9)&1u].tex0!=cell->tex0 || !atlas_dma::consumer))
+                    cell=nullptr;
+                auto *const claim=atlas_dma::quad_kick::active;
+                if(const auto *endpoint=atlas_dma::quad_kick::peek(s,s.queue,needed);
+                   endpoint && endpoint->source.version==scene_source::qmap_version &&
+                   endpoint->source.kind==scene_source::qmap_quad && cell==atlas_dma::active &&
+                   gpu::draw_native_qmap_kick(s,s.queue,needed,cell,*endpoint))
+                    claim->consumed=true;
+                else if(cell)atlas_dma::consumer(s,s.queue,needed,cell->cell);
+                else gpu::draw(s,s.queue,needed);
             } else gpu::draw(s, s.queue, needed);
         }
 #endif
@@ -2257,17 +2267,224 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
     }
 }
 
+#ifdef PS2_GPU
+static bool native_geometry_slot_available() {
+    return !g_gsseq && !trace::g_any && !title_replay && !fmv_kick && !g_new_game_band_kick &&
+        !at1_geometry::active_kick && !at1_scene_capture::hse_gif::active &&
+        !at1::model_transport::receiver.active() && !at1_scene_provenance::active.claim &&
+        !motion_ingress::gs.active();
+}
+#endif
+
+bool draw_path1_untextured_triangles(const std::uint8_t *data,unsigned corners) {
+#ifdef PS2_GPU
+    auto &s=g_state;
+    if(!corners || corners%3 || s.count || s.prim!=3u || (s.prmodecont&1u) ||
+       (s.prmode&~0x40ull) || !gpu_on() || !native_geometry_slot_available()) return false;
+
+    // The material has already been applied by A+D in GIF order. Feed
+    // complete typed triangles to the existing ordered raster recorder.
+    // ADC belongs to the last corner of each independent triangle; rejected
+    // triangles still leave the exact final FIFO/register tail and counters.
+    const auto uv=static_cast<std::uint32_t>(s.uv);
+    for(unsigned i=0;i<corners;i+=3,data+=144) {
+        std::array<std::uint32_t,3> fog;
+        for(unsigned j=0;j<3;++j) {
+            std::memcpy(&fog[j],data+48*j+44,4);
+            ++g_writes[(fog[j]&0x8000u) ? 0x0c : 0x04];
+        }
+        const bool draw=!(fog[2]&0x8000u);
+        if(!draw && i+3<corners) continue;
+        for(unsigned j=0;j<3;++j) {
+            Reg128 st,rgba,xyz;
+            std::memcpy(&st,data+48*j,16);
+            std::memcpy(&rgba,data+48*j+16,16);
+            std::memcpy(&xyz,data+48*j+32,16);
+            auto &v=s.queue[j];
+            v.x=xyz.w[0]&65535u;v.y=xyz.w[1]&65535u;v.z=(xyz.w[2]>>4)&0xffffffu;
+            v.r=rgba.w[0]&255u;v.g=rgba.w[1]&255u;v.b=rgba.w[2]&255u;v.a=rgba.w[3]&255u;
+            v.f=(fog[j]>>4)&255u;
+            v.s=std::bit_cast<float>(st.w[0]);v.t=std::bit_cast<float>(st.w[1]);v.q=std::bit_cast<float>(st.w[2]);
+            v.u=uv&0x3fffu;v.v=(uv>>16)&0x3fffu;
+            if(j==2) {
+                s.st=st.d[0];
+                s.q=v.q;
+                s.rgbaq=std::uint64_t(v.r)|(std::uint64_t(v.g)<<8)|(std::uint64_t(v.b)<<16)|
+                         (std::uint64_t(v.a)<<24)|(std::uint64_t(st.w[2])<<32);
+            }
+        }
+        if(draw) {
+            s.count=3;
+            gpu::draw(s,s.queue,3);
+            ++g_primitives;
+            s.count=0;
+        }
+    }
+    return true;
+#else
+    (void)data;
+    (void)corners;
+    return false;
+#endif
+}
+
+// The bound RECT already contains exact XY, UV, Z and color.
+// Apply the live material once at the actual tag boundary, then give its
+// native draw to the same ordered planner. Only the final guest FIFO and
+// registers remain on success; refusal executes the original XYZF2 once.
+void write_atlas_rectangle(const std::uint8_t *data,unsigned ctx,const at1_geometry::Draw &source) {
+    const auto regs=atlas_dma::rect_regs(ctx);
+#ifdef PS2_GPU
+    auto &s=g_state;
+    const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
+    if(gpu_on() && !s.count && s.q==1.f && attr==source.header.prim &&
+       at1_geometry::consumer && native_geometry_slot_available()) {
+        s.rgbaq=source.vertices[0].rgba|(std::uint64_t{0x3f800000}<<32);
+        write(0x06u+ctx,source.header.tex0); // this also owns the ordered CLD
+        if(at1_geometry::consumer(s,source)) {
+            for(unsigned i=0;i<2;++i) {
+                const auto &p=source.vertices[i];
+                auto &v=s.queue[i];
+                v.x=unsigned(p.x*16.f);v.y=unsigned(p.y*16.f);v.z=p.z;v.f=p.fog;
+                v.r=p.rgba&255u;v.g=(p.rgba>>8)&255u;v.b=(p.rgba>>16)&255u;v.a=p.rgba>>24;
+                v.q=1.f;v.s=std::bit_cast<float>(std::uint32_t(s.st));
+                v.t=std::bit_cast<float>(std::uint32_t(s.st>>32));
+                v.u=unsigned(p.u);v.v=unsigned(p.v);
+            }
+            s.uv=s.queue[1].u|(s.queue[1].v<<16);
+            g_writes[0x04]+=2;
+            ++g_primitives;
+            return;
+        }
+        // Material and CLUT are already final. The vertex-only tail is the
+        // original fallback; it must not call the same rejected owner again.
+        write_packed_run(data+32,4,regs,6,2);
+        return;
+    }
+#endif
+    const at1_geometry::KickScope scope(source);
+    write_packed_run(data,6,regs,6,0);
+}
+
+// Only the authenticated complete Qmap quad reaches here. Keep the normal
+// GS material/CLUT owner. Native takes a whole supported strip; the fixed
+// packet layout remains the exact per-kick fallback for refused sources.
+void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::Proof &proof) {
+    const auto put=[&]<unsigned Reg>(unsigned index) {
+        Reg128 q;
+        std::memcpy(&q,data+16*index,16);
+        if (g_gsseq) [[unlikely]] write_packed_generic(Reg,q);
+        else packed_one(Reg,q);
+    };
+    put.template operator()<0x1>(0);
+    if (ctx) put.template operator()<0x7>(1);
+    else put.template operator()<0x6>(1);
+    const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+#ifdef PS2_GPU
+    auto &s=g_state;
+    if(gpu_on() && !s.count && s.q==1.f && native_geometry_slot_available() &&
+       proof.motion.part && atlas_dma::current(proof.motion.lifetime>>32)) {
+        Vertex vertices[4]{};
+        bool complete=true;
+        for(unsigned i=0;i<4;++i) {
+            using atlas_dma::word;
+            const auto *uv=data+32+32*i,*xyz=uv+16;
+            const auto fog=word<std::uint32_t>(xyz+12);
+            complete&=(fog&0x8000u)==0;
+            auto &v=vertices[i];
+            v.x=word<std::uint16_t>(xyz);v.y=word<std::uint16_t>(xyz+4);
+            v.z=(word<std::uint32_t>(xyz+8)>>4)&0xffffffu;v.f=(fog>>4)&255u;
+            v.u=word<std::uint16_t>(uv)&0x3fffu;v.v=word<std::uint16_t>(uv+4)&0x3fffu;
+            v.r=data[0];v.g=data[4];v.b=data[8];v.a=data[12];v.q=1.f;
+            v.s=std::bit_cast<float>(std::uint32_t(s.st));
+            v.t=std::bit_cast<float>(std::uint32_t(s.st>>32));
+        }
+        if(complete && gpu::replace_native_qmap_quad(s,vertices,proof.apron?&cell:nullptr,proof)) {
+            // The actual strip leaves vertices 2 and 3 live; the scratch
+            // slot still contains vertex 3 for the next GS operation.
+            s.queue[0]=vertices[2];s.queue[1]=s.queue[2]=vertices[3];s.count=2;
+            s.uv=vertices[3].u|(vertices[3].v<<16);
+            g_writes[0x04]+=4;g_primitives+=2;
+            return;
+        }
+    }
+#endif
+    for (unsigned corner=0;corner<2;++corner) {
+        const auto i=2+2*corner;
+        put.template operator()<0x3>(i);
+        put.template operator()<0x4>(i+1);
+    }
+    atlas_dma::quad_kick::Packet tracked(proof,data);
+    for (unsigned corner=2;corner<4;++corner) {
+        const auto i=2+2*corner;
+        put.template operator()<0x3>(i);
+        const atlas_dma::quad_kick::Armed armed(tracked,corner-2);
+        if (proof.apron) {
+            const atlas_dma::Scope apron(cell);
+            put.template operator()<0x4>(i+1);
+        } else put.template operator()<0x4>(i+1);
+    }
+}
+
 namespace {
 namespace field=at1_backdrop::field_motion;
+#ifdef PS2_GPU
+// One complete field tag has already decoded XYZ/STQ/RGBA. The
+// specialized assembler never unpacks the same vertex through GS registers.
+void field_vertex_registers(State &s,const at1_geometry::Vertex &v) {
+    const auto bits=[](float value){return std::bit_cast<std::uint32_t>(value);};
+    s.st=std::uint64_t(bits(v.u)) | (std::uint64_t(bits(v.v))<<32);
+    s.q=v.q;
+    s.rgbaq=v.rgba | (std::uint64_t(bits(v.q))<<32);
+}
+void field_fifo_vertex(Vertex &out,const State &s,const at1_geometry::Vertex &v) {
+    out.x=unsigned(v.x*16.f);out.y=unsigned(v.y*16.f);out.z=v.z;
+    out.f=static_cast<std::uint8_t>(s.fog>>56);
+    out.r=v.rgba&255u;out.g=(v.rgba>>8)&255u;out.b=(v.rgba>>16)&255u;out.a=v.rgba>>24;
+    out.s=v.u;out.t=v.v;out.q=v.q;
+    // FST is off for this tag, but the real FIFO still retains live UV.
+    out.u=static_cast<std::uint32_t>(s.uv)&0x3fffu;
+    out.v=static_cast<std::uint32_t>(s.uv>>16)&0x3fffu;
+}
+void write_typed_field_vertex(const at1_geometry::Vertex &v) {
+    auto &s=g_state;
+    field_vertex_registers(s,v);
+    ++g_writes[0x05];
+    if(s.count>=3)s.count=2;
+    field_fifo_vertex(s.queue[s.count++],s,v);
+    kick(true);
+}
+
+// The raster owner has committed the complete fan in order. Only the first
+// and last vertices survive its stock assembler; queue[2] still contains
+// the last submitted vertex. Preserve that tail without feeding N kicks.
+void finish_typed_field_fan(const at1_geometry::Draw &fan) {
+    auto &s=g_state;
+    const auto &tail=fan.vertices[fan.header.count-1];
+    field_vertex_registers(s,tail);
+    field_fifo_vertex(s.queue[0],s,fan.vertices[0]);
+    field_fifo_vertex(s.queue[2],s,tail);
+    s.queue[1]=s.queue[2];
+    s.count=2;
+    g_writes[0x05]+=fan.header.count;
+    g_primitives+=fan.header.count-2;
+}
+#endif
 void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect,const field::Tag *id) {
 #ifdef PS2_GPU
     const auto &s = g_state;
     const auto attr = s.prmodecont & 1u ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull);
     const auto &ctx = s.ctx[(attr >> 9) & 1u];
     const bool starting = gpu_on() && !s.count && (attr & 0x117u) == 0x15u;
-    bool typed=starting && id && at1_geometry::consumer && ctx.tex0==id->tex0;
+    bool typed=starting && id && corners>=3 && corners<=field::max_corners &&
+        at1_geometry::consumer && ctx.tex0==id->tex0;
+    const unsigned origin=ctx.xyoffset&65535u;
+    const bool extend=reflect && starting && (ctx.scissor&0xffffffffu)==(639u<<16) &&
+                      ((ctx.frame>>16)&63u)==10u;
+    bool qualified=typed || (extend && !id && at1_geometry::consumer);
+    bool all_non_adc=true;
     std::array<at1_geometry::Vertex,field::max_corners> expected{};
-    if(typed) for(unsigned i=0;i<corners;++i) {
+    if(qualified) for(unsigned i=0;i<corners;++i) {
         Reg128 st,rgba,xyz;
         std::memcpy(&st,data+i*48,16);
         std::memcpy(&rgba,data+i*48+16,16);
@@ -2277,40 +2494,80 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
            (rgba.w[0]&255u)|((rgba.w[1]&255u)<<8)|((rgba.w[2]&255u)<<16)|((rgba.w[3]&255u)<<24),
            std::bit_cast<float>(st.w[0]),std::bit_cast<float>(st.w[1]),std::bit_cast<float>(st.w[2]),
            unsigned(s.fog>>56)};
-        if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=false;break;}
+        all_non_adc &= !(xyz.w[3]&0x8000u);
+        if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=qualified=false;break;}
     }
-    const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
-                            const at1_geometry::Vertex &c) {
-        at1_geometry::Draw d{};
+    std::optional<at1_geometry::Draw> field_draw;
+    if(typed) {
+        auto &draw=field_draw.emplace();
         const auto layer=id->layer==field::Layer::floor ? at1_geometry::Family::floor :
                          id->layer==field::Layer::decor ? at1_geometry::Family::decor : at1_geometry::Family::backdrop;
-        d.header={unsigned((attr&~7ull)|3u),id->tex0,id->scale,at1_geometry::world|at1_geometry::source_plane,
-                  3,unsigned(layer),{}};
-        d.motion_part=field::part(*id,ordinal); d.motion_lifetime=id->life;
-        d.vertices[0]=a;d.vertices[1]=b;d.vertices[2]=c;
-        return d;
+        draw.header={unsigned((attr&~7ull)|3u),id->tex0,id->scale,at1_geometry::world|at1_geometry::source_plane,
+                     3,unsigned(layer),{}};
+        draw.motion_lifetime=id->life;
+        const bool ordinary=id->layer==field::Layer::floor ||
+            (id->layer==field::Layer::decor && corners==4);
+        if(ordinary && id->life && !reflect && all_non_adc && native_geometry_slot_available()) {
+            draw.header.prim=unsigned(attr);
+            draw.header.count=corners;
+            draw.motion_part=field::part(*id,0);
+            std::copy_n(expected.begin(),corners,draw.vertices.begin());
+            if(gpu::replace_native_field_fan(s,draw)) {
+                finish_typed_field_fan(draw);
+                return;
+            }
+            // No raster was recorded. Leave all register and kick state for
+            // the ordinary path, including the authenticated per-kick owner.
+            draw.header.prim=unsigned((attr&~7ull)|3u);
+            draw.header.count=3;
+        }
+    }
+    if(qualified && extend && all_non_adc && native_geometry_slot_available() &&
+       (!id || (id->layer==field::Layer::backdrop && id->life))) {
+        // The ordered renderer supplies the drawable scale for the unmarked
+        // stock panorama; only marked commands own persistent motion keys.
+        auto &draw=field_draw ? *field_draw : field_draw.emplace();
+        draw.header={unsigned(attr),ctx.tex0,id?id->scale:1.f,
+                     at1_geometry::world|at1_geometry::source_plane,4,
+                     unsigned(at1_geometry::Family::backdrop),{}};
+        draw.motion_part=id?field::part(*id,0):0;
+        draw.motion_lifetime=id?id->life:0;
+        std::copy_n(expected.begin(),4,draw.vertices.begin());
+        if(gpu::replace_native_field_fan(s,draw,true)) {
+            finish_typed_field_fan(draw);
+            return;
+        }
+        draw.header.prim=unsigned((attr&~7ull)|3u);
+        draw.header.count=3;
+    }
+    const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
+                            const at1_geometry::Vertex &c) -> const at1_geometry::Draw & {
+        auto &draw=*field_draw;
+        draw.motion_part=field::part(*id,ordinal);
+        draw.vertices[0]=a;draw.vertices[1]=b;draw.vertices[2]=c;
+        return draw;
     };
-    const unsigned origin = ctx.xyoffset & 0xffffu;
-    const bool extend=reflect && starting && (ctx.scissor & 0xffffffffu) == (639u << 16) &&
-                      ((ctx.frame >> 16) & 63u) == 10u;
     if (typed || extend) {
         std::array<Vertex, 4> v;
+        const bool direct=typed && all_non_adc && !g_gsseq;
+        const auto write_corner=[&](unsigned i) {
+            if (direct) write_typed_field_vertex(expected[i]);
+            else write_packed_run(data+i*48,3,0x512,3,0);
+        };
         for (unsigned i = 0; i < corners; ++i) {
             if(typed && i>=2) {
-                const auto d=triangle(i-2,expected[0],expected[i-1],expected[i]);
+                const auto &d=triangle(i-2,expected[0],expected[i-1],expected[i]);
                 const at1_geometry::KickScope scope(d,5u);
-                write_packed_run(data+i*48,3,0x512,3,0);
-            } else write_packed_run(data+i*48,3,0x512,3,0);
+                write_corner(i);
+            } else write_corner(i);
             if(extend) v[i]=s.queue[i!=0];
         }
         if(!extend) return;
-        const auto edge = v[0].x, right = v[1].x;
-        // Only a non-degenerate rectangle with a left edge in the added
-        // aperture. The reflected triangles are strictly outside the fixed
-        // SCISSOR, so draw() can only route them to the owned wide PC target.
-        if (edge >= origin || origin - edge >= (640u*16u+5u)/6u ||
-            right <= origin || 2u*edge < right || v[2].x != right || v[3].x != edge ||
-            v[0].y != v[1].y || v[2].y != v[3].y || v[0].y >= v[3].y) return;
+        // Only a non-degenerate rectangle strictly beyond the canonical
+        // left edge can contribute the extra wide draw.
+        if(!at1_backdrop::reflect_left({v[0].x,v[1].x,v[2].x,v[3].x},
+                                      {v[0].y,v[1].y,v[2].y,v[3].y},origin))return;
+        const auto edge=v[0].x;
         for (auto &p : v) {
             if (!std::isfinite(p.q) || p.q <= 0.f || !std::isfinite(p.s) || !std::isfinite(p.t)) return;
             p.x = 2u*edge - p.x;
@@ -2320,7 +2577,7 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
             if(typed) {
                 auto a=expected[0],b=expected[i-1],c=expected[i];
                 a.x=float(vertices[0].x)/16.f;b.x=float(vertices[1].x)/16.f;c.x=float(vertices[2].x)/16.f;
-                const auto d=triangle(8+i-2,a,b,c);
+                const auto &d=triangle(8+i-2,a,b,c);
                 const at1_geometry::KickScope scope(d,5u);
                 if(try_source_geometry(s,vertices,3)) return;
             }
@@ -2640,6 +2897,7 @@ DisplayRegs display_regs() {
 static void stamp_direct_present();
 static bool g_present_movie = false;
 static ::at1::camera::AspectRatio g_next_scene_aspect = ::at1::camera::classic_aspect;
+static std::int64_t g_present_ee_time_ns = -1;
 bool present() { stamp_direct_present(); return present(display_regs()); }
 
 bool present(const DisplayRegs &r) {
@@ -2658,7 +2916,7 @@ bool present(const DisplayRegs &r) {
     const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
                                  static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, width, height,
                                  (r.smode2 & 3u) == 3u, display_overlay(r.pmode, r.smode2, r.dispfb[0], r.display[0], r.display[1]), g_present_movie, true};
-    return gpu::present(src, present_pointer_source(), present_aspect(), g_next_scene_aspect);
+    return gpu::present(src, present_pointer_source(), present_aspect(), g_next_scene_aspect, g_present_ee_time_ns);
 #else
     return false;
 #endif
@@ -2751,7 +3009,17 @@ struct QueuedPicture {
     DisplayRegs regs;
     std::uint32_t timeline;
     ::at1::camera::AspectRatio next_scene_aspect;
+    std::int64_t ee_time_ns;
 };
+// Decompose the conversion so the EE cycle count can never overflow a
+// multiplication by one billion. Unrepresentable time disables motion only.
+std::int64_t source_time_ns(std::uint64_t cycles) noexcept {
+    constexpr std::uint64_t second=1'000'000'000;
+    static_assert(kEeClock<=UINT64_MAX/second);
+    const auto fraction=(cycles%kEeClock)*second/kEeClock;
+    const auto seconds=cycles/kEeClock;
+    return seconds>(INT64_MAX-fraction)/second ? -1 : std::int64_t(seconds*second+fraction);
+}
 // EE only. Guest clocks are serialized; this host generation never is.
 struct SourceAspectTimeline {
     std::uint64_t sealed_frame{};
@@ -2826,6 +3094,7 @@ static void stamp_direct_present() {
     const auto aspect = submit_source_aspect(frame);
     g_present_frame = static_cast<std::uint32_t>(frame);
     g_present_pointer_source = native_pointer_source(g_source_aspect.generation, g_present_frame);
+    g_present_ee_time_ns = -1; // direct capture is not a scheduled motion source
     g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
     g_present_movie = at1_widescreen::session().take_movie_packet();
     g_next_scene_aspect = ::at1::camera::latch_aspect();
@@ -2835,7 +3104,7 @@ void post_present() {
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
     const auto movie = at1_widescreen::session().take_movie_packet();
-    const QueuedPicture picture{display_regs(), g_source_aspect.generation, ::at1::camera::latch_aspect()};
+    const QueuedPicture picture{display_regs(), g_source_aspect.generation, ::at1::camera::latch_aspect(), source_time_ns(ps2::now())};
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame, queue::vu_active());
         queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
@@ -2910,7 +3179,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
-        if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
+        // One native item can consume the entire host slice. Checking only
+        // every eighth message let six more expensive items cross a source
+        // or motion deadline before the host could present its ready image.
+        // Always make progress, then return between complete FIFO messages.
+        if (n > 1 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() >= budget_ms) return Rendered::busy;
 #ifdef PS2_GPU
         // Keep the future marker at the head, before GS seal can replace the
         // eligible predecessor. Return to the normal host pump, not an EE
@@ -2918,7 +3191,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0) &&
             source_turn.yield(h.arg0, g_options.pal ? 50 : 60, std::chrono::steady_clock::now()))
             return Rendered::busy;
-        if (gpu::pending_midpoint_turn()) return Rendered::busy;
+        if (h.type != queue::kPresent && gpu::pending_midpoint_turn()) return Rendered::busy;
 #endif
         bool presented = false;
         hitch::Clock::time_point step_start{};
@@ -3092,8 +3365,6 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
                 if (command.transfer) return false; // never send a Shadow to the main target
 #ifdef PS2_GPU
-                if (command.cutover==authored_scene::Cutover::battle_particle)
-                    return command.requires_receipt && draw_world_battle_particles(work.group,work.stamp);
                 return gpu_on() && gpu::draw_authored_scene(work.group);
 #else
                 (void)work;
@@ -3141,6 +3412,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             g_next_scene_aspect = picture.next_scene_aspect;
             g_present_frame = h.arg0;
             g_present_pointer_source = native_pointer_source(picture.timeline, h.arg0);
+            g_present_ee_time_ns = picture.ee_time_ns;
             const auto aspect = h.arg1 & 3u;
             g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
             g_present_movie = (h.arg1 & 4u) != 0;

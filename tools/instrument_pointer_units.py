@@ -72,6 +72,12 @@ FIELD_UNITS = {
 }
 
 
+FIELD_CAMERA_UNIT = 'unit_0026.cpp'
+FIELD_CAMERA_BEGIN, FIELD_CAMERA_END = 'L_00199650:\n', 'L_00199754:\n'
+FIELD_CAMERA_INCLUDE = '#include "at1_qmap_atlas.hpp"\n'
+FIELD_CAMERA_CALL = '    ps2::at1_qmap_atlas::prepare_field_world_camera(c);\n'
+
+
 def instrument_field(files, data):
     result, hooks = {}, {}
     for name, (digest, sites) in FIELD_UNITS.items():
@@ -88,6 +94,15 @@ def instrument_field(files, data):
             hook = f'    {DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {MUTABLE_RAM});\n'
             text = text.replace(label,label+hook,1)
             hooks[f'{pc:08X}']={'unit':name,'placement':'pre_direct_field_label','word':f'{word:08X}'}
+        if name == FIELD_CAMERA_UNIT:
+            if (text.count(FIELD_CAMERA_BEGIN) != 1 or text.count(FIELD_CAMERA_END) != 1 or
+                    text.count('case 175u: goto L_00199650;') != 1):
+                raise ValueError('ordinary field camera producer drift')
+            begin, end = text.index(FIELD_CAMERA_BEGIN)+len(FIELD_CAMERA_BEGIN), text.index(FIELD_CAMERA_END)
+            if end <= begin:
+                raise ValueError('ordinary field camera producer order drift')
+            text = FIELD_CAMERA_INCLUDE+text[:begin]+FIELD_CAMERA_CALL+text[end:]
+            hooks['00199650']={'unit':name,'placement':'native_field_world_camera_producer','end':'00199754'}
         result[name]=(DESKTOP_INCLUDE+text).encode()
     return result,hooks
 

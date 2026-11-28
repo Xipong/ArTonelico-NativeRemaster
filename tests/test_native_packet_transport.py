@@ -30,7 +30,8 @@ def production_transport_source():
         scope(gif,'void transfer_native('),scope(gif,'void transfer_native_queued('),scope(gif,'bool native_packet_render_ready(bool sprite) {'),
         scope(gif,'void render_native('),scope(gif,'void render_native_queued('),scope(gif,'void transfer_scene('),scope(gif,'void render_scene('),
         scope(gif,'static void atlas_account_held('),scope(gif,'void transfer_atlas('),
-        scope(gif,'void transfer_atlas_queued('),scope(gif,'void render_atlas('),scope(gif,'void render_atlas_queued('),
+        scope(gif,'void forward_atlas_from_vu('),scope(gif,'static void render_validated_atlas('),
+        scope(gif,'void render_atlas('),scope(gif,'void render_atlas_queued('),
         scope(gif,'static void release_before_transfer('),scope(gif,'static void transfer_impl('),
         scope(gif,'void transfer(int path,'),scope(gif,'void transfer_hse('),
         scope(gif,'void transfer_q38('),scope(gif,'static bool q38_trailer('),scope(gif,'static unsigned trailer_count('),scope(gif,'std::uint32_t stream_bytes('),
@@ -69,7 +70,7 @@ def test_native_packet_transport():
         tmp=Path(tmp);(tmp/'test.cpp').write_text(source)
         p=subprocess.run(['g++','-std=c++20','-DPS2_GPU','-O1','-g','-Wall','-Wextra','-Werror',
             '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-            '-I'+str(ROOT/'native'),'-I'+str(RT/'include'),'-I'+str(RT/'src'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],
+            '-I'+str(RT/'include'),'-I'+str(ROOT/'native'),'-I'+str(RT/'src'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],
             capture_output=True,text=True,timeout=90)
         assert p.returncode==0,p.stdout+p.stderr
         p=subprocess.run([str(tmp/'test')],capture_output=True,text=True,timeout=60,

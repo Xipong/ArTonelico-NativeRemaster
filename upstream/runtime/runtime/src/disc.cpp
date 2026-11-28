@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include <algorithm>
+#include <utility>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -28,6 +29,43 @@ std::map<std::uint32_t, Entry> g_file_extents;
 // In logical order, but each entry selects one validated, held named file.
 std::vector<Entry> g_movies;
 std::uint64_t g_mount = 0;
+
+// One bounded staging buffer per reader thread, reused by sector, named
+// file and movie packet reads. A sink can recurse: its outer host bytes must
+// remain intact until it returns, so a nested or large read owns a temporary.
+struct ReadScratch {
+    static constexpr std::size_t limit = 1u << 20;
+    std::unique_ptr<std::uint8_t[]> bytes;
+    std::size_t capacity = 0;
+    bool busy = false;
+};
+thread_local ReadScratch g_read_scratch;
+
+class StagedRead {
+public:
+    explicit StagedRead(std::size_t size) {
+        if (!size) return;
+        auto &scratch = g_read_scratch;
+        if (scratch.busy || size > ReadScratch::limit) {
+            independent_ = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+            return;
+        }
+        if (scratch.capacity < size) {
+            // Keep the allocation within the consumer's admitted byte count.
+            scratch.bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+            scratch.capacity = size;
+        }
+        borrowed_ = &scratch;
+        borrowed_->busy = true;
+    }
+    ~StagedRead() { if (borrowed_) borrowed_->busy = false; }
+    StagedRead(const StagedRead &) = delete;
+    StagedRead &operator=(const StagedRead &) = delete;
+    std::uint8_t *get() const { return borrowed_ ? borrowed_->bytes.get() : independent_.get(); }
+private:
+    ReadScratch *borrowed_ = nullptr;
+    std::unique_ptr<std::uint8_t[]> independent_;
+};
 
 std::string upper(std::string s) {
     for (char &c : s) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
@@ -153,6 +191,42 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
     if (got != size) throw std::runtime_error("[disc] short exact byte read");
 }
 
+NativeRead prepare_native_read(std::uint64_t offset, std::size_t size) {
+    if (!size || !g_native_layout || offset > g_size || size > g_size - offset) return {};
+    return {g_mount, [layout=g_native_layout, offset, size](void *out) {
+        if (layout->read(offset, out, size) != size)
+            throw std::runtime_error("[disc] short staged byte read");
+    }};
+}
+namespace {
+std::uint64_t movie_start(const Entry &file) { return std::uint64_t{file.sector} * kSector; }
+auto first_movie(std::uint64_t at) {
+    return std::upper_bound(g_movies.begin(), g_movies.end(), at,
+        [](std::uint64_t address, const Entry &file) { return address < movie_start(file) + file.size; });
+}
+}
+
+NativeRead prepare_native_ee_read(std::uint32_t sector, std::uint32_t count) {
+    const auto begin = std::uint64_t{sector} * kSector;
+    const auto size = std::uint64_t{count} * kSector;
+    const auto end = begin + size;
+    if (!size || !g_native_layout || end > g_size || size > std::numeric_limits<std::size_t>::max()) return {};
+    const auto movie = first_movie(begin);
+    if (movie == g_movies.end() || movie_start(*movie) >= end)
+        return prepare_native_read(begin, static_cast<std::size_t>(size));
+    const auto start = movie_start(*movie);
+    if (begin < start || end > start + movie->size) return {}; // mixed packet
+    if (movie->directory || !movie->component || movie->mount != g_mount) return {};
+    return {g_mount, [layout=g_native_layout, component=movie->component-1, offset=begin-start,
+                      size=static_cast<std::size_t>(size)](void *out) {
+        layout->read_component(component, offset, out, size);
+    }};
+}
+
+bool native_read_current(std::uint64_t mount) {
+    return g_native_layout && mount == g_mount;
+}
+
 std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) {
     if (!g_native_layout) return 0;
     if (!output) return g_native_layout->named_resource(name, limit, nullptr);
@@ -172,10 +246,11 @@ void read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &s
     if (offset > g_size || size > g_size - offset || (size && !sink))
         throw std::runtime_error("[disc] span read outside logical disc or missing sink");
     if (size) {
-        auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+        StagedRead bytes(size);
         {
             const at1_io_tail::ReadScope trace("disc-layout", offset, size);
-            g_native_layout->read(offset, bytes.get(), size);
+            if (g_native_layout->read(offset, bytes.get(), size) != size)
+                throw std::runtime_error("[disc] short staged byte read");
         }
         sink(0, bytes.get(), size);
     }
@@ -228,25 +303,23 @@ void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::s
 void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
     if (offset > file.size || size > file.size - offset || (size && !sink))
         throw std::runtime_error("[disc] span read outside named file or missing sink");
-    auto bytes = size ? std::make_unique_for_overwrite<std::uint8_t[]>(size) : nullptr;
+    StagedRead bytes(size);
     read_native_file(file, offset, bytes.get(), size);
     if (size) sink(0, bytes.get(), size);
 }
 
 bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
     if (!count || g_movies.empty()) return false;
-    const auto start = [](const Entry &file) { return std::uint64_t{file.sector} * kSector; };
     const auto begin = std::uint64_t{sector} * kSector;
     const auto size = std::uint64_t{count} * kSector;
     const auto end = begin + size;
-    auto movie = std::upper_bound(g_movies.begin(), g_movies.end(), begin,
-        [&](std::uint64_t at, const Entry &file) { return at < start(file) + file.size; });
-    if (movie == g_movies.end() || start(*movie) >= end) return false;
+    auto movie = first_movie(begin);
+    if (movie == g_movies.end() || movie_start(*movie) >= end) return false;
     if (end > g_size || size > std::numeric_limits<std::size_t>::max() || !sink)
         throw std::runtime_error("[disc] movie packet outside mounted disc or missing sink");
     const auto bytes = static_cast<std::size_t>(size);
     const at1_io_tail::ReadScope trace("movie-packet", begin, bytes);
-    const auto first = start(*movie);
+    const auto first = movie_start(*movie);
     if (begin >= first && end <= first + movie->size) {
         read_native_file(*movie, begin - first, bytes, sink);
         return true;
@@ -254,10 +327,10 @@ bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink
 
     // Even a packet straddling an EOF, gap or another title publishes exactly
     // once. Only non-movie bytes use the logical layout; never zero-pad EOF.
-    auto staged = std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
+    StagedRead staged(bytes);
     auto at = begin;
-    for (; movie != g_movies.end() && start(*movie) < end; ++movie) {
-        const auto file_begin = start(*movie);
+    for (; movie != g_movies.end() && movie_start(*movie) < end; ++movie) {
+        const auto file_begin = movie_start(*movie);
         if (at < file_begin) {
             read_exact_bytes(at, staged.get() + (at - begin), static_cast<std::size_t>(file_begin - at));
             at = file_begin;

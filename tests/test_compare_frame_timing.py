@@ -16,6 +16,48 @@ spec.loader.exec_module(timing)
 
 
 class CompareFrameTiming(unittest.TestCase):
+    def test_motion_comparison_joins_real_present_records_not_submissions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            before, after, output = (directory / n for n in ('before.zip', 'after.zip', 'out.json'))
+            frames = ' '.join(timing.COLUMNS) + '\n' + ''.join(
+                f'{i} 16 3 1 1 100 0 20\n' for i in range(10, 13))
+            source = ('[native-source-ack-route] begin\n' + ''.join(
+                f'[native-source-ack] frame={i} nanoseconds={ns}\n'
+                for i, ns in [(10, 1_000_000), (11, 17_000_000), (12, 33_000_000)]) +
+                '[native-source-ack-route] end records=3\n')
+
+            def write(path, records, total):
+                with ZipFile(path, 'w') as z:
+                    z.writestr('frame-timing.txt', frames)
+                    z.writestr('native.log', source + records +
+                        f'[motion-output] source=3 admitted=3 refused=0 interior={total} acquire_fallback=0\n' +
+                        '[motion-output] certified=3 paired=2 draw_submitted=7 blit_submitted=5\n')
+
+            def compare():
+                result = subprocess.run([sys.executable, str(TOOL), '--before', str(before),
+                    '--after', str(after), '--output', str(output), '--range', '10:12',
+                    '--source-acks', '--motion-presents'], text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(output.read_text())['ranges']['10:12']['motion_presents']
+
+            first = '[motion-output] hz=240 before=10 after=11 slot=1 deadline_ns=5000000 shown_ns=5000000\n'
+            second = '[motion-output] hz=240 before=11 after=12 slot=1 deadline_ns=21000000 shown_ns=21000000\n'
+            write(before, '', 0)
+            write(after, second + first, 2)  # log delivery order is not clock order
+            b, c = (compare()[name] for name in ('before', 'after'))
+            self.assertEqual((b['source_hz'], b['distinct_hz'], c['distinct_hz']), (62.5, 62.5, 125.0))
+            self.assertEqual((c['motion_presents'], c['p95_ms'], c['one_percent_low_hz']), (2, 12., 1000./12.))
+            self.assertEqual(c['status'], 'complete')
+
+            write(after, first, 2)  # first-eight logging or an incomplete capture
+            c = compare()['after']
+            self.assertEqual((c['status'], c['motion_presents'], c['distinct_hz']), ('incomplete', 1, None))
+            write(after, first + first, 2)  # duplicate optical pose is not a new timestamp
+            self.assertEqual(compare()['after']['status'], 'invalid')
+            write(after, first.replace('shown_ns=5000000', 'shown_ns=18000000'), 1)
+            self.assertEqual(compare()['after']['status'], 'invalid')
+
     def test_novel_presents_count_drop_gap_and_exclude_repeats(self):
         with tempfile.TemporaryDirectory(prefix='frame-source-acks-') as folder:
             source = Path(folder) / 'probe.zip'
@@ -267,6 +309,44 @@ class StrictSourceAckRoute(unittest.TestCase):
         data = json.loads(self.output.read_text())
         self.assertEqual(data['ranges']['8:13']['after']['last_frame'], 13)
         self.assertEqual(data['source_ack_route']['after']['last_observed'], 13)
+
+    def test_route_phases_use_exact_overlap_not_context_frame_or_summed_drain(self):
+        events = [(frame, time + (19_000_000 if frame>=11 else 0))
+                  for frame,time in self.nominal]
+        start = dict(events)[10]
+        def phase(name, lo, hi, context=300):
+            return (f'[route-step] phase={name} route=worker frame={context} commands=3 queued=1 '
+                    f'begin={start+lo*1_000_000} end={start+hi*1_000_000}\n')
+        # Drain clips to the gap start, finish nests inside drain, Present
+        # extends it; a step ending exactly at the gap start doesn't overlap.
+        log = phase('present',20,46) + phase('finish',4,12) + phase('drain',-4,23)
+        log += phase('past',-5,0) + '[route-steps] records=4 dropped=0\n'
+        self.write(self.after,events,extra_log=log)
+        result = self.run_tool(self.args + self.strict + ['--route-phases'])
+        self.assertEqual(result.returncode,1,result.stderr)  # still judged by the ACK budget
+        route = json.loads(self.output.read_text())['source_ack_route']
+        self.assertEqual(route['before']['phase_journal']['status'],'absent')
+        self.assertNotIn('recorded_phase_coverage_ns',route['before']['worst_intervals'][0])
+        self.assertEqual(route['after']['phase_journal']['status'],'complete')
+        gap = route['after']['worst_intervals'][0]
+        self.assertEqual((gap['previous'],gap['next'],gap['recorded_phase_coverage_ns']),(10,11,35_000_000))
+        self.assertEqual(gap['phase_overlap_count'],3)
+        self.assertEqual([(p['phase'],p['overlap_ns']) for p in gap['largest_phase_overlaps']],
+                         [('drain',23_000_000),('present',15_000_000),('finish',8_000_000)])
+        self.assertTrue(all(p['context_frame']==300 for p in gap['largest_phase_overlaps']))
+
+    def test_route_phase_incomplete_journal_is_not_complete_evidence(self):
+        for trailer, status in [('', 'partial'),
+                                ('[route-steps] records=1 dropped=4\n','truncated'),
+                                ('[route-steps] records=2 dropped=0\n','invalid')]:
+            with self.subTest(status=status):
+                self.write(self.after,self.nominal,extra_log=
+                    '[route-step] phase=finish route=worker frame=11 commands=3 queued=1 begin=17 end=20\n'
+                    +trailer)
+                result=self.run_tool(self.args+self.strict+['--route-phases'])
+                self.assertEqual(result.returncode,0,result.stderr)
+                report=json.loads(self.output.read_text())['source_ack_route']['after']
+                self.assertEqual(report['phase_journal']['status'],status)
 
     def test_requires_one_explicit_supported_route(self):
         self.write(self.after, self.nominal)

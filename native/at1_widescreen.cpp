@@ -21,11 +21,26 @@
 
 namespace ps2::at1_widescreen {
 namespace {
-bool match_model_source(unsigned address, unsigned size, unsigned expected) noexcept {
+unsigned model_source_hash(std::span<const std::uint8_t> bytes) noexcept {
     unsigned hash=2166136261u;
-    for(unsigned i=0;i<size;++i) hash=(hash^PS2_RAM[address+i])*16777619u;
-    return hash==expected;
+    for (const auto byte:bytes) hash=(hash^byte)*16777619u;
+    return hash;
 }
+bool match_model_source(unsigned address, unsigned size, unsigned expected) noexcept {
+    return model_source_hash({PS2_RAM+address,size})==expected;
+}
+struct ActorSpan { unsigned address,size,hash; };
+constexpr ActorSpan actor_projector_spans[]{
+    {0x127a88,0x34,0x129902c6}, {0x127abc,0xd1c,0x24e95b9d},
+    {0x128f2c,0x110,0x45e4394c}, {0x1af380,0x6c,0x63fc564b},
+    {0x1b5034,0x28c,0x24710ec4},
+};
+constexpr auto actor_projector_bytes=[] {
+    std::size_t count=0;
+    for (const auto &span:actor_projector_spans) count+=span.size;
+    return count;
+}();
+
 using ::at1::identity::Hash;
 using ::at1::identity::sha256;
 Hash expected_hash() {
@@ -83,6 +98,23 @@ bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error
     }
     if (!original_witnesses(elf,witnesses)) {
         error = "widescreen original ELF/RAM witness mismatch; bind before guest execution"; return false;
+    }
+    static_assert(actor_projector_bytes==std::tuple_size_v<decltype(actor_code_)>);
+    actor_code_valid_=true;
+    std::size_t actor_offset=0;
+    for (const auto &span:actor_projector_spans) {
+        const auto offset=span.address-0xff000u; // authenticated file-backed PT_LOAD
+        if (offset>=elf.size() || span.size>elf.size()-offset) {
+            actor_code_valid_=false;
+            break;
+        }
+        const auto code=elf.subspan(offset,span.size);
+        if (model_source_hash(code)!=span.hash) {
+            actor_code_valid_=false;
+            break;
+        }
+        std::memcpy(actor_code_.data()+actor_offset,code.data(),code.size());
+        actor_offset+=code.size();
     }
     encounter_native_bound_=original_witnesses(elf,encounter_witnesses);
     enabled_ = true;
@@ -151,7 +183,7 @@ bool scene_projection_ok(const Vu0Regs &vu0, const Reg128 &p, bool output) noexc
 // are deliberately not admission tiers. The retained writer alone owns
 // reservation, material resolution and SDK bank rotation.
 bool scene_writer_context(const Cpu &c, std::uint64_t owner, unsigned slot,
-                          unsigned context) noexcept {
+                          unsigned context, bool clipped_floor = false) noexcept {
     constexpr unsigned display = 0xade9c0, bank_table = 0xa76bd8;
     if (owner != display || c.r[28].d[0] != bank_table + 32408u ||
         ld32(bank_table) != kScratchpadBase || ld32(bank_table+4) != kScratchpadBase+8192u ||
@@ -168,13 +200,24 @@ bool scene_writer_context(const Cpu &c, std::uint64_t owner, unsigned slot,
     if (used > prior || prior >= 512u) return false; // malformed writer state
     const unsigned page = ld32(texture);
     const unsigned slots = (ld16(texture+26) + 31u) >> 5;
-    return ld16(texture+16) && slots <= 512u &&
+    const auto palette_count=ld16(texture+16);
+    // 157AFC/157B74 use a zero palette count to skip CLUT preparation.
+    // A bound direct-color floor still executes the ordinary TEX0 and fan
+    // writer, so its visibility must not fall back to the classic planes.
+    if (!palette_count) {
+        if (!clipped_floor || (page&0x80000000u)) return false;
+        const auto tex0=ld64(texture+32);
+        const auto psm=unsigned(tex0>>20)&63u;
+        const bool direct_color=psm==0 || psm==1 || psm==2 || psm==10;
+        if (!direct_color || !((tex0>>14)&63u)) return false;
+    }
+    return slots <= 512u &&
            ((page & 0x80000000u) || ((page & 0xffffu) >> 5) + slots <= 512u);
 }
 
 bool scene_writer_context(const Cpu &c) noexcept {
     const auto poly = c.r[22].w[0];
-    return scene_writer_context(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338));
+    return scene_writer_context(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338), true);
 }
 } // namespace
 
@@ -462,19 +505,16 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         for (unsigned lane = 0; lane != 4; ++lane)
             if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
                 return source_visible;
-    // Full source bodies, not a guessed global VU clip override. Build-time
-    // SHA-256 binds the same original spans; this bounded live check refuses
-    // drift after cold boot. No guest memory is modified by this predicate.
-    constexpr unsigned spans[][3] = {
-        {0x127a88, 0x34, 0x129902c6}, {0x127abc, 0xd1c, 0x24e95b9d},
-        {0x128f2c, 0x110, 0x45e4394c}, {0x1af380, 0x6c, 0x63fc564b},
-        {0x1b5034, 0x28c, 0x24710ec4},
-    };
-    for (const auto &span : spans) {
-        unsigned hash = 2166136261u;
-        for (unsigned i = 0; i < span[1]; ++i)
-            hash = (hash ^ PS2_RAM[span[0] + i]) * 16777619u;
-        if (hash != span[2]) return source_visible;
+    // Keep checking each complete original code span, but compare against the
+    // authenticated cold-boot bytes instead of serial FNV on every actor.
+    // A disagreement still refuses ownership before touching guest state.
+    std::size_t actor_offset=0;
+    for (const auto &span:actor_projector_spans) {
+        if (actor_code_valid_) {
+            if (std::memcmp(PS2_RAM+span.address,actor_code_.data()+actor_offset,span.size))
+                return source_visible;
+        } else if (!match_model_source(span.address,span.size,span.hash)) return source_visible;
+        actor_offset+=span.size;
     }
     std::int32_t xmin=65535,xmax=0;
     for (unsigned i = 0; i < count; ++i) {

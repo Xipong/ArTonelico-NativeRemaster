@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -22,8 +23,9 @@ namespace iop = ps2::iop;
 namespace k = iop::kernel;
 unsigned checks = 0, completions = 0, watches = 0;
 std::uint64_t stores = 0;
-bool measuring = false, ee = false;
-std::size_t largest = 0, allocations = 0;
+bool ee = false;
+std::atomic<bool> measuring{false};
+std::atomic<std::size_t> largest{0};
 std::map<std::pair<std::string, std::uint32_t>, iop::HleFunction> hles;
 std::map<std::uint32_t, k::JobHandler> jobs;
 std::map<std::uint32_t, ps2::sif::HleServer> servers;
@@ -41,7 +43,10 @@ iop::Cpu call(const char *lib, std::uint32_t index, std::array<std::uint32_t, 4>
 }
 }
 void *operator new(std::size_t size) {
-    if (fixture::measuring) { ++fixture::allocations; fixture::largest = std::max(fixture::largest, size); }
+    if (fixture::measuring.load(std::memory_order_relaxed)) {
+        auto previous = fixture::largest.load(std::memory_order_relaxed);
+        while (previous < size && !fixture::largest.compare_exchange_weak(previous, size, std::memory_order_relaxed)) {}
+    }
     if (auto *p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
 }
@@ -109,16 +114,21 @@ void prepare(const std::string &consumer, const std::vector<std::uint8_t> &sourc
     scheduled.clear();
     if (consumer == "ioman") {
         descriptor = iop::io::open("cdrom0:RPK.BIN", 1); check(descriptor >= 3, "open actual indexed file");
-    } else if (consumer == "stream") {
+    }
+    before.resize(memory_size()); expected.resize(memory_size());
+    // Include worker allocations, which can happen before the scheduled job.
+    measuring = true;
+    if (consumer == "stream") {
         check(call("cdvdman", 59, {31, 0, 0, 0}).r[2] == 1, "stream starts at original sector");
     } else if (consumer == "cdvd") {
         check(call("cdvdman", 6, {31, requested / ps2::disc::kSector, destination, 0}).r[2] == 1, "original CDVD admission");
-    } else {
+    } else if (consumer != "ioman") {
         const std::uint32_t args[4] = {31, requested / ps2::disc::kSector, destination, 0};
         std::memcpy(ps2::g_ram + 0x100, args, sizeof args);
         check(!servers.at(0x80000595u)(ee ? 0x01 : 0x0d, 0x100, sizeof args, 0x200, 4), "RPC remains pending");
     }
-    before.assign(memory(), memory() + memory_size()); expected = before;
+    std::copy_n(memory(), memory_size(), before.begin());
+    std::copy(before.begin(), before.end(), expected.begin());
     const auto amount = ee ? std::min<std::size_t>(requested, ps2::kRamSize - destination) : requested;
     for (std::size_t i = 0; i < amount; ++i)
         expected[(destination + i) % memory_size()] = source[31 * ps2::disc::kSector + i];
@@ -141,11 +151,17 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     std::vector<std::uint8_t> source(static_cast<std::size_t>(f.tellg())); f.seekg(0);
     f.read(reinterpret_cast<char *>(source.data()), source.size()); check(bool(f), "read logical byte oracle");
     check(ps2::disc::open(image.string()), "mount installed components");
-    const bool failing = mode == "truncated" || mode == "unmounted";
-    prepare(consumer, source, mode == "clipped", mode == "watched");
-    if (mode == "truncated") disc_fixture::truncate_payload(image, 0);
+    const bool clipped = mode == "clipped" || mode == "clipped-truncated";
+    const bool truncated = mode == "truncated" || mode == "clipped-truncated";
+    const bool failing = truncated || mode == "unmounted";
+    // Truncate a held file before submitting, not in a race with read-ahead.
+    // The clipped EE write needs only 17 bytes but must read the full sector.
+    if (mode == "clipped-truncated")
+        std::filesystem::resize_file(image.parent_path() / "assets/RPK.BIN", 133);
+    else if (truncated) disc_fixture::truncate_payload(image, 0);
+    prepare(consumer, source, clipped, mode == "watched");
     if (mode == "unmounted") ps2::disc::close();
-    bool threw = false; measuring = true;
+    bool threw = false;
     try { execute(consumer); } catch (const std::runtime_error &) { threw = true; }
     measuring = false;
     if (failing) {
@@ -166,8 +182,7 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     if (mode == "native") check(largest == requested, "component transfer stages one exact request");
     if (mode == "watched") check(stores == requested && largest >= requested, "watched IOP spans retain original staging/byte dispatch");
     std::cout << "{\"case\":\"" << consumer << '-' << mode << "\",\"checks\":" << checks
-              << ",\"requested_bytes\":" << requested << ",\"largest_allocation\":" << largest
-              << ",\"allocations\":" << allocations << "}\n";
+              << ",\"requested_bytes\":" << requested << ",\"largest_allocation\":" << largest.load() << "}\n";
 }
 }
 int main(int argc, char **argv) {
