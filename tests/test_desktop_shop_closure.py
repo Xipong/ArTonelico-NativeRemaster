@@ -20,6 +20,8 @@ SHOP = ('native/at1_shop_pointer.hpp', 'native/at1_shop_pointer.cpp')
 
 def stage(tmp_path):
     sources = {}
+    (tmp_path / 'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(p)
+        for p, path in build.DESKTOP_NATIVE_SOURCES.items() if p == path))
     for public, staged in build.DESKTOP_NATIVE_SOURCES.items():
         target = tmp_path / staged
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -35,17 +37,17 @@ def test_no_recipe_real_desktop_shop_dependency(tmp_path):
     assert len(profiles.DESKTOP_SOURCES) == len(set(profiles.DESKTOP_SOURCES))
     # No Recipe transform or receipt participates in this validation.
     for mode in ('pointer', 'menu_keyboard'):
-        bound = build.validate_pointer_sources(tmp_path, receipt, mode=mode)
+        bound = build.validate_pointer_sources(tmp_path, receipt, mode=mode, project=tmp_path)
         for public in SHOP:
             assert build.DESKTOP_NATIVE_SOURCES[public] in bound
             target = tmp_path / build.DESKTOP_NATIVE_SOURCES[public]
             original = target.read_bytes()
             target.unlink()
-            with pytest.raises(ValueError, match='pointer staged adapter source binding drift'):
-                build.validate_pointer_sources(tmp_path, receipt, mode=mode)
+            with pytest.raises(ValueError, match='source (binding drift|missing)'):
+                build.validate_pointer_sources(tmp_path, receipt, mode=mode, project=tmp_path)
             target.write_bytes(original + b'\n// staged drift\n')
-            with pytest.raises(ValueError, match='pointer staged adapter source binding drift'):
-                build.validate_pointer_sources(tmp_path, receipt, mode=mode)
+            with pytest.raises(ValueError, match='source (binding drift|missing)'):
+                build.validate_pointer_sources(tmp_path, receipt, mode=mode, project=tmp_path)
             target.write_bytes(original)
 
 
@@ -63,8 +65,8 @@ int main() {
 ''')
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O0',
                '-I' + str(tmp_path / 'runtime/include'), str(probe),
-               str(tmp_path / 'runtime/src/at1_shop_pointer.cpp'),
-               str(tmp_path / 'runtime/src/at1_pointer.cpp'), '-o', str(tmp_path / 'shop-link')]
+               str(tmp_path / 'native/at1_shop_pointer.cpp'),
+               str(tmp_path / 'native/at1_pointer.cpp'), '-o', str(tmp_path / 'shop-link')]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     subprocess.run([str(tmp_path / 'shop-link')], check=True, timeout=10)

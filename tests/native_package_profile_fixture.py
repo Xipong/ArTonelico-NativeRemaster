@@ -41,13 +41,15 @@ def install(test, port, project, put, json_put):
     runtime = project / 'upstream/runtime'
     mappings = {**build.native_profile_sources(), **build.POINTER_NATIVE_SOURCES,
                 **build.DESKTOP_NATIVE_SOURCES, **build.RECIPE_DESKTOP_NATIVE_SOURCES}
-    direct = build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES
+    direct = (*build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES,
+              *(p for p, path in mappings.items() if p == path))
     for public in direct:
         put(test.project, public, (project / public).read_bytes())
     for public, staged in mappings.items():
         data = (project / public).read_bytes()
         put(test.project, public, data)
-        put(test.runtime, staged, data)
+        if public != staged:
+            put(test.runtime, staged, data)
     # These are public source dependencies, never an imported game or binary.
     for source in (project / 'tools').glob('*.py'):
         put(test.project, 'tools/' + source.name, source.read_bytes())
@@ -84,7 +86,7 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/kernel.cpp', '// invented setter boundary; not executed\n')
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
-        '\n'.join(sorted({n for n in (*mappings.values(), *build.ADX_SOURCES,
+        '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES,
                                       *(build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct)) if n.endswith('.cpp')})) + '\n')
     shader = (project / port.HD_SAMPLING_SOURCE).read_bytes()
     put(test.project, port.HD_SAMPLING_SOURCE, shader)

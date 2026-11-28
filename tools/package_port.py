@@ -723,16 +723,20 @@ def validate_native_sources(args, runtime: dict) -> dict:
         return contained(args.runtime_source, name).read_bytes()
     refuse_retired_pak_sources(bound, read_runtime)
     result = {}
-    for public, staged in package_native_sources().items():
+    cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
+    mappings = package_native_sources()
+    direct = (*_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, *(p for p, path in mappings.items() if p == path))
+    for public, staged in mappings.items():
+        if public == staged:
+            continue
         canonical = digest(contained(args.project, public))
         if digest(contained(args.runtime_source, staged)) != canonical:
             fail('canonical native/runtime source mismatch: ' + staged)
         if bound.get(staged) != canonical:
             fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
-    cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
-    for public in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES:
-        if runtime_native_path(Path(public).name) in bound:
+    for public in direct:
+        if _NATIVE_SOURCES.native_mirrors(Path(public).name)[public] in bound:
             fail('retired native runtime mirror in source binding: ' + public)
         result[public] = digest(_NATIVE_SOURCES.direct_native_source(args.project, args.runtime_source, cmake, public))
     builder = build_helper()
@@ -1688,10 +1692,12 @@ def verify_native_profile(archive, manifest, names, required):
     canonical = provenance.get('canonical_native_sources', {})
     bound = verified_source_files(provenance['runtime_source'])
     mappings = package_native_sources()
-    direct = _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES
+    direct = (*_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, *(p for p, path in mappings.items() if p == path))
     if not isinstance(canonical, dict) or set(canonical) != {*mappings, *direct, HD_SAMPLING_SOURCE}:
         fail('archive complete native source inventory mismatch')
     for public, staged in mappings.items():
+        if public == staged:
+            continue
         value = canonical[public]
         if not isinstance(value, str) or not SHA.fullmatch(value) or bound.get(staged) != value:
             fail('archive canonical native source binding mismatch: ' + public)
@@ -1701,7 +1707,7 @@ def verify_native_profile(archive, manifest, names, required):
                 if member in names and manifest['files'][member]['sha256'] != value:
                     fail('archive canonical native source binding mismatch: ' + member)
     for public in direct:
-        staged = runtime_native_path(Path(public).name)
+        staged = _NATIVE_SOURCES.native_mirrors(Path(public).name)[public]
         if (not isinstance(canonical[public], str) or not SHA.fullmatch(canonical[public])
                 or staged in bound or 'upstream/runtime/' + staged in names):
             fail('archive direct native source binding mismatch: ' + public)
@@ -2247,9 +2253,10 @@ def verify_archive(path: Path) -> dict:
                         or hook in provenance or any(
                         'native/' + n in canonical or runtime_native_path(n) in bound for n in group)):
                     for name in group:
-                        expected = canonical.get('native/' + name)
+                        public, path = 'native/' + name, runtime_native_path(name)
+                        expected = canonical.get(public)
                         if (not isinstance(expected, str) or not SHA.fullmatch(expected)
-                                or expected != bound.get(runtime_native_path(name))):
+                                or (path != public and expected != bound.get(path))):
                             fail('archive ' + label + ' canonical/runtime source binding mismatch: ' + name)
                     if hook == 'component_game_data' and any(not isinstance(bound.get(name), str)
                             or not SHA.fullmatch(bound[name]) for name in COMPONENT_CONSUMERS):

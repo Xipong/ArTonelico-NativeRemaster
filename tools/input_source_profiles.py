@@ -46,5 +46,6 @@ def staged_sources(profile: str) -> dict[str, str]:
         sources = DESKTOP_STAGED_ORDER
     elif profile == 'recipe_desktop':
         sources = DESKTOP_STAGED_ORDER + RECIPE_DESKTOP_SOURCES[len(DESKTOP_SOURCES):]
-    return {name: 'runtime/'+('include/' if name.endswith('.hpp') else 'src/')+name.removeprefix('native/')
+    # CMake compiles input TUs from the project; only headers still have runtime copies.
+    return {name: name if name.endswith('.cpp') else 'runtime/include/'+name.removeprefix('native/')
             for name in sources}

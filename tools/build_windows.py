@@ -265,8 +265,10 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                      for name in SYSTEM_NATIVE_SOURCES.values() if Path(name).name not in HOST_SUPPORT_HEADERS))
     hd = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
-    battle = battle_pointer_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                         for name in BATTLE_NATIVE_SOURCES.values())
+    battle = battle_pointer_hooks or any(
+        _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source if public == path
+        else (runtime / path).exists() or (runtime / path).is_symlink()
+        for public, path in BATTLE_NATIVE_SOURCES.items())
     game_data = (complete or component_cmake or (runtime / 'host/game_data_boot.hpp').is_file()
                  or any((runtime / name).exists() or (runtime / name).is_symlink()
                         for name in GAME_DATA_NATIVE_SOURCES.values()))
@@ -294,6 +296,9 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     if 'native/at1_ui_layout_data.hpp' in sources:
         ui_layout_tools().check_generated(project, runtime)
     for public, staged in sources.items():
+        if public == staged:
+            result[public] = digest(_NATIVE_SOURCES.direct_native_source(project, runtime, cmake_source, public))
+            continue
         canonical, path = project / public, runtime / staged
         for candidate in (canonical, path):
             if not candidate.is_file() or any(p.is_symlink() for p in (candidate, *candidate.parents)):
@@ -334,8 +339,10 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     return result
 
 
-def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'pointer') -> dict:
-    """Do not bind current project helpers while compiling stale staged copies."""
+def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'pointer',
+                             project: Path | None = None) -> dict:
+    """Authenticate the actual direct C++ and runtime header inputs."""
+    project = project or Path(__file__).resolve().parents[1]
     sources = transformed.get('adapter_sources', {})
     if mode not in ('pointer', 'recipe_pointer', 'menu_keyboard'):
         raise ValueError('unknown pointer adapter profile: ' + mode)
@@ -347,8 +354,10 @@ def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'p
         expected = DESKTOP_NATIVE_SOURCES if transformed.get('desktop_modal') else POINTER_NATIVE_SOURCES
     if set(sources) != set(expected):
         raise ValueError('pointer adapter source binding set drift')
+    cmake = (runtime / 'CMakeLists.txt').read_text() if (runtime / 'CMakeLists.txt').is_file() else ''
     for public, staged in expected.items():
-        path = runtime / staged
+        path = (_NATIVE_SOURCES.direct_native_source(project, runtime, cmake, public)
+                if public == staged else runtime / staged)
         if not path.is_file() or path.is_symlink() or digest(path) != sources[public]:
             raise ValueError('pointer staged adapter source binding drift: ' + staged)
     return {staged: sources[public] for public, staged in expected.items()}

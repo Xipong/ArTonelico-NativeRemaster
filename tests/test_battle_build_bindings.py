@@ -21,6 +21,9 @@ builder, exporter = (load(n) for n in ('build_windows', 'package_port'))
 def test_optional_battle_build_pair_and_partial_or_changed_source(tmp_path):
     assert builder.validate_native_sources(tmp_path) == {}
     for public, staged in builder.BATTLE_NATIVE_SOURCES.items():
+        if public == staged:
+            (tmp_path/'CMakeLists.txt').write_text(builder._NATIVE_SOURCES.direct_cmake_source(public))
+            continue
         path = tmp_path / staged
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes((ROOT / public).read_bytes())

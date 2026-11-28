@@ -87,18 +87,18 @@ else()
         runtime/src/at1_native_music.cpp
         runtime/src/iop/native_lossless_music.cpp
         runtime/src/iop/native_lossless_game.cpp
-        runtime/src/at1_pointer.cpp
-        runtime/src/at1_pointer_runtime.cpp
-        runtime/src/at1_crafting_pointer.cpp
-        runtime/src/at1_dialogue_pointer.cpp
-        runtime/src/at1_desktop_pointer.cpp
-        runtime/src/at1_items_categories.cpp
-        runtime/src/at1_items_target.cpp
-        runtime/src/at1_shop_pointer.cpp
-        runtime/src/at1_items_confirmation.cpp
-    runtime/src/at1_items_pointer.cpp
-    runtime/src/at1_recipe_pointer.cpp
-        runtime/src/at1_battle_pointer.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_items_confirmation.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_items_pointer.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"
         runtime/src/at1_game_data_layout.cpp
         runtime/src/hw.cpp
         runtime/src/cop.cpp

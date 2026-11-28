@@ -528,6 +528,8 @@ def stage_complete_native_runtime(runtime):
     mappings = {**module.native_profile_sources(), **module.DESKTOP_NATIVE_SOURCES,
                 **module.RECIPE_DESKTOP_NATIVE_SOURCES}
     for public, staged in mappings.items():
+        if public == staged:
+            continue
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((ROOT / public).read_bytes())
@@ -560,7 +562,7 @@ def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
     assert str(exc.value).endswith(staged)
 
 
-@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_widescreen.cpp'])
+@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_widescreen.cpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp'])
 def test_windows_profile_refuses_retired_source_mirror(fixture_repo, name):
     stage_complete_native_runtime(fixture_repo)
     profile = dict(ui_text_hooks=True, name_text_hooks=True,
@@ -1420,6 +1422,10 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
         extras['upstream/runtime/runtime/include/at1_encounter_gauge.hpp'] = 'runtime/include/at1_encounter_gauge.hpp'
     for public, staged in {**(module.DESKTOP_NATIVE_SOURCES if desktop else module.POINTER_NATIVE_SOURCES), **extras,
                            'native/at1_text_overlay.hpp': 'runtime/include/at1_text_overlay.hpp'}.items():
+        if public == staged:
+            cmake = cache['runtime'] / 'CMakeLists.txt'
+            cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' + module._NATIVE_SOURCES.direct_cmake_source(public) + '\n')
+            continue
         path = cache['runtime'] / staged
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, path)

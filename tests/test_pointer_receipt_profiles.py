@@ -29,8 +29,11 @@ def produced_recipe(tmp_path,monkeypatch,desktop=True):
     monkeypatch.setattr(recipe,'elf_binding',lambda _: {'fixture':'no ELF read'})
     result=recipe.instrument(tmp_path/'source',tmp_path/'output',tmp_path/'no-elf',desktop_modal=desktop)
     runtime=tmp_path/'runtime'
+    runtime.mkdir()
+    (runtime/'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(n) for n in names if n.endswith('.cpp')))
     for name in names:
-        p=Path(name);staged=runtime/'runtime'/('src' if p.suffix=='.cpp' else 'include')/p.name
+        if name.endswith('.cpp'):continue
+        staged=runtime/'runtime/include'/Path(name).name
         staged.parent.mkdir(parents=True,exist_ok=True);staged.write_bytes((project/name).read_bytes())
     return runtime,result
 
@@ -38,8 +41,8 @@ def produced_recipe(tmp_path,monkeypatch,desktop=True):
 def test_recipe_actual_receipt_staged_roundtrip(tmp_path,monkeypatch):
     runtime,receipt=produced_recipe(tmp_path,monkeypatch)
     # Red on the previous implementation: set drift before staged bytes are read.
-    result=build.validate_pointer_sources(runtime,receipt,mode='recipe_pointer')
-    assert result['runtime/src/at1_shop_pointer.cpp']==receipt['adapter_sources']['native/at1_shop_pointer.cpp']
+    result=build.validate_pointer_sources(runtime,receipt,mode='recipe_pointer',project=tmp_path/'project')
+    assert result['native/at1_shop_pointer.cpp']==receipt['adapter_sources']['native/at1_shop_pointer.cpp']
     assert set(result)==set(build.RECIPE_DESKTOP_NATIVE_SOURCES.values())
     assert set(receipt['adapter_sources'])==set(pointer.DESKTOP_SOURCES)|{'native/at1_shop_pointer.hpp','native/at1_shop_pointer.cpp'}
 
@@ -50,20 +53,21 @@ def test_other_profile_inventories_unchanged(tmp_path,mode,desktop):
     assert set(build.POINTER_NATIVE_SOURCES)==set(pointer.EVD_SOURCES)
     assert set(build.DESKTOP_NATIVE_SOURCES)==set(pointer.DESKTOP_SOURCES)
     sources={}
+    (tmp_path/'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(p) for p,path in expected.items() if p==path))
     for public,staged in expected.items():
         p=tmp_path/staged;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(public)
         sources[public]=build.digest(p)
     receipt={'desktop_modal':desktop,'adapter_sources':sources}
-    assert build.validate_pointer_sources(tmp_path,receipt,mode=mode)=={s:sources[p] for p,s in expected.items()}
-    if mode=='pointer':assert build.validate_pointer_sources(tmp_path,receipt)==build.validate_pointer_sources(tmp_path,receipt,mode=mode)
+    assert build.validate_pointer_sources(tmp_path,receipt,mode=mode,project=tmp_path)=={s:sources[p] for p,s in expected.items()}
+    if mode=='pointer':assert build.validate_pointer_sources(tmp_path,receipt,project=tmp_path)==build.validate_pointer_sources(tmp_path,receipt,mode=mode,project=tmp_path)
     sources['native/unexpected_adapter.hpp' if desktop else 'native/at1_shop_pointer.hpp']='not allowed'
-    with pytest.raises(ValueError,match='binding set drift'):build.validate_pointer_sources(tmp_path,receipt,mode=mode)
+    with pytest.raises(ValueError,match='binding set drift'):build.validate_pointer_sources(tmp_path,receipt,mode=mode,project=tmp_path)
 
 
 @pytest.mark.parametrize('fault',['missing','hash','symlink','format','inert','mode'])
 def test_recipe_validation_remains_closed(tmp_path,monkeypatch,fault):
     runtime,receipt=produced_recipe(tmp_path,monkeypatch)
-    mode='recipe_pointer';p=runtime/'runtime/src/at1_shop_pointer.cpp'
+    mode='recipe_pointer';p=tmp_path/'project/native/at1_shop_pointer.cpp'
     if fault=='missing':del receipt['adapter_sources']['native/at1_shop_pointer.cpp']
     elif fault=='hash':p.write_text('changed bytes')
     elif fault=='symlink':
@@ -71,7 +75,7 @@ def test_recipe_validation_remains_closed(tmp_path,monkeypatch,fault):
     elif fault=='format':receipt['format']='at1-pointer-unit-output-v1'
     elif fault=='inert':receipt['desktop_modal']=False
     elif fault=='mode':mode='unknown'
-    with pytest.raises(ValueError):build.validate_pointer_sources(runtime,receipt,mode=mode)
+    with pytest.raises(ValueError):build.validate_pointer_sources(runtime,receipt,mode=mode,project=tmp_path/'project')
 
 
 def test_builder_passes_explicit_mode():

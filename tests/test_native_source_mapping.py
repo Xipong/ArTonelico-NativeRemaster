@@ -36,7 +36,9 @@ class NativeSourceMapping(unittest.TestCase):
         self.assertEqual(pairs['native/at1_hd_replacement_stream.hpp'], 'runtime/src/gs/gpu/replacement_stream.hpp')
         self.assertEqual(pairs['native/at1_player_settings.hpp'], 'host/at1_player_settings.hpp')
         self.assertEqual(pairs['src/pcsx2_replacement_key.hpp'], 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp')
-        for public in ('native/at1_fastboot.cpp', 'native/at1_widescreen.cpp'):
+        for public in (*MAPPING['DIRECT_NATIVE_SOURCES'],
+                       *(p for p, path in MAPPING['DESKTOP_NATIVE_SOURCES'].items() if p == path),
+                       'native/at1_battle_pointer.cpp'):
             self.assertNotIn(public, pairs)
             self.assertFalse((ROOT / 'upstream/runtime/runtime/src' / Path(public).name).exists())
             self.assertTrue(MAPPING['direct_native_source'](ROOT, ROOT / 'upstream/runtime',

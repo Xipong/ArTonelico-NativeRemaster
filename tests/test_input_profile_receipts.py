@@ -19,10 +19,13 @@ def prepare(tmp_path,monkeypatch,module):
     project=tmp_path/'project';script=project/'tools'/Path(module.__file__).name
     script.parent.mkdir(parents=True);script.write_text('invented script identity\n')
     monkeypatch.setattr(module,'__file__',str(script))
-    runtime=tmp_path/'runtime'
-    for public in set(n for sources in profiles.SOURCE_PROFILES.values() for n in sources):
+    runtime=tmp_path/'runtime';runtime.mkdir()
+    names=set(n for sources in profiles.SOURCE_PROFILES.values() for n in sources)
+    (runtime/'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(n) for n in names if n.endswith('.cpp')))
+    for public in names:
         p=project/public;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(public+'\n')
-        q=runtime/'runtime'/('include' if p.suffix=='.hpp' else 'src')/p.name
+        if p.suffix=='.cpp':continue
+        q=runtime/'runtime/include'/p.name
         q.parent.mkdir(parents=True,exist_ok=True);q.write_bytes(p.read_bytes())
     files={'unit_0007.cpp':b'invented input\n'}
     monkeypatch.setattr(module,'read_inputs',lambda _:dict(files))
@@ -31,7 +34,7 @@ def prepare(tmp_path,monkeypatch,module):
 
 @pytest.mark.parametrize('desktop',[False,True])
 def test_actual_pointer_receipt_inventory(tmp_path,monkeypatch,desktop):
-    _,runtime,files=prepare(tmp_path,monkeypatch,pointer)
+    project,runtime,files=prepare(tmp_path,monkeypatch,pointer)
     monkeypatch.setattr(pointer,'input_binding',lambda *_:{'hooks':{},'fixture':'ELF/source binding isolated'})
     monkeypatch.setattr(pointer,'UNIT_SHA256',{'unit_0007.cpp':'unused'})
     monkeypatch.setattr(pointer,'LABELS',{})
@@ -49,7 +52,7 @@ def test_actual_pointer_receipt_inventory(tmp_path,monkeypatch,desktop):
     assert receipt['hooks']==(hook if desktop else {})
     profile='desktop' if desktop else 'evd'
     assert tuple(receipt['adapter_sources'])==profiles.SOURCE_PROFILES[profile]
-    assert build.validate_pointer_sources(runtime,receipt)=={staged:receipt['adapter_sources'][public] for public,staged in profiles.staged_sources(profile).items()}
+    assert build.validate_pointer_sources(runtime,receipt,project=project)=={staged:receipt['adapter_sources'][public] for public,staged in profiles.staged_sources(profile).items()}
 
 
 def test_actual_keyboard_receipt_inventory(composed):

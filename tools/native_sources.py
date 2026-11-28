@@ -151,6 +151,7 @@ def native_profile_sources() -> dict:
         **TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES,
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
+        **{public: path for public, path in DESKTOP_NATIVE_SOURCES.items() if public == path},
         **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
         **native_mirrors('at1_widescreen.hpp', 'at1_scene_lists.hpp', 'at1_geometry.hpp',
                          'at1_fastboot.hpp'),
@@ -189,7 +190,7 @@ def direct_native_source(project: Path, runtime: Path, cmake: str, public: str) 
 def tracked_mirrors() -> dict[str, str]:
     """All retained tracked byte-identical copies, including receipt groups."""
     return {public: staged for public, staged in package_native_sources().items()
-            if public != 'upstream/runtime/' + staged}
+            if public not in (staged, 'upstream/runtime/' + staged)}
 
 
 def embedded_sources() -> dict[str, str]:
@@ -223,7 +224,7 @@ def compose_embedded(source: str, code: bytes, shader: bytes) -> bytes:
 
 def runtime_native_path(name: str) -> str:
     """Resolve explicit mappings; historical runtime-only owners use normal paths."""
-    mapped = tracked_mirrors().get('native/' + name)
+    mapped = package_native_sources().get('native/' + name)
     return mapped if mapped is not None else native_mirrors(name)['native/' + name]
 
 
