@@ -83,14 +83,27 @@ struct QDelay {
 };
 
 QDelay g_q_kind[2][2048];
+struct QBranches {
+    std::uint64_t generation{};
+    QBranchIndex index;
+};
+QBranches g_q_branches[2];
 
 void read_q(const Unit &u, vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, std::uint32_t hi) {
     if (!pipe.q_pending || !reads_q(hi)) return;
     const int n = u.code == g_vu1_code ? 1 : 0;
     QDelay &d = g_q_kind[n][(pc & u.code_mask) >> 3];
     if (d.generation != g_generation[n]) {
-        d.generation = g_generation[n];
-        d.value = q_read_kind(u.code, u.code_mask, pc);
+        const auto generation=g_generation[n];
+        auto &branches=g_q_branches[n];
+        d.value=q_read_kind_with_branches(u.code,u.code_mask,pc,[&]() -> const QBranchIndex & {
+            if(branches.generation!=generation) {
+                branches.index.rebuild(u.code,u.code_mask);
+                branches.generation=generation;
+            }
+            return branches.index;
+        });
+        d.generation=generation;
     }
     if (d.value == kQNew) pipe.flush_q(r);
     else if (d.value == kQDynamic) pipe.sync_q(r);

@@ -478,7 +478,37 @@ inline bool reads_q(std::uint32_t hi) {
 
 enum QRead : std::uint8_t { kQDynamic, kQNew, kQOld };
 
-inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint32_t pc) {
+// Direct edges indexed by destination. The one-based source link fits
+// both VU memories (512 or 2048 micro-instructions). Reverse insertion
+// retains the original ascending branch-address order.
+class QBranchIndex {
+    static constexpr unsigned capacity=2048;
+    std::array<std::uint16_t,capacity> heads_{}, next_;
+public:
+    void rebuild(const std::uint8_t *code,std::uint32_t mask) {
+        assert((mask&7u)==7u && (mask>>3)<capacity);
+        heads_.fill(0);
+        for(std::uint32_t i=(mask>>3)+1; i;) {
+            const auto at=--i*8u;
+            std::uint32_t lo,hi;
+            std::memcpy(&lo,code+at,4);
+            std::memcpy(&hi,code+at+4,4);
+            if((hi&0x80000000u) || !is_branch(lo) || is_jump_register(lo)) continue;
+            auto &head=heads_[branch_target(lo,at,mask)>>3];
+            const auto index=at>>3;
+            next_[index]=head;
+            head=static_cast<std::uint16_t>(index+1);
+        }
+    }
+    template<class Visitor>
+    void for_each(std::uint32_t address,std::uint32_t mask,Visitor visit) const {
+        for(auto link=heads_[(address&mask)>>3];link;link=next_[link-1])
+            visit((std::uint32_t(link)*8u)&mask);
+    }
+};
+
+template<class Branches>
+inline QRead q_read_kind_with_branches(const std::uint8_t *code, std::uint32_t mask, std::uint32_t pc, Branches branches) {
     const auto load = [&](std::uint32_t a, std::uint32_t &lo, std::uint32_t &hi) {
         std::memcpy(&lo, code + (a & mask), 4);
         std::memcpy(&hi, code + (a & mask) + 4, 4);
@@ -488,20 +518,14 @@ inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint
         load(pc, lo, hi);
         if (waits_q(lo, hi) || q_unit_latency(lo, hi)) return kQNew;
     }
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> jumps;
-    for (std::uint32_t a = 0; a <= mask; a += 8) {
-        std::uint32_t lo, hi;
-        load(a, lo, hi);
-        if (!(hi & 0x80000000u) && is_branch(lo) && !is_jump_register(lo)) jumps.emplace_back(branch_target(lo, a, mask), (a + 8u) & mask);
-    }
+    const auto &jumps=branches();
     const auto preds = [&](std::uint32_t y) {
         std::vector<std::uint32_t> out;
         std::uint32_t lo, hi;
         load(y - 16u, lo, hi);
         const bool jumped = !(hi & 0x80000000u) && is_branch(lo) && (is_unconditional(lo) || is_jump_register(lo));
         if (!jumped && !(hi & 0x40000000u)) out.push_back((y - 8u) & mask);
-        for (const auto &[target, slot] : jumps)
-            if (target == (y & mask)) out.push_back(slot);
+        jumps.for_each(y,mask,[&](std::uint32_t slot){out.push_back(slot);});
         return out;
     };
     const auto complete = [&](const std::vector<std::uint32_t> &back, std::uint32_t latency) {
@@ -551,6 +575,14 @@ inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, std::uint
         if (any_new && any_old) return kQDynamic;
     }
     return any_old ? kQOld : kQNew;
+}
+
+inline QRead q_read_kind(const std::uint8_t *code,std::uint32_t mask,std::uint32_t pc) {
+    QBranchIndex index;
+    return q_read_kind_with_branches(code,mask,pc,[&]() -> const QBranchIndex & {
+        index.rebuild(code,mask);
+        return index;
+    });
 }
 
 inline std::uint64_t program_key(const std::uint8_t *code, const std::vector<std::uint32_t> &pcs, std::uint32_t entry) {
