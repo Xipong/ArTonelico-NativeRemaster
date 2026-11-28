@@ -54,6 +54,7 @@ void indexed_atlas_kicks() {
     atlas_dma::Cell cell{1,1,2,2};
     unsigned first_clut=0;
     for(unsigned version=0;version<2;++version) {
+        hw::scene_motion_capture(version!=0);
         const unsigned ctx=version;
         if(ctx) s.ctx[ctx]=s.ctx[0];
         auto &c=s.ctx[ctx];
@@ -102,9 +103,17 @@ void indexed_atlas_kicks() {
             const auto *setup=g_batch.setups.data()+record[0]*kSetupWords;
             need(record[24]==z+version && setup[18]==(1u|2u<<16) && setup[22]==g_clut_slot,
                 "typed atlas record lost exact Z, cell or live palette slot");
+            if(version) {
+                need(!g_batch.motion.empty(),"motion capture lost the accepted atlas kick");
+                const auto &mark=g_batch.motion.back();
+                need(mark.primitive==g_batch.prims.size()/kPrimWords-1 && mark.shape==order &&
+                    mark.part==endpoint.part && mark.lifetime==endpoint.lifetime,
+                    "ordered atlas kick lost its motion identity");
+            } else need(g_batch.motion.empty(),"untracked atlas kick allocated a motion entry");
         }
     }
     flush_all();
+    hw::scene_motion_capture(false);
     const auto picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
     need(picture.width==width && picture.height==height,"atlas scene target");
     constexpr auto pitch=width*4;

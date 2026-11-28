@@ -6089,8 +6089,14 @@ static bool atlas_cell_sampling_enabled() {
     return !g_hd.source_keys() && (!g_hd.enabled() || g_hd.locale_only_palette_tracking());
 }
 
+// Hot raster calls only carry a draw identity. The large, value-owned source
+// payload belongs to a retained batch entry, never to an unmarked draw.
+struct KickMotion {
+    std::uint32_t shape{};
+    std::uint64_t part{}, lifetime{};
+};
 static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
-                      const at1_geometry::Shape *native = nullptr, hw::SceneMotionShape motion = {},
+                      const at1_geometry::Shape *native = nullptr, const KickMotion *motion = nullptr,
                       bool replacing_kick = false) {
     const auto *q38_neighbour=native?nullptr:q38_source::neighbour(st,v,count);
     auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
@@ -6449,13 +6455,14 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     }
     if (g_pc_scene && !cell && q38_neighbour) append_fringe_neighbour(b,rec,q38_neighbour,std::move(fringe_proof),st);
     else append_batch_shape(b,rec);
-    // The original Qmap quad still owns atlas sampling and ordinary raster.
-    // Attach its exact source witness only after the stock primitive is appended.
-    if (!native && atlas_dma::quad_kick::active && hw::scene_motion_capturing())
-        if (const auto q=atlas_dma::quad_kick::match(st,v,count)) motion={0,q->ordinal,q->part,q->lifetime};
-    if (motion.part && hw::scene_motion_capturing()) try {
-        motion.primitive=static_cast<std::uint32_t>(b.prims.size()/kPrimWords-1);
-        b.motion.push_back(motion);
+    // Match a stock Qmap endpoint only when motion is captured. A scoped
+    // claim is borrowed here; the immutable batch owns the resulting mark.
+    if ((motion || (!native && atlas_dma::quad_kick::active)) && hw::scene_motion_capturing()) try {
+        const auto *q=!native ? atlas_dma::quad_kick::check<true>(st,v,count) : nullptr;
+        const auto primitive=static_cast<std::uint32_t>(b.prims.size()/kPrimWords-1);
+        if (q) b.motion.push_back({primitive,q->ordinal,q->part,q->lifetime});
+        else if (motion && motion->part)
+            b.motion.push_back({primitive,motion->shape,motion->part,motion->lifetime});
     } catch (const std::bad_alloc &) { /* canonical draw has already been appended */ }
     static_assert(kPrimWords==28&&kSetupWords==40);
     if(!native && at1_scene_provenance::active.claim&&!g_hd.enabled())
@@ -6553,8 +6560,8 @@ static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &
             v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
             v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
         }
-        return draw_impl(effective,aux,int(s.count),nullptr,&s,
-            {0,shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime},replacing_kick);
+        const KickMotion marks{shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime};
+        return draw_impl(effective,aux,int(s.count),nullptr,&s,marks.part?&marks:nullptr,replacing_kick);
     };
     if (replacing_kick) {
         const bool recorded=record(inline_shapes[0]);
@@ -6601,7 +6608,8 @@ bool draw_native_atlas_kick(const State &st,const Vertex *stock,int count,const 
     // Keep the strip PRIM, actual TEX0 and live CLUT slot in the ordinary
     // material planner. Only the triangle record switches to typed input.
     // An unproved clamp or empty ordinary scissor declines atomically.
-    return draw_impl(st,stock,count,&binding.cell,&shape,{0,endpoint.ordinal,endpoint.part,endpoint.lifetime},true);
+    const KickMotion marks{endpoint.ordinal,endpoint.part,endpoint.lifetime};
+    return draw_impl(st,stock,count,&binding.cell,&shape,&marks,true);
 }
 
 static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas_dma::Cell cell) {
