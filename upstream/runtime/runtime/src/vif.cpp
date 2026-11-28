@@ -399,6 +399,16 @@ void unpack_linear_qwords(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t a
     if (head != num) std::memcpy(mem, bytes + head * 16, (num - head) * 16);
 }
 
+// In a skipping cycle only the gap is irregular; the WL source
+// quadwords themselves are contiguous and untransformed.
+void unpack_strided_qwords(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr,
+                           std::uint32_t wl, std::uint32_t cl,
+                           const std::uint8_t *bytes, std::uint32_t num) {
+    for (; num > wl; num -= wl, bytes += wl * 16, addr += cl)
+        unpack_linear_qwords(mem, wrap, addr, bytes, wl);
+    unpack_linear_qwords(mem, wrap, addr, bytes, num);
+}
+
 void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
     const bool dry = c.dry;
@@ -431,8 +441,10 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
     const std::uint32_t wrap = vu_qwords(unit);
     if (!masked && !(wl > cl) && !(vn == 3 && vl == 3)) {
         const auto *bytes = reinterpret_cast<const std::uint8_t *>(data);
-        if (vn == 3 && vl == 0 && u.mode == 0 && cl == wl)
+        if (vn == 3 && vl == 0 && u.mode == 0 && (cl == wl || (num >= 8 && num <= wl)))
             unpack_linear_qwords(mem, wrap, addr, bytes, num);
+        else if (vn == 3 && vl == 0 && u.mode == 0 && wl >= 8 && num > wl)
+            unpack_strided_qwords(mem, wrap, addr, wl, cl, bytes, num);
         else
             kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, bytes, num, u.row);
         u.num = 0;

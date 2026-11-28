@@ -67,6 +67,12 @@ int main() {
         a.mode = i % 5 == 0 ? rng() & 3 : 0;
         const auto cl = rng() & 255;
         a.cycle = i % 27 == 0 ? 0 : i % 5 == 0 ? rng() & 65535 : cl * 257;
+        if (i % 5 == 1 || i % 5 == 2) {
+            // Large gaps, small and wide write groups, including a partial
+            // final group and repeated writes after destination wrap.
+            const auto wl = 1 + rng() % 32;
+            a.cycle = (wl << 8) | (wl + 1 + rng() % (255 - wl));
+        }
         a.num = rng() & 255;
         a.tops = rng() & 1023;
         a.mask = rng();
