@@ -387,6 +387,50 @@ void floor_fan_transactions() {
         }
         draw(s,old,3); // one stock fallback for the fully wide-only triangle
     }
+    // A complete mirrored panorama is two ordinary source triangles plus
+    // two wide-only triangles. The unmarked source shares the ordered
+    // renderer's aperture, but does not invent any motion identity.
+    auto panorama=build_fan(0);
+    panorama.header.count=4;panorama.header.x_scale=.75f;
+    panorama.header.family=unsigned(at1_geometry::Family::backdrop);
+    for(unsigned i=0;i<4;++i) {
+        panorama.vertices[i].x=(i==0 || i==3)?1712.f:1744.f;
+        panorama.vertices[i].y=(i<2)?2024.f:2048.f;
+        panorama.vertices[i].u=(i==0 || i==3)?0.f:1.f;
+        panorama.vertices[i].v=(i<2)?0.f:1.f;
+        panorama.vertices[i].q=1.f;
+    }
+    auto malformed=panorama;malformed.vertices[3].x+=1.f;
+    auto mirror_generation=g_setup_generation,mirror_serial=g_setup_serials;
+    auto prev_batch=g_batch.prims.size();auto prev_commands=g_commands.size();
+    need(!replace_native_field_fan(s,malformed,true) && g_batch.prims.size()==prev_batch &&
+         g_commands.size()==prev_commands && g_setup_generation==mirror_generation && g_setup_serials==mirror_serial,
+         "invalid mirror committed its earlier normal triangles");
+    need(replace_native_field_fan(s,panorama,true),"marked mirrored panorama refused");
+    auto unmarked=panorama;unmarked.motion_lifetime=unmarked.motion_part=0;
+    unmarked.header.x_scale=1.f; // markless source does not assert producer aspect
+    for(unsigned i=0;i<4;++i)unmarked.vertices[i].y+=64.f;
+    need(replace_native_field_fan(s,unmarked,true),"unmarked mirrored panorama refused");
+    // Reference is the previous ordered normal+reflected GS path.
+    for(bool mirror:{false,true})for(unsigned i=2;i<4;++i) {
+        auto tri=panorama;
+        tri.header.prim=(tri.header.prim&~7u)|3u;tri.header.count=3;
+        tri.vertices[1]=panorama.vertices[i-1];tri.vertices[2]=panorama.vertices[i];
+        tri.motion_part|=(mirror?8u:0u)+i-2;
+        for(unsigned k=0;k<3;++k) {
+            auto &p=tri.vertices[k];p.y+=128.f;
+            if(mirror)p.x=2.f*panorama.vertices[0].x-p.x;
+        }
+        if(replace_native_geometry_kick(s,tri))continue;
+        Vertex old[3]{};
+        for(unsigned k=0;k<3;++k) {
+            auto &v=old[k];const auto &p=tri.vertices[k];
+            v.x=unsigned(p.x*16.f);v.y=unsigned(p.y*16.f);v.z=p.z;
+            v.r=p.rgba&255;v.g=(p.rgba>>8)&255;v.b=(p.rgba>>16)&255;v.a=p.rgba>>24;
+            v.s=p.u;v.t=p.v;v.q=p.q;v.f=p.fog;
+        }
+        draw(s,old,3);
+    }
     flush_all();
     const auto wide_picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
     need(wide_picture.width==width && wide_picture.height==height,"floor fan wide screen");
@@ -400,7 +444,15 @@ void floor_fan_transactions() {
         if(x<79)side+=(a&0x00ffffffu)!=0;
     }
     need(side>100,"wide-only fan lacked visible pixels to compare");
-    std::cout<<"PASS whole field fan: floor and decor material order, canonical+wide color, packed depth, motion keys and complete refusal\n";
+    unsigned mirrored=0;
+    for(unsigned y=200;y<224;++y)for(unsigned x=42;x<94;++x) {
+        const auto a=wide_pixels[y*width+x];
+        need(a==wide_pixels[(y+64)*width+x] && a==wide_pixels[(y+128)*width+x],
+             "complete mirror changed the original ordered raster");
+        if(x<68)mirrored+=(a&0x00ffffffu)!=0;
+    }
+    need(mirrored>200,"mirrored region lacks visible output");
+    std::cout<<"PASS whole field fan: floor, decor and reflected panorama material order, canonical+wide color, packed depth, motion keys and complete refusal\n";
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");

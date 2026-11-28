@@ -202,9 +202,11 @@ static void field_fan_assembly() {
  };
  for(const auto layer:{field::Layer::floor,field::Layer::decor,field::Layer::backdrop})
  for(const unsigned count:{3u,4u,7u,10u})for(unsigned ctx:{0u,1u})
- for(bool override_prim:{false,true})for(bool adc:{false,true}) {
+ for(bool override_prim:{false,true})for(bool adc:{false,true})
+ for(unsigned backdrop:{0u,1u,2u}) { // ordinary, marked mirror, unmarked mirror
+    if(backdrop && layer!=field::Layer::backdrop)continue;
     if(layer!=field::Layer::floor && count!=4)continue;
-    const bool native_offer=layer!=field::Layer::backdrop && !adc;
+    const bool native_offer=(backdrop || layer!=field::Layer::backdrop) && !adc;
     constexpr unsigned prefix=48;
     std::array<std::uint8_t,prefix+16+48*field::max_corners> packet{};
     const auto w64=[&](unsigned at,std::uint64_t word){std::memcpy(packet.data()+at,&word,8);};
@@ -213,12 +215,14 @@ static void field_fan_assembly() {
     w64(0,0x1000000000008002ull);w64(8,0xe);w64(16,alpha);w64(24,0x42+ctx);
     w64(32,tex0);w64(40,0x06+ctx);
     const auto tag=(at1_backdrop::fan_tag&~0x7fffull)|count;
-    w64(prefix,tag);w64(prefix+8,at1_backdrop::fan_regs);
+    w64(prefix,tag|(backdrop?at1_backdrop::extend_left:0));w64(prefix+8,at1_backdrop::fan_regs);
     for(unsigned i=0;i<count;++i) {
         const auto p=prefix+16+48*i;
         wfloat(p,float(i)*.25f);wfloat(p+4,i?float(i)*.125f:-0.f);wfloat(p+8,.375f+float(i)*.25f);
         for(unsigned j=0;j<4;++j)w32(p+16+4*j,27+28*j+3*i);
-        w32(p+32,28000+269*i+65*(i%2));w32(p+36,29184+113*i+73*((i*i)%11));w32(p+40,0xccddeeffu-337*i);
+        w32(p+32,backdrop?(i==0 || i==3?27392:27904):28000+269*i+65*(i%2));
+        w32(p+36,backdrop?(i<2?29500:30100):29184+113*i+73*((i*i)%11));
+        w32(p+40,0xccddeeffu-337*i);
         if(adc && i==2)w32(p+44,0x8000);
     }
     const auto reset=[&] {
@@ -226,6 +230,9 @@ static void field_fan_assembly() {
         gs::g_state={};gs::g_state.prim=override_prim?5u:0x15u|(ctx<<9);
         gs::g_state.prmodecont=!override_prim;gs::g_state.prmode=0x10u|(ctx<<9);
         gs::g_state.uv=0x02340103;gs::g_state.fog=0x6700000000000000ull;
+        gs::g_state.ctx[ctx].xyoffset=27648;gs::g_state.ctx[ctx].frame=10ull<<16;
+        gs::g_state.ctx[ctx].scissor=639u<<16;
+        gs::gpu::floor_accept=false;
         gs::gpu::triangles.clear();gs::gpu::floor_shapes.clear();gs::gpu::floor_offers=0;individual=0;
     };
     const auto qwc=prefix/16+1+3*count;
@@ -235,11 +242,15 @@ static void field_fan_assembly() {
     const auto stock=gs::gpu::triangles;
     const auto tail=gs::g_state;
     const auto primitives=gs::g_primitives-count_before,writes=gs::g_writes[5]+gs::g_writes[0x0d]-writes_before;
-    check(stock.size()==count-2-adc && primitives==stock.size() && writes==count);
-    w64(prefix,tag|field::flag);
-    const auto id=field::encode({0x190000,layer,1,tex0,.75f});
-    for(unsigned j=0;j<id.size()*4;++j)
-        packet[prefix+field::rgba_lane(j)]=std::uint8_t(id[j/4]>>(8*(j%4)));
+    const auto ordinary=count-2-adc;
+    const auto extra=backdrop && !adc?2u:0u;
+    check(stock.size()==ordinary+extra && primitives==ordinary && writes==count);
+    if(backdrop!=2) {
+        w64(prefix,tag|field::flag|(backdrop?at1_backdrop::extend_left:0));
+        const auto id=field::encode({0x190000,layer,1,tex0,.75f});
+        for(unsigned j=0;j<id.size()*4;++j)
+            packet[prefix+field::rgba_lane(j)]=std::uint8_t(id[j/4]>>(8*(j%4)));
+    }
     // Whole rejection must have no prefix effects of its own; old kicks
     // remain in the same order. Complete acceptance retires all N-2 kicks.
     for(bool permit:{false,true}) {
@@ -247,7 +258,7 @@ static void field_fan_assembly() {
         count_before=gs::g_primitives;writes_before=gs::g_writes[5]+gs::g_writes[0x0d];
         gif::render(3,packet.data(),qwc);
         const bool whole=permit && native_offer;
-        check(gs::gpu::floor_offers==native_offer && individual==(!adc && !whole?count-2:0));
+        check(gs::gpu::floor_offers==native_offer && individual==(!adc && !whole && backdrop!=2?ordinary+extra:0));
         check(gs::gpu::floor_shapes==(whole?stock:std::vector<gs::gpu::Triangle>{}));
         check(gs::gpu::triangles==(whole?std::vector<gs::gpu::Triangle>{}:stock));
         check(!std::memcmp(&tail,&gs::g_state,sizeof tail) &&
@@ -257,15 +268,58 @@ static void field_fan_assembly() {
     reset();gs::gpu::floor_accept=true;
     gif::render(3,packet.data(),prefix/16+3);
     gif::render(3,packet.data()+prefix+48,qwc-prefix/16-3);
-    check(gs::gpu::floor_offers==0 && gs::gpu::floor_shapes.empty() && gs::gpu::triangles==stock);
+    check(gs::gpu::floor_offers==0 && gs::gpu::floor_shapes.empty() &&
+          gs::gpu::triangles.size()==ordinary && std::equal(gs::gpu::triangles.begin(),gs::gpu::triangles.end(),stock.begin()));
  }
  at1_geometry::consumer=nullptr;
  std::cout<<"PASS production field fan native/stock transaction, material order and exact GS FIFO tail\n";
 }
 
+static void committed_particle_state() {
+ namespace cut=gs::battle_particle_ordered;
+ static constexpr unsigned n=3*cut::primitive_qwc;
+ std::array<Reg128,n> original{};
+ for(unsigned i=0;i<n;i+=cut::primitive_qwc) {
+    original[i].d[0]=cut::header;
+    original[i].d[1]=cut::registers;
+    for(unsigned j=1;j<cut::primitive_qwc;++j) {
+        original[i+j].d[0]=0x70000000234ull+unsigned(i+j)*0x10213u;
+        original[i+j].d[1]=0x7b0164a45ull+unsigned(i+j)*0x1234u;
+    }
+    original[i+1].d[0]=0x2005800621312fc0ull+16*i;
+ }
+ auto stock=original;
+ for(unsigned i=0;i<n;i+=cut::primitive_qwc)
+    for(unsigned j=4;j<=10;j+=2)stock[i+j].d[1]|=1ull<<47;
+ const auto reset=[] {
+    fresh(0);
+    gs::g_state={};gs::g_state.prmodecont=1;
+    gs::g_state.q=-2.0f;gs::g_state.st=0x800000003fa00000ull;
+    gs::gpu::triangles.clear();
+ };
+ reset();
+ const auto before=gs::g_writes[0x0c],primitives=gs::g_primitives;
+ gif::render(3,reinterpret_cast<const std::uint8_t*>(stock.data()),n);
+ const auto expected=gs::g_state;
+ const auto path=gif::g_paths[3];
+ const auto xyz=gs::g_writes[0x0c]-before;
+ check(xyz==12 && gs::g_primitives==primitives && gs::gpu::triangles.empty());
+ reset();
+ const auto xyz_before=gs::g_writes[0x0c];
+ cut::apply_committed_state(reinterpret_cast<const std::uint8_t*>(original.data()),n);
+ const auto &actual=gif::g_paths[3];
+ check(!std::memcmp(&expected,&gs::g_state,sizeof expected) && gs::g_primitives==primitives &&
+       gs::g_writes[0x0c]-xyz_before==xyz && gs::gpu::triangles.empty());
+ check(actual.active==path.active && actual.nloop==path.nloop && actual.loop==path.loop &&
+       actual.nreg==path.nreg && actual.reg==path.reg && actual.eop==path.eop &&
+       actual.regs==path.regs && actual.flg==path.flg);
+ std::cout<<"PASS native particle tail matches the ADC-only GIF reference\n";
+}
+
 int main(int argc,char **argv){try{
   csr_ordering();
   field_fan_assembly();
+  committed_particle_state();
  unsigned scenarios=0,sum_gif=0,sum_draw=0;
  for(unsigned k=plain;k<=two_owned;++k){
   unsigned gif=0,draw=0,n=0;

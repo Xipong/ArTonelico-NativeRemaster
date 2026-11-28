@@ -2267,6 +2267,15 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
     }
 }
 
+#ifdef PS2_GPU
+static bool native_geometry_slot_available() {
+    return !g_gsseq && !trace::g_any && !title_replay && !fmv_kick && !g_new_game_band_kick &&
+        !at1_geometry::active_kick && !at1_scene_capture::hse_gif::active &&
+        !at1::model_transport::receiver.active() && !at1_scene_provenance::active.claim &&
+        !motion_ingress::gs.active();
+}
+#endif
+
 // The bound RECT already contains exact XY, UV, Z and color.
 // Apply the live material once at the actual tag boundary, then give its
 // native draw to the same ordered planner. Only the final guest FIFO and
@@ -2276,11 +2285,8 @@ void write_atlas_rectangle(const std::uint8_t *data,unsigned ctx,const at1_geome
 #ifdef PS2_GPU
     auto &s=g_state;
     const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
-    if(gpu_on() && !s.count && s.q==1.f && attr==source.header.prim && at1_geometry::consumer &&
-       !g_gsseq && !trace::g_any && !title_replay && !fmv_kick && !g_new_game_band_kick &&
-       !at1_geometry::active_kick && !at1_scene_capture::hse_gif::active &&
-       !at1::model_transport::receiver.active() && !at1_scene_provenance::active.claim &&
-       !motion_ingress::gs.active()) {
+    if(gpu_on() && !s.count && s.q==1.f && attr==source.header.prim &&
+       at1_geometry::consumer && native_geometry_slot_available()) {
         s.rgbaq=source.vertices[0].rgba|(std::uint64_t{0x3f800000}<<32);
         write(0x06u+ctx,source.header.tex0); // this also owns the ordered CLD
         if(at1_geometry::consumer(s,source)) {
@@ -2382,12 +2388,6 @@ void finish_typed_field_fan(const at1_geometry::Draw &fan) {
     g_writes[0x05]+=fan.header.count;
     g_primitives+=fan.header.count-2;
 }
-bool can_replace_field_fan() {
-    return !g_gsseq && !trace::g_any && !title_replay && !fmv_kick && !g_new_game_band_kick &&
-        !at1_geometry::active_kick && !at1_scene_capture::hse_gif::active &&
-        !at1::model_transport::receiver.active() && !at1_scene_provenance::active.claim &&
-        !motion_ingress::gs.active();
-}
 #endif
 void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect,const field::Tag *id) {
 #ifdef PS2_GPU
@@ -2397,9 +2397,13 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
     const bool starting = gpu_on() && !s.count && (attr & 0x117u) == 0x15u;
     bool typed=starting && id && corners>=3 && corners<=field::max_corners &&
         at1_geometry::consumer && ctx.tex0==id->tex0;
+    const unsigned origin=ctx.xyoffset&65535u;
+    const bool extend=reflect && starting && (ctx.scissor&0xffffffffu)==(639u<<16) &&
+                      ((ctx.frame>>16)&63u)==10u;
+    bool qualified=typed || (extend && !id && at1_geometry::consumer);
     bool all_non_adc=true;
     std::array<at1_geometry::Vertex,field::max_corners> expected{};
-    if(typed) for(unsigned i=0;i<corners;++i) {
+    if(qualified) for(unsigned i=0;i<corners;++i) {
         Reg128 st,rgba,xyz;
         std::memcpy(&st,data+i*48,16);
         std::memcpy(&rgba,data+i*48+16,16);
@@ -2410,7 +2414,7 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
            std::bit_cast<float>(st.w[0]),std::bit_cast<float>(st.w[1]),std::bit_cast<float>(st.w[2]),
            unsigned(s.fog>>56)};
         all_non_adc &= !(xyz.w[3]&0x8000u);
-        if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=false;break;}
+        if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=qualified=false;break;}
     }
     std::optional<at1_geometry::Draw> field_draw;
     if(typed) {
@@ -2422,7 +2426,7 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
         draw.motion_lifetime=id->life;
         const bool ordinary=id->layer==field::Layer::floor ||
             (id->layer==field::Layer::decor && corners==4);
-        if(ordinary && id->life && !reflect && all_non_adc && can_replace_field_fan()) {
+        if(ordinary && id->life && !reflect && all_non_adc && native_geometry_slot_available()) {
             draw.header.prim=unsigned(attr);
             draw.header.count=corners;
             draw.motion_part=field::part(*id,0);
@@ -2437,6 +2441,24 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
             draw.header.count=3;
         }
     }
+    if(qualified && extend && all_non_adc && native_geometry_slot_available() &&
+       (!id || (id->layer==field::Layer::backdrop && id->life))) {
+        // The ordered renderer supplies the drawable scale for the unmarked
+        // stock panorama; only marked commands own persistent motion keys.
+        auto &draw=field_draw ? *field_draw : field_draw.emplace();
+        draw.header={unsigned(attr),ctx.tex0,id?id->scale:1.f,
+                     at1_geometry::world|at1_geometry::source_plane,4,
+                     unsigned(at1_geometry::Family::backdrop),{}};
+        draw.motion_part=id?field::part(*id,0):0;
+        draw.motion_lifetime=id?id->life:0;
+        std::copy_n(expected.begin(),4,draw.vertices.begin());
+        if(gpu::replace_native_field_fan(s,draw,true)) {
+            finish_typed_field_fan(draw);
+            return;
+        }
+        draw.header.prim=unsigned((attr&~7ull)|3u);
+        draw.header.count=3;
+    }
     const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
                             const at1_geometry::Vertex &c) -> const at1_geometry::Draw & {
         auto &draw=*field_draw;
@@ -2444,9 +2466,6 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
         draw.vertices[0]=a;draw.vertices[1]=b;draw.vertices[2]=c;
         return draw;
     };
-    const unsigned origin = ctx.xyoffset & 0xffffu;
-    const bool extend=reflect && starting && (ctx.scissor & 0xffffffffu) == (639u << 16) &&
-                      ((ctx.frame >> 16) & 63u) == 10u;
     if (typed || extend) {
         std::array<Vertex, 4> v;
         const bool direct=typed && all_non_adc && !g_gsseq;
@@ -2463,13 +2482,11 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
             if(extend) v[i]=s.queue[i!=0];
         }
         if(!extend) return;
-        const auto edge = v[0].x, right = v[1].x;
-        // Only a non-degenerate rectangle with a left edge in the added
-        // aperture. The reflected triangles are strictly outside the fixed
-        // SCISSOR, so draw() can only route them to the owned wide PC target.
-        if (edge >= origin || origin - edge >= (640u*16u+5u)/6u ||
-            right <= origin || 2u*edge < right || v[2].x != right || v[3].x != edge ||
-            v[0].y != v[1].y || v[2].y != v[3].y || v[0].y >= v[3].y) return;
+        // Only a non-degenerate rectangle strictly beyond the canonical
+        // left edge can contribute the extra wide draw.
+        if(!at1_backdrop::reflect_left({v[0].x,v[1].x,v[2].x,v[3].x},
+                                      {v[0].y,v[1].y,v[2].y,v[3].y},origin))return;
+        const auto edge=v[0].x;
         for (auto &p : v) {
             if (!std::isfinite(p.q) || p.q <= 0.f || !std::isfinite(p.s) || !std::isfinite(p.t)) return;
             p.x = 2u*edge - p.x;

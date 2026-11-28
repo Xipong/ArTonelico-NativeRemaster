@@ -50,7 +50,7 @@ void draw(const State &s, const Vertex *v, int count);
 bool draw_native_geometry(const State &,const at1_geometry::Draw &);
 // False is a complete refusal before any renderer mutation. The caller
 // keeps its original field fan and the associated guest assembler state.
-bool replace_native_field_fan(const State &,const at1_geometry::Draw &);
+bool replace_native_field_fan(const State &,const at1_geometry::Draw &,bool reflect=false);
 // Ordered Qmap kick, with an optional already-proven atlas clamp.
 // False leaves the existing GS raster owner intact.
 bool draw_native_qmap_kick(const State &,const Vertex *,int,const atlas_dma::Kick *,

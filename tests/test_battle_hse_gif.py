@@ -16,7 +16,7 @@ from test_native_packet_transport import ROOT, RT, production_transport_source
 HERE = Path(__file__).resolve().parent
 FLAGS = ['-std=c++20', '-DPS2_GPU', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-no-pie',
          '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-         '-I'+str(ROOT/'native'), '-I'+str(RT/'include'), '-I'+str(RT/'src'), '-I'+str(RT/'src/gs')]
+         '-I'+str(RT/'include'), '-I'+str(RT/'src'), '-I'+str(RT/'src/gs'), '-I'+str(ROOT/'native')]
 
 
 def source():
@@ -27,7 +27,8 @@ def source():
     signatures = ('static bool try_source_geometry(', 'static inline void kick(', 'static inline void vertex(',
                   'void write(std::uint32_t reg,',
                   'static inline void packed_one(', 'void write_packed(std::uint32_t reg,',
-                  'void write_packed_run(const std::uint8_t *data,', 'void write_atlas_rectangle(', 'void write_atlas_quad(',
+                  'void write_packed_run(const std::uint8_t *data,', 'static bool native_geometry_slot_available(',
+                  'void write_atlas_rectangle(', 'void write_atlas_quad(',
                   'static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {')
     # Include the attributes on the three inline functions; the bodies are unmodified.
     sequence = next(line for line in gs_slice.splitlines() if line.startswith('static const char *const g_gsseq'))
@@ -75,9 +76,11 @@ bool native_sprite_ready(){''')
   else {if(vu){ps2::gif::drop_held();''')
     for sig in ('std::array<std::uint8_t,80> packet(', 'void stage(unsigned offset,', 'std::vector<std::pair<unsigned,std::uint64_t>> expected('):
         cpu = cpu.replace(sig, '[[maybe_unused]] '+sig)
+    committed_particle = scope((RT/'src/gs/gif.cpp').read_text(), 'void apply_committed_state(')
+    committed_particle = ('\nnamespace ps2::gs::battle_particle_ordered {\n' + committed_particle + '\n}\n')
     return ('#define AT1_PACKET_TRANSPORT_HELPERS_ONLY\n#include "gs/gs.hpp"\n#include "ps2/os.hpp"\n#include <sstream>\n'
             'namespace ps2::vu { std::uint32_t g_trace_vu1_pc; void trace_dump(const char *){std::abort();} }\n'
-            +cpu+'\n'+(HERE/'battle_hse_gif_cpu.inc').read_text())
+            +cpu+committed_particle+(HERE/'battle_hse_gif_cpu.inc').read_text())
 
 
 @pytest.fixture(scope='module')

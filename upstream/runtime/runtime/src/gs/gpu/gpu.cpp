@@ -3,6 +3,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_atlas_dma.hpp"
+#include "at1_backdrop.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_q38_source.hpp"
 #include "sprite_texture_bounds.hpp"
@@ -6602,7 +6603,7 @@ void draw(const State &st, const Vertex *v, int count) {
 }
 
 static bool native_geometry_chart(const State &st,const at1_geometry::Draw &d,
-                                  at1_geometry::viewport::Rect &bounds) {
+                                  at1_geometry::viewport::Rect &bounds,bool ordered_scale=false) {
     using namespace at1_geometry;
     if(!g_pc_scene || (d.header.flags&(texture_write|atlas_cell)))return false;
     const auto attr=d.header.prim;
@@ -6614,7 +6615,7 @@ static bool native_geometry_chart(const State &st,const at1_geometry::Draw &d,
     const bool display_chart=width==g_dense_logical_w && height<=g_dense_logical_h &&
         ((ctx.frame>>24)&63u)<=1;
     const float scale=display_chart?::at1::camera::x_scale(g_hardware_scene_aspect):1.f;
-    if((d.header.flags&world) && scale!=d.header.x_scale)return false;
+    if((d.header.flags&world) && !ordered_scale && scale!=d.header.x_scale)return false;
     const bool full_clear=(attr&7u)==6 && !(attr&16u) && d.header.count==2 &&
         d.vertices[0].x<=0 && d.vertices[0].y<=0 && d.vertices[1].x>=width && d.vertices[1].y>=height;
     if(display_chart && scale!=1 && !(d.header.flags&world) && !full_clear)return false;
@@ -6718,18 +6719,24 @@ static bool replace_native_geometry_kick(const State &st,const at1_geometry::Dra
 }
 
 
-bool replace_native_field_fan(const State &st,const at1_geometry::Draw &d) {
+bool replace_native_field_fan(const State &st,const at1_geometry::Draw &d,bool reflect) {
     using namespace at1_geometry;
     constexpr unsigned limit=10;
     const auto attr=(st.prmodecont&1u)?st.prim:((st.prim&7u)|(st.prmode&~7ull));
     viewport::Rect bounds{};
-    const bool field_geometry=d.header.family==unsigned(Family::floor) ||
-                              (d.header.family==unsigned(Family::decor) && d.header.count==4);
+    const bool field_geometry=reflect
+        ? d.header.family==unsigned(Family::backdrop) && d.header.count==4
+        : d.header.family==unsigned(Family::floor) ||
+          (d.header.family==unsigned(Family::decor) && d.header.count==4);
+    const bool unmarked_reflection=reflect && !d.motion_part && !d.motion_lifetime;
     if(st.count || (attr&0x117u)!=0x15u || attr!=d.header.prim ||
        !field_geometry || d.header.flags!=(world|source_plane) ||
-       d.header.count>limit || !d.motion_part || (d.motion_part&15u) || !d.motion_lifetime ||
-       !native_geometry_chart(st,d,bounds))return false;
+       d.header.count>limit || (d.motion_part&15u) ||
+       (!unmarked_reflection && (!d.motion_part || !d.motion_lifetime)) ||
+       !native_geometry_chart(st,d,bounds,unmarked_reflection))return false;
     const auto &ctx=st.ctx[(attr>>9)&1u];
+    if(reflect && ((ctx.scissor&0xffffffffu)!=(639u<<16) || ((ctx.frame>>16)&63u)!=10u))
+        return false;
 
     // Initially transfer only the independent, ordinary target/material
     // case. The old reader still owns feedback and physical color/depth
@@ -6752,7 +6759,7 @@ bool replace_native_field_fan(const State &st,const at1_geometry::Draw &d) {
     std::array<PreparedNativeRaster,limit-2> rasters;
     unsigned count=0;
     bool good=true;
-    if(!shapes(d,[&](Shape shape) {
+    const auto append=[&](Shape shape,bool reflected) {
         if(!good)return;
         // The authenticated writer supplies 16-bit GS XY and positive Q.
         // Refuse unproven data before float-to-unsigned aux conversions.
@@ -6762,13 +6769,34 @@ bool replace_native_field_fan(const State &st,const at1_geometry::Draw &d) {
             }
         }
         subtract_source_origin(shape,ctx);
-        const auto &r=rasters[count];
-        if(!build_native_raster(shape,ctx,attr,rasters[count]) ||
-           (!canonical_coverage(r) && !hw::scene_unclipped_visible(setup,r.words,0,nullptr))) {
+        auto &r=rasters[count];
+        if(!build_native_raster(shape,ctx,attr,r)) {good=false;return;}
+        const bool canonical=canonical_coverage(r);
+        if((reflected && canonical) ||
+           (!canonical && !hw::scene_unclipped_visible(setup,r.words,0,nullptr))) {
             good=false;return;
         }
         triangles[count++]=shape;
-    }) || !good || !count) return false;
+    };
+    if(!shapes(d,[&](Shape shape){append(shape,false);}) || !good || !count)return false;
+    if(reflect) {
+        std::array<unsigned,4> x,y;
+        for(unsigned i=0;i<4;++i) {
+            const auto &p=d.vertices[i];
+            x[i]=unsigned(p.x*16.f);y[i]=unsigned(p.y*16.f);
+            if(p.x!=float(x[i])/16.f || p.y!=float(y[i])/16.f)return false;
+        }
+        if(!at1_backdrop::reflect_left(x,y,ctx.xyoffset&65535u))return false;
+        // The mirror is a second fan in the same ordered draw transaction,
+        // not another GIF primitive. It cannot advance the original FIFO.
+        const auto mirror=[&](unsigned i) {
+            auto p=d.vertices[i];p.x=float(2u*x[0]-x[i])/16.f;return p;
+        };
+        const auto anchor=mirror(0);
+        for(unsigned i=2;i<4;++i)
+            append({unsigned(attr&~7ull)|3u,3,{anchor,mirror(i-1),mirror(i)}},true);
+        if(!good)return false;
+    }
 
     // Only now does the renderer own this fan, including triangles visible
     // only in the PC aperture. Destination ordering is the same as for
@@ -6779,7 +6807,7 @@ bool replace_native_field_fan(const State &st,const at1_geometry::Draw &d) {
     ++g_setup_generation;
     for(unsigned i=0;i<count;++i) {
         const bool canonical=canonical_coverage(rasters[i]);
-        const KickMotion marks{0,canonical ? d.motion_part|i : 0,d.motion_lifetime};
+        const KickMotion marks{0,canonical && d.motion_part ? d.motion_part|i : 0,d.motion_lifetime};
         if(!record_native_raster(effective,triangles[i],ctx,marks,canonical,&rasters[i]))
             throw std::logic_error("prepared field raster refused after ownership transfer");
     }

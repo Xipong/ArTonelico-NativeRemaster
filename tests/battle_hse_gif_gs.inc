@@ -39,12 +39,12 @@ bool floor_accept{};
 unsigned floor_offers{};
 std::vector<Triangle> floor_shapes;
 std::uint64_t floor_alpha{},floor_tex0{};
-bool replace_native_field_fan(const State &s,const at1_geometry::Draw &d) {
+bool replace_native_field_fan(const State &s,const at1_geometry::Draw &d,bool reflect=false) {
     ++floor_offers;
     const auto ctx=(d.header.prim>>9)&1u;
     floor_alpha=s.ctx[ctx].alpha;floor_tex0=s.ctx[ctx].tex0;
     if(!floor_accept)return false;
-    if(!at1_geometry::shapes(d,[&](const at1_geometry::Shape &shape) {
+    const auto raster=[&](const at1_geometry::Shape &shape) {
         Triangle t{};
         for(unsigned i=0;i<shape.count;++i) {
             const auto &v=shape.vertices[i];
@@ -53,7 +53,14 @@ bool replace_native_field_fan(const State &s,const at1_geometry::Draw &d) {
                 std::bit_cast<std::uint32_t>(v.u),std::bit_cast<std::uint32_t>(v.v),v.fog};
         }
         floor_shapes.push_back(t);
-    }))std::abort();
+    };
+    if(!at1_geometry::shapes(d,raster))std::abort();
+    if(reflect) {
+        const auto mirror=[&](unsigned i){
+            auto p=d.vertices[i];p.x=2*d.vertices[0].x-p.x;return p;
+        };
+        for(unsigned i=2;i<4;++i)raster({(d.header.prim&~7u)|3u,3,{mirror(0),mirror(i-1),mirror(i)}});
+    }
     return true;
 }
 
