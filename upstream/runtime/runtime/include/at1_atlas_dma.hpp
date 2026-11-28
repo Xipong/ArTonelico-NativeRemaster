@@ -323,7 +323,7 @@ inline void written(std::uint32_t address,unsigned size) noexcept {
     }
     if(keep!=used){used=keep;rebind();}
 }
-inline bool stage(std::uint32_t at,std::span<const std::uint8_t,quad_bytes> bytes,Proof proof) noexcept {
+inline bool stage(std::uint32_t at,std::span<const std::uint8_t,quad_bytes> bytes,const Proof &proof) noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
     if(id!=producer_epoch){clear();producer_epoch=id;}
     if(!id || !at || (at&15) || at>ram_bytes-quad_bytes || used==pending.size() || !valid_proof(bytes,proof))return false;
@@ -357,7 +357,14 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     if(!count)return false;
     // The writer normally appends in order even across bank flips. Stable
     // sort here rather than requiring chronological addresses across callers.
-    for(unsigned i=1;i<count;++i){auto c=out.claims[i];unsigned j=i;while(j && out.claims[j-1].offset>c.offset){out.claims[j]=out.claims[j-1];--j;}out.claims[j]=c;}
+    for(unsigned i=1;i<count;++i) {
+        if(out.claims[i-1].offset<=out.claims[i].offset)continue;
+        const auto claim=out.claims[i];
+        auto j=i;
+        do {out.claims[j]=out.claims[j-1];--j;}
+        while(j && out.claims[j-1].offset>claim.offset);
+        out.claims[j]=claim;
+    }
     out.epoch=producer_epoch;out.count=count;out.qwc=static_cast<unsigned>(bytes.size()/16);
     out.stream=bytes;
     return valid(out);
@@ -385,7 +392,7 @@ inline void sync() noexcept {
     if(id!=producer_epoch){discard();producer_epoch=id;}
 }
 inline bool has_pending() noexcept {sync();return batches[0].count || batches[1].count;}
-inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t,quad_bytes> packet,Proof proof) noexcept {
+inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t,quad_bytes> packet,const Proof &proof) noexcept {
     sync();
     if(!producer_epoch || (offset&15u) || offset>=2*bank_bytes ||
        offset%bank_bytes>bank_bytes-quad_bytes || !valid_proof(packet,proof))return false;
@@ -405,13 +412,15 @@ inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t,
         }
     count=keep;
     if(count==capacity)return false;
-    Pending claim;
-    claim.offset=offset;claim.proof=proof;
+    const std::array revisions{scratch_revision::snapshot80(offset),scratch_revision::snapshot80(offset+64),
+                               scratch_revision::snapshot80(offset+96)};
+    if(std::any_of(revisions.begin(),revisions.end(),[](const auto &s){return !s.epoch;}))return false;
+    // Only this synchronous writer borrows the proof. Fill its final slot
+    // once, then expose it to the next DMA seal by advancing the count.
+    auto &claim=list[count];
+    claim.offset=offset;claim.proof=proof;claim.revisions=revisions;
     std::memcpy(claim.packet.data(),packet.data(),quad_bytes);
-    claim.revisions={scratch_revision::snapshot80(offset),scratch_revision::snapshot80(offset+64),
-                     scratch_revision::snapshot80(offset+96)};
-    if(std::any_of(claim.revisions.begin(),claim.revisions.end(),[](const auto &s){return !s.epoch;}))return false;
-    list[count++]=std::move(claim);
+    ++count;
     return true;
 }
 inline void arm(unsigned display,unsigned bank,unsigned qwc) noexcept {
@@ -450,7 +459,10 @@ inline bool append(unsigned address,std::span<const std::uint8_t> bytes,bool nor
         out.claims[accepted++]={offset,p.proof};
     }
     if(!accepted)return false;
-    std::sort(out.claims.begin(),out.claims.begin()+accepted,[](const auto &x,const auto &y){return x.offset<y.offset;});
+    const auto by_offset=[](const auto &x,const auto &y){return x.offset<y.offset;};
+    const auto end=out.claims.begin()+accepted;
+    if(!std::is_sorted(out.claims.begin(),end,by_offset))
+        std::sort(out.claims.begin(),end,by_offset);
     out.epoch=producer_epoch;out.qwc=unsigned(bytes.size()/16);out.count=accepted;
     out.stream=bytes;
     return valid(out);

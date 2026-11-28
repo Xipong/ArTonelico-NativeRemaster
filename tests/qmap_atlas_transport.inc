@@ -218,6 +218,43 @@ int main(int argc,char **argv){try{
     for(unsigned i=0;i<4;++i)expected(gs::gpu::triangles[i],i%2);
     check(gif::native_ui_render_ready()); // trailer reached its final boundary
  }
+ // Typical packets arrive in order, but completion can visit an older
+ // location after a later one. The DMA seal must sort only accepted claims
+ // without reviving overwritten bytes or changing their original draw order.
+ for(bool scratch:{false,true})for(bool reversed:{false,true}) {
+    fresh(0);atlas_dma::reset_epoch();admitted.clear();gs::gpu::triangles.clear();
+    gs::g_state.prmodecont=1;
+    constexpr unsigned quad=atlas_dma::quad_bytes,count=3;
+    auto *packet=scratch?g_spr:g_ram+bank;
+    for(unsigned i=0;i<count;++i) {
+        auto *out=packet+i*quad;
+        std::memcpy(out,bytes.data(),quad);
+        for(unsigned k=0;k<4;++k) {
+            const auto x=xs[k]+32*i;
+            std::memcpy(out+64+32*k,&x,sizeof x);
+        }
+    }
+    const atlas_dma::Proof proof{{96,0,136,63},1,{}};
+    for(unsigned i=0;i<count;++i) {
+        const auto offset=(reversed?count-1-i:i)*quad;
+        const std::span<const std::uint8_t,quad> quad_bytes(packet+offset,quad);
+        const auto accepted=scratch?atlas_dma::scratch_cells::stage(display,offset,quad_bytes,proof)
+                                   :atlas_dma::stage(bank+offset,quad_bytes,proof);
+        check(accepted);
+    }
+    if(scratch)scratch_revision::written(quad+160,16);
+    else st32(bank+quad+160,ld32(bank+quad+160));
+    if(scratch)atlas_dma::scratch_cells::arm(display,kScratchpadBase,count*11);
+    ps2::dma_fixture::g_ch[2].chcr=1;
+    ps2::dma_fixture::deliver(2,scratch?0x80000000u:bank,count*11);
+    check(gs::gpu::triangles.size()==count*2 && admitted.size()==(count-1)*2);
+    for(unsigned i=0;i<count*2;++i) {
+        auto tri=gs::gpu::triangles[i];
+        for(auto &vertex:tri)vertex[0]-=32*(i/2);
+        expected(tri,i%2);
+    }
+ }
+ std::cout<<"PASS ordered and reverse atlas staging preserve the two live receipts and all six draws\n";
  // The ordinary writer's cell receipt must survive both scratch banks
  // and all queue modes without a parallel metadata-only writer.
  for(unsigned mode=0;mode<3;++mode)for(unsigned bank_index=0;bank_index<2;++bank_index)
