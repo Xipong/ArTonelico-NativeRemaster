@@ -130,7 +130,7 @@ int main() {
     binary = tmp_path / 'scene-cull'
     subprocess.run([
         *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-mavx2',
-        '-Wall', '-Wextra', '-Werror', '-I' + str(runtime), str(source),
+        '-Wall', '-Wextra', '-Werror', '-I' + str(project / 'native'), '-I' + str(runtime), str(source),
         '-o', str(binary),
     ], check=True, timeout=45)
     subprocess.run([str(binary)], check=True, timeout=5)

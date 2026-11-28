@@ -97,6 +97,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_lists.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_geometry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_fmv_subtitles.hpp"

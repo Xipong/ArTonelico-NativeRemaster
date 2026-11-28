@@ -168,7 +168,7 @@ GAME_DATA_NATIVE_SOURCES = {
 HOST_SUPPORT_HEADERS = {
     'at1_sha256.hpp': ('native/at1_model_sha256.hpp',
                        'native/at1_text_overlay.cpp'),
-    'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'runtime/include/at1_widescreen.hpp',
+    'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'native/at1_widescreen.hpp',
                                   'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
                                   'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
     'at1_ui_layout_data.hpp': ('runtime/include/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
@@ -209,7 +209,7 @@ def native_profile_sources() -> dict:
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
         **{public: path for public, path in DESKTOP_NATIVE_SOURCES.items() if public == path},
-        **native_mirrors('at1_widescreen.hpp'),
+        'native/at1_widescreen.hpp': 'native/at1_widescreen.hpp',
         'native/at1_fastboot.hpp': 'native/at1_fastboot.hpp',
         'native/at1_save_phase_art.hpp': 'native/at1_save_phase_art.hpp',
         'native/at1_fmv_subtitles.hpp': 'native/at1_fmv_subtitles.hpp',

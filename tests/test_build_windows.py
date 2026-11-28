@@ -626,21 +626,20 @@ def stage_complete_native_runtime(runtime):
                     'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'complete native fixture'], check=True)
 
 
-@pytest.mark.parametrize('staged', ['runtime/include/at1_widescreen.hpp'])
-def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
+def test_windows_profile_requires_canonical_panorama_adapter(fixture_repo):
     stage_complete_native_runtime(fixture_repo)
-    mirror = fixture_repo / staged
+    public = 'native/at1_widescreen.hpp'
     profile = dict(ui_text_hooks=True, name_text_hooks=True,
                    battle_pointer_hooks=True, texture_label_hooks=True)
     canonical = module.validate_native_sources(fixture_repo, **profile)
-    assert canonical['native/' + mirror.name] == module.digest(mirror)
-    mirror.write_bytes(mirror.read_bytes() + b'\n// wrong staged panorama producer\n')
-    with pytest.raises(ValueError, match='canonical native/runtime source mismatch') as exc:
+    assert canonical[public] == module.digest(ROOT / public)
+    cmake = fixture_repo / 'CMakeLists.txt'
+    cmake.write_text(cmake.read_text().replace(module._NATIVE_SOURCES.direct_cmake_source(public), ''))
+    with pytest.raises(ValueError, match='source absent from runtime CMake consumer'):
         module.validate_native_sources(fixture_repo, **profile)
-    assert str(exc.value).endswith(staged)
 
 
-@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_fastboot.hpp', 'at1_widescreen.cpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp',
+@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_fastboot.hpp', 'at1_widescreen.cpp', 'at1_widescreen.hpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp',
                                   'at1_text_bootstrap.cpp', 'at1_text_overlay.cpp',
                                   'at1_font_raster.cpp', 'at1_story_controls.cpp', 'at1_scene_lists.hpp'])
 def test_windows_profile_refuses_retired_source_mirror(fixture_repo, name):
