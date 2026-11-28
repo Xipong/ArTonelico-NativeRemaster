@@ -34,6 +34,7 @@ RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_de
 def native_mirrors(*filenames: str) -> dict[str, str]:
     """Former runtime paths for native adapters, including the host settings owner."""
     return {'native/' + name: ('host/' if name == 'at1_player_settings.hpp' else
+            'runtime/src/gs/gpu/' if name == 'at1_native_ui_bridge.hpp' else
             'runtime/' + ('src/' if name.endswith('.cpp') else 'include/')) + name
             for name in filenames}
 
@@ -64,7 +65,7 @@ SYSTEM_NATIVE_SOURCES = {
         'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
     ).items()
 }
-SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
+SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'native/at1_native_ui_bridge.hpp'
 
 NAME_NATIVE_SOURCES = {
     'native/at1_name_text.hpp': 'native/at1_name_text.hpp',

@@ -1,7 +1,7 @@
 // Exact production draw_native_ui / Arena / append / parameter / dispatch slice.
 // Hardware/cache notifications and flush are recording boundaries, NOT a GPU.
 #include "gs/gpu/gpu.hpp"
-#include "gs/gpu/at1_native_ui_bridge.hpp"
+#include "at1_native_ui_bridge.hpp"
 #include "gs/gpu/hwdraw.hpp"
 #if __has_include("gs/gpu/native_bank_clear.hpp")
 #include "gs/gpu/native_bank_clear.hpp"

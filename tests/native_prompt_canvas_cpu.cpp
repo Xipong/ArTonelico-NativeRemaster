@@ -1,6 +1,6 @@
 // Source-bound producer, scratch DMA claims and canvas/bridge oracles.
 #include "../native/at1_input_prompts.cpp"
-#include "gs/gpu/at1_native_ui_bridge.hpp"
+#include "at1_native_ui_bridge.hpp"
 #include <fstream>
 #include <iostream>
 namespace ps2 {

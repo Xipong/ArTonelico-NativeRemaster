@@ -116,6 +116,7 @@ def test_native_battle_number_source(raw_aot, tmp_path):
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1' else []
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-mavx2', '-O1', '-g',
                     *flags, '-I' + str(ROOT / 'upstream/runtime/runtime/src/gs/gpu'),
+                    '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     str(cpp), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary), os.environ['AT1_ELF']], check=True)

@@ -27,7 +27,8 @@ def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT/public, target)
     cmake = runtime/'CMakeLists.txt'
-    cmake.write_text(cmake.read_text()+'\n'+'\n'.join(
+    system_cmake = cmake.read_text()
+    cmake.write_text(system_cmake+'\n'+'\n'.join(
         '${AT1_NATIVE_SOURCE_DIR}/'+public.split('/')[-1]
         for public,mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items() if public==mirror)+'\n')
     accepted = build.validate_native_sources(runtime)
@@ -44,7 +45,7 @@ def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
             path = runtime / mirror
             if public != mirror and path.name not in build.HOST_SUPPORT_HEADERS:
                 path.unlink()
-        cmake.write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\n')
+        cmake.write_text(system_cmake)
         assert 'native/at1_texture_labels.cpp' not in build.validate_native_sources(runtime)
         ep.put(runtime, 'runtime/src/system.cpp', '#include "at1_texture_labels.hpp"\n')
     elif failure == 'symlink':

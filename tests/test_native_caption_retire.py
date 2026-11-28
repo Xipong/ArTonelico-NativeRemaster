@@ -59,6 +59,6 @@ void image(const std::uint8_t*,unsigned){throw std::runtime_error("unexpected IM
     assert result['checks'] >= 6000
     result['source_slice_sha256'] = hashlib.sha256((body+gif_body).encode()).hexdigest()
     Path(os.environ['AGENT_OUT_DIR'], 'native-caption-retire.json').write_text(json.dumps(result) + '\n')
-    for original, mirror in [('native/at1_native_ui.hpp', 'include/at1_native_ui.hpp'),
-                             ('native/at1_native_ui_bridge.hpp', 'src/gs/gpu/at1_native_ui_bridge.hpp')]:
-        assert (ROOT / original).read_bytes() == (RUNTIME / mirror).read_bytes()
+    assert (ROOT / 'native/at1_native_ui.hpp').read_bytes() == (RUNTIME / 'include/at1_native_ui.hpp').read_bytes()
+    assert not (RUNTIME / 'src/gs/gpu/at1_native_ui_bridge.hpp').exists()
+    assert (ROOT / 'native/at1_native_ui_bridge.hpp').is_file()

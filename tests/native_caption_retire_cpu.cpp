@@ -4,7 +4,7 @@
 #include "at1_native_ui.hpp"
 #include "at1_caption_transport.hpp"
 
-#include "gs/gpu/at1_native_ui_bridge.hpp"
+#include "at1_native_ui_bridge.hpp"
 #include <array>
 #include <cstring>
 #include <cstdio>

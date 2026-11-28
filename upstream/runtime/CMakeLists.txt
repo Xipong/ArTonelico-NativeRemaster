@@ -79,6 +79,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_player_settings.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_ui_bridge.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_pc_settings_model.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_numbers_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp"
@@ -259,7 +260,7 @@ if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-scene_geometry-instrumentation
     target_sources(ps2runtime PRIVATE runtime/src/at1_scene_geometry.cpp runtime/src/gs/scene_geometry_diag.cpp)
 endif()
 if(NOT PS2_RUNTIME_LIB)
-    target_include_directories(ps2runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/engine/include")
+    target_include_directories(ps2runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/engine/include" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
 endif()
 if(WIN32)
     target_link_libraries(ps2runtime ${PS2_API} gdi32 bcrypt)

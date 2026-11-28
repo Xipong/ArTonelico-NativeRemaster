@@ -1,7 +1,7 @@
 #include "../native/at1_text_renderer.hpp"
 // Native geometry/alpha and exact hardware-boundary admission, no game/GPU.
 #include "at1_native_ui.hpp"
-#include "gs/gpu/at1_native_ui_bridge.hpp"
+#include "at1_native_ui_bridge.hpp"
 #include <cstring>
 #include <iostream>
 #include <limits>

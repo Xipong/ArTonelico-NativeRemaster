@@ -276,9 +276,12 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     labels = labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_texture_labels.cpp') in cmake_source
     system_source = runtime / 'runtime/src/system.cpp'
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
+    bridge_consumer = runtime / 'runtime/src/gs/gpu/hwdraw.cpp'
     system = (ui_text_hooks or labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_system_menu.cpp') in cmake_source
+              or (bridge_consumer.is_file() and includes_native_header(bridge_consumer.read_bytes(), 'at1_native_ui_bridge.hpp'))
               or any((runtime / name).exists() or (runtime / name).is_symlink()
-                     for name in SYSTEM_NATIVE_SOURCES.values() if Path(name).name not in HOST_SUPPORT_HEADERS))
+                     for name in native_mirrors(*(Path(p).name for p in SYSTEM_NATIVE_SOURCES)).values()
+                     if Path(name).name not in HOST_SUPPORT_HEADERS))
     hd = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
     battle = battle_pointer_hooks or any(
