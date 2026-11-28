@@ -343,6 +343,17 @@ def app_budget(report: dict, *, max_gap_ms: float | None = None) -> dict:
             'max_gap_limit_ms': max_gap_ms}
 
 
+def motion_budget(report: dict, expected_sources: int, min_hz: float, p99_ms: float) -> dict:
+    if report['status'] != 'complete' or report['source_presents'] != expected_sources:
+        status = 'incomplete'
+    elif report['distinct_hz'] < min_hz or report['p99_ms'] > p99_ms:
+        status = 'over_budget'
+    else:
+        status = 'passed'
+    return {'status': status, 'min_distinct_hz': min_hz, 'max_p99_ms': p99_ms,
+            'expected_source_presents': expected_sources}
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--before', type=Path, required=True)
@@ -353,6 +364,8 @@ def main() -> int:
                    help='compare novel application source gaps from instrumented before/after probe archives')
     p.add_argument('--motion-presents', action='store_true',
                    help='join successful motion presents to source ACKs in explicit ranges; reconcile complete journals')
+    p.add_argument('--require-motion-budget', type=float, nargs=2, metavar=('MIN_HZ', 'P99_MS'),
+                   help='require complete, distinct application presents and P99 at or below P99_MS in each range')
     p.add_argument('--require-source-budget', action='store_true',
                    help='exit 1 if the candidate misses the application budget in any explicit range')
     p.add_argument('--strict-20ms', action='store_true',
@@ -389,6 +402,11 @@ def main() -> int:
         p.error('source budget checks need --source-acks and at least one explicit --range')
     if a.motion_presents and not (a.source_acks and a.ranges):
         p.error('--motion-presents needs --source-acks and at least one explicit --range')
+    if a.require_motion_budget is not None:
+        if not a.motion_presents or route_bounds is not None:
+            p.error('--require-motion-budget needs --motion-presents on explicit frame ranges')
+        if any(not math.isfinite(value) or value <= 0 for value in a.require_motion_budget):
+            p.error('--require-motion-budget limits must be finite positive numbers')
     before, after = load(a.before), load(a.after)
     paths = {'before': a.before, 'after': a.after}
     acks = {}
@@ -439,6 +457,10 @@ def main() -> int:
                 label: summarize_motion_presents(source, motion, first, last)
                 for label, (source, motion) in traces.items()
             }
+        if a.require_motion_budget is not None:
+            window = result['ranges'][name]
+            window['motion_budget'] = motion_budget(
+                window['motion_presents']['after'], last - first + 1, *a.require_motion_budget)
     if route_bounds is not None:
         route_first, route_last = route_bounds
         assert a.route_ms is not None
@@ -460,6 +482,9 @@ def main() -> int:
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if route_bounds is not None:
         return int(result['source_ack_route']['after']['status'] != 'passed')
+    if a.require_motion_budget is not None and any(window['motion_budget']['status'] != 'passed'
+                                                  for window in result['ranges'].values()):
+        return 1
     if (a.require_source_budget or a.strict_20ms) and any(window['app_budget']['after']['status'] != 'passed'
                                                            for window in result['ranges'].values()):
         return 1

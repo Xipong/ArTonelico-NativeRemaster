@@ -136,6 +136,26 @@ snapshots and unfinished source transactions. A later run needs two new
 consecutive endpoints; an address or source frame repeated after reload is
 not evidence of object continuity. Ordinary memory cards remain unchanged.
 
+### Application frame pacing and FreeSync
+
+For a continuous gameplay interval with moving geometry, record successful
+source acknowledgements and every shown motion sample. Use
+`AT1_SOURCE_ACK_ROUTE=1` and an `AT1_MOTION_PRESENT_TRACE=FIRST:LAST` that
+covers every motion present in the bounded run. Compare the same input and
+frame range with `tools/compare_frame_timing.py --source-acks --motion-presents
+--range FIRST:LAST --require-motion-budget 360 4` in addition to the required
+capture and output paths. The gate requires a complete journal, every original
+in the range, at least the requested distinct application present rate, and
+P99 at or below 4 ms. Repeats and queued GPU work provide no credit.
+
+On Windows, test FreeSync separately within the monitor's reported range.
+Use DX12 with the Immediate present mode and borderless fullscreen. Verify
+the selected mode and tearing flags in a PresentMon capture, then confirm
+adaptive refresh in the monitor's live display indicator. These checks
+observe different parts of the path. A 240 Hz output cannot scan out a new
+non-overlapping frame every 2.78 ms even if the app can record and present at
+360 Hz.
+
 ### Motion witness
 
 Use the [presented motion witness](../rendering/scene/native-scene-capture.md#opt-in-window-repeat)
