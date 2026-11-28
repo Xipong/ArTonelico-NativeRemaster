@@ -289,8 +289,8 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
     if complete:
         sources = native_profile_sources()
-        result[_NATIVE_SOURCES.FASTBOOT_NATIVE_SOURCE] = digest(
-            _NATIVE_SOURCES.fastboot_source(project, runtime, cmake_source))
+        for public in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES:
+            result[public] = digest(_NATIVE_SOURCES.direct_native_source(project, runtime, cmake_source, public))
     if 'native/at1_ui_layout_data.hpp' in sources:
         ui_layout_tools().check_generated(project, runtime)
     for public, staged in sources.items():

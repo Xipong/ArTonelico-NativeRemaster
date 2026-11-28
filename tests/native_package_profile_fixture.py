@@ -41,8 +41,9 @@ def install(test, port, project, put, json_put):
     runtime = project / 'upstream/runtime'
     mappings = {**build.native_profile_sources(), **build.POINTER_NATIVE_SOURCES,
                 **build.DESKTOP_NATIVE_SOURCES, **build.RECIPE_DESKTOP_NATIVE_SOURCES}
-    direct = build._NATIVE_SOURCES.FASTBOOT_NATIVE_SOURCE
-    put(test.project, direct, (project / direct).read_bytes())
+    direct = build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES
+    for public in direct:
+        put(test.project, public, (project / public).read_bytes())
     for public, staged in mappings.items():
         data = (project / public).read_bytes()
         put(test.project, public, data)
@@ -84,11 +85,11 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
         '\n'.join(sorted({n for n in (*mappings.values(), *build.ADX_SOURCES,
-                                      build._NATIVE_SOURCES.FASTBOOT_CMAKE_SOURCE) if n.endswith('.cpp')})) + '\n')
+                                      *(build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct)) if n.endswith('.cpp')})) + '\n')
     shader = (project / port.HD_SAMPLING_SOURCE).read_bytes()
     put(test.project, port.HD_SAMPLING_SOURCE, shader)
     put(test.runtime, 'runtime/src/gs/gpu/hwdraw.wgsl', b'// invented shader consumer\n' + shader + b'\n')
-    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, direct)}
+    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
     test.native_receipt['canonical_native_sources'][port.HD_SAMPLING_SOURCE] = port.digest(test.project / port.HD_SAMPLING_SOURCE)
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()

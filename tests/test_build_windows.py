@@ -546,7 +546,7 @@ def stage_complete_native_runtime(runtime):
                     'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'complete native fixture'], check=True)
 
 
-@pytest.mark.parametrize('staged', ['runtime/src/at1_widescreen.cpp', 'runtime/include/at1_widescreen.hpp'])
+@pytest.mark.parametrize('staged', ['runtime/include/at1_widescreen.hpp'])
 def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
     stage_complete_native_runtime(fixture_repo)
     mirror = fixture_repo / staged
@@ -558,6 +558,18 @@ def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
     with pytest.raises(ValueError, match='canonical native/runtime source mismatch') as exc:
         module.validate_native_sources(fixture_repo, **profile)
     assert str(exc.value).endswith(staged)
+
+
+@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_widescreen.cpp'])
+def test_windows_profile_refuses_retired_source_mirror(fixture_repo, name):
+    stage_complete_native_runtime(fixture_repo)
+    profile = dict(ui_text_hooks=True, name_text_hooks=True,
+                   battle_pointer_hooks=True, texture_label_hooks=True)
+    public = 'native/' + name
+    assert module.validate_native_sources(fixture_repo, **profile)[public] == module.digest(ROOT / public)
+    (fixture_repo / 'runtime/src' / name).write_bytes((ROOT / public).read_bytes())
+    with pytest.raises(ValueError, match='retired native runtime mirror'):
+        module.validate_native_sources(fixture_repo, **profile)
 
 
 def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import=False, tamper_on_build=None,

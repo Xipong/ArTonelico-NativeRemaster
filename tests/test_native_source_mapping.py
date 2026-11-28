@@ -36,10 +36,11 @@ class NativeSourceMapping(unittest.TestCase):
         self.assertEqual(pairs['native/at1_hd_replacement_stream.hpp'], 'runtime/src/gs/gpu/replacement_stream.hpp')
         self.assertEqual(pairs['native/at1_player_settings.hpp'], 'host/at1_player_settings.hpp')
         self.assertEqual(pairs['src/pcsx2_replacement_key.hpp'], 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp')
-        self.assertNotIn('native/at1_fastboot.cpp', pairs)
-        self.assertFalse((ROOT / 'upstream/runtime/runtime/src/at1_fastboot.cpp').exists())
-        self.assertTrue(MAPPING['fastboot_source'](ROOT, ROOT / 'upstream/runtime',
-            (ROOT / 'upstream/runtime/CMakeLists.txt').read_text()).is_file())
+        for public in ('native/at1_fastboot.cpp', 'native/at1_widescreen.cpp'):
+            self.assertNotIn(public, pairs)
+            self.assertFalse((ROOT / 'upstream/runtime/runtime/src' / Path(public).name).exists())
+            self.assertTrue(MAPPING['direct_native_source'](ROOT, ROOT / 'upstream/runtime',
+                (ROOT / 'upstream/runtime/CMakeLists.txt').read_text(), public).is_file())
         self.assertNotIn('native/at1_hd_sampling.wgsl', pairs)
         self.assertNotIn('native/at1_hd_xxhash.h', pairs)
         self.assertNotIn('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h', pairs)

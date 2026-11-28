@@ -157,7 +157,7 @@ def retail_battle_producer(tmp_path_factory):
                     '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                     '-I'+str(ROOT/'upstream/runtime/runtime/include'),
                     ROOT/'tests/battle_hud_widescreen.cpp', obj/'battle-frame.cpp',
-                    ROOT/'upstream/runtime/runtime/src/at1_widescreen.cpp', '-o', binary], check=True, timeout=120)
+                    ROOT/'native/at1_widescreen.cpp', '-o', binary], check=True, timeout=120)
     return binary, elf
 
 

@@ -73,7 +73,7 @@ else()
         runtime/src/at1_name_text.cpp
         runtime/src/at1_story_controls.cpp
         runtime/src/at1_text_bootstrap.cpp
-        runtime/src/at1_widescreen.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
         runtime/src/at1_encounter_gauge.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
         runtime/src/at1_native_resources.cpp

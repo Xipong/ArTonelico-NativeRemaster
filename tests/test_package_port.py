@@ -442,9 +442,11 @@ class ExportTests(unittest.TestCase):
             self.assertTrue({'tools/native_sources.py', public, staged} <= set(archive.namelist()))
             self.assertNotIn('native/at1_battle_hud.hpp', archive.namelist())
             self.assertNotIn('upstream/runtime/runtime/src/at1_fastboot.cpp', archive.namelist())
-        for member in (public, staged):
+            self.assertIn('native/at1_widescreen.cpp', archive.namelist())
+            self.assertNotIn('upstream/runtime/runtime/src/at1_widescreen.cpp', archive.namelist())
+        for member in (public, staged, 'native/at1_widescreen.cpp'):
             replacement = self.rewrite_archive({member: b'changed but rehashed'})
-            with self.assertRaisesRegex(ValueError, 'archive (direct fastboot|canonical native) source binding mismatch'):
+            with self.assertRaisesRegex(ValueError, 'archive (direct native|canonical native) source binding mismatch'):
                 port.verify_archive(replacement)
         replacement = self.rewrite_archive({'tools/native_sources.py': None})
         with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):

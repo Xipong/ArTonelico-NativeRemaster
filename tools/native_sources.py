@@ -110,7 +110,7 @@ GAME_DATA_NATIVE_SOURCES = native_mirrors(
 
 HOST_SUPPORT_HEADERS = {
     'at1_sha256.hpp': ('runtime/include/at1_model_sha256.hpp', 'runtime/src/at1_resource_package.cpp',
-                       'runtime/src/at1_text_overlay.cpp', 'runtime/src/at1_widescreen.cpp'),
+                       'runtime/src/at1_text_overlay.cpp'),
     'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'runtime/include/at1_widescreen.hpp',
                                   'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
                                   'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
@@ -125,7 +125,7 @@ HOST_SUPPORT_HEADERS = {
                                'runtime/include/at1_hud_packets.hpp'),
     'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_text_renderer.hpp'),
     'at1_text_renderer.hpp': ('runtime/src/at1_ui_text.cpp', 'runtime/src/at1_system_menu.cpp'),
-    'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp', 'runtime/src/at1_widescreen.cpp'),
+    'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp',),
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_ui_canvas.hpp': ('runtime/include/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
@@ -135,7 +135,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
     'at1_battle_text.hpp': ('runtime/src/at1_texture_labels.cpp',),
-    'at1_battle_numbers.hpp': ('runtime/src/at1_widescreen.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
+    'at1_battle_numbers.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_named_text.hpp': ('runtime/include/at1_battle_text.hpp', 'runtime/include/at1_pc_settings_text.hpp'),
     'at1_pc_settings_text.hpp': ('runtime/include/at1_pc_settings_model.hpp',
                                  'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
@@ -152,7 +152,7 @@ def native_profile_sources() -> dict:
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
         **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
-        **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp', 'at1_scene_lists.hpp', 'at1_geometry.hpp',
+        **native_mirrors('at1_widescreen.hpp', 'at1_scene_lists.hpp', 'at1_geometry.hpp',
                          'at1_fastboot.hpp'),
         **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
@@ -169,17 +169,21 @@ def package_native_sources() -> dict[str, str]:
             **RECIPE_DESKTOP_NATIVE_SOURCES}
 
 
-FASTBOOT_NATIVE_SOURCE = 'native/at1_fastboot.cpp'
-FASTBOOT_CMAKE_SOURCE = '${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp'
+DIRECT_NATIVE_SOURCES = ('native/at1_fastboot.cpp', 'native/at1_widescreen.cpp')
 
 
-def fastboot_source(project: Path, runtime: Path, cmake: str) -> Path:
+def direct_cmake_source(public: str) -> str:
+    return '${AT1_NATIVE_SOURCE_DIR}/' + Path(public).name
+
+
+def direct_native_source(project: Path, runtime: Path, cmake: str, public: str) -> Path:
     """The runtime compiles the project TU directly, not a staged mirror."""
-    if FASTBOOT_CMAKE_SOURCE not in cmake:
-        raise ValueError('native fastboot source absent from runtime CMake consumer')
-    if (runtime / 'runtime/src/at1_fastboot.cpp').exists() or (runtime / 'runtime/src/at1_fastboot.cpp').is_symlink():
-        raise ValueError('retired fastboot runtime mirror')
-    return _file(project, FASTBOOT_NATIVE_SOURCE)
+    if direct_cmake_source(public) not in cmake:
+        raise ValueError('native source absent from runtime CMake consumer: ' + public)
+    retired = runtime / native_mirrors(Path(public).name)[public]
+    if retired.exists() or retired.is_symlink():
+        raise ValueError('retired native runtime mirror: ' + public)
+    return _file(project, public)
 
 
 def tracked_mirrors() -> dict[str, str]:

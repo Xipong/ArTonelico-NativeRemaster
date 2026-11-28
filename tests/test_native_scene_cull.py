@@ -139,9 +139,7 @@ int main() {
 def test_floor_camera_aperture_accepts_triangles_without_reading_a_fourth_vertex(tmp_path):
     """The production floor camera gate treats supported 3/4-vertex fans alike."""
     root = Path(__file__).resolve().parents[1]
-    path = root / 'upstream/runtime/runtime/src/at1_widescreen.cpp'
-    text = path.read_text()
-    assert text == (root / 'native/at1_widescreen.cpp').read_text()
+    text = (root / 'native/at1_widescreen.cpp').read_text()
     helper = text[text.index('float clip_float('):text.index('// Check a vertex')]
     proof = text[text.index('std::uint32_t Patch::scene_clip_aperture('):
                  text.index('bool Patch::native_decor_quad_visible(')]

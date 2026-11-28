@@ -731,10 +731,10 @@ def validate_native_sources(args, runtime: dict) -> dict:
             fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
-    if 'runtime/src/at1_fastboot.cpp' in bound:
-        fail('retired fastboot runtime mirror in source binding')
-    result[_NATIVE_SOURCES.FASTBOOT_NATIVE_SOURCE] = digest(
-        _NATIVE_SOURCES.fastboot_source(args.project, args.runtime_source, cmake))
+    for public in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES:
+        if runtime_native_path(Path(public).name) in bound:
+            fail('retired native runtime mirror in source binding: ' + public)
+        result[public] = digest(_NATIVE_SOURCES.direct_native_source(args.project, args.runtime_source, cmake, public))
     builder = build_helper()
     for name in (*_NATIVE_SOURCES.tracked_mirrors().values(), *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS):
         source = contained(args.runtime_source, name)
@@ -1355,7 +1355,7 @@ def prepare(args):
         fail('PLAYER requires an embedded Windows startup receipt with component data support')
     canonical_sources = validate_native_sources(args, runtime)
     if args.player and any(native.get('canonical_native_sources', {}).get(name) != canonical_sources[name]
-            for name in (*build_helper().native_profile_sources(), _NATIVE_SOURCES.FASTBOOT_NATIVE_SOURCE, HD_SAMPLING_SOURCE)):
+            for name in (*build_helper().native_profile_sources(), *_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, HD_SAMPLING_SOURCE)):
         fail('complete native producer/source inventory mismatch')
     provenance: dict = {'build_profile': 'at1-native-pc-v1', 'runtime_source': runtime, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
@@ -1688,8 +1688,8 @@ def verify_native_profile(archive, manifest, names, required):
     canonical = provenance.get('canonical_native_sources', {})
     bound = verified_source_files(provenance['runtime_source'])
     mappings = package_native_sources()
-    direct = _NATIVE_SOURCES.FASTBOOT_NATIVE_SOURCE
-    if not isinstance(canonical, dict) or set(canonical) != {*mappings, direct, HD_SAMPLING_SOURCE}:
+    direct = _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES
+    if not isinstance(canonical, dict) or set(canonical) != {*mappings, *direct, HD_SAMPLING_SOURCE}:
         fail('archive complete native source inventory mismatch')
     for public, staged in mappings.items():
         value = canonical[public]
@@ -1700,16 +1700,18 @@ def verify_native_profile(archive, manifest, names, required):
                 required.add(member)
                 if member in names and manifest['files'][member]['sha256'] != value:
                     fail('archive canonical native source binding mismatch: ' + member)
-    if (not isinstance(canonical[direct], str) or not SHA.fullmatch(canonical[direct])
-            or 'runtime/src/at1_fastboot.cpp' in bound
-            or 'upstream/runtime/runtime/src/at1_fastboot.cpp' in names):
-        fail('archive direct fastboot source binding mismatch')
-    if manifest['kind'] == 'source':
-        required.add(direct)
-        if direct in names and manifest['files'][direct]['sha256'] != canonical[direct]:
-            fail('archive direct fastboot source binding mismatch')
-        if _NATIVE_SOURCES.FASTBOOT_CMAKE_SOURCE.encode() not in archive.read('upstream/runtime/CMakeLists.txt'):
-            fail('archive native fastboot CMake consumer missing')
+    for public in direct:
+        staged = runtime_native_path(Path(public).name)
+        if (not isinstance(canonical[public], str) or not SHA.fullmatch(canonical[public])
+                or staged in bound or 'upstream/runtime/' + staged in names):
+            fail('archive direct native source binding mismatch: ' + public)
+        if manifest['kind'] == 'source':
+            required.add(public)
+            if public in names and manifest['files'][public]['sha256'] != canonical[public]:
+                fail('archive direct native source binding mismatch: ' + public)
+            cmake = 'upstream/runtime/CMakeLists.txt'
+            if cmake in names and _NATIVE_SOURCES.direct_cmake_source(public).encode() not in archive.read(cmake):
+                fail('archive native CMake consumer missing: ' + public)
     builder = build_helper()
     for name in builder.FMV_PRODUCER_HEADERS:
         value = bound.get(name)
