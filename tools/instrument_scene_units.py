@@ -11,6 +11,78 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# Source camera pose is captured from the original temporary camera-world
+# matrix after all field simulation/shake and the view publication complete.
+FIELD_CAMERA_OWNER = 'unit_0028.cpp'
+FIELD_CAMERA_SPANS = (
+    ('unit_0028.cpp',0x1a1b4c,0x1a35b0,
+     '46fb54bc06e0b6aada16ce80680e74662634deb4665762816fad691eca6f8cdd',
+     '288815eaf7e2e30a31ad697f7de7d9bc64cb2d9686cb3ec8b677e1774c515cfb'),
+    ('unit_0090.cpp',0x341cb8,0x341d88,
+     '08155f4d8518258fc4a3107aa29630e4e499438cccdd18d9fcbcecb846b4b6e1',
+     'c25e66cec4a6154a1de133e32d4ed8b2f10bc6c48f93bb4a69aa612fa006a487'),
+    ('unit_0090.cpp',0x341d88,0x341e60,
+     '9477846aa81b16996d90931577739cec23c35318dbb13ef021fdf490c2a147d1',
+     '8a33a2d591a2823c8594539d3dbe8642215cc17fe83d7be655900b89608ffe5b'),
+)
+FIELD_CAMERA_HOOKS = (
+    (0x1a1fa8,250,'publish(c,c.r[18].w[0]-80u,c.r[30].w[0],c.r[29].w[0]+32u,true)'),
+    (0x1a271c,269,'publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+48u)'),
+    (0x1a2c98,284,'publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+32u,true)'),
+    (0x1a3024,293,'publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+32u)'),
+    (0x1a350c,318,'publish(c,c.r[17].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+16u)'),
+    # 1A2980 is the separate incremental yaw author, used for continuous
+    # turns; a direct absolute yaw and an immediate zoom request are cuts.
+    (0x1a2964,272,'cut_yaw(c)'),
+    (0x1a3134,298,'cut(c.r[4].w[0])'),
+)
+FIELD_CAMERA_INCLUDE = '#include "at1_field_camera.hpp"\n'
+
+
+def field_camera_original(source):
+    """Only invert the authenticated prior wide projection observation."""
+    from instrument_widescreen_units import INCLUDE, PREFIX_2D, SIX_2D, TAIL_2D, CALL_2D
+    if CALL_2D in source:
+        seam=PREFIX_2D+SIX_2D+TAIL_2D
+        if not source.startswith(INCLUDE) or source.count(seam+CALL_2D)!=1 or source.count(CALL_2D)!=1:
+            raise ValueError('field camera wide predecessor drift')
+        source=source[len(INCLUDE):].replace(seam+CALL_2D,seam,1)
+    return source
+
+
+def validate_field_camera(files,image):
+    for owner,lo,hi,aot,elf in FIELD_CAMERA_SPANS:
+        source=files[owner].decode()
+        if owner==FIELD_CAMERA_OWNER:source=field_camera_original(source)
+        if sha(block(source,lo,hi).encode())!=aot or sha(image.read(lo,hi-lo))!=elf:
+            raise ValueError(f'field camera source/ELF drift at {lo:08X}')
+    instrument_field_camera(files[FIELD_CAMERA_OWNER].decode())
+
+
+def instrument_field_camera(source):
+    if 'at1_field_camera' in source:raise ValueError('already field camera instrumented')
+    original=field_camera_original(source)
+    _,lo,hi,aot,_=FIELD_CAMERA_SPANS[0]
+    if sha(block(original,lo,hi).encode())!=aot:raise ValueError('field camera complete AOT drift')
+    for pc,entry,call in FIELD_CAMERA_HOOKS:
+        label=f'L_{pc:08X}:\n'
+        if source.count(label)!=1 or source.count(f'case {entry}u: goto L_{pc:08X};')!=1:
+            raise ValueError(f'field camera continuation drift at {pc:08X}')
+        source=source.replace(label,label+f'    ps2::field_camera::{call};\n',1)
+    return FIELD_CAMERA_INCLUDE+source
+
+
+def inverse_field_camera(source):
+    if not source.startswith(FIELD_CAMERA_INCLUDE):raise ValueError('field camera include drift')
+    original=source[len(FIELD_CAMERA_INCLUDE):]
+    for pc,_,call in FIELD_CAMERA_HOOKS:
+        label=f'L_{pc:08X}:\n';hook=f'    ps2::field_camera::{call};\n'
+        if original.count(label+hook)!=1:raise ValueError('field camera hook drift')
+        original=original.replace(label+hook,label,1)
+    if instrument_field_camera(original)!=source:raise ValueError('field camera composition drift')
+    return original
+
+
 SCENE_OWNER = 'unit_002B.cpp'
 SCENE_QUERIES = {
     0x1af104: (0x1af14c, 8, 143, '96700262c0c2434c9278f0c9a0a5796098485e27d1430323a4bf36861489e34c',
