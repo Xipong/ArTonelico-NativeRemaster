@@ -103,6 +103,9 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_source_calls.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_observation.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hse_provisional_ranges.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_hooks.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_source_adapter.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_dma_hooks.hpp"
         runtime/src/iop/native_lossless_music.cpp
         runtime/src/iop/native_lossless_game.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"

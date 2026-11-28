@@ -103,6 +103,9 @@ SLICE_NATIVE_SOURCES = {
         'native/at1_hse_source_calls.hpp',
         'native/at1_hse_owner_observation.hpp',
         'native/at1_hse_provisional_ranges.hpp',
+        'native/at1_hse_owner_hooks.hpp',
+        'native/at1_hse_source_adapter.hpp',
+        'native/at1_hse_dma_hooks.hpp',
     ) else staged
     for public, staged in native_mirrors(
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
