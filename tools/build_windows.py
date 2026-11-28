@@ -266,7 +266,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                                       for name in native_mirrors(*(Path(p).name for p in RU_NATIVE_SOURCES)).values()
                                       if Path(name).name not in HOST_SUPPORT_HEADERS)
     labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                        for name in TEXTURE_LABEL_NATIVE_SOURCES.values()
+                                        for name in native_mirrors(*(Path(p).name for p in TEXTURE_LABEL_NATIVE_SOURCES)).values()
                                         if Path(name).name not in HOST_SUPPORT_HEADERS)
     ru = ru or any(public == staged and _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
                    for public, staged in {**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES}.items())

@@ -73,7 +73,8 @@ NAME_NATIVE_SOURCES = {
 
 TEXTURE_LABEL_NATIVE_SOURCES = {
     public: public if public.endswith(('.cpp', 'at1_battle_names.hpp', 'at1_battle_commands.hpp',
-                                      'at1_rodin_pc_font.hpp')) else staged
+                                      'at1_rodin_pc_font.hpp', 'at1_texture_labels.hpp',
+                                      'at1_native_packets.hpp', 'at1_caption_transport.hpp')) else staged
     for public, staged in native_mirrors(
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',

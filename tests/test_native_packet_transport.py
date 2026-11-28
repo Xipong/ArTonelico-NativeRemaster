@@ -62,8 +62,11 @@ def production_transport_source():
     return source
 
 def test_native_packet_transport():
-    for name in ('at1_native_packets.hpp','at1_hud_packets.hpp','at1_caption_transport.hpp'):
-        assert (ROOT/'native'/name).read_bytes()==(RT/'include'/name).read_bytes()
+    for name in ('at1_native_packets.hpp','at1_caption_transport.hpp'):
+        assert (ROOT/'native'/name).is_file()
+        assert not (RT/'include'/name).exists()
+        assert '${AT1_NATIVE_SOURCE_DIR}/'+name in (RT.parent/'CMakeLists.txt').read_text()
+    assert (ROOT/'native/at1_hud_packets.hpp').read_bytes()==(RT/'include/at1_hud_packets.hpp').read_bytes()
     source=production_transport_source()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp);(tmp/'test.cpp').write_text(source)

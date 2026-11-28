@@ -12,7 +12,7 @@ def test_caption_opt_in():
     assert 'scratch_packet_contract_verified = true' in header
     assert 'draw_contract_verified = false' in header
     assert 'packet_contract_verified = false' in header
-    assert header == (ROOT / 'upstream/runtime/runtime/include/at1_texture_labels.hpp').read_text()
+    assert not (ROOT / 'upstream/runtime/runtime/include/at1_texture_labels.hpp').exists()
     source = (ROOT / 'native/at1_texture_labels.cpp').read_text()
     start = source.index('bool draw_packet(Cpu &c, const Binding &b) {')
     end = source.index('    // Downstream', start)

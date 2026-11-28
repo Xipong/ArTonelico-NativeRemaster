@@ -51,7 +51,7 @@ def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.symlink_to(ROOT/'native/at1_texture_labels.cpp')
     else:
-        (runtime/'runtime/include/at1_texture_labels.hpp').unlink()
+        cmake.write_text(cmake.read_text().replace('${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.hpp', ''))
     with pytest.raises(ValueError, match='canonical|CMake|retired native runtime mirror'):
         build.validate_native_sources(runtime)
 
@@ -90,7 +90,7 @@ def test_actual_label_producer_refusals(composed, failure, tmp_path):
 @pytest.mark.parametrize('member', [
     'native/at1_texture_labels.hpp', 'native/at1_texture_labels.cpp',
     'native/at1_battle_names.hpp', 'native/at1_battle_commands.hpp', 'native/at1_rodin_pc_font.hpp',
-    'upstream/runtime/runtime/include/at1_texture_labels.hpp',
+    'native/at1_caption_transport.hpp', 'native/at1_native_packets.hpp',
     *build.TEXTURE_LABEL_TOOLS,
 ])
 def test_source_roster_and_rehashed_missing_member_refused(source_export, member):
@@ -99,7 +99,8 @@ def test_source_roster_and_rehashed_missing_member_refused(source_export, member
     with zipfile.ZipFile(test.destination) as archive:
         assert port.TEXTURE_LABEL_PACKAGE not in archive.namelist()
         assert 'upstream/runtime/runtime/src/at1_texture_labels.cpp' not in archive.namelist()
-        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp'):
+        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
+                       'at1_texture_labels.hpp','at1_caption_transport.hpp','at1_native_packets.hpp'):
             assert 'native/'+header in archive.namelist()
             assert 'upstream/runtime/runtime/include/'+header not in archive.namelist()
         manifest = json.loads(archive.read('package-manifest.json'))

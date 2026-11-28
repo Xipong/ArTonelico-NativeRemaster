@@ -16,7 +16,7 @@ class CaptionBuildInputs(unittest.TestCase):
                        'at1_caption_transport.hpp','at1_ui_layout_data.hpp'):
             self.assertIn(header,p.TEXTURE_LABEL_NATIVE_FILES)
             public='native/'+header
-            expected='runtime/include/'+header if header in ('at1_caption_transport.hpp','at1_ui_layout_data.hpp') else public
+            expected='runtime/include/'+header if header == 'at1_ui_layout_data.hpp' else public
             self.assertEqual(b.TEXTURE_LABEL_NATIVE_SOURCES[public],expected)
 
     def test_material_support_header_follows_gpu_consumer(self):
@@ -52,7 +52,8 @@ class CaptionBuildInputs(unittest.TestCase):
             cmake.write_text(cmake_text)
             b.__file__=str(project/'tools/build_windows.py')
             accepted=b.validate_native_sources(runtime,texture_label_hooks=True)
-            for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp'):
+            for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
+                           'at1_texture_labels.hpp','at1_native_packets.hpp','at1_caption_transport.hpp'):
                 public='native/'+header
                 self.assertIn(public,accepted)
                 path=project/public;original=path.read_bytes()
@@ -69,15 +70,6 @@ class CaptionBuildInputs(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'retired native runtime mirror'):
                     b.validate_native_sources(runtime,texture_label_hooks=True)
                 mirror.unlink()
-            path=runtime/'runtime/include/at1_caption_transport.hpp';original=path.read_bytes()
-            self.assertIn('native/at1_caption_transport.hpp',accepted)
-            path.unlink()
-            with self.assertRaisesRegex(ValueError,'canonical native/runtime source missing or symlink:'):
-                b.validate_native_sources(runtime,texture_label_hooks=True)
-            path.write_bytes(original+b'// stale mirror\n')
-            with self.assertRaisesRegex(ValueError,'canonical native/runtime source mismatch:'):
-                b.validate_native_sources(runtime,texture_label_hooks=True)
-            path.write_bytes(original)
             for path in generated_paths:
                 for missing in (True,False):
                     with self.subTest(generated=str(path),missing=missing):

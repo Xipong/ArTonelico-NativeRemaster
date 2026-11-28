@@ -211,7 +211,8 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
     assert receipt['build_profile']=='at1-native-pc-v1'
     assert [k for k in receipt if k.endswith('_hooks')] == [mode+'_hooks' for mode,_ in build.NATIVE_TRANSFORMS]
     assert 'native/at1_texture_labels.cpp' in receipt['canonical_native_sources']
-    assert 'runtime/include/at1_texture_labels.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'native/at1_texture_labels.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'runtime/include/at1_texture_labels.hpp' not in receipt['game_inputs']['runtime_headers']
     assert build.validate_texture_label_receipt(Path(receipt['generated']), runtime, receipt)
     assert receipt['native_slices']==build.validate_slice_receipts(Path(receipt['generated']),runtime,receipt)
     assert receipt['game_compile']==cache['compile']
