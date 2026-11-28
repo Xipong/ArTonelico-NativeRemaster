@@ -191,7 +191,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_font_profiles.hpp': ('native/at1_text_bootstrap.cpp', 'native/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
-    'at1_utf8.hpp': ('host/quickmenu.cpp', 'native/at1_texture_labels.cpp', 'native/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
+    'at1_utf8.hpp': ('host/quickmenu.cpp', 'native/at1_texture_labels.cpp', 'native/at1_text_overlay.cpp', 'native/at1_resource_selection.hpp'),
     'at1_battle_text.hpp': ('native/at1_texture_labels.cpp',),
     'at1_battle_numbers.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_named_text.hpp': ('runtime/include/at1_battle_text.hpp', 'runtime/include/at1_pc_settings_text.hpp'),
@@ -216,7 +216,8 @@ def native_profile_sources() -> dict:
         'native/at1_fmv_subtitles.hpp': 'native/at1_fmv_subtitles.hpp',
         'native/at1_geometry.hpp': 'native/at1_geometry.hpp',
         'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',
-        **{'native/' + name: ('native/' if name in ('at1_input_events.hpp', 'at1_input_lifecycle.hpp', 'at1_utf8.hpp')
+        **{'native/' + name: ('native/' if name in ('at1_input_events.hpp', 'at1_input_lifecycle.hpp', 'at1_utf8.hpp',
+                            'at1_sha256.hpp', 'at1_resource_selection.hpp', 'at1_font_profiles.hpp')
                             else 'runtime/include/') + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',

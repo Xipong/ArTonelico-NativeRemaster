@@ -100,6 +100,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_selection.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_font_profiles.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_lists.hpp"
@@ -113,6 +115,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_model_resource.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_model_sha256.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_sha256.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_model_resource_hooks.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.hpp"
         runtime/src/at1_native_effect_assets.cpp

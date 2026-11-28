@@ -28,7 +28,8 @@ def test_profile_and_source_ownership():
     assert build._NATIVE_SOURCES.direct_native_source(ROOT,runtime,
         (runtime/'CMakeLists.txt').read_text(),save.HEADER)==ROOT/save.HEADER
     a='at1_resource_selection.hpp'
-    assert (ROOT/'native'/a).read_bytes()==(ROOT/'upstream/runtime/runtime/include'/a).read_bytes()
+    assert (ROOT/'native'/a).is_file()
+    assert not (ROOT/'upstream/runtime/runtime/include'/a).exists()
 
 
 def test_exact_retail_predecessor_and_one_site(tmp_path,desktop_text_inputs):
