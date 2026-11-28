@@ -4,17 +4,20 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from run_pc_scene_wgpu import G, R, ROOT, painter_sources
 
 
 def main():
+    field = sys.argv[1:] == ['--field']
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     out = Path(os.environ['AGENT_OUT_DIR'])
     sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
     library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
-    sources = [ROOT / 'tests/native_hw_z_wgpu.cpp', *painter_sources(obj)[1:], G / 'authored_painter.cpp',
+    fixture = 'native_field_snapshot_wgpu.cpp' if field else 'native_hw_z_wgpu.cpp'
+    sources = [ROOT / 'tests' / fixture, *painter_sources(obj)[1:], G / 'authored_painter.cpp',
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry'))]
     cxx = os.environ.get('CXX', 'clang++')
@@ -37,6 +40,20 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
+    if field:
+        for alias in ('rgb-alias', 'depth-alias'):
+            results = []
+            for route in ('serial', 'grouped'):
+                image = out / f'{alias}-{route}'
+                settings = {'AT1_FIELD_SNAPSHOT_SERIAL_QA': '1'} if route == 'serial' else {}
+                result = subprocess.run([binary, image, route, alias], env=env | settings,
+                                        capture_output=True, text=True, timeout=120)
+                if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
+                    raise RuntimeError(f'{alias} {route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+                print(result.stdout, end='', flush=True)
+                results.append(image.read_bytes())
+            assert results[0] == results[1], f'{alias}: RGBA8/R32Uint/Depth32Float must match bitwise'
+        return
     for layout in ('32', '16s'):
         results = []
         for route in ('snapshot', 'attachment'):

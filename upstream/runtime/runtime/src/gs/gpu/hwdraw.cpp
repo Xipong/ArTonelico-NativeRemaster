@@ -9,6 +9,7 @@
 #include "scene_feedback_apron.hpp"
 #include "scene_snapshot_batch.hpp"
 #include "native_memory_bridge.hpp"
+#include "native_parameter_arena.hpp"
 #include "native_texture_cache.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_native_ui_bridge.hpp"
@@ -588,6 +589,11 @@ struct Gpu {
     WGPUShaderModule render_module = nullptr;
     WGPUBindGroupLayout scene_canvas_layout = nullptr;
     WGPUComputePipeline scene_canvas = nullptr;
+    WGPUBindGroupLayout field_layout{};
+    WGPUPipelineLayout field_pl{};
+    WGPUBuffer field_samples{};
+    std::array<WGPURenderPipeline,3> field_pipelines{};
+    bool field_pipeline_attempted{};
     std::map<std::uint32_t, WGPURenderPipeline> pipelines;
 } g_gpu;
 
@@ -689,8 +695,10 @@ private:
     WGPUDevice device;
 };
 
+enum class FieldPipeline { none, gather, color, depth };
 WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
-                                  std::uint32_t key, const PipelineSite *site, PipelineUse use) {
+                                  std::uint32_t key, const PipelineSite *site, PipelineUse use,
+                                  FieldPipeline field = FieldPipeline::none) {
     Context &c = *g_gpu.ctx;
     WGPUVertexAttribute attrs[6] = {};
     const WGPUVertexFormat formats[6] = {WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32, WGPUVertexFormat_Uint32};
@@ -778,6 +786,24 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     d.multisample.count = 1;
     d.multisample.mask = 0xFFFFFFFFu;
     d.fragment = &fs;
+    if (field != FieldPipeline::none) {
+        auto field_targets=std::array{ct,integer_depth};
+        field_targets[0].blend=nullptr;
+        field_targets[0].writeMask=field==FieldPipeline::color ? 7u : 0u;
+        field_targets[1].writeMask=field==FieldPipeline::depth ? WGPUColorWriteMask_Red : WGPUColorWriteMask_None;
+        fs.targets=field_targets.data();
+        fs.targetCount=field==FieldPipeline::gather ? 1 : 2;
+        fs.entryPoint=sv(field==FieldPipeline::gather ? "fs_field_capture" :
+            field==FieldPipeline::color ? "fs_field_color" : "fs_field_depth");
+        fs.constantCount=0; fs.constants=nullptr;
+        d.layout=g_gpu.field_pl;
+        d.vertex.entryPoint=sv(field==FieldPipeline::gather ? "vs_field" : "vs_field_resolve");
+        if (field!=FieldPipeline::gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
+        ds.depthWriteEnabled=field==FieldPipeline::depth ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+        ds.depthCompare=WGPUCompareFunction_Always;
+        d.depthStencil=field==FieldPipeline::gather ? nullptr : &ds;
+        return memlog::new_rpipe(c.device,&d); // one validation scope owns the optional PSOs
+    }
     const bool trace = trace_pipeline_miss();
     const auto frame = site && site->frame ? site->frame : tail_trace::source_frame;
     const bool count_miss = use == PipelineUse::Draw && tail_trace::includes(frame);
@@ -832,6 +858,57 @@ WGPUBindGroupLayout make_layout(Context &c, std::initializer_list<WGPUBindGroupL
     d.entryCount = e.size();
     d.entries = e.data();
     return wgpuDeviceCreateBindGroupLayout(c.device, &d);
+}
+
+constexpr unsigned field_batch_max=16;
+constexpr std::uint64_t field_sample_bytes=32u<<20;
+using FieldMetadata=std::array<std::uint32_t,4+8*field_batch_max>;
+NativeParameterArena<std::tuple_size_v<FieldMetadata>,WGPUBufferUsage_Storage> field_params;
+
+WGPUBindGroup field_group(const FieldMetadata &words) {
+    auto &c=*g_gpu.ctx;
+    const auto meta=field_params.upload(c.device,c.queue,words);
+    WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+    meta.bind(entries[0]);
+    entries[1].binding=1; entries[1].buffer=g_gpu.field_samples; entries[1].size=field_sample_bytes;
+    auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    gd.layout=g_gpu.field_layout; gd.entryCount=std::size(entries); gd.entries=entries;
+    return memlog::new_group(c.device,&gd);
+}
+
+bool field_pipelines_ok() {
+    auto &g=g_gpu;
+    if (g.field_pipeline_attempted) return g.field_samples!=nullptr;
+    g.field_pipeline_attempted=true;
+    auto &c=*g.ctx;
+    auto l=WGPU_LIMITS_INIT;
+    if (wgpuDeviceGetLimits(c.device,&l)!=WGPUStatus_Success ||
+        l.maxStorageBufferBindingSize<field_sample_bytes || l.maxBufferSize<field_sample_bytes ||
+        l.maxStorageBuffersPerShaderStage<6) return false;
+    wgpuDevicePushErrorScope(c.device,WGPUErrorFilter_Validation);
+    auto meta=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, samples=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    meta.visibility=samples.visibility=WGPUShaderStage_Fragment;
+    meta.buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
+    samples.binding=1; samples.buffer.type=WGPUBufferBindingType_Storage;
+    g.field_layout=make_layout(c,{meta,samples});
+    const WGPUBindGroupLayout groups[]{g.render_layout,g.field_layout};
+    auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    pd.bindGroupLayoutCount=std::size(groups); pd.bindGroupLayouts=groups;
+    if (g.field_layout) g.field_pl=wgpuDeviceCreatePipelineLayout(c.device,&pd);
+    if (g.field_pl) for (unsigned i=0;i<g.field_pipelines.size();++i)
+        g.field_pipelines[i]=build_pipeline({},false,false,0,nullptr,PipelineUse::Draw,static_cast<FieldPipeline>(i+1));
+    const bool valid=pop_pipeline_error_scope(c.device);
+    if (valid && std::ranges::all_of(g.field_pipelines,[](auto p) { return p!=nullptr; })) {
+        wgpuDevicePushErrorScope(c.device,WGPUErrorFilter_OutOfMemory);
+        auto data=make_buffer(c,field_sample_bytes,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
+        if (pop_pipeline_error_scope(c.device)) g.field_samples=data;
+        else if (data) memlog::del_buffer(data);
+    }
+    if (g.field_samples) return true;
+    for (auto &p:g.field_pipelines) if (p) { memlog::del_rpipe(p); p=nullptr; }
+    if (g.field_pl) { wgpuPipelineLayoutRelease(g.field_pl); g.field_pl=nullptr; }
+    if (g.field_layout) { wgpuBindGroupLayoutRelease(g.field_layout); g.field_layout=nullptr; }
+    return false;
 }
 
 bool build_layouts(Context &c) {
@@ -5263,6 +5340,40 @@ static void retain_motion_import(WGPUCommandEncoder encoder,const live::LOp &op,
 }
 
 namespace {
+bool field_capture_material(const Run &run,const std::uint32_t *s) {
+    // Captured field's indexed MODULATE+fog: CT24, arbitrary sampled alpha
+    // including >128, GEQUAL Z16S, AREF=64, FB_ONLY. No FBMSK, DATE or scan
+    // mask. Require the canonical explicit sample_depth writer (not vs).
+    return run.look.native_compose && run.look.sloped_depth && run.look.two_pass &&
+        run.snapshot_afail==1 && !run.look.scene_rgba8 && s[0]==0xea5eu &&
+        s[3]==1u && s[4]==0u && s[6]==0x3au && (s[7]&0xf0ffffffu)==0x44215u &&
+        s[8]==64u && s[23]==0xffffu && s[41]==0u;
+}
+
+bool latched_high_plane(const std::uint32_t *s) {
+    return !(s[41]&128u) && (s[14]==0x1bu || s[14]==0x24u || s[14]==0x2cu);
+}
+
+bool field_capture_enabled() {
+    static const bool enabled=[] {
+        const auto *v=std::getenv("AT1_FIELD_SNAPSHOT_SERIAL_QA");
+        return !v || std::string_view(v)!="1";
+    }();
+    return enabled;
+}
+
+struct FieldBatch {
+    scene_snapshot_batch::Rect bounds{};
+    std::uint64_t sample_count{};
+    WGPUBindGroup group{};
+    const live::LOp *first{};
+    void reset() {
+        if (group) memlog::del_group(group);
+        group=nullptr; first=nullptr;
+    }
+    ~FieldBatch() { reset(); }
+};
+
 // Diagnostic only. Aggregate effective scene setups, not individual pixels,
 // packet payloads, UVs or vertex coordinates. Rect bytes are attributable
 // before unioning disjoint copy boxes; at1-tail retains physical copy totals.
@@ -5385,7 +5496,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     std::uint64_t backdrop_copies=0, backdrop_bytes=0;
     std::uint64_t depth_only_copies=0, skipped_color_bytes=0;
     std::uint64_t snapshot_groups=0, snapshot_triangles=0;
+    std::uint64_t field_groups=0,field_shapes=0,field_elided_bytes=0;
     SceneBindings bindings;
+    FieldBatch field;
     const auto decode_source=[&](const std::uint32_t *setup,const Pg *known=nullptr) {
         // Reuse the same full import footprint used to select native
         // overlays; a UV/sprite bound would miss decoded mip or palette data.
@@ -5626,14 +5739,15 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             // any member draws, with their original draw and alpha/Z order.
             const auto begin=LV.cursor-1;
             unsigned count=1;
-            if (op.snapshot_triangle && LV.ops.size()-begin>=4) {
+            field.reset();
+            if (op.kind==LOp::Copy && LV.ops.size()-begin>=4) {
                 const auto &g=*op.g;
-                const auto shape=[&](std::size_t at) -> const Run* {
+                const auto shape=[&](std::size_t at,bool disjoint_only=true) -> const Run* {
                     const auto &copy=LV.ops[at], &draw=LV.ops[at+1];
-                    if (copy.kind!=LOp::Copy || !copy.snapshot_triangle || copy.g!=op.g || copy.after!=op.after ||
+                    if (copy.kind!=LOp::Copy || (disjoint_only && !copy.snapshot_triangle) || copy.g!=op.g || copy.after!=op.after ||
                         draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after || draw.run_count!=1 ||
                         !draw.destination_snapshot || draw.clear || draw.clear_color || draw.storage_depth || draw.strip_mirror ||
-                        draw.src || draw.native_effect.view || !same_planes(draw.memory_layout,op.memory_layout)) return nullptr;
+                        draw.motion_seed || draw.src || draw.native_effect.view || !same_planes(draw.memory_layout,op.memory_layout)) return nullptr;
                     const auto &run=LV.runs[draw.run_first];
                     return run.look.native_compose && !run.look.gs_source_over && run.shapes==1 && run.vertices==3 ? &run : nullptr;
                 };
@@ -5669,10 +5783,62 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         footprints[count++]=f;
                     }
                 }
+                // Overlapping triangles cannot share the old frontiers.
+                // Capture their native source fragments without touching the
+                // attachments, then resolve them in exact primitive order.
+                if (count<field_batch_max-1 && op.memory_layout.valid() && field_capture_enabled()) {
+                    FieldMetadata meta{};
+                    batch::Rect bounds{};
+                    unsigned members=0,admitted=0;
+                    std::uint64_t pixels=0,admitted_pixels=0;
+                    batch::Rect admitted_bounds{};
+                    auto rgb_layout=op.memory_layout, z_layout=op.memory_layout;
+                    rgb_layout.depth=false; z_layout.color=false;
+                    std::optional<Pg> rgb_writes,z_writes;
+                    for (auto at=begin; members<field_batch_max && at+1<LV.ops.size();at+=2) {
+                        const auto *run=shape(at,false);
+                        if (!run) break;
+                        const auto &copy=LV.ops[at];
+                        const auto *s=texture_setup(*run).second;
+                        if (!copy.copy_color || !copy.copy_exact_depth || !field_capture_material(*run,s)) break;
+                        const auto r=rect(copy);
+                        if (!r.area() || r.area()>field_sample_bytes/8-pixels) break;
+                        if (!rgb_writes) {
+                            rgb_writes=native_attachment_pages(rgb_layout);
+                            z_writes=native_attachment_pages(z_layout);
+                        }
+                        const auto reads=native_texture_pages(s);
+                        const bool high=latched_high_plane(s);
+                        // Latched T8H/T4HL/T4HH sample only high bytes. CT24
+                        // and Z24 cannot change them; Z16S can, at independent
+                        // addresses. Direct palette and ordinary indices use
+                        // the full conservative read footprint.
+                        if (!reads || ((!high || (rgb_layout.fpsm&15u)!=1u) && (*reads & *rgb_writes).any()) ||
+                            ((!high || z_layout.zpsm!=0x31u) && (*reads & *z_writes).any())) break;
+                        auto *words=meta.data()+4+8*members;
+                        words[0]=r.x; words[1]=r.y; words[2]=r.w; words[3]=r.h;
+                        words[4]=static_cast<std::uint32_t>(pixels);
+                        ++members;
+                        pixels+=r.area(); bounds=batch::unite(bounds,r);
+                        // Bound resolve scan work and never inflate traffic.
+                        if (members>=std::max(4u,count+2u) && bounds.area()<=pixels && bounds.area()*members<=pixels*8u) {
+                            admitted=members; admitted_pixels=pixels; admitted_bounds=bounds;
+                        }
+                    }
+                    if (admitted && field_pipelines_ok()) try {
+                        meta[0]=admitted;
+                        auto group=field_group(meta);
+                        if (group) {
+                            field.group=group; field.first=&LV.ops[begin+1];
+                            field.bounds=admitted_bounds; field.sample_count=admitted_pixels;
+                            count=admitted;
+                        }
+                    } catch (const std::bad_alloc &) {} catch (const std::runtime_error &) {}
+                }
             }
             compare_group=nullptr;
             z_compare.fill(ZCompare::snapshot);
-            if (op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
+            if (!field.group && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
                 !force_snapshot_z()) {
                 bool z16_range=op.g->depth_owner->z16_range;
                 for (unsigned i=0;i<count && begin+2*i+1<LV.ops.size();++i) {
@@ -5726,7 +5892,17 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     [&](const auto &v) { return v.z==vertices.front().z; });
                 snapshot_census->add(copy,draw,run,s,flat,planes,unsigned(z_compare[i]));
             }
-            if (count>1) {
+            if (field.group) {
+                snapshot_group_end=begin+2*count;
+                charge(3); // two union snapshots and one zeroed presence buffer
+                emit_copy(field.bounds,1);
+                emit_copy(field.bounds,2);
+                wgpuCommandEncoderClearBuffer(enc,g_gpu.field_samples,0,field.sample_count*8);
+                if (trace_copies) {
+                    ++field_groups; field_shapes+=count;
+                    field_elided_bytes+=(field.sample_count-field.bounds.area())*8;
+                }
+            } else if (count>1) {
                 if (trace_copies) { ++snapshot_groups; snapshot_triangles+=count; }
                 snapshot_group_end=begin+2*count;
                 for (unsigned plane=1;plane<=2;++plane) {
@@ -5977,6 +6153,45 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             rd.colorAttachments = colors;
             rd.depthStencilAttachment = op.storage_depth ? nullptr : &depth;
             if (op.clear && !op.storage_depth) g.depth_owner->exact_float_view=g.depth_owner->z16_range=true;
+            if (field.first==&op) {
+                auto gather=rd;
+                gather.label=sv("native field gather");
+                gather.colorAttachmentCount=1;
+                gather.depthStencilAttachment=nullptr;
+                auto pass=memlog::begin_render(enc,&gather);
+                wgpuRenderPassEncoderSetPipeline(pass,g_gpu.field_pipelines[0]);
+                wgpuRenderPassEncoderSetVertexBuffer(pass,0,LV.vbuf,0,WGPU_WHOLE_SIZE);
+                wgpuRenderPassEncoderSetBindGroup(pass,1,field.group,0,nullptr);
+                WGPUBindGroup bound{};
+                for (unsigned i=0;i<run_count;++i) {
+                    const auto &item=items[i];
+                    const auto &run=*item.run;
+                    if (bound!=item.group) {
+                        bound=item.group;
+                        wgpuRenderPassEncoderSetBindGroup(pass,0,bound,0,nullptr);
+                    }
+                    const auto *s=run.scissor;
+                    wgpuRenderPassEncoderSetScissorRect(pass,s[0],s[1],s[2],s[3]);
+                    wgpuRenderPassEncoderDraw(pass,run.vertices,1,run.first_vertex,i);
+                }
+                wgpuRenderPassEncoderEnd(pass);
+                wgpuRenderPassEncoderRelease(pass);
+
+                rd.label=sv("native ordered field resolve");
+                pass=memlog::begin_render(enc,&rd);
+                const auto box=field.bounds;
+                wgpuRenderPassEncoderSetScissorRect(pass,box.x,box.y,box.w,box.h);
+                wgpuRenderPassEncoderSetBindGroup(pass,0,items[0].group,0,nullptr);
+                wgpuRenderPassEncoderSetBindGroup(pass,1,field.group,0,nullptr);
+                for (unsigned i=1;i<g_gpu.field_pipelines.size();++i) {
+                    wgpuRenderPassEncoderSetPipeline(pass,g_gpu.field_pipelines[i]);
+                    wgpuRenderPassEncoderDraw(pass,3,1,0,0);
+                }
+                wgpuRenderPassEncoderEnd(pass);
+                wgpuRenderPassEncoderRelease(pass);
+                field.reset();
+                if (trace_copies) { render_passes+=2; batched_ops+=op_count; draw_calls+=run_count+2; }
+            } else {
             WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd);
             wgpuRenderPassEncoderSetVertexBuffer(rp, 0, LV.vbuf, 0, WGPU_WHOLE_SIZE);
             if (trace_copies) { ++render_passes; batched_ops+=op_count; }
@@ -6071,6 +6286,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             }
             wgpuRenderPassEncoderEnd(rp);
             wgpuRenderPassEncoderRelease(rp);
+            }
             if (LV.motion_capture) {
                 unsigned slot=0;
                 for (unsigned i=0;i<op_count;++i) {
@@ -6188,6 +6404,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             tail_trace::event("scene-destination-rgb-skipped",trace_frame,depth_only_copies,skipped_color_bytes,trace_start,end);
         if (snapshot_groups)
             tail_trace::event("scene-snapshot-groups",trace_frame,snapshot_groups,snapshot_triangles,trace_start,end);
+        if (field_groups) {
+            tail_trace::event("scene-ordered-field-groups",trace_frame,field_groups,field_shapes,trace_start,end);
+            tail_trace::event("scene-ordered-field-snapshot-bytes-elided",trace_frame,field_groups,field_elided_bytes,trace_start,end);
+        }
         if (binding_creates || binding_hits)
             tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
         if (import_misses || import_hits)
