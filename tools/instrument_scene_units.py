@@ -144,6 +144,12 @@ QMAP_SPANS = (
      '13528b89f6f8e77fb947ec77bea1616145d654f3b8d507c373ed9a3ecb47c63c'),
     (0x15c33c, 0x15cad0, 15, '733d8145fe9f51f201159f4f8b696367d8a60c5824761b8756f15ff17b43c633',
      '5600c4a4a4c9d9728bd3edb650d80204e3c7dd1fd917e717e61fba66f1e7bfa5'),
+    (0x15cad0, 0x15d184, 29, '5718f1d4aacf3be708bdf50b1ef268555018bff26cfd324eff50d5b2f6e000ef',
+     '5a686704d8c24d4c719cce365df46c8edc68d70730451db9f664580e9b3addb0'),
+    (0x15d184, 0x15d848, 42, '1a628cb6aec0974ed9f4054825caae6325ad6a14b5fd8a8c4841ba8feaf899e8',
+     '95d36fd1cb710a8c4039e2ce0cb7bdaf55754905e69005559106b290b1ea903e'),
+    (0x15d848, 0x15e034, 56, '79d1092d5f6f3ecd3cf00938106abb4e484dd6d2f99854a91dc1b65e3ebf623d',
+     'b644e2f1856fe811d62788d2641b60424d14889335eec2366f6c74e0a609da9a'),
     (0x15f730, 0x15f840, 132, '664288cb1b57fcfc274a48c4f86ac051078c928fd4f45c7e6adcecb037aa8837',
      'c905d67b4196273169b3568fe1aa4d6c6fbd3148b673afb368ff7ce5f4680e26'),
 )
@@ -174,6 +180,20 @@ def instrument_qmap_atlas(source, image=None):
     prep = block(source, 0x15c33c, 0x15c4dc)
     source = source.replace(prep, 'L_0015C33C:\n'
                             '    ps2::at1_qmap_atlas::prepare_source_corners<4>(c);\n', 1)
+    # Compact Qmap records share the same native intake, with their original
+    # signed 16-bit source layout, homogeneous constants and alpha rule.
+    for kind, count, lo, hi in ((2,2,0x15cad0,0x15cc18),
+                                (4,2,0x15d184,0x15d2dc),
+                                (3,4,0x15d848,0x15da48)):
+        prep = block(source,lo,hi)
+        replacement = (f'L_{lo:08X}:\n'
+            f'    ps2::at1_qmap_atlas::prepare_source_corners<{count},{kind}>(c);\n')
+        if kind == 3:
+            if source.count('case 57u: goto L_0015D910;') != 1:
+                raise ValueError('Qmap compact quad intake continuation drift')
+            replacement += (f'    goto L_{hi:08X};\nL_0015D910:\n'
+                '    ps2::at1_qmap_atlas::prepare_source_corners<4,3,true>(c);\n')
+        source = source.replace(prep,replacement,1)
     # Retire the authenticated 4-corner homogeneous projector, but retain
     # the original dispatch target for a budget-preempted invocation.
     projector = block(source, 0x15c4dc, 0x15c56c)

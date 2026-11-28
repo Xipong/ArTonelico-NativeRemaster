@@ -34,7 +34,21 @@ static void retail_quad(Cpu &c) {
 #include "retail_quad_corner_source.inc"
 }
 
-template<unsigned Count> static bool exercise(std::mt19937 &rng) {
+static void retail_compact_pair(Cpu &c) {
+#include "retail_compact_pair_corner_source.inc"
+}
+static void retail_compact_quad(Cpu &c) {
+#include "retail_compact_quad_corner_source.inc"
+}
+static void retail_compact_quad_resume(Cpu &c) {
+#include "retail_compact_quad_resume_corner_source.inc"
+}
+static void retail_alpha_pair(Cpu &c) {
+#include "retail_alpha_pair_corner_source.inc"
+}
+
+template<unsigned Count,unsigned Kind=Count==2 ? 0 : 1,bool Resume=false>
+static bool exercise(std::mt19937 &rng) {
     constexpr unsigned frame=Count==2 ? 192 : 288;
     constexpr unsigned base=0x100000, window=512;
     constexpr unsigned caller=0x110000;
@@ -45,13 +59,14 @@ template<unsigned Count> static bool exercise(std::mt19937 &rng) {
         // SP, and deliberately aliased source/temporary or caller fields.
         const auto mode=i%8;
         const auto at=mode==3 ? kScratchpadBase+1024u : base;
-        const auto sp=at+frame+32+(mode==2 ? 1u : 0u);
+        const auto sp=at+(Resume ? 0u : frame)+32+(mode==2 ? 1u : 0u);
         auto *mem=fast<std::uint8_t>(at);
         for(auto &b:input) b=std::uint8_t(rng());
         for(auto &b:data) b=std::uint8_t(rng());
-        for(unsigned a:{0x992c58u,0x992c78u,0xa77cecu,0xa77cf8u,0xc265d0u,caller})
+        for(unsigned a:{0x992c58u,0x992c78u,0x992c98u,0x992cb8u,0x992cd8u,0xa77cecu,0xa77cf8u,0xa77d04u,0xa77d10u,0xa77d1cu,0xc265d0u,caller})
             for(unsigned k=0;k<32;k+=4) store(PS2_RAM+a+k,std::uint32_t(rng()));
         std::memcpy(PS2_RAM+caller+128,data.data(),data.size());
+        if constexpr(Kind==4) if(i%4==0) store(PS2_RAM+0xc265dc,std::uint32_t(128));
 
         Cpu seed{};
         for(auto &r:seed.r) for(auto &w:r.w) w=rng();
@@ -66,15 +81,20 @@ template<unsigned Count> static bool exercise(std::mt19937 &rng) {
         auto a=seed,b=seed;
         std::memcpy(mem,input.data(),window);
         watched_stores.clear();
-        if constexpr(Count==2) retail_sprite(a); else retail_quad(a);
+        if constexpr(Kind==0) retail_sprite(a);
+        else if constexpr(Kind==1) retail_quad(a);
+        else if constexpr(Kind==2) retail_compact_pair(a);
+        else if constexpr(Kind==4) retail_alpha_pair(a);
+        else if constexpr(Resume) retail_compact_quad_resume(a);
+        else retail_compact_quad(a);
         const auto stores=watched_stores;
         std::memcpy(passed.data(),mem,window);
         std::memcpy(mem,input.data(),window);
         watched_stores.clear();
-        at1_qmap_atlas::prepare_source_corners<Count>(b);
+        at1_qmap_atlas::prepare_source_corners<Count,Kind,Resume>(b);
         if(std::memcmp(&a,&b,sizeof a) || std::memcmp(mem,passed.data(),window) ||
            stores!=watched_stores) {
-            std::fprintf(stderr,"Qmap source: %u corners, case %u (mode %u) differs\n",Count,i,mode);
+            std::fprintf(stderr,"Qmap source: kind %u, resume %u, case %u (mode %u) differs\n",Kind,Resume,i,mode);
             return false;
         }
     }
@@ -328,6 +348,9 @@ int main() {
     std::puts("Field projection: 4096 exact camera and draw basis, CPU and watched store traces");
     if(!exercise<2>(rng) || !exercise<4>(rng)) return 1;
     std::puts("Qmap local corner intake: 8192 exact CPU, guest frame and watched store traces");
+    if(!exercise<2,2>(rng) || !exercise<4,3>(rng) || !exercise<4,3,true>(rng) ||
+       !exercise<2,4>(rng)) return 1;
+    std::puts("Qmap compact corner intake: 16384 exact source/continuation states and watched store traces");
     for(unsigned r=0;r<4;++r) if(!exercise_basis(rng,r)) return 1;
     std::puts("Qmap actual matrix producers: 16384 exact CPU/VU states, result columns and watched store traces");
     if(!exercise_packet<false>(rng)) return 1;

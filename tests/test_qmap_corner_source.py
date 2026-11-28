@@ -29,6 +29,19 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
         assert body.endswith(f'    c.budget -= {charge};\n')
         assert not re.search(r'\b(?:goto|return)\b|prepare_source_corners', body)
         (tmp_path / f'retail_{name}_corner_source.inc').write_text(body)
+    raw = (Path(units) / 'unit_0017.cpp').read_text()
+    for name, lo, hi, charge in (
+        ('compact_pair', '0015CAD0', '0015CC18', 82),
+        ('compact_quad', '0015D848', '0015DA48', 78),
+        ('compact_quad_resume', '0015D910', '0015DA48', 78),
+        ('alpha_pair', '0015D184', '0015D2DC', 6),
+    ):
+        start, end = f'L_{lo}:\n', f'L_{hi}:\n'
+        assert raw.count(start) == raw.count(end) == 1
+        body = raw.split(start, 1)[1].split(end, 1)[0]
+        assert body.endswith(f'    c.budget -= {charge};\n')
+        body = body.replace('L_0015D910:\n', '')
+        (tmp_path / f'retail_{name}_corner_source.inc').write_text(body)
     for unit, lo, ret, kind in (
         ('0017', '0015F428', '0015F4F4', 'record'),
         ('0018', '00161000', '00161080', 'list'),
@@ -112,6 +125,7 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert '8192 exact' in result.stdout
     assert '4096 exact camera' in result.stdout
     assert '16384 exact' in result.stdout
+    assert 'compact corner intake: 16384 exact' in result.stdout
     assert 'sprite emitter: 4096 exact packet' in result.stdout
     assert 'quad emitter: 4096 exact packet' in result.stdout
     assert 'kind0 author: 8192 exact asset' in result.stdout

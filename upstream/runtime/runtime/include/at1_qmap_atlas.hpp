@@ -129,35 +129,40 @@ inline void discard_pending() noexcept {
 // divide or screen clipping. Keep its observable EE frame and original
 // packet blocks, but feed the projector from these typed source corners
 // without rereading the transient guest copies on ordinary aligned RAM.
-template<unsigned Count>
+template<unsigned Count,unsigned Kind=Count==2 ? 0 : 1,bool Resume=false>
 inline void prepare_source_corners(Cpu &c) {
     static_assert(Count == 2 || Count == 4);
+    static_assert(Kind<5 && (Count==4)==(Kind==1 || Kind==3));
+    static_assert(!Resume || Kind==3);
     constexpr bool sprite=Count==2;
+    constexpr bool compact=Kind>=2, alpha=Kind==4;
     constexpr unsigned frame=sprite ? 192 : 288;
     constexpr unsigned saved=frame-32;
     constexpr unsigned xyz=32, st=xyz+16*Count, projected=st+16*Count;
     constexpr unsigned tint=projected+16*Count;
-    constexpr unsigned tag=sprite ? 0x992c58 : 0x992c78;
-    constexpr unsigned homogeneous_w=sprite ? 0xa77cec : 0xa77cf8;
+    constexpr unsigned tag=std::array{0x992c58u,0x992c78u,0x992c98u,0x992cd8u,0x992cb8u}[Kind];
+    constexpr unsigned homogeneous_w=std::array{0xa77cecu,0xa77cf8u,0xa77d04u,0xa77d1cu,0xa77d10u}[Kind];
     constexpr unsigned color=0xc265d0;
 
     auto &r=c.r;
-    set32(r[29],r[29].w[0]-frame);
+    if constexpr(!Resume) set32(r[29],r[29].w[0]-frame);
     const auto sp=r[29].w[0], data=r[5].w[0];
-    st64(sp+saved,r[16].d[0]);
-    st64(sp+saved+8,r[17].d[0]);
-    st64(sp+saved+16,r[18].d[0]);
-    st64(sp+saved+24,r[31].d[0]);
-    r[sprite ? 17 : 18].d[0]=r[4].d[0];
-    r[16].d[0]=r[5].d[0];
-    set32(r[14],tag);
-    for(unsigned i=0;i<4;++i) {
-        r[15].d[0]=ld64(tag+8*i);
-        st64(sp+8*i,r[15].d[0]);
+    if constexpr(!Resume) {
+        st64(sp+saved,r[16].d[0]);
+        st64(sp+saved+8,r[17].d[0]);
+        st64(sp+saved+16,r[18].d[0]);
+        st64(sp+saved+24,r[31].d[0]);
+        r[sprite ? 17 : 18].d[0]=r[4].d[0];
+        r[16].d[0]=r[5].d[0];
+        set32(r[14],tag);
+        for(unsigned i=0;i<4;++i) {
+            r[15].d[0]=ld64(tag+8*i);
+            st64(sp+8*i,r[15].d[0]);
+        }
     }
 
     std::array<Reg128,Count> corners{};
-    const bool retain=!(sp&15u) && sp<=kRamSize-frame && !g_watch_on;
+    const bool retain=!Resume && !(sp&15u) && sp<=kRamSize-frame && !g_watch_on;
     const auto forward=[&](unsigned from,unsigned to) {
         for(unsigned i=0;i<Count;++i) {
             if (retain) r[15]=corners[i];
@@ -165,11 +170,18 @@ inline void prepare_source_corners(Cpu &c) {
             st128((sp+to+16*i)&~15u,r[15]);
         }
     };
-    for(unsigned i=0;i<Count;++i) {
-        for(unsigned axis=0;axis<3;++axis) {
-            c.f[0]=ld32(data+12*i+4*axis);
+    for(unsigned i=Resume ? 2 : 0;i<Count;++i) {
+        for(unsigned axis=Resume && i==2 ? 1 : 0;axis<3;++axis) {
+            if constexpr(compact) {
+                r[15].sd[0]=std::int16_t(ld16(data+10*i+4+2*axis));
+                c.f[0]=fp::cvt_s_w(r[15].w[0]);
+            } else c.f[0]=ld32(data+12*i+4*axis);
             corners[i].w[axis]=c.f[0];
             st32(sp+st+16*i+4*axis,c.f[0]);
+            // Kind 3 has an independently dispatched continuation after its
+            // third X store. A direct resume preserves the already published
+            // corners, W and saved registers in the real guest frame.
+            if constexpr(Kind==3 && !Resume) if(i==2 && axis==0) c.budget-=50;
         }
         if (i==0) {
             set32(r[15],homogeneous_w);
@@ -182,7 +194,8 @@ inline void prepare_source_corners(Cpu &c) {
 
     for(unsigned i=0;i<Count;++i) {
         for(unsigned axis=0;axis<2;++axis) {
-            r[15].sd[0]=std::int16_t(ld16(data+12*Count+4*i+2*axis));
+            const auto from=compact ? data+10*i+2*axis : data+12*Count+4*i+2*axis;
+            r[15].sd[0]=std::int16_t(ld16(from));
             corners[i].w[axis]=r[15].w[0];
             st32(sp+projected+16*i+4*axis,r[15].w[0]);
         }
@@ -193,17 +206,28 @@ inline void prepare_source_corners(Cpu &c) {
     forward(projected,st);
 
     set32(r[14],color);
-    for(unsigned i=0;i<4;++i) {
+    for(unsigned i=0;i<(alpha ? 3u : 4u);++i) {
         set32(r[15],ld32(color+4*i));
         st32(sp+tint+4*i,r[15].w[0]);
     }
-    set32(r[sprite ? 18 : 17],ld32(r[4].w[0]));
+    if constexpr(alpha) {
+        set32(r[14],ld32(color+12));
+        set32(r[15],128);
+        c.budget-=78;
+        st32(sp+tint+12,r[14].w[0]);
+        if(r[14].d[0]==r[15].d[0]) {
+            r[15].d[0]=ld8(data+25);
+            st32(sp+tint+12,r[15].w[0]);
+            c.budget-=2;
+        }
+    }
+    set32(r[sprite ? 18 : 17],ld32(r[alpha ? 17 : 4].w[0]));
     set32(r[11],sp+projected);
     set32(r[10],sp+xyz);
     set32(r[9],Count);
     r[12].d[0]=0;
     set32(r[15],0);
-    c.budget-=sprite ? 70 : 104;
+    c.budget-=alpha ? 6 : (compact ? (sprite ? 82 : 78) : (sprite ? 70 : 104));
 }
 
 // Qmap field traversals build the projection basis at context+208 from
