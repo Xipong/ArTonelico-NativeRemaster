@@ -1189,17 +1189,18 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
         std::size_t vertex_count{};
     };
     struct PreparedPair;
-    std::shared_ptr<const Geometry> geometry;
+    mutable std::shared_ptr<const Geometry> geometry;
     mutable std::shared_ptr<const PreparedPair> prepared_pair;
     // These resources are initialized only by the required source encoder.
     // MotionPresenter waits for both source receipts before using a pair.
-    bool prepare_source(WGPUCommandEncoder) noexcept;
+    bool prepare_source(WGPUCommandEncoder) const noexcept;
     bool prepare_pair(const NativeMotionReplay &,WGPUCommandEncoder) const noexcept;
     // Endpoint match metadata never owns the successor tape.
     std::shared_ptr<const unsigned> identity=std::make_shared<const unsigned>(0);
     struct MatchedPair {
         std::weak_ptr<const unsigned> right_identity;
         std::vector<const Draw *> moving_draws;
+        bool moving{};
     };
     mutable std::optional<MatchedPair> matched_pair;
     struct Import {
@@ -1232,7 +1233,8 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     std::size_t bytes{}, texture_bytes{},import_bytes{};
     bool has_source_copy{};
     const Draw *corresponding(const Draw &,const char *&,bool &) const noexcept;
-    std::size_t replay_frontier(const NativeMotionReplay &) const noexcept;
+    std::size_t replay_frontier(const NativeMotionReplay &,
+                               std::span<const Draw *const> matches={}) const noexcept;
     std::size_t work_units() const noexcept override { return actions.size(); }
     bool moves_to(const MotionReplay &) const noexcept override;
     bool record_to(const MotionReplay &,::at1::scene_motion::Sample,WGPUCommandEncoder,
@@ -2152,13 +2154,10 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
         history->native->continuity=LV.motion_continuity;
         history->native->picture=op.picture;
         history->native->trace=LV.motion_audit==op.picture;
-        if (!history->native->moving.empty()) {
-            if (!history->native->prepare_source(encoder)) {
-                audit("geometry-resource-budget");
-                return; // The source has already rendered; only motion is unavailable.
-            }
-            if (previous_native) previous_native->prepare_pair(*history->native,encoder);
-        }
+        // The canonical source is already recorded. Upload the previous
+        // tape's geometry only when this seal proves a moving successor.
+        if (previous_native && !history->native->moving.empty())
+            previous_native->prepare_pair(*history->native,encoder);
     }
     audit("complete");
     std::shared_ptr<const NativeMotionReplay> replay;
@@ -5820,22 +5819,23 @@ bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept {
     if (!right || right->device!=device || continuity!=right->continuity || width!=right->width || height!=right->height ||
         logical_w!=right->logical_w || logical_h!=right->logical_h || projection!=right->projection ||
         scale!=right->scale) return result("continuity-or-chart");
-    std::optional<MatchedPair> qualified;
-    try {
-        // The right tape is immutable after seal. These pointers are used
-        // only while record_to still holds that exact live right tape.
-        qualified.emplace(MatchedPair{right->identity,std::vector<const Draw *>(actions.size())});
-    } catch (const std::bad_alloc &) {
-        // A missing optional cache must never change admission.
-    }
+    if (matched_pair && matched_pair->right_identity.lock()==right->identity &&
+        (!matched_pair->moving || matched_pair->moving_draws.size()==actions.size()))
+        return matched_pair->moving;
+    MatchedPair qualified{right->identity,{}};
     for (auto [_,i]:moving) {
         bool moved=false;
         const auto &draw=std::get<Draw>(actions[i]);
         const auto match=right->corresponding(draw,example,moved);
         if (match) {
             ++matched;
-            changed+=moved;
-            if (moved && qualified) qualified->moving_draws[i]=match;
+            if (moved) {
+                // Stationary and incompatible pairs need no match array.
+                // The actual successor stays alive while its pointers are used.
+                if (changed++==0) try { qualified.moving_draws.resize(actions.size()); }
+                catch (const std::bad_alloc &) { /* fall back to individual exact matches */ }
+                if (!qualified.moving_draws.empty()) qualified.moving_draws[i]=match;
+            }
         }
         if (traced && motion_actor_part(draw.mark.part)) {
             if (match) { ++actor_matched; actor_moved+=moved; }
@@ -5856,8 +5856,8 @@ bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept {
             }
         }
     }
-    if (changed) matched_pair=std::move(qualified);
-    else matched_pair.reset();
+    qualified.moving=changed!=0;
+    matched_pair=std::move(qualified);
     return result(changed ? "moving" : matched ? "stationary" : "no-matching-part",changed!=0);
 }
 
@@ -5886,11 +5886,16 @@ void record_split_shapes(const Run &run, const Look &look, std::uint32_t at, boo
     }
 }
 
-std::size_t NativeMotionReplay::replay_frontier(const NativeMotionReplay &right) const noexcept {
+std::size_t NativeMotionReplay::replay_frontier(const NativeMotionReplay &right,
+        std::span<const Draw *const> matches) const noexcept {
     if (!actor_seed || !actor_frontier || actor_frontier>=actions.size()) return 0;
     // Authority comes from the same concrete matches that would change the
     // serial output, never from the camera hint used to reserve the copy.
     for (const auto &[_,i]:moving) if (i<actor_frontier) {
+        if (!matches.empty()) {
+            if (matches[i]) return 0;
+            continue;
+        }
         bool moved=false;
         const char *reason=nullptr;
         right.corresponding(std::get<Draw>(actions[i]),reason,moved);
@@ -6017,7 +6022,7 @@ NativeMotionReplay::Buffer upload_scene_range(WGPUDevice device,WGPUCommandEncod
     return buffer;
 }
 
-bool NativeMotionReplay::prepare_source(WGPUCommandEncoder encoder) noexcept try {
+bool NativeMotionReplay::prepare_source(WGPUCommandEncoder encoder) const noexcept try {
     if (!encoder || device!=LV.ctx.device) return false;
     if (geometry) return true;
     auto candidate=std::make_shared<Geometry>();
@@ -6080,13 +6085,19 @@ struct NativeMotionReplay::PreparedPair {
 
 bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUCommandEncoder encoder) const noexcept try {
     prepared_pair.reset();
-    if (!encoder || !geometry || device!=LV.ctx.device || right.device!=device ||
+    if (!encoder || device!=LV.ctx.device || right.device!=device ||
         right.continuity!=continuity || right.width!=width || right.height!=height ||
         right.logical_w!=logical_w || right.logical_h!=logical_h || right.projection!=projection || right.scale!=scale)
         return false;
+    // Self-evaluation records a single source (used by exact prefix controls).
+    // Two different seals must prove a changed draw before staging any range.
+    if ((this!=&right && !moves_to(right)) || !prepare_source(encoder)) return false;
+    const auto matches=matched_pair && matched_pair->right_identity.lock()==right.identity &&
+        matched_pair->moving_draws.size()==actions.size() ?
+        std::span<const Draw *const>(matched_pair->moving_draws) : std::span<const Draw *const>{};
     auto pair=std::make_shared<PreparedPair>();
     pair->right_identity=right.identity;
-    pair->frontier=replay_frontier(right);
+    pair->frontier=replay_frontier(right,matches);
     const auto prefix=std::span(actions).first(pair->frontier);
     pair->first_draw=std::ranges::count_if(prefix,[](const auto &a) { return std::holds_alternative<Draw>(a); });
     if (pair->first_draw>=geometry->starts.size()) return false;
@@ -6106,13 +6117,16 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
     pair->endpoint_vertex_offset=xy*sizeof(std::uint32_t);
     std::size_t draw_number=0;
     const std::array ratio{double(width)/logical_w,double(height)/logical_h};
-    for (const auto &action:std::span(actions).subspan(pair->frontier)) if (const auto *draw=std::get_if<Draw>(&action)) {
+    for (auto i=pair->frontier;i<actions.size();++i) if (const auto *draw=std::get_if<Draw>(&actions[i])) {
         // This binding is still the native texture arena on the source.
         if (draw->run.look.scene_rgba8 || draw_number>=draws) return false;
         const char *reason=nullptr;
         bool moved=false;
-        const auto match=draw->mark.part ? right.corresponding(*draw,reason,moved) : nullptr;
-        const auto *end=moved ? match : nullptr;
+        const auto *end=matches.empty() ? nullptr : matches[i];
+        if (matches.empty() && draw->mark.part) {
+            const auto *candidate=right.corresponding(*draw,reason,moved);
+            if (moved) end=candidate;
+        }
         const auto &a=draw->vertices;
         if (a.empty()) return false;
         const auto &b=end ? end->vertices : a;
