@@ -20,6 +20,104 @@
 // Object callbacks still have their original arguments, return PCs and order.
 // The generated EE list/projection bodies are not an execution fallback.
 namespace ps2::at1_scene_lists {
+
+// Actor sprite/strip projector (retail 0x128f2c). The inputs are local
+// homogeneous vertices and the source camera in VF20..VF23. The output is
+// the original projected scratch contract consumed by the packet author;
+// no material selection or packet/target ownership is inferred here.
+enum class ActorProjectionEntry { begin, vertex, finish_y };
+
+inline void project_actor(Cpu &c,ActorProjectionEntry entry) {
+    auto &r=c.r;
+    auto &vf=c.vu0;
+    const auto returned=[&](int clocks) {
+        c.budget-=clocks;
+        c.pc=r[31].w[0];
+    };
+    const auto reject=[&] {
+        set32(r[2],UINT32_MAX);
+        returned(2);
+    };
+    bool project=true;
+    if(entry==ActorProjectionEntry::begin) {
+        r[7].d[0]=r[8].d[0]=r[9].d[0]=r[10].d[0]=r[12].d[0]=0;
+        c.budget-=6;
+        project=r[6].sd[0]>0;
+        if(project) {set32(r[11],1);--c.budget;}
+    }
+    bool finish_y=entry==ActorProjectionEntry::finish_y;
+    while(project) {
+        if(!finish_y) {
+            const auto offset=r[12].w[0]<<4;
+            const auto dst=r[4].w[0]+offset, src=r[5].w[0]+offset;
+            set32(r[14],dst);set32(r[15],src);
+            ld128(src&~15u,vf.vf[4]);
+            vu::mulabc4<0>(vf,15,20,vf.vf[4].w[0]);
+            vu::maddabc4<0>(vf,15,21,vf.vf[4].w[1]);
+            vu::maddabc4<0>(vf,15,22,vf.vf[4].w[2]);
+            vu::maddbc4<0>(vf,15,5,23,vf.vf[4].w[3]);
+            vu::div(vf,vf.vf[0].w[3],vf.vf[5].w[3]);
+            vu::mulbc4<1>(vf,14,5,5,vf.q);
+            vu::ftoi4(vf,15,6,5,4);
+            vu::ftoi4(vf,3,6,5,0);
+            st128(dst&~15u,vf.vf[6]);
+
+            // Keep the real EE reads: the source ABI checks the scratch
+            // address as supplied, including unaligned and watched callers.
+            set32(r[15],ld32(dst+12));
+            c.budget-=19;
+            if(r[15].sd[0]<0) return reject();
+            set32(r[15],ld32(dst));
+            r[13].d[0]=65535;
+            c.budget-=3;
+            if(r[15].sd[0]<0) return reject();
+            r[15].d[0]=r[15].sd[0]>65535;
+            c.budget-=3;
+            if(r[15].d[0]) return reject();
+            set32(r[15],ld32(dst+4));
+            const bool negative_y=r[15].sd[0]<0;
+            r[15].d[0]=r[15].sd[0]>65535;
+            c.budget-=3;
+            if(negative_y) return reject();
+            set32(r[14],offset);
+            c.budget-=2;
+            if(r[15].d[0]) return reject();
+
+            set32(r[14],dst);
+            set32(r[15],std::uint32_t((std::int32_t(ld32(dst))>>4)-1728));
+            set32(r[14],std::uint32_t((std::int32_t(ld32(dst+4))>>4)-1824));
+            r[13].d[0]=r[15].sd[0]<0;
+            if(!r[13].d[0]) r[10].d[0]=r[11].d[0];
+            r[15].d[0]=r[15].sd[0]<640;
+            if(r[15].d[0]) r[8].d[0]=r[11].d[0];
+            r[15].d[0]=r[14].sd[0]<0;
+            c.budget-=12;
+        }
+        finish_y=false;
+        if(!r[15].d[0]) r[7].d[0]=r[11].d[0];
+        r[14].d[0]=r[14].sd[0]<448;
+        set32(r[12],r[12].w[0]+1u);
+        r[15].d[0]=r[12].sd[0]<r[6].sd[0];
+        c.budget-=6;
+        if(r[14].d[0]) r[9].d[0]=r[11].d[0];
+        if(!r[15].d[0]) break;
+        if(c.budget<0 && preempt(c)) {
+            c.pc=0x00128F48u|kUnwind;
+            return;
+        }
+    }
+    set32(r[2],UINT32_MAX);
+    // These classic flags are caller-visible ABI. The authenticated
+    // widescreen caller uses the shared camera for horizontal admission.
+    for(const unsigned flag:{10u,8u,7u}) {
+        c.budget-=2;
+        if(!r[flag].d[0]) return returned(2);
+    }
+    c.budget-=2;
+    if(r[9].d[0]) r[2].d[0]=0;
+    else --c.budget;
+    returned(2);
+}
 namespace detail {
 inline constexpr std::array<unsigned,10> saved_model_regs{16,17,18,19,20,21,22,23,30,31};
 inline constexpr unsigned display=0xade9c0;
@@ -66,13 +164,35 @@ inline void camera_args(Cpu &c,bool background) {
     if(background) c.f[14]=fp::ee::mul(c.fcr31,c.f[14],c.f[20]);
     c.f[15]=ld32(0xa77af0);
 }
-inline void transform(Cpu &c,unsigned source,unsigned destination) {
-    ld128(source&~15u,c.vu0.vf[4]);
+inline void transform_preloaded(Cpu &c,unsigned destination) {
     vu::mulabc4<0>(c.vu0,15,16,c.vu0.vf[4].w[0]);
     vu::maddabc4<0>(c.vu0,15,17,c.vu0.vf[4].w[1]);
     vu::maddabc4<0>(c.vu0,15,18,c.vu0.vf[4].w[2]);
     vu::maddbc4<1>(c.vu0,15,destination,19,c.vu0.vf[4].w[3]);
 }
+inline void transform(Cpu &c,unsigned source,unsigned destination) {
+    ld128(source&~15u,c.vu0.vf[4]);
+    transform_preloaded(c,destination);
+}
+
+// The floor's local coordinates are still guest-authored; consume their
+// current exact bits, not a reconstruction
+// from rounded screen positions. ST is loaded after the transformed position
+// store as in the original ABI (a continuation can inspect the guest frame).
+struct FloorLocalCorner {
+    Reg128 xyzw;
+    Reg128 st;
+    void to_clip_input(Cpu &c,unsigned record,unsigned ordinal,unsigned frame) {
+        const auto offset=16*ordinal;
+        ld128((record+176+offset)&~15u,xyzw);
+        c.vu0.vf[4]=xyzw;
+        transform_preloaded(c,5);
+        st128(frame+32+offset,c.vu0.vf[5]);
+        ld128((record+16+offset)&~15u,st);
+        c.r[6]=st;
+        st128(frame+352+offset,st);
+    }
+};
 inline void camera_matrix(Cpu &c,unsigned model) {
     for(unsigned column=0;column<4;++column) ld128(0xc26930+16*column,c.vu0.vf[4+column]);
     for(unsigned column=0;column<4;++column) {
@@ -1199,9 +1319,9 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         set32(c.r[11],c.r[29].w[0]+32);set32(c.r[12],c.r[29].w[0]+352);
         c.r[15].d[0]=0;c.budget-=3;pc=0x1579e4;continue;
     case 0x1579e4: {
-        const auto i=c.r[16].w[0];detail::transform(c,c.r[22].w[0]+176+16*i,5);
-        st128(c.r[29].w[0]+32+16*i,c.vu0.vf[5]);
-        ld128((c.r[22].w[0]+16+16*i)&~15u,c.r[6]);st128(c.r[29].w[0]+352+16*i,c.r[6]);
+        const auto i=c.r[16].w[0];
+        detail::FloorLocalCorner input;
+        input.to_clip_input(c,c.r[22].w[0],i,c.r[29].w[0]);
         set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=19;
         if(c.r[16].sd[0]<c.r[13].sd[0]) {if(detail::pause(c,0x1579e4)) return;continue;}
         pc=0x157a30;continue;

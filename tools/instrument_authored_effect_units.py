@@ -239,6 +239,22 @@ def authenticate_projected_hse(name, text):
         raise ValueError('authored projected-HSE AOT body drift: '+name)
 
 
+def replace_actor_projector(text):
+    # The authenticated generated switch has three legal entries. Replacing
+    # the complete interval means the old body cannot execute in PLAYER.
+    first, end = 0x128f2c, 0x12903c
+    source = body(text,first,end)
+    entries = ((0x128f2c,'begin'),(0x128f48,'vertex'),(0x128ff8,'finish_y'))
+    prefix, suffix = text.split(source)
+    for pc in (0x128fc0,0x128fc8,0x129010,0x129034):
+        if f'L_{pc:08X}' in prefix or f'L_{pc:08X}' in suffix:
+            raise ValueError('new external actor projector continuation')
+    target = ''.join(f'\nL_{pc:08X}:\n    ps2::at1_scene_lists::project_actor(c, '
+                     f'ps2::at1_scene_lists::ActorProjectionEntry::{entry});\n    return;'
+                     for pc,entry in entries)
+    return '#include "at1_scene_lists.hpp"\n'+prefix+target+suffix
+
+
 def graph_unit(name, text, profile=PRODUCTION):
     if name in SOURCE_HELPERS:
         for lo,hi,pin in SOURCE_HELPERS[name]:
@@ -359,6 +375,8 @@ def graph_unit(name, text, profile=PRODUCTION):
             anchor=f'\nL_{pc:08X}:\n'
             text=exact(text,anchor,anchor+f'    ps2::at1_hse_pose_cut::{call}(c);\n')
         text='#include "at1_hse_pose_cut.hpp"\n'+text
+    if name=='unit_000A.cpp':
+        text=replace_actor_projector(text)
     return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+hse_motion_unit(name,text)
 
 
