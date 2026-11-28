@@ -219,8 +219,8 @@ class NativeResourceManifest(unittest.TestCase):
     def test_default_manifest_and_source_binding(self):
         self.assertEqual(ar.digest((ROOT / 'game-data/fonts.at1res').read_bytes()), producer.BLOB_SHA256)
         profile.validate_manifest(ROOT)
-        self.assertEqual((ROOT/'native/at1_resource_manifest.hpp').read_bytes(),
-                         (ROOT/'upstream/runtime/runtime/include/at1_resource_manifest.hpp').read_bytes())
+        from native_header_delivery import check_resource_header
+        check_resource_header('at1_resource_manifest.hpp')
         self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_native_resources.cpp').exists())
         self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp',
                       (ROOT/'upstream/runtime/CMakeLists.txt').read_text())

@@ -107,6 +107,7 @@ def source_export(tmp_path, monkeypatch):
         ep.put(test.runtime, 'host/main.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// ordinary committed source\n')
+        ep.put(test.runtime, 'runtime/include/inventory_probe.hpp', '#pragma once\n')
         git(test.project, 'init', '-q')
         git(test.project, 'config', 'user.name', 'Build input test')
         git(test.project, 'config', 'user.email', 'build-inputs@example.invalid')
@@ -124,11 +125,11 @@ def test_historical_game_headers_resolve_committed_subtree(source_export, tmp_pa
     test = source_export
     generated = tmp_path / 'generated'
     generated.mkdir()
-    (generated / 'unit.cpp').write_text('#include "at1_resource_identity.hpp"\n')
+    (generated / 'unit.cpp').write_text('#include "inventory_probe.hpp"\n')
     identity = build.source_identity(test.runtime, test.runtime_binding)
     expected = build.game_inputs(generated, test.runtime)
     assert build.game_inputs(generated, test.runtime, identity) == expected
-    header = test.runtime / 'runtime/include/at1_resource_identity.hpp'
+    header = test.runtime / 'runtime/include/inventory_probe.hpp'
     header.write_text('// current worktree must not replace historical bytes\n')
     assert build.game_inputs(generated, test.runtime, identity) == expected
     assert build.game_inputs(generated, test.runtime) != expected
@@ -144,8 +145,9 @@ def test_builder_exporter_share_clean_scoped_identity_and_ignore_parent_dirt(sou
     assert port.source_identity(test.runtime, test.runtime_binding, test.project) == explicit
     assert explicit['modified_files'] == {}
     assert explicit['root_prefix'] == 'upstream/runtime'
-    assert 'runtime/include/at1_resource_manifest.hpp' in explicit['source_files']
-    assert 'runtime/include/at1_resource_identity.hpp' in explicit['source_files']
+    assert 'runtime/include/at1_resource_manifest.hpp' not in explicit['source_files']
+    assert 'runtime/include/at1_resource_identity.hpp' not in explicit['source_files']
+    assert 'runtime/include/inventory_probe.hpp' in explicit['source_files']
     assert 'runtime/include/at1_native_ui.hpp' in explicit['source_files']
     assert 'runtime/include/at1_text_renderer.hpp' in explicit['source_files']
     assert 'runtime/include/at1_ui_canvas.hpp' in explicit['source_files']
@@ -173,7 +175,8 @@ def test_builder_exporter_require_explicit_snapshot_for_actual_changes(source_ex
     assert identity == port.source_identity(test.runtime, test.runtime_binding, test.project)
     assert set(identity['modified_files']) == {'runtime/src/inventory_probe.cpp', 'runtime/include/added.hpp'}
     assert len(identity['source_files']) > len(identity['modified_files'])
-    assert 'runtime/include/at1_resource_manifest.hpp' in port.verified_source_files(identity)
+    assert 'runtime/include/inventory_probe.hpp' in port.verified_source_files(identity)
+    assert 'runtime/include/at1_resource_manifest.hpp' not in port.verified_source_files(identity)
 
 
 def test_source_export_handles_existing_generated_docs_and_committed_modules(source_export):
@@ -189,8 +192,14 @@ def test_source_export_handles_existing_generated_docs_and_committed_modules(sou
         manifest = json.loads(archive.read('package-manifest.json'))
         runtime = manifest['provenance']['runtime_source']
         assert runtime['modified_files'] == {}
-        assert runtime['source_files']['runtime/include/at1_resource_manifest.hpp'] == port.digest(
-            test.runtime / 'runtime/include/at1_resource_manifest.hpp')
+        assert runtime['source_files']['runtime/include/inventory_probe.hpp'] == port.digest(
+            test.runtime / 'runtime/include/inventory_probe.hpp')
+        for name in ('at1_resource_manifest.hpp', 'at1_resource_identity.hpp'):
+            public = 'native/' + name
+            assert manifest['provenance']['canonical_native_sources'][public] == port.digest(test.project / public)
+            assert archive.read(public) == (test.project / public).read_bytes()
+            assert 'runtime/include/' + name not in runtime['source_files']
+            assert 'upstream/runtime/runtime/include/' + name not in archive.namelist()
         assert b'stale previously generated' not in archive.read('SOURCE-BUILD.md')
         assert b'stale previously generated' not in archive.read('NOTICES.md')
 

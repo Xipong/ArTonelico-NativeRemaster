@@ -136,8 +136,8 @@ class ResourceProvenance(unittest.TestCase):
         self.assertIn('SOURCE_AUTOMATIC PASS', automatic.stdout)
         print(automatic.stdout.strip())
         profile.validate_manifest(ROOT)
-        self.assertEqual((ROOT / 'native/at1_resource_identity.hpp').read_bytes(),
-                         (runtime / 'include/at1_resource_identity.hpp').read_bytes())
+        from native_header_delivery import check_resource_header
+        check_resource_header('at1_resource_identity.hpp')
 
     @unittest.skipUnless(os.environ.get('AT1_SOURCE_PAK'), 'AT1_SOURCE_PAK required for original retail source verification')
     def test_readonly_retail_pak_elf_fp_lzr_and_bundled_tim2(self):

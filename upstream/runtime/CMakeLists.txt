@@ -106,6 +106,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_registry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_identity.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_manifest.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_provider.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_file.cpp"
