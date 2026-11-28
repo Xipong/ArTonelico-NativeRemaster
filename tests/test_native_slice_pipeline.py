@@ -356,7 +356,8 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
             # the actual resource transform contract, not ZIP content hashing.
             member='diagnostics/build/'+port.SLICE_RECEIPTS['resource']
             receipt=json.loads(contents[member])
-            owners = port.slice_hook_owners(port.verified_source_files(m['provenance']['runtime_source']))
+            owners = port.slice_hook_owners(port.verified_source_files(m['provenance']['runtime_source']),
+                                            m['provenance']['canonical_native_sources'])
             assert port.resource_hook_roster(receipt['hooks'], owners)
             del receipt['hooks']['00102298']
             contents[member]=json.dumps(receipt).encode()

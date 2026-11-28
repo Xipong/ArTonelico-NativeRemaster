@@ -99,6 +99,10 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.hpp"
         runtime/src/at1_native_effect_assets.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_event_vm.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_item_effects.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_scene_registry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_resource_provider.hpp"

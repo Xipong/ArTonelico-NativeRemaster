@@ -52,8 +52,10 @@ def test_scene_registry_delivery_inventory():
     import package_port as package
     import resource_profile as profiles
     name='native/at1_scene_registry.hpp'
-    assert build.SLICE_NATIVE_SOURCES[name]=='runtime/include/at1_scene_registry.hpp'
+    assert build.SLICE_NATIVE_SOURCES[name]==name
     assert 'at1_scene_registry.hpp' in package.SLICE_NATIVE_FILES
     canonical=ROOT/name
-    assert canonical.read_bytes()==(ROOT/'upstream/runtime'/build.SLICE_NATIVE_SOURCES[name]).read_bytes()
+    assert not (ROOT/'upstream/runtime/runtime/include'/canonical.name).exists()
+    runtime=ROOT/'upstream/runtime'
+    assert build._NATIVE_SOURCES.direct_native_source(ROOT,runtime,(runtime/'CMakeLists.txt').read_text(),name)==canonical
     assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256(canonical.read_bytes()).hexdigest()

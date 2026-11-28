@@ -1652,9 +1652,11 @@ def prepare(args):
                      'game_launched': False, 'deck_proton_tested': False}
 
 
-def slice_hook_owners(bound):
-    """Optional hook PCs follow the headers in the verified runtime, not public mirrors."""
-    return tuple(name for name in RESOURCE_OPTIONAL_HOOK_PCS if runtime_native_path(name) in bound)
+def slice_hook_owners(bound, canonical):
+    """Optional hook PCs follow the authenticated owner, including direct headers."""
+    return tuple(name for name in RESOURCE_OPTIONAL_HOOK_PCS
+                 if (runtime_native_path(name) in canonical if runtime_native_path(name).startswith('native/')
+                     else runtime_native_path(name) in bound))
 
 
 def archive_slice_adapters(mode, canonical, tools, resource_inputs):
@@ -2422,7 +2424,7 @@ def verify_archive(path: Path) -> dict:
                 if set(record.get('decoder_sources',{}))!=set(ADX_SOURCES) or any(
                     record['decoder_sources'][n].get('sha256')!=bound[n] for n in ADX_SOURCES):
                     fail('native ADX producer binding mismatch')
-                archived_slice_files = slice_hook_owners(bound)
+                archived_slice_files = slice_hook_owners(bound, canonical)
                 resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
                                    *edited_resource_tools(resource_manifest['package']), *selected)
                 previous = None
