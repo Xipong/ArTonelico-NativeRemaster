@@ -69,7 +69,8 @@ NAME_NATIVE_SOURCES = {
 }
 
 TEXTURE_LABEL_NATIVE_SOURCES = {
-    public: public if public.endswith('.cpp') else staged
+    public: public if public.endswith(('.cpp', 'at1_battle_names.hpp', 'at1_battle_commands.hpp',
+                                      'at1_rodin_pc_font.hpp')) else staged
     for public, staged in native_mirrors(
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',
@@ -129,7 +130,7 @@ HOST_SUPPORT_HEADERS = {
                                   'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
                                   'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
     'at1_ui_layout_data.hpp': ('runtime/include/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
-                              'runtime/include/at1_battle_commands.hpp', 'runtime/include/at1_battle_names.hpp',
+                              'native/at1_battle_commands.hpp', 'native/at1_battle_names.hpp',
                               'native/at1_texture_labels.cpp'),
     'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_hud_canvas.hpp',
                           'runtime/src/gs/gpu/at1_hud_gpu.inc'),
