@@ -111,12 +111,12 @@ inline void place(const Cpu &c,unsigned context,unsigned slot,bool layout,bool c
 }
 template<unsigned Kind,std::size_t Count>
 inline void begin(const Cpu &c,const std::array<Reg128,Count> &local,bool retained) noexcept {
-    static_assert(Kind>=1 && Kind<=4);
-    constexpr bool rectangle=Kind==2 || Kind==4;
+    static_assert(Kind<=4);
+    constexpr bool rectangle=Kind==0 || Kind==2 || Kind==4;
     static_assert(Count==(rectangle ? 2 : 4));
     constexpr unsigned frame=rectangle ? 192 : 288;
-    constexpr unsigned data_bytes=std::array{80u,39u,59u,52u}[Kind-1];
-    constexpr unsigned return_pc=std::array{0x15f7b0u,0x15f7c4u,0x15f7d8u,0x15f7ecu}[Kind-1];
+    constexpr unsigned data_bytes=std::array{45u,80u,39u,59u,52u}[Kind];
+    constexpr unsigned return_pc=std::array{0x15f79cu,0x15f7b0u,0x15f7c4u,0x15f7d8u,0x15f7ecu}[Kind];
     if(!epoch()){invalidate_placement();return;}
     const auto placed_context=std::exchange(placement.context,0u);
     const auto &placed=placement;
@@ -131,6 +131,11 @@ inline void begin(const Cpu &c,const std::array<Reg128,Count> &local,bool retain
        !disjoint(sp,frame,placed.slot,48) ||
        std::memcmp(placed.prepared.data(),c.vu0.vf+20,64) ||
        std::memcmp(placed.value.anchor.data(),PS2_RAM+placed.slot+16,16))return;
+    if constexpr(Kind==0) {
+        const auto unity=local[0].w[3];
+        if(fp::key(atlas_dma::word<unsigned>(PS2_RAM+0x56e288u))!=fp::key(unity) ||
+           fp::key(atlas_dma::word<unsigned>(PS2_RAM+0x56e28cu))!=fp::key(unity))return;
+    }
     const auto owner=source(placed.slot,data,rectangle,Kind==1 ? 0 : Kind);
     if(!owner)return;
     // No re-entrant call occurs before the owned pending slot is filled.
@@ -321,7 +326,7 @@ inline void prepare_source_corners(Cpu &c) {
         st32(sp+st+16*i+12,c.f[1]);
     }
     forward(st,xyz);
-    if constexpr(Kind!=0 && !Resume) quad_source::begin<Kind>(c,corners,retain);
+    if constexpr(!Resume) quad_source::begin<Kind>(c,corners,retain);
     else {
         quad_source::invalidate_placement();
         if constexpr(Kind==3) (void)quad_source::take(sp);

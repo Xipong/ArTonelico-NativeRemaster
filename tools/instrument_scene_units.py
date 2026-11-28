@@ -425,7 +425,7 @@ def instrument_qmap_atlas(source, image=None):
         raise ValueError('Qmap sprite packet writer drift')
     source = source.replace(emitter, 'L_0015C264:\n'
         '    ps2::at1_qmap_atlas::emit_sprite_packet(c);\n'
-        '    ps2::at1_qmap_atlas::written_sprite(c);\n'
+        '    ps2::at1_qmap_atlas::written_rect(c);\n'
         '    c.budget -= 48;\n', 1)
     # Replace the complete pinned per-item owner. Keep each authentic
     # resume entry and the exact tail-dispatch policy for the live kind table.

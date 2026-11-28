@@ -32,7 +32,7 @@ def test_qmap_atlas_writer(tmp_path, unused):
     assert 'before_material_upload' not in new
     assert new.count('ps2::at1_qmap_atlas::emit_quad_packet(c);') == 1
     assert new.count('ps2::at1_qmap_atlas::written_quad(c);') == 1
-    assert new.count('ps2::at1_qmap_atlas::written_sprite(c);') == 1
+    assert new.count('ps2::at1_qmap_atlas::written_rect(c);') == 1
     assert new.count(QMAP_SIDE_GATES[11].replace('c.r[11].d[0] == 0ull)',
         'ps2::at1_qmap_atlas::reject_quad_horizontal(c, ps2::g_options.widescreen))')) == 1
     assert new.count('reject_sprite_horizontal(c, ps2::g_options.widescreen)') == 1
@@ -79,7 +79,27 @@ def test_qmap_atlas_writer(tmp_path, unused):
     for name, text in (('sprite_original', old), ('sprite_wide', new)):
         sprite = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
                         part(text,0x15c000,0x15c33c))
-        fixture = fixture.replace(f'// {name}', wrap(name,sprite))
+        fixture = fixture.replace(f'// {name}', wrap(name,'if(entry==14u)goto L_0015C324;\n'+sprite))
+    # The full-precision rectangle crosses the real AOT unit boundary.
+    # Execute both halves, excluding only the read-only Q38 telemetry hooks.
+    from instrument_widescreen_units import Q38_STEPS, q38_transform, q38_step_call
+    transformed, _ = q38_transform({name: (raw/name).read_bytes() for name in Q38_STEPS})
+    sprite_unit = 'unit_0016.cpp'
+    for suffix, text, target in (
+        ('original', (raw/sprite_unit).read_text(), 'sprite_original'),
+        ('native', transformed[sprite_unit].decode(), 'sprite_wide'),
+    ):
+        rect = text.split('L_0015BCB0:\n',1)[1].rsplit('\n}',2)[0]
+        for _, step in Q38_STEPS[sprite_unit]:
+            rect = rect.replace(q38_step_call(step), '')
+            rect = rect.replace(q38_step_call(step).strip(), '')
+        rect = rect.replace('[[clang::musttail]] return unit_0017(c, 1u, depth);',
+                            f'return {target}(c, 1u, depth);')
+        rect = rect.replace('[[clang::musttail]] return unit_0017(c, 14u, depth);',
+                            f'return {target}(c, 14u, depth);')
+        assert 'unit_0017(' not in rect and '.observe_q38(' not in rect
+        name = f'camera_rect_0_{suffix}'
+        fixture = fixture.replace(f'// {name}',wrap(name,rect))
     for kind, begin, end in ((2,0x15cad0,0x15d184),(4,0x15d184,0x15d848)):
         for suffix, text in (('original',old),('native',new)):
             rect = part(text,begin,end)

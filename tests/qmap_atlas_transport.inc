@@ -38,6 +38,8 @@ using namespace ps2;
 // ACTUAL ORIGINAL WRITER
 // sprite_original
 // sprite_wide
+// camera_rect_0_original
+// camera_rect_0_native
 // camera_rect_2_original
 // camera_rect_2_native
 // camera_rect_4_original
@@ -582,11 +584,17 @@ int main(int argc,char **argv){try{
     atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
  }
  std::cout<<"PASS full and compact preprojection Qmap source values survive all ordered queue and bank modes with arbitrary UV, edges, and motion on/off\n";
- // Real compact camera endpoints transit the original two packet
+ // Real camera endpoints transit the original two packet
  // positions with the original alpha and CLUT state. No stock byte
  // changes; the optional typed source claim is independent ownership.
- for(const unsigned kind:{2u,4u})for(const unsigned location:{0u,1u,2u})for(bool retire:{false,true}) {
-    fresh(0);atlas_dma::reset_epoch();
+ for(const unsigned kind:{0u,2u,4u})for(const unsigned location:{0u,1u,2u})
+ for(bool retire:{false,true})for(bool inset:{false,true})for(bool panorama:{false,true}) {
+    if(inset && (kind!=0 || retire || panorama))continue;
+    if(panorama && (kind!=0 || retire))continue;
+    fresh(location);atlas_dma::reset_epoch();
+    g_options.widescreen=panorama;
+    gs::authored_scene::wide_geometry_owner.store(panorama);
+    ::at1::camera::publish_x_scale(panorama ? .75f : 1.f);
     atlas_dma::quad_kick::camera_enabled.store(true,std::memory_order_relaxed);
     constexpr unsigned chart=display+128,camera=0x1060000,world=0x1061000;
     const unsigned ctx=location==2?1:0;
@@ -605,17 +613,28 @@ int main(int argc,char **argv){try{
         }
         st32(display+64,location?location-1:0);st32(display+100,0);
         st32(slot,0x562740);st8(slot+32,kind);
-        for(unsigned i=0;i<2;++i) {
+        if(!kind) {
+            std::copy(sprite_headers.begin(),sprite_headers.end(),g_ram+0x992c58);
+            for(unsigned i=0;i<2;++i) {
+                putf(data+12*i,i?32.5f:-32.25f);putf(data+12*i+4,i?28.5f:-28.75f);putf(data+12*i+8,i?8.25f:0.f);
+                st16(data+24+4*i,i?4096:2296);st16(data+26+4*i,i?1648:0);
+            }
+        } else for(unsigned i=0;i<2;++i) {
             st16(data+10*i,i?4096:2296);st16(data+10*i+2,i?1648:0);
             st16(data+10*i+4,i?32:-32);st16(data+10*i+6,i?28:-28);st16(data+10*i+8,i?8:0);
         }
         const unsigned handle=ld16(0x561ac0), table=0xadeae0+handle*320;
         st32(table,0xffffffff);st16(table+16,0);st64(table+32,tex0);
-        st16(data+20,handle);st8(data+23,ctx);
-        st16(data+24,0);st8(data+25,77);st16(data+30,0);st8(data+34,255);st8(data+47,77);
+        if(!kind) {
+            st16(data+32,handle);st8(data+35,ctx);st8(data+36,0);st8(data+40,255);
+            putf(0x56e288,inset ? .75f : 1.f);putf(0x56e28c,1);
+        } else {
+            st16(data+20,handle);st8(data+23,ctx);
+            st16(data+24,0);st8(data+25,77);st16(data+30,0);st8(data+34,255);st8(data+47,77);
+        }
         st32(0x58eba8,0);
-        const unsigned clip=kind==4?0xa77d14:0xa77d08;
-        putf(clip,640);putf(clip+4,448);putf(kind==4?0xa77d10:0xa77d04,1);
+        const unsigned clip=kind==4?0xa77d14:kind==2?0xa77d08:0xa77cf0;
+        putf(clip,640);putf(clip+4,448);putf(clip-4,1);
         std::memset(g_ram+chart+16,0,1168);
         std::memset(g_ram+camera,0,264);std::memset(g_ram+world,0,64);
         for(unsigned i=0;i<4;++i) {
@@ -625,32 +644,65 @@ int main(int argc,char **argv){try{
         putf(chart+144,1024);putf(chart+164,1024);
         putf(chart+176,2048);putf(chart+180,2048);putf(chart+184,-1024);
         putf(chart+188,1);putf(chart+200,65000000);putf(camera+232,1);
-        putf(slot+16,12);putf(slot+20,8);putf(slot+24,1024);putf(slot+28,1);
+        putf(slot+16,panorama ? (location==2 ? 390.f : -390.f) : 12.f);putf(slot+20,8);putf(slot+24,1024);putf(slot+28,1);
         field_camera::publish(c,chart,camera,world);check(field_camera::find(chart));
         c.r[19].w[0]=c.r[22].w[0]=chart;c.r[30].w[0]=chart+80;
         c.r[21].w[0]=chart+144;c.r[20].w[0]=chart+336;
         c.r[23].w[0]=c.r[18].w[0]=chart+208;c.r[15].w[0]=slot+16;
-        c.r[31].w[0]=kind==2?0x15f7c4:0x15f7ec;
+        c.r[31].w[0]=kind==0?0x15f79c:kind==2?0x15f7c4:0x15f7ec;
         st32(sp+28,chart+384);
         at1_qmap_atlas::prepare_field_scene_basis(c);
-        check(at1_qmap_atlas::quad_source::placement.context==chart);
+        check(at1_qmap_atlas::quad_source::placement.context==(at1_qmap_atlas::quad_source::camera_enabled()?chart:0u));
         return c;
     };
     auto old=prepare();
-    if(kind==2)camera_rect_2_original(old,0,0);else camera_rect_4_original(old,0,0);
+    if(kind==0)camera_rect_0_original(old,0,0);
+    else if(kind==2)camera_rect_2_original(old,0,0);else camera_rect_4_original(old,0,0);
+    if(panorama) {
+        check(ld32(display)==dst); // genuinely rejected by the original 4:3 gate
+        atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
+        old=prepare();camera_rect_0_native(old,0,0); // prior widescreen-only writer
+        atlas_dma::quad_kick::camera_enabled.store(true,std::memory_order_relaxed);
+    }
     check(ld32(display)==dst+112+prefix);
     std::array<std::uint8_t,144> stock;std::memcpy(stock.data(),packet,qwc*16);
-    auto driver=prepare();
-    if(kind==2)camera_rect_2_native(driver,0,0);else camera_rect_4_native(driver,0,0);
-    check(!std::memcmp(&driver,&old,sizeof old) && !std::memcmp(stock.data(),packet,qwc*16));
+    const auto native=[&] {
+        auto driver=prepare();
+        if(kind==0)camera_rect_0_native(driver,0,0);
+        else if(kind==2)camera_rect_2_native(driver,0,0);else camera_rect_4_native(driver,0,0);
+        return driver;
+    };
+    // Keep the previously supported motion kick for kind 0 with an authored
+    // inset. In the shared camera case the actual GIF packet stays untouched.
+    static unsigned inset_kicks;
+    if(inset)at1_geometry::consumer=[](const gs::State &,const at1_geometry::Draw &) {
+        ++inset_kicks;return false;
+    };
+    const auto driver=native();
+    check(!std::memcmp(&driver,&old,sizeof old));
+    if(!inset)check(!std::memcmp(stock.data(),packet,qwc*16));
+    else {
+        check(at1_qmap_atlas::sprite_draw(packet+16,ctx).has_value());
+        auto observed=stock;
+        std::memcpy(observed.data(),packet,112);
+        for(auto tail:{40u,56u,88u})std::memcpy(observed.data()+tail,stock.data()+tail,8);
+        check(observed==stock);
+    }
     if(retire)atlas_dma::reset_epoch();
     if(location)at1_qmap_atlas::arm(display,qwc);
     atlas_dma::Message msg;
     const auto bytes=std::span<const std::uint8_t>(packet,qwc*16);
     const bool sealed=location?atlas_dma::scratch_cells::append(0x80000000u+dst-kScratchpadBase,bytes,true,msg):
                               atlas_dma::seal(dst,bytes,true,msg);
-    check(sealed!=retire);
+    check(sealed==(!retire && !inset));
     if(retire)continue;
+    if(inset) {
+        gs::g_state={};gs::g_state.prmodecont=1;gs::gpu::triangles.clear();
+        inset_kicks=0;gif::render(3,packet,7);
+        check(inset_kicks==1 && gs::gpu::triangles.size()==1);
+        at1_geometry::consumer=nullptr;
+        continue;
+    }
     check(msg.count==1 && msg.claims[0].offset==prefix && atlas_dma::valid(msg));
     const auto &proof=msg.claims[0].proof;
     check(proof.source.kind==scene_source::qmap_rectangle && !proof.apron &&
@@ -680,7 +732,12 @@ int main(int argc,char **argv){try{
     };
     for(bool take:{false,true}) {
         reset_gs();rect_draws.clear();accept=take;
-        gif::render_atlas(msg);
+        native();
+        if(location)at1_qmap_atlas::arm(display,qwc);
+        ps2::dma_fixture::g_ch[2].chcr=1;
+        ps2::dma_fixture::deliver(2,location?0x80000000u+dst-kScratchpadBase:dst,qwc);
+        if(location)std::memset(packet,0,qwc*16); // queued owns data, not the released source bank
+        flush();
         check(rect_draws.size()==1 && gs::gpu::triangles.size()==!take &&
               (take || gs::gpu::triangles==stock_draw));
         check(active_alpha==stock_state.ctx[ctx].alpha && gs::g_state.ctx[ctx].tex0==stock_state.ctx[ctx].tex0 &&
@@ -690,10 +747,18 @@ int main(int argc,char **argv){try{
         check(draw.header.count==2 && draw.vertices[0].z!=draw.vertices[1].z &&
               draw.vertices[0].fog==(kind==4?77u:255u) && draw.vertices[1].fog==draw.vertices[0].fog);
     }
+    // Even a well-formed source claim cannot take over a differing point.
+    auto mismatch=msg;
+    mismatch.stream={stock.data(),qwc*16};
+    mismatch.claims[0].proof.source.local[0][0]+=4.f;
+    reset_gs();rect_draws.clear();accept=true;
+    gif::render_atlas(mismatch);
+    check(rect_draws.empty() && gs::gpu::triangles==stock_draw);
     at1_geometry::consumer=nullptr;
  }
  atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
- std::cout<<"PASS compact RECT source keeps exact retail camera, alpha and original packet in RAM and both scratch banks\n";
+ ::at1::camera::publish_x_scale(.75f);
+ std::cout<<"PASS full and compact RECT sources keep exact retail camera, wide edges, insets, alpha and original packets across ordered queues\n";
  // Every authenticated wide-only quad emits its original ordered packet.
  // resident/pending textures and CLUT, RAM/scratch packets and live half-texel
  // UVs, including a legitimate charge surplus.
