@@ -30,8 +30,25 @@ struct Camera {
     Vector bias_zoom{};        // camera-space X/Y bias, source zoom, reserved zero
 };
 
+// Internal receipt from a completely pinned source scope, before any cull.
+// A nonzero PC or matching count is only structural data, not authentication.
+// Only that scope's native issuer may attach this to a sealed scene. The
+// partial 1B248C actor/Qmap wrapper is not a complete field-scene issuer.
+struct CameraCoverage {
+    std::uint64_t camera_identity{}, camera_generation{}, camera_sample{};
+    std::uint64_t candidate_epoch{}, scope_serial{};
+    std::uint32_t scope_entry{}, scope_return{};
+    std::uint32_t candidates{}, retained{}, rejected{}, unsupported{};
+};
+inline bool coverage_consistent(const CameraCoverage &r,const Camera &c) noexcept {
+    return r.camera_identity==c.identity && r.camera_generation==c.generation &&
+        r.camera_sample==c.sample && c.identity && c.generation && c.sample &&
+        r.candidate_epoch && r.scope_serial && r.scope_entry && r.scope_return &&
+        r.candidates && r.candidates==r.retained && !r.rejected && !r.unsupported;
+}
+
 struct Qmap {
-    std::uint32_t version{};    // zero: absent; one: authored kind-1 quad
+    std::uint32_t version{};    // zero: absent; one: an authored billboard
     std::uint32_t kind{};
     Matrix local{};            // four local XYZW corners before any projection
     Vector anchor{};           // original placement slot +16, in world units
@@ -39,6 +56,7 @@ struct Qmap {
     Camera camera{};
 };
 inline constexpr std::uint32_t qmap_version=1;
+inline constexpr std::uint32_t qmap_quad=1, actor_strip=2;
 inline bool finite(const Vector &v) noexcept {
     for(const auto f:v) if(!std::isfinite(f))return false;
     return true;
@@ -51,10 +69,12 @@ inline bool finite(const std::array<Vector,N> &m) noexcept {
 inline bool valid(const Qmap &q) noexcept {
     if(!q.version)return true;
     const auto &c=q.camera;
-    return q.version==qmap_version && q.kind==1 && c.identity && c.generation && c.sample &&
+    return q.version==qmap_version && (q.kind==qmap_quad || q.kind==actor_strip) &&
+           c.identity && c.generation && c.sample &&
            finite(q.local) && finite(q.anchor) && finite(q.billboard) &&
            finite(c.view) && finite(c.projection) && finite(c.axes) && finite(c.eye) && finite(c.bias_zoom);
 }
 static_assert(sizeof(Camera)==232 && sizeof(Qmap)==368);
+static_assert(sizeof(CameraCoverage)==64 && std::is_trivially_copyable_v<CameraCoverage>);
 static_assert(std::is_trivially_copyable_v<Qmap> && std::is_standard_layout_v<Qmap>);
 } // namespace ps2::scene_source
