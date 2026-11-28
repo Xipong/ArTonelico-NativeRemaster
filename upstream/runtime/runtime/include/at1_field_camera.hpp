@@ -6,6 +6,7 @@
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include <array>
+#include <bit>
 #include <cstring>
 
 namespace ps2::field_camera {
@@ -27,6 +28,54 @@ inline void finish_qmap_corner(Vu0Regs &v,std::uint32_t one) noexcept {
     vu::ftoi4(v,3,6,5,0);
 }
 
+// Value-only form for the render worker: the VU's temporary registers and
+// MAC/sticky flags are not observable here. Keep its exact lane arithmetic,
+// using the integer fallback for exponent-255/limit cases as the live VU does.
+inline Reg128 source_product(const std::array<Reg128,4> &m,const Reg128 &x) noexcept {
+    u32x4 bad{};
+    auto r=vu::v4::mul(m[0].uw4,vu::v4::splat(x.w[0]),bad);
+    for(unsigned j=1;j<3;++j)
+        r=vu::v4::madd(r,m[j].uw4,vu::v4::splat(x.w[j]),bad);
+    const auto w=x.w[3];
+    if(w==0x3f800000u) {
+        // Multiplication by one preserves the normal lanes and flushes
+        // signed denormals, exactly like the retail operation.
+        bad|=(u32x4)((m[3].uw4&0x7f800000u)==0x7f800000u);
+        r=vu::v4::add(r,m[3].uw4,bad);
+    } else if(!(w&fp::kAbs)) {
+        // The original add of signed zero leaves nonzero lanes intact.
+        // A zero sum retains a minus sign only if both zeros are negative.
+        const auto product_sign=(m[3].uw4^vu::v4::splat(w))&fp::kSign;
+        const auto zero=(u32x4)((r&fp::kAbs)==0u);
+        r&=~zero|product_sign;
+    } else {
+        r=vu::v4::madd(r,m[3].uw4,vu::v4::splat(w),bad);
+    }
+    Reg128 result;
+    result.uw4=r;
+    for(auto lanes=vu::v4::tops(bad);lanes;lanes&=lanes-1) {
+        const auto i=std::countr_zero(lanes);
+        auto value=fp::mul(m[0].w[i],x.w[0]);
+        for(unsigned j=1;j<4;++j)value=fp::add(value,fp::mul(m[j].w[i],x.w[j]));
+        result.w[i]=value;
+    }
+    return result;
+}
+
+inline Reg128 fixed_corner(const Reg128 &clip) noexcept {
+    const auto q=fp::div(0x3f800000u,clip.w[3]).value;
+    u32x4 bad{};
+    Reg128 divided=clip,result;
+    divided.uw4=vu::v4::mul(clip.uw4,vu::v4::splat(q),bad);
+    for(auto lanes=vu::v4::tops(bad)&7u;lanes;lanes&=lanes-1) {
+        const auto i=std::countr_zero(lanes);
+        divided.w[i]=fp::mul(clip.w[i],q);
+    }
+    for(unsigned i=0;i<3;++i)result.w[i]=fp::to_fixed(divided.w[i],i==2 ? 0 : 4);
+    result.w[3]=fp::to_fixed(clip.w[3],0);
+    return result;
+}
+
 // Qmap's billboard columns are already authored in camera space. Only the
 // anchor is transformed into camera space by the view. Applying the field
 // picker's P*V to the entire local quad, or reassociating P*(V*anchor),
@@ -38,25 +87,17 @@ inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &
     for(const auto &column:source.billboard)if(column[3]!=0.f)return false;
     for(const auto &corner:source.local)if(corner[3]!=1.f)return false;
 
-    Vu0Regs v{};
-    Reg128 anchor, column;
-    std::memcpy(v.vf+4,source.camera.view.data(),64);
+    std::array<Reg128,4> view,projection,placed;
+    Reg128 anchor,local;
+    std::memcpy(view.data(),source.camera.view.data(),64);
+    std::memcpy(projection.data(),source.camera.projection.data(),64);
     std::memcpy(&anchor,source.anchor.data(),16);
-    project_column<4,9,false>(v,anchor);
-    anchor=v.vf[9];
-
-    std::memcpy(v.vf+4,source.camera.projection.data(),64);
+    std::memcpy(placed.data(),source.billboard.data(),48);
+    placed[3]=source_product(view,anchor);
+    for(auto &column:placed)column=source_product(projection,column);
     for(unsigned i=0;i<4;++i) {
-        if(i==3)column=anchor;
-        else std::memcpy(&column,source.billboard[i].data(),16);
-        project_column<4,9,false>(v,column);
-        v.vf[20+i]=v.vf[9];
-    }
-    for(unsigned i=0;i<4;++i) {
-        std::memcpy(&column,source.local[i].data(),16);
-        project_column<20,5,false>(v,column);
-        finish_qmap_corner(v,0x3f800000u); // VF0.w = 1
-        out[i]=v.vf[6];
+        std::memcpy(&local,source.local[i].data(),16);
+        out[i]=fixed_corner(source_product(placed,local));
     }
     return true;
 }

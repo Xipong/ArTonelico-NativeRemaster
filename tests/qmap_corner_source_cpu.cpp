@@ -670,8 +670,44 @@ static bool exercise_camera_quad(std::mt19937 &rng) {
     return !field_camera::qmap_corners(unsupported,out);
 }
 
+// Test the stateless renderer arithmetic at signed-zero, denormal,
+// smallest normal and exponent-255/saturation boundaries; the guest
+// interpreter's integer VU primitives remain the independent result oracle.
+static bool exercise_camera_math(std::mt19937 &rng) {
+    constexpr std::array<std::uint32_t,12> edges{
+        0,0x80000000,0x007fffff,0x807fffff,0x00800000,0x80800000,
+        0x3f800000,0xbf800000,0x7f7fffff,0xff7fffff,0x7fffffff,0xffffffff};
+    const auto random_word=[&]() -> std::uint32_t {
+        return rng()%3 ? rng() : edges[rng()%edges.size()];
+    };
+    for(unsigned test=0;test<32768;++test) {
+        std::array<Reg128,4> cols;
+        Reg128 local,clip{};
+        for(auto &c:cols)for(auto &x:c.w)x=random_word();
+        for(auto &x:local.w)x=random_word();
+        if(test%4==0)local.w[3]=0;
+        if(test%4==1)local.w[3]=edges[1];
+        if(test%4==2)local.w[3]=edges[6];
+        for(unsigned lane=0;lane<4;++lane) {
+            auto v=fp::mul(cols[0].w[lane],local.w[0]);
+            for(unsigned j=1;j<4;++j)v=fp::add(v,fp::mul(cols[j].w[lane],local.w[j]));
+            clip.w[lane]=v;
+        }
+        const auto exact=field_camera::source_product(cols,local);
+        if(std::memcmp(&clip,&exact,sizeof clip))return false;
+        const auto q=fp::div(0x3f800000u,clip.w[3]).value;
+        for(unsigned j=0;j<3;++j)clip.w[j]=fp::to_fixed(fp::mul(clip.w[j],q),j==2?0:4);
+        clip.w[3]=fp::to_fixed(clip.w[3],0);
+        const auto fixed=field_camera::fixed_corner(exact);
+        if(std::memcmp(&clip,&fixed,sizeof clip))return false;
+    }
+    return true;
+}
+
 int main() {
     std::mt19937 rng(0x3375d003u);
+    if(!exercise_camera_math(rng)) return 1;
+    std::puts("Typed Qmap: 32768 exact signed/edge SIMD versus integer arithmetic cases");
     if(!exercise_camera_quad(rng)) return 1;
     std::puts("Typed Qmap: 4096 exact retail camera/placement/corner output comparisons");
     if(!exercise_field_world_camera(rng)) return 1;
