@@ -168,9 +168,6 @@ RETAINED_COMPONENT_MIRRORS = {
                      'at1_caption_geometry.hpp',
                      'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp',
                      'at1_encounter_hud_assets.hpp', 'at1_encounter_hud_qa.hpp'),
-    # Source setters and inventory helpers used by the runtime.
-    'native/at1_battle_pointer_setter.hpp': 'runtime/include/ps2/battle_pointer_setter.hpp',
-    **native_mirrors('at1_inventory_quantity.hpp'),
 }
 
 

@@ -537,7 +537,7 @@ def stage_complete_native_runtime(runtime):
                  'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp',
                  'runtime/include/ps2/battle_pointer_setter.hpp', 'runtime/include/ps2/native_video.hpp',
                  'runtime/include/at1_model_snapshot.hpp', 'runtime/include/at1_model_transport.hpp',
-                 'runtime/src/at1_encounter_gauge.cpp',
+                 'runtime/src/at1_encounter_gauge.cpp', 'runtime/include/at1_inventory_quantity.hpp',
                  'runtime/src/gs/gpu/hwdraw.wgsl'):
         target = runtime / name
         target.parent.mkdir(parents=True, exist_ok=True)
