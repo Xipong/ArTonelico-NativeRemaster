@@ -544,7 +544,8 @@ def test_aot_canonical_headers_use_real_include_order_and_bind_history(game_cach
     headers = current['runtime_headers']
     assert {'native/at1_scene_lists.hpp', 'native/scene_detail.hpp'} <= headers.keys()
     assert 'runtime/include/scene_detail.hpp' not in headers
-    source = module.source_tree_binding().capture(runtime)
+    helper = module.source_tree_binding()
+    source = helper.validate(runtime, helper.capture(runtime))
     assert module.game_inputs(generated, runtime, source, native_root=native,
                               original_native_headers=headers) == current
     (native / 'scene_detail.hpp').write_text('// changed canonical sibling\n')
