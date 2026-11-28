@@ -30,11 +30,12 @@ namespace {
 constexpr unsigned frame=0x1700000,slot=0xc3fb98,text=slot+64,ctx=0x1720000,source=slot+244;
 constexpr labels::MenuCodepoint codec[]{{0x8341,U'ア'},{0x8343,U'イ'}};
 unsigned submitted{};
+const std::uint32_t *last_pixels{};
 ui::Canvas captured;
 void check(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
 bool submit(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid submitted dialogue");
-    ++submitted;captured=canvas;return true;
+    ++submitted;last_pixels=canvas.rgba.data();captured=canvas;return true;
 }
 bool refuse(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid rejected dialogue");
@@ -55,6 +56,9 @@ bool fine_cross(char32_t,ui::LabelGlyph &out) {
         (*tile)[7*48+i/2]|=0xf<<(4*(i&1));
     }
     out={tile,ui::high_ink_bounds(*tile),96,96};return true;
+}
+bool dialogue_cached_outline(char32_t,ui::HighGlyph &tile,int &advance) {
+    tile.fill(255);advance=96;return true;
 }
 bool allocation_refusal(char32_t,ui::LabelGlyph &) { throw std::bad_alloc(); }
 unsigned menu_glyphs{}, translated_glyphs{};
@@ -181,6 +185,36 @@ int main(int argc,char **argv) { try {
             }
         }
         check(submitted==4,"one render receipt required for each admitted canvas");
+    } else if(scenario=="stable-ink") {
+        labels::label_font=labels::bundled_label_glyph;
+        check(labels::label_renderer.bind(dialogue_cached_outline,96),"steady outline binding");
+        const auto draw=[&](unsigned x,unsigned opacity,std::span<const labels::MenuCodepoint> pairs=codec) {
+            cpu=prepare();
+            check(labels::begin_dialogue(cpu,pairs),"steady dialogue not admitted");
+            record(0,x,20);
+            st8(frame+67,opacity);
+            return labels::finish_dialogue(cpu,false,pairs);
+        };
+        check(draw(20,128)==2 && submitted==1,"initial ink did not submit");
+        const auto first=labels::prepared_dialogue;
+        check(first && first->canvas.rgba.data()==last_pixels,"first ink buffer was copied instead of retained");
+        check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.rgba.data() &&
+              labels::prepared_dialogue==first,"identical dialogue did not resubmit the exact immutable canvas");
+        ui::install(refuse,nullptr);
+        check(draw(20,128)==3 && submitted==3 && labels::prepared_dialogue==first &&
+              ld32(frame+labels::dialogue_mark)==labels::dialogue_replay,
+              "cached ink bypassed the live receipt or the original replay");
+        ui::install(submit,nullptr);
+        check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.rgba.data() &&
+              labels::prepared_dialogue==first,"faded ink reused or evicted the opaque canvas");
+        check(draw(21,128)==2 && submitted==5 && labels::prepared_dialogue!=first && captured.x==21,
+              "changed geometry reused the stale canvas");
+        const auto moved=labels::prepared_dialogue;
+        constexpr labels::MenuCodepoint remapped[]{{0x8341,U'カ'},{0x8343,U'イ'}};
+        check(draw(21,128,remapped)==2 && submitted==6 && labels::prepared_dialogue!=moved,
+              "same guest bytes reused an unrelated Unicode mapping");
+        labels::prepare_label_font();
+        check(!labels::prepared_dialogue,"font reset left a stale dialogue lease");
     } else if(scenario=="saved-continuation") {
         check(labels::begin_dialogue(cpu,codec),"font-ready dialogue not admitted");
         record(0,0,0);

@@ -38,6 +38,10 @@ class NativeDialogueInk(unittest.TestCase):
                 subprocess.run([str(self.executable), scenario], check=True, timeout=30,
                                env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
+    def test_identical_opaque_ink_still_needs_a_live_receipt(self):
+        subprocess.run([str(self.executable), "stable-ink"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
     def test_saved_dialogue_continuation(self):
         subprocess.run([str(self.executable), "saved-continuation"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
