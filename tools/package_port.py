@@ -1793,9 +1793,9 @@ def verify_host_support(archive, manifest, names, required):
         public, staged = 'native/' + name, 'runtime/include/' + name
         member = 'upstream/runtime/' + staged
         source_ref = manifest['kind'] == 'source' and any(
-            'upstream/runtime/' + consumer in names and
-            builder.includes_native_header(archive.read('upstream/runtime/' + consumer), name)
-            for consumer in consumers)
+            path in names and builder.includes_native_header(archive.read(path), name)
+            for path in (consumer if consumer.startswith('native/') else 'upstream/runtime/' + consumer
+                         for consumer in consumers))
         # SOURCE includes current project sources beside a settled older runtime.
         # An unused canonical file alone must not invent a runtime dependency.
         if not (source_ref or public in canonical or staged in bound or member in names):

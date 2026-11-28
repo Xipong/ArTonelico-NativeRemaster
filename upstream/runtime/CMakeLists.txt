@@ -64,7 +64,7 @@ else()
         runtime/src/dispatch.cpp
         runtime/src/system.cpp
         runtime/src/kernel.cpp
-        runtime/src/at1_text_overlay.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
         runtime/src/at1_font_raster.cpp
         runtime/src/at1_ui_text.cpp
         runtime/src/at1_system_menu.cpp
@@ -72,7 +72,7 @@ else()
         runtime/src/at1_input_prompts.cpp
         runtime/src/at1_name_text.cpp
         runtime/src/at1_story_controls.cpp
-        runtime/src/at1_text_bootstrap.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
         runtime/src/at1_encounter_gauge.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"

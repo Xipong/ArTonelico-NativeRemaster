@@ -229,12 +229,24 @@ def includes_native_header(source: bytes, name: str) -> bool:
 def host_support_sources(runtime: Path, bound: dict | None = None, canonical: dict | None = None) -> dict:
     """Shared host headers do not activate optional game UI or desktop hooks."""
     selected = {}
+    cmake = runtime / 'CMakeLists.txt'
+    cmake_source = cmake.read_text() if cmake.is_file() else ''
+    project = Path(__file__).resolve().parents[1]
+
+    def consumer_path(consumer):
+        if consumer.startswith('native/'):
+            if _NATIVE_SOURCES.direct_cmake_source(consumer) not in cmake_source:
+                return None
+            return project / consumer
+        return runtime / consumer
+
     for name, consumers in HOST_SUPPORT_HEADERS.items():
         public, staged = 'native/' + name, 'runtime/include/' + name
         path = runtime / staged
         if (path.exists() or path.is_symlink() or staged in (bound or {}) or public in (canonical or {})
-                or any((runtime / consumer).is_file() and
-                       includes_native_header((runtime / consumer).read_bytes(), name) for consumer in consumers)):
+                or any(source is not None and source.is_file() and
+                       includes_native_header(source.read_bytes(), name)
+                       for source in map(consumer_path, consumers))):
             selected[public] = staged
     return selected
 
@@ -254,6 +266,8 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                                         if Path(name).name not in HOST_SUPPORT_HEADERS)
     cmake = runtime / 'CMakeLists.txt'
     cmake_source = cmake.read_text() if cmake.is_file() else ''
+    ru = ru or any(public == staged and _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
+                   for public, staged in TEXT_NATIVE_SOURCES.items())
     if 'runtime/src/at1_game_data_pak.cpp' in cmake_source:
         raise ValueError('retired AT1PAK runtime consumer; use component game-data sources')
     component_cmake = _NATIVE_SOURCES.direct_cmake_source('native/at1_game_data_layout.cpp') in cmake_source

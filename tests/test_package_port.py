@@ -199,8 +199,11 @@ class ExportTests(unittest.TestCase):
         put(self.runtime, 'host/settings.hpp', '// fixture')
         put(self.runtime, 'host/quickmenu.hpp', '// fixture')
         for name in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES):
-            put(self.project, 'native/' + name, 'invented native ' + name)
-            put(self.runtime, port.runtime_native_path(name), 'invented native ' + name)
+            public = 'native/' + name
+            put(self.project, public, 'invented native ' + name)
+            staged = port.runtime_native_path(name)
+            if public != staged:
+                put(self.runtime, staged, 'invented native ' + name)
         with (self.gs / (GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp')).open('a') as stream:
             stream.write('// patched portable\n')
         self.runtime_identity = self.bind_source(self.runtime, 'runtime-text-binding')
@@ -427,8 +430,17 @@ class ExportTests(unittest.TestCase):
         self.refused('launcher source binding drift')
 
     def test_project_native_and_runtime_mirror_drift_refused(self):
-        put(self.project, 'native/at1_text_bootstrap.cpp', '// canonical copy changed')
+        put(self.project, 'native/at1_text_bootstrap.hpp', '// canonical copy changed')
         self.refused('canonical native/runtime source mismatch')
+
+    def test_project_text_translation_unit_drift_refused(self):
+        for name in ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp'):
+            path = self.project / 'native' / name
+            original = path.read_bytes()
+            with self.subTest(name=name):
+                path.write_bytes(original + b'// stale native producer')
+                self.refused('complete native producer/source inventory mismatch')
+                path.write_bytes(original)
 
     def test_single_owner_component_drift_refused(self):
         put(self.runtime, 'runtime/include/at1_battle_hud.hpp', '// runtime owner changed')
@@ -444,7 +456,8 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn('upstream/runtime/runtime/src/at1_fastboot.cpp', archive.namelist())
             self.assertIn('native/at1_widescreen.cpp', archive.namelist())
             self.assertNotIn('upstream/runtime/runtime/src/at1_widescreen.cpp', archive.namelist())
-        for member in (public, staged, 'native/at1_widescreen.cpp'):
+        for member in (public, staged, 'native/at1_widescreen.cpp',
+                       'native/at1_text_bootstrap.cpp', 'native/at1_text_overlay.cpp'):
             replacement = self.rewrite_archive({member: b'changed but rehashed'})
             with self.assertRaisesRegex(ValueError, 'archive (direct native|canonical native) source binding mismatch'):
                 port.verify_archive(replacement)
@@ -549,7 +562,9 @@ class ExportTests(unittest.TestCase):
             names = set(archive.namelist())
             self.assertIn('tools/package_port.py', names)
             self.assertIn('tools/probe_portable.py', names)
-            self.assertIn('upstream/runtime/runtime/src/at1_text_bootstrap.cpp', names)
+            for name in ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp'):
+                self.assertIn('native/' + name, names)
+                self.assertNotIn('upstream/runtime/runtime/src/' + name, names)
             for name in port.RU_NATIVE_FILES:
                 self.assertIn('native/' + name, names)
                 self.assertIn('upstream/runtime/' + port.runtime_native_path(name), names)

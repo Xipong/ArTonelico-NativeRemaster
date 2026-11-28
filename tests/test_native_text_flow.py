@@ -26,10 +26,13 @@ class NativeTextFlow(unittest.TestCase):
                 env['ASAN_OPTIONS'] = env.get('ASAN_OPTIONS', '') + ':detect_leaks=0'
                 subprocess.run([str(binary)], check=True, timeout=15, env=env)
 
-    def test_runtime_mirrors(self):
-        for name, target in (('at1_text_flow.hpp', 'include'), ('at1_text_overlay.cpp', 'src')):
-            self.assertEqual((ROOT/'native'/name).read_bytes(),
-                             (ROOT/'upstream/runtime/runtime'/target/name).read_bytes())
+    def test_runtime_source_ownership(self):
+        name = 'at1_text_flow.hpp'
+        self.assertEqual((ROOT/'native'/name).read_bytes(),
+                         (ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
+        self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_text_overlay.cpp').exists())
+        self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp',
+                      (ROOT/'upstream/runtime/CMakeLists.txt').read_text())
 
 if __name__ == '__main__':
     unittest.main()

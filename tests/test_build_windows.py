@@ -187,7 +187,13 @@ def test_optional_cache_missing_prior_is_a_miss_not_build_failure(game_cache):
 
 def stage_ru_sources(runtime):
     sources = {**module.TEXT_NATIVE_SOURCES, **module.RU_NATIVE_SOURCES}
+    cmake = runtime / 'CMakeLists.txt'
+    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' +
+                     '\n'.join(module._NATIVE_SOURCES.direct_cmake_source(public)
+                               for public, staged in sources.items() if public == staged) + '\n')
     for public, staged in sources.items():
+        if public == staged:
+            continue
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, target)
@@ -330,9 +336,10 @@ def test_partial_ru_runtime_and_stale_core_cannot_bypass_mirror_contract(fixture
     with pytest.raises(ValueError, match='source missing'):
         module.validate_native_sources(fixture_repo)
     stage_ru_sources(fixture_repo)
-    core = fixture_repo / module.TEXT_NATIVE_SOURCES['native/at1_text_overlay.cpp']
-    core.write_bytes(core.read_bytes() + b'// stale delegated UI metric adapter\n')
-    with pytest.raises(ValueError, match='source mismatch'):
+    core = fixture_repo / 'runtime/src/at1_text_overlay.cpp'
+    core.parent.mkdir(parents=True, exist_ok=True)
+    core.write_bytes((ROOT / 'native/at1_text_overlay.cpp').read_bytes() + b'// stale delegated UI metric adapter\n')
+    with pytest.raises(ValueError, match='retired native runtime mirror'):
         module.validate_native_sources(fixture_repo)
 
 
@@ -562,7 +569,8 @@ def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
     assert str(exc.value).endswith(staged)
 
 
-@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_widescreen.cpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp'])
+@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_widescreen.cpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp',
+                                  'at1_text_bootstrap.cpp', 'at1_text_overlay.cpp'])
 def test_windows_profile_refuses_retired_source_mirror(fixture_repo, name):
     stage_complete_native_runtime(fixture_repo)
     profile = dict(ui_text_hooks=True, name_text_hooks=True,

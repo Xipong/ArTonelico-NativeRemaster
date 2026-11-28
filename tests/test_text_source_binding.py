@@ -158,7 +158,11 @@ def test_compact_v4_source_and_layout_guards(build):
         assert result.stdout.strip() == 'PASS ' + mode
 
 
-def test_shipping_text_source_mirrors():
-    for name, folder in [('at1_text_source.hpp', 'include'), ('at1_text_overlay.cpp', 'src'),
-                         ('at1_text_bootstrap.cpp', 'src')]:
-        assert (NATIVE / name).read_bytes() == (RUNTIME / folder / name).read_bytes()
+def test_shipping_text_source_ownership():
+    name = 'at1_text_source.hpp'
+    assert (NATIVE / name).read_bytes() == (RUNTIME / 'include' / name).read_bytes()
+    cmake = (RUNTIME.parent / 'CMakeLists.txt').read_text()
+    for name in ('at1_text_overlay.cpp', 'at1_text_bootstrap.cpp'):
+        assert (NATIVE / name).is_file()
+        assert not (RUNTIME / 'src' / name).exists()
+        assert '${AT1_NATIVE_SOURCE_DIR}/' + name in cmake
