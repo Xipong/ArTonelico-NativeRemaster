@@ -124,7 +124,7 @@ inline void begin(const Cpu &c,const std::array<Reg128,4> &local,bool retained) 
        std::memcmp(placed.prepared.data(),c.vu0.vf+20,64) ||
        std::memcmp(placed.value.anchor.data(),PS2_RAM+placed.slot+16,16))return;
     const auto owner=source(placed.slot,data);
-    if(!owner || (!motion_enabled() && !source_cell(*owner)))return;
+    if(!owner)return;
     // No re-entrant call occurs before the owned pending slot is filled.
     // Reuse the unkeyed placement buffer instead of copying it to a temporary.
     auto &value=placement.value;
@@ -209,7 +209,7 @@ inline void written_quad(const Cpu &c) noexcept {
     if(cell && atlas_dma::quad(bytes,*cell)) {proof.cell=*cell;proof.apron=1;}
     const auto *source=quad_source::take(sp);
     const bool motion=quad_source::motion_enabled();
-    const bool camera=source && (motion || (proof.apron && quad_source::camera_enabled())) &&
+    const bool camera=source && (motion || quad_source::camera_enabled()) &&
         source->slot==slot && source->data==data && source->context==c.r[18].w[0] &&
         !std::memcmp(source->value.local.data(),ram+sp+32,64);
     if(motion || camera) {

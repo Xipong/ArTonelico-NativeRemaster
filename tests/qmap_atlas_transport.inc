@@ -356,7 +356,8 @@ int main(int argc,char **argv){try{
  // Source camera -> native world placement -> local intake -> original
  // writer -> actual ordered DMA/GS kicks. The queue owns all source values.
  for(const unsigned owners:{0u,1u,2u,3u})
- for(unsigned mode=0;mode<3;++mode)for(bool scratch:{false,true})for(unsigned accepted:{0u,1u,2u,3u,4u,5u}) {
+ for(unsigned mode=0;mode<3;++mode)for(bool scratch:{false,true})for(bool apron:{false,true})
+ for(unsigned accepted:{0u,1u,2u,3u,4u,5u}) {
     const bool motion_enabled=owners&1, camera_enabled=owners&2;
     if(!owners && accepted)continue;
     const bool reset_before_writer=accepted==5;
@@ -373,6 +374,7 @@ int main(int argc,char **argv){try{
     const auto destination=scratch?kScratchpadBase:bank;
     const auto prepare=[&] {
         auto c=seed();
+        if(!apron)st16(data+48,96*16+8); // source UV starts halfway through a texel
         st32(display,destination);st32(display+4,destination);st32(display+64,0);
         std::memset(g_ram+context+16,0,1168);
         std::memset(g_ram+camera,0,264);std::memset(g_ram+world,0,64);
@@ -435,7 +437,7 @@ int main(int argc,char **argv){try{
     const unsigned fallback_count=cut ? 1u : !has_source ? 2u : 2-unsigned(std::popcount(accepted));
     const auto expected_seen=cut || (!has_source && !motion_enabled) ? 0u : fallback_count;
     check(seen.size()==expected_seen && gs::gpu::triangles.size()==fallback_count &&
-          admitted.size()==fallback_count && gs::g_state.count==2);
+          admitted.size()==(apron ? fallback_count : 0u) && gs::g_state.count==2);
     for(const auto &e:seen)check(reset_before_writer || !(accepted&(1u<<e.ordinal)));
     gs::gpu::native_atlas_accept_mask=0;gs::gpu::native_atlas_epoch_cut=false;
     for(const auto &e:seen) {
@@ -446,7 +448,7 @@ int main(int argc,char **argv){try{
     atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
     atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
  }
- std::cout<<"PASS preprojection Qmap source values survive all ordered queue and bank modes with or without motion capture\n";
+ std::cout<<"PASS preprojection Qmap source values survive all ordered queue and bank modes with arbitrary UV, edges, and motion on/off\n";
  // Every authenticated wide-only quad emits its original ordered packet.
  // resident/pending textures and CLUT, RAM/scratch packets and live half-texel
  // UVs, including a legitimate charge surplus.

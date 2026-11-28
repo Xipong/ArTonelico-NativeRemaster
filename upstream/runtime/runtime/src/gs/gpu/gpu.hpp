@@ -48,8 +48,9 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
 bool draw_native_geometry(const State &,const at1_geometry::Draw &);
-// Ordered atlas kick only. False leaves the existing GS raster owner intact.
-bool draw_native_atlas_kick(const State &,const Vertex *,int,const atlas_dma::Kick &,
+// Ordered Qmap kick, with an optional already-proven atlas clamp.
+// False leaves the existing GS raster owner intact.
+bool draw_native_qmap_kick(const State &,const Vertex *,int,const atlas_dma::Kick *,
                             const atlas_dma::quad_kick::Endpoint &);
 // Caller proves the authored RGB bytes and exact position of this sprite in
 // the original stream. False means the caller must draw the original sprite.

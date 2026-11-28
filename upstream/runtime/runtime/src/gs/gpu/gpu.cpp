@@ -6294,7 +6294,10 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_d
                     Range reads;
                     return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && vram_overlaps(reads, b.z_range));
                 };
-                if (native || !texel_rect(setup, v, count, prim, fst, rect)) {
+                // An exact Qmap strip still supplies the original ordered texel
+                // footprint; unlike other typed draws its UV is verified.
+                const bool original_uv=!native || (replacing_kick && motion && prim==4);
+                if (!original_uv || !texel_rect(setup, v, count, prim, fst, rect)) {
                     if (!exact_ok || !exact_join()) {
                         g_why = kWhyTexel;
                         emit_all();
@@ -6586,17 +6589,17 @@ static bool replace_native_geometry_kick(const State &st,const at1_geometry::Dra
 }
 
 
-bool draw_native_atlas_kick(const State &st,const Vertex *stock,int count,const atlas_dma::Kick &binding,
+bool draw_native_qmap_kick(const State &st,const Vertex *stock,int count,const atlas_dma::Kick *binding,
                            const atlas_dma::quad_kick::Endpoint &endpoint) {
     using atlas_dma::quad_kick::CameraResult;
     auto *proof=atlas_dma::quad_kick::active;
     const auto attr=(st.prmodecont&1u)?st.prim:((st.prim&7u)|(st.prmode&~7ull));
     const auto ctx=unsigned(attr>>9)&1u;
-    if (!g_pc_scene || atlas_dma::active!=&binding || !proof || proof->consumed || &proof->endpoint!=&endpoint ||
+    if (!g_pc_scene || atlas_dma::active!=binding || !proof || proof->consumed || &proof->endpoint!=&endpoint ||
         !atlas_dma::current(endpoint.lifetime>>32) || endpoint.ordinal>1 || !endpoint.part ||
         endpoint.source.version!=scene_source::qmap_version || endpoint.source.kind!=scene_source::qmap_quad ||
         !stock || count!=3 || attr!=(0x174u|(ctx<<9)) ||
-        binding.attr!=attr || st.ctx[ctx].tex0!=binding.tex0) return false;
+        (binding && (binding->attr!=attr || st.ctx[ctx].tex0!=binding->tex0))) return false;
 
     if (proof->camera_result==CameraResult::pending) {
         std::array<Reg128,4> corners;
@@ -6631,7 +6634,7 @@ bool draw_native_atlas_kick(const State &st,const Vertex *stock,int count,const 
     // Keep the strip PRIM, actual TEX0 and live CLUT slot in the ordinary
     // material planner. Only the triangle projection comes from the camera.
     const KickMotion marks{endpoint.ordinal,endpoint.part,endpoint.lifetime};
-    return draw_impl(st,stock,count,&binding.cell,&shape,&marks,true);
+    return draw_impl(st,stock,count,binding?&binding->cell:nullptr,&shape,&marks,true);
 }
 
 static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas_dma::Cell cell) {

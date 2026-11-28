@@ -19,12 +19,12 @@ namespace gpu {
 unsigned native_atlas_accept_mask{};
 bool native_atlas_epoch_cut{};
 std::vector<unsigned> native_atlas_attempts;
-bool draw_native_atlas_kick(const State &state,const Vertex *v,int count,const atlas_dma::Kick &binding,
+bool draw_native_qmap_kick(const State &state,const Vertex *v,int count,const atlas_dma::Kick *binding,
                             const atlas_dma::quad_kick::Endpoint &endpoint) {
     const auto ordinal=endpoint.ordinal;
     native_atlas_attempts.push_back(ordinal);
-    if(count!=3 || ordinal>1 || state.ctx[(binding.attr>>9)&1].tex0!=binding.tex0 ||
-       (state.prim&7)!=4 || &binding!=atlas_dma::active ||
+    if(count!=3 || ordinal>1 || (binding && state.ctx[(binding->attr>>9)&1].tex0!=binding->tex0) ||
+       (state.prim&7)!=4 || binding!=atlas_dma::active ||
        !atlas_dma::quad_kick::active || &endpoint!=&atlas_dma::quad_kick::active->endpoint ||
        !endpoint.part || !endpoint.lifetime || endpoint.source.kind!=scene_source::qmap_quad)std::abort();
     for(unsigned i=0;i<3;++i) if(v[i].x>65535u || v[i].y>65535u || v[i].z>0xffffffu)std::abort();

@@ -1934,18 +1934,19 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
             } else if(endpoint) [[unlikely]] {
                 const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
                 gpu::draw(s, s.queue, needed);
-            } else if (const auto *cell=atlas_dma::active; cell && prim==4 && needed==3 &&
-                       ((s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull)))==cell->attr &&
-                       s.ctx[(cell->attr>>9)&1u].tex0==cell->tex0 && atlas_dma::consumer) [[unlikely]] {
-                bool accepted=false;
+            } else if (prim==4 && needed==3 && (atlas_dma::active || atlas_dma::quad_kick::active)) [[unlikely]] {
+                const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
+                const auto *cell=atlas_dma::active;
+                if(cell && (attr!=cell->attr || s.ctx[(attr>>9)&1u].tex0!=cell->tex0 || !atlas_dma::consumer))
+                    cell=nullptr;
                 auto *const claim=atlas_dma::quad_kick::active;
                 if(const auto *endpoint=atlas_dma::quad_kick::peek(s,s.queue,needed);
                    endpoint && endpoint->source.version==scene_source::qmap_version &&
-                   endpoint->source.kind==scene_source::qmap_quad) {
-                    accepted=gpu::draw_native_atlas_kick(s,s.queue,needed,*cell,*endpoint);
-                    if(accepted)claim->consumed=true;
-                }
-                if(!accepted)atlas_dma::consumer(s,s.queue,needed,cell->cell);
+                   endpoint->source.kind==scene_source::qmap_quad && cell==atlas_dma::active &&
+                   gpu::draw_native_qmap_kick(s,s.queue,needed,cell,*endpoint))
+                    claim->consumed=true;
+                else if(cell)atlas_dma::consumer(s,s.queue,needed,cell->cell);
+                else gpu::draw(s,s.queue,needed);
             } else gpu::draw(s, s.queue, needed);
         }
 #endif
