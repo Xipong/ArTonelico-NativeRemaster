@@ -77,6 +77,7 @@ bool native_sprite_ready(){''')
     for sig in ('std::array<std::uint8_t,80> packet(', 'void stage(unsigned offset,', 'std::vector<std::pair<unsigned,std::uint64_t>> expected('):
         cpu = cpu.replace(sig, '[[maybe_unused]] '+sig)
     committed_particle = scope((RT/'src/gs/gif.cpp').read_text(), 'void apply_committed_state(')
+    committed_particle += '\n' + scope((RT/'src/gs/gif.cpp').read_text(), 'bool offer(transport::Stamp')
     committed_particle = ('\nnamespace ps2::gs::battle_particle_ordered {\n' + committed_particle + '\n}\n')
     return ('#define AT1_PACKET_TRANSPORT_HELPERS_ONLY\n#include "gs/gs.hpp"\n#include "ps2/os.hpp"\n#include <sstream>\n'
             'namespace ps2::vu { std::uint32_t g_trace_vu1_pc; void trace_dump(const char *){std::abort();} }\n'

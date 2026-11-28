@@ -244,16 +244,15 @@ int run_ordered(std::span<const std::uint8_t> tim2) {
     using namespace std::chrono_literals;
     gs::build_tables();
     check(gpu::init(gpu::Mode::primary),"headless WGPU init");
-    gpu::hw::Context ctx{gpu::g_device,gpu::g_queue,gpu::g_vram,gpu::g_tables,gpu::g_clut,gpu::g_layout,gpu::g_scale,kGsShader};
+    gpu::hw::Context ctx{gpu::g_device,gpu::g_queue,gpu::g_vram,gpu::g_tables,gpu::g_clut,gpu::g_layout,gpu::g_scale,kSourceMemoryShader};
     check(gpu::g_pc_scene=gpu::hw::scene_init(ctx),"WGPU scene init");
     check(gpu::hw::authored_scene_init(gpu::g_device,gpu::g_queue),"WGPU authored scene init");
     gs::trace::g_frame=frame_count();
     q::render().start(1<<18);
     const auto *route=std::getenv("AT1_BATTLE_PARTICLE_ORDERED_QA");
-    check(route,"fixture must select a particle QA route");
-    const std::string_view mode=route;
+    const std::string_view mode=route ? route : "native";
     check_mixed(mode,tim2);
-    if (mode!="1") {
+    if (mode!="native") {
         gpu::wait_idle();
         return 0;
     }

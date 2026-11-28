@@ -313,6 +313,37 @@ static void committed_particle_state() {
  check(actual.active==path.active && actual.nloop==path.nloop && actual.loop==path.loop &&
        actual.nreg==path.nreg && actual.reg==path.reg && actual.eop==path.eop &&
        actual.regs==path.regs && actual.flg==path.flg);
+ // Exercise the actual EE producer and VU relay against the generic scanner.
+ const auto *bytes=reinterpret_cast<const std::uint8_t*>(original.data());
+ const cut::transport::Stamp stamp{42,1};
+ for (unsigned mode : {1u,2u}) {
+    fresh(mode);
+    gif::transfer(3,bytes,n);
+    const auto stock_scan=scan_state(gif::g_scan[3]);
+    fresh(mode);
+    check(cut::offer(stamp,{}, {bytes,16*n}));
+    check(scan_state(gif::g_scan[3])==stock_scan);
+    if (mode==2) {
+        const auto &item=gs::queue::vu_messages.front();
+        gs::queue::who=gs::queue::Role::Vu;
+        gif::transfer_queued(3,item.bytes.data(),n,item.bytes.size());
+        gs::queue::vu_messages.pop_front();
+    }
+    const auto &item=gs::queue::render_messages.front();
+    const auto lease=cut::trailer(3,item.bytes.data(),n,item.bytes.size());
+    check(gif::g_held.eop && lease.has_value() &&
+          !std::memcmp(item.bytes.data(),bytes,16*n));
+    cut::retire(*lease);
+    fresh(mode);
+    gif::g_scan[3].active=true; // preceding tag is not finished
+    const auto busy=scan_state(gif::g_scan[3]);
+    check(!cut::offer(stamp,{}, {bytes,16*n}) && scan_state(gif::g_scan[3])==busy);
+    fresh(mode);
+    original[cut::primitive_qwc].d[1]^=1;
+    check(!cut::offer(stamp,{}, {bytes,16*n}));
+    check(gs::queue::render_messages.empty() && gs::queue::vu_messages.empty());
+    original[cut::primitive_qwc].d[1]^=1;
+ }
  std::cout<<"PASS native particle tail matches the ADC-only GIF reference\n";
 }
 

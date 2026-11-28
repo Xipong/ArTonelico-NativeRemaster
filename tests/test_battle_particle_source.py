@@ -191,7 +191,7 @@ def test_ordered_particle_through_gif_and_wgpu(tmp_path):
                      .replace('std::uint64_t frame_count(){return 0;}', '')
                      .replace(' namespace hitch { double thread_cpu_ms(){return 0;} }', ''))
     rt = RUNTIME.parent
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_AUTHORED_SCENE_'))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_AUTHORED_SCENE_')) and k != 'AT1_BATTLE_PARTICLE_ORDERED_QA'}
     env.update(PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0',
                PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', XDG_RUNTIME_DIR=str(tmp_path))
     cxx = os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++')
@@ -212,6 +212,7 @@ def test_ordered_particle_through_gif_and_wgpu(tmp_path):
     exe = tmp_path / 'ordered-particle'
     subprocess.run([cxx, *objects, lib, '-Wl,--gc-sections', f'-Wl,-rpath,{lib.parent}', '-pthread', '-o', exe],
                    check=True, timeout=120, env=env)
-    for mode in ('1', 'mixed', 'original'):
+    subprocess.run([exe, elf, texture, texture2], check=True, timeout=45, env=env)
+    for mode in ('mixed', 'original'):
         subprocess.run([exe, elf, texture, texture2], check=True, timeout=45,
                        env=dict(env, AT1_BATTLE_PARTICLE_ORDERED_QA=mode))

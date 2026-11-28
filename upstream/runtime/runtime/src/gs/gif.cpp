@@ -1328,8 +1328,8 @@ void apply_committed_state(const std::uint8_t *data,unsigned qwc) {
 
 bool offer(transport::Stamp stamp,::at1::effect_author::Group &&group,
            std::span<const std::uint8_t> original) {
-    if (!queue::active() || !gif::authored_path3_boundary() || original.empty() ||
-        original.size()>bank_qwc*16 || original.size()%(16*primitive_qwc)) return false;
+    if (!queue::active() || !gif::authored_path3_boundary() || gif::g_scan[3].active ||
+        original.empty() || original.size()>bank_qwc*16 || original.size()%(16*primitive_qwc)) return false;
     const auto qwc=static_cast<unsigned>(original.size()/16);
     // Authenticate the exact EOP shape at the transport boundary. These
     // tags contain no A+D, so scanning after a successful try_post merely
@@ -1346,8 +1346,11 @@ bool offer(transport::Stamp stamp,::at1::effect_author::Group &&group,
         std::memcpy(packet.data()+original.size(),&m,sizeof m);
         return queue::outbox().try_post(queue::kGif,3,qwc,packet.data(),qwc*16+sizeof m);
     })!=transport::Publish::queued) return false;
-    // Exactly one EE signal scan, on the original. The queue owns its copy.
-    gif::scan_signals(3,packet.data(),qwc);
+    // No authenticated register here is A+D. Every row seals the same
+    // idle scan cursor; retire once, without interpreting a GIF stream.
+    // Keep the scanner's unused EOP field; the transfer owner tracks EOP.
+    gif::g_scan[3] = {.nloop=1, .loop=1, .nreg=primitive_qwc-1,
+                     .regs=registers, .eop=gif::g_scan[3].eop};
     if (!queue::vu_active()) gif::g_held.eop=true;
     return true;
 }

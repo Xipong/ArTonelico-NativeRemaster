@@ -4,11 +4,9 @@
 #include "authored_scene.hpp"
 #include "battle_particle_ordered.hpp"
 #include "ps2/system.hpp"
-#include "ps2/at1_tail_trace.hpp"
 #include "../kernel.hpp"
 #include <algorithm>
 #include <array>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -23,7 +21,7 @@ namespace source=binding::source;
 using Stamp=scene::transport::Stamp;
 namespace ordered=gs::battle_particle_ordered;
 constexpr source::model::ClipTransform chart{1728*16,1824*16,640,448};
-using ordered::header, ordered::registers, ordered::without_kick, ordered::bank_qwc, ordered::primitive_qwc;
+using ordered::header, ordered::registers, ordered::bank_qwc, ordered::primitive_qwc;
 struct ListLink { std::uint32_t context{}, record{}, next{}; };
 struct Pending {
     Stamp stamp{};
@@ -97,14 +95,13 @@ std::uint64_t birth_for(std::uint32_t record, Stamp stamp) noexcept {
         ld32(life.countdown)!=std::bit_cast<std::uint32_t>(life.remaining)) return 0;
     return life.birth;
 }
-enum class Route { synchronous, ordered, mixed, original };
+enum class Route { native, mixed, original };
 Route route() noexcept {
     static const auto value=[] {
         const auto *v=std::getenv("AT1_BATTLE_PARTICLE_ORDERED_QA");
-        if (v && std::strcmp(v,"1")==0) return Route::ordered;
         if (v && std::strcmp(v,"mixed")==0) return Route::mixed;
         if (v && std::strcmp(v,"original")==0) return Route::original;
-        return Route::synchronous;
+        return Route::native;
     }();
     return value;
 }
@@ -286,9 +283,7 @@ bool deliver_ordered(std::uint32_t address,std::span<const std::uint8_t> data,De
         if (handled) deliver(sent,qwc);
         return handled;
     }
-    const bool qa=selected==Route::ordered;
     std::array<source::Evaluation,bank_qwc/primitive_qwc> evaluations;
-    std::array<std::uint8_t,bank_qwc*16> state_only;
     for (unsigned first=0;first<qwc;) {
         if (!candidate[first]) { ++first; continue; }
         const auto &image=bank.entries[first].material;
@@ -306,20 +301,10 @@ bool deliver_ordered(std::uint32_t address,std::span<const std::uint8_t> data,De
         if (group) {
             deliver(sent,first); // publish every earlier legacy operation first
             sent=first;
-            if (qa) {
-                // One claim per complete EOP range. A foreign/unrecognized
-                // group stays at its original position, even in mixed DMA.
-                if (ee_author() && ordered::offer(stamp,std::move(*group),data.subspan(16*first,16*(last-first)))) sent=last;
-            } else if (scene::stage_for_cutover(stamp,std::move(*group),scene::Cutover::battle_particle)) {
-                std::memcpy(state_only.data(),data.data()+16*first,16*(last-first));
-                for (unsigned i=0;i<count;++i)
-                    std::memcpy(state_only.data()+16*i*primitive_qwc+8,&without_kick,8);
-                legacy(state_only.data(),last-first);
+            // The render owner must record the typed draw at this exact EOP
+            // range before retiring the old raster. EE never waits for it.
+            if (ee_author() && ordered::offer(stamp,std::move(*group),data.subspan(16*first,16*(last-first))))
                 sent=last;
-                if (tail_trace::includes(stamp.scene)) std::fprintf(stderr,
-                    "[authored-particle-cut] frame=%llu image=%u first=%u retired=%u\n",
-                    static_cast<unsigned long long>(stamp.scene),unsigned(image.ordinal),first,count);
-            }
         }
         first=last;
     }

@@ -9,7 +9,6 @@ namespace ps2::gs::battle_particle_ordered {
 namespace transport = ::at1::scene_transport;
 constexpr unsigned bank_qwc=512, primitive_qwc=11;
 constexpr std::uint64_t header=0xa0ba400000008001ULL, registers=0xffffff4343434316ULL;
-constexpr auto without_kick=registers|0x0000008080808000ULL;
 
 // Permit a full dense source interval in flight without raising the renderer's
 // existing authored-op budget. Original GIF is the fallback on either limit.

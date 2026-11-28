@@ -3313,8 +3313,6 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
                 if (command.transfer) return false; // never send a Shadow to the main target
 #ifdef PS2_GPU
-                if (command.cutover==authored_scene::Cutover::battle_particle)
-                    return command.requires_receipt && draw_world_battle_particles(work.group,work.stamp);
                 return gpu_on() && gpu::draw_authored_scene(work.group);
 #else
                 (void)work;

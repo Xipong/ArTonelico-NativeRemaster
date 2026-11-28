@@ -34,30 +34,22 @@ void legacy(const std::uint8_t *bytes,std::uint32_t count) {
 }
 namespace gif { bool native_ui_transfer_ready() {return true;} }
 namespace gs::battle_particle_ordered {
-bool offer(transport::Stamp,::at1::effect_author::Group &&,std::span<const std::uint8_t>) { std::abort(); }
+bool offer(transport::Stamp actual,::at1::effect_author::Group &&group,std::span<const std::uint8_t> original) {
+    assert(original.size()%176==0 && original.size()/176==group.passes.size());
+    assert(actual.scene==frame_count());
+    ++posted;
+    if (batch_author) order.push_back(0);
+    // Stand-in for render admission: the real queue/GIF/WGPU fixture checks
+    // consumer refusals. Here a transport refusal must retain the EE bytes.
+    if (wrong_layout || !render_admits) return false;
+    staged=std::move(group);
+    return true;
+}
 }
 namespace gs::queue {
 Role &role() {static Role result=Role::Emulation; return result;}
 bool active() {return true;}
 bool vu_active() {return false;}
-Ring &outbox() {static Ring result; return result;}
-void Ring::publish() {assert(false);}
-void wait(std::atomic<std::uint32_t> &,std::uint32_t) {assert(false);}
-void notify(std::atomic<std::uint32_t> &) {}
-bool Ring::try_post(Type type,std::uint32_t a,std::uint32_t b,const void *data,std::uint32_t bytes) noexcept {
-    assert(type==kAuthoredScene && !a && !b && bytes==sizeof(scene::Command));
-    const auto cmd=*static_cast<const scene::Command *>(data);
-    auto stamp=scene::source_stamp(frame_count());
-    if (wrong_layout) ++stamp.layout;
-    assert(cmd.requires_receipt && cmd.cutover==scene::Cutover::battle_particle);
-    ++posted;
-    if (batch_author) order.push_back(0);
-    scene::receive(cmd,stamp,[](const auto &work) {
-        if (render_admits) staged=work.group;
-        return render_admits;
-    });
-    return true;
-}
 }
 #endif
 void unit_0018(Cpu &,unsigned);
@@ -198,7 +190,7 @@ int main(int argc,char **argv) {
         }
     }
     // A complete unrelated GIF packet precedes two contiguous native sources;
-    // the old tag/address state is copied only after the native work is owned.
+    // successfully offered ranges are not sent down the separate legacy route.
     batch_author=true;
     st64(packet,0x1000000000008001ULL); st64(packet+8,0xe); st64(packet+24,0x42);
     st32(context,packet+32); st32(context+48,2);
@@ -221,17 +213,16 @@ int main(int argc,char **argv) {
     wrong_layout=false;
     order.clear(); delivered.clear();
     assert(ingress::deliver_ordered(dma,mixed,legacy));
-    assert((order==std::vector<unsigned>{2,0,22,1}) && staged && staged->passes.size()==2);
-    auto expected=original;
-    const std::uint64_t no_kick=0xffffffc3c3c3c316ULL;
-    for (auto i : {2,13}) std::memcpy(expected.data()+16*i+8,&no_kick,8);
+    assert((order==std::vector<unsigned>{2,0,1}) && staged && staged->passes.size()==2);
+    auto expected=std::vector<std::uint8_t>(original.begin(),original.begin()+32);
+    expected.insert(expected.end(),original.end()-16,original.end());
     assert(delivered==expected && std::ranges::equal(mixed,original));
     const auto owner=packet+13*16+8;
     st64(owner,ld64(owner)); // a foreign identical store still revokes ownership
     order.clear(); delivered.clear();
     assert(ingress::deliver_ordered(dma,mixed,legacy));
-    assert((order==std::vector<unsigned>{2,0,11,12}) && staged && staged->passes.size()==1);
-    assert(std::memcmp(delivered.data()+16*13,original.data()+16*13,16*12)==0);
+    assert((order==std::vector<unsigned>{2,0,12}) && staged && staged->passes.size()==1);
+    assert(std::memcmp(delivered.data()+32,original.data()+16*13,16*12)==0);
     ingress::retire_transfer(dma,mixed.size());
     assert(!ingress::deliver_ordered(dma,mixed,legacy));
 
@@ -312,14 +303,12 @@ int main(int argc,char **argv) {
         order.clear(); delivered.clear(); staged.reset(); batch_author=true; render_admits=admit;
         assert(ingress::deliver_ordered(dma,{g_spr,176},legacy));
         ingress::retire_transfer(dma,176);
-        assert((order==std::vector<unsigned>{0,11}));
+        assert((order==(admit ? std::vector<unsigned>{0} : std::vector<unsigned>{0,11})));
         if (admit) {
             assert(staged && staged->passes.size()==1);
             const auto &quad=std::get<model::ImageQuad>(staged->passes.front());
             out.part=quad.motion_part; out.life=quad.motion_lifetime;
-            auto only_state=out.packet;
-            std::memcpy(only_state.data()+8,&no_kick,8);
-            assert(delivered==only_state);
+            assert(delivered.empty());
         } else assert(!staged && delivered==out.packet);
         return out;
     };
