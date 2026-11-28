@@ -274,6 +274,20 @@ int main(int argc, char **argv) {
     using namespace ps2::gs::gpu;
     using fake::check;
     try {
+        // Surface policy uses the real production selector, not a fixture enum.
+        WGPUPresentMode fallback_modes[]={WGPUPresentMode_FifoRelaxed,WGPUPresentMode_Immediate,WGPUPresentMode_Fifo};
+        WGPUPresentMode mailbox_modes[]={WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox};
+        WGPUSurfaceCapabilities fallback=WGPU_SURFACE_CAPABILITIES_INIT;
+        fallback.presentModes=fallback_modes;fallback.presentModeCount=3;
+        auto mailbox=fallback;mailbox.presentModes=mailbox_modes;mailbox.presentModeCount=2;
+        auto tearing=fallback;tearing.presentModeCount=2;
+        check(choose_surface_mode(fallback,0,true)==WGPUPresentMode_Fifo,"Auto must not select tearing");
+        check(choose_surface_mode(mailbox,0,false)==WGPUPresentMode_Mailbox,"Auto prefers offered Mailbox");
+        check(choose_surface_mode(fallback,3,false)==WGPUPresentMode_Immediate &&
+              choose_surface_mode(fallback,4,false)==WGPUPresentMode_FifoRelaxed,"explicit offered modes are honored");
+        check(choose_surface_mode(fallback,2,true)==WGPUPresentMode_Fifo &&
+              choose_surface_mode(fallback,2,false)==WGPUPresentMode_Undefined,"boot fallback differs from unsupported live preview");
+        check(choose_surface_mode(tearing,0,true)==WGPUPresentMode_Undefined,"Auto refuses tearing-only capabilities");
         // Saturated queue never reuses a still-pending slot. Polling a specific
         // fence may leave newer work pending; wraparound keeps FIFO order.
         LiveSubmissions busy;
@@ -595,6 +609,52 @@ int main(int argc, char **argv) {
         check(fake::display_calls == progressive_count && !g_have_previous,
               "native progressive scene issued packed display or retained field history");
         fake::scene_promoted = false;
+        // Scheduled source owns field history even without a native acquire.
+        set_scheduled_presentation(true);
+        set_scheduled_surface_visible(false);
+        const auto start_acquires=fake::acquisitions;
+        const auto stage_field=[&](const DisplaySource &input,std::uint64_t frame,bool blend) {
+            check(present(input,frame,0),"hidden scheduled source was not retained");
+            post::drain();
+            check(g_picture.blit[4]==unsigned(blend) && fake::acquisitions==start_acquires,
+                  "hidden source field history or surface admission drift");
+        };
+        check(ps2::os::set_env("PS2_PRESENT_CAPTURE_DIR",ps2::os::env("AGENT_OUT_DIR")) &&
+              ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES","1053,1057,1100"),"fixture capture environment");
+        g_present_capture.configure(WGPUTextureUsage_CopySrc,WGPUTextureFormat_BGRA8Unorm);
+        stage_field(src,1051,false);
+        stage_field(interlaced,1052,false);fake::expect_ack(++expected,1051,false);
+        stage_field(interlaced,1053,true);fake::expect_ack(++expected,1052,false);
+        check(capture_source_pending() && g_picture.capture_frame==1053,"capture owns the exact retained source");
+        const auto deadline=g_picture.capture_deadline;
+        stage_field(interlaced,1053,false);
+        check(fake::events().size()==expected && g_picture.capture_deadline==deadline,
+              "duplicate source changed capture deadline or retired its token");
+        g_picture.capture_deadline=PresentationClock::now()-std::chrono::milliseconds(1);
+        check(!capture_source_pending() && !g_present_capture.requested(1053) && g_present_capture.requested(1057),
+              "capture timeout must retire only the expired request");
+        stage_field(interlaced,1055,false);fake::expect_ack(++expected,1053,false);
+        stage_field(src,1056,false);fake::expect_ack(++expected,1055,false);
+        stage_field(interlaced,1057,false);fake::expect_ack(++expected,1056,false);
+        check(capture_source_pending(),"next selected source lost its capture hold");
+        suspend_presentation();fake::expect_ack(++expected,1057,false);
+        check(!capture_source_pending() && !g_present_capture.requested(1057) && g_present_capture.requested(1100),
+              "suspend must cancel the current capture but preserve future requests");
+        stage_field(src,1054,false);
+        check(!g_present_capture.armed(),"rewound source clock retained requests from the old timeline");
+        reset_presentation();fake::expect_ack(++expected,1054,false);
+        check(!scheduled_picture_available() && !g_have_previous && !g_field,"reset retained stale field history");
+        auto &field_edge=host_presentation::source_edge;
+        field_edge.defer(1058);
+        stage_field(src,1058,false);
+        check(!scheduled_picture_available() && !present_again() && fake::events().size()==expected,
+              "future original acquired before its source clock edge");
+        suspend_presentation();fake::expect_ack(++expected,1058,false);
+        check(field_edge.release(1058),"suspending source incorrectly consumed its clock edge");
+        (void)present_again();post::drain();
+        check(fake::events().size()==expected,"restored picture resurrected a retired pointer token");
+        set_scheduled_presentation(false);
+        check(!g_present_capture.armed(),"stopping scheduled presentation left pending diagnostic capture");
         ui::publish_display({1280,720,1280,720,10});
         check(!ui::presented(900,9,77), "viewport change retained native proof");
         set_scheduled_presentation(true);

@@ -154,13 +154,7 @@ wgpu-native 29.0.1.1: `tests/run_qhd_motion_windows.ps1 -Compiler <clang++.exe>
 Изолированный сравнительный запуск и дополнительные phase counters:
 [native-player-baseline.md](../../testing/native-player-baseline.md).
 
-
-## Незакрытая проверка
-
-`tests/run_gpu_presentation.py` сохранён из-за уникальных checks capture
-deadline, rewind/suspend и interlaced fields. Его старый извлекаемый
-`OwnedMidpointRepeat` больше не существует в production gpu.cpp:
-этот harness не является текущей runnable проверкой. До адаптации
-перечисленные проверки нельзя считать прошедшими. Актуальные
-CPU/source owners проверяются командами выше; bounded CT16 readback —
-`tests/test_bounded_gpu_readback.py`.
+Проверки capture deadline и отмены, field adjacency, suspend/reset и
+точного source ACK находятся в `tests/test_gpu_present_ack.py` и
+`tests/test_present_capture.py`. Изолированный WGPU midpoint проверяется
+через текущие typed scene/motion owners, а не через прежний packed replay.
