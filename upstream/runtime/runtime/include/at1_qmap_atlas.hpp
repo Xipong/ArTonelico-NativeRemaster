@@ -526,23 +526,35 @@ inline bool project_corners(Cpu &c, Observe observe) {
         vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
         vu::ftoi4(c.vu0,15,6,5,4);
         vu::ftoi4(c.vu0,3,6,5,0);
-        st128(c.r[14].w[0]&~15u,c.vu0.vf[6]);
+        const auto stored=c.r[14].w[0]&~15u;
+        st128(stored,c.vu0.vf[6]);
         // Match the authenticated stores and reads, not just equivalent
         // floats. The writer sees rounded Z/W and the same early exits.
         set32(c.r[14],(c.r[12].w[0]<<4)+c.r[11].w[0]);
-        const auto w=ld32(c.r[14].w[0]+12);
+        // Only the full-precision quad owns this exact producer/consumer
+        // seam. A chained continuation may otherwise read a different word
+        // than the one just written; never bypass guest/MMIO or watched RAM.
+        const auto readback=c.r[14].w[0];
+        const auto sp=c.r[29].w[0];
+        const bool forwarded=Resume==0x15c4dc && stored==readback &&
+            sp && sp<=kRamSize-288 && !((sp|stored)&15u) &&
+            c.r[12].w[0]<4 && stored==sp+160+16*c.r[12].w[0] && !g_watch_on;
+        const auto result=[&](unsigned lane) {
+            return forwarded ? c.vu0.vf[6].w[lane] : ld32(readback+4*lane);
+        };
+        const auto w=result(3);
         c.budget-=18;
         set32(c.r[15],failure);
         if (std::int32_t(w)<0) return true;
 
-        const auto x=ld32(c.r[14].w[0]);
+        const auto x=result(0);
         c.r[13].d[0]=65535;
         c.budget-=3;
         if (std::int32_t(x)<0) { c.budget-=2;return true; }
         c.budget-=3;
         if (x>65535) return true;
 
-        const auto y=ld32(c.r[14].w[0]+4);
+        const auto y=result(1);
         c.budget-=3;
         if (std::int32_t(y)<0) return true;
         c.budget-=3;

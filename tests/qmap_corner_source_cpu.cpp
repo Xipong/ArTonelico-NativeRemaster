@@ -14,7 +14,12 @@ bool g_watch_on{};
 std::uint32_t g_watch_base{},g_watch_end{};
 std::vector<std::array<unsigned,2>> watched_stores;
 unsigned local_yield_count{};bool local_yield_enabled{};
-bool preempt(Cpu &) {++local_yield_count;return local_yield_enabled;}
+unsigned scheduled_corner{};
+bool preempt(Cpu &) {
+    ++local_yield_count;
+    if(scheduled_corner)store(PS2_RAM+scheduled_corner,std::bit_cast<unsigned>(1700.f));
+    return local_yield_enabled;
+}
 void watch_hit(unsigned a,unsigned v,const char*) {watched_stores.push_back({a,v});}
 std::uint8_t slow_ld8(unsigned){std::abort();}
 void slow_st8(unsigned,std::uint8_t){std::abort();}
@@ -556,10 +561,73 @@ static bool exercise_field_registry(std::mt19937 &rng) {
     return true;
 }
 
+static bool retail_quad_projection(Cpu &c) {
+#include "retail_qmap_quad_projection.inc"
+}
+
+static bool exercise_quad_projection(std::mt19937 &rng) {
+    constexpr unsigned base=0x180000,window=512;
+    unsigned yields=0,continued_events=0;
+    for(unsigned i=0;i<8192;++i) {
+        const unsigned sp=base+(i%7==1 ? 1 : 0);
+        std::array<std::uint8_t,window> input{},expected{};
+        for(auto &v:input)v=std::uint8_t(rng());
+        Cpu seed{};
+        for(auto &r:seed.r)for(auto &w:r.w)w=rng();
+        for(auto &v:seed.vu0.vf)for(auto &w:v.w)w=0;
+        seed.vu0.vf[0].w[3]=0x3f800000;
+        for(unsigned j=0;j<4;++j)seed.vu0.vf[20+j].w[j]=0x3f800000;
+        set32(seed.r[29],sp);set32(seed.r[11],sp+160);
+        set32(seed.r[10],sp+32);set32(seed.r[9],4);
+        const unsigned next=i%9==2 ? 1u : 0u;
+        set32(seed.r[12],next);set32(seed.r[15],16*next+(i%7==2?16:0));
+        seed.budget=i%3==0 ? -32 : 999;
+        scheduled_corner=base+48; // event may replace the second corner even on false preempt
+        g_watch_on=i%7==3;g_watch_base=base;g_watch_end=base+window;
+        const auto reset=[&] {
+            std::memcpy(PS2_RAM+base,input.data(),input.size());
+            for(unsigned j=0;j<4;++j) {
+                constexpr unsigned w=0x3f800000;
+                const auto x=std::bit_cast<unsigned>(float(int(i%21)-2+int(j)));
+                const auto y=std::bit_cast<unsigned>(float(1200+i%21+j));
+                const auto z=std::bit_cast<unsigned>(float(200+j));
+                const std::array<unsigned,4> local{x,y,z,w};
+                std::memcpy(PS2_RAM+((sp+32+j*16)&~15u),local.data(),16);
+            }
+            watched_stores.clear();local_yield_count=0;
+        };
+        const auto run=[&](Cpu &state,auto fn) {
+            local_yield_enabled=i%2==0;
+            const bool finished=fn(state);
+            if(finished)return true;
+            local_yield_enabled=false;state.budget=1000;
+            if(!fn(state))std::abort();
+            return false;
+        };
+        auto a=seed,b=seed;
+        reset();const auto one=run(a,retail_quad_projection);
+        const auto trace=watched_stores;
+        const unsigned events=local_yield_count;
+        if(!one)++yields;
+        else if(events)++continued_events;
+        std::memcpy(expected.data(),PS2_RAM+base,window);
+        reset();const auto two=run(b,at1_qmap_atlas::project_quad_corners);
+        if(one!=two || std::memcmp(&a,&b,sizeof a) || std::memcmp(expected.data(),PS2_RAM+base,window) ||
+           trace!=watched_stores || events!=local_yield_count) {
+            std::fprintf(stderr,"quad projected-register forwarding mismatch %u\n",i);
+            return false;
+        }
+    }
+    scheduled_corner=0;
+    return yields>0 && continued_events>0;
+}
+
 int main() {
     std::mt19937 rng(0x3375d003u);
     if(!exercise_field_world_camera(rng)) return 1;
     std::puts("Field projection: 4096 exact camera and draw basis, CPU and watched store traces");
+    if(!exercise_quad_projection(rng)) return 1;
+    std::puts("Qmap: 8192 exact quad projector register/store/yield results");
     if(!exercise_field_registry(rng)) return 1;
     std::puts("Qmap: 8192 exact field registry admission, bounds and guest writes");
     if(!exercise_local_list(rng)) return 1;
