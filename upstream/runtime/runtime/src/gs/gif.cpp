@@ -910,14 +910,24 @@ static void release_before_transfer(Held &h) {
 
 bool transfer_wrapped_path1(const std::uint8_t *head, std::uint32_t head_qwc,
                             const std::uint8_t *tail, std::uint32_t tail_qwc) {
-    // Only the VU producer has no synchronous SIGNAL scan. Other roles
-    // retain the original contiguous transfer and its existing semantics.
-    if (!gs::queue::active() || gs::queue::role() != gs::queue::Role::Vu ||
-        !head || !tail || !head_qwc || !tail_qwc || std::uint64_t(head_qwc) + tail_qwc > 1024)
+    // The queue assembles this into one owned message; a synchronous
+    // renderer still needs the caller's contiguous buffer.
+    if (!gs::queue::active() || !head || !tail || !head_qwc || !tail_qwc ||
+        std::uint64_t(head_qwc) + tail_qwc > 1024)
         return false;
-    release_before_transfer(g_held);
-    return gs::queue::render().post_split(gs::queue::kGif, 1, head_qwc + tail_qwc,
-                                         head, head_qwc * 16, tail, tail_qwc * 16);
+    auto &out = gs::queue::outbox();
+    if (!out.active()) return false;
+    if (hold_here()) release_before_transfer(g_held);
+    if (gs::queue::role() != gs::queue::Role::Vu) {
+        // The scanner retains incomplete tags between spans. Keep GS
+        // SIGNAL/FINISH/transfer writes on the same thread and before post.
+        scan(g_scan[1], head, head_qwc);
+        scan(g_scan[1], tail, tail_qwc);
+    }
+    // With an active outbox and valid nonempty bounded ranges post_split
+    // cannot refuse; the scan and held packet release must run only once.
+    return out.post_split(gs::queue::kGif, 1, head_qwc + tail_qwc,
+                          head, head_qwc * 16, tail, tail_qwc * 16);
 }
 
 static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims,

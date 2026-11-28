@@ -552,8 +552,8 @@ void note_runaway(std::uint32_t first) {
     vif::describe_vu1();
 }
 
-// The non-worker route still requires a contiguous buffer for synchronous
-// SIGNAL scan or direct rendering. Keep this stack frame off the VU worker.
+// Direct rendering still needs a contiguous packet for whole-tag consumers.
+// Keep the staging stack off the normal queued routes.
 __attribute__((noinline)) void xgkick_stage_wrap(Unit &u, std::uint32_t first, std::uint32_t count) {
     std::uint8_t buffer[16 * 1024];
     const std::uint32_t head = u.data_qwords - first;
