@@ -29,9 +29,13 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     if (test == "large") {
         assert(disc::open(ps2::os::utf8(input)));
         constexpr auto at = 1ull << 32;
+        constexpr auto component_start = 23 * disc::kSector;
         std::array<char, 8> result{};
         disc::read_exact_bytes(at - 3, result.data(), result.size());
         assert(std::string(result.data(), result.size()) == "large-LB");
+        // The offset into this component, not only the logical LBA, is >= 4 GiB.
+        disc::read_exact_bytes(component_start + at + 11, result.data(), result.size());
+        assert(std::string(result.data(), result.size()) == "nt64-bit");
         return 0;
     }
     std::ifstream original(raw, std::ios::binary);
@@ -121,6 +125,31 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         } catch (const std::runtime_error &) { assert(elf.empty()); }
         return 0;
     }
+    if (test == "short") {
+        const auto rpk = disc::find("RPK.BIN");
+        assert(rpk);
+        constexpr std::uint64_t prefix = 77, request = 256;
+        const auto content = reinterpret_cast<const std::uint8_t *>(expected.data() + rpk->sector * disc::kSector);
+        // True partial ReadFile/pread, then EOF, in an already admitted file.
+        fs::resize_file(part, prefix);
+        try {
+            disc::read_native_file(*rpk, 0, request, [](auto, auto, auto) { assert(false); });
+            assert(false);
+        } catch (const std::runtime_error &) {}
+        {
+            std::ofstream restore(part, std::ios::binary | std::ios::app);
+            restore.write(reinterpret_cast<const char *>(content + prefix), rpk->size - prefix);
+            assert(restore);
+        }
+        // Reuse the same backing handle and staging size after failure.
+        unsigned calls = 0;
+        disc::read_native_file(*rpk, 0, request, [&](auto at, const auto *data, auto size) {
+            assert(at == 0 && size == request && std::equal(data, data + size, content));
+            ++calls;
+        });
+        assert(calls == 1);
+        return 0;
+    }
     if (test == "held") {
         // POSIX can replace the pathname while mounted. The old open file
         // remains the backing source. Windows denies replacement until unmount.
@@ -158,7 +187,16 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     std::size_t delivered = 0;
     disc::read_native_bytes(from, span, [&](std::size_t at, const std::uint8_t *data, std::size_t size) {
         assert(at == delivered && size <= span - delivered);
-        if (!at) disc::close();  // retirement must not invalidate the staged span
+        if (!at) {
+            const auto rpk = disc::find("RPK.BIN");
+            assert(rpk);
+            disc::read_native_file(*rpk, 0, 256, [&](auto inner_at, const auto *inner, auto inner_size) {
+                assert(inner_at == 0 && inner_size == 256 &&
+                       std::equal(inner, inner + inner_size,
+                                  reinterpret_cast<const std::uint8_t *>(expected.data() + 22 * disc::kSector)));
+            });
+            disc::close();  // neither nested read nor retirement invalidates the outer bytes
+        }
         assert(std::equal(data, data + size, reinterpret_cast<const std::uint8_t *>(expected.data() + from + at)));
         delivered += size;
     });

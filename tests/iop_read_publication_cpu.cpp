@@ -274,6 +274,52 @@ void asynchronous(bool fsv) {
         check(reads == prior_reads + 1, "routed destination reads installed bytes exactly once per attempt");
     }
 }
+void overlapping_jobs() {
+    auto &a = async_read;
+    clear(); k::install_cdvd(); k::install_cdvdfsv();
+    {
+        std::lock_guard lock(a.mutex);
+        a.owner = std::this_thread::get_id();
+        a.enabled = true;
+        a.entered = a.proceed = a.finished = a.fail = false;
+    }
+    constexpr auto offset = 31u * ps2::disc::kSector;
+    constexpr auto slow_dst = 0x801ffff1u, fast_dst = 0x40001u;
+    call("cdvdman", 37, {0x12340, 0, 0, 0});
+    have_thread = true; waiter.id = 7;
+    start(false, slow_dst, 2);
+    call("cdvdman", 11);
+    {
+        std::unique_lock lock(a.mutex);
+        check(a.cv.wait_for(lock, std::chrono::seconds(2), [&] { return a.entered; }), "first host read has the credit");
+    }
+
+    // The shorter FSV request is due first. It must use the ordinary reader
+    // while the earlier CDVD's host read is still stuck, not steal its credit.
+    start(true, fast_dst, 1);
+    check(scheduled.size() == 2 && scheduled[1].at < scheduled[0].at, "original due order reverses submission order");
+    want(fast_dst, offset, ps2::disc::kSector);
+    clock = scheduled[1].at;
+    jobs.at(scheduled[1].job.kind)(scheduled[1].job);
+    published(fast_dst, offset, ps2::disc::kSector);
+    check(reads == 1 && completions == 1 && !callbacks && !wakes && k::cd_busy(), "earlier due FSV only completes itself");
+
+    before_read.assign(iop::g_ram, iop::g_ram + iop::kRamSize);
+    want(slow_dst, offset, 2 * ps2::disc::kSector);
+    {
+        std::lock_guard lock(a.mutex);
+        check(a.calls == 1 && !a.finished, "one host request remains in flight");
+        a.proceed = true;
+    }
+    a.cv.notify_all();
+    clock = scheduled[0].at;
+    jobs.at(scheduled[0].job.kind)(scheduled[0].job);
+    published(slow_dst, offset, 2 * ps2::disc::kSector);
+    check(reads == 1 && completions == 1 && callbacks == 1 && wakes == 1 && switches == 1 && !k::cd_busy(),
+          "original CDVD job alone publishes staged bytes and wakes its waiter and callback");
+    a.enabled = false;
+}
+
 void host_overlap(bool remount, std::string_view route) {
     auto &a=async_read;
     a.owner=std::this_thread::get_id();
@@ -382,7 +428,9 @@ void stream() {
 }
 int main(int argc, char **argv) {
     try {
-        fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream(); fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
+        fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream();
+        fixture::overlapping_jobs();
+        fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
         std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":4,\"checks\":" << fixture::checks << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

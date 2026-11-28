@@ -9,7 +9,6 @@
 #include <stdexcept>
 
 #include <algorithm>
-#include <bit>
 #include <utility>
 #include <cstdio>
 #include <cstring>
@@ -52,11 +51,9 @@ public:
             return;
         }
         if (scratch.capacity < size) {
-            // Round only the reusable capacity, not the admitted read.
-            const auto capacity = std::bit_ceil(size);
-            auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
-            scratch.bytes = std::move(bytes);
-            scratch.capacity = capacity;
+            // Keep the allocation within the consumer's admitted byte count.
+            scratch.bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+            scratch.capacity = size;
         }
         borrowed_ = &scratch;
         borrowed_->busy = true;

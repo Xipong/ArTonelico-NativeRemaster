@@ -44,8 +44,9 @@ def test_watched_iop_spans_keep_byte_dispatch(executable, payload, consumer):
     run(executable, payload, consumer, 'watched')
 
 
-def test_ee_last_partial_sector_still_validates_full_source(executable, payload):
-    run(executable, payload, 'ee', 'clipped')
+@pytest.mark.parametrize('mode', ['clipped', 'clipped-truncated'])
+def test_ee_last_partial_sector_still_validates_full_source(executable, payload, mode):
+    run(executable, payload, 'ee', mode)
 
 
 @pytest.mark.parametrize('consumer', ['cdvd', 'stream', 'fsv', 'ee'])
