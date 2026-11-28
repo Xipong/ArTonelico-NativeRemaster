@@ -21,8 +21,10 @@ void slow_st16(std::uint32_t,std::uint16_t) { throw std::runtime_error("MMIO st1
 void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("MMIO st32"); }
 void slow_st64(std::uint32_t,std::uint64_t) { throw std::runtime_error("MMIO st64"); }
 namespace at1_text {
-char32_t translated_glyph_scalar(std::uint16_t pair) { return pair==0x8446 ? U'Ё' : 0; }
-bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t ptr) { return slot==0xc3fb98 && ptr==0x1740000; }
+unsigned translated_scalar_lookups{};
+bool layout_live=true;
+char32_t translated_glyph_scalar(std::uint16_t pair) { ++translated_scalar_lookups;return pair==0x8446 ? U'Ё' : 0; }
+bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t ptr) { return layout_live && slot==0xc3fb98 && ptr==0x1740000; }
 }
 }
 
@@ -321,25 +323,69 @@ int main(int argc,char **argv) { try {
             return labels::finish_dialogue(cpu,false,pairs);
         };
         check(draw(20,128)==2 && submitted==1,"initial ink did not submit");
-        const auto first=labels::prepared_dialogue;
+        const auto first=labels::dialogue_cache.ink;
         check(first && first->canvas.rgba.data()==last_pixels,"first ink buffer was copied instead of retained");
         check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.rgba.data() &&
-              labels::prepared_dialogue==first,"identical dialogue did not resubmit the exact immutable canvas");
+              labels::dialogue_cache.ink==first,"identical dialogue did not resubmit the exact immutable canvas");
         ui::install(refuse,nullptr);
-        check(draw(20,128)==3 && submitted==3 && labels::prepared_dialogue==first &&
+        check(draw(20,128)==3 && submitted==3 && labels::dialogue_cache.ink==first &&
               ld32(frame+labels::dialogue_mark)==labels::dialogue_replay,
               "cached ink bypassed the live receipt or the original replay");
         ui::install(submit,nullptr);
         check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.rgba.data() &&
-              labels::prepared_dialogue==first,"faded ink reused or evicted the opaque canvas");
-        check(draw(21,128)==2 && submitted==5 && labels::prepared_dialogue!=first && captured.x==21,
+              labels::dialogue_cache.ink==first,"faded ink reused or evicted the opaque canvas");
+        check(draw(21,128)==2 && submitted==5 && labels::dialogue_cache.ink!=first && captured.x==21,
               "changed geometry reused the stale canvas");
-        const auto moved=labels::prepared_dialogue;
+        const auto moved=labels::dialogue_cache.ink;
         constexpr labels::MenuCodepoint remapped[]{{0x8341,U'カ'},{0x8343,U'イ'}};
-        check(draw(21,128,remapped)==2 && submitted==6 && labels::prepared_dialogue!=moved,
+        check(draw(21,128,remapped)==2 && submitted==6 && labels::dialogue_cache.ink!=moved,
               "same guest bytes reused an unrelated Unicode mapping");
         labels::prepare_label_font();
-        check(!labels::prepared_dialogue,"font reset left a stale dialogue lease");
+        check(!labels::dialogue_cache.ink,"font reset left a stale dialogue lease");
+    } else if(scenario=="translated-source-proof") {
+        constexpr unsigned translated=0x1740000;
+        labels::set_dialogue_font(at1_text::NativeFontConfig{});
+        labels::dialogue_font_override=labels::bundled_label_glyph;
+        check(labels::label_renderer.bind(dialogue_cached_outline,96),"translated source fixture font");
+        st32(text,translated);
+        st8(translated,0x84);st8(translated+1,0x46);st8(translated+2,0);
+        auto &lookups=at1_text::translated_scalar_lookups;
+        check(labels::begin_dialogue(cpu,codec) && lookups==1,"cold layout skipped glyph admission");
+        record(0,20,20);
+        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==1,"translated body not submitted");
+        const auto initial=captured;
+        const auto *ink=last_pixels;
+        lookups=0;
+        check(labels::begin_dialogue(cpu,codec) && lookups==0,"same live layout recomputed glyph admission");
+        record(0,20,20);
+        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==2 && last_pixels==ink &&
+              captured.rgba==initial.rgba,"warm proof changed the body or cached the render receipt");
+
+        st32(frame+2096,42);
+        at1_text::layout_live=false;
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42,"revoked slot consumed a warm proof");
+        at1_text::layout_live=true;
+        st8(slot+19,1);
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42,"hidden slot consumed a warm proof");
+        st8(slot+19,0);
+        st8(translated+2,'I');st8(translated+3,'M'); // terminator changed in place
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42,"new control inherited an old proof");
+        st8(translated+2,0x84);st8(translated+3,0x46);st8(translated+4,0);
+        lookups=0;
+        check(labels::begin_dialogue(cpu,codec) && lookups==2,"changed body did not validate both glyphs");
+        record(0,20,20);record(1,42,20);
+        st8(frame+67,64); // opacity and reveal remain authored per invocation
+        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==3 &&
+              captured.width>initial.width && captured.rgba.front()==0x40ffffffu,
+              "source proof reused ink across an authored glyph/fade change");
+
+        labels::prepare_label_font();
+        labels::dialogue_font_override=labels::bundled_label_glyph;
+        check(labels::label_renderer.bind([](char32_t,ui::HighGlyph &,int &){return false;},96),
+              "replacement fixture font");
+        st32(frame+2096,42);lookups=0;
+        check(!labels::begin_dialogue(cpu,codec) && lookups==1 && ld32(frame+2096)==42 && submitted==3,
+              "rebound face inherited proof for a missing glyph");
     } else if(scenario=="saved-continuation") {
         check(labels::begin_dialogue(cpu,codec),"font-ready dialogue not admitted");
         record(0,0,0);

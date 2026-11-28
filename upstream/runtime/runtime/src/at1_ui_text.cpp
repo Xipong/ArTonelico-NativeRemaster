@@ -1326,30 +1326,31 @@ char32_t dialogue_scalar(std::uint16_t pair,std::span<const MenuCodepoint> pairs
         [](const auto &v,std::uint16_t code){return v.pair<code;});
     return row!=pairs.end()&&row->pair==pair ? row->scalar : 0;
 }
-bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCodepoint> pairs,bool translated, ui::LabelRaster raster) {
+// An admitted prefix includes its terminator; zero means the stock path.
+std::size_t dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCodepoint> pairs,bool translated, ui::LabelRaster raster) {
     unsigned glyphs=0;
     for(std::size_t i=0;i<bytes.size();) {
-        if(!bytes[i]) return true;
-        if(bytes.size()-i<2) return false;
+        if(!bytes[i]) return i+1;
+        if(bytes.size()-i<2) return 0;
         if(bytes[i]>=0x80) {
             const auto pair=std::uint16_t(bytes[i]*256u+bytes[i+1]);
             const auto owned=scalar(pair);
             // A selected Cyrillic face owns only injected glyph codes. Mixed
             // stock/owned runs use the existing tile writer, not a substitute
             // face for the original Japanese glyphs.
-            if(translated && translated_dialogue_font && !owned) return false;
+            if(translated && translated_dialogue_font && !owned) return 0;
             const auto ch=owned ? owned : dialogue_scalar(pair,pairs);
             if(!bytes[i+1] || (!translated&&scalar(pair)) || !ch ||
-               ++glyphs>max_dialogue_glyphs) return false;
+               ++glyphs>max_dialogue_glyphs) return 0;
             // A retail codepoint does not prove that the selected bundled face
             // has an outline (Mplus lacks, for example, CP932 9CD4 / U+615F).
             // Admit the entire line before retiring any guest glyph. The EE
             // font cache retains immutable tiles and negative lookups, so this
             // token scan never rerasterizes an already encountered character.
             ui::LabelGlyph glyph;
-            if(!raster(ch,glyph) || !glyph.tile) return false;
+            if(!raster(ch,glyph) || !glyph.tile) return 0;
             const auto &b=glyph.ink;
-            if(b.x0<b.x1 && b.y0<b.y1 && (b.x0<0 || b.x1>96 || b.y0<0 || b.y1>96)) return false;
+            if(b.x0<b.x1 && b.y0<b.y1 && (b.x0<0 || b.x1>96 || b.y0<0 || b.y1>96)) return 0;
             i+=2;continue;
         }
         const std::string_view tail(reinterpret_cast<const char *>(bytes.data()+i),bytes.size()-i);
@@ -1359,9 +1360,9 @@ bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCod
         if(std::any_of(std::begin(colors),std::end(colors),[&](auto color){return tail.starts_with(color);})) {
             i+=4;continue;
         }
-        return false; // sprites, shake, legacy ASCII and other controls are not this lane
+        return 0; // sprites, shake, legacy ASCII and other controls are not this lane
     }
-    return false;
+    return 0;
 }
 
 // This is immutable logical text ink, not a retained frame or a draw
@@ -1387,8 +1388,46 @@ struct DialogueInk {
     Key key;
     ui::Canvas canvas;
 };
-thread_local std::shared_ptr<const DialogueInk> prepared_dialogue;
+constexpr unsigned translated_dialogue_bound=4096;
+struct DialogueSourceProof {
+    std::array<std::uint8_t,translated_dialogue_bound> bytes{};
+    std::size_t size{};
+    ui::LabelRaster raster{};
+};
+struct DialogueCache {
+    std::shared_ptr<const DialogueInk> ink;
+    std::array<DialogueSourceProof,copy_count> sources;
+};
+thread_local DialogueCache dialogue_cache;
 thread_local std::uint64_t dialogue_ink_font_epoch{};
+
+bool immutable_dialogue_face(ui::LabelRaster raster) {
+    if(raster==bundled_label_glyph && label_renderer.ready())return true;
+#ifdef _WIN32
+    if(raster==selected_dialogue_glyph && dialogue_renderer.ready())return true;
+#endif
+    return false;
+}
+
+bool admit_dialogue_tokens(unsigned slot,std::span<const std::uint8_t> bytes,
+                           std::span<const MenuCodepoint> pairs,bool translated,ui::LabelRaster raster) {
+    // Only a selected internal face drawing private codes is independent of
+    // the caller's CP932 table. Keep stock/mixed text and mutable providers
+    // on the original preflight. The caller still authenticates the live slot
+    // and published layout before this proof, even after slot reuse or RAM
+    // restore. Proofs cover content only, never a guest pointer or draw state.
+    auto *proof=translated && translated_dialogue_font && immutable_dialogue_face(raster)
+        ? &dialogue_cache.sources[(slot-copy_base)/copy_stride] : nullptr;
+    if(proof && proof->raster==raster && proof->size && proof->size<=bytes.size() &&
+       std::memcmp(proof->bytes.data(),bytes.data(),proof->size)==0) return true;
+    const auto size=dialogue_tokens(bytes,pairs,translated,raster);
+    if(proof && size) {
+        std::copy_n(bytes.begin(),size,proof->bytes.begin());
+        proof->size=size;
+        proof->raster=raster;
+    }
+    return size!=0;
+}
 
 bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> pairs) {
     const auto submit=ui::submitter.load();
@@ -1401,10 +1440,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
     key.raster=raster;
     key.cell_x=ld16(text+22);
     key.cell_y=ld16(text+24);
-    bool reusable=raster==bundled_label_glyph && label_renderer.ready();
-#ifdef _WIN32
-    reusable=reusable || (raster==selected_dialogue_glyph && dialogue_renderer.ready());
-#endif
+    bool reusable=immutable_dialogue_face(raster);
     for(unsigned i=0;i<count;++i) {
         const auto entry=frame+64+i*10;
         const auto rgba=std::uint32_t(ld16(entry))|(std::uint32_t(ld16(entry+2))<<16);
@@ -1413,7 +1449,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
         key.glyphs[key.count++]={rgba,int(ld16(entry+4))-coordinates::gs_origin_x*16,
             int(ld16(entry+6))-coordinates::gs_origin_y*16,dialogue_scalar(ld16(entry+8),pairs)};
     }
-    if(const auto saved=reusable ? prepared_dialogue : nullptr; saved && saved->key.matches(key))
+    if(const auto saved=reusable ? dialogue_cache.ink : nullptr; saved && saved->key.matches(key))
         return submit(saved->canvas); // current synchronous receipt remains mandatory
 
     std::vector<::at1::text_renderer::PlacedGlyph> ink;
@@ -1432,7 +1468,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
     constexpr std::size_t byte_budget=4*1024*1024;
     if(reusable && font_epoch==dialogue_ink_font_epoch &&
        canvas.rgba.capacity()<=byte_budget/sizeof(std::uint32_t)) try {
-        prepared_dialogue=std::make_shared<DialogueInk>(DialogueInk{std::move(key),std::move(canvas)});
+        dialogue_cache.ink=std::make_shared<DialogueInk>(DialogueInk{std::move(key),std::move(canvas)});
     } catch(const std::bad_alloc &) { /* Cache allocation cannot revoke an accepted draw. */ }
     return true;
 }
@@ -1556,7 +1592,8 @@ void set_dialogue_font(const at1_text::NativeFontConfig &font) {
 
 void prepare_label_font() {
     ++dialogue_ink_font_epoch;
-    prepared_dialogue.reset();
+    dialogue_cache.ink.reset();
+    for(auto &proof:dialogue_cache.sources)proof.size=0;
     prepared_labels.clear();
     prepared_label_bytes=0;
     load_label_edits();
@@ -1651,10 +1688,10 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     if((original || !translated_dialogue_font) && !label_font_ready()) return false;
     const auto raster=dialogue_raster(text);
     if(!raster) return false;
-    const auto bound=original?234u:4096u;
+    const auto bound=original?234u:translated_dialogue_bound;
     if(!span(ptr,bound)) return false;
     try {
-        if(!dialogue_tokens({g_ram+ptr,bound},pairs,!original,raster)) return false;
+        if(!admit_dialogue_tokens(slot,{g_ram+ptr,bound},pairs,!original,raster)) return false;
     } catch(const std::bad_alloc &) {
         return false; // Original batch and continuation still own this line.
     }

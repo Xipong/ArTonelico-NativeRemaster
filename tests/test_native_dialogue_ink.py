@@ -42,6 +42,10 @@ class NativeDialogueInk(unittest.TestCase):
         subprocess.run([str(self.executable), "stable-ink"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
+    def test_identical_translated_layout_reuses_only_glyph_admission(self):
+        subprocess.run([str(self.executable), "translated-source-proof"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
     def test_speaker_ink_reuses_exact_opaque_pixels_without_reusing_changed_inputs(self):
         subprocess.run([str(self.executable), "speaker-ink"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
