@@ -93,7 +93,7 @@ inline void written_sprite(const Cpu &c) noexcept {
 // quad PACKED tag. The existing ordered register/texture transport stays
 // authoritative. The ordinary isolated bank needs no cursor rereads between
 // stores, while debugger and aliased layouts retain exact guest write order.
-template<bool Quad>
+template<bool Quad,unsigned HandleOffset=Quad ? 64 : 32>
 inline void emit_qmap_packet(Cpu &c) {
     auto &r=c.r;
     const auto sp=r[29].w[0], display=r[Quad ? 17 : 18].w[0];
@@ -121,7 +121,7 @@ inline void emit_qmap_packet(Cpu &c) {
     st128((r[14].w[0]+16u)&~15u,r[15]);
     set32(r[13],read_cursor()); advance(r[13].w[0],16);
 
-    r[14].sd[0]=std::int16_t(ld16(r[16].w[0]+(Quad ? 64u : 32u)));
+    r[14].sd[0]=std::int16_t(ld16(r[16].w[0]+HandleOffset));
     set32(r[15],320);
     mmi::mult(c,0,r[14].w[0],r[15].w[0]);
     r[14].d[0]=c.lo.d[0];
