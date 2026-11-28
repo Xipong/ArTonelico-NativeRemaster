@@ -700,19 +700,6 @@ def native_labels_package(path: Path) -> Path:
 runtime_native_path = _NATIVE_SOURCES.runtime_native_path
 
 
-def component_data_reference(read):
-    # Any runtime with a disc consumer must use the current layout reader;
-    # absence of the old PAK module alone does not make an ISO runtime current.
-    return (b'runtime/src/at1_game_data_layout.cpp' in read('CMakeLists.txt')
-            or any(map(read, COMPONENT_CONSUMERS[1:])))
-
-
-def component_split_readers(bound, read_runtime, runtime_present=lambda _: False):
-    layout = read_runtime('runtime/src/at1_game_data_layout.cpp')
-    return tuple(name for name in SPLIT_NATIVE_FILES if runtime_native_path(name) in bound
-                 or runtime_present(runtime_native_path(name)) or build_helper().includes_native_header(layout, name))
-
-
 def component_tool_closure(read, present, readers):
     builder = read(COMPONENT_BUILDER) if present(COMPONENT_BUILDER) else b''
     return (*LEGACY_COMPONENT_TOOLS, *(tool for tool, reader in ((STREAM_TOOL, STREAM_NATIVE), (RPK_TOOL, RPK_NATIVE))
