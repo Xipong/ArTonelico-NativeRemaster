@@ -47,8 +47,7 @@ def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=(
         flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
     command = [*compiler, *flags, *extra_flags, '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
                str(ROOT / 'tests' / source), *map(str, extra_sources),
-               *map(str, (RUNTIME / 'src' / name for name in
-                          ('disc.cpp', 'at1_game_data_layout.cpp'))), '-o', str(binary)]
+               str(RUNTIME / 'src/disc.cpp'), str(ROOT / 'native/at1_game_data_layout.cpp'), '-o', str(binary)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
     return binary

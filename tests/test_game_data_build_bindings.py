@@ -11,10 +11,11 @@ build=importlib.util.module_from_spec(spec);spec.loader.exec_module(build)
 @pytest.fixture
 def staged(tmp_path):
     for public,target in build.GAME_DATA_NATIVE_SOURCES.items():
-        out=tmp_path/target;out.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(P/public,out)
+        if public != target:
+            out=tmp_path/target;out.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(P/public,out)
     for name in ('host/game_data_boot.hpp','runtime/src/disc.cpp','runtime/include/ps2/disc.hpp'):
         out=tmp_path/name;out.parent.mkdir(parents=True,exist_ok=True);out.write_text('invented consumer\n')
-    (tmp_path/'CMakeLists.txt').write_text('add_library(data runtime/src/at1_game_data_layout.cpp)\n')
+    (tmp_path/'CMakeLists.txt').write_text('add_library(data ${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp)\n')
     return tmp_path
 
 

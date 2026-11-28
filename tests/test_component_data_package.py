@@ -22,7 +22,7 @@ port = base.port
 TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py',
          'tools/at1_pak.py', 'tools/build_game_data.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
 MIRRORS = {'native/at1_game_data_layout.hpp': 'runtime/include/at1_game_data_layout.hpp',
-           'native/at1_game_data_layout.cpp': 'runtime/src/at1_game_data_layout.cpp',
+           'native/at1_game_data_layout.cpp': 'native/at1_game_data_layout.cpp',
            'native/at1_installed_stream.hpp': 'runtime/include/at1_installed_stream.hpp',
            'native/at1_installed_rpk.hpp': 'runtime/include/at1_installed_rpk.hpp'}
 
@@ -62,7 +62,8 @@ def component(disc, monkeypatch):
         for public, staged in MIRRORS.items():
             code = (base.PROJECT / public).read_bytes()
             base.put(case.project, public, code)
-            base.put(case.runtime, staged, code)
+            if public != staged:
+                base.put(case.runtime, staged, code)
             case.native_receipt.setdefault('canonical_native_sources', {})[public] = hashlib.sha256(code).hexdigest()
         launcher_name = 'native/port_launcher.cpp'
         launcher = base.put(case.project, launcher_name, 'const char* layout = "disc.at1layout";\n')
@@ -71,7 +72,7 @@ def component(disc, monkeypatch):
         for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp'):
             base.put(case.runtime, name, (base.PROJECT / 'upstream/runtime' / name).read_bytes())
         with (case.runtime / 'CMakeLists.txt').open('a') as cmake:
-            cmake.write('add_library(layout runtime/src/at1_game_data_layout.cpp)\n')
+            cmake.write('add_library(layout ${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp)\n')
         from native_package_profile_fixture import bind_invented_elf
         bind_invented_elf(case, port, elf, base.json_put)
         # All policy and hash checks stay live; only the exact retail identity
@@ -187,7 +188,8 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
     assert set(result['provenance']['component_data_tools']) == set(TOOLS)
     with zipfile.ZipFile(case.destination) as archive:
         names = set(archive.namelist())
-        assert {*TOOLS, *MIRRORS, *('upstream/runtime/' + n for n in MIRRORS.values())} <= names
+        assert {*TOOLS, *MIRRORS, *('upstream/runtime/' + staged for public, staged in MIRRORS.items() if public != staged)} <= names
+        assert 'upstream/runtime/runtime/src/at1_game_data_layout.cpp' not in names
         assert not any(Path(n).name.startswith('at1_game_data_pak.') for n in names)
         assert not any(n.startswith(('docs/import scratch/', 'docs/old import/', 'game-data/')) for n in names)
         extracted = case.root / 'relocated SOURCE'
@@ -207,7 +209,7 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
         assert port.binding(source) == before
     for member in ('tools/asset_filesystem.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py',
                    'native/at1_game_data_layout.hpp', 'native/at1_installed_rpk.hpp',
-                   'upstream/runtime/runtime/src/at1_game_data_layout.cpp'):
+                   'native/at1_game_data_layout.cpp'):
         with pytest.raises(ValueError, match='required archive inventory missing|archive complete runtime source inventory mismatch'):
             port.verify_archive(case.rewrite_archive({member: None}))
     with pytest.raises(ValueError, match='archive complete runtime source binding mismatch'):
@@ -376,7 +378,6 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     assert unmounted != layout
     for source in (unmounted, layout):
         base.put(case.project, public, source)
-        base.put(case.runtime, MIRRORS[public], source)
         case.native_receipt['canonical_native_sources'][public] = hashlib.sha256(source).hexdigest()
         case.rebind_runtime_receipt()
         if source == unmounted:

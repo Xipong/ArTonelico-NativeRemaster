@@ -1082,8 +1082,10 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
             fail('game-data layout magic mismatch')
     slices = {}
     bound = verified_source_files(provenance['runtime_source'])
-    layout_source = runtime_native_path('at1_game_data_layout.cpp')
-    layout_code = contained(runtime_source, layout_source).read_bytes()
+    layout_source = 'native/at1_game_data_layout.cpp'
+    layout_code = contained(project, layout_source).read_bytes()
+    if hashlib.sha256(layout_code).hexdigest() != provenance['canonical_native_sources'].get(layout_source):
+        fail('game-data layout producer source binding drift')
     for plan_key, label, helper, bank_type, physical_path, reader, consumer in (
         ('stream_plan', 'STREAM.AFS', streams, streams.InstalledStream, streams.COMPONENT_PATH,
          STREAM_RUNTIME, b'installed_stream::Bank<'),

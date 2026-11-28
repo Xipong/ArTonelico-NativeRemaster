@@ -256,7 +256,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     cmake_source = cmake.read_text() if cmake.is_file() else ''
     if 'runtime/src/at1_game_data_pak.cpp' in cmake_source:
         raise ValueError('retired AT1PAK runtime consumer; use component game-data sources')
-    component_cmake = 'runtime/src/at1_game_data_layout.cpp' in cmake_source
+    component_cmake = _NATIVE_SOURCES.direct_cmake_source('native/at1_game_data_layout.cpp') in cmake_source
     labels = labels or 'runtime/src/at1_texture_labels.cpp' in cmake_source
     system_source = runtime / 'runtime/src/system.cpp'
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())

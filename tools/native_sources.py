@@ -105,10 +105,10 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/nativ
                'runtime/src/iop/native_music_source_block.hpp',
                'runtime/src/iop/native_music_replacement.hpp',
                'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
-GAME_DATA_NATIVE_SOURCES = native_mirrors(
-    'at1_installed_rpk.hpp', 'at1_installed_stream.hpp', 'at1_game_data_layout.hpp',
-    'at1_game_data_layout.cpp',
-)
+GAME_DATA_NATIVE_SOURCES = {
+    **native_mirrors('at1_installed_rpk.hpp', 'at1_installed_stream.hpp', 'at1_game_data_layout.hpp'),
+    'native/at1_game_data_layout.cpp': 'native/at1_game_data_layout.cpp',
+}
 
 HOST_SUPPORT_HEADERS = {
     'at1_sha256.hpp': ('runtime/include/at1_model_sha256.hpp',

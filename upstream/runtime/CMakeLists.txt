@@ -99,7 +99,7 @@ else()
     "${AT1_NATIVE_SOURCE_DIR}/at1_items_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"
-        runtime/src/at1_game_data_layout.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp"
         runtime/src/hw.cpp
         runtime/src/cop.cpp
         runtime/src/disc.cpp
