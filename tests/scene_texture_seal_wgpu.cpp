@@ -400,6 +400,7 @@ int seal_run() {
     native_draw_join_order();
     native_backdrop_no_copies();
     native_z_only_snapshot_order();
+    native_compose_without_snapshot_order();
     native_snapshot_batch_order();
     return 0;
 }

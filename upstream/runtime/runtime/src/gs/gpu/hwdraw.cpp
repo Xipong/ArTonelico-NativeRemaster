@@ -4119,7 +4119,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (pending == LV.runs.size()) return;
         LOp &o = push_op(LOp::Draw, SC.gen.get());
         o.destination_snapshot=std::any_of(LV.runs.begin()+pending,LV.runs.end(),
-            [](const Run &run){return run.look.native_compose;});
+            [](const Run &run) {
+                const auto si=LV.vertices[run.first_vertex].si&0x3fffffffu;
+                return run.look.native_compose &&
+                    (scene_copy_exact_depth(run.look) || !LV.setups[std::size_t(si)*kHwSetup+51]);
+            });
         o.strip_mirror = b.surface_strips && !snapshot && !o.destination_snapshot;
         if (o.strip_mirror && !opened) o.strip_source = strip_source;
         o.clear = opened;
@@ -4297,7 +4301,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
             if (whole_bytes) { l.mask &= rgb; depth_snapshot_only=true; }
         }
-        const bool copy_destination = l.gs_source_over || (l.native_compose && !backdrop_draw);
+        // Integer color composition is not itself a read dependency. The
+        // CT24 proof above can eliminate old RGBA while ZTST=ALWAYS needs
+        // no exact-depth snapshot. Do not split their render pass with an
+        // empty Copy operation; their ordered writes stay in the attachment.
+        const bool copy_destination = l.gs_source_over || (l.native_compose && !backdrop_draw &&
+            (!depth_snapshot_only || scene_copy_exact_depth(l)));
         const bool snapshot = feedback || copy_destination;
         if (bank_copy) emit(false); // unlike self feedback, no copy needed
 
@@ -4597,23 +4606,25 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             // Publication follows the preceding ordered draws and optional
             // frozen source, but precedes this draw. Each required plane uses
             // the same physical rectangle at the unchanged destination origin.
-            if (!depth_snapshot_only)
-                if (const auto why = destination_snapshot_failure()) return fail(why);
-            auto &copy = push_op(LOp::Copy, SC.gen.get());
-            copy.copy_exact_depth = scene_copy_exact_depth(l);
-            copy.copy_color = !depth_snapshot_only;
-            LV.runs.back().flat_z_compare_mask=finite ? flat_z32 ? ~0u : flat_z16s ? 0xffffu : 0u : 0u;
-            // Re-emitting a previous plane from this copy is legal only
-            // with one physical sample owner per shape, not discrete cells
-            // or effect geometry expanded into an arbitrary triangle list.
-            if (l.two_pass && finite && !disjoint_effect && !l.storage_depth && !l.pabe_pass && !l.alpha_two &&
-                copy.copy_color && copy.copy_exact_depth &&
-                ((triangle && LV.vertices.size()-vertex_begin==3) ||
-                 (primitive_kind==1 && LV.vertices.size()-vertex_begin==6)))
-                LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
-            copy.snapshot_triangle = ordinary && triangle && !b.wide_only && !b.surface_strips &&
-                !b.frozen_snapshot && !feedback && !bank_copy && !disjoint_effect;
-            std::copy_n(rect,4,copy.rect);
+            if (copy_destination) {
+                if (!depth_snapshot_only)
+                    if (const auto why = destination_snapshot_failure()) return fail(why);
+                auto &copy = push_op(LOp::Copy, SC.gen.get());
+                copy.copy_exact_depth = scene_copy_exact_depth(l);
+                copy.copy_color = !depth_snapshot_only;
+                LV.runs.back().flat_z_compare_mask=finite ? flat_z32 ? ~0u : flat_z16s ? 0xffffu : 0u : 0u;
+                // Re-emitting a previous plane from this copy is legal only
+                // with one physical sample owner per shape, not discrete cells
+                // or effect geometry expanded into an arbitrary triangle list.
+                if (l.two_pass && finite && !disjoint_effect && !l.storage_depth && !l.pabe_pass && !l.alpha_two &&
+                    copy.copy_color && copy.copy_exact_depth &&
+                    ((triangle && LV.vertices.size()-vertex_begin==3) ||
+                     (primitive_kind==1 && LV.vertices.size()-vertex_begin==6)))
+                    LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
+                copy.snapshot_triangle = ordinary && triangle && !b.wide_only && !b.surface_strips &&
+                    !b.frozen_snapshot && !feedback && !bank_copy && !disjoint_effect;
+                std::copy_n(rect,4,copy.rect);
+            }
         }
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
@@ -7613,7 +7624,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     bool independent=true;
                     for (unsigned n=0;n<next.run_count && independent;++n) {
                         const auto &r=LV.runs[next.run_first+n];
-                        if (r.look.gs_source_over || r.look.native_compose) { independent=false; break; }
+                        if (r.look.gs_source_over) { independent=false; break; }
                         const auto [si,setup]=texture_setup(r);
                         if (!source_needs_decode(setup,r.look.scene_rgba8) ||
                             (frozen_boundary==next.after && frozen_batch.contains(si))) continue;
