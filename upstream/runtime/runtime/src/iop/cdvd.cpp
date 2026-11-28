@@ -1,7 +1,7 @@
 #include "kernel.hpp"
 #include "read_publication.hpp"
 #include "../at1_io_tail.hpp"
-#include "load_stats.hpp"
+#include "../load_stats.hpp"
 
 #include "ps2/disc.hpp"
 
