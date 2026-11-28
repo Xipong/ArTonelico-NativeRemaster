@@ -572,7 +572,8 @@ class ExportTests(unittest.TestCase):
                 if public != staged:
                     self.assertIn('upstream/runtime/' + staged, names)
                 else:
-                    self.assertNotIn('upstream/runtime/runtime/src/' + name, names)
+                    retired = port._NATIVE_SOURCES.native_mirrors(name)[public]
+                    self.assertNotIn('upstream/runtime/' + retired, names)
             self.assertIn('localization/RU_OPENING.md', names)
             self.assertIn(b'separately supplied translation kit', archive.read('SOURCE-BUILD.md'))
             self.assertFalse(any(n.startswith('upstream/gs/') for n in names))
@@ -1139,7 +1140,7 @@ class ExportTests(unittest.TestCase):
             staged = port.runtime_native_path(name)
             if staged == 'native/' + name:
                 with self.subTest(name=name):
-                    retired = put(self.runtime, 'runtime/src/' + name, 'retired source')
+                    retired = put(self.runtime, port._NATIVE_SOURCES.native_mirrors(name)['native/' + name], 'retired source')
                     self.bind_source(self.runtime, 'runtime-text-binding')
                     self.refused('retired native runtime mirror in source binding', source=True)
                     retired.unlink()

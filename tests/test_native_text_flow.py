@@ -28,8 +28,10 @@ class NativeTextFlow(unittest.TestCase):
 
     def test_runtime_source_ownership(self):
         name = 'at1_text_flow.hpp'
-        self.assertEqual((ROOT/'native'/name).read_bytes(),
-                         (ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
+        self.assertTrue((ROOT/'native'/name).is_file())
+        self.assertFalse((ROOT/'upstream/runtime/runtime/include'/name).exists())
+        self.assertIn('${AT1_NATIVE_SOURCE_DIR}/' + name,
+                      (ROOT/'upstream/runtime/CMakeLists.txt').read_text())
         self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_text_overlay.cpp').exists())
         self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp',
                       (ROOT/'upstream/runtime/CMakeLists.txt').read_text())

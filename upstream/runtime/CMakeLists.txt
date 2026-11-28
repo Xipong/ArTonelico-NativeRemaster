@@ -65,6 +65,8 @@ else()
         runtime/src/system.cpp
         runtime/src/kernel.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_text_flow.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_text_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp"

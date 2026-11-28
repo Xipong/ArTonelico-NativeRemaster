@@ -38,7 +38,7 @@ def native_mirrors(*filenames: str) -> dict[str, str]:
 
 
 TEXT_NATIVE_SOURCES = {
-    public: public if public.endswith('.cpp') else staged
+    public: public if public.endswith('.cpp') or public == 'native/at1_text_flow.hpp' else staged
     for public, staged in native_mirrors(
         'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
         'at1_text_overlay.cpp', 'at1_text_flow.hpp',
@@ -46,7 +46,7 @@ TEXT_NATIVE_SOURCES = {
 }
 
 RU_NATIVE_SOURCES = {
-    public: public if public.endswith('.cpp') else staged
+    public: public if public.endswith('.cpp') or public == 'native/at1_text_source.hpp' else staged
     for public, staged in native_mirrors(
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
         'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',

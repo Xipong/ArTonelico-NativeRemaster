@@ -316,7 +316,7 @@ def test_every_staged_system_mirror_is_required_without_ui_or_ru(fixture_repo, p
             cmake.write_text(cmake.read_text().replace(module._NATIVE_SOURCES.direct_cmake_source(public), ''))
             error = 'native source absent from runtime CMake consumer'
         else:
-            retired = fixture_repo / 'runtime/src' / Path(public).name
+            retired = fixture_repo / module._NATIVE_SOURCES.native_mirrors(Path(public).name)[public]
             retired.parent.mkdir(parents=True, exist_ok=True)
             if drift == 'bytes':
                 retired.write_bytes((ROOT / public).read_bytes() + b'// stale System module\n')
@@ -347,7 +347,7 @@ def test_every_ru_source_is_required_and_canonical_even_without_ui_flag(fixture_
             cmake.write_text(cmake.read_text().replace(module._NATIVE_SOURCES.direct_cmake_source(public), ''))
             error = 'native source absent from runtime CMake consumer'
         else:
-            retired = fixture_repo / 'runtime/src' / Path(public).name
+            retired = fixture_repo / module._NATIVE_SOURCES.native_mirrors(Path(public).name)[public]
             retired.parent.mkdir(parents=True, exist_ok=True)
             if drift == 'bytes':
                 retired.write_bytes((ROOT / public).read_bytes() + b'// stale staged source\n')
@@ -1696,7 +1696,7 @@ def test_every_staged_name_mirror_is_required_even_without_flag(fixture_repo, pu
             cmake.write_text(cmake.read_text().replace(module._NATIVE_SOURCES.direct_cmake_source(public), ''))
             error = 'native source absent from runtime CMake consumer'
         else:
-            retired = fixture_repo / 'runtime/src' / Path(public).name
+            retired = fixture_repo / module._NATIVE_SOURCES.native_mirrors(Path(public).name)[public]
             retired.parent.mkdir(parents=True, exist_ok=True)
             if drift == 'bytes':
                 retired.write_bytes((ROOT / public).read_bytes() + b'// stale name module\n')

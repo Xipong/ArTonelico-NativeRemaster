@@ -86,8 +86,9 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/kernel.cpp', '// invented setter boundary; not executed\n')
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
-        '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES,
-                                      *(build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct)) if n.endswith('.cpp') or n == 'runtime/src/gs/gpu/hwdraw.wgsl'})) + '\n')
+        '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES)
+                          if n.endswith('.cpp') or n == 'runtime/src/gs/gpu/hwdraw.wgsl'}
+                         | {build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct})) + '\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()
