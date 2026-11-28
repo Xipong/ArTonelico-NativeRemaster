@@ -393,8 +393,35 @@ int main(int argc,char **argv) {
         const auto no_storage=[](const ui::Canvas &)->bool {throw std::bad_alloc{};};
         check(!hud::append(builder,p,s,one,no_storage) && same(builder.pending(),retained) &&
               builder.pending().images[0].pixels.data()==first_pixels,"allocation failure rolls back in-place append");
+        auto base=retained;base.authored_hud_base=true;base.images={two};
+        const auto *second_pixels=builder.pending().images[1].pixels.data();
+        const auto preserved=[&] {
+            return same(builder.pending(),retained) && !builder.pending().authored_hud_base &&
+                builder.pending().images[0].pixels.data()==first_pixels &&
+                builder.pending().images[1].pixels.data()==second_pixels;
+        };
+        check(!hud::prepend_authored(builder,base,submit) && preserved(),
+              "refused authored base restores exact overlay pixel buffers");
+        check(!hud::prepend_authored(builder,base,no_storage) && preserved(),
+              "throwing authored base restores exact overlay pixel buffers");
+        auto overfull=base;overfull.images.resize(255,two);
+        const auto before_full=submits;
+        check(!hud::prepend_authored(builder,overfull,submit) && preserved() && submits==before_full,
+              "oversized merge is rejected without losing prior overlay ownership");
+        allow=true;
+        check(hud::prepend_authored(builder,base,submit) && admitted.images.size()==3 &&
+              admitted.authored_hud_base && same(admitted.images[0],two) &&
+              same(admitted.images[1],one) && same(admitted.images[2],two),
+              "late authored base remains beneath ordered overlays");
+        check(builder.pending().images[1].pixels.data()==first_pixels &&
+              builder.pending().images[2].pixels.data()==second_pixels && base.images.size()==1 &&
+              base.images[0].pixels==two.pixels,
+              "accepted authored base takes overlays without copying or mutating its supplied base");
+        check(!hud::prepend_authored(builder,base,submit), "duplicate authored base still refused");
+        const auto merged=builder.pending();
+        allow=false;
         auto next=p;next.first.frame=next.second.frame=62;
-        check(!hud::append(builder,next,s,one,submit) && same(builder.pending(),retained),"rejected next frame retains previous builder state");
+        check(!hud::append(builder,next,s,one,submit) && same(builder.pending(),merged),"rejected next frame retains previous builder state");
         allow=true;check(hud::append(builder,next,s,two,submit) && builder.pending().images.size()==1 && builder.pending().frame==62,"new source starts complete new canvas");
         check(!hud::append(builder,p,s,one,submit),"older source of same epoch cannot supersede pending");
         auto invalid=one;invalid.pixels.clear();const auto before_invalid=builder.pending();const auto before_calls=submits;

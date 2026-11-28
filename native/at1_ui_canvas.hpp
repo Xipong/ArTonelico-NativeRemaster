@@ -4,6 +4,8 @@
 // a complete candidate. It has no guest addresses or source-packet state.
 #include "at1_window_ui.hpp"
 #include <new>
+#include <type_traits>
+#include <utility>
 
 namespace at1::ui_canvas {
 struct Frame {
@@ -26,9 +28,28 @@ public:
         try {
             // A field base precedes overlays even when it arrives after them.
             auto next=base;
-            if(same)next.images.insert(next.images.end(),pending_.images.begin(),pending_.images.end());
-            if(!window_ui::valid(next) || !submit(next))return false;
-            pending_=std::move(next);return true;
+            if(!same) {
+                if(!submit(next))return false; // base already validated above
+                pending_=std::move(next);return true;
+            }
+            // Only this render-owned candidate borrows the former accumulator.
+            // The submitter builds its own packet; it never retains ImageQuad
+            // references. Reserve first so moving the owned pixels cannot throw.
+            static_assert(std::is_nothrow_move_constructible_v<window_ui::ImageQuad> &&
+                          std::is_nothrow_move_assignable_v<window_ui::ImageQuad>);
+            const auto base_count=next.images.size();
+            next.images.reserve(base_count+pending_.images.size());
+            for(auto &image:pending_.images)next.images.push_back(std::move(image));
+            const auto restore=[&]() noexcept {
+                for(std::size_t i=0;i<pending_.images.size();++i)
+                    pending_.images[i]=std::move(next.images[base_count+i]);
+            };
+            try {
+                if(window_ui::valid(next) && submit(next)) {
+                    pending_=std::move(next);return true;
+                }
+            } catch (...) {restore();throw;}
+            restore();return false;
         } catch(const std::bad_alloc &) {return false;}
     }
 
