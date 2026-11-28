@@ -138,6 +138,8 @@ def test_retained_bank_depth_authority(tmp_path):
                hw.index('// Handles index the still-mutable scene recording')]
     target = hw[hw.index('static live::DeferredScene *scene_retained_target('):
                 hw.index('static bool scene_resume_retained(')]
+    color_fork = hw[hw.index('static bool scene_color_fork_compatible('):
+                    hw.index('static void scene_bind_target(')]
     code = r'''
 #include <cassert>
 #include <cstdint>
@@ -181,7 +183,7 @@ struct {
     unsigned cursor=0;
 } LV;
 auto retained_scenes(){return std::array{&SD,&SD2};}
-''' + depth + '\n} // namespace live\n' + target + r'''
+''' + depth + '\n} // namespace live\n' + target + color_fork + r'''
 int main(){
     using namespace live;
     auto z=std::make_shared<int>(1);
@@ -233,6 +235,26 @@ int main(){
     SD.boundary=7;assert(scene_retained_target(a,0x2300,0x3a,true)==&SD);
     write.reset();write.set(1);invalidate_retained_depth(write);assert(SD.depth);
     write.set(280);invalidate_retained_depth(write);assert(!SD.depth&&SD.owned());
+
+    // Same GS chart, two physical offscreen extents after a target change.
+    // A fork copies the whole destination, so incompatible extents must
+    // use the ordered memory import instead, even when the source is larger.
+    const SceneColorTarget color{0x1180,4,0};
+    Gen offscreen;
+    offscreen.logical_w=256;offscreen.logical_h=256;
+    offscreen.widescreen=false;offscreen.x_scale=1.f;
+    const auto can_fork=[&](SceneColorTarget source) {
+        return scene_color_fork_compatible(&offscreen,source,color,256,256,false,1.f,458,458);
+    };
+    offscreen.w=448;offscreen.h=458;assert(!can_fork(color));
+    offscreen.w=458;offscreen.h=448;assert(!can_fork(color));
+    offscreen.h=512;assert(!can_fork(color));
+    offscreen.h=458;assert(can_fork(color));
+    assert(can_fork({color.bp,color.bw,1}));  // CT24/CT32 share the color chart.
+    assert(!can_fork({color.bp,color.bw,2}));
+    assert(!can_fork({0,color.bw,0}));
+    assert(!can_fork({color.bp,2,0}));
+    offscreen.x_scale=.75f;assert(!can_fork(color));
 }
 '''
     source=tmp_path/'retained-bank.cpp'

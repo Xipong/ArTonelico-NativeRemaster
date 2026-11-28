@@ -4016,6 +4016,20 @@ static bool scene_full_ct32_backdrop(const live::Gen &g, const std::uint32_t *r,
         g.depth_owner->integer && g.depth_owner->integer_view;
 }
 
+static bool scene_color_fork_compatible(const live::Gen *g, SceneColorTarget source,
+                                       SceneColorTarget target, std::uint32_t logical_w,
+                                       std::uint32_t logical_h, bool wide, float x_scale,
+                                       std::uint32_t width, std::uint32_t height) {
+    const bool format=source.psm==target.psm ||
+        ((source.psm&~1u)==(target.psm&~1u) && (source.psm&15u)<=1u);
+    // The same GS chart can be sampled at different drawable or offscreen
+    // extents. In that case import ordered GS memory instead of copying it.
+    return g && source.bp==target.bp && source.bw==target.bw && format &&
+        g->logical_w==logical_w && g->logical_h==logical_h &&
+        g->widescreen==wide && g->x_scale==x_scale &&
+        g->w==int(width) && g->h==int(height);
+}
+
 static void scene_bind_target(const SceneBatch &b) {
     using namespace live;
     const auto refuse=[](const char *reason) { throw std::runtime_error(std::string("Native target: ")+reason); };
@@ -4042,26 +4056,23 @@ static void scene_bind_target(const SceneBatch &b) {
             same=scene_resume_retained(retained);
     }
     if(!same) {
+        const auto density=scene_output.logical_h ? double(scene_output.height)/scene_output.logical_h : double(LV.ctx.scale);
+        const auto width=display_chart ? scene_output.width : std::max(1u,std::uint32_t(std::ceil(logical_w*density)));
+        const auto height=display_chart ? scene_output.height : std::max(1u,std::uint32_t(std::ceil(logical_h*density)));
         Gen *color_source=nullptr;
-        const auto matching_color=[&](Gen *g,std::uint32_t bp,std::uint32_t bw,std::uint32_t psm) {
-            const bool format=psm==b.fpsm || ((psm&~1u)==(b.fpsm&~1u) && (psm&15u)<=1u);
-            return g && bp==b.fbp && bw==b.fbw && format && g->logical_w==logical_w &&
-                g->logical_h==logical_h && g->widescreen==wide && g->x_scale==x_scale;
+        const auto matching_color=[&](const Gen *g,SceneColorTarget source) {
+            return scene_color_fork_compatible(g,source,{b.fbp,b.fbw,b.fpsm},
+                logical_w,logical_h,wide,x_scale,width,height);
         };
-        if(SC.valid && matching_color(SC.gen.get(),SC.fbp,SC.fbw,SC.fpsm)) color_source=SC.gen.get();
+        if(SC.valid && matching_color(SC.gen.get(),{SC.fbp,SC.fbw,SC.fpsm})) color_source=SC.gen.get();
         for(const auto *bank:retained_scenes())
-            if(bank->owned() && matching_color(bank->gen.get(),bank->fbp,bank->fbw,bank->fpsm)) color_source=bank->gen.get();
+            if(bank->owned() && matching_color(bank->gen.get(),{bank->fbp,bank->fbw,bank->fpsm})) color_source=bank->gen.get();
         if(SC.valid && SC.gen) scene_retain_work(true,true,false);
         if(SC.gen) LV.retired.push_back(std::move(SC.gen));
         SC.fbp=b.fbp;SC.fbw=b.fbw;SC.fpsm=b.fpsm;SC.zbp=b.zbp;SC.zpsm=b.zpsm;
         SC.logical_w=logical_w;SC.logical_h=logical_h;SC.widescreen=wide;
         SC.x_scale=x_scale;
-        if(display_chart) {SC.width=scene_output.width;SC.height=scene_output.height;}
-        else {
-            const auto density=scene_output.logical_h ? double(scene_output.height)/scene_output.logical_h : double(LV.ctx.scale);
-            SC.width=std::max(1u,std::uint32_t(std::ceil(logical_w*density)));
-            SC.height=std::max(1u,std::uint32_t(std::ceil(logical_h*density)));
-        }
+        SC.width=width;SC.height=height;
         SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h);
         if(!SC.gen || !SC.gen->color_view || !SC.gen->depth_view || !SC.gen->depth_owner ||
            !SC.gen->depth_owner->integer_view || !SC.gen->depth_owner->snapshot_view) {refuse("native target allocation");return;}
