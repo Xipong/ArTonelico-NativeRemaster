@@ -114,6 +114,9 @@ public:
     std::optional<::at1::wgpu_scene::MotionCamera> claimed_camera(const Slot &slot) const noexcept {
         return presenter_.claimed_camera(slot);
     }
+    std::optional<::at1::scene_motion::Sample> claimed_sample(const Slot &slot) const noexcept {
+        return presenter_.claimed_sample(slot);
+    }
     Fence queued_draw(const Slot &slot) const noexcept { return presenter_.queued_draw(slot); }
     bool eligible(const Slot &slot) const noexcept { return presenter_.eligible(slot); }
     bool ready(const Slot &slot) const noexcept { return presenter_.ready(slot); }

@@ -15,6 +15,8 @@ def main():
                         help='also exercise authored source history across real WGPU submissions')
     parser.add_argument('--complete-motion-only', action='store_true',
                         help='exercise only the exact seal, mixed-source midpoint and refusal cases')
+    parser.add_argument('--world-motion-only', action='store_true',
+                        help='check the pre-projection Qmap strip from real kick intake to Vulkan')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
@@ -52,19 +54,30 @@ def main():
     env.pop('AT1_MODEL_MOTION_SHADOW', None)
     if args.authored_suffix:
         env['AT1_MODEL_MOTION_SHADOW'] = '1'
-    cases = ['complete-motion', 'owner-cell-motion', 'actor-cel-motion', 'ordered-field-motion', 'ordinary-actor-cel-motion']
+    cases = ['world-qmap-motion', 'complete-motion', 'owner-cell-motion', 'actor-cel-motion',
+             'ordered-field-motion', 'ordinary-actor-cel-motion']
     if not args.complete_motion_only:
         cases += ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
     if args.authored_suffix:
         cases.append('authored-suffix')
+    if args.world_motion_only:
+        cases = ['world-qmap-motion']
     failures = []
     for case in cases:
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
+        if case == 'world-qmap-motion':
+            settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69808', 'PS2_DECODE_CACHE': '1'}
         run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr:
             failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
         else:
-            if settings:
+            if case == 'world-qmap-motion':
+                assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
+                pairs = [line for line in run.stderr.splitlines()
+                         if line.startswith('[motion-pair] left=69801 right=69802 result=moving ')]
+                assert len(pairs) == 1 and pairs[0].endswith(' preprojection_qmap=1'), run.stderr
+                print(pairs[0], flush=True)
+            elif settings:
                 assert ('left=52601 right=52602 part=000 result=moving indexed=13/13 mode=0/0 '
                         'linear=1/1 quad=1/1 distinct_lease=1') in run.stderr, run.stderr
             print(run.stdout, end='', flush=True)

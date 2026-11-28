@@ -299,10 +299,10 @@ int main(int argc, char **argv) {
         LiveSubmissions busy;
         fake::queue_empty = false;
         const auto start = fake::submissions;
-        for (unsigned i=0; i<LiveSubmissions::limit+3; ++i) {
+        for (unsigned i=0; i<LiveSubmissions::limit()+3; ++i) {
             busy.admit(); busy.submit(reinterpret_cast<WGPUCommandBuffer>(12)); busy.poll();
         }
-        check(busy.size == LiveSubmissions::limit, "in-flight queue was not bounded");
+        check(busy.size == LiveSubmissions::limit(), "in-flight queue was not bounded");
         check(fake::waited == std::vector<WGPUSubmissionIndex>{unsigned(start+1),unsigned(start+2),unsigned(start+3)},
               "queue throttling must wait for the oldest indexed submit only");
         check(busy.completed==fake::waited.back() && busy.completed<busy.last,
@@ -393,7 +393,7 @@ int main(int argc, char **argv) {
             fake::lose_on_view = where=="lose-on-retained-view" || where=="lose-on-view";
             if (where=="lose-on-oldest-fence") {
                 fake::queue_empty=false;
-                for (unsigned i=0;i<LiveSubmissions::limit;++i) { submit(); post::drain(); }
+                for (unsigned i=0;i<LiveSubmissions::limit();++i) { submit(); post::drain(); }
                 fake::lose_on_oldest_fence=true;
             }
             if(where=="surface-error" || where=="retained-surface-error") fake::present_status=WGPUStatus_Error;

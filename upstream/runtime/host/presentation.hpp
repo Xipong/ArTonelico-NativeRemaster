@@ -313,9 +313,9 @@ inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_poi
     return false;
 }
 
-// The geometry midpoint need not occupy the midpoint of two already-passed
-// host deadlines. Only a certified exact pair with an actual A ACK may use
-// one short spare turn. The already-established exact B deadline never moves.
+// Only a certified exact pair with an actual A ACK may use one short spare
+// turn. This plans transport only, not a fixed geometry midpoint. The
+// already-established exact B deadline never moves.
 struct PairMidpoint {
     Clock::time_point due{}, expires{};
     explicit operator bool() const noexcept { return due!=Clock::time_point{}; }

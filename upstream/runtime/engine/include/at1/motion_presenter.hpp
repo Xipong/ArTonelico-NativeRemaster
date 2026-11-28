@@ -6,7 +6,7 @@ namespace at1::wgpu_scene {
 
 // Presentation ownership: immutable source leases, interior deadlines,
 // queue receipts and exclusive intermediate targets. Geometry evaluation
-// stays with the scene renderer; no simulation clock is visible to this owner.
+// stays with the scene renderer. This owner never advances simulation.
 // Pin actual color AND depth allocations, not just the working target's
 // extent. The bank owner must not write/destroy either texture while leased.
 // Construct off the optional presentation path (this creates two views).
@@ -77,10 +77,11 @@ struct MotionFence {
 
 struct MotionSource {
     std::uint64_t token{}; // actual picture token, not the draw interval / VBlank
-    std::int64_t deadline_ns{};
+    std::int64_t deadline_ns{}; // scheduled source presentation, host steady clock
     MotionFence sealed;
     HeldSceneTarget::Lease target;
     std::int64_t produced_ns{}; // indexed source handoff, not fence completion or display
+    scene_motion::SourceTime timeline; // immutable EE source timestamp and epoch
     bool operator==(const MotionSource &) const = default;
 };
 
@@ -118,15 +119,12 @@ public:
     // pair; authored tickets and renderer replays never pair with each other.
     [[nodiscard]] bool publish(const MotionSource &, MotionReplay::Lease);
     bool paired() const noexcept;
-    // Pair-local presentation window. Neither canonical deadline nor GPU
-    // receipt is rewritten; the admitted pose uses the exact geometry midpoint.
+    // Pair-local spare presentation window. Neither canonical deadline nor GPU
+    // receipt is rewritten. Its visual sample follows the same clock mapping.
     [[nodiscard]] bool arm_midpoint(std::int64_t ready_ns,std::int64_t due_ns,std::int64_t expires_ns) noexcept;
     bool can_prepare(const MotionSlot &slot) const noexcept { return window_valid(slot,true); }
 
-    // Presenter's clock proposes windows on the sealed pair's host deadlines.
-    // A plan is not a reservation; the owner still supplies live MotionSlots
-    // and must fall back to the canonical source when an opportunity is lost.
-    [[nodiscard]] scene_motion::DeadlinePlan plan_deadlines(int hz, std::int64_t phase_ns) const noexcept;
+
     // Caller owns a disjoint optional encoder and an exclusive, preallocated
     // output bank. Keep that bank exclusive through the optional submission
     // and any downstream consumer, even if the qualification is retired.
@@ -142,6 +140,7 @@ public:
     // publishes it to input after a successful surface present, never on draw
     // submission, acquire failure, expiry fallback or a source ACK.
     std::optional<MotionCamera> claimed_camera(const MotionSlot &) const noexcept;
+    std::optional<scene_motion::Sample> claimed_sample(const MotionSlot &) const noexcept;
     // The presentation owner rechecks the exact slot once more after acquire.
     bool eligible(const MotionSlot &) const noexcept;
     bool ready(const MotionSlot &) const noexcept;
@@ -159,6 +158,7 @@ private:
         std::int64_t deadline_ns{}, expires_ns{};
         bool expired{};
         std::optional<MotionCamera> camera;
+        scene_motion::Sample sample;
         bool matches(const MotionSlot &slot) const noexcept {
             return bank && slot.deadline_ns==deadline_ns && slot.expires_ns==expires_ns;
         }

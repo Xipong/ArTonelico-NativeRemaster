@@ -22,6 +22,8 @@ def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 using WGPUSubmissionIndex=std::uint64_t;
 using WGPUCommandBuffer=int;
@@ -94,7 +96,7 @@ int main() {
     assert(!scheduled_repeat_due());
     assert(present_scheduled_picture(true,false)==Result::no_work && !polls);
     retry();
-    g_live_submissions.submit(1);
+    for (unsigned i=1; i<LiveSubmissions::limit(); ++i) g_live_submissions.submit(1);
     assert(present_scheduled_picture(true,false)==Result::deferred);
     assert(polls==1 && !blocking_polls && !presents && !drains); // preserve a source credit
     empty=true;
@@ -129,4 +131,7 @@ int main() {
     source.write_text(cpp)
     subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                     '-Werror', '-pthread', source, '-o', target], check=True, timeout=30)
-    subprocess.run([target], check=True, timeout=10)
+    env = os.environ.copy()
+    env.pop('AT1_GPU_SUBMISSION_DEPTH_QA', None)
+    subprocess.run([target], env=env, check=True, timeout=10)
+    subprocess.run([target], env=env | {'AT1_GPU_SUBMISSION_DEPTH_QA': '4'}, check=True, timeout=10)

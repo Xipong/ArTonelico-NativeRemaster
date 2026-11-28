@@ -2702,6 +2702,7 @@ DisplayRegs display_regs() {
 static void stamp_direct_present();
 static bool g_present_movie = false;
 static ::at1::camera::AspectRatio g_next_scene_aspect = ::at1::camera::classic_aspect;
+static std::int64_t g_present_ee_time_ns = -1;
 bool present() { stamp_direct_present(); return present(display_regs()); }
 
 bool present(const DisplayRegs &r) {
@@ -2720,7 +2721,7 @@ bool present(const DisplayRegs &r) {
     const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
                                  static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, width, height,
                                  (r.smode2 & 3u) == 3u, display_overlay(r.pmode, r.smode2, r.dispfb[0], r.display[0], r.display[1]), g_present_movie, true};
-    return gpu::present(src, present_pointer_source(), present_aspect(), g_next_scene_aspect);
+    return gpu::present(src, present_pointer_source(), present_aspect(), g_next_scene_aspect, g_present_ee_time_ns);
 #else
     return false;
 #endif
@@ -2813,7 +2814,17 @@ struct QueuedPicture {
     DisplayRegs regs;
     std::uint32_t timeline;
     ::at1::camera::AspectRatio next_scene_aspect;
+    std::int64_t ee_time_ns;
 };
+// Decompose the conversion so the EE cycle count can never overflow a
+// multiplication by one billion. Unrepresentable time disables motion only.
+std::int64_t source_time_ns(std::uint64_t cycles) noexcept {
+    constexpr std::uint64_t second=1'000'000'000;
+    static_assert(kEeClock<=UINT64_MAX/second);
+    const auto fraction=(cycles%kEeClock)*second/kEeClock;
+    const auto seconds=cycles/kEeClock;
+    return seconds>(INT64_MAX-fraction)/second ? -1 : std::int64_t(seconds*second+fraction);
+}
 // EE only. Guest clocks are serialized; this host generation never is.
 struct SourceAspectTimeline {
     std::uint64_t sealed_frame{};
@@ -2888,6 +2899,7 @@ static void stamp_direct_present() {
     const auto aspect = submit_source_aspect(frame);
     g_present_frame = static_cast<std::uint32_t>(frame);
     g_present_pointer_source = native_pointer_source(g_source_aspect.generation, g_present_frame);
+    g_present_ee_time_ns = -1; // direct capture is not a scheduled motion source
     g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
     g_present_movie = at1_widescreen::session().take_movie_packet();
     g_next_scene_aspect = ::at1::camera::latch_aspect();
@@ -2897,7 +2909,7 @@ void post_present() {
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
     const auto movie = at1_widescreen::session().take_movie_packet();
-    const QueuedPicture picture{display_regs(), g_source_aspect.generation, ::at1::camera::latch_aspect()};
+    const QueuedPicture picture{display_regs(), g_source_aspect.generation, ::at1::camera::latch_aspect(), source_time_ns(ps2::now())};
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame, queue::vu_active());
         queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
@@ -3203,6 +3215,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             g_next_scene_aspect = picture.next_scene_aspect;
             g_present_frame = h.arg0;
             g_present_pointer_source = native_pointer_source(picture.timeline, h.arg0);
+            g_present_ee_time_ns = picture.ee_time_ns;
             const auto aspect = h.arg1 & 3u;
             g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
             g_present_movie = (h.arg1 & 4u) != 0;

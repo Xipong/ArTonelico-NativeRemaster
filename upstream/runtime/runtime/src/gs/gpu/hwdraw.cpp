@@ -24,6 +24,7 @@
 #include "../gs.hpp"
 #include "at1_scene_geometry_cut.hpp"
 #include "at1_scene_epoch.hpp"
+#include "at1_scene_camera.hpp"
 #include "at1_scene_visibility.hpp"
 #ifdef AT1_SCENE_GEOMETRY_DIAG
 #include "../scene_geometry_diag.hpp"
@@ -1197,9 +1198,15 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     bool prepare_pair(const NativeMotionReplay &,WGPUCommandEncoder) const noexcept;
     // Endpoint match metadata never owns the successor tape.
     std::shared_ptr<const unsigned> identity=std::make_shared<const unsigned>(0);
+    struct DrawMatch {
+        const Draw *end{};
+        std::optional<scene_camera::QmapEnvelope> qmap;
+    };
+    using CameraPair=std::array<scene_source::Camera,2>;
     struct MatchedPair {
         std::weak_ptr<const unsigned> right_identity;
-        std::vector<const Draw *> moving_draws;
+        std::vector<DrawMatch> moving_draws;
+        std::optional<CameraPair> camera;
         bool moving{};
     };
     mutable std::optional<MatchedPair> matched_pair;
@@ -1234,7 +1241,7 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     bool has_source_copy{};
     const Draw *corresponding(const Draw &,const char *&,bool &) const noexcept;
     std::size_t replay_frontier(const NativeMotionReplay &,
-                               std::span<const Draw *const> matches={}) const noexcept;
+                               std::span<const DrawMatch> matches={}) const noexcept;
     std::size_t work_units() const noexcept override { return actions.size(); }
     bool moves_to(const MotionReplay &) const noexcept override;
     bool record_to(const MotionReplay &,::at1::scene_motion::Sample,WGPUCommandEncoder,
@@ -5744,6 +5751,15 @@ const NativeMotionReplay::Draw *NativeMotionReplay::corresponding(const Draw &le
     if (found==moving.end()) { refused="absent-part"; return nullptr; }
     const auto &right=std::get<Draw>(actions[found->second]);
     if (left.mark.lifetime!=right.mark.lifetime) { refused="producer-lifetime"; return nullptr; }
+    const bool qmap=left.mark.source.version || right.mark.source.version;
+    if (qmap && (left.mark.source.version!=scene_source::qmap_version ||
+        right.mark.source.version!=scene_source::qmap_version ||
+        left.mark.source.kind!=scene_source::qmap_quad || right.mark.source.kind!=scene_source::qmap_quad ||
+        left.mark.xy_offset!=right.mark.xy_offset || left.run.shapes!=1 || left.vertices.size()!=3 ||
+        !(left.setup[0]&16u) || left.setup[41] || left.cell_quad || right.cell_quad ||
+        left.self_source || right.self_source || !left.texture || left.texture!=right.texture)) {
+        refused="qmap-source-chart"; return nullptr;
+    }
     if (left.texture!=right.texture) {
         // Only a repeated ACTR lifetime can authorize movement through an
         // appearance change. The producer's registration, resource and
@@ -5783,11 +5799,12 @@ const NativeMotionReplay::Draw *NativeMotionReplay::corresponding(const Draw &le
         // (30/35). Native replay writes its own dense planes; none of those
         // offsets or the CLUT slot reach the shader. All effective formats
         // and masks must still match even for a changed actor image.
-        if (j!=1 && j!=5 && j!=22 && j!=30 && j!=35 && !(screen_cells && (j==44 || j==45)) && left.setup[j]!=right.setup[j]) {
+        if (j!=1 && j!=5 && j!=22 && j!=30 && j!=35 && !(qmap && j==48) &&
+            !(screen_cells && (j==44 || j==45)) && left.setup[j]!=right.setup[j]) {
             refused="effective-setup"; return nullptr;
         }
     }
-    bool moved=false;
+    bool moved=qmap && left.setup[48]!=right.setup[48];
     for (std::size_t i=0;i<left.vertices.size();++i) {
         auto a=left.vertices[i],b=right.vertices[i];
         if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) || !std::isfinite(b.y)) {
@@ -5795,6 +5812,7 @@ const NativeMotionReplay::Draw *NativeMotionReplay::corresponding(const Draw &le
         }
         moved |= a.x!=b.x || a.y!=b.y;
         a.x=b.x=0; a.y=b.y=0;
+        if (qmap) { moved |= a.z!=b.z; a.z=b.z=0; }
         a.si&=0xc0000000u; b.si&=0xc0000000u;
         if (std::memcmp(&a,&b,sizeof a)) { refused="changed-vertex-attributes"; return nullptr; }
     }
@@ -5802,18 +5820,19 @@ const NativeMotionReplay::Draw *NativeMotionReplay::corresponding(const Draw &le
     return &right;
 }
 
-bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept {
+bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept try {
     const auto *right=dynamic_cast<const NativeMotionReplay *>(&other);
     unsigned matched=0,changed=0,actor_matched=0,actor_moved=0;
+    unsigned preprojection_qmap=0;
     const char *example="none";
     const char *actor_held="none";
     const bool traced=trace || (right && right->trace);
     const bool actor_audit=traced && ps2::motion_ingress::range().includes(picture);
     const auto result=[&](const char *reason,bool accepted=false) {
         if (traced)
-            std::fprintf(stderr,"[motion-pair] left=%llu right=%llu result=%s left_parts=%zu right_parts=%zu matched=%u changed=%u held_example=%s actor_matched=%u actor_moved=%u actor_held_example=%s\n",
+            std::fprintf(stderr,"[motion-pair] left=%llu right=%llu result=%s left_parts=%zu right_parts=%zu matched=%u changed=%u held_example=%s actor_matched=%u actor_moved=%u actor_held_example=%s preprojection_qmap=%u\n",
                 static_cast<unsigned long long>(picture),static_cast<unsigned long long>(right ? right->picture : 0),reason,
-                moving.size(),right ? right->moving.size() : 0,matched,changed,example,actor_matched,actor_moved,actor_held);
+                moving.size(),right ? right->moving.size() : 0,matched,changed,example,actor_matched,actor_moved,actor_held,preprojection_qmap);
         return accepted;
     };
     if (!right || right->device!=device || continuity!=right->continuity || width!=right->width || height!=right->height ||
@@ -5822,20 +5841,51 @@ bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept {
     if (matched_pair && matched_pair->right_identity.lock()==right->identity &&
         (!matched_pair->moving || matched_pair->moving_draws.size()==actions.size()))
         return matched_pair->moving;
-    MatchedPair qualified{right->identity,{}};
+    MatchedPair qualified{right->identity,{},{}};
+    const auto remember=[&](std::size_t i,const Draw *end,std::optional<scene_camera::QmapEnvelope> qmap={}) {
+        if (qualified.moving_draws.empty()) qualified.moving_draws.resize(actions.size());
+        qualified.moving_draws[i]={end,qmap};
+        ++changed;
+    };
     for (auto [_,i]:moving) {
         bool moved=false;
         const auto &draw=std::get<Draw>(actions[i]);
         const auto match=right->corresponding(draw,example,moved);
+        // A labeled quad moves as a complete two-kick invocation. If a
+        // peer is missing or invalid, neither half becomes screen motion.
+        const auto sibling=PartKey{draw.mark.part,draw.mark.shape^1u};
+        const auto left_side=moving.find(sibling), right_side=right->moving.find(sibling);
+        const auto right_self=right->moving.find({draw.mark.part,draw.mark.shape});
+        const auto source_at=[](const NativeMotionReplay &t, auto it) {
+            return it!=t.moving.end() && std::get<Draw>(t.actions[it->second]).mark.source.version;
+        };
+        if (draw.mark.source.version || source_at(*right,right_self) ||
+            source_at(*this,left_side) || source_at(*right,right_side)) {
+            if (!match || draw.mark.shape!=0 || left_side==moving.end() || right_side==right->moving.end() ||
+                left_side->second!=i+1 || right_side->second!=right_self->second+1) continue;
+            const auto &tail=std::get<Draw>(actions[left_side->second]);
+            bool tail_moved=false;
+            const auto end_tail=right->corresponding(tail,example,tail_moved);
+            if (!end_tail || draw.mark.lifetime!=tail.mark.lifetime || draw.mark.xy_offset!=tail.mark.xy_offset ||
+                match->mark.xy_offset!=end_tail->mark.xy_offset || draw.mark.source!=tail.mark.source ||
+                match->mark.source!=end_tail->mark.source) continue;
+            const auto envelope=scene_camera::qmap_envelope(draw.mark.source,match->mark.source);
+            if (!envelope || (!envelope->flat_depth && (!draw.run.look.sloped_depth || !tail.run.look.sloped_depth))) {
+                example="qmap-unsafe-sweep"; continue;
+            }
+            const CameraPair cameras{draw.mark.source.camera,match->mark.source.camera};
+            if (qualified.camera && *qualified.camera!=cameras) { example="qmap-other-camera"; continue; }
+            matched+=2;
+            if (moved || tail_moved) {
+                qualified.camera=cameras;
+                remember(i,match,envelope); remember(left_side->second,end_tail,envelope);
+                ++preprojection_qmap;
+            }
+            continue;
+        }
         if (match) {
             ++matched;
-            if (moved) {
-                // Stationary and incompatible pairs need no match array.
-                // The actual successor stays alive while its pointers are used.
-                if (changed++==0) try { qualified.moving_draws.resize(actions.size()); }
-                catch (const std::bad_alloc &) { /* fall back to individual exact matches */ }
-                if (!qualified.moving_draws.empty()) qualified.moving_draws[i]=match;
-            }
+            if (moved) remember(i,match);
         }
         if (traced && motion_actor_part(draw.mark.part)) {
             if (match) { ++actor_matched; actor_moved+=moved; }
@@ -5859,7 +5909,7 @@ bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept {
     qualified.moving=changed!=0;
     matched_pair=std::move(qualified);
     return result(changed ? "moving" : matched ? "stationary" : "no-matching-part",changed!=0);
-}
+} catch (const std::bad_alloc &) { return false; }
 
 // One raster contract for ordinary sources and sampled poses. Variants
 // resolve once per run; alpha/PABE/Z finish in authored order per shape.
@@ -5887,13 +5937,13 @@ void record_split_shapes(const Run &run, const Look &look, std::uint32_t at, boo
 }
 
 std::size_t NativeMotionReplay::replay_frontier(const NativeMotionReplay &right,
-        std::span<const Draw *const> matches) const noexcept {
+        std::span<const DrawMatch> matches) const noexcept {
     if (!actor_seed || !actor_frontier || actor_frontier>=actions.size()) return 0;
     // Authority comes from the same concrete matches that would change the
     // serial output, never from the camera hint used to reserve the copy.
     for (const auto &[_,i]:moving) if (i<actor_frontier) {
         if (!matches.empty()) {
-            if (matches[i]) return 0;
+            if (matches[i].end) return 0;
             continue;
         }
         bool moved=false;
@@ -6052,6 +6102,7 @@ struct NativeMotionReplay::PreparedPair {
     // and scalar descriptors are value-owned; there is no A -> B -> A cycle.
     std::weak_ptr<const unsigned> right_identity;
     Buffer endpoints;
+    std::optional<CameraPair> camera;
     std::size_t frontier{}, first_draw{}, endpoint_vertex_offset{};
     using Box=scene_snapshot_batch::Rect;
     struct MovingBounds {
@@ -6094,8 +6145,9 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
     if ((this!=&right && !moves_to(right)) || !prepare_source(encoder)) return false;
     const auto matches=matched_pair && matched_pair->right_identity.lock()==right.identity &&
         matched_pair->moving_draws.size()==actions.size() ?
-        std::span<const Draw *const>(matched_pair->moving_draws) : std::span<const Draw *const>{};
+        std::span<const DrawMatch>(matched_pair->moving_draws) : std::span<const DrawMatch>{};
     auto pair=std::make_shared<PreparedPair>();
+    if (!matches.empty()) pair->camera=matched_pair->camera;
     pair->right_identity=right.identity;
     pair->frontier=replay_frontier(right,matches);
     const auto prefix=std::span(actions).first(pair->frontier);
@@ -6111,28 +6163,66 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
     // One allocation bound both as read-only cell metadata and as a vertex
     // source of exact right-endpoint XY. The slot 1 byte offset begins XY.
     std::vector<std::uint32_t> endpoints;
+    std::vector<std::uint32_t> local_geometry;
     endpoints.reserve(words);
     endpoints.resize(xy);
     endpoints[0]=static_cast<std::uint32_t>(pair->first_draw);
     pair->endpoint_vertex_offset=xy*sizeof(std::uint32_t);
     std::size_t draw_number=0;
+    std::uint32_t qmap_base=0;
+    const auto bits=[](float v) { return std::bit_cast<std::uint32_t>(v); };
     const std::array ratio{double(width)/logical_w,double(height)/logical_h};
     for (auto i=pair->frontier;i<actions.size();++i) if (const auto *draw=std::get_if<Draw>(&actions[i])) {
         // This binding is still the native texture arena on the source.
         if (draw->run.look.scene_rgba8 || draw_number>=draws) return false;
-        const char *reason=nullptr;
-        bool moved=false;
-        const auto *end=matches.empty() ? nullptr : matches[i];
-        if (matches.empty() && draw->mark.part) {
-            const auto *candidate=right.corresponding(*draw,reason,moved);
-            if (moved) end=candidate;
-        }
+        const auto match=matches.empty() ? DrawMatch{} : matches[i];
+        const auto *end=match.end;
         const auto &a=draw->vertices;
         if (a.empty()) return false;
         const auto &b=end ? end->vertices : a;
         const auto *sc=draw->run.scissor;
         const scene_snapshot_batch::Rect clip{sc[0],sc[1],sc[2],sc[3]};
-        if (draw->destination || scene_copy_exact_depth(draw->run.look)) {
+        if (match.qmap) {
+            const auto &q=draw->mark.source;
+            const auto &offset=draw->mark.xy_offset;
+            auto bounds=std::array{clip.x,clip.y,clip.w,clip.h};
+            if (draw->destination || scene_copy_exact_depth(draw->run.look)) {
+                for (unsigned axis=0;axis<2;++axis) {
+                    auto lo=match.qmap->lo[axis]-double(offset[axis])/16., hi=match.qmap->hi[axis]-double(offset[axis])/16.;
+                    if (!axis) {
+                        lo=scene_project_x(float(lo),logical_w,projection);
+                        hi=scene_project_x(float(hi),logical_w,projection);
+                    }
+                    const auto first=std::max(double(bounds[axis]),std::floor(lo*ratio[axis])-2);
+                    const auto last=std::min(double(bounds[axis])+bounds[axis+2],std::ceil(hi*ratio[axis])+2);
+                    if (last<=first) { bounds[axis+2]=0; break; }
+                    bounds[axis]=static_cast<std::uint32_t>(first);
+                    bounds[axis+2]=static_cast<std::uint32_t>(last-first);
+                }
+            }
+            pair->bounds.emplace_back(PreparedPair::Box{bounds[0],bounds[1],bounds[2],bounds[3]});
+            if (draw->mark.shape==0) {
+                // Both authored strip kicks read one immutable quad. Only
+                // the camera uniform changes at visual time.
+                qmap_base=static_cast<std::uint32_t>(words+local_geometry.size());
+                const auto append=[&](const scene_source::Vector &v) {
+                    for (auto f:v) local_geometry.push_back(bits(f));
+                };
+                append(q.anchor);
+                for (const auto &v:q.billboard) append(v);
+                for (const auto &v:q.local) append(v);
+                local_geometry.push_back(bits(projection));
+            }
+            auto descriptor=std::span(endpoints).subspan(cells_begin+draw_number*8,8);
+            descriptor[0]=static_cast<std::uint32_t>((endpoints.size()-xy)/2);
+            descriptor[1]=qmap_base;
+            descriptor[2]=offset[0]|(offset[1]<<16);
+            descriptor[3]=draw->setup[48];
+            for (unsigned j=0;j!=3;++j)
+                descriptor[4+j]=end->run.look.sloped_depth ?
+                    std::uint32_t(double(end->setup[48])+b[j].z) : end->setup[48];
+            descriptor[7]=bits(-1.f-float(draw->mark.shape));
+        } else if (draw->destination || scene_copy_exact_depth(draw->run.look)) {
             PreparedPair::MovingBounds box{{},{},{},clip};
             for (unsigned axis=0;axis<2;++axis) {
                 const auto value=[axis](const Vtx &v) { return axis ? v.y : v.x; };
@@ -6170,7 +6260,6 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
             const auto &from=draw->cell_quad->origin;
             const auto &to=end->cell_quad->origin;
             const auto &span=draw->cell_quad->span;
-            const auto bits=[](float v) { return std::bit_cast<std::uint32_t>(v); };
             const std::array cell{std::uint32_t((endpoints.size()-xy)/2),bits(from[0]),bits(from[1]),
                 bits(to[0]),bits(to[1]),bits(span[0]),bits(span[1]),bits(projection)};
             std::ranges::copy(cell,endpoints.begin()+cells_begin+draw_number*cell.size());
@@ -6188,7 +6277,9 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
         else ready=pipeline_for(draw->run.look,false,false,nullptr,PipelineUse::Draw,true)!=nullptr;
         if (!ready) return false;
     }
-    if (draw_number!=draws || endpoints.size()!=words) return false;
+    if (draw_number!=draws || endpoints.size()!=words ||
+        words+local_geometry.size()>(16ull<<20)/sizeof(std::uint32_t)) return false;
+    endpoints.insert(endpoints.end(),local_geometry.begin(),local_geometry.end());
     pair->endpoints=upload_scene_range(device,encoder,std::as_bytes(std::span(endpoints)),
         WGPUBufferUsage_Vertex|WGPUBufferUsage_Storage);
     if (!pair->endpoints) return false;
@@ -6231,10 +6322,13 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     using Box=scene_snapshot_batch::Rect;
     std::vector<Box> sampled;
     const auto begin=tail_trace::Clock::now();
-    static const bool serial=[] {
+    static const bool serial_qa=[] {
         const auto *v=std::getenv("AT1_MOTION_REPLAY_SERIAL_QA");
         return v && std::string_view(v)=="1";
     }();
+    // The legacy serial control reconstructs screen XY only. It must not
+    // replace the authored camera lane with a different production rule.
+    const bool serial=serial_qa && !(prepared_pair && prepared_pair->right_identity.lock()==right->identity && prepared_pair->camera);
     const auto pair=serial ? nullptr : prepared_pair;
     if (!serial && (!pair || !geometry || pair->right_identity.lock()!=right->identity)) return false;
     const auto frontier=pair ? pair->frontier : 0;
@@ -6246,6 +6340,18 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     unsigned binding_creates=0, field_groups=0, field_members=0, gather_passes=0, snapshot_groups=0, joined=0;
 
     const float alpha=static_cast<float>(sample.alpha());
+    struct MotionView { std::array<float,4> wh; scene_source::Matrix view{}, projection{}; };
+    static_assert(sizeof(MotionView)==144);
+    MotionView uniform{{float(logical_w),float(logical_h),float(height),alpha}};
+    if (pair && pair->camera && alpha>0 && alpha<1) {
+        const auto &[a,b]=*pair->camera;
+        const auto camera=scene_camera::evaluate(a,b,alpha);
+        if (!camera) return false;
+        uniform.view=camera->view;
+        uniform.projection=camera->projection;
+        // This pose covers only admitted Qmap draws. It is not a published
+        // scene camera, and cannot override the source pointer receipt.
+    }
     const auto *cached_match=matched_pair && matched_pair->right_identity.lock()==right->identity &&
         matched_pair->moving_draws.size()==this->actions.size() ? &matched_pair->moving_draws : nullptr;
     if (serial) {
@@ -6254,8 +6360,8 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
         setups.insert(setups.end(),draw->setup.begin(),draw->setup.end());
         reference_starts.push_back(static_cast<std::uint32_t>(vertices.size()));
         const Draw *end=nullptr;
-        if (cached_match) end=(*cached_match)[frontier+action_index];
-        else if (draw->mark.part) {
+        if (cached_match) end=(*cached_match)[frontier+action_index].end;
+        else if (draw->mark.part && !draw->mark.source.version) {
             const char *reason=nullptr;
             bool moved=false;
             const auto candidate=right->corresponding(*draw,reason,moved);
@@ -6321,13 +6427,12 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     const auto alignment=g_gpu.field_storage_alignment;
     auto waves=pair && g_gpu.motion_field_pipeline && field_capture_enabled() && alignment ?
         plan_replay_fields(*this,actions,vertices,starts,sampled,pair->field) : std::vector<ReplayFieldWave>{};
-    const float wh[]{float(logical_w),float(logical_h),float(height),alpha};
     auto &view=buffers.values[2], &metadata=buffers.values[3];
     if (serial && (!upload(buffers.values[0],std::span(vertices),WGPUBufferUsage_Vertex) ||
         !upload(buffers.values[1],std::span(setups),WGPUBufferUsage_Storage))) return false;
     const auto vb=serial ? buffers.values[0] : geometry->vertices.get();
     const auto sb=serial ? buffers.values[1] : geometry->setups.get();
-    if (!upload(view,std::span(wh),WGPUBufferUsage_Uniform)) return false;
+    if (!upload(view,std::span(&uniform,1),WGPUBufferUsage_Uniform)) return false;
     if (!waves.empty()) {
         std::vector<std::uint32_t> words;
         const auto aligned=std::max<std::size_t>(4,alignment);

@@ -19,7 +19,8 @@ RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
 RUNTIME_MOTION_CASES = (
     'slots', 'source-fence', 'draw-fence', 'expired', 'acquire-failure',
-    'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut',
+    'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut', 'epoch-cut',
+    'hz120', 'hz144', 'hz165', 'hz200', 'hz240',
 )
 OLDER_SOURCE_CASES = ('older-acquire-failure', 'older-superseded', 'older-cap', 'older-successor-gate')
 RETAINED_VISIBILITY_ROUTES = ((2, 'vulkan'), (2, 'metal'), (0, 'dx12'), (1, 'dx12'))
@@ -121,6 +122,7 @@ def compile_presentation_fixture(source: str, out: Path, name: str) -> Path:
            '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_present_ack_cpu.cpp'),
            str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
            str(RUNTIME / 'runtime/src/os.cpp'), str(RUNTIME / 'engine/motion_presenter.cpp'),
+           str(RUNTIME / 'engine/scene_motion.cpp'),
            '-o', str(binary)]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     if proc.returncode:
@@ -128,11 +130,14 @@ def compile_presentation_fixture(source: str, out: Path, name: str) -> Path:
     return binary
 
 
-def run_presentation_case(binary: Path, mode: int, *args):
+def run_presentation_case(binary: Path, mode: int, *args, depth=None):
     env = os.environ.copy()
-    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG', 'AT1_FUSE_DX12_SOURCE'):
+    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG', 'AT1_FUSE_DX12_SOURCE',
+                'AT1_GPU_SUBMISSION_DEPTH_QA'):
         env.pop(key, None)
     env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
+    if depth is not None:
+        env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
     return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
 
 
@@ -183,6 +188,21 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('source operations: submits=1 acquired=1 presents=1 acks=1', proc.stdout)
+
+    def test_depth_four_preserves_motion_fences_and_source_acks(self):
+        for mode in (0, 1, 2):
+            for scenario in ('source-fence', 'draw-fence', 'completion-poll', 'reset', 'acquire-failure',
+                             'acquire-resize'):
+                with self.subTest(submit_thread=mode, scenario=scenario):
+                    proc = run_presentation_case(self.binary, mode, 'runtime-motion', scenario, depth=4)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f'native runtime motion {scenario}: PASS', proc.stdout)
+            proc = run_presentation_case(self.binary, mode, 'slow-motion', depth=4)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn('spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS', proc.stdout)
+            proc = run_presentation_case(self.binary, mode, 'lose-on-oldest-fence', depth=4)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn('terminal source ACK 99 0', proc.stderr)
 
     def test_visible_unfused_sources_keep_idle_grace_and_retry_ownership(self):
         for mode, backend in RETAINED_VISIBILITY_ROUTES:

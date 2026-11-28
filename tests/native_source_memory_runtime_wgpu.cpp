@@ -916,6 +916,67 @@ void latched_palette_reuse() {
         equal(mirror.word(address32(target/256,1,x,0))&0xffffffu,expected[x]&0xffffffu,"latched indexed texel");
 }
 
+void wrapped_palette_epochs() {
+    constexpr U epochs=5, indices=320u*32u, other=326u*32u, partial_bp=327u*32u;
+    const auto cbp=[](U e) { return (330u+e)*32u; };
+    const auto color=[](U e) { return 0x80418230u+e*0x307u; };
+    const auto partial_color=[](U entry) { return 0x80231ce0u+entry; };
+    auto packed=state_words(sentinel);
+    const auto put=[&](U bp,U x,U y,U value) {packed[address32(bp,1,x,y)/4]=value;};
+    put(indices,0,0,0);
+    for (U y=0;y<16;++y) for (U x=0;x<16;++x) {
+        put(other,x,y,0x80e1a249u);
+        for (U e=0;e<epochs;++e) put(cbp(e),x,y,color(e));
+    }
+    for (U x=0;x<16;++x) put(partial_bp,x,0,partial_color(x));
+    const auto seed=palette(0x9fbc7031u);
+    // Start immediately before wrap, then run more than a whole ring of real
+    // allocations with no readback between logical submissions.
+    const U start=kClutSlots-2;
+    g_clut_slot=g_clut_cursor=start;
+    write_state(packed,1,seed);
+    const auto full=[](U bp) {
+        load_clut((std::uint64_t(PSMT8H)<<20)|(std::uint64_t(bp)<<37),0);
+    };
+    const auto partial=[](U csa) {
+        load_clut((std::uint64_t(PSMT4HL)<<20)|(std::uint64_t(partial_bp)<<37)|
+                  (1ull<<55)|(std::uint64_t(csa)<<56),1);
+    };
+    const auto indexed_draw=[](U x) {
+        sprite(0x80808080u,PSMCT32,0,false,0,0,x,indices/32,PSMT8H);
+        emit_all();
+    };
+    for (U e=0;e<epochs;++e) {
+        if (e) {
+            const auto serial=g_serial;
+            partial(29); // 513th load: cut, then seed from previous selected slot
+            need(g_serial!=serial && g_clut_loads==1,"partial load did not cut the full logical epoch");
+            indexed_draw(2*e-1);
+        }
+        full(cbp(e));
+        const auto selected=g_clut_slot;
+        full(other);
+        emit_pre();
+        full(cbp(e));
+        need(g_clut_slot==selected && g_clut_cursor!=selected,"historical full latch was not rebound");
+        for (U i=g_clut_loads;i<kClutSubmitLoads;++i) partial(30+(i&1));
+        need(g_clut_loads==kClutSubmitLoads,"unexpected physical palette count");
+        indexed_draw(2*e);
+    }
+    std::vector<U> vram, actual;
+    U scale{};
+    read_state(vram,scale,actual);
+    need(scale==1 && g_clut_slot==(start+epochs*kClutSubmitLoads)%kClutSlots,"palette cursor did not wrap");
+    for (U i=0;i<kClutEntries;++i) {
+        const U expected=i<256 ? color(epochs-1) : i>=464 ? partial_color(i&15) : seed[i];
+        equal(actual[i],expected,"wrapped palette entry");
+    }
+    for (U x=0;x<2*epochs-1;++x)
+        equal(vram[address32(target/256,1,x,0)/4]&0xffffffu,color(x/2)&0xffffffu,"old indexed import pixel");
+    std::printf("wrapped palette depth=%u mode=%d epochs=%u loads=%u checked_entries=%u\n",
+                LiveSubmissions::limit(),post::mode(),epochs,epochs*kClutSubmitLoads,kClutEntries);
+}
+
 void paired_scene_epochs(bool include_upload) {
     constexpr U groups=12, marks_per_group=5, draws_per_mark=10, indices=320u*32u;
     auto packed=state_words(sentinel);
@@ -1357,6 +1418,7 @@ int main(int argc, char **argv) {
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "scoped-texture-reuse") scoped_texture_reuse();
         else if (name == "latched-palette-reuse") latched_palette_reuse();
+        else if (name == "wrapped-palette-epochs") wrapped_palette_epochs();
         else if (name == "paired-scene-epochs") paired_scene_epochs(false);
         else if (name == "paired-scene-epochs-upload") paired_scene_epochs(true);
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();

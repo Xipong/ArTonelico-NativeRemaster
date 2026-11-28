@@ -28,6 +28,7 @@ struct Camera {
     // in view and projection; they are the endpoint equivalence oracle.
     Vector eye{};
     Vector bias_zoom{};        // camera-space X/Y bias, source zoom, reserved zero
+    bool operator==(const Camera &) const = default;
 };
 
 // Internal receipt from a completely pinned source scope, before any cull.
@@ -54,6 +55,7 @@ struct Qmap {
     Vector anchor{};           // original placement slot +16, in world units
     Basis billboard{};         // context +336 first three camera-local columns
     Camera camera{};
+    bool operator==(const Qmap &) const = default;
 };
 inline constexpr std::uint32_t qmap_version=1;
 inline constexpr std::uint32_t qmap_quad=1, actor_strip=2, qmap_rectangle=3;

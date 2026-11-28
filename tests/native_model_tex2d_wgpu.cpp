@@ -206,8 +206,8 @@ void render_motion(WGPUDevice device,WGPUQueue queue,const Sample &left,const Sa
     assert(clear.encode(prefill,{color.view,depth.view,WGPULoadOp_Clear,{1,0,1,1}},nullptr,0,{}));
     (void)submit(prefill);
     // Picture tokens and window deadlines are not the pose stamps/timestamps.
-    const gpu::MotionSource older{751,100'000'000,seal_picture(a_group,a_target),a_target};
-    const gpu::MotionSource newer{752,116'000'000,seal_picture(b_group,b_target),b_target};
+    const gpu::MotionSource older{751,100'000'000,seal_picture(a_group,a_target),a_target,0,{0,a.time_ns}};
+    const gpu::MotionSource newer{752,116'000'000,seal_picture(b_group,b_target),b_target,0,{0,b.time_ns}};
     const std::array parts{gpu::AuthoredPart{11,1},gpu::AuthoredPart{12,1},
                            gpu::AuthoredPart{a.draw.motion_part,a.draw.motion_lifetime},gpu::AuthoredPart{13,1}};
     const std::span<const gpu::AuthoredPart> all_parts=parts;
@@ -238,7 +238,7 @@ void render_motion(WGPUDevice device,WGPUQueue queue,const Sample &left,const Sa
     auto cut=b; cut.witness.camera[0]^=1; denied_pair(cut,newer);
     cut=b; ++cut.witness.timeline; denied_pair(cut,newer);
     cut=b; ++cut.stamp.scene; denied_pair(cut,newer);
-    cut=b; cut.time_ns=52'000'000; denied_pair(cut,newer);
+    cut=b; cut.time_ns=52'000'000; auto late_pose=newer; late_pose.timeline.time_ns=cut.time_ns; denied_pair(cut,late_pose);
     auto late_source=newer; late_source.deadline_ns+=60'000'000; denied_pair(b,late_source);
     auto alias_source=newer; alias_source.target=source_alias; denied_pair(b,alias_source);
     prime();

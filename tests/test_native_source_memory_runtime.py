@@ -85,6 +85,22 @@ def native_runtime(tmp_path_factory):
 
 
 @pytest.mark.parametrize('mode', (1, 2))
+def test_wrapped_palette_epochs(native_runtime, tmp_path, mode):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE='1', PS2_TILE_THREAD='0',
+               PS2_GPU_SUBMIT_THREAD=str(mode), XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    case = 'wrapped-palette-epochs'
+    for depth in (2, 3, 4):
+        selected = env if depth == 2 else env | {'AT1_GPU_SUBMISSION_DEPTH_QA': str(depth)}
+        result = subprocess.run([native_runtime, case], env=selected, capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
+        assert f'wrapped palette depth={depth} mode={mode} epochs=5 loads=2560 checked_entries=512' in log, log
+
+
+@pytest.mark.parametrize('mode', (1, 2))
 def test_paired_scene_epochs(native_runtime, tmp_path, mode):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
