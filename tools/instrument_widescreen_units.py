@@ -216,6 +216,7 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'native/at1_authored_hud.hpp', 'native/at1_encounter_hud.hpp', 'native/at1_encounter_hud_assets.hpp',
                    'native/at1_encounter_hud_qa.hpp',
                    'upstream/runtime/runtime/include/at1_q38_source.hpp',
+                   'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
                    'upstream/runtime/runtime/include/at1_backdrop.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
@@ -413,12 +414,19 @@ def q38_transform(files):
                 raise ValueError('Q38 AOT boundary drift: ' + label)
             at = source.index(label) + len(label)
             if step == 'W':
-                end = source.index('\nL_', at)
-                body = source[at:end]
-                divide = '    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n'
-                if body.count(divide) != 1:
-                    raise ValueError('Q38 original W divide drift')
-                at += body.index(divide)
+                # Exact whole-unit pin above also authenticates the two
+                # corner homogeneous loop and its source/continuation.
+                finish = 'L_0015BE58:\n'
+                if source.count(finish) != 1 or source.count('case 184u: goto L_0015BDC8;') != 1:
+                    raise ValueError('Qmap sprite projection continuation drift')
+                end = source.index(finish, at)
+                observer = q38_step_call(step).strip()
+                replacement = ('    if (!ps2::at1_qmap_atlas::project_corners<0x15BDC8u>(c, '
+                               '[](const ps2::Cpu &c) { ' + observer + ' })) return;\n')
+                source = source[:at] + replacement + source[end:]
+                hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'native Qmap sprite projection and read-only W observer',
+                                      'end': '0015BE58', 'legacy_body_executable': False}
+                continue
             emit = q38_step_call(step)
             source = source[:at] + emit + source[at:]
             hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'read-only Q38 source ' + step,
@@ -428,7 +436,10 @@ def q38_transform(files):
             for lo,hi,method in SCENE_LIST_SPANS[owner]:
                 hooks[f'{lo:08X}']={'unit':owner,'kind':'native scene collection '+method,
                                    'end':f'{hi:08X}','legacy_body_executable':False}
-        transformed[owner] = (INCLUDE + source).encode()
+        prefix = INCLUDE
+        if owner == 'unit_0016.cpp':
+            prefix += '#include "at1_qmap_atlas.hpp"\n'
+        transformed[owner] = (prefix + source).encode()
     return transformed, hooks
 
 

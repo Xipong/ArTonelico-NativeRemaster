@@ -125,11 +125,12 @@ inline void discard_pending() noexcept {
     atlas_dma::scratch_cells::discard();
 }
 
-// Native owner of the authenticated quad's homogeneous pre-projection at
-// 15C4DC. The same stack spans hold its live local corners and projected
+// Native owner of the authenticated Qmap homogeneous projection, shared
+// by the two-corner sprite and four-corner quad. The same stack spans hold local corners and projected
 // result, and the existing source writer owns clip, material and packet
 // order afterward. This must also be entered on an original EE yield resume.
-inline bool project_quad_corners(Cpu &c) {
+template<unsigned Resume, class Observe>
+inline bool project_corners(Cpu &c, Observe observe) {
     constexpr auto failure=0u-1u;
     for (;;) {
         set32(c.r[14],c.r[11].w[0]+c.r[15].w[0]);
@@ -139,6 +140,7 @@ inline bool project_quad_corners(Cpu &c) {
         vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
         vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);
         vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
+        observe(c); // stock Q38 observes homogeneous W immediately before divide
         vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
         vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
         vu::ftoi4(c.vu0,15,6,5,4);
@@ -175,10 +177,14 @@ inline bool project_quad_corners(Cpu &c) {
             return true;
         }
         if(c.budget<0 && preempt(c)) {
-            c.pc=0x15c4dcu|kUnwind;
+            c.pc=Resume|kUnwind;
             return false;
         }
     }
+}
+
+inline bool project_quad_corners(Cpu &c) {
+    return project_corners<0x15c4dc>(c,[](const Cpu &) noexcept {});
 }
 
 namespace field_visibility {
