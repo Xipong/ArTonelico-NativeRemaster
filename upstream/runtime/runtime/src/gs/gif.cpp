@@ -462,33 +462,31 @@ void render_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r
 struct AtlasSink : GsSink {
     const std::uint8_t *base;
     std::span<const atlas_dma::Claim> remaining;
-    const atlas_dma::Claim *quad=nullptr;
 
-    void scene_tag(const std::uint8_t *at,std::uint32_t qwc) {
-        quad=nullptr;
+    unsigned native_packet(const std::uint8_t *at,std::uint32_t qwc,const Reg128 &tag) {
         const auto offset=static_cast<std::size_t>(at-base);
         while(!remaining.empty() && remaining.front().offset<offset)remaining=remaining.subspan(1);
-        if(remaining.empty() || remaining.front().offset!=offset)return;
-        if(qwc>=atlas_dma::quad_words)quad=&remaining.front();
+        if(remaining.empty() || remaining.front().offset!=offset)
+            return GsSink::native_packet(at,qwc,tag);
+        const auto *owned=&remaining.front();
         remaining=remaining.subspan(1);
-    }
-    void packed_run(const std::uint8_t *data,std::uint32_t count,std::uint64_t regs,std::uint32_t nreg,std::uint32_t reg) {
-        const auto *owned=quad;quad=nullptr;
-        if(!owned || count!=10 || nreg!=10 || reg!=0 || data!=base+owned->offset+16) {
-            GsSink::packed_run(data,count,regs,nreg,reg);return;
-        }
-        const auto ctx=atlas_dma::context(data-16);
-        if (regs!=atlas_dma::quad_regs(ctx)) {
-            GsSink::packed_run(data,count,regs,nreg,reg);return;
-        }
+        const auto ctx=unsigned((tag.d[0]>>56)&1u);
+        if(qwc<atlas_dma::quad_words || tag.d[0]!=atlas_dma::quad_tag(ctx) || tag.d[1]!=atlas_dma::quad_regs(ctx))
+            return GsSink::native_packet(at,qwc,tag);
+        // This is the actual tag boundary, not merely an offset in DMA
+        // memory. walk already applied PRE and reset Q and the HUD tracker.
+        // The sealed payload now belongs to the ordered quad command.
+        constexpr auto family=motion_ingress::Family::qmap_quad;
+        motion_ingress::gs.hit(family,motion_ingress::Step::stock);
+        const auto *data=at+16;
         auto proof=owned->proof;
         if(proof.motion.part) {
-            constexpr auto family=motion_ingress::Family::qmap_quad;
             motion_ingress::gs.hit(family,motion_ingress::Step::marked);
             if(atlas_dma::current(proof.motion.lifetime>>32))motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
             else proof.motion={};
         }
         gs::write_atlas_quad(data,ctx,proof);
+        return atlas_dma::quad_words;
     }
 };
 
@@ -805,14 +803,18 @@ void transfer_atlas(const atlas_dma::Message &m) {
         render_atlas(m);
         return;
     }
-    // Serialize before advancing either scanner: an allocation refusal must
-    // fall back through the original transfer owner without scanning twice.
-    atlas_dma::WireBuffer storage;
-    const auto wire=atlas_dma::encode(m,storage);
-    if(wire.empty()){transfer(3,data,m.qwc);return;}
+    // Build only the bounded claims; the ring copies the original GIF
+    // prefix straight from the DMA snapshot. As with other PATH3 trailers,
+    // publish after producer-side accounting (including A+D signals).
+    const atlas_dma::WireHeader header{m.epoch,m.count,0};
+    std::array<std::uint8_t,sizeof(header)+atlas_dma::capacity*sizeof(atlas_dma::Claim)> suffix;
+    const auto claim_bytes=m.count*sizeof(atlas_dma::Claim);
+    std::memcpy(suffix.data(),&header,sizeof(header));
+    std::memcpy(suffix.data()+sizeof(header),m.claims.data(),claim_bytes);
     if(hold)atlas_account_held(data,m.qwc);
     if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],data,m.qwc);
-    gs::queue::post(gs::queue::kGifAtlas,3,m.qwc,wire.data(),static_cast<std::uint32_t>(wire.size()));
+    gs::queue::outbox().post_with_trailer(gs::queue::kGifAtlas,3,m.qwc,data,m.qwc*16,
+                                             suffix.data(),sizeof(header)+claim_bytes);
 }
 void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);

@@ -217,6 +217,30 @@ inline void compose_basis_column(Cpu &c) {
     vu::maddbc4<1>(v,15,9,7,v.vf[8].w[3]);
 }
 
+// Ordinary field draw 0x199650. +960 is the world projection used
+// by picking; the first draw basis is +960 composed with +16. +208 is
+// reusable scratch later overwritten by per-object Qmap composition.
+inline void prepare_field_world_camera(Cpu &c) {
+    auto &r=c.r;
+    auto &v=c.vu0;
+    set32(r[14],ld32(r[16].w[0]+1344u)); // field camera slot
+    const auto camera=r[14].w[0];
+    const auto compose=[&](unsigned out,unsigned left,unsigned right) {
+        set32(r[12],camera+out);set32(r[13],camera+left);set32(r[15],camera+right);
+        for(unsigned i=0;i<4;++i) ld128((r[13].w[0]+16*i)&~15u,v.vf[4+i]);
+        for(unsigned i=0;i<4;++i) {
+            ld128((r[15].w[0]+16*i)&~15u,v.vf[8]);
+            compose_basis_column(c);
+            st128((r[12].w[0]+16*i)&~15u,v.vf[9]);
+        }
+    };
+    compose(960,144,80);
+    compose(208,960,16);
+    set32(r[15],camera+208);
+    ld128(r[15].w[0]&~15u,v.vf[20]);
+    c.budget-=65;
+}
+
 inline void publish_field_basis(Cpu &c,unsigned caller) {
     set32(c.r[15],1);
     st32(c.r[18].w[0]+1156u,c.r[15].w[0]);

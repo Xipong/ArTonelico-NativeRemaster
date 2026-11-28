@@ -95,7 +95,7 @@ int main(int argc,char **argv){try{
  auto expected=[&](const gs::gpu::Triangle &t,unsigned i){check(t[0][0]==xs[i?1:0] && t[0][1]==ys[i?1:0]);
     check(t[2][0]==xs[i?3:2] && t[2][1]==ys[i?3:2]);
     check(t[2][3]==(i?2192u:1536u)&&t[2][4]==1024u);};
- for(unsigned mode=0;mode<3;++mode)for(unsigned variant=0;variant<8;++variant){
+ for(unsigned mode=0;mode<3;++mode)for(unsigned variant=0;variant<9;++variant){
     fresh(mode);atlas_dma::reset_epoch(); gs::g_state.prmodecont=1;gs::gpu::triangles.clear();admitted.clear();
     ps2::dma_fixture::g_ch[2].chcr=1; // the chain-DMA refusal must not leak into the next case
     auto c=seed();
@@ -110,15 +110,37 @@ int main(int argc,char **argv){try{
     if(variant==2)atlas_dma::reset_epoch();
     if(variant==3)ps2::dma_fixture::g_ch[2].chcr=5; // chain DMA is not an authenticated normal submission
     if(variant==6){std::memcpy(g_ram+bank+176,g_ram+bank,176);} // identical unowned tag
+    if(variant==8 && mode)gs::queue::drop_atlas_trailer=true;
     ps2::dma_fixture::deliver(2,bank,variant==6?22:11);
+    check(!gs::queue::drop_atlas_trailer);
     if(variant==7)atlas_dma::reset_epoch(); // invalidate in-flight owner, not its bytes
     if(mode)std::memset(g_ram+bank,0xff,176); // queued packet owns original bytes
     flush();
-    const unsigned accepted=(variant==0||variant==6||(variant==7&&!mode))?2:0;
+    const unsigned accepted=(variant==0||variant==6||((variant==7||variant==8)&&!mode))?2:0;
     check(admitted.size()==accepted);
     check(gs::gpu::triangles.size()==(variant==6?4u:2u));
     if(variant!=5){expected(gs::gpu::triangles[0],0);expected(gs::gpu::triangles[1],1);}
     for(const auto &a:admitted)check(a.left==96&&a.right==136&&a.top==0&&a.bottom==63);
+ }
+ // A valid receipt in raw bytes is not permission to bypass the ordered
+ // parser: place one inside an eleven-word NOP payload and another at the
+ // next real tag. An unclaimed trailing quad must still execute.
+ {
+    fresh(0);atlas_dma::reset_epoch();admitted.clear();gs::gpu::triangles.clear();
+    gs::g_state.prmodecont=1;
+    atlas_dma::Message m{};
+    m.epoch=atlas_dma::epoch.load();m.qwc=34;m.count=2;
+    constexpr std::uint64_t nop_tag[]={0x100000000000800bull,0xfull};
+    std::memcpy(m.stream.data(),nop_tag,16);
+    for(unsigned i=0;i<3;++i)
+        std::memcpy(m.stream.data()+16+i*176,bytes.data(),bytes.size());
+    m.claims[0]={16,{{96,0,136,63},1,{}}};
+    m.claims[1]={192,m.claims[0].proof};
+    check(atlas_dma::valid(m));
+    gif::render_atlas(m);
+    check(admitted.size()==2 && gs::gpu::triangles.size()==4);
+    for(unsigned i=0;i<4;++i)expected(gs::gpu::triangles[i],i%2);
+    check(gif::native_ui_render_ready()); // trailer reached its final boundary
  }
  // The ordinary writer's cell receipt must survive both scratch banks
  // and all queue modes without a parallel metadata-only writer.

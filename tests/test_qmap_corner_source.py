@@ -94,6 +94,12 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert prefix.endswith('    c.budget -= 16;\n') and suffix.count(delay) == 1
     (tmp_path / 'retail_asset_sprite.inc').write_text(prefix)
     (tmp_path / 'retail_asset_sprite_finish.inc').write_text(suffix.replace(delay, 'if (t) return;'))
+    field = (Path(units) / 'unit_0026.cpp').read_text()
+    start, end = 'L_00199650:\n', 'L_00199754:\n'
+    assert field.count(start) == field.count(end) == 1
+    camera = field.split(start, 1)[1].split(end, 1)[0]
+    assert camera.endswith('    c.budget -= 65;\n')
+    (tmp_path / 'retail_field_world_camera.inc').write_text(camera)
     compiler = shlex.split(os.environ.get('CXX') or 'clang++')
     include = ROOT / 'upstream/runtime/runtime/include'
     exe = tmp_path / 'qmap-corner-source'
@@ -104,6 +110,7 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     result = subprocess.run([exe], text=True, capture_output=True, timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
     assert '8192 exact' in result.stdout
+    assert '4096 exact camera' in result.stdout
     assert '16384 exact' in result.stdout
     assert 'sprite emitter: 4096 exact packet' in result.stdout
     assert 'quad emitter: 4096 exact packet' in result.stdout

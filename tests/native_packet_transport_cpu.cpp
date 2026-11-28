@@ -70,6 +70,7 @@ enum class Role {Emulation,Vu,Render};
 struct Ring {static constexpr std::uint32_t kSpilled=0x80000000u;};
 struct Item {Type type;unsigned arg0,arg1;std::vector<std::uint8_t> bytes;};
 std::deque<Item> vu_messages,render_messages;bool on=false,vu_on=false;Role who=Role::Emulation;
+bool drop_atlas_trailer=false;
 bool active(){return on;}bool vu_active(){return vu_on;}Role &role(){return who;}
 void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  const auto*p=static_cast<const std::uint8_t*>(data);Item item{type,a,b,{}};
@@ -82,6 +83,7 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  void post_with_trailer(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
   const auto *suffix=static_cast<const std::uint8_t*>(trailer);
   post(type,a,b,data,bytes);
+  if(type==kGifAtlas && std::exchange(drop_atlas_trailer,false))return;
   auto &item=(who==Role::Emulation&&vu_on?vu_messages:render_messages).back();
   item.bytes.insert(item.bytes.end(),suffix,suffix+n);
  }

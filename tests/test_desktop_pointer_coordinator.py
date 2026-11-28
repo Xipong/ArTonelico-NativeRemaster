@@ -51,7 +51,7 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
     assert receipt['desktop_modal'] is True
     assert set(receipt['adapter_sources'])==set(pointer.DESKTOP_SOURCES)
     field = {pc: unit for unit, (_, sites) in pointer.FIELD_UNITS.items() for pc in sites}
-    assert set(receipt['hooks']) == {f'{pc:08X}' for pc in {*pointer.LABELS, *pointer.MENU_LABELS, *field, 0x11E870}}
+    assert set(receipt['hooks']) == {f'{pc:08X}' for pc in {*pointer.LABELS, *pointer.MENU_LABELS, *field, 0x199650, 0x11E870}}
     for path in first.iterdir():
         if path.name in dialogue.UNIT_SHA256:
             actual=(last/path.name).read_text().replace(pointer.DESKTOP_INCLUDE,dialogue.INCLUDE,1).replace(pointer.DESKTOP_SESSION,dialogue.NAMESPACE)
@@ -70,6 +70,10 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,des
                 hook=f'    {pointer.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {pointer.MUTABLE_RAM});\n'
                 assert text.count(hook)==1
                 text=text.replace(hook,'',1)
+            if path.name == pointer.FIELD_CAMERA_UNIT:
+                original=path.read_text().split(pointer.FIELD_CAMERA_BEGIN,1)[1].split(pointer.FIELD_CAMERA_END,1)[0]
+                assert text.count(pointer.FIELD_CAMERA_CALL)==1
+                text=text.removeprefix(pointer.FIELD_CAMERA_INCLUDE).replace(pointer.FIELD_CAMERA_CALL,original,1)
             assert text.encode()==path.read_bytes()
         else:
             assert (last/path.name).read_bytes()==path.read_bytes()

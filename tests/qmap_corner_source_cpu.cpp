@@ -286,8 +286,46 @@ template<unsigned Kind> static bool exercise_asset_quad(std::mt19937 &rng) {
     return true;
 }
 
+static void retail_field_world_camera(Cpu &c) {
+#include "retail_field_world_camera.inc"
+}
+
+static bool exercise_field_world_camera(std::mt19937 &rng) {
+    constexpr unsigned base=0x150000, slot=0x160000, window=1056;
+    std::array<std::uint8_t,window> input{},expected{};
+    for(unsigned i=0;i<4096;++i) {
+        const auto at=(i%4==3 ? kScratchpadBase+2048 : base);
+        const auto camera=at+(i%4==2);
+        auto *mem=fast<std::uint8_t>(at);
+        for(auto &b:input) b=std::uint8_t(rng());
+        Cpu seed{};
+        for(auto &r:seed.r) for(auto &w:r.w) w=rng();
+        for(auto &v:seed.vu0.vf) for(auto &w:v.w) w=rng();
+        seed.budget=int(rng()%800)-400;
+        set32(seed.r[16],slot);
+        store(PS2_RAM+slot+1344,camera);
+        g_watch_on=i%4==1 || i%4==3;
+        g_watch_base=at;g_watch_end=at+window;
+        auto a=seed,b=seed;
+        std::memcpy(mem,input.data(),window);watched_stores.clear();
+        retail_field_world_camera(a);
+        const auto stores=watched_stores;
+        std::memcpy(expected.data(),mem,window);
+        std::memcpy(mem,input.data(),window);watched_stores.clear();
+        at1_qmap_atlas::prepare_field_world_camera(b);
+        if(std::memcmp(&a,&b,sizeof a) || std::memcmp(expected.data(),mem,window) ||
+           stores!=watched_stores) {
+            std::fprintf(stderr,"World camera producer: case %u differs\n",i);
+            return false;
+        }
+    }
+    return true;
+}
+
 int main() {
     std::mt19937 rng(0x3375d003u);
+    if(!exercise_field_world_camera(rng)) return 1;
+    std::puts("Field projection: 4096 exact camera and draw basis, CPU and watched store traces");
     if(!exercise<2>(rng) || !exercise<4>(rng)) return 1;
     std::puts("Qmap local corner intake: 8192 exact CPU, guest frame and watched store traces");
     for(unsigned r=0;r<4;++r) if(!exercise_basis(rng,r)) return 1;

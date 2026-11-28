@@ -81,7 +81,7 @@ def test_field_retail_binding():
     sp.loader.exec_module(i)
     files={name:(raw/name).read_bytes() for name in i.FIELD_UNITS}
     changed,hooks=i.instrument_field(files,elf.read_bytes())
-    assert len(changed)==2 and len(hooks)==5
+    assert len(changed)==2 and len(hooks)==6
     for name,(_,sites) in i.FIELD_UNITS.items():
         inverse=changed[name].decode().removeprefix(i.DESKTOP_INCLUDE)
         for pc in sites:
@@ -89,6 +89,10 @@ def test_field_retail_binding():
             call=f'    {i.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {i.MUTABLE_RAM});\n'
             assert inverse.count(call)==1
             inverse=inverse.replace(call,'',1)
+        if name == i.FIELD_CAMERA_UNIT:
+            original=files[name].decode().split(i.FIELD_CAMERA_BEGIN,1)[1].split(i.FIELD_CAMERA_END,1)[0]
+            assert inverse.count(i.FIELD_CAMERA_CALL)==1
+            inverse=inverse.removeprefix(i.FIELD_CAMERA_INCLUDE).replace(i.FIELD_CAMERA_CALL,original,1)
         assert inverse.encode()==files[name]
     bad=dict(files)
     bad['unit_0030.cpp']+=b'\n'
