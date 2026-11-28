@@ -7131,6 +7131,24 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             }
             unsigned prepared=0;
             std::optional<SceneBindingKey> previous;
+            // Every prepared item already owns or borrows a pin to its WGPU
+            // group through this pass. Use those exact descriptors again when
+            // the list cycles through more than the inter-pass LRU can hold.
+            // The fixed index never extends the group's lifetime.
+            static_assert(max_group_ops<UINT8_MAX && std::has_single_bit(max_group_ops));
+            std::array<SceneBindingKey,max_group_ops> batch_keys;
+            std::array<std::uint8_t,2*max_group_ops> batch_slots{};
+            const auto batch_slot=[&](const SceneBindingKey &key) -> std::uint8_t * {
+                if (run_count<=1 || run_count>batch_keys.size()) return nullptr;
+                const auto addr=[](auto p) {return reinterpret_cast<std::uintptr_t>(p)>>4;};
+                auto h=addr(key.pixels)^std::rotl(addr(key.source),11)^std::rotl(addr(key.destination),21);
+                h^=h>>7; h^=h>>15;
+                for (;;) {
+                    auto &slot=batch_slots[h&(batch_slots.size()-1)];
+                    if (!slot || batch_keys[slot-1]==key) return &slot;
+                    ++h;
+                }
+            };
             for (unsigned oi=0;oi<op_count;++oi) {
                 const auto &draw=*ordered[oi];
                 for (unsigned n=0;n<draw.run_count;++n) {
@@ -7166,10 +7184,14 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         texture ? texture->pixels : LV.dummy_buf,texture ? texture->levels : LV.dummy_buf,
                         source ? source : LV.dummy_view,destination_read ? g.shadow_view : LV.dummy_view,
                         g.depth_owner->snapshot_view};
+                    auto *slot=previous && *previous==key ? nullptr : batch_slot(key);
                     if (previous && *previous==key && items[prepared-2].group) {
                         // The preceding item chain pins this group until the
                         // whole pass has been recorded, even for large images.
                         binding.group=items[prepared-2].group;
+                        hit=true;
+                    } else if (slot && *slot) {
+                        binding.group=items[*slot-1].group;
                         hit=true;
                     } else if (texture && texture->bytes>(1ull<<20)) {
                         binding.group=create();
@@ -7182,6 +7204,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                             wgpuBindGroupAddRef(binding.group);
                             binding.retained=true;
                         }
+                    }
+                    if (slot && !*slot && binding.group) {
+                        batch_keys[prepared-1]=key;
+                        *slot=static_cast<std::uint8_t>(prepared);
                     }
                     previous=key;
                     if (trace_copies) { binding_hits+=hit; binding_creates+=!hit; }

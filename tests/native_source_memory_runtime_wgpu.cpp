@@ -35,6 +35,24 @@ extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder
     __real_wgpuCommandEncoderCopyTextureToTexture(enc,src,dst,size);
 }
 
+namespace {
+bool capture_material_planes{};
+std::array<WGPUTexture,3> material_planes{};
+}
+extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *);
+extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
+    const auto tex=__real_wgpuDeviceCreateTexture(d,desc);
+    if (capture_material_planes && (desc->usage & WGPUTextureUsage_RenderAttachment) &&
+        (desc->usage & WGPUTextureUsage_CopySrc) && desc->size.width==64 && desc->size.height==32) {
+        constexpr std::array formats{WGPUTextureFormat_RGBA8Unorm,WGPUTextureFormat_R32Uint,WGPUTextureFormat_Depth32Float};
+        for (unsigned i=0;i<formats.size();++i) if (desc->format==formats[i] && !material_planes[i]) {
+            material_planes[i]=tex;
+            wgpuTextureAddRef(tex);
+        }
+    }
+    return tex;
+}
+
 namespace ps2::gs::gpu {
 void fixture_bridge_plane_order(bool custom_chart=false) {
     using namespace hw::native_memory;
@@ -1140,6 +1158,49 @@ void render_pass_materials() {
     mirror.check(target,tex_b,"fused run used the wrong decoded source or order");
 }
 
+void circular_materials() {
+    constexpr U first_tex=410, distinct=12, draws=32, w=64, h=32;
+    const auto ink=[](U i) {return 0x80704030u+i*0x00050503u;};
+    for (unsigned i=0;i<distinct;++i) upload((first_tex+i)*page,ink(i),2);
+    native_scene_extent(w,h,w,h,false,{});
+    ps2::tail_trace::source_frame=1;
+    capture_material_planes=true;
+    for (unsigned i=0;i<draws;++i)
+        sprite(0,PSMCT32,0,true,0,0,2*i,first_tex+i%distinct,PSMCT32,100+i);
+    flush_all();
+    submit();
+    capture_material_planes=false;
+    constexpr std::uint64_t bytes=w*h*4;
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT; bd.size=3*bytes;
+    bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
+    const auto buffer=wgpuDeviceCreateBuffer(g_device,&bd);
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    for (unsigned i=0;i<material_planes.size();++i) {
+        need(material_planes[i], "native material rotation did not capture all attachments");
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture=material_planes[i];
+        if (i==2) from.aspect=WGPUTextureAspect_DepthOnly;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buffer; to.layout={i*bytes,w*4,h};
+        const WGPUExtent3D size{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    }
+    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    std::array<U,3*w*h> image{};
+    need(read_back(buffer,bd.size,image.data()),"native material color and two depth planes readback");
+    for (unsigned x=0;x<w;++x) {
+        equal(image[x],ink(x/2%distinct),"ordered circular color");
+        equal(image[w*h+x],100+x/2,"ordered circular exact Z");
+        equal(image[2*w*h+x],std::bit_cast<U>((100+x/2)/16777216.f),"ordered circular hardware Z");
+    }
+    std::uint64_t identity=1469598103934665603ull;
+    for (auto v:image) {identity^=v;identity*=1099511628211ull;}
+    std::printf("ordered circular three-plane witness=%016llx\n",static_cast<unsigned long long>(identity));
+    wgpuBufferRelease(buffer);
+    for (auto tex:material_planes) wgpuTextureRelease(tex);
+}
+
 void render_pass_alias() {
     ps2::tail_trace::source_frame=1;
     constexpr U draw_color=0xa5d47038u;
@@ -1284,6 +1345,7 @@ int main(int argc, char **argv) {
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
         else if (name == "render-pass-materials") render_pass_materials();
+        else if (name == "circular-materials") circular_materials();
         else if (name == "render-pass-alias") render_pass_alias();
         else if (name == "exact-blend") exact_blend();
         else if (name == "exact-blend-clipped") exact_blend_clipped();

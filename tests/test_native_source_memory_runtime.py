@@ -78,7 +78,8 @@ def native_runtime(tmp_path_factory):
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'source-memory-runtime'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-Wl,--wrap=wgpuCommandEncoderBeginComputePass',
-                    '-Wl,--wrap=wgpuComputePassEncoderDispatchWorkgroups', '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
+                    '-Wl,--wrap=wgpuComputePassEncoderDispatchWorkgroups', '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture',
+                    '-Wl,--wrap=wgpuDeviceCreateTexture', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
                    check=True, timeout=90)
     return binary
 
@@ -130,7 +131,7 @@ def test_paired_scene_epochs(native_runtime, tmp_path, mode):
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
                                  'packed-texture-import', 'mip-chain', 'complete-import', 'scoped-texture-reuse', 'latched-palette-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
-                                 'render-pass-materials', 'render-pass-alias', 'exact-blend',
+                                 'render-pass-materials', 'circular-materials', 'render-pass-alias', 'exact-blend',
                                  'exact-blend-clipped', 'exact-blend-depth'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
@@ -157,6 +158,9 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
         assert events('scene-render-passes', 1) == [(1, 8)], log
         # The two alternating real texture handles need only two descriptors.
         assert events('scene-bind-groups', 1) == [(2, 6)], log
+    if case == 'circular-materials':
+        assert events('scene-render-passes', 1) == [(1, 32)], log
+        assert events('scene-bind-groups', 1) == [(12, 20)], log
     if case == 'render-pass-alias':
         assert sum(passes for passes, _ in events('scene-render-passes', 1)) == 2, log
     if case == 'exact-blend':
