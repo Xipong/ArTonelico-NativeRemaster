@@ -500,6 +500,46 @@ RestoreItem:
     }
 }
 
+// Own the kind-1 asset's pre-projection local quad. Geometry and atlas
+// coordinates come from the live asset author's values, not projected XY.
+// The guest record publication remains until its other callers are native.
+inline void author_local_quad(Cpu &c) { // 0x161470
+    struct LocalPoint { std::uint32_t x,y,z; };
+    const auto &f=c.f;
+    const std::array<LocalPoint,4> points{{
+        {f[12],f[13],f[14]}, {f[15],f[13],f[14]},
+        {f[12],f[16],f[14]}, {f[15],f[16],f[14]}
+    }};
+    auto &r=c.r;
+    set32(r[15],ld32(r[4].w[0]+36));
+    const auto record=r[15].w[0];
+    for(unsigned i=0;i<points.size();++i) {
+        const auto &v=points[i];
+        st32(record+12*i,v.x);st32(record+12*i+4,v.y);st32(record+12*i+8,v.z);
+    }
+    const auto uv=[&](unsigned reg,unsigned scalar,bool last) {
+        c.f[0]=fp::cvt_w_s(scalar);
+        set32(r[reg],(c.f[0]<<4)+(last?16u:0u));
+        return std::uint16_t(r[reg].w[0]);
+    };
+    const auto u0=uv(12,f[17],false);st16(record+48,u0);
+    const auto v0=uv(14,f[18],false);st16(record+50,v0);
+    const auto u1=uv(13,f[19],true);st16(record+52,u1);
+    st16(record+54,v0);st16(record+56,u0);
+    const auto v1=uv(14,f[1],true);st16(record+58,v1);
+    st16(record+60,u1);st16(record+62,v1);
+    r[14].d[0]=ld16(r[6].w[0]);st16(record+64,std::uint16_t(r[14].w[0]));
+    r[14].d[0]=ld8(r[6].w[0]+14);st8(record+66,std::uint8_t(r[14].w[0]));
+    st8(record+67,std::uint8_t(r[5].w[0]));
+    set32(r[13],0u-1);
+    for(unsigned at:{72u,69u,70u,71u}) st8(record+at,255);
+    set32(r[14],ld32(record+68));set32(r[12],0u-2);
+    r[14].d[0]&=r[12].d[0];st32(record+68,r[14].w[0]);
+    for(unsigned at:{76u,73u,74u}) st8(record+at,255);
+    c.budget-=54;
+    st8(record+75,255); // original branch delay slot
+}
+
 namespace field_visibility {
 // A valid writer context is an ABI/safety witness, not a room or residency
 // check. Reservation and material work remain in the one ordinary writer.

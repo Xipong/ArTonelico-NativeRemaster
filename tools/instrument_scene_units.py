@@ -205,11 +205,15 @@ def instrument_qmap_atlas(source, image=None):
         routed = gates[11].replace('c.r[11].d[0] == 0ull)',
             f'ps2::at1_qmap_atlas::reject_{method}_horizontal(c, ps2::g_options.widescreen))')
         source = source.replace(gate_pair, routed, 1)
-    sprite = block(source, 0x15c000, 0x15c33c)
-    tail = '    c.budget -= 48;\nL_0015C324:\n'
-    if sprite.count(tail)!=1 or source.count(tail)!=1:
-        raise ValueError('Qmap sprite emission seam drift')
-    source = source.replace(tail, '    ps2::at1_qmap_atlas::written_sprite(c);\n'+tail, 1)
+    # The entire sprite unit is already pinned above. Keep the earlier
+    # material/reserve callbacks and replace only the actual emitter.
+    emitter = block(source, 0x15c264, 0x15c324)
+    if not emitter.endswith('    c.budget -= 48;\n'):
+        raise ValueError('Qmap sprite packet writer drift')
+    source = source.replace(emitter, 'L_0015C264:\n'
+        '    ps2::at1_qmap_atlas::emit_sprite_packet(c);\n'
+        '    ps2::at1_qmap_atlas::written_sprite(c);\n'
+        '    c.budget -= 48;\n', 1)
     # Replace the complete pinned per-item owner. Keep each authentic
     # resume entry and the exact tail-dispatch policy for the live kind table.
     roster = block(source, 0x15f730, 0x15f840)

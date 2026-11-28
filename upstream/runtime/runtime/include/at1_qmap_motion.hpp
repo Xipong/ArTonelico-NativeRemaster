@@ -89,4 +89,59 @@ inline void written_sprite(const Cpu &c) noexcept {
     motion_ingress::ee.hit(family,motion_ingress::Step::stamped);
 }
 
+// After material resolution and reservation, only this writer publishes the
+// seven sprite QWs. The existing ordered register/texture transport stays
+// authoritative. The ordinary isolated bank needs no cursor rereads between
+// stores, while debugger and aliased layouts retain exact guest write order.
+inline void emit_sprite_packet(Cpu &c) {
+    auto &r=c.r;
+    const auto sp=r[29].w[0], display=r[18].w[0];
+    set32(r[15],r[15].w[0]<<4);
+    set32(r[15],sp+r[15].w[0]);
+    auto cursor=ld32(display);
+    set32(r[14],cursor);
+    const bool ram=cursor<=kRamSize-sprite_packet_bytes;
+    const bool spr=cursor>=kScratchpadBase &&
+        cursor-kScratchpadBase<=kScratchpadSize-sprite_packet_bytes;
+    const bool isolated=!(cursor&15u) && (ram || spr) && !g_watch_on &&
+        (display>=cursor+sprite_packet_bytes || std::uint64_t(display)+4<=cursor);
+    const auto read_cursor=[&] {return isolated ? cursor : ld32(display);};
+    const auto advance=[&](unsigned from,unsigned bytes) {
+        cursor=from+bytes;
+        set32(r[15],cursor);
+        st32(display,cursor);
+    };
+
+    ld128(r[15].w[0]&~15u,r[15]); // original context header
+    st128(r[14].w[0]&~15u,r[15]);
+    set32(r[14],read_cursor()); advance(r[14].w[0],16);
+    ld128((sp+128u)&~15u,r[15]);
+    st128((r[14].w[0]+16u)&~15u,r[15]);
+    set32(r[13],read_cursor()); advance(r[13].w[0],16);
+
+    r[14].sd[0]=std::int16_t(ld16(r[16].w[0]+32));
+    set32(r[15],320);
+    mmi::mult(c,0,r[14].w[0],r[15].w[0]);
+    r[14].d[0]=c.lo.d[0];
+    set32(r[15],0xadeae0);
+    set32(r[14],r[14].w[0]+r[15].w[0]);
+    r[15].d[0]=ld64(r[14].w[0]+32);
+    st64(r[13].w[0]+16,r[15].d[0]);
+
+    set32(r[14],read_cursor()); advance(r[14].w[0],8);
+    st64(r[14].w[0]+8,0);
+    set32(r[14],read_cursor()); advance(r[14].w[0],8);
+    constexpr std::array<unsigned,4> slots{64,96,80,112};
+    for(unsigned i=0;i<slots.size();++i) {
+        ld128((sp+slots[i])&~15u,r[15]);
+        st128((r[14].w[0]+(i ? 16u : 8u))&~15u,r[15]);
+        if(i+1<slots.size()) {
+            set32(r[14],read_cursor());
+            advance(r[14].w[0],16);
+        }
+    }
+    advance(read_cursor(),16);
+}
+
+
 }

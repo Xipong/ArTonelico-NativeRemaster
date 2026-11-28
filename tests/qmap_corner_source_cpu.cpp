@@ -1,6 +1,6 @@
 // Execute exact, locally generated retail prefixes against the native owner.
 // No game or GPU is started; the comparison includes guest store order.
-#include "at1_qmap_atlas.hpp"
+#include "at1_qmap_motion.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +14,9 @@ bool g_watch_on{};
 std::uint32_t g_watch_base{},g_watch_end{};
 std::vector<std::array<unsigned,2>> watched_stores;
 void watch_hit(unsigned a,unsigned v,const char*) {watched_stores.push_back({a,v});}
+std::uint8_t slow_ld8(unsigned){std::abort();}
+void slow_st8(unsigned,std::uint8_t){std::abort();}
+void slow_st16(unsigned,std::uint16_t){std::abort();}
 std::uint16_t slow_ld16(unsigned){std::abort();}
 std::uint32_t slow_ld32(unsigned){std::abort();}
 std::uint64_t slow_ld64(unsigned){std::abort();}
@@ -144,10 +147,101 @@ static bool exercise_basis(std::mt19937 &rng,unsigned route) {
     return true;
 }
 
+static void retail_sprite_packet(Cpu &c) {
+#include "retail_sprite_packet.inc"
+}
+
+static bool exercise_sprite_packet(std::mt19937 &rng) {
+    constexpr unsigned ram=0x130000, scratch=kScratchpadBase+128;
+    std::array<std::uint8_t,1024> input{},expected{};
+    std::array<std::uint8_t,256> bank{},expected_bank{};
+    for(unsigned i=0;i<4096;++i) {
+        const bool spr=(i&1)!=0;
+        const auto offset=(i%7==0 ? 3u : 0u);
+        const auto cursor=(spr ? scratch : ram+512)+offset;
+        const auto display=ram+768, sp=ram+64, data=ram+320;
+        for(auto &b:input) b=std::uint8_t(rng());
+        for(auto &b:bank) b=std::uint8_t(rng());
+        const auto reset=[&] {
+            std::memcpy(PS2_RAM+ram,input.data(),input.size());
+            std::memcpy(PS2_SPR+128,bank.data(),bank.size());
+            store(PS2_RAM+display,cursor);
+            store(PS2_RAM+data+32,std::uint16_t(0));
+            watched_stores.clear();
+        };
+        store(PS2_RAM+0xadeae0+32,(std::uint64_t(rng())<<32)|rng());
+        Cpu seed{};
+        for(auto &r:seed.r) for(auto &w:r.w) w=rng();
+        set32(seed.r[15],i%2);
+        set32(seed.r[16],data);
+        set32(seed.r[18],display);
+        set32(seed.r[29],sp);
+        seed.budget=int(rng()%800)-400;
+        g_watch_on=i%5<2;
+        g_watch_base=spr?scratch:ram;
+        g_watch_end=g_watch_base+(spr ? bank.size() : input.size());
+        auto a=seed,b=seed;
+        reset();
+        retail_sprite_packet(a);
+        const auto stores=watched_stores;
+        std::memcpy(expected.data(),PS2_RAM+ram,input.size());
+        std::memcpy(expected_bank.data(),PS2_SPR+128,bank.size());
+        reset();
+        at1_qmap_atlas::emit_sprite_packet(b);
+        b.budget-=48;
+        if(std::memcmp(&a,&b,sizeof a) || std::memcmp(expected.data(),PS2_RAM+ram,input.size()) ||
+           std::memcmp(expected_bank.data(),PS2_SPR+128,bank.size()) || stores!=watched_stores) {
+            std::fprintf(stderr,"Qmap sprite packed output: case %u differs\n",i);
+            return false;
+        }
+    }
+    return true;
+}
+
+static void retail_asset_quad(Cpu &c) {
+#include "retail_asset_quad.inc"
+}
+
+static bool exercise_asset_quad(std::mt19937 &rng) {
+    constexpr unsigned slot=0x140200, data=0x140300;
+    std::array<std::uint8_t,128> input{},expected{};
+    for(unsigned i=0;i<8192;++i) {
+        for(auto &b:input) b=std::uint8_t(rng());
+        Cpu seed{};
+        for(auto &r:seed.r) for(auto &w:r.w) w=rng();
+        for(auto &f:seed.f) f=rng();
+        if(i&1) {seed.f[17]=std::bit_cast<unsigned>(4.f); seed.f[18]=std::bit_cast<unsigned>(-9.f);}
+        set32(seed.r[4],slot);
+        set32(seed.r[6],data+(i&1 ? 8 : 90));
+        seed.budget=int(rng()%800)-400;
+        g_watch_on=i%5<2; g_watch_base=data; g_watch_end=data+input.size();
+        store(PS2_RAM+slot+36,data);
+        auto a=seed,b=seed;
+        std::memcpy(PS2_RAM+data,input.data(),input.size());
+        watched_stores.clear();
+        retail_asset_quad(a);
+        const auto stores=watched_stores;
+        std::memcpy(expected.data(),PS2_RAM+data,input.size());
+        std::memcpy(PS2_RAM+data,input.data(),input.size());
+        watched_stores.clear();
+        at1_qmap_atlas::author_local_quad(b);
+        if(std::memcmp(&a,&b,sizeof a) || std::memcmp(expected.data(),PS2_RAM+data,input.size()) ||
+           stores!=watched_stores) {
+            std::fprintf(stderr,"Qmap asset quad source: case %u differs\n",i);
+            return false;
+        }
+    }
+    return true;
+}
+
 int main() {
     std::mt19937 rng(0x3375d003u);
     if(!exercise<2>(rng) || !exercise<4>(rng)) return 1;
     std::puts("Qmap local corner intake: 8192 exact CPU, guest frame and watched store traces");
     for(unsigned r=0;r<4;++r) if(!exercise_basis(rng,r)) return 1;
     std::puts("Qmap actual matrix producers: 16384 exact CPU/VU states, result columns and watched store traces");
+    if(!exercise_sprite_packet(rng)) return 1;
+    std::puts("Qmap native emitter: 4096 exact packet layouts and writer states");
+    if(!exercise_asset_quad(rng)) return 1;
+    std::puts("Qmap native kind1 author: 8192 exact asset, local XYZ/UV and writer states");
 }

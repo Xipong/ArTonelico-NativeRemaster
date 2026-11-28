@@ -50,6 +50,20 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
         body = body.replace('L_00161040:\n', '')
         assert not re.search(r'\b(?:goto|return)\b|field_.*_basis', body)
         (tmp_path / f'retail_qmap_{kind}_basis.inc').write_text(body)
+    retail = (Path(units) / 'unit_0017.cpp').read_text()
+    start, end = 'L_0015C264:\n', 'L_0015C324:\n'
+    assert retail.count(start) == retail.count(end) == 1
+    emitter = retail.split(start, 1)[1].split(end, 1)[0]
+    assert emitter.endswith('    c.budget -= 48;\n')
+    (tmp_path / 'retail_sprite_packet.inc').write_text(emitter)
+    raw = (Path(units) / 'unit_0018.cpp').read_text()
+    start, end = 'L_00161470:\n', 'L_00161548:\n'
+    assert raw.count(start) == raw.count(end) == 1
+    quad = raw.split(start, 1)[1].split(end, 1)[0]
+    delay = 'if (t) { goto L_0016180C; }'
+    assert quad.count(delay) == 1
+    quad = quad.replace(delay, 'if (t) return;')
+    (tmp_path / 'retail_asset_quad.inc').write_text(quad)
     compiler = shlex.split(os.environ.get('CXX') or 'clang++')
     include = ROOT / 'upstream/runtime/runtime/include'
     exe = tmp_path / 'qmap-corner-source'
@@ -61,3 +75,5 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert '8192 exact' in result.stdout
     assert '16384 exact' in result.stdout
+    assert '4096 exact packet' in result.stdout
+    assert '8192 exact asset' in result.stdout
