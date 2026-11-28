@@ -1440,7 +1440,7 @@ void copy_native_halfwords() {
     }
 }
 
-void copy_resident_color_formats() {
+void copy_resident_color_formats(bool from_depth=false) {
     constexpr U output=133*page, from=target/256, to=output/256;
     const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
     const auto half=[](U psm) {return psm==PSMCT16 || psm==PSMCT16S;};
@@ -1455,18 +1455,22 @@ void copy_resident_color_formats() {
     };
     constexpr std::array<U,4> palette_loss{0xa6b71983u,0x6cbf5c02u,0x1376aabfu,0xfc9d442du};
     constexpr std::array<U,4> formats{PSMCT32,PSMCT24,PSMCT16,PSMCT16S};
-    for (U sp:formats) for(U dp:formats) {
+    constexpr std::array<U,4> depths{PSMZ32,PSMZ24,PSMZ16,PSMZ16S};
+    const auto zmask=[](U z) { return z==PSMZ32 ? ~0u : z==PSMZ24 ? 0xffffffu : 0xffffu; };
+    for (U sp:(from_depth?depths:formats)) for(U dp:formats) {
         // Reverse both axes for distinctly marked cells, across both raw
         // width and swizzle changes. Retain all native sample lanes.
         write_state(state_words(sentinel),1,palette(0x9fbc7031));
         native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
         sprite(ink,dp,0,false,0,0,2,0,PSMCT32,0,1,output);
         sprite(ink,dp,0,false,0,0,2,0,PSMCT32,0,1,output,PSMZ24,350,1);
-        for(U i=0;i<4;++i) sprite(palette_loss[i],sp,0,false,0,0,i%2,0,PSMCT32,0,1,target,PSMZ24,350,i/2);
+        for(U i=0;i<4;++i)
+            sprite(palette_loss[i],from_depth?PSMCT32:sp,0,from_depth,0,0,i%2,0,PSMCT32,
+                   from_depth?palette_loss[i]&zmask(sp):0,1,target,from_depth?sp:PSMZ24,350,i/2);
         wait_idle();
         const auto count=g_copy_resident,reads=g_dispatches[kCopyRead],writes=g_dispatches[kCopyWrite];
         State st{};
-        st.bitbltbuf=from|(1ull<<16)|(std::uint64_t(sp)<<24)|
+        st.bitbltbuf=(from_depth?350u*32u:from)|(1ull<<16)|(std::uint64_t(sp)<<24)|
             (std::uint64_t(to)<<32)|(1ull<<48)|(std::uint64_t(dp)<<56);
         st.trxpos=(2ull<<32)|(3ull<<59);
         st.trxreg=2|(2ull<<32);
@@ -1480,7 +1484,8 @@ void copy_resident_color_formats() {
         const U mask=half(dp)?65535u:dp==PSMCT24?0xffffffu:~0u;
         for(U i=0;i<4;++i) {
             const U actual=m.word(address(to,dp,2+i%2,i/2));
-            equal(actual&mask,raw(palette_loss[3-i],sp)&mask,"directed copy changed the native source bit pattern");
+            const auto word=from_depth?palette_loss[3-i]&zmask(sp):raw(palette_loss[3-i],sp);
+            equal(actual&mask,word&mask,"directed copy changed the native source bit pattern");
             if(dp==PSMCT24) equal(actual>>24,sentinel>>24,"mixed-format CT24 copy changed destination high byte");
         }
     }
@@ -1663,7 +1668,14 @@ void copy_resident_attachments() {
 void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
     const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
     const U mask=format==PSMZ32 ? 0xffffffffu : format==PSMZ24 ? 0xffffffu : 0xffffu;
-    const U source_mask=source_format==PSMZ32 ? 0xffffffffu : source_format==PSMZ24 ? 0xffffffu : 0xffffu;
+    const bool from_color=source_format<=PSMCT16S;
+    const auto source_bits=[&](U rgba) {
+        if(source_format==PSMCT16 || source_format==PSMCT16S)
+            return ((rgba&255u)>>3)|(((rgba>>8&255u)>>3)<<5)|(((rgba>>16&255u)>>3)<<10)|((rgba>>31)<<15);
+        const U source_mask=source_format==PSMZ32 || source_format==PSMCT32 ? 0xffffffffu :
+                            source_format==PSMZ24 || source_format==PSMCT24 ? 0xffffffu : 0xffffu;
+        return rgba&source_mask;
+    };
     const bool reverse=format!=PSMZ32 || source_format!=PSMZ32;
     constexpr U output=133*page, src_z=350u, dst_z=351u;
     constexpr U rare=0xfabc1234u, low=0x225555u, unchanged=0x112233u, tail=0x667788u, old=0xb3445566u;
@@ -1687,8 +1699,13 @@ void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
         wgpuQueueWriteTexture(g_queue,&raw_dst,raw.data(),raw.size()*sizeof(U),&data,&size);
     }
     capture_material_planes=false;
-    sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,rare&source_mask,1,target,source_format,src_z);
-    sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,low&source_mask,1,target,source_format,src_z);
+    if (from_color) {
+        sprite(rare,source_format);
+        sprite(low,source_format,0,false,0,0,2);
+    } else {
+        sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,source_bits(rare),1,target,source_format,src_z);
+        sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,source_bits(low),1,target,source_format,src_z);
+    }
     wait_idle();
     const auto resident=g_copy_resident, reads=g_dispatches[kCopyRead], writes=g_dispatches[kCopyWrite];
     const auto blit=[&](U from,U to,U sx,U dx,U source_format,bool flip=false) {
@@ -1699,7 +1716,7 @@ void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
         s.trxpos=sx|(std::uint64_t(dx)<<32)|(std::uint64_t(flip)<<59);
         local_copy(s);
     };
-    blit(src_z,dst_z,1,2,source_format);
+    blit(from_color?target/page:src_z,dst_z,1,2,source_format);
     blit(dst_z,dst_z,2,3,format,reverse); // overlap must snapshot the already-published exact destination
     wait_idle();
     equal(g_copy_resident-resident,2u*!eager,"native raw depth writes were not admitted");
@@ -1728,7 +1745,7 @@ void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
     need(read_back(buffer,bd.size,image.data()),"read native color and exact/float depth");
     const auto masked=[&](U value) { return value&mask; };
     const auto keep=(old&~mask);
-    const U a=rare&source_mask,b=low&source_mask;
+    const U a=source_bits(rare),b=source_bits(low);
     const std::array expected{masked(unchanged),masked(unchanged),keep|masked(a),
         keep|masked(reverse?b:a),masked(reverse?a:b),masked(tail)};
     for(unsigned y=0;y<g_scale;++y) for(unsigned x=0;x<expected.size()*g_scale;++x) {
@@ -1745,7 +1762,7 @@ void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
         static_cast<unsigned long long>(digest),static_cast<unsigned long long>(g_dispatches[kCopyRead]-reads),
         static_cast<unsigned long long>(g_dispatches[kCopyWrite]-writes));
     wgpuBufferRelease(buffer);
-    for(auto tex:material_planes) wgpuTextureRelease(tex);
+    for(auto &tex:material_planes) {wgpuTextureRelease(tex);tex=nullptr;}
 }
 
 void binding_reuse() {
@@ -1965,6 +1982,11 @@ int main(int argc, char **argv) {
         else if (name == "copy-resident-halfwords") copy_resident_halfwords();
         else if (name == "copy-resident") copy_resident_attachments();
         else if (name == "copy-resident-z32") copy_resident_depth();
+        else if (name == "copy-resident-z-to-color") copy_resident_color_formats(true);
+        else if (name == "copy-resident-color-to-z") {
+            for(U dp:{PSMZ32,PSMZ24,PSMZ16,PSMZ16S})
+                for(U sp:{PSMCT32,PSMCT24,PSMCT16,PSMCT16S}) copy_resident_depth(dp,sp);
+        }
         else if (name == "copy-resident-z32-from-z24") copy_resident_depth(PSMZ32,PSMZ24);
         else if (name == "copy-resident-z32-from-z16") copy_resident_depth(PSMZ32,PSMZ16);
         else if (name == "copy-resident-z32-from-z16s") copy_resident_depth(PSMZ32,PSMZ16S);

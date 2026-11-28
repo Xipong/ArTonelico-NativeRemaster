@@ -172,7 +172,7 @@ def test_local_copy_exports_only_for_intersecting_packed_pages(native_runtime, t
         assert result.returncode == 0 and 'Validation Error' not in log, log
         assert f'copy export deferred={0 if eager else 4}' in log, log
         for case in ('copy-native-source', 'copy-native-low-lanes', 'copy-native-halfwords', 'copy-resident', 'copy-resident-halfwords', 'copy-resident-rgb24',
-                     'copy-resident-color-formats', 'copy-resident-z32',
+                     'copy-resident-color-formats', 'copy-resident-z32', 'copy-resident-z-to-color', 'copy-resident-color-to-z',
                      'copy-resident-z32-from-z24', 'copy-resident-z32-from-z16', 'copy-resident-z32-from-z16s', 'copy-resident-z24',
                      'copy-resident-z16', 'copy-resident-z16s'):
             result = subprocess.run([native_runtime, case],
