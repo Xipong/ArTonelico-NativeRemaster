@@ -526,6 +526,16 @@ public:
         return record(enc,output,&next,sample.alpha());
     }
 
+    std::optional<gpu::MotionCamera> camera_at(const MotionReplay &right,at1::scene_motion::Sample sample) const noexcept override {
+        if (!moves_to(right)) return {};
+        // A tagged value tests receipt lifetime independently of this screen
+        // fixture's pixels. Production world-camera equivalence has its own
+        // source/AOT and native shader differential fixtures.
+        gpu::MotionCamera camera{17,9,picture_,picture_+1,{}};
+        camera.world_to_screen[0]=float(sample.alpha());
+        return camera;
+    }
+
     bool record(WGPUCommandEncoder enc, const gpu::HeldSceneTarget &output,
                 const OrderedQuadReplay *next=nullptr, double alpha=0) const {
         std::vector<gpu::Vertex> vertices;
@@ -637,14 +647,23 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
         assert(!motion.try_record(slot,enc,wrong_scale) && !motion.try_record(slot,enc,alias));
         if (i) assert(!motion.try_record(slot,enc,out)); // the first bank is still pinned
         last=motion.try_record(slot,enc,output); assert(last);
+        assert(!motion.claimed_camera(slot));
         const auto fence=submit(enc);
         assert(!motion.submitted(last,b.sealed) && motion.submitted(last,fence));
         assert(!motion.take_ready(slot));
         wgpuDevicePoll(device,true,&fence.index);
         slot.now_ns=deadline;
         assert(!motion.take_ready(slot)); // caller still only certifies older work
+        assert(!motion.claimed_camera(slot));
         slot.completed=done=fence;
+        assert(!motion.claimed_camera(slot)); // completion alone is not a displayed candidate
         assert(motion.take_ready(slot)==output && !motion.take_ready(slot));
+        const auto camera=motion.claimed_camera(slot);
+        assert(camera && camera->identity==17 && camera->generation==9 &&
+            camera->left_sample==1 && camera->right_sample==2 &&
+            camera->world_to_screen[0]==float(double(slot.deadline_ns-t0)/(b.deadline_ns-a.deadline_ns)));
+        auto foreign_slot=slot;foreign_slot.ordinal=3;
+        assert(!motion.claimed_camera(foreign_slot));
         const auto image=readback(device,queue,i ? pc : oc,[](auto){});
         const auto x0=32+i*16;
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {

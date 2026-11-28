@@ -33,6 +33,15 @@ private:
     EffectTarget views_;
 };
 
+// The exact camera evaluated for a complete picture. An individual world
+// draw cannot certify this receipt for a mixed scene. It carries no input
+// authority; the EE pointer owner must match its captured source identity.
+struct MotionCamera {
+    std::uint64_t identity{}, generation{}, left_sample{}, right_sample{};
+    std::array<float,16> world_to_screen{}; // column-major source chart
+    bool operator==(const MotionCamera &) const = default;
+};
+
 // An immutable, complete recording recipe for one sealed renderer picture.
 // The renderer owns operation order, draw identity and resource lifetimes.
 // Replay keeps all left-side operations (including untracked static draws)
@@ -50,6 +59,9 @@ public:
     // buffer/encoder before any further recording may reuse that scratch.
     virtual bool record_to(const MotionReplay &right, scene_motion::Sample,
                            WGPUCommandEncoder, const HeldSceneTarget &) const = 0;
+    // Report only the matrix actually used by record_to, with complete world
+    // coverage. Unknown or mixed camera ownership deliberately has no receipt.
+    virtual std::optional<MotionCamera> camera_at(const MotionReplay &,scene_motion::Sample) const noexcept { return {}; }
     virtual ~MotionReplay() = default;
 };
 
@@ -126,6 +138,10 @@ public:
     // transferring a worker receipt back to the render owner if needed.
     [[nodiscard]] bool submitted(MotionRecording, MotionFence) noexcept;
     [[nodiscard]] HeldSceneTarget::Lease take_ready(const MotionSlot &) noexcept;
+    // Only a claimed, completed recording exposes its camera. The caller
+    // publishes it to input after a successful surface present, never on draw
+    // submission, acquire failure, expiry fallback or a source ACK.
+    std::optional<MotionCamera> claimed_camera(const MotionSlot &) const noexcept;
     // The presentation owner rechecks the exact slot once more after acquire.
     bool eligible(const MotionSlot &) const noexcept;
     bool ready(const MotionSlot &) const noexcept;
@@ -142,6 +158,7 @@ private:
         MotionFence submitted;
         std::int64_t deadline_ns{}, expires_ns{};
         bool expired{};
+        std::optional<MotionCamera> camera;
         bool matches(const MotionSlot &slot) const noexcept {
             return bank && slot.deadline_ns==deadline_ns && slot.expires_ns==expires_ns;
         }
