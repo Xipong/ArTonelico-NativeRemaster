@@ -459,7 +459,11 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn('upstream/runtime/runtime/src/at1_widescreen.cpp', archive.namelist())
             self.assertIn('native/at1_scene_lists.hpp', archive.namelist())
             self.assertNotIn('upstream/runtime/runtime/include/at1_scene_lists.hpp', archive.namelist())
+            for name in ('at1_fmv_subtitles.hpp', 'at1_geometry.hpp'):
+                self.assertIn('native/' + name, archive.namelist())
+                self.assertNotIn('upstream/runtime/runtime/include/' + name, archive.namelist())
         for member in (public, staged, 'native/at1_widescreen.cpp', 'native/at1_scene_lists.hpp',
+                       'native/at1_fmv_subtitles.hpp', 'native/at1_geometry.hpp',
                        'native/at1_text_bootstrap.cpp', 'native/at1_text_overlay.cpp'):
             replacement = self.rewrite_archive({member: b'changed but rehashed'})
             with self.assertRaisesRegex(ValueError, 'archive (direct native|canonical native) source binding mismatch'):

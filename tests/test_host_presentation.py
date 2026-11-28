@@ -261,7 +261,7 @@ int main(){
         unit.write_text(cpp)
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
-                                 '-I'+str(ROOT/'upstream/runtime/host'),
+                                 '-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'native'),
                                  '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/runtime/src'),
                                  str(unit),'-o',str(binary)],
                        check=True,timeout=90)
@@ -314,7 +314,7 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn) {
                 slice_file.write_text(gpu_owner + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
-                                         '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),
+                                         '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),'-I'+str(ROOT/'native'),
                                          '-I'+str(runtime/'runtime/src'),
                                          '-I'+str(self.out),str(ROOT/'tests/source_turn_cpu.cpp'),'-o',str(binary)],
                                check=True,timeout=90)

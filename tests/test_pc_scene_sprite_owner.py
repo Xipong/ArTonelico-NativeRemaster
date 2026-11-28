@@ -155,7 +155,7 @@ class Owner(unittest.TestCase):
             subprocess.run([
                 os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME / 'engine/include'),
+                '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME / 'engine/include'), '-I' + str(ROOT/'native'),
                 '-I' + str(GPU), '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'),
                 str(p / 'test.cpp'), '-o', str(p / 'test'),
             ], check=True)

@@ -1228,8 +1228,7 @@ def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path,
 
 # Stable composition order for the supported native PC executable. The last
 # stage owns generated/, so no partially instrumented executable is produced.
-FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp',
-                        'runtime/include/at1_fmv_subtitles.hpp')
+FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
 NATIVE_API_TRANSFORMS = frozenset(('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer',
                                    'menu_keyboard', 'battle_pointer', 'save_backgrounds'))
 NATIVE_TRANSFORMS = (

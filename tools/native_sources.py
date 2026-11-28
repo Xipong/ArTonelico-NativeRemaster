@@ -183,8 +183,9 @@ def native_profile_sources() -> dict:
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
         **{public: path for public, path in DESKTOP_NATIVE_SOURCES.items() if public == path},
-        **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
-        **native_mirrors('at1_widescreen.hpp', 'at1_geometry.hpp', 'at1_fastboot.hpp'),
+        **native_mirrors('at1_save_phase_art.hpp', 'at1_widescreen.hpp', 'at1_fastboot.hpp'),
+        'native/at1_fmv_subtitles.hpp': 'native/at1_fmv_subtitles.hpp',
+        'native/at1_geometry.hpp': 'native/at1_geometry.hpp',
         'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',
         **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
