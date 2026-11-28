@@ -131,14 +131,14 @@ int main(){
  // documentary data vary: the original state/vertices must retire the same.
  namespace actor=at1_scene_capture::actor_motion;
  const auto mark=[&](unsigned w,unsigned keep,unsigned data) {packet[w]|=data<<keep;};
- mark(8,8,actor::magic);mark(10,8,0x3fu|(actor::max_parts<<8)); // scale bits = 1.f
+ mark(8,8,actor::magic);mark(10,8,0x3fu); // scale bits = 1.f; slot 0, component 0
  mark(9,8,0x800000u);mark(11,8,1u);mark(21,14,actor::guard);
  static unsigned candidate_count{};
  static bool accepted{};
  at1_geometry::consumer=+[](const gs::State &s,const at1_geometry::Draw &draw) {
   ++candidate_count;
   assert(s.ctx[0].tex0==0x1234&&draw.header.tex0==0x1234&&draw.header.x_scale==1.f);
-  assert(draw.motion_part==(actor::actor_namespace|(std::uint64_t(actor::max_parts)<<2))&&draw.motion_lifetime==1);
+  assert(draw.motion_part==actor::actor_namespace&&draw.motion_lifetime==1);
   assert(draw.vertices[0].u==16.f&&draw.vertices[1].z==17&&draw.vertices[1].fog==79);
   return accepted;
  };
