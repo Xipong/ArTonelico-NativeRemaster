@@ -52,7 +52,7 @@ def main():
     env.pop('AT1_MODEL_MOTION_SHADOW', None)
     if args.authored_suffix:
         env['AT1_MODEL_MOTION_SHADOW'] = '1'
-    cases = ['complete-motion', 'owner-cell-motion']
+    cases = ['complete-motion', 'owner-cell-motion', 'ordered-field-motion']
     if not args.complete_motion_only:
         cases += ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
     if args.authored_suffix:
