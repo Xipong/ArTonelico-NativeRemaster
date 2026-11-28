@@ -1293,6 +1293,39 @@ void state(ps2::state::Stream &s) {
 }
 
 namespace ps2::gs::battle_particle_ordered {
+void apply_committed_state(const std::uint8_t *data,unsigned qwc) {
+    // The producer sealed complete one-row EOP packets; render() admitted the
+    // replacement at an idle Path3 frontier. No generic carrier or rebatching.
+    auto &p = gif::g_paths[3];
+    gif::GsSink sink{3};
+    constexpr unsigned nreg = primitive_qwc - 1;
+    static_assert(nreg == 10 && registers == 0xffffff4343434316ULL);
+    const Reg128 tag{{header,registers}};
+    for (unsigned i = 0; i < qwc; i += primitive_qwc) {
+        p.nloop = 1; p.eop = true; p.flg = 0; p.nreg = nreg; p.regs = registers;
+        p.loop = 0; p.reg = 0;
+        sink.tag(p,tag); // PRE, Q, diagnostic tag and geometry lifetime
+        p.active = true;
+        const auto *packet = data + 16*i;
+        const auto put = [&](unsigned index,unsigned reg) {
+            Reg128 q;
+            std::memcpy(&q,packet+16*index,16);
+            // The typed draw already owns raster. Retain XYZF2 and its
+            // ordinary ADC-suppressed FIFO/fog updates, not a second kick.
+            if (reg == 4) q.d[1] |= 1ull << 47;
+            write_packed(reg,q);
+        };
+        put(1,6); // TEX0/CLD
+        put(2,1); // RGBAQ
+        for (unsigned j = 3; j <= 9; j += 2) {
+            put(j,3); // UV
+            put(j+1,4);
+        }
+        p.loop = 1;
+        p.active = false;
+    }
+}
+
 bool offer(transport::Stamp stamp,::at1::effect_author::Group &&group,
            std::span<const std::uint8_t> original) {
     if (!queue::active() || !gif::authored_path3_boundary() || original.empty() ||
