@@ -300,19 +300,42 @@ FLOOR_CAMERA_SITES = {
     'unit_0037.cpp': (0x1ddc88, '    c.r[5].sd[0] = static_cast<std::int32_t>(0x00060000u);\n'),
 }
 FLOOR_CAMERA_LOADS = '08dd311c59faa1370b20324a9ddae632616c226f97103cd2b9e9b1870a56447c'
+FLOOR_CAMERA_INCLUDE = '#include "at1_field_camera.hpp"\n'
+FLOOR_CAMERA_CALL = '    ps2::field_camera::load_floor_basis(c);\n'
 
 
-def floor_camera_transform(source, owner):
+def floor_camera_span(source, owner):
     pc, tail = FLOOR_CAMERA_SITES[owner]
     label = f'L_{pc:08X}:\n'
     if source.count(label) != 1:
         raise ValueError('floor camera entry drift: ' + owner)
     a = source.index(label) + len(label)
-    b = source.index(tail, a)
+    return a, source.index(tail, a)
+
+
+def floor_camera_transform(source, owner):
+    a, b = floor_camera_span(source, owner)
     if sha(source[a:b].encode()) != FLOOR_CAMERA_LOADS:
         raise ValueError('floor camera register loads drift: ' + owner)
-    return ('#include "at1_field_camera.hpp"\n' + source[:a] +
-            '    ps2::field_camera::load_floor_basis(c);\n' + source[b:])
+    return FLOOR_CAMERA_INCLUDE + source[:a] + FLOOR_CAMERA_CALL + source[b:]
+
+
+def floor_camera_original(source, owner):
+    """Invert only the camera rewrite for a successor's full-unit check."""
+    if not source.startswith(FLOOR_CAMERA_INCLUDE) or source.count(FLOOR_CAMERA_CALL) != 1:
+        raise ValueError('floor camera producer drift: ' + owner)
+    prior = source[len(FLOOR_CAMERA_INCLUDE):]
+    a, b = floor_camera_span(prior, owner)
+    if prior[a:b] != FLOOR_CAMERA_CALL:
+        raise ValueError('floor camera rewritten span drift: ' + owner)
+    def loads(register, first):
+        return ''.join(f'    ld128((c.r[{register}].w[0]'
+                       + (f' + {i*16}u' if i else '')
+                       + f') & ~15u, c.vu0.vf[{first+i}]);\n' for i in range(4))
+    original = prior[:a] + loads(16, 16) + '    set32(c.r[15], c.r[18].w[0] + 960u);\n' + loads(15, 20) + prior[b:]
+    if floor_camera_transform(original, owner) != source:
+        raise ValueError('floor camera producer replay drift: ' + owner)
+    return original
 
 
 def sites(files):
