@@ -112,7 +112,7 @@ struct RetainedPicture {
     host_presentation::Clock::time_point capture_deadline{};
     host_presentation::Clock::time_point repeat_after{};
     PresentationClock::time_point motion_deadline{};
-    bool adaptive_motion{};
+
     std::uint32_t blit[8] = {};
     WindowPicture window;
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -3344,7 +3344,11 @@ namespace motion {
 std::optional<hw::SceneMotionFrame> recipe;
 std::uint64_t request{}, layout{};
 std::unique_ptr<SceneMotionOutput> output;
-host_presentation::MotionLookahead lookahead;
+struct MidpointTurn {
+    host_presentation::PairMidpoint plan;
+    std::uint64_t after{};
+    bool presented{};
+} midpoint;
 WGPUDevice owner{};
 struct Blit {
     RetainedPicture picture{};
@@ -3382,23 +3386,32 @@ bool trace(std::uint64_t before) {
 std::int64_t ns(PresentationClock::time_point t) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
 }
+PresentationClock::time_point time(std::int64_t n) {
+    return PresentationClock::time_point(std::chrono::duration_cast<PresentationClock::duration>(std::chrono::nanoseconds(n)));
+}
 MotionFence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void clear() noexcept {
     if (output) output->reset();
-    lookahead={};
+    midpoint={};
     recipe.reset();
     request=layout=0;
     left={}; right={};
     g_picture.motion_deadline={};
     g_older_picture.motion_deadline={};
-    g_picture.adaptive_motion=g_older_picture.adaptive_motion=false;
+
 }
 bool enabled() {
     return g_scheduled_presentation && g_scheduled_window_visible && !g_overlay.on &&
            host_presentation::source_edge.motion_hz() && !g_present_capture.armed();
 }
+PresentationClock::time_point held_until(const RetainedPicture &picture) {
+    auto deadline=picture.motion_deadline;
+    if (midpoint.after==picture.frame && midpoint.plan)
+        deadline=std::max(deadline,midpoint.presented ? midpoint.plan.successor : midpoint.plan.expires);
+    return deadline;
+}
 bool held(const RetainedPicture &picture, PresentationClock::time_point now) {
-    return picture.motion_deadline!=PresentationClock::time_point{} && now<picture.motion_deadline && enabled() &&
+    return picture.motion_deadline!=PresentationClock::time_point{} && now<held_until(picture) && enabled() &&
            host_presentation::source_edge.motion_deadline(picture.frame)==picture.motion_deadline;
 }
 // Caller has proven the worker isn't using the submission ledger, queue or
@@ -3407,9 +3420,8 @@ void publish() try {
     namespace hp=host_presentation;
     if (!recipe) return;
     auto sealed=std::exchange(recipe,std::nullopt);
-    const auto epoch=hp::source_edge.motion_epoch();
     const auto timing=hp::source_edge.motion_timing(sealed->picture);
-    auto deadline=timing.deadline;
+    const auto deadline=timing.deadline;
     const auto refuse=[] { ++refused; clear(); };
     if (!enabled() || deadline==PresentationClock::time_point{} || !sealed->target || !sealed->continuity ||
         sealed->picture!=g_picture.frame || sealed->picture!=g_live_submissions.seal_frame ||
@@ -3437,37 +3449,22 @@ void publish() try {
     const auto timeline=native_pointer_source_timeline(g_picture.pointer_source);
     const auto published=PresentationClock::now();
     const auto hz=hp::source_edge.motion_hz();
-    const auto forecast=lookahead.observe({sealed->picture,timeline,sealed->continuity,epoch,
-        g_live_submissions.seal_produced,deadline,published,timing.nominal_period},hz);
-    totals.missed_natural+=paired && forecast.missed_natural;
-    const auto delay=forecast.deadline;
-    // Only a proven moving pair can arm lookahead for the latest original.
-    // The predecessor may already be staged: the GS credit isn't display ACK.
-    if (paired && delay>deadline &&
+    midpoint={};
+    const auto &a=output->left();
+    const bool shown=paired && g_last_native_source==a.token && right.picture.frame==a.token;
+    const bool missed=paired && !hp::nominal_motion_room(hz,right.picture.motion_deadline,deadline,published,
+        shown ? g_last_native_shown : right.picture.motion_deadline);
+    totals.missed_natural+=missed;
+    if (missed && shown && native_pointer_source_frame(g_pending_present_source.load())==sealed->picture &&
         native_pointer_source_timeline(right.picture.pointer_source)==timeline &&
-        motion_window_pair(right.picture,g_picture,at1::window_ui::display()) &&
-        [&] {
-            // The first extension primes the next pair. Once already primed,
-            // do not delay another original when its midpoint is past or lacks
-            // a funded turn, even if the production-gap estimate still fits.
-            if (!right.picture.adaptive_motion) return true;
-            const auto first=right.picture.motion_deadline;
-            const auto shown=right.picture.frame==g_last_native_source ? g_last_native_shown : first;
-            const auto window=hp::motion_window(hz,first,delay,shown,published,0,g_live_submissions.seal_produced);
-            if (!window.ordinal || published>=window.deadline) return false;
-            const auto possible=std::max(window.deadline,hp::boundary.deadline());
-            return possible<window.expires && hp::boundary.spare_before(possible,delay);
-        }() &&
-        output->defer_right_deadline(ns(delay)) && hp::source_edge.delay_motion_source(epoch,sealed->picture,delay)) {
-        deadline=delay;
-        ++totals.extended;
-        g_picture.adaptive_motion=true;
-        // A duplicate must not spend the turn before the actual next pose.
-        g_picture.repeat_after=deadline+hp::slow_motion_limit;
-    } else if (g_older_picture.adaptive_motion) {
-        // Recovery, stationarity or a cut cancels the old speculation too.
-        g_older_picture.motion_deadline={};
-        g_older_picture.adaptive_motion=false;
+        motion_window_pair(right.picture,g_picture,at1::window_ui::display())) {
+        const auto plan=hp::pair_midpoint(hz,timing.nominal_period,time(a.produced_ns),g_live_submissions.seal_produced,
+            g_last_native_shown,published,deadline,hp::boundary.deadline());
+        if (plan && hp::boundary.spare_before(plan.due,plan.successor) &&
+            output->arm_midpoint(ns(published),ns(plan.due),ns(plan.expires))) {
+            midpoint={plan,sealed->picture};
+            ++totals.extended;
+        }
     }
     left=std::move(right);
     g_picture.motion_deadline=deadline;
@@ -3475,7 +3472,7 @@ void publish() try {
     wgpuBindGroupAddRef(g_scene_texture.group);
     right.group.reset(g_scene_texture.group);
     ++admitted;
-    totals.published_late+=paired && published>=deadline;
+    totals.published_late+=paired && published>=held_until(g_picture);
 } catch (const std::bad_alloc &) { ++refused; clear(); }
 } // namespace motion
 
@@ -7985,7 +7982,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     g_picture.pointer_source = source;
     g_picture.revision = g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
     g_picture.motion_deadline={};
-    g_picture.adaptive_motion=false;
+
     // The compositor already has these pixels after the first successful
     // present. Give the next two nominal 60 Hz sources room before spending
     // swapchain credit on an idle duplicate. Long idle periods still repeat.
@@ -8527,12 +8524,14 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) || !post::try_idle())
         return PictureAdmission::no_work;
     const auto pair=scheduled_motion_pair();
+    const bool adaptive=pair.midpoint!=PresentationClock::time_point{};
     if (!pair || pair.before!=requested.before || pair.after!=requested.after ||
-        requested.deadline<=pair.before_deadline || requested.expires>pair.after_deadline ||
+        (!adaptive && requested.deadline<=pair.before_deadline) || requested.expires>pair.after_deadline ||
         requested.expires<=requested.deadline || !motion::left.binding()) return PictureAdmission::no_work;
     auto now=PresentationClock::now();
     if (now>=requested.expires) return PictureAdmission::no_work;
-    const bool adaptive=pair.slow_produced!=PresentationClock::time_point{};
+    if (adaptive && (requested.ordinal!=1 || requested.deadline!=pair.midpoint || requested.expires!=pair.midpoint_expires))
+        return PictureAdmission::no_work;
     namespace hp=host_presentation;
     const auto lead=adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead;
     const auto count=[&](motion::ReceiptTotals::Turn why) { motion::totals.turn(pair.after,requested.ordinal,why); };
@@ -8557,6 +8556,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     if ((!adaptive || now<requested.deadline) && motion::output->can_record(slot)) {
         ++motion::totals.record_attempted;
         if (motion::output->record(slot,hw::scene_motion_renderer(),[&](WGPUCommandBuffer cmd) {
+            if (PresentationClock::now()>=requested.expires) return MotionFence{};
             const auto index=g_live_submissions.submit(cmd,"motion-draw",pair.after);
             motion::totals.draw_submitted+=index!=0;
             return MotionFence{g_live_submissions.epoch,index};
@@ -8597,9 +8597,11 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     bool sampled=false;
     if (fresh && motion_witness().requested(pair.before,pair.after)) [[unlikely]] {
         const auto &a=motion::output->left(), &b=motion::output->right();
+        const auto half=(b.produced_ns-a.produced_ns)/2;
         sampled=motion_witness().encode(g_device,enc,{a.target->color(),bank->color(),b.target->color()},
             g_video_limits.maxBufferSize,a.token,b.token,requested.ordinal,
-            slot.deadline_ns-a.deadline_ns,b.deadline_ns-a.deadline_ns,bool(left.window.layers[0]));
+            adaptive ? half : slot.deadline_ns-a.deadline_ns,
+            adaptive ? half*2 : b.deadline_ns-a.deadline_ns,bool(left.window.layers[0]));
     }
     const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
     require_live_device();
@@ -8615,6 +8617,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     wgpuTextureViewRelease(view);
     wgpuTextureRelease(drawable.texture);
     if (fresh) {
+        if (adaptive) motion::midpoint.presented=true;
         if (++motion::shown<=8 || motion::trace(pair.before))
             std::fprintf(stderr,"[motion-output] hz=%u before=%llu after=%llu slot=%u deadline_ns=%lld shown_ns=%lld\n",
                 requested.hz,(unsigned long long)pair.before,(unsigned long long)pair.after,requested.ordinal,
@@ -8636,11 +8639,13 @@ ScheduledMotionPair scheduled_motion_pair() {
         host_presentation::source_edge.motion_deadline(a.token)!=motion::left.picture.motion_deadline ||
         native_pointer_source_timeline(motion::left.picture.pointer_source)!=native_pointer_source_timeline(g_picture.pointer_source) ||
         !motion_window_pair(motion::left.picture,motion::right.picture,at1::window_ui::display())) return {};
-    const bool slow=motion::left.picture.adaptive_motion && g_picture.adaptive_motion;
-    if (!slow && (motion::left.picture.adaptive_motion || g_picture.adaptive_motion)) return {};
-    return {a.token,b.token,motion::left.picture.motion_deadline,g_picture.motion_deadline,g_last_native_shown,
-            slow ? PresentationClock::time_point{std::chrono::duration_cast<PresentationClock::duration>(
-                        std::chrono::nanoseconds(b.produced_ns))} : PresentationClock::time_point{}};
+    const auto &turn=motion::midpoint;
+    if (turn.after==b.token && turn.plan) {
+        if (turn.presented || PresentationClock::now()>=turn.plan.expires) return {};
+        return {a.token,b.token,motion::left.picture.motion_deadline,turn.plan.successor,g_last_native_shown,
+                turn.plan.due,turn.plan.expires};
+    }
+    return {a.token,b.token,motion::left.picture.motion_deadline,g_picture.motion_deadline,g_last_native_shown};
 }
 
 PresentationClock::time_point scheduled_source_deadline() {
@@ -8648,8 +8653,16 @@ PresentationClock::time_point scheduled_source_deadline() {
     const auto &picture=scheduled_picture();
     if (!motion::enabled() || !scheduled_picture_needs_present()) return {};
     const auto deadline=host_presentation::source_edge.motion_deadline(picture.frame);
-    if (deadline==picture.motion_deadline || (motion::recipe && motion::recipe->picture==picture.frame)) return deadline;
+    if (deadline==picture.motion_deadline) return motion::held_until(picture);
+    if (motion::recipe && motion::recipe->picture==picture.frame) return deadline;
     return {};
+}
+
+bool pending_midpoint_turn() {
+    // The async source worker may finish between queue items. Return to the
+    // host before the next indivisible message once its exact pair is known.
+    if (!motion::recipe && !motion::midpoint.plan) return false;
+    return scheduled_motion_pair().midpoint!=PresentationClock::time_point{};
 }
 
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,const ScheduledMotionSlot *slot) {

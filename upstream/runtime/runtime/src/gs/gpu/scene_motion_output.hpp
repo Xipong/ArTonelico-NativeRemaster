@@ -43,10 +43,8 @@ public:
     const Source &left() const noexcept { return left_; }
     const Source &right() const noexcept { return right_; }
     bool paired() const noexcept { return presenter_.paired(); }
-    bool defer_right_deadline(std::int64_t deadline) noexcept {
-        if (!presenter_.defer_right_deadline(deadline)) return false;
-        right_.deadline_ns=deadline;
-        return true;
+    bool arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
+        return presenter_.arm_midpoint(ready,due,expires);
     }
     bool spare_banks(Fence completed, auto &&make_group) {
         if (!right_.target) return false;
@@ -79,13 +77,7 @@ public:
         return ready;
     }
     bool can_record(const Slot &slot) const noexcept {
-        if (!slot.ordinal || slot.ordinal>banks_.size() || !slot.spare || !right_.target ||
-            !slot.held || *slot.held!=right_ || !paired() ||
-            !left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed) ||
-            slot.shown_token!=left_.token || slot.shown_ns<left_.deadline_ns || slot.shown_ns>=slot.deadline_ns ||
-            slot.now_ns<slot.shown_ns || slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns ||
-            slot.expires_ns>right_.deadline_ns || (slot.now_ns<slot.deadline_ns &&
-                slot.deadline_ns-slot.now_ns>std::min(slot.lead_ns,slot.expires_ns-slot.deadline_ns))) return false;
+        if (!presenter_.can_prepare(slot)) return false;
         const auto i=slot.ordinal-1;
         return !attempted_[i] && banks_[i].compatible(*right_.target) &&
             banks_[i].reusable(slot.completed);

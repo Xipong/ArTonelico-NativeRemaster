@@ -271,16 +271,7 @@ public:
         return entry.source == source ? entry.timing : MotionTiming{};
     }
     Clock::time_point motion_deadline(std::uint64_t source) const { return motion_timing(source).deadline; }
-    // Render owner only, after the exact moving pair is proven. Changing the
-    // presentation stamp cannot change the EE's gate, pacing or queue credit.
-    bool delay_motion_source(std::uint64_t epoch, std::uint64_t source, Clock::time_point deadline) {
-        std::lock_guard lock(motion_mutex_);
-        auto &entry = timings_[source % timings_.size()];
-        if (!motion_hz() || epoch != motion_epoch_ || !source || entry.source != source || deadline <= entry.timing.deadline)
-            return false;
-        entry.timing.deadline = deadline;
-        return true;
-    }
+
 private:
     struct Timing { std::uint64_t source{}; MotionTiming timing{}; };
     std::atomic<std::uint64_t> held_{0};
@@ -292,7 +283,7 @@ private:
 inline SourceEdge source_edge;
 
 inline constexpr auto motion_record_lead = std::chrono::milliseconds(1);
-inline constexpr auto slow_motion_record_lead = std::chrono::milliseconds(6);
+inline constexpr auto slow_motion_record_lead = std::chrono::milliseconds(8);
 inline constexpr auto slow_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::measured_pair_limit_ns);
 inline constexpr auto nominal_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::nominal_pair_limit_ns);
 inline Clock::duration motion_grid(int hz,unsigned step=1) {
@@ -302,54 +293,48 @@ inline Clock::duration motion_grid(int hz,unsigned step=1) {
 // Could the ordinary, unextended interval still fund a nominal interior?
 // Keep one grid turn for the exact successor and one nominal lead for encode
 // and completion. As in motion_window(), there are only three ordinals.
-inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready) {
+inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready, Clock::time_point shown) {
     if (hz<=0 || hz>240 || first<=Clock::time_point{} || next<=first || next-first>nominal_motion_limit) return false;
     const auto grid=motion_grid(hz), span=next-first;
     for (unsigned i=1;i<=3;++i) {
         const auto offset=motion_grid(hz,i);
         if (offset>span-grid) break;
+        if (first+offset<=shown) continue;
         const auto latest=first+std::min(motion_grid(hz,i+1),span-grid);
         if (ready<latest-motion_record_lead) return true;
     }
     return false;
 }
 
-// Exact production stamps measure cadence; publication says when the host
-// actually has the recipe. Two consecutive missed *natural* windows predict
-// the next. Already-adapted deadlines must not keep lookahead feeding itself.
-// Delay half the predicted span plus preparation slack, not a full source
-// period. The caller needs an actual moving pair before committing the delay.
-class MotionLookahead {
-public:
-    struct Seal {
-        std::uint64_t source{}, timeline{}, continuity{}, epoch{};
-        Clock::time_point produced{}, natural_deadline{}, published{};
-        Clock::duration nominal_period{};
-    };
-    struct Forecast { Clock::time_point deadline{}; bool missed_natural{}; };
-    Forecast observe(Seal next, int hz) {
-        const bool consecutive = last_.source && next.source > last_.source && next.source - last_.source == 1 &&
-            next.timeline == last_.timeline && next.continuity == last_.continuity && next.epoch == last_.epoch &&
-            next.produced > last_.produced && next.natural_deadline>last_.natural_deadline &&
-            last_.natural_deadline>Clock::time_point{} && next.published>=next.produced &&
-            next.nominal_period>Clock::duration{} && next.nominal_period==last_.nominal_period;
-        const auto prior = missed_gap_;
-        const auto gap = consecutive ? next.produced - last_.produced : Clock::duration{};
-        const bool missed=consecutive && !nominal_motion_room(hz,last_.natural_deadline,next.natural_deadline,next.published);
-        last_ = next;
-        // Leave a capped turn on both sides. Never stretch a pair over a stall.
-        missed_gap_=missed && gap>next.nominal_period && hz>0 && hz<=240 && gap>=2*motion_grid(hz)+std::chrono::milliseconds(2) &&
-            gap<=slow_motion_limit ? gap : Clock::duration{};
-        if (!prior.count() || !missed_gap_.count()) return {{},missed};
-        const auto delay=std::max(prior,missed_gap_)/2+std::chrono::nanoseconds(::at1::scene_motion::adaptive_slack_ns);
-        if (next.produced>=Clock::time_point::max()-delay) return {{},missed};
-        const auto deadline=next.produced+delay;
-        return {deadline>next.published ? deadline : Clock::time_point{},missed};
-    }
-private:
-    Seal last_{};
-    Clock::duration missed_gap_{};
+// The geometry midpoint need not occupy the midpoint of two already-passed
+// host deadlines. Only a certified exact pair with an actual A ACK may use
+// this short render-only triplet: prepare now, try one pose, reserve B's turn.
+struct PairMidpoint {
+    Clock::time_point due{}, expires{}, successor{};
+    explicit operator bool() const noexcept { return due!=Clock::time_point{}; }
 };
+inline PairMidpoint pair_midpoint(int hz, Clock::duration nominal, Clock::time_point left_produced,
+        Clock::time_point right_produced, Clock::time_point shown, Clock::time_point now,
+        Clock::time_point natural, Clock::time_point cap_deadline) {
+    using namespace std::chrono;
+    if (hz<=0 || hz>240 || nominal<=Clock::duration{} || left_produced<=Clock::time_point{} ||
+        right_produced<=left_produced || now<right_produced || now-right_produced>slow_motion_limit ||
+        shown<left_produced || shown>now || now-shown>slow_motion_limit) return {};
+    const auto grid=motion_grid(hz), gap=right_produced-left_produced;
+    if (gap<=nominal || gap<2*grid+2ms || gap>slow_motion_limit) return {};
+    const auto lead=std::clamp<Clock::duration>(gap/3,5ms,slow_motion_record_lead);
+    constexpr auto grace=2ms;
+    // Final submit/receipt publication is mandatory work, not optional
+    // display residency. Spend at most one measured source interval
+    // after the exact moving pair is available to the render owner.
+    const auto bound=std::min<Clock::duration>(gap,gap/2+nanoseconds(::at1::scene_motion::adaptive_slack_ns));
+    if (now>Clock::time_point::max()-bound) return {};
+    const auto limit=now+bound;
+    const auto due=std::max(now+lead,cap_deadline);
+    if (due-now>slow_motion_record_lead || due>limit || limit-due<grace+grid) return {};
+    const auto expires=due+grace;
+    return {due,expires,std::max(natural,expires+grid)};
+}
 
 struct MotionWindow {
     Clock::time_point deadline{}, expires{};
@@ -359,21 +344,11 @@ struct MotionWindow {
 // late host poll. Select a still-live window directly, never a catch-up burst.
 inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
                                   Clock::time_point shown, Clock::time_point now,
-                                  unsigned consumed = 0, Clock::time_point slow_produced = {}) {
+                                  unsigned consumed = 0) {
     if (hz <= 0 || hz > 240) return {};
     if (first <= Clock::time_point{} || next <= first ||
         shown < first || shown > now || now >= next || consumed >= 3) return {};
-    if (slow_produced != Clock::time_point{}) {
-        // At most one real midpoint. Don't replay early ordinals or start
-        // a new pose when the measured successor missed this midpoint.
-        const auto span = next - first;
-        if (consumed || span > slow_motion_limit || span < 2 * motion_grid(hz)) return {};
-        const auto due = first + span / 2;
-        if (slow_produced >= due || shown >= due) return {};
-        const auto expires = due + std::min<Clock::duration>(slow_motion_record_lead, next - due);
-        if (now >= expires) return {};
-        return {due, expires, 1};
-    }
+
     if (next - first > nominal_motion_limit) return {};
     const auto offset = [hz](unsigned step) { return motion_grid(hz,step); };
     for (unsigned ordinal = consumed + 1; ordinal <= 3; ++ordinal) {

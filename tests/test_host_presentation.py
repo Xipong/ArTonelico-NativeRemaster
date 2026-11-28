@@ -80,7 +80,7 @@ class HostPresentation(unittest.TestCase):
         self.assertLess(loop.index('service_gpu_presentation(false,'), loop.index('ps2::render_pending(true,'))
         self.assertIn('const int timeout = presentation_wait_timeout();', loop)
         self.assertIn('const bool capture_held = capture_holds_source();', loop)
-        self.assertIn('const auto rendered = capture_held ? ps2::Rendered::idle : ps2::render_pending', loop)
+        self.assertIn('const auto rendered = capture_held || midpoint_turn ? ps2::Rendered::idle : ps2::render_pending', loop)
         self.assertIn('if (capture_holds_source()) std::this_thread::sleep_for', loop)
         self.assertNotIn('continue;', loop)  # instrumentation must not bypass pump
         callback = source.split('void on_vblank() {', 1)[1].split('void hold_for_menu()', 1)[0]

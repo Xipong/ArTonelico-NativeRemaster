@@ -111,7 +111,8 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         generated.write_text(source)
         host = (RUNTIME / 'host/window.cpp').read_text()
         motion = 'struct WindowMotion' + host.split('struct WindowMotion',1)[1].split('\n#endif',1)[0]
-        (cls.out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation('))
+        (cls.out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation(')+
+            '\n'+scope(host,'bool service_midpoint_before_native('))
         binary = cls.out / name
         flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv',
