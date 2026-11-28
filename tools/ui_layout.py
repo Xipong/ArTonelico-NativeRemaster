@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Inspect, edit, validate and preview the UI controls used by the native renderer.
 
-The JSON profile owns authoring values; generated headers are checked mirrors.
+The JSON profile owns authoring values; the generated canonical header is checked.
 Atlas source rectangles and game admission evidence remain with their owners.
 No game data, SDK, third-party Python package or running player is required.
 """
@@ -20,8 +20,7 @@ import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = 'config/ui-layout.json'
-HEADERS = ('native/at1_ui_layout_data.hpp',
-           'upstream/runtime/runtime/include/at1_ui_layout_data.hpp')
+HEADERS = ('native/at1_ui_layout_data.hpp',)
 MAX_BYTES = 32 * 1024
 # Identity of the existing baked name rendering, not another editable profile.
 BAKED_NAMES = dict(font_px=14, tracking_px=0.25, space_px=5, rim_px=1.75, outline_gray=50)
@@ -167,14 +166,12 @@ def render_header(doc: dict) -> str:
 
 def check_generated(root: Path = ROOT, runtime: Path | None = None) -> None:
     expected = render_header(load(root / PROFILE)).encode()
-    paths = [root / HEADERS[0], (runtime / 'runtime/include/at1_ui_layout_data.hpp'
-                                if runtime is not None else root / HEADERS[1])]
-    for path in paths:
-        if not path.is_file() or path.is_symlink() or path.read_bytes() != expected:
-            remedy = f'run python tools/ui_layout.py generate in {root}'
-            if path == paths[1] and runtime is not None and path.resolve() != (root / HEADERS[1]).resolve():
-                remedy += f'; then sync {root / HEADERS[0]} to {path} in the selected runtime'
-            raise ValueError(f'{path}: stale UI layout; {remedy}')
+    path = root / HEADERS[0]
+    if not path.is_file() or path.is_symlink() or path.read_bytes() != expected:
+        raise ValueError(f'{path}: stale UI layout; run python tools/ui_layout.py generate in {root}')
+    retired = (runtime if runtime is not None else root / 'upstream/runtime') / 'runtime/include/at1_ui_layout_data.hpp'
+    if retired.exists() or retired.is_symlink():
+        raise ValueError(f'{retired}: retired native runtime mirror')
 
 
 def write_files(files: dict[Path, str]) -> list[str]:
@@ -332,11 +329,11 @@ def main(argv=None) -> int:
     listing.add_argument('--json', action='store_true')
     show = sub.add_parser('show', help='show one owner and its allowed fields')
     show.add_argument('id', choices=tuple(FIELDS))
-    edit = sub.add_parser('set', help='edit named fields and regenerate both headers')
+    edit = sub.add_parser('set', help='edit named fields and regenerate the canonical header')
     edit.add_argument('id', choices=tuple(FIELDS))
     edit.add_argument('assignments', nargs='+', metavar='FIELD=VALUE')
-    sub.add_parser('validate', help='validate profile and reject stale generated headers')
-    sub.add_parser('generate', help='regenerate both headers after editing the JSON directly')
+    sub.add_parser('validate', help='validate profile and reject a stale generated header')
+    sub.add_parser('generate', help='regenerate the canonical header after editing the JSON directly')
     preview = sub.add_parser('preview', help='write an SVG geometry grid; no game assets or substitute font')
     preview.add_argument('--id', required=True, choices=tuple(FIELDS))
     preview.add_argument('--aspect', choices=('4:3', '16:10', '16:9', '21:9'), default='16:9')
@@ -357,7 +354,7 @@ def main(argv=None) -> int:
                 print('Atlas cells / battle party placement: source-owned; see docs/ui/ui-authoring.md.')
         elif args.command == 'validate':
             check_generated(root)
-            print('UI layout and both runtime headers are current.')
+            print('UI layout and its canonical header are current.')
         elif args.command in ('set', 'generate'):
             changed = (set_values(root, args.id, args.assignments) if args.command == 'set' else generate(root))
             print(json.dumps(dict(changed=changed, next='Rebuild the normal PLAYER to apply layout/typography.'), indent=2))

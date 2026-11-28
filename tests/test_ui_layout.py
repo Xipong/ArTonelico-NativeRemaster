@@ -26,7 +26,7 @@ class LayoutAuthoring(unittest.TestCase):
         (self.root / layout.PROFILE).write_bytes((ROOT / layout.PROFILE).read_bytes())
         layout.generate(self.root)
 
-    def test_installed_profile_and_both_headers_are_current(self):
+    def test_installed_profile_and_canonical_header_are_current(self):
         layout.check_generated(ROOT)
 
     def test_party_profile_uses_source_units_and_a_wide_scene_guide(self):
@@ -65,13 +65,15 @@ class LayoutAuthoring(unittest.TestCase):
         alternate = self.root / 'private-runtime'
         target = alternate / 'runtime/include/at1_ui_layout_data.hpp'
         target.parent.mkdir(parents=True)
-        target.write_bytes((self.root / layout.HEADERS[0]).read_bytes())
         layout.check_generated(self.root, alternate)
-        target.write_bytes(before)
-        with self.assertRaisesRegex(ValueError, 'stale UI layout'):
-            layout.check_generated(self.root, alternate)
+        for data in ((self.root / layout.HEADERS[0]).read_bytes(), before):
+            target.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, 'retired native runtime mirror'):
+                layout.check_generated(self.root, alternate)
+            target.unlink()
+        layout.check_generated(self.root, alternate)
 
-    def test_rejected_edit_preserves_all_three_files(self):
+    def test_rejected_edit_preserves_profile_and_header(self):
         paths = [self.root / name for name in (layout.PROFILE, *layout.HEADERS)]
         before = [path.read_bytes() for path in paths]
         for identifier, edits in [

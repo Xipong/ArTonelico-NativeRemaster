@@ -16,8 +16,7 @@ class CaptionBuildInputs(unittest.TestCase):
                        'at1_caption_transport.hpp','at1_ui_layout_data.hpp'):
             self.assertIn(header,p.TEXTURE_LABEL_NATIVE_FILES)
             public='native/'+header
-            expected='runtime/include/'+header if header == 'at1_ui_layout_data.hpp' else public
-            self.assertEqual(b.TEXTURE_LABEL_NATIVE_SOURCES[public],expected)
+            self.assertEqual(b.TEXTURE_LABEL_NATIVE_SOURCES[public],public)
 
     def test_material_support_header_follows_gpu_consumer(self):
         b=module('build_windows')
@@ -43,7 +42,7 @@ class CaptionBuildInputs(unittest.TestCase):
                 path=project/relative;path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_bytes((ROOT/relative).read_bytes())
             generated='at1_ui_layout_data.hpp'
-            generated_paths=(project/'native'/generated,runtime/'runtime/include'/generated)
+            generated_paths=(project/'native'/generated,)
             generated_bytes=(ROOT/'native'/generated).read_bytes()
             for path in generated_paths:path.write_bytes(generated_bytes)
             cmake=runtime/'CMakeLists.txt'
@@ -66,6 +65,7 @@ class CaptionBuildInputs(unittest.TestCase):
                     b.validate_native_sources(runtime,texture_label_hooks=True)
                 cmake.write_text(cmake_text)
                 mirror=runtime/'runtime/include'/header
+                mirror.parent.mkdir(parents=True,exist_ok=True)
                 mirror.write_bytes(original)
                 with self.assertRaisesRegex(ValueError,'retired native runtime mirror'):
                     b.validate_native_sources(runtime,texture_label_hooks=True)

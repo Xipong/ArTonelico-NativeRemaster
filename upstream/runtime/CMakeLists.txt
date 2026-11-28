@@ -114,6 +114,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_geometry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_camera_projection.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hud_layout.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_ui_layout_data.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hud_canvas.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_hud_bridge.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_ui_canvas.hpp"
