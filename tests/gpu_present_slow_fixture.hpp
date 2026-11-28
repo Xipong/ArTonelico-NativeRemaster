@@ -37,24 +37,32 @@ namespace scene=at1::wgpu_scene;
 std::map<WGPUTexture,WGPUTextureDescriptor> textures;
 std::uintptr_t next_texture=100;
 bool slow_fixture=false;
-unsigned scene_x=0,scene_lifetime=1,midpoint_draws=0;
+unsigned scene_x=0,scene_lifetime=1,midpoint_draws=0,scene_work=500;
 std::optional<double> last_midpoint;
 class Quad final : public scene::MotionReplay {
 public:
-    Quad(unsigned x,unsigned lifetime):x_(x),lifetime_(lifetime) {}
+    Quad(unsigned x,unsigned lifetime):x_(x),lifetime_(lifetime),work_(scene_work) {}
+    std::size_t work_units() const noexcept override { return work_; }
     bool moves_to(const MotionReplay &right) const noexcept override {
         const auto *r=dynamic_cast<const Quad *>(&right);
         return r && lifetime_==r->lifetime_ && x_!=r->x_;
     }
     bool record_to(const MotionReplay &right,at1::scene_motion::Sample sample,
-                   WGPUCommandEncoder,const scene::HeldSceneTarget &) const override {
+                   WGPUCommandEncoder encoder,const scene::HeldSceneTarget &) const override {
         check(moves_to(right) && sample.alpha()==0.5,"stationary, cut or nonmidpoint pose reached encoding");
+        auto &finish=optional_finish;
+        if (finish.render_owner!=std::thread::id{}) {
+            std::lock_guard lock(finish.mutex);
+            check(!finish.encoder || finish.released==finish.entered,"new optional work replaced an outstanding finish");
+            finish.encoder=encoder;
+            finish.allowed=false;
+        }
         ++midpoint_draws;
         last_midpoint=std::lerp(double(x_),double(static_cast<const Quad &>(right).x_),sample.alpha());
         return true;
     }
 private:
-    unsigned x_,lifetime_;
+    unsigned x_,lifetime_,work_;
 };
 std::optional<hw::SceneMotionFrame> scene_seal;
 bool stage_scene(std::uint64_t source) {
@@ -239,4 +247,105 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     set_scheduled_presentation(false);
     motion::output.reset();
     std::puts("40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS");
+}
+
+void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
+    using namespace std::chrono;
+    using namespace ps2::gs::gpu;
+    using fake::check;
+    namespace hp=host_presentation;
+    auto &edge=hp::source_edge;
+    auto &gate=fake::optional_finish;
+    fake::slow_fixture=true;
+    gate.render_owner=std::this_thread::get_id();
+    g_shader_backend="dx12";
+    hp::set_interpolation_hz(240);
+    hp::boundary.configure(240);
+    edge.configure_motion(240);
+    at1::window_ui::publish_display({1280,720,1280,720,1});
+    g_live_submissions.bind_queue();
+    set_scheduled_presentation(true);
+    set_scheduled_surface_visible(true);
+    const auto set_time=[](TestClock::time_point t) { fake::time_ns=t.time_since_epoch().count(); };
+    std::uint64_t token=100;
+    const auto submit=[&](TestClock::time_point stamp,unsigned x,nanoseconds lead) {
+        set_time(stamp);
+        fake::scene_x=x;
+        fake::latest_ee_frame=++token;
+        edge.defer(token);
+        constexpr auto nominal=16ms;
+        edge.time_motion_source(edge.motion_epoch(),token,stamp+lead-nominal,nominal);
+        check(present(src,ps2::native_pointer_source(7,token),0),"source production unhandled");
+        post::drain();
+        check(edge.release(token),"optional finish affected the EE gate");
+    };
+    const auto pump=[&](TestClock::time_point stamp) { set_time(stamp); service_gpu_presentation(false,nullptr,true); post::drain(); };
+    const auto ack=[&](unsigned count) { fake::expect_ack(count,ps2::native_pointer_source(7,token),true); };
+    const auto wait_count=[&](const unsigned &count,unsigned want,const char *why) {
+        std::unique_lock lock(gate.mutex);
+        check(gate.cv.wait_for(lock,seconds(2),[&] { return count>=want; }),why);
+    };
+    const auto permit_finish=[&] {
+        std::lock_guard lock(gate.mutex);
+        gate.allowed=true;
+        gate.cv.notify_all();
+    };
+    const auto wait_idle=[&] {
+        const auto bound=real_now()+seconds(2);
+        while (!motion::optional_finish.idle() && real_now()<bound) std::this_thread::yield();
+        check(motion::optional_finish.idle(),"abandoned optional handles still occupy the finish lane");
+    };
+    const auto origin=TestClock::time_point(10s);
+    submit(origin,10,3ms);pump(origin);pump(origin+3ms);ack(1);
+    submit(origin+40ms,20,20ms);
+    const auto first=scheduled_motion_pair();
+    check(first.midpoint!=TestClock::time_point{} && first.after_deadline==origin+60ms,
+          "moving pair did not arm within its natural window");
+    service_midpoint_before_native(nullptr);
+    wait_count(gate.entered,1,"optional finish did not reach the controlled API");
+    const auto before=fake::submissions;
+    pump(first.after_deadline);ack(2);
+    check(fake::submissions==before+1 && fake::midpoint_draws==1,"expired finish blocked the canonical successor or escaped to the queue");
+    // A new naturally eligible pair cannot replace the one occupied encoder.
+    submit(origin+80ms,30,20ms);
+    check(scheduled_motion_pair().midpoint==TestClock::time_point{},"occupied lane armed another midpoint");
+    pump(origin+100ms);ack(3);
+    check(fake::midpoint_draws==1,"more than one optional recording was outstanding");
+    permit_finish();
+    wait_count(gate.released,1,"overdue command buffer was not retired");
+    check(gate.queued==0,"late optional work appeared on the canonical queue");
+    wait_idle();
+
+    submit(origin+120ms,40,20ms);
+    const auto next=scheduled_motion_pair();
+    const auto count=fake::events().size();
+    check(next.midpoint!=TestClock::time_point{} && next.after_deadline==origin+140ms,"one late finish disabled recovery");
+    service_midpoint_before_native(nullptr);
+    wait_count(gate.entered,2,"fresh optional finish did not reach the controlled API");
+    permit_finish();
+    wait_count(gate.finished,2,"fresh optional finish did not complete");
+    const ScheduledMotionSlot slot{next.before,next.after,next.midpoint,next.midpoint_expires,240,1};
+    const auto bound=real_now()+seconds(2);
+    const auto previous=fake::submissions;
+    do {
+        present_scheduled_picture(false,false,&slot);
+        std::this_thread::yield();
+    } while (fake::submissions==previous && real_now()<bound);
+    check(fake::submissions==previous+1 && gate.queued==1 && fake::events().size()==count,
+          "fresh optional queue was not owned by render or consumed source ACK");
+    const auto prior_presents=fake::presents;
+    pump(next.midpoint);
+    check(fake::presents==prior_presents+1 && fake::events().size()==count,"fresh optional command did not present once without source ACK");
+    check(scheduled_source_deadline()==origin+140ms,"ready finish extended the canonical deadline");
+    pump(origin+140ms);ack(4);
+
+    submit(origin+160ms,50,20ms);
+    service_midpoint_before_native(nullptr);
+    wait_count(gate.entered,3,"reset control did not reach the controlled API");
+    set_scheduled_presentation(false);
+    fake::expect_ack(5,ps2::native_pointer_source(7,token),false);
+    permit_finish();
+    wait_count(gate.released,3,"a reset left optional work unretired");
+    check(gate.queued==1,"a canceled renderer generation submitted optional work");
+    std::puts("DX12 optional finish: late disposal, canonical progress, exact in-window queue and ACK PASS");
 }

@@ -28,6 +28,17 @@ template<class Handle> void release_overlay(Handle handle) {
 }
 bool block = false, inside_present = false, release = false;
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
+// Hold only the optional command encoder handed to Finish. Canonical
+// command buffers stay independent and their queue/ACKs remain observable.
+struct OptionalFinish {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::thread::id render_owner;
+    WGPUCommandEncoder encoder{};
+    unsigned entered{}, finished{}, released{}, queued{};
+    bool allowed{};
+} optional_finish;
+std::uintptr_t encoder_id=20000;
 bool queue_empty = true;
 std::vector<WGPUSubmissionIndex> waited;
 struct WorkDone { WGPUSubmissionIndex index; WGPUQueueWorkDoneCallbackInfo callback; };
@@ -151,9 +162,20 @@ void wgpuTextureRelease(WGPUTexture texture) {
 }
 void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer, std::uint64_t, const void *, std::size_t) {}
 WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandEncoderDescriptor *) {
-    return reinterpret_cast<WGPUCommandEncoder>(11);
+    return reinterpret_cast<WGPUCommandEncoder>(++fake::encoder_id);
 }
-WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder, const WGPUCommandBufferDescriptor *) {
+WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder enc, const WGPUCommandBufferDescriptor *) {
+    auto &f=fake::optional_finish;
+    std::unique_lock lock(f.mutex);
+    if (f.encoder && f.encoder==enc) {
+        if (std::this_thread::get_id()==f.render_owner) throw std::runtime_error("DX12 optional finish blocked the render owner");
+        ++f.entered;
+        f.cv.notify_all();
+        if (!f.cv.wait_for(lock,std::chrono::seconds(5),[&] { return f.allowed; })) std::abort();
+        ++f.finished;
+        f.cv.notify_all();
+        return reinterpret_cast<WGPUCommandBuffer>(enc);
+    }
     return reinterpret_cast<WGPUCommandBuffer>(12);
 }
 WGPURenderPassEncoder wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder,const WGPURenderPassDescriptor *) {
@@ -183,12 +205,24 @@ void wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCop
                                            const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *) { std::abort(); }
 void wgpuQueueSubmit(WGPUQueue, std::size_t, const WGPUCommandBuffer *) { ++fake::submissions; }
 WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, std::size_t count, const WGPUCommandBuffer *commands) {
+    if (count && commands[0]!=reinterpret_cast<WGPUCommandBuffer>(12)) {
+        auto &f=fake::optional_finish;
+        std::lock_guard lock(f.mutex);
+        fake::check(std::this_thread::get_id()==f.render_owner,"finish-only worker submitted optional GPU work");
+        ++f.queued;
+    }
     wgpuQueueSubmit(queue, count, commands);
     if (fake::lose_on_submit)
         ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
     return WGPUSubmissionIndex(fake::submissions);
 }
-void wgpuCommandBufferRelease(WGPUCommandBuffer) {}
+void wgpuCommandBufferRelease(WGPUCommandBuffer cmd) {
+    if (cmd==reinterpret_cast<WGPUCommandBuffer>(12)) return;
+    auto &f=fake::optional_finish;
+    std::lock_guard lock(f.mutex);
+    ++f.released;
+    f.cv.notify_all();
+}
 void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
 WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo callback) {
     fake::completion.push_back({WGPUSubmissionIndex(fake::submissions),callback});
@@ -280,6 +314,7 @@ int main(int argc, char **argv) {
         DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
         if (argc > 1) {
             if (std::string_view(argv[1]) == "slow-motion") { verify_slow_schedule(src); return 0; }
+            if (std::string_view(argv[1]) == "optional-finish") { verify_optional_finish(src); return 0; }
             if (std::string_view(argv[1]) == "motion-no-candidate") {
                 constexpr std::uint64_t frame=41;
                 check(post::mode()==2,"expected finish/submit/present worker");
@@ -310,7 +345,12 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "fatal-callback") {
                 std::atexit([] { std::fputs("ran live-thread shutdown handlers\n",stderr); std::_Exit(37); });
-                on_error(nullptr, WGPUErrorType_Validation, {}, nullptr, nullptr);
+                ::ps2::terminal_log::preserve = [](const char *line,std::size_t n) {
+                    if (std::string_view(line,n).ends_with("bounded callback message\n")) {
+                        std::fputs("host retained complete terminal line\n",stdout); std::fflush(stdout);
+                    }
+                };
+                on_error(nullptr, WGPUErrorType_Validation, {"bounded callback message",WGPU_STRLEN}, nullptr, nullptr);
                 std::_Exit(38);
             }
             // A returning native submit publishes terminal device loss before

@@ -42,8 +42,12 @@ public:
     using Lease = std::shared_ptr<const MotionReplay>;
     // True only for a compatible successor with actual tracked motion.
     virtual bool moves_to(const MotionReplay &right) const noexcept = 0;
+    // Relative recording cost for scheduling; zero means unknown.
+    virtual std::size_t work_units() const noexcept { return 0; }
     // Called on the left with a strict interior sample and a disjoint output.
-    // Only encode, never submit. On refusal the caller discards the encoder.
+    // Only encode, never submit. For replay using reusable scratch, callers
+    // must submit on the same ordered queue or release the previous command
+    // buffer/encoder before any further recording may reuse that scratch.
     virtual bool record_to(const MotionReplay &right, scene_motion::Sample,
                            WGPUCommandEncoder, const HeldSceneTarget &) const = 0;
     virtual ~MotionReplay() = default;
@@ -125,6 +129,11 @@ public:
     // The presentation owner rechecks the exact slot once more after acquire.
     bool eligible(const MotionSlot &) const noexcept;
     bool ready(const MotionSlot &) const noexcept;
+    MotionFence queued_draw(const MotionSlot &slot) const noexcept {
+        if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.held || *slot.held!=right_) return {};
+        const auto &entry=slots_[slot.ordinal-1];
+        return entry.matches(slot) && !entry.expired ? entry.submitted : MotionFence{};
+    }
 
 private:
     struct PendingSlot {
