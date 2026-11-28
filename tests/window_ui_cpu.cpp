@@ -90,13 +90,14 @@ int main() {
     assert(pictures.stage(modal) && pictures.stage(hud));
     assert(!pictures.shown(metrics)[0] && !pictures.shown(metrics)[1]);
     assert(!ui::presented(11,9,7));
-    ui::record_presented({11,9,7,ui::Layer::hud},true);
+    ui::commit_presented({ui::PresentTicket{11,9,7,ui::Layer::hud},{}},true);
     assert(!ui::presented(11,9,7) && ui::presented(11,9,7,ui::Layer::hud));
     pictures.seal(11);auto shown=pictures.shown(metrics);
     assert(shown[0]==hud && shown[1]==modal);
     assert(!pictures.stage(modal)); // late draw cannot rewrite a retained frame
-    ui::record_presented({11,9,7},false);assert(!ui::presented(11,9,7));
-    ui::record_presented({11,9,7},true);assert(ui::presented(11,9,7));
+    ui::commit_presented({ui::PresentTicket{},ui::PresentTicket{11,9,7}},false);assert(!ui::presented(11,9,7));
+    ui::commit_presented({ui::PresentTicket{11,9,7,ui::Layer::hud},ui::PresentTicket{11,9,7}},true);
+    assert(ui::presented(11,9,7) && ui::presented(11,9,7,ui::Layer::hud));
     assert(!ui::presented(12,9,7) && !ui::presented(11,9,8));
     pictures.seal(11);assert(pictures.shown(metrics)[1]==modal); // repeat
     pictures.seal(12);assert(!pictures.shown(metrics)[0] && !pictures.shown(metrics)[1]);
@@ -111,10 +112,12 @@ int main() {
     // Changed DPI at identical drawable size still invalidates the layer/ACK.
     ++metrics.revision;metrics.client_width=1707;metrics.client_height=960;
     ui::publish_display(metrics);assert(!ui::presented(11,9,7));
-    ui::record_presented({11,9,7},true);assert(!ui::presented(11,9,7));
+    ui::commit_presented({ui::PresentTicket{},ui::PresentTicket{11,9,7}},true);assert(!ui::presented(11,9,7));
     pictures.reset();modal->packet.frame=1;modal->packet.space=ui::space();
     assert(pictures.stage(modal));pictures.seal(1);assert(pictures.shown(metrics)[1]==modal);
-    ui::record_presented({1,10,7},true);assert(ui::presented(1,10,7));
+    ui::commit_presented({ui::PresentTicket{1,10,7},ui::PresentTicket{1,10,7,ui::Layer::hud}},true);
+    assert(!ui::presented(1,10,7) && !ui::presented(1,10,7,ui::Layer::hud)); // swapped receipts have no authority
+    ui::commit_presented({ui::PresentTicket{},ui::PresentTicket{1,10,7}},true);assert(ui::presented(1,10,7));
     // Reset the compositor under the same display revision (e.g. a surface
     // format change). The previously presented modal can no longer take input.
     pictures.reset();

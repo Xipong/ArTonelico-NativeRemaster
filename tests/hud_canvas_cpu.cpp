@@ -454,7 +454,7 @@ int main(int argc,char **argv) {
         packets::epoch.store(8);check(!hud::append(builder,next,s,one,submit),"stale source lifetime epoch rejected");
         next.first.epoch=next.second.epoch=8;next.first.frame=next.second.frame=1;
         check(hud::append(builder,next,s,one,submit) && builder.pending().frame==1 && builder.pending().owner_epoch==8,"new lifetime allows restarted source counter");
-        ui::record_presented({1,s.display.revision,8,ui::Layer::hud},true);
+        ui::commit_presented({ui::PresentTicket{1,s.display.revision,8,ui::Layer::hud},{}},true);
         builder.reset();check(builder.pending().frame==0 && builder.pending().images.empty(),"builder reset clears only its accumulator");
         check(ui::presented(1,s.display.revision,8,ui::Layer::hud),"builder reset cannot forge or clear renderer receipts");
         for(unsigned i=0;i<256;++i)check(hud::append(builder,next,s,one,submit),"bounded complete HUD candidate admitted");
