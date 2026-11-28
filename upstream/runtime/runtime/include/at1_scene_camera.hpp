@@ -160,6 +160,115 @@ struct QmapEnvelope {
     bool flat_depth{};
 };
 
+namespace detail {
+inline std::optional<QmapEnvelope> field_affine_qmap_envelope(const scene_source::Qmap &a,
+                                                               const scene_source::Qmap &b) noexcept {
+    const auto &p=a.camera.projection, &q=b.camera.projection;
+    // Retail field context +144 (0x198DA0): W is the constant 1024.
+    // The pose builders change the XYZ diagonal; shake can change the
+    // translation. A different W row or an off-diagonal term is not this chart.
+    constexpr double w=1024;
+    constexpr Vector w_row{0,0,0,1};
+    if (p[0][3]!=0 || p[1][3]!=0 || p[2][3]!=0 || p[3][3]!=w) return {};
+    for (const auto *projection:{&p,&q}) {
+        const auto zoom=(*projection)[0][0];
+        if (!(zoom>0) || (*projection)[1][1]!=zoom || (*projection)[2][2]!=-zoom) return {};
+    }
+    for (unsigned axis=0;axis<3;++axis)
+        for (unsigned j=0;j<3;++j)
+            if (j!=axis && p[j][axis]!=0) return {};
+    for (const auto *camera:{&a.camera,&b.camera})
+        for (unsigned j=0;j<4;++j)
+            if (camera->view[j][3]!=w_row[j]) return {};
+
+    const auto qa=quaternion(a.camera.axes), qb=quaternion(b.camera.axes);
+    const auto sign=dot(qa,qb,4)<0 ? -1.0 : 1.0;
+    double chord2=0, start2=0, end2=0;
+    std::array<double,3> start{}, end{};
+    double scale=1;
+    for (unsigned j=0;j<4;++j) {
+        const double d=double(qa[j])-sign*qb[j];
+        chord2+=d*d;
+    }
+    for (unsigned j=0;j<3;++j) {
+        start[j]=double(a.anchor[j])-a.camera.eye[j];
+        end[j]=double(a.anchor[j])-b.camera.eye[j];
+        start2+=start[j]*start[j];
+        end2+=end[j]*end[j];
+        scale+=std::abs(double(a.anchor[j]))+std::max(std::abs(double(a.camera.eye[j])),std::abs(double(b.camera.eye[j])));
+    }
+    // Shortest-path NLERP stays on the endpoint arc. Twice the quaternion
+    // chord bounds the rotation operator's distance from A (including tiny
+    // rotations for which 1-dot(qA,qB)^2 can round to zero).
+    // Relative eye/anchor translation is affine, so its norm is bounded by
+    // the larger endpoint norm; its signed projection on A's axes is linear.
+    const double swing=2*std::sqrt(chord2)*std::sqrt(std::max(start2,end2));
+    const auto axes=basis(qa);
+    constexpr double roundoff=128*std::numeric_limits<float>::epsilon();
+    constexpr double finite_headroom=std::numeric_limits<float>::max()/16.0;
+    QmapEnvelope result{{INFINITY,INFINITY},{-INFINITY,-INFINITY},true};
+    for (unsigned axis=0;axis<3;++axis) {
+        const auto bias_a=axis==2 ? 0.f : a.camera.bias_zoom[axis];
+        const auto bias_b=axis==2 ? 0.f : b.camera.bias_zoom[axis];
+        double from=bias_a, to=bias_b;
+        for (unsigned j=0;j<3;++j) {
+            from+=double(axes[axis][j])*start[j];
+            to+=double(axes[axis][j])*end[j];
+        }
+        auto lo=std::min(from,to)-swing;
+        auto hi=std::max(from,to)+swing;
+        auto anchor_mag=scale+std::max(std::abs(bias_a),std::abs(bias_b));
+        // Exact/held source poses keep the captured view, not the rebuilt
+        // quaternion matrix. Include those products in the same interval.
+        for (const auto *camera:{&a.camera,&b.camera}) {
+            double value=0, magnitude=0;
+            for (unsigned j=0;j<4;++j) {
+                const auto term=double(camera->view[j][axis])*a.anchor[j];
+                value+=term;
+                magnitude+=std::abs(term);
+            }
+            lo=std::min(lo,value); hi=std::max(hi,value);
+            anchor_mag=std::max(anchor_mag,magnitude);
+        }
+        const auto coeff=std::minmax(p[axis][axis],q[axis][axis]);
+        const auto max_coeff=std::max(std::abs(coeff.first),std::abs(coeff.second));
+        const double translation=p[3][axis]; // unchanged by compatible()
+        if (anchor_mag>=finite_headroom || max_coeff>=finite_headroom) return {};
+        for (const auto &local:a.local) {
+            if (local[3]!=1) return {};
+            double shift=0, magnitude=0;
+            for (unsigned j=0;j<3;++j) {
+                const double basis_lane=a.billboard[j][axis];
+                const auto term=basis_lane*local[j];
+                shift+=term;
+                // Also cover P*basis before multiplying by the local corner.
+                magnitude+=std::max(std::abs(term),std::abs(basis_lane));
+                if (axis==2 && basis_lane!=0 && local[j]!=a.local.front()[j]) result.flat_depth=false;
+            }
+            const auto sum_abs=max_coeff*(anchor_mag+magnitude)+std::abs(translation);
+            if (!(sum_abs<finite_headroom)) return {};
+            const auto absolute_lo=lo+shift, absolute_hi=hi+shift;
+            const auto products={coeff.first*absolute_lo,coeff.first*absolute_hi,
+                                 coeff.second*absolute_lo,coeff.second*absolute_hi};
+            // Account for float error in camera reconstruction and both WGSL
+            // matrix products before the exact power-of-two divide. Use the
+            // sum of absolute terms, not the potentially cancelled result.
+            const auto pad=roundoff*(1+sum_abs/w);
+            const auto low=(*std::min_element(products.begin(),products.end())+translation)/w-pad;
+            const auto high=(*std::max_element(products.begin(),products.end())+translation)/w+pad;
+            if (axis==2) {
+                if (high>16777214.0 || low<-double(INT32_MAX)) return {};
+            } else {
+                if (low<-16777216.0 || high>16777216.0) return {};
+                result.lo[axis]=std::min(result.lo[axis],low);
+                result.hi[axis]=std::max(result.hi[axis],high);
+            }
+        }
+    }
+    return result;
+}
+} // namespace detail
+
 inline std::optional<QmapEnvelope> qmap_envelope(const scene_source::Qmap &a,
                                                   const scene_source::Qmap &b) noexcept {
     using namespace scene_source;
@@ -168,11 +277,12 @@ inline std::optional<QmapEnvelope> qmap_envelope(const scene_source::Qmap &a,
         a.anchor[3]!=1 || !compatible(a.camera,b.camera)) return {};
     for (const auto &col:a.billboard) if (col[3]!=0) return {};
     const auto &p=a.camera.projection, &q=b.camera.projection;
-    // The authored field chart has homogeneous W = camera Z. No guessed
-    // near plane for foreign projection models. Stock camera-backed kicks
+    if (p[2][3]!=1) return detail::field_affine_qmap_envelope(a,b);
+    // The perspective chart has homogeneous W = camera Z. No guessed near
+    // plane for foreign projection models. Stock camera-backed kicks
     // require VU ftoi0(W)>0 for every corner; exclude crossings over the
     // *whole* trajectory, not merely at the two source pictures.
-    if (p[0][3]!=0 || p[1][3]!=0 || p[2][3]!=1 || p[3][3]!=0) return {};
+    if (p[0][3]!=0 || p[1][3]!=0 || p[3][3]!=0) return {};
     using Range=std::array<double,2>;
     const auto product=[](Range lhs,Range rhs) -> Range {
         const auto products={lhs[0]*rhs[0],lhs[0]*rhs[1],lhs[1]*rhs[0],lhs[1]*rhs[1]};

@@ -28,6 +28,8 @@
 
 Это нативные авторы до проекции и сохранённая привязка исходных draws. Они не дают полного списка всех слоёв мира до cull и не удостоверяют матрицу для промежуточного picking. [Граница вывода поз](../presentation/presentation-timing.md#ordered-model-motion-admission).
 
+Для camera-backed Qmap [`at1_scene_camera.hpp`](../../../upstream/runtime/runtime/include/at1_scene_camera.hpp) различает перспективную проекцию (`W = Z` камеры) и аффинную проекцию исходного автора `0x198DA0` (`W = 1024`). В обоих случаях объём движения покрывает весь интервал, а scissor, допустимая глубина и точные вершины исходников остаются ограничителями. Незнакомая проекция или меняющийся Z на материале без sloped-depth оставляют исходную позу; диагностические причины `qmap-unsafe-sweep` и `qmap-depth-raster` различаются.
+
 ## Как проверить
 
 - Source и AOT: [`test_field_camera_source.py`](../../../tests/test_field_camera_source.py), [`test_qmap_corner_source.py`](../../../tests/test_qmap_corner_source.py), [`test_instrumentation_composition.py`](../../../tests/test_instrumentation_composition.py) с оригинальным ELF. Сравнивайте гостевые записи, state VU, budget и continuation отдельно от результата draw.

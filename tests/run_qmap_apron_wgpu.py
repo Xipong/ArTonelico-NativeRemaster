@@ -66,14 +66,14 @@ def main():
     for case in cases:
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
         if case == 'world-qmap-motion':
-            settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69824', 'PS2_DECODE_CACHE': '1'}
+            settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69832', 'PS2_DECODE_CACHE': '1'}
         run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr:
             failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
         else:
             if case == 'world-qmap-motion':
                 assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
-                for left in (69801, 69809, 69817):
+                for left in (69801, 69809, 69817, 69825):
                     pairs = [line for line in run.stderr.splitlines()
                              if line.startswith(f'[motion-pair] left={left} right={left + 1} result=moving ')]
                     assert len(pairs) == 1 and pairs[0].endswith(' preprojection_qmap=1'), run.stderr

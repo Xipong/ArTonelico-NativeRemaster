@@ -5884,8 +5884,9 @@ bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept try 
                 match->mark.xy_offset!=end_tail->mark.xy_offset || draw.mark.source!=tail.mark.source ||
                 match->mark.source!=end_tail->mark.source) continue;
             const auto envelope=scene_camera::qmap_envelope(draw.mark.source,match->mark.source);
-            if (!envelope || (!envelope->flat_depth && (!draw.run.look.sloped_depth || !tail.run.look.sloped_depth))) {
-                example="qmap-unsafe-sweep"; continue;
+            if (!envelope) { example="qmap-unsafe-sweep"; continue; }
+            if (!envelope->flat_depth && (!draw.run.look.sloped_depth || !tail.run.look.sloped_depth)) {
+                example="qmap-depth-raster"; continue;
             }
             const CameraPair cameras{draw.mark.source.camera,match->mark.source.camera};
             if (qualified.camera && *qualified.camera!=cameras) { example="qmap-other-camera"; continue; }
@@ -6206,6 +6207,12 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
                     if (!axis) {
                         lo=scene_project_x(float(lo),logical_w,projection);
                         hi=scene_project_x(float(hi),logical_w,projection);
+                    }
+                    // The retained endpoints bypass the float shader projection.
+                    // Include their exact source raster vertices as well.
+                    for (const auto *vertices:{&a,&b}) for (const auto &v:*vertices) {
+                        const double position=axis ? v.y : v.x;
+                        lo=std::min(lo,position); hi=std::max(hi,position);
                     }
                     const auto first=std::max(double(bounds[axis]),std::floor(lo*ratio[axis])-2);
                     const auto last=std::min(double(bounds[axis])+bounds[axis+2],std::ceil(hi*ratio[axis])+2);

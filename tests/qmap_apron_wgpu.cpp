@@ -1462,16 +1462,17 @@ void ordered_field_motion_regression() {
     std::cout<<"Sampled ordered CT24 field: exact independent RGBA and depth with fewer passes than serial.\n";
 }
 
-void world_qmap_motion_regression(float x_scale, std::uint64_t first) {
+void world_qmap_motion_regression(float x_scale, std::uint64_t first, bool affine=false) {
     using namespace scene_source;
     namespace scene=::at1::wgpu_scene;
     constexpr unsigned w=128,h=80,tbp=0x2200;
 
-    const auto source=[](double t) {
+    const auto source=[affine](double t) {
         Qmap q{};
         q.version=qmap_version;q.kind=qmap_quad;
         q.anchor={-8.375f,1.125f,42.f,1.f};
-        q.local={Vector{-11,-8,0,1},Vector{11,-8,1,1},Vector{-11,8,0,1},Vector{11,8,1,1}};
+        const float slope=affine ? 2.f : 1.f;
+        q.local={Vector{-11,-8,0,1},Vector{11,-8,slope,1},Vector{-11,8,0,1},Vector{11,8,slope,1}};
         q.billboard={Vector{1,0,0,0},Vector{0,1,0,0},Vector{0,0,1,0}};
         auto &c=q.camera;
         c.identity=c.generation=1;c.sample=t==0 ? 1 : 2;
@@ -1481,12 +1482,41 @@ void world_qmap_motion_regression(float x_scale, std::uint64_t first) {
         const auto x=float(std::cos(yaw)), z=float(std::sin(yaw));
         c.axes={Vector{x,0,-z,0},Vector{0,1,0,0},Vector{z,0,x,0}};
         c.eye={float(t*9.5),float(t*3.125),float(t*7.25),1};
-        c.bias_zoom={0,0,1,0};
+        c.bias_zoom={0,0,affine ? float(1+t/4) : 1.f,0};
         c.view={Vector{x,0,z,0},Vector{0,1,0,0},Vector{-z,0,x,0},
                 Vector{-x*c.eye[0]+z*c.eye[2],-c.eye[1],-z*c.eye[0]-x*c.eye[2],1}};
         c.projection={Vector{112,0,0,0},Vector{0,98,0,0},Vector{2048,2048,1300,1},Vector{0,0,-2048,0}};
+        if (affine) {
+            // Retail field context +144: camera-space XY plus GS center,
+            // and reversed Z (4096 - zoom*cameraZ), divided by W=1024.
+            const auto z=c.bias_zoom[2]*1024;
+            c.projection={Vector{z,0,0,0},Vector{0,z,0,0},Vector{0,0,-z,0},Vector{2097152,2097152,4194304,1024}};
+        }
         return q;
     };
+    if (affine) {
+        auto a=source(0), b=source(1);
+        const auto envelope=scene_camera::qmap_envelope(a,b);
+        need(envelope && !envelope->flat_depth,"retail affine sweep did not certify sloped Z");
+        auto foreign=b;
+        foreign.camera.projection[3][3]=a.camera.projection[3][3]=512;
+        need(!scene_camera::qmap_envelope(a,foreign),"different projection W admitted");
+        a=source(0);
+        a.anchor[2]=b.anchor[2]=-1000;
+        b.camera.axes=a.camera.axes;
+        b.camera.view=a.camera.view;
+        b.camera.eye={0,0,8000,1}; b.camera.view[3][2]=-8000;
+        const auto zoom=[](Qmap &m,float factor) {
+            m.camera.bias_zoom[2]=factor;
+            m.camera.projection[0][0]=m.camera.projection[1][1]=1024*factor;
+            m.camera.projection[2][2]=-1024*factor;
+        };
+        zoom(a,9000); zoom(b,1000);
+        // Both endpoints have representable Z ~9M. The authored camera
+        // translation and zoom yield Z ~25M at alpha=.5: do not wrap it.
+        need(scene_camera::qmap_envelope(a,a) && scene_camera::qmap_envelope(b,b) &&
+             !scene_camera::qmap_envelope(a,b),"affine Z must be bounded over the whole sweep");
+    }
     hw::scene_reset(); hw::scene_extent(w,h,w,h,true,x_scale);
     const std::array<unsigned,4> texels{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
     apron_upload(tbp,1,PSMCT32,2,2,texels.data(),sizeof texels);
@@ -1541,7 +1571,7 @@ void world_qmap_motion_regression(float x_scale, std::uint64_t first) {
         auto near=ground;
         near.ctx[0].test=0x50000u;
         auto blocker=make_sprite({63,27,9,29},0x809c2859u);
-        blocker[0].z=blocker[1].z=1411;
+        blocker[0].z=blocker[1].z=affine ? 4060 : 1411;
         queue_state(near,blocker,0);
         flush_all(); submit();
         hw::scene_motion_audit(token);
@@ -1611,7 +1641,7 @@ void world_qmap_motion_regression(float x_scale, std::uint64_t first) {
     wgpuTextureRelease(z);wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
     std::cout<<"Qmap local strip: exact source controls and four intermediate poses (RGBA and depth), projection "
-             <<x_scale<<'\n';
+             <<x_scale<<(affine ? " affine W=1024\n" : " perspective W=Z\n");
 }
 
 void actor_cel_motion_regression(bool ordinary) {
@@ -1758,6 +1788,7 @@ int field_regression(std::string_view test) {
         world_qmap_motion_regression(1.f,69801);       // 4:3
         world_qmap_motion_regression(5.f/6,69809);     // 16:10
         world_qmap_motion_regression(3.f/4,69817);     // 16:9
+        world_qmap_motion_regression(3.f/4,69825,true); // retail affine 16:9
         return 0;
     }
     if (test=="owner-cell-motion") { owner_cell_motion_regression(); return 0; }
