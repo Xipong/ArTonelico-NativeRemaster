@@ -666,23 +666,22 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     // A bounded measured span can be longer than the nominal 50 ms rule.
     // The same real WGPU replay must render one strict midpoint, not either
     // original. All endpoint and optional receipts use the actual queue.
-    constexpr std::int64_t produced=1'000'000'000, slow=80'000'000, delay=48'000'000;
+    constexpr std::int64_t produced=1'000'000'000, slow=80'000'000, delay=8'000'000;
     const auto warm=make(1,8,49), from=make(2,16,49), to=make(3,80,100);
     auto seed=seal(*warm,spare,1);
     auto left=seal(*from,l,2);
     auto right=seal(*to,r,3);
     seed.produced_ns=produced; seed.deadline_ns=produced-4'000'000;
     left.produced_ns=produced+slow; left.deadline_ns=left.produced_ns-4'000'000;
-    right.produced_ns=produced+2*slow; right.deadline_ns=right.produced_ns-4'000'000;
+    right.produced_ns=produced+2*slow; right.deadline_ns=right.produced_ns+12'000'000;
     assert(motion.publish(seed,warm) && motion.publish(left,from) && motion.paired());
-    assert(!motion.defer_right_deadline(left.produced_ns+54'000'000));
-    assert(motion.defer_right_deadline(left.deadline_ns=left.produced_ns+delay));
     assert(motion.publish(right,to) && motion.paired());
-    assert(motion.defer_right_deadline(right.deadline_ns=right.produced_ns+delay));
-    const auto midpoint=left.deadline_ns+slow/2;
+    const auto midpoint=right.produced_ns+delay;
+    assert(!motion.arm_midpoint(right.produced_ns,midpoint,right.deadline_ns+1));
+    assert(motion.arm_midpoint(right.produced_ns,midpoint,midpoint+2'000'000));
     wgpuDevicePoll(device,true,&right.sealed.index);
-    gpu::MotionSlot slot{&right,right.sealed,2,left.deadline_ns,midpoint-6'000'000,
-                         midpoint,midpoint+6'000'000,true,1,6'000'000};
+    gpu::MotionSlot slot{&right,right.sealed,2,left.produced_ns+10'000'000,midpoint-6'000'000,
+                         midpoint,midpoint+2'000'000,true,1,8'000'000};
     const auto enc=encoder();
     auto late=slot;late.now_ns=midpoint;
     assert(!motion.try_record(late,enc,out)); // do not catch up a missed preparation

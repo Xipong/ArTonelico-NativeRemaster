@@ -127,12 +127,12 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     auto pump=[&](nanoseconds t, bool pre=false) { advance(t); service_gpu_presentation(false,nullptr,pre); post::drain(); };
     auto time=[](nanoseconds t) { return PresentationClock::time_point(t); };
     std::uint64_t token=50;
-    auto submit=[&](nanoseconds stamp,unsigned x) {
+    auto submit=[&](nanoseconds stamp,unsigned x,nanoseconds lead=-4ms) {
         advance(stamp);
         fake::latest_ee_frame=++token;
         fake::scene_x=x;
         edge.defer(token);
-        edge.time_motion_source(edge.motion_epoch(),token,time(stamp-20ms),16ms);
+        edge.time_motion_source(edge.motion_epoch(),token,time(stamp+lead-16ms),16ms);
         const auto count=fake::events().size();
         check(present(src,ps2::native_pointer_source(7,token),0),"source production unhandled");
         post::drain();
@@ -173,6 +173,38 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
         ack(cut+1,token);
         check(fake::midpoint_draws==drew,"cut produced false continuity");
     }
+    // An optional midpoint that really fits an unchanged B deadline may
+    // render; a planned or incomplete pose must not pause mandatory GS.
+    reset();
+    cap.configure(240);
+    edge.configure_motion(cap.effective_motion_rate(240));
+    auto stamp=duration_cast<nanoseconds>(origin);
+    auto count=submit(stamp,30,3ms);
+    pump(stamp,true); // capture exact A endpoint before its natural deadline
+    pump(stamp+3ms,true);ack(count+1,token);
+    const auto drew=fake::midpoint_draws;
+    stamp+=40ms;
+    count=submit(stamp,50,20ms);
+    const auto right=token;
+    const auto pair=scheduled_motion_pair();
+    check(pair.after==right && pair.midpoint>time(stamp) && pair.after_deadline==time(stamp+20ms),
+          "funded pair did not arm before the exact canonical deadline");
+    check(scheduled_source_deadline()==edge.motion_deadline(right),"funded midpoint added a hold");
+    check(!pending_midpoint_turn(),"a plan without a ready output yielded a native turn");
+    service_midpoint_before_native(nullptr);
+    post::drain();
+    check(fake::midpoint_draws==drew+1 && fake::events().size()==count,"early spare draw was not recorded without a source ACK");
+    fake::queue_empty=false;
+    advance(duration_cast<nanoseconds>(pair.midpoint.time_since_epoch()));
+    check(!pending_midpoint_turn(),"an incomplete midpoint parked GS");
+    fake::queue_empty=true;
+    check(pending_midpoint_turn() && !pending_midpoint_turn(),"a ready midpoint did not grant exactly one bounded turn");
+    const auto presents=fake::presents;
+    service_midpoint_before_native(nullptr);
+    check(fake::presents==presents+1 && fake::events().size()==count,"ready optional present minted a source ACK");
+    check(scheduled_source_deadline()==time(stamp+20ms),"shown midpoint moved canonical deadline");
+    pump(stamp+20ms,true);ack(count+1,right);
+    std::puts("spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS");
     set_scheduled_presentation(false);
     motion::output.reset();
     std::puts("40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS");

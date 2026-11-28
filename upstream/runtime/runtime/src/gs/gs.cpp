@@ -2939,6 +2939,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0) &&
             source_turn.yield(h.arg0, g_options.pal ? 50 : 60, std::chrono::steady_clock::now()))
             return Rendered::busy;
+        if (h.type != queue::kPresent && gpu::pending_midpoint_turn()) return Rendered::busy;
 #endif
         bool presented = false;
         hitch::Clock::time_point step_start{};

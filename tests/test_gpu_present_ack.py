@@ -111,7 +111,8 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         generated.write_text(source)
         host = (RUNTIME / 'host/window.cpp').read_text()
         motion = 'struct WindowMotion' + host.split('struct WindowMotion',1)[1].split('\n#endif',1)[0]
-        (cls.out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation('))
+        (cls.out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation(')+
+            '\n'+scope(host,'void service_midpoint_before_native('))
         binary = cls.out / name
         flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv',
@@ -153,6 +154,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 proc = self.run_case(self.binary, mode, 'slow-motion')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS', proc.stdout)
+                self.assertIn('spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS', proc.stdout)
 
     def test_motion_without_typed_author_keeps_fused_source(self):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')

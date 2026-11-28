@@ -77,7 +77,7 @@ void MotionPresenter::retire() noexcept {
 void MotionPresenter::reset() noexcept {
     retire();
     left_=right_={};
-    left_adaptive_=right_adaptive_=false;
+    midpoint_due_=midpoint_expires_=0;
     left_replay_.reset();
     right_replay_.reset();
     playback_.reset();
@@ -109,7 +109,7 @@ void MotionPresenter::advance_source(const MotionSource &source) noexcept {
     retire();
     left_=std::move(right_);
     right_=source;
-    left_adaptive_=std::exchange(right_adaptive_,false);
+    midpoint_due_=midpoint_expires_=0;
 }
 
 ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source, const EffectRenderer &renderer,
@@ -147,17 +147,18 @@ bool MotionPresenter::paired() const noexcept {
     return left_.target && right_.target && (left_replay_ || playback_.pair_);
 }
 
-bool MotionPresenter::defer_right_deadline(std::int64_t deadline) noexcept {
+bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
     if (!paired() || !left_.produced_ns || !right_.produced_ns || last_recorded_ ||
-        right_adaptive_ || deadline<=right_.deadline_ns || deadline<=left_.deadline_ns ||
-        deadline<=right_.produced_ns || deadline-right_.produced_ns>scene_motion::adaptive_max_delay_ns) return false;
-    right_.deadline_ns=deadline;
-    right_adaptive_=true;
+        midpoint_due_ || ready<right_.produced_ns || ready-right_.produced_ns>scene_motion::measured_pair_limit_ns ||
+        due<=ready || expires<=due || expires>right_.deadline_ns || expires-ready>right_.produced_ns-left_.produced_ns) return false;
+    midpoint_due_=due;
+    midpoint_expires_=expires;
     return true;
 }
 
 scene_motion::DeadlinePlan MotionPresenter::plan_deadlines(int hz, std::int64_t phase_ns) const noexcept {
     if (!paired()) return {};
+    if (midpoint_due_) return {{{midpoint_due_,midpoint_expires_,1}}};
     return scene_motion::plan_deadlines(hz,phase_ns,left_.deadline_ns,right_.deadline_ns);
 }
 
@@ -165,15 +166,15 @@ bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const n
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.spare ||
         !paired() || !slot.held || *slot.held!=right_ ||
         !left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed) ||
-        slot.shown_token!=left_.token || slot.shown_ns<left_.deadline_ns ||
+        slot.shown_token!=left_.token || slot.shown_ns<(midpoint_due_ ? left_.produced_ns : left_.deadline_ns) ||
         slot.shown_ns>=slot.deadline_ns || slot.now_ns<slot.shown_ns ||
-        slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns ||
-        slot.expires_ns>right_.deadline_ns) return false;
-    const auto span=right_.deadline_ns-left_.deadline_ns;
-    if (left_adaptive_ != right_adaptive_ ||
-        span>(right_adaptive_ ? scene_motion::measured_pair_limit_ns : scene_motion::nominal_pair_limit_ns)) return false;
-    if (right_adaptive_ && (slot.ordinal!=1 || slot.deadline_ns!=left_.deadline_ns+span/2 ||
-                           slot.deadline_ns<=right_.produced_ns || (prepare && slot.now_ns>=slot.deadline_ns))) return false;
+        slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns) return false;
+    if (midpoint_due_) {
+        if (slot.ordinal!=1 || slot.deadline_ns!=midpoint_due_ || slot.expires_ns!=midpoint_expires_ ||
+            (prepare && slot.now_ns>=slot.deadline_ns)) return false;
+        if (prepare) return slot.deadline_ns-slot.now_ns<=slot.lead_ns;
+    } else if (slot.expires_ns>right_.deadline_ns ||
+               right_.deadline_ns-left_.deadline_ns>scene_motion::nominal_pair_limit_ns) return false;
     if (slot.now_ns>=slot.deadline_ns) return true;
     // Reserve no more than one window of lead, and only after the real source
     // presentation succeeded. Both subtractions are on nonnegative times.
@@ -207,7 +208,8 @@ MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const Effect
             return old.bank && !output->disjoint(*old.bank);
         })) return {};
     const auto start=left_.deadline_ns;
-    const scene_motion::Sample sample{slot.deadline_ns-start,right_.deadline_ns-start};
+    const auto sample=midpoint_due_ ? scene_motion::Sample{1,2} :
+        scene_motion::Sample{slot.deadline_ns-start,right_.deadline_ns-start};
     if (sample.offset_ns<=0 || sample.offset_ns>=sample.span_ns) return {};
     if (left_replay_) {
         if (!left_replay_->record_to(*right_replay_,sample,encoder,*output)) return {};
@@ -236,13 +238,19 @@ bool MotionPresenter::submitted(MotionRecording recording, MotionFence fence) no
     return true;
 }
 
+bool MotionPresenter::ready(const MotionSlot &slot) const noexcept {
+    if (slot.ordinal<=last_claimed_ || !eligible(slot)) return false;
+    const auto &entry=slots_[slot.ordinal-1];
+    return entry.matches(slot) && entry.submitted.reached_by(slot.completed);
+}
+
 HeldSceneTarget::Lease MotionPresenter::take_ready(const MotionSlot &slot) noexcept {
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.held || *slot.held!=right_) return {};
     auto &entry=slots_[slot.ordinal-1];
     if (!entry.matches(slot)) return {};
     // Expiry retires only this receipt, not its bank or the next slot.
     if (slot.now_ns>=entry.expires_ns) entry.expired=true;
-    if (slot.ordinal<=last_claimed_ || !eligible(slot) || !entry.submitted.reached_by(slot.completed)) return {};
+    if (!ready(slot)) return {};
     last_claimed_=slot.ordinal;
     return entry.bank;
 }
