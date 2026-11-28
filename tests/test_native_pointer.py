@@ -26,10 +26,6 @@ HARNESS = r'''
 #include <limits>
 #include <stdexcept>
 #include <vector>
-#ifdef AT1_DESKTOP
-#include "at1_pointer_desktop.hpp"
-#include "desktop_pointer.hpp"
-#endif
 #ifdef AT1_NATIVE
 #include "ps2/generated.hpp"
 namespace ps2 {
@@ -136,30 +132,6 @@ int main() {try {
  w32(M+12,10);check(!b.capture(ram,binding,draw,view,out),"unterminated ten-slot group");
  fixture();w32(M+8,400);check(!b.capture(ram,binding,draw,view,out),"offscreen list admitted");
  fixture();w32(T+16,200);check(!b.capture(ram,binding,draw,view,out),"stale template bounds");
-#ifdef AT1_DESKTOP
- fixture();desktop_input::PointerBridge transport;transport.publish_environment({true,true,false,1});DesktopAdapter adapter(retail_sha256,transport);
- adapter.begin_frame();check(adapter.observe_choice_draw(ram,binding,draw),"desktop draw capture");
- check(adapter.publish_presented(10),"desktop publication");
- const int nx=110*65536/640,ny=297*65536/448;
- auto result=transport.click(11,nx,ny,false);
- check(result.owned&&result.buttons==0,"menu click escaped as global controller confirm");
- a=adapter.drain_selector(11,binding,ram,M+28);
- check(a.kind==ActionKind::confirm&&a.item==2&&r16(M+1058)==2,"actual host queue did not select clicked native row");
- check(adapter.drain_selector(11,binding,ram,M+28).kind==ActionKind::none,"duplicate queue drain");
- transport.click(11,500*65536/640,ny,false);old=ram;
- check(adapter.drain_selector(11,binding,ram,M+28).kind==ActionKind::none&&ram==old,"inside-viewport outside-menu click confirmed");
- result=transport.click(11,nx,ny,true);
- check(result.buttons==0&&adapter.drain_selector(11,binding,ram,M+28).kind==ActionKind::none,"unsupported RMB globally confirmed/cancelled");
- // Geometry changed while a click was queued: publication MUST rotate transport epoch.
- transport.click(11,nx,ny,false);w32(M+4,101);auto next=draw;next.frame=12;
- adapter.begin_frame();check(adapter.observe_choice_draw(ram,binding,next)&&adapter.publish_presented(12),"changed layout publication");
- old=ram;check(adapter.drain_selector(12,binding,ram,M+28).kind==ActionKind::none&&ram==old,"old layout queue survived new epoch");
- transport.click(12,nx,ny,false);auto gone=binding;++gone.generation;old=ram;
- check(adapter.drain_selector(12,gone,ram,M+28).kind==ActionKind::none&&ram==old,"expired native lifetime accepted");
- result=transport.click(12,nx,ny,false);check(!result.owned&&result.buttons==0,"expired surface not cleared");
- adapter.begin_frame();check(!adapter.publish_presented(13),"no draw retained clickable surface");
- std::cout<<"actual desktop_pointer.hpp publication + normalized queue contract PASS\n";
-#endif
 #ifdef AT1_NATIVE
  // Real translated confirm and EVD-result consumers; no game/window/audio run.
  fixture();s=capture(b);b.handle(event(EventKind::primary_down),s,binding,ram,M+28);
@@ -211,11 +183,7 @@ class PointerTests(unittest.TestCase):
     def test_public_contract(self):
         self.compile_run('pointer-contract')
 
-    def test_actual_desktop_transport(self):
-        self.compile_run('pointer-desktop', ['-DAT1_DESKTOP', '-I'+str(RUNTIME/'host'),
-                         PROJECT/'native/at1_pointer_desktop.cpp'])
-
-    def test_choice_runtime_timeline_rewind(self):
+    def test_choice_runtime_transport_and_timeline_rewind(self):
         source = self.out / 'pointer-timeline.cpp'
         exe = self.out / 'pointer-timeline'
         source.write_text(HARNESS.split('int main()',1)[0] + r'''
@@ -248,6 +216,39 @@ int main() { try {
   cpu.r[4].w[0]=M+28;
   return runtime.selector_pressed(cpu,ram,0);
  };
+ // Exercise the same host queue through the real AOT/present owner, not a second adapter.
+ draw_at(10);
+ check(runtime.on_frame_presented(10,true),"desktop publication");
+ const int nx=110*65536/640,ny=297*65536/448;
+ auto old=ram;
+ auto result=transport.click(10,500*65536/640,ny,false);
+ check(result.owned&&result.buttons==0&&selector()==0&&ram==old,"inside-viewport outside-menu click confirmed");
+ result=transport.click(10,nx,ny,true);
+ check(result.buttons==0&&selector()==0&&ram==old,"unsupported RMB globally confirmed/cancelled");
+ result=click(10);
+ check(result.owned&&result.buttons==0,"menu click escaped as global controller confirm");
+ // A new draw of the SAME native lifetime must rotate the host epoch on layout change.
+ const auto lifetime_before_layout=runtime.binding();
+ ps2::clock=11;w32(M+4,101);
+ cpu.r[16].w[0]=M;cpu.r[29].w[0]=SP;
+ runtime.before_instruction(cpu,0x2bee10,ram);
+ runtime.on_frame_submitted(11);
+ check(runtime.on_frame_presented(11,true)&&runtime.binding()==lifetime_before_layout,"changed layout publication");
+ old=ram;
+ check(selector()==0&&ram==old,"old layout queue survived new epoch");
+ check(click(11).owned,"click before descriptor rewrite");
+ cpu.r[5].w[0]=D;runtime.before_instruction(cpu,0x195d74,ram);
+ check(selector()==0&&ram==old,"expired native lifetime accepted");
+ result=click(11);
+ check(!result.owned&&result.buttons==0,"expired surface not cleared");
+ draw_at(12);check(runtime.on_frame_presented(12,true),"fresh choice after retirement");
+ ps2::clock=13;runtime.on_frame_submitted(13);
+ check(!runtime.on_frame_presented(13,true)&&!click(13).owned,"no draw retained clickable surface");
+ draw_at(14);check(runtime.on_frame_presented(14,true),"fresh choice after missing draw");
+ result=click(14);
+ check(result.owned&&result.buttons==0,"owned activation escaped as controller confirm");
+ check(selector()==0x2000&&r16(M+1058)==2,"actual host queue did not select clicked native row");
+ check(selector()==0,"duplicate queue drain");
  draw_at(40);
  check(runtime.on_frame_presented(40,true),"pre-rewind pointer publication");
  check(click(40).owned,"pre-rewind click");
