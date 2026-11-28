@@ -94,6 +94,9 @@ HD_NATIVE_SOURCES = {
 HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 SLICE_NATIVE_SOURCES = {
     public: public if public.endswith(('.cpp', '.inc')) or public in (
+        'native/at1_native_lzr.hpp',
+        'native/at1_native_strings.hpp',
+        'native/at1_native_memory.hpp',
         'native/at1_audio_codec.hpp',
         'native/at1_native_music.hpp',
         'native/at1_audio_contract.hpp',

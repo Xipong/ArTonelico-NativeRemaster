@@ -35,22 +35,18 @@ def test_native_strlen_actual_aot_and_production_binding(tmp_path):
     inverse = inverse.replace(hooks.block(inverse, 0x3d5b7c, 0x3d5c40),
                               hooks.block(original, 0x3d5b7c, 0x3d5c40))
     assert inverse == original
-    # The unchanged production owners pin this leaf and the staged sources.
+    # The production receipt binds the only native source of this leaf.
     import build_windows as build
     import package_port as package
     for ext in ('.cpp', '.hpp'):
         name = 'at1_native_strings' + ext
         canonical = ROOT / 'native' / name
         public = 'native/' + name
-        staged = build.SLICE_NATIVE_SOURCES[public]
-        if ext == '.cpp':
-            assert staged == public
-            assert not (ROOT / 'upstream/runtime/runtime/src' / name).exists()
-        else:
-            assert canonical.read_bytes() == (ROOT / 'upstream/runtime' / staged).read_bytes()
+        assert build.SLICE_NATIVE_SOURCES[public] == public
+        assert not (ROOT / 'upstream/runtime' / build.native_mirrors(name)[public]).exists()
+        assert '${AT1_NATIVE_SOURCE_DIR}/' + name in (ROOT / 'upstream/runtime/CMakeLists.txt').read_text()
         assert name in package.SLICE_NATIVE_FILES
         assert receipt['adapter_sources']['native/' + name] == hashlib.sha256(canonical.read_bytes()).hexdigest()
-    assert '${AT1_NATIVE_SOURCE_DIR}/at1_native_strings.cpp' in (ROOT / 'upstream/runtime/CMakeLists.txt').read_text()
     # Changed original body/cost and repeated installation are refused.
     files = hooks.read_inputs(raw)
     bad = dict(files)
