@@ -35,6 +35,8 @@ def main():
     binary = obj / 'native-hw-z'
     wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit',
              'wgpuQueueSubmitForIndex', 'wgpuDeviceCreateTexture', 'wgpuCommandEncoderCopyTextureToTexture')
+    if field:
+        wraps += ('wgpuCommandEncoderBeginComputePass',)
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
@@ -43,16 +45,18 @@ def main():
     if field:
         for alias in ('rgb-alias', 'depth-alias'):
             results = []
-            for route in ('serial', 'grouped'):
+            for route in ('serial', 'snapshot', 'direct'):
                 image = out / f'{alias}-{route}'
                 settings = {'AT1_FIELD_SNAPSHOT_SERIAL_QA': '1'} if route == 'serial' else {}
+                if route == 'snapshot':
+                    settings['AT1_FIELD_SNAPSHOT_RESOLVE_QA'] = '1'
                 result = subprocess.run([binary, image, route, alias], env=env | settings,
                                         capture_output=True, text=True, timeout=120)
                 if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
                     raise RuntimeError(f'{alias} {route} exit {result.returncode}\n{result.stdout}{result.stderr}')
                 print(result.stdout, end='', flush=True)
                 results.append(image.read_bytes())
-            assert results[0] == results[1], f'{alias}: RGBA8/R32Uint/Depth32Float must match bitwise'
+            assert all(result == results[0] for result in results[1:]), f'{alias}: RGBA8/R32Uint/Depth32Float must match bitwise'
         return
     for layout in ('32', '16s'):
         results = []

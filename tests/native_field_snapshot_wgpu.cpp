@@ -4,13 +4,22 @@
 #include "native_afail_wgpu.cpp"
 #include "ps2/at1_tail_trace.hpp"
 
-namespace { unsigned color_copies{}, depth_copies{}; }
+namespace { unsigned color_copies{}, depth_copies{}, direct_passes{}; }
 extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,
     const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,
     const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
     color_copies+=a->texture==planes[0]; depth_copies+=a->texture==planes[1];
     __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
+}
+extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder,const WGPUComputePassDescriptor *);
+extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder e,const WGPUComputePassDescriptor *d) {
+    if (d && d->label.data) {
+        const auto label=d->label.length==WGPU_STRLEN ? std::string_view(d->label.data) :
+            std::string_view(d->label.data,d->label.length);
+        if (label=="native field direct resolve") ++direct_passes;
+    }
+    return __real_wgpuCommandEncoderBeginComputePass(e,d);
 }
 
 namespace ps2::gs::gpu {
@@ -38,7 +47,7 @@ void push(State &s,std::array<Vertex,3> &v,unsigned at,bool descriptor) {
     reset_batch();
 }
 
-void run_field(const char *output,bool control,bool depth_alias) {
+void run_field(const char *output,std::string_view route,bool depth_alias) {
     build_tables();
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"headless field initialization");
     hw::scene_extent(w,h,w,h);
@@ -105,11 +114,14 @@ void run_field(const char *output,bool control,bool depth_alias) {
     need(!hw::scene_encode(enc,1,nullptr,nullptr),"unexpected seed compute pass");
     color_copies=depth_copies=draw_calls=render_passes=0;
     need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"unexpected field compute pass");
-    const auto serial=control || depth_alias;
-    if (color_copies!=(serial ? n : 2) || depth_copies!=(serial ? n : 2) ||
-        render_passes!=(serial ? n : 4) || draw_calls!=(serial ? 2*n : n+4))
+    const bool serial=route=="serial" || depth_alias;
+    const bool direct=route=="direct" && !depth_alias;
+    const unsigned copies=serial ? n : direct ? 0u : 2u;
+    if (color_copies!=copies || depth_copies!=copies ||
+        render_passes!=(serial ? n : 4) || draw_calls!=(serial ? 2*n : n+4) || direct_passes!=(direct ? 2u : 0u))
         throw std::runtime_error("wrong field copy/pass admission: RGB=" + std::to_string(color_copies) + " Z=" + std::to_string(depth_copies) +
-            " passes=" + std::to_string(render_passes) + " draws=" + std::to_string(draw_calls));
+            " passes=" + std::to_string(render_passes) + " draws=" + std::to_string(draw_calls) +
+            " direct=" + std::to_string(direct_passes));
 
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(bytes*planes.size(),WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
@@ -161,13 +173,13 @@ void run_field(const char *output,bool control,bool depth_alias) {
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"field A/B output");
     std::cout<<"PASS field "<<(depth_alias ? "Z16S dependency fallback" : "CT24 high-byte alias")<<": RGB="<<color_copies<<" Z="<<depth_copies
-             <<" passes="<<render_passes<<" draws="<<draw_calls<<'\n';
+             <<" render="<<render_passes<<" draws="<<draw_calls<<" direct-compute="<<direct_passes<<'\n';
 }
 }
 }
 
 int main(int argc,char **argv) try {
-    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT serial|grouped rgb-alias|depth-alias");
-    ps2::gs::gpu::run_field(argv[1],std::string_view(argv[2])=="serial",std::string_view(argv[3])=="depth-alias");
+    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT serial|snapshot|direct rgb-alias|depth-alias");
+    ps2::gs::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="depth-alias");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

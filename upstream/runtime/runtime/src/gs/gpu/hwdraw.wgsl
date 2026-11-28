@@ -1114,10 +1114,10 @@ fn fs_depth(in: VOut) -> DepthOut {
 @group(1) @binding(1) var<storage,read_write> field_samples: array<vec2u>;
 
 fn field_address(shape: u32, at: vec2u) -> u32 {
-    let r=field_meta[1u+2u*shape];
+    let r=field_meta[2u+2u*shape];
     let p=at-r.xy;
     if (any(p>=r.zw)) { return 0xffffffffu; }
-    return field_meta[2u+2u*shape].x+p.y*r.z+p.x;
+    return field_meta[3u+2u*shape].x+p.y*r.z+p.x;
 }
 
 @fragment
@@ -1146,6 +1146,10 @@ struct FieldResolved {
     color_written: bool,
     depth_written: bool,
 }
+fn field_blend(dst: vec3i, packed: u32) -> vec3i {
+    let cs=vec3i(vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u));
+    return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
+}
 fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
     let p=vec2i(pos.xy);
     var out: FieldResolved;
@@ -1159,8 +1163,7 @@ fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
         if (s.y==0u || z<out.z) { continue; }
         let alpha=i32(s.x>>24u);
         if (color_work) {
-            let cs=vec3i(vec3u(s.x,s.x>>8u,s.x>>16u)&vec3u(255u));
-            out.rgb=clamp(out.rgb+(((cs-out.rgb)*alpha)>>vec3u(7u)),vec3i(0),vec3i(255));
+            out.rgb=field_blend(out.rgb,s.x);
             out.color_written=true;
         }
         // GEQUAL against the immediately preceding accepted depth. FB_ONLY
@@ -1182,4 +1185,69 @@ fn fs_field_depth(@builtin(position) pos: vec4f) -> DepthOut {
     let r=field_resolve(pos,false);
     if (!r.depth_written) { discard; }
     return DepthOut(vec4f(0.0),r.z,sample_depth(r.z));
+}
+
+// The compute pass reads the existing attachments directly. The following
+// render pass binds only this intermediate, never the live source views.
+@group(0) @binding(9) var field_live_color: texture_2d<f32>;
+@group(0) @binding(10) var field_live_depth: texture_2d<u32>;
+@group(0) @binding(11) var<storage,read_write> field_results: array<vec2u>;
+
+@compute @workgroup_size(8,8)
+fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
+    let bounds=field_meta[1];
+    if (any(id.xy>=bounds.zw)) { return; }
+    let at=bounds.xy+id.xy;
+    var rgb=vec3i(0);
+    var z=0u;
+    var loaded_z=false;
+    var color_written=false;
+    var depth_written=false;
+    for (var i=0u; i<field_meta[0].x; i++) {
+        let addr=field_address(i,at);
+        if (addr==0xffffffffu) { continue; }
+        let s=field_samples[addr];
+        let alpha=s.x>>24u;
+        // A zero-alpha FB_ONLY sample cannot change either plane. On empty
+        // or fully rejected samples, avoid fetching the old RGB entirely.
+        if (s.y==0u || alpha==0u) { continue; }
+        if (!loaded_z) {
+            loaded_z=true;
+            z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;
+        }
+        let source_z=s.y&0xffffu;
+        if (source_z<z) { continue; }
+        if (!color_written) {
+            color_written=true;
+            rgb=vec3i(round(textureLoad(field_live_color,vec2i(at),0).rgb*255.0));
+        }
+        rgb=field_blend(rgb,s.x);
+        if (alpha>=64u) { z=source_z; depth_written=true; }
+    }
+    let c=vec3u(rgb);
+    let packed=c.r|(c.g<<8u)|(c.b<<16u)|select(0u,0x1000000u,color_written);
+    field_results[id.y*bounds.z+id.x]=vec2u(packed,select(0u,z|0x10000u,depth_written));
+}
+
+fn field_result(p: vec4f) -> vec2u {
+    let bounds=field_meta[1];
+    let at=vec2u(p.xy)-bounds.xy;
+    if (any(at>=bounds.zw)) { return vec2u(0u); }
+    return field_results[at.y*bounds.z+at.x];
+}
+
+@fragment
+fn fs_field_write_color(@builtin(position) pos: vec4f) -> NativeOut {
+    let packed=field_result(pos).x;
+    if ((packed&0x1000000u)==0u) { discard; }
+    let rgb=vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u);
+    return NativeOut(vec4f(vec3f(rgb)/255.0,0.0),0u);
+}
+
+@fragment
+fn fs_field_write_depth(@builtin(position) pos: vec4f) -> DepthOut {
+    let packed=field_result(pos).y;
+    if (packed==0u) { discard; }
+    let z=packed&0xffffu;
+    return DepthOut(vec4f(0.0),z,sample_depth(z));
 }
