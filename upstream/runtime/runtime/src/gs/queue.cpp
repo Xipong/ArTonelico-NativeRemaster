@@ -141,7 +141,7 @@ bool Ring::post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
     if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]]
         post_spilled(type, arg0, arg1, first, first_bytes, second, second_bytes);
     else
-        put<true>(Header{type, bytes, arg0, arg1}, first, first_bytes, second, second_bytes);
+        put<2>(Header{type, bytes, arg0, arg1}, first, first_bytes, second, second_bytes);
     note_post(type, bytes);
     return true;
 }
@@ -150,20 +150,24 @@ bool Ring::try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
                     const void *data, std::uint32_t bytes) noexcept {
     if (type == kWrap || (type & kSpilled) || (bytes && !data) ||
         sizeof(Header) + align16(bytes) > spill_above_) return false;
-    if (!put<false, false>(Header{type, bytes, arg0, arg1}, data, bytes)) return false;
+    if (!put<1, false>(Header{type, bytes, arg0, arg1}, data, bytes)) return false;
     note_post(type, bytes);
     return true;
 }
 
 void Ring::post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
-                             const void *trailer, std::uint32_t trailer_bytes) {
-    const auto total=std::uint64_t(bytes)+trailer_bytes;
-    if (!trailer_bytes || total>UINT32_MAX || sizeof(Header)+align16(total)>spill_above_) {
+                             const void *trailer, std::uint32_t trailer_bytes,
+                             const void *records, std::uint32_t records_bytes) {
+    const auto total=std::uint64_t(bytes)+trailer_bytes+records_bytes;
+    if (!trailer || !trailer_bytes || (records_bytes && !records) ||
+        total>UINT32_MAX || sizeof(Header)+align16(total)>spill_above_) {
         post(type,arg0,arg1,data,bytes);
         return;
     }
-    put<true>(Header{type,static_cast<std::uint32_t>(total),arg0,arg1},data,bytes,trailer,trailer_bytes);
-    note_post(type,static_cast<std::uint32_t>(total));
+    const Header h{type,static_cast<std::uint32_t>(total),arg0,arg1};
+    if (records_bytes) put<3>(h,data,bytes,trailer,trailer_bytes,records,records_bytes);
+    else put<2>(h,data,bytes,trailer,trailer_bytes);
+    note_post(type,h.bytes);
 }
 
 void Ring::note_post(Type type, std::uint32_t bytes) {
@@ -173,10 +177,12 @@ void Ring::note_post(Type type, std::uint32_t bytes) {
 
 // Writes and publishes one message. The payload and optional trailer are
 // copied before advancing the head; the existing one-quarter limit still holds.
-template<bool WithTrailer, bool WaitForSpace>
+template<unsigned Segments, bool WaitForSpace>
 bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
-               const void *trailer, std::uint32_t trailer_bytes) {
-    const std::uint64_t need = sizeof(Header) + align16(WithTrailer?header.bytes:ring_bytes);
+               const void *trailer, std::uint32_t trailer_bytes,
+               const void *records, std::uint32_t records_bytes) {
+    static_assert(Segments>=1 && Segments<=3);
+    const std::uint64_t need = sizeof(Header) + align16(Segments>1 ? header.bytes : ring_bytes);
     std::uint64_t head = write_;
     const std::uint64_t pos = head & mask_;
     const std::uint64_t pad = pos + need > capacity_ ? capacity_ - pos : 0;
@@ -197,7 +203,8 @@ bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
     std::uint8_t *at = buffer_.get() + (head & mask_);
     std::memcpy(at, &header, sizeof header);
     if (ring_bytes) std::memcpy(at + sizeof header, data, ring_bytes);
-    if constexpr (WithTrailer) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
+    if constexpr (Segments>1) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
+    if constexpr (Segments>2) std::memcpy(at + sizeof header + ring_bytes + trailer_bytes, records, records_bytes);
     write_ = head + need;
     if (!holding_ || write_ - published_ >= kBatchBytes) publish();
     return true;

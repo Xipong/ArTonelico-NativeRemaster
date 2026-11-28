@@ -80,12 +80,17 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  struct Outbox {
  void post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { queue::post(type,a,b,data,bytes); }
  bool try_post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { post(type,a,b,data,bytes); return true; }
- void post_with_trailer(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
+ void post_with_trailer(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n,
+                         const void *records=nullptr,unsigned count=0) {
   const auto *suffix=static_cast<const std::uint8_t*>(trailer);
   post(type,a,b,data,bytes);
   if(type==kGifAtlas && std::exchange(drop_atlas_trailer,false))return;
   auto &item=(who==Role::Emulation&&vu_on?vu_messages:render_messages).back();
   item.bytes.insert(item.bytes.end(),suffix,suffix+n);
+  if(count) {
+   const auto *begin=static_cast<const std::uint8_t*>(records);
+   item.bytes.insert(item.bytes.end(),begin,begin+count);
+  }
  }
  };
  Outbox outbox(){return {};}

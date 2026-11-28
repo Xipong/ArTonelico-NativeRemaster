@@ -873,18 +873,14 @@ void transfer_atlas(const atlas_dma::Message &m) {
         render_atlas(m);
         return;
     }
-    // Build only the bounded claims; the ring copies the original GIF
-    // prefix straight from the DMA snapshot. As with other PATH3 trailers,
-    // publish after producer-side accounting (including A+D signals).
+    // The ring copies the original bytes, trailer header and claim records
+    // directly from their owners before publishing a single PATH3 item.
     const atlas_dma::WireHeader header{m.epoch,m.count,0};
-    std::array<std::uint8_t,sizeof(header)+atlas_dma::capacity*sizeof(atlas_dma::Claim)> suffix;
     const auto claim_bytes=m.count*sizeof(atlas_dma::Claim);
-    std::memcpy(suffix.data(),&header,sizeof(header));
-    std::memcpy(suffix.data()+sizeof(header),m.claims.data(),claim_bytes);
     if(hold)atlas_account_held(data,m.qwc);
     if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],data,m.qwc);
     gs::queue::outbox().post_with_trailer(gs::queue::kGifAtlas,3,m.qwc,data,m.qwc*16,
-                                             suffix.data(),sizeof(header)+claim_bytes);
+                                             &header,sizeof(header),m.claims.data(),claim_bytes);
 }
 void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
