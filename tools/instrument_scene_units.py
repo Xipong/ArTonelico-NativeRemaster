@@ -240,6 +240,8 @@ QMAP_SPANS = (
      'b644e2f1856fe811d62788d2641b60424d14889335eec2366f6c74e0a609da9a'),
     (0x15f5c4, 0x15f63c, 126, 'dd276c7ec3ee767a2cec25854660a863639919f834c6f3cb0b4139b22c770a4b',
      '184752b2bd152e96848935fc12919cdc4146326823785ac3f40132856711bf2b'),
+    (0x15f63c, 0x15f730, 127, '13ab4a38b1474785360c381dea22847d1c630c2ab224e8dc1b3a9d832e02569a',
+     '472396939e543258d0c87f22d338538b39c12a459f540f7559265a9698c1aea9'),
     (0x15f730, 0x15f840, 132, '664288cb1b57fcfc274a48c4f86ac051078c928fd4f45c7e6adcecb037aa8837',
      'c905d67b4196273169b3568fe1aa4d6c6fbd3148b673afb368ff7ce5f4680e26'),
 )
@@ -263,6 +265,16 @@ def instrument_qmap_atlas(source, image=None):
     source = source.replace(local_bounds, 'L_0015F5C4:\n'
         '    ps2::at1_qmap_atlas::test_local_list_bounds(c);\n'
         '    return;\n', 1)
+    local_roster = block(source, 0x15f63c, 0x15f730)
+    local_replacement = ''
+    for entry, pc in enumerate((0x15f63c, 0x15f6dc, 0x15f6f0, 0x15f704, 0x15f710), 127):
+        label=f'L_{pc:08X}:'
+        if local_roster.count(label+'\n') != 1 or source.count(f'case {entry}u: goto {label[:-1]};') != 1:
+            raise ValueError('Qmap local roster continuation drift')
+        local_replacement += (f'{label}\n'
+            f'    ps2::at1_qmap_atlas::route_local_list<unit_0017>(c, 0x{pc:08X}u, depth);\n'
+            '    return;\n')
+    source = source.replace(local_roster, local_replacement, 1)
     # Keep the original Qmap dispatch and return PC after replacing its actual matrix producer.
     basis = block(source, 0x15f428, 0x15f4f4)
     if sha(basis.encode()) != '3f3bf3aac0d4a14b9b2cd5afaf4cb54c2e46ca5cc6e82a3b365bf4a2e6739b67':

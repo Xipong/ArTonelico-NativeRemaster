@@ -601,6 +601,79 @@ inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
     ret();
 }
 
+// Authenticated local Qmap roster, before any perspective projection. The
+// sentinel and slot reads occur after callbacks; the list is not immutable.
+template<UnitFn Unit>
+inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
+    auto &r=c.r;auto &f=c.f;auto &v=c.vu0;
+    const auto call=[&](unsigned entry,unsigned target,unsigned resume) {
+        r[31].sd[0]=static_cast<std::int32_t>(resume);
+        if(depth>=kMaxDepth){c.pc=target;return false;}
+        Unit(c,entry,depth+1);
+        return c.pc==resume;
+    };
+    const auto center=[&](unsigned direction) {
+        ld128(r[29].w[0]&~15u,v.vf[4]);
+        ld128(direction&~15u,v.vf[5]);
+        vu::mul4<0>(v,14,5,4,5);
+        vu::addbc4<0>(v,8,5,5,v.vf[5].w[1]);
+        vu::addbc4<1>(v,8,5,5,v.vf[5].w[2]);
+        r[2]=v.vf[5];f[0]=r[2].w[0];
+    };
+    switch(pc) {
+    case 0x15F63C: {
+        set32(r[29],r[29].w[0]-48);
+        const auto sp=r[29].w[0];
+        st64(sp+16,r[16].d[0]);st64(sp+24,r[17].d[0]);st64(sp+32,r[31].d[0]);
+        st32(sp+44,f[21]);st32(sp+40,f[20]);
+        r[17].d[0]=r[4].d[0];r[16].d[0]=r[5].d[0];
+        const auto source=r[6].w[0];
+        set32(r[15],source+22784);ld128(r[15].w[0]&~15u,r[8]);st128(sp&~15u,r[8]);
+        for(unsigned offset:{0u,8u}) {
+            f[1]=ld32(source+9376+offset/2);
+            f[0]=ld32(sp+offset);
+            f[0]=fp::ee::sub(c.fcr31,f[0],f[1]);st32(sp+offset,f[0]);
+        }
+        set32(r[15],source+22944);center(r[15].w[0]);f[21]=f[0]^fp::kSign;
+        set32(r[6],source+22960);center(r[6].w[0]);
+        set32(r[15],ld32(r[5].w[0]));
+        c.budget-=39;f[20]=f[0]^fp::kSign;
+        if(!r[15].d[0])goto done;
+        f[0]=fp::cvt_w_s(f[21]);--c.budget;
+        goto test;
+    }
+    case 0x15F6DC:test:
+        set32(r[4],f[0]);f[0]=fp::cvt_w_s(f[20]);set32(r[5],f[0]);
+        c.budget-=5;r[6].d[0]=r[16].d[0];
+        if(!call(126,0x15F5C4,0x15F6F0))return;
+        [[fallthrough]];
+    case 0x15F6F0:
+        c.budget-=2;
+        if(!r[2].d[0]){set32(r[16],r[16].w[0]+48);goto next;}
+        r[4].d[0]=r[17].d[0];c.budget-=3;
+        r[5].d[0]=r[16].d[0];
+        if(!call(132,0x15F730,0x15F704))return;
+        [[fallthrough]];
+    case 0x15F704:
+        set32(r[16],r[16].w[0]+48);--c.budget;
+    next:
+        set32(r[15],ld32(r[16].w[0]));c.budget-=3;
+        if(r[15].d[0]) {
+            f[0]=fp::cvt_w_s(f[21]);
+            if(c.budget<0 && preempt(c)){c.pc=0x15F6DC|kUnwind;return;}
+            goto test;
+        }
+        goto done;
+    case 0x15F710:
+        f[0]=fp::cvt_w_s(f[21]);--c.budget;
+    done:
+        const auto sp=r[29].w[0];
+        r[16].d[0]=ld64(sp+16);r[17].d[0]=ld64(sp+24);r[31].d[0]=ld64(sp+32);
+        f[21]=ld32(sp+44);f[20]=ld32(sp+40);
+        c.budget-=7;set32(r[29],sp+48);c.pc=r[31].w[0];return;
+    }
+}
+
 // Regular Qmap per-item owner (15F730). The dynamic kind jump retains its
 // live guest table and is delivered by the original unit's dispatch veneer,
 // without adding a host stack frame. All called source owners preserve their

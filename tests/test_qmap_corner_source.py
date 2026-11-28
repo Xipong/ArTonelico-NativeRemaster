@@ -128,6 +128,11 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     bounds = retail.split(start, 1)[1].split(end, 1)[0]
     assert bounds.count('L_0015F634:\n') == 1
     (tmp_path / 'retail_qmap_local_bounds.inc').write_text(bounds)
+    start, end = 'L_0015F63C:\n', 'L_0015F730:\n'
+    assert retail.count(start) == retail.count(end) == 1
+    body = start + retail.split(start, 1)[1].split(end, 1)[0]
+    assert body.count('unit_0017(c,') == 2
+    (tmp_path / 'retail_qmap_local_list.inc').write_text(body.replace('unit_0017(c,', 'local_list_callback(c,'))
     compiler = shlex.split(os.environ.get('CXX') or 'clang++')
     include = ROOT / 'upstream/runtime/runtime/include'
     exe = tmp_path / 'qmap-corner-source'
@@ -137,6 +142,7 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
                    check=True, timeout=90)
     result = subprocess.run([exe], text=True, capture_output=True, timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert '8192 exact local roster' in result.stdout
     assert '8192 exact local list bounds' in result.stdout
     assert '8192 exact CPU, guest frame and watched store traces' in result.stdout
     assert '4096 exact camera' in result.stdout

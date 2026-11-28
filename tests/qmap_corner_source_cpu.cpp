@@ -13,6 +13,8 @@ alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool g_watch_on{};
 std::uint32_t g_watch_base{},g_watch_end{};
 std::vector<std::array<unsigned,2>> watched_stores;
+unsigned local_yield_count{};bool local_yield_enabled{};
+bool preempt(Cpu &) {++local_yield_count;return local_yield_enabled;}
 void watch_hit(unsigned a,unsigned v,const char*) {watched_stores.push_back({a,v});}
 std::uint8_t slow_ld8(unsigned){std::abort();}
 void slow_st8(unsigned,std::uint8_t){std::abort();}
@@ -402,10 +404,112 @@ static bool exercise_local_bounds(std::mt19937 &rng) {
     return true;
 }
 
+static std::vector<std::array<unsigned,4>> local_calls;
+static unsigned local_mode{};
+static void local_list_callback(Cpu &c,unsigned entry,unsigned depth) {
+    local_calls.push_back({entry,depth,c.r[5].w[0],c.r[6].w[0]});
+    if(entry==126) {
+        retail_local_bounds(c);
+        if(local_mode==1)c.pc=0x15f5c4|kUnwind;
+        return;
+    }
+    if(entry!=132)std::abort();
+    // Source draw callback may alter the live list or yield. Do not pre-read
+    // sentinel or bounds that need to be observed after that exact call.
+    if(local_mode==2) st32(c.r[5].w[0]+48,0);
+    c.budget-=7;
+    c.pc=local_mode==3 ? 0x15f730|kUnwind : c.r[31].w[0];
+}
+static void retail_local_list(Cpu &c,unsigned pc,unsigned depth) {
+    switch(pc) {
+    case 0x15f63c:goto L_0015F63C;
+    case 0x15f6dc:goto L_0015F6DC;
+    case 0x15f6f0:goto L_0015F6F0;
+    case 0x15f704:goto L_0015F704;
+    case 0x15f710:goto L_0015F710;
+    default:std::abort();
+    }
+#include "retail_qmap_local_list.inc"
+}
+
+static bool exercise_local_list(std::mt19937 &rng) {
+    constexpr unsigned stack=0x170000,slot=0x180000,setup=0x190000,geometry=0x1a0000;
+    std::array<std::uint8_t,128> seed_stack{},expected_stack{};
+    std::array<std::uint8_t,256> seed_list{},expected_list{};
+    unsigned yields=0,draws=0,accepts=0,resumes=0;
+    for(unsigned i=0;i<8192;++i) {
+        for(auto &b:seed_stack)b=std::uint8_t(rng());
+        for(auto &b:seed_list)b=std::uint8_t(rng());
+        const auto reset=[&] {
+            std::memcpy(PS2_RAM+stack,seed_stack.data(),seed_stack.size());
+            std::memcpy(PS2_RAM+slot,seed_list.data(),seed_list.size());
+            for(unsigned j=0;j<4;++j) {
+                store(PS2_RAM+slot+48*j,j<i%4 ? 1u : 0u);
+                store(PS2_RAM+slot+48*j+36,geometry+32*j);
+            }
+            local_calls.clear();watched_stores.clear();local_yield_count=0;
+        };
+        for(unsigned j=0;j<4;++j) {
+            const auto sign=(j+i)%3 ? 1.f : -1.f;
+            for(unsigned a:{0u,4u})store(PS2_RAM+geometry+32*j+a,-sign*1024.f);
+            for(unsigned a:{12u,16u})store(PS2_RAM+geometry+32*j+a,sign*1024.f);
+        }
+        Cpu seed{};
+        for(auto &r:seed.r) for(auto &w:r.w) w=rng();
+        for(auto &f:seed.f) f=rng();
+        seed.f[21]=seed.f[20]=0;
+        set32(seed.r[29],stack+64);
+        set32(seed.r[4],0x1b0000);
+        set32(seed.r[5],slot);
+        set32(seed.r[6],setup);
+        set32(seed.r[16],slot);
+        set32(seed.r[17],0x1b0000);
+        seed.r[2].d[0]=i%2;
+        seed.f[0]=0;
+        seed.budget=int(i%7)*40-120;
+        const unsigned pc=std::array{0x15f63c,0x15f6dc,0x15f6f0,0x15f704,0x15f710}[(i/4)%5];
+        const unsigned depth=i%11==0 ? kMaxDepth : 0u;
+        local_mode=i%9;
+        local_yield_enabled=i%3==0;
+        g_watch_on=i%5==0;g_watch_base=stack;g_watch_end=slot+256;
+        auto a=seed,b=seed;
+        const auto run=[&](Cpu &cpu,auto entry) {
+            local_yield_enabled=i%3==0;
+            entry(cpu,pc,depth);
+            const bool suspended=cpu.pc==(0x15f6dcu|kUnwind);
+            if(suspended) {
+                local_yield_enabled=false;
+                cpu.budget=900;
+                entry(cpu,0x15f6dc,depth);
+            }
+            return suspended;
+        };
+        reset();const bool suspended=run(a,retail_local_list);
+        resumes+=suspended;
+        const auto stores=watched_stores;
+        const auto expected_calls=local_calls;
+        const auto expected_yield=local_yield_count;
+        yields+=expected_yield;draws+=unsigned(expected_calls.size());
+        for(const auto &call:expected_calls)accepts+=call[0]==132;
+        std::memcpy(expected_stack.data(),PS2_RAM+stack,expected_stack.size());
+        std::memcpy(expected_list.data(),PS2_RAM+slot,expected_list.size());
+        reset();const bool native_suspended=run(b,at1_qmap_atlas::route_local_list<local_list_callback>);
+        if(suspended!=native_suspended || std::memcmp(&a,&b,sizeof a) || std::memcmp(expected_stack.data(),PS2_RAM+stack,expected_stack.size()) ||
+           std::memcmp(expected_list.data(),PS2_RAM+slot,expected_list.size()) ||
+           stores!=watched_stores || expected_calls!=local_calls || expected_yield!=local_yield_count) {
+            std::fprintf(stderr,"Qmap local roster: case %u at %x differs\n",i,pc);
+            return false;
+        }
+    }
+    return yields>0 && draws>0 && accepts>0 && resumes>0;
+}
+
 int main() {
     std::mt19937 rng(0x3375d003u);
     if(!exercise_field_world_camera(rng)) return 1;
     std::puts("Field projection: 4096 exact camera and draw basis, CPU and watched store traces");
+    if(!exercise_local_list(rng)) return 1;
+    std::puts("Qmap: 8192 exact local roster calls, writes, depth and yield states");
     if(!exercise_local_bounds(rng)) return 1;
     std::puts("Qmap: 8192 exact local list bounds with retail FPU, CPU and return state");
     if(!exercise<2>(rng) || !exercise<4>(rng)) return 1;
