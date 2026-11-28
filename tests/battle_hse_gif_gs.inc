@@ -16,6 +16,25 @@ void download_source(State&){}
 std::uint32_t read_pixel(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t){std::abort();}
 /* ACTUAL_DRAW_TRACE */
 namespace gpu {
+unsigned native_atlas_accept_mask{};
+std::vector<unsigned> native_atlas_attempts;
+bool draw_native_atlas_kick(const State &state,const Vertex *v,int count,const atlas_dma::Kick &binding,
+                            const at1_geometry::Shape &shape,const atlas_dma::quad_kick::Endpoint &endpoint) {
+    const auto ordinal=endpoint.ordinal;
+    native_atlas_attempts.push_back(ordinal);
+    const auto ctx=(shape.prim>>9)&1;
+    if(count!=3 || shape.count!=3 || ordinal>1 || state.ctx[ctx].tex0!=binding.tex0 ||
+       (state.prim&7)!=4 || (shape.prim&7)!=3 || &binding!=atlas_dma::active ||
+       !atlas_dma::quad_kick::active || &endpoint!=&atlas_dma::quad_kick::active->endpoint ||
+       !endpoint.part || !endpoint.lifetime || endpoint.source.kind!=scene_source::qmap_quad)std::abort();
+    for(unsigned i=0;i<3;++i) {
+        const auto rgba=unsigned(v[i].r)|(unsigned(v[i].g)<<8)|(unsigned(v[i].b)<<16)|(unsigned(v[i].a)<<24);
+        const auto &p=shape.vertices[i];
+        if(p.x!=float(v[i].x)/16 || p.y!=float(v[i].y)/16 || p.z!=v[i].z ||
+           p.u!=float(v[i].u) || p.v!=float(v[i].v) || p.fog!=v[i].f || p.rgba!=rgba)std::abort();
+    }
+    return native_atlas_accept_mask&(1u<<ordinal);
+}
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { std::abort(); }
 // Not a GPU: record arguments at the actual CPU GS draw boundary.
 using Triangle=std::array<std::array<std::uint32_t,10>,3>;

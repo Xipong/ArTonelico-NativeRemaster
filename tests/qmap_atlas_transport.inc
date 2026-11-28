@@ -355,9 +355,10 @@ int main(int argc,char **argv){try{
  std::cout<<"PASS Qmap quad motion proof uses the two original kicks with or without cell apron\n";
  // Source camera -> native world placement -> local intake -> original
  // writer -> actual ordered DMA/GS kicks. The queue owns all source values.
- for(unsigned mode=0;mode<3;++mode)for(bool scratch:{false,true}) {
+ for(unsigned mode=0;mode<3;++mode)for(bool scratch:{false,true})for(unsigned accepted:{0u,1u,2u,3u}) {
     fresh(mode);atlas_dma::reset_epoch();admitted.clear();gs::gpu::triangles.clear();
     auto &seen=gs::gpu::quad_endpoints;seen.clear();gs::g_state.prmodecont=1;
+    gs::gpu::native_atlas_attempts.clear();gs::gpu::native_atlas_accept_mask=accepted;
     atlas_dma::quad_lifetimes::enabled.store(true,std::memory_order_relaxed);
     constexpr unsigned context=display+128,camera=0x1060000,world=0x1061000;
     const auto destination=scratch?kScratchpadBase:bank;
@@ -408,7 +409,12 @@ int main(int argc,char **argv){try{
         std::memset(g_ram+context+80,0,128);std::memset(g_ram+data,0,80);
     }
     flush();
-    check(seen.size()==2 && gs::gpu::triangles.size()==2);
+    check(gs::gpu::native_atlas_attempts==std::vector<unsigned>{0,1});
+    const unsigned fallback_count=2-unsigned(std::popcount(accepted));
+    check(seen.size()==fallback_count && gs::gpu::triangles.size()==fallback_count &&
+          admitted.size()==fallback_count && gs::g_state.count==2);
+    for(const auto &e:seen)check(!(accepted&(1u<<e.ordinal)));
+    gs::gpu::native_atlas_accept_mask=0;
     for(const auto &e:seen) {
         check(e.source.version==scene_source::qmap_version && e.source.kind==1);
         check(!std::memcmp(&e.source,&source,sizeof source));

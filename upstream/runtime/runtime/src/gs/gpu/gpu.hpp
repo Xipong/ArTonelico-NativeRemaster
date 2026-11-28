@@ -18,6 +18,11 @@ namespace at1::hd { struct Image; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
 
+namespace ps2::atlas_dma {
+struct Kick;
+namespace quad_kick { struct Endpoint; }
+}
+
 namespace ps2::gs::gpu {
 
 enum class Mode { off, primary };
@@ -43,6 +48,9 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
 bool draw_native_geometry(const State &,const at1_geometry::Draw &);
+// Ordered atlas kick only. False leaves the existing GS raster owner intact.
+bool draw_native_atlas_kick(const State &,const Vertex *,int,const atlas_dma::Kick &,
+                            const at1_geometry::Shape &,const atlas_dma::quad_kick::Endpoint &);
 // Caller proves the authored RGB bytes and exact position of this sprite in
 // the original stream. False means the caller must draw the original sprite.
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t> rgb);

@@ -8,6 +8,9 @@ namespace ps2::at1_geometry::raster {
 // directly. No XYZ register, unsigned coordinate, or 1/16 pixel roundtrip.
 inline bool make_record(const Shape &s,std::uint32_t *r,int box[4],float samples,
                         unsigned scissor_x,unsigned scissor_y,bool fst,bool iip) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
     const unsigned prim=s.prim&7;
     const unsigned expected=prim==0?1:prim==1||prim==6?2:prim==3?3:0;
     if(!expected||s.count!=expected||!std::isfinite(samples)||samples<1)return false;

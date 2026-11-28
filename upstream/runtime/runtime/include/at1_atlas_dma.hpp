@@ -498,14 +498,16 @@ public:
 // Called from the ordinary raster intake, including the atlas cell path.
 // Match the actual assembler queue; retain the original stock shape, setup
 // and resource instead of submitting a second typed draw.
-template<class State,class Vertex>
-inline std::optional<Endpoint> match(const State &s,const Vertex *v,int count) noexcept {
+template<bool Consume,class State,class Vertex>
+inline const Endpoint *check(const State &s,const Vertex *v,int count) noexcept {
     auto *k=active;
-    if(!k || std::exchange(k->consumed,true) || count!=3 || !current(k->endpoint.lifetime>>32))return {};
+    if(!k || k->consumed)return nullptr;
+    if constexpr(Consume)k->consumed=true;
+    if(count!=3 || !current(k->endpoint.lifetime>>32))return nullptr;
     const auto *p=k->payload;
     const auto ctx=context(p-16);
     const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
-    if(attr!=(0x174u|(ctx<<9)) || s.ctx[ctx].tex0!=word<std::uint64_t>(p+16))return {};
+    if(attr!=(0x174u|(ctx<<9)) || s.ctx[ctx].tex0!=word<std::uint64_t>(p+16))return nullptr;
     for(unsigned i=0;i<3;++i) {
         const auto *uv=p+32+32*(k->endpoint.ordinal+i);
         const auto *xyz=uv+16;
@@ -513,9 +515,21 @@ inline std::optional<Endpoint> match(const State &s,const Vertex *v,int count) n
         if(a.x!=word<std::uint16_t>(xyz) || a.y!=word<std::uint16_t>(xyz+4) ||
            a.z!=((word<std::uint32_t>(xyz+8)>>4)&0xffffffu) || a.f!=((word<std::uint32_t>(xyz+12)>>4)&255u) ||
            a.u!=(word<std::uint16_t>(uv)&0x3fffu) || a.v!=(word<std::uint16_t>(uv+4)&0x3fffu) ||
-           a.r!=p[0] || a.g!=p[4] || a.b!=p[8] || a.a!=p[12])return {};
+           a.r!=p[0] || a.g!=p[4] || a.b!=p[8] || a.a!=p[12])return nullptr;
     }
-    return k->endpoint;
+    return &k->endpoint;
+}
+template<class State,class Vertex>
+inline std::optional<Endpoint> match(const State &s,const Vertex *v,int count) noexcept {
+    if(const auto *endpoint=check<true>(s,v,count))return *endpoint;
+    return {};
+}
+
+// Look ahead without claiming a raster: a refused typed consumer must leave
+// the original cell path and its motion receipt intact.
+template<class State,class Vertex>
+inline const Endpoint *peek(const State &s,const Vertex *v,int count) noexcept {
+    return check<false>(s,v,count);
 }
 } // namespace quad_kick
 }

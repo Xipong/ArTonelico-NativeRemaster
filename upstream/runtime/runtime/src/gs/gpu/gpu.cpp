@@ -6136,6 +6136,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         setup=cell_setup.data();
         return true;
     }();
+    if (replacing_kick && cell && !clamp_cell) return false;
     const std::uint32_t flags = cache.flags;
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -6574,6 +6575,34 @@ static bool replace_native_geometry_kick(const State &st,const at1_geometry::Dra
     return draw_native_geometry_impl(st,d,true);
 }
 
+
+bool draw_native_atlas_kick(const State &st,const Vertex *stock,int count,const atlas_dma::Kick &binding,
+                           const at1_geometry::Shape &source,const atlas_dma::quad_kick::Endpoint &endpoint) {
+    const auto *proof=atlas_dma::quad_kick::active;
+    const auto attr=(st.prmodecont&1u)?st.prim:((st.prim&7u)|(st.prmode&~7ull));
+    const auto ctx=unsigned(attr>>9)&1u;
+    if (!g_pc_scene || atlas_dma::active!=&binding || !proof || proof->consumed || &proof->endpoint!=&endpoint ||
+        !atlas_dma::current(endpoint.lifetime>>32) || endpoint.ordinal>1 || !endpoint.part ||
+        endpoint.source.version!=scene_source::qmap_version || endpoint.source.kind!=scene_source::qmap_quad ||
+        !stock || count!=3 || source.count!=3 || attr!=(0x174u|(ctx<<9)) ||
+        source.prim!=((attr&~7u)|3u) || binding.attr!=attr || st.ctx[ctx].tex0!=binding.tex0) return false;
+    auto shape=source;
+    const auto &target=st.ctx[ctx];
+    const auto x0=float(target.xyoffset&65535u)/16.f;
+    const auto y0=float((target.xyoffset>>32)&65535u)/16.f;
+    for (unsigned i=0;i<3;++i) {
+        const auto &v=stock[i];const auto &src=source.vertices[i];
+        const auto rgba=unsigned(v.r)|(unsigned(v.g)<<8)|(unsigned(v.b)<<16)|(unsigned(v.a)<<24);
+        if (v.x>65535u || v.y>65535u || src.x!=float(v.x)/16.f || src.y!=float(v.y)/16.f ||
+            src.z!=v.z || src.rgba!=rgba || src.fog!=v.f ||
+            src.u!=float(v.u) || src.v!=float(v.v) || src.q!=1.f) return false;
+        shape.vertices[i].x-=x0;shape.vertices[i].y-=y0;
+    }
+    // Keep the strip PRIM, actual TEX0 and live CLUT slot in the ordinary
+    // material planner. Only the triangle record switches to typed input.
+    // An unproved clamp or empty ordinary scissor declines atomically.
+    return draw_impl(st,stock,count,&binding.cell,&shape,{0,endpoint.ordinal,endpoint.part,endpoint.lifetime},true);
+}
 
 static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas_dma::Cell cell) {
     draw_impl(st,v,count,&cell);

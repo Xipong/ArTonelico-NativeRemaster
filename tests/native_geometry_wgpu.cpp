@@ -4,7 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
-namespace ps2::gs {void build_tables();}
+namespace ps2::gs {void build_tables();extern std::uint32_t g_offz32[32][64];}
 namespace ps2::gs::gpu {namespace {
 using U=std::uint32_t;
 void need(bool value,const char *reason){if(!value)throw std::runtime_error(reason);}
@@ -27,6 +27,112 @@ at1_geometry::Draw box(unsigned family,float left,float top,float right,float bo
     at1_geometry::Draw d{};d.header.prim=6;d.header.count=2;d.header.family=family;d.header.x_scale=scale;
     d.header.flags=world?at1_geometry::world:0;
     d.vertices[0]={left,top,0x12345678,rgba,0,0,1,255};d.vertices[1]={right,bottom,0x12345678,rgba,0,0,1,255};return d;
+}
+void indexed_atlas_kicks() {
+    constexpr unsigned width=640,height=448,palette_a=0x3000,palette_b=0x3040,texture=0x3100,depth=0x1200;
+    constexpr U z=0x5500;
+    native_scene_extent(width,height,width,height,false);
+    ::at1::camera::publish_x_scale(1.f);
+    const auto upload=[](unsigned bp,unsigned psm,unsigned w,unsigned h,const void *data,std::size_t bytes) {
+        State image{};
+        image.bitbltbuf=std::uint64_t(bp)<<32 | 1ull<<48 | std::uint64_t(psm)<<56;
+        image.trxreg=w | std::uint64_t(h)<<32;
+        image_begin(image);image_data(static_cast<const std::uint8_t *>(data),bytes);
+    };
+    std::array<std::uint8_t,64> texels{};
+    for(unsigned i=0;i<64;++i) texels[i]=(i%8==1 || i%8==2);
+    upload(texture,PSMT8,8,8,texels.data(),sizeof(texels));
+    const auto palette=[&](unsigned bp,U color) {
+        std::array<U,256> colors{};
+        colors[0]=0x80ff0000;colors[1]=color;
+        upload(bp,PSMCT32,16,16,colors.data(),sizeof(colors));
+    };
+    palette(palette_a,0x800000ff);palette(palette_b,0x8000ff00);
+    auto s=target();s.ctx[0].frame=10ull<<16;s.ctx[0].zbuf=depth/32u;
+    need(draw_native_geometry(s,box(unsigned(at1_geometry::Family::offscreen),0,0,width,height,0x80000000,1,false)),
+        "clear indexed atlas target");
+    atlas_dma::Cell cell{1,1,2,2};
+    unsigned first_clut=0;
+    for(unsigned version=0;version<2;++version) {
+        const unsigned ctx=version;
+        if(ctx) s.ctx[ctx]=s.ctx[0];
+        auto &c=s.ctx[ctx];
+        const unsigned pb=version?palette_b:palette_a;
+        c.tex0=texture | (1ull<<14) | (std::uint64_t(PSMT8)<<20) | (3ull<<26) |
+            (3ull<<30) | (1ull<<34) | (std::uint64_t(pb)<<37);
+        c.tex1=(1u<<5)|(1u<<6); c.alpha=0x44u;c.test=0x30000u;
+        s.prim=0x174u|(ctx<<9);
+        load_clut(c.tex0,0);
+        if(!version) first_clut=g_clut_slot;
+        else need(g_clut_slot!=first_clut,"test did not change palette slots");
+        const atlas_dma::Kick witness{cell,c.tex0,unsigned(s.prim)};
+        const atlas_dma::Scope scope(witness);
+        for(bool typed:{false,true}) for(unsigned order=0;order<2;++order) {
+            const unsigned base_x=typed?64u:32u,base_y=24+version*20;
+            Vertex stock[3]{};
+            at1_geometry::Shape d{unsigned(s.prim&~7ull)|3u,3,{}};
+            for(unsigned i=0;i<3;++i) {
+                const unsigned k=order+i;
+                auto &v=stock[i];
+                v.x=(1728+base_x+(k&1)*8)*16;v.y=(1824+base_y+(k>>1)*8)*16;
+                v.z=z+version;v.u=(1+(k&1)*2)*16;v.v=(1+(k>>1)*2)*16;
+                v.r=v.g=v.b=v.a=128;v.f=255;v.q=1.f;
+                d.vertices[i]={float(v.x)/16,float(v.y)/16,v.z,0x80808080u,float(v.u),float(v.v),1.f,v.f};
+            }
+            if (!typed) {draw_atlas_cell_u(s,stock,3,cell);continue;}
+            const auto before=g_batch.prims.size();
+            atlas_dma::Proof source{};
+            source.motion={81,(atlas_dma::epoch.load()<<32)|1u};
+            source.source.version=scene_source::qmap_version;source.source.kind=scene_source::qmap_quad;
+            source.source.camera.identity=source.source.camera.generation=source.source.camera.sample=1;
+            const std::array<std::uint8_t,atlas_dma::quad_bytes> source_storage{};
+            const atlas_dma::quad_kick::Scope tracked(source,source_storage.data()+16,order);
+            need(atlas_dma::quad_kick::active,"typed atlas scope setup");
+            const auto &endpoint=atlas_dma::quad_kick::active->endpoint;
+            auto unowned=witness;unowned.cell.right++;
+            need(!draw_native_atlas_kick(s,stock,3,unowned,d,endpoint) && g_batch.prims.size()==before,
+                "unowned atlas cell accepted");
+            auto wrong=d;wrong.vertices[0].u+=1;stock[0].u+=1;
+            need(!draw_native_atlas_kick(s,stock,3,witness,wrong,endpoint) && g_batch.prims.size()==before,
+                "unsupported cell sampler accepted");
+            stock[0].u-=1;
+            need(draw_native_atlas_kick(s,stock,3,witness,d,endpoint),"exact atlas kick was not recorded");
+            const auto *record=g_batch.prims.data()+g_batch.prims.size()-kPrimWords;
+            const auto *setup=g_batch.setups.data()+record[0]*kSetupWords;
+            need(record[24]==z+version && setup[18]==(1u|2u<<16) && setup[22]==g_clut_slot,
+                "typed atlas record lost exact Z, cell or live palette slot");
+        }
+    }
+    flush_all();
+    const auto picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
+    need(picture.width==width && picture.height==height,"atlas scene target");
+    constexpr auto pitch=width*4;
+    auto raw=make_buffer(std::uint64_t(pitch)*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(raw,pitch);submit();
+    const auto pixels=read_pixels(raw,std::uint64_t(pitch)*height);wgpuBufferRelease(raw);
+    for(unsigned version=0;version<2;++version) {
+        for(unsigned y=0;y<8;++y) for(unsigned x=0;x<8;++x) {
+            const auto start=(24+version*20+y)*width+x;
+            need(pixels[start+32]==pixels[start+64],"typed/indexed atlas pixels differ from stock cell");
+        }
+        const auto center=(28+version*20)*width+32+7;
+        need((pixels[center]&0xffffff)==(version?0xfe00u:0xfeu),"wrong palette or neighboring cell sampled");
+    }
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    hw::export_dirty_surfaces(encoder);
+    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+    std::vector<U> memory,clut;
+    U scale=0;
+    read_state(memory,scale,clut);
+    need(scale==1,"exact atlas depth readback density");
+    for(unsigned version=0;version<2;++version) for(unsigned x:{36u,68u}) {
+        const unsigned y=28+version*20;
+        const auto offset=depth*256+(x/64+y/32*10)*8192+g_offz32[y%32][x%64];
+        need(memory[offset/4]==z+version,"typed or stock atlas exact depth was lost");
+    }
+    std::cout<<"PASS typed atlas: both contexts, both strips, live CLUT and exact color/depth\n";
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
@@ -134,6 +240,7 @@ int run(const char *folder) {
         std::ofstream f(path,std::ios::binary);for(U row=0;row<height;++row)f.write(reinterpret_cast<const char*>(pixels.data()+row*(pitch/4)),width*4);need(bool(f),"pixel evidence output");
         std::cout<<"PASS typed-native-pixels "<<width<<'x'<<height<<" projection="<<scale<<" recorded="<<picture.triangles<<'\n';
     }
+    indexed_atlas_kicks();
     const auto report=std::string(folder)+"/native-stages.json";auto *f=std::fopen(report.c_str(),"wb");need(f&&at1_scene_capture::write_report(f),"stage audit output");std::fclose(f);
     return 0;
 }
