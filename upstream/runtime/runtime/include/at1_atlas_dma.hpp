@@ -409,7 +409,7 @@ struct Pending {
     std::array<scratch_revision::Snapshot,3> revisions{};
 };
 inline std::array<std::array<Pending,capacity>,2> banks;
-struct Batch { unsigned display{}, count{}, transfer_bytes{}; };
+struct Batch { unsigned display{}, count{}, transfer_bytes{}, high{}; };
 inline std::array<Batch,2> batches{};
 inline std::uint64_t producer_epoch{};
 inline void discard() noexcept {batches={};}
@@ -427,17 +427,22 @@ inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t>
     auto &list=banks[bank];auto &batch=batches[bank];
     if(batch.display!=display || batch.transfer_bytes)batch={display};
     auto &count=batch.count;
-    // A later source invocation can reuse the same scratch range. Retire
-    // overlapping older claims even if their bytes happen to match.
-    unsigned keep=0;
-    for(unsigned i=0;i<count;++i)
-        if(list[i].offset+list[i].length<=offset || offset+length<=list[i].offset) {
-            // Appending into the same bank is normally disjoint. Do not
-            // rewrite every previously staged packet/revision on each draw.
-            if(keep!=i)list[keep]=list[i];
-            ++keep;
+    // Normal packet output advances the cursor. Only a write below the
+    // greatest live end can overlap a receipt, even after out-of-order staging.
+    const auto end=offset+length;
+    if(offset<batch.high) [[unlikely]] {
+        unsigned keep=0,high=0;
+        for(unsigned i=0;i<count;++i) {
+            const auto &old=list[i];
+            const auto old_end=old.offset+old.length;
+            if(old_end<=offset || end<=old.offset) {
+                if(keep!=i)list[keep]=old;
+                ++keep;
+                if(old_end>high)high=old_end;
+            }
         }
-    count=keep;
+        count=keep;batch.high=high;
+    }
     if(count==capacity)return false;
     const bool rect=length==rect_bytes;
     const std::array revisions{scratch_revision::snapshot80(offset),
@@ -449,6 +454,7 @@ inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t>
     auto &claim=list[count];
     claim.offset=offset;claim.length=length;claim.proof=proof;claim.revisions=revisions;
     std::memcpy(claim.packet.data(),packet.data(),length);
+    if(end>batch.high)batch.high=end;
     ++count;
     return true;
 }

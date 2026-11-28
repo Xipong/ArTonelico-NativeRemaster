@@ -312,6 +312,39 @@ int main(int argc,char **argv){try{
     check(!atlas_dma::decode(m.qwc,wire.first(wire.size()-1),decoded));
  }
  std::cout<<"PASS mixed quad/RECT wire preserves adjacent source owners and rejects overlapping/truncated records\n";
+ // A full monotonic bank has room to replace an existing owner but not
+ // append a new one. After a low-address replay, the last receipt is no
+ // longer the largest end. Replacing that larger address must still retire it.
+ for(unsigned bank_index:{0u,1u}) {
+    fresh(0);atlas_dma::reset_epoch();
+    constexpr unsigned n=atlas_dma::capacity,r=atlas_dma::rect_bytes;
+    const unsigned base=bank_index*atlas_dma::bank_bytes;
+    auto *packet=g_spr+base;
+    atlas_dma::Proof rect{};
+    rect.rectangle_scale=.75f;
+    rect.motion={atlas_dma::quad_namespace|1,(atlas_dma::epoch.load()<<32)|1};
+    rect.source.kind=scene_source::qmap_rectangle;
+    rect.source.version=scene_source::qmap_version;
+    rect.source.camera.identity=rect.source.camera.generation=rect.source.camera.sample=1;
+    const auto try_stage=[&](unsigned index,unsigned identity) {
+        auto *out=packet+index*r;
+        const auto tag=atlas_dma::rect_tag(0),regs=atlas_dma::rect_regs(0);
+        std::memcpy(out,&tag,8);std::memcpy(out+8,&regs,8);
+        rect.motion.part=atlas_dma::quad_namespace|identity;
+        return atlas_dma::scratch_cells::stage(display,base+index*r,{out,r},rect);
+    };
+    for(unsigned i=0;i<n;++i)check(try_stage(i,i+1));
+    check(!try_stage(n,1000));
+    check(try_stage(0,1001) && try_stage(n-1,1002));
+    atlas_dma::scratch_cells::arm(display,kScratchpadBase+base,n*atlas_dma::rect_words);
+    atlas_dma::Message m;
+    check(atlas_dma::scratch_cells::append(0x80000000u+base,{packet,n*r},true,m) && m.count==n);
+    for(unsigned i=0;i<n;++i) {
+        const auto id=i==0 ? 1001u : i==n-1 ? 1002u : i+1;
+        check(m.claims[i].offset==i*r && m.claims[i].proof.motion.part==(atlas_dma::quad_namespace|id));
+    }
+ }
+ std::cout<<"PASS full scratch rectangle capacity and out-of-order replacement in both banks\n";
  // The ordinary writer's cell receipt must survive both scratch banks
  // and all queue modes without a parallel metadata-only writer.
  for(unsigned mode=0;mode<3;++mode)for(unsigned bank_index=0;bank_index<2;++bank_index)
