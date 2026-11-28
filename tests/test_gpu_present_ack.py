@@ -155,6 +155,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS', proc.stdout)
                 self.assertIn('spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS', proc.stdout)
+                self.assertIn('nominal motion: exact original precedes an eligible next source PASS', proc.stdout)
 
     def test_motion_without_typed_author_keeps_fused_source(self):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')

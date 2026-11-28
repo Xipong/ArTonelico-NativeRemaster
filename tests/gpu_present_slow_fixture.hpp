@@ -205,6 +205,37 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     check(scheduled_source_deadline()==time(stamp+20ms),"shown midpoint moved canonical deadline");
     pump(stamp+20ms,true);ack(count+1,right);
     std::puts("spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS");
+    // Nominal slots do not set the adaptive plan's "presented" flag.
+    // Give an actual on-grid draw the preceding slot, then release C while
+    // the original B is still pending. Only B gets its source ACK.
+    reset();
+    cap.configure(120);
+    edge.configure_motion(cap.effective_motion_rate(120));
+    stamp=duration_cast<nanoseconds>(origin);
+    const auto grid=hp::motion_grid(120);
+    const auto first=stamp+3ms, last=first+grid*2;
+    count=submit(stamp,20,3ms);
+    pump(stamp,true);
+    pump(first,true);ack(count+1,token);
+    count=submit(first+1ms,40,last-(first+1ms));
+    const auto b=token;
+    const auto nominal=scheduled_motion_pair();
+    check(nominal.after==b && nominal.midpoint==PresentationClock::time_point{} &&
+          nominal.after_deadline==time(last),"fixture did not enter the non-adaptive route");
+    const auto before=fake::presents;
+    const auto recorded=fake::midpoint_draws;
+    pump(first+grid-1ms);
+    pump(first+grid);
+    check(fake::presents==before+1 && fake::midpoint_draws==recorded+1 && fake::events().size()==count,
+          "nominal motion did not present a fresh draw independent of a source ACK");
+    edge.defer(b+1);
+    check(edge.release(b+1) && edge.eligible(b+1),"the next EE edge did not open");
+    advance(last);
+    check(pending_source_precedes(b+1),"eligible next edge displaced the original after nominal motion");
+    check(scheduled_source_deadline()==time(last),"the shown nominal pose moved the original deadline");
+    pump(last,true);ack(count+1,b);
+    check(!pending_source_precedes(b+1),"original ACK failed to consume the pending source");
+    std::puts("nominal motion: exact original precedes an eligible next source PASS");
     set_scheduled_presentation(false);
     motion::output.reset();
     std::puts("40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS");

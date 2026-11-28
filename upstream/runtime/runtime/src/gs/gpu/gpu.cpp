@@ -136,6 +136,9 @@ std::atomic<std::uint64_t> g_retained_revision{0}, g_retained_presented{0}, g_re
 std::uint64_t g_last_native_source{};
 PresentationClock::time_point g_last_native_shown{};
 std::atomic<std::uint64_t> g_motion_native_shown{};
+// Render-owner only. A successfully displayed interior pose earns priority
+// for its exact successor seal, including slots on the nominal grid.
+std::uint64_t g_motion_shown_successor_revision{};
 
 void retire_pending_picture(std::uint64_t replacing = 0) {
     if (const auto source = g_pending_present_source.exchange(0)) {
@@ -8391,6 +8394,7 @@ void suspend_presentation() {
     hw::scene_motion_capture(false);
     atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
     g_last_native_source=0;
+    g_motion_shown_successor_revision=0;
 }
 
 void reset_presentation() {
@@ -8427,10 +8431,13 @@ void set_scheduled_surface_visible(bool visible) {
 
 bool pending_source_precedes(std::uint64_t next_source) {
     if (!g_scheduled_presentation || !g_scheduled_window_visible || next_source <= 1 ||
-        host_presentation::source_edge.eligible(next_source) ||
         g_present_inflight.load(std::memory_order_acquire)) return false;
     const auto pending = native_pointer_source_frame(g_pending_present_source.load(std::memory_order_acquire));
-    return pending == next_source - 1 && g_picture.frame == pending && scheduled_picture_available();
+    if (pending != next_source - 1 || g_picture.frame != pending) return false;
+    const bool shown_successor = g_motion_shown_successor_revision &&
+                                 g_motion_shown_successor_revision == g_picture.revision;
+    if (!shown_successor && host_presentation::source_edge.eligible(next_source)) return false;
+    return scheduled_picture_available();
 }
 
 namespace {
@@ -8699,6 +8706,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     wgpuTextureViewRelease(view);
     wgpuTextureRelease(drawable.texture);
     if (fresh) {
+        g_motion_shown_successor_revision=g_picture.revision;
         if (adaptive) motion::midpoint.presented=true;
         if (++motion::shown<=8 || motion::trace(pair.before))
             std::fprintf(stderr,"[motion-output] hz=%u before=%llu after=%llu slot=%u deadline_ns=%lld shown_ns=%lld\n",
