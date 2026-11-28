@@ -137,9 +137,9 @@ python -B tests/run_portable.py --compiler clang++ --aot \
   --output /tmp/at1-native-effects
 
 # С AT1_ELF, AT1_SYSTEM_MENU_GENERATED, AT1_LINUX_WGPU_ROOT и Vulkan:
-python -m pytest -q tests/test_effect_plain_family_wgpu.py \
-  tests/test_surface_compositor_wgpu.py tests/test_effect_renderer_wgpu.py \
-  tests/test_effect_wave_family_wgpu.py
+python -m pytest -q tests/rendering/effects/test_effect_plain_family_wgpu.py \
+  tests/rendering/effects/test_surface_compositor_wgpu.py tests/rendering/effects/test_effect_renderer_wgpu.py \
+  tests/rendering/effects/test_effect_wave_family_wgpu.py
 ```
 
 CPU differential исполняет настоящий dispatcher/helpers/projector на

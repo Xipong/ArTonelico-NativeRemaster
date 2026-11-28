@@ -42,10 +42,10 @@ Retail-проверка дополнительно сравнивает реал
 
 ```sh
 python -m pytest -q \
-  tests/test_effect_projection.py::test_effect_projection_cpu \
-  tests/test_effect_recipe.py::test_mode17_recipe \
-  tests/test_effect_recipe.py::test_mode5_recipe \
-  tests/test_effect_recipe.py::test_mode5_projection_reuse_boundary
+  tests/rendering/effects/test_effect_projection.py::test_effect_projection_cpu \
+  tests/rendering/effects/test_effect_recipe.py::test_mode17_recipe \
+  tests/rendering/effects/test_effect_recipe.py::test_mode5_recipe \
+  tests/rendering/effects/test_effect_recipe.py::test_mode5_projection_reuse_boundary
 ```
 
 `test_effect_projection_source_oracle` дополнительно требует `AT1_GENERATED`
@@ -56,8 +56,8 @@ python -m pytest -q \
 Для повторения нужны свежие `AT1_ELF`, `AT1_SYSTEM_MENU_GENERATED`, Clang и `AT1_LINUX_WGPU_ROOT` с `include/webgpu` и `lib/libwgpu_native.so`:
 
 ```sh
-python -m pytest tests/test_effect_recipe.py tests/test_instrument_authored_effect.py
-python -m pytest tests/test_effect_renderer_wgpu.py
+python -m pytest tests/rendering/effects/test_effect_recipe.py tests/test_instrument_authored_effect.py
+python -m pytest tests/rendering/effects/test_effect_renderer_wgpu.py
 ```
 
 Retail-проверки включены в `native-aot`; отсутствие исходного AOT в CI является ошибкой. Управляемое совпадение не доказывает все комбинации mode 5 или визуальную эквивалентность в Windows PLAYER. Windows PLAYER остаётся отдельной проверкой перед выпуском; в обычном профиле за пределами подтверждённого допуска сохраняется исходный путь.
