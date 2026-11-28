@@ -207,6 +207,43 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         check(g_vram,bp*256u*g_scale*g_scale,new_rgba,"paired export lost color");
         check(g_vram,(l.zbp*256u+tables[2048])*g_scale*g_scale,exact_z,"paired export lost depth");
     }
+    if(!custom_chart) {
+        bridge.forget_sources();
+        // Three dirty planes chain by physical-page aliases (270:271 ->
+        // 271:272 -> 272:273). Only the newest member of the sorted map
+        // directly sees requested page 273; closure must reach backward.
+        constexpr unsigned a_base=270*32+30,b_base=271*32+16,c_base=272*32+8,d_base=340*32;
+        l.logical_w=64;l.logical_h=32;l.zbp=zbp;l.color=true;l.depth=false;
+        l.fpsm=PSMCT32;l.fbp=c_base;bridge.record(l,b.first,b.second,z.first,z.second);
+        l.fbp=b_base;bridge.record(l,a.first,a.second,z.first,z.second);
+        l.fbp=a_base;bridge.record(l,b.first,b.second,z.first,z.second);
+        l.fbp=d_base;bridge.record(l,a.first,a.second,z.first,z.second);
+        const auto submit=[](WGPUCommandEncoder enc) {
+            const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+            wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+        };
+        std::bitset<512> requested,written,expected_pages;
+        requested.set(273);
+        for(unsigned page=270;page<=273;++page)expected_pages.set(page);
+        const auto count=dispatches;
+        const auto selected=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        if(!bridge.export_dirty(selected,g_queue,g_vram,g_tables,&requested,&written) ||
+           written!=expected_pages || bridge.dirty_plane_count()!=1 || dispatches-count!=3)
+            throw std::runtime_error("requested page did not retain exactly its transitive alias closure");
+        submit(selected);
+        const auto byte=[&](unsigned base){return base*256u*g_scale*g_scale;};
+        check(g_vram,byte(b_base),new_rgba,"older middle plane overwrote latest first/second alias");
+        check(g_vram,byte(c_base),old_rgb,"oldest third plane overwrote later second/third alias");
+        check(g_vram,byte(c_base+31),new_rgba,"third plane lost independent tail");
+        check(g_vram,byte(d_base),0x6d583412u,"unrelated plane was packed early");
+        const auto remaining=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        if(!bridge.export_dirty(remaining,g_queue,g_vram,g_tables) || bridge.has_dirty_planes() || dispatches-count!=4)
+            throw std::runtime_error("full consumer lost remaining independent plane");
+        submit(remaining);
+        check(g_vram,byte(d_base),old_rgb,"remaining plane was not eventually published");
+        l.logical_w=1;l.logical_h=1;
+        std::puts("transitive packed export retained one unrelated native plane");
+    }
     // Reuse these views across enough independent dispatches to roll the
     // aligned parameter page before any of this work is submitted.
     const auto rollover=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
@@ -1224,10 +1261,10 @@ void copy_export_scope() {
             local_copy(s);
         }
         wait_idle();
-        const U deferred=eager ? 0u : which==0 ? 2u : which==2 ? 1u : 0u;
+        const U deferred=eager ? 0u : which==0 ? 2u : which==2 || which==5 ? 1u : 0u;
         equal(g_copy_export_deferred-before,deferred,"stroke uses wrong copy export boundary");
         dispatches+=deferred;
-        need(hw::has_dirty_surfaces()==(!eager && which==0),"copy lost its dirty attachment ownership");
+        need(hw::has_dirty_surfaces()==(!eager && (which==0 || which==5)),"copy lost its dirty attachment ownership");
         Mirror mirror;
         if(which!=2) {
             download(mirror.bytes.data(),output,8);

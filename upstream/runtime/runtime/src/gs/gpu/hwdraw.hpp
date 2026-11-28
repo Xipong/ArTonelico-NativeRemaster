@@ -341,7 +341,8 @@ bool dirty_surfaces_touch(const std::bitset<512> &pages);
 // Close any open pass, encode the preceding native work, then call at a
 // source-memory read/write boundary. Packed bytes are an export of native
 // attachments and never an independent raster result.
-void export_dirty_surfaces(WGPUCommandEncoder enc);
+// With a classified footprint, retain any disjoint dirty alias components.
+void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required_pages=nullptr);
 void source_memory_written();
 void source_memory_written(const std::bitset<512> &pages);
 void source_palette_written(const std::uint32_t *record);

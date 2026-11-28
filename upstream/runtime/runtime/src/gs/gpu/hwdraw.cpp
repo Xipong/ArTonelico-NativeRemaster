@@ -6787,11 +6787,11 @@ WGPUBindGroup src_group_of(Gen &g, Gen &src, bool frozen = false, const DecodedT
 bool has_dirty_surfaces() { return live::native_memory_bridge.has_dirty_planes(); }
 bool dirty_surfaces_touch(const std::bitset<512> &pages) { return live::native_memory_bridge.dirty_planes_touch(pages); }
 
-void export_dirty_surfaces(WGPUCommandEncoder enc) {
+void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required_pages) {
     using namespace live;
     if(!LV.ctx.device || !enc) return;
     Pg writes;
-    if(native_memory_bridge.export_dirty(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,{},&writes))
+    if(native_memory_bridge.export_dirty(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,required_pages,&writes))
         source_memory_written(writes);
 }
 

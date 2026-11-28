@@ -8,7 +8,6 @@
 #include <bitset>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <memory>
 #include <span>
@@ -735,7 +734,7 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         return result;
     }
     bool export_dirty(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
-                      const std::function<bool(const Layout &)> &select = {},
+                      const std::bitset<512> *required_pages = nullptr,
                       std::bitset<512> *written_pages = nullptr) {
         if(!pipeline_ || !has_dirty_planes()) return false;
         struct Export { Surface *surface; Layout layout; std::uint64_t order; };
@@ -744,10 +743,27 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
             const auto append=[&](bool depth,std::uint64_t order) {
                 auto layout=s.layout;
                 layout.color=!depth;layout.depth=depth;
-                if(!select || select(layout)) ordered.push_back({&s,layout,order});
+                ordered.push_back({&s,layout,order});
             };
             if(s.color_dirty) append(false,s.color_order);
             if(s.depth_dirty) append(true,s.depth_order);
+        }
+        if(required_pages) {
+            // Each export writes its entire plane. If A shares a page with
+            // B, B cannot be delayed past A: it could replay older words
+            // later. Grow the entire dirty alias component before sorting,
+            // then leave every disjoint component native.
+            auto connected=*required_pages;
+            const auto pages=[](const Export &e)->const std::bitset<512>& {
+                return e.layout.depth ? e.surface->depth_pages : e.surface->color_pages;
+            };
+            std::bitset<512> prev;
+            do {
+                prev=connected;
+                for(const auto &item:ordered)
+                    if((connected&pages(item)).any()) connected|=pages(item);
+            } while(connected!=prev);
+            std::erase_if(ordered,[&](const Export &item) {return (connected&pages(item)).none();});
         }
         // Different formats and color/depth layouts may alias packed words.
         // Publishing a pair at its latest member's order replays its older

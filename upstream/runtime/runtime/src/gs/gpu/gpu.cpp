@@ -4324,30 +4324,29 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         if (trace) ++trace->transfers[c.pipeline];
         hw::texture_import::Pages writes;
         // Ordered dispatches in a compute pass preserve storage dependencies.
-        // Disjoint transfers and palette reads don't consume native color/depth.
-        // Keep dirty planes live until an overlapping or unclassified command;
-        // export ALL planes then, preserving order among packed aliases.
+        // For a classified packed footprint, only its dirty alias components
+        // become packed. CPU readbacks and unclassified commands still export
+        // the whole native frontier.
+        std::optional<hw::texture_import::Pages> required;
         const bool needs_export = [&] {
             const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::proof);
             if (c.pipeline==kUpload || c.pipeline==kCopyWrite) writes=transfer_write_pages(c);
-            if (hw::has_dirty_surfaces()) {
-                static const bool eager_reference=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
-                if (!eager_reference && c.pipeline==kLoadClut && !hw::dirty_surfaces_touch(palette_read_pages(c))) {
-                    ++g_clut_export_deferred;
-                } else if (!eager_reference && c.pipeline==kUpload && !hw::dirty_surfaces_touch(writes)) {
-                    ++g_upload_export_deferred;
-                } else if (!eager_reference && (c.pipeline==kCopyRead || c.pipeline==kCopyWrite) &&
-                           copy_format_known(g_param_records[c.param][2]) &&
-                           !hw::dirty_surfaces_touch(c.pipeline==kCopyWrite ? writes :
-                               transfer_rectangle_pages(g_param_records[c.param].data()))) {
-                    // The two copy dispatches communicate through their
-                    // ordered scratch buffer. Check only the packed pages
-                    // of each side, including the write's masked reads.
-                    ++g_copy_export_deferred;
-                } else {
-                    return true;
-                }
+            if (!hw::has_dirty_surfaces()) return false;
+            static const bool eager_reference=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+            if (eager_reference) return true;
+            if (c.pipeline==kLoadClut) required=palette_read_pages(c);
+            else if (c.pipeline==kUpload) required=writes;
+            else if ((c.pipeline==kCopyRead || c.pipeline==kCopyWrite) &&
+                     copy_format_known(g_param_records[c.param][2])) {
+                // The two copy dispatches communicate through their
+                // ordered scratch buffer. The write includes masked reads
+                // of the very same packed pages.
+                required=c.pipeline==kCopyWrite ? writes : transfer_rectangle_pages(g_param_records[c.param].data());
             }
+            if (!required || hw::dirty_surfaces_touch(*required)) return true;
+            if(c.pipeline==kLoadClut) ++g_clut_export_deferred;
+            else if(c.pipeline==kUpload) ++g_upload_export_deferred;
+            else ++g_copy_export_deferred;
             return false;
         }();
         if (needs_export) {
@@ -4358,7 +4357,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
                 wgpuComputePassEncoderRelease(pass);
                 pass=nullptr;
             }
-            hw::export_dirty_surfaces(enc);
+            hw::export_dirty_surfaces(enc,required ? &*required : nullptr);
             current=kPipelines;
         }
         ++g_dispatches[c.pipeline];
