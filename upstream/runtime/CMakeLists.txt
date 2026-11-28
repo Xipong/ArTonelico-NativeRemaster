@@ -65,11 +65,14 @@ else()
         runtime/src/system.cpp
         runtime/src/kernel.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_flow.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_text_heap.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_source.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_help_layout.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_layout.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_save_phase_art.hpp"
@@ -83,6 +86,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_commands.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_rodin_pc_font.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.cpp"

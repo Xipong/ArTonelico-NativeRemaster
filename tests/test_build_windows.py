@@ -189,6 +189,7 @@ def stage_ru_sources(runtime):
     sources = {**module.TEXT_NATIVE_SOURCES, **module.RU_NATIVE_SOURCES}
     cmake = runtime / 'CMakeLists.txt'
     cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' +
+                     'target_include_directories(ps2runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${AT1_NATIVE_SOURCE_DIR}")\n' +
                      '\n'.join(module._NATIVE_SOURCES.direct_cmake_source(public)
                                for public, staged in sources.items() if public == staged) + '\n')
     for public, staged in sources.items():
@@ -368,11 +369,12 @@ def test_every_ru_source_is_required_and_canonical_even_without_ui_flag(fixture_
 
 
 def test_partial_ru_runtime_and_stale_core_cannot_bypass_mirror_contract(fixture_repo):
-    path = fixture_repo / module.RU_NATIVE_SOURCES['native/at1_text_heap.hpp']
+    path = fixture_repo / 'runtime/include/at1_text_heap.hpp'
     path.parent.mkdir(parents=True)
     shutil.copy2(ROOT / 'native/at1_text_heap.hpp', path)
-    with pytest.raises(ValueError, match='source missing'):
+    with pytest.raises(ValueError, match='source absent from runtime CMake consumer'):
         module.validate_native_sources(fixture_repo)
+    path.unlink()
     stage_ru_sources(fixture_repo)
     core = fixture_repo / 'runtime/src/at1_text_overlay.cpp'
     core.parent.mkdir(parents=True, exist_ok=True)
@@ -1499,8 +1501,10 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     if desktop:
         extras.update(module.BATTLE_NATIVE_SOURCES)
         extras['upstream/runtime/runtime/include/at1_encounter_gauge.hpp'] = 'runtime/include/at1_encounter_gauge.hpp'
-    for public, staged in {**(module.DESKTOP_NATIVE_SOURCES if desktop else module.POINTER_NATIVE_SOURCES), **extras,
-                           'native/at1_text_overlay.hpp': 'runtime/include/at1_text_overlay.hpp'}.items():
+    cmake = cache['runtime'] / 'CMakeLists.txt'
+    cmake.write_text((cmake.read_text() if cmake.exists() else '') +
+                     '\ntarget_include_directories(ps2runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${AT1_NATIVE_SOURCE_DIR}")\n')
+    for public, staged in {**(module.DESKTOP_NATIVE_SOURCES if desktop else module.POINTER_NATIVE_SOURCES), **extras}.items():
         if public == staged:
             cmake = cache['runtime'] / 'CMakeLists.txt'
             cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' + module._NATIVE_SOURCES.direct_cmake_source(public) + '\n')
@@ -1540,7 +1544,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     prepare_patch_archive(cache, [(p.name+'.obj', ('old:'+p.name).encode()) for p in cache['old'].glob('*.cpp')])
 
 
-@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
+@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'direct_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
 def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypatch, artifact):
     cache = game_cache
     stage_ru_sources(cache['runtime'])
@@ -1550,7 +1554,7 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
         path = {'binding': generated/'ui_text-hooks-binding.json',
                 'receipt': generated/'at1-ui-instrumentation.json',
                 'raw_source': tmp_path/'obj/battle_pointer-generated/unit.cpp',
-                'staged_header': cache['runtime']/'runtime/include/at1_ui_text.hpp',
+                'direct_header': build.parent/'source/native/at1_ui_text.hpp',
                 'direct_ui_source': build.parent/'source/native/at1_ui_text.cpp',
                 'direct_prompt_source': build.parent/'source/native/at1_input_prompts.cpp',
                 'direct_system': build.parent/'source/native/at1_system_menu.cpp'}[artifact]

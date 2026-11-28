@@ -263,7 +263,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         else (runtime / path).exists() or (runtime / path).is_symlink()
         for public, path in NAME_NATIVE_SOURCES.items())
     ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                      for name in RU_NATIVE_SOURCES.values()
+                                      for name in native_mirrors(*(Path(p).name for p in RU_NATIVE_SOURCES)).values()
                                       if Path(name).name not in HOST_SUPPORT_HEADERS)
     labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                         for name in TEXTURE_LABEL_NATIVE_SOURCES.values()

@@ -430,12 +430,13 @@ class ExportTests(unittest.TestCase):
         self.refused('launcher source binding drift')
 
     def test_project_native_and_runtime_mirror_drift_refused(self):
-        put(self.project, 'native/at1_text_overlay.hpp', '// canonical copy changed')
+        put(self.project, 'native/at1_text_renderer.hpp', '// canonical copy changed')
         self.refused('canonical native/runtime source mismatch')
 
     def test_project_direct_text_source_drift_refused(self):
         for name in ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp',
-                     'at1_font_raster.hpp', 'at1_story_controls.hpp'):
+                     'at1_font_raster.hpp', 'at1_story_controls.hpp', 'at1_text_overlay.hpp',
+                     'at1_text_heap.hpp', 'at1_ui_text.hpp', 'at1_input_prompts.hpp'):
             path = self.project / 'native' / name
             original = path.read_bytes()
             with self.subTest(name=name):

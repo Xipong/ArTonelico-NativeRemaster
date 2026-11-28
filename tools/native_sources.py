@@ -39,17 +39,16 @@ def native_mirrors(*filenames: str) -> dict[str, str]:
 
 
 TEXT_NATIVE_SOURCES = {
-    public: public if public.endswith(('.cpp', 'at1_text_flow.hpp', 'at1_text_bootstrap.hpp')) else staged
-    for public, staged in native_mirrors(
-        'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
-        'at1_text_overlay.cpp', 'at1_text_flow.hpp',
-    ).items()
+    'native/' + name: 'native/' + name
+    for name in ('at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
+                 'at1_text_overlay.cpp', 'at1_text_flow.hpp')
 }
 
 RU_NATIVE_SOURCES = {
     public: public if public.endswith(('.cpp', 'at1_text_source.hpp', 'at1_help_layout.hpp',
                                       'at1_text_layout.hpp', 'at1_font_raster.hpp',
-                                      'at1_story_controls.hpp')) else staged
+                                      'at1_story_controls.hpp', 'at1_text_heap.hpp',
+                                      'at1_ui_text.hpp', 'at1_input_prompts.hpp')) else staged
     for public, staged in native_mirrors(
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
         'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
