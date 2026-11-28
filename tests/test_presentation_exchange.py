@@ -1,17 +1,21 @@
-"""Behavior-preserving native presentation transport and staged dependency."""
+"""Native presentation transport and history, with independent policy oracles."""
 from pathlib import Path
 import os,shlex,subprocess,sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 def test_presentation_exchange(tmp_path):
- source=ROOT/'native/at1_presentation_exchange.hpp'
- assert source.read_bytes()==(ROOT/'upstream/runtime/runtime/include'/source.name).read_bytes()
  import instrument_pointer_units as pointer
  import build_windows as build
- path='native/at1_presentation_exchange.hpp'
- assert path in pointer.DESKTOP_SOURCES
- assert build.DESKTOP_NATIVE_SOURCES[path]=='runtime/include/at1_presentation_exchange.hpp'
+ for header in ('at1_presentation_exchange.hpp','at1_presented_history.hpp'):
+  source=ROOT/'native'/header
+  path='native/'+header
+  assert path in pointer.DESKTOP_SOURCES
+  assert build.DESKTOP_NATIVE_SOURCES[path]=='runtime/include/'+header
+  assert source.read_bytes()==(ROOT/'upstream/runtime/runtime/include'/header).read_bytes()
  exe=tmp_path/'exchange'
  cmd=shlex.split(os.environ.get('CXX','g++'))+['-std=c++20','-Wall','-Wextra','-Werror','-pthread','-I'+str(ROOT/'native'),str(ROOT/'tests/presentation_exchange.cpp'),'-o',str(exe)]
  if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1':cmd+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
- subprocess.run(cmd,check=True,timeout=60);subprocess.run([str(exe)],check=True,timeout=30)
+ subprocess.run(cmd,check=True,timeout=60)
+ result=subprocess.run([str(exe)],check=True,capture_output=True,text=True,timeout=30)
+ assert 'presentation exchange: old policy, EE/render transport and independent viewport verdict PASS' in result.stdout
+ assert 'presented history exact old physical-slot lookup/overwrite/clear policy PASS' in result.stdout
