@@ -21,7 +21,12 @@ int main(int argc,char**argv){assert(argc==3);ps2::gs::init();
 #endif
  using ps2::gs::write;write(0x1a,1);write(0x4c,128ull|(10ull<<16));write(0x4e,1ull<<32);write(0x40,(639ull<<16)|(447ull<<48));write(0x18,1728ull*16|((1824ull*16)<<32));write(0x47,0);write(0x3b,128ull|(1ull<<15)|(128ull<<32));write(0x42,0x44ull|(128ull<<32));
  std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(f),{}};assert(bytes.size()<1<<20&&bytes.size()%16==0);
- Path path{};Sink sink;walk(path,bytes.data(),unsigned(bytes.size()/16),sink);assert(!path.active&&sink.sprites>0&&sink.sprites<=64);
+ Path path{};Sink sink;walk(path,bytes.data(),unsigned(bytes.size()/16),sink);assert(!path.active);
+#ifdef HSE_EXACT_STATE_SPRITES
+ assert(sink.sprites==13);
+#else
+ assert(sink.sprites>0&&sink.sprites<=64);
+#endif
 #ifdef HSE_GPU
  ps2::gs::gpu::download(ps2::gs::memory());
 #endif

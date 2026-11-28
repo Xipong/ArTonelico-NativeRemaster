@@ -1,10 +1,11 @@
 """Opt-in actual source HSE state through CPU and compute GS. Private inputs only."""
-import os, subprocess, struct
+import os, subprocess
 from pathlib import Path
 import pytest
-from test_native_hse_sequence import test_real_sequence_source as prepare_state, ROOT
+from test_native_hse_sequence import test_real_sequence_source as prepare_sequence, ROOT
+from test_native_hse_state import test_hse_state as prepare_pose
 
-def test_hse_sequence_cpu_compute_parity(tmp_path):
+def replay(tmp_path, prepare_state, input_prefix, frames, *, exact_state=False):
     include=os.environ.get('AT1_WGPU_INCLUDE');library=os.environ.get('AT1_WGPU_LIBRARY')
     if not include or not library:pytest.skip('requires explicit wgpu headers/library')
     include,library=Path(include).resolve(),Path(library).resolve()
@@ -38,14 +39,29 @@ def test_hse_sequence_cpu_compute_parity(tmp_path):
         if mode=='gpu':
             sources += [tmp_path/'adapter.cpp',tmp_path/'shaders.cpp']+[gpu/(n+'.cpp') for n in ('hwdraw','hwstat','tiles','at1_hd_textures')]
             options=['-DPS2_GPU','-DHSE_GPU',str(library)]
+        if exact_state:
+            options.append('-DHSE_EXACT_STATE_SPRITES')
         exe=tmp_path/('replay-'+mode)
         subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-mavx2','-ffunction-sections','-fdata-sections','-I'+str(tmp_path),'-I'+str(include),'-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),'-I'+str(runtime/'src'),*map(str,sources),*options,'-Wl,--gc-sections','-pthread','-o',str(exe)],check=True)
-        for x in range(9):
+        for x in frames:
             output=tmp_path/f'{mode}-{x}.rgba'
-            run=subprocess.run([str(exe),str(tmp_path/f'sequence-{x}.gif'),str(output)],check=True,env=env,capture_output=True,text=True)
+            run=subprocess.run([str(exe),str(tmp_path/f'{input_prefix}-{x}.gif'),str(output)],check=True,env=env,capture_output=True,text=True)
             if mode=='gpu':assert '[gpu]' in run.stderr and 'Validation Error' not in run.stderr
             print(run.stderr);print(run.stdout)
             data=output.read_bytes();assert len(data)==640*448*4
             outputs[mode,x]=data
-    for x in range(9):assert outputs['cpu',x]==outputs['gpu',x]
-    assert len({outputs['gpu',x] for x in range(9)})>1
+    for x in frames:
+        assert outputs['cpu',x]==outputs['gpu',x]
+    return outputs
+
+
+def test_hse_sequence_cpu_compute_parity(tmp_path):
+    frames = range(9)
+    outputs = replay(tmp_path, prepare_sequence, 'sequence', frames)
+    assert len({outputs['gpu',x] for x in frames})>1
+
+
+def test_hse_cpu_compute_parity(tmp_path):
+    outputs = replay(tmp_path, prepare_pose, 'hse', (320,321,322,'midpoint'), exact_state=True)
+    assert outputs['gpu',320]!=outputs['gpu',321]!=outputs['gpu',322]
+    assert outputs["gpu","midpoint"]==outputs["gpu",321]
