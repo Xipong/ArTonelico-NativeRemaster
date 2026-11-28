@@ -43,6 +43,9 @@ int main() {
     // from an independent angle, not the implementation's quaternion helpers.
     for(unsigned axis=0;axis<3;++axis)for(int degree=-180;degree<180;++degree) {
         auto a=make(axis,degree,10),b=make(axis,degree+24,11);
+        const auto held=camera::evaluate(a,a,.5f);
+        assert(held && std::memcmp(&held->view,&a.view,sizeof(Matrix))==0 &&
+            std::memcmp(&held->projection,&a.projection,sizeof(Matrix))==0);
         for(float alpha:{0.f,.25f,.5f,.75f,1.f}) {
             const auto e=camera::evaluate(a,b,alpha);assert(e);
             assert(e->identity==a.identity && e->generation==a.generation && e->alpha==alpha);

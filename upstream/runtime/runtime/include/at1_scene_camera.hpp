@@ -124,10 +124,12 @@ inline bool compatible(const Camera &a, const Camera &b) noexcept {
 inline std::optional<Evaluation> evaluate(const Camera &a, const Camera &b, float alpha) noexcept {
     if (!std::isfinite(alpha) || alpha<0 || alpha>1 || !compatible(a,b)) return {};
     Evaluation result{a.identity,a.generation,a.sample,b.sample,alpha};
-    if (alpha==0 || alpha==1) {
+    const bool held=a.view==b.view && a.projection==b.projection && a.axes==b.axes &&
+        a.eye==b.eye && a.bias_zoom==b.bias_zoom;
+    if (alpha==0 || alpha==1 || held) {
         // Exact source endpoints include the original EE/VU rounding. The
         // source renderer never has to round-trip them through a quaternion.
-        const auto &source=alpha==0 ? a : b;
+        const auto &source=alpha==1 ? b : a;
         result.view=source.view;
         result.projection=source.projection;
     } else {
