@@ -430,20 +430,22 @@ class ExportTests(unittest.TestCase):
         put(self.project, 'native/at1_text_bootstrap.cpp', '// canonical copy changed')
         self.refused('canonical native/runtime source mismatch')
 
-    def test_retained_component_mirror_drift_refused(self):
-        put(self.project, 'native/at1_battle_hud.hpp', '// retained canonical copy changed')
-        self.refused('canonical native/runtime source mismatch', source=True)
+    def test_single_owner_component_drift_refused(self):
+        put(self.runtime, 'runtime/include/at1_battle_hud.hpp', '// runtime owner changed')
+        self.refused('source content drift', source=True)
 
-    def test_source_requires_mapping_helper_and_retained_component_mirrors(self):
+    def test_source_requires_mapping_helper_and_single_owner_sources(self):
         self.call(source=True)
-        public = 'native/at1_battle_hud.hpp'
+        public = 'native/at1_fastboot.cpp'
         staged = 'upstream/runtime/runtime/include/at1_battle_hud.hpp'
         with zipfile.ZipFile(self.destination) as archive:
             self.assertTrue({'tools/native_sources.py', public, staged} <= set(archive.namelist()))
-            self.assertEqual(archive.read(public), archive.read(staged))
-        replacement = self.rewrite_archive({public: b'changed but rehashed'})
-        with self.assertRaisesRegex(ValueError, 'archive retained canonical/runtime source mismatch'):
-            port.verify_archive(replacement)
+            self.assertNotIn('native/at1_battle_hud.hpp', archive.namelist())
+            self.assertNotIn('upstream/runtime/runtime/src/at1_fastboot.cpp', archive.namelist())
+        for member in (public, staged):
+            replacement = self.rewrite_archive({member: b'changed but rehashed'})
+            with self.assertRaisesRegex(ValueError, 'archive (direct fastboot|canonical native) source binding mismatch'):
+                port.verify_archive(replacement)
         replacement = self.rewrite_archive({'tools/native_sources.py': None})
         with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
             port.verify_archive(replacement)

@@ -152,7 +152,8 @@ def native_profile_sources() -> dict:
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
         **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
-        **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp', 'at1_scene_lists.hpp', 'at1_geometry.hpp'),
+        **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp', 'at1_scene_lists.hpp', 'at1_geometry.hpp',
+                         'at1_fastboot.hpp'),
         **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
@@ -165,8 +166,20 @@ def native_profile_sources() -> dict:
 def package_native_sources() -> dict[str, str]:
     """The established receipt inventory for PLAYER and SOURCE."""
     return {**native_profile_sources(), **DESKTOP_NATIVE_SOURCES,
-            **RECIPE_DESKTOP_NATIVE_SOURCES,
-            **native_mirrors('at1_fastboot.cpp', 'at1_fastboot.hpp')}
+            **RECIPE_DESKTOP_NATIVE_SOURCES}
+
+
+FASTBOOT_NATIVE_SOURCE = 'native/at1_fastboot.cpp'
+FASTBOOT_CMAKE_SOURCE = '${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp'
+
+
+def fastboot_source(project: Path, runtime: Path, cmake: str) -> Path:
+    """The runtime compiles the project TU directly, not a staged mirror."""
+    if FASTBOOT_CMAKE_SOURCE not in cmake:
+        raise ValueError('native fastboot source absent from runtime CMake consumer')
+    if (runtime / 'runtime/src/at1_fastboot.cpp').exists() or (runtime / 'runtime/src/at1_fastboot.cpp').is_symlink():
+        raise ValueError('retired fastboot runtime mirror')
+    return _file(project, FASTBOOT_NATIVE_SOURCE)
 
 
 def tracked_mirrors() -> dict[str, str]:

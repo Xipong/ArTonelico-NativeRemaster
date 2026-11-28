@@ -42,6 +42,11 @@ add_executable(vurecomp recomp/vurecomp.cpp recomp/vurecomp_gen.cpp)
 target_include_directories(vurecomp PRIVATE runtime/include)
 target_compile_options(vurecomp PRIVATE -Wall -Wextra)
 
+if(PS2_TRANSLATOR_ONLY)
+    return()
+endif()
+
+set(AT1_NATIVE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../native" CACHE PATH "Native project source directory")
 add_subdirectory(engine)
 
 if(PS2_RUNTIME_LIB)
@@ -70,7 +75,7 @@ else()
         runtime/src/at1_text_bootstrap.cpp
         runtime/src/at1_widescreen.cpp
         runtime/src/at1_encounter_gauge.cpp
-        runtime/src/at1_fastboot.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
         runtime/src/at1_native_resources.cpp
         runtime/src/at1_native_effect_assets.cpp
         runtime/src/at1_event_script.cpp

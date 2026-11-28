@@ -99,7 +99,7 @@ def build(args: argparse.Namespace) -> Path:
     ninja = executable(args.ninja, '--ninja')
     jobs = default_jobs(args.jobs)
     identity = {
-        'driver': 'linux-eerecomp-v1', 'configuration': 'Ninja;Release;eerecomp',
+        'driver': 'linux-eerecomp-v2', 'configuration': 'Ninja;Release;eerecomp',
         'compiler': compiler_identity(cxx), 'cmake': tool_identity(cmake), 'ninja': tool_identity(ninja),
         'environment': {name: os.environ.get(name) for name in (
             'CXXFLAGS', 'LDFLAGS', 'CPATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH',
@@ -112,7 +112,7 @@ def build(args: argparse.Namespace) -> Path:
         if not ws.reused or not (ws.build / 'CMakeCache.txt').is_file():
             subprocess.run([cmake, '-S', ws.source, '-B', ws.build, '-G', 'Ninja',
                             '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_TOOLCHAIN_FILE=',
-                            '-DPS2_GENERATED=', f'-DCMAKE_CXX_COMPILER={cxx}',
+                            '-DPS2_GENERATED=', '-DPS2_TRANSLATOR_ONLY=ON', f'-DCMAKE_CXX_COMPILER={cxx}',
                             f'-DCMAKE_MAKE_PROGRAM={ninja}'], check=True, stdout=sys.stderr)
         subprocess.run([cmake, '--build', ws.build, '--target', 'eerecomp', '--parallel', str(jobs)],
                        check=True, stdout=sys.stderr)

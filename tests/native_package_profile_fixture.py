@@ -41,9 +41,8 @@ def install(test, port, project, put, json_put):
     runtime = project / 'upstream/runtime'
     mappings = {**build.native_profile_sources(), **build.POINTER_NATIVE_SOURCES,
                 **build.DESKTOP_NATIVE_SOURCES, **build.RECIPE_DESKTOP_NATIVE_SOURCES}
-    for stem in ('at1_widescreen', 'at1_fastboot'):
-        for suffix, folder in (('hpp', 'include'), ('cpp', 'src')):
-            mappings[f'native/{stem}.{suffix}'] = f'runtime/{folder}/{stem}.{suffix}'
+    direct = build._NATIVE_SOURCES.FASTBOOT_NATIVE_SOURCE
+    put(test.project, direct, (project / direct).read_bytes())
     for public, staged in mappings.items():
         data = (project / public).read_bytes()
         put(test.project, public, data)
@@ -84,11 +83,12 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/kernel.cpp', '// invented setter boundary; not executed\n')
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
-        '\n'.join(sorted({n for n in (*mappings.values(), *build.ADX_SOURCES) if n.endswith('.cpp')})) + '\n')
+        '\n'.join(sorted({n for n in (*mappings.values(), *build.ADX_SOURCES,
+                                      build._NATIVE_SOURCES.FASTBOOT_CMAKE_SOURCE) if n.endswith('.cpp')})) + '\n')
     shader = (project / port.HD_SAMPLING_SOURCE).read_bytes()
     put(test.project, port.HD_SAMPLING_SOURCE, shader)
     put(test.runtime, 'runtime/src/gs/gpu/hwdraw.wgsl', b'// invented shader consumer\n' + shader + b'\n')
-    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in mappings}
+    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, direct)}
     test.native_receipt['canonical_native_sources'][port.HD_SAMPLING_SOURCE] = port.digest(test.project / port.HD_SAMPLING_SOURCE)
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()
