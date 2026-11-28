@@ -86,6 +86,12 @@ private:
         std::span<const ScenePass> passes;
     };
     struct DrawState {
+        struct VertexRange {
+            WGPUBuffer buffer{};
+            std::uint64_t offset{},size{};
+            bool operator==(const VertexRange &) const = default;
+        };
+        std::array<VertexRange,2> streams{};
         WGPURenderPipeline pipeline{};
         WGPUBindGroup material{};
         WGPUBindGroup backdrop{};

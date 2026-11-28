@@ -195,8 +195,17 @@ WGPURenderPassEncoder Painter::begin_pass(WGPUCommandEncoder encoder, const Pass
 void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::uint64_t size,
                            std::span<const Draw> ordered_draws, DrawState &state,
                            std::span<const Clip> clips) const {
-    if (!ordered_draws.empty()) wgpuRenderPassEncoderSetVertexBuffer(render, 0, streams.vertices, streams.vertex_offset, size);
-    if (streams.previous) wgpuRenderPassEncoderSetVertexBuffer(render,1,streams.previous,streams.previous_offset,size);
+    if (ordered_draws.empty()) return;
+    const auto bind=[&](unsigned slot,WGPUBuffer buffer,std::uint64_t offset) {
+        const DrawState::VertexRange range{buffer,offset,size};
+        if (state.streams[slot]==range) return;
+        wgpuRenderPassEncoderSetVertexBuffer(render,slot,buffer,offset,size);
+        state.streams[slot]=range;
+    };
+    // State is reset by the pass owner; never carry bindings across passes.
+    // A streaming page alone is not identity: its immutable ranges differ.
+    bind(0,streams.vertices,streams.vertex_offset);
+    if (streams.previous) bind(1,streams.previous,streams.previous_offset);
     Clip active{};
     for (std::size_t i=0;i<ordered_draws.size();++i) {
         const auto &draw=ordered_draws[i];

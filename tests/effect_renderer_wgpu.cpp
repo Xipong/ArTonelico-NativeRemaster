@@ -625,6 +625,30 @@ void exercise_recording_batch(WGPUDevice device,WGPUQueue queue) {
         wgpuCommandEncoderRelease(encoder);
     }
 
+    // Consecutive draw recordings sharing a pass and exact immutable
+    // range need one binding. A different offset on the same page, and
+    // reopening a render pass, each require another binding.
+    for(bool repeated:{true,false}) {
+        const auto batch_encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(batch_encoder);
+        assert(clear.encode(batch_encoder,{color.view,depth.view,WGPULoadOp_Clear},nullptr,0,{}));
+        std::array<const gpu::EffectRenderer::Recording *,8> replicas;
+        replicas.fill(second.get());
+        if(!repeated)replicas[4]=first.get();
+        observe_vertices=true;bindings.clear();
+        assert(renderer.record_batch(batch_encoder,replicas));
+        assert(bindings.size()==(repeated?1u:3u));
+        if(!repeated) {
+            assert(bindings[0].buffer==bindings[1].buffer);
+            assert(bindings[0].offset!=bindings[1].offset && bindings[0].offset==bindings[2].offset);
+        }
+        assert(renderer.record(batch_encoder,*second));
+        assert(bindings.size()==(repeated?2u:4u));
+        observe_vertices=false;bindings.clear();
+        const Pixel want_left=repeated?Pixel{0,255,0,255}:Pixel{255,255,0,255};
+        read_pixels(device,queue,color,batch_encoder,want_left,{0,255,0,255},&depth,{repeated?.25f:.5f,.25f});
+        wgpuCommandEncoderRelease(batch_encoder);
+    }
+
     const auto main_image=renderer.prepare(make_draw(side,224,{0,1,0,1},false),target,{});
     const auto composite=renderer.prepare(group(),target,{});
     auto write_only=group();
