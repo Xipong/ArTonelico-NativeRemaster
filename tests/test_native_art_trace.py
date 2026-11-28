@@ -20,12 +20,11 @@ def run(args,**kw):
  assert p.returncode==0,p.stdout+p.stderr
  return p
 def observer():
- s=(P/'native/at1_desktop_pointer.cpp').read_text()
- return s[s.index('bool range('):s.index('bool same_choice(')]
+ return (P/'native/at1_art_trace.hpp').read_text()
 def gs_observer():
  s=(R/'runtime/src/gs/gs.cpp').read_text()
  return s[s.index('void raw_draw('):s.index('void observe_draw(')]
-HEAD='''#include "at1_desktop_pointer.hpp"
+HEAD='''#include "at1_art_trace.hpp"
 #include "at1_bounded_jsonl_sink.hpp"
 #include "at1_source_ram_view.hpp"
 #include "ps2/memory.hpp"
@@ -38,6 +37,7 @@ HEAD='''#include "at1_desktop_pointer.hpp"
 #include <string>
 #include <vector>
 #include <iostream>
+namespace art=ps2::at1_art_trace;
 using ps2::Cpu;using ps2::gs::State;using ps2::kScratchpadBase;using ps2::kScratchpadSize;
 '''
 @pytest.mark.parametrize('platform',['linux','windows'])
@@ -45,7 +45,7 @@ def test_readonly_writer_guards_and_exact_gs_fields(platform,tmp_path):
  cxx=compiler(platform)
  obj=tmp_path/('art-'+platform);obj.mkdir()
  out=tmp_path;cpp=obj/'observer.cpp';exe=obj/('observer.exe' if platform=='windows' else 'observer')
- cpp.write_text(HEAD+'namespace diag {\n'+observer()+gs_observer()+'}\n'+r'''
+ cpp.write_text(HEAD+'namespace diag {\n'+gs_observer()+'}\n'+r'''
 int main(int argc,char**argv){
  if(argc!=2)return 2;
  std::vector<unsigned char> ram(ps2::kRamSize),scratch(ps2::kScratchpadSize);Cpu c{};
@@ -56,13 +56,13 @@ int main(int argc,char**argv){
  if(mode=="scratch"){
   std::memcpy(scratch.data()+0x1090,ram.data()+0x200000,112);
   c.r[12].w[0]=ps2::kScratchpadBase+0x1090;word(0x210000,c.r[12].w[0]+112);
-  if(!diag::art_packet_memory(ram,scratch,ps2::kScratchpadBase+ps2::kScratchpadSize-8,112).empty())return 5;
-  if(!diag::art_packet_memory(ram,scratch,ps2::kScratchpadBase+ps2::kScratchpadSize,112).empty())return 6;
+  if(!art::packet_memory(ram,scratch,ps2::kScratchpadBase+ps2::kScratchpadSize-8,112).empty())return 5;
+  if(!art::packet_memory(ram,scratch,ps2::kScratchpadBase+ps2::kScratchpadSize,112).empty())return 6;
  }
  const auto before=ram,before_scratch=scratch;const auto cpu=c;
- const auto row=diag::art_trace_row(c,ram,42,1,scratch);
- if(mode=="limit")for(unsigned i=0;i<4100;++i)diag::art_trace_body(c,ram,42,scratch);
- else {diag::art_trace_body(c,ram,41,scratch);diag::art_trace_body(c,ram,42,scratch);if(mode!="session_exit")diag::art_trace_body(c,ram,43,scratch);}
+ const auto row=art::row(c,ram,42,1,scratch);
+ if(mode=="limit")for(unsigned i=0;i<4100;++i)art::write(c,ram,42,scratch);
+ else {art::write(c,ram,41,scratch);art::write(c,ram,42,scratch);if(mode!="session_exit")art::write(c,ram,43,scratch);}
  if(ram!=before||scratch!=before_scratch||std::memcmp(&cpu,&c,sizeof c))return 3;
  State s{};s.ctx[0].xyoffset=0x123456789abcdef0ull;s.ctx[0].scissor=0x1020304050607080ull;
  s.queue[0].x=456;s.queue[0].y=789;s.queue[0].z=0xabcdef;s.queue[0].u=128;s.queue[0].v=256;
@@ -71,9 +71,9 @@ int main(int argc,char**argv){
  if(std::memcmp(&state,&s,sizeof s))return 4;
  // Wrapping stack addresses and corrupt source must not read unrelated low RAM.
  c.r[29].w[0]=0xfffffff0;word(0x128728,0);
- const auto corrupt=diag::art_trace_row(c,ram,42,2);
+ const auto corrupt=art::row(c,ram,42,2);
  std::cout<<row<<'\n'<<corrupt<<'\n'<<std::flush;
- if(mode=="session_exit"){diag::art_trace_finish();std::fflush(nullptr);std::_Exit(0);}
+ if(mode=="session_exit"){art::finish();std::fflush(nullptr);std::_Exit(0);}
  return 0;
 }
 ''')
@@ -128,9 +128,9 @@ def test_actual_retail_projector_packets_and_cull(tmp_path):
  source=source.replace('1728+300);float_at(CTX+144+52,1824+100);','1728+px);float_at(CTX+144+52,1824+py);')
  source=source.replace('check(done==capture,"missing body must not reuse prior snapshot");','(void)done;').replace('if(capture)check(snapshot.body_count==1','if(done)check(snapshot.body_count==1')
  source=source.replace('void target_observe(Cpu &c,bp::Seam seam){','void raw_observe(const Cpu&);\nvoid target_observe(Cpu &c,bp::Seam seam){')
- observer_code='namespace diag {\n'+observer()+'}\n'+r'''
+ observer_code=r'''
 void raw_observe(const Cpu &c){const auto cpu=c;const auto ram=std::vector<unsigned char>(g_ram,g_ram+kRamSize);
- std::cout<<"ROW "<<diag::art_trace_row(c,std::span<const unsigned char>(g_ram,kRamSize),42,1)<<'\n';
+ std::cout<<"ROW "<<art::row(c,std::span<const unsigned char>(g_ram,kRamSize),42,1)<<'\n';
  check(std::memcmp(&cpu,&c,sizeof c)==0,"diagnostic changed CPU");check(std::equal(ram.begin(),ram.end(),g_ram),"diagnostic changed RAM");}
 '''
  main=r'''
