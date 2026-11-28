@@ -65,10 +65,8 @@ class HelpTextureNative(unittest.TestCase):
         gpu.mkdir(parents=True)
         for p in (R/'runtime/src/gs/gpu').iterdir():
             if p.is_file(): (gpu/p.name).symlink_to(p)
-        for name in ('at1_hd_textures.cpp','at1_hd_textures.hpp'):
-            (gpu/name).unlink(missing_ok=True)
-            (gpu/name).symlink_to(P/'native'/name)
-        for name in ('at1_hd_xxhash.h', 'at1_hd_gpu.inc', 'replacement_stream.hpp'):
+        for name in ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_xxhash.h',
+                     'at1_hd_gpu.inc', 'replacement_stream.hpp'):
             (gpu/name).unlink(missing_ok=True)
             (gpu/name).symlink_to(P/'upstream/runtime/runtime/src/gs/gpu'/name)
         for p in (R/'runtime/src/gs').iterdir():
@@ -89,7 +87,7 @@ class HelpTextureNative(unittest.TestCase):
         cls.old = cls.compile(P/'tests/native_hd_cpu.cpp','existing-hd')
         cls.binding = dict(elf_sha256=ELF_SHA,tim_sha256=TIM_SHA,generated=str(cls.generated),
             generated_unit_sha256=sha(cls.generated/'unit_0002.cpp'),original_spans=binding,
-            canonical_sources={str(p.relative_to(P)):sha(p) for p in [P/'native/at1_hd_textures.cpp',P/'native/at1_hd_textures.hpp',
+            canonical_sources={str(p.relative_to(P)):sha(p) for p in [P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp',P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.hpp',
                 P/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp',P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc',P/'native/at1_hd_sampling.wgsl',
                 Path(__file__),P/'tests/help_texture_native_cpu.cpp']},runtime='CPU fake CAPI, not game/GPU')
 

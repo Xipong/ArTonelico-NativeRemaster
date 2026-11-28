@@ -13,6 +13,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
 
 
 class TextureOverrides(unittest.TestCase):
@@ -24,16 +25,15 @@ class TextureOverrides(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='at1-texture-overrides-')
         cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name)
-        (cls.root/'replacement_stream.hpp').write_bytes((ROOT/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp').read_bytes())
         cls.binary = cls.root/'texture-overrides'
         flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                       '-fno-omit-frame-pointer', '-no-pie']
         command = [*compiler, *flags,
-                   *['-I'+str(p) for p in (cls.root, ROOT/'native', ROOT/'src')],
+                   *['-I'+str(p) for p in (cls.root, GPU, ROOT/'native', ROOT/'src')],
                    str(ROOT/'tests/native_texture_overrides_test.cpp'),
-                   str(ROOT/'native/at1_hd_textures.cpp'), '-o', str(cls.binary)]
+                   str(GPU/'at1_hd_textures.cpp'), '-o', str(cls.binary)]
         result = subprocess.run(command, capture_output=True, text=True, timeout=180)
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
@@ -98,9 +98,9 @@ class TextureOverrides(unittest.TestCase):
                       '-fno-omit-frame-pointer', '-no-pie']
         command = [*shlex.split(os.environ.get('CXX', 'g++')),
                    *flags,
-                   *['-I'+str(p) for p in (self.root, ROOT/'native', ROOT/'src')],
+                   *['-I'+str(p) for p in (self.root, GPU, ROOT/'native', ROOT/'src')],
                    str(ROOT/'tests/native_hd_dds_intake_bench.cpp'),
-                   str(ROOT/'native/at1_hd_textures.cpp'), '-o', str(binary)]
+                   str(GPU/'at1_hd_textures.cpp'), '-o', str(binary)]
         compiled = subprocess.run(command, capture_output=True, text=True, timeout=180)
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
         result = subprocess.run([str(binary), str(self.root/'dds-intake-fixture'), '1024'],
@@ -120,8 +120,7 @@ class TextureOverrides(unittest.TestCase):
 
     def test_runtime_mirrors_and_fixes_root_consumer(self):
         gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
-        for name in ('at1_dds_file.hpp', 'at1_hd_textures.hpp', 'at1_hd_textures.cpp'):
-            self.assertEqual((ROOT/'native'/name).read_bytes(), (gpu/name).read_bytes(), name)
+        self.assertEqual((ROOT/'native/at1_dds_file.hpp').read_bytes(), (gpu/'at1_dds_file.hpp').read_bytes())
         self.assertIn('os::env("PS2_AT1_TEXTURE_FIXES_ROOT")', (gpu/'gpu.cpp').read_text())
 
 

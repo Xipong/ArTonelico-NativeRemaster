@@ -36,8 +36,8 @@ GS_RESOURCES = (
 # Independent public/export inventory: do not let an omitted production map
 # entry silently shrink the positive SOURCE or producer-stamp expectations.
 HD_SOURCES = {
-    'native/at1_hd_textures.hpp': 'runtime/src/gs/gpu/at1_hd_textures.hpp',
-    'native/at1_hd_textures.cpp': 'runtime/src/gs/gpu/at1_hd_textures.cpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.hpp': 'runtime/src/gs/gpu/at1_hd_textures.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp': 'runtime/src/gs/gpu/at1_hd_textures.cpp',
     'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc': 'runtime/src/gs/gpu/at1_hd_gpu.inc',
     'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
     'native/at1_dds.hpp': 'runtime/src/gs/gpu/at1_dds.hpp',
@@ -811,7 +811,7 @@ class ExportTests(unittest.TestCase):
         cases = (
             ('upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', b'// rehashed changed canonical stream\n',
              'archive complete runtime source binding mismatch'),
-            ('upstream/runtime/' + HD_SOURCES['native/at1_hd_textures.cpp'], b'// rehashed changed staged textures\n',
+            ('upstream/runtime/' + HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'], b'// rehashed changed staged textures\n',
              'archive complete runtime source binding mismatch'),
             (HD_SAMPLING, fragment + b'\n// rehashed changed canonical sampler\n',
              'archive native HD sampling binding mismatch'),
@@ -845,7 +845,7 @@ class ExportTests(unittest.TestCase):
             (self.project, 'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', None, 'missing regular input'),
             (self.project, 'src/pcsx2_replacement_key.hpp', b'// changed key\n', 'canonical native/runtime source mismatch'),
             (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc'], None, 'missing regular input'),
-            (self.runtime, HD_SOURCES['native/at1_hd_textures.cpp'], b'// changed staged module\n', 'canonical native/runtime source mismatch'),
+            (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'], b'// changed staged module\n', 'canonical native/runtime source mismatch'),
             (self.project, HD_SAMPLING, None, 'missing regular input'),
         )
         for root, name, replacement, error in cases:
@@ -899,7 +899,7 @@ class ExportTests(unittest.TestCase):
         # An honest new matching source pair + refreshed runtime identity does
         # not bless an old HD stamp. Refreshing that stamp is the passing control.
         self.native_receipt['native_hd'] = stamp
-        public = 'native/at1_hd_textures.cpp'
+        public = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'
         data = (self.project / public).read_bytes() + b'\n// new reviewed HD source\n'
         put(self.project, public, data)
         put(self.runtime, HD_SOURCES[public], data)

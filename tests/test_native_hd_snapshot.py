@@ -34,7 +34,7 @@ def test_original_and_selected_texture_snapshots(tmp_path):
     print(result.stdout.strip())
 
 
-def test_texture_snapshot_canonical_mirrors_match():
+def test_texture_snapshot_has_one_source_owner():
     for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp'):
-        assert (ROOT / 'native' / name).read_bytes() == (
-            ROOT / 'upstream/runtime/runtime/src/gs/gpu' / name).read_bytes()
+        assert not (ROOT / 'native' / name).exists()
+        assert (ROOT / 'upstream/runtime/runtime/src/gs/gpu' / name).is_file()

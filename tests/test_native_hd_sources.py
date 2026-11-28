@@ -20,7 +20,7 @@ def load_tool(name):
 builder, exporter, tree = map(load_tool, ('build_windows', 'package_port', 'source_tree_binding'))
 
 RUNTIME = ROOT / 'upstream/runtime'
-HD = 'native/at1_hd_textures.cpp'
+HD = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'
 MIRROR = builder.HD_NATIVE_SOURCES[HD]
 SHADER = 'runtime/src/gs/gpu/hwdraw.wgsl'
 

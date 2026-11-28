@@ -51,7 +51,7 @@ class ResourceSelection(unittest.TestCase):
             subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                 '-fsanitize=undefined','-fno-sanitize-recover=all',
                 *['-I'+str(path) for path in (ROOT/'native',ROOT/'src',runtime/'include',runtime/'src/iop',runtime/'src/gs/gpu')],
-                str(ROOT/'tests/resource_pack_consumers_cpu.cpp'),str(ROOT/'native/at1_hd_textures.cpp'),
+                str(ROOT/'tests/resource_pack_consumers_cpu.cpp'),str(ROOT/'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'),
                 str(ROOT/'native/at1_text_bootstrap.cpp'),str(runtime/'src/iop/native_lossless_music.cpp'),
                 '-o',str(binary)],check=True,timeout=180)
             result=subprocess.run([str(binary),str(pack)],text=True,capture_output=True,timeout=30)

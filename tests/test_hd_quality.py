@@ -17,6 +17,7 @@ from PIL import Image
 import numpy as np
 
 P = Path(__file__).resolve().parents[1]
+GPU = P / 'upstream/runtime/runtime/src/gs/gpu'
 
 
 def dds(width, height, fourcc, blocks):
@@ -47,14 +48,13 @@ class HDQuality(unittest.TestCase):
         text = re.sub(r'case (\d+u) \{', r'case \1: {', text)
         text = text.replace('default {', 'default: {').replace('switch m {', 'switch (m) {')
         (cls.out/'native_hd_sampling_cpu.hpp').write_text(text)
-        (cls.out/'replacement_stream.hpp').write_bytes((P/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp').read_bytes())
         cls.binary = cls.out/'hd-quality'
         flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-return-type', '-ffp-contract=off']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
         command = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
-                   *['-I'+str(p) for p in (cls.out, P/'native', P/'src', P/'tests')],
-                   str(P/'tests/hd_quality_native.cpp'), str(P/'native/at1_hd_textures.cpp'),
+                   *['-I'+str(p) for p in (cls.out, GPU, P/'native', P/'src', P/'tests')],
+                   str(P/'tests/hd_quality_native.cpp'), str(GPU/'at1_hd_textures.cpp'),
                    '-o', str(cls.binary)]
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=180)
 

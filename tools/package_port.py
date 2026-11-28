@@ -740,7 +740,7 @@ def validate_native_sources(args, runtime: dict) -> dict:
             fail('retired native runtime mirror in source binding: ' + public)
         result[public] = digest(_NATIVE_SOURCES.direct_native_source(args.project, args.runtime_source, cmake, public))
     builder = build_helper()
-    for name in (*_NATIVE_SOURCES.tracked_mirrors().values(), *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS):
+    for name in (*(staged for public, staged in mappings.items() if public != staged), *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS):
         source = contained(args.runtime_source, name)
         if digest(source) != bound.get(name):
             fail('native runtime source binding missing: ' + name)
