@@ -3507,17 +3507,18 @@ static live::DeferredScene *scene_retained_target(SceneColorTarget color,std::ui
 static bool scene_resume_retained(live::DeferredScene *target) {
     using namespace live;
     if (!target) return false;
-    // Allocate before moving any owners in the invalid-current case.
-    if (!SC.valid && SC.gen) LV.retired.reserve(LV.retired.size()+1);
+    // Both the invalid current Gen and the Gen evicted by a bank swap can
+    // still be named by a pending SceneFork or draw. Keep them on the tape
+    // until scene_submitted, rather than destroying them on assignment.
+    if (SC.gen) LV.retired.reserve(LV.retired.size()+1);
     auto next=std::move(*target);
     target->invalidate();
     if (SC.valid && SC.gen) {
         scene_retain_work(true,true,false,target);
         scene_portrait_discard(PortraitDiscard::Current);
         scene_party.discard_unsealed_picture();
-    } else if (SC.gen) {
-        LV.retired.push_back(std::move(SC.gen));
     }
+    if (SC.gen) LV.retired.push_back(std::move(SC.gen));
     SC.gen=std::move(next.gen);
     SC.width=SC.gen->w;SC.height=SC.gen->h;
     SC.logical_w=SC.gen->logical_w;SC.logical_h=SC.gen->logical_h;

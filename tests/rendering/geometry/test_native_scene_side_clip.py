@@ -131,6 +131,85 @@ int main() {
     assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
 
 
+def test_resuming_bank_keeps_evicted_attachment_until_submission(tmp_path):
+    """The old color bank can still be the source of an ordered GPU copy."""
+    hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
+    start = hw.index('static bool scene_resume_retained(')
+    resume = hw[start:hw.index('\n}', start)+2]
+    swap = next(line for line in hw.splitlines() if 'SC.gen.swap(slot->gen)' in line)
+    code = r'''
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <vector>
+namespace live {
+struct Gen {
+    Gen(unsigned n, bool &alive) : id(n), alive(alive) { alive=true; }
+    ~Gen() { alive=false; }
+    unsigned id,w=458,h=458,logical_w=256,logical_h=256;
+    bool &alive, widescreen=false;
+    float x_scale=1.f;
+};
+struct DeferredScene {
+    std::unique_ptr<Gen> gen;
+    unsigned fbp{},fbw{},fpsm{},zbp{},zpsm{},width{},height{},logical_w{},logical_h{};
+    unsigned color_pages{},depth_pages{},boundary{},triangles{},sprites{},canvases{},ct16_effects{},rgba8_draws{};
+    float x_scale{};
+    bool valid{},depth{},widescreen{},non_movie_source{},wide_clear{},prepared_back_bank{},title_open{};
+    bool classic_title{},title_fresh{},title_unshown{},classic_overwrite{};
+    unsigned feedback_apron{};
+    void invalidate() { valid=false; }
+} SC, same_color_bank;
+struct { std::vector<std::unique_ptr<Gen>> retired; unsigned long long fringe_lifetime{}; } LV;
+struct Group {
+    unsigned count{},gen{},target{};
+    bool retained{};
+};
+struct { std::vector<Group> groups; } scene_portraits;
+struct { std::vector<Group> groups; void discard_unsealed_picture() {} } scene_party;
+enum class PortraitDiscard { Current };
+void scene_portrait_discard(PortraitDiscard) {}
+unsigned portrait_target() { return 0; }
+}
+void scene_retain_work(bool,bool,bool,live::DeferredScene *) {
+    using namespace live;
+    auto *slot=&same_color_bank;
+''' + swap + r'''
+}
+''' + resume + r'''
+int main() {
+    using namespace live;
+    bool earlier{},current{},other{};
+    same_color_bank.gen=std::make_unique<Gen>(1,earlier);
+    SC.gen=std::make_unique<Gen>(2,current);SC.valid=true;
+    DeferredScene bank;
+    bank.gen=std::make_unique<Gen>(3,other);
+    auto *pending_source=same_color_bank.gen.get();
+    assert(scene_resume_retained(&bank));
+    assert(earlier && current && other);
+    assert(SC.gen->id==3 && same_color_bank.gen->id==2);
+    assert(LV.retired.size()==1 && LV.retired.front().get()==pending_source);
+    LV.retired.clear(); // models scene_submitted after the copy was recorded
+    assert(!earlier && current && other);
+
+    // The pre-existing invalid-current path still keeps its pending owner.
+    SC.valid=false;
+    bank.gen=std::move(same_color_bank.gen);
+    assert(scene_resume_retained(&bank));
+    assert(SC.gen->id==2 && LV.retired.size()==1 && LV.retired.front()->id==3);
+    LV.retired.clear();SC.gen.reset();
+    assert(!other && !current);
+}
+'''
+    source=tmp_path/'retained-bank-lifetime.cpp'
+    binary=tmp_path/'retained-bank-lifetime'
+    source.write_text(code)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20',
+                    '-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                    '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
+    subprocess.run([str(binary)],check=True,timeout=5)
+
+
 def test_retained_bank_depth_authority(tmp_path):
     """Compile the real native bank eligibility/depth publication policy."""
     hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
