@@ -1140,6 +1140,16 @@ fn fs_depth(in: VOut) -> DepthOut {
 @group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
 @group(1) @binding(1) var<storage,read_write> field_samples: array<vec2u>;
 
+// Same source transform and coverage as the ordinary motion pipeline.
+@vertex
+fn vs_motion_field(v: VIn, @location(6) next_xy: vec2f, @builtin(instance_index) shape: u32) -> VOut {
+    var pose=v;
+    pose.pos=motion_xy(v.pos,next_xy,field_meta[0].y);
+    var o=vertex(pose,0.5);
+    o.field_index=shape;
+    return o;
+}
+
 fn field_address(shape: u32, at: vec2u) -> u32 {
     let r=field_meta[2u+2u*shape];
     let p=at-r.xy;

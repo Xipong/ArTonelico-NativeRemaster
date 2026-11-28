@@ -1090,6 +1090,18 @@ void complete_motion_regression() {
     need(a_pose->replay->moves_to(*b_pose->replay),"exact native scene pair refused");
     const auto [control,no_motion]=native_frame(first+9,24,false);
     const auto before=read_color(original_a.color), after=read_color(original_b.color), reference=read_color(control.color);
+    const auto reference_z=control_depth;
+    const auto [quarter_control,quarter_no_motion]=native_frame(first+10,18,false);
+    const auto quarter_reference=read_color(quarter_control.color);
+    const auto quarter_z=control_depth;
+    td.format=s::Painter::color_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
+    const auto quarter_out=wgpuDeviceCreateTexture(g_device,&td);
+    td.format=s::Painter::depth_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
+    const auto quarter_depth=wgpuDeviceCreateTexture(g_device,&td);
+    const auto quarter_target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX-1,quarter_out,quarter_depth,0xffffff);
+    need(bool(quarter_target),"second independent intermediate target");
     need(before[14*w+13]!=reference[14*w+13] && after[14*w+39]!=reference[14*w+39] &&
          reference[14*w+25]!=before[14*w+25] && reference[14*w+25]!=after[14*w+25],
          "control does not exercise vacated and newly covered pixels");
@@ -1097,20 +1109,27 @@ void complete_motion_regression() {
         "control does not exercise left hold against disappeared/spawned/retinted parts");
     need((reference[4*w+4]&0xffffffu)==(clear_rgba&0xffffffu) && (reference[4*w+14]&0xffffffu)==0xa09870u,
         "Z16S exact GEQUAL witness did not distinguish Z=899 from the seeded Z=900");
-    need(control_depth[4*w+4]==std::bit_cast<unsigned>(900.f/16777216.f),"Z16S seed lost the independent float-depth value");
+    need(reference_z[4*w+4]==std::bit_cast<unsigned>(900.f/16777216.f),"Z16S seed lost the independent float-depth value");
     need(((reference[14*w+26]>>24)&15u)==9 && (reference[14*w+26]&0xffffffu)!=(clear_rgba&0xffffffu),
         "covered high alpha nibble did not leave the midpoint geometry RGB independent");
-    need(control_depth[12*w+25]==std::bit_cast<unsigned>(2100.f/16777216.f),"ordered Z16S upload did not reach the control");
+    need(reference_z[12*w+25]==std::bit_cast<unsigned>(2100.f/16777216.f),"ordered Z16S upload did not reach the control");
     // Rewrite the source texture before submitting the retained midpoint. It
     // must still consume the texture version used by the two real endpoints.
     material_pixels.fill(0x8000e010);
     upload_motion_material();
     source_edits(0x55,7000); // change the same physical packed source after both endpoint seals
-    encode([&](auto encoder){return a_pose->replay->record_to(*b_pose->replay,{1,2},encoder,*target);});
+    encode([&](auto encoder){
+        return a_pose->replay->record_to(*b_pose->replay,{1,2},encoder,*target) &&
+            a_pose->replay->record_to(*b_pose->replay,{1,4},encoder,*quarter_target);
+    });
     need(read_color(out)==reference,"production mixed native midpoint did not equal the independent raster");
-    need(probe.read(target->views().depth,w,h)==control_depth,"mixed midpoint lost ordered float Z");
+    need(probe.read(target->views().depth,w,h)==reference_z,"mixed midpoint lost ordered float Z");
+    need(quarter_reference!=reference && read_color(quarter_out)==quarter_reference,
+        "second fraction of one prepared pair did not match its independent raster");
+    need(probe.read(quarter_target->views().depth,w,h)==quarter_z,"second slot reused stale exact depth");
     need(read_color(original_a.color)==before && read_color(original_b.color)==after,"midpoint mutated the endpoint colors");
-    const auto [rebound,rebound_pose]=native_frame(first+10,36,true,78,true);
+    wgpuTextureRelease(quarter_depth); wgpuTextureRelease(quarter_out);
+    const auto [rebound,rebound_pose]=native_frame(first+11,36,true,78,true);
     need(!b_pose->replay->moves_to(*rebound_pose->replay),"sprite rebound despite its changed lifetime");
     wgpuTextureRelease(depth); wgpuTextureRelease(out);
     hw::scene_motion_capture(false);

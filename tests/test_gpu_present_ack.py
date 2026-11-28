@@ -56,6 +56,7 @@ def presentation_scopes(source: str) -> str:
     const std::uint64_t resident_skipped = 0; // no resident texture work encoded
     const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
 
+    const EncodeFrontierTrace *trace = nullptr; // no encoder-frontier instrumentation in this stand-in
     const std::uint64_t trace_frame = 0;
     WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};

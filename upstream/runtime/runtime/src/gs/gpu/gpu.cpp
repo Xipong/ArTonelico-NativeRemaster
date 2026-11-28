@@ -3077,7 +3077,13 @@ struct LiveSubmissions {
         // Keep less overlapping work from attach until its exact capture(s)
         // retire. This is independent of the driver's swapchain image hint.
         const unsigned budget = g_present_capture.armed() ? capture_limit : limit;
-        if (size>=budget) collect();
+        if (size>=budget) {
+            collect();
+            // AllowProcessEvents receipts may still be pending delivery even
+            // after the GPU completed a prefix. Process them without waiting
+            // before deciding that the oldest indexed fence must block.
+            if (size>=budget) poll();
+        }
         while (size >= budget) {
             const LiveStep step{LiveStep::fence, route, frame, 0, size};
             const auto oldest = fences[(next + limit - size) % limit];
