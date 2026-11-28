@@ -4,6 +4,7 @@
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/at1_motion_ingress.hpp"
+#include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
@@ -124,6 +125,559 @@ inline void discard_pending() noexcept {
     atlas_dma::scratch_cells::discard();
 }
 
+// The real Qmap object writer supplies local XYZ and signed UV before any
+// divide or screen clipping. Keep its observable EE frame and original
+// packet blocks, but feed the projector from these typed source corners
+// without rereading the transient guest copies on ordinary aligned RAM.
+template<unsigned Count>
+inline void prepare_source_corners(Cpu &c) {
+    static_assert(Count == 2 || Count == 4);
+    constexpr bool sprite=Count==2;
+    constexpr unsigned frame=sprite ? 192 : 288;
+    constexpr unsigned saved=frame-32;
+    constexpr unsigned xyz=32, st=xyz+16*Count, projected=st+16*Count;
+    constexpr unsigned tint=projected+16*Count;
+    constexpr unsigned tag=sprite ? 0x992c58 : 0x992c78;
+    constexpr unsigned homogeneous_w=sprite ? 0xa77cec : 0xa77cf8;
+    constexpr unsigned color=0xc265d0;
+
+    auto &r=c.r;
+    set32(r[29],r[29].w[0]-frame);
+    const auto sp=r[29].w[0], data=r[5].w[0];
+    st64(sp+saved,r[16].d[0]);
+    st64(sp+saved+8,r[17].d[0]);
+    st64(sp+saved+16,r[18].d[0]);
+    st64(sp+saved+24,r[31].d[0]);
+    r[sprite ? 17 : 18].d[0]=r[4].d[0];
+    r[16].d[0]=r[5].d[0];
+    set32(r[14],tag);
+    for(unsigned i=0;i<4;++i) {
+        r[15].d[0]=ld64(tag+8*i);
+        st64(sp+8*i,r[15].d[0]);
+    }
+
+    std::array<Reg128,Count> corners{};
+    const bool retain=!(sp&15u) && sp<=kRamSize-frame && !g_watch_on;
+    const auto forward=[&](unsigned from,unsigned to) {
+        for(unsigned i=0;i<Count;++i) {
+            if (retain) r[15]=corners[i];
+            else ld128((sp+from+16*i)&~15u,r[15]);
+            st128((sp+to+16*i)&~15u,r[15]);
+        }
+    };
+    for(unsigned i=0;i<Count;++i) {
+        for(unsigned axis=0;axis<3;++axis) {
+            c.f[0]=ld32(data+12*i+4*axis);
+            corners[i].w[axis]=c.f[0];
+            st32(sp+st+16*i+4*axis,c.f[0]);
+        }
+        if (i==0) {
+            set32(r[15],homogeneous_w);
+            c.f[1]=ld32(homogeneous_w);
+        }
+        corners[i].w[3]=c.f[1];
+        st32(sp+st+16*i+12,c.f[1]);
+    }
+    forward(st,xyz);
+
+    for(unsigned i=0;i<Count;++i) {
+        for(unsigned axis=0;axis<2;++axis) {
+            r[15].sd[0]=std::int16_t(ld16(data+12*Count+4*i+2*axis));
+            corners[i].w[axis]=r[15].w[0];
+            st32(sp+projected+16*i+4*axis,r[15].w[0]);
+        }
+        corners[i].w[2]=corners[i].w[3]=0;
+        st32(sp+projected+16*i+8,0u);
+        st32(sp+projected+16*i+12,0u);
+    }
+    forward(projected,st);
+
+    set32(r[14],color);
+    for(unsigned i=0;i<4;++i) {
+        set32(r[15],ld32(color+4*i));
+        st32(sp+tint+4*i,r[15].w[0]);
+    }
+    set32(r[sprite ? 18 : 17],ld32(r[4].w[0]));
+    set32(r[11],sp+projected);
+    set32(r[10],sp+xyz);
+    set32(r[9],Count);
+    r[12].d[0]=0;
+    set32(r[15],0);
+    c.budget-=sprite ? 70 : 104;
+}
+
+// Qmap field traversals build the projection basis at context+208 from
+// the distinct input matrices at +144 and +336. These are the actual four
+// homogeneous columns, not the other camera matrix used by mouse picking.
+inline void compose_basis_column(Cpu &c) {
+    auto &v=c.vu0;
+    vu::mulabc4<0>(v,15,4,v.vf[8].w[0]);
+    vu::maddabc4<0>(v,15,5,v.vf[8].w[1]);
+    vu::maddabc4<0>(v,15,6,v.vf[8].w[2]);
+    vu::maddbc4<1>(v,15,9,7,v.vf[8].w[3]);
+}
+
+inline void publish_field_basis(Cpu &c,unsigned caller) {
+    set32(c.r[15],1);
+    st32(c.r[18].w[0]+1156u,c.r[15].w[0]);
+    c.r[4].d[0]=c.r[caller].d[0];
+}
+
+template<bool FirstLoaded>
+inline void compose_field_basis(Cpu &c,unsigned right,unsigned output,unsigned consumer) {
+    auto &v=c.vu0;
+    // No callback or safe point between the four stores and their reads.
+    // Unaligned, watched or nonidentical memory keeps the exact guest reads.
+    const bool retain=consumer==output && !(output&15u) && output<=kRamSize-64 && !g_watch_on;
+    for(unsigned i=0;i<4;++i) {
+        if (!FirstLoaded || i) ld128((right+16*i)&~15u,v.vf[8]);
+        compose_basis_column(c);
+        if constexpr(FirstLoaded) {
+            if(i==2) c.budget-=16; // original 0x161040 independently dispatchable boundary
+        }
+        if(retain) v.vf[20+i]=v.vf[9];
+        st128((output+16*i)&~15u,v.vf[9]);
+    }
+    if(!retain)
+        for(unsigned i=0;i<4;++i) ld128((consumer+16*i)&~15u,v.vf[20+i]);
+}
+
+template<bool Selected>
+inline void prepare_field_record_basis(Cpu &c) { // 0x15F428 and selected 0x161314 caller
+    auto &r=c.r;
+    auto &v=c.vu0;
+    if constexpr(Selected) set32(r[15],r[16].w[0]+16u);
+    const auto position=r[Selected ? 19 : 17].w[0];
+    ld128(r[15].w[0]&~15u,r[6]);
+    st128(position&~15u,r[6]);
+    for(unsigned i=0;i<4;++i) ld128((r[22].w[0]+16*i)&~15u,v.vf[4+i]);
+    ld128(position&~15u,v.vf[8]);
+    compose_basis_column(c);
+    st128(r[23].w[0]&~15u,v.vf[9]);
+    set32(r[15],r[18].w[0]+336u);
+    for(unsigned i=0;i<4;++i) ld128((r[20].w[0]+16*i)&~15u,v.vf[4+i]);
+    compose_field_basis<false>(c,r[15].w[0],r[21].w[0],r[18].w[0]+208u);
+    publish_field_basis(c,Selected ? 17 : 19);
+    c.budget-=Selected ? 52 : 51;
+}
+
+inline void prepare_field_list_basis(Cpu &c) { // 0x161000, first right column in vf8
+    compose_field_basis<true>(c,c.r[20].w[0],c.r[23].w[0],c.r[19].w[0]);
+    publish_field_basis(c,22);
+    c.budget-=16;
+}
+
+inline void resume_field_list_basis(Cpu &c) { // independent 0x161040 entry, third result in vf9
+    auto &v=c.vu0;
+    const auto output=c.r[23].w[0], consumer=c.r[19].w[0];
+    st128((output+32u)&~15u,v.vf[9]);
+    ld128((c.r[20].w[0]+48u)&~15u,v.vf[8]);
+    compose_basis_column(c);
+    st128((output+48u)&~15u,v.vf[9]);
+    for(unsigned i=0;i<4;++i) ld128((consumer+16*i)&~15u,v.vf[20+i]);
+    publish_field_basis(c,22);
+    c.budget-=16;
+}
+
+// Native owner of the authenticated Qmap homogeneous projection, shared
+// by the two-corner sprite and four-corner quad. The same stack spans hold local corners and projected
+// result, and the existing source writer owns clip, material and packet
+// order afterward. This must also be entered on an original EE yield resume.
+template<unsigned Resume, class Observe>
+inline bool project_corners(Cpu &c, Observe observe) {
+    constexpr auto failure=0u-1u;
+    for (;;) {
+        set32(c.r[14],c.r[11].w[0]+c.r[15].w[0]);
+        set32(c.r[15],c.r[10].w[0]+c.r[15].w[0]);
+        ld128(c.r[15].w[0]&~15u,c.vu0.vf[4]);
+        vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);
+        vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
+        vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);
+        vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
+        observe(c); // stock Q38 observes homogeneous W immediately before divide
+        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
+        vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
+        vu::ftoi4(c.vu0,15,6,5,4);
+        vu::ftoi4(c.vu0,3,6,5,0);
+        st128(c.r[14].w[0]&~15u,c.vu0.vf[6]);
+        // Match the authenticated stores and reads, not just equivalent
+        // floats. The writer sees rounded Z/W and the same early exits.
+        set32(c.r[14],(c.r[12].w[0]<<4)+c.r[11].w[0]);
+        const auto w=ld32(c.r[14].w[0]+12);
+        c.budget-=18;
+        set32(c.r[15],failure);
+        if (std::int32_t(w)<0) return true;
+
+        const auto x=ld32(c.r[14].w[0]);
+        c.r[13].d[0]=65535;
+        c.budget-=3;
+        if (std::int32_t(x)<0) { c.budget-=2;return true; }
+        c.budget-=3;
+        if (x>65535) return true;
+
+        const auto y=ld32(c.r[14].w[0]+4);
+        c.budget-=3;
+        if (std::int32_t(y)<0) return true;
+        c.budget-=3;
+        if (y>65535) { c.budget-=2;return true; }
+        // The original branch-likely annulled this delay slot on overflow.
+        set32(c.r[12],c.r[12].w[0]+1);
+
+        c.budget-=3;
+        set32(c.r[15],c.r[12].w[0]<<4);
+        if(c.r[12].sd[0]>=c.r[9].sd[0]) {
+            c.r[15].d[0]=0;
+            --c.budget;
+            return true;
+        }
+        if(c.budget<0 && preempt(c)) {
+            c.pc=Resume|kUnwind;
+            return false;
+        }
+    }
+}
+
+inline bool project_quad_corners(Cpu &c) {
+    return project_corners<0x15c4dc>(c,[](const Cpu &) noexcept {});
+}
+
+// Continue in the original source projection domain. This stage preserves
+// the historical fixed16 -> whole-pixel comparisons, negative Z clamp and
+// all four accumulator flags; the frame aperture is selected by the caller
+// after all corners have completed. The legacy no-wide case stays identical.
+template<unsigned Projected, unsigned Count, unsigned Resume>
+inline bool accumulate_clip_flags(Cpu &c) {
+    static_assert((Projected==96 && Count==2) || (Projected==160 && Count==4));
+    for (;;) {
+        set32(c.r[13],c.r[13].w[0]+c.r[29].w[0]);
+        const auto xyzw=c.r[13].w[0]+Projected;
+        set32(c.r[15],ld32(xyzw+8));
+        c.r[14].d[0]=c.r[15].sd[0]<0;
+        if(c.r[14].d[0]) c.r[15].d[0]=0;
+        st32(xyzw+8,c.r[15].w[0]);
+        const auto whole=[](unsigned fixed) { return unsigned(std::int32_t(fixed)>>4); };
+        set32(c.r[15],whole(ld32(xyzw))-1728u);
+        c.f[0]=fp::cvt_s_w(c.r[15].w[0]);
+        set32(c.r[15],whole(ld32(xyzw+4))-1824u);
+        c.f[1]=c.r[15].w[0];
+        fpu_compare(c,fp::key(c.f[5])<=fp::key(c.f[0]));
+        c.budget-=17;
+        c.f[1]=fp::cvt_s_w(c.f[1]); // executes in the original delay slot
+        if(c.fcr31&kFpuCondition) {set32(c.r[11],1);--c.budget;}
+        fpu_compare(c,fp::key(c.f[0])<fp::key(c.f[4]));
+        c.budget-=3;
+        if(c.fcr31&kFpuCondition) set32(c.r[10],1);
+        fpu_compare(c,fp::key(c.f[3])<=fp::key(c.f[1]));
+        c.budget-=3;
+        if(c.fcr31&kFpuCondition) set32(c.r[9],1);
+        fpu_compare(c,fp::key(c.f[1])<fp::key(c.f[2]));
+        c.budget-=3;
+        if(c.fcr31&kFpuCondition) set32(c.r[8],1);
+        set32(c.r[12],c.r[12].w[0]+1);
+        const bool more=c.r[12].sd[0]<Count;
+        c.r[15].d[0]=more;
+        c.budget-=4;
+        set32(c.r[13],c.r[12].w[0]<<4);
+        if(!more) return true;
+        if(c.budget<0 && preempt(c)) {
+            c.pc=Resume|kUnwind;
+            return false;
+        }
+    }
+}
+
+// Regular Qmap per-item owner (15F730). The dynamic kind jump retains its
+// live guest table and is delivered by the original unit's dispatch veneer,
+// without adding a host stack frame. All called source owners preserve their
+// continuation labels; a yield never reruns material/setup or a writer.
+template<UnitFn Unit16, UnitFn Unit17, UnitFn Unit05>
+inline bool route_item(Cpu &c,unsigned pc,unsigned depth) {
+    const auto invoke=[&]<UnitFn Unit,unsigned Entry,unsigned Target,unsigned Resume>() {
+        set32(c.r[31],Resume);
+        if (depth<kMaxDepth) Unit(c,Entry,depth+1);
+        else c.pc=Target;
+        return c.pc==Resume;
+    };
+    constexpr std::uint32_t kinds=0x992ea8;
+    auto sp=c.r[29].w[0];
+    switch(pc) {
+    case 0x15f730:
+        sp-=32;set32(c.r[29],sp);
+        st64(sp,c.r[16].d[0]);st64(sp+8,c.r[17].d[0]);st64(sp+16,c.r[31].d[0]);
+        c.r[17].d[0]=c.r[4].d[0];
+        set32(c.r[15],ld32(c.r[5].w[0]));
+        c.budget-=8;
+        c.r[16].d[0]=c.r[5].d[0];
+        if (!c.r[15].d[0]) goto FinishItem;
+        c.budget-=2;
+        c.r[5].sd[0]=std::int16_t(ld16(c.r[15].w[0]+12));
+        if (!invoke.template operator()<Unit16,67,0x159e0c,0x15f758>()) return false;
+        [[fallthrough]];
+    case 0x15f758:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        c.r[5].d[0]=c.r[16].d[0];
+        if (!invoke.template operator()<Unit17,146,0x15f840,0x15f764>()) return false;
+        [[fallthrough]];
+    case 0x15f764:
+        c.r[14].sd[0]=std::int8_t(ld8(c.r[16].w[0]+32));
+        c.r[15].d[0]=c.r[14].d[0]<5;
+        c.budget-=4;
+        if (!c.r[15].d[0]) {
+            set32(c.r[14],ld32(c.r[16].w[0]));
+            goto ItemSuffix;
+        }
+        set32(c.r[15],c.r[14].w[0]<<2);
+        set32(c.r[14],kinds);
+        set32(c.r[15],c.r[15].w[0]+c.r[14].w[0]);
+        set32(c.r[15],ld32(c.r[15].w[0]));
+        c.budget-=7;
+        c.pc=c.r[15].w[0];
+        return true;
+    case 0x15f790:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit16,183,0x15bcb0,0x15f79c>()) return false;
+        [[fallthrough]];
+    case 0x15f79c:
+        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+    case 0x15f7a4:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit17,15,0x15c33c,0x15f7b0>()) return false;
+        [[fallthrough]];
+    case 0x15f7b0:
+        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+    case 0x15f7b8:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit17,29,0x15cad0,0x15f7c4>()) return false;
+        [[fallthrough]];
+    case 0x15f7c4:
+        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+    case 0x15f7cc:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit17,56,0x15d848,0x15f7d8>()) return false;
+        [[fallthrough]];
+    case 0x15f7d8:
+        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+    case 0x15f7e0:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit17,42,0x15d184,0x15f7ec>()) return false;
+        [[fallthrough]];
+    case 0x15f7ec:
+        set32(c.r[14],ld32(c.r[16].w[0]));--c.budget;
+ItemSuffix:
+        c.r[15].sd[0]=std::int16_t(ld16(c.r[14].w[0]+8));
+        set32(c.r[13],ld32(c.r[14].w[0]));
+        set32(c.r[14],20);
+        mmi::mult(c,0,c.r[15].w[0],c.r[14].w[0]);
+        c.r[15].d[0]=c.lo.d[0];
+        set32(c.r[15],c.r[15].w[0]+c.r[13].w[0]);
+        c.r[14].sd[0]=std::int16_t(ld16(c.r[15].w[0]+14));
+        c.r[15].d[0]=c.r[14].sd[0]<256;
+        c.budget-=9;
+        c.r[16].d[0]=ld64(c.r[29].w[0]);
+        if (c.r[15].d[0]) goto RestoreItem;
+        set32(c.r[5],c.r[14].w[0]+255);
+        c.r[15].d[0]=c.r[14].sd[0]<0;
+        if (!c.r[15].d[0]) c.r[5].d[0]=c.r[14].d[0];
+        set32(c.r[5],unsigned(std::int32_t(c.r[5].w[0])>>8));
+        c.budget-=6;
+        set32(c.r[4],ld32(c.r[17].w[0]));
+        if (!invoke.template operator()<Unit05,144,0x1164e4,0x15f82c>()) return false;
+        [[fallthrough]];
+    case 0x15f82c:
+FinishItem:
+        c.r[16].d[0]=ld64(c.r[29].w[0]);--c.budget;
+RestoreItem:
+        sp=c.r[29].w[0];
+        c.r[17].d[0]=ld64(sp+8);c.r[31].d[0]=ld64(sp+16);
+        c.budget-=4;set32(c.r[29],sp+32);c.pc=c.r[31].w[0];return false;
+    default:
+        bad_entry(c,pc);return false;
+    }
+}
+
+// The full-precision sprite publishes two local corners and atlas bounds.
+// Keep the existing direct 0x161400 entry for the second half.
+inline void author_local_sprite(Cpu &c) { // 0x1613C0
+    auto &r=c.r;
+    const auto &f=c.f;
+    set32(r[14],ld32(r[4].w[0]+36));
+    const auto record=r[14].w[0];
+    const std::array<std::uint32_t,6> xyz{f[12],f[13],f[14],f[15],f[16],f[14]};
+    for(unsigned i=0;i<xyz.size();++i) st32(record+4*i,xyz[i]);
+    for(unsigned i=0;i<2;++i) {
+        c.f[0]=fp::cvt_w_s(f[17+i]);
+        set32(r[15],c.f[0]<<4);
+        st16(record+24+2*i,std::uint16_t(r[15].w[0]));
+    }
+    c.f[0]=fp::cvt_w_s(f[19]);
+    c.budget-=16;
+}
+
+inline void finish_local_sprite(Cpu &c) { // 0x161400
+    auto &r=c.r;
+    const auto record=r[14].w[0];
+    const auto upper_uv=[&](unsigned at) {
+        set32(r[15],(c.f[0]<<4)+16u);
+        st16(record+at,std::uint16_t(r[15].w[0]));
+    };
+    upper_uv(28);
+    c.f[0]=fp::cvt_w_s(c.f[1]);
+    upper_uv(30);
+    r[15].d[0]=ld16(r[6].w[0]);st16(record+32,std::uint16_t(r[15].w[0]));
+    r[15].d[0]=ld8(r[6].w[0]+14);st8(record+34,std::uint8_t(r[15].w[0]));
+    st8(record+35,std::uint8_t(r[5].w[0]));
+    set32(r[13],0u-1);
+    for(unsigned at:{40u,37u,38u,39u}) st8(record+at,255);
+    set32(r[15],ld32(record+36));set32(r[12],0u-2);
+    r[15].d[0]&=r[12].d[0];st32(record+36,r[15].w[0]);
+    for(unsigned at:{44u,41u,42u}) st8(record+at,255);
+    c.budget-=28;
+    st8(record+43,255); // original branch delay slot
+}
+
+// Own the kind-1 asset's pre-projection local quad. Geometry and atlas
+// coordinates come from the live asset author's values, not projected XY.
+// The guest record publication remains until its other callers are native.
+inline void author_local_quad(Cpu &c) { // 0x161470
+    struct LocalPoint { std::uint32_t x,y,z; };
+    const auto &f=c.f;
+    const std::array<LocalPoint,4> points{{
+        {f[12],f[13],f[14]}, {f[15],f[13],f[14]},
+        {f[12],f[16],f[14]}, {f[15],f[16],f[14]}
+    }};
+    auto &r=c.r;
+    set32(r[15],ld32(r[4].w[0]+36));
+    const auto record=r[15].w[0];
+    for(unsigned i=0;i<points.size();++i) {
+        const auto &v=points[i];
+        st32(record+12*i,v.x);st32(record+12*i+4,v.y);st32(record+12*i+8,v.z);
+    }
+    const auto uv=[&](unsigned reg,unsigned scalar,bool last) {
+        c.f[0]=fp::cvt_w_s(scalar);
+        set32(r[reg],(c.f[0]<<4)+(last?16u:0u));
+        return std::uint16_t(r[reg].w[0]);
+    };
+    const auto u0=uv(12,f[17],false);st16(record+48,u0);
+    const auto v0=uv(14,f[18],false);st16(record+50,v0);
+    const auto u1=uv(13,f[19],true);st16(record+52,u1);
+    st16(record+54,v0);st16(record+56,u0);
+    const auto v1=uv(14,f[1],true);st16(record+58,v1);
+    st16(record+60,u1);st16(record+62,v1);
+    r[14].d[0]=ld16(r[6].w[0]);st16(record+64,std::uint16_t(r[14].w[0]));
+    r[14].d[0]=ld8(r[6].w[0]+14);st8(record+66,std::uint8_t(r[14].w[0]));
+    st8(record+67,std::uint8_t(r[5].w[0]));
+    set32(r[13],0u-1);
+    for(unsigned at:{72u,69u,70u,71u}) st8(record+at,255);
+    set32(r[14],ld32(record+68));set32(r[12],0u-2);
+    r[14].d[0]&=r[12].d[0];st32(record+68,r[14].w[0]);
+    for(unsigned at:{76u,73u,74u}) st8(record+at,255);
+    c.budget-=54;
+    st8(record+75,255); // original branch delay slot
+}
+
+// Kind 3 shares the same local shape and atlas coordinates as the full
+// precision quad, but publishes signed 16-bit positions in an interleaved slot.
+inline void author_local_compact_quad(Cpu &c) { // 0x161708
+    auto &r=c.r;
+    const auto &f=c.f;
+    set32(r[14],ld32(r[4].w[0]+36));
+    const auto record=r[14].w[0];
+    const auto convert=[&](unsigned reg,unsigned scalar) {
+        c.f[0]=fp::cvt_w_s(scalar);
+        set32(r[reg],c.f[0]);
+        return std::uint16_t(r[reg].w[0]);
+    };
+    const auto x0=convert(11,f[12]);st16(record+4,x0);
+    const auto y0=convert(13,f[13]);st16(record+6,y0);
+    const auto z=convert(15,f[14]);st16(record+8,z);
+    const auto x1=convert(12,f[15]);st16(record+14,x1);
+    st16(record+16,y0);st16(record+18,z);st16(record+24,x0);
+    const auto y1=convert(13,f[16]);st16(record+26,y1);
+    st16(record+28,z);st16(record+34,x1);st16(record+36,y1);st16(record+38,z);
+    const auto uv=[&](unsigned reg,unsigned scalar,bool last) {
+        convert(reg,scalar);
+        set32(r[reg],(r[reg].w[0]<<4)+(last?16u:0u));
+        return std::uint16_t(r[reg].w[0]);
+    };
+    const auto u0=uv(12,f[17],false);st16(record,u0);
+    const auto v0=uv(15,f[18],false);st16(record+2,v0);
+    const auto u1=uv(13,f[19],true);st16(record+10,u1);
+    st16(record+12,v0);st16(record+20,u0);
+    const auto v1=uv(15,f[1],true);st16(record+22,v1);
+    st16(record+30,u1);st16(record+32,v1);
+    r[15].d[0]=ld16(r[6].w[0]);st16(record+40,std::uint16_t(r[15].w[0]));
+    r[15].d[0]=ld8(r[6].w[0]+14);st8(record+42,std::uint8_t(r[15].w[0]));
+    st8(record+43,std::uint8_t(r[5].w[0]));
+    st16(record+46,0);st16(record+44,0);st8(record+48,0);
+    set32(r[13],0u-1);
+    for(unsigned at:{54u,51u,52u,53u}) st8(record+at,255);
+    r[15].d[0]=ld16(record+50)&65534ull;st16(record+50,std::uint16_t(r[15].w[0]));
+    for(unsigned at:{58u,55u,56u,57u}) st8(record+at,255);
+    c.budget-=65;
+}
+
+// Kinds 2 and 4 share their two local corners, atlas bounds and material
+// prefix. The record register and the subsequent ABI writes differ.
+template<unsigned RecordReg>
+inline std::uint32_t write_local_compact_pair(Cpu &c) {
+    auto &r=c.r;
+    const auto &f=c.f;
+    set32(r[RecordReg],ld32(r[4].w[0]+36));
+    const auto record=r[RecordReg].w[0];
+    const auto store_x_y=[&](unsigned offset,unsigned scalar) {
+        c.f[0]=fp::cvt_w_s(scalar);set32(r[15],c.f[0]);
+        st16(record+offset,std::uint16_t(r[15].w[0]));
+    };
+    store_x_y(4,f[12]);store_x_y(6,f[13]);
+    c.f[0]=fp::cvt_w_s(f[14]);set32(r[14],c.f[0]);
+    const auto z=std::uint16_t(r[14].w[0]);st16(record+8,z);
+    store_x_y(14,f[15]);store_x_y(16,f[16]);st16(record+18,z);
+    const auto uv=[&](unsigned offset,unsigned scalar,bool last) {
+        c.f[0]=fp::cvt_w_s(scalar);
+        set32(r[15],(c.f[0]<<4)+(last?16u:0u));
+        st16(record+offset,std::uint16_t(r[15].w[0]));
+    };
+    uv(0,f[17],false);uv(2,f[18],false);uv(10,f[19],true);uv(12,f[1],true);
+    r[15].d[0]=ld16(r[6].w[0]);st16(record+20,std::uint16_t(r[15].w[0]));
+    r[15].d[0]=ld8(r[6].w[0]+14);st8(record+22,std::uint8_t(r[15].w[0]));
+    st8(record+23,std::uint8_t(r[5].w[0]));
+    return record;
+}
+
+inline void author_local_compact_plain_pair(Cpu &c) { // 0x161548
+    auto &r=c.r;
+    const auto record=write_local_compact_pair<13>(c);
+    st16(record+26,0);st16(record+24,0);st8(record+28,0);
+    set32(r[14],0u-1);
+    for(unsigned at:{34u,31u,32u,33u}) st8(record+at,255);
+    r[15].d[0]=ld16(record+30)&65534ull;st16(record+30,std::uint16_t(r[15].w[0]));
+    for(unsigned at:{38u,35u,36u}) st8(record+at,255);
+    c.budget-=56;
+    st8(record+37,255); // original branch delay slot
+}
+
+// Kind 4's original initializer call and its resume edge stay in AOT.
+inline void author_local_compact_pair(Cpu &c) { // 0x161628
+    write_local_compact_pair<16>(c);
+    c.budget-=42;
+}
+
+inline void finish_local_compact_pair(Cpu &c) { // 0x1616D0
+    auto &r=c.r;
+    const auto record=r[16].w[0];
+    st8(record+25,0);set32(r[14],0u-1);
+    for(unsigned at:{47u,44u,45u,46u}) st8(record+at,255);
+    r[15].d[0]=ld16(record+24)&65534ull;st16(record+24,std::uint16_t(r[15].w[0]));
+    for(unsigned at:{51u,48u,49u}) st8(record+at,255);
+    c.budget-=14;
+    st8(record+50,255); // original branch delay slot
+}
+
 namespace field_visibility {
 // A valid writer context is an ABI/safety witness, not a room or residency
 // check. Reservation and material work remain in the one ordinary writer.
@@ -217,8 +771,12 @@ inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool authored_so
     if(!bounds || !field_visibility::writer_context(cpu.r[17].w[0]))return Decision::unavailable;
     return bounds->visible(x_scale)?Decision::visible:Decision::outside;
 }
-inline bool reject_visibility(const Cpu &cpu,bool authored_source,unsigned reg) noexcept {
-    return at1_scene_visibility::reject(visibility(cpu,authored_source),cpu.r[reg].d[0]==0);
+inline bool reject_quad_horizontal(Cpu &c,bool authored_source) noexcept {
+    c.budget-=2;
+    const auto decision=visibility(c,authored_source);
+    if(at1_scene_visibility::reject(decision,c.r[11].d[0]==0)) return true;
+    c.budget-=2;
+    return at1_scene_visibility::reject(decision,c.r[10].d[0]==0);
 }
 
 // 15bcb0's two-vertex writer continues at 15c000 with projected positions
@@ -243,6 +801,17 @@ inline bool sprite_visible(const Cpu &c,bool authored_source) noexcept {
     if(std::max({x0,y0,x1,y1})>65535u) return false;
     return at1_scene_visibility::Bounds{int(std::min(x0,x1)),int(std::max(x0,x1)),
         int(std::min(y0,y1)),int(std::max(y0,y1))}.visible(x_scale);
+}
+
+// If either stock edge rejected, inspect the original sprite and aperture
+// only once. Both branch charges and their early-exit order remain exact.
+inline bool reject_sprite_horizontal(Cpu &c,bool authored_source) noexcept {
+    c.budget-=2;
+    const bool first=c.r[11].d[0]==0, second=c.r[10].d[0]==0;
+    const bool rescue=(first || second) && sprite_visible(c,authored_source);
+    if(first && !rescue) return true;
+    c.budget-=2;
+    return second && !rescue;
 }
 
 }

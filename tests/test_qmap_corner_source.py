@@ -1,0 +1,114 @@
+"""Optional exact-retail differential for production Qmap entry owners."""
+from pathlib import Path
+import hashlib
+import os
+import re
+import shlex
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_qmap_local_corner_intake_matches_retail(tmp_path):
+    elf = os.environ.get('AT1_ELF')
+    units = os.environ.get('AT1_GENERATED')
+    if not elf or not units:
+        pytest.skip('requires exact retail AT1_ELF and raw AT1_GENERATED')
+    assert hashlib.sha256(Path(elf).read_bytes()).hexdigest() == (
+        '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
+    for name, unit, lo, hi, charge in (
+        ('sprite', '0016', '0015BCB0', '0015BDC8', 70),
+        ('quad', '0017', '0015C33C', '0015C4DC', 104),
+    ):
+        raw = (Path(units) / f'unit_{unit}.cpp').read_text()
+        start, end = f'L_{lo}:\n', f'L_{hi}:\n'
+        assert raw.count(start) == raw.count(end) == 1
+        body = raw.split(start, 1)[1].split(end, 1)[0]
+        assert body.endswith(f'    c.budget -= {charge};\n')
+        assert not re.search(r'\b(?:goto|return)\b|prepare_source_corners', body)
+        (tmp_path / f'retail_{name}_corner_source.inc').write_text(body)
+    for unit, lo, ret, kind in (
+        ('0017', '0015F428', '0015F4F4', 'record'),
+        ('0018', '00161000', '00161080', 'list'),
+        ('0018', '00161040', '00161080', 'resume'),
+        ('0018', None, '00161314', 'selected'),
+    ):
+        raw = (Path(units) / f'unit_{unit}.cpp').read_text()
+        start = f'L_{lo}:\n' if lo else (
+            '    set32(c.r[15], c.r[16].w[0] + 16u);\n'
+            '    ld128((c.r[15].w[0]) & ~15u, c.r[6]);\n'
+            '    st128((c.r[19].w[0]) & ~15u, c.r[6]);\n')
+        callback = f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{ret}u);'
+        assert raw.count(start) == raw.count(callback) == 1
+        body = raw.split(start, 1)[1].split(callback, 1)[0]
+        if not lo:
+            body = start + body
+        charge = {'record': 51, 'selected': 52}.get(kind, 16)
+        assert body.endswith(f'    c.budget -= {charge};\n')
+        body = body.replace('L_00161040:\n', '')
+        assert not re.search(r'\b(?:goto|return)\b|field_.*_basis', body)
+        (tmp_path / f'retail_qmap_{kind}_basis.inc').write_text(body)
+    retail = (Path(units) / 'unit_0017.cpp').read_text()
+    start, end = 'L_0015C264:\n', 'L_0015C324:\n'
+    assert retail.count(start) == retail.count(end) == 1
+    emitter = retail.split(start, 1)[1].split(end, 1)[0]
+    assert emitter.endswith('    c.budget -= 48;\n')
+    (tmp_path / 'retail_sprite_packet.inc').write_text(emitter)
+    start, end = 'L_0015C9A8:\n', 'L_0015CAB8:\n'
+    assert retail.count(start) == retail.count(end) == 1
+    emitter = retail.split(start, 1)[1].split(end, 1)[0]
+    assert emitter.endswith('    c.budget -= 68;\n')
+    (tmp_path / 'retail_quad_packet.inc').write_text(emitter)
+    raw = (Path(units) / 'unit_0018.cpp').read_text()
+    start, end = 'L_00161470:\n', 'L_00161548:\n'
+    assert raw.count(start) == raw.count(end) == 1
+    quad = raw.split(start, 1)[1].split(end, 1)[0]
+    delay = 'if (t) { goto L_0016180C; }'
+    assert quad.count(delay) == 1
+    quad = quad.replace(delay, 'if (t) return;')
+    (tmp_path / 'retail_asset_quad.inc').write_text(quad)
+    start, end = 'L_00161708:\n', 'L_0016180C:\n'
+    assert raw.count(start) == raw.count(end) == 1
+    compact = raw.split(start, 1)[1].split(end, 1)[0]
+    assert compact.endswith('    c.budget -= 65;\n')
+    assert not re.search(r'\b(?:goto|return)\b|author_local_', compact)
+    (tmp_path / 'retail_asset_compact_quad.inc').write_text(compact)
+    pair, resume, end = 'L_00161628:\n', 'L_001616D0:\n', 'L_00161708:\n'
+    assert raw.count(pair) == raw.count(resume) == raw.count(end) == 1
+    plain = raw.split('L_00161548:\n', 1)[1].split(pair, 1)[0]
+    assert plain.count(delay) == 1 and '    c.budget -= 56;\n' in plain
+    (tmp_path / 'retail_asset_plain_pair.inc').write_text(plain.replace(delay, 'if (t) return;'))
+    prefix, suffix = raw.split(pair, 1)[1].split(end, 1)[0].split(resume, 1)
+    assert 'unit_0081(c, 203u,' in prefix.splitlines()[-1]
+    (tmp_path / 'retail_asset_compact_pair.inc').write_text(prefix[:prefix.rindex('    {')])
+    (tmp_path / 'retail_asset_compact_pair_finish.inc').write_text(suffix.replace(delay, 'if (t) return;'))
+    init = (Path(units) / 'unit_0081.cpp').read_text()
+    start, end = 'L_00305E94:\n', 'L_00305EC4:\n'
+    assert init.count(start) == init.count(end) == 1
+    (tmp_path / 'retail_asset_pair_init.inc').write_text(init.split(start, 1)[1].split(end, 1)[0])
+    sprite, sprite_finish, end = 'L_001613C0:\n', 'L_00161400:\n', 'L_00161470:\n'
+    assert raw.count(sprite) == raw.count(sprite_finish) == raw.count(end) == 1
+    prefix, suffix = raw.split(sprite, 1)[1].split(end, 1)[0].split(sprite_finish, 1)
+    assert prefix.endswith('    c.budget -= 16;\n') and suffix.count(delay) == 1
+    (tmp_path / 'retail_asset_sprite.inc').write_text(prefix)
+    (tmp_path / 'retail_asset_sprite_finish.inc').write_text(suffix.replace(delay, 'if (t) return;'))
+    compiler = shlex.split(os.environ.get('CXX') or 'clang++')
+    include = ROOT / 'upstream/runtime/runtime/include'
+    exe = tmp_path / 'qmap-corner-source'
+    subprocess.run([*compiler, '-std=c++20', '-O2', '-mavx2',
+                    '-Wall', '-Wextra', '-Werror', f'-I{include}', f'-I{tmp_path}',
+                    ROOT / 'tests/qmap_corner_source_cpu.cpp', '-o', exe],
+                   check=True, timeout=90)
+    result = subprocess.run([exe], text=True, capture_output=True, timeout=25)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '8192 exact' in result.stdout
+    assert '16384 exact' in result.stdout
+    assert 'sprite emitter: 4096 exact packet' in result.stdout
+    assert 'quad emitter: 4096 exact packet' in result.stdout
+    assert 'kind0 author: 8192 exact asset' in result.stdout
+    assert 'kind1 author: 8192 exact asset' in result.stdout
+    assert 'kind2 author: 8192 exact asset' in result.stdout
+    assert 'kind3 author: 8192 exact asset' in result.stdout
+    assert 'kind4 author: 8192 exact asset' in result.stdout

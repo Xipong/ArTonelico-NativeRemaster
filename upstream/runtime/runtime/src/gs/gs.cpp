@@ -1,5 +1,6 @@
 #include "at1_model_transport.hpp"
 #include "at1_backdrop.hpp"
+#include "at1_atlas_dma.hpp"
 #include "at1_geometry.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_title_backdrop.hpp"
@@ -2257,8 +2258,50 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
     }
 }
 
+// Only the authenticated complete Qmap quad reaches here. Keep the normal
+// GS material/CLUT and vertex owners, but dispatch its fixed packet layout
+// directly rather than walking the same PACKED register descriptors again.
+void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::Proof &proof) {
+    const auto put=[&]<unsigned Reg>(unsigned index) {
+        Reg128 q;
+        std::memcpy(&q,data+16*index,16);
+        if (g_gsseq) [[unlikely]] write_packed_generic(Reg,q);
+        else packed_one(Reg,q);
+    };
+    put.template operator()<0x1>(0);
+    if (ctx) put.template operator()<0x7>(1);
+    else put.template operator()<0x6>(1);
+    const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+    for (unsigned corner=0;corner<4;++corner) {
+        const auto i=2+2*corner;
+        put.template operator()<0x3>(i);
+        if (corner<2) put.template operator()<0x4>(i+1);
+        else {
+            const atlas_dma::quad_kick::Scope tracked(proof.motion,data,corner-2);
+            if (proof.apron) {
+                const atlas_dma::Scope apron(cell);
+                put.template operator()<0x4>(i+1);
+            } else put.template operator()<0x4>(i+1);
+        }
+    }
+}
+
 namespace {
 namespace field=at1_backdrop::field_motion;
+#ifdef PS2_GPU
+// This payload was decoded from a complete, authenticated ST/RGBAQ/XYZ2
+// fan. The common vertex/kick owner still handles counters, observation,
+// rollover and rejection; don't unpack those same three PACKED words twice.
+void write_typed_field_vertex(const at1_geometry::Vertex &v) {
+    auto &s=g_state;
+    const auto bits=[](float value){return std::bit_cast<std::uint32_t>(value);};
+    s.st=std::uint64_t(bits(v.u)) | (std::uint64_t(bits(v.v))<<32);
+    s.q=v.q;
+    s.rgbaq=v.rgba | (std::uint64_t(bits(v.q))<<32);
+    ++g_writes[0x05];
+    vertex(unsigned(v.x*16.f),unsigned(v.y*16.f),v.z,static_cast<std::uint8_t>(s.fog>>56),true);
+}
+#endif
 void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect,const field::Tag *id) {
 #ifdef PS2_GPU
     const auto &s = g_state;
@@ -2266,6 +2309,7 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
     const auto &ctx = s.ctx[(attr >> 9) & 1u];
     const bool starting = gpu_on() && !s.count && (attr & 0x117u) == 0x15u;
     bool typed=starting && id && at1_geometry::consumer && ctx.tex0==id->tex0;
+    bool all_non_adc=true;
     std::array<at1_geometry::Vertex,field::max_corners> expected{};
     if(typed) for(unsigned i=0;i<corners;++i) {
         Reg128 st,rgba,xyz;
@@ -2277,6 +2321,7 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
            (rgba.w[0]&255u)|((rgba.w[1]&255u)<<8)|((rgba.w[2]&255u)<<16)|((rgba.w[3]&255u)<<24),
            std::bit_cast<float>(st.w[0]),std::bit_cast<float>(st.w[1]),std::bit_cast<float>(st.w[2]),
            unsigned(s.fog>>56)};
+        all_non_adc &= !(xyz.w[3]&0x8000u);
         if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=false;break;}
     }
     const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
@@ -2295,12 +2340,17 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
                       ((ctx.frame >> 16) & 63u) == 10u;
     if (typed || extend) {
         std::array<Vertex, 4> v;
+        const bool direct=typed && all_non_adc && !g_gsseq;
+        const auto write_corner=[&](unsigned i) {
+            if (direct) write_typed_field_vertex(expected[i]);
+            else write_packed_run(data+i*48,3,0x512,3,0);
+        };
         for (unsigned i = 0; i < corners; ++i) {
             if(typed && i>=2) {
                 const auto d=triangle(i-2,expected[0],expected[i-1],expected[i]);
                 const at1_geometry::KickScope scope(d,5u);
-                write_packed_run(data+i*48,3,0x512,3,0);
-            } else write_packed_run(data+i*48,3,0x512,3,0);
+                write_corner(i);
+            } else write_corner(i);
             if(extend) v[i]=s.queue[i!=0];
         }
         if(!extend) return;
@@ -2918,6 +2968,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0) &&
             source_turn.yield(h.arg0, g_options.pal ? 50 : 60, std::chrono::steady_clock::now()))
             return Rendered::busy;
+        if (h.type != queue::kPresent && gpu::pending_midpoint_turn()) return Rendered::busy;
 #endif
         bool presented = false;
         hitch::Clock::time_point step_start{};

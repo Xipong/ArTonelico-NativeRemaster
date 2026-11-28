@@ -3,6 +3,7 @@
 #include "native_ct16_consumer_wgpu.cpp"
 #undef main
 #include "gs/gpu/native_texture_cache.hpp"
+#include "at1_scene_capture.hpp"
 #include <string_view>
 #include <unordered_map>
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -1461,6 +1462,136 @@ void ordered_field_motion_regression() {
     std::cout<<"Sampled ordered CT24 field: exact independent RGBA and depth with fewer passes than serial.\n";
 }
 
+void actor_cel_motion_regression(bool ordinary) {
+    namespace g=::ps2::at1_geometry;
+    namespace s=::at1::wgpu_scene;
+    namespace a=::ps2::at1_scene_capture::actor_motion;
+    constexpr unsigned w=64,h=48,tbp=0x3000,cbp=0x2d00;
+    constexpr unsigned bg=0x80362412,left_ink=0x802080d0,right_ink=0x80e06010,front=0x80784a12;
+    constexpr std::uint64_t part=a::actor_namespace,life=41;
+    hw::scene_reset(); hw::scene_extent(w,h,w,h);
+    hw::scene_motion_capture(true);
+    const auto layout=authored_scene::layout.load();
+    const auto fpsm=ordinary ? PSMCT24 : PSMCT32;
+    auto gs=state(0,fpsm);
+    gs.ctx[0].zbuf=ordinary ? 0x0a000080u : 0x80u;
+    gs.ctx[0].test=0x30000;
+    auto material=gs;
+    material.prim=0x156;
+    material.ctx[0].tex0=tbp|(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(3ull<<26)|(3ull<<30)|
+        (1ull<<34)|(1ull<<35)|(std::uint64_t(cbp)<<37)|(1ull<<61);
+    material.ctx[0].alpha=0x8000000044ull;
+    material.ctx[0].test=0x5000du; // GEQUAL Z and positive alpha
+    // Same inherited base-level bilinear, CT24/Z16S and test as the
+    // stock PRIM=0x156 in ordinary field traces. Cell bytes are test art.
+    if (ordinary) {
+        material.ctx[0].tex1=0x60;
+        material.ctx[0].test=0x5140b;
+        material.texa=0x8000008080ull;
+    }
+    std::array<unsigned,256> palette{};
+    palette[1]=left_ink;palette[2]=right_ink;
+    apron_upload(cbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
+    load_clut(material.ctx[0].tex0,0);
+    const auto upload_cel=[&](unsigned ink) {
+        std::array<std::uint8_t,64> indices{};
+        for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x)
+            if (ink==1 ? x!=2 : y!=2) indices[y*8+x]=std::uint8_t(ink);
+        apron_upload(tbp,1,PSMT8,8,8,indices.data(),indices.size());
+        flush_all();submit();
+    };
+    const auto read_color=[&](WGPUTexture texture) {
+        const auto buf=make_buffer(w*h*4,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
+        const WGPUExtent3D extent{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+        std::vector<unsigned> pixels(w*h);
+        need(read_replay_buffer(buf,pixels.size()*4,pixels.data()),"actor cel color readback");
+        wgpuBufferRelease(buf);
+        return pixels;
+    };
+    const auto frame=[&](std::uint64_t token,float x,unsigned ink,std::uint64_t name,std::uint64_t lifetime,float span=6,unsigned uv=8) {
+        if (ordinary) hw::scene_motion_audit(token);
+        upload_cel(ink);
+        queue_state(gs,make_sprite({0,0,w,h},bg),0);submit();
+        // A nearer stationary object wins depth at one of the midpoint samples.
+        auto occluder=make_sprite({21,14,1,2},front);
+        occluder[0].z=occluder[1].z=1000;
+        queue_state(gs,occluder,0);submit();
+        // Original projected writer's PACKED register order and ignored-bit
+        // source stamp. Decode via the same owner as the complete GIF tag.
+        std::array<std::uint32_t,28> packet{};
+        const auto put=[&](unsigned at,std::uint64_t word) { std::memcpy(packet.data()+at,&word,sizeof word); };
+        put(0,a::sprite_tag);put(2,a::sprite_regs);put(4,material.ctx[0].tex0);
+        packet[8]=128|(a::magic<<8);packet[9]=128|(0x800000u<<8);
+        packet[10]=128|(0x3fu<<8)|(unsigned((name^part)>>2)&0x3ffu)<<16;
+        packet[11]=128|(unsigned(lifetime ? lifetime : life)<<8);
+        packet[12]=uv;packet[13]=8;packet[16]=unsigned(x*16);packet[17]=12*16;packet[18]=900;
+        packet[20]=uv+64;packet[21]=72|(a::guard<<14);packet[24]=unsigned((x+span)*16);packet[25]=18*16;packet[26]=900;
+        g::Draw draw{};
+        need(a::decode({reinterpret_cast<const std::uint8_t *>(packet.data()),sizeof packet},draw),"ordinary PACKED actor stamp");
+        if (!name) draw.motion_part=draw.motion_lifetime=0; // independent original draw control
+        need(draw_native_geometry(material,draw),"native indexed actor cel");
+        flush_all();submit();
+        hw::scene_picture({0,1,fpsm,0,0,w,h,0,false,false,token,false,true,true},true,true);
+        const auto seal=hw::scene_seal_texture();
+        need(bool(seal),"actor native color seal");submit();
+        auto motion=hw::take_scene_motion(token,layout);
+        need(bool(motion)==bool(name) && (!motion || motion->replay),"actor motion endpoint retention");
+        auto pixels=read_color(seal.color);
+        hw::scene_extent(w,h,w,h);
+        return std::pair{std::move(motion),std::move(pixels)};
+    };
+    const auto [left,left_rgb]=frame(52601,18.25f,1,part,life);
+    const auto [right,right_rgb]=frame(52602,22.25f,2,part,life);
+    need(left->replay->moves_to(*right->replay),"same actor cannot move through a decoded cel replacement");
+    const auto [cut,cut_rgb]=frame(52603,18.25f,1,part,life+1);
+    need(!right->replay->moves_to(*cut->replay),"recycled actor lifetime admitted");
+    const auto [other,other_rgb]=frame(52604,22.25f,2,part+4,life+1);
+    need(!cut->replay->moves_to(*other->replay),"different actor part admitted");
+    const auto [resized,resized_rgb]=frame(52605,18.25f,1,part+4,life+1,5);
+    need(!other->replay->moves_to(*resized->replay),"different local geometry admitted as translation");
+    const auto [jump,jump_rgb]=frame(52606,40.25f,2,part+4,life+1,5);
+    need(!resized->replay->moves_to(*jump->replay),"camera jump admitted by a reused actor tag");
+    const auto [changed_uv,uv_rgb]=frame(52607,38.25f,1,part+4,life+1,5,24);
+    need(!jump->replay->moves_to(*changed_uv->replay),"changed UV origin admitted across the atlas seam");
+    const auto [unmarked,reference]=frame(52608,20.25f,1,0,0);
+    const auto pixel=[](const auto &rgb,unsigned x,unsigned y){return rgb[y*w+x]&0xffffffu;};
+    need(pixel(left_rgb,18,13)==(left_ink&0xffffffu) && pixel(right_rgb,22,13)==(right_ink&0xffffffu),
+         "actor original endpoints lack distinct cel colors");
+    need(pixel(reference,18,13)==(bg&0xffffffu) && pixel(left_rgb,25,13)==(bg&0xffffffu) &&
+         pixel(reference,25,13)==(left_ink&0xffffffu),"actor control lacks vacated and newly covered pixels");
+    need(pixel(reference,20,13)==(left_ink&0xffffffu) &&
+         pixel(reference,23,13)!=(left_ink&0xffffffu) && (ordinary || pixel(reference,23,13)==(bg&0xffffffu)),
+         "actor control lacks an alpha stripe"); // bilinear taps can partially fill the stripe under FB_ONLY
+    need(pixel(reference,21,14)==(front&0xffffffu),"actor control lacks a nearer occluder");
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.dimension=WGPUTextureDimension_2D;td.size={w,h,1};td.format=s::Painter::color_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
+    const auto out=wgpuDeviceCreateTexture(g_device,&td);
+    td.format=s::Painter::depth_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
+    const auto depth=wgpuDeviceCreateTexture(g_device,&td);
+    const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff,left->target->views().x_scale);
+    need(bool(target),"actor midpoint target");
+    upload_cel(0); // live VRAM must not supply either retained image
+    const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    need(left->replay->record_to(*right->replay,{1,2},enc,*target),"actor-only midpoint encode");
+    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    need(read_color(out)==reference,"midpoint does not match independently drawn left cel at the new origin");
+    wgpuTextureRelease(depth);wgpuTextureRelease(out);
+    hw::scene_motion_capture(false);
+    std::cout<<(ordinary ? "Ordinary bilinear field" : "Point atlas")
+        <<" actor cel motion: immutable cels, vacated coverage, nearer occluder, registry/part/span/UV refusal\n";
+}
+
 int field_regression(std::string_view test) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
@@ -1472,6 +1603,7 @@ int field_regression(std::string_view test) {
     if (test=="complete-motion") { complete_motion_regression(); return 0; }
     if (test=="ordered-field-motion") { ordered_field_motion_regression(); return 0; }
     if (test=="owner-cell-motion") { owner_cell_motion_regression(); return 0; }
+    if (test=="actor-cel-motion" || test=="ordinary-actor-cel-motion") { actor_cel_motion_regression(test=="ordinary-actor-cel-motion"); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (test=="authored-suffix") {
         need(hw::model_motion_enabled(),"authored-suffix requires model motion");
@@ -1479,7 +1611,7 @@ int field_regression(std::string_view test) {
         return 0;
     }
 #endif
-    throw std::runtime_error("expected center-clip, alpha-edge, depth-layers, target-pressure, complete-motion, owner-cell-motion, ordered-field-motion or authored-suffix");
+    throw std::runtime_error("unknown native field regression");
 }
 }
 }

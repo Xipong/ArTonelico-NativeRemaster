@@ -161,26 +161,85 @@ def instrument_qmap_atlas(source, image=None):
                 (image is not None and sha(image.read(lo, hi-lo)) != elf) or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
-    writer = block(source, 0x15c33c, 0x15cad0)
-    for reg, gate in QMAP_SIDE_GATES.items():
-        if writer.count(gate) != 1 or source.count(gate) != 1:
-            raise ValueError('Qmap atlas side gate drift')
-        # Replace the horizontal decision, not just its rejected arm.
-        # The delay-slot restore still executes on every actual rejection.
-        predicate = f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u)'
-        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)', predicate + ')')
-        source = source.replace(gate, routed, 1)
-    sprite = block(source, 0x15c000, 0x15c33c)
-    for reg, gate in QMAP_SPRITE_GATES.items():
-        if sprite.count(gate) != 1 or source.count(gate) != 1:
-            raise ValueError('Qmap sprite side gate drift')
-        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
-                              f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::sprite_visible(c, ps2::g_options.widescreen))')
-        source = source.replace(gate, routed, 1)
-    tail = '    c.budget -= 48;\nL_0015C324:\n'
-    if sprite.count(tail)!=1 or source.count(tail)!=1:
-        raise ValueError('Qmap sprite emission seam drift')
-    source = source.replace(tail, '    ps2::at1_qmap_atlas::written_sprite(c);\n'+tail, 1)
-    return '#include "at1_qmap_motion.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
-        '    c.budget -= 68;\nL_0015CAB8:\n',
-        '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)
+    # Keep the original Qmap dispatch and return PC after replacing its actual matrix producer.
+    basis = block(source, 0x15f428, 0x15f4f4)
+    if sha(basis.encode()) != '3f3bf3aac0d4a14b9b2cd5afaf4cb54c2e46ca5cc6e82a3b365bf4a2e6739b67':
+        raise ValueError('Qmap field-record matrix AOT drift')
+    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x0015F4F4u);'
+    if basis.count(call) != 1:
+        raise ValueError('Qmap field-record dispatch drift')
+    source = source.replace(basis, 'L_0015F428:\n'
+                            '    ps2::at1_qmap_atlas::prepare_field_record_basis<false>(c);\n'
+                            + basis[basis.index(call):], 1)
+    prep = block(source, 0x15c33c, 0x15c4dc)
+    source = source.replace(prep, 'L_0015C33C:\n'
+                            '    ps2::at1_qmap_atlas::prepare_source_corners<4>(c);\n', 1)
+    # Retire the authenticated 4-corner homogeneous projector, but retain
+    # the original dispatch target for a budget-preempted invocation.
+    projector = block(source, 0x15c4dc, 0x15c56c)
+    if source.count('case 16u: goto L_0015C4DC;') != 1:
+        raise ValueError('Qmap quad projector continuation drift')
+    source = source.replace(projector, 'L_0015C4DC:\n'
+                            '    if (!ps2::at1_qmap_atlas::project_quad_corners(c)) return;\n', 1)
+    # Keep the four horizontal/vertical decisions and writer continuation
+    # after retiring their pinned per-corner flag/depth loop.
+    clip_label = 'L_0015C6A8:\n'
+    first_gate = '    c.budget -= 2;\n' + QMAP_SIDE_GATES[11]
+    if source.count(clip_label) != 1 or source.count(first_gate) != 1 or \
+            source.count('case 17u: goto L_0015C6A8;') != 1:
+        raise ValueError('Qmap quad clip accumulator drift')
+    clip_start = source.index(clip_label) + len(clip_label)
+    clip_end = source.index(first_gate, clip_start)
+    source = (source[:clip_start] +
+              '    if (!ps2::at1_qmap_atlas::accumulate_clip_flags<160,4,0x15C6A8u>(c)) return;\n' +
+              source[clip_end:])
+    for lo, hi, gates, method in (
+        (0x15c33c, 0x15cad0, QMAP_SIDE_GATES, 'quad'),
+        (0x15c000, 0x15c33c, QMAP_SPRITE_GATES, 'sprite'),
+    ):
+        # These two horizontal branches are adjacent; there are no labels,
+        # writes, callbacks or preemption points between their tests.
+        gate_pair = ''.join('    c.budget -= 2;\n' + gates[r] for r in (11, 10))
+        if block(source, lo, hi).count(gate_pair) != 1 or source.count(gate_pair) != 1:
+            raise ValueError(f'Qmap {method} horizontal gates drift')
+        routed = gates[11].replace('c.r[11].d[0] == 0ull)',
+            f'ps2::at1_qmap_atlas::reject_{method}_horizontal(c, ps2::g_options.widescreen))')
+        source = source.replace(gate_pair, routed, 1)
+    # The entire sprite unit is already pinned above. Keep the earlier
+    # material/reserve callbacks and replace only the actual emitter.
+    emitter = block(source, 0x15c264, 0x15c324)
+    if not emitter.endswith('    c.budget -= 48;\n'):
+        raise ValueError('Qmap sprite packet writer drift')
+    source = source.replace(emitter, 'L_0015C264:\n'
+        '    ps2::at1_qmap_atlas::emit_sprite_packet(c);\n'
+        '    ps2::at1_qmap_atlas::written_sprite(c);\n'
+        '    c.budget -= 48;\n', 1)
+    # Replace the complete pinned per-item owner. Keep each authentic
+    # resume entry and the exact tail-dispatch policy for the live kind table.
+    roster = block(source, 0x15f730, 0x15f840)
+    entries = (0x15f730, 0x15f758, 0x15f764, 0x15f790, 0x15f79c, 0x15f7a4, 0x15f7b0,
+               0x15f7b8, 0x15f7c4, 0x15f7cc, 0x15f7d8, 0x15f7e0, 0x15f7ec, 0x15f82c)
+    replacement = ''
+    for i, pc in enumerate(entries):
+        label = f'L_{pc:08X}:'
+        if roster.count(label) != 1 or source.count(f'case {132+i}u: goto {label[:-1]};') != 1:
+            raise ValueError('Qmap regular item continuation drift')
+        replacement += (f'{label}\n'
+            f'    if (ps2::at1_qmap_atlas::route_item<unit_0016,unit_0017,unit_0005>(c, 0x{pc:08X}u, depth))\n'
+            '        goto AT1_QMAP_KIND_DISPATCH;\n'
+            '    return;\n')
+    replacement += ('AT1_QMAP_KIND_DISPATCH:\n'
+        '    if (c.pc - 0x0015C000u < 16384u) {\n'
+        '        entry = entries_0017[(c.pc - 0x0015C000u) >> 2];\n'
+        '        if (entry) goto dispatch_entry;\n'
+        '    }\n'
+        '    [[clang::musttail]] return dispatch(c, 0u, depth);\n')
+    source = source.replace(roster, replacement, 1)
+    emitter = block(source, 0x15c9a8, 0x15cab8)
+    if not emitter.endswith('    c.budget -= 68;\n'):
+        raise ValueError('Qmap quad packet writer drift')
+    source = source.replace(emitter, 'L_0015C9A8:\n'
+        '    ps2::at1_qmap_atlas::emit_quad_packet(c);\n'
+        '    ps2::at1_qmap_atlas::written_quad(c);\n'
+        '    c.budget -= 68;\n', 1)
+    return '#include "at1_qmap_motion.hpp"\n#include "ps2/system.hpp"\n' + source

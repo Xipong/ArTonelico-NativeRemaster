@@ -31,20 +31,22 @@ ImageMaterial::~ImageMaterial() {
 bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device, WGPUQueue queue,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
+    if (texture_ || !device || !queue) return false;
+    auto limits=WGPU_LIMITS_INIT;
+    if (wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success) return false;
     std::vector<std::byte> scratch;
-    return upload_reusing(materials,device,queue,width,height,rgba,linear,encoding,scratch);
+    return upload_reusing(materials,device,queue,width,height,rgba,linear,encoding,
+                          limits.maxTextureDimension2D,scratch);
 }
 
 bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice device,WGPUQueue queue,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
-        bool linear,Encoding encoding,std::vector<std::byte> &prepared) {
+        bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
     if (texture_ || !device || !queue || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
-    auto limits=WGPU_LIMITS_INIT;
-    if (wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success ||
-        width>limits.maxTextureDimension2D || height>limits.maxTextureDimension2D ||
-        width>UINT32_MAX/4 || rgba.size()!=std::uint64_t(width)*4*height) return false;
+    if (width>max_extent || height>max_extent || width>UINT32_MAX/4 ||
+        rgba.size()!=std::uint64_t(width)*4*height) return false;
 
     prepared.clear();
     for (std::size_t i=0;encoding==Encoding::premultiply && i<rgba.size();i+=4) {
@@ -203,7 +205,7 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &ima
         image.sampling == Image::Sampling::straight_alpha128 ?
         ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
     if (!replacement->upload_reusing(materials_, device_, queue_, size.width, size.height,
-                             std::as_bytes(rgba), image.linear, encoding,premultiply_scratch_)) return {};
+                             std::as_bytes(rgba), image.linear, encoding,max_extent_,premultiply_scratch_)) return {};
     const auto bytes = rgba.size_bytes();
     while (cached_bytes_+bytes>image_budget || cache_.size()>=max_images) {
         const auto &oldest=cache_.back();

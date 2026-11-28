@@ -18,7 +18,25 @@ from instrument_effect_asset_units import SITES, authenticate_elf, body, instrum
 from instrument_hse_dma_units import shadow_flush
 from instrument_widescreen_units import VISIBILITY_SITES, sprite_visibility_rejection
 
+HIP_PREPARE_UNIT = 'unit_008D.cpp'
+HIP_PREPARE_RANGE = (
+    (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
+     ((0x337d08,'begin'),(0x337d30,'allocated'),(0x337d40,'allocation_error'),
+      (0x337d60,'part'),(0x337d68,'part_done'))),
+)
+HIP_SHAPE_UNIT = 'unit_008E.cpp'
+HIP_SHAPE_RANGES = (
+    (0x33b7d0,0x33b800,'3b6b07b99fae8e497a8b68746b2cb12869238dd7fe4531c7dd3e7248e297754a',
+     ((0x33b7d0,'block'),(0x33b7d8,'next_block'))),
+    (0x33b800,0x33b888,'70201aa326f1c5deeef830852b0103a30c6785efc74d538bf74faf248203480a',
+     ((0x33b800,'section'),(0x33b810,'next_section'),(0x33b840,'section_mesh'))),
+    (0x33b888,0x33b8d8,'ff38be3224d01133ccc1e26f666ca5b2d148c017256bc53602bccdf22175f8f1',
+     ((0x33b888,'mesh'),(0x33b8b0,'next_mesh'))),
+)
+
 SCOPES = {
+    HIP_SHAPE_UNIT: (),
+    HIP_PREPARE_UNIT: (),
     'unit_0001.cpp': (), # terminal ordinary HSE writer DMA (see shadow_flush)
     'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
     'unit_001F.cpp': (
@@ -128,7 +146,7 @@ FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
 QUALIFICATION = 'qualification'
 # Shadow and battle particles have independent (unqualified) consumers.
-EFFECT_UNITS = {'unit_001F.cpp', 'unit_001D.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp'}
+EFFECT_UNITS = {'unit_001F.cpp', 'unit_001D.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp', HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
 MODE5_READ_ONLY = 'unit_001E.cpp'
 
 
@@ -239,7 +257,104 @@ def authenticate_projected_hse(name, text):
         raise ValueError('authored projected-HSE AOT body drift: '+name)
 
 
+def replace_actor_projector(text):
+    # The authenticated generated switch has three legal entries. Replacing
+    # the complete interval means the old body cannot execute in PLAYER.
+    first, end = 0x128f2c, 0x12903c
+    source = body(text,first,end)
+    entries = ((0x128f2c,'begin'),(0x128f48,'vertex'),(0x128ff8,'finish_y'))
+    prefix, suffix = text.split(source)
+    for pc in (0x128fc0,0x128fc8,0x129010,0x129034):
+        if f'L_{pc:08X}' in prefix or f'L_{pc:08X}' in suffix:
+            raise ValueError('new external actor projector continuation')
+    target = ''.join(f'\nL_{pc:08X}:\n    ps2::at1_scene_lists::project_actor(c, '
+                     f'ps2::at1_scene_lists::ActorProjectionEntry::{entry});\n    return;'
+                     for pc,entry in entries)
+    return '#include "at1_scene_lists.hpp"\n'+prefix+target+suffix
+
+
+def replace_hip_shape_owner(text,ranges,method,state,extra):
+    namespace = 'ps2::at1_scene_lists::hip_shape'
+    for lo,hi,pin,entries in ranges:
+        source = body(text,lo,hi)
+        if digest(source.encode('ascii')) != pin:
+            raise ValueError(f'HiP Shape walker AOT body drift: {lo:08x}')
+        labels = {row[:-1] for row in source.splitlines() if row.startswith('L_') and row.endswith(':')}
+        entry_labels = {f'L_{pc:08X}' for pc,_ in entries}
+        prefix,suffix = text.split(source)
+        if any(label in prefix or label in suffix for label in labels-entry_labels):
+            raise ValueError(f'new external HiP Shape continuation: {lo:08x}')
+        target = ''.join(f'\nL_{pc:08X}:\n    {namespace}::{method}(c, {namespace}::{state}::{entry}{extra});\n    return;'
+                         for pc,entry in entries)
+        text = prefix+target+suffix
+    return '#include "at1_scene_lists.hpp"\n'+text
+
+
+def replace_hip_draw_scheduler(text):
+    namespace = 'ps2::at1_scene_lists::hip_shape'
+    segments = (
+        (0x337e08,0x337e84,'c70be79f0c7bf9df8fdaac08017a6e23df509f39439a04f3c60f4fafcdef0733',
+         ((0x337e08,'initial'),(0x337e30,'select'),(0x337e38,'selected'),(0x337e74,'material'))),
+        (0x337e98,0x337ee0,'fa6c1c0580d64dcee799215cee9c16420c4c006629bc2d362060c7c72057ce99',
+         ((0x337e98,'matrix'),(0x337ebc,'committed'),(0x337ec8,'next'),(0x337ecc,'increment'))),
+    )
+    for lo,hi,pin,entries in segments:
+        original = body(text,lo,hi)
+        if digest(original.encode('ascii')) != pin:
+            raise ValueError(f'HiP draw scheduler AOT body drift: {lo:08x}')
+        prefix,suffix = text.split(original)
+        labels = {row[:-1] for row in original.splitlines() if row.startswith('L_') and row.endswith(':')}
+        entry_labels = {f'L_{pc:08X}' for pc,_ in entries}
+        if any(label in prefix or label in suffix for label in labels-entry_labels):
+            raise ValueError(f'new external HiP draw continuation: {lo:08x}')
+        target = ''.join(
+            f'\nL_{pc:08X}:\n    {{\n'
+            f'        using namespace {namespace};\n'
+            f'        switch(draw_part<unit_008B,unit_008E>(c,DrawPart::{state},depth)) {{\n'
+            '        case DrawEdge::setup_matrix: goto L_00337E84;\n'
+            '        case DrawEdge::finish: goto L_00337EE0;\n'
+            '        case DrawEdge::fail: goto L_00337F40;\n'
+            '        case DrawEdge::restore: goto L_00337F44;\n'
+            '        case DrawEdge::stop: return;\n'
+            '        }\n        return;\n    }' for pc,state in entries)
+        text=prefix+target+suffix
+    return text
+
+
+def replace_hip_draw_submission(text):
+    namespace = 'ps2::at1_scene_lists::hip_shape'
+    segments = (
+        (0x337da0,0x337e08,'7ec4103830c5be367df08c2ad33ec0a2ca0fa1ce09c9d6e9eca86adc6c71feac',
+         ((0x337da0,'begin'),(0x337dc4,'opened'))),
+        (0x337ee0,0x337f60,'abd0abb7e11ab5ec9abe6e406a36c39067bf2ad66e91bd5a15424ccf8761e594',
+         ((0x337ee0,'finish'),(0x337ee8,'flushed'),(0x337f2c,'closed'),
+          (0x337f40,'restore_return'),(0x337f44,'restore_frame'))),
+    )
+    for lo,hi,pin,entries in segments:
+        original = body(text,lo,hi)
+        if digest(original.encode('ascii')) != pin:
+            raise ValueError(f'HiP draw submission AOT body drift: {lo:08x}')
+        prefix,suffix = text.split(original)
+        labels = {row[:-1] for row in original.splitlines() if row.startswith('L_') and row.endswith(':')}
+        entry_labels = {f'L_{pc:08X}' for pc,_ in entries}
+        if any(label in prefix or label in suffix for label in labels-entry_labels):
+            raise ValueError(f'new external HiP draw submission continuation: {lo:08x}')
+        target = ''.join(
+            f'\nL_{pc:08X}:\n    {{\n'
+            f'        using namespace {namespace};\n'
+            f'        if(draw_submission<unit_008B>(c,DrawSubmission::{state},depth)==DrawBoundary::parts) goto L_00337E08;\n'
+            '        return;\n    }' for pc,state in entries)
+        text=prefix+target+suffix
+    return text
+
+
 def graph_unit(name, text, profile=PRODUCTION):
+    if name == HIP_SHAPE_UNIT:
+        return replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')
+    if name == HIP_PREPARE_UNIT:
+        prepared = replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
+            'prepare<unit_008B,unit_008D>','Prepare',', depth')
+        return replace_hip_draw_submission(replace_hip_draw_scheduler(prepared))
     if name in SOURCE_HELPERS:
         for lo,hi,pin in SOURCE_HELPERS[name]:
             if digest(body(text,lo,hi).encode('ascii'))!=pin:
@@ -359,6 +474,8 @@ def graph_unit(name, text, profile=PRODUCTION):
             anchor=f'\nL_{pc:08X}:\n'
             text=exact(text,anchor,anchor+f'    ps2::at1_hse_pose_cut::{call}(c);\n')
         text='#include "at1_hse_pose_cut.hpp"\n'+text
+    if name=='unit_000A.cpp':
+        text=replace_actor_projector(text)
     return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+hse_motion_unit(name,text)
 
 

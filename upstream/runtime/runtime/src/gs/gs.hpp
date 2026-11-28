@@ -11,6 +11,7 @@ namespace ps2::state {
 class Stream;
 }
 namespace ps2::at1_backdrop::field_motion { struct Tag; }
+namespace ps2::atlas_dma { struct Proof; }
 
 namespace ps2::gs {
 
@@ -58,6 +59,7 @@ void raise_finish();
 void note_transfer(std::uint32_t reg, std::uint64_t value);
 void write_packed(std::uint32_t reg, const Reg128 &q);
 void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg);
+void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::Proof &);
 void write_backdrop_fan(const std::uint8_t *data);
 void write_field_fan(const std::uint8_t *data,unsigned corners,bool reflect,const at1_backdrop::field_motion::Tag &);
 void write_image(const std::uint8_t *data, std::uint32_t qwords);

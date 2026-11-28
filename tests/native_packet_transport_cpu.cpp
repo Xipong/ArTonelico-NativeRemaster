@@ -55,6 +55,9 @@ void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
 void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsigned nreg,unsigned reg){
  for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
 }
+void write_atlas_quad(const std::uint8_t*,unsigned,const atlas_dma::Proof&){
+    throw std::runtime_error("unexpected authenticated Qmap quad");
+}
 void write_backdrop_fan(const std::uint8_t*){throw std::runtime_error("unexpected marked panorama fan");}
 void write_field_fan(const std::uint8_t*,unsigned,bool,const at1_backdrop::field_motion::Tag&){
     throw std::runtime_error("unexpected source field fan");

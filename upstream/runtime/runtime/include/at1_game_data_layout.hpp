@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,7 +39,9 @@ public:
 private:
     struct State;
     std::unique_ptr<State> state_;
-    mutable std::mutex mutex_;
+    // Admission/reopen is exclusive. Each exact read holds the accepted
+    // state alive, but readers have independent positioned backing I/O.
+    mutable std::shared_mutex mutex_;
 };
 
 } // namespace ps2::at1::data

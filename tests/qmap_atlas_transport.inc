@@ -157,7 +157,7 @@ int main(int argc,char **argv){try{
  // The exact writer's two source ordinals are independent of atlas apron
  // eligibility. Compare against stock packet bytes and GS raster intake.
  for(unsigned mode=0;mode<3;++mode)for(unsigned transport=0;transport<3;++transport)
- for(bool apron:{true,false}) {
+ for(unsigned ctx:{0u,1u})for(bool apron:{true,false}) {
     fresh(mode);atlas_dma::reset_epoch();
     atlas_dma::quad_lifetimes::enabled.store(true,std::memory_order_relaxed);
     const unsigned dst=transport ? kScratchpadBase+(transport-1)*8192 : bank;
@@ -168,6 +168,7 @@ int main(int argc,char **argv){try{
         admitted.clear();gs::gpu::triangles.clear();gs::gpu::quad_endpoints.clear();
         st32(display,dst);st32(display+4,dst);st32(display+48,0);
         st32(display+64,transport?transport-1:0);
+        st8(data+67,ctx);
         for(unsigned i=0;i<4;++i)st32(data+12*i,std::bit_cast<unsigned>(float(int(xs[i])+dx)/16));
         st16(data+48,96*16+8u*unsigned(!apron)); // valid source UV, not a cell edge
         write(cpu,15,0);
@@ -180,19 +181,31 @@ int main(int argc,char **argv){try{
         flush();
     };
     const auto &seen=gs::gpu::quad_endpoints;
+    const auto submit_and_count=[&] {
+        std::array<std::uint64_t,128> writes;
+        std::copy_n(gs::g_writes,writes.size(),writes.data());
+        const auto setup=gs::g_setup_generation;
+        const auto primitives=gs::g_primitives;
+        submit();
+        for(unsigned i=0;i<writes.size();++i) writes[i]=gs::g_writes[i]-writes[i];
+        return std::tuple{writes,gs::g_setup_generation-setup,gs::g_primitives-primitives};
+    };
     run(writer_original,first,0);
     std::array<std::uint8_t,176> original;
     std::memcpy(original.data(),p,original.size());
-    submit();
+    const auto stock_counts=submit_and_count();
     check(seen.empty() && gs::gpu::triangles.size()==2);
     const auto stock=gs::gpu::triangles;
-    const auto stock_prim=gs::g_state.prim, stock_rgba=gs::g_state.rgbaq;
+    const auto stock_state=gs::g_state;
 
     run(writer,first,0);
     check(!std::memcmp(original.data(),p,original.size()));
-    submit();
+    check(submit_and_count()==stock_counts);
     check(seen.size()==2 && admitted.size()==(apron?2u:0u));
-    check(gs::gpu::triangles==stock && gs::g_state.prim==stock_prim && gs::g_state.rgbaq==stock_rgba && gs::g_state.count==2);
+    check(gs::gpu::triangles==stock && gs::g_state.prim==stock_state.prim && gs::g_state.rgbaq==stock_state.rgbaq &&
+          gs::g_state.uv==stock_state.uv && gs::g_state.q==stock_state.q && gs::g_state.count==stock_state.count &&
+          gs::g_state.ctx[0].tex0==stock_state.ctx[0].tex0 && gs::g_state.ctx[1].tex0==stock_state.ctx[1].tex0 &&
+          std::equal(std::begin(gs::g_state.clut),std::end(gs::g_state.clut),std::begin(stock_state.clut)));
     check(seen[0].ordinal==0 && seen[1].ordinal==1 && seen[0].part==seen[1].part && seen[0].lifetime==seen[1].lifetime);
     const auto start=seen[0];
 

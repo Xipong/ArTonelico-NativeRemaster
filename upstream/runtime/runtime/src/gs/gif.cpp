@@ -478,27 +478,17 @@ struct AtlasSink : GsSink {
             GsSink::packed_run(data,count,regs,nreg,reg);return;
         }
         const auto ctx=atlas_dma::context(data-16);
-        const auto &proof=owned->proof;
-        auto motion=proof.motion;
-        if(motion.part) {
+        if (regs!=atlas_dma::quad_regs(ctx)) {
+            GsSink::packed_run(data,count,regs,nreg,reg);return;
+        }
+        auto proof=owned->proof;
+        if(proof.motion.part) {
             constexpr auto family=motion_ingress::Family::qmap_quad;
             motion_ingress::gs.hit(family,motion_ingress::Step::marked);
-            if(atlas_dma::current(motion.lifetime>>32))motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
-            else motion={};
+            if(atlas_dma::current(proof.motion.lifetime>>32))motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
+            else proof.motion={};
         }
-        const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
-        const auto endpoint=[&](unsigned ordinal) {
-            const auto i=7+2*ordinal;
-            const atlas_dma::quad_kick::Scope tracked(motion,data,ordinal);
-            if(proof.apron) {
-                const atlas_dma::Scope apron(cell);
-                gs::write_packed_run(data+i*16,1,regs,nreg,i);
-            } else gs::write_packed_run(data+i*16,1,regs,nreg,i);
-        };
-        gs::write_packed_run(data,7,regs,nreg,0);
-        endpoint(0);
-        gs::write_packed_run(data+8*16,1,regs,nreg,8);
-        endpoint(1);
+        gs::write_atlas_quad(data,ctx,proof);
     }
 };
 

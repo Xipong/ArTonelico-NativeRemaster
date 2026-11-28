@@ -97,7 +97,8 @@ bool ScenePlayback::Source::same_shading(const Source &other) const noexcept {
 bool ScenePlayback::Source::record(const Painter &painter, WGPUCommandEncoder encoder,
                                    PoseTarget target, const Pass &pass) const {
     return !authored_ && accepts(target_, target, pass) &&
-           painter.encode(encoder, pass, buffer_, static_cast<std::uint32_t>(points_.size()), draws_);
+           painter.encode_clipped(encoder,pass,{.vertices=buffer_,.vertex_offset=vertex_offset_},
+                                  static_cast<std::uint32_t>(points_.size()),draws_,{});
 }
 
 bool ScenePlayback::Source::record(const EffectRenderer &renderer, WGPUCommandEncoder encoder,
@@ -106,7 +107,8 @@ bool ScenePlayback::Source::record(const EffectRenderer &renderer, WGPUCommandEn
     const auto pass=authored_->pass_for(renderer,scene,target);
     const auto *painter=renderer.painter_on(authored_->device);
     return pass && painter && accepts(target_,target,*pass) &&
-           painter->encode_clipped(encoder,*pass,{buffer_},static_cast<std::uint32_t>(points_.size()),draws_,authored_->clips);
+           painter->encode_clipped(encoder,*pass,{.vertices=buffer_,.vertex_offset=vertex_offset_},
+                                  static_cast<std::uint32_t>(points_.size()),draws_,authored_->clips);
 }
 
 ScenePlayback::ScenePlayback(WGPUDevice device, std::int64_t playout_delay_ns)
@@ -132,7 +134,8 @@ ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input) try 
 }
 
 ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std::optional<AuthoredState> authored,
-                                                   bool measured) {
+                                                   bool measured,const EffectRenderer *renderer,
+                                                   std::vector<Vertex> *owned_vertices) {
     if (!device_ || !input.target.generation || !input.target.width || !input.target.height ||
         input.target.width > max_extent_ || input.target.height > max_extent_ ||
         !input.continuity || input.time_ns < 0 ||
@@ -149,7 +152,11 @@ ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std:
     source->authored_=std::move(authored);
     if (!scene_motion::valid_pose(source->pose())) return {};
     if (!input.vertices.empty()) {
-        source->buffer_ = upload_vertices(device_, input.vertices);
+        // The source ticket owns a GPU range in the same allocator used by
+        // ordinary authored recordings. It survives page rollover and renderer
+        // reset without any CPU rewrite of already encoded vertices.
+        source->buffer_ = renderer && owned_vertices ?
+            renderer->upload_geometry(*owned_vertices,source->vertex_offset_) : upload_vertices(device_,input.vertices);
         if (!source->buffer_) return {};
     }
 
@@ -181,12 +188,17 @@ ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer
     if (input.coverage!=TargetCoverage::complete || !renderer.painter_on(device_) ||
         input.target.width!=scene.width || input.target.height!=scene.height ||
         input.parts.size()>127 || group.passes.size()!=input.parts.size()+1) return cut();
+    // Uniqueness is independent of render order. Keep authored runs intact
+    // and compare a small, allocation-free sorted set instead of N² searches.
+    std::array<std::pair<std::uint64_t,std::uint64_t>,127> keys{};
     for (std::size_t i=0;i<input.parts.size();++i) {
         const auto &p=input.parts[i];
-        if (!p.part || !p.lifetime || std::ranges::any_of(input.parts.first(i),[&](const auto &previous) {
-            return previous.part==p.part && previous.lifetime==p.lifetime;
-        })) return cut();
+        if (!p.part || !p.lifetime) return cut();
+        keys[i]={p.part,p.lifetime};
     }
+    auto used_keys=std::span(keys).first(input.parts.size());
+    std::ranges::sort(used_keys);
+    if (std::ranges::adjacent_find(used_keys)!=used_keys.end()) return cut();
     auto plan=renderer.prepare_direct(group,scene,opacity);
     if (!plan) return cut();
     const auto valid_clip=[&](const auto &rect) {
@@ -213,7 +225,8 @@ ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer
             state.topology.insert(state.topology.end(),indices.begin(),indices.end());
         }
     }
-    auto ticket=publish({input.tick,input.continuity,input.time_ns,input.target,parts,plan->vertices},std::move(state),measured);
+    auto ticket=publish({input.tick,input.continuity,input.time_ns,input.target,parts,plan->vertices},std::move(state),measured,
+                        &renderer,&plan->vertices);
     return ticket ? ticket : cut();
 } catch (const std::bad_alloc &) {
     reset(); // An unretained source is a discontinuity, including exhaustion.
@@ -265,7 +278,9 @@ bool ScenePlayback::record_sample(scene_motion::Sample sample, const Painter &pa
         current_->needs_backdrop_) return false;
     std::span<const Painter::Clip> clips;
     if (current_->authored_) clips=current_->authored_->clips;
-    return painter.encode_interpolated(encoder,pass,previous_->buffer_,current_->buffer_,
+    return painter.encode_interpolated(encoder,pass,
+        {.vertices=current_->buffer_,.previous=previous_->buffer_,.vertex_offset=current_->vertex_offset_,
+         .previous_offset=previous_->vertex_offset_},
         static_cast<std::uint32_t>(current_->points_.size()),sample.alpha(),current_->draws_,clips);
 }
 

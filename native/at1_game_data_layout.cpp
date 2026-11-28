@@ -83,8 +83,9 @@ Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = 
     // sharing checks; FILE_READ_ATTRIBUTES alone does not pin its name.
     const DWORD access = directory ? FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES : GENERIC_READ;
     const DWORD sharing = directory ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE;
-    Handle handle(CreateFileW(path.c_str(), access, sharing, nullptr, OPEN_EXISTING,
-                              FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS |
+                        (directory ? 0 : FILE_FLAG_OVERLAPPED);
+    Handle handle(CreateFileW(path.c_str(), access, sharing, nullptr, OPEN_EXISTING, flags, nullptr));
     if (!handle || GetFileType(handle.get()) != FILE_TYPE_DISK)
         fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
     const auto info = checked_file_info(handle, directory, either_kind != nullptr);
@@ -169,14 +170,29 @@ std::uint64_t file_size(const Handle &file) {
 }
 
 void read_file(const Handle &file, std::uint64_t offset, char *out, std::size_t size) {
-    LARGE_INTEGER at{};
-    at.QuadPart = static_cast<LONGLONG>(offset);
-    if (!SetFilePointerEx(file.get(), at, nullptr, FILE_BEGIN)) fail("component seek failed");
+    // An explicit offset removes the shared cursor. Each calling thread
+    // owns its event, and the operation completes before it returns or
+    // reuses that event; separate consumers never wait on the same signal.
+    struct ReadEvent {
+        HANDLE value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        ~ReadEvent() { if (value) CloseHandle(value); }
+    };
+    if (!size) return;
+    thread_local const ReadEvent event;
+    if (!event.value) fail("cannot allocate component read event");
     while (size) {
+        OVERLAPPED op{};
+        op.Offset = static_cast<DWORD>(offset);
+        op.OffsetHigh = static_cast<DWORD>(offset >> 32);
+        op.hEvent = event.value;
         const auto n = static_cast<DWORD>(std::min<std::size_t>(size, 1u << 20));
+        if (!ReadFile(file.get(), out, n, nullptr, &op) && GetLastError() != ERROR_IO_PENDING)
+            fail("short component read");
         DWORD got = 0;
-        if (!ReadFile(file.get(), out, n, &got, nullptr) || got != n) fail("short component read");
+        if (!GetOverlappedResult(file.get(), &op, &got, TRUE) || got != n)
+            fail("short component read");
         out += n;
+        offset += n;
         size -= n;
     }
 }
@@ -341,7 +357,7 @@ Layout::Layout() = default;
 Layout::~Layout() = default;
 
 bool Layout::open(const std::filesystem::path &path, std::string &why) {
-    const std::lock_guard lock(mutex_);
+    const std::unique_lock lock(mutex_);
     state_.reset();
     why.clear();
 #if defined(_WIN32) || defined(__linux__)
@@ -516,17 +532,17 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 }
 
 std::uint64_t Layout::logical_bytes() const {
-    const std::lock_guard lock(mutex_);
+    const std::shared_lock lock(mutex_);
     return state_ ? state_->logical : 0;
 }
 
 bool Layout::matches_retail_index() const {
-    const std::lock_guard lock(mutex_);
+    const std::shared_lock lock(mutex_);
     return state_ && state_->retail_index;
 }
 
 std::vector<Layout::Component> Layout::components() const {
-    const std::lock_guard lock(mutex_);
+    const std::shared_lock lock(mutex_);
     std::vector<Component> result;
 #if defined(_WIN32) || defined(__linux__)
     if (state_) {
@@ -542,7 +558,7 @@ std::vector<Layout::Component> Layout::components() const {
 }
 
 std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const {
-    const std::lock_guard lock(mutex_);
+    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
     if (state_ && state_->named_bank) return state_->named_bank->named(name, limit, output);
 #endif
@@ -550,7 +566,7 @@ std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, s
 }
 
 void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
-    const std::lock_guard lock(mutex_);
+    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
     if (!state_ || ordinal >= state_->extents.size()) fail("invalid component ordinal or closed reader");
     const auto &extent = state_->extents[ordinal];
@@ -567,7 +583,7 @@ void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out
 }
 
 std::size_t Layout::read(std::uint64_t offset, void *out, std::size_t size) {
-    const std::lock_guard lock(mutex_);
+    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
     if (!state_ || offset > state_->logical || size > state_->logical - offset || (size && !out))
         fail("read outside logical disc or closed reader");

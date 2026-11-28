@@ -40,7 +40,7 @@ fn mip_texel(id:vec3<u32>, pitch:u32)->vec3<u32> {
 class NativeTextureOverlay {
     WGPUDevice device_{};
     WGPUQueue queue_{};
-    WGPUBuffer forward_{},inverse_{},empty_{},dummy_levels_{};
+    WGPUBuffer inverse_{},empty_{},dummy_levels_{};
     WGPUBindGroupLayout layout_{};
     WGPUPipelineLayout pipeline_layout_{};
     WGPUComputePipeline pipeline_{};
@@ -59,8 +59,8 @@ class NativeTextureOverlay {
         if(!mapped) {wgpuBufferRelease(value);throw std::runtime_error("Cannot map native texture view metadata");}
         std::memcpy(mapped,initial,bytes);wgpuBufferUnmap(value);return value;
     }
-    void run(WGPUComputePassEncoder pass,NativeBufferSlice setup,WGPUBuffer levels,WGPUBuffer raw,
-             const native_memory::NativePlane &plane,WGPUExtent3D grid,bool palette) {
+    void run(WGPUComputePassEncoder pass,WGPUBuffer tables,NativeBufferSlice setup,WGPUBuffer levels,WGPUBuffer raw,
+             const native_memory::NativePlane &plane,WGPUExtent3D grid,bool palette,bool &active) {
         if(!pipeline_ || !setup.buffer || !levels || !raw) throw std::runtime_error("Native texture view is not initialized");
         const auto &l=plane.layout;
         const auto format=plane.depth ? l.zpsm : l.fpsm;
@@ -74,7 +74,7 @@ class NativeTextureOverlay {
             l.x_projection,std::uint32_t(plane.depth),type*4096u,std::uint32_t(palette),
             l.scale,0u,0u,0u};
         const auto excluded=plane.excluded ? plane.excluded->buffer(device_,queue_) : empty_;
-        const std::array<WGPUBuffer,9> buffers{nullptr,levels,forward_,inverse_,raw,nullptr,nullptr,nullptr,excluded};
+        const std::array<WGPUBuffer,9> buffers{nullptr,levels,tables,inverse_,raw,nullptr,nullptr,nullptr,excluded};
         std::array<WGPUBindGroupEntry,9> entries{};
         for(unsigned i=0;i<entries.size();++i) {
             entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;
@@ -88,7 +88,7 @@ class NativeTextureOverlay {
         gd.entries=entries.data();gd.entryCount=entries.size();
         const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
         if(!group) throw std::runtime_error("Cannot bind native aliased texture view");
-        wgpuComputePassEncoderSetPipeline(pass,pipeline_);
+        if(!active) {wgpuComputePassEncoderSetPipeline(pass,pipeline_);active=true;}
         wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
         wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);
         wgpuBindGroupRelease(group);
@@ -103,13 +103,12 @@ public:
         if(pipeline_) wgpuComputePipelineRelease(pipeline_);
         if(pipeline_layout_) wgpuPipelineLayoutRelease(pipeline_layout_);
         if(layout_) wgpuBindGroupLayoutRelease(layout_);
-        if(forward_) wgpuBufferRelease(forward_);
         if(inverse_) wgpuBufferRelease(inverse_);
         if(empty_) wgpuBufferRelease(empty_);
         if(dummy_levels_) wgpuBufferRelease(dummy_levels_);
         if(queue_) wgpuQueueRelease(queue_);
         pipeline_=nullptr;pipeline_layout_=nullptr;layout_=nullptr;
-        forward_=inverse_=empty_=dummy_levels_=nullptr;queue_=nullptr;device_=nullptr;
+        inverse_=empty_=dummy_levels_=nullptr;queue_=nullptr;device_=nullptr;
     }
     bool init(WGPUDevice device,std::span<const std::uint32_t> forward_tables) {
         if(device_==device && pipeline_) return true;
@@ -127,7 +126,6 @@ public:
                 if(!half) inverse[at+1]=inverse[at];
             }
         }
-        forward_=buffer(forward_tables.size_bytes(),WGPUBufferUsage_Storage,forward_tables.data());
         inverse_=buffer(inverse.size()*sizeof(std::uint32_t),WGPUBufferUsage_Storage,inverse.data());
         const std::array<std::uint32_t,512> empty{};
         empty_=buffer(sizeof(empty),WGPUBufferUsage_Storage,empty.data());
@@ -155,13 +153,13 @@ public:
         pipeline_=wgpuDeviceCreateComputePipeline(device,&cd);wgpuShaderModuleRelease(module);
         return pipeline_!=nullptr;
     }
-    void overlay(WGPUComputePassEncoder pass,NativeBufferSlice setup64,WGPUBuffer levels,WGPUBuffer raw_pixels,
-                 const native_memory::NativePlane &plane,WGPUExtent3D grid) {
-        run(pass,setup64,levels,raw_pixels,plane,grid,false);
-    }
-    void overlay_palette(WGPUComputePassEncoder pass,NativeBufferSlice setup64,WGPUBuffer raw_palette,
-                         const native_memory::NativePlane &plane) {
-        run(pass,setup64,dummy_levels_,raw_palette,plane,{4,1,1},true);
+    void apply(WGPUComputePassEncoder pass,WGPUBuffer tables,NativeBufferSlice setup,WGPUBuffer levels,
+               WGPUBuffer pixels,WGPUBuffer palette,std::span<const native_memory::NativePlane> planes,WGPUExtent3D grid) {
+        bool active=false;
+        for(const auto &plane:planes) {
+            run(pass,tables,setup,levels,pixels,plane,grid,false,active);
+            if(palette)run(pass,tables,setup,dummy_levels_,palette,plane,{4,1,1},true,active);
+        }
     }
     static const char *shader() {
         static const std::string source=std::string{R"AT1_OVERLAY(

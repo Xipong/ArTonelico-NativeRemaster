@@ -65,7 +65,7 @@ def presentation_scopes(source: str) -> str:
         g_live_submissions.submit(cmd,"source",present_frame,0,motion_seal);
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
-        g_live_submissions.poll();
+        if (!present_view) g_live_submissions.poll();
     }
 }'''
     source = source.replace(submit, standin, 1)
@@ -111,7 +111,8 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         generated.write_text(source)
         host = (RUNTIME / 'host/window.cpp').read_text()
         motion = 'struct WindowMotion' + host.split('struct WindowMotion',1)[1].split('\n#endif',1)[0]
-        (cls.out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation('))
+        (cls.out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation(')+
+            '\n'+scope(host,'void service_midpoint_before_native('))
         binary = cls.out / name
         flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv',
@@ -153,11 +154,20 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 proc = self.run_case(self.binary, mode, 'slow-motion')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS', proc.stdout)
+                self.assertIn('spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS', proc.stdout)
+                self.assertIn('nominal motion: exact original precedes an eligible next source PASS', proc.stdout)
 
     def test_motion_without_typed_author_keeps_fused_source(self):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('source operations: submits=1 acquired=1 presents=1 acks=1', proc.stdout)
+
+    def test_optional_dx12_finish_does_not_block_canonical_sources(self):
+        for mode in (0, 2):
+            with self.subTest(submit_thread=mode):
+                proc = self.run_case(self.binary, mode, 'optional-finish')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('late disposal, canonical progress, exact in-window queue and ACK PASS', proc.stdout)
 
     def test_returned_device_loss_retires_exact_source_negatively(self):
         for mode in (0, 1, 2):
@@ -194,6 +204,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(self.binary, 0, 'fatal-callback')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('[gpu] fatal error', proc.stderr)
+        self.assertIn('host retained complete terminal line', proc.stdout)
         self.assertNotIn('ran live-thread shutdown handlers', proc.stderr)
 
     def test_lost_queued_source_viewport_is_detected(self):

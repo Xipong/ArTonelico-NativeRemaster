@@ -44,8 +44,8 @@ struct FileInfo {
 // The mount supplies an owning, persistent no-follow opening capability for
 // slash-separated paths relative to its physical RPK tree, including parents.
 // No member handles are retained. Admission and every span inspect a single
-// open leaf and release it before the next one. Use under the Layout lock
-// (Windows exact read uses seek + read). Failed requests can dirty out; the
+// open leaf and release it before the next one. Live reads use the shared
+// mount lifetime lock and positioned I/O. Failed requests can dirty out; the
 // guest-facing caller stages bytes before publishing them.
 template<class Handle>
 class Bank {

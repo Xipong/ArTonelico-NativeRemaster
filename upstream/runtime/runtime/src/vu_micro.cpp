@@ -264,6 +264,11 @@ bool g_flags_used[2] = {true, true};
 // Whether anything in the unit's code memory reads a flag, the clip flags or Q: only then do the cycles of the pipeline matter.
 bool g_clock_used[2] = {true, true};
 bool g_scan[2] = {true, true};
+constexpr std::uint32_t kScanPages[2]{0xffu, UINT32_MAX};
+// Flags/clock are properties of the complete code memory, not of the
+// active program. Cache the same global OR as lazily resolved page bits.
+std::uint32_t g_scan_dirty[2]{kScanPages[0], kScanPages[1]};
+std::uint32_t g_flag_pages[2]{},g_clock_pages[2]{};
 
 Decoded decode_upper(std::uint32_t lo, std::uint32_t hi) {
     Decoded d;
@@ -423,9 +428,10 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
     }
 }
 
-void scan_flags(int unit, const std::uint8_t *code, std::uint32_t size) {
+enum Hazards : unsigned { kFlags=1u, kClock=2u };
+unsigned scan_page(const std::uint8_t *code) {
     bool used = false, clock = false;
-    for (std::uint32_t pc = 0; pc < size && !(used && clock); pc += 8) {
+    for (std::uint32_t pc = 0; pc < 512u && !(used && clock); pc += 8) {
         std::uint32_t lo, hi;
         std::memcpy(&lo, code + pc, 4);
         std::memcpy(&hi, code + pc + 4, 4);
@@ -438,9 +444,27 @@ void scan_flags(int unit, const std::uint8_t *code, std::uint32_t size) {
         default: break;
         }
     }
-    g_flags_used[unit] = used;
-    g_clock_used[unit] = clock;
-    g_scan[unit] = false;
+    return (used ? kFlags : 0u) | (clock ? kClock : 0u);
+}
+
+void scan_flags(int unit,const std::uint8_t *code) {
+    auto &dirty=g_scan_dirty[unit];
+    auto &flags=g_flag_pages[unit];
+    auto &clock=g_clock_pages[unit];
+    // If an untouched page already proves both bits, the remaining dirty
+    // pages cannot change this answer. Keep them pending, so a later
+    // overwrite of that witness cannot resurrect stale classifications.
+    while(dirty && !(flags && clock)) {
+        const auto page=std::countr_zero(dirty);
+        const auto bit=std::uint32_t{1}<<page;
+        const auto hazards=scan_page(code+(page<<9));
+        if(hazards&kFlags) flags|=bit;
+        if(hazards&kClock) clock|=bit;
+        dirty&=~bit;
+    }
+    g_flags_used[unit]=flags!=0;
+    g_clock_used[unit]=clock!=0;
+    g_scan[unit]=false;
 }
 
 void commit(Vu0Regs &r, const UpperOut &o) {
@@ -1004,7 +1028,12 @@ void code_changed(int unit) { code_changed(unit, UINT32_MAX); }
 void code_changed(int unit, std::uint32_t pages) {
     if (!pages) return;
     unit &= 1;
-    g_scan[unit] = true;
+    const auto dirty=pages & kScanPages[unit];
+    g_scan_dirty[unit]|=dirty;
+    g_flag_pages[unit]&=~dirty;
+    g_clock_pages[unit]&=~dirty;
+    // Existing valid proofs can still settle both questions.
+    g_scan[unit]=!g_flag_pages[unit] || !g_clock_pages[unit];
     const auto generation = ++g_generation[unit];
     if (pages == UINT32_MAX) {
         g_full_code_change[unit] = generation;
@@ -1332,7 +1361,7 @@ ProgramFn lookup(std::uint32_t address) {
 void run_fast(int n, std::uint32_t address) {
     Unit u = unit_of(n);
     Vu0Regs &r = *u.regs;
-    if (g_scan[n]) scan_flags(n, u.code, u.code_mask + 1);
+    if (g_scan[n]) scan_flags(n, u.code);
     const bool flags = g_flags_used[n], clock = g_clock_used[n];
     Decoded *cache = g_decoded[n];
     vuops::FlagPipe pipe;
@@ -1360,7 +1389,7 @@ void run_fast(int n, std::uint32_t address) {
         Decoded &d = cache[pc >> 3];
         if (!d.valid || d.lo != lo || d.hi != hi) {
             d = decode_upper(lo, hi);
-            if (g_scan[n]) scan_flags(n, u.code, u.code_mask + 1);
+            if (g_scan[n]) scan_flags(n, u.code);
         }
         const std::uint32_t current = pc;
         pc = npc;
@@ -1463,7 +1492,7 @@ void run(int n, std::uint32_t address) {
 void run_reference(int n, std::uint32_t address) {
     Unit u = unit_of(n);
     Vu0Regs &r = *u.regs;
-    if (g_scan[n]) scan_flags(n, u.code, u.code_mask + 1);
+    if (g_scan[n]) scan_flags(n, u.code);
     static const bool log_calls = std::getenv("PS2_VU0_LOG") != nullptr;
     auto log_state = [&](const char *tag) {  // PS2_VU0_LOG=1: what each VU0 call sees and leaves (hashes of the code, the data and the registers), to compare two runs
         auto fnv = [](const void *p, std::size_t len) { std::uint32_t h = 2166136261u; for (std::size_t i = 0; i < len; ++i) h = (h ^ static_cast<const std::uint8_t *>(p)[i]) * 16777619u; return h; };

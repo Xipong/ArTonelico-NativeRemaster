@@ -35,20 +35,25 @@ def main():
     binary = obj / 'native-motion-field'
     wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit',
              'wgpuQueueSubmitForIndex', 'wgpuDeviceCreateTexture', 'wgpuCommandEncoderCopyTextureToTexture',
-             'wgpuCommandEncoderBeginComputePass', 'wgpuDeviceCreateBindGroup')
+             'wgpuCommandEncoderBeginComputePass', 'wgpuDeviceCreateBindGroup', 'wgpuCommandEncoderClearBuffer',
+             'wgpuDeviceCreateBuffer', 'wgpuCommandEncoderCopyBufferToBuffer')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
-    for route in ('serial', 'direct'):
-        settings = {'AT1_MOTION_REPLAY_SERIAL_QA': '1'} if route == 'serial' else {}
-        run = subprocess.run([binary, out / route, route], env=env | settings,
+    for route in ('serial', 'waves', 'waves-static', 'actor-serial', 'actor-cut'):
+        settings = {'AT1_MOTION_REPLAY_SERIAL_QA': '1'} if route.endswith('serial') else {}
+        if route=='waves-static':
+            settings['AT1_FIELD_STATIC_BINDINGS_QA']='1'
+        run = subprocess.run([binary, out / route, 'waves' if route=='waves-static' else route], env=env | settings,
                              capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
             raise RuntimeError(f'{route} exit {run.returncode}\n{run.stdout}{run.stderr}')
         print(run.stdout, end='', flush=True)
-    assert filecmp.cmp(out / 'serial', out / 'direct', shallow=False), 'RGBA8/R32Uint/Depth32Float must match bitwise'
+    assert filecmp.cmp(out / 'serial', out / 'waves', shallow=False), 'RGBA8/R32Uint/Depth32Float must match bitwise'
+    assert filecmp.cmp(out / 'waves-static', out / 'waves', shallow=False), 'static and dynamic field layouts must match bitwise'
+    assert filecmp.cmp(out / 'actor-serial', out / 'actor-cut', shallow=False), 'ACTR checkpoint must match full serial replay'
 
 
 if __name__ == '__main__':

@@ -1,9 +1,11 @@
 #include "game_data_boot.hpp"
+#include "at1_game_data_layout.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
 
 #include <algorithm>
 #include <array>
+#include <barrier>
 #include <cassert>
 #include <cstring>
 #include <filesystem>
@@ -11,6 +13,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace disc = ps2::disc;
@@ -69,6 +72,38 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
 
     assert(disc::find("cdrom0:\\rpk.bin;1")->sector == 22);
     const auto logical = expected.size();
+
+    if (test == "positioned") {
+        // Four actual mounted consumers read disjoint windows of the same
+        // held file in different orders while others cross logical extents.
+        // Distinct offsets must neither share the cursor nor clobber a result.
+        const auto rpk = disc::find("RPK.BIN");
+        assert(rpk && rpk->size >= 2048);
+        const auto base = static_cast<std::size_t>(rpk->sector) * disc::kSector;
+        ps2::at1::data::Layout positioned;
+        std::string why;
+        assert(positioned.open(input,why));
+        std::barrier start(6);
+        std::array<std::jthread,6> readers;
+        for (unsigned worker=0; worker<readers.size(); ++worker) {
+            readers[worker] = std::jthread([&,worker] {
+                std::array<char,256> bytes{};
+                start.arrive_and_wait();
+                for (unsigned n=0; n<192; ++n) {
+                    const auto at = (n*257u+worker*331u) % (rpk->size-bytes.size()+1);
+                    if (worker<4) {
+                        positioned.read_component(rpk->component-1, at, bytes.data(), bytes.size());
+                        assert(std::equal(bytes.begin(), bytes.end(), expected.begin()+base+at));
+                    } else {
+                        const auto across=base-100+(at%210);
+                        assert(positioned.read(across, bytes.data(), bytes.size()) == bytes.size());
+                        assert(std::equal(bytes.begin(), bytes.end(), expected.begin()+across));
+                    }
+                }
+            });
+        }
+        return 0; // jthread joins while the admitted mount and reference live
+    }
 
     if (test == "truncate") {
         // The request crosses from an intact component into the now-short one.

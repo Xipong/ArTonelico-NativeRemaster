@@ -65,7 +65,29 @@ struct Owner {
     bool operator==(const Owner &) const = default;
 };
 struct Lease { Owner owner{}; std::uint32_t birth{}; };
+
+// An index is only a hint. Never skip the real owner's birth/identity
+// check, and keep its original eviction and first-free order on misses.
+template<std::size_t Capacity>
+struct SlotHint {
+    static_assert((Capacity & (Capacity-1))==0 && Capacity<UINT16_MAX);
+    std::array<std::uint16_t,Capacity*2> indices{};
+    static unsigned bucket(std::uint32_t slot) noexcept {
+        return ((slot>>4)^(slot>>16)) & (Capacity*2-1);
+    }
+    const Lease *find(const std::array<Lease,Capacity> &leases,Owner owner) const noexcept {
+        const auto index=indices[bucket(owner.slot)];
+        if (!index) return nullptr;
+        const auto &lease=leases[index-1];
+        return lease.birth && lease.owner==owner ? &lease : nullptr;
+    }
+    std::uint64_t remember(const std::array<Lease,Capacity> &leases,const Lease &lease,std::uint64_t id) noexcept {
+        indices[bucket(lease.owner.slot)]=static_cast<std::uint16_t>(&lease-leases.data()+1);
+        return (id<<32)|lease.birth;
+    }
+};
 inline std::array<Lease,128> leases{};
+inline SlotHint<leases.size()> hint{};
 inline unsigned next{};
 inline std::uint32_t serial{}, low=ram_bytes, high{};
 inline std::uint64_t producer_epoch{};
@@ -83,16 +105,17 @@ inline std::uint64_t bind(Owner owner) noexcept {
     if (producer_epoch!=id) {
         producer_epoch=id; leases={}; next=serial=high=0; low=ram_bytes;
     }
+    if (const auto *lease=hint.find(leases,owner)) return (id<<32)|lease->birth;
     Lease *free=nullptr;
     for(auto &lease:leases) {
-        if(lease.birth && lease.owner==owner) return (id<<32)|lease.birth;
+        if(lease.birth && lease.owner==owner) return hint.remember(leases,lease,id);
         if(lease.owner.slot==owner.slot) lease.birth=0;
         if(!free && !lease.birth) free=&lease;
     }
     if(serial==UINT32_MAX)return 0;
     auto &lease=free ? *free : leases[next++%leases.size()];
     lease={owner,++serial}; low=std::min(low,owner.slot); high=std::max(high,owner.slot+40u);
-    return (id<<32)|lease.birth;
+    return hint.remember(leases,lease,id);
 }
 } // namespace sprite_lifetimes
 
@@ -101,8 +124,10 @@ inline std::uint64_t bind(Owner owner) noexcept {
 namespace quad_lifetimes {
 using Owner=sprite_lifetimes::Owner;
 using Lease=sprite_lifetimes::Lease;
+using sprite_lifetimes::SlotHint;
 inline std::atomic<bool> enabled{false};
 inline std::array<Lease,512> leases{};
+inline SlotHint<leases.size()> hint{};
 inline unsigned next{};
 inline std::uint32_t serial{};
 inline std::uint64_t producer_epoch{};
@@ -128,10 +153,11 @@ inline std::uint64_t bind(Owner owner) noexcept {
     if(producer_epoch!=id) {
         producer_epoch=id;leases={};next=serial=0;slots=descriptors=rows=charts={};
     }
+    if (const auto *lease=hint.find(leases,owner)) return (id<<32)|lease->birth;
     Lease *free=nullptr;
     for(auto &lease:leases) {
         if(lease.birth && lease.owner.slot==owner.slot) {
-            if(lease.owner==owner)return (id<<32)|lease.birth;
+            if(lease.owner==owner)return hint.remember(leases,lease,id);
             free=&lease;
             break;
         }
@@ -142,7 +168,7 @@ inline std::uint64_t bind(Owner owner) noexcept {
     lease={owner,++serial};
     slots.add(owner.slot,40);descriptors.add(owner.descriptor,16);
     rows.add(owner.row,20);charts.add(owner.chart,4);
-    return (id<<32)|lease.birth;
+    return hint.remember(leases,lease,id);
 }
 } // namespace quad_lifetimes
 
@@ -277,7 +303,10 @@ inline void written(std::uint32_t address,unsigned size) noexcept {
     quad_lifetimes::written(at,end);
     if(at>=high || end<=low)return;
     unsigned keep=0;
-    for(unsigned i=0;i<used;++i)if(!overlaps(at,end,pending[i]))pending[keep++]=pending[i];
+    for(unsigned i=0;i<used;++i)if(!overlaps(at,end,pending[i])) {
+        if(keep!=i)pending[keep]=pending[i];
+        ++keep;
+    }
     if(keep!=used){used=keep;rebind();}
 }
 inline bool stage(std::uint32_t at,std::span<const std::uint8_t,quad_bytes> bytes,Proof proof) noexcept {
@@ -301,7 +330,11 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     unsigned count=0,keep=0;
     for(unsigned i=0;i<used;++i) {
         const auto &p=pending[i];
-        if(!overlaps(at,std::uint64_t(at)+bytes.size(),p)){pending[keep++]=p;continue;}
+        if(!overlaps(at,std::uint64_t(at)+bytes.size(),p)) {
+            if(keep!=i)pending[keep]=p;
+            ++keep;
+            continue;
+        }
         if(!admissible || p.at<at || p.at-at>bytes.size()-quad_bytes ||
            std::memcmp(p.packet.data(),bytes.data()+p.at-at,quad_bytes))continue;
         if(count<capacity)out.claims[count++]={p.at-at,p.proof};
@@ -350,7 +383,12 @@ inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t,
     // overlapping older claims even if their bytes happen to match.
     unsigned keep=0;
     for(unsigned i=0;i<count;++i)
-        if(list[i].offset+quad_bytes<=offset || offset+quad_bytes<=list[i].offset)list[keep++]=list[i];
+        if(list[i].offset+quad_bytes<=offset || offset+quad_bytes<=list[i].offset) {
+            // Appending into the same bank is normally disjoint. Do not
+            // rewrite every previously staged packet/revision on each draw.
+            if(keep!=i)list[keep]=list[i];
+            ++keep;
+        }
     count=keep;
     if(count==capacity)return false;
     Pending claim;

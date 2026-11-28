@@ -137,10 +137,12 @@ int main() {
                 const auto before=shape.cpu;
                 const auto cursor=atlas_dma::word<unsigned>(g_ram+shape.display);
                 assert(at1_qmap_atlas::visibility(shape.cpu,true)==(visible?Decision::visible:Decision::outside));
-                for(unsigned reg:{10u,11u}) {
-                    assert(at1_qmap_atlas::reject_visibility(shape.cpu,true,reg)==!visible);
-                    assert(at1_qmap_atlas::reject_visibility(shape.cpu,false,reg)==(shape.cpu.r[reg].d[0]==0));
-                }
+                auto candidate=shape.cpu;
+                assert(at1_qmap_atlas::reject_quad_horizontal(candidate,true)==!visible);
+                assert(candidate.budget==before.budget-(visible ? 4 : 2));
+                candidate=shape.cpu;
+                assert(at1_qmap_atlas::reject_quad_horizontal(candidate,false)==(flags!=3u));
+                assert(candidate.budget==before.budget-((flags&1u) ? 4 : 2));
                 assert(!std::memcmp(&before,&shape.cpu,sizeof before));
                 assert(atlas_dma::word<unsigned>(g_ram+shape.display)==cursor);
             }
@@ -148,8 +150,11 @@ int main() {
         shape.cpu.r[10].d[0]=0;shape.cpu.r[11].d[0]=1;
         put(shape.sp+172,0u);
         assert(at1_qmap_atlas::visibility(shape.cpu,true)==Decision::unavailable);
-        assert(at1_qmap_atlas::reject_visibility(shape.cpu,true,10));
-        assert(!at1_qmap_atlas::reject_visibility(shape.cpu,true,11));
+        {
+            auto candidate=shape.cpu;
+            assert(at1_qmap_atlas::reject_quad_horizontal(candidate,true));
+            assert(candidate.budget==shape.cpu.budget-4);
+        }
         put(shape.sp+172,1u);
         put(shape.descriptor+12,40u);
         assert(at1_qmap_atlas::visibility(shape.cpu,true)==Decision::unavailable);
@@ -184,8 +189,9 @@ int main() {
         const auto decision=[&] { return at1_qmap_atlas::visibility(s.cpu,true); };
         const auto fallback=[&] {
             assert(decision()==Decision::unavailable);
-            for(unsigned reg:{10u,11u})
-                assert(at1_qmap_atlas::reject_visibility(s.cpu,true,reg)==(s.cpu.r[reg].d[0]==0));
+            auto candidate=s.cpu;
+            assert(at1_qmap_atlas::reject_quad_horizontal(candidate,true)==
+                   (!s.cpu.r[11].d[0] || !s.cpu.r[10].d[0]));
         };
         assert(decision()==Decision::visible);
         // Nearly full valid bank, pending texture/CLUT, negative EE budget:

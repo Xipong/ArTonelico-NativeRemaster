@@ -16,6 +16,14 @@ class SceneMotionOutput {
     using Layout = ::at1::wgpu_scene::PoseTarget;
     using Renderer = ::at1::wgpu_scene::EffectRenderer;
 public:
+    using Encoder = std::unique_ptr<std::remove_pointer_t<WGPUCommandEncoder>,decltype(&wgpuCommandEncoderRelease)>;
+    using Commands = std::unique_ptr<std::remove_pointer_t<WGPUCommandBuffer>,decltype(&wgpuCommandBufferRelease)>;
+    using Receipt = ::at1::wgpu_scene::MotionRecording;
+    struct Recording {
+        Encoder encoder{nullptr,wgpuCommandEncoderRelease};
+        Receipt receipt;
+        explicit operator bool() const noexcept { return bool(receipt); }
+    };
     explicit SceneMotionOutput(WGPUDevice device) : device_(device), presenter_(device) {}
     bool publish(const Source &source, ::at1::wgpu_scene::MotionReplay::Lease replay) {
         if (!presenter_.publish(source,std::move(replay))) { reset(); return false; }
@@ -43,10 +51,8 @@ public:
     const Source &left() const noexcept { return left_; }
     const Source &right() const noexcept { return right_; }
     bool paired() const noexcept { return presenter_.paired(); }
-    bool defer_right_deadline(std::int64_t deadline) noexcept {
-        if (!presenter_.defer_right_deadline(deadline)) return false;
-        right_.deadline_ns=deadline;
-        return true;
+    bool arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
+        return presenter_.arm_midpoint(ready,due,expires);
     }
     bool spare_banks(Fence completed, auto &&make_group) {
         if (!right_.target) return false;
@@ -79,42 +85,35 @@ public:
         return ready;
     }
     bool can_record(const Slot &slot) const noexcept {
-        if (!slot.ordinal || slot.ordinal>banks_.size() || !slot.spare || !right_.target ||
-            !slot.held || *slot.held!=right_ || !paired() ||
-            !left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed) ||
-            slot.shown_token!=left_.token || slot.shown_ns<left_.deadline_ns || slot.shown_ns>=slot.deadline_ns ||
-            slot.now_ns<slot.shown_ns || slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns ||
-            slot.expires_ns>right_.deadline_ns || (slot.now_ns<slot.deadline_ns &&
-                slot.deadline_ns-slot.now_ns>std::min(slot.lead_ns,slot.expires_ns-slot.deadline_ns))) return false;
+        if (!presenter_.can_prepare(slot)) return false;
         const auto i=slot.ordinal-1;
         return !attempted_[i] && banks_[i].compatible(*right_.target) &&
             banks_[i].reusable(slot.completed);
     }
-    bool record(const Slot &slot, const Renderer &renderer, auto &&submit) {
-        if (!can_record(slot)) return false;
+    Recording prepare(const Slot &slot, const Renderer &renderer) {
+        if (!can_record(slot)) return {};
         const auto i=slot.ordinal-1;
         attempted_[i]=true;
-        auto &bank=banks_[i];
-        const auto encoder=wgpuDeviceCreateCommandEncoder(device_,nullptr);
-        if (!encoder) return false;
-        const auto recording=presenter_.try_record(slot,renderer,encoder,bank.target);
-        if (recording) {
-            const auto command=wgpuCommandEncoderFinish(encoder,nullptr);
-            Fence queued{};
-            if (command) {
-                queued=submit(command);
-                if (queued.index) bank.used=queued;
-                wgpuCommandBufferRelease(command);
-            }
-            const bool receipt=presenter_.submitted(recording,queued);
-            wgpuCommandEncoderRelease(encoder);
-            return receipt;
-        }
-        wgpuCommandEncoderRelease(encoder);
-        return false;
+        Recording recording;
+        recording.encoder.reset(wgpuDeviceCreateCommandEncoder(device_,nullptr));
+        if (recording.encoder)
+            recording.receipt=presenter_.try_record(slot,renderer,recording.encoder.get(),banks_[i].target);
+        return recording;
+    }
+    bool submitted(unsigned ordinal,Receipt receipt,Fence queued) {
+        if (queued.index) banks_[ordinal-1].used=queued;
+        return presenter_.submitted(receipt,queued);
+    }
+    bool record(const Slot &slot, const Renderer &renderer, auto &&submit) {
+        const auto recording=prepare(slot,renderer);
+        if (!recording) return false;
+        const Commands commands{wgpuCommandEncoderFinish(recording.encoder.get(),nullptr),wgpuCommandBufferRelease};
+        return submitted(slot.ordinal,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
+    Fence queued_draw(const Slot &slot) const noexcept { return presenter_.queued_draw(slot); }
     bool eligible(const Slot &slot) const noexcept { return presenter_.eligible(slot); }
+    bool ready(const Slot &slot) const noexcept { return presenter_.ready(slot); }
     WGPUBindGroup group(unsigned ordinal) const noexcept { return banks_[ordinal-1].group; }
     void consumed(unsigned ordinal,Fence exact_reader) noexcept { banks_[ordinal-1].used=exact_reader; }
 private:

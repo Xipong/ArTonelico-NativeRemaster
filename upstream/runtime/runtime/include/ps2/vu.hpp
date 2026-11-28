@@ -281,7 +281,13 @@ PS2_VU4 u32x4 add_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
     const s32x4 cut = (s32x4)__builtin_ia32_psllv4si((s32x4)splat(~0u), (s32x4)diff);
     small &= (u32x4)(cut >> 1) & (u32x4)((s32x4)diff < 25);
 #else
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
+    // diff is 0..255 in each low halfword; the high halfwords are zero.
+    // GCC exposes PMINSW rather than the Clang vector-min builtin.
+    const s32x4 d = (s32x4)__builtin_ia32_pminsw128((s16x8)diff, (s16x8)splat(25u));
+#else
     const s32x4 d = (s32x4)__builtin_elementwise_min((s16x8)diff, (s16x8)splat(25u));
+#endif
     const u32x4 pow2 = (u32x4)__builtin_convertvector((f32x4)(((u32x4)d + 127u) << 23), s32x4);
     small &= (u32x4)((s32x4)(0u - pow2) >> 1) & (u32x4)(d < 25);
 #endif

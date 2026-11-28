@@ -98,16 +98,37 @@ public:
     std::uint64_t bytes() const { return words_.size()*sizeof(std::uint32_t); }
     void merge(const Coverage &other,const std::bitset<512> &pages) {
         if(&other==this) return;
-        discard_buffer();
         partial_words_|=other.partial_words_;
         const auto shared=pages & other.pages_;
         for(unsigned page=0;page<512;++page) if(shared[page]) {
             const auto entry=other.words_[page];
-            if(entry>=inline_mask_min) {cover_page(page,entry);continue;}
-            if(words_[page]==~0u) continue;
-            const auto *src=other.words_.data()+entry;
-            auto *dst=page_words(page);
-            for(unsigned i=0;i<2048;++i) dst[i]|=src[i];
+            const auto current=words_[page];
+            if(current==~0u) continue;
+            if(!current || current>=inline_mask_min) {
+                if(entry>=inline_mask_min) {
+                    if(entry&~current) {discard_buffer();cover_page(page,entry);}
+                    continue;
+                }
+                const auto *src=other.words_.data()+entry;
+                // An existing uniform exclusion need not become an 8 KiB
+                // payload when a narrower repeated write changes no bits.
+                if(current && std::none_of(src,src+2048,[current](auto mask) {return (mask&~current)!=0;})) continue;
+                discard_buffer(); // invalidate before an allocating mutation
+                auto *dst=page_words(page);
+                for(unsigned i=0;i<2048;++i) dst[i]|=src[i];
+            } else {
+                auto *dst=words_.data()+current;
+                const auto *src=entry<inline_mask_min ? other.words_.data()+entry : nullptr;
+                std::uint32_t changed=0;
+                for(unsigned i=0;i<2048;++i) {
+                    const auto mask=src ? src[i] : entry;
+                    changed|=mask&~dst[i];
+                    dst[i]|=mask;
+                }
+                // A previous encoded draw owns its old bound copy. Retain
+                // its immutable GPU buffer if the exclusion did not change.
+                if(changed) discard_buffer();
+            }
         }
     }
     void mark(std::uint32_t word,std::uint32_t bits) {
@@ -689,8 +710,8 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
     static constexpr bool high_lane_only(unsigned psm,bool direct_palette) {
         return !direct_palette && (psm==0x1bu || psm==0x24u || psm==0x2cu);
     }
-    std::vector<NativePlane> sources(const std::bitset<512> *reads=nullptr,bool high_lane=false) const {
-        std::vector<NativePlane> result;
+    void collect_sources(std::vector<NativePlane> &result,const std::bitset<512> *reads=nullptr,bool high_lane=false) const {
+        result.clear();
         for(const auto &[key,s]:surfaces_) {
             for(unsigned depth=0;depth<2;++depth) {
                 if(!(depth?s.layout.depth:s.layout.color)) continue;
@@ -702,7 +723,12 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
                     depth?s.depth_order:s.color_order});
             }
         }
-        std::sort(result.begin(),result.end(),[](const NativePlane &a,const NativePlane &b){return a.order<b.order;});
+        if(result.size()>1)
+            std::sort(result.begin(),result.end(),[](const NativePlane &a,const NativePlane &b){return a.order<b.order;});
+    }
+    std::vector<NativePlane> sources(const std::bitset<512> *reads=nullptr,bool high_lane=false) const {
+        std::vector<NativePlane> result;
+        collect_sources(result,reads,high_lane);
         return result;
     }
     bool export_dirty(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,

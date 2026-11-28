@@ -23,7 +23,8 @@ def test_effect_renderer_warmup(tmp_path):
         *(ENGINE / name for name in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         *(f'-Wl,--wrap=wgpu{name}' for name in ('DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'QueueWriteTexture',
                                                'CommandEncoderBeginRenderPass', 'DeviceCreateBuffer',
-                                               'QueueWriteBuffer', 'RenderPassEncoderSetVertexBuffer')),
+                                               'QueueWriteBuffer', 'RenderPassEncoderSetVertexBuffer',
+                                               'DeviceCreateBindGroup', 'DeviceGetLimits')),
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=90)
     runtime = tmp_path / 'runtime'

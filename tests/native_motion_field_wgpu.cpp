@@ -7,8 +7,30 @@
 
 namespace {
 bool measure_replay{};
-unsigned replay_bindings{}, color_copies{}, depth_copies{}, direct_passes{};
+bool stress_replay{};
+unsigned scratch_textures{};
+unsigned replay_bindings{}, color_copies{}, depth_copies{}, direct_passes{}, gather_clears{}, staged_copies{}, implicit_uploads{};
 WGPUTexture replay_z{};
+}
+
+extern "C" void __real_wgpuCommandEncoderClearBuffer(WGPUCommandEncoder,WGPUBuffer,std::uint64_t,std::uint64_t);
+extern "C" void __wrap_wgpuCommandEncoderClearBuffer(WGPUCommandEncoder e,WGPUBuffer b,std::uint64_t o,std::uint64_t n) {
+    gather_clears+=measure_replay;
+    __real_wgpuCommandEncoderClearBuffer(e,b,o,n);
+}
+
+extern "C" WGPUBuffer __real_wgpuDeviceCreateBuffer(WGPUDevice,const WGPUBufferDescriptor *);
+extern "C" WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice d,const WGPUBufferDescriptor *desc) {
+    implicit_uploads+=measure_replay && desc->mappedAtCreation && !(desc->usage&WGPUBufferUsage_MapWrite);
+    return __real_wgpuDeviceCreateBuffer(d,desc);
+}
+
+extern "C" void __real_wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder,WGPUBuffer,std::uint64_t,
+    WGPUBuffer,std::uint64_t,std::uint64_t);
+extern "C" void __wrap_wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder e,WGPUBuffer a,std::uint64_t o,
+        WGPUBuffer b,std::uint64_t p,std::uint64_t n) {
+    staged_copies+=measure_replay;
+    __real_wgpuCommandEncoderCopyBufferToBuffer(e,a,o,b,p,n);
 }
 
 extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,
@@ -45,7 +67,7 @@ WGPUTexture replay_plane(WGPUTextureFormat format,WGPUTextureUsage usage) {
     return wgpuDeviceCreateTexture(g_device,&td);
 }
 
-void replay_fixture(const char *path,bool serial) {
+void replay_fixture(const char *path,bool serial,bool actor) {
     build_tables();
     need(init(Mode::primary) && g_pc_scene,"replay renderer init");
     constexpr unsigned logical_w=640,logical_h=448;
@@ -76,8 +98,12 @@ void replay_fixture(const char *path,bool serial) {
             // are pairwise disjoint. All coordinates derive from each pose.
             for (auto *t:{&l,&r}) {
                 NativeMotionReplay::Draw draw{};
-                const unsigned x=ox+(field ? j%2 : 6*(j-12))+(t==&r ? 3u : 0u);
-                const unsigned y=oy+(field ? 0 : 11)+(t==&r ? 1u : 0u);
+                const bool owned_actor=series==31 && j==17;
+                const bool translate=t==&r && (!actor || owned_actor);
+                const unsigned x=ox+(field ? j%2 : 6*(j-12))+(translate ? 3u : 0u);
+                // The first fallback draw sometimes overlaps its preceding
+                // field. Grouping snapshots across this boundary is illegal.
+                const unsigned y=oy+(field ? 0 : series==1 && j==12 ? 2 : 11)+(translate ? 1u : 0u);
                 auto &s=draw.setup;
                 s[0]=qmap ? 0xaa5e : 0xea5e; s[3]=1; s[6]=0x3a; s[7]=0x05044215;
                 s[8]=64; s[9]=128; s[14]=qmap ? 0x13 : 0x1b; s[15]=0x0303;
@@ -89,7 +115,7 @@ void replay_fixture(const char *path,bool serial) {
                 draw.destination=true; draw.texture=texture;
                 if (qmap) {
                     const auto span=field ? 6 : 3;
-                    draw.cell_quad=live::MotionCellQuad{{int(x),int(y)},{span,span}};
+                    draw.cell_quad=live::MotionCellQuad{{float(x),float(y)},{float(span),float(span)}};
                     s[41]=68u|(mirror ? native_sprite_sampling::kSceneIndexedMirrorU : 0u);
                     s[42]=s[43]=7u<<16;
                     s[44]=std::bit_cast<unsigned>(mirror ? int(x)+span-1 : -int(x));
@@ -110,7 +136,8 @@ void replay_fixture(const char *path,bool serial) {
                                    {x0,float(y+8),0,128,78,120,a,8,104,1,255,0}};
                 }
                 draw.run.vertices=draw.vertices.size();
-                draw.mark.part=1u+series*18+j; draw.mark.lifetime=1;
+                draw.mark.part=owned_actor ? 0x4143545200000001ull : 1u+series*18+j;
+                draw.mark.lifetime=1;
                 t->moving.emplace(NativeMotionReplay::PartKey{draw.mark.part,0},t->actions.size());
                 t->actions.emplace_back(std::move(draw));
             }
@@ -147,23 +174,79 @@ void replay_fixture(const char *path,bool serial) {
     wgpuRenderPassEncoderEnd(seed_pass);wgpuRenderPassEncoderRelease(seed_pass);
     for (const auto v:{c[0].view,c[1].view,z.view}) wgpuTextureViewRelease(v);
 
+    if (actor) {
+        // Independently produce the already-rendered left prefix through the
+        // same native raster path, before the ACTR draw is allowed to touch it.
+        auto prefix=l;
+        prefix.actions.pop_back();
+        prefix.moving.clear();
+        need(prefix.record_to(prefix,{1,2},enc,*target),"render exact pre-actor prefix");
+        replay_z=live::LV.replay_scratch.planes->depth_owner->integer;
+        wgpuTextureAddRef(replay_z);
+        scene_motion_capture(true);
+        live::Gen g;
+        g.color=rgba; wgpuTextureAddRef(rgba);
+        g.depth=depth; g.depth_owner=live::LV.replay_scratch.planes->depth_owner;
+        g.motion=live::Gen::MotionHistory{};
+        auto &history=*g.motion;
+        history.layout=live::LV.motion_layout=1;
+        history.epoch=live::LV.motion_epoch;
+        for (const auto &[key,index]:l.moving) if (index<prefix.actions.size()) prefix.moving.emplace(key,index);
+        const auto preceding=std::make_shared<const NativeMotionReplay>(prefix);
+        live::LV.motion_picture=preceding->picture;
+        live::LV.previous_native_motion=preceding;
+        history.native=std::make_unique<NativeMotionReplay>(std::move(prefix));
+        auto &tail=std::get<NativeMotionReplay::Draw>(l.actions.back());
+        live::LV.runs={tail.run};
+        live::LV.motion_runs.emplace(tail.run.first_vertex,live::MotionRunMark{tail.mark,tail.cell_quad});
+        live::LOp actor_op{};
+        actor_op.g=&g; actor_op.motion_marked=true; actor_op.run_count=1; actor_op.motion_epoch=history.epoch;
+        live::motion_actor_checkpoint(enc,actor_op,true);
+        l.actor_seed=std::move(history.native->actor_seed);
+        l.actor_frontier=history.native->actor_frontier;
+        need(l.actor_seed && l.actor_frontier==l.actions.size()-1,"live checkpoint at original ACTR boundary");
+        const auto checkpoint=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&checkpoint);
+        wgpuCommandBufferRelease(checkpoint); wgpuCommandEncoderRelease(enc);
+        enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        need(l.replay_frontier(r)==l.actor_frontier,"stationary prefix can be skipped");
+        auto camera=r;
+        for (auto &v:std::get<NativeMotionReplay::Draw>(camera.actions[1]).vertices) v.x+=0.25f;
+        need(!l.replay_frontier(camera),"changed camera before checkpoint cannot be skipped");
+        tail.self_source=true;
+        need(!l.replay_frontier(r),"tail requiring earlier copy cannot be skipped");
+        tail.self_source=false;
+        scene_motion_capture(false);
+    }
+
     render_passes=draw_calls=direct_passes=replay_bindings=color_copies=depth_copies=0;
-    planes[0]=rgba;
+    planes[0]=rgba; planes[1]=replay_z;
     measure_replay=true;
     const auto before=std::chrono::steady_clock::now();
     need(l.record_to(r,{1,2},enc,*target),"production midpoint record");
     const auto encoded=std::chrono::steady_clock::now();
     measure_replay=false;
+    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+    const auto finished=std::chrono::steady_clock::now();
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands);
+    wgpuCommandEncoderRelease(enc);
     need(replay_z,"exact replay attachment retained by observer");
     std::cout<<"2560 midpoint: RGBA copies="<<color_copies<<" exact Z copies="<<depth_copies
         <<" render passes="<<render_passes<<" draws="<<draw_calls<<" direct="<<direct_passes
-        <<" bindings="<<replay_bindings<<" record_ms="
-        <<std::chrono::duration<double,std::milli>(encoded-before).count()<<'\n';
-    need(serial ? direct_passes==0 && draw_calls==1152 && render_passes==576 && replay_bindings==2 &&
+        <<" gathers="<<gather_clears<<" bindings="<<replay_bindings<<" owned_uploads="<<staged_copies
+        <<" implicit_uploads="<<implicit_uploads<<" record_ms="
+        <<std::chrono::duration<double,std::milli>(encoded-before).count()<<" finish_ms="
+        <<std::chrono::duration<double,std::milli>(finished-encoded).count()<<'\n';
+    need(serial ? direct_passes==0 && gather_clears==0 && draw_calls==1152 && render_passes==576 && replay_bindings==576 &&
                   color_copies==577 && depth_copies==576 :
-                  direct_passes==32 && draw_calls<900 && render_passes<=100 && replay_bindings<=37 &&
+                  actor ? direct_passes==0 && gather_clears==0 && draw_calls==2 && render_passes==1 && replay_bindings==1 &&
+                  color_copies==1 && depth_copies==1 :
+                  direct_passes==0 && gather_clears==1 && draw_calls<900 && render_passes<=7 && replay_bindings<=37 &&
                   color_copies<=225 && depth_copies+1==color_copies,
-        "expected measured direct, disjoint and binding savings");
+        "expected one field gather, ordered resolution and disjoint-copy savings");
+    need(!implicit_uploads && staged_copies==unsigned(serial || actor ? 3 : 4),"all optional uploads stay in the optional encoder");
+    enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     constexpr std::size_t bytes=std::size_t(pw)*ph*4;
     const auto read=gpu::make_buffer(bytes*3,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
     const WGPUExtent3D size{pw,ph,1};
@@ -175,8 +258,8 @@ void replay_fixture(const char *path,bool serial) {
         to.buffer=read; to.layout={bytes*idx++,pw*4,ph};
         wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&size);
     }
-    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);
+    const auto readback=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&readback);
     std::vector<unsigned> frame(bytes*3/4);
     need(read_replay_buffer(read,bytes*3,frame.data()),"all native replay planes");
     need(frame[0]==0x9f604020u && frame[pw*ph]==64 && frame[2*pw*ph]==std::bit_cast<unsigned>(authored_z),
@@ -185,14 +268,53 @@ void replay_fixture(const char *path,bool serial) {
     out.write(reinterpret_cast<const char *>(frame.data()),bytes*3);out.close();
     need(bool(out),"write raw midpoint planes");
 
-    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);wgpuBufferRelease(read);
+    wgpuCommandBufferRelease(readback);wgpuCommandEncoderRelease(enc);wgpuBufferRelease(read);
     for (const auto t:{rgba,depth,replay_z}) wgpuTextureRelease(t);
+}
+
+void abandoned_replays() {
+    constexpr unsigned w=64,h=8;
+    auto output=live::make_gen(w,h,w,h);
+    need(bool(output),"small test target");
+    // No seed copy in the cancellation workload: it clears its own planes.
+    const auto target=HeldSceneTarget::retain({3,w,h},3,output->color,output->depth,0xffffff,1.f);
+    need(bool(target),"small target retained");
+    NativeMotionReplay tape;
+    tape.device=g_device;tape.width=w;tape.height=h;tape.logical_w=w;tape.logical_h=h;tape.scale=1;tape.projection=1.f;
+    NativeMotionReplay::Draw draw{};
+    draw.setup[0]=2048;draw.setup[3]=1;draw.setup[6]=0x3a;draw.setup[7]=1u<<8;
+    draw.run.look=classify(draw.setup.data(),true);
+    need(draw.run.look.ok,"small test draw state");
+    draw.run.scissor[2]=w;draw.run.scissor[3]=h;
+    draw.run.shapes=1;draw.run.vertices=3;
+    draw.vertices={{4,2,0,64,128,255,128,0,0,1,255,0},{15,2,0,64,128,255,128,0,0,1,255,0},
+                   {4,6,0,64,128,255,128,0,0,1,255,0}};
+    tape.actions.emplace_back(std::move(draw));
+    stress_replay=true;
+    for (unsigned attempt=0;attempt<1024;++attempt) {
+        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        need(tape.record_to(tape,{1,2},enc,*target),"bounded repeated real native recordings");
+        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        if (attempt%257==0) {
+            wgpuQueueSubmit(g_queue,1,&commands);
+            scene_reset(true); // resealing invalidates recipes, not same-extent scratch.
+        }
+        wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(enc);
+    }
+    stress_replay=false;
+    need(scratch_textures==4,"only four textures over 1024 accepted and canceled attempts at one extent");
+    need(!live::LV.replay_scratch.planes->depth,"scratch has no private float-depth allocation");
+    need(!live::native_replay_scratch(8192,8192) && !live::LV.replay_scratch.planes,
+        "extents above bound fail without retaining old scratch");
+    wgpuDevicePoll(g_device,true,nullptr);
+    std::cout<<"1024 replay attempts, 4 private scratch textures, no duplicate float depth\n";
 }
 }
 }
 
 extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device,const WGPUTextureDescriptor *desc) {
     const auto tex=source_field_create_texture(device,desc);
+    scratch_textures+=stress_replay;
     if (measure_replay && desc->format==WGPUTextureFormat_R32Uint &&
         (desc->usage&WGPUTextureUsage_RenderAttachment)) {
         if (replay_z) std::terminate();
@@ -203,7 +325,9 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device,const WG
 }
 
 int main(int argc,char **argv) try {
-    if (argc!=3) throw std::runtime_error("usage: native-motion-field PLANES serial|direct");
-    ps2::gs::gpu::hw::replay_fixture(argv[1],std::string_view(argv[2])=="serial");
+    if (argc!=3) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut");
+    const std::string_view route=argv[2];
+    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"));
+    if (route=="waves") ps2::gs::gpu::hw::abandoned_replays();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
