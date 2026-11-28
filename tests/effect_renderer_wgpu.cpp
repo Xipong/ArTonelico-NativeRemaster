@@ -14,7 +14,7 @@ namespace author = at1::effect_author;
 namespace gpu = at1::wgpu_scene;
 namespace {
 using Clock = std::chrono::steady_clock;
-unsigned pipelines{}, textures{}, uploads{}, render_passes{}, bind_groups{}, device_limits{}, buffer_sizes{};
+unsigned pipelines{}, textures{}, texture_views{}, uploads{}, render_passes{}, bind_groups{}, device_limits{}, buffer_sizes{};
 double pipeline_ms{};
 struct VertexRange {
     WGPUBuffer buffer;
@@ -53,6 +53,11 @@ WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice, const WGPUTextureDescript
 WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d, const WGPUTextureDescriptor *desc) {
     ++textures;
     return __real_wgpuDeviceCreateTexture(d,desc);
+}
+WGPUTextureView __real_wgpuTextureCreateView(WGPUTexture,const WGPUTextureViewDescriptor *);
+WGPUTextureView __wrap_wgpuTextureCreateView(WGPUTexture t,const WGPUTextureViewDescriptor *desc) {
+    ++texture_views;
+    return __real_wgpuTextureCreateView(t,desc);
 }
 WGPUBuffer __real_wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *);
 WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice d, const WGPUBufferDescriptor *desc) {
@@ -540,11 +545,12 @@ void exercise_sampler_images(WGPUDevice device,WGPUQueue queue) {
     std::array<author::Image,2> images{{{7,author::Image::Rgba{pixels},1,false},
                                       {8,author::Image::Rgba{pixels},1,true}}};
     std::array<std::shared_ptr<gpu::ImageMaterial>,2> sampled;
-    const auto before_textures=textures,before_uploads=uploads,before_bindings=bind_groups;
+    const auto before_textures=textures,before_views=texture_views,before_uploads=uploads,before_bindings=bind_groups;
     assert(resources.acquire(images,{},sampled));
-    std::cout<<"sampler variants: textures="<<textures-before_textures<<" uploads="<<uploads-before_uploads
-             <<" bindings="<<bind_groups-before_bindings<<std::endl;
-    assert(textures==before_textures+1 && uploads==before_uploads+1 && bind_groups==before_bindings+2);
+    std::cout<<"sampler variants: textures="<<textures-before_textures<<" views="<<texture_views-before_views
+             <<" uploads="<<uploads-before_uploads<<" bindings="<<bind_groups-before_bindings<<std::endl;
+    assert(textures==before_textures+1 && texture_views==before_views+1 &&
+           uploads==before_uploads+1 && bind_groups==before_bindings+2);
     assert(sampled[0]!=sampled[1] && sampled[0]->group()!=sampled[1]->group());
     // Generation and straight/premultiplied semantics still invalidate the
     // texels. Sharing a sampler binding must never reuse either stale version.
@@ -585,6 +591,7 @@ void exercise_sampler_images(WGPUDevice device,WGPUQueue queue) {
             read_pixels(device,queue,color,encoder,expected,expected);
             wgpuCommandEncoderRelease(encoder);
         }
+        sampled[linear].reset();
     }
     wgpuBufferRelease(vertices);
 }

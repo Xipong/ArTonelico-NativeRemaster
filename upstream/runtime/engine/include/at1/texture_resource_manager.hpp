@@ -48,7 +48,7 @@ private:
     bool upload_reusing(const MaterialPipeline &, WGPUDevice, WGPUQueue,
                         std::uint32_t, std::uint32_t, std::span<const std::byte>,
                         bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch);
-    WGPUTexture texture_{};
+    WGPUTextureView view_{};
     WGPUBindGroup group_{};
     Encoding encoding_=Encoding::premultiply;
 };

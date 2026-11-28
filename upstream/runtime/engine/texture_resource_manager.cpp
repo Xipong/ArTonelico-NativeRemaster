@@ -25,21 +25,18 @@ std::optional<TextureExtent> texture_extent(const Image &image) noexcept {
 
 ImageMaterial::~ImageMaterial() {
     if (group_) wgpuBindGroupRelease(group_);
-    if (texture_) wgpuTextureRelease(texture_);
+    if (view_) wgpuTextureViewRelease(view_);
 }
 
 bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,WGPUDevice device,
                                  const ImageMaterial &source,bool linear) {
-    if (texture_ || !device || !source.texture_) return false;
-    const auto view=wgpuTextureCreateView(source.texture_,nullptr);
-    if (!view) return false;
-    const auto group=materials.create_material(device,view,linear);
-    wgpuTextureViewRelease(view);
+    if (view_ || !device || !source.view_) return false;
+    const auto group=materials.create_material(device,source.view_,linear);
     if (!group) return false;
-    // Sampling changes only the material binding. Both bindings independently
-    // retain the immutable image, including after either cache entry retires.
-    wgpuTextureAddRef(source.texture_);
-    texture_=source.texture_;
+    // The immutable view keeps its texture alive. Both sampler variants
+    // independently retain the same view after either cache entry retires.
+    wgpuTextureViewAddRef(source.view_);
+    view_=source.view_;
     group_=group;
     encoding_=source.encoding_;
     return true;
@@ -48,7 +45,7 @@ bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,WGPUDevice d
 bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device, WGPUQueue queue,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
-    if (texture_ || !device || !queue) return false;
+    if (view_ || !device || !queue) return false;
     auto limits=WGPU_LIMITS_INIT;
     if (wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success) return false;
     std::vector<std::byte> scratch;
@@ -59,7 +56,7 @@ bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device,
 bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice device,WGPUQueue queue,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
         bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
-    if (texture_ || !device || !queue || !width || !height ||
+    if (view_ || !device || !queue || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
     if (width>max_extent || height>max_extent || width>UINT32_MAX/4 ||
@@ -85,8 +82,11 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice 
     if (!texture) return false;
     const auto view=wgpuTextureCreateView(texture,nullptr);
     const auto group=materials.create_material(device,view,linear);
-    if (view) wgpuTextureViewRelease(view);
-    if (!group) { wgpuTextureRelease(texture); return false; }
+    if (!group) {
+        if (view) wgpuTextureViewRelease(view);
+        wgpuTextureRelease(texture);
+        return false;
+    }
 
     auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture=texture;
@@ -94,7 +94,8 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice 
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
     wgpuQueueWriteTexture(queue,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
-    texture_=texture;
+    wgpuTextureRelease(texture); // view_ retains the uploaded texture
+    view_=view;
     group_=group;
     encoding_=encoding;
     return true;
