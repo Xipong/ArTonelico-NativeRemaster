@@ -1787,7 +1787,9 @@ def verify_host_support(archive, manifest, names, required):
     canonical = manifest['provenance'].get('canonical_native_sources', {})
     bound = verified_source_files(manifest['provenance']['runtime_source'])
     for name, consumers in builder.HOST_SUPPORT_HEADERS.items():
-        public, staged = 'native/' + name, 'runtime/include/' + name
+        public, staged = 'native/' + name, runtime_native_path(name)
+        if public == staged:
+            continue  # verified by the mandatory canonical source profile above
         member = 'upstream/runtime/' + staged
         source_ref = manifest['kind'] == 'source' and any(
             path in names and builder.includes_native_header(archive.read(path), name)

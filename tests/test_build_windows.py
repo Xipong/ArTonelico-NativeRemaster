@@ -203,9 +203,13 @@ def stage_ru_sources(runtime):
     # without staging unrelated optional modules from the full runtime.
     while support := module.host_support_sources(runtime).items() - sources.items():
         for public, staged in support:
-            target = runtime / staged
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / public, target)
+            if public == staged:
+                with cmake.open('a') as stream:
+                    stream.write(module._NATIVE_SOURCES.direct_cmake_source(public) + '\n')
+            else:
+                target = runtime / staged
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / public, target)
             sources[public] = staged
     return {public: module.digest(ROOT / public) for public in sources}
 

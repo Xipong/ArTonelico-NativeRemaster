@@ -75,7 +75,7 @@ NAME_NATIVE_SOURCES = {
 TEXTURE_LABEL_NATIVE_SOURCES = {
     public: public if public.endswith(('.cpp', 'at1_battle_names.hpp', 'at1_battle_commands.hpp',
                                       'at1_rodin_pc_font.hpp', 'at1_texture_labels.hpp',
-                                      'at1_native_packets.hpp', 'at1_caption_transport.hpp')) else staged
+                                      'at1_native_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp')) else staged
     for public, staged in native_mirrors(
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',
@@ -216,7 +216,8 @@ def native_profile_sources() -> dict:
         'native/at1_fmv_subtitles.hpp': 'native/at1_fmv_subtitles.hpp',
         'native/at1_geometry.hpp': 'native/at1_geometry.hpp',
         'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',
-        **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
+        **{'native/' + name: ('native/' if name in ('at1_input_events.hpp', 'at1_input_lifecycle.hpp', 'at1_utf8.hpp')
+                            else 'runtime/include/') + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
             'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp', 'at1_encounter_hud_assets.hpp',

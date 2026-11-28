@@ -16,14 +16,14 @@ class NativeUtf8(unittest.TestCase):
                 subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20', '-O1',
                     '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                    '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests'/f'{name}.cpp'),
+                    '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests'/f'{name}.cpp'),
                     '-o',str(binary)],check=True,timeout=90)
                 env=dict(os.environ);env['ASAN_OPTIONS']=env.get('ASAN_OPTIONS','')+':detect_leaks=0'
                 subprocess.run([str(binary)],check=True,timeout=15,env=env)
 
-    def test_runtime_mirrors(self):
-        self.assertEqual((ROOT/'native/at1_utf8.hpp').read_bytes(),
-                         (ROOT/'upstream/runtime/runtime/include/at1_utf8.hpp').read_bytes())
+    def test_canonical_source(self):
+        self.assertTrue((ROOT/'native/at1_utf8.hpp').is_file())
+        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_utf8.hpp').exists())
         self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_texture_labels.cpp').exists())
 
 if __name__=='__main__':

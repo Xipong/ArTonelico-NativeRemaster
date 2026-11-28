@@ -240,10 +240,13 @@ def host_support_sources(runtime: Path, bound: dict | None = None, canonical: di
             return project / consumer
         return runtime / consumer
 
+    profile = native_profile_sources()
     for name, consumers in HOST_SUPPORT_HEADERS.items():
-        public, staged = 'native/' + name, 'runtime/include/' + name
-        path = runtime / staged
-        if (path.exists() or path.is_symlink() or staged in (bound or {}) or public in (canonical or {})
+        public, former = 'native/' + name, 'runtime/include/' + name
+        staged = profile[public]
+        path = runtime / former
+        if (path.exists() or path.is_symlink() or former in (bound or {}) or public in (canonical or {})
+                or (public == staged and _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source)
                 or any(source is not None and source.is_file() and
                        includes_native_header(source.read_bytes(), name)
                        for source in map(consumer_path, consumers))):

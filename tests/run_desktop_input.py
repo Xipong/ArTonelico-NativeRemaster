@@ -54,7 +54,6 @@ def main() -> int:
             sources.append(runtime / 'host' / header)
     if '#include "input_dispatcher.hpp"' in (runtime / 'host/window.cpp').read_text():
         sources += [runtime / 'host/input_dispatcher.hpp',
-                    runtime / 'runtime/include/at1_input_events.hpp',
                     Path(__file__).resolve().parents[1] / 'native/at1_input_events.hpp']
     if '#include "at1_window_ui.hpp"' in (runtime / 'host/desktop_input.hpp').read_text():
         for header in ('at1_window_ui.hpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp'):
