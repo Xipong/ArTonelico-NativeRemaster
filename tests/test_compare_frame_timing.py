@@ -16,6 +16,48 @@ spec.loader.exec_module(timing)
 
 
 class CompareFrameTiming(unittest.TestCase):
+    def test_motion_comparison_joins_real_present_records_not_submissions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            before, after, output = (directory / n for n in ('before.zip', 'after.zip', 'out.json'))
+            frames = ' '.join(timing.COLUMNS) + '\n' + ''.join(
+                f'{i} 16 3 1 1 100 0 20\n' for i in range(10, 13))
+            source = ('[native-source-ack-route] begin\n' + ''.join(
+                f'[native-source-ack] frame={i} nanoseconds={ns}\n'
+                for i, ns in [(10, 1_000_000), (11, 17_000_000), (12, 33_000_000)]) +
+                '[native-source-ack-route] end records=3\n')
+
+            def write(path, records, total):
+                with ZipFile(path, 'w') as z:
+                    z.writestr('frame-timing.txt', frames)
+                    z.writestr('native.log', source + records +
+                        f'[motion-output] source=3 admitted=3 refused=0 interior={total} acquire_fallback=0\n' +
+                        '[motion-output] certified=3 paired=2 draw_submitted=7 blit_submitted=5\n')
+
+            def compare():
+                result = subprocess.run([sys.executable, str(TOOL), '--before', str(before),
+                    '--after', str(after), '--output', str(output), '--range', '10:12',
+                    '--source-acks', '--motion-presents'], text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(output.read_text())['ranges']['10:12']['motion_presents']
+
+            first = '[motion-output] hz=240 before=10 after=11 slot=1 deadline_ns=5000000 shown_ns=5000000\n'
+            second = '[motion-output] hz=240 before=11 after=12 slot=1 deadline_ns=21000000 shown_ns=21000000\n'
+            write(before, '', 0)
+            write(after, second + first, 2)  # log delivery order is not clock order
+            b, c = (compare()[name] for name in ('before', 'after'))
+            self.assertEqual((b['source_hz'], b['distinct_hz'], c['distinct_hz']), (62.5, 62.5, 125.0))
+            self.assertEqual((c['motion_presents'], c['p95_ms'], c['one_percent_low_hz']), (2, 12., 1000./12.))
+            self.assertEqual(c['status'], 'complete')
+
+            write(after, first, 2)  # first-eight logging or an incomplete capture
+            c = compare()['after']
+            self.assertEqual((c['status'], c['motion_presents'], c['distinct_hz']), ('incomplete', 1, None))
+            write(after, first + first, 2)  # duplicate optical pose is not a new timestamp
+            self.assertEqual(compare()['after']['status'], 'invalid')
+            write(after, first.replace('shown_ns=5000000', 'shown_ns=18000000'), 1)
+            self.assertEqual(compare()['after']['status'], 'invalid')
+
     def test_novel_presents_count_drop_gap_and_exclude_repeats(self):
         with tempfile.TemporaryDirectory(prefix='frame-source-acks-') as folder:
             source = Path(folder) / 'probe.zip'
