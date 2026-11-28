@@ -540,6 +540,9 @@ def test_aot_canonical_headers_use_real_include_order_and_bind_history(game_cach
     (native / 'at1_scene_lists.hpp').write_text('#include "scene_detail.hpp"\n')
     (native / 'scene_detail.hpp').write_text('// canonical sibling\n')
     (runtime / 'runtime/include/scene_detail.hpp').write_text('// different search root\n')
+    with pytest.raises(ValueError, match='missing quoted header at1_scene_lists.hpp'):
+        module.game_inputs(generated, runtime, native_root=native)
+    (runtime/'CMakeLists.txt').write_text('target_include_directories(ps2runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${AT1_NATIVE_SOURCE_DIR}")\n')
     current = module.game_inputs(generated, runtime, native_root=native)
     headers = current['runtime_headers']
     assert {'native/at1_scene_lists.hpp', 'native/scene_detail.hpp'} <= headers.keys()

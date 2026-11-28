@@ -891,9 +891,9 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
             if revision is not None and name not in original_native_headers:
                 contents[name] = None
             else:
-                data = path.read_bytes() if path.is_file() else None
-                if data is not None and (path.is_symlink() or not path.resolve().is_relative_to(native_root.resolve())):
+                if path.is_symlink() or not path.resolve().is_relative_to(native_root.resolve()):
                     raise ValueError('native header escapes its directory: ' + name)
+                data = path.read_bytes() if path.is_file() else None
                 if revision is not None and (data is None or
                         {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != original_native_headers[name]):
                     raise ValueError('original native header unavailable/content drift: ' + name)
@@ -916,6 +916,12 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
                 contents[name] = result.stdout if result.returncode == 0 else None
         return contents[name]
 
+    # A legacy runtime with no native include directory cannot resolve a
+    # missing header from today's checkout. Authenticate the historical CMake
+    # graph too when its receipt actually binds canonical project headers.
+    cmake = (read_runtime('CMakeLists.txt') or b'') if (
+        revision is None or any(name.startswith('native/') for name in original_native_headers)) else b''
+    native_include = bool(re.search(rb'target_include_directories\s*\(\s*ps2runtime\s+[^)]*"\$\{AT1_NATIVE_SOURCE_DIR\}"', cmake))
     pending = [('generated', name) for name in files]
     visited, headers = set(), {}
     while pending:
@@ -947,7 +953,7 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
                 if location == 'generated':
                     exists = candidate in files
                 elif location == 'native':
-                    exists = candidate.startswith('native/') and read_native(candidate) is not None
+                    exists = native_include and candidate.startswith('native/') and read_native(candidate) is not None
                 else:
                     exists = candidate.startswith(('runtime/include/', 'engine/include/')) and read_runtime(candidate) is not None
                 if exists:
