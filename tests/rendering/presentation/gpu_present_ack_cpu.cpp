@@ -61,6 +61,7 @@ bool missing_texture = false, missing_view = false;
 std::function<void()> after_acquire;
 bool lose_on_submit = false, lose_on_present = false;
 bool lose_on_acquire = false, lose_on_view = false;
+bool lose_on_oldest_fence = false;
 std::uint64_t expected_window_frame=0;bool expected_window_receipt=false,window_ack_valid=true;
 at1::window_ui::Layer expected_window_layer=at1::window_ui::Layer::modal;
 struct Draw {
@@ -108,7 +109,8 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool source_vie
     if(frame==fake::expected_window_frame)
         fake::window_ack_valid=at1::window_ui::presented(frame,at1::window_ui::display().revision,77,fake::expected_window_layer)==fake::expected_window_receipt;
     fake::acks.push_back({frame, success,source_viewport_matches});
-    if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view || fake::present_status==WGPUStatus_Error)
+    if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view ||
+        fake::lose_on_oldest_fence || fake::present_status==WGPUStatus_Error)
         std::fprintf(stderr, "terminal source ACK %llu %d\n", static_cast<unsigned long long>(frame), int(success));
 }
 }
@@ -238,6 +240,11 @@ WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo
 }
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool sync, const WGPUSubmissionIndex *index) {
     if (sync && index) fake::waited.push_back(*index);
+    if (sync && index && fake::lose_on_oldest_fence) {
+        fake::check(!fake::acquisitions,"surface acquired before oldest-fence wait");
+        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+        return false;
+    }
     if (fake::trace_present_completion) {
         fake::check(!sync && !index,"optional completion poll blocked on a queue fence");
         fake::present_completion_steps.push_back("poll");
@@ -349,7 +356,9 @@ int main(int argc, char **argv) {
                 check(argc==3,"runtime motion scenario missing");
                 verify_runtime_motion(src,argv[2]); return 0;
             }
-            if (std::string_view(argv[1]) == "slow-motion") { verify_slow_schedule(src); return 0; }
+            if (std::string_view(argv[1]) == "slow-motion") {
+                verify_slow_schedule(src,argc>2 ? argv[2] : ""); return 0;
+            }
             if (std::string_view(argv[1]) == "optional-finish") { verify_optional_finish(src); return 0; }
             if (std::string_view(argv[1]) == "motion-no-candidate") {
                 constexpr std::uint64_t frame=41;
@@ -396,6 +405,11 @@ int main(int argc, char **argv) {
             const std::string_view where=argv[1];
             fake::lose_on_acquire = where=="lose-on-retained-acquire" || where=="lose-on-acquire";
             fake::lose_on_view = where=="lose-on-retained-view" || where=="lose-on-view";
+            if (where=="lose-on-oldest-fence") {
+                fake::queue_empty=false;
+                for (unsigned i=0;i<LiveSubmissions::limit;++i) { submit(); post::drain(); }
+                fake::lose_on_oldest_fence=true;
+            }
             if(where=="surface-error" || where=="retained-surface-error") fake::present_status=WGPUStatus_Error;
             const bool retained=where=="lose-on-retained-acquire" || where=="lose-on-retained-view" || where=="retained-surface-error";
             if (retained) set_scheduled_presentation(true);

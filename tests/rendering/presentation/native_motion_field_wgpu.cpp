@@ -275,7 +275,16 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         l.actions.emplace_back(NativeMotionReplay::Authored{authored,true});
         r.actions.emplace_back(NativeMotionReplay::Authored{authored,true});
     }
-    need(l.prepare_source(enc) && r.prepare_source(enc) && l.prepare_pair(r,enc),"seal immutable source pair");
+    if (mixed_case) {
+        auto stationary=l;
+        stationary.identity=std::make_shared<const unsigned>(0);
+        measure_replay=true;
+        const auto before=staged_copies;
+        need(!l.prepare_pair(stationary,enc) && !l.moves_to(stationary),"stationary seals have no optional pair");
+        need(!l.geometry && !l.prepared_pair && staged_copies==before,"stationary seals stage no geometry");
+        measure_replay=false;
+    }
+    need(l.prepare_pair(r,enc) && !r.geometry,"stage immutable left geometry only on a moving pair");
     const auto endpoint_bytes=wgpuBufferGetSize(l.prepared_pair->endpoints.get());
     std::size_t suffix_draws=0,suffix_vertices=0;
     for (const auto &action:std::span(l.actions).subspan(l.prepared_pair->frontier))

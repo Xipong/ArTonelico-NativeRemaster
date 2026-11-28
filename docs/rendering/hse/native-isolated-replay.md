@@ -1,6 +1,6 @@
-# Изолированный повтор GS: команды и пиксельный контроль
+# HSE: сравнение исходных данных и нативного рендера
 
-Повтор нужен, чтобы отличить ошибку исходной позы от ошибки GS. Он не ускоряет симуляцию, не изменяет сохранения и сам по себе не разрешает дополнительный present. Начало цепочки — [наблюдение HSE](hse-hook-architecture.md); отдельный QA-путь для world sprite описан в [захвате сцены](../scene/native-scene-capture.md).
+Проверяйте исходную позу, передачу команд и результат рендера отдельно. Начало цепочки — [наблюдение HSE](hse-hook-architecture.md); отдельный QA-путь для world sprite описан в [захвате сцены](../scene/native-scene-capture.md).
 
 ## Нативный тракт эффекта до GIF
 
@@ -24,28 +24,35 @@
   требуются до передачи motion candidate, не просто одинаковый address.
   [Ordered pose handoff](ordered-pose-handoff.md).
 
-## Standalone differential replay
+## Как проверить
 
-**Одинаковые команды.** [`isolated_replay.hpp`](../../../upstream/runtime/runtime/src/gs/gpu/isolated_replay.hpp) воспроизводит compute submissions на шести отдельных ресурсах: VRAM, swizzle tables, CLUT, scratch, upload cache, decoded texture cache. Перед каждым повтором восстановить начальный снимок, параметры/arena и версии upload cache *для конкретной submission* в исходном порядке. Не исполнять GIF в живом GS и не использовать save/load как изоляцию. [`bounded_readback.hpp`](../../../upstream/runtime/runtime/src/gs/gpu/bounded_readback.hpp) делит чтение на выровненные по 4 байтам куски по размеру staging; пустой/невыровненный диапазон или нехватка байтов — отказ, не успешное сравнение.
+Команды запускаются из корня репозитория в изолированном каталоге [по инструкции тестирования](../../testing/portable-validation.md). Для CPU-эталонов нужны C++20 и pytest, но не игровой архив:
 
-`python tests/run_isolated_replay_linux.py --work-dir <private-output> --backend opengl` проверяет повторный запуск, все bindings, разные cache versions и отравленные исходные данные. Проверяйте все шесть private результатов и неизменность live ресурсов. Standalone replay не регистрируется в runtime/launcher и не выдаёт motion ACK.
+```sh
+python -m pytest -q tests/rendering/geometry/test_sprite_translation.py \
+  tests/rendering/geometry/test_owned_gpu_sprite_translation.py \
+  tests/rendering/effects/test_owned_hse_stream.py \
+  tests/rendering/effects/test_owned_hse_ordered_replay.py
+```
 
-**Два источника поз — не взаимозаменяемы.**
+Эталоны проверяют привязку world sprite к завершённой source submission, отказ при выходе за допустимые границы и неизменность входа при отказе, а для B01 — сохранение соседних GIF-пакетов, порядка и полей вне координат. Эти проверки не строят GPU-кадр и не заменяют исходное вычисление позы.
 
-- World sprite: `sprite_motion_candidate.hpp` связывает соседние source frame/transaction и однозначный completed receipt по actor/component/offset, registry epoch/revision и provenance serial. Одинаковые XY origin, локальная геометрия, transform, material, матрицы `+80/+144`, basis `+336..383` и projected Z/W обязательны; изменяется только экранный XY. `sprite_translation.hpp` отклоняет неподдержанный tile range атомарно. Запись в любой из 30 registry slots, даже тем же указателем, меняет revision, но не удостоверяет срок жизни произвольного allocation. Prefix и два последних draw не равны целой сцене. Проверки двух полных источников, трёх внутренних слотов, точных fences и отказов передачи через GPU/host и `MotionPresenter` описаны в [компонентных проверках показа](../presentation/presentation-timing.md#компонентные-проверки); это отдельный контракт от изолированного повтора.
-- B01 cel 0: `native/at1_owned_hse_stream.hpp` ограничивает исходный GIF 1 MiB; допускает только 13 проверенных спрайтов и одинаковые transfer/palette/state вне них. Ошибка/смена identity отзывает историю, оставляет прежний output; новая совместимая пара может начать историю заново. Для 13 уже принятых scale-1 записей `at1_owned_gpu_sprite_translation.hpp` сохраняет поля вне координат, работает на сетке 1/16 px, общий сдвиг X не более 4 px, границы 640×448 без клипа. Ресурсы, время, камера и owner должны быть подтверждены вызывающей стороной. Через `tiles::build_now` перестроить bins, offsets и dispatch; не переносить старую сетку и не накладывать спрайт поверх оставленного оригинала. `tests/rendering/effects/test_hse_gpu_midpoint.py` сверяет результат с независимо нарисованным X=321, `tests/rendering/effects/test_hse_gpu_occlusion.py` — непрозрачные передний/задний планы в известном порядке; это тестовая геометрия, не игровой фон.
+Нативные пиксели и порядок проверяются через закреплённый Linux `wgpu-native` и Vulkan; `AT1_LINUX_WGPU_ROOT` должен указывать на SDK с `include/webgpu` и `lib/libwgpu_native.so`:
 
-**Как воспроизвести исходный B01.** Взять `AT1_ELF`, `AT1_SYSTEM_MENU_GENERATED`, `AT1_ANIMATION_PAK`: `tests/rendering/effects/test_native_hse_state.py` извлекает `fpack/B01.fp` (SHA-256 `8c302ac759073311d8482500670dbe7de5d2b523aa7bd8d9677a310e1b13e8a2`), `B01_01INI.hse` и пять TIM. Fixture задаёт image bases с шагом 256 GS blocks, palette `2048 + 32*i`, FRAME/scissor/XYOFFSET/TEST, TEXA (TA0/TA1=128, AEM=1) и ALPHA. Исходные actor init/draw и CLUT/TEXFLUSH сохраняют порядок; draw не меняет cel/timer. `tests/rendering/effects/test_hse_sequence_replay.py::test_hse_cpu_compute_parity` дополнительно требует `AT1_WGPU_INCLUDE`, `AT1_WGPU_LIBRARY`; необязательный `AT1_TIM1_GPU_TEST_BACKEND=opengl` только для fixture. Сравнить каждый RGBA-байт CPU/compute при X=320/321/322; ошибка adapter/pipeline не заменяется CPU-pass.
+```sh
+python -m pytest -q \
+  tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
+  tests/rendering/effects/test_effect_renderer_wgpu.py::test_effect_renderer_warmup
+```
 
-`tests/rendering/effects/test_native_hse_sequence.py` + `tests/rendering/effects/test_hse_sequence_replay.py` проверяют все 9 cels, 76 исходных тиков и ещё 32 тика terminal clamp. Поворот использует исходные trig-функции, не rigid midpoint. Для локального просмотра: `python tools/hse_sequence_viewer.py <private-readbacks> <new-private.html>` (`sequence.json`, `gpu-0.rgba`…`gpu-8.rgba`); для сравнения трёх поз `python tools/hse_replay_preview.py <private-readbacks> <new-private.html>`. Продолжительность задаётся source ticks, не количеством RAF; preview-loop не свидетельствует об исходном idle loop. На экране RGB непрозрачен, сравнение учитывает alpha. HTML содержит игровые изображения: не публиковать.
+Для сравнения с источником на розничных данных нужны точные JP `AT1_ELF` и `AT1_SYSTEM_MENU_GENERATED`:
 
-Replay проверяет заданную source-команду и GIF/GS state, а не живой
-темп игры, физический вывод или полноту сцены. Для активного
-presentation owner см. [presentation-timing.md](../presentation/presentation-timing.md).
+```sh
+python -m pytest -q \
+  tests/rendering/effects/test_effect_recipe.py::test_mode17_continuation_retail \
+  tests/rendering/effects/test_effect_wave_family_wgpu.py::test_wave_family_retail_vulkan
+```
 
-`tests/rendering/effects/test_hse_pose_ingress.py` проверяет retail producer, а
-`tests/rendering/effects/test_battle_hse_raster.py` — исходные PACKED-вершины,
-привязку к нативной очереди и отказ неполного `HSE_WITNESS_ZIP`.
-В `tests/rendering/presentation/test_engine_scene_motion.py` нативные WGPU-проверки сравнивают
-позы, порядок, восстановление фона и отказы с независимыми исходными
-отрисовками; они не являются пиксельной эквивалентностью удалённого packed GS.
+Для отдельной проверки исходного B01 добавьте `AT1_ANIMATION_PAK` и запустите `python -m pytest -q tests/rendering/effects/test_native_hse_state.py tests/rendering/effects/test_native_hse_sequence.py`. Они проверяют исходный HSE/GIF, последовательность из девяти cels и terminal clamp; поворот задают оригинальные trig-функции. Другая проверка, `python -m pytest -q tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_retail_hse_wgpu`, требует Vulkan SDK, установленные компоненты в `AT1_EFFECT_DATA` и точные приватные записи в `AT1_RETAINED_RUNS`. Она сравнивает offscreen-кадры с независимой отрисовкой авторской позы, в том числе перекрытие и восстановление фона; камера и материалы заданы стендом, а не сняты из живой сцены.
+
+**Границы.** Сравнения не доказывают темп игры, motion ACK, scanout или полноту живой сцены; см. [контракт показа](../presentation/presentation-timing.md). Шестибуферный повтор и побайтовая CPU/compute-проверка packed GS относились к удалённому raster backend. Не используйте исторический `test_hse_sequence_replay.py` как маршрут приёмки: он всё ещё требует удалённые `gs.wgsl` и tile backend. Native WGPU не заявляет побайтовый паритет с этим backend. Приватные readbacks и HTML из них не публикуются.

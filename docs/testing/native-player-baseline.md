@@ -132,13 +132,17 @@ not evidence of object continuity. Ordinary memory cards remain unchanged.
 
 ### Motion witness
 
-Use the production motion fixture and separate exact-source capture.
-A VBlank is not a guarantee of scene identity on a different route.
-`tests/rendering/presentation/test_engine_scene_motion.py` and
-`tests/run_qmap_apron_wgpu.py --complete-motion-only` check actual pixel
-output under independently verified pose pairing. A refused pair must not
-be counted as a unique motion present. Keep readback out of timing.
-See [motion ownership](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
+Use the [presented motion witness](../rendering/scene/native-scene-capture.md#opt-in-window-repeat)
+with the same isolated save, input tape and raster as the timing run, but
+in a separate readback run. A VBlank on another route, a private crop and
+an encoded draw do not prove a distinct intermediate present. The witness
+binds both retained originals and the interpolated fraction to a successful
+`SurfacePresent`. A refused pair must not count as a motion present.
+
+`tests/rendering/presentation/run_native_motion_field_wgpu.py` and
+`tests/run_qmap_apron_wgpu.py --complete-motion-only` check real offscreen
+color/depth and ordered composition under controlled pairing, not a
+physical display. See [motion ownership](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
 
 ## Component and diagnostic routes
 

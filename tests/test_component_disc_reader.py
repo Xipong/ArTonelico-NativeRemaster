@@ -104,6 +104,10 @@ def test_full_disc_reads(executable, package, mode):
     layout, raw, _ = package
     witness(executable, mode, layout, raw)
 
+def test_short_component_read_does_not_publish_and_can_retry(executable, package):
+    layout, raw, _ = package
+    witness(executable, 'short', layout, raw, layout.parent / 'assets/RPK.BIN')
+
 
 @pytest.mark.parametrize('truncate_tail', [False, True])
 def test_layout_admits_more_directories_than_the_admission_cache(executable, package, truncate_tail):
@@ -341,10 +345,13 @@ def test_refuses_filesystem_redirects(executable, package, location):
 def test_sparse_component_across_4_gib(executable, tmp_path):
     layout, rows = named_package(tmp_path)
     part = tmp_path / '_disc/gap-3.bin'
-    size, start = (1 << 32) + 2 * SECTOR, 23 * SECTOR
+    start = 23 * SECTOR
+    size = start + (1 << 32) + 2 * SECTOR
     with part.open('wb') as f:
         f.seek((1 << 32) - 3 - start)
         f.write(b'large-LB')
+        f.seek((1 << 32) + 11)
+        f.write(b'nt64-bit')
         f.truncate(size - start)
     rows.append([start, size - start, ZERO_SHA, '_disc/gap-3.bin'])
     layout.write_bytes(layout_bytes(size, rows))

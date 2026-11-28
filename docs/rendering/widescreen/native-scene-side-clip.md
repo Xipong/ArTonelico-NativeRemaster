@@ -1,5 +1,6 @@
 # Пол, борт и задник: текущий контракт
 
+<a id="что-срезало-пол-и-где-его-переносить"></a>
 ## Текущий production-путь
 
 Общий контракт renderer описан в [нативном владении графикой](../native-render-ownership.md). В `at1_scene_lists.hpp` перенесены общий обход field records, все 55 видов descriptor author и построение quad. Для пола теперь также полностью заменены world transform, polygon clip, projection и packet author. Нативный GPU исполняет все поступившие примитивы на своих color/depth attachments.
@@ -10,6 +11,7 @@
 | `0x159FC4–0x15AAA8`, `0x15B7F8–0x15BB08` | `author_fields` / `field_quad`: descriptor и vertex author |
 | `0x157960–0x157D28` | `render_field_polygon`: полная геометрия и packet author пола |
 | `0x15884C–0x158B58` | `clip_field_plane`: нативный edge clip позиции и ST |
+| `0x1300B4`, `0x1DDC88` | [`at1_field_camera.hpp`](../../../upstream/runtime/runtime/include/at1_field_camera.hpp): `load_floor_basis` до отсечения |
 | Апертуры пола, моделей, Qmap и actor | Общий `at1_scene_visibility` и source camera proof |
 | Draw, material, targets и texture feedback | `hwdraw`, `TextureDecoder` и `native_texture_overlay` |
 
@@ -19,11 +21,26 @@ Clip вычисляет каждое ребро с прежними EE/VU опе
 
 Texture/CLUT preparation и scratch-bank reservation остаются настоящими ресурсными callbacks с прежними arguments и return PC. Нативный packet author сохраняет порядок TEX0, STQ, RGBA и XYZ и резерв `3+3*N`; результат поступает в единственный native renderer через общий data ABI. Нет старого растеризатора, работающего параллельно с этим renderer.
 
-Инструментатор заменяет полные тела и source continuation labels,
-сохраняет full-unit hashes и точную inverse composition. Проверяется
-retail AOT, низкий budget, yield/resume и исходные 4:3/16:9 результаты.
+Нативный raster preflight проходит до сброса pending IMAGE и изменения
+ordered state. При отказе замена не забирает штатный kick.
 
+[`instrument_widescreen_units.py`](../../../tools/instrument_widescreen_units.py)
+проверяет полный исходный ELF/AOT, тела и continuation labels. Камера пола
+и glyph writer делят `unit_000C`: [`instrument_ui_text_units.py`](../../../tools/instrument_ui_text_units.py)
+восстанавливает только точную известную подстановку камеры для проверки
+хеша предшественника; собирается изменённое тело, а не проверочная копия.
+Удалённый, изменённый или лишний шов отказывает. Проверяются retail AOT,
+низкий budget, yield/resume и исходные результаты 4:3/16:9.
+
+<a id="панорама-d007-и-люк-после-боя"></a>
 ## Qmap: материал, боковая геометрия и продолжение
+
+`compose_field_basis` переиспользует три колонки billboard только на
+точном обычном RAM-пути при совпадении контекста, реальных VU/RAM
+операндов и эпохи atlas DMA. Четвёртая колонка позиции вычисляется заново;
+записи в гостевую память, EE budget и sticky flags VU сохраняются.
+Watch, невыравненный путь, несовпадающий потребитель или операнды
+не получают права на reuse. Это не кэш по адресу объекта.
 
 Qmap type-50/51 side owner — `field_side::capture` в
 `upstream/runtime/runtime/include/at1_qmap_atlas.hpp`. Это не полный
@@ -45,8 +62,15 @@ material требует продолжения с актуальным сост�
 исходный фон. Живые source callbacks и fixed-layout transport остаются
 до переноса их потребителей.
 
+Эти авторы не удостоверяют полный world-space snapshot или промежуточную
+матрицу picking. [Допуск смешанной позы](../presentation/presentation-timing.md#ordered-model-motion-admission).
+
 ## Как проверить
 
+- `tests/rendering/geometry/test_field_camera_source.py`,
+  `tests/rendering/geometry/test_qmap_corner_source.py` и
+  `tests/test_instrumentation_composition.py` проверяют точные author sites,
+  VU state, guest writes, budget и composition камеры с glyph writer.
 - Сопоставить источник `field_list` / `author_fields` /
   `render_field_polygon` / `clip_field_plane` и `field_side::capture` с
   исходными инструкциями, реальными TEX0/CLUT, offsets, bank/cursor/QWC

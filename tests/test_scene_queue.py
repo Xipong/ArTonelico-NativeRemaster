@@ -1,7 +1,7 @@
 from pathlib import Path
 import os
 import subprocess
-from run_isolated_replay_linux import scope
+from cpp_source import scope
 ROOT=Path(__file__).resolve().parents[1]
 
 

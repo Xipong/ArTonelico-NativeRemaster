@@ -842,6 +842,10 @@ def page_glyph_original(source):
     import instrument_widescreen_units as wide
 
     name = 'unit_000C.cpp'
+    try:
+        source = wide.floor_camera_original(source, name)
+    except ValueError as error:
+        raise ValueError('System glyph floor camera predecessor drift') from error
     if not source.startswith(wide.INCLUDE):
         raise ValueError('System glyph predecessor is not the wide producer')
     raw = source[len(wide.INCLUDE):]

@@ -146,7 +146,7 @@ int main(){
         subprocess.run([str(binary)], check=True, timeout=10)
 
     def test_window_tail_observes_real_service_order_without_owning_the_slot(self):
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()
         service = motion_slice(host) + '\n' + scope(host, 'void service_gpu_presentation(')
         service += '\n' + scope(host, 'int presentation_wait_timeout(')
@@ -281,7 +281,7 @@ int main(){
         self.assertEqual(lines[-1],'[at1-window-tail] records=4096 omitted=2')
 
     def test_future_marker_gives_unseen_predecessor_one_legal_turn(self):
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         runtime = ROOT/'upstream/runtime'
         gs = (runtime/'runtime/src/gs/gs.cpp').read_text()
         gpu = (runtime/'runtime/src/gs/gpu/gpu.cpp').read_text()
@@ -438,7 +438,7 @@ int main(){
         self.assertLess(owner.index('gpu::capture_source_pending()'),owner.index('queue::render().peek'))
 
     def test_final_capture_drain_executes_real_host_loop(self):
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
         final_loop=scope(host,'if (drain_diagnostic_sources) {')
         source=r'''
@@ -493,7 +493,7 @@ int main(){
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
     def test_exact_capture_fences_an_empty_vu_input(self):
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         system=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
         drain=scope(system,'void drain_vu_thread() {')
         source=r'''
@@ -547,7 +547,7 @@ int main(int argc,char **argv){
         self.assertLess(worker.index('require_presented(status, j.trace_route, j.present_frame);'),
                         worker.index('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);'))
         self.assertIn('fail_lost_presentation();', source)
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         viewport = scope(source, 'WindowReceipts encode_picture(')
         self.assertIn('picture_viewport(words)', viewport)
         self.assertIn('words[5]', scope(source, 'FittedViewport picture_viewport('))  # immutable picture words

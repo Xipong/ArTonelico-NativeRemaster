@@ -26,6 +26,8 @@ void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpecte
 void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected slow store"); }
 void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected slow store"); }
 void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("unexpected slow store"); }
+void breakpoint(Cpu &, std::uint32_t) { throw std::runtime_error("unexpected division trap"); }
+void dispatch(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected dispatch"); }
 }
 namespace {
 unsigned checks = 0, submissions = 0;
@@ -48,7 +50,6 @@ bool submit(const at1::native_ui::Canvas &canvas) {
 namespace ps2 { std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("slow load16");} std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("slow load64");} bool preempt(Cpu&){return true;} }
 namespace gen {
 unsigned feedback=0;
-void dispatch(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected dispatch");}
 void fixture_external(Cpu &c,unsigned unit,unsigned entry,unsigned){
     if(unit==0xe && entry==89)++feedback;
     else if(unit!=3)throw std::runtime_error("unexpected source endpoint");

@@ -45,13 +45,23 @@ Source adapter хранит journal, типографские роли, ауте
 активного устройства. Второй порт не переключает подсказки первого игрока.
 SDL остаётся адаптером окна, координат и физических устройств.
 
-**Показ и симуляция.** Motion presenter владеет разрешением на промежуточную
-запись, её сроком и банковскими leases. Успешная запись команд не является
-успешным present; окончательный показ и source ACK остаются у render owner.
-Опоздавшее окно, разрыв непрерывности или отказ возвращают обычный выбор
-исходного кадра. Simulation clock не видит FPS cap, interpolation Hz, swapchain
-или motion slots. Host выполняет ожидание и сообщает состояние звукового
-устройства, а период и audio-recovery policy определяет Clock.
+**Поле до проекции.** [`at1_scene_lists.hpp`](../../native/at1_scene_lists.hpp),
+[`at1_field_camera.hpp`](../../upstream/runtime/runtime/include/at1_field_camera.hpp)
+и [`at1_qmap_atlas.hpp`](../../upstream/runtime/runtime/include/at1_qmap_atlas.hpp)
+обслуживают исходные hooks камеры, clip и packet author до упорядоченного
+растра. [Граница полевых адаптеров](../rendering/widescreen/native-scene-side-clip.md)
+отделяет эту работу от полного world-space snapshot.
+
+**Показ и симуляция.** [`MotionPresenter`](../../upstream/runtime/engine/motion_presenter.cpp)
+и [`SceneMotionOutput`](../../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp)
+владеют допуском позы, сроком, GPU receipts и банковскими leases.
+`hwdraw.cpp::seal_motion` сохраняет неизменяемые команды, color/depth и
+материалы. `ScenePlayback` обслуживает полностью authored poses,
+`NativeMotionReplay` — допущенный смешанный путь. `gpu.cpp::present_motion`
+проверяет индексы и выполняет необязательный вывод, без source ACK.
+Симуляция не видит FPS cap, interpolation Hz или swapchain; host сообщает
+состояние аудиоустройства, период и recovery policy определяет Clock.
+[Окна и порядок](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
 
 ## Что остаётся адаптерами
 
@@ -63,9 +73,8 @@ offscreen, экранные и видео draw идут в один нативн
 Для различия между нативным рисованием и переносом памяти см.
 [графическое владение](../rendering/native-render-ownership.md#что-остаётся-исходным-abi).
 
-Motion presenter выделен из существующего нативного пути. Сам перенос не
-доказывает, что любой игровой кадр допускает промежуточную геометрию, и не
-является измерением плавности при 240 Гц.
+Допуск отдельных сцен не доказывает полноту промежуточной геометрии во
+всей кампании или плавность при 240 Гц.
 
 ## Проверка
 

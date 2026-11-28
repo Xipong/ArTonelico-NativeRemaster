@@ -12,7 +12,7 @@
 
 ## Исходные слои Qmap в Виоле
 
-В ограниченной трассе Виолы (VBlank 8500–8531) наблюдались 8 767 штатных Qmap quad tags, 1 203 Qmap sprite tags и 64 projected actor sprite tags; авторы классического floor/fan и actor strip в этом отрезке не сработали. Из quad tags 5 571 были опознаны на EE, но только 640 получили прежнюю атрибуцию для защиты краёв атласа. Теперь `0x15c33c` привязывает quad к исходным list slot, descriptor, resource row и chart независимо от защиты краёв. Полный исходный PACKED tag проходит прежний PATH3; только совпавшие исходные `XYZF2` kicks получают часть и время жизни. `tests/rendering/geometry/test_qmap_atlas_transport.py` проверяет штатный writer, перенос через RAM и обе половины SPR, потерю атрибуции после записи и перемещение с устойчивой идентичностью. Трасса и тест не доказывают, что был показан промежуточный кадр.
+В Виоле различайте Qmap quad, Qmap sprite, projected actor sprite и отдельный floor/fan: присутствие одного не доказывает, что другой автор исполнился. `0x15c33c` привязывает quad к исходным list slot, descriptor, resource row и chart независимо от защиты краёв. Полный исходный PACKED tag проходит прежний PATH3; только совпавшие исходные `XYZF2` kicks получают часть и время жизни. `tests/rendering/geometry/test_qmap_atlas_transport.py` проверяет штатный writer, перенос через RAM и обе половины SPR, потерю атрибуции после записи и перемещение с устойчивой идентичностью. Трасса и тест не доказывают, что был показан промежуточный кадр.
 
 ## Кто создаёт объект и что попадает в отчёт
 
@@ -37,15 +37,16 @@
 доказанным `dma` источника и его GIF/GS state. Успешный replay
 проверяет заданные bytes и состояние, а не обычное игровое исполнение.
 
-## Проверка владельца движения
+<a id="opt-in-window-repeat"></a>
+## Захват действительно поданной промежуточной позы
 
-Standalone scene capture — source evidence, не разрешение интерполяции.
-Точный средний кадр production motion проверяется через
-[текущий timing contract](../presentation/presentation-timing.md)
-и соответствующие GPU/pose fixtures. Capture не измеряет физический
-scanout или скорость ввода.
+`--scene-capture` наблюдает исходные записи, а не включает интерполяцию. Для проверки production-motion запускайте [`tools/probe_portable.py`](../../../tools/probe_portable.py) на изолированной карте с `--interpolation-hz 240 --qa-motion-witness FIRST,LAST` (от 2 до 4096 кадров в пределах `--frames`), **без** `--frame-timing` или `--present-frame`. [`scene_motion_witness.hpp`](../../../upstream/runtime/runtime/src/gs/gpu/scene_motion_witness.hpp) сохраняет три RGB PPM до оконного HUD, без ресайза, и JSON: идентификаторы двух исходников, дробь позы и статус HUD. Комплект появляется только после успешного `SurfacePresent`. Это показ приложения, не наблюдение физического выхода. Средний кадр проверяйте отдельно от концов: движение, освобождённая область, окклюзия и отсутствие двоения. Кадры приватны; обычный пакет прогона их не включает.
+
+Для связи с источником используйте узкое окно `AT1_MOTION_INGRESS_TRACE=FIRST:LAST`. Число принятых меток не доказывает полный состав кадра. Если один из концов не удержан, материал или порядок не доказаны либо срок уже вышел, сохраняется исходный путь. [Тайминг и владелец показа](../presentation/presentation-timing.md#ordered-model-motion-admission).
 
 ```sh
 AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/rendering/geometry/test_native_scene_registry.py tests/test_scene_capture.py
 python -m pytest -q tests/test_scene_provenance.py tests/test_scene_queue.py tests/test_scene_gpu_provenance.py
+# Отдельно с закреплённым AT1_LINUX_WGPU_ROOT внутри agent-storage:
+python -B tests/rendering/presentation/run_native_motion_field_wgpu.py
 ```

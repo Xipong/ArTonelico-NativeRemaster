@@ -627,7 +627,7 @@ def test_scene_sprite_preserves_the_authenticated_battle_observer(composed):
 
 def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(composed):
     modules, receipts, stages, report = composed
-    ui = modules['ui_text']
+    ui, wide = modules['ui_text'], modules['widescreen']
     profile = ui.load_profile()
     owners = {f"unit_{span['unit']}.cpp" for span in profile.menu_evidence['source_spans']
               if span['name'] in ui.PAGE_BODY_NAMES}
@@ -645,11 +645,15 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
     text_pc = next(pc for pc, owner in receipts['text']['hooks'].items() if owner == name)
     observer = f'ps2::at1_text::observe(c, 0x{text_pc}u)'
     assert wide_source.count(observer) == 1
+    assert wide_source.count(wide.FLOOR_CAMERA_CALL) == 1
     for bad in (
             wide_source.replace(seam, 'text_xyz(c.r[15].d[0])', 1),
             wide_source.replace(observer, observer.replace('observe', 'foreign'), 1),
             wide_source + '// foreign predecessor edit outside glyph body\n',
-            wide_source.replace(modules['widescreen'].INCLUDE, '', 1)):
+            wide_source.replace(wide.INCLUDE, '', 1),
+            wide_source.replace(wide.FLOOR_CAMERA_CALL, wide.FLOOR_CAMERA_CALL * 2, 1),
+            wide_source.replace(wide.FLOOR_CAMERA_INCLUDE, '', 1),
+            wide.floor_camera_original(wide_source, name)):
         with pytest.raises(ValueError, match='System glyph'):
             ui.page_glyph_original(bad)
         with pytest.raises(ValueError, match='complete AOT body drift: glyph_packet'):
@@ -657,6 +661,7 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
     # Authentication retains both adjacent observers and unchanged source XYZ stores.
     ui_source = (stages['ui_text']/name).read_text()
     assert ui_source.count(seam) == wide_source.count(seam)
+    assert ui_source.count(wide.FLOOR_CAMERA_CALL) == 1
     assert (stages['battle_pointer']/name).read_text() == wide_source
     report['page_glyph_wide_predecessor_and_foreign_edit_refusals'] = 'PASS'
 

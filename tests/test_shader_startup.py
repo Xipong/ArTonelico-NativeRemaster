@@ -30,7 +30,7 @@ def integration_source() -> str:
     def between(source, start, end):
         return start + source.split(start, 1)[1].split(end, 1)[0]
 
-    from run_isolated_replay_linux import scope
+    from cpp_source import scope
 
     # Include the two startup entries, not unrelated Qmap readiness helpers
     # between init and render_reset in the full GS translation unit.
@@ -207,7 +207,7 @@ class ShaderStartupCPU(unittest.TestCase):
                  '-Wno-missing-field-initializers', '-pthread']
         if os.environ.get('AT1_SHADER_STARTUP_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
         production = gpu.read_text()
         # Registered draw callbacks keep the frame renderer linked even in a
