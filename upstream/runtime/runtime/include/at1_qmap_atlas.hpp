@@ -581,6 +581,44 @@ inline void author_local_compact_quad(Cpu &c) { // 0x161708
     c.budget-=65;
 }
 
+// Kind 4 publishes two compact local corners and atlas bounds around the
+// original asset initializer call. The call and its resume edge stay in AOT.
+inline void author_local_compact_pair(Cpu &c) { // 0x161628
+    auto &r=c.r;
+    const auto &f=c.f;
+    set32(r[16],ld32(r[4].w[0]+36));
+    const auto record=r[16].w[0];
+    const auto store_x_y=[&](unsigned offset,unsigned scalar) {
+        c.f[0]=fp::cvt_w_s(scalar);set32(r[15],c.f[0]);
+        st16(record+offset,std::uint16_t(r[15].w[0]));
+    };
+    store_x_y(4,f[12]);store_x_y(6,f[13]);
+    c.f[0]=fp::cvt_w_s(f[14]);set32(r[14],c.f[0]);
+    const auto z=std::uint16_t(r[14].w[0]);st16(record+8,z);
+    store_x_y(14,f[15]);store_x_y(16,f[16]);st16(record+18,z);
+    const auto uv=[&](unsigned offset,unsigned scalar,bool last) {
+        c.f[0]=fp::cvt_w_s(scalar);
+        set32(r[15],(c.f[0]<<4)+(last?16u:0u));
+        st16(record+offset,std::uint16_t(r[15].w[0]));
+    };
+    uv(0,f[17],false);uv(2,f[18],false);uv(10,f[19],true);uv(12,f[1],true);
+    r[15].d[0]=ld16(r[6].w[0]);st16(record+20,std::uint16_t(r[15].w[0]));
+    r[15].d[0]=ld8(r[6].w[0]+14);st8(record+22,std::uint8_t(r[15].w[0]));
+    st8(record+23,std::uint8_t(r[5].w[0]));
+    c.budget-=42;
+}
+
+inline void finish_local_compact_pair(Cpu &c) { // 0x1616D0
+    auto &r=c.r;
+    const auto record=r[16].w[0];
+    st8(record+25,0);set32(r[14],0u-1);
+    for(unsigned at:{47u,44u,45u,46u}) st8(record+at,255);
+    r[15].d[0]=ld16(record+24)&65534ull;st16(record+24,std::uint16_t(r[15].w[0]));
+    for(unsigned at:{51u,48u,49u}) st8(record+at,255);
+    c.budget-=14;
+    st8(record+50,255); // original branch delay slot
+}
+
 namespace field_visibility {
 // A valid writer context is an ABI/safety witness, not a room or residency
 // check. Reservation and material work remain in the one ordinary writer.

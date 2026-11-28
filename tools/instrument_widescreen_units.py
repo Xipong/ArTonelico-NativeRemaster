@@ -458,7 +458,23 @@ def q38_transform(files):
                       '    goto L_0016180C;\n' + source[end:])
             hooks['00161470'] = {'unit': owner, 'kind': 'native Qmap asset local corners and atlas UV',
                                   'end': '00161548', 'legacy_body_executable': False}
-            compact = 'L_00161708:\n'
+            pair, pair_resume, compact = 'L_00161628:\n', 'L_001616D0:\n', 'L_00161708:\n'
+            init = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u);'
+            if (any(source.count(x) != 1 for x in (pair, pair_resume, compact, init)) or
+                    source.count('case 77u: goto L_00161628;') != 1 or
+                    source.count('case 78u: goto L_001616D0;') != 1):
+                raise ValueError('Qmap compact pair author drift')
+            begin, call_at, resume, end = (source.index(pair) + len(pair), source.index(init),
+                                           source.index(pair_resume) + len(pair_resume), source.index(compact))
+            if not begin < call_at < resume < end:
+                raise ValueError('Qmap compact pair author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_pair(c);\n' +
+                      source[call_at:resume] + '    ps2::at1_qmap_atlas::finish_local_compact_pair(c);\n'
+                      '    goto L_0016180C;\n' + source[end:])
+            hooks['00161628'] = {'unit': owner, 'kind': 'native Qmap asset compact local pair and atlas UV',
+                                  'end': '001616D0', 'legacy_body_executable': False}
+            hooks['001616D0'] = {'unit': owner, 'kind': 'native Qmap compact pair initializer continuation',
+                                  'end': '00161708', 'legacy_body_executable': False}
             if (source.count(compact) != 1 or source.count('case 79u: goto L_00161708;') != 1):
                 raise ValueError('Qmap compact quad author drift')
             begin, end = source.index(compact)+len(compact), source.index(finish)
