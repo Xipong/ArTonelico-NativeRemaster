@@ -3419,6 +3419,22 @@ struct Blit {
 } left, right;
 std::uint64_t admitted{}, refused{}, shown{}, expired_acquire{};
 std::uint64_t offered{}, no_candidate{}, seal_refused{};
+struct ReceiptTotals {
+    std::uint64_t certified{}, paired{}, missed_natural{}, published_late{}, extended{};
+    enum Turn { offered_turn, cap_blocked, queue_blocked, source_fence, draw_fence, count };
+    std::array<std::uint64_t,count> turns{};
+    std::uint64_t record_attempted{}, draw_submitted{}, blit_submitted{};
+    void turn(std::uint64_t after,unsigned ordinal,Turn reason) {
+        if (after!=last_) { last_=after; seen_={}; }
+        if (!(seen_[ordinal-1] & (1u<<reason))) {
+            seen_[ordinal-1] |= 1u<<reason;
+            ++turns[reason];
+        }
+    }
+private:
+    std::uint64_t last_{};
+    std::array<unsigned,3> seen_{};
+} totals;
 
 bool trace(std::uint64_t before) {
     // Observability only: never decides whether a pose may render/present.
@@ -3456,8 +3472,10 @@ void publish() try {
     if (!recipe) return;
     auto sealed=std::exchange(recipe,std::nullopt);
     const auto deadline=hp::source_edge.motion_deadline(sealed->picture);
+    const auto published=PresentationClock::now();
+    if (deadline!=PresentationClock::time_point{} && published>=deadline) ++totals.published_late;
     const auto refuse=[] { ++refused; clear(); };
-    if (!enabled() || deadline==PresentationClock::time_point{} || PresentationClock::now()>=deadline ||
+    if (!enabled() || deadline==PresentationClock::time_point{} || published>=deadline ||
         !sealed->target || !sealed->continuity ||
         sealed->picture!=g_picture.frame || sealed->picture!=g_live_submissions.seal_frame ||
         !g_scene_texture.group || sealed->target->color()!=g_scene_texture.texture.color ||
@@ -3474,6 +3492,11 @@ void publish() try {
     const bool certified=sealed->replay ? output->publish(source,std::move(sealed->replay)) :
         output->publish(source,hw::scene_motion_renderer(),pose,sealed->group,{0,255,255});
     if (!certified) { refuse(); return; }
+    ++totals.certified;
+    const bool paired=output->paired();
+    totals.paired+=paired;
+    if (paired && !hp::nominal_motion_room(hp::source_edge.motion_hz(),
+            right.picture.motion_deadline,deadline,published)) ++totals.missed_natural;
     if (!output->spare_banks(completed(),[](WGPUTextureView view) { return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view); })) {
         refuse();
         return;
@@ -8542,23 +8565,42 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     auto now=PresentationClock::now();
     if (now>=requested.expires) return PictureAdmission::no_work;
     const bool adaptive=pair.slow_produced!=PresentationClock::time_point{};
-    const auto lead=adaptive ? host_presentation::slow_motion_record_lead : host_presentation::motion_record_lead;
-    if (adaptive) {
-        auto &cap=host_presentation::boundary;
-        const auto possible=std::max({now,requested.deadline,cap.deadline()});
-        if (possible>=requested.expires || !cap.spare_before(possible,pair.after_deadline)) return PictureAdmission::no_work;
+    namespace hp=host_presentation;
+    const auto lead=adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead;
+    const auto count=[&](motion::ReceiptTotals::Turn why) { motion::totals.turn(pair.after,requested.ordinal,why); };
+    count(motion::ReceiptTotals::offered_turn);
+    auto &cap=hp::boundary;
+    const auto possible=std::max({now,requested.deadline,cap.deadline()});
+    if (possible>=requested.expires || !cap.spare_before(possible,pair.after_deadline)) {
+        count(motion::ReceiptTotals::cap_blocked);
+        return PictureAdmission::no_work;
     }
-    if (!g_live_submissions.try_spare()) return PictureAdmission::deferred;
+    if (!g_live_submissions.try_spare()) {
+        count(motion::ReceiptTotals::queue_blocked);
+        return PictureAdmission::deferred;
+    }
     ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
         motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,
         std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count()};
-    if ((!adaptive || now<requested.deadline) && motion::output->record(slot,hw::scene_motion_renderer(),[&](WGPUCommandBuffer cmd) {
-        return MotionFence{g_live_submissions.epoch,g_live_submissions.submit(cmd,"motion-draw",pair.after)};
-    })) return PictureAdmission::deferred; // no wait on the just-submitted slot
+    if (!motion::output->left().sealed.reached_by(slot.completed) || !motion::output->right().sealed.reached_by(slot.completed)) {
+        count(motion::ReceiptTotals::source_fence);
+        return PictureAdmission::deferred;
+    }
+    if ((!adaptive || now<requested.deadline) && motion::output->can_record(slot)) {
+        ++motion::totals.record_attempted;
+        if (motion::output->record(slot,hw::scene_motion_renderer(),[&](WGPUCommandBuffer cmd) {
+            const auto index=g_live_submissions.submit(cmd,"motion-draw",pair.after);
+            motion::totals.draw_submitted+=index!=0;
+            return MotionFence{g_live_submissions.epoch,index};
+        })) return PictureAdmission::deferred; // no wait on the just-submitted slot
+    }
     if (now<requested.deadline || !host_presentation::boundary.spare_before(now,pair.after_deadline))
         return PictureAdmission::deferred;
     auto bank=motion::output->claim(slot);
-    if (!bank) return PictureAdmission::deferred;
+    if (!bank) {
+        count(motion::ReceiptTotals::draw_fence);
+        return PictureAdmission::deferred;
+    }
     // No source reservation, pointer token, upload or guest render work here.
     WGPUSurfaceTexture drawable=WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(g_surface,&drawable);
@@ -8594,6 +8636,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"motion-blit",pair.after);
+    motion::totals.blit_submitted+=fresh && index!=0;
     if (fresh) motion::output->consumed(requested.ordinal,{g_live_submissions.epoch,index});
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(enc);
@@ -8652,11 +8695,20 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,co
 void finish_motion_output() {
     motion_witness().finish(g_device);
     const auto originals=g_motion_native_shown.load(std::memory_order_relaxed);
-    if (originals || motion::offered || motion::admitted || motion::refused)
+    if (originals || motion::offered || motion::admitted || motion::refused) {
         std::fprintf(stderr,"[motion-output] source=%llu admitted=%llu refused=%llu interior=%llu acquire_fallback=%llu offered=%llu no_candidate=%llu seal_refused=%llu\n",
             (unsigned long long)originals,(unsigned long long)motion::admitted,(unsigned long long)motion::refused,
             (unsigned long long)motion::shown,(unsigned long long)motion::expired_acquire,
             (unsigned long long)motion::offered,(unsigned long long)motion::no_candidate,(unsigned long long)motion::seal_refused);
+        const auto &n=motion::totals;
+        using T=motion::ReceiptTotals;
+        const auto turn=[&](T::Turn reason) { return static_cast<unsigned long long>(n.turns[reason]); };
+        std::fprintf(stderr,"[motion-output] certified=%llu paired=%llu missed_natural=%llu published_late=%llu extended=%llu slots=%llu record_attempted=%llu draw_submitted=%llu blit_submitted=%llu cap_blocked=%llu queue_blocked=%llu source_fence=%llu draw_not_ready=%llu\n",
+            (unsigned long long)n.certified,(unsigned long long)n.paired,(unsigned long long)n.missed_natural,
+            (unsigned long long)n.published_late,(unsigned long long)n.extended,turn(T::offered_turn),
+            (unsigned long long)n.record_attempted,(unsigned long long)n.draw_submitted,(unsigned long long)n.blit_submitted,
+            turn(T::cap_blocked),turn(T::queue_blocked),turn(T::source_fence),turn(T::draw_fence));
+    }
 }
 
 bool present_overlay_change() {
