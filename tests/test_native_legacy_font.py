@@ -83,9 +83,12 @@ def rows(elf):
 
 
 class LegacyFontTests(unittest.TestCase):
-    def test_runtime_mirrors(self):
-        for name, owner in (('at1_story_controls.hpp', RUNTIME), ('at1_story_controls.cpp', RUNTIME.parent/'src')):
-            self.assertEqual((PROJECT/'native'/name).read_bytes(), (owner/name).read_bytes())
+    def test_runtime_source_ownership(self):
+        name = 'at1_story_controls.hpp'
+        self.assertEqual((PROJECT/'native'/name).read_bytes(), (RUNTIME/name).read_bytes())
+        self.assertFalse((RUNTIME.parent/'src/at1_story_controls.cpp').exists())
+        self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.cpp',
+                      (RUNTIME.parent.parent/'CMakeLists.txt').read_text())
 
     @unittest.skipUnless(ELF.is_file() and GENERATED.is_dir()
                          and (PRIVATE/'localization/retail-catalog.json').is_file()

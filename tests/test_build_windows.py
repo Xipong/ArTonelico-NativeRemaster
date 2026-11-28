@@ -316,16 +316,32 @@ def test_every_staged_system_mirror_is_required_without_ui_or_ru(fixture_repo, p
 
 @pytest.mark.parametrize('public', module.RU_NATIVE_SOURCES)
 @pytest.mark.parametrize('drift', ['missing', 'bytes', 'symlink'])
-def test_every_ru_mirror_is_required_and_canonical_even_without_ui_flag(fixture_repo, public, drift):
+def test_every_ru_source_is_required_and_canonical_even_without_ui_flag(fixture_repo, public, drift):
     stage_ru_sources(fixture_repo)
-    path = fixture_repo / module.RU_NATIVE_SOURCES[public]
-    if drift == 'bytes':
-        path.write_bytes(path.read_bytes() + b'// stale staged source\n')
+    staged = module.RU_NATIVE_SOURCES[public]
+    if public == staged:
+        if drift == 'missing':
+            cmake = fixture_repo / 'CMakeLists.txt'
+            cmake.write_text(cmake.read_text().replace(module._NATIVE_SOURCES.direct_cmake_source(public), ''))
+            error = 'native source absent from runtime CMake consumer'
+        else:
+            retired = fixture_repo / 'runtime/src' / Path(public).name
+            retired.parent.mkdir(parents=True, exist_ok=True)
+            if drift == 'bytes':
+                retired.write_bytes((ROOT / public).read_bytes() + b'// stale staged source\n')
+            else:
+                retired.symlink_to(ROOT / public)
+            error = 'retired native runtime mirror'
     else:
-        path.unlink()
-        if drift == 'symlink':
-            path.symlink_to(ROOT / public)
-    with pytest.raises(ValueError, match='canonical native/runtime source'):
+        path = fixture_repo / staged
+        if drift == 'bytes':
+            path.write_bytes(path.read_bytes() + b'// stale staged source\n')
+        else:
+            path.unlink()
+            if drift == 'symlink':
+                path.symlink_to(ROOT / public)
+        error = 'canonical native/runtime source'
+    with pytest.raises(ValueError, match=error):
         module.validate_native_sources(fixture_repo)
 
 
@@ -570,7 +586,8 @@ def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
 
 
 @pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_widescreen.cpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp',
-                                  'at1_text_bootstrap.cpp', 'at1_text_overlay.cpp'])
+                                  'at1_text_bootstrap.cpp', 'at1_text_overlay.cpp',
+                                  'at1_font_raster.cpp', 'at1_story_controls.cpp'])
 def test_windows_profile_refuses_retired_source_mirror(fixture_repo, name):
     stage_complete_native_runtime(fixture_repo)
     profile = dict(ui_text_hooks=True, name_text_hooks=True,

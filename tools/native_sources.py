@@ -45,11 +45,14 @@ TEXT_NATIVE_SOURCES = {
     ).items()
 }
 
-RU_NATIVE_SOURCES = native_mirrors(
-    'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
-    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
-)
+RU_NATIVE_SOURCES = {
+    public: public if public in ('native/at1_font_raster.cpp', 'native/at1_story_controls.cpp') else staged
+    for public, staged in native_mirrors(
+        'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
+        'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
+        'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
+    ).items()
+}
 
 SYSTEM_NATIVE_SOURCES = native_mirrors(
     'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',

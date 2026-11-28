@@ -566,8 +566,12 @@ class ExportTests(unittest.TestCase):
                 self.assertIn('native/' + name, names)
                 self.assertNotIn('upstream/runtime/runtime/src/' + name, names)
             for name in port.RU_NATIVE_FILES:
-                self.assertIn('native/' + name, names)
-                self.assertIn('upstream/runtime/' + port.runtime_native_path(name), names)
+                public, staged = 'native/' + name, port.runtime_native_path(name)
+                self.assertIn(public, names)
+                if public != staged:
+                    self.assertIn('upstream/runtime/' + staged, names)
+                else:
+                    self.assertNotIn('upstream/runtime/runtime/src/' + name, names)
             self.assertIn('localization/RU_OPENING.md', names)
             self.assertIn(b'separately supplied translation kit', archive.read('SOURCE-BUILD.md'))
             self.assertFalse(any(n.startswith('upstream/gs/') for n in names))
@@ -1095,20 +1099,36 @@ class ExportTests(unittest.TestCase):
             original = path.read_bytes()
             with self.subTest(name=name):
                 path.write_bytes(original + b'changed canonical')
-                self.refused('canonical native/runtime source mismatch', source=True)
+                direct = port.runtime_native_path(name) == 'native/' + name
+                if direct:
+                    self.refused('complete native producer/source inventory mismatch')
+                else:
+                    self.refused('canonical native/runtime source mismatch', source=True)
                 path.unlink()
-                self.refused('missing regular input', source=True)
+                self.refused('canonical native/runtime source missing' if direct else 'missing regular input', source=True)
                 path.write_bytes(original)
 
     def test_ru_missing_staged_module_even_after_source_rebinding_refused(self):
         for name in port.RU_NATIVE_FILES:
-            path = self.runtime / port.runtime_native_path(name)
-            original = path.read_bytes()
-            with self.subTest(name=name):
-                path.unlink()
-                self.bind_source(self.runtime, 'runtime-text-binding')
-                self.refused('missing regular input', source=True)
-                path.write_bytes(original)
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            if public == staged:
+                path = self.runtime / 'CMakeLists.txt'
+                original = path.read_bytes()
+                marker = port._NATIVE_SOURCES.direct_cmake_source(public).encode()
+                self.assertIn(marker, original)
+                with self.subTest(name=name):
+                    path.write_bytes(original.replace(marker, b''))
+                    self.bind_source(self.runtime, 'runtime-text-binding')
+                    self.refused('native source absent from runtime CMake consumer', source=True)
+                    path.write_bytes(original)
+            else:
+                path = self.runtime / staged
+                original = path.read_bytes()
+                with self.subTest(name=name):
+                    path.unlink()
+                    self.bind_source(self.runtime, 'runtime-text-binding')
+                    self.refused('missing regular input', source=True)
+                    path.write_bytes(original)
         self.bind_source(self.runtime, 'runtime-text-binding')
 
     def test_ru_source_binding_omission_and_staged_tamper_refused(self):
@@ -1116,6 +1136,14 @@ class ExportTests(unittest.TestCase):
         original_cfg = cfg_path.read_bytes()
         for name in port.RU_NATIVE_FILES:
             staged = port.runtime_native_path(name)
+            if staged == 'native/' + name:
+                with self.subTest(name=name):
+                    retired = put(self.runtime, 'runtime/src/' + name, 'retired source')
+                    self.bind_source(self.runtime, 'runtime-text-binding')
+                    self.refused('retired native runtime mirror in source binding', source=True)
+                    retired.unlink()
+                    cfg_path.write_bytes(original_cfg)
+                continue
             path = self.runtime / staged
             original = path.read_bytes()
             with self.subTest(name=name):
@@ -1130,7 +1158,9 @@ class ExportTests(unittest.TestCase):
 
     def test_partial_runtime_without_ui_modules_is_refused_for_both_package_kinds(self):
         for name in port.RU_NATIVE_FILES:
-            (self.runtime / port.runtime_native_path(name)).unlink()
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                (self.runtime / staged).unlink()
         self.rebind_runtime_receipt()
         for source in (False, True):
             with self.subTest(source=source):
@@ -1157,13 +1187,15 @@ class ExportTests(unittest.TestCase):
     def test_source_archive_requires_full_ru_module_inventory_and_binding(self):
         self.call(source=True)
         for name in port.RU_NATIVE_FILES:
-            for member in ('native/' + name, 'upstream/runtime/' + port.runtime_native_path(name)):
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            members = (public,) if public == staged else (public, 'upstream/runtime/' + staged)
+            for member in members:
                 with self.subTest(member=member):
                     replacement = self.rewrite_archive({member: None})
                     with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
                         port.verify_archive(replacement)
                     replacement = self.rewrite_archive({member: b'tampered but rehashed'})
-                    with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+                    with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                         port.verify_archive(replacement)
 
     def test_source_export_refuses_ru_or_generated_members_in_upstream_roster(self):
@@ -1197,7 +1229,9 @@ class ExportTests(unittest.TestCase):
 
     def test_system_runtime_cannot_omit_shared_ui_modules(self):
         for name in port.RU_NATIVE_FILES:
-            (self.runtime / port.runtime_native_path(name)).unlink()
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                (self.runtime / staged).unlink()
         self.rebind_runtime_receipt()
         for source in (False, True):
             with self.subTest(source=source):

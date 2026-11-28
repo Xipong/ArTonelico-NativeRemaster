@@ -267,7 +267,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     cmake = runtime / 'CMakeLists.txt'
     cmake_source = cmake.read_text() if cmake.is_file() else ''
     ru = ru or any(public == staged and _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
-                   for public, staged in TEXT_NATIVE_SOURCES.items())
+                   for public, staged in {**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES}.items())
     if 'runtime/src/at1_game_data_pak.cpp' in cmake_source:
         raise ValueError('retired AT1PAK runtime consumer; use component game-data sources')
     component_cmake = _NATIVE_SOURCES.direct_cmake_source('native/at1_game_data_layout.cpp') in cmake_source

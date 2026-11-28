@@ -22,7 +22,7 @@ def main():
     args=parser.parse_args()
     out=Path(os.environ['AGENT_OUT_DIR']); obj=Path(os.environ['AGENT_OBJ_DIR'])
     r=args.runtime.resolve(strict=True)
-    files=[P/'native/at1_player_settings.hpp',r/'host/at1_player_settings.hpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',r/'host/window.cpp',P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
+    files=[P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/at1_player_settings.hpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',r/'host/window.cpp',P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
     hashes={str(p):builder.digest(p) for p in files}
     assert (P/'native/at1_player_settings.hpp').read_bytes()==(r/'host/at1_player_settings.hpp').read_bytes(), 'canonical staged owner drift'
     receipt={'scope':'CPU-only; no game, GUI, GPU or OS input','sources':hashes,'commands':[],'status':'started'}
@@ -41,7 +41,7 @@ def main():
             run([cxx,'-std=c++20','-O1','-g0','-DPS2_GPU','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror',*include,'-c',builder.winpath(r/name),'-o',builder.winpath(obj/(Path(name).stem+'.obj'))],env)
         # Same CPU menu assertions with real private RU glyph rasterizer, no HWND.
         native=out/'settings-cpu.exe'
-        run([cxx,'-std=c++20','-O1','-static','-DSETTINGS_NATIVE_FONT','-Wall','-Wextra','-Werror',*include,builder.winpath(P/'tests/in_game_settings_cpu.cpp'),builder.winpath(r/'host/quickmenu.cpp'),builder.winpath(r/'runtime/src/at1_font_raster.cpp'),'-lgdi32','-o',builder.winpath(native)],env)
+        run([cxx,'-std=c++20','-O1','-static','-DSETTINGS_NATIVE_FONT','-Wall','-Wextra','-Werror',*include,builder.winpath(P/'tests/in_game_settings_cpu.cpp'),builder.winpath(r/'host/quickmenu.cpp'),builder.winpath(P/'native/at1_font_raster.cpp'),'-lgdi32','-o',builder.winpath(native)],env)
         native.chmod(0o755)
         receipt['native_cpu']=run([str(native),builder.winpath(out),builder.winpath(P/'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf')],env)
         # Compile the production embedded entrypoint against the same settings

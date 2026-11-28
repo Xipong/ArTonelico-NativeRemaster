@@ -65,13 +65,13 @@ else()
         runtime/src/system.cpp
         runtime/src/kernel.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
-        runtime/src/at1_font_raster.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.cpp"
         runtime/src/at1_ui_text.cpp
         runtime/src/at1_system_menu.cpp
         runtime/src/at1_texture_labels.cpp
         runtime/src/at1_input_prompts.cpp
         runtime/src/at1_name_text.cpp
-        runtime/src/at1_story_controls.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
         runtime/src/at1_encounter_gauge.cpp
