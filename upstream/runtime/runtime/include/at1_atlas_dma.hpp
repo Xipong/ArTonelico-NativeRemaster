@@ -60,13 +60,27 @@ inline void reset_epoch() noexcept {
 
 // EE-only revisions for the live type-50 Qmap slot, not the transient
 // packet/bank. A slot rebinding (even to identical values) starts a new
-// incarnation. Ordinary animation modifies the separately owned data record.
+// incarnation. Descriptor/row/chart rewrites are source rebinding as well;
+// ordinary animation modifies the separately owned data record.
 namespace sprite_lifetimes {
 struct Owner {
     std::uint32_t slot, descriptor, row, data, chart;
     bool operator==(const Owner &) const = default;
 };
 struct Lease { Owner owner{}; std::uint32_t birth{}; };
+
+struct Range {
+    std::uint32_t lo=ram_bytes, hi{};
+    bool intersects(std::uint32_t begin,std::uint64_t end) const noexcept {
+        return begin<end && begin<hi && end>lo;
+    }
+    void add(unsigned start,unsigned size) noexcept {lo=std::min(lo,start);hi=std::max(hi,start+size);}
+};
+inline bool binding_written(Owner o,std::uint32_t begin,std::uint64_t end) noexcept {
+    const auto overlaps=[&](unsigned at,unsigned size){return begin<at+size && end>at;};
+    return overlaps(o.slot,4) || overlaps(o.slot+32,1) || overlaps(o.slot+36,4) ||
+           overlaps(o.descriptor,16) || overlaps(o.row,20) || overlaps(o.chart,4);
+}
 
 // An index is only a hint. Never skip the real owner's birth/identity
 // check, and keep its original eviction and first-free order on misses.
@@ -91,21 +105,19 @@ struct SlotHint {
 inline std::array<Lease,128> leases{};
 inline SlotHint<leases.size()> hint{};
 inline unsigned next{};
-inline std::uint32_t serial{}, low=ram_bytes, high{};
+inline std::uint32_t serial{};
+inline Range slots, descriptors, rows, charts;
 inline std::uint64_t producer_epoch{};
 inline void written(std::uint32_t begin,std::uint64_t end) noexcept {
-    if(begin>=high || end<=low)return;
-    for(auto &lease:leases) if(lease.birth) {
-        const auto slot=lease.owner.slot;
-        if ((begin<slot+4u && end>slot) || (begin<slot+33u && end>slot+32u) ||
-            (begin<slot+40u && end>slot+36u)) lease.birth=0;
-    }
+    if(!producer_epoch || (!slots.intersects(begin,end) && !descriptors.intersects(begin,end) &&
+       !rows.intersects(begin,end) && !charts.intersects(begin,end)))return;
+    for(auto &lease:leases) if(lease.birth && binding_written(lease.owner,begin,end)) lease.birth=0;
 }
 inline std::uint64_t bind(Owner owner) noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
     if (!id || id>UINT32_MAX) return 0;
     if (producer_epoch!=id) {
-        producer_epoch=id; leases={}; next=serial=high=0; low=ram_bytes;
+        producer_epoch=id; leases={}; next=serial=0; slots=descriptors=rows=charts={};
     }
     if (const auto *lease=hint.find(leases,owner)) return (id<<32)|lease->birth;
     Lease *free=nullptr;
@@ -116,7 +128,9 @@ inline std::uint64_t bind(Owner owner) noexcept {
     }
     if(serial==UINT32_MAX)return 0;
     auto &lease=free ? *free : leases[next++%leases.size()];
-    lease={owner,++serial}; low=std::min(low,owner.slot); high=std::max(high,owner.slot+40u);
+    lease={owner,++serial};
+    slots.add(owner.slot,40);descriptors.add(owner.descriptor,16);
+    rows.add(owner.row,20);charts.add(owner.chart,4);
     return hint.remember(leases,lease,id);
 }
 } // namespace sprite_lifetimes
@@ -127,27 +141,19 @@ namespace quad_lifetimes {
 using Owner=sprite_lifetimes::Owner;
 using Lease=sprite_lifetimes::Lease;
 using sprite_lifetimes::SlotHint;
+using sprite_lifetimes::Range;
+using sprite_lifetimes::binding_written;
 inline std::atomic<bool> enabled{false};
 inline std::array<Lease,512> leases{};
 inline SlotHint<leases.size()> hint{};
 inline unsigned next{};
 inline std::uint32_t serial{};
 inline std::uint64_t producer_epoch{};
-struct Range {
-    std::uint32_t lo=ram_bytes, hi{};
-    bool intersects(std::uint32_t begin,std::uint64_t end) const noexcept {return begin<hi && end>lo;}
-    void add(unsigned start,unsigned size) noexcept {lo=std::min(lo,start);hi=std::max(hi,start+size);}
-};
 inline Range slots, descriptors, rows, charts;
 inline void written(std::uint32_t begin,std::uint64_t end) noexcept {
     if(!producer_epoch || (!slots.intersects(begin,end) && !descriptors.intersects(begin,end) &&
        !rows.intersects(begin,end) && !charts.intersects(begin,end)))return;
-    const auto overlaps=[&](unsigned at,unsigned size){return begin<at+size && end>at;};
-    for(auto &lease:leases) if(lease.birth) {
-        const auto &o=lease.owner;
-        if(overlaps(o.slot,4) || overlaps(o.slot+32,1) || overlaps(o.slot+36,4) ||
-           overlaps(o.descriptor,16) || overlaps(o.row,20) || overlaps(o.chart,4))lease.birth=0;
-    }
+    for(auto &lease:leases) if(lease.birth && binding_written(lease.owner,begin,end)) lease.birth=0;
 }
 inline std::uint64_t bind(Owner owner) noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
