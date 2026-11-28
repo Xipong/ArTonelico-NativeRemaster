@@ -168,7 +168,10 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         if (!snapshot_sizes[i].width) continue;
         const auto *snapshot=s.textures->snapshot(i);
         if (!snapshot) return {};
-        const auto original=bindings.source[i]=s.painter.create_material(s.device,targets[i].color,false);
+        // Internal targets already carry the exact nearest material made
+        // by the texture owner. Slot zero is a caller-supplied view.
+        auto original=targets[i].sampled;
+        if (i==0) original=bindings.source[0]=s.painter.create_material(s.device,scene.color,false);
         if (!original) return {};
         snapshots[i]={snapshot->color,snapshot->depth,snapshot->sampled,original};
     }

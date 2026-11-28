@@ -14,7 +14,7 @@ namespace author = at1::effect_author;
 namespace gpu = at1::wgpu_scene;
 namespace {
 using Clock = std::chrono::steady_clock;
-unsigned pipelines{}, textures{}, uploads{}, render_passes{};
+unsigned pipelines{}, textures{}, uploads{}, render_passes{}, bind_groups{}, device_limits{};
 double pipeline_ms{};
 struct VertexRange {
     WGPUBuffer buffer;
@@ -31,6 +31,16 @@ std::vector<std::byte> uploaded_texels;
 // Observe real C API calls, with one explicit page-admission failure control.
 // Passthrough measurements are diagnostic, not a CI latency gate.
 extern "C" {
+WGPUBindGroup __real_wgpuDeviceCreateBindGroup(WGPUDevice,const WGPUBindGroupDescriptor *);
+WGPUBindGroup __wrap_wgpuDeviceCreateBindGroup(WGPUDevice d,const WGPUBindGroupDescriptor *desc) {
+    ++bind_groups;
+    return __real_wgpuDeviceCreateBindGroup(d,desc);
+}
+WGPUStatus __real_wgpuDeviceGetLimits(WGPUDevice,WGPULimits *);
+WGPUStatus __wrap_wgpuDeviceGetLimits(WGPUDevice d,WGPULimits *limits) {
+    ++device_limits;
+    return __real_wgpuDeviceGetLimits(d,limits);
+}
 WGPURenderPipeline __real_wgpuDeviceCreateRenderPipeline(WGPUDevice, const WGPURenderPipelineDescriptor *);
 WGPURenderPipeline __wrap_wgpuDeviceCreateRenderPipeline(WGPUDevice d, const WGPURenderPipelineDescriptor *desc) {
     ++pipelines;
@@ -238,6 +248,42 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     assert(renderer.init(device,queue,gpu::NearDepth::small));
     assert(pipelines==3*pipeline_count && !renderer.record(fresh,*changed));
     wgpuCommandEncoderRelease(fresh);
+}
+
+void exercise_internal_coverage_snapshot(WGPUDevice device,WGPUQueue queue) {
+    gpu::EffectRenderer renderer;
+    gpu::Painter clear;
+    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    assert(clear.init(device,gpu::NearDepth::large));
+    const Texture color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+
+    auto source=group();
+    source.surfaces.push_back(source.surfaces.front());
+    auto compose=std::get<author::SurfaceDraw>(source.passes.back());
+    auto finish=compose;
+    source.passes.pop_back();
+    source.passes.emplace_back(author::Clear{2,{0,0,64,255},true});
+    compose.target=2;
+    compose.material.blend=author::Material::Blend::coverage_source_over_rgb;
+    compose.material.tint={0,1,0,0.5f};
+    source.passes.emplace_back(std::move(compose));
+    finish.source=2;
+    source.passes.emplace_back(std::move(finish));
+
+    const auto initial_limits=device_limits;
+    const auto first=renderer.prepare(source,target,{0,255,255});
+    assert(first && device_limits==initial_limits); // even an image miss uses the cached immutable device limits
+    const auto initial_groups=bind_groups;
+    const auto warm=renderer.prepare(source,target,{0,255,255});
+    assert(warm && bind_groups==initial_groups); // internal snapshot uses its owning surface binding
+    const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
+    assert(clear.encode(encoder,{color.view,depth.view,WGPULoadOp_Clear,{}},nullptr,0,{}));
+    assert(renderer.record(encoder,*warm));
+    const Pixel expected{0,127,32,255};
+    read_pixels(device,queue,color,encoder,expected,expected);
+    wgpuCommandEncoderRelease(encoder);
 }
 
 void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
@@ -682,6 +728,7 @@ int main() {
     const auto queue=wgpuDeviceGetQueue(device); assert(queue);
     exercise(device,queue);
     exercise_typed_material(device,queue);
+    exercise_internal_coverage_snapshot(device,queue);
     exercise_indexed_upload(device,queue);
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);
