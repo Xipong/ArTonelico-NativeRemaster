@@ -756,11 +756,8 @@ def validate_native_sources(args, runtime: dict) -> dict:
     for name in ('tools/native_sources.py', *source_tools, *COMPONENT_TOOLS,
                  *('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)):
         contained(args.project, name)
-    fragment = contained(args.project, HD_SAMPLING_SOURCE)
-    code = fragment.read_bytes().strip()
-    if not code or contained(args.runtime_source, _NATIVE_SOURCES.embedded_sources()[HD_SAMPLING_SOURCE]).read_bytes().count(code) != 1:
-        fail('canonical native HD sampling/runtime shader mismatch')
-    result[HD_SAMPLING_SOURCE] = digest(fragment)
+    if HD_NATIVE_SOURCES[HD_SAMPLING_SOURCE] not in cmake:
+        fail('native source absent from runtime CMake consumer: ' + HD_SAMPLING_SOURCE)
     return result
 
 
@@ -1362,7 +1359,7 @@ def prepare(args):
         fail('PLAYER requires an embedded Windows startup receipt with component data support')
     canonical_sources = validate_native_sources(args, runtime)
     if args.player and any(native.get('canonical_native_sources', {}).get(name) != canonical_sources[name]
-            for name in (*build_helper().native_profile_sources(), *_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, HD_SAMPLING_SOURCE)):
+            for name in (*build_helper().native_profile_sources(), *_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES)):
         fail('complete native producer/source inventory mismatch')
     provenance: dict = {'build_profile': 'at1-native-pc-v1', 'runtime_source': runtime, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
@@ -1469,7 +1466,7 @@ def prepare(args):
         if HD_SAMPLING_SOURCE in canonical_sources:
             expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
                            'source_files': {name: canonical_sources[name]
-                                            for name in (*HD_NATIVE_SOURCES, HD_SAMPLING_SOURCE)}}
+                                            for name in HD_NATIVE_SOURCES}}
             if native.get('native_hd') != expected_hd:
                 fail('native HD producer receipt/source mismatch')
             provenance['native_hd'] = expected_hd
@@ -1696,7 +1693,7 @@ def verify_native_profile(archive, manifest, names, required):
     bound = verified_source_files(provenance['runtime_source'])
     mappings = package_native_sources()
     direct = (*_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, *(p for p, path in mappings.items() if p == path))
-    if not isinstance(canonical, dict) or set(canonical) != {*mappings, *direct, HD_SAMPLING_SOURCE}:
+    if not isinstance(canonical, dict) or set(canonical) != {*mappings, *direct}:
         fail('archive complete native source inventory mismatch')
     for public, staged in mappings.items():
         if public == staged:
@@ -2469,7 +2466,7 @@ def verify_archive(path: Path) -> dict:
             or 'upstream/runtime/' + staged in names for public, staged in HD_NATIVE_SOURCES.items()
             if '/at1_hd_' in public)
         if hd:
-            hd_public = {*HD_NATIVE_SOURCES, HD_SAMPLING_SOURCE}
+            hd_public = set(HD_NATIVE_SOURCES)
             if any(not isinstance(canonical.get(n), str) or not SHA.fullmatch(canonical[n]) for n in hd_public):
                 fail('archive native HD canonical source inventory missing')
             expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
@@ -2488,14 +2485,9 @@ def verify_archive(path: Path) -> dict:
                     for member in (public, 'upstream/runtime/' + staged):
                         if member in names and manifest['files'][member]['sha256'] != canonical[public]:
                             fail('archive native HD source binding mismatch: ' + member)
-                if HD_SAMPLING_SOURCE in names:
-                    if manifest['files'][HD_SAMPLING_SOURCE]['sha256'] != canonical[HD_SAMPLING_SOURCE]:
-                        fail('archive native HD sampling binding mismatch')
-                    code = archive.read(HD_SAMPLING_SOURCE).strip()
-                    if shader in names and (not code or archive.read(shader).count(code) != 1):
-                        fail('archive native HD embedded sampler mismatch')
                 cmake = 'upstream/runtime/CMakeLists.txt'
-                if cmake in names and b'runtime/src/gs/gpu/at1_hd_textures.cpp' not in archive.read(cmake):
+                if cmake in names and any(path not in archive.read(cmake) for path in
+                        (b'runtime/src/gs/gpu/at1_hd_textures.cpp', b'runtime/src/gs/gpu/hwdraw.wgsl')):
                     fail('archive native HD CMake consumer missing')
                 header = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'
                 if notice in names and header in names:

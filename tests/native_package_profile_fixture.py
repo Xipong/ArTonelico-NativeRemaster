@@ -87,12 +87,8 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
         '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES,
-                                      *(build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct)) if n.endswith('.cpp')})) + '\n')
-    shader = (project / port.HD_SAMPLING_SOURCE).read_bytes()
-    put(test.project, port.HD_SAMPLING_SOURCE, shader)
-    put(test.runtime, 'runtime/src/gs/gpu/hwdraw.wgsl', b'// invented shader consumer\n' + shader + b'\n')
+                                      *(build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct)) if n.endswith('.cpp') or n == 'runtime/src/gs/gpu/hwdraw.wgsl'})) + '\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
-    test.native_receipt['canonical_native_sources'][port.HD_SAMPLING_SOURCE] = port.digest(test.project / port.HD_SAMPLING_SOURCE)
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()
     test.native_receipt['font_assets'] = fonts.admit(test.project)

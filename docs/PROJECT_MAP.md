@@ -13,7 +13,7 @@ Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игров�
 Локально, без сборки/сети: `python tools/locate.py render`, `python tools/locate.py "мерцание трава"`, `python tools/locate.py --symbol LiveSubmissions`, `python tools/locate.py --tests presentation`.
 Реестр [config/code-owners.json](../config/code-owners.json) хранит RU/EN aliases, канонические entry points, адаптеры, потребителей, контракты и ближайшие проверки.
 Эта карта генерируется: правь реестр, затем `python tools/locate.py --write-map` и `python tools/locate.py --check`. Номера строк не являются контрактом.
-Точные runtime-зеркала и композиция shader fragments определяются `tools/native_sources.py`; навигатор показывает только канонические пути, а `--mirrors` добавляет точные runtime mappings из общего источника.
+Точные оставшиеся runtime-зеркала определяются `tools/native_sources.py`; навигатор показывает только канонические пути, а `--mirrors` добавляет точные runtime mappings из общего источника.
 Windows CI вызывает штатный build driver; workflow в `.github/workflows/` входит в Git, не в SOURCE ZIP.
 
 <!-- Generated from config/code-owners.json. Do not edit owner routes manually. -->
@@ -36,7 +36,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 
 ### textures — Текстуры, CLUT, UV, атласы и версии
 
-- **Владельцы:** [`upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp) :: `TextureDecoder`; [`upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp) :: `Versions`; [`upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp); [`upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp`](../upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp); [`upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp`](../upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp) :: `Consumer::publish_ready`; [`native/at1_hd_sampling.wgsl`](../native/at1_hd_sampling.wgsl).
+- **Владельцы:** [`upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp) :: `TextureDecoder`; [`upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp) :: `Versions`; [`upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp); [`upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp`](../upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp); [`upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp`](../upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp) :: `Consumer::publish_ready`; [`upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl).
 - **Адаптеры:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp) :: `render_atlas`.
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp).
 - **Контракт:** [`docs/content/textures/hd-textures.md`](content/textures/hd-textures.md); [`docs/rendering/widescreen/battle-atlas-sampling.md`](rendering/widescreen/battle-atlas-sampling.md).
@@ -137,7 +137,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 
 ### build — Build, SOURCE, PLAYER, hooks, mirrors
 
-- **Владельцы:** [`tools/build_local_translator.py`](../tools/build_local_translator.py); [`tools/build_windows.py`](../tools/build_windows.py) :: `NATIVE_TRANSFORMS`, `native_profile_sources`, `validate_native_sources`; [`tools/native_sources.py`](../tools/native_sources.py) :: `tracked_mirrors`, `embedded_sources`; [`tools/package_port.py`](../tools/package_port.py); [`tools/ci_windows_runtime.py`](../tools/ci_windows_runtime.py); [`upstream/runtime/CMakeLists.txt`](../upstream/runtime/CMakeLists.txt).
+- **Владельцы:** [`tools/build_local_translator.py`](../tools/build_local_translator.py); [`tools/build_windows.py`](../tools/build_windows.py) :: `NATIVE_TRANSFORMS`, `native_profile_sources`, `validate_native_sources`; [`tools/native_sources.py`](../tools/native_sources.py) :: `tracked_mirrors`; [`tools/package_port.py`](../tools/package_port.py); [`tools/ci_windows_runtime.py`](../tools/ci_windows_runtime.py); [`upstream/runtime/CMakeLists.txt`](../upstream/runtime/CMakeLists.txt).
 - **Контракт:** [`SOURCE-BUILD.md`](../SOURCE-BUILD.md); [`docs/build/portable-package.md`](build/portable-package.md); [`docs/build/windows-runtime-ci.md`](build/windows-runtime-ci.md); [`docs/testing/portable-validation.md`](testing/portable-validation.md).
 - **Проверки:** [`tests/run_portable.py`](../tests/run_portable.py); [`tests/test_package_port.py`](../tests/test_package_port.py); [`tests/test_source_tree_binding.py`](../tests/test_source_tree_binding.py); [`tests/test_instrumentation_composition.py`](../tests/test_instrumentation_composition.py).
 

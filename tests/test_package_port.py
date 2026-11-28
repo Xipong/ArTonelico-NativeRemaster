@@ -44,8 +44,9 @@ HD_SOURCES = {
     'upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp': 'runtime/src/gs/gpu/at1_dds_file.hpp',
     'upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
     'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl': 'runtime/src/gs/gpu/hwdraw.wgsl',
 }
-HD_SAMPLING = 'native/at1_hd_sampling.wgsl'
+HD_SAMPLING = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 HD_SHADER = 'runtime/src/gs/gpu/hwdraw.wgsl'
 HD_NOTICE = 'licenses/runtime/xxhash-LICENSE.txt'
 
@@ -267,7 +268,7 @@ class ExportTests(unittest.TestCase):
     def hd_stamp(self):
         return {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
                 'source_files': {name: port.digest(self.project / name)
-                                 for name in (*HD_SOURCES, HD_SAMPLING)}}
+                                 for name in HD_SOURCES}}
 
     def hd_sources(self):
         """The shared fixture already stages the complete current profile."""
@@ -764,7 +765,7 @@ class ExportTests(unittest.TestCase):
             fragment = archive.read(HD_SAMPLING)
             self.assertEqual(fragment, (PROJECT / HD_SAMPLING).read_bytes())
             self.assertEqual(canonical[HD_SAMPLING], hashlib.sha256(fragment).hexdigest())
-            self.assertEqual(archive.read('upstream/runtime/' + HD_SHADER).count(fragment.strip()), 1)
+            self.assertNotIn('native/at1_hd_sampling.wgsl', archive.namelist())
             self.assertIn(b'runtime/src/gs/gpu/at1_hd_textures.cpp', archive.read('upstream/runtime/CMakeLists.txt'))
             header = archive.read('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h')
             notice = archive.read(HD_NOTICE)
@@ -833,7 +834,7 @@ class ExportTests(unittest.TestCase):
             ('upstream/runtime/' + HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'], b'// rehashed changed staged textures\n',
              'archive complete runtime source binding mismatch'),
             (HD_SAMPLING, fragment + b'\n// rehashed changed canonical sampler\n',
-             'archive native HD sampling binding mismatch'),
+             'archive complete runtime source binding mismatch'),
             ('upstream/runtime/' + HD_SHADER, b'// no embedded HD sampler\n',
              'archive complete runtime source binding mismatch'),
             ('upstream/runtime/' + HD_SHADER, fragment + b'\n' + fragment,
@@ -934,8 +935,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(self.call('--check')['status'], 'checked-only')
         fragment = (self.project / HD_SAMPLING).read_bytes()
         cases = (
-            (HD_SHADER, b'// no embedded HD sampler\n', 'canonical native HD sampling/runtime shader mismatch'),
-            (HD_SHADER, fragment + b'\n' + fragment, 'canonical native HD sampling/runtime shader mismatch'),
+            (HD_SHADER, b'// no embedded HD sampler\n', 'canonical native/runtime source mismatch'),
+            (HD_SHADER, fragment + b'\n' + fragment, 'canonical native/runtime source mismatch'),
             ('CMakeLists.txt', b'# HD module not consumed\n', 'native source absent from runtime CMake consumer'),
         )
         for name, data, error in cases:

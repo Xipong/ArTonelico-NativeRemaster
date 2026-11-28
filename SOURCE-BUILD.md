@@ -16,13 +16,10 @@ python tools/native_sources.py --sync
 python tools/native_sources.py --check
 ```
 
-Синхронизация обязательна до обновления runtime binding и сборки. Не
-создавайте symlinks. `--sync` материализует точные runtime-копии и единственную
-помеченную вставку `native/at1_hd_sampling.wgsl` в
-`upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl`. Байты вне маркеров вставки
-сохраняются. Отсутствующие, повторяющиеся или переставленные маркеры
-останавливают синхронизацию до записи файлов; сначала восстановите структуру
-shader, затем повторите `--sync` / `--check`. Не правьте копию фрагмента вручную.
+Синхронизация оставшихся зеркал обязательна до обновления runtime binding и сборки.
+Не создавайте symlinks. HD Consumer, DDS и шейдер
+`upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl` имеют единственные production-исходники;
+их редактируют напрямую, без синхронизации копий.
 Для UI layouts и resource manifest сначала выполните их штатную регенерацию.
 Build/package используют общий mapping и сохраняют прежнюю область binding.
 

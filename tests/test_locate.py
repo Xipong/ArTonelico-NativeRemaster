@@ -38,7 +38,7 @@ class NavigatorTests(unittest.TestCase):
         self.assertEqual(locate.routes(self.domains, "NativeMotionReplay::record_to")[0]["id"], "motion")
 
     def test_map_deterministic_and_routes_exist(self):
-        mirrors, _ = locate.mirror_maps()
+        mirrors = locate.mirror_maps()
         self.assertEqual(locate.check_registry(ROOT, self.domains, mirrors), [])
         self.assertEqual((ROOT / locate.MAP).read_text(encoding="utf-8"),
                          locate.generate_map(self.domains))
@@ -65,7 +65,7 @@ class NavigatorTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             subprocess.run(["git", "-C", str(root), "add", "."], check=True)
             (root / untracked).write_text("bool needle(int x) { return false; }\n", encoding="utf-8")
-            with patch.object(locate, "mirror_maps", return_value=({canonical: mirror}, {})):
+            with patch.object(locate, "mirror_maps", return_value={canonical: mirror}):
                 default_hits = locate.symbol_hits(root, [], "needle")
                 hits = locate.symbol_hits(root, [], "needle", include_mirrors=True)
             self.assertEqual(default_hits[0][:3], (True, "production", canonical))
@@ -77,22 +77,18 @@ class NavigatorTests(unittest.TestCase):
             self.assertFalse(any(hit[2] in (vendor, untracked) for hit in hits))
             self.assertFalse(any(hit[2] == call and hit[0] for hit in hits))
 
-    def test_embedded_fragment_is_opt_in_but_composed_owner_remains(self):
+    def test_single_shader_owner_is_visible_with_or_without_mirrors(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            source = "native/fragment.wgsl"
             target = "upstream/runtime/runtime/src/composed.wgsl"
-            fragment = "fn needle() {}\n"
-            for path, text in ((source, fragment), (target, fragment + "fn caller() { needle(); }\n")):
-                (root / path).parent.mkdir(parents=True, exist_ok=True)
-                (root / path).write_text(text, encoding="utf-8")
-            with patch.object(locate, "mirror_maps", return_value=({}, {source: target})):
+            (root / target).parent.mkdir(parents=True, exist_ok=True)
+            (root / target).write_text("fn needle() {}\nfn caller() { needle(); }\n", encoding="utf-8")
+            with patch.object(locate, "mirror_maps", return_value={}):
                 default_hits = locate.symbol_hits(root, [], "needle")
                 all_hits = locate.symbol_hits(root, [], "needle", include_mirrors=True)
-            self.assertTrue(any(hit[2] == source and hit[0] for hit in default_hits))
+            self.assertEqual(default_hits, all_hits)
+            self.assertTrue(any(hit[2] == target and hit[0] for hit in default_hits))
             self.assertTrue(any(hit[2] == target and hit[3] == 2 for hit in default_hits))
-            self.assertFalse(any(hit[2] == target and hit[3] == 1 for hit in default_hits))
-            self.assertTrue(any(hit[1] == "embedded fragment → " + source for hit in all_hits))
 
     def test_missing_symbol_duplicate_and_mirror_owner_are_errors(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -121,18 +117,18 @@ class NavigatorTests(unittest.TestCase):
         route = locate.routes(self.domains, "presentation")[0]
         capture = io.StringIO()
         with redirect_stdout(capture):
-            locate.show_route(route, {}, {}, tests_only=True)
+            locate.show_route(route, {}, tests_only=True)
         self.assertIn("Tests: tests/test_gpu_present_ack.py", capture.getvalue())
         self.assertNotIn("Owner:", capture.getvalue())
 
         route = locate.routes(self.domains, "geometry")[0]
         capture = io.StringIO()
         with redirect_stdout(capture):
-            locate.show_route(route, {"native/at1_scene_lists.hpp": "some/runtime/path"}, {})
+            locate.show_route(route, {"native/at1_scene_lists.hpp": "some/runtime/path"})
         self.assertNotIn("some/runtime/path", capture.getvalue())
         capture = io.StringIO()
         with redirect_stdout(capture):
-            locate.show_route(route, {"native/at1_scene_lists.hpp": "some/runtime/path"}, {}, include_mirrors=True)
+            locate.show_route(route, {"native/at1_scene_lists.hpp": "some/runtime/path"}, include_mirrors=True)
         self.assertIn("Runtime mirror (do not edit): some/runtime/path", capture.getvalue())
 
 

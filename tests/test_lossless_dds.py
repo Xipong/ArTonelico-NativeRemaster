@@ -11,8 +11,7 @@ GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
 
 class LosslessDDS(unittest.TestCase):
     def test_authoring_sources_keep_runtime_lossless_formats(self):
-        shader = (ROOT/'native/at1_hd_sampling.wgsl').read_text().strip()
-        self.assertEqual((GPU/'hwdraw.wgsl').read_text().count(shader), 1)
+        shader = (GPU/'hwdraw.wgsl').read_text()
         self.assertIn('if (fmt == 4u || fmt == 5u)', shader)
 
     def test_formats_and_envelope(self):

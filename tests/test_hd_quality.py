@@ -36,7 +36,7 @@ class HDQuality(unittest.TestCase):
         cls.out = Path(os.environ['AGENT_OUT_DIR'])
         # Reuse the established literal lowering contract; this is arithmetic
         # evidence, not Naga/backend validation.
-        wgsl = (P/'native/at1_hd_sampling.wgsl').read_text()
+        wgsl = (GPU/'hwdraw.wgsl').read_text().split('// BEGIN HD SAMPLING\n', 1)[1].split('// END HD SAMPLING\n', 1)[0]
         text = re.sub(r'//[^\n]*', '', wgsl)
         text = re.sub(r'override HAS_HD: bool = false;', '', text)
         text = text.replace('vec3<u32>', 'U3')

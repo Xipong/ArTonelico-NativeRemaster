@@ -88,7 +88,7 @@ class HelpTextureNative(unittest.TestCase):
         cls.binding = dict(elf_sha256=ELF_SHA,tim_sha256=TIM_SHA,generated=str(cls.generated),
             generated_unit_sha256=sha(cls.generated/'unit_0002.cpp'),original_spans=binding,
             canonical_sources={str(p.relative_to(P)):sha(p) for p in [P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp',P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.hpp',
-                P/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp',P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc',P/'native/at1_hd_sampling.wgsl',
+                P/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp',P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc',P/'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl',
                 Path(__file__),P/'tests/help_texture_native_cpu.cpp']},runtime='CPU fake CAPI, not game/GPU')
 
 

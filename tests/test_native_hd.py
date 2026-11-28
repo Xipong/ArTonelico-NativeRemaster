@@ -36,7 +36,7 @@ class NativeHD(unittest.TestCase):
             G = R/'runtime/src/gs/gpu'
             for name in ('at1_dds.hpp', 'at1_dds_file.hpp', 'at1_hd_xxhash.h',
                          'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc',
-                         'replacement_stream.hpp', 'pcsx2_replacement_key.hpp'):
+                         'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'hwdraw.wgsl'):
                 shutil.copyfile(P/'upstream/runtime/runtime/src/gs/gpu'/name, G/name)
         cls.flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
                      '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
@@ -152,10 +152,9 @@ class NativeHD(unittest.TestCase):
     def test_canonical_staging_and_shader_contract(self):
         for name in ('at1_dds.hpp', 'at1_dds_file.hpp', 'at1_hd_xxhash.h',
                      'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc',
-                     'replacement_stream.hpp', 'pcsx2_replacement_key.hpp'):
+                     'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'hwdraw.wgsl'):
             self.assertEqual((P/'upstream/runtime/runtime/src/gs/gpu'/name).read_bytes(), (G/name).read_bytes())
         shader = (G/'hwdraw.wgsl').read_text()
-        self.assertEqual(shader.count((P/'native/at1_hd_sampling.wgsl').read_text().strip()), 1)
         hwdraw = (G/'hwdraw.cpp').read_text()
         # The native draw owner now bounds the eight-word table and validates
         # the selected row before enabling the replacement pipeline constant.

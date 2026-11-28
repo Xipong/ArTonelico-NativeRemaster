@@ -22,10 +22,6 @@ class NativeSourceMapping(unittest.TestCase):
             data = ('fixture bytes: ' + public + '\r\n').encode()
             put(root, public, data)
             put(runtime, staged, data)
-        for public, staged in MAPPING['embedded_sources']().items():
-            put(root, public, b'fn example() {}\n')
-            begin, end = MAPPING['embedded_markers'](public)
-            put(runtime, staged, b'// assembly\n' + begin + b'fn example() {}\n' + end + b'// tail\n')
         return runtime
 
     def test_current_checkout_has_correct_complete_mirrors_and_special_paths(self):
@@ -48,7 +44,8 @@ class NativeSourceMapping(unittest.TestCase):
             self.assertFalse((ROOT / 'upstream/runtime' / retired).exists())
             self.assertTrue(MAPPING['direct_native_source'](ROOT, ROOT / 'upstream/runtime',
                 (ROOT / 'upstream/runtime/CMakeLists.txt').read_text(), public).is_file())
-        self.assertNotIn('native/at1_hd_sampling.wgsl', pairs)
+        self.assertFalse((ROOT / 'native/at1_hd_sampling.wgsl').exists())
+        self.assertNotIn(MAPPING['HD_SAMPLING_SOURCE'], pairs)
         self.assertNotIn('native/at1_hd_xxhash.h', pairs)
         self.assertNotIn('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h', pairs)
         self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'],
@@ -76,7 +73,7 @@ class NativeSourceMapping(unittest.TestCase):
             initial = (root / a).read_bytes()
             (runtime / b).write_bytes(b'drift')
             (runtime / d).unlink()
-            shader = runtime / next(iter(MAPPING['embedded_sources']().values()))
+            shader = put(runtime, 'runtime/src/gs/gpu/hwdraw.wgsl', b'fn example() {}\n')
             shader_bytes = shader.read_bytes()
             self.assertEqual(len(MAPPING['check'](root)), 2)
             self.assertEqual((runtime / b).read_bytes(), b'drift')
@@ -87,25 +84,8 @@ class NativeSourceMapping(unittest.TestCase):
             self.assertEqual((runtime / d).read_bytes(), (root / c).read_bytes())
             self.assertEqual(shader.read_bytes(), shader_bytes)
 
-    def test_sync_assembles_edited_fragment_without_touching_shader_owner(self):
-        with tempfile.TemporaryDirectory(prefix='at1-mirrors-') as temp:
-            root = Path(temp)
-            runtime = self.mirror_tree(root)
-            source, target = next(iter(MAPPING['embedded_sources']().items()))
-            canonical = root / source
-            shader = runtime / target
-            before = shader.read_bytes()
-            canonical.write_bytes(b'fn example() { let edited = 1u; }\n')
-            self.assertTrue(MAPPING['check'](root))
-            self.assertEqual(MAPPING['sync'](root), 1)
-            self.assertEqual(shader.read_bytes(), before.replace(
-                b'fn example() {}\n', canonical.read_bytes()))
-            self.assertEqual(MAPPING['check'](root), [])
-            self.assertEqual(MAPPING['sync'](root), 0)
-
-    def test_preflight_refuses_unsafe_or_ambiguous_sync_without_writes(self):
-        for kind in ('canonical', 'mirror', 'ancestor', 'composed-shader',
-                     'duplicate-fragment', 'duplicate-boundary', 'reversed-boundaries'):
+    def test_preflight_refuses_unsafe_sync_without_writes(self):
+        for kind in ('canonical', 'mirror', 'ancestor'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory(prefix='at1-mirrors-') as temp:
                 root = Path(temp)
                 runtime = self.mirror_tree(root)
@@ -125,19 +105,6 @@ class NativeSourceMapping(unittest.TestCase):
                     moved = root / 'elsewhere'
                     invalid.rename(moved)
                     invalid.symlink_to(moved, target_is_directory=True)
-                else:
-                    source, composed = next(iter(MAPPING['embedded_sources']().items()))
-                    data = (root / source).read_bytes()
-                    shader = runtime / composed
-                    begin, end = MAPPING['embedded_markers'](source)
-                    if kind == 'duplicate-fragment':
-                        shader.write_bytes(shader.read_bytes() + data)
-                    elif kind == 'duplicate-boundary':
-                        shader.write_bytes(shader.read_bytes() + begin)
-                    elif kind == 'reversed-boundaries':
-                        shader.write_bytes(end + data + begin)
-                    else:
-                        shader.write_bytes(b'other shader')
                 self.assertTrue(MAPPING['check'](root))
                 with self.assertRaises(ValueError):
                     MAPPING['sync'](root)

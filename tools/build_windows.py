@@ -341,17 +341,9 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
             if not (runtime / name).is_file() or (runtime / name).is_symlink():
                 raise ValueError('native game-data consumer missing: ' + name)
 
-    if hd:
-        fragment = project / HD_SAMPLING_SOURCE
-        if not fragment.is_file() or any(p.is_symlink() for p in (fragment, *fragment.parents)):
-            raise ValueError('canonical native HD sampling source missing or symlink')
-        code = fragment.read_bytes().strip()
-        shader = runtime / _NATIVE_SOURCES.embedded_sources()[HD_SAMPLING_SOURCE]
-        if not code or not shader.is_file() or shader.is_symlink() or shader.read_bytes().count(code) != 1:
-            raise ValueError('canonical native HD sampling/runtime shader mismatch')
-        if 'runtime/src/gs/gpu/at1_hd_textures.cpp' not in cmake_source:
-            raise ValueError('native HD source absent from runtime CMake consumer')
-        result[HD_SAMPLING_SOURCE] = digest(fragment)
+    if hd and any(name not in cmake_source for name in
+                  ('runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/gs/gpu/hwdraw.wgsl')):
+        raise ValueError('native HD source absent from runtime CMake consumer')
     return result
 
 
@@ -1347,7 +1339,7 @@ def main() -> int:
         receipt['native_hd'] = {
             'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
             'source_files': {name: canonical_sources[name]
-                             for name in (*HD_NATIVE_SOURCES, HD_SAMPLING_SOURCE)}}
+                             for name in HD_NATIVE_SOURCES}}
     translator = args.translator.resolve(strict=True)
     receipt['translator'] = {'path': str(translator), **file_binding(translator)}
     driver = Path(__file__).resolve()

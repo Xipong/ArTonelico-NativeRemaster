@@ -78,9 +78,9 @@ HD_NATIVE_SOURCES = {
     'upstream/runtime/runtime/src/gs/gpu/' + name: 'runtime/src/gs/gpu/' + name
     for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc',
                  'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
-                 'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')
+                 'pcsx2_replacement_key.hpp', 'replacement_stream.hpp', 'hwdraw.wgsl')
 }
-HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
+HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 SLICE_NATIVE_SOURCES = {
     public: public if public.endswith(('.cpp', '.inc')) else staged
     for public, staged in native_mirrors(
@@ -206,35 +206,6 @@ def tracked_mirrors() -> dict[str, str]:
             if public not in (staged, 'upstream/runtime/' + staged)}
 
 
-def embedded_sources() -> dict[str, str]:
-    """Embedded fragments are not mirrors: the complete shader has its own owner."""
-    return {HD_SAMPLING_SOURCE: 'runtime/src/gs/gpu/hwdraw.wgsl'}
-
-
-def embedded_markers(source: str) -> tuple[bytes, bytes]:
-    """Explicit assembly boundaries; never infer a region from shader symbols."""
-    return (('// BEGIN CANONICAL: ' + source + '\n').encode(),
-            ('// END CANONICAL: ' + source + '\n').encode())
-
-
-def compose_embedded(source: str, code: bytes, shader: bytes) -> bytes:
-    """Replace one marked fragment, preserving all runtime-owned bytes."""
-    if not code.strip():
-        raise ValueError('empty canonical shader fragment: ' + source)
-    begin, end = embedded_markers(source)
-    if shader.count(begin) != 1 or shader.count(end) != 1:
-        raise ValueError('missing or duplicate canonical shader boundary: ' + source)
-    start = shader.index(begin) + len(begin)
-    stop = shader.index(end)
-    if stop < start:
-        raise ValueError('reversed canonical shader boundaries: ' + source)
-    body = code if code.endswith(b'\n') else code + b'\n'
-    result = shader[:start] + body + shader[stop:]
-    if result.count(code.strip()) != 1:
-        raise ValueError('duplicate canonical shader fragment: ' + source)
-    return result
-
-
 def runtime_native_path(name: str) -> str:
     """Resolve explicit mappings; historical runtime-only owners use normal paths."""
     mapped = package_native_sources().get('native/' + name)
@@ -264,45 +235,21 @@ def mirror_errors(project: Path, runtime: Path, sources: dict[str, str]) -> list
     return errors
 
 
-def embedded_errors(project: Path, runtime: Path) -> list[str]:
-    errors = []
-    for public, staged in embedded_sources().items():
-        try:
-            code = _file(project, public).read_bytes()
-            shader = _file(runtime, staged).read_bytes()
-            if compose_embedded(public, code, shader) != shader:
-                errors.append('canonical native HD sampling/runtime shader mismatch: ' + staged)
-        except (OSError, ValueError) as error:
-            errors.append(str(error))
-    return errors
-
-
 def check(root: Path, runtime: Path | None = None) -> list[str]:
-    """Report all retained mirror and embedded-fragment drift without writes."""
+    """Report all retained mirror drift without writes."""
     runtime = root / 'upstream/runtime' if runtime is None else runtime
-    return mirror_errors(root, runtime, tracked_mirrors()) + embedded_errors(root, runtime)
+    return mirror_errors(root, runtime, tracked_mirrors())
 
 
 def sync(root: Path, runtime: Path | None = None) -> int:
-    """Copy canonical bytes and assemble only explicitly marked shader fragments.
+    """Copy canonical bytes to retained mirrors.
 
     Preflight the entire source/destination list before writing anything. A
-    missing mirror can be restored if its real parent directory exists. Missing
-    or ambiguous shader boundaries fail before any destination is written.
+    missing mirror can be restored if its real parent directory exists.
     """
     runtime = root / 'upstream/runtime' if runtime is None else runtime
     errors = []
     pending = []
-    for public, staged in embedded_sources().items():
-        try:
-            code = _file(root, public).read_bytes()
-            destination = _file(runtime, staged)
-            shader = destination.read_bytes()
-            composed = compose_embedded(public, code, shader)
-            if composed != shader:
-                pending.append((destination, composed))
-        except (OSError, ValueError) as error:
-            errors.append(str(error))
     for public, staged in tracked_mirrors().items():
         try:
             data = _file(root, public).read_bytes()
@@ -323,8 +270,8 @@ def sync(root: Path, runtime: Path | None = None) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--check', action='store_true', help='read-only check of all retained copies and embedded WGSL')
-    mode.add_argument('--sync', action='store_true', help='copy canonical sources and assemble marked shader fragments, then check')
+    mode.add_argument('--check', action='store_true', help='read-only check of all retained copies')
+    mode.add_argument('--sync', action='store_true', help='copy canonical sources to retained mirrors, then check')
     mode.add_argument('--list', action='store_true', help='show canonical, runtime paths and retained receipt groups')
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--runtime', type=Path, help='runtime tree (default: PROJECT/upstream/runtime)')
@@ -333,8 +280,7 @@ def main(argv=None) -> int:
         print(json.dumps({'runtime_prefix': 'upstream/runtime',
                           'mirrors': [{'canonical': canonical, 'runtime': staged,
                                        'retained_for': 'runtime and package receipt'}
-                                      for canonical, staged in sorted(tracked_mirrors().items())],
-                          'embedded': embedded_sources()}, indent=2))
+                                      for canonical, staged in sorted(tracked_mirrors().items())]}, indent=2))
         return 0
     try:
         if args.sync:
@@ -345,7 +291,7 @@ def main(argv=None) -> int:
     if errors:
         print('\n'.join(errors), file=sys.stderr)
         return 1
-    print(f'Checked {len(tracked_mirrors())} mirrors and {len(embedded_sources())} embedded source(s).')
+    print(f'Checked {len(tracked_mirrors())} mirrors.')
     return 0
 
 

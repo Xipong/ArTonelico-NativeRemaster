@@ -32,10 +32,7 @@ def load_registry(root):
 def mirror_maps():
     """Use the same source inventory as the builder/exporter."""
     import native_sources
-    return (
-        {src: "upstream/runtime/" + dst for src, dst in native_sources.tracked_mirrors().items()},
-        {src: "upstream/runtime/" + dst for src, dst in native_sources.embedded_sources().items()},
-    )
+    return {src: "upstream/runtime/" + dst for src, dst in native_sources.tracked_mirrors().items()}
 
 
 def words(value):
@@ -126,7 +123,7 @@ def generate_map(domains):
         "канонические entry points, адаптеры, потребителей, контракты и ближайшие проверки.",
         "Эта карта генерируется: правь реестр, затем `python tools/locate.py --write-map` и "
         "`python tools/locate.py --check`. Номера строк не являются контрактом.",
-        "Точные runtime-зеркала и композиция shader fragments определяются "
+        "Точные оставшиеся runtime-зеркала определяются "
         "`tools/native_sources.py`; навигатор показывает только канонические пути, а `--mirrors` "
         "добавляет точные runtime mappings из общего источника.",
         "Windows CI вызывает штатный build driver; workflow в `.github/workflows/` входит в Git, не в SOURCE ZIP.",
@@ -246,7 +243,7 @@ def check_registry(root, domains, mirrors):
 
 def check(root, domains):
     import native_sources
-    mirrors, _ = mirror_maps()
+    mirrors = mirror_maps()
     errors = check_registry(root, domains, mirrors)
     if not (root / MAP).is_file() or (root / MAP).read_text(encoding="utf-8") != generate_map(domains):
         errors.append(f"stale or missing {MAP}; run python tools/locate.py --write-map")
@@ -322,19 +319,8 @@ def definition_like(lines, index, query):
 
 
 def symbol_hits(root, domains, query, *, include_mirrors=False, limit=12):
-    mirrors, embedded = mirror_maps()
+    mirrors = mirror_maps()
     mirror_to_source = {mirror: source for source, mirror in mirrors.items()}
-    embedded_ranges = {}
-    for source, target in embedded.items():
-        if not (root / source).is_file() or not (root / target).is_file():
-            continue
-        fragment = (root / source).read_text(encoding="utf-8")
-        composed = (root / target).read_text(encoding="utf-8")
-        if fragment and composed.count(fragment) == 1:
-            start = composed[:composed.index(fragment)].count("\n") + 1
-            embedded_ranges.setdefault(target, []).append(
-                (source, start, start + len(fragment.splitlines()) - 1)
-            )
     owners = {entry["path"] for domain in domains for entry in domain["owners"]}
     adapters = {
         entry["path"] for domain in domains for entry in domain["adapters"]
@@ -369,12 +355,6 @@ def symbol_hits(root, domains, query, *, include_mirrors=False, limit=12):
                 continue
             role = "runtime mirror → " + mirror_to_source[path]
             rank = 3
-        elif any(start <= line <= end for _, start, end in embedded_ranges.get(path, [])):
-            if not include_mirrors:
-                continue
-            source = next(source for source, start, end in embedded_ranges[path] if start <= line <= end)
-            role = "embedded fragment → " + source
-            rank = 3
         elif path.startswith("tests/"):
             role = "fixture" if "/fixtures/" in path else "test"
             rank = 4
@@ -408,15 +388,13 @@ def symbol_hits(root, domains, query, *, include_mirrors=False, limit=12):
     return result
 
 
-def show_route(domain, mirrors, embedded, *, tests_only=False, query=None, include_mirrors=False):
+def show_route(domain, mirrors, *, tests_only=False, query=None, include_mirrors=False):
     print(f"Domain: {domain['id']} — {domain['label']}")
     if not tests_only:
         for role, entry in iter_entries(domain):
             print(f"{ROLE_NAMES[role]}: {entry_text(entry)}")
             if include_mirrors and entry["path"] in mirrors:
                 print(f"  Runtime mirror (do not edit): {mirrors[entry['path']]}")
-            if include_mirrors and entry["path"] in embedded:
-                print(f"  Embedded fragment in: {embedded[entry['path']]}")
         print("Contract: " + ", ".join(domain["contracts"]))
     print("Tests: " + ", ".join(domain["tests"]))
     if not tests_only:
@@ -437,7 +415,7 @@ def main(argv=None):
     mode.add_argument("--tests", metavar="DOMAIN", help="show closest test suites")
     mode.add_argument("--check", action="store_true", help="validate routes, generated map and mirrors")
     mode.add_argument("--write-map", action="store_true", help="regenerate docs/PROJECT_MAP.md")
-    parser.add_argument("--mirrors", action="store_true", help="include runtime mirrors and embedded fragments")
+    parser.add_argument("--mirrors", action="store_true", help="include runtime mirrors")
     parser.add_argument("query", nargs="*", help="domain, RU/EN symptoms or registered symbol")
     args = parser.parse_args(argv)
     if args.query and (args.symbol or args.tests or args.check or args.write_map):
@@ -460,13 +438,13 @@ def main(argv=None):
         if args.write_map:
             (ROOT / MAP).write_text(generate_map(domains), encoding="utf-8", newline="\n")
             return 0
-        mirrors, embedded = mirror_maps()
+        mirrors = mirror_maps()
         query = args.symbol or args.tests or " ".join(args.query)
         matched = routes(domains, query, symbols_only=bool(args.symbol))
         for i, domain in enumerate(matched[:3]):
             if i:
                 print()
-            show_route(domain, mirrors, embedded, tests_only=bool(args.tests), query=query, include_mirrors=args.mirrors)
+            show_route(domain, mirrors, tests_only=bool(args.tests), query=query, include_mirrors=args.mirrors)
         if len(matched) > 3:
             print("Other matching domains: " + ", ".join(d["id"] for d in matched[3:]))
         if args.symbol or (not matched and not args.tests and SYMBOL.fullmatch(query)):
