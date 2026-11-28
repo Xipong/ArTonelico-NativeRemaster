@@ -11,7 +11,7 @@ bool stress_replay{};
 unsigned scratch_textures{};
 unsigned replay_bindings{}, color_copies{}, depth_copies{}, direct_passes{}, gather_clears{}, staged_copies{}, implicit_uploads{};
 unsigned vertex_buffers{};
-std::uint64_t upload_bytes{};
+std::uint64_t upload_bytes{},color_copy_pixels{},depth_copy_pixels{};
 unsigned state_scissors{},state_pipelines{},state_bindings{},state_vertices{},state_blends{};
 WGPUTexture replay_z{};
 }
@@ -68,7 +68,9 @@ extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder
     const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,
     const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
-    color_copies+=a->texture==planes[0]; depth_copies+=a->texture==planes[1];
+    const auto pixels=std::uint64_t(n->width)*n->height;
+    if (a->texture==planes[0]) { ++color_copies; color_copy_pixels+=pixels; }
+    if (a->texture==planes[1]) { ++depth_copies; depth_copy_pixels+=pixels; }
     __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
 }
 extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder,const WGPUComputePassDescriptor *);
@@ -98,7 +100,7 @@ WGPUTexture replay_plane(WGPUTextureFormat format,WGPUTextureUsage usage) {
     return wgpuDeviceCreateTexture(g_device,&td);
 }
 
-void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case) {
+void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case) {
     build_tables();
     need(init(Mode::primary) && g_pc_scene,"replay renderer init");
     constexpr unsigned logical_w=640,logical_h=448;
@@ -130,7 +132,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
                 NativeMotionReplay::Draw draw{};
                 const bool owned_actor=series==31 && j==17;
                 const bool translate=t==&r && (!actor || owned_actor);
-                const unsigned x=ox+(field ? j%2 : 6*(j-12))+(translate ? 3u : 0u);
+                const unsigned x=ox+(field ? j%2 : (tiled_case ? 4u : 6u)*(j-12))+(translate ? 3u : 0u);
                 // The first fallback draw sometimes overlaps its preceding
                 // field. Grouping snapshots across this boundary is illegal.
                 const unsigned y=oy+(field ? 0 : series==1 && j==12 ? 2 : 11)+(translate ? 1u : 0u);
@@ -273,6 +275,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
     need(wgpuDevicePoll(g_device,true,nullptr)!=WGPUStatus_Error,"required source pair completed");
     enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     render_passes=draw_calls=direct_passes=replay_bindings=color_copies=depth_copies=0;
+    color_copy_pixels=depth_copy_pixels=0;
     planes[0]=rgba; planes[1]=replay_z;
     measure_replay=true;
     const auto before=std::chrono::steady_clock::now();
@@ -296,7 +299,10 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         <<" vertex_sets="<<state_vertices<<" blend_sets="<<state_blends<<" record_ms="
         <<std::chrono::duration<double,std::milli>(encoded-before).count()<<" finish_ms="
         <<std::chrono::duration<double,std::milli>(finished-encoded).count()<<'\n';
-    if (authored_case) {
+    if (tiled_case && !serial) {
+        std::cout<<"tiled replay copied pixels: RGBA="<<color_copy_pixels<<" exact Z="<<depth_copy_pixels<<std::endl;
+        need(color_copies<=66 && depth_copies+1==color_copies,"tiled replay snapshots are coalesced");
+    } else if (authored_case) {
         const auto *snapshot=std::getenv("AT1_AUTHORED_DEPTH_SNAPSHOT_QA");
         const bool snapshot_qa=snapshot && std::string_view(snapshot)=="1";
         need(color_copies==225 && depth_copies==224+unsigned(snapshot_qa),"authored replay exact-Z copy control");
@@ -413,12 +419,12 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device,const WG
 }
 
 int main(int argc,char **argv) try {
-    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|authored [QUARTER] [ASPECT]");
+    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|authored|tiled-serial|tiled [QUARTER] [ASPECT]");
     const std::string_view route=argv[2];
     const unsigned quarter=argc>3 ? std::stoul(argv[3]) : 2;
     if (quarter>4) throw std::runtime_error("quarter outside [0,4]");
     const float projection=argc>4 ? std::stof(argv[4]) : .75f;
-    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored");
+    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"));
     if (route=="waves" && argc==3) ps2::gs::gpu::hw::abandoned_replays();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

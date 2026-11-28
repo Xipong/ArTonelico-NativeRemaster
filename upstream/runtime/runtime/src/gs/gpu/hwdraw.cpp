@@ -6411,6 +6411,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
         // Feedback, imports, draw-mode changes and scratch reuse split this
         // frontier even when their eventual scene footprint looks disjoint.
         std::array<Box,128> boxes;
+        std::array<std::uint8_t,128> planes;
         unsigned count=0;
         auto w=wave_index,b=batch_index,d=n;
         for (auto j=i; j<actions.size() && count<boxes.size();) {
@@ -6424,16 +6425,26 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
             if (!(color || depth) || !box.area() || !std::all_of(boxes.begin(),boxes.begin()+count,[box](Box other) {
                 return scene_snapshot_batch::disjoint({other,{},false},{box,{},false});
             })) break;
-            if (color) {
-                make_shadow(target);
-                if (!target.shadow_view) return false;
-                copy_box(output.color(),target.shadow,box,WGPUTextureAspect_All);
-            }
-            if (depth) copy_box(target.depth_owner->integer,target.depth_owner->snapshot,box,WGPUTextureAspect_All);
-            boxes[count++]=box;
+            boxes[count]=box;
+            planes[count++]=unsigned(color)|unsigned(depth)<<1;
             const auto actions_covered=field ? field->count : 1;
             d+=actions_covered; j+=actions_covered; copied_until=j;
             if (field) advance_field(w,b);
+        }
+        std::array<Box,128> regions;
+        for (unsigned plane=0;plane<2;++plane) {
+            unsigned used=0;
+            for (unsigned slot=0;slot<count;++slot)
+                if (planes[slot]&(1u<<plane)) regions[used++]=boxes[slot];
+            if (!used) continue;
+            if (!plane) {
+                make_shadow(target);
+                if (!target.shadow_view) return false;
+            }
+            scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
+                copy_box(plane ? target.depth_owner->integer : output.color(),
+                         plane ? target.depth_owner->snapshot : target.shadow,region,WGPUTextureAspect_All);
+            });
         }
         snapshot_groups+=count>1;
         return count!=0;
