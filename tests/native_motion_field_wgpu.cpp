@@ -106,7 +106,7 @@ WGPUTexture replay_plane(WGPUTextureFormat format,WGPUTextureUsage usage) {
     return wgpuDeviceCreateTexture(g_device,&td);
 }
 
-void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case,bool mixed_case,bool actor_wave,bool reuse_case) {
+void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case,bool mixed_case,bool actor_wave,bool reuse_case,bool varied_aref) {
     build_tables();
     need(init(Mode::primary) && g_pc_scene,"replay renderer init");
     constexpr unsigned logical_w=640,logical_h=448;
@@ -144,7 +144,8 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
                 const unsigned y=oy+(field ? 0 : series==1 && j==12 ? 2 : 11)+(translate ? 1u : 0u);
                 auto &s=draw.setup;
                 s[0]=qmap ? 0xaa5e : 0xea5e; s[3]=1; s[6]=0x3a; s[7]=0x05044215;
-                s[8]=64; s[9]=128; s[14]=qmap ? 0x13 : 0x1b; s[15]=0x0303;
+                constexpr unsigned refs[]{0,15,31,63,64,96,128,255};
+                s[8]=varied_aref ? refs[j%8] : 64u; s[9]=128; s[14]=qmap ? 0x13 : 0x1b; s[15]=0x0303;
                 s[23]=0xffff; s[48]=j%5==0 ? 58 : 64+j%4; s[49]=1;
                 if (!field) s[4]=0xf; // unsupported partial CT24 mask
                 if (reuse_case && !field) {
@@ -480,12 +481,12 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device,const WG
 }
 
 int main(int argc,char **argv) try {
-    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|actor-wave-serial|actor-wave-cut|authored|tiled-serial|tiled|mixed-serial|mixed|reuse-serial|reuse [QUARTER] [ASPECT]");
+    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|actor-wave-serial|actor-wave-cut|authored|tiled-serial|tiled|mixed-serial|mixed|reuse-serial|reuse|aref-serial|aref [QUARTER] [ASPECT]");
     const std::string_view route=argv[2];
     const unsigned quarter=argc>3 ? std::stoul(argv[3]) : 2;
     if (quarter>4) throw std::runtime_error("quarter outside [0,4]");
     const float projection=argc>4 ? std::stof(argv[4]) : .75f;
-    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"),route.starts_with("mixed"),route.starts_with("actor-wave"),route.starts_with("reuse"));
+    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"),route.starts_with("mixed"),route.starts_with("actor-wave"),route.starts_with("reuse"),route.starts_with("aref"));
     if (route=="waves" && argc==3) ps2::gs::gpu::hw::abandoned_replays();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

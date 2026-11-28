@@ -45,7 +45,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
-    for route in ('serial', 'waves', 'waves-static', 'actor-serial', 'actor-cut', 'actor-wave-serial', 'actor-wave-cut', 'tiled-serial', 'tiled', 'mixed-serial', 'mixed', 'reuse-serial', 'reuse'):
+    for route in ('serial', 'waves', 'waves-static', 'actor-serial', 'actor-cut', 'actor-wave-serial', 'actor-wave-cut', 'tiled-serial', 'tiled', 'mixed-serial', 'mixed', 'reuse-serial', 'reuse', 'aref-serial', 'aref'):
         settings = {'AT1_MOTION_REPLAY_SERIAL_QA': '1'} if route.endswith('serial') else {}
         if route=='waves-static':
             settings['AT1_FIELD_STATIC_BINDINGS_QA']='1'
@@ -61,6 +61,7 @@ def main():
     assert filecmp.cmp(out / 'tiled-serial', out / 'tiled', shallow=False), 'tiled snapshots must preserve all three planes'
     assert filecmp.cmp(out / 'mixed-serial', out / 'mixed', shallow=False), 'fixed and moving bounds must preserve all three planes'
     assert filecmp.cmp(out / 'reuse-serial', out / 'reuse', shallow=False), 'snapshot reuse must preserve all three planes'
+    assert filecmp.cmp(out / 'aref-serial', out / 'aref', shallow=False), 'ordered variable AREF must match all three planes'
     for sync in ('snapshot', 'in-place'):
         flags = {'AT1_AUTHORED_DEPTH_SNAPSHOT_QA': '1'} if sync == 'snapshot' else {}
         run = subprocess.run([binary, out / f'authored-{sync}', 'authored'], env=env | flags,

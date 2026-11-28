@@ -50,7 +50,7 @@ void push(State &s,std::array<Vertex,3> &v,unsigned at,bool descriptor) {
     reset_batch();
 }
 
-void run_field(const char *output,std::string_view route,bool depth_alias,bool sparse) {
+void run_field(const char *output,std::string_view route,bool depth_alias,bool sparse,bool varied) {
     build_tables();
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"headless field initialization");
     hw::scene_extent(w,h,w,h);
@@ -99,6 +99,11 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     c.tex1=1u<<5;
     c.alpha=0x44u | (128ull<<32);
     c.test=0x50000u | (1u<<12) | (64u<<4) | (5u<<1) | 1u;
+    const auto aref=[varied](unsigned i) {
+        constexpr unsigned refs[]{0,64,255,96,128,170,0,255};
+        return varied ? refs[i%8] : 64u;
+    };
+    const auto textured=[varied](unsigned i) { return !varied || i%2==0; };
     if (sparse) {
         draw_state.prim=3u|64u; // untextured destination-dependent alpha blend
         c.alpha=0x64u | (64ull<<32);
@@ -119,7 +124,10 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
         }
     } else for (unsigned i=0;i<n;++i) {
         c.clamp=i&1 ? 6 : 5;
-        const auto s=ink(i);
+        draw_state.prim=textured(i) ? 0x173u : 0x43u;
+        c.test=0x50000u | (1u<<12) | (aref(i)<<4) | (5u<<1) | 1u;
+        auto s=ink(i);
+        if (varied && i==0) { s.a=0; s.z=82; } // first pixel requires a zero-alpha depth write
         const auto left=i==0 ? 2u : 4u;
         std::array<Vertex,3> v{};
         for (unsigned j=0;j<v.size();++j) {
@@ -127,7 +135,7 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
             v[j].z=s.z+(j==1 ? 16 : 0); v[j].u=v[j].v=8; v[j].q=1;
             v[j].r=s.r; v[j].g=s.g; v[j].b=s.b; v[j].a=s.a; v[j].f=255;
         }
-        push(draw_state,v,2,true);
+        push(draw_state,v,2,!varied);
     }
     hw::scene_prepare(nullptr);
     ps2::tail_trace::source_frame=1;
@@ -172,26 +180,27 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
         need(actual[5*w+5]!=background(5,5) && actual[5*w+45]!=background(45,5) &&
              actual[5*w+33]==background(33,5),"sparse draw coverage");
     } else if (!depth_alias) {
-        for (auto x:{2u,8u}) {
+        for (auto x:{2u,8u,17u}) {
             constexpr unsigned y=5;
             unsigned color=background(x,y),z=initial_raw_z;
             float fz=authored_z;
             for (unsigned i=0;i<n;++i) {
-                const auto s=ink(i);
+                auto s=ink(i);
+                if (varied && i==0) { s.a=0; s.z=82; }
                 const auto left=i==0 ? 2u : 4u;
-                if (x<left) continue;
+                if (x<left || (2*(x-left)+1)+(2*(y-4)+1)>=32) continue;
                 const auto source_z=s.z+x-left;
                 if (source_z<z) continue;
                 const unsigned mul[]{s.r,s.g,s.b};
                 for (unsigned c=0;c<3;++c) {
                     const auto shift=c*8;
                     const int texel=(palette[atlas_index]>>shift)&255u;
-                    const int src=(((texel*int(mul[c]))>>7)*255)>>8;
+                    const int src=textured(i) ? (((texel*int(mul[c]))>>7)*255)>>8 : int(mul[c]);
                     const int dst=(color>>shift)&255u;
                     const auto out=std::clamp(dst+(((src-dst)*int(s.a))>>7),0,255);
                     color=(color&~(255u<<shift)) | (unsigned(out)<<shift);
                 }
-                if (s.a>=64) {z=source_z; fz=float(z)/16777216.f;}
+                if (s.a>=aref(i)) {z=source_z; fz=float(z)/16777216.f;}
             }
             const auto at=y*w+x;
             const std::array expected{color,z,std::bit_cast<unsigned>(fz)};
@@ -205,15 +214,15 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"field A/B output");
     std::cout<<"PASS field "<<(sparse ? "sparse disjoint snapshot frontier" :
-                               depth_alias ? "Z16S dependency fallback" : "CT24 high-byte alias")<<": RGB="<<color_copies<<" Z="<<depth_copies
+                               depth_alias ? "Z16S dependency fallback" : varied ? "variable AREF and source shading" : "CT24 high-byte alias")<<": RGB="<<color_copies<<" Z="<<depth_copies
              <<" render="<<render_passes<<" draws="<<draw_calls<<" direct-compute="<<direct_passes<<'\n';
 }
 }
 }
 
 int main(int argc,char **argv) try {
-    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT serial|snapshot|direct rgb-alias|depth-alias|sparse");
+    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT serial|snapshot|direct rgb-alias|depth-alias|sparse|varied");
     ps2::gs::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="depth-alias",
-                            std::string_view(argv[3])=="sparse");
+                            std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

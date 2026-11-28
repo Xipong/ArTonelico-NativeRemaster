@@ -43,7 +43,7 @@ def main():
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
     if field:
-        for alias in ('rgb-alias', 'depth-alias'):
+        for alias in ('rgb-alias', 'depth-alias', 'varied'):
             results = []
             for route in ('serial', 'snapshot', 'direct'):
                 image = out / f'{alias}-{route}'

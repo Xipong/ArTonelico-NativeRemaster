@@ -1242,10 +1242,13 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
     let dsy=dpdyFine(in.st);
     let at=field_address(in.field_index,vec2u(in.pos.xy));
     if (at!=0xffffffffu) {
-        // Admission restricts the source to byte MODULATE + GS fog and Z16S.
-        let c=vec4u(shade_source(in,(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE,dsx,dsy));
+        // Gather keeps the source shader and the original Z16S alpha gate.
+        let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
+        let c=vec4u(shade_source(in,b,dsx,dsy));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
-        field_samples[at]=vec2u(packed,0x10000u|source_depth(in));
+        // Keep the existing two-word sample: 16-bit Z, presence, 8-bit AREF.
+        let depth_and_gate=source_depth(in)|0x10000u|((setups[b+8u]&255u)<<24u);
+        field_samples[at]=vec2u(packed,depth_and_gate);
     }
     return vec4f(0.0); // color write mask is zero
 }
@@ -1284,7 +1287,7 @@ fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
         }
         // GEQUAL against the immediately preceding accepted depth. FB_ONLY
         // failures still blend RGB, but must keep both physical Z planes.
-        if (alpha>=64) { out.z=z; out.depth_written=true; }
+        if (u32(alpha)>=(s.y>>24u)) { out.z=z; out.depth_written=true; }
     }
     return out;
 }
@@ -1324,9 +1327,9 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
         if (addr==0xffffffffu) { continue; }
         let s=field_samples[addr];
         let alpha=s.x>>24u;
-        // A zero-alpha FB_ONLY sample cannot change either plane. On empty
-        // or fully rejected samples, avoid fetching the old RGB entirely.
-        if (s.y==0u || alpha==0u) { continue; }
+        let aref=(s.y>>24u);
+        // Zero changes no RGB, but passes the alpha gate at AREF=0.
+        if (s.y==0u || (alpha==0u && aref!=0u)) { continue; }
         if (!loaded_z) {
             loaded_z=true;
             z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;
@@ -1338,7 +1341,7 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
             rgb=vec3i(round(textureLoad(field_live_color,vec2i(at),0).rgb*255.0));
         }
         rgb=field_blend(rgb,s.x);
-        if (alpha>=64u) { z=source_z; depth_written=true; }
+        if (alpha>=aref) { z=source_z; depth_written=true; }
     }
     let c=vec3u(rgb);
     let packed=c.r|(c.g<<8u)|(c.b<<16u)|select(0u,0x1000000u,color_written);

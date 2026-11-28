@@ -5456,13 +5456,15 @@ void scene_prepare(WGPUBuffer scene_arena) {
 
 namespace {
 bool field_capture_material(const Run &run,const std::uint32_t *s) {
-    // Captured field's indexed MODULATE+fog: CT24, arbitrary sampled alpha
-    // including >128, GEQUAL Z16S, AREF=64, FB_ONLY. No FBMSK, DATE or scan
-    // mask. Require the canonical explicit sample_depth writer (not vs).
+    // Shading flags (texture, coordinates, filtering, texture alpha, fog)
+    // are evaluated by the ordinary shader during gather. The fold is an
+    // explicit CT24 source-over equation with GEQUAL Z16S and GEQUAL/FB_ONLY
+    // alpha; the per-shape reference is recorded in the gather sample.
+    constexpr unsigned required=0x0a48u, source_flags=0xe016u;
     return run.look.native_compose && run.look.sloped_depth && run.look.two_pass &&
-        run.snapshot_afail==1 && !run.look.scene_rgba8 && s[0]==0xea5eu &&
+        run.snapshot_afail==1 && !run.look.scene_rgba8 && (s[0]&~source_flags)==required &&
         s[3]==1u && s[4]==0u && s[6]==0x3au && (s[7]&0xf0ffffffu)==0x44215u &&
-        s[8]==64u && s[23]==0xffffu && s[41]==0u;
+        s[8]<=255u && s[23]==0xffffu && s[41]==0u;
 }
 
 bool field_capture_enabled() {
@@ -5972,7 +5974,7 @@ std::size_t NativeMotionReplay::replay_frontier(const NativeMotionReplay &right,
 namespace {
 bool replay_field_material(const NativeMotionReplay::Draw &draw,std::span<const Vtx> vertices,
         const NativeMotionReplay &tape,scene_snapshot_batch::Rect box) {
-    if (!draw.destination || draw.self_source || !draw.texture || draw.run.shapes!=1 ||
+    if (!draw.destination || draw.self_source || ((draw.setup[0]&2u) && !draw.texture) || draw.run.shapes!=1 ||
         draw.run.look.storage_depth || draw.setup[51] || !std::ranges::all_of(vertices,[](const Vtx &v) {
             return std::isfinite(v.x) && std::isfinite(v.y);
         })) return false;
