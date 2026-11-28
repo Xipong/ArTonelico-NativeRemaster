@@ -968,6 +968,11 @@ std::uint64_t g_scene_shadow_bytes = 0;
 struct SceneDepth {
     // The same physical Z plane can be shared by several color banks.
     std::uint64_t motion_revision{};
+    struct MotionImport {
+        std::weak_ptr<const native_memory::Coverage> coverage;
+        std::array<std::uint32_t,13> chart{};
+        std::uint64_t epoch{},prior{},after{};
+    } motion_import;
     // Set only by a complete paired import/clear. Reconciliation from an
     // authored float or fixed-pipeline raster depth does not prove this map.
     bool exact_float_view = false;
@@ -1047,6 +1052,7 @@ struct Gen {
     std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
     const char *motion_refusal="no-complete-clear";
     std::array<unsigned,3> motion_seen{}; // independent of complete tape retention
+    unsigned motion_held_cells{}, motion_reseeded{};
 #ifdef AT1_NATIVE_MODEL_SHADOW
     SceneAuthoredHistory authors;
 #endif
@@ -1562,13 +1568,19 @@ void reset_motion_proof() noexcept {
 bool motion_write(const LOp &op,bool depth) noexcept {
     auto &g=*op.g;
     if (!LV.motion_capture || op.motion_epoch!=LV.motion_epoch || !g.depth_owner) {
+        if (g.motion) g.motion_refusal=!g.depth_owner ? "unowned-motion-depth" : "motion-epoch-changed";
         g.motion.reset();
         return false;
     }
-    auto &revision=g.depth_owner->motion_revision;
-    if (g.motion && (g.motion->epoch!=op.motion_epoch || g.motion->depth_revision!=revision)) g.motion.reset();
-    if (depth && revision<UINT64_MAX) ++revision;
+    auto &owner=*g.depth_owner;
+    auto &revision=owner.motion_revision;
+    if (g.motion && (g.motion->epoch!=op.motion_epoch || g.motion->depth_revision!=revision)) {
+        g.motion_refusal=g.motion->epoch!=op.motion_epoch ? "motion-epoch-changed" : "shared-depth-intervening-write";
+        g.motion.reset();
+    }
+    if (depth && revision<UINT64_MAX) { ++revision; owner.motion_import={}; }
     if (revision==UINT64_MAX) {
+        g.motion_refusal="motion-depth-revision-exhausted";
         g.motion.reset();
         return false;
     }
@@ -1588,6 +1600,8 @@ void motion_begin(Gen &g,const ::at1::effect_author::ClipTransform &clip,
 }
 
 void motion_begin_native(Gen &g,const LOp &draw) {
+    if (g.motion && g.motion->native && !g.motion->native->moving.empty())
+        g.motion_reseeded+=static_cast<unsigned>(g.motion->native->moving.size());
     const auto rgba=draw.motion_clear.value_or(std::array<std::uint8_t,4>{});
     motion_begin(g,{0,0,static_cast<std::uint16_t>(g.logical_w),static_cast<std::uint16_t>(g.logical_h)},
         ::at1::effect_author::Clear{0,rgba,true},draw.picture_layout);
@@ -1597,7 +1611,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->logical_w=g.logical_w; native->logical_h=g.logical_h;
     native->scale=g.scale; native->projection=g.x_scale;
     native->clear=rgba;
-    g.motion_refusal="no-trackable-draw";
+    g.motion_refusal=g.motion_reseeded ? "prefix-overwrote-marked-draws" : "no-trackable-draw";
 }
 
 bool motion_snapshot_seed(WGPUCommandEncoder enc,Gen &g) {
@@ -1655,6 +1669,8 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
     // same bank again must not acquire an earlier frame's recipe.
     auto history=std::exchange(g.motion,std::nullopt);
     const auto seen=std::exchange(g.motion_seen,{});
+    const auto held_cells=std::exchange(g.motion_held_cells,0u);
+    const auto reseeded=std::exchange(g.motion_reseeded,0u);
     const auto previous=std::exchange(LV.motion_picture,0);
     const auto audit=[&](const char *result) {
         if (op.picture && LV.motion_audit==op.picture) {
@@ -1665,9 +1681,10 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
                 else if (part>>56==0x51) ++qmap;
                 else ++ground;
             }
-            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s qmap=%u actor=%u ground_or_other=%u actions=%zu seen_qmap=%u seen_actor=%u seen_other=%u\n",
+            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s qmap=%u actor=%u ground_or_other=%u actions=%zu seen_qmap=%u seen_actor=%u seen_other=%u held_cells=%u overwritten=%u seed=%u\n",
                 static_cast<unsigned long long>(op.picture),result,qmap,actor,ground,
-                history && history->native ? history->native->actions.size() : 0,seen[0],seen[1],seen[2]);
+                history && history->native ? history->native->actions.size() : 0,seen[0],seen[1],seen[2],held_cells,reseeded,
+                unsigned(history && history->native && bool(history->native->seed)));
         }
     };
     if (!op.texture_seal || !op.picture || !op.picture_layout || !spare_copy ||
@@ -1676,7 +1693,10 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
         op.motion_epoch!=LV.motion_epoch || history->epoch!=LV.motion_epoch || history->layout!=op.picture_layout ||
         history->depth_revision!=g.depth_owner->motion_revision) {
         audit(!op.texture_seal ? "not-texture-seal" : !spare_copy ? "queue-budget" : !op.motion_epoch ? "depth-or-non-gameplay" :
-            !history || (history->parts.empty() && (!history->native || history->native->moving.empty())) ? g.motion_refusal : "stale-layout-or-depth");
+            !history ? g.motion_refusal : !g.depth_owner ? "unowned-motion-depth" :
+            history->epoch!=LV.motion_epoch || op.motion_epoch!=LV.motion_epoch || history->layout!=op.picture_layout ? "stale-motion-layout" :
+            history->depth_revision!=g.depth_owner->motion_revision ? "shared-depth-before-seal" :
+            held_cells ? "owner-cell-sampling-unpaired" : g.motion_refusal);
         return;
     }
     auto color=g.sealed_color.lock();
@@ -5291,11 +5311,37 @@ static live::Pg native_attachment_pages(const native_memory::Layout &l) {
     return color|depth;
 }
 
+static bool account_motion_import(const live::LOp &op,native_memory::ImportRect depth) noexcept {
+    using namespace live;
+    const bool writes_z=depth.width && depth.height;
+    auto &g=*op.g;
+    if (!writes_z || !g.depth_owner || !op.motion_host_import || !op.memory_coverage ||
+        op.motion_epoch!=LV.motion_epoch) return motion_write(op,writes_z);
+    auto &owner=*g.depth_owner;
+    auto &previous=owner.motion_import;
+    const auto &l=op.memory_layout;
+    const std::array chart{l.zbp,l.fbw,l.zpsm,l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,
+                           depth.x,depth.y,depth.width,depth.height};
+    if (previous.epoch==op.motion_epoch && previous.after==owner.motion_revision && previous.chart==chart &&
+        previous.coverage.lock()==op.memory_coverage) {
+        // The same host-owned bit assignment was mirrored into the shared Z
+        // attachment for another color bank. Re-applying it is idempotent;
+        // the second bank still retains its own ordered import action.
+        if (g.motion && g.motion->epoch==previous.epoch && g.motion->depth_revision==previous.prior)
+            g.motion->depth_revision=previous.after;
+        return motion_write(op,false);
+    }
+    const auto before=owner.motion_revision;
+    if (!motion_write(op,true)) return false;
+    previous={op.memory_coverage,chart,op.motion_epoch,before,owner.motion_revision};
+    return true;
+}
+
 static void retain_motion_import(WGPUCommandEncoder encoder,const live::LOp &op,
         bool spare,native_memory::ImportRect color,native_memory::ImportRect depth,native_memory::ImportRect extent,
         bool copy_color,bool copy_depth) noexcept try {
     using namespace live;
-    if (!LV.motion_capture || !motion_write(op,depth.width && depth.height)) return;
+    if (!LV.motion_capture || !account_motion_import(op,depth)) return;
     auto &g=*op.g;
     if (!g.motion) return;
     // An existing-target load or local feedback can contain pixels from an
@@ -5562,6 +5608,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             op.g->motion=std::move(op.src->motion); // color cloned; this is the same physical Z owner
             op.g->motion_refusal=op.src->motion_refusal;
             op.g->motion_seen=std::exchange(op.src->motion_seen,{});
+            op.g->motion_held_cells=std::exchange(op.src->motion_held_cells,0u);
+            op.g->motion_reseeded=std::exchange(op.src->motion_reseeded,0u);
             op.src->motion.reset();
             break;
         default: break;
@@ -6334,13 +6382,13 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                             std::copy_n(setup,kHwSetup,replay.setup.begin());
                             replay.self_source=draw.src!=nullptr;
                             replay.destination=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
-                            if (const auto mark=LV.motion_runs.find(run.first_vertex);mark!=LV.motion_runs.end() &&
-                                !(setup[41]&64u)) { // owner-cell offsets depend on the real unprojected geometry
-                                if (!t.moving.emplace(NativeMotionReplay::PartKey{mark->second.part,mark->second.shape},t.actions.size()).second) {
+                            if (const auto mark=LV.motion_runs.find(run.first_vertex);mark!=LV.motion_runs.end()) {
+                                if (setup[41]&64u) { // retain draw, not an unproved owner-cell chart interpolation
+                                    if (g.motion_held_cells!=UINT32_MAX) ++g.motion_held_cells;
+                                } else if (!t.moving.emplace(NativeMotionReplay::PartKey{mark->second.part,mark->second.shape},t.actions.size()).second) {
                                     g.motion_refusal="duplicate-source-part";
                                     g.motion.reset(); break;
-                                }
-                                replay.mark=mark->second;
+                                } else replay.mark=mark->second;
                             }
                             t.bytes+=extra;
                             if (texture) t.texture_keys.insert(texture);

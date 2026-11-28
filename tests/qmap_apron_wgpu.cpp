@@ -1022,7 +1022,17 @@ void complete_motion_regression() {
         state.ctx[0].zbuf|=0x0aull<<24; // retail field Z16S (0x3a), not Z32
         auto clear=make_sprite({0,0,w,h},clear_rgba);
         clear[0].z=clear[1].z=900;
+        // Leave an independently owned back color bank on the same physical
+        // Z16S plane. The following H2L Z patch must be mirrored to both;
+        // it is one ordered source assignment, not a foreign depth change.
+        auto back=state;
+        back.ctx[0].frame|=0x8cu;
+        queue_state(back,clear,0); submit();
+        const auto back_owner=hw::scene_attachment();
         queue_state(state,clear,0); submit();
+        const auto front_owner=hw::scene_attachment();
+        need(back_owner.generation && front_owner.generation && back_owner.generation!=front_owner.generation &&
+             back_owner.depth==front_owner.depth,"regression must mirror the upload into two banks sharing Z16S");
         state.ctx[0].test=0x50000; // GEQUAL
         // Non-byte-aligned FBMSK uses the production integer composition
         // shader and its ordered R32Uint depth snapshot, not just float Z.
