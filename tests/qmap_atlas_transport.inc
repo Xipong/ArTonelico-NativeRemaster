@@ -665,7 +665,7 @@ int main(int argc,char **argv){try{
     constexpr std::uint64_t alpha=0x5800000044ull;
     const unsigned qwc=(112+prefix)/16;
     const unsigned dst=location?kScratchpadBase+(location-1)*atlas_dma::bank_bytes:bank;
-    auto *packet=location?PS2_SPR+dst-kScratchpadBase:PS2_RAM+dst;
+    auto *packet=location?PS2_SPR+(dst-kScratchpadBase):PS2_RAM+dst;
     const auto putf=[](unsigned at,float f){st32(at,std::bit_cast<unsigned>(f));};
     const auto prepare=[&] {
         auto c=seed();

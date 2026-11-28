@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+UNIT17_SHA = 'a45c3b39d4a3aef0d102bc0c763441f6d98a65f914a0147b7521bb05b469c599'
 
 
 def test_qmap_local_corner_intake_matches_retail(tmp_path):
@@ -16,8 +17,15 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     units = os.environ.get('AT1_GENERATED')
     if not elf or not units:
         pytest.skip('requires exact retail AT1_ELF and raw AT1_GENERATED')
+        return
     assert hashlib.sha256(Path(elf).read_bytes()).hexdigest() == (
         '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
+    for unit, digest in {
+        '0017': UNIT17_SHA,
+        '0018': 'f2ccf6590ec6eee1fbdaeafbf409add7e93518990d2cc64007bc2558c4bc5def',
+        '002C': '5ab82b5e3960fa302f0a616354a48c910ea43c8856fb85700cb2152246f67811',
+    }.items():
+        assert hashlib.sha256((Path(units) / f'unit_{unit}.cpp').read_bytes()).hexdigest() == digest, unit
     for name, unit, lo, hi, charge in (
         ('sprite', '0016', '0015BCB0', '0015BDC8', 70),
         ('quad', '0017', '0015C33C', '0015C4DC', 104),
@@ -176,6 +184,8 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert 'kind2 author: 8192 exact asset' in result.stdout
     assert 'kind3 author: 8192 exact asset' in result.stdout
     assert 'kind4 author: 8192 exact asset' in result.stdout
+    assert '20480 exact CPU/VU states' in result.stdout
+    assert 'Qmap shared matrix: exact retail warm/cold' in result.stdout
 
 
 def test_qmap_compact_projectors_match_retail(tmp_path):
@@ -185,8 +195,7 @@ def test_qmap_compact_projectors_match_retail(tmp_path):
     assert hashlib.sha256(Path(elf).read_bytes()).hexdigest() == (
         '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
     raw=(Path(units)/'unit_0017.cpp').read_text()
-    assert hashlib.sha256(raw.encode()).hexdigest() == (
-        'a45c3b39d4a3aef0d102bc0c763441f6d98a65f914a0147b7521bb05b469c599')
+    assert hashlib.sha256(raw.encode()).hexdigest() == UNIT17_SHA
     for kind,begin,end,clip in ((2,0x15cc18,0x15cca8,0x15cdd4),
                               (3,0x15da48,0x15dad8,0x15dc14),
                               (4,0x15d2dc,0x15d36c,0x15d498)):

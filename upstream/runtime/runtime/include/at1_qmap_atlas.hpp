@@ -408,21 +408,67 @@ inline void publish_field_basis(Cpu &c,unsigned caller) {
     c.r[4].d[0]=c.r[caller].d[0];
 }
 
+// The field roster computes P * billboard for each record. The first three
+// columns are independent of the per-record anchor written to +384. Keep
+// only those immutable results, rechecking the actual VU and RAM operands;
+// a matching context/address or a previous camera publication is not proof.
+struct FieldBasis {
+    std::uint64_t epoch{};
+    unsigned context{}, sticky{};
+    std::array<Reg128,4> projection{};
+    std::array<Reg128,3> billboard{}, columns{};
+};
+inline FieldBasis field_basis;
+
 template<bool FirstLoaded>
-inline void compose_field_basis(Cpu &c,unsigned right,unsigned output,unsigned consumer) {
+inline void compose_field_basis(Cpu &c,unsigned context,unsigned right,unsigned output,unsigned consumer) {
     auto &v=c.vu0;
     // No callback or safe point between the four stores and their reads.
     // Unaligned, watched or nonidentical memory keeps the exact guest reads.
     const bool retain=consumer==output && !(output&15u) && output<=kRamSize-64 && !g_watch_on;
-    for(unsigned i=0;i<4;++i) {
-        if (!FirstLoaded || i) ld128((right+16*i)&~15u,v.vf[8]);
-        compose_basis_column(c);
+    const bool cacheable=retain && field_camera::span(context,400) &&
+        output==context+208 && right==context+336 &&
+        (!FirstLoaded || !std::memcmp(&v.vf[8],PS2_RAM+right,16));
+    const auto epoch=cacheable ? atlas_dma::epoch.load(std::memory_order_relaxed) : 0;
+    auto &basis=field_basis;
+    const bool reuse=epoch && basis.epoch==epoch && basis.context==context &&
+        !std::memcmp(basis.projection.data(),v.vf+4,64) &&
+        !std::memcmp(basis.billboard.data(),PS2_RAM+right,48);
+    // The fourth column overwrites vf8, vf9, ACC, MAC and the current
+    // arithmetic bits. Sticky arithmetic flags from *all* instructions
+    // in the first three columns survive, including intermediate MACs.
+    constexpr unsigned sticky_mask=0x3c0u;
+    const auto output_column=[&](unsigned i,const Reg128 &result) {
         if constexpr(FirstLoaded) {
             if(i==2) c.budget-=16; // original 0x161040 independently dispatchable boundary
         }
-        if(retain) v.vf[20+i]=v.vf[9];
-        st128((output+16*i)&~15u,v.vf[9]);
+        if(retain) v.vf[20+i]=result;
+        st128((output+16*i)&~15u,result);
+    };
+    if(reuse) {
+        v.status|=basis.sticky;
+        for(unsigned i=0;i<3;++i) output_column(i,basis.columns[i]);
+    } else {
+        const auto incoming=v.status&sticky_mask;
+        if(epoch) v.status&=~sticky_mask;
+        for(unsigned i=0;i<3;++i) {
+            if(!FirstLoaded || i) ld128((right+16*i)&~15u,v.vf[8]);
+            compose_basis_column(c);
+            output_column(i,v.vf[9]);
+        }
+        if(epoch) {
+            basis.sticky=v.status&sticky_mask;
+            v.status|=incoming;
+            basis.epoch=epoch;basis.context=context;
+            std::memcpy(basis.projection.data(),v.vf+4,64);
+            std::memcpy(basis.billboard.data(),PS2_RAM+right,48);
+            std::memcpy(basis.columns.data(),v.vf+20,48);
+        }
     }
+    ld128((right+48u)&~15u,v.vf[8]);
+    compose_basis_column(c);
+    if(retain) v.vf[23]=v.vf[9];
+    st128((output+48u)&~15u,v.vf[9]);
     if(!retain)
         for(unsigned i=0;i<4;++i) ld128((consumer+16*i)&~15u,v.vf[20+i]);
 }
@@ -445,16 +491,16 @@ inline void prepare_field_record_basis(Cpu &c) { // 0x15F428 and selected 0x1613
     st128(r[23].w[0]&~15u,v.vf[9]);
     set32(r[15],r[18].w[0]+336u);
     for(unsigned i=0;i<4;++i) ld128((r[20].w[0]+16*i)&~15u,v.vf[4+i]);
-    compose_field_basis<false>(c,r[15].w[0],r[21].w[0],r[18].w[0]+208u);
+    compose_field_basis<false>(c,context,r[15].w[0],r[21].w[0],context+208u);
     publish_field_basis(c,Selected ? 17 : 19);
     quad_source::place(c,context,slot,layout);
     c.budget-=Selected ? 52 : 51;
 }
 
 inline void prepare_field_list_basis(Cpu &c) { // 0x161000, first right column in vf8
-    compose_field_basis<true>(c,c.r[20].w[0],c.r[23].w[0],c.r[19].w[0]);
-    publish_field_basis(c,22);
     const auto context=c.r[18].w[0];
+    compose_field_basis<true>(c,context,c.r[20].w[0],c.r[23].w[0],c.r[19].w[0]);
+    publish_field_basis(c,22);
     quad_source::place(c,context,c.r[16].w[0],
         c.r[20].w[0]==context+336 && c.r[23].w[0]==context+208 && c.r[19].w[0]==context+208 &&
         c.r[21].w[0]==context+144 && c.r[30].w[0]==context+80 && c.r[17].w[0]==context+64);
@@ -539,7 +585,7 @@ inline void prepare_field_scene_basis(Cpu &c) { // 0x1B0218
     compose_basis_column(c);
     st128(r[14].w[0]&~15u,v.vf[9]);
     for(unsigned i=0;i<4;++i)ld128((r[21].w[0]+16*i)&~15u,v.vf[4+i]);
-    compose_field_basis<false>(c,r[20].w[0],r[23].w[0],r[18].w[0]);
+    compose_field_basis<false>(c,context,r[20].w[0],r[23].w[0],r[18].w[0]);
     set32(r[15],1);st32(context+1156u,r[15].w[0]);
     r[4].d[0]=r[22].d[0];
     c.budget-=48;

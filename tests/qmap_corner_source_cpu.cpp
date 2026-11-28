@@ -184,6 +184,70 @@ static bool exercise_basis(std::mt19937 &rng,unsigned route) {
     return true;
 }
 
+static bool exercise_reused_basis() {
+    constexpr unsigned base=0x126000, stack=base+1024;
+    std::array<std::uint8_t,1280> input{},expected{};
+    auto *const mem=PS2_RAM+base;
+    const auto column=[&](unsigned at,float value) {
+        for(unsigned lane=0;lane<4;++lane)store(input.data()+at+4*lane,value);
+    };
+    // The first three outputs are positive, but their first multiply is
+    // negative. The fourth column has no negative intermediates. This makes
+    // losing a sticky flag on reuse visible even if every output word agrees.
+    for(unsigned j=0;j<4;++j) {
+        column(80+16*j,float(j+1));
+        column(144+16*j,j ? float(j+2) : -2.f);
+        column(336+16*j,1.f);
+    }
+    store(input.data()+1024+28,base+384u);
+    for(unsigned i=0;i<10;++i) {
+        const bool scene=i==0 || i==1 || i==6 || i==7;
+        const unsigned slot=base+512+48*(i%6);
+        column(slot-base+16,float(i+1));
+        column(384,float(i+1));
+        store(input.data()+384,-float(i+1));
+        if(i==3)store(input.data()+352,2.f);      // billboard changes in place
+        if(i==5)store(input.data()+144+16,13.f);   // projection changes in place
+        if(i==7)atlas_dma::epoch.fetch_add(1,std::memory_order_relaxed);
+
+        Cpu a{};
+        a.budget=17-int(i);
+        a.vu0.status=i==0 ? 0x3c0u : 0x130u;     // no inherited sign on warm path
+        set32(a.r[16],slot);set32(a.r[17],base+64);set32(a.r[18],base+(scene ? 208 : 0));
+        set32(a.r[19],base+(scene ? 0 : 208));set32(a.r[20],base+336);set32(a.r[21],base+144);
+        set32(a.r[22],base);set32(a.r[23],base+208);set32(a.r[29],stack);set32(a.r[30],base+80);
+        set32(a.r[15],slot+16);
+        std::memcpy(a.vu0.vf+4,input.data()+144,64);
+        std::memcpy(a.vu0.vf+8,input.data()+336,16);
+        if(i==4)a.vu0.vf[8].w[0]=std::bit_cast<unsigned>(4.f); // direct entry's live first column wins
+        const bool resume=i==9;
+        if(resume) { // 161040 owns the already-computed third result, not a cache lookup
+            std::memcpy(a.vu0.vf+9,input.data()+368,16);
+            a.vu0.vf[9].w[0]=std::bit_cast<unsigned>(19.f);
+        }
+        g_watch_on=i==8;g_watch_base=base;g_watch_end=base+input.size();
+        auto b=a;
+        std::memcpy(mem,input.data(),input.size());
+        watched_stores.clear();
+        if(scene)retail_scene_basis(a);
+        else if(resume)retail_resume_basis(a);
+        else retail_list_basis(a);
+        const auto stores=watched_stores;
+        std::memcpy(expected.data(),mem,expected.size());
+        std::memcpy(mem,input.data(),input.size());
+        watched_stores.clear();
+        if(scene)at1_qmap_atlas::prepare_field_scene_basis(b);
+        else if(resume)at1_qmap_atlas::resume_field_list_basis(b);
+        else at1_qmap_atlas::prepare_field_list_basis(b);
+        if(std::memcmp(&a,&b,sizeof a) || std::memcmp(mem,expected.data(),expected.size()) || stores!=watched_stores ||
+           (i==2 && (!(a.vu0.status&0x80u) || (a.vu0.status&2u)))) {
+            std::fprintf(stderr,"Qmap shared matrix: transition %u differs\n",i);
+            return false;
+        }
+    }
+    return true;
+}
+
 static void retail_sprite_packet(Cpu &c) {
 #include "retail_sprite_packet.inc"
 }
@@ -726,7 +790,9 @@ int main() {
        !exercise<2,4>(rng)) return 1;
     std::puts("Qmap compact corner intake: 16384 exact source/continuation states and watched store traces");
     for(unsigned r=0;r<5;++r) if(!exercise_basis(rng,r)) return 1;
-    std::puts("Qmap actual matrix producers: 16384 exact CPU/VU states, result columns and watched store traces");
+    std::puts("Qmap actual matrix producers: 20480 exact CPU/VU states, result columns and watched store traces");
+    if(!exercise_reused_basis()) return 1;
+    std::puts("Qmap shared matrix: exact retail warm/cold, sticky MAC, operand change, reset and resume states");
     if(!exercise_packet<false>(rng)) return 1;
     std::puts("Qmap native sprite emitter: 4096 exact packet layouts and writer states");
     if(!exercise_packet<true>(rng)) return 1;
