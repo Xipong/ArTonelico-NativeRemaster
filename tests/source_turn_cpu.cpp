@@ -50,6 +50,8 @@ bool scheduled_picture_needs_present(){return g_pending_present_frame.load()!=0;
 bool scheduled_repeat_due(){return false;}
 void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
+bool midpoint_ready{};
+bool pending_midpoint_turn(){return midpoint_ready;}
 hp::Clock::time_point scheduled_source_deadline(){return {};}
 PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const ScheduledMotionSlot *slot){
     assert(!allow_repeat && !redraw && !slot);
@@ -154,6 +156,16 @@ int main(){
         if(veto==3) gpu::g_present_inflight=true;
         if(veto==4) assert(hp::source_edge.release(11));
         if(veto==5) gpu::g_pending_present_frame=0; // pixels a repeat can reuse aren't a source token
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+    }
+    {
+        Fixture f;
+        q::ring.pending.push_front({q::kGif,12});
+        const auto popped=q::ring.pops;
+        gpu::midpoint_ready=true;
+        assert(f.render()==Rendered::busy && q::ring.pops==popped && q::ring.pending.front().arg0==12);
+        gpu::midpoint_ready=false;
+        assert(hp::source_edge.release(11)); // disarm the independent original-source marker guard
         assert(f.render()==Rendered::presented && q::ring.pending.empty());
     }
 }
