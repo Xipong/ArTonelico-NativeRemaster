@@ -17,7 +17,7 @@ def clock_fixture(tmp_path_factory):
     command = [*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O0',
                '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
                '-fno-sanitize-recover=all', '-no-pie', '-include', str(root / 'tests/ee_pending_gcc.hpp'),
-               '-I' + str(runtime / 'host'), '-I' + str(runtime / 'runtime/include'),
+               '-I' + str(runtime / 'host'), '-I' + str(runtime / 'runtime/include'), '-I' + str(root / 'native'),
                '-I' + str(runtime / 'runtime/src'), *map(str, sources), '-Wl,--gc-sections', '-o', str(executable)]
     build = subprocess.run(command, capture_output=True, text=True, timeout=180)
     assert build.returncode == 0, build.stdout + build.stderr

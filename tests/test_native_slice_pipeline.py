@@ -74,6 +74,8 @@ SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_audio_contract.hpp',
                  'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
                  'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
                  'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
+                 'native/at1_native_resources.hpp', 'native/at1_resource_file.hpp',
+                 'native/at1_resource_package.hpp', 'native/at1_resource_provider.hpp',
                  'native/at1_scene_registry.hpp', 'native/at1_hse_actor_session.hpp',
                  'native/at1_hse_provisional_ranges.hpp', 'native/at1_hse_source_adapter.hpp')
 

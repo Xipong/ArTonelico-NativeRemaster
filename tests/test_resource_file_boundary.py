@@ -104,13 +104,9 @@ def test_delivery_and_guest_boundary():
         name='at1_resource_file'+ext;public='native/'+name;staged='runtime/'+folder+'/'+name
         assert public in resource_profile.build_inputs(ROOT)
         assert name in package_port.SLICE_NATIVE_FILES
-        if ext == '.cpp':
-            assert builder.SLICE_NATIVE_SOURCES[public] == public
-            assert not (ROOT/'upstream/runtime'/staged).exists()
-        else:
-            assert builder.SLICE_NATIVE_SOURCES[public] == staged
-            assert (ROOT/public).read_bytes() == (ROOT/'upstream/runtime'/staged).read_bytes()
-    assert '${AT1_NATIVE_SOURCE_DIR}/at1_resource_file.cpp' in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()
+        assert builder.SLICE_NATIVE_SOURCES[public] == public
+        assert not (ROOT/'upstream/runtime'/staged).exists()
+        assert '${AT1_NATIVE_SOURCE_DIR}/'+name in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()
     owner=(ROOT/'native/at1_native_resources.cpp').read_text()
     assert 'std::ifstream' not in owner and 'directory_package(' not in owner
     assert 'read_package_file(path,binding)' in owner

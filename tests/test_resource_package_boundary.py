@@ -1,5 +1,4 @@
 """CPU-free owning package declaration, exact class layout and source delivery."""
-import runpy
 import hashlib
 import os
 from pathlib import Path
@@ -16,14 +15,12 @@ def declaration():
     return data[data.index('class Package {'):data.rfind('}\n')]
 
 class PackageBoundaryTests(unittest.TestCase):
-    def test_exact_class_and_mirrors(self):
+    def test_exact_class(self):
         block=declaration()
         self.assertEqual(hashlib.sha256(block.encode()).hexdigest(),PIN)
         old=(ROOT/'native/at1_native_resources.hpp').read_text()
         self.assertNotIn('class Package {',old)
         self.assertIn('#include "at1_resource_package.hpp"',old)
-        for name in ('at1_native_resources.hpp','at1_resource_package.hpp'):
-            self.assertEqual((ROOT/'native'/name).read_bytes(),(ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
 
     def test_standalone_without_guest_headers_and_layout_parity(self):
         compiler=shlex.split(os.environ.get('CXX','c++'))
@@ -52,9 +49,12 @@ int main(){ps2::at1_native_resources::Package a; auto b=std::move(a); return b.r
             self.assertEqual(subprocess.run([str(root/'probe')]).returncode,0)
 
     def test_delivery_inventories(self):
+        from native_header_delivery import check_resource_header
+        import runpy
         build = runpy.run_path(str(ROOT/'tools/build_windows.py'))
-        package = runpy.run_path(str(ROOT/'tools/package_port.py'))
-        name = 'at1_resource_package.hpp'
-        self.assertIn('native/'+name, build['resource_profile'](ROOT).BUILD_INPUTS)
-        self.assertEqual(build['SLICE_NATIVE_SOURCES']['native/'+name], 'runtime/include/'+name)
-        self.assertIn(name, package['SLICE_NATIVE_FILES'])
+        profile = build['resource_profile'](ROOT)
+        for name in ('at1_native_resources.hpp','at1_resource_package.hpp','at1_resource_provider.hpp'):
+            with self.subTest(header=name):
+                check_resource_header(name)
+                if name != 'at1_native_resources.hpp':
+                    self.assertIn('native/'+name, profile.BUILD_INPUTS)
