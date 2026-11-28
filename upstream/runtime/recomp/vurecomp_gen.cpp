@@ -1013,6 +1013,15 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     }
     for (int reg : shadowed) o += std::format("    v4u {} = vshadow({});\n", shadow(reg), raw(reg));
     o += std::format("    goto {};\n", label(p.entry & kMask));
+    ps2::vu::QBranchIndex q_branches;
+    bool q_branches_ready=false;
+    const auto q_predecessors=[&]() -> const ps2::vu::QBranchIndex & {
+        if(!q_branches_ready) {
+            q_branches.rebuild(p.code.data(),kMask);
+            q_branches_ready=true;
+        }
+        return q_branches;
+    };
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         bool out_live = false;
@@ -1056,7 +1065,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         else if (stall) o += std::format("{}: {{ {}fl.t += {}u; ", label(pc), stop, 1 + stall);
         else o += std::format("{}: {{ {}++fl.t; ", label(pc), stop);
         if (any_q && ps2::vu::reads_q(hi)) {
-            const ps2::vu::QRead kind = ps2::vu::q_read_kind(p.code.data(), kMask, pc);
+            const ps2::vu::QRead kind = ps2::vu::q_read_kind_with_branches(p.code.data(),kMask,pc,q_predecessors);
             if (kind == ps2::vu::kQNew) o += "fl.flush_q(r); ";
             else if (kind == ps2::vu::kQDynamic) o += "fl.sync_q(r); ";
         }
