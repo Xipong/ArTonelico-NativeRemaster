@@ -288,14 +288,6 @@ bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t sou
 inline constexpr std::size_t kSceneAuthoredLimit = 32;
 enum class SceneDepthAccess { read_only, may_write };
 using RecordSceneWork = void (*)(WGPUCommandEncoder, std::span<const void *const>) noexcept;
-struct SceneRGB24Kick {
-    std::uint32_t command, rgba;
-    const std::uint32_t *setup;
-};
-using PrepareSceneWork = std::shared_ptr<const void> (*)(void *, SceneAttachment);
-// Validate consecutive retained PC mirrors of the packed plan. Commit one
-// terminal publication only if the whole original interval is unobserved.
-bool scene_replace_rgb24_pair(SceneColorTarget, std::span<const SceneRGB24Kick>, void *, PrepareSceneWork, RecordSceneWork);
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
 bool scene_authored_room();
