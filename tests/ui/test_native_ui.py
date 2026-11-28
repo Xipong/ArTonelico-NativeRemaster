@@ -97,6 +97,7 @@ def test_native_ui_owned_dense_submission():
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
                '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'native'), '-I' + str(obj),
                '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'),
+               '-I' + str(RUNTIME / 'engine/include'),
                '-I' + str(RUNTIME / 'runtime/include'), '-I' + str(RUNTIME / 'runtime/src'),
                str(ROOT / 'tests/ui/native_ui_submission_cpu.cpp'), '-o', str(output)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':

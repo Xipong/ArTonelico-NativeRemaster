@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
+from ui_native_ownership import assert_direct_native_sources
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -54,13 +56,9 @@ class NativePcWindow(unittest.TestCase):
             subprocess.run([str(binary)], check=True, timeout=30,
                            env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
-    def test_producer_mirrors(self):
-        for name in ("at1_system_menu.cpp", "at1_desktop_pointer.cpp"):
-            self.assertFalse((ROOT / "upstream/runtime/runtime/src" / name).exists())
-        self.assertFalse((ROOT / "upstream/runtime/runtime/include/at1_system_menu.hpp").exists())
-        name = "at1_desktop_pointer.hpp"
-        self.assertEqual((ROOT / "native" / name).read_bytes(),
-                         (ROOT / "upstream/runtime/runtime/include" / name).read_bytes())
+    def test_canonical_producers(self):
+        assert_direct_native_sources(ROOT, 'at1_system_menu.cpp', 'at1_system_menu.hpp',
+                                     'at1_desktop_pointer.cpp', 'at1_desktop_pointer.hpp')
 
 
 if __name__ == "__main__":

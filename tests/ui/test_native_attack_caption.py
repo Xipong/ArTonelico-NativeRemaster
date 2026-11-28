@@ -17,7 +17,9 @@ import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[2]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', PROJECT.parents[1] / 'builds/ArTonelicoNative/private'))
+WORKSPACE = next((parent for parent in PROJECT.parents if (parent / 'scripts/agent-python').is_file()),
+                 PROJECT.parents[1])
+PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', WORKSPACE / 'builds/ArTonelicoNative/private'))
 ELF = Path(os.environ.get('AT1_ELF', PRIVATE / 'retail-files/SLPS_256.04'))
 RAW = Path(os.environ['AT1_RAW_GENERATED']) if 'AT1_RAW_GENERATED' in os.environ else None
 GENERATED = Path(os.environ['AT1_GENERATED']) if 'AT1_GENERATED' in os.environ else None

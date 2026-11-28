@@ -16,7 +16,7 @@ class NativeTextFlow(unittest.TestCase):
                 args = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                        '-I'+str(ROOT/'upstream/runtime/runtime/include'),
+                        '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/runtime/include'),
                         str(ROOT/'tests'/f'{name}.cpp')]
                 if name.endswith('consumer'):
                     args.append(str(ROOT/'native/at1_story_controls.cpp'))

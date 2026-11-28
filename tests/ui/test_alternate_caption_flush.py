@@ -44,12 +44,12 @@ def test_actual_alternate_flush_lifecycle():
         # The sliced fixture supplies its own headers. Check the actual emitted
         # translation unit too, so it must declare every symbol it introduces.
         (p / 'unit_0001.cpp').write_text(native)
-        include = '-I' + str(ROOT / 'upstream/runtime/runtime/include')
+        includes = ['-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include')]
         r = subprocess.run(['clang++', '-std=c++20', '-DPS2_GPU', '-fsyntax-only',
-                            include, '-I' + raw, str(p / 'unit_0001.cpp')], capture_output=True, text=True)
+                            *includes, '-I' + raw, str(p / 'unit_0001.cpp')], capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + r.stderr
         (p / 'test.cpp').write_text(cpp)
-        cmd = ['g++', '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', include, str(p / 'test.cpp'), '-o', str(p / 'test')]
+        cmd = ['g++', '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', *includes, str(p / 'test.cpp'), '-o', str(p / 'test')]
         r = subprocess.run(cmd, capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + r.stderr
         r = subprocess.run([str(p / 'test')], capture_output=True, text=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

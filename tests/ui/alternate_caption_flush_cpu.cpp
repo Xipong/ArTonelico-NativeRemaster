@@ -19,15 +19,15 @@ void st32(unsigned a,unsigned v){for(unsigned i=0;i<4;++i)ram[a+i]=std::uint8_t(
 void set32(Reg128&r,unsigned v){r.sd[0]=static_cast<std::int32_t>(v);}
 namespace at1::native_packets {void discard_pending(){pending=false;++drops;}}
 namespace ps2::at1_qmap_atlas {
-void arm(unsigned display,unsigned qwc) { atlas_dma::sides::arm(display,::ld32(display+4),qwc); }
-void discard_pending() { check(!atlas_dma::sides::pending.count); }
+void arm(unsigned display,unsigned qwc) { atlas_dma::scratch_cells::arm(display,::ld32(display+4),qwc); }
+void discard_pending() { check(!atlas_dma::scratch_cells::has_pending()); }
 }
 namespace ps2 { Options g_options{}; }
 namespace ps2::at1_qmap_atlas {
 bool finish_empty(const Cpu &,unsigned,bool) {
     // This caption-only lifecycle observer has no Qmap producer. Its real
     // source/transport counterpart is exercised by qmap_atlas_transport.inc.
-    check(!atlas_dma::sides::pending.count);return false;
+    check(!atlas_dma::scratch_cells::has_pending());return false;
 }
 }
 constexpr unsigned kMaxDepth=192;

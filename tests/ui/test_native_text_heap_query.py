@@ -149,6 +149,7 @@ void invalidate_window_instances() {
     def build(cls, kernel, exe):
         run([*cls.cxx, '-std=c++20', '-O1', '-g0', '-ffunction-sections', '-fdata-sections',
              '-Wno-unused-label', '-Wno-unused-variable',
+             '-I' + str(PROJECT / 'native'),
              '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
              '-I' + str(cls.generated), '-I' + str(cls.out),
              '-DAT1_KERNEL_CPP="' + str(kernel) + '"',

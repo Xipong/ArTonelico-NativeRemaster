@@ -84,11 +84,4 @@ ID кандидата на PC-растер и счётчики треуголь�
 одну сборку и настройки на маршруте поле → диалог → бой → меню → переход,
 повторите на поздней карте в 16:9 и контрольном 4:3, включая 100%/125%.
 
-**Диагностический контроль GS, не настройка процента:** Windows Vulkan и общий SDK, одинаковые треугольник и QHD drawable при явно заданных GS 1×/4×/5×, production raster/display/blit, software area oracle ≤1 LSB, mixed axes и unity:
-
-```sh
-/home/xipong/agent-work-main/scripts/agent-storage run --task at1-render-offscreen \
-  --keep out/render-percent.json --keep out/legacy-1x.png \
-  --keep out/legacy-4x.png --keep out/legacy-5x.png --keep out/legacy-4x-vs-1x-diff.png \
-  /home/xipong/agent-work-main/scripts/agent-python tests/run_render_percent_wgpu.py
-```
+**Проверки разных границ:** [`test_video_options.py`](../../../tests/rendering/presentation/test_video_options.py) проверяет проценты, округление и пределы цели; [проверка drawable](native-present-capture.md) — фактические пиксели blit и поля. Для сцены при 100% и 125% используй аудит PLAYER выше с тем же вводом. Растровое сравнение старых сеток GS 1×/4×/5× зависело от удалённого compute raster и не является проверкой текущего пути.

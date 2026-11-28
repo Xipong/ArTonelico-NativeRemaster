@@ -118,7 +118,7 @@
       "adapters": [{"path": "tools/instrument_fmv_units.py"}, {"path": "tools/instrument_menu_keyboard_units.py"}, {"path": "native/at1_title_source.hpp"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/rendering/presentation/native-movie-streaming.md", "docs/rendering/scene/native-title-backdrop.md", "docs/runtime/native-new-game-transition.md"],
-      "tests": ["tests/runtime/test_fmv_aot_gif.py", "tests/test_title_backdrop.py", "tests/run_new_game_transition_wgpu.py"]
+      "tests": ["tests/runtime/test_fmv_aot_gif.py", "tests/test_title_backdrop.py", "tests/test_new_game_pair_order.py"]
     },
     {
       "id": "runtime",

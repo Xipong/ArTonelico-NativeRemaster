@@ -109,7 +109,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/instrument_fmv_units.py`](../tools/instrument_fmv_units.py); [`tools/instrument_menu_keyboard_units.py`](../tools/instrument_menu_keyboard_units.py); [`native/at1_title_source.hpp`](../native/at1_title_source.hpp).
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp).
 - **Контракт:** [`docs/rendering/presentation/native-movie-streaming.md`](rendering/presentation/native-movie-streaming.md); [`docs/rendering/scene/native-title-backdrop.md`](rendering/scene/native-title-backdrop.md); [`docs/runtime/native-new-game-transition.md`](runtime/native-new-game-transition.md).
-- **Проверки:** [`tests/runtime/test_fmv_aot_gif.py`](../tests/runtime/test_fmv_aot_gif.py); [`tests/test_title_backdrop.py`](../tests/test_title_backdrop.py); [`tests/run_new_game_transition_wgpu.py`](../tests/run_new_game_transition_wgpu.py).
+- **Проверки:** [`tests/runtime/test_fmv_aot_gif.py`](../tests/runtime/test_fmv_aot_gif.py); [`tests/test_title_backdrop.py`](../tests/test_title_backdrop.py); [`tests/test_new_game_pair_order.py`](../tests/test_new_game_pair_order.py).
 
 ### runtime — EE/VU, AOT, RAM, guest scheduling и сохранения
 

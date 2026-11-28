@@ -8,7 +8,7 @@
 
 [`hwdraw.cpp::scene_portrait_close`](../../../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp) переносит полную группу до первой выгрузки её геометрии: тот же сдвиг нужен координатам, обратной сетке выборки и прямоугольнику копии назначения для source-over. Выгрузка части группы, перестановка, потеря владельца, повтор, reset или смена дисплея оставляют **всю** группу исходной. У завершённого изображения свой `SceneSeal` и масштаб; новый банк/масштаб перенос не наследует. Это слой сцены, не оконный HUD.
 
-[Тест исходных списков и пакетов](../../../tests/ui/test_native_portrait_panel_source.py) проверяет обе стороны, центр, отказ и байты; для исходных пикселей ему нужны `AT1_RPK` и `AT1_PORTRAIT_QA_ARCHIVE`. [WGPU-тест](../../../tests/test_pc_scene_portrait_atomic.py) проверяет полный либо нулевой перенос и исходный 4:3.
+[Тест исходных списков и пакетов](../../../tests/ui/test_native_portrait_panel_source.py) проверяет обе стороны, центр, отказ и байты; проверка архивных пикселей требует `AT1_ELF`, `AT1_RPK` и `AT1_PORTRAIT_QA_ARCHIVE`. Старый стенд атомарного переноса зависит от удалённого `gs.wgsl`; он не проверяет текущий рендерер. Полный либо нулевой перенос и контрольный 4:3 проверять в [изолированном PLAYER](../../testing/native-player-baseline.md).
 
 ### Однокадровый скачок левой группы при реплике Леарда
 
@@ -40,21 +40,21 @@
 
 [Оригинальный AOT/GIF](../../../tests/ui/test_native_portrait_panel_source.py)
 проверяет TEX0/UV с явно заданным resident-дескриптором.
-[Offscreen Vulkan](../../../tests/test_pc_scene_portrait_atomic.py) использует
-японскую страницу (`AT1_ELF`, `AT1_RPK`) и независимую исходную композицию,
-включая прямой/зеркальный U и размеры 1280×960/1365×767. Для приёмки
-живого кадра у `Event/8.evd:dialogue/37` сверять эффективные
-TEX0/TEX1/CLAMP/TEST/ALPHA, выбранную поверхность и lossless PNG.
+Сравнение прямого/зеркального U на японской странице при 1280×960/1365×767
+относится к старому offscreen-стенду, не к текущему WGPU-тесту. Для приёмки
+в [изолированном PLAYER](../../testing/native-player-baseline.md) у
+`Event/8.evd:dialogue/37` сверять эффективные TEX0/TEX1/CLAMP/TEST/ALPHA,
+выбранную поверхность и lossless-кроп 1:1.
 
 
 ## Если оборвалась архитектура, а не портрет
 
 * **Справа** контур `Q38_003/007` есть в японском арте: альфа при переходе U=132→133 падает с 128 до 3 при пороге 64. **Слева** ступень под `_019` имеет другого владельца: нижняя деталь `_023`, дескриптор `0x4F5830`, не прошла исходную горизонтальную проверку до GIF. Принудительный исходный writer меняет учёт страниц и CLUT даже при пустом покрытии в 4:3. Не включать его ради восстановления края.
 * [`Patch::observe_q38`](../../../native/at1_widescreen.cpp) и [`at1_q38_source.hpp`](../../../upstream/runtime/runtime/include/at1_q38_source.hpp) привязывают пропуск к следующему оригинальному спрайту того же вызова (112 байт, 14 ревизий). Только перед этим соседом в его batch можно вставить сектор в нативную сцену. До его CLUT читать собственный PSMT4HL и палитру CT32 нижнего CBP (`0x2BE3`, не соседний `0x2BE2`). Проверять CLAMP/bilinear, `max A ≤ 128`, ревизии битовых плоскостей, отсутствие конфликтующих IMAGE/color/depth-записей и принадлежность цели вплоть до `scene_batch`. Если цель ещё не открыта, нужен **фактически записанный** предшествующий full clear того же batch. Иначе пропустить дополнительный draw, сохранив GS, VRAM и CLUT без дополнительного submit/readback.
-* [Транспорт Q38](../../../tests/rendering/source_memory/test_q38_source_transport.py),
-  [снимок материала](../../../tests/rendering/textures/test_native_hd_snapshot.py) и
-  [WGPU с собственным CBP](../../../tests/rendering/materials/test_pc_scene_fringe.py) проверяют
-  разные границы. Приёмка края в PLAYER требует отдельного подтверждения:
+* [Транспорт Q38](../../../tests/rendering/source_memory/test_q38_source_transport.py) и
+  [снимок материала](../../../tests/rendering/textures/test_native_hd_snapshot.py) проверяют
+  разные границы. Старый отдельный WGPU-стенд с собственным CBP зависит от
+  удалённого растрового пути. Приёмка края в PLAYER требует отдельного подтверждения:
   дошла ли заявка до batch и был ли фактически записан clear перед соседом.
   Успешный транспорт сам по себе не доказывает видимое восстановление.
 
@@ -62,23 +62,32 @@ TEX0/TEX1/CLAMP/TEST/ALPHA, выбранную поверхность и lossles
 
 ## Повтор точного шва Qmap без запуска игры
 
-[Тест транспорта ячейки](../../../tests/rendering/geometry/test_qmap_atlas_transport.py) проводит
-исходный AOT writer через DMA/GIF. [Стенд растра](../../../tests/run_qmap_leard_wgpu.py)
-сверяет индексы и CLUT частного захвата с японским retail-атласом и повторяет
-оба треугольника в текущем WGPU. Проверять полный RGB, область билинейного
-края и неизменность point-выборки, чужой ячейки и другого draw того же атласа.
+Точный повтор частного захвата Леарда был привязан к удалённому 3× GS-растру.
+Текущий [`gpu.cpp`](../../../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) даже
+без окна инициализирует нативную сцену; `PS2_SCALE` меняет сетку VRAM, а
+`source_memory.wgsl` выполняет операции с памятью, не рисует треугольники.
+[Прежний стенд](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/31e50f62d82df709baf7036c3f0e11169c8120d4/tests/run_qmap_leard_wgpu.py)
+сохранён в истории Git; его результат не характеризует текущий рендерер.
 
-Из корня проекта, с read-only каталогом распакованного частного захвата и
-собственными retail-входами:
+[Тест транспорта ячейки](../../../tests/rendering/geometry/test_qmap_atlas_transport.py)
+проводит исходный AOT writer через DMA/GIF; для этого нужны точные
+`AT1_QMAP_ELF` и `AT1_QMAP_AOT` (либо `AT1_ELF` и `AT1_GENERATED`).
+[Нативный offscreen WGPU](../../../tests/rendering/geometry/run_native_geometry_wgpu.py)
+проверяет на синтетическом PSMT8-атласе ограничение U, палитры, совпадение
+пикселей исходного и типизированного draw, а также отказы чужой ячейки и
+неподдерживаемой выборки. Из корня проекта, где `WGPU_PACKAGE` — каталог
+Python-пакета `wgpu` с заголовками и библиотекой в `resources/`:
 
 ```sh
-agent-storage run --task at1-qmap-leard-retail-replay \
-  --keep out/qmap-leard.json --keep out/captured-leard.png --keep out/fixed-leard.png \
-  -- env -u PYTHONPATH agent-python -B tests/run_qmap_leard_wgpu.py \
-  --elf "$RETAIL/SLPS_256.04" --rpk "$RETAIL/RPK.BIN" --capture "$CAPTURE"
+agent-storage run --task at1-native-geometry -- env -u PYTHONPATH bash -c \
+  'exec agent-python -B tests/rendering/geometry/run_native_geometry_wgpu.py \
+    --work-dir "$AGENT_OBJ_DIR" --wgpu-root "$1" --backend vulkan' _ "$WGPU_PACKAGE"
 ```
 
-`RETAIL` и `CAPTURE` — каталоги read-only входов; альтернативный Linux SDK WGPU можно указать через `AT1_LINUX_WGPU_ROOT`. Кропы здесь с буфера GS **до** финального resolve/present. Стенд не проверяет выбор нативной сцены при показе и не подтверждает другие полосы на интерфейсе.
+Эти пробы не повторяют retail `Q38_012` на фоне из захвата и не проверяют
+финальный resolve/present. Видимый шов проверять в [изолированном PLAYER](../../testing/native-player-baseline.md)
+на исходном арте у `Event/1.evd:dialogue/42`: сопоставить соседние показанные
+source ID и сравнить lossless-кропы 1:1. Это не проверка других полос на UI.
 
 ## Если на время сузилась вся сцена
 
