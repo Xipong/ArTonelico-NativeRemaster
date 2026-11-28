@@ -960,6 +960,7 @@ struct Job {
     std::uint64_t hse_submission = 0; // only qualified raster commands, never a present acknowledgement
     std::uint64_t motion_seal = 0;   // exact SceneSeal in this encoder, not a worker or display receipt
     std::uint64_t trace_frame = 0, trace_commands = 0;
+    std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
     WindowReceipts window_receipts{};
     bool source_viewport_matches = true; // exact retained source geometry for this encoder
@@ -3116,13 +3117,16 @@ void run(Job &j) {
     }
     rb::elapsed(profile, rb::post_writes_ns, writes_from);
     const auto finish_from = rb::clock_ns(profile);
+    const auto frontier_begin = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     WGPUCommandBuffer cmd;
     {
         const LiveStep step{LiveStep::finish, j.trace_route, j.trace_frame, j.trace_commands, g_live_submissions.size};
         cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
     }
     require_live_device();
+    const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands, j.motion_seal);
+    const auto frontier_end = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     j.motion_seal=0;
     hse_submitted(j.hse_submission);
     j.hse_submission=0;
@@ -3167,6 +3171,14 @@ void run(Job &j) {
     j.shapes.used = 0;
     j.shape_words = 0;
     j.records.clear();
+    if (j.frontier_frame) {
+        const auto ns=[](auto d) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
+        std::fprintf(stderr,"[at1-gpu-frontier-post] frame=%llu serial=%llu begin=%lld end=%lld finish_ns=%lld queue_ns=%lld\n",
+            static_cast<unsigned long long>(j.frontier_frame),static_cast<unsigned long long>(j.frontier_serial),
+            ns(frontier_begin.time_since_epoch()),ns(frontier_end.time_since_epoch()),
+            ns(frontier_queue-frontier_begin),ns(frontier_end-frontier_queue));
+        j.frontier_frame=j.frontier_serial=0;
+    }
     g_state->ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
     ++g_state->jobs;
 }
@@ -3709,6 +3721,7 @@ struct EncodeFrontierTrace {
     std::uint64_t frame, serial;
     Clock::time_point begin{}, end{};
     bool async{};
+    unsigned coalesced_cuts{};
     std::array<Sample,phase_count> phases{};
     std::array<unsigned,kPipelines> records{}, transfers{}, exports{};
     EncodeFrontierTrace(std::uint64_t frame_, std::uint64_t serial_) : frame(frame_), serial(serial_) {}
@@ -3721,12 +3734,12 @@ struct EncodeFrontierTrace {
         const auto wall = ns(end-begin);
         std::fprintf(stderr,
             "[at1-gpu-frontier] frame=%llu serial=%llu begin=%lld end=%lld async=%u "
-            "scene_ns=%lld scene_calls=%u prefix_ns=%lld prefixes=%u prefix_finish_ns=%lld prefix_queue_ns=%lld prefix_fence_ns=%lld "
+            "scene_ns=%lld scene_calls=%u prefix_ns=%lld prefixes=%u prefix_finish_ns=%lld prefix_queue_ns=%lld prefix_fence_ns=%lld coalesced_cuts=%u "
             "rgb24_ns=%lld rgb24_calls=%u proof_ns=%lld export_ns=%lld dispatch_ns=%lld publish_ns=%lld suffix_ns=%lld other_ns=%lld "
             "records=%u,%u,%u,%u,%u,%u,%u,%u xfers=%u,%u,%u,%u,%u,%u,%u,%u exports=%u,%u,%u,%u,%u,%u,%u,%u\n",
             static_cast<unsigned long long>(frame),static_cast<unsigned long long>(serial),
             ns(begin.time_since_epoch()),ns(end.time_since_epoch()),unsigned(async),
-            t(scene),n(scene),t(prefix),n(prefix),t(prefix_finish),t(prefix_queue),t(prefix_fence),
+            t(scene),n(scene),t(prefix),n(prefix),t(prefix_finish),t(prefix_queue),t(prefix_fence),coalesced_cuts,
             t(rgb24),n(rgb24),t(proof),t(export_planes),t(dispatch),t(publish),t(suffix),
             wall-t(scene)-t(rgb24)-t(proof)-t(export_planes)-t(dispatch)-t(publish)-t(suffix),
             records[0],records[1],records[2],records[3],records[4],records[5],records[6],records[7],
@@ -3734,6 +3747,22 @@ struct EncodeFrontierTrace {
             exports[0],exports[1],exports[2],exports[3],exports[4],exports[5],exports[6],exports[7]);
     }
 };
+
+// A same-executable A/B for the dense native-draw/CLUT stream. Keep the
+// established physical bound by default until the target backend has proved
+// that fewer, larger command buffers are faster and remain within its budget.
+static bool coalesce_scene_encoder_cuts() {
+    static const bool test=os::env("AT1_SCENE_ENCODER_COALESCE_QA")=="1";
+    if (!test || g_commands.size()>96 || g_ordered_rgb24.size || g_fmv_seal.group || hse::raster_count) return false;
+    std::uint64_t primitives=0;
+    bool palette=false;
+    for (const auto &c:g_commands) {
+        if (c.pipeline==kLoadClut) { palette=true; continue; }
+        if (c.pipeline!=kSceneDraw || c.mip) return false;
+        primitives+=c.primitives;
+    }
+    return palette && primitives && primitives<=1024;
+}
 
 void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
     const GifWork::Scope sample(GifWork::submit);
@@ -3830,10 +3859,28 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    struct ChunkState { bool deferred_upload; std::uint64_t frame; EncodeFrontierTrace *trace; unsigned submitted{}; };
-    ChunkState chunk_state{post_writes, trace_frame, trace};
+    const bool pair_epochs=async && card_work && !readback.source && !g_present_capture.armed() && coalesce_scene_encoder_cuts();
+    struct ChunkState {
+        bool deferred_upload;
+        std::uint64_t frame;
+        EncodeFrontierTrace *trace;
+        bool pair_epochs, kept_cut{};
+        unsigned submitted{};
+    };
+    ChunkState chunk_state{post_writes, trace_frame, trace, pair_epochs};
     hw::SceneEncodeChunks chunks{&chunk_state, [](void *opaque, WGPUCommandEncoder &encoder) {
         auto &state = *static_cast<ChunkState *>(opaque);
+        // The renderer already ended the open pass at this cut and will
+        // reset its logical work counter. Only physical encoder retirement
+        // is deferred, at most once per encoder. CLUT work stays ordered in
+        // the encoder; native queued parameter writes use immutable slices.
+        if (state.pair_epochs) {
+            state.kept_cut = !state.kept_cut;
+            if (state.kept_cut) {
+                if (state.trace) ++state.trace->coalesced_cuts;
+                return;
+            }
+        }
         const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix);
         const tail_trace::Scope prefix("native-scene-prefix",state.frame,state.submitted+1,g_live_submissions.size);
         // An early encoder consumes the same complete ordered arena as the
@@ -4068,6 +4115,8 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         j.trace_route = card_work ? "source-scene-post" : "source-post";
         j.trace_frame = trace_frame;
         j.trace_commands = g_commands.size();
+        j.frontier_frame = trace ? trace->frame : 0;
+        j.frontier_serial = trace ? trace->serial : 0;
         j.hse_submission=hse_submission;
         j.motion_seal=motion_seal;
         j.readback_profile = rb::post_token(profile);
