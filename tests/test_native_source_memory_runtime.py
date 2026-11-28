@@ -140,6 +140,22 @@ def test_paired_scene_epochs(native_runtime, tmp_path, mode):
 
 
 @pytest.mark.parametrize('scale', (1, 2))
+def test_latched_palette_reads_native_attachments(native_runtime, tmp_path, scale):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
+               PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
+               XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    for eager in (0, 1):
+        result = subprocess.run([native_runtime, 'native-palette-latch'],
+                                env=env | {'AT1_PACKED_EXPORT_EAGER_QA': str(eager)},
+                                capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        assert result.returncode == 0 and 'PASS native-palette-latch' in log and 'Validation Error' not in log, log
+
+
+@pytest.mark.parametrize('scale', (1, 2))
 def test_local_copy_exports_only_for_intersecting_packed_pages(native_runtime, tmp_path, scale):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

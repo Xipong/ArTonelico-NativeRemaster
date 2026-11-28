@@ -6854,6 +6854,14 @@ bool copy_native_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &p
                        const unsigned *read,unsigned scale,const std::bitset<512> &pages) {
     return live::native_memory_bridge.copy_plane_to_scratch(encoder,pass,live::LV.ctx.queue,scratch,live::LV.ctx.tables,read,scale,pages);
 }
+WGPUBuffer gather_native_palette(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
+                                 WGPUBuffer records,unsigned first,unsigned count,unsigned scale,
+                                 const std::bitset<512> &pages) {
+    using namespace live;
+    std::vector<native_memory::NativePlane> planes;
+    if(!native_memory_bridge.collect_dirty_palette_sources(planes,pages,scale)) return nullptr;
+    return native_texture_decoder.gather_latched(encoder,pass,records,first,count,planes);
+}
 bool dirty_surfaces_touch(const std::bitset<512> &pages) { return live::native_memory_bridge.dirty_planes_touch(pages); }
 
 void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required_pages) {

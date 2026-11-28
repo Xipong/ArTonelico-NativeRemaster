@@ -409,6 +409,7 @@ WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
+WGPUComputePipeline g_native_clut_pipeline = nullptr;
 struct Command {
     Pipeline pipeline;
     std::uint32_t x, y;
@@ -3980,7 +3981,7 @@ static bool original_rgb24_pair_requested() {
     return mode=="1" || mode=="unclamped";
 }
 
-std::uint64_t g_clut_export_deferred{}, g_upload_export_deferred{}, g_copy_export_deferred{}, g_copy_source_native{}, g_copy_resident{};
+std::uint64_t g_clut_export_deferred{}, g_clut_source_native{}, g_upload_export_deferred{}, g_copy_export_deferred{}, g_copy_source_native{}, g_copy_resident{};
 
 static hw::texture_import::Pages transfer_rectangle_pages(const std::uint32_t *p) {
     hw::texture_import::Pages pages;
@@ -4366,7 +4367,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         // become packed. CPU readbacks and unclassified commands still export
         // the whole native frontier.
         std::optional<hw::texture_import::Pages> required;
-        const bool needs_export = [&] {
+        bool needs_export = [&] {
             const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::proof);
             if (c.pipeline==kUpload || c.pipeline==kCopyWrite) writes=transfer_write_pages(c);
             if (!hw::has_dirty_surfaces()) return false;
@@ -4387,6 +4388,23 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             else ++g_copy_export_deferred;
             return false;
         }();
+        WGPUBindGroup palette_group=nullptr;
+        if(needs_export && required && c.pipeline==kLoadClut && g_native_clut_pipeline) {
+            const auto &p=g_param_records[c.param];
+            const auto *r=g_arena.data()+p[0];
+            bool known=p[1]>0 && p[1]<=kClutSubmitLoads;
+            for(unsigned i=0;known && i<p[1];++i) {
+                const auto cpsm=r[i*12+3];
+                known=cpsm==PSMCT32 || cpsm==PSMCT24 || cpsm==PSMCT16 || cpsm==PSMCT16S;
+            }
+            if(known) if(const auto raw=hw::gather_native_palette(enc,pass,g_data,p[0],p[1],g_scale,*required)) {
+                palette_group=make_group(g_params,g_data,raw);
+                if(!palette_group) throw std::runtime_error("Cannot bind gathered native palette");
+                needs_export=false;
+                ++g_clut_source_native;
+                current=kPipelines; // gather used its own compute pipeline
+            }
+        }
         if(needs_export && required && c.pipeline==kCopyRead && command_index<g_commands.size() &&
            g_commands[command_index].pipeline==kCopyWrite) {
             const auto &pair=g_commands[command_index];
@@ -4424,18 +4442,22 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         {
             const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::dispatch);
             if (!pass) open_transfer_pass();
-            if (c.pipeline != current || c.mip != current_mip) {
+            if (palette_group || c.pipeline != current || c.mip != current_mip) {
                 wt::Scope s(wt::kSetPipeline);
-                wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
+                wgpuComputePassEncoderSetPipeline(pass, palette_group ? g_native_clut_pipeline : g_pipelines[c.pipeline]);
                 current = c.pipeline;
                 current_mip = c.mip;
             }
             {
                 wt::Scope s(wt::kSetGroup);
-                wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
+                wgpuComputePassEncoderSetBindGroup(pass, 0, palette_group ? palette_group : g_group, 1, &offset);
             }
             wt::Scope s(wt::kDispatch);
             wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+        }
+        if(palette_group) {
+            wgpuBindGroupRelease(palette_group);
+            current=kPipelines; // the next command restores the ordinary specialization
         }
         {
             const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::publish);
@@ -5576,14 +5598,14 @@ bool init(Mode m, const SurfaceTarget *target) {
         os::env("PS2_AT1_NATIVE_BATTLE_NAMES"),os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS"),
         os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS"),os::env("PS2_AT1_NATIVE_BATTLE_STATS"));
     const int scale=static_cast<int>(g_scale);
-    const auto make_pipeline = [&module,scale](int entry) {
+    const auto make_pipeline = [&module,scale](int entry,bool native_clut=false) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         const char *name=kEntryPoints[entry];
         cd.label = view(name);
         cd.layout = g_pipeline_layout;
         cd.compute.module = module.get();
         cd.compute.entryPoint = view(name);
-        WGPUConstantEntry constants[1];
+        WGPUConstantEntry constants[2];
         std::size_t count = 0;
         const auto set = [&](const char *key, double value) {
             constants[count] = WGPU_CONSTANT_ENTRY_INIT;
@@ -5592,6 +5614,7 @@ bool init(Mode m, const SurfaceTarget *target) {
             ++count;
         };
         set("SCALE", static_cast<double>(scale));
+        if(native_clut)set("NATIVE_CLUT",1.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         const auto start = std::chrono::steady_clock::now();
@@ -5606,7 +5629,11 @@ bool init(Mode m, const SurfaceTarget *target) {
 
     struct PendingPipelines {
         std::array<WGPUComputePipeline,kPipelines> handles{};
-        ~PendingPipelines() { for (auto handle:handles) if(handle) wgpuComputePipelineRelease(handle); }
+        WGPUComputePipeline native_clut{};
+        ~PendingPipelines() {
+            for (auto handle:handles) if(handle) wgpuComputePipelineRelease(handle);
+            if(native_clut)wgpuComputePipelineRelease(native_clut);
+        }
     } pending;
     const bool vulkan=std::strcmp(g_shader_backend,"vulkan")==0;
     std::array<int,kPipelines> jobs{};
@@ -5641,12 +5668,15 @@ bool init(Mode m, const SurfaceTarget *target) {
         }
         compile();
     }
+    pending.native_clut=make_pipeline(kLoadClut,true);
     const bool no_shader_errors = shader_errors.finish();
     const auto has_pipeline = [&](int entry) { return pending.handles[entry] != nullptr; };
-    if (!no_shader_errors || !std::all_of(jobs.begin(), jobs.begin() + job_count, has_pipeline))
+    if (!no_shader_errors || !pending.native_clut || !std::all_of(jobs.begin(), jobs.begin() + job_count, has_pipeline))
         throw std::runtime_error("Required source conversion shader compilation failed");
 
     for (int i = 0; i < kPipelines; ++i) g_pipelines[i] = std::exchange(pending.handles[i], nullptr);
+    if(g_native_clut_pipeline)wgpuComputePipelineRelease(g_native_clut_pipeline);
+    g_native_clut_pipeline=std::exchange(pending.native_clut,nullptr);
     std::fprintf(stderr, "[gpu] %d source-memory pipelines compiled in %.0f ms\n", job_count, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     ensure_capacity();
 

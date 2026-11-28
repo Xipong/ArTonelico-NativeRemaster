@@ -342,6 +342,9 @@ bool copy_resident_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder 
                          const std::bitset<512> &reads,const std::bitset<512> &writes);
 bool copy_native_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUBuffer scratch,
                        const unsigned *read,unsigned scale,const std::bitset<512> &pages);
+WGPUBuffer gather_native_palette(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
+                                 WGPUBuffer records,unsigned first,unsigned count,unsigned scale,
+                                 const std::bitset<512> &pages);
 bool dirty_surfaces_touch(const std::bitset<512> &pages);
 // Close any open pass, encode the preceding native work, then call at a
 // source-memory read/write boundary. Packed bytes are an export of native

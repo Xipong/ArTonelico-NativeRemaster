@@ -771,6 +771,32 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         if(result.size()>1)
             std::sort(result.begin(),result.end(),[](const NativePlane &a,const NativePlane &b){return a.order<b.order;});
     }
+    // A palette latch reads the first sample of the packed ABI. Select
+    // precisely its pending native producers, in the same order as export.
+    // A chart with aliased cells or excluded lanes cannot be substituted
+    // for the existing packed publication without a stronger proof.
+    bool collect_dirty_palette_sources(std::vector<NativePlane> &result,
+                                       const std::bitset<512> &reads,unsigned scale) const {
+        result.clear();
+        for(const auto &[key,s]:surfaces_) for(unsigned depth=0;depth<2;++depth) {
+            if(!(depth?s.depth_dirty:s.color_dirty) ||
+               (reads&(depth?s.depth_pages:s.color_pages)).none()) continue;
+            auto layout=s.layout;layout.color=!depth;layout.depth=depth;
+            const auto bp=depth?layout.zbp:layout.fbp;
+            const auto format=(depth?layout.zpsm:layout.fpsm)&15u;
+            const auto ph=(format==2u || format==10u)?64u:32u;
+            if(!layout.valid() || layout.scale!=scale ||
+               (depth?s.depth_excluded:s.color_excluded) ||
+               layout.logical_w>layout.fbw*64u ||
+               (layout.logical_h-1)/ph*layout.fbw+(layout.logical_w-1)/64+unsigned(bp%32!=0)>=512u)
+                return false;
+            result.push_back({layout,s.color_view,s.depth_view,bool(depth),
+                depth?s.depth_revision:s.color_revision,{},
+                depth?s.depth_order:s.color_order});
+        }
+        std::sort(result.begin(),result.end(),[](const NativePlane &a,const NativePlane &b){return a.order<b.order;});
+        return !result.empty();
+    }
     std::vector<NativePlane> sources(const std::bitset<512> *reads=nullptr,bool high_lane=false) const {
         std::vector<NativePlane> result;
         collect_sources(result,reads,high_lane);

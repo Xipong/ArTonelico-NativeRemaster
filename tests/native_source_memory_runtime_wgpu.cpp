@@ -955,6 +955,56 @@ void latched_palette_reuse() {
         equal(mirror.word(address32(target/256,1,x,0))&0xffffffu,expected[x]&0xffffffu,"latched indexed texel");
 }
 
+void native_palette_latch() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U bp=target/256u, other=326u*32u;
+    const auto seed=palette(0x9fbc7031u);
+    auto packed=state_words(sentinel);
+    for(U x=0;x<16;++x)packed[address32(other,1,x,0)/4]=0x80152031u+x;
+    write_state(packed,1,seed);
+    sprite(ink);
+    sprite(next,PSMCT32,0,false,0,0,2);
+    wait_idle();
+    need(hw::has_dirty_surfaces(),"native palette producer was not retained");
+    for(U x=0;x<4;++x)packed[address32(bp,1,x,0)/4]=x<2?ink:next;
+
+    std::vector<U> tables;swizzle_tables(tables);
+    std::array<U,kClutEntries> expected{};
+    std::copy_n(seed.begin(),kClutEntries,expected.begin());
+    const auto read=[&](U base,U format,U x,U y) {
+        const bool half=format==PSMCT16 || format==PSMCT16S;
+        const U ph=half?64u:32u, table=half?(format==PSMCT16?4096u:8192u):0u;
+        const U byte=(base*256u+(x/64u+y/ph)*8192u+tables[table+(y%ph)*64u+(x&63u)])&0x3fffffu;
+        const U word=packed[byte/4];
+        return half?(word>>((byte&2u)*8u))&65535u:format==PSMCT24?word&0xffffffu:word;
+    };
+    const auto load=[&](U base,U format,bool full,bool csm,U csa) {
+        load_clut((std::uint64_t(full?PSMT8H:PSMT4HL)<<20)|(std::uint64_t(base)<<37)|
+                  (std::uint64_t(format)<<51)|(std::uint64_t(csm)<<55)|(std::uint64_t(csa)<<56),1);
+        for(U k=0;k<(full?256u:16u);++k) {
+            const U j=full?((k&~0x18u)|((k&8u)<<1u)|((k&16u)>>1u)):k;
+            const U x=csm?k:full?j&15u:j&7u, y=csm?0u:full?j>>4u:j>>3u;
+            const U start=csm?csa*16u:full?0u:(csa&15u)*16u;
+            expected[(start+k)&511u]=read(base,format,x,y);
+        }
+    };
+    const auto before=g_clut_source_native;
+    load(bp,PSMCT32,true,false,0);
+    // More than one CLUT_CHUNK, mixing packed and native producers,
+    // CSM1 permutations, CSM2 rows and typed halfword aliases.
+    for(U i=0;i<16;++i)load(other,PSMCT32,false,true,16+i);
+    load(bp,PSMCT24,false,true,29);
+    load(bp,PSMCT16,false,true,30);
+    load(bp,PSMCT16S,false,true,31);
+    wait_idle();
+    equal(g_clut_source_native-before,eager?0u:1u,"native CLUT command admission");
+    need(hw::has_dirty_surfaces()==!eager,"palette latch needlessly exported the framebuffer");
+    std::array<U,kClutEntries> actual{};
+    need(read_back(g_clut,sizeof(actual),actual.data(),std::uint64_t(g_clut_slot)*sizeof(actual)),
+         "native palette readback failed");
+    for(U i=0;i<kClutEntries;++i)equal(actual[i],expected[i],"ordered native palette entry");
+}
+
 void wrapped_palette_epochs() {
     constexpr U epochs=5, indices=320u*32u, other=326u*32u, partial_bp=327u*32u;
     const auto cbp=[](U e) { return (330u+e)*32u; };
@@ -1914,6 +1964,7 @@ int main(int argc, char **argv) {
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "scoped-texture-reuse") scoped_texture_reuse();
         else if (name == "latched-palette-reuse") latched_palette_reuse();
+        else if (name == "native-palette-latch") native_palette_latch();
         else if (name == "wrapped-palette-epochs") wrapped_palette_epochs();
         else if (name == "paired-scene-epochs") paired_scene_epochs(false);
         else if (name == "paired-scene-epochs-upload") paired_scene_epochs(true);

@@ -12,6 +12,7 @@ struct Params {
 @group(0) @binding(6) var<storage, read> cache: array<u32>;
 
 override SCALE: u32 = 1u;
+override NATIVE_CLUT: bool = false;
 const PSMCT32: u32 = 0x00u;
 const PSMCT24: u32 = 0x01u;
 const PSMCT16: u32 = 0x02u;
@@ -282,6 +283,9 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // The colour palette load `k` of record `r` reads from graphics memory.
 fn clut_read(r: u32, k: u32) -> u32 {
+    if (NATIVE_CLUT) {
+        return scratch[((r-prm(0u))/12u)*256u+k];
+    }
     let cbp = data[r + 2u];
     let cpsm = data[r + 3u];
     if (data[r + 4u] != 0u) {

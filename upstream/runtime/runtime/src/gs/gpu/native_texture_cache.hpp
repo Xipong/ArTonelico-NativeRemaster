@@ -54,7 +54,7 @@ class TextureDecoder {
     };
     WGPUDevice device_{};
     WGPUQueue queue_{};
-    WGPUBuffer memory_{},tables_{},clut_{},unused_palette_{},palette_scratch_{};
+    WGPUBuffer memory_{},tables_{},clut_{},unused_palette_{},palette_scratch_{},latched_scratch_{};
     NativeParameterArena<64,WGPUBufferUsage_Storage> setups_;
     struct LevelEntry { WGPUBuffer buffer{}; std::uint64_t used{}; };
     std::map<std::array<std::uint32_t,32>,LevelEntry> level_buffers_;
@@ -139,6 +139,7 @@ public:
     void reset() {
         clear_cache();clear_levels();epoch_=0;
         setups_.reset();overlay_.reset();
+        if(latched_scratch_)wgpuBufferRelease(std::exchange(latched_scratch_,nullptr));
         if(palette_scratch_)wgpuBufferRelease(palette_scratch_);
         if(unused_palette_)wgpuBufferRelease(unused_palette_);
         if(queue_)wgpuQueueRelease(queue_);
@@ -187,6 +188,18 @@ public:
         cd.compute.entryPoint=text("finish_native_texture");finish_pipeline_=wgpuDeviceCreateComputePipeline(device_,&cd);
         wgpuShaderModuleRelease(module);
         return pipeline_ && palette_pipeline_ && finish_pipeline_ && queue_;
+    }
+    // Dedicated scratch cannot alias a live local transfer or scanout.
+    // Each gather is consumed by its CLUT dispatch before the next gather.
+    WGPUBuffer gather_latched(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
+                             WGPUBuffer records,unsigned first,unsigned count,
+                             std::span<const native_memory::NativePlane> planes) {
+        constexpr unsigned capacity=512;
+        if(!pipeline_ || !count || count>capacity || planes.empty()) return nullptr;
+        if(!latched_scratch_)latched_scratch_=buffer(capacity*256u*4u,WGPUBufferUsage_Storage);
+        if(!pass)pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
+        overlay_.gather_latched(pass,tables_,records,memory_,latched_scratch_,first,count,samples_,planes);
+        return latched_scratch_;
     }
     // The ordered renderer calls this outside a pass. Returned buffers are
     // immutable until their last native draw has completed; WGPU command refs
