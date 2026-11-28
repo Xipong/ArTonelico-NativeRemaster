@@ -3257,6 +3257,16 @@ static bool init_scene(Context &ctx) {
     // Integer Z is a second native color attachment on every material draw.
     if (!build_layouts(ctx)) return false;
     if (!native_memory_bridge.initialize(ctx.device)) return false;
+    const auto build_depth_sync=[&](bool direct) {
+        SceneAllocationErrors errors(ctx);
+        const bool prepared=native_memory_bridge.build_depth_sync(direct);
+        if (errors.finish() && prepared) return true;
+        native_memory_bridge.discard_depth_sync(direct);
+        return false;
+    };
+    const auto *force_snapshot=std::getenv("AT1_AUTHORED_DEPTH_SNAPSHOT_QA");
+    const bool allow_direct=!(force_snapshot && std::string_view(force_snapshot)=="1");
+    if (!(allow_direct && build_depth_sync(true)) && !build_depth_sync(false)) return false;
     std::vector<std::uint32_t> import_tables;
     ps2::gs::swizzle_tables(import_tables);
     if (!native_texture_decoder.init(ctx.device,ctx.vram,ctx.tables,ctx.clut,ctx.scale,import_tables)) return false;
@@ -6447,12 +6457,13 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
         }
         if (const auto a=std::get_if<Authored>(&action)) {
             finish_pass();
-            if (a->depth) copy(target.depth_owner->integer,target.depth_owner->snapshot);
+            const bool snapshot=a->depth && !native_memory_bridge.direct_depth_sync();
+            if (snapshot) copy(target.depth_owner->integer,target.depth_owner->snapshot);
             auto &renderer=scene_motion_renderer();
             const auto work=renderer.prepare(*a->group,actual,{0,255,255},::at1::effect_trig::source);
             if (!work || !renderer.record(encoder,*work)) return false;
-            if (a->depth) native_memory_bridge.sync_authored_depth(encoder,actual.depth,target.depth_owner->snapshot_view,
-                target.depth_owner->integer_view,width,height);
+            if (a->depth) native_memory_bridge.sync_authored_depth(encoder,actual.depth,
+                snapshot ? target.depth_owner->snapshot_view : nullptr,target.depth_owner->integer_view,width,height);
             continue;
         }
         const auto &draw=std::get<Draw>(action);
@@ -7036,9 +7047,12 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             }
             // Only passes that can change the scene depth need the exact-Z
             // round trip. Auxiliary targets have independent depth owners.
-            charge(authored_depth ? 4 : 2);
+            const bool snapshot=authored_depth && !native_memory_bridge.direct_depth_sync();
+            charge(2+unsigned(authored_depth)+unsigned(snapshot));
             if(authored_depth) {
                 motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
+            }
+            if (snapshot) {
                 auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
                 from.texture=op.g->depth_owner->integer;to.texture=op.g->depth_owner->snapshot;
                 const WGPUExtent3D size{std::uint32_t(op.g->w),std::uint32_t(op.g->h),1};
@@ -7051,9 +7065,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             if(authored_depth) {
                 // Rounding authored float Z back to integer cannot certify
                 // that the authored float was already on the exact grid.
-                op.g->depth_owner->exact_float_view=false;
                 native_memory_bridge.sync_authored_depth(enc,op.g->depth_view,
-                    op.g->depth_owner->snapshot_view,op.g->depth_owner->integer_view,op.g->w,op.g->h);
+                    snapshot ? op.g->depth_owner->snapshot_view : nullptr,
+                    op.g->depth_owner->integer_view,op.g->w,op.g->h);
+                op.g->depth_owner->exact_float_view=false;
             }
             if (LV.motion_capture) for (auto i=LV.cursor-count;i<LV.cursor;++i) {
                 const auto &active=LV.ops[i];

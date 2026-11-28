@@ -57,6 +57,15 @@ def main():
     assert filecmp.cmp(out / 'serial', out / 'waves', shallow=False), 'RGBA8/R32Uint/Depth32Float must match bitwise'
     assert filecmp.cmp(out / 'waves-static', out / 'waves', shallow=False), 'static and dynamic field layouts must match bitwise'
     assert filecmp.cmp(out / 'actor-serial', out / 'actor-cut', shallow=False), 'ACTR checkpoint must match full serial replay'
+    for sync in ('snapshot', 'in-place'):
+        flags = {'AT1_AUTHORED_DEPTH_SNAPSHOT_QA': '1'} if sync == 'snapshot' else {}
+        run = subprocess.run([binary, out / f'authored-{sync}', 'authored'], env=env | flags,
+                             capture_output=True, text=True, timeout=120)
+        if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
+            raise RuntimeError(f'authored/{sync} exit {run.returncode}\n{run.stdout}{run.stderr}')
+        print(run.stdout, end='', flush=True)
+    assert filecmp.cmp(out / 'authored-snapshot', out / 'authored-in-place', shallow=False), \
+        'Authored replay exact-depth sync must match all three planes bitwise'
     # Source endpoints and fractional origins, including the custom 16:10
     # projection, use the independent original CPU vertex/material reference.
     for aspect in ('1', '.75', '.8333333333333333'):

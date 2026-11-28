@@ -98,7 +98,7 @@ WGPUTexture replay_plane(WGPUTextureFormat format,WGPUTextureUsage usage) {
     return wgpuDeviceCreateTexture(g_device,&td);
 }
 
-void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection) {
+void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case) {
     build_tables();
     need(init(Mode::primary) && g_pc_scene,"replay renderer init");
     constexpr unsigned logical_w=640,logical_h=448;
@@ -183,7 +183,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         need(pipeline_for(draw->run.look,false,false) && pipeline_for(draw->run.look,true,false),"native source writer pipelines");
     }
     const auto rgba=replay_plane(WGPUTextureFormat_RGBA8Unorm,WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst);
-    const auto depth=replay_plane(WGPUTextureFormat_Depth32Float,WGPUTextureUsage_CopyDst);
+    const auto depth=replay_plane(WGPUTextureFormat_Depth32Float,WGPUTextureUsage_CopyDst|WGPUTextureUsage_TextureBinding);
     const auto target=HeldSceneTarget::retain({1,pw,ph},2,rgba,depth,0xffffff,projection);
     need(bool(target),"actual 2560 midpoint target");
     l.seed=std::make_unique<NativeMotionReplay::Seed>();
@@ -250,6 +250,22 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         scene_motion_capture(false);
     }
 
+    if (authored_case) {
+        need(authored_scene_init(g_device,g_queue),"authored replay owner ready");
+        namespace author=::at1::effect_author;
+        auto authored=std::make_shared<author::Group>();
+        authored->surfaces={{{0,0,logical_w,logical_h}}};
+        const auto pixels=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{255,0,0,255}}});
+        authored->images.push_back({7,author::Image::Rgba{pixels},1,false});
+        constexpr auto x0=10*16,y0=10*16,x1=30*16,y1=20*16;
+        const std::array<author::SpriteVertex,4> corners{{{x0,y0,1024,0,0},{x1,y0,1024,16,0},
+            {x0,y1,1024,0,16},{x1,y1,1024,16,16}}};
+        author::Material material;
+        material.depth_write=true;
+        authored->passes.emplace_back(author::ImageQuad{0,7,corners,material,{}});
+        l.actions.emplace_back(NativeMotionReplay::Authored{authored,true});
+        r.actions.emplace_back(NativeMotionReplay::Authored{authored,true});
+    }
     need(l.prepare_source(enc) && r.prepare_source(enc) && l.prepare_pair(r,enc),"seal immutable source pair");
     const auto required=wgpuCommandEncoderFinish(enc,nullptr);
     wgpuQueueSubmit(g_queue,1,&required);
@@ -280,7 +296,12 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         <<" vertex_sets="<<state_vertices<<" blend_sets="<<state_blends<<" record_ms="
         <<std::chrono::duration<double,std::milli>(encoded-before).count()<<" finish_ms="
         <<std::chrono::duration<double,std::milli>(finished-encoded).count()<<'\n';
-    need(serial ? direct_passes==0 && gather_clears==0 && draw_calls==1152 && render_passes==576 && replay_bindings==576 &&
+    if (authored_case) {
+        const auto *snapshot=std::getenv("AT1_AUTHORED_DEPTH_SNAPSHOT_QA");
+        const bool snapshot_qa=snapshot && std::string_view(snapshot)=="1";
+        need(color_copies==225 && depth_copies==224+unsigned(snapshot_qa),"authored replay exact-Z copy control");
+    }
+    else need(serial ? direct_passes==0 && gather_clears==0 && draw_calls==1152 && render_passes==576 && replay_bindings==576 &&
                   color_copies==577 && depth_copies==576 :
                   actor ? direct_passes==0 && gather_clears==0 && draw_calls==2 && render_passes==1 && replay_bindings==1 &&
                   color_copies==1 && depth_copies==1 :
@@ -291,7 +312,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
     // resuming its following draws needs at most two more clip changes.
     if (!serial && !actor) need(state_scissors<=1+2*32,
         "native pass commands reuse the effective scissor across field members");
-    need(vertex_buffers==unsigned(serial),"visual samples never allocate a vertex stream");
+    need(vertex_buffers==unsigned(serial)+unsigned(authored_case),"visual samples never allocate a vertex stream");
     need(!implicit_uploads && staged_copies==unsigned(serial ? 3 : actor ? 1 : 2),
         "only view and moving field metadata upload in optional encoders");
     enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
@@ -312,6 +333,15 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
     need(read_replay_buffer(read,bytes*3,frame.data()),"all native replay planes");
     need(frame[0]==0x9f604020u && frame[pw*ph]==64 && frame[2*pw*ph]==std::bit_cast<unsigned>(authored_z),
         "off-grid seed survives pixel outside sampled tape");
+    if (authored_case) {
+        constexpr unsigned y=15*4;
+        unsigned authored_pixels=0;
+        for (unsigned x=0;x<pw;++x) {
+            const auto at=y*pw+x;
+            if(frame[at]==0xff0000ffu && frame[pw*ph+at]==1024u) ++authored_pixels;
+        }
+        need(authored_pixels!=0,"author really wrote color and exact depth");
+    }
     std::ofstream out(path,std::ios::binary);
     out.write(reinterpret_cast<const char *>(frame.data()),bytes*3);out.close();
     need(bool(out),"write raw midpoint planes");
@@ -383,12 +413,12 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device,const WG
 }
 
 int main(int argc,char **argv) try {
-    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut [QUARTER] [ASPECT]");
+    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|authored [QUARTER] [ASPECT]");
     const std::string_view route=argv[2];
     const unsigned quarter=argc>3 ? std::stoul(argv[3]) : 2;
     if (quarter>4) throw std::runtime_error("quarter outside [0,4]");
     const float projection=argc>4 ? std::stof(argv[4]) : .75f;
-    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection);
+    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored");
     if (route=="waves" && argc==3) ps2::gs::gpu::hw::abandoned_replays();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

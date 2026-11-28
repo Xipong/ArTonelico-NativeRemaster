@@ -71,15 +71,20 @@ def main():
         return
     for layout in ('32', '16s'):
         results = []
-        for route in ('snapshot', 'attachment'):
-            image = out / route
-            settings = {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'} if route == 'snapshot' else {}
-            result = subprocess.run([binary, image, route, layout], env=env | settings, capture_output=True, text=True, timeout=120)
-            if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
-                raise RuntimeError(f'{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
-            print(result.stdout, end='', flush=True)
-            results.append(image.read_bytes())
-        assert results[0] == results[1], 'RGBA8/R32Uint/Depth32Float must match bitwise'
+        for authored in ('snapshot', 'in-place'):
+            for route in ('snapshot', 'attachment'):
+                image = out / f'{layout}-{authored}-{route}'
+                settings = {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'} if route == 'snapshot' else {}
+                if authored == 'snapshot':
+                    settings['AT1_AUTHORED_DEPTH_SNAPSHOT_QA'] = '1'
+                result = subprocess.run([binary, image, route, layout, authored], env=env | settings,
+                                        capture_output=True, text=True, timeout=120)
+                if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
+                    raise RuntimeError(f'{layout}/{authored}/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+                print(result.stdout, end='', flush=True)
+                results.append(image.read_bytes())
+        assert all(result == results[0] for result in results[1:]), 'RGBA8/R32Uint/Depth32Float must match bitwise'
+
 
 
 if __name__ == '__main__':
