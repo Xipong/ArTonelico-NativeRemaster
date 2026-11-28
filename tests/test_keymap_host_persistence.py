@@ -46,7 +46,7 @@ int main(int argc,char **argv){
     code=code.replace('/*REWRITE*/',rewrite).replace('/*LINES*/',lines).replace('/*FEEDBACK*/',feedback)
     source=tmp_path/'host.cpp';source.write_text(code);exe=tmp_path/'host'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),str(source),'-o',str(exe)],check=True)
+                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),str(source),'-o',str(exe)],check=True)
     subprocess.run([str(exe),str(tmp_path/'keys.ini')],check=True)
     assert 'const bool saved=write_key_lines(changed);' in host
     assert 'if(!saved)g_key_note="Not saved: session only. "+g_key_note;' in host

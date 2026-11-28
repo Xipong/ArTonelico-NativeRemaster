@@ -62,6 +62,6 @@ int main(int argc,char **argv){
 '''
     source=tmp_path/'retry.cpp';source.write_text(code.replace('/*REWRITE*/',rewrite).replace('/*LINES*/',lines).replace('/*SAVE*/',save));exe=tmp_path/'retry'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),str(source),'-o',str(exe)],check=True)
+                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),str(source),'-o',str(exe)],check=True)
     folder=tmp_path/'data';folder.mkdir()
     subprocess.run([str(exe),str(folder/'keys.ini')],check=True)

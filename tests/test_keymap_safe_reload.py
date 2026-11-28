@@ -65,5 +65,5 @@ int main(int argc,char **argv){
 '''
     source=tmp_path/'reload.cpp';source.write_text(code.replace('/*LOAD*/',load).replace('/*RELOAD*/',reload));exe=tmp_path/'reload'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),str(source),'-o',str(exe)],check=True)
+                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),str(source),'-o',str(exe)],check=True)
     subprocess.run([str(exe),str(tmp_path/'keys.ini')],check=True)

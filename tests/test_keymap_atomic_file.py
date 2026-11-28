@@ -78,6 +78,6 @@ int main(int argc,char **argv){
 ''')
     exe=tmp_path/'atomic'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),str(source),'-o',str(exe)],check=True)
+                    '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),str(source),'-o',str(exe)],check=True)
     folder=tmp_path/'data';folder.mkdir()
     subprocess.run([str(exe),str(folder)],check=True,timeout=10)

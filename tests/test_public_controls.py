@@ -48,5 +48,5 @@ int main(){
     host=ROOT/'upstream/runtime/host'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                    '-I'+str(host),str(source),str(host/'quickmenu.cpp'),'-o',str(exe)],check=True)
+                    '-I'+str(host),'-I'+str(ROOT/'native'),str(source),str(host/'quickmenu.cpp'),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

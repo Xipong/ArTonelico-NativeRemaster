@@ -149,7 +149,7 @@ int main(int argc,char **argv){
     exe = tmp_path / 'window'
     subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                    '-I'+str(ROOT / 'upstream/runtime/host'), str(cpp), '-o', str(exe)], check=True)
+                    '-I'+str(ROOT / 'upstream/runtime/host'), '-I'+str(ROOT/'native'), str(cpp), '-o', str(exe)], check=True)
     subprocess.run([str(exe),str(tmp_path / "player.ini")], check=True)
 
 

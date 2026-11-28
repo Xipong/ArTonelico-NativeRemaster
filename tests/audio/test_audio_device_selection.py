@@ -11,7 +11,7 @@ class AudioDeviceSelection(unittest.TestCase):
   harness=(ROOT/'tests/audio/audio_device_selection_cpu.cpp').read_text().replace('// INSERT_PRODUCTION_ADAPTER',adapter).replace('// INSERT_PRODUCTION_INVENTORY',inventory)
   with tempfile.TemporaryDirectory() as folder:
    folder=Path(folder);src=folder/'test.cpp';src.write_text(harness);exe=folder/'test';host=ROOT/'upstream/runtime/host'
-   subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(host),'-I'+include,str(src),str(host/'stretch.cpp'),library,'-pthread','-o',str(exe)],check=True,timeout=60)
+   subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(host),'-I'+str(ROOT/'native'),'-I'+include,str(src),str(host/'stretch.cpp'),library,'-pthread','-o',str(exe)],check=True,timeout=60)
    result=subprocess.run([str(exe)],check=True,text=True,capture_output=True,timeout=15)
    report=json.loads(result.stdout);self.assertEqual(report['devices'],[{'name':'Наушники "USB"\\音楽','unique':True}]);self.assertEqual(report['default_request'],'');print(result.stderr.splitlines()[-1])
  def test_cli_and_native_output_wiring(self):
