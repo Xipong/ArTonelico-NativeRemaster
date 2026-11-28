@@ -3947,22 +3947,38 @@ static bool original_rgb24_pair_requested() {
     return mode=="1" || mode=="unclamped";
 }
 
-std::uint64_t g_clut_export_deferred{}, g_upload_export_deferred{};
+std::uint64_t g_clut_export_deferred{}, g_upload_export_deferred{}, g_copy_export_deferred{};
+
+static hw::texture_import::Pages transfer_rectangle_pages(const std::uint32_t *p) {
+    hw::texture_import::Pages pages;
+    unsigned pw,ph;
+    page_size(p[2],pw,ph);
+    hw::texture_import::write_rectangle(pages,p[0],p[1],pw,ph,p[3],p[4],p[5],p[6]);
+    return pages;
+}
+
+static bool copy_format_known(unsigned psm) {
+    // Match source_memory.wgsl::locate. Do not infer a footprint for other
+    // formats from page_size's default or from the other side of the copy.
+    switch(psm) {
+    case PSMCT32: case PSMCT24: case PSMCT16: case PSMCT16S:
+    case PSMT8: case PSMT4: case PSMT8H: case PSMT4HL: case PSMT4HH:
+    case PSMZ32: case PSMZ24: case PSMZ16: case PSMZ16S:
+        return true;
+    default:
+        return false;
+    }
+}
 
 hw::texture_import::Pages transfer_write_pages(const Command &c) {
-    hw::texture_import::Pages writes;
     const auto &p=g_param_records[c.param];
-    if (c.pipeline==kUpload) {
-        const auto *record=g_arena.data()+p[0];
-        for (unsigned i=0;i<p[1];++i,record+=12) {
-            unsigned pw,ph;
-            page_size(record[2],pw,ph);
-            hw::texture_import::write_upload(writes,record,pw,ph);
-        }
-    } else {
+    if (c.pipeline!=kUpload) return transfer_rectangle_pages(p.data());
+    hw::texture_import::Pages writes;
+    const auto *record=g_arena.data()+p[0];
+    for (unsigned i=0;i<p[1];++i,record+=12) {
         unsigned pw,ph;
-        page_size(p[2],pw,ph);
-        hw::texture_import::write_rectangle(writes,p[0],p[1],pw,ph,p[3],p[4],p[5],p[6]);
+        page_size(record[2],pw,ph);
+        hw::texture_import::write_upload(writes,record,pw,ph);
     }
     return writes;
 }
@@ -4308,7 +4324,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         if (trace) ++trace->transfers[c.pipeline];
         hw::texture_import::Pages writes;
         // Ordered dispatches in a compute pass preserve storage dependencies.
-        // Disjoint uploads and palette reads don't consume native color/depth.
+        // Disjoint transfers and palette reads don't consume native color/depth.
         // Keep dirty planes live until an overlapping or unclassified command;
         // export ALL planes then, preserving order among packed aliases.
         const bool needs_export = [&] {
@@ -4320,6 +4336,14 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
                     ++g_clut_export_deferred;
                 } else if (!eager_reference && c.pipeline==kUpload && !hw::dirty_surfaces_touch(writes)) {
                     ++g_upload_export_deferred;
+                } else if (!eager_reference && (c.pipeline==kCopyRead || c.pipeline==kCopyWrite) &&
+                           copy_format_known(g_param_records[c.param][2]) &&
+                           !hw::dirty_surfaces_touch(c.pipeline==kCopyWrite ? writes :
+                               transfer_rectangle_pages(g_param_records[c.param].data()))) {
+                    // The two copy dispatches communicate through their
+                    // ordered scratch buffer. Check only the packed pages
+                    // of each side, including the write's masked reads.
+                    ++g_copy_export_deferred;
                 } else {
                     return true;
                 }
@@ -7583,9 +7607,10 @@ void stats() {
                  static_cast<unsigned long long>(g_clut_dispatches_covered));
     std::fprintf(stderr,"[gpu] CLUT: %llu loads replaced by native latch reuse\n",
                  static_cast<unsigned long long>(g_clut_native_rebound));
-    if (g_clut_export_deferred || g_upload_export_deferred)
-        std::fprintf(stderr,"[gpu] native memory export deferred at %llu palette / %llu upload dispatches (disjoint physical pages)\n",
-                     static_cast<unsigned long long>(g_clut_export_deferred), static_cast<unsigned long long>(g_upload_export_deferred));
+    if (g_clut_export_deferred || g_upload_export_deferred || g_copy_export_deferred)
+        std::fprintf(stderr,"[gpu] native memory export deferred at %llu palette / %llu upload / %llu copy dispatches (disjoint physical pages)\n",
+                     static_cast<unsigned long long>(g_clut_export_deferred), static_cast<unsigned long long>(g_upload_export_deferred),
+                     static_cast<unsigned long long>(g_copy_export_deferred));
     if (g_wave_native_only_joined)
         std::fprintf(stderr,"[gpu] grouped %llu native-only surface strips without GS raster cuts\n",
                      static_cast<unsigned long long>(g_wave_native_only_joined));

@@ -1195,6 +1195,54 @@ void native_copy_upload() {
     equal(mirror.word(target + 4), drawn, "one-cell host write damaged sibling");
 }
 
+void copy_export_scope() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page;
+    constexpr U green_mask=0xff00;
+    constexpr U drawn=(sentinel & (0xff000000u|green_mask)) | (ink & (0x00ffffffu&~green_mask));
+    constexpr U exact_depth=0x00432507u;
+    U dispatches=0;
+    for(unsigned which=0;which<6;++which) {
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        upload(dest,first,2);
+        sprite(ink,PSMCT24,green_mask,which==5,0,0,0,0,PSMCT32,exact_depth);
+        wait_idle();
+        need(hw::has_dirty_surfaces(),"case has no live native owner to test");
+        const auto before=g_copy_export_deferred;
+        if (which==0) copy(dest,output);                         // both sides disjoint
+        if (which==1) copy(target,output);                       // source overlap
+        if (which>=2) {
+            State s{};
+            const bool wrapped=which==3, unknown=which==4, depth=which==5;
+            const U source=wrapped?target:depth?350*page:dest, destination=which==2?target:output;
+            s.bitbltbuf=source/256|(1ull<<16)|(std::uint64_t(destination/256)<<32)|(1ull<<48);
+            if(which==2)s.bitbltbuf|=std::uint64_t(PSMCT24)<<56; // needs destination's old alpha
+            if(unknown)s.bitbltbuf|=std::uint64_t(0x3f)<<24;    // unsupported footprint
+            if(depth)s.bitbltbuf|=std::uint64_t(PSMZ24)<<24;
+            if(wrapped)s.trxpos=2047;                          // second pixel wraps onto target
+            s.trxreg=2|(1ull<<32);
+            local_copy(s);
+        }
+        wait_idle();
+        const U deferred=eager ? 0u : which==0 ? 2u : which==2 ? 1u : 0u;
+        equal(g_copy_export_deferred-before,deferred,"stroke uses wrong copy export boundary");
+        dispatches+=deferred;
+        need(hw::has_dirty_surfaces()==(!eager && which==0),"copy lost its dirty attachment ownership");
+        Mirror mirror;
+        if(which!=2) {
+            download(mirror.bytes.data(),output,8);
+            if(which==3) {
+                equal(mirror.word(output),sentinel,"wrapped source prefix");
+                equal(mirror.word(output+4),drawn,"wrapped source lost native subword");
+            } else mirror.check(output,which==1?drawn:which==5?exact_depth:first,"copied pixels");
+        }
+        download(mirror.bytes.data(),target,8);
+        mirror.check(target,which==2 ? (drawn&0xff000000u)|(first&0xffffffu) : drawn,
+                     "deferred native color or destination alpha was lost");
+    }
+    std::printf("copy export deferred=%u\n",dispatches);
+}
+
 void binding_reuse() {
     // Consecutive native draws share the bind group, but still observe
     // their own setup and retain the last ordered color write.
@@ -1403,6 +1451,7 @@ int main(int argc, char **argv) {
         else if (name == "authored-async") cache_after_native_author(true);
         else if (name == "upload-copy") upload_copy();
         else if (name == "native-copy-upload") native_copy_upload();
+        else if (name == "copy-export-scope") copy_export_scope();
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
         else if (name == "render-pass-materials") render_pass_materials();
