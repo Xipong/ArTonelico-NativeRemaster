@@ -9,6 +9,58 @@
 #include <cstring>
 
 namespace ps2::field_camera {
+// Source camera projection uses the retail VU accumulation grouping, not
+// host matrix multiplication/FMA. Mask/flag differences belong to the live
+// source point: composition records final flags, a Qmap corner does not.
+template<unsigned First,unsigned Result,bool Flags>
+inline void project_column(Vu0Regs &v,const Reg128 &input) noexcept {
+    vu::mulabc4<0>(v,15,First,input.w[0]);
+    vu::maddabc4<0>(v,15,First+1,input.w[1]);
+    vu::maddabc4<0>(v,15,First+2,input.w[2]);
+    vu::maddbc4<Flags>(v,15,Result,First+3,input.w[3]);
+}
+
+inline void finish_qmap_corner(Vu0Regs &v,std::uint32_t one) noexcept {
+    vu::div(v,one,v.vf[5].w[3]);
+    vu::mulbc4<true>(v,14,5,5,v.q);
+    vu::ftoi4(v,15,6,5,4);
+    vu::ftoi4(v,3,6,5,0);
+}
+
+// Qmap's billboard columns are already authored in camera space. Only the
+// anchor is transformed into camera space by the view. Applying the field
+// picker's P*V to the entire local quad, or reassociating P*(V*anchor),
+// changes the result. The native atlas kick still matches these fixed words
+// against the exact original primitive before it may take ownership.
+inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &out) noexcept {
+    if(source.version!=scene_source::qmap_version || source.kind!=scene_source::qmap_quad ||
+       !scene_source::valid(source) || source.anchor[3]!=1.f)return false;
+    for(const auto &column:source.billboard)if(column[3]!=0.f)return false;
+    for(const auto &corner:source.local)if(corner[3]!=1.f)return false;
+
+    Vu0Regs v{};
+    Reg128 anchor, column;
+    std::memcpy(v.vf+4,source.camera.view.data(),64);
+    std::memcpy(&anchor,source.anchor.data(),16);
+    project_column<4,9,false>(v,anchor);
+    anchor=v.vf[9];
+
+    std::memcpy(v.vf+4,source.camera.projection.data(),64);
+    for(unsigned i=0;i<4;++i) {
+        if(i==3)column=anchor;
+        else std::memcpy(&column,source.billboard[i].data(),16);
+        project_column<4,9,false>(v,column);
+        v.vf[20+i]=v.vf[9];
+    }
+    for(unsigned i=0;i<4;++i) {
+        std::memcpy(&column,source.local[i].data(),16);
+        project_column<20,5,false>(v,column);
+        finish_qmap_corner(v,0x3f800000u); // VF0.w = 1
+        out[i]=v.vf[6];
+    }
+    return true;
+}
+
 struct Publication {
     unsigned context{}, source{};
     scene_source::Camera camera{};

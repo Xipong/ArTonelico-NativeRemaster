@@ -622,8 +622,58 @@ static bool exercise_quad_projection(std::mt19937 &rng) {
     return yields>0 && continued_events>0;
 }
 
+// Round-trip the immutable world receipt through the exact original 15F428
+// placement and the original 15C4DC corner loop, not another native oracle.
+static bool exercise_camera_quad(std::mt19937 &rng) {
+    constexpr unsigned context=0x190000,slot=context+2048,sp=slot+128;
+    const auto delta=[&] {return float(int(rng()%1024)-512)/1024.f;};
+    using namespace scene_source;
+    g_watch_on=false;scheduled_corner=0;
+    for(unsigned i=0;i<4096;++i) {
+        Qmap source{};
+        source.version=qmap_version;source.kind=qmap_quad;
+        source.camera.identity=source.camera.generation=source.camera.sample=1;
+        source.anchor={delta()*10.f,delta()*10.f,30.f+delta(),1.f};
+        source.camera.view={Vector{1.f,delta(),delta(),0.f},
+            Vector{delta(),1.f,delta(),0.f},Vector{delta(),delta(),1.f,0.f},
+            Vector{delta(),delta(),delta(),1.f}};
+        source.camera.projection={Vector{8.f,0.f,0.f,0.f},
+            Vector{0.f,8.f,0.f,0.f},Vector{2048.f,2048.f,200.f,1.f},
+            Vector{delta(),delta(),10.f,0.f}};
+        source.billboard={Vector{1.f,delta(),delta(),0.f},
+            Vector{delta(),1.f,delta(),0.f},Vector{delta(),delta(),1.f,0.f}};
+        for(auto &p:source.local)p={delta()*20.f,delta()*20.f,delta()*4.f,1.f};
+        Cpu state{};
+        state.budget=1000;state.vu0.vf[0].w[3]=0x3f800000u;
+        set32(state.r[18],context);set32(state.r[15],slot+16);
+        set32(state.r[17],context+64);set32(state.r[20],context+144);
+        set32(state.r[21],context+208);set32(state.r[22],context+80);
+        set32(state.r[23],context+384);
+        std::memcpy(PS2_RAM+slot+16,source.anchor.data(),16);
+        std::memcpy(PS2_RAM+context+80,source.camera.view.data(),64);
+        std::memcpy(PS2_RAM+context+144,source.camera.projection.data(),64);
+        std::memcpy(PS2_RAM+context+336,source.billboard.data(),48);
+        retail_record_basis(state);
+        set32(state.r[29],sp);set32(state.r[11],sp+160);set32(state.r[10],sp+32);
+        set32(state.r[9],4);set32(state.r[12],0);set32(state.r[15],0);
+        std::memcpy(PS2_RAM+sp+32,source.local.data(),64);
+        std::array<Reg128,4> out{};
+        if(!retail_quad_projection(state) || state.r[12].w[0]!=4 ||
+           !field_camera::qmap_corners(source,out) ||
+           std::memcmp(out.data(),PS2_RAM+sp+160,64)) {
+            std::fprintf(stderr,"typed Qmap world projection mismatch %u\n",i);
+            return false;
+        }
+    }
+    Qmap unsupported{};
+    std::array<Reg128,4> out{};
+    return !field_camera::qmap_corners(unsupported,out);
+}
+
 int main() {
     std::mt19937 rng(0x3375d003u);
+    if(!exercise_camera_quad(rng)) return 1;
+    std::puts("Typed Qmap: 4096 exact retail camera/placement/corner output comparisons");
     if(!exercise_field_world_camera(rng)) return 1;
     std::puts("Field projection: 4096 exact camera and draw basis, CPU and watched store traces");
     if(!exercise_quad_projection(rng)) return 1;

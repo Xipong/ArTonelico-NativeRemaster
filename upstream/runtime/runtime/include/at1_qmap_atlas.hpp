@@ -330,11 +330,7 @@ inline void prepare_source_corners(Cpu &c) {
 // the distinct input matrices at +144 and +336. These are the actual four
 // homogeneous columns, not the other camera matrix used by mouse picking.
 inline void compose_basis_column(Cpu &c) {
-    auto &v=c.vu0;
-    vu::mulabc4<0>(v,15,4,v.vf[8].w[0]);
-    vu::maddabc4<0>(v,15,5,v.vf[8].w[1]);
-    vu::maddabc4<0>(v,15,6,v.vf[8].w[2]);
-    vu::maddbc4<1>(v,15,9,7,v.vf[8].w[3]);
+    field_camera::project_column<4,9,true>(c.vu0,c.vu0.vf[8]);
 }
 
 // Ordinary field draw 0x199650. +960 is the world projection used
@@ -517,15 +513,9 @@ inline bool project_corners(Cpu &c, Observe observe) {
         set32(c.r[14],c.r[11].w[0]+c.r[15].w[0]);
         set32(c.r[15],c.r[10].w[0]+c.r[15].w[0]);
         ld128(c.r[15].w[0]&~15u,c.vu0.vf[4]);
-        vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);
-        vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
-        vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);
-        vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
+        field_camera::project_column<20,5,false>(c.vu0,c.vu0.vf[4]);
         observe(c); // stock Q38 observes homogeneous W immediately before divide
-        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
-        vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
-        vu::ftoi4(c.vu0,15,6,5,4);
-        vu::ftoi4(c.vu0,3,6,5,0);
+        field_camera::finish_qmap_corner(c.vu0,c.vu0.vf[0].w[3]);
         const auto stored=c.r[14].w[0]&~15u;
         st128(stored,c.vu0.vf[6]);
         // Match the authenticated stores and reads, not just equivalent
