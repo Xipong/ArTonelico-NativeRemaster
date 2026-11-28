@@ -2315,8 +2315,8 @@ void write_atlas_rectangle(const std::uint8_t *data,unsigned ctx,const at1_geome
 }
 
 // Only the authenticated complete Qmap quad reaches here. Keep the normal
-// GS material/CLUT and vertex owners, but dispatch its fixed packet layout
-// directly rather than walking the same PACKED register descriptors again.
+// GS material/CLUT owner. Native takes a whole supported strip; the fixed
+// packet layout remains the exact per-kick fallback for refused sources.
 void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::Proof &proof) {
     const auto put=[&]<unsigned Reg>(unsigned index) {
         Reg128 q;
@@ -2328,6 +2328,35 @@ void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::P
     if (ctx) put.template operator()<0x7>(1);
     else put.template operator()<0x6>(1);
     const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+#ifdef PS2_GPU
+    auto &s=g_state;
+    if(gpu_on() && !s.count && s.q==1.f && native_geometry_slot_available() &&
+       proof.motion.part && atlas_dma::current(proof.motion.lifetime>>32)) {
+        Vertex vertices[4]{};
+        bool complete=true;
+        for(unsigned i=0;i<4;++i) {
+            using atlas_dma::word;
+            const auto *uv=data+32+32*i,*xyz=uv+16;
+            const auto fog=word<std::uint32_t>(xyz+12);
+            complete&=(fog&0x8000u)==0;
+            auto &v=vertices[i];
+            v.x=word<std::uint16_t>(xyz);v.y=word<std::uint16_t>(xyz+4);
+            v.z=(word<std::uint32_t>(xyz+8)>>4)&0xffffffu;v.f=(fog>>4)&255u;
+            v.u=word<std::uint16_t>(uv)&0x3fffu;v.v=word<std::uint16_t>(uv+4)&0x3fffu;
+            v.r=data[0];v.g=data[4];v.b=data[8];v.a=data[12];v.q=1.f;
+            v.s=std::bit_cast<float>(std::uint32_t(s.st));
+            v.t=std::bit_cast<float>(std::uint32_t(s.st>>32));
+        }
+        if(complete && gpu::replace_native_qmap_quad(s,vertices,proof.apron?&cell:nullptr,proof)) {
+            // The actual strip leaves vertices 2 and 3 live; the scratch
+            // slot still contains vertex 3 for the next GS operation.
+            s.queue[0]=vertices[2];s.queue[1]=s.queue[2]=vertices[3];s.count=2;
+            s.uv=vertices[3].u|(vertices[3].v<<16);
+            g_writes[0x04]+=4;g_primitives+=2;
+            return;
+        }
+    }
+#endif
     for (unsigned corner=0;corner<2;++corner) {
         const auto i=2+2*corner;
         put.template operator()<0x3>(i);

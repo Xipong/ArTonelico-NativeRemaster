@@ -20,6 +20,7 @@ namespace at1::battle_numbers { struct Draw; }
 
 namespace ps2::atlas_dma {
 struct Kick;
+struct Proof;
 namespace quad_kick { struct Endpoint; }
 }
 
@@ -51,6 +52,9 @@ bool draw_native_geometry(const State &,const at1_geometry::Draw &);
 // False is a complete refusal before any renderer mutation. The caller
 // keeps its original field fan and the associated guest assembler state.
 bool replace_native_field_fan(const State &,const at1_geometry::Draw &,bool reflect=false);
+// True transfers both authenticated strip triangles, or neither.
+bool replace_native_qmap_quad(const State &,const Vertex (&)[4],const atlas_dma::Kick *,
+                              const atlas_dma::Proof &);
 // Ordered Qmap kick, with an optional already-proven atlas clamp.
 // False leaves the existing GS raster owner intact.
 bool draw_native_qmap_kick(const State &,const Vertex *,int,const atlas_dma::Kick *,

@@ -140,6 +140,49 @@ void indexed_atlas_kicks() {
             }
           }
         }
+        for(bool apron:{false,true}) {
+            const unsigned x=apron?288:256,y=24+version*20;
+            atlas_dma::Proof proof{};
+            proof.motion={83,(atlas_dma::epoch.load()<<32)|1u};
+            proof.apron=apron;proof.cell=cell;
+            auto &q=proof.source; auto &camera=q.camera;
+            q.kind=scene_source::qmap_quad;q.version=scene_source::qmap_version;
+            camera.identity=camera.generation=camera.sample=1;
+            for(unsigned i=0;i<4;++i)camera.view[i][i]=camera.projection[i][i]=1.f;
+            camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
+            for(unsigned i=0;i<3;++i)camera.axes[i][i]=q.billboard[i][i]=1.f;
+            q.anchor={0,0,0,1};
+            Vertex stock[4]{};
+            for(unsigned i=0;i<4;++i) {
+                const unsigned sx=1728+x+(i&1)*8,sy=1824+y+(i>>1)*8;
+                q.local[i]={float(sx),float(sy),float(z+version),1.f};
+                auto &v=stock[i];
+                v.x=sx*16;v.y=sy*16;v.z=z+version;
+                v.u=(unsigned(apron)+(i&1)*(3-unsigned(apron)))*16;v.v=(1+(i>>1)*2)*16;
+                v.r=v.g=v.b=v.a=128;v.f=255;v.q=1.f;
+            }
+            const auto before=g_batch.prims.size(),frontier=g_commands.size(),marks=g_batch.motion.size();
+            const auto serial=g_setup_serials;
+            const auto *lock=apron?&witness:nullptr;
+            const auto unchanged=[&] {
+                return g_batch.prims.size()==before && g_commands.size()==frontier && g_setup_serials==serial;
+            };
+            ++stock[3].x;
+            need(!replace_native_qmap_quad(s,stock,lock,proof) && unchanged(),"fourth Qmap point split the transaction");
+            --stock[3].x;
+            if(apron) {
+                ++stock[3].u;
+                need(!replace_native_qmap_quad(s,stock,lock,proof) && unchanged(),"late sampler refusal mutated the atlas");
+                --stock[3].u;
+            }
+            need(replace_native_qmap_quad(s,stock,lock,proof) && g_batch.prims.size()==before+2*kPrimWords,
+                 "native atlas quad was not accepted as a whole");
+            if(version)for(unsigned i=0;i<2;++i) {
+                const auto &m=g_batch.motion[marks+i];
+                need(m.shape==i && m.part==proof.motion.part && m.lifetime==proof.motion.lifetime,
+                     "whole Qmap quad lost one of its ordered identities");
+            }
+        }
         // Two independent author points, not the diagonal of a rebuilt
         // triangle strip. Compare the stock RECT under the same half alpha,
         // texel/palette state and last-vertex depth.
@@ -192,6 +235,8 @@ void indexed_atlas_kicks() {
             const auto start=(24+version*20+y)*width+x;
             need(pixels[start+32]==pixels[start+64],"typed/indexed atlas pixels differ from stock cell");
             need(pixels[start+96]==pixels[start+128],"typed arbitrary UV differs from stock wrap/filter");
+            need(pixels[start+256]==pixels[start+96] && pixels[start+288]==pixels[start+32],
+                 "whole quad changed color or atlas sampling");
             need(pixels[start+176]==pixels[start+208],"typed camera RECT differs from stock alpha/CLUT");
         }
         const auto center=(28+version*20)*width+32+7;
@@ -208,12 +253,12 @@ void indexed_atlas_kicks() {
     U scale=0;
     read_state(memory,scale,clut);
     need(scale==1,"exact atlas depth readback density");
-    for(unsigned version=0;version<2;++version) for(unsigned x:{36u,68u,100u,132u,180u,212u}) {
+    for(unsigned version=0;version<2;++version) for(unsigned x:{36u,68u,100u,132u,180u,212u,260u,292u}) {
         const unsigned y=28+version*20;
         const auto offset=depth*256+(x/64+y/32*10)*8192+g_offz32[y%32][x%64];
         need(memory[offset/4]==z+version,"typed or stock atlas exact depth was lost");
     }
-    std::cout<<"PASS typed atlas and source RECT: source camera, arbitrary and cell UV, both contexts, live CLUT and exact color/depth\n";
+    std::cout<<"PASS typed atlas, whole Qmap quad and source RECT: source camera, arbitrary and cell UV, both contexts, live CLUT and exact color/depth\n";
 }
 void floor_fan_transactions() {
     constexpr unsigned width=640,height=448,depth=0x1200,tex=0x3100;

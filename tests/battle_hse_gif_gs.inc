@@ -19,6 +19,17 @@ namespace gpu {
 unsigned native_atlas_accept_mask{};
 bool native_atlas_epoch_cut{};
 std::vector<unsigned> native_atlas_attempts;
+bool whole_quad_accept{};
+unsigned whole_quad_offers{};
+std::array<Vertex,4> whole_quad_vertices{};
+bool replace_native_qmap_quad(const State &s,const Vertex (&v)[4],const atlas_dma::Kick *binding,
+                              const atlas_dma::Proof &proof) {
+    ++whole_quad_offers;
+    if(s.count || bool(binding)!=bool(proof.apron) || (binding && s.ctx[(binding->attr>>9)&1].tex0!=binding->tex0))
+        std::abort();
+    std::copy_n(v,4,whole_quad_vertices.begin());
+    return whole_quad_accept;
+}
 bool draw_native_qmap_kick(const State &state,const Vertex *v,int count,const atlas_dma::Kick *binding,
                             const atlas_dma::quad_kick::Endpoint &endpoint) {
     const auto ordinal=endpoint.ordinal;

@@ -6834,6 +6834,72 @@ bool replace_native_field_fan(const State &st,const at1_geometry::Draw &d,bool r
     return true;
 }
 
+using QmapCameraWords=std::array<std::array<std::uint32_t,3>,4>;
+static bool project_qmap_camera(const scene_source::Qmap &source,QmapCameraWords &xyz) {
+    std::array<Reg128,4> corners;
+    if(!field_camera::qmap_corners(source,corners)) return false;
+    for(unsigned i=0;i<4;++i) {
+        const auto &p=corners[i];
+        if(p.w[0]>65535u || p.w[1]>65535u || std::int32_t(p.w[3])<=0) return false;
+        // The original PACKED writer clamps negative Z and stores 24 bits.
+        xyz[i]={p.w[0],p.w[1],std::int32_t(p.w[2])<0?0u:p.w[2]&0xffffffu};
+    }
+    return true;
+}
+
+static bool make_qmap_triangle(const Context &ctx,std::uint64_t attr,const Vertex *stock,
+                               const QmapCameraWords::value_type *xyz,at1_geometry::Shape &shape) {
+    const auto x0=float(ctx.xyoffset&65535u)/16.f,y0=float((ctx.xyoffset>>32)&65535u)/16.f;
+    shape.prim=unsigned(attr&~7ull)|3u;shape.count=3;
+    for(unsigned i=0;i<3;++i) {
+        const auto &v=stock[i];
+        const auto &p=xyz[i];
+        if(p[0]!=v.x || p[1]!=v.y || p[2]!=v.z) return false;
+        const auto rgba=unsigned(v.r)|(unsigned(v.g)<<8)|(unsigned(v.b)<<16)|(unsigned(v.a)<<24);
+        shape.vertices[i]={float(p[0])/16.f-x0,float(p[1])/16.f-y0,p[2],rgba,
+                           float(v.u),float(v.v),1.f,v.f};
+    }
+    return true;
+}
+
+bool replace_native_qmap_quad(const State &st,const Vertex (&stock)[4],const atlas_dma::Kick *binding,
+                              const atlas_dma::Proof &proof) {
+    const auto attr=(st.prmodecont&1u)?st.prim:((st.prim&7u)|(st.prmode&~7ull));
+    const auto ctx=unsigned(attr>>9)&1u;
+    const auto &target=st.ctx[ctx];
+    if(!g_pc_scene || st.count || atlas_dma::active || atlas_dma::quad_kick::active ||
+       !proof.motion.part || !atlas_dma::current(proof.motion.lifetime>>32) || !scene_source::valid(proof.source) ||
+       proof.source.kind!=scene_source::qmap_quad || attr!=(0x174u|(ctx<<9)) ||
+       bool(binding)!=bool(proof.apron) ||
+       (binding && (binding->attr!=attr || target.tex0!=binding->tex0)))return false;
+
+    QmapCameraWords xyz;
+    if(!project_qmap_camera(proof.source,xyz)) return false;
+    std::array<at1_geometry::Shape,2> shapes;
+    std::array<PreparedNativeRaster,2> rasters;
+    std::uint32_t setup[kSetupWords];
+    if(binding) {
+        std::uint32_t mip[kMipWords];
+        if(!atlas_cell_sampling_enabled())return false;
+        make_setup(st,attr,setup);make_mip(st,attr,mip);
+        if(mip[0])return false;
+    }
+    for(unsigned i=0;i<2;++i) {
+        if(!make_qmap_triangle(target,attr,stock+i,xyz.data()+i,shapes[i]) ||
+           !prepare_native_kick(shapes[i],target,attr,rasters[i]))return false;
+        std::array<std::uint32_t,2> clamp;
+        if(binding && !native_sprite_sampling::atlas_cell_u(setup,binding->cell,stock+i,clamp))return false;
+    }
+    // Commit both prevalidated triangles through the same ordered material
+    // planner. Preserve strip PRIM, live palette and each pose identity.
+    for(unsigned i=0;i<2;++i) {
+        const KickMotion marks{i,proof.motion.part,proof.motion.lifetime,&proof.source};
+        if(!draw_impl(st,stock+i,3,binding?&binding->cell:nullptr,&shapes[i],&marks,true,&rasters[i]))
+            throw std::logic_error("prepared atlas quad refused after transfer");
+    }
+    return true;
+}
+
 bool draw_native_qmap_kick(const State &st,const Vertex *stock,int count,const atlas_dma::Kick *binding,
                            const atlas_dma::quad_kick::Endpoint &endpoint) {
     using atlas_dma::quad_kick::CameraResult;
@@ -6846,36 +6912,13 @@ bool draw_native_qmap_kick(const State &st,const Vertex *stock,int count,const a
         !stock || count!=3 || attr!=(0x174u|(ctx<<9)) ||
         (binding && (binding->attr!=attr || st.ctx[ctx].tex0!=binding->tex0))) return false;
 
-    if (proof->camera_result==CameraResult::pending) {
-        std::array<Reg128,4> corners;
-        proof->camera_result=CameraResult::refused;
-        if (field_camera::qmap_corners(endpoint.source,corners)) {
-            for (unsigned i=0;i<4;++i) {
-                const auto &p=corners[i];
-                if (p.w[0]>65535u || p.w[1]>65535u || std::int32_t(p.w[3])<=0) return false;
-                // Before PACKED, the original writer clamps negative Z and
-                // the GS XYZF lane stores a 24-bit depth.
-                proof->camera_xyz[i]={p.w[0],p.w[1],std::int32_t(p.w[2])<0?0u:p.w[2]&0xffffffu};
-            }
-            proof->camera_result=CameraResult::ready;
-        }
-    }
-    if (proof->camera_result!=CameraResult::ready) return false;
-
-    const auto &target=st.ctx[ctx];
-    const auto x0=float(target.xyoffset&65535u)/16.f, y0=float((target.xyoffset>>32)&65535u)/16.f;
-    at1_geometry::Shape shape{unsigned(attr&~7ull)|3u,3,{}};
-    for (unsigned i=0;i<3;++i) {
-        const auto &v=stock[i];
-        const auto &p=proof->camera_xyz[endpoint.ordinal+i];
-        // This first source-camera owner only substitutes exact stock
-        // endpoints. Unsupported rounding or a changed camera leaves GS in
-        // charge of the original draw, including its existing wide route.
-        if (p[0]!=v.x || p[1]!=v.y || p[2]!=v.z) return false;
-        const auto rgba=unsigned(v.r)|(unsigned(v.g)<<8)|(unsigned(v.b)<<16)|(unsigned(v.a)<<24);
-        shape.vertices[i]={float(p[0])/16.f-x0,float(p[1])/16.f-y0,p[2],rgba,
-                           float(v.u),float(v.v),1.f,v.f};
-    }
+    if(proof->camera_result==CameraResult::pending)
+        proof->camera_result=project_qmap_camera(endpoint.source,proof->camera_xyz) ?
+            CameraResult::ready : CameraResult::refused;
+    at1_geometry::Shape shape;
+    if(proof->camera_result!=CameraResult::ready ||
+       !make_qmap_triangle(st.ctx[ctx],attr,stock,proof->camera_xyz.data()+endpoint.ordinal,shape))
+        return false;
     // Keep the strip PRIM, actual TEX0 and live CLUT slot in the ordinary
     // material planner. Only the triangle projection comes from the camera.
     const KickMotion marks{endpoint.ordinal,endpoint.part,endpoint.lifetime,&endpoint.source};

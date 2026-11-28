@@ -643,6 +643,38 @@ int main(int argc,char **argv){try{
         check(e.source.version==scene_source::qmap_version && e.source.kind==scene_source::qmap_quad);
         check(!std::memcmp(&e.source,&source,sizeof source));
     }
+    if(has_source && !apron && !cut && accepted==3) {
+        // Replay this actual retail-authored quad in isolation. The native
+        // handoff must precede both strip kicks and leave the exact GS tail.
+        const auto reset=[] {
+            gif::render_reset();gs::g_state={};gs::g_state.prmodecont=1;
+            gs::g_state.st=0x800000003fa00000ull;gs::gpu::triangles.clear();
+            gs::gpu::native_atlas_attempts.clear();
+        };
+        reset();gif::render(3,original_packet.data(),11);
+        const auto stock=gs::g_state;
+        const auto stock_draws=gs::gpu::triangles;
+        check(stock_draws.size()==2);
+        reset();
+        atlas_dma::Message whole{};
+        const auto ep=atlas_dma::epoch.load();
+        whole.epoch=ep;whole.qwc=11;whole.count=1;whole.stream=original_packet;
+        auto &p=whole.claims[0].proof;
+        p.source=source;p.motion={atlas_dma::quad_namespace|(std::uint64_t{1}<<55)|4,(ep<<32)|1};
+        check(atlas_dma::valid(whole));
+        gs::gpu::whole_quad_accept=true;gs::gpu::whole_quad_offers=0;
+        const auto before=gs::g_primitives,xyz=gs::g_writes[4];
+        gif::render_atlas(whole);
+        check(gs::gpu::whole_quad_offers==1 && gs::gpu::native_atlas_attempts.empty() && gs::gpu::triangles.empty());
+        check(!std::memcmp(&stock,&gs::g_state,sizeof stock) &&
+              gs::g_primitives-before==2 && gs::g_writes[4]-xyz==4);
+        for(unsigned i=0;i<4;++i) {
+            const auto &v=gs::gpu::whole_quad_vertices[i];
+            const auto &t=stock_draws[i>=3?1:0][i>=3?2:i];
+            check(v.x==t[0] && v.y==t[1] && v.z==t[2] && v.u==t[3] && v.v==t[4]);
+        }
+        gs::gpu::whole_quad_accept=false;
+    }
     atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
     atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
  }
