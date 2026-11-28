@@ -10,7 +10,9 @@ GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp'
 def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):
     gpu = GPU.read_text()
     admit = gpu[gpu.index('bool scheduled_repeat_due('):gpu.index('bool capture_source_pending(')]
-    tracker = gpu[gpu.index('struct LiveSubmissions {'):gpu.index('// Register only after the exact command buffer')]
+    tracker_start = gpu.index('struct LiveSubmissions {')
+    tracker_end = gpu.index('} g_live_submissions;', tracker_start) + len('} g_live_submissions;')
+    tracker = gpu[tracker_start:tracker_end] + '\n'
     handoff_begin = gpu.find('bool try_idle()', gpu.index('namespace post {', gpu.index('struct LiveSubmissions')))
     handoff = gpu[handoff_begin:gpu.index('void drain()', handoff_begin)] if handoff_begin >= 0 else ''
     cpp = r'''
