@@ -86,7 +86,15 @@ def source_export(tmp_path, monkeypatch):
             shutil.rmtree(old / '.git')
             target = test.project / 'upstream' / label
             target.parent.mkdir(parents=True, exist_ok=True)
-            old.rename(target)
+            # The complete fixture may already place repo-relative canonical
+            # runtime sources in the new subtree. Join both inventories without
+            # replacing a different byte at an overlapping path.
+            for source in old.rglob('*'):
+                staged = target / source.relative_to(old)
+                if source.is_file() and staged.exists():
+                    assert source.read_bytes() == staged.read_bytes(), staged
+            shutil.copytree(old, target, dirs_exist_ok=True)
+            shutil.rmtree(old)
             setattr(test, label, target)
         for name in ('tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
                      'tools/source_tree_binding.py', 'tools/input_source_profiles.py',
