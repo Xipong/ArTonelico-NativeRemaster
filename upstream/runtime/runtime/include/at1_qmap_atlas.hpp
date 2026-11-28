@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_atlas_dma.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -53,6 +54,97 @@ inline std::optional<atlas_dma::Cell> source_cell(const Source &owner) noexcept 
        word<std::uint16_t>(p+12)!=cell.bottom-cell.top+1)return {};
     return cell;
 }
+
+// The native field placement author supplies the actual matrix factors.
+// A matching local-corner intake consumes this receipt once, before divide;
+// only its completed original packet writer may seal the resulting value.
+namespace quad_source {
+struct Placement {
+    unsigned context{},slot{};
+    scene_source::Qmap value{};
+    std::array<Reg128,4> prepared{};
+};
+struct Pending {
+    unsigned sp{},slot{},data{},context{};
+    atlas_dma::Motion motion{};
+    scene_source::Qmap value{};
+};
+inline Placement placement{};
+inline std::array<Pending,8> pending{};
+inline std::uint64_t producer_epoch{};
+inline unsigned next{};
+inline bool epoch() noexcept {
+    const auto id=atlas_dma::epoch.load(std::memory_order_relaxed);
+    if(!id || id>UINT32_MAX)return false;
+    if(producer_epoch!=id){producer_epoch=id;placement={};pending={};next=0;}
+    return true;
+}
+inline bool disjoint(unsigned a,unsigned n,unsigned b,unsigned m) noexcept {
+    return std::uint64_t(a)+n<=b || std::uint64_t(b)+m<=a;
+}
+inline void place(const Cpu &c,unsigned context,unsigned slot,bool layout,bool copied_anchor=true) noexcept {
+    placement={};
+    if(!layout || g_watch_on || !atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed) ||
+       !epoch() || (context&15u) || (slot&15u) || !field_camera::span(context,1184) ||
+       !field_camera::span(slot,48) || !disjoint(context,1184,slot,48))return;
+    if(copied_anchor && std::memcmp(PS2_RAM+slot+16,PS2_RAM+context+64,16))return;
+    const auto *camera=field_camera::find(context);
+    if(!camera || std::memcmp(c.vu0.vf+20,PS2_RAM+context+208,64))return;
+    auto &value=placement.value;
+    value.version=scene_source::qmap_version;value.kind=1;value.camera=*camera;
+    std::memcpy(value.anchor.data(),PS2_RAM+slot+16,16);
+    std::memcpy(value.billboard.data(),PS2_RAM+context+336,48);
+    if(!scene_source::finite(value.anchor) || !scene_source::finite(value.billboard) ||
+       value.anchor[3]!=1.f || value.billboard[0][3]!=0.f ||
+       value.billboard[1][3]!=0.f || value.billboard[2][3]!=0.f){placement={};return;}
+    placement.context=context;placement.slot=slot;
+    std::memcpy(placement.prepared.data(),c.vu0.vf+20,64);
+}
+inline void begin(const Cpu &c,const std::array<Reg128,4> &local,bool retained) noexcept {
+    const auto placed=std::exchange(placement,{});
+    if(!epoch())return;
+    const auto sp=c.r[29].w[0],data=c.r[16].w[0],context=c.r[18].w[0];
+    for(auto &p:pending)if(p.sp==sp)p={};
+    if(!retained || !placed.context || placed.context!=context || g_watch_on ||
+       !atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed) ||
+       !field_camera::span(sp,288) || !field_camera::span(data,80) ||
+       atlas_dma::word<unsigned>(PS2_RAM+sp+280)!=0x15f7b0u ||
+       atlas_dma::word<unsigned>(PS2_RAM+sp+256)!=placed.slot ||
+       !disjoint(sp,288,data,80) || !disjoint(sp,288,context,1184) ||
+       !disjoint(sp,288,placed.slot,48) ||
+       std::memcmp(placed.prepared.data(),c.vu0.vf+20,64) ||
+       std::memcmp(placed.value.anchor.data(),PS2_RAM+placed.slot+16,16))return;
+    const auto owner=source(placed.slot,data);
+    if(!owner)return;
+    auto value=placed.value;
+    std::memcpy(value.local.data(),local.data(),64);
+    if(!scene_source::valid(value))return;
+    for(const auto &v:value.local)if(v[3]!=1.f)return;
+    const auto row=unsigned(owner->row-PS2_RAM);
+    const auto life=atlas_dma::quad_lifetimes::bind({placed.slot,
+        atlas_dma::word<unsigned>(PS2_RAM+placed.slot),row,data,context});
+    if(!life)return;
+    const atlas_dma::Motion motion{atlas_dma::quad_namespace|atlas_dma::quad_bit|
+        (std::uint64_t(row)<<25)|placed.slot,life};
+    Pending *out=nullptr;
+    for(auto &p:pending)if(!p.sp){out=&p;break;}
+    if(!out)out=&pending[next++%pending.size()];
+    *out={sp,placed.slot,data,context,motion,value};
+}
+inline scene_source::Qmap seal(const Cpu &c,atlas_dma::Motion motion) noexcept {
+    if(!epoch())return {};
+    const auto sp=c.r[29].w[0];
+    for(auto &p:pending)if(p.sp==sp) {
+        const auto saved=std::exchange(p,{});
+        if(!g_watch_on && motion.part && saved.motion.part==motion.part &&
+           saved.motion.lifetime==motion.lifetime && saved.data==c.r[16].w[0] &&
+           saved.context==c.r[18].w[0] &&
+           !std::memcmp(saved.value.local.data(),PS2_RAM+sp+32,64))return saved.value;
+        break;
+    }
+    return {};
+}
+} // namespace quad_source
 
 namespace quad_motion {
 inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned sp,unsigned slot,
@@ -108,6 +200,7 @@ inline void written_quad(const Cpu &c) noexcept {
     atlas_dma::Proof proof;
     if(cell && atlas_dma::quad(bytes,*cell)) {proof.cell=*cell;proof.apron=1;}
     proof.motion=quad_motion::source_proof(c,*owner,sp,slot,data,display,packet);
+    proof.source=quad_source::seal(c,proof.motion);
     if(!proof.apron && !proof.motion.part)return;
     motion_ingress::ee.hit(family,motion_ingress::Step::owned);
     const bool staged=scratch ? atlas_dma::scratch_cells::stage(display,at-kScratchpadBase,bytes,proof) : atlas_dma::stage(at,bytes,proof);
@@ -191,6 +284,8 @@ inline void prepare_source_corners(Cpu &c) {
         st32(sp+st+16*i+12,c.f[1]);
     }
     forward(st,xyz);
+    if constexpr(Kind==1) quad_source::begin(c,corners,retain);
+    else quad_source::placement={};
 
     for(unsigned i=0;i<Count;++i) {
         for(unsigned axis=0;axis<2;++axis) {
@@ -294,6 +389,10 @@ template<bool Selected>
 inline void prepare_field_record_basis(Cpu &c) { // 0x15F428 and selected 0x161314 caller
     auto &r=c.r;
     auto &v=c.vu0;
+    const auto context=r[18].w[0],slot=r[16].w[0];
+    const bool layout=r[22].w[0]==context+80 && r[23].w[0]==context+384 &&
+        r[20].w[0]==context+144 && r[21].w[0]==context+208 &&
+        r[Selected ? 19 : 17].w[0]==context+64 && (Selected || r[15].w[0]==slot+16);
     if constexpr(Selected) set32(r[15],r[16].w[0]+16u);
     const auto position=r[Selected ? 19 : 17].w[0];
     ld128(r[15].w[0]&~15u,r[6]);
@@ -306,12 +405,17 @@ inline void prepare_field_record_basis(Cpu &c) { // 0x15F428 and selected 0x1613
     for(unsigned i=0;i<4;++i) ld128((r[20].w[0]+16*i)&~15u,v.vf[4+i]);
     compose_field_basis<false>(c,r[15].w[0],r[21].w[0],r[18].w[0]+208u);
     publish_field_basis(c,Selected ? 17 : 19);
+    quad_source::place(c,context,slot,layout);
     c.budget-=Selected ? 52 : 51;
 }
 
 inline void prepare_field_list_basis(Cpu &c) { // 0x161000, first right column in vf8
     compose_field_basis<true>(c,c.r[20].w[0],c.r[23].w[0],c.r[19].w[0]);
     publish_field_basis(c,22);
+    const auto context=c.r[18].w[0];
+    quad_source::place(c,context,c.r[16].w[0],
+        c.r[20].w[0]==context+336 && c.r[23].w[0]==context+208 && c.r[19].w[0]==context+208 &&
+        c.r[21].w[0]==context+144 && c.r[30].w[0]==context+80 && c.r[17].w[0]==context+64);
     c.budget-=16;
 }
 
@@ -324,7 +428,32 @@ inline void resume_field_list_basis(Cpu &c) { // independent 0x161040 entry, thi
     st128((output+48u)&~15u,v.vf[9]);
     for(unsigned i=0;i<4;++i) ld128((consumer+16*i)&~15u,v.vf[20+i]);
     publish_field_basis(c,22);
+    const auto context=c.r[18].w[0];
+    quad_source::place(c,context,c.r[16].w[0],
+        c.r[20].w[0]==context+336 && c.r[23].w[0]==context+208 && c.r[19].w[0]==context+208 &&
+        c.r[21].w[0]==context+144 && c.r[30].w[0]==context+80 && c.r[17].w[0]==context+64);
     c.budget-=16;
+}
+
+// The main field-scene list has the same factors, but places its world
+// anchor directly into +384 rather than first publishing context +64.
+inline void prepare_field_scene_basis(Cpu &c) { // 0x1B0218
+    auto &r=c.r;auto &v=c.vu0;
+    const auto context=r[19].w[0],slot=r[16].w[0];
+    set32(r[14],ld32(r[29].w[0]+28u));
+    const bool layout=r[22].w[0]==context && r[30].w[0]==context+80 &&
+        r[21].w[0]==context+144 && r[20].w[0]==context+336 && r[23].w[0]==context+208 &&
+        r[18].w[0]==context+208 && r[14].w[0]==context+384 && r[15].w[0]==slot+16;
+    for(unsigned i=0;i<4;++i)ld128((r[30].w[0]+16*i)&~15u,v.vf[4+i]);
+    ld128(r[15].w[0]&~15u,v.vf[8]);
+    compose_basis_column(c);
+    st128(r[14].w[0]&~15u,v.vf[9]);
+    for(unsigned i=0;i<4;++i)ld128((r[21].w[0]+16*i)&~15u,v.vf[4+i]);
+    compose_field_basis<false>(c,r[20].w[0],r[23].w[0],r[18].w[0]);
+    set32(r[15],1);st32(context+1156u,r[15].w[0]);
+    r[4].d[0]=r[22].d[0];
+    c.budget-=48;
+    quad_source::place(c,context,slot,layout,false);
 }
 
 // Native owner of the authenticated Qmap homogeneous projection, shared

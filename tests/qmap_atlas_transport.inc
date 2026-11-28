@@ -278,6 +278,69 @@ int main(int argc,char **argv){try{
     atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
  }
  std::cout<<"PASS Qmap quad motion proof uses the two original kicks with or without cell apron\n";
+ // Source camera -> native world placement -> local intake -> original
+ // writer -> actual ordered DMA/GS kicks. The queue owns all source values.
+ for(unsigned mode=0;mode<3;++mode)for(bool scratch:{false,true}) {
+    fresh(mode);atlas_dma::reset_epoch();admitted.clear();gs::gpu::triangles.clear();
+    auto &seen=gs::gpu::quad_endpoints;seen.clear();gs::g_state.prmodecont=1;
+    atlas_dma::quad_lifetimes::enabled.store(true,std::memory_order_relaxed);
+    constexpr unsigned context=display+128,camera=0x1060000,world=0x1061000;
+    const auto destination=scratch?kScratchpadBase:bank;
+    const auto prepare=[&] {
+        auto c=seed();
+        st32(display,destination);st32(display+4,destination);st32(display+64,0);
+        std::memset(g_ram+context+16,0,1168);
+        std::memset(g_ram+camera,0,264);std::memset(g_ram+world,0,64);
+        for(unsigned i=0;i<4;++i) {
+            st32(context+80+20*i,0x3f800000);st32(world+20*i,0x3f800000);
+            if(i<3)st32(context+336+20*i,0x3f800000);
+        }
+        const auto putf=[](unsigned at,float f){st32(at,std::bit_cast<unsigned>(f));};
+        putf(context+144,1024);putf(context+164,1024);
+        putf(context+176,2048);putf(context+180,2048);putf(context+184,-1024);
+        putf(context+188,1);putf(context+200,65000000);
+        putf(camera+232,1);
+        putf(slot+16,12);putf(slot+20,8);putf(slot+24,1024);putf(slot+28,1);
+        for(unsigned i=0;i<4;++i) {
+            putf(data+12*i,(i&1)?32.f:-32.f);putf(data+12*i+4,(i&2)?32.f:-32.f);
+            putf(data+12*i+8,0);
+        }
+        field_camera::publish(c,context,camera,world);
+        check(field_camera::find(context));
+        c.r[19].w[0]=c.r[22].w[0]=context;c.r[30].w[0]=context+80;
+        c.r[21].w[0]=context+144;c.r[20].w[0]=context+336;
+        c.r[23].w[0]=c.r[18].w[0]=context+208;c.r[15].w[0]=slot+16;
+        st32(sp+28,context+384);
+        at1_qmap_atlas::prepare_field_scene_basis(c);
+        check(at1_qmap_atlas::quad_source::placement.context==context);
+        return c;
+    };
+    auto c=prepare();writer_original(c,15,0);
+    auto *packet=scratch?g_spr:g_ram+bank;
+    std::array<std::uint8_t,176> original_packet;std::memcpy(original_packet.data(),packet,176);
+    auto authored=prepare();
+    auto source=at1_qmap_atlas::quad_source::placement.value;
+    for(unsigned i=0;i<4;++i) {
+        std::memcpy(source.local[i].data(),g_ram+data+12*i,12);source.local[i][3]=1;
+    }
+    writer(authored,15,0);
+    check(!std::memcmp(&authored,&c,sizeof c) && !std::memcmp(packet,original_packet.data(),176));
+    if(scratch)at1_qmap_atlas::arm(display,11);
+    ps2::dma_fixture::g_ch[2].chcr=1;
+    ps2::dma_fixture::deliver(2,scratch?0x80000000u:bank,11);
+    if(mode) {
+        std::memset(packet,0,176);std::memset(g_ram+camera,0,264);
+        std::memset(g_ram+context+80,0,128);std::memset(g_ram+data,0,80);
+    }
+    flush();
+    check(seen.size()==2 && gs::gpu::triangles.size()==2);
+    for(const auto &e:seen) {
+        check(e.source.version==scene_source::qmap_version && e.source.kind==1);
+        check(!std::memcmp(&e.source,&source,sizeof source));
+    }
+    atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
+ }
+ std::cout<<"PASS preprojection Qmap source values survive all ordered queue and bank modes\n";
  // Every authenticated wide-only quad emits its original ordered packet.
  // resident/pending textures and CLUT, RAM/scratch packets and live half-texel
  // UVs, including a legitimate charge surplus.

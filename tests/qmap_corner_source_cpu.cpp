@@ -115,12 +115,16 @@ static void retail_selected_basis(Cpu &c) {
 #include "retail_qmap_selected_basis.inc"
 }
 
+static void retail_scene_basis(Cpu &c) {
+#include "retail_qmap_scene_basis.inc"
+}
+
 static bool exercise_basis(std::mt19937 &rng,unsigned route) {
     using Fn=void(*)(Cpu &);
-    constexpr std::array<Fn,4> retail{retail_record_basis,retail_list_basis,retail_resume_basis,retail_selected_basis};
-    constexpr std::array<Fn,4> native{at1_qmap_atlas::prepare_field_record_basis<false>,
+    constexpr std::array<Fn,5> retail{retail_record_basis,retail_list_basis,retail_resume_basis,retail_selected_basis,retail_scene_basis};
+    constexpr std::array<Fn,5> native{at1_qmap_atlas::prepare_field_record_basis<false>,
         at1_qmap_atlas::prepare_field_list_basis,at1_qmap_atlas::resume_field_list_basis,
-        at1_qmap_atlas::prepare_field_record_basis<true>};
+        at1_qmap_atlas::prepare_field_record_basis<true>,at1_qmap_atlas::prepare_field_scene_basis};
     constexpr unsigned address=0x120000,window=2048;
     std::array<std::uint8_t,window> input{},expected{};
     for(unsigned i=0;i<4096;++i) {
@@ -146,6 +150,12 @@ static bool exercise_basis(std::mt19937 &rng,unsigned route) {
         set32(seed.r[21],output);
         set32(seed.r[22],route==0 || route==3 ? context+(kind==3 ? 384 : 80) : context);
         set32(seed.r[23],route==0 || route==3 ? context+384 : output);
+        if(route==4) {
+            set32(seed.r[18],consume);set32(seed.r[19],context);set32(seed.r[20],context+336);
+            set32(seed.r[21],context+144);set32(seed.r[22],context);set32(seed.r[23],output);
+            set32(seed.r[29],context+1024);set32(seed.r[30],context+(kind==3 ? 384 : 80));
+            store(input.data()+context-base+1052,context+384);
+        }
 
         g_watch_on=kind==1 || kind==7;
         g_watch_base=base; g_watch_end=base+window;
@@ -361,7 +371,7 @@ int main() {
     if(!exercise<2,2>(rng) || !exercise<4,3>(rng) || !exercise<4,3,true>(rng) ||
        !exercise<2,4>(rng)) return 1;
     std::puts("Qmap compact corner intake: 16384 exact source/continuation states and watched store traces");
-    for(unsigned r=0;r<4;++r) if(!exercise_basis(rng,r)) return 1;
+    for(unsigned r=0;r<5;++r) if(!exercise_basis(rng,r)) return 1;
     std::puts("Qmap actual matrix producers: 16384 exact CPU/VU states, result columns and watched store traces");
     if(!exercise_packet<false>(rng)) return 1;
     std::puts("Qmap native sprite emitter: 4096 exact packet layouts and writer states");

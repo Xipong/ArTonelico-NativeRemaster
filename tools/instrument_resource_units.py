@@ -79,7 +79,7 @@ def instrument_memset(text):
 
 
 from instrument_scene_units import (
-    QMAP_OWNER, QMAP_SPANS, instrument_qmap_atlas,
+    QMAP_OWNER, QMAP_SPANS, instrument_qmap_atlas, QMAP_FIELD_BASIS, instrument_qmap_field_basis,
     FIELD_CAMERA_OWNER, FIELD_CAMERA_SPANS, FIELD_CAMERA_HOOKS,
     instrument_field_camera, validate_field_camera,
     SCENE_OWNER, SCENE_QUERIES, CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS,
@@ -219,6 +219,7 @@ def validate(files, elf):
     instrument_scene_capture(files[CAPTURE_OWNER].decode('utf-8'))
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
     validate_field_camera(files,image)
+    instrument_qmap_field_basis(files[CAPTURE_OWNER].decode(),image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
             raise ValueError('scene capture complete source/ELF drift')
@@ -308,6 +309,7 @@ def validate(files, elf):
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
         scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS+SPRITE_SPANS},
+        qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
         field_camera={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in FIELD_CAMERA_SPANS},
         qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
@@ -383,7 +385,8 @@ def instrument(folder, output, elf, binding=None):
     strings=instrument_memset(strings)
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[SCENE_OWNER]=instrument_scene_registry(files[SCENE_OWNER].decode()).encode()
-    transformed[CAPTURE_OWNER]=instrument_scene_capture(files[CAPTURE_OWNER].decode()).encode()
+    transformed[CAPTURE_OWNER]=instrument_qmap_field_basis(
+        instrument_scene_capture(files[CAPTURE_OWNER].decode())).encode()
     transformed[QMAP_OWNER]=instrument_qmap_atlas(files[QMAP_OWNER].decode()).encode()
     transformed[FIELD_CAMERA_OWNER]=instrument_field_camera(files[FIELD_CAMERA_OWNER].decode()).encode()
     for owner,*_ in SPRITE_SPANS:

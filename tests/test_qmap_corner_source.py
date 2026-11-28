@@ -68,6 +68,11 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
         body = body.replace('L_00161040:\n', '')
         assert not re.search(r'\b(?:goto|return)\b|field_.*_basis', body)
         (tmp_path / f'retail_qmap_{kind}_basis.inc').write_text(body)
+    scene = (Path(units) / 'unit_002C.cpp').read_text()
+    scene = scene.split('L_001B0218:\n',1)[1].split('L_001B02D8:\n',1)[0]
+    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001B02D8u);'
+    assert scene.count(call)==1 and scene[:scene.index(call)].endswith('    c.budget -= 48;\n')
+    (tmp_path/'retail_qmap_scene_basis.inc').write_text(scene[:scene.index(call)])
     retail = (Path(units) / 'unit_0017.cpp').read_text()
     start, end = 'L_0015C264:\n', 'L_0015C324:\n'
     assert retail.count(start) == retail.count(end) == 1

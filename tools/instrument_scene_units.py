@@ -200,6 +200,22 @@ def block(text, lo, hi):
     return text[text.index(a):text.index(b)]
 
 
+QMAP_FIELD_BASIS = (0x1b0218,0x1b02d8,
+    '9dae7b3365de80f7a899a837cbd4f030980dd69a7cbdd101982de186858cd13b',
+    'f8560db41f5a36774f013ddec3da83fced822aa9fb9f11da3525d0301d78b3e3')
+
+
+def instrument_qmap_field_basis(source,image=None):
+    lo,hi,aot,elf=QMAP_FIELD_BASIS
+    body=block(source,lo,hi)
+    if sha(body.encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
+        raise ValueError('Qmap field-scene complete basis drift')
+    call='    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001B02D8u);'
+    if body.count(call)!=1:raise ValueError('Qmap field-scene dispatch drift')
+    owned='L_001B0218:\n    ps2::at1_qmap_atlas::prepare_field_scene_basis(c);\n'+body[body.index(call):]
+    return '#include "at1_qmap_atlas.hpp"\n'+source.replace(body,owned,1)
+
+
 QMAP_OWNER = 'unit_0017.cpp'
 QMAP_SIDE_GATES = {
     reg: (f'    if (c.r[{reg}].d[0] == 0ull) {{ c.r[16].d[0] = ld64((c.r[29].w[0] + 256u));'
