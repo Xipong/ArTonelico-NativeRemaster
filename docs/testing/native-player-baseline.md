@@ -135,18 +135,4 @@ not evidence of object continuity. Ordinary memory cards remain unchanged.
 
 ### One isolated motion witness
 
-Use a fresh isolated user-data directory and Japan retail/original art. A
-private replay requires the source evidence JSON and a stop after the
-selected VBlank. For the optional comparison image use the original raster
-grid, not the QHD timing profile; the probe reports only its qualified sprite
-target/crop, not the final window.
-
-```powershell
-New-Item -ItemType Directory -Path qa-motion
-.\ArTonelico.exe --user-data qa-motion --language japanese --no-hd --profile custom --width 640 --height 448 --render-percent 50 --frames 8500 --scene-capture qa-motion/scene.json --qa-scene-replay 8400 --qa-midpoint-output qa-motion/midpoint.ppm
-```
-
-The VBlank is a renderer boundary, not a claim about the scene on a
-different save or input route. Use a boundary where the same sprite appears
-in both consecutive source frames. A refused candidate must not write a
-comparison image. Do not mix this readback run with timing measurements.
+Use the [presented motion witness](../rendering/scene/native-scene-capture.md#opt-in-window-repeat) on the same save, input tape and raster as the timing run. Run the two probes separately. A private crop or an encoded draw is not an intermediate presentation; the witness must identify the two retained originals, fraction, and successful `SurfacePresent`.
