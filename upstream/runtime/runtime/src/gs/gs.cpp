@@ -2301,17 +2301,51 @@ void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::P
 namespace {
 namespace field=at1_backdrop::field_motion;
 #ifdef PS2_GPU
-// This payload was decoded from a complete, authenticated ST/RGBAQ/XYZ2
-// fan. The common vertex/kick owner still handles counters, observation,
-// rollover and rejection; don't unpack those same three PACKED words twice.
-void write_typed_field_vertex(const at1_geometry::Vertex &v) {
-    auto &s=g_state;
+// One complete field tag has already decoded XYZ/STQ/RGBA. The
+// specialized assembler never unpacks the same vertex through GS registers.
+void field_vertex_registers(State &s,const at1_geometry::Vertex &v) {
     const auto bits=[](float value){return std::bit_cast<std::uint32_t>(value);};
     s.st=std::uint64_t(bits(v.u)) | (std::uint64_t(bits(v.v))<<32);
     s.q=v.q;
     s.rgbaq=v.rgba | (std::uint64_t(bits(v.q))<<32);
+}
+void field_fifo_vertex(Vertex &out,const State &s,const at1_geometry::Vertex &v) {
+    out.x=unsigned(v.x*16.f);out.y=unsigned(v.y*16.f);out.z=v.z;
+    out.f=static_cast<std::uint8_t>(s.fog>>56);
+    out.r=v.rgba&255u;out.g=(v.rgba>>8)&255u;out.b=(v.rgba>>16)&255u;out.a=v.rgba>>24;
+    out.s=v.u;out.t=v.v;out.q=v.q;
+    // FST is off for this tag, but the real FIFO still retains live UV.
+    out.u=static_cast<std::uint32_t>(s.uv)&0x3fffu;
+    out.v=static_cast<std::uint32_t>(s.uv>>16)&0x3fffu;
+}
+void write_typed_field_vertex(const at1_geometry::Vertex &v) {
+    auto &s=g_state;
+    field_vertex_registers(s,v);
     ++g_writes[0x05];
-    vertex(unsigned(v.x*16.f),unsigned(v.y*16.f),v.z,static_cast<std::uint8_t>(s.fog>>56),true);
+    if(s.count>=3)s.count=2;
+    field_fifo_vertex(s.queue[s.count++],s,v);
+    kick(true);
+}
+
+// The raster owner has committed the complete fan in order. Only the first
+// and last vertices survive its stock assembler; queue[2] still contains
+// the last submitted vertex. Preserve that tail without feeding N kicks.
+void finish_typed_field_fan(const at1_geometry::Draw &fan) {
+    auto &s=g_state;
+    const auto &tail=fan.vertices[fan.header.count-1];
+    field_vertex_registers(s,tail);
+    field_fifo_vertex(s.queue[0],s,fan.vertices[0]);
+    field_fifo_vertex(s.queue[2],s,tail);
+    s.queue[1]=s.queue[2];
+    s.count=2;
+    g_writes[0x05]+=fan.header.count;
+    g_primitives+=fan.header.count-2;
+}
+bool can_replace_field_fan() {
+    return !g_gsseq && !trace::g_any && !title_replay && !fmv_kick && !g_new_game_band_kick &&
+        !at1_geometry::active_kick && !at1_scene_capture::hse_gif::active &&
+        !at1::model_transport::receiver.active() && !at1_scene_provenance::active.claim &&
+        !motion_ingress::gs.active();
 }
 #endif
 void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect,const field::Tag *id) {
@@ -2320,7 +2354,8 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
     const auto attr = s.prmodecont & 1u ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull);
     const auto &ctx = s.ctx[(attr >> 9) & 1u];
     const bool starting = gpu_on() && !s.count && (attr & 0x117u) == 0x15u;
-    bool typed=starting && id && at1_geometry::consumer && ctx.tex0==id->tex0;
+    bool typed=starting && id && corners>=3 && corners<=field::max_corners &&
+        at1_geometry::consumer && ctx.tex0==id->tex0;
     bool all_non_adc=true;
     std::array<at1_geometry::Vertex,field::max_corners> expected{};
     if(typed) for(unsigned i=0;i<corners;++i) {
@@ -2336,16 +2371,33 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
         all_non_adc &= !(xyz.w[3]&0x8000u);
         if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=false;break;}
     }
-    const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
-                            const at1_geometry::Vertex &c) {
-        at1_geometry::Draw d{};
+    at1_geometry::Draw draw{};
+    if(typed) {
         const auto layer=id->layer==field::Layer::floor ? at1_geometry::Family::floor :
                          id->layer==field::Layer::decor ? at1_geometry::Family::decor : at1_geometry::Family::backdrop;
-        d.header={unsigned((attr&~7ull)|3u),id->tex0,id->scale,at1_geometry::world|at1_geometry::source_plane,
-                  3,unsigned(layer),{}};
-        d.motion_part=field::part(*id,ordinal); d.motion_lifetime=id->life;
-        d.vertices[0]=a;d.vertices[1]=b;d.vertices[2]=c;
-        return d;
+        draw.header={unsigned((attr&~7ull)|3u),id->tex0,id->scale,at1_geometry::world|at1_geometry::source_plane,
+                     3,unsigned(layer),{}};
+        draw.motion_lifetime=id->life;
+        if(id->layer==field::Layer::floor && id->life && !reflect && all_non_adc && can_replace_field_fan()) {
+            draw.header.prim=unsigned(attr);
+            draw.header.count=corners;
+            draw.motion_part=field::part(*id,0);
+            std::copy_n(expected.begin(),corners,draw.vertices.begin());
+            if(gpu::replace_native_floor_fan(s,draw)) {
+                finish_typed_field_fan(draw);
+                return;
+            }
+            // No raster was recorded. Leave all register and kick state for
+            // the ordinary path, including the authenticated per-kick owner.
+            draw.header.prim=unsigned((attr&~7ull)|3u);
+            draw.header.count=3;
+        }
+    }
+    const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
+                            const at1_geometry::Vertex &c) -> const at1_geometry::Draw & {
+        draw.motion_part=field::part(*id,ordinal);
+        draw.vertices[0]=a;draw.vertices[1]=b;draw.vertices[2]=c;
+        return draw;
     };
     const unsigned origin = ctx.xyoffset & 0xffffu;
     const bool extend=reflect && starting && (ctx.scissor & 0xffffffffu) == (639u << 16) &&
@@ -2359,7 +2411,7 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
         };
         for (unsigned i = 0; i < corners; ++i) {
             if(typed && i>=2) {
-                const auto d=triangle(i-2,expected[0],expected[i-1],expected[i]);
+                const auto &d=triangle(i-2,expected[0],expected[i-1],expected[i]);
                 const at1_geometry::KickScope scope(d,5u);
                 write_corner(i);
             } else write_corner(i);
@@ -2382,7 +2434,7 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
             if(typed) {
                 auto a=expected[0],b=expected[i-1],c=expected[i];
                 a.x=float(vertices[0].x)/16.f;b.x=float(vertices[1].x)/16.f;c.x=float(vertices[2].x)/16.f;
-                const auto d=triangle(8+i-2,a,b,c);
+                const auto &d=triangle(8+i-2,a,b,c);
                 const at1_geometry::KickScope scope(d,5u);
                 if(try_source_geometry(s,vertices,3)) return;
             }

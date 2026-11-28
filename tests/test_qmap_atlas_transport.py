@@ -47,8 +47,8 @@ def test_qmap_atlas_writer(tmp_path, unused):
     writer = part(new,0x15c33c,0x15cad0)
     writer = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',writer)
     cpu = source().rsplit('\nint main(',1)[0]
-    cpu = cpu.replace('if((s.prim&7u)!=4 || needed!=3)return;\n    Triangle t;',
-                      '''if(!((s.prim&7u)==4 && needed==3) && !((s.prim&7u)==6 && needed==2))return;
+    cpu = cpu.replace('if(((s.prim&7u)!=4 && (s.prim&7u)!=5) || needed!=3)return;\n    Triangle t;',
+                      '''if(!(((s.prim&7u)==4 || (s.prim&7u)==5) && needed==3) && !((s.prim&7u)==6 && needed==2))return;
     if (const auto q=atlas_dma::quad_kick::match(s,vertices,needed)) quad_endpoints.push_back(*q);
     Triangle t{};''')
     cpu = cpu.replace('std::vector<Triangle> triangles;',

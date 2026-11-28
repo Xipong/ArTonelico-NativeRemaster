@@ -6590,16 +6590,13 @@ void draw(const State &st, const Vertex *v, int count) {
     draw_impl(st,v,count,nullptr);
 }
 
-// Typed entry point for source-authored geometry. It shares the one ordered
-// material planner and native scene recorder, not the GS vertex assembler.
-// Until source families are bound and validated, refuse modes for which the
-// native producer must provide additional material/target ownership.
-static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &d,bool replacing_kick) {
+static bool native_geometry_chart(const State &st,const at1_geometry::Draw &d,
+                                  at1_geometry::viewport::Rect &bounds) {
     using namespace at1_geometry;
     if(!g_pc_scene || (d.header.flags&(texture_write|atlas_cell)))return false;
     const auto attr=d.header.prim;
     const auto &ctx=st.ctx[(attr>>9)&1u];
-    if((attr&16u) && ctx.tex0!=d.header.tex0)return false; // actual CLUT/TEX0 write belongs to ordered caller
+    if((attr&16u) && ctx.tex0!=d.header.tex0)return false; // actual CLUT/TEX0 belongs to the ordered caller
     const auto width=std::min(2048u,unsigned((ctx.frame>>16)&63u)*64u);
     const auto height=std::min(2048u,unsigned((ctx.scissor>>48)&65535u)+1u);
     if(!width||!height)return false;
@@ -6610,8 +6607,40 @@ static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &
     const bool full_clear=(attr&7u)==6 && !(attr&16u) && d.header.count==2 &&
         d.vertices[0].x<=0 && d.vertices[0].y<=0 && d.vertices[1].x>=width && d.vertices[1].y>=height;
     if(display_chart && scale!=1 && !(d.header.flags&world) && !full_clear)return false;
-    auto bounds=viewport::aperture(width,display_chart?g_dense_logical_h:height,scale);
-    if(!viewport::valid(bounds))return false;
+    bounds=viewport::aperture(width,display_chart?g_dense_logical_h:height,scale);
+    return viewport::valid(bounds);
+}
+
+static void subtract_source_origin(at1_geometry::Shape &s,const Context &ctx) {
+    for(unsigned i=0;i<s.count;++i) {
+        s.vertices[i].x-=float(ctx.xyoffset&65535u)/16.f;
+        s.vertices[i].y-=float((ctx.xyoffset>>32)&65535u)/16.f;
+    }
+}
+
+static bool record_native_raster(State &effective,const at1_geometry::Shape &s,const Context &ctx,
+                                 const KickMotion &marks,bool replacing_kick,
+                                 PreparedNativeRaster *prepared=nullptr) {
+    effective.prim=s.prim;
+    Vertex aux[3]{};
+    const auto safe=[](double v){return std::uint32_t(std::clamp(v,0.,4294967295.));};
+    for(unsigned i=0;i<s.count;++i){
+        const auto &p=s.vertices[i];auto &v=aux[i];
+        v.x=safe(double(p.x)*16+(ctx.xyoffset&65535u));v.y=safe(double(p.y)*16+((ctx.xyoffset>>32)&65535u));
+        v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
+        v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
+    }
+    return draw_impl(effective,aux,int(s.count),nullptr,&s,marks.part?&marks:nullptr,replacing_kick,prepared);
+}
+
+// Standalone authored batches and single-kick replacements have different
+// receipts. The first may contain culled geometry; the second cannot.
+static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &d,bool replacing_kick) {
+    using namespace at1_geometry;
+    viewport::Rect bounds{};
+    if(!native_geometry_chart(st,d,bounds))return false;
+    const auto attr=d.header.prim;
+    const auto &ctx=st.ctx[(attr>>9)&1u];
     // Preflight the complete command before touching render state.
     // Keep the normal sprite/short strip transaction on the stack. Large
     // batches still preflight before any draw and spill without reordering.
@@ -6625,10 +6654,7 @@ static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &
     bool supported=true;
     bool motion_topology=true;
     if(!shapes(d,[&](Shape s){
-        if(d.header.flags&source_plane)for(unsigned i=0;i<s.count;++i){
-            s.vertices[i].x-=float(ctx.xyoffset&65535u)/16.f;
-            s.vertices[i].y-=float((ctx.xyoffset>>32)&65535u)/16.f;
-        }
+        if(d.header.flags&source_plane)subtract_source_origin(s,ctx);
         bool large=false;
         for(unsigned i=0;i<s.count;++i)
             large|=std::abs(s.vertices[i].x)>65536||std::abs(s.vertices[i].y)>65536;
@@ -6658,18 +6684,8 @@ static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &
     ++g_setup_generation;
     std::uint32_t shape=0;
     const auto record=[&](const Shape &s){
-        effective.prim=s.prim;
-        Vertex aux[3]{};
-        const auto safe=[](double v){return std::uint32_t(std::clamp(v,0.,4294967295.));};
-        for(unsigned i=0;i<s.count;++i){
-            const auto &p=s.vertices[i];auto &v=aux[i];
-            v.x=safe(double(p.x)*16+(ctx.xyoffset&65535u));v.y=safe(double(p.y)*16+((ctx.xyoffset>>32)&65535u));
-            v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
-            v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
-        }
         const KickMotion marks{shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime};
-        return draw_impl(effective,aux,int(s.count),nullptr,&s,marks.part?&marks:nullptr,replacing_kick,
-                         replacing_kick ? &prepared : nullptr);
+        return record_native_raster(effective,s,ctx,marks,replacing_kick,replacing_kick?&prepared:nullptr);
     };
     if (replacing_kick) {
         const bool recorded=record(inline_shapes[0]);
@@ -6690,6 +6706,68 @@ static bool replace_native_geometry_kick(const State &st,const at1_geometry::Dra
     return draw_native_geometry_impl(st,d,true);
 }
 
+
+bool replace_native_floor_fan(const State &st,const at1_geometry::Draw &d) {
+    using namespace at1_geometry;
+    constexpr unsigned limit=10;
+    const auto attr=(st.prmodecont&1u)?st.prim:((st.prim&7u)|(st.prmode&~7ull));
+    viewport::Rect bounds{};
+    if(st.count || (attr&0x117u)!=0x15u || attr!=d.header.prim ||
+       d.header.family!=unsigned(Family::floor) || d.header.flags!=(world|source_plane) ||
+       d.header.count>limit || !d.motion_part || (d.motion_part&15u) || !d.motion_lifetime ||
+       !native_geometry_chart(st,d,bounds))return false;
+    const auto &ctx=st.ctx[(attr>>9)&1u];
+
+    // Initially transfer only the independent, ordinary target/material
+    // case. The old reader still owns late wide-only triangles and any
+    // feedback or physical color/depth alias, including wrapped layouts.
+    std::uint32_t setup[kSetupWords],mip[kMipWords];
+    const auto flags=make_setup(st,attr,setup);
+    make_mip(st,attr,mip);
+    if(mip[0] || !setup[13] || !(setup[3]<=2 || setup[3]==PSMCT16S) ||
+       !(setup[14]<=2 || setup[14]==PSMCT16S || setup[14]==PSMT8 || setup[14]==PSMT4))return false;
+    const auto x=int(setup[2]*64)-1,y=int(setup[11]>>16);
+    const auto color=pages(setup[1],setup[2],setup[3],0,0,x,y);
+    const auto depth=pages(setup[5],setup[2],setup[6],0,0,x,y);
+    const auto tw=std::max(1u<<(setup[15]&255u),(setup[18]>>16)+1);
+    const auto th=std::max(1u<<(setup[15]>>8),(setup[19]>>16)+1);
+    const auto texture=region(setup[12],setup[13],setup[14],0,0,int(tw)-1,int(th)-1);
+    if(vram_overlaps(texture,color) || ((flags&512u) &&
+       (vram_overlaps(texture,depth) || vram_overlaps(color,depth))))return false;
+
+    std::array<Shape,limit-2> triangles;
+    std::array<PreparedNativeRaster,limit-2> rasters;
+    unsigned count=0;
+    bool good=true;
+    if(!shapes(d,[&](Shape shape) {
+        if(!good)return;
+        // The authenticated writer supplies 16-bit GS XY and positive Q.
+        // Refuse unproven data before float-to-unsigned aux conversions.
+        for(const auto &p:shape.vertices) {
+            if(p.x<0 || p.x>65535.f/16.f || p.y<0 || p.y>65535.f/16.f || p.q<=0) {
+                good=false;return;
+            }
+        }
+        subtract_source_origin(shape,ctx);
+        if(!prepare_native_kick(shape,ctx,attr,rasters[count])){good=false;return;}
+        triangles[count++]=shape;
+    }) || !good || !count) return false;
+
+    // Only now does the renderer own this fan. The prepared canonical records
+    // cannot decline shape coverage or cell sampling; normal upload/material
+    // cuts still run in exactly the original draw order. Use the original
+    // per-triangle motion keys, not the standalone fan's shape numbering.
+    State effective=st;
+    effective.prmodecont=1;
+    ++g_setup_generation;
+    for(unsigned i=0;i<count;++i) {
+        const KickMotion marks{0,d.motion_part|i,d.motion_lifetime};
+        if(!record_native_raster(effective,triangles[i],ctx,marks,true,&rasters[i]))
+            throw std::logic_error("prepared floor raster refused after ownership transfer");
+    }
+    ++g_setup_generation;
+    return true;
+}
 
 bool draw_native_qmap_kick(const State &st,const Vertex *stock,int count,const atlas_dma::Kick *binding,
                            const atlas_dma::quad_kick::Endpoint &endpoint) {

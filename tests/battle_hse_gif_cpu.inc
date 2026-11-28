@@ -191,8 +191,77 @@ void csr_ordering() {
   const auto r=results();check(r.size()==1&&r[0].sealed.dma_sequence==2&&r[0].result.count==2);
  }
 }
+// Complete real PATH3 fan, in the same stream after a GS material write.
+static void field_fan_assembly() {
+ namespace field=at1_backdrop::field_motion;
+ constexpr std::uint64_t tex0=0x2005800621312fc0ull,alpha=0x3400000044ull;
+ static unsigned individual{};
+ at1_geometry::consumer=[](const gs::State &,const at1_geometry::Draw &d) {
+    check((d.header.prim&7u)==3u && d.header.count==3 && d.motion_part && d.motion_lifetime);
+    ++individual;return false;
+ };
+ for(const unsigned count:{3u,4u,7u,10u})for(unsigned ctx:{0u,1u})
+ for(bool override_prim:{false,true})for(bool adc:{false,true}) {
+    constexpr unsigned prefix=32;
+    std::array<std::uint8_t,prefix+16+48*field::max_corners> packet{};
+    const auto w64=[&](unsigned at,std::uint64_t word){std::memcpy(packet.data()+at,&word,8);};
+    const auto w32=[&](unsigned at,std::uint32_t word){std::memcpy(packet.data()+at,&word,4);};
+    const auto wfloat=[&](unsigned at,float f){w32(at,std::bit_cast<std::uint32_t>(f));};
+    w64(0,0x1000000000008001ull);w64(8,0xe);w64(16,alpha);w64(24,0x42+ctx);
+    const auto tag=(at1_backdrop::fan_tag&~0x7fffull)|count;
+    w64(prefix,tag);w64(prefix+8,at1_backdrop::fan_regs);
+    for(unsigned i=0;i<count;++i) {
+        const auto p=prefix+16+48*i;
+        wfloat(p,float(i)*.25f);wfloat(p+4,i?float(i)*.125f:-0.f);wfloat(p+8,.375f+float(i)*.25f);
+        for(unsigned j=0;j<4;++j)w32(p+16+4*j,27+28*j+3*i);
+        w32(p+32,28000+269*i+65*(i%2));w32(p+36,29184+113*i+73*((i*i)%11));w32(p+40,0xccddeeffu-337*i);
+        if(adc && i==2)w32(p+44,0x8000);
+    }
+    const auto reset=[&] {
+        fresh(0);
+        gs::g_state={};gs::g_state.prim=override_prim?5u:0x15u|(ctx<<9);
+        gs::g_state.prmodecont=!override_prim;gs::g_state.prmode=0x10u|(ctx<<9);
+        gs::g_state.ctx[ctx].tex0=tex0;gs::g_state.uv=0x02340103;gs::g_state.fog=0x6700000000000000ull;
+        gs::gpu::triangles.clear();gs::gpu::floor_shapes.clear();gs::gpu::floor_offers=0;individual=0;
+    };
+    const auto qwc=prefix/16+1+3*count;
+    reset();
+    auto count_before=gs::g_primitives,writes_before=gs::g_writes[5]+gs::g_writes[0x0d];
+    gif::render(3,packet.data(),qwc);
+    const auto stock=gs::gpu::triangles;
+    const auto tail=gs::g_state;
+    const auto primitives=gs::g_primitives-count_before,writes=gs::g_writes[5]+gs::g_writes[0x0d]-writes_before;
+    check(stock.size()==count-2-adc && primitives==stock.size() && writes==count);
+    w64(prefix,tag|field::flag);
+    const auto id=field::encode({0x190000,field::Layer::floor,1,tex0,.75f});
+    for(unsigned j=0;j<id.size()*4;++j)
+        packet[prefix+field::rgba_lane(j)]=std::uint8_t(id[j/4]>>(8*(j%4)));
+    // Whole rejection must have no prefix effects of its own; old kicks
+    // remain in the same order. Complete acceptance retires all N-2 kicks.
+    for(bool permit:{false,true}) {
+        reset();gs::gpu::floor_accept=permit;
+        count_before=gs::g_primitives;writes_before=gs::g_writes[5]+gs::g_writes[0x0d];
+        gif::render(3,packet.data(),qwc);
+        const bool whole=permit && !adc;
+        check(gs::gpu::floor_offers==!adc && individual==(!adc && !whole?count-2:0));
+        check(gs::gpu::floor_shapes==(whole?stock:std::vector<gs::gpu::Triangle>{}));
+        check(gs::gpu::triangles==(whole?std::vector<gs::gpu::Triangle>{}:stock));
+        check(!std::memcmp(&tail,&gs::g_state,sizeof tail) &&
+              gs::g_primitives-count_before==primitives && gs::g_writes[5]+gs::g_writes[0x0d]-writes_before==writes);
+        if(!adc)check(gs::gpu::floor_alpha==alpha && gs::gpu::floor_tex0==tex0);
+    }
+    reset();gs::gpu::floor_accept=true;
+    gif::render(3,packet.data(),prefix/16+3);
+    gif::render(3,packet.data()+prefix+48,qwc-prefix/16-3);
+    check(gs::gpu::floor_offers==0 && gs::gpu::floor_shapes.empty() && gs::gpu::triangles==stock);
+ }
+ at1_geometry::consumer=nullptr;
+ std::cout<<"PASS production field fan native/stock transaction, material order and exact GS FIFO tail\n";
+}
+
 int main(int argc,char **argv){try{
   csr_ordering();
+  field_fan_assembly();
  unsigned scenarios=0,sum_gif=0,sum_draw=0;
  for(unsigned k=plain;k<=two_owned;++k){
   unsigned gif=0,draw=0,n=0;

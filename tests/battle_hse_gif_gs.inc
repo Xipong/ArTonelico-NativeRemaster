@@ -35,8 +35,30 @@ bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std
 // Not a GPU: record arguments at the actual CPU GS draw boundary.
 using Triangle=std::array<std::array<std::uint32_t,10>,3>;
 std::vector<Triangle> triangles;
-void draw(State &s,const Vertex *vertices,int needed) {
-    if((s.prim&7u)!=4 || needed!=3)return;
+bool floor_accept{};
+unsigned floor_offers{};
+std::vector<Triangle> floor_shapes;
+std::uint64_t floor_alpha{},floor_tex0{};
+bool replace_native_floor_fan(const State &s,const at1_geometry::Draw &d) {
+    ++floor_offers;
+    const auto ctx=(d.header.prim>>9)&1u;
+    floor_alpha=s.ctx[ctx].alpha;floor_tex0=s.ctx[ctx].tex0;
+    if(!floor_accept)return false;
+    if(!at1_geometry::shapes(d,[&](const at1_geometry::Shape &shape) {
+        Triangle t{};
+        for(unsigned i=0;i<shape.count;++i) {
+            const auto &v=shape.vertices[i];
+            t[i]={unsigned(v.x*16),unsigned(v.y*16),v.z,unsigned(s.uv)&0x3fffu,
+                unsigned(s.uv>>16)&0x3fffu,v.rgba,std::bit_cast<std::uint32_t>(v.q),
+                std::bit_cast<std::uint32_t>(v.u),std::bit_cast<std::uint32_t>(v.v),v.fog};
+        }
+        floor_shapes.push_back(t);
+    }))std::abort();
+    return true;
+}
+
+void draw(const State &s,const Vertex *vertices,int needed) {
+    if(((s.prim&7u)!=4 && (s.prim&7u)!=5) || needed!=3)return;
     Triangle t;
     for(int i=0;i<needed;++i){
         const auto &v=vertices[i];

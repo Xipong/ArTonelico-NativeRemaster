@@ -41,7 +41,10 @@ def source():
     cpu = re.sub(r'\btrace\b', 'fixture_trace', cpu)
     trace = gs[gs.index('namespace trace {\n\nconst char *spec()'):gs.index('\nnamespace at1_title_backdrop {\nnamespace {')]
     gs_boundary = (HERE/'battle_hse_gif_gs.inc').read_text().replace('/* ACTUAL_DRAW_TRACE */', trace)
-    cpu = cpu[:cpu.index('void write(unsigned reg,')] + gs_boundary + extracted + '\n' + cpu[cpu.index('void write_backdrop_fan('):]
+    field_begin = gs.index('namespace {\nnamespace field=at1_backdrop::field_motion;')
+    field_end = gs.index('\nstatic void write_packed_generic(std::uint32_t reg, const Reg128 &q) {', field_begin)
+    field = gs[field_begin:field_end]
+    cpu = cpu[:cpu.index('void write(unsigned reg,')] + gs_boundary + extracted + '\n' + field + '\n' + cpu[cpu.index('void write_image('):]
     # Use the actual kGif dispatch statements for an ordinary HSE trailer.
     # This fixture doesn't install a backdrop or an ordered particle lease.
     vu = re.search(r'case gs::queue::kGif: (gif::[^;]+;)', system)

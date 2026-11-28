@@ -215,6 +215,117 @@ void indexed_atlas_kicks() {
     }
     std::cout<<"PASS typed atlas and source RECT: source camera, arbitrary and cell UV, both contexts, live CLUT and exact color/depth\n";
 }
+void floor_fan_transactions() {
+    constexpr unsigned width=640,height=448,depth=0x1200,tex=0x3100;
+    const auto set_chart=[&](::at1::camera::AspectRatio aspect) {
+        native_scene_extent(width,height,width,height,false,{},false,aspect);
+        ::at1::camera::publish_x_scale(::at1::camera::x_scale(aspect));
+    };
+    set_chart({4,3});
+    State upload{};
+    upload.bitbltbuf=(std::uint64_t(tex)<<32)|(1ull<<48);
+    upload.trxreg=4ull|(4ull<<32);
+    std::array<U,16> texels{};
+    for(unsigned i=0;i<texels.size();++i)texels[i]=0x80000000u|((i*57&127)<<8)|(i*21&127);
+    image_begin(upload);image_data(reinterpret_cast<const std::uint8_t *>(texels.data()),sizeof(texels));
+    auto s=target();
+    auto &ctx=s.ctx[0];
+    ctx.frame=10ull<<16;ctx.zbuf=depth/32u;ctx.test=0x30000u;
+    ctx.tex0=tex|(1ull<<14)|(2ull<<26)|(2ull<<30)|(1ull<<34);
+    ctx.alpha=0x44;
+    s.prim=0x5d; // STQ textured fan, IIP+ABE
+    constexpr auto color=0x60808080u;
+    const auto build_fan=[&](float shift) {
+        at1_geometry::Draw d{};
+        d.header={unsigned(s.prim),ctx.tex0,1.f,at1_geometry::world|at1_geometry::source_plane,
+                  5,unsigned(at1_geometry::Family::floor),{}};
+        d.motion_part=0x464c4401600000ull;d.motion_lifetime=17;
+        const std::array<std::array<float,2>,5> xy{{{0,0},{16,0},{18,9},{13,18},{0,16}}};
+        for(unsigned i=0;i<xy.size();++i)
+            d.vertices[i]={1728+shift+xy[i][0],1824+72+xy[i][1],0x1200+i,color,
+                           xy[i][0]/18.f,xy[i][1]/18.f,1.f+0.1f*i,255};
+        return d;
+    };
+    need(draw_native_geometry(s,box(unsigned(at1_geometry::Family::offscreen),0,0,width,height,0x800f0f0f,1,false)),
+         "floor fan clear");
+    auto comparison=build_fan(44);
+    for(unsigned i=2;i<comparison.header.count;++i) {
+        auto tri=comparison;
+        tri.header.prim=(tri.header.prim&~7u)|3u;
+        tri.header.count=3;
+        tri.vertices[1]=comparison.vertices[i-1];tri.vertices[2]=comparison.vertices[i];
+        tri.motion_part|=i-2;
+        need(replace_native_geometry_kick(s,tri),"original per-kick fixture refused");
+    }
+
+    auto valid=build_fan(96);
+    auto partial=valid;
+    partial.vertices[4].q=std::numeric_limits<float>::quiet_NaN();
+    auto wide_only=valid;
+    constexpr std::array<int,5> wide_x{-46,32,32,-16,-49};
+    constexpr std::array<int,5> wide_y{104,108,118,129,121};
+    for(unsigned i=0;i<5;++i) {
+        wide_only.vertices[i].x=1728+wide_x[i];
+        wide_only.vertices[i].y=1824+wide_y[i];
+    }
+    const auto commands=g_commands.size(),prims=g_batch.prims.size(),motion=g_batch.motion.size();
+    const auto generation=g_setup_generation,serial=g_setup_serials;
+    const auto unchanged=[&] {
+        return g_batch.prims.size()==prims && g_batch.motion.size()==motion &&
+               g_commands.size()==commands && g_setup_generation==generation && g_setup_serials==serial;
+    };
+    need(!replace_native_floor_fan(s,partial) && unchanged(),"late invalid floor corner changed frontier");
+    need(!replace_native_floor_fan(s,wide_only) && unchanged(),"late outside floor triangle changed frontier");
+    set_chart({16,9});wide_only.header.x_scale=.75f;
+    need(!replace_native_floor_fan(s,wide_only) && unchanged(),"wide-only final triangle claimed as a no-op");
+    set_chart({4,3});
+
+    auto alias=s;
+    alias.ctx[0].tex0=ctx.tex0&~0x3fffull; // texture overlaps color
+    auto aliased=valid;aliased.header.tex0=alias.ctx[0].tex0;
+    need(!replace_native_floor_fan(alias,aliased) && unchanged(),"feedback floor fan changed frontier");
+
+    hw::scene_motion_capture(true);
+    need(replace_native_floor_fan(s,valid),"ordinary floor fan refused");
+    const auto n=unsigned(valid.header.count-2);
+    need(g_batch.prims.size()==prims+n*kPrimWords && g_batch.motion.size()==motion+n &&
+         g_setup_serials==serial+1,"floor fan did not record all triangles with one setup");
+    for(unsigned i=0;i<n;++i) {
+        const auto &mark=g_batch.motion[motion+i];
+        need(mark.primitive==prims/kPrimWords+i && mark.shape==0 &&
+             mark.part==(valid.motion_part|i) && mark.lifetime==valid.motion_lifetime,
+             "floor fan changed ordered triangle identity");
+    }
+    flush_all();
+    hw::scene_motion_capture(false);
+    const auto picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
+    need(picture.width==width&&picture.height==height,"floor fan screen");
+    constexpr auto pitch=width*4;
+    auto raw=make_buffer(std::uint64_t(pitch)*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(raw,pitch);submit();
+    const auto pixels=read_pixels(raw,std::uint64_t(pitch)*height);wgpuBufferRelease(raw);
+    unsigned changed=0;
+    for(unsigned y=72;y<91;++y)for(unsigned x=0;x<20;++x) {
+        const auto a=pixels[y*width+44+x], b=pixels[y*width+96+x];
+        need(a==b,"floor fan color differs from ordered individual kicks");
+        changed+=a!=0x800f0f0f;
+    }
+    need(changed>120,"floor fan did not draw a visible texture");
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    hw::export_dirty_surfaces(enc);
+    auto work=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&work);
+    wgpuCommandBufferRelease(work);wgpuCommandEncoderRelease(enc);
+    std::vector<U> memory,clut;U sample_scale=0;read_state(memory,sample_scale,clut);
+    need(sample_scale==1,"floor depth density");
+    const auto z=[&](unsigned x,unsigned y) {
+        return memory[(depth*256+(x/64+y/32*10)*8192+g_offz32[y%32][x%64])/4];
+    };
+    for(unsigned y=72;y<91;++y)for(unsigned x=0;x<20;++x)
+        need(z(44+x,y)==z(96+x,y),"floor fan changed packed depth");
+    need(z(47,76)!=0,"floor fan depth is absent");
+    std::cout<<"PASS whole floor fan: exact order, projected color, depth, per-triangle keys and complete refusal\n";
+}
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
     need(atlas_dma::quad_kick::camera_enabled.load(std::memory_order_relaxed) &&
@@ -369,6 +480,7 @@ int run(const char *folder) {
         std::cout<<"PASS typed-native-pixels "<<width<<'x'<<height<<" projection="<<scale<<" recorded="<<picture.triangles<<'\n';
     }
     indexed_atlas_kicks();
+    floor_fan_transactions();
     const auto report=std::string(folder)+"/native-stages.json";auto *f=std::fopen(report.c_str(),"wb");need(f&&at1_scene_capture::write_report(f),"stage audit output");std::fclose(f);
     return 0;
 }
