@@ -302,8 +302,12 @@ int main(int argc,char **argv){try{
     check(scratch?atlas_dma::scratch_cells::append(0x80000000u,original,true,m)
                  :atlas_dma::seal(dst,original,true,m));
     check(m.count==3 && m.claims[0].offset==0 && m.claims[1].offset==q && m.claims[2].offset==q+r);
-    atlas_dma::WireBuffer storage;
-    const auto wire=atlas_dma::encode(m,storage);
+    // Exercise the sole publisher instead of a second wire writer.
+    fresh(2);
+    gif::transfer_atlas(m);
+    check(gs::queue::vu_messages.size()==1 && gs::queue::vu_messages.front().type==gs::queue::kGifAtlas);
+    const auto &storage=gs::queue::vu_messages.front().bytes;
+    const std::span<const std::uint8_t> wire(storage);
     atlas_dma::Message decoded;
     check(atlas_dma::decode(m.qwc,wire,decoded) && decoded.count==3 && atlas_dma::rectangle(decoded.claims[1].proof));
     check(!std::memcmp(decoded.stream.data(),tape.data(),tape.size()));
@@ -325,13 +329,12 @@ int main(int argc,char **argv){try{
     atlas_dma::Message m{};
     m.epoch=atlas_dma::epoch.load();m.qwc=11;m.count=1;m.stream=bytes;
     m.claims[0]={0,{{96,0,136,63},1,{}}};
-    atlas_dma::WireBuffer storage;
-    const auto wire=atlas_dma::encode(m,storage);
-    check(!wire.empty());
+    gif::transfer_atlas(m);
+    check(gs::queue::vu_messages.size()==1 && gs::queue::vu_messages.front().type==gs::queue::kGifAtlas);
+    auto &storage=gs::queue::vu_messages.front().bytes;
     if(defect==1)storage[176+sizeof(atlas_dma::WireHeader)]=1; // unaligned claim
     if(defect==2)storage.pop_back(); // malformed trailer framing
     if(defect==3)atlas_dma::reset_epoch();
-    gs::queue::post(gs::queue::kGifAtlas,3,11,storage.data(),storage.size());
     drain(true);
     check(gs::queue::render_messages.size()==1 && gs::gpu::triangles.empty());
     check(gs::queue::render_messages.front().type==(defect<=1 ? gs::queue::kGifAtlas : gs::queue::kGif));

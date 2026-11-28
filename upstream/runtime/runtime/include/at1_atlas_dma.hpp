@@ -8,12 +8,10 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <new>
 #include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
-#include <vector>
 #include "ps2/scratch_revision.hpp"
 #include "at1_scene_source.hpp"
 
@@ -60,7 +58,6 @@ struct WireHeader {
     std::uint32_t count, reserved;
 };
 static_assert(sizeof(WireHeader)==16 && sizeof(Proof)==400 && std::is_trivially_copyable_v<Claim>);
-using WireBuffer=std::vector<std::uint8_t>;
 inline std::atomic<std::uint64_t> epoch{1};
 inline bool current(std::uint64_t id) noexcept { return id && id==epoch.load(std::memory_order_relaxed); }
 inline void reset_epoch() noexcept {
@@ -262,19 +259,6 @@ inline bool valid(const Message &m) noexcept {
 inline std::span<const std::uint8_t> original_bytes(unsigned qwc,std::span<const std::uint8_t> wire) noexcept {
     if(!qwc || qwc>bank_bytes/16 || wire.size()<qwc*16)return {};
     return wire.first(qwc*16);
-}
-inline std::span<const std::uint8_t> encode(const Message &m,WireBuffer &storage) noexcept {
-    if(!valid(m))return {};
-    const WireHeader header{m.epoch,m.count,0};
-    const auto bytes=std::size_t(m.qwc)*16+sizeof header+m.count*sizeof(Claim);
-    if(bytes>UINT32_MAX)return {};
-    try { storage.resize(bytes); } catch(const std::bad_alloc &) { return {}; }
-    auto *dst=storage.data();
-    const auto append=[&](const void *src,std::size_t n){if(n)std::memcpy(dst,src,n);dst+=n;};
-    append(m.stream.data(),m.qwc*16);
-    append(&header,sizeof header);
-    append(m.claims.data(),m.count*sizeof(Claim));
-    return storage;
 }
 struct WireView {
     WireHeader header{};

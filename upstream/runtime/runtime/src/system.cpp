@@ -1173,7 +1173,7 @@ void run_vu_thread() {
                 break;
             }
             case gs::queue::kGifAtlas: {
-                gif::transfer_atlas_queued(payload,h.arg1,h.bytes);
+                gif::forward_atlas_from_vu(payload,h.arg1,h.bytes);
                 break;
             }
             case gs::queue::kGifNative: {

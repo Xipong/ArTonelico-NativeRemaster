@@ -882,25 +882,17 @@ void transfer_atlas(const atlas_dma::Message &m) {
     gs::queue::outbox().post_with_trailer(gs::queue::kGifAtlas,3,m.qwc,data,m.qwc*16,
                                              &header,sizeof(header),m.claims.data(),claim_bytes);
 }
-void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
+void forward_atlas_from_vu(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
     if(atlas_dma::original_bytes(qwc,wire).empty())return;
-    // The VU accounts the original PATH3 stream, but never interprets the
-    // claims. Only a current, bounded suffix can travel with those bytes;
-    // the renderer checks all claims before any typed draw.
-    if(gs::queue::active() && gs::queue::role()==gs::queue::Role::Vu) {
-        const auto view=atlas_dma::view_wire(qwc,wire);
-        if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch)) {
-            atlas_account_held(payload,qwc);
-            gs::queue::post(gs::queue::kGifAtlas,3,qwc,payload,bytes);
-            return;
-        }
-    } else {
-        atlas_dma::Message m;
-        if(atlas_dma::decode(qwc,wire,m)) {
-            transfer_atlas(m);
-            return;
-        }
+    // This entry is the VU inbox, not an alternate producer of claims.
+    // Only the render queue decodes semantics; malformed framing or held
+    // PATH3 uses the existing ordinary stream once.
+    const auto view=atlas_dma::view_wire(qwc,wire);
+    if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch)) {
+        atlas_account_held(payload,qwc);
+        gs::queue::post(gs::queue::kGifAtlas,3,qwc,payload,bytes);
+        return;
     }
     transfer(3,payload,qwc);
 }

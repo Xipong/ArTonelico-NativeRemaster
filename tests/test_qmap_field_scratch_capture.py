@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CPU = r'''
 #include "at1_qmap_atlas.hpp"
 #include <cassert>
+#include <vector>
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
@@ -90,18 +91,21 @@ static void cell_wire() {
         store((3+2*i)*16,16u*((i&1)?cell.right+1u:cell.left));
         store((3+2*i)*16+4,16u*((i&2)?cell.bottom+1u:cell.top));
     }
-    WireBuffer storage;
-    const auto wire=encode(m,storage);
-    assert(wire.size()==quad_bytes+sizeof(WireHeader)+sizeof(Claim));
-    assert(view_wire(m.qwc,wire).valid());
+    assert(valid(m));
+    const WireHeader prefix{m.epoch,m.count,0};
+    std::vector<std::uint8_t> storage(quad_bytes+sizeof(prefix)+sizeof(Claim));
+    std::memcpy(storage.data(),stream.data(),quad_bytes);
+    std::memcpy(storage.data()+quad_bytes,&prefix,sizeof prefix);
+    std::memcpy(storage.data()+quad_bytes+sizeof prefix,m.claims.data(),sizeof(Claim));
+    const std::span<const std::uint8_t> wire(storage);
     Message received{};
     assert(decode(m.qwc,wire,received) && received.count==1 && received.qwc==m.qwc);
     assert(received.stream.data()==wire.data() && received.stream.size()==quad_bytes);
     assert(!std::memcmp(&received.claims[0],&m.claims[0],sizeof(Claim)));
     // A front queue item can be unaligned: validation uses copied values.
-    WireBuffer unaligned(1);
+    std::vector<std::uint8_t> unaligned(1);
     unaligned.insert(unaligned.end(),wire.begin(),wire.end());
-    assert(view_wire(m.qwc,std::span(unaligned).subspan(1)).valid());
+    assert(decode(m.qwc,std::span(unaligned).subspan(1),received));
     const auto preserved=[&] {
         assert(original_bytes(m.qwc,storage).size()==quad_bytes);
         assert(!std::memcmp(original_bytes(m.qwc,storage).data(),m.stream.data(),quad_bytes));
