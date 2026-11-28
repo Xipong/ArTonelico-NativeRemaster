@@ -72,6 +72,9 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     (tmp_path / 'retail_asset_compact_quad.inc').write_text(compact)
     pair, resume, end = 'L_00161628:\n', 'L_001616D0:\n', 'L_00161708:\n'
     assert raw.count(pair) == raw.count(resume) == raw.count(end) == 1
+    plain = raw.split('L_00161548:\n', 1)[1].split(pair, 1)[0]
+    assert plain.count(delay) == 1 and '    c.budget -= 56;\n' in plain
+    (tmp_path / 'retail_asset_plain_pair.inc').write_text(plain.replace(delay, 'if (t) return;'))
     prefix, suffix = raw.split(pair, 1)[1].split(end, 1)[0].split(resume, 1)
     assert 'unit_0081(c, 203u,' in prefix.splitlines()[-1]
     (tmp_path / 'retail_asset_compact_pair.inc').write_text(prefix[:prefix.rindex('    {')])
@@ -80,6 +83,12 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     start, end = 'L_00305E94:\n', 'L_00305EC4:\n'
     assert init.count(start) == init.count(end) == 1
     (tmp_path / 'retail_asset_pair_init.inc').write_text(init.split(start, 1)[1].split(end, 1)[0])
+    sprite, sprite_finish, end = 'L_001613C0:\n', 'L_00161400:\n', 'L_00161470:\n'
+    assert raw.count(sprite) == raw.count(sprite_finish) == raw.count(end) == 1
+    prefix, suffix = raw.split(sprite, 1)[1].split(end, 1)[0].split(sprite_finish, 1)
+    assert prefix.endswith('    c.budget -= 16;\n') and suffix.count(delay) == 1
+    (tmp_path / 'retail_asset_sprite.inc').write_text(prefix)
+    (tmp_path / 'retail_asset_sprite_finish.inc').write_text(suffix.replace(delay, 'if (t) return;'))
     compiler = shlex.split(os.environ.get('CXX') or 'clang++')
     include = ROOT / 'upstream/runtime/runtime/include'
     exe = tmp_path / 'qmap-corner-source'
@@ -92,6 +101,8 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert '8192 exact' in result.stdout
     assert '16384 exact' in result.stdout
     assert '4096 exact packet' in result.stdout
+    assert 'kind0 author: 8192 exact asset' in result.stdout
     assert 'kind1 author: 8192 exact asset' in result.stdout
+    assert 'kind2 author: 8192 exact asset' in result.stdout
     assert 'kind3 author: 8192 exact asset' in result.stdout
     assert 'kind4 author: 8192 exact asset' in result.stdout

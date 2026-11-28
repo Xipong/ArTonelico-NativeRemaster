@@ -500,6 +500,46 @@ RestoreItem:
     }
 }
 
+// The full-precision sprite publishes two local corners and atlas bounds.
+// Keep the existing direct 0x161400 entry for the second half.
+inline void author_local_sprite(Cpu &c) { // 0x1613C0
+    auto &r=c.r;
+    const auto &f=c.f;
+    set32(r[14],ld32(r[4].w[0]+36));
+    const auto record=r[14].w[0];
+    const std::array<std::uint32_t,6> xyz{f[12],f[13],f[14],f[15],f[16],f[14]};
+    for(unsigned i=0;i<xyz.size();++i) st32(record+4*i,xyz[i]);
+    for(unsigned i=0;i<2;++i) {
+        c.f[0]=fp::cvt_w_s(f[17+i]);
+        set32(r[15],c.f[0]<<4);
+        st16(record+24+2*i,std::uint16_t(r[15].w[0]));
+    }
+    c.f[0]=fp::cvt_w_s(f[19]);
+    c.budget-=16;
+}
+
+inline void finish_local_sprite(Cpu &c) { // 0x161400
+    auto &r=c.r;
+    const auto record=r[14].w[0];
+    const auto upper_uv=[&](unsigned at) {
+        set32(r[15],(c.f[0]<<4)+16u);
+        st16(record+at,std::uint16_t(r[15].w[0]));
+    };
+    upper_uv(28);
+    c.f[0]=fp::cvt_w_s(c.f[1]);
+    upper_uv(30);
+    r[15].d[0]=ld16(r[6].w[0]);st16(record+32,std::uint16_t(r[15].w[0]));
+    r[15].d[0]=ld8(r[6].w[0]+14);st8(record+34,std::uint8_t(r[15].w[0]));
+    st8(record+35,std::uint8_t(r[5].w[0]));
+    set32(r[13],0u-1);
+    for(unsigned at:{40u,37u,38u,39u}) st8(record+at,255);
+    set32(r[15],ld32(record+36));set32(r[12],0u-2);
+    r[15].d[0]&=r[12].d[0];st32(record+36,r[15].w[0]);
+    for(unsigned at:{44u,41u,42u}) st8(record+at,255);
+    c.budget-=28;
+    st8(record+43,255); // original branch delay slot
+}
+
 // Own the kind-1 asset's pre-projection local quad. Geometry and atlas
 // coordinates come from the live asset author's values, not projected XY.
 // The guest record publication remains until its other callers are native.
@@ -581,13 +621,14 @@ inline void author_local_compact_quad(Cpu &c) { // 0x161708
     c.budget-=65;
 }
 
-// Kind 4 publishes two compact local corners and atlas bounds around the
-// original asset initializer call. The call and its resume edge stay in AOT.
-inline void author_local_compact_pair(Cpu &c) { // 0x161628
+// Kinds 2 and 4 share their two local corners, atlas bounds and material
+// prefix. The record register and the subsequent ABI writes differ.
+template<unsigned RecordReg>
+inline std::uint32_t write_local_compact_pair(Cpu &c) {
     auto &r=c.r;
     const auto &f=c.f;
-    set32(r[16],ld32(r[4].w[0]+36));
-    const auto record=r[16].w[0];
+    set32(r[RecordReg],ld32(r[4].w[0]+36));
+    const auto record=r[RecordReg].w[0];
     const auto store_x_y=[&](unsigned offset,unsigned scalar) {
         c.f[0]=fp::cvt_w_s(scalar);set32(r[15],c.f[0]);
         st16(record+offset,std::uint16_t(r[15].w[0]));
@@ -605,6 +646,24 @@ inline void author_local_compact_pair(Cpu &c) { // 0x161628
     r[15].d[0]=ld16(r[6].w[0]);st16(record+20,std::uint16_t(r[15].w[0]));
     r[15].d[0]=ld8(r[6].w[0]+14);st8(record+22,std::uint8_t(r[15].w[0]));
     st8(record+23,std::uint8_t(r[5].w[0]));
+    return record;
+}
+
+inline void author_local_compact_plain_pair(Cpu &c) { // 0x161548
+    auto &r=c.r;
+    const auto record=write_local_compact_pair<13>(c);
+    st16(record+26,0);st16(record+24,0);st8(record+28,0);
+    set32(r[14],0u-1);
+    for(unsigned at:{34u,31u,32u,33u}) st8(record+at,255);
+    r[15].d[0]=ld16(record+30)&65534ull;st16(record+30,std::uint16_t(r[15].w[0]));
+    for(unsigned at:{38u,35u,36u}) st8(record+at,255);
+    c.budget-=56;
+    st8(record+37,255); // original branch delay slot
+}
+
+// Kind 4's original initializer call and its resume edge stay in AOT.
+inline void author_local_compact_pair(Cpu &c) { // 0x161628
+    write_local_compact_pair<16>(c);
     c.budget-=42;
 }
 

@@ -448,6 +448,21 @@ def q38_transform(files):
                       source[source.index(call):])
             quad, quad_end = 'L_00161470:\n', 'L_00161548:\n'
             finish = 'L_0016180C:\n'
+            sprite, sprite_finish = 'L_001613C0:\n', 'L_00161400:\n'
+            if (any(source.count(x) != 1 for x in (sprite, sprite_finish, quad)) or
+                    source.count('case 73u: goto L_001613C0;') != 1 or
+                    source.count('case 74u: goto L_00161400;') != 1):
+                raise ValueError('Qmap local sprite author drift')
+            begin, resume, end = source.index(sprite)+len(sprite), source.index(sprite_finish), source.index(quad)
+            if not begin < resume < end:
+                raise ValueError('Qmap local sprite author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_sprite(c);\n' +
+                      sprite_finish + '    ps2::at1_qmap_atlas::finish_local_sprite(c);\n'
+                      '    goto L_0016180C;\n' + source[end:])
+            hooks['001613C0'] = {'unit': owner, 'kind': 'native Qmap local sprite corners and atlas UV',
+                                  'end': '00161400', 'legacy_body_executable': False}
+            hooks['00161400'] = {'unit': owner, 'kind': 'native Qmap local sprite atlas UV and material',
+                                  'end': '00161470', 'legacy_body_executable': False}
             if (any(source.count(x) != 1 for x in (quad, quad_end, finish)) or
                     source.count('case 75u: goto L_00161470;') != 1):
                 raise ValueError('Qmap local quad author drift')
@@ -459,6 +474,15 @@ def q38_transform(files):
             hooks['00161470'] = {'unit': owner, 'kind': 'native Qmap asset local corners and atlas UV',
                                   'end': '00161548', 'legacy_body_executable': False}
             pair, pair_resume, compact = 'L_00161628:\n', 'L_001616D0:\n', 'L_00161708:\n'
+            if source.count('case 76u: goto L_00161548;') != 1 or source.count(pair) != 1:
+                raise ValueError('Qmap plain compact pair author drift')
+            begin, end = source.index(quad_end) + len(quad_end), source.index(pair)
+            if end <= begin:
+                raise ValueError('Qmap plain compact pair author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_plain_pair(c);\n'
+                      '    goto L_0016180C;\n' + source[end:])
+            hooks['00161548'] = {'unit': owner, 'kind': 'native Qmap asset plain compact local pair and atlas UV',
+                                  'end': '00161628', 'legacy_body_executable': False}
             init = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u);'
             if (any(source.count(x) != 1 for x in (pair, pair_resume, compact, init)) or
                     source.count('case 77u: goto L_00161628;') != 1 or

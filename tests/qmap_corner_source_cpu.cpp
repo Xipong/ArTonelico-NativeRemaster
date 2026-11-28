@@ -198,12 +198,23 @@ static bool exercise_sprite_packet(std::mt19937 &rng) {
     return true;
 }
 
+static void retail_asset_sprite(Cpu &c) {
+#include "retail_asset_sprite.inc"
+}
+static void retail_asset_sprite_finish(Cpu &c) {
+#include "retail_asset_sprite_finish.inc"
+}
+
 static void retail_asset_quad(Cpu &c) {
 #include "retail_asset_quad.inc"
 }
 
 static void retail_asset_compact_quad(Cpu &c) {
 #include "retail_asset_compact_quad.inc"
+}
+
+static void retail_asset_plain_pair(Cpu &c) {
+#include "retail_asset_plain_pair.inc"
 }
 
 static void retail_asset_compact_pair(Cpu &c) {
@@ -226,6 +237,7 @@ template<unsigned Kind> static bool exercise_asset_quad(std::mt19937 &rng) {
         for(auto &f:seed.f) f=rng();
         if(i&1) {seed.f[17]=std::bit_cast<unsigned>(4.f); seed.f[18]=std::bit_cast<unsigned>(-9.f);}
         set32(seed.r[4],slot);
+        if constexpr(Kind==0) set32(seed.r[14],data);
         set32(seed.r[6],data+(i&1 ? 8 : 90));
         seed.budget=int(rng()%800)-400;
         g_watch_on=i%5<2; g_watch_base=data; g_watch_end=data+input.size();
@@ -243,7 +255,11 @@ template<unsigned Kind> static bool exercise_asset_quad(std::mt19937 &rng) {
         };
         if constexpr(Kind==4) pair(a,retail_asset_compact_pair,retail_asset_compact_pair_finish);
         else if constexpr(Kind==3) retail_asset_compact_quad(a);
-        else retail_asset_quad(a);
+        else if constexpr(Kind==2) retail_asset_plain_pair(a);
+        else if constexpr(Kind==0) {
+            if(i%3!=0) retail_asset_sprite(a);
+            retail_asset_sprite_finish(a);
+        } else retail_asset_quad(a);
         const auto stores=watched_stores;
         std::memcpy(expected.data(),PS2_RAM+data,input.size());
         std::memcpy(PS2_RAM+data,input.data(),input.size());
@@ -251,7 +267,11 @@ template<unsigned Kind> static bool exercise_asset_quad(std::mt19937 &rng) {
         if constexpr(Kind==4)
             pair(b,at1_qmap_atlas::author_local_compact_pair,at1_qmap_atlas::finish_local_compact_pair);
         else if constexpr(Kind==3) at1_qmap_atlas::author_local_compact_quad(b);
-        else at1_qmap_atlas::author_local_quad(b);
+        else if constexpr(Kind==2) at1_qmap_atlas::author_local_compact_plain_pair(b);
+        else if constexpr(Kind==0) {
+            if(i%3!=0) at1_qmap_atlas::author_local_sprite(b);
+            at1_qmap_atlas::finish_local_sprite(b);
+        } else at1_qmap_atlas::author_local_quad(b);
         if(std::memcmp(&a,&b,sizeof a) || std::memcmp(expected.data(),PS2_RAM+data,input.size()) ||
            stores!=watched_stores) {
             std::fprintf(stderr,"Qmap asset quad source (kind=%u): case %u differs\n",Kind,i);
@@ -269,8 +289,12 @@ int main() {
     std::puts("Qmap actual matrix producers: 16384 exact CPU/VU states, result columns and watched store traces");
     if(!exercise_sprite_packet(rng)) return 1;
     std::puts("Qmap native emitter: 4096 exact packet layouts and writer states");
+    if(!exercise_asset_quad<0>(rng)) return 1;
+    std::puts("Qmap native kind0 author: 8192 exact asset, sprite and direct continuation states");
     if(!exercise_asset_quad<1>(rng)) return 1;
     std::puts("Qmap native kind1 author: 8192 exact asset, local XYZ/UV and writer states");
+    if(!exercise_asset_quad<2>(rng)) return 1;
+    std::puts("Qmap native kind2 author: 8192 exact asset, plain compact pair and writer states");
     if(!exercise_asset_quad<3>(rng)) return 1;
     std::puts("Qmap native kind3 author: 8192 exact asset, compact XYZ/UV and writer states");
     if(!exercise_asset_quad<4>(rng)) return 1;
