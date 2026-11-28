@@ -84,12 +84,14 @@ public:
         worker_.join();
     }
 
-    void begin(std::uint32_t lsn, std::uint32_t sectors) {
-        reset();
-        if (!sectors) return;
+    void begin(const Job &job) {
+        // Keep the original IOP limit even when an EE RPC asks for more.
+        // A second scheduled reader never displaces or delays this credit.
+        if (result_.valid() || !job.b || job.b > (2u<<20)/disc::kSector) return;
         try {
-            const auto bytes=std::size_t(sectors)*disc::kSector;
-            auto source=disc::prepare_native_read(std::uint64_t(lsn)*disc::kSector,bytes);
+            const auto bytes=std::size_t(job.b)*disc::kSector;
+            auto source=job.kind==kJobFsvRead ? disc::prepare_native_ee_read(job.a,job.b) :
+                disc::prepare_native_read(std::uint64_t(job.a)*disc::kSector,bytes);
             if (!source.read) return;
             std::lock_guard lock(mutex_);
             if (busy_) return; // canceled prior work never delays admission
@@ -97,29 +99,25 @@ public:
             Request request{std::move(source),bytes,{}};
             result_=request.result.get_future();
             mount_=request.source.mount;
-            lsn_=lsn;
-            sectors_=sectors;
+            job_=job;
             request_.emplace(std::move(request));
             busy_=true;
             wake_.notify_one();
         } catch (const std::exception &) { reset(); } // original scheduled read still owns delivery
     }
 
-    bool publish(const Job &job) {
-        if (!result_.valid()) return false;
-        if (lsn_!=job.a || sectors_!=job.b || !disc::native_read_current(mount_)) {
+    Bytes take(const Job &job) {
+        if (!result_.valid() || job_.kind!=job.kind || job_.a!=job.a ||
+            job_.b!=job.b || job_.c!=job.c) return {};
+        if (!disc::native_read_current(mount_)) {
             reset();
-            return false;
+            return {};
         }
         const auto size=std::size_t(job.b)*disc::kSector;
         const cost::Timer time_it(cost::kDisc);
         if (cost::g_on) cost::g_disc_bytes+=size;
-        auto bytes=[&] {
-            const at1_io_tail::ReadScope trace("disc-cdvd-await",std::uint64_t(job.a)*disc::kSector,size);
-            return result_.get(); // if late, wait only at the original due job
-        }();
-        publish_read(job.c,bytes.get(),size);
-        return true;
+        const at1_io_tail::ReadScope trace("disc-cdvd-await",std::uint64_t(job.a)*disc::kSector,size);
+        return result_.get(); // if late, wait only at the original due job
     }
 
     void reset() noexcept {
@@ -158,7 +156,7 @@ private:
     std::thread worker_;
     std::future<Bytes> result_;
     std::uint64_t mount_{};
-    std::uint32_t lsn_{}, sectors_{};
+    Job job_{};
 } g_read_ahead;
 
 // The disc stream of the IOP library (sceCdSt*). A game's own IOP module (Robotech: Battlecry's vcIOPFile) streams music and
@@ -213,6 +211,9 @@ void write_clock(std::uint32_t p) {
 
 }
 
+void stage_disc_read(const Job &job) { g_read_ahead.begin(job); }
+std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &job) { return g_read_ahead.take(job); }
+
 std::vector<std::uint8_t> read_disc_file(const std::string &path) {
     // Whole modules and small text files keep their existing host allocation
     // bound. Installed data is read exactly, without optical-disc zero padding.
@@ -231,8 +232,9 @@ bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) 
     g_cd.error = 0;
     g_cd.read_start = now();
     g_cd.read_sectors = sectors;
-    schedule(now() + read_cycles(sectors), Job{kJobCdRead, lsn, sectors, buffer});
-    g_read_ahead.begin(lsn,sectors);
+    const Job job{kJobCdRead, lsn, sectors, buffer};
+    schedule(now() + read_cycles(sectors), job);
+    stage_disc_read(job);
     return true;
 }
 
@@ -243,7 +245,8 @@ void install_cdvd() {
     g_cd = CdState{};
     g_st = StreamState{};
     register_job(kJobCdRead, [](const Job &j) {
-        if (!g_read_ahead.publish(j)) read_disc_to_iop(j.a, j.b, j.c);
+        if (auto data=await_disc_read(j)) publish_read(j.c,data.get(),std::size_t(j.b)*disc::kSector);
+        else read_disc_to_iop(j.a,j.b,j.c);
         finish_read();
     });
     register_hle_library("cdvdman", 0x0101);

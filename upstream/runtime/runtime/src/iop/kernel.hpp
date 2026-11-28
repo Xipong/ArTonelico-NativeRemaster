@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -78,6 +79,10 @@ struct Job {
 using JobHandler = void (*)(const Job &);
 void register_job(std::uint32_t kind, JobHandler handler);
 void schedule(std::uint64_t at, const Job &job);
+
+// Shared credit for exact installed reads already scheduled by CDVD.
+void stage_disc_read(const Job &job);
+std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &job);
 
 Thread *current();
 Thread *thread(int id);

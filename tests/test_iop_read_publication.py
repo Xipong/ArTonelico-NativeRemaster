@@ -23,11 +23,12 @@ def test_production_iop_read_publication_boundaries(tmp_path):
     result = subprocess.run(command, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    for operation in ('restore', 'remount'):
-        args = [str(binary)] + ([operation] if operation == 'remount' else [])
+    for operation, route in [(operation,route) for operation in ('restore','remount')
+                             for route in ('cdvd','iop','ee','stream')]:
+        args = [str(binary),operation,route]
         result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stdout + result.stderr
         report = json.loads(result.stdout)
         assert report['case'] == 'iop-read-publication' and report['consumers'] == 4
         assert report['checks'] > 100
-        print(operation, result.stdout.strip())
+        print(operation, route, result.stdout.strip())

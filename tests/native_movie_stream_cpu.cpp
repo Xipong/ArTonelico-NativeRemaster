@@ -75,6 +75,10 @@ bool g_trace_hle = false;
 std::uint64_t now() { return clock_at; }
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 void schedule(std::uint64_t due, const Job &j) { due_at = due; jobs.push_back(j); }
+// The bounded worker is exercised with the actual CDVD/FSV jobs in
+// iop_read_publication_cpu; this fixture also verifies the synchronous fallback.
+void stage_disc_read(const Job &) {}
+std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &) { return {}; }
 void register_job(std::uint32_t type, JobHandler handler) { handlers.emplace(type, std::move(handler)); }
 }
 }
@@ -162,6 +166,19 @@ int main(int argc, char **argv) {
         assert(ps2::load<std::uint32_t>(ps2::g_ram + ret_at) == 0);
         assert(due_at == clock_at + 400 + count * 200 && jobs.size() == 1);
         const auto j = jobs.back(); jobs.clear();
+        // A complete single-component movie uses the named file; mixed
+        // spans cannot borrow the installed byte view from the bounded worker.
+        // An unbound layout can stage the ordinary logical path only.
+        if (auto source=disc::prepare_native_ee_read(sector,count); source.read) {
+            assert(!logical_reads || (logical_reads==1 && compat[0]==Range(std::uint64_t(sector)*disc::kSector,std::size_t(count)*disc::kSector)));
+            assert(disc::native_read_current(source.mount));
+            if (!failure) {
+                std::vector<std::uint8_t> staged(std::size_t(count)*disc::kSector);
+                source.read(staged.data());
+                assert(physical==wanted && logical==compat && std::equal(expected.begin(),expected.end(),staged.begin()));
+                physical.clear(); logical.clear();
+            }
+        } else if (!logical_reads) assert(reads!=1);
         assert(j.kind == k::kJobFsvRead && j.a == sector && j.b == count && j.c == destination);
         assert(physical.empty() && logical.empty() && unchanged(target - 16, after));
         fail_at_read = failure;

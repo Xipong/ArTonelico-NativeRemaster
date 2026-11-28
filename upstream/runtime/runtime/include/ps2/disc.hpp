@@ -41,6 +41,9 @@ struct NativeRead {
     std::function<void(void *)> read;
 };
 NativeRead prepare_native_read(std::uint64_t offset, std::size_t size);
+// Use the installed EE movie mapping for full named-file ranges. Mixed
+// movie/layout ranges keep their existing synchronous publication path.
+NativeRead prepare_native_ee_read(std::uint32_t sector, std::uint32_t count);
 bool native_read_current(std::uint64_t mount);
 using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;
 // Stage the exact logical range. Closed mount, source and allocation
