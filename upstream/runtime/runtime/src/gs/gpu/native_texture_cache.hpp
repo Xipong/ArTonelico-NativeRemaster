@@ -290,10 +290,10 @@ public:
         }
         // Every phase binds the imported buffers as storage and reads a fixed
         // source generation. No draw/transfer interleaves with the overlays.
-        for(const auto &plane:native_sources) {
-            overlay_.overlay(pass,descriptor,value->levels,value->pixels,plane,grid);
-            if(overlay_palette)overlay_.overlay_palette(pass,descriptor,palette_scratch_,plane);
-        }
+        // The forward swizzle table is already bound to the importer. It
+        // has the same word layout the ordered overlay reads.
+        overlay_.apply(pass,tables_,descriptor,value->levels,value->pixels,
+            overlay_palette?palette_scratch_:nullptr,native_sources,grid);
         if(finish_after) {
             wgpuComputePassEncoderSetPipeline(pass,finish_pipeline_);
             wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
