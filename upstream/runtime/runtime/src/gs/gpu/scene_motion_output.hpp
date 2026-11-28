@@ -106,6 +106,8 @@ public:
         return false;
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
+    Fence queued_draw(const Slot &slot) const noexcept { return presenter_.queued_draw(slot); }
+    Target::Lease claim_ordered(const Slot &slot,Fence tail) noexcept { return presenter_.take_ordered(slot,tail); }
     bool eligible(const Slot &slot) const noexcept { return presenter_.eligible(slot); }
     WGPUBindGroup group(unsigned ordinal) const noexcept { return banks_[ordinal-1].group; }
     void consumed(unsigned ordinal,Fence exact_reader) noexcept { banks_[ordinal-1].used=exact_reader; }

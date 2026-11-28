@@ -313,6 +313,25 @@ struct PairMidpoint {
     Clock::time_point due{}, expires{}, successor{};
     explicit operator bool() const noexcept { return due!=Clock::time_point{}; }
 };
+// Reserve one canonical turn per measured adjacent source. Uneven or slower
+// production can contribute fractional spare cap time, never a burst. A cut
+// discards all accumulated credit; the live cap must still approve the turn.
+class MotionHeadroom {
+public:
+    bool observe(int hz,Clock::duration gap) noexcept {
+        if (hz!=hz_) { hz_=hz; credit_={}; }
+        if (hz<=0 || hz>240 || gap<=Clock::duration{} || gap>slow_motion_limit) { credit_={}; return false; }
+        const auto grid=motion_grid(hz);
+        credit_=std::clamp(credit_+gap-grid,Clock::duration{},grid+grid/2);
+        return credit_>=grid;
+    }
+    void spend() noexcept {
+        if (hz_>0) credit_=std::max(Clock::duration{},credit_-motion_grid(hz_));
+    }
+private:
+    int hz_{};
+    Clock::duration credit_{};
+};
 inline PairMidpoint pair_midpoint(int hz, Clock::duration nominal, Clock::time_point left_produced,
         Clock::time_point right_produced, Clock::time_point shown, Clock::time_point now,
         Clock::time_point natural, Clock::time_point cap_deadline) {
@@ -321,18 +340,21 @@ inline PairMidpoint pair_midpoint(int hz, Clock::duration nominal, Clock::time_p
         right_produced<=left_produced || now<right_produced || now-right_produced>slow_motion_limit ||
         shown<left_produced || shown>now || now-shown>slow_motion_limit) return {};
     const auto grid=motion_grid(hz), gap=right_produced-left_produced;
-    if (gap<=nominal || gap<2*grid+2ms || gap>slow_motion_limit) return {};
+    if (gap<=nominal || gap<=grid || gap>slow_motion_limit) return {};
     const auto lead=std::clamp<Clock::duration>(gap/3,5ms,slow_motion_record_lead);
     constexpr auto grace=2ms;
     // Final submit/receipt publication is mandatory work, not optional
     // display residency. Spend at most one measured source interval
     // after the exact moving pair is available to the render owner.
     const auto bound=std::min<Clock::duration>(gap,gap/2+nanoseconds(::at1::scene_motion::adaptive_slack_ns));
-    if (now>Clock::time_point::max()-bound) return {};
+    if (now>Clock::time_point::max()-bound-grid) return {};
     const auto limit=now+bound;
     const auto due=std::max(now+lead,cap_deadline);
-    if (due-now>slow_motion_record_lead || due>limit || limit-due<grace+grid) return {};
-    const auto expires=due+grace;
+    if (due-now>slow_motion_record_lead || due>limit || limit-due<grace) return {};
+    // Expiry bounds optional waiting. The original uses its first lawful
+    // cap edge after a visible midpoint; its separate turn isn't time spent
+    // waiting for optional GPU work.
+    const auto expires=due+std::min<Clock::duration>(4ms,limit-due);
     return {due,expires,std::max(natural,expires+grid)};
 }
 

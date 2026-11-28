@@ -239,12 +239,27 @@ bool MotionPresenter::submitted(MotionRecording recording, MotionFence fence) no
 }
 
 HeldSceneTarget::Lease MotionPresenter::take_ready(const MotionSlot &slot) noexcept {
+    return take(slot,slot.completed,false);
+}
+
+MotionFence MotionPresenter::queued_draw(const MotionSlot &slot) const noexcept {
+    if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.held || *slot.held!=right_) return {};
+    const auto &entry=slots_[slot.ordinal-1];
+    return !entry.expired && entry.matches(slot) ? entry.submitted : MotionFence{};
+}
+
+HeldSceneTarget::Lease MotionPresenter::take_ordered(const MotionSlot &slot,MotionFence tail) noexcept {
+    return take(slot,tail,true);
+}
+
+HeldSceneTarget::Lease MotionPresenter::take(const MotionSlot &slot,MotionFence evidence,bool exact_tail) noexcept {
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.held || *slot.held!=right_) return {};
     auto &entry=slots_[slot.ordinal-1];
     if (!entry.matches(slot)) return {};
     // Expiry retires only this receipt, not its bank or the next slot.
     if (slot.now_ns>=entry.expires_ns) entry.expired=true;
-    if (slot.ordinal<=last_claimed_ || !eligible(slot) || !entry.submitted.reached_by(slot.completed)) return {};
+    if (slot.ordinal<=last_claimed_ || !eligible(slot) || !entry.submitted.reached_by(evidence) ||
+        (exact_tail && entry.submitted!=evidence)) return {};
     last_claimed_=slot.ordinal;
     return entry.bank;
 }

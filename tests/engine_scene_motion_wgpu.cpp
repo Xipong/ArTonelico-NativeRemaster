@@ -693,9 +693,11 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     const auto fence=submit(enc);
     assert(recording && motion.submitted(recording,fence));
     assert(!motion.take_ready(late)); // an index is not completion
-    wgpuDevicePoll(device,true,&fence.index);
-    late.completed=fence;
-    assert(motion.take_ready(late)==out && !motion.take_ready(late));
+    assert(!motion.take_ordered(late,{fence.epoch+1,fence.index}));
+    assert(!motion.take_ordered(late,{fence.epoch,fence.index+1}));
+    assert(motion.queued_draw(late)==fence && motion.take_ordered(late,fence)==out && !motion.take_ordered(late,fence));
+    // Actual consumer copy is submitted on the same queue, with no CPU poll
+    // of the replay fence before encoding. It must sample the real midpoint.
     const auto rendered=readback(device,queue,oc,[](auto){});
     assert(rendered[22*width+47]==blue && rendered[22*width+48]==red && rendered[22*width+52]==green);
 }

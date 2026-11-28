@@ -122,6 +122,10 @@ public:
     // transferring a worker receipt back to the render owner if needed.
     [[nodiscard]] bool submitted(MotionRecording, MotionFence) noexcept;
     [[nodiscard]] HeldSceneTarget::Lease take_ready(const MotionSlot &) noexcept;
+    MotionFence queued_draw(const MotionSlot &) const noexcept;
+    // Same-queue GPU consumer only, after an exclusive queue-owner check.
+    // The supplied receipt is the actual tail to append after, not completion.
+    [[nodiscard]] HeldSceneTarget::Lease take_ordered(const MotionSlot &,MotionFence tail) noexcept;
     // The presentation owner rechecks the exact slot once more after acquire.
     bool eligible(const MotionSlot &) const noexcept;
 
@@ -139,6 +143,7 @@ private:
     bool admit_source(const MotionSource &, bool replay) noexcept;
     void advance_source(const MotionSource &) noexcept;
     bool window_valid(const MotionSlot &, bool prepare) const noexcept;
+    [[nodiscard]] HeldSceneTarget::Lease take(const MotionSlot &,MotionFence,bool exact_tail) noexcept;
     MotionRecording try_record(const MotionSlot &, const EffectRenderer *, WGPUCommandEncoder,
                                HeldSceneTarget::Lease);
     void retire() noexcept;

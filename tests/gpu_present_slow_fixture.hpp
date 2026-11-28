@@ -160,8 +160,9 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     };
     // First viable pair, freshly retained endpoint textures and a deliberately
     // late A ACK. There is no earlier adaptive pair to prime B. Simulate a
-    // continuously ready, indivisible native job and an indexed GPU receipt
-    // which completes after due but before expiry. No SDL event feeds the turn.
+    // continuously ready native job and a draw fence still pending at due.
+    // The same-queue blit may enqueue after the exact draw without claiming
+    // CPU completion. No SDL event feeds the turn.
     for (const auto gap:{20ms,24ms,28ms,40ms,60ms,80ms}) {
         const auto hz=gap<32ms ? 240 : 60;
         reset(hz);
@@ -192,11 +193,11 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
         check(fake::submissions==submits+1 && fake::midpoint_draws==drew+1 && fake::last_midpoint==40.0 &&
               fake::events().size()==count,"midpoint preparation did not submit exactly one unshown indexed replay");
         fake::queue_empty=false;
-        check(tick(pair.midpoint) && fake::presents==presents && fake::waited.size()==waits,
-              "in-flight frame yielded to the ready native job, blocked on a fence or showed unfinished work");
+        const auto completed=g_live_submissions.completed;
+        check(!tick(pair.midpoint) && fake::presents==presents+1 && fake::submissions==submits+2 &&
+              fake::events().size()==count && fake::waited.size()==waits && g_live_submissions.completed==completed &&
+              g_live_submissions.size==2,"exact pending draw and ordered blit did not preserve fence or original-ACK ownership");
         fake::queue_empty=true;
-        check(!tick(pair.midpoint+1ms) && fake::presents==presents+1 && fake::submissions==submits+2 &&
-              fake::events().size()==count,"completed midpoint was not presented in the protected event-independent turn");
         check(!tick(pair.midpoint+1500us) && fake::presents==presents+1,"pair replayed a visible midpoint");
         pump(duration_cast<nanoseconds>(pair.after_deadline.time_since_epoch()),true);ack(count+1,right);
         ++fake::scene_lifetime;
@@ -254,11 +255,38 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     check(scheduled_motion_pair() && motion::totals.turns[motion::ReceiptTotals::cap_blocked]==cap_before+1 &&
           fake::submissions==submits && fake::events().size()==count,"capped nominal pair spent shader work or overcounted polling");
     pump(stamp+28ms);ack(count+1,token);
+
+    // At a 60 cap the measured 25 ms lane earns less than one spare turn per
+    // source. Carry those fractions, use only funded turns, and ACK every
+    // original at its first lawful cap edge, before the next producer stamp.
+    reset(60);
+    auto capped_stamp=duration_cast<nanoseconds>(origin);
+    unsigned funded_midpoints=0;
+    for (unsigned i=0;i<9;++i,capped_stamp+=25ms) {
+        const auto receipt=submit(capped_stamp,10*i);
+        const auto pair=scheduled_motion_pair();
+        if (pair.midpoint!=TestClock::time_point{}) {
+            check(i>=2 && service_midpoint_before_native(nullptr),"25 ms lane manufactured early spare credit");
+            const auto n=fake::presents;
+            pump(duration_cast<nanoseconds>(pair.midpoint.time_since_epoch()),true);
+            check(fake::presents==n+1 && fake::events().size()==receipt,"funded cap60 turn missed the real midpoint or invented ACK");
+            ++funded_midpoints;
+            const auto first_legal=cap.deadline();
+            check(scheduled_source_deadline()==first_legal && first_legal<pair.after_deadline && first_legal<time(capped_stamp+25ms),
+                  "cap60 consumed a second optional delay before original B");
+            pump(duration_cast<nanoseconds>(first_legal.time_since_epoch()),true);
+        } else {
+            pump(std::max(capped_stamp,duration_cast<nanoseconds>(cap.deadline().time_since_epoch())),true);
+        }
+        ack(receipt+1,token);
+    }
+    check(funded_midpoints>0 && funded_midpoints<=4,"25 ms at cap60 did not use only measured surplus turns");
     set_scheduled_presentation(false);
     motion::output.reset();
     const auto &n=motion::totals;
     check(n.certified==motion::admitted && n.paired>6 && n.published_late && n.missed_natural>n.extended &&
-          n.record_attempted==7 && n.draw_submitted==7 && n.blit_submitted==6 && motion::shown==6,
+          n.record_attempted==7+funded_midpoints && n.draw_submitted==7+funded_midpoints &&
+          n.blit_submitted==6+funded_midpoints && motion::shown==6+funded_midpoints,
           "bounded receipt totals did not distinguish late sources from actual motion work and presents");
     std::puts("40/60/80 ms: idle, stationary, midpoint, recovery, cut and stall PASS");
     std::puts("240 Hz 20/24/28 ms: late, on-time, stationary, cut and saturated 60 cap PASS");
