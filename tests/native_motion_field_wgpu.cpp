@@ -10,7 +10,34 @@ bool measure_replay{};
 bool stress_replay{};
 unsigned scratch_textures{};
 unsigned replay_bindings{}, color_copies{}, depth_copies{}, direct_passes{}, gather_clears{}, staged_copies{}, implicit_uploads{};
+unsigned state_scissors{},state_pipelines{},state_bindings{},state_vertices{},state_blends{};
 WGPUTexture replay_z{};
+}
+
+extern "C" void __real_wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder p,std::uint32_t x,std::uint32_t y,std::uint32_t w,std::uint32_t h) {
+    state_scissors+=measure_replay;
+    __real_wgpuRenderPassEncoderSetScissorRect(p,x,y,w,h);
+}
+extern "C" void __real_wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder,WGPURenderPipeline);
+extern "C" void __wrap_wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder p,WGPURenderPipeline pipeline) {
+    state_pipelines+=measure_replay;
+    __real_wgpuRenderPassEncoderSetPipeline(p,pipeline);
+}
+extern "C" void __real_wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder,std::uint32_t,WGPUBindGroup,std::size_t,const std::uint32_t *);
+extern "C" void __wrap_wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder p,std::uint32_t slot,WGPUBindGroup group,std::size_t n,const std::uint32_t *offsets) {
+    state_bindings+=measure_replay;
+    __real_wgpuRenderPassEncoderSetBindGroup(p,slot,group,n,offsets);
+}
+extern "C" void __real_wgpuRenderPassEncoderSetVertexBuffer(WGPURenderPassEncoder,std::uint32_t,WGPUBuffer,std::uint64_t,std::uint64_t);
+extern "C" void __wrap_wgpuRenderPassEncoderSetVertexBuffer(WGPURenderPassEncoder p,std::uint32_t slot,WGPUBuffer buffer,std::uint64_t offset,std::uint64_t size) {
+    state_vertices+=measure_replay;
+    __real_wgpuRenderPassEncoderSetVertexBuffer(p,slot,buffer,offset,size);
+}
+extern "C" void __real_wgpuRenderPassEncoderSetBlendConstant(WGPURenderPassEncoder,const WGPUColor *);
+extern "C" void __wrap_wgpuRenderPassEncoderSetBlendConstant(WGPURenderPassEncoder p,const WGPUColor *color) {
+    state_blends+=measure_replay;
+    __real_wgpuRenderPassEncoderSetBlendConstant(p,color);
 }
 
 extern "C" void __real_wgpuCommandEncoderClearBuffer(WGPUCommandEncoder,WGPUBuffer,std::uint64_t,std::uint64_t);
@@ -235,7 +262,9 @@ void replay_fixture(const char *path,bool serial,bool actor) {
     std::cout<<"2560 midpoint: RGBA copies="<<color_copies<<" exact Z copies="<<depth_copies
         <<" render passes="<<render_passes<<" draws="<<draw_calls<<" direct="<<direct_passes
         <<" gathers="<<gather_clears<<" bindings="<<replay_bindings<<" owned_uploads="<<staged_copies
-        <<" implicit_uploads="<<implicit_uploads<<" record_ms="
+        <<" implicit_uploads="<<implicit_uploads<<" scissor_sets="<<state_scissors
+        <<" pipeline_sets="<<state_pipelines<<" binding_sets="<<state_bindings
+        <<" vertex_sets="<<state_vertices<<" blend_sets="<<state_blends<<" record_ms="
         <<std::chrono::duration<double,std::milli>(encoded-before).count()<<" finish_ms="
         <<std::chrono::duration<double,std::milli>(finished-encoded).count()<<'\n';
     need(serial ? direct_passes==0 && gather_clears==0 && draw_calls==1152 && render_passes==576 && replay_bindings==576 &&
@@ -245,6 +274,10 @@ void replay_fixture(const char *path,bool serial,bool actor) {
                   direct_passes==0 && gather_clears==1 && draw_calls<900 && render_passes<=7 && replay_bindings<=37 &&
                   color_copies<=225 && depth_copies+1==color_copies,
         "expected one field gather, ordered resolution and disjoint-copy savings");
+    // The 32 field batches share their gather clip. Resolving each batch and
+    // resuming its following draws needs at most two more clip changes.
+    if (!serial && !actor) need(state_scissors<=1+2*32,
+        "native pass commands reuse the effective scissor across field members");
     need(!implicit_uploads && staged_copies==unsigned(serial || actor ? 3 : 4),"all optional uploads stay in the optional encoder");
     enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     constexpr std::size_t bytes=std::size_t(pw)*ph*4;

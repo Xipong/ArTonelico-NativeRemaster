@@ -5445,6 +5445,69 @@ struct FieldBatch {
 };
 
 
+// One command-state owner per native render pass, shared by source and
+// retained scene execution. A new pass starts with no inherited state.
+class NativePassCommands {
+    struct Binding { WGPUBindGroup group{}; std::uint32_t offset{}; bool dynamic{}; };
+    struct Stream { WGPUBuffer buffer{}; std::uint64_t offset{}, size{}; };
+    WGPURenderPassEncoder pass_{};
+    WGPURenderPipeline pipeline_{};
+    std::array<Binding,2> bindings_{};
+    std::array<Stream,2> streams_{};
+    std::array<std::uint32_t,4> scissor_{};
+    double constant_{};
+    bool clip_set_{}, constant_set_{}, cache_{};
+public:
+    explicit NativePassCommands(WGPURenderPassEncoder pass=nullptr,bool cache=true) : pass_(pass),cache_(cache) {}
+    NativePassCommands(const NativePassCommands &)=delete;
+    ~NativePassCommands() { reset(); }
+    void reset(WGPURenderPassEncoder pass=nullptr) {
+        // Metadata groups can be replaced while the pass stays open. Holding
+        // these two bindings prevents a freed C handle from aliasing a new
+        // group before its state has been applied to the encoder.
+        for (const auto &entry:bindings_) if (entry.group) wgpuBindGroupRelease(entry.group);
+        for (const auto &entry:streams_) if (entry.buffer) wgpuBufferRelease(entry.buffer);
+        pass_=pass;pipeline_=nullptr;bindings_={};streams_={};clip_set_=constant_set_=false;
+    }
+    void pipeline(WGPURenderPipeline value) {
+        if (cache_ && pipeline_==value) return;
+        wgpuRenderPassEncoderSetPipeline(pass_,pipeline_=value);
+    }
+    void binding(unsigned slot,WGPUBindGroup group,const std::uint32_t *dynamic=nullptr) {
+        auto &previous=bindings_[slot];
+        const auto offset=dynamic ? *dynamic : 0u;
+        if (cache_ && previous.group==group && previous.dynamic==bool(dynamic) && previous.offset==offset) return;
+        if (group) wgpuBindGroupAddRef(group);
+        if (previous.group) wgpuBindGroupRelease(previous.group);
+        previous={group,offset,bool(dynamic)};
+        wgpuRenderPassEncoderSetBindGroup(pass_,slot,group,dynamic ? 1u : 0u,dynamic);
+    }
+    void vertices(unsigned slot,WGPUBuffer buffer,std::uint64_t offset=0,std::uint64_t size=WGPU_WHOLE_SIZE) {
+        auto &previous=streams_[slot];
+        if (cache_ && previous.buffer==buffer && previous.offset==offset && previous.size==size) return;
+        if (buffer) wgpuBufferAddRef(buffer);
+        if (previous.buffer) wgpuBufferRelease(previous.buffer);
+        previous={buffer,offset,size};
+        wgpuRenderPassEncoderSetVertexBuffer(pass_,slot,buffer,offset,size);
+    }
+    void scissor(std::uint32_t x,std::uint32_t y,std::uint32_t w,std::uint32_t h) {
+        const std::array value{x,y,w,h};
+        if (cache_ && clip_set_ && scissor_==value) return;
+        scissor_=value;clip_set_=true;
+        wgpuRenderPassEncoderSetScissorRect(pass_,x,y,w,h);
+    }
+    void scissor(const std::uint32_t *s) { scissor(s[0],s[1],s[2],s[3]); }
+    void blend(double value) {
+        if (cache_ && constant_set_ && constant_==value) return;
+        constant_=value;constant_set_=true;
+        const WGPUColor color{value,value,value,value};
+        wgpuRenderPassEncoderSetBlendConstant(pass_,&color);
+    }
+    void draw(std::uint32_t count,std::uint32_t first,std::uint32_t instance=0) {
+        wgpuRenderPassEncoderDraw(pass_,count,1,first,instance);
+    }
+};
+
 struct OrderedFieldDraw {
     const std::uint32_t *scissor{};
     std::uint32_t vertices{}, first{};
@@ -5467,35 +5530,18 @@ void record_ordered_field(WGPUCommandEncoder enc,WGPURenderPassDescriptor rd,con
     gather.colorAttachmentCount=1;
     gather.depthStencilAttachment=nullptr;
     auto pass=memlog::begin_render(enc,&gather);
-    wgpuRenderPassEncoderSetPipeline(pass,gather_pipeline);
-    wgpuRenderPassEncoderSetVertexBuffer(pass,0,vertices,0,WGPU_WHOLE_SIZE);
-    if (endpoints) wgpuRenderPassEncoderSetVertexBuffer(pass,1,endpoints,0,WGPU_WHOLE_SIZE);
-    wgpuRenderPassEncoderSetBindGroup(pass,1,field.metadata.group,offsets,offset);
-    WGPUBindGroup bound{};
-    auto input=vertices;
-    auto pipeline=gather_pipeline;
-    std::uint32_t scissor[4]={~0u,~0u,~0u,~0u};
+    NativePassCommands commands(pass);
+    commands.pipeline(gather_pipeline);
+    commands.vertices(0,vertices);
+    if (endpoints) commands.vertices(1,endpoints);
+    commands.binding(1,field.metadata.group,offset);
     for (unsigned i=0;i<count;++i) {
         const auto item=at(i);
-        if (item.input && input!=item.input) {
-            input=item.input;
-            wgpuRenderPassEncoderSetVertexBuffer(pass,0,input,0,WGPU_WHOLE_SIZE);
-        }
-        const auto selected=item.pipeline ? item.pipeline : gather_pipeline;
-        if (pipeline!=selected) {
-            pipeline=selected;
-            wgpuRenderPassEncoderSetPipeline(pass,pipeline);
-        }
-        if (bound!=item.material) {
-            bound=item.material;
-            wgpuRenderPassEncoderSetBindGroup(pass,0,bound,0,nullptr);
-        }
-        const auto *s=item.scissor;
-        if (std::memcmp(scissor,s,sizeof scissor)) {
-            wgpuRenderPassEncoderSetScissorRect(pass,s[0],s[1],s[2],s[3]);
-            std::memcpy(scissor,s,sizeof scissor);
-        }
-        wgpuRenderPassEncoderDraw(pass,item.vertices,1,item.first,i);
+        if (item.input) commands.vertices(0,item.input);
+        commands.pipeline(item.pipeline ? item.pipeline : gather_pipeline);
+        commands.binding(0,item.material);
+        commands.scissor(item.scissor);
+        commands.draw(item.vertices,item.first,i);
     }
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
@@ -5515,12 +5561,13 @@ void record_ordered_field(WGPUCommandEncoder enc,WGPURenderPassDescriptor rd,con
 
     rd.label=sv("native ordered field resolve");
     pass=memlog::begin_render(enc,&rd);
-    wgpuRenderPassEncoderSetScissorRect(pass,box.x,box.y,box.w,box.h);
-    wgpuRenderPassEncoderSetBindGroup(pass,0,field.direct ? g_gpu.field_write_group : at(0).material,0,nullptr);
-    wgpuRenderPassEncoderSetBindGroup(pass,1,field.metadata.group,offsets,offset);
+    commands.reset(pass);
+    commands.scissor(box.x,box.y,box.w,box.h);
+    commands.binding(0,field.direct ? g_gpu.field_write_group : at(0).material);
+    commands.binding(1,field.metadata.group,offset);
     for (unsigned i=0;i<g_gpu.field_write.size();++i) {
-        wgpuRenderPassEncoderSetPipeline(pass,field.direct ? g_gpu.field_write[i] : g_gpu.field_pipelines[i+1]);
-        wgpuRenderPassEncoderDraw(pass,3,1,0,0);
+        commands.pipeline(field.direct ? g_gpu.field_write[i] : g_gpu.field_pipelines[i+1]);
+        commands.draw(3,0);
     }
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
@@ -6095,24 +6142,14 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
         auto &cached=bindings.materials[draw.texture.get()][unsigned(destination)|unsigned(draw.self_source)*2u];
         if (!serial && cached) return cached;
         if (destination) make_shadow(target);
-        WGPUBindGroupEntry entries[8]{};
-        constexpr std::uint32_t ids[]{0,1,2,3,4,6,7,8};
-        for (unsigned i=0;i<8;++i) {
-            entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;
-            entries[i].binding=ids[i]; entries[i].size=WGPU_WHOLE_SIZE;
-        }
-        entries[0].buffer=sb; entries[1].buffer=LV.dummy_buf; entries[2].buffer=view;
-        entries[3].buffer=draw.texture ? draw.texture->pixels : LV.dummy_buf;
-        entries[4].buffer=draw.texture ? draw.texture->levels : LV.dummy_buf;
-        entries[5].textureView=draw.self_source ? target.source_snapshot_view : LV.dummy_view;
-        entries[6].textureView=destination ? target.shadow_view : LV.dummy_view;
-        entries[7].textureView=target.depth_owner->snapshot_view;
-        if (!entries[5].textureView || !entries[6].textureView) return nullptr;
-        auto bg=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        bg.layout=g_gpu.render_layout; bg.entryCount=std::size(entries); bg.entries=entries;
+        const SceneBindingKey key{sb,LV.dummy_buf,view,
+            draw.texture ? draw.texture->pixels : LV.dummy_buf,draw.texture ? draw.texture->levels : LV.dummy_buf,
+            draw.self_source ? target.source_snapshot_view : LV.dummy_view,
+            destination ? target.shadow_view : LV.dummy_view,target.depth_owner->snapshot_view};
+        if (!key.source || !key.destination) return nullptr;
         ++binding_creates;
         if (cached) memlog::del_group(cached); // QA control only
-        return cached=memlog::new_group(device,&bg);
+        return cached=create_scene_material_group(key);
     };
     constexpr std::uint32_t zero_offset=0;
     const unsigned field_offsets=g_gpu.field_dynamic_meta?1u:0u;
@@ -6134,15 +6171,11 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
         ~PassGuard() { close(pass); }
     } render{end_pass};
     auto &rp=render.pass;
-    WGPUBindGroup bound{};
-    WGPURenderPipeline pipeline_bound{};
-    const auto finish_pass=[&] { end_pass(rp); bound=nullptr; pipeline_bound=nullptr; };
+    NativePassCommands commands(nullptr,!serial);
+    const auto finish_pass=[&] { end_pass(rp); commands.reset(); };
     const auto start_vertices=[&](WGPURenderPassEncoder p) {
-        wgpuRenderPassEncoderSetVertexBuffer(p,0,vb,0,WGPU_WHOLE_SIZE);
-    };
-    const auto scissor=[&](WGPURenderPassEncoder p,const Run &run) {
-        const auto *s=run.scissor;
-        wgpuRenderPassEncoderSetScissorRect(p,s[0],s[1],s[2],s[3]);
+        commands.reset(p);
+        commands.vertices(0,vb);
     };
     if (initial) {
         copy(initial->color,output.color());
@@ -6239,15 +6272,15 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
                 rp=pass(false,false,true);
                 if (!rp) return false;
                 start_vertices(rp);
-                wgpuRenderPassEncoderSetPipeline(rp,g_gpu.field_pipelines[0]);
-                wgpuRenderPassEncoderSetBindGroup(rp,1,bindings.field,field_offsets,field_offset);
+                commands.pipeline(g_gpu.field_pipelines[0]);
+                commands.binding(1,bindings.field,field_offset);
                 for (const auto &b:wave.batches) for (std::size_t j=0;j<b.count;++j) {
                     const auto &d=std::get<Draw>(actions[b.action+j]);
                     const auto source=bind_for(d,false);
                     if (!source) return false;
-                    if (bound!=source) wgpuRenderPassEncoderSetBindGroup(rp,0,bound=source,0,nullptr);
-                    scissor(rp,d.run);
-                    wgpuRenderPassEncoderDraw(rp,d.run.vertices,1,starts[b.vertex+j],b.first+j);
+                    commands.binding(0,source);
+                    commands.scissor(d.run.scissor);
+                    commands.draw(d.run.vertices,starts[b.vertex+j],b.first+j);
                 }
                 finish_pass();
                 ++gather_passes;
@@ -6265,12 +6298,12 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
                 start_vertices(rp);
             }
             const auto b=batch->bounds;
-            wgpuRenderPassEncoderSetScissorRect(rp,b.x,b.y,b.w,b.h);
-            if (bound!=material) wgpuRenderPassEncoderSetBindGroup(rp,0,bound=material,0,nullptr);
-            wgpuRenderPassEncoderSetBindGroup(rp,1,bindings.field,field_offsets,field_offset);
+            commands.scissor(b.x,b.y,b.w,b.h);
+            commands.binding(0,material);
+            commands.binding(1,bindings.field,field_offset);
             for (unsigned phase=1;phase<=2;++phase) {
-                wgpuRenderPassEncoderSetPipeline(rp,pipeline_bound=g_gpu.field_pipelines[phase]);
-                wgpuRenderPassEncoderDraw(rp,3,1,0,0);
+                commands.pipeline(g_gpu.field_pipelines[phase]);
+                commands.draw(3,0);
             }
             ++field_groups; field_members+=batch->count;
             i+=batch->count-1; n+=batch->count;
@@ -6287,17 +6320,16 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
             if (!rp) return false;
             start_vertices(rp);
         }
-        if (serial || bound!=bind) wgpuRenderPassEncoderSetBindGroup(rp,0,bound=bind,0,nullptr);
-        scissor(rp,run);
+        commands.binding(0,bind);
+        commands.scissor(run.scissor);
         if (look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst)) {
-            const WGPUColor bc{look.constant,look.constant,look.constant,look.constant};
-            wgpuRenderPassEncoderSetBlendConstant(rp,&bc);
+            commands.blend(look.constant);
         }
         bool valid=true;
         const auto paint=[&](WGPURenderPipeline pipeline,const Look &,bool,bool,std::uint32_t first,std::uint32_t count) {
             if (pipeline) {
-                if (serial || pipeline_bound!=pipeline) wgpuRenderPassEncoderSetPipeline(rp,pipeline_bound=pipeline);
-                wgpuRenderPassEncoderDraw(rp,count,1,first,0);
+                commands.pipeline(pipeline);
+                commands.draw(count,first);
             } else valid=false;
         };
         auto at=starts[n++];
@@ -7346,40 +7378,28 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 if (trace_copies) { render_passes+=2; batched_ops+=op_count; draw_calls+=run_count+2; }
             } else {
             WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd);
-            wgpuRenderPassEncoderSetVertexBuffer(rp, 0, LV.vbuf, 0, WGPU_WHOLE_SIZE);
+            NativePassCommands commands(rp);
+            commands.vertices(0,LV.vbuf);
             if (trace_copies) { ++render_passes; batched_ops+=op_count; }
             if (trace_copies && op.backdrop) {
                 const auto saved=1u+unsigned(op.clear_color); // destination snapshot, and optional lease fork
                 backdrop_copies+=saved;
                 backdrop_bytes+=std::uint64_t(g.w)*g.h*4*saved;
             }
-            WGPURenderPipeline cur_pipe = nullptr;
-            WGPUBindGroup bound_group = nullptr;
-            std::uint32_t cur_sc[4] = {~0u, ~0u, ~0u, ~0u};
-            double cur_bc = -1.0;
             const LOp *audited_effect = nullptr;
             for (unsigned i=0;i<run_count;++i) {
                 const auto &item=items[i];
                 const auto &r=*item.run;
                 const auto group=item.group;
-                if (bound_group!=group) {
-                    wgpuRenderPassEncoderSetBindGroup(rp,0,group,0,nullptr);
-                    bound_group=group;
-                }
-                if (std::memcmp(cur_sc, r.scissor, sizeof cur_sc) != 0) {
-                    wgpuRenderPassEncoderSetScissorRect(rp, r.scissor[0], r.scissor[1], r.scissor[2], r.scissor[3]);
-                    std::memcpy(cur_sc, r.scissor, sizeof cur_sc);
-                }
-                if (r.look.blend && (r.look.src == kConst || r.look.src == kInvConst || r.look.dst == kConst || r.look.dst == kInvConst) && cur_bc != r.look.constant) {
-                    const WGPUColor bc = {r.look.constant, r.look.constant, r.look.constant, r.look.constant};
-                    wgpuRenderPassEncoderSetBlendConstant(rp, &bc);
-                    cur_bc = r.look.constant;
-                }
+                commands.binding(0,group);
+                commands.scissor(r.scissor);
+                if (r.look.blend && (r.look.src == kConst || r.look.src == kInvConst || r.look.dst == kConst || r.look.dst == kInvConst))
+                    commands.blend(r.look.constant);
                 const auto draw = [&](WGPURenderPipeline p,const Look &look, bool depth_only, bool alpha_only,
                                       std::uint32_t first, std::uint32_t vertices) -> bool {
                     if (p) {
-                        if (p != cur_pipe) wgpuRenderPassEncoderSetPipeline(rp, p), cur_pipe = p;
-                        wgpuRenderPassEncoderDraw(rp, vertices, 1, first, 0);
+                        commands.pipeline(p);
+                        commands.draw(vertices,first);
                         if (trace_copies) ++draw_calls;
                         if (r.native_effect && item.op->native_effect.view && audited_effect!=item.op) {
                             audit_native_effect(*item.op);
