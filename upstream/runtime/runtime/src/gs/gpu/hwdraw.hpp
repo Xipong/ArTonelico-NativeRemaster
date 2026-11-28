@@ -112,6 +112,7 @@ struct SceneMotionShape {
     std::uint32_t primitive{}, shape{};
     std::uint64_t part{}, lifetime{};
     scene_source::Qmap source{}; // value-owned proof from the original local-geometry author
+    std::array<std::uint32_t,2> xy_offset{}; // actual GS XYOFFSET, in sixteenths
 };
 // Private scene-arena material tags. They are not DDS format codes.
 inline constexpr std::uint32_t kOwnedRgba = 0x204u;
