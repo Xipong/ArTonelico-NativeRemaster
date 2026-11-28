@@ -2,7 +2,7 @@
 from pathlib import Path
 import os,struct,subprocess,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[2]
-class HDADMAHost(unittest.TestCase):
+class HDHost(unittest.TestCase):
  def test_pcm16_and_pcm24_through_host_callback(self):
   include=os.environ.get('AT1_SDL_INCLUDE');library=os.environ.get('AT1_SDL_LIBRARY')
   if not include or not library:self.skipTest('installed SDL2 headers/library required')
@@ -28,5 +28,7 @@ class HDADMAHost(unittest.TestCase):
     expected=samples if bits==16 else [min(32767,max(-32768,round(v/256))) for v in samples]
     pcm=folder/'expected.bin';pcm.write_bytes(struct.pack('<'+'h'*len(expected),*expected))
     wav=folder/'HD stereo.wav';wav.write_bytes(struct.pack('<4sI4s4sIHHIIHH4sI',b'RIFF',36+len(raw),b'WAVE',b'fmt ',16,1,2,48000,48000*bits//4,bits//4,bits,b'data',len(raw))+raw)
-    subprocess.run([str(exe),str(wav),str(pcm)],check=True,timeout=15)
+    for lane in ("direct","adma"):
+     with self.subTest(bits=bits,lane=lane):
+      subprocess.run([str(exe),str(wav),str(pcm),lane],check=True,timeout=15)
 if __name__=='__main__':unittest.main()

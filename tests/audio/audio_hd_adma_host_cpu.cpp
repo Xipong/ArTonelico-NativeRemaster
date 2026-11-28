@@ -76,40 +76,48 @@ void observe(void*userdata,Uint8*stream,int length){
  std::memcpy(captured.data()+at,stream,count*2);written.store(at+count,std::memory_order_release);
 }
 int main(int argc,char**argv){
- assert(argc==3);SDL_setenv("SDL_AUDIODRIVER","dummy",1);assert(SDL_Init(SDL_INIT_AUDIO)==0);
+ assert(argc==4);const bool adma=std::strcmp(argv[3],"adma")==0;
+ assert(adma||std::strcmp(argv[3],"direct")==0);
+ SDL_setenv("SDL_AUDIODRIVER","dummy",1);assert(SDL_Init(SDL_INIT_AUDIO)==0);
  using namespace ps2::iop::native_music;LosslessMusicCatalog catalog;assert(catalog.add({0,5},argv[1]));
  const auto d=catalog.describe({0,5});assert(d&&d->frame_count==2304&&d->sample_rate==48000);
  std::ifstream expected_file(argv[2],std::ios::binary);std::vector<std::int16_t> expected(2304*2);expected_file.read((char*)expected.data(),expected.size()*2);assert(std::size_t(expected_file.gcount())==expected.size()*2);
- for(unsigned core:{0u,1u})for(unsigned buffer:{256u,1024u})for(unsigned mode=0;mode<4;++mode){
+ for(unsigned core=0;core<(adma?2u:1u);++core)for(unsigned buffer:{256u,1024u})for(unsigned mode=0;mode<4;++mode){
   ps2sound::PipeConfig config;config.stretch=false;ps2sound::SoundPipe pipe(config);g_pipe=&pipe;
   std::vector<std::int16_t> left(2304,321),right(2304,-123),interleaved(4608);
   if(mode==3){assert(!catalog.replace({0,999},0,left,right));for(unsigned i=0;i<2304;++i)assert(left[i]==321&&right[i]==-123);}
   else assert(catalog.replace({0,5},0,left,right));
   for(unsigned i=0;i<2304;++i){interleaved[2*i]=left[i];interleaved[2*i+1]=right[i];}
   if(mode!=3)assert(interleaved==expected);
-  namespace spu=ps2::iop::spu2;
-  fixture::clock=fixture::next=0;fixture::events.clear();
-  ps2::audio_clock::configure(true);spu::reset();
-  spu::set_sink(queue_audio);
-  spu::write(core*0x400+0x1b0,1u<<core,2);spu::write(0x760+core*0x28,0x8000,2);spu::write(0x762+core*0x28,0x8000,2);
-  spu::write(0x76c+core*0x28,0x7fff,2);spu::write(0x76e + core*0x28,0x8000,2);
-  const unsigned address=core?ps2::iop::kRamSize-512:0x10000;
-  for(unsigned i=0;i<2304;++i){unsigned group=i/256,at=i%256;std::memcpy(ps2::iop::ram_ptr(address+group*1024+at*2),&interleaved[2*i],2);std::memcpy(ps2::iop::ram_ptr(address+group*1024+512+at*2),&interleaved[2*i+1],2);}
-  spu::dma(core,address,2304,true,core?7:4);
-  assert(spu::g_cores[core].transfers.size()==1);
-  // Initial alignment is determined by the original queue's first tick.
-  const unsigned pad=256-unsigned(spu::g_next_tick/768)%256;
-  assert(pad==224); // initial tick is frame 32, next input-half boundary is 256
-  const unsigned frames=2304+pad;
-  assert(frames%32==0);
-  for(unsigned n=0;n<frames/32;++n)fixture::advance();
-  assert(spu::g_cores[core].transfers.empty()&&spu::g_cores[core].input_count==0);
-  unsigned completions=0;for(const auto&e:fixture::events)completions+=e.kind==ps2::iop::kernel::kJobDmaDone&&e.arg==(core?7u:4u);assert(completions==1);
-  // Independently reconstruct signed input/master fixed-point gains.
-  auto scale=[](int value,int gain){const std::int64_t product=std::int64_t(value)*gain;return int(product>=0?product/32768:-((-product+32767)/32768));};
-  for(unsigned i=0;i<2304;++i){interleaved[2*i]=std::int16_t(scale(scale(interleaved[2*i],32767),32767));interleaved[2*i+1]=std::int16_t(scale(scale(interleaved[2*i+1],-32768),32767));}
-  interleaved.insert(interleaved.begin(),pad*2,0);
-  const auto ledger=ps2::audio_clock::snapshot();assert(ledger.valid&&ledger.accepted[core]==2304&&ledger.consumed[core]==frames&&ledger.sink_frames==frames);
+  unsigned frames=2304;
+  if(adma){
+   namespace spu=ps2::iop::spu2;
+   fixture::clock=fixture::next=0;fixture::events.clear();
+   ps2::audio_clock::configure(true);spu::reset();
+   spu::set_sink(queue_audio);
+   spu::write(core*0x400+0x1b0,1u<<core,2);spu::write(0x760+core*0x28,0x8000,2);spu::write(0x762+core*0x28,0x8000,2);
+   spu::write(0x76c+core*0x28,0x7fff,2);spu::write(0x76e + core*0x28,0x8000,2);
+   const unsigned address=core?ps2::iop::kRamSize-512:0x10000;
+   for(unsigned i=0;i<2304;++i){unsigned group=i/256,at=i%256;std::memcpy(ps2::iop::ram_ptr(address+group*1024+at*2),&interleaved[2*i],2);std::memcpy(ps2::iop::ram_ptr(address+group*1024+512+at*2),&interleaved[2*i+1],2);}
+   spu::dma(core,address,2304,true,core?7:4);
+   assert(spu::g_cores[core].transfers.size()==1);
+   // Initial alignment is determined by the original queue's first tick.
+   const unsigned pad=256-unsigned(spu::g_next_tick/768)%256;
+   assert(pad==224); // initial tick is frame 32, next input-half boundary is 256
+   frames=2304+pad;
+   assert(frames%32==0);
+   for(unsigned n=0;n<frames/32;++n)fixture::advance();
+   assert(spu::g_cores[core].transfers.empty()&&spu::g_cores[core].input_count==0);
+   unsigned completions=0;for(const auto&e:fixture::events)completions+=e.kind==ps2::iop::kernel::kJobDmaDone&&e.arg==(core?7u:4u);assert(completions==1);
+   // Independently reconstruct signed input/master fixed-point gains.
+   auto scale=[](int value,int gain){const std::int64_t product=std::int64_t(value)*gain;return int(product>=0?product/32768:-((-product+32767)/32768));};
+   for(unsigned i=0;i<2304;++i){interleaved[2*i]=std::int16_t(scale(scale(interleaved[2*i],32767),32767));interleaved[2*i+1]=std::int16_t(scale(scale(interleaved[2*i+1],-32768),32767));}
+   interleaved.insert(interleaved.begin(),pad*2,0);
+   const auto ledger=ps2::audio_clock::snapshot();assert(ledger.valid&&ledger.accepted[core]==2304&&ledger.consumed[core]==frames&&ledger.sink_frames==frames);
+  }else{
+   // Supplied handoff, not an assertion that guest mixer/DMA has been executed.
+   for(unsigned i=0;i<2304;i+=32)queue_audio(interleaved.data()+i*2,32);
+  }
 
   if(mode==1)pipe.request_muted(true);
   if(mode==2)pipe.device_discontinuity();
@@ -122,5 +130,5 @@ int main(int argc,char**argv){
   for(std::size_t i=0;i<written;++i){int sample=(mode==2||i>=interleaved.size())?0:interleaved[i];if(mode==1){const int gain=std::max(0,239-int(i/2));const int value=sample*gain;sample=(value+(value>=0?120:-120))/240;}if(captured[i]!=sample){std::cerr<<"mode="<<mode<<" buffer="<<buffer<<" i="<<i<<" got="<<captured[i]<<" expected="<<sample<<" pushed="<<pipe.stats().pushed<<" dropped="<<pipe.stats().dropped<<"\n";std::abort();}}
   auto stats=pipe.stats();assert(stats.pushed==frames&&stats.stretched==0);if(mode!=2)assert(stats.played==frames);assert(pipe.tempo()==1.0);
  }
- SDL_Quit();std::cout<<"HD PCM through actual ADMA/mixer and host callbacks: direct exact stereo, mute drain, discontinuity and supplied fallback PASS\n";
+ SDL_Quit();std::cout<<(adma?"HD PCM through actual ADMA/mixer and host callbacks":"HD PCM to actual host callbacks")<<": direct exact stereo, mute drain, discontinuity and supplied fallback PASS\n";
 }
