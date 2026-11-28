@@ -57,6 +57,22 @@ def main():
     assert filecmp.cmp(out / 'serial', out / 'waves', shallow=False), 'RGBA8/R32Uint/Depth32Float must match bitwise'
     assert filecmp.cmp(out / 'waves-static', out / 'waves', shallow=False), 'static and dynamic field layouts must match bitwise'
     assert filecmp.cmp(out / 'actor-serial', out / 'actor-cut', shallow=False), 'ACTR checkpoint must match full serial replay'
+    # Source endpoints and fractional origins, including the custom 16:10
+    # projection, use the independent original CPU vertex/material reference.
+    for aspect in ('1', '.75', '.8333333333333333'):
+        for quarter in range(5):
+            images = []
+            for route in ('serial', 'waves'):
+                image = out / f'paired-{aspect}-{quarter}-{route}'
+                settings = {'AT1_MOTION_REPLAY_SERIAL_QA': '1'} if route == 'serial' else {}
+                run = subprocess.run([binary, image, route, str(quarter), aspect], env=env | settings,
+                                     capture_output=True, text=True, timeout=120)
+                if run.returncode or 'Validation Error' in run.stderr:
+                    raise RuntimeError(f'{aspect} {quarter}/4 {route}: {run.stdout}{run.stderr}')
+                images.append(image)
+            assert filecmp.cmp(*images, shallow=False), f'{aspect} {quarter}/4 source/paired GPU planes differ'
+            print(f'paired GPU == CPU: projection={aspect} sample={quarter}/4', flush=True)
+
 
 
 if __name__ == '__main__':
