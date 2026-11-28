@@ -804,11 +804,21 @@ int main(int argc, char **argv) {
         check(present_overlay_change() && fake::presents==legacy_presents_before+1,
               "legacy menu submitted the same overlay again after completion");
         if (post::g_state) {
-            // An already completed job hands ownership back independently
-            // of the sleep mutex, even with that mutex held.
-            std::unique_lock parked(post::g_state->mutex);
-            check(post::try_idle(), "settled post handoff still requires sleep mutex");
-            post::drain(); // must use the same idle fast path, not lock again
+            // Exercise back-to-back handoffs with and without giving the
+            // worker a head start. Every job must be consumed once before
+            // its encoder field may be reused by the render owner.
+            const auto before=fake::submissions;
+            constexpr unsigned turns=4096;
+            for(unsigned turn=0;turn<turns;++turn) {
+                g_live_submissions.admit();
+                auto &job=post::slot();
+                job.enc=reinterpret_cast<WGPUCommandEncoder>(11);
+                post::go();
+                if (turn % 2) std::this_thread::yield();
+                post::drain();
+                check(post::try_idle() && !job.enc,"submit handed back an unfinished job");
+            }
+            check(fake::submissions==before+int(turns),"lost or repeated submit wake");
         }
         check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
         std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks, expected);

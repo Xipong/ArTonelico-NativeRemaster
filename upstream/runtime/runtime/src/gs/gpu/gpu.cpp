@@ -980,11 +980,11 @@ struct Job {
     std::vector<std::array<std::uint32_t, kParamStride / 4>> records;
 };
 struct State {
-    std::mutex mutex;
-    std::condition_variable cv;
-    // The mutex/CV coordinate sleeping. The atomic publishes job ownership
-    // in both directions so an already-completed handoff need not lock it.
-    std::atomic<bool> busy{false};
+    // Single render producer, single submit worker. Only the render owner
+    // changes 0 to 1; only the worker changes 1 to 0. A waiter cannot miss
+    // an intervening cycle without itself making the opposite transition.
+    // A naturally aligned 32-bit word supports a native futex on Linux.
+    std::atomic<std::uint32_t> busy{0};
     Job job;
     std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for PS2_GPU_WGPU_TIME
 };
@@ -3279,6 +3279,29 @@ extern "C" __declspec(dllimport) void *__stdcall GetModuleHandleW(const wchar_t 
 extern "C" __declspec(dllimport) void *__stdcall GetCurrentThread();
 extern "C" __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
 #endif
+#ifdef _WIN32
+// Same synchronization import already used by the GS/VU queue.
+extern "C" __declspec(dllimport) int __stdcall WaitOnAddress(volatile void *, void *, std::size_t, unsigned long);
+extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void *);
+#endif
+void wait_for_owner(std::uint32_t old) {
+    auto &busy=g_state->busy;
+#ifdef _WIN32
+    static_assert(sizeof(busy)==sizeof(old) && std::atomic<std::uint32_t>::is_always_lock_free);
+    while (busy.load(std::memory_order_acquire)==old)
+        WaitOnAddress(&busy,&old,sizeof(old),0xfffffffful);
+#else
+    busy.wait(old,std::memory_order_acquire);
+#endif
+}
+void wake_owner() {
+#ifdef _WIN32
+    WakeByAddressSingle(&g_state->busy);
+#else
+    g_state->busy.notify_one();
+#endif
+}
+
 void loop() {
 #ifdef _WIN32  // the name shows in profilers and speedcheck (SetThreadDescription, Windows 10 1607 on, looked up so older systems still start)
     using SetDescription = long(__stdcall *)(void *, const wchar_t *);
@@ -3287,14 +3310,11 @@ void loop() {
 #elif defined(__linux__)
     pthread_setname_np(pthread_self(), "ps2 submit");
 #endif
-    std::unique_lock<std::mutex> lock(g_state->mutex);
     for (;;) {
-        g_state->cv.wait(lock, [] { return g_state->busy.load(std::memory_order_acquire); });
-        lock.unlock();
+        wait_for_owner(0);
         run(g_state->job);
-        lock.lock();
-        g_state->busy.store(false,std::memory_order_release);
-        g_state->cv.notify_all();
+        g_state->busy.store(0,std::memory_order_release);
+        wake_owner();
     }
 }
 
@@ -3307,14 +3327,12 @@ void drain() {
     // Acquire of the idle state covers the finished queue work, texture
     // releases and present receipts. It does not imply GPU completion.
     if (try_idle()) return;
-    std::unique_lock<std::mutex> lock(g_state->mutex);
-    if (try_idle()) return;
     wt::Scope s(wt::kDrain);
     const tail_trace::Scope tail("worker-drain", tail_trace::source_frame, g_state->job.trace_frame, g_state->job.trace_commands);
     // Trace metadata is immutable until completion; do not read mutable
     // submission counters or handles from the waiting thread.
     const LiveStep step{LiveStep::drain, g_state->job.trace_route, g_state->job.trace_frame, g_state->job.trace_commands, 0};
-    g_state->cv.wait(lock, [] { return try_idle(); });
+    wait_for_owner(1);
 }
 
 // Sole render owner only, after drain() or a successful try_idle(). Nothing
@@ -3329,9 +3347,8 @@ Job &slot() {
 }
 
 void go() {
-    std::lock_guard<std::mutex> lock(g_state->mutex);
-    g_state->busy.store(true,std::memory_order_release);
-    g_state->cv.notify_all();
+    g_state->busy.store(1,std::memory_order_release);
+    wake_owner();
 }
 }  // namespace post
 
