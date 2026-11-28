@@ -64,6 +64,7 @@ int main() {
         assert(back);compare(back->view,make(axis,180).view);
     }
     auto a=make(),b=make(1,0,2);
+    assert(camera::evaluate(a,a,.5f)); // an object may move under a held camera
     a.eye={8,-4,20,1};b.eye={12,8,40,1};
     a.bias_zoom={2,-8,1,0};b.bias_zoom={6,4,2,0};
     a.view=camera::view_from_pose(a.axes,a.eye,a.bias_zoom);

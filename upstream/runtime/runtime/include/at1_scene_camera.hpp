@@ -106,8 +106,12 @@ inline float lerp(float a, float b, float alpha) noexcept { return a+(b-a)*alpha
 } // namespace detail
 
 inline bool compatible(const Camera &a, const Camera &b) noexcept {
-    if (a.identity!=b.identity || a.generation!=b.generation || a.sample>=b.sample ||
+    if (a.identity!=b.identity || a.generation!=b.generation || a.sample>b.sample ||
         !detail::valid(a) || !detail::valid(b)) return false;
+    // A scene can move while the camera owner retains the same publication.
+    // That immutable publication may be held, but never silently rewritten.
+    if (a.sample==b.sample && (a.view!=b.view || a.projection!=b.projection ||
+        a.axes!=b.axes || a.eye!=b.eye || a.bias_zoom!=b.bias_zoom)) return false;
     // The authenticated field camera updates only these three projection
     // coefficients with zoom (1A24E0). A different chart/near/far/offset is a
     // discrete change; it must not acquire a made-up projection in between.
