@@ -13,6 +13,7 @@
 #include "ps2/state.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -48,7 +49,8 @@ struct Unit {
     vuops::FlagPipe *pipe = nullptr;
     // What a branch reads of the integer registers: the values from before the
     // previous instruction when that one wrote them (see BranchView).
-    const std::uint16_t *branch_vi = nullptr;
+    std::uint16_t delayed_vi{};
+    std::uint8_t delayed_vi_reg=0xff; // no override (including VI0)
     // FSSET waits for the upper instruction of its pair: the sticky flags it
     // sets replace those of the status that instruction writes (Metal Gear
     // Solid 3 clears them next to an OPMSUB before testing its collision
@@ -601,35 +603,32 @@ void xgkick(Unit &u, std::uint32_t address) {
 // delay it. PCSX2 calls this the branch VI delay.
 struct BranchView {
     struct Step {
-        std::uint16_t before[16] = {};
-        std::uint8_t def = 0;
+        std::uint16_t before{};
+        std::uint8_t reg{};
     };
-    Step hist[4] = {};
-    std::uint16_t view[16] = {};
+    std::array<Step,4> hist{};
 
-    // Before an instruction runs: what its branch, if it is one, reads.
-    void arm(Unit &u, const Vu0Regs &r) {
-        const unsigned reg = hist[0].def;
-        if (reg == 0 || (reg & 0x80u)) {
-            u.branch_vi = nullptr;
-            return;
-        }
-        unsigned j = 0;
-        for (unsigned i = 0; i < 4; ++i) {
-            if (hist[i].def == reg) j = i;
-            else break;
-        }
-        std::memcpy(view, r.vi, sizeof view);
-        view[reg] = hist[j].before[reg];
-        u.branch_vi = view;
+    // The newest contiguous writes to the same non-exempt register
+    // hide that one register from a conditional branch. Other VI
+    // operands read the live state (the branch reads before it writes).
+    void arm(Unit &u) const {
+        const auto reg=hist[0].reg;
+        u.delayed_vi_reg=reg ? reg : 0xff;
+        if(!reg) return;
+        auto value=hist[0].before;
+        for(unsigned i=1;i<hist.size() && hist[i].reg==reg;++i)
+            value=hist[i].before;
+        u.delayed_vi=value;
     }
-    // Keep the registers as they are before this instruction for the next one.
-    void snapshot(const Vu0Regs &r, std::uint16_t (&now)[16]) const { std::memcpy(now, r.vi, sizeof now); }
-    void commit(const std::uint16_t (&was)[16], std::uint32_t lo, std::uint32_t hi) {
-        for (int i = 3; i > 0; --i) hist[i] = hist[i - 1];
-        std::memcpy(hist[0].before, was, sizeof hist[0].before);
-        const unsigned reg = vi_written_reg(lo, hi);
-        hist[0].def = static_cast<std::uint8_t>(reg == 0 ? 0 : branch_delay_exempt(lo) ? (0x80u | reg) : reg);
+    static Step capture(const Vu0Regs &r,std::uint32_t lo,std::uint32_t hi) {
+        const auto reg=vi_written_reg(lo,hi);
+        if(!reg || branch_delay_exempt(lo)) return {};
+        return {r.vi[reg],static_cast<std::uint8_t>(reg)};
+    }
+    void commit(Step step) {
+        for(unsigned i=static_cast<unsigned>(hist.size())-1;i>0;--i)
+            hist[i]=hist[i-1];
+        hist[0]=step;
     }
 };
 
@@ -645,7 +644,7 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         npc = target & u.code_mask;
         branch = true;
     };
-    const auto bvi = [&](unsigned k) -> std::uint16_t { return u.branch_vi ? u.branch_vi[k] : r.vi[k]; };
+    const auto bvi = [&](unsigned k) -> std::uint16_t { return u.delayed_vi_reg==k ? u.delayed_vi : r.vi[k]; };
     if ((w >> 25) == 0x40u) {
         const unsigned funct = w & 63u;
         if (funct < 0x3C) {
@@ -1402,9 +1401,8 @@ void run_fast(int n, std::uint32_t address) {
         }
         read_q(u, pipe, r, current, hi);
         fast_upper(r, d, out);
-        std::uint16_t was[16];
-        view.snapshot(r, was);
-        view.arm(u, r);
+        const auto was=BranchView::capture(r,lo,hi);
+        view.arm(u);
         if (hi & 0x80000000u) {
             r.i = lo;
         } else {
@@ -1414,8 +1412,7 @@ void run_fast(int n, std::uint32_t address) {
             if (branch) npc = target;
             if (branch && record_jumps && n == 1 && ((lo >> 25) == 0x24u || (lo >> 25) == 0x25u)) lookup(target);
         }
-        u.branch_vi = nullptr;
-        view.commit(was, lo, hi);
+        view.commit(was);
         if (out.target > 0) {
             Reg128 &dst = out.target == kAcc ? r.acc : r.vf[out.target];
             for (int i = 0; i < 4; ++i)
@@ -1529,9 +1526,8 @@ void run_reference(int n, std::uint32_t address) {
         read_q(u, pipe, r, current, hi);
         UpperOut out = upper(r, hi);
         bool branch = false;
-        std::uint16_t was[16];
-        view.snapshot(r, was);
-        view.arm(u, r);
+        const auto was=BranchView::capture(r,lo,hi);
+        view.arm(u);
         if (hi & 0x80000000u) {
             r.i = lo;
         } else {
@@ -1540,8 +1536,7 @@ void run_reference(int n, std::uint32_t address) {
             if (branch) npc = target;
             if (branch && n == 0 && (lo >> 25) == 0x25u) note_vu0_call(target);
         }
-        u.branch_vi = nullptr;
-        view.commit(was, lo, hi);
+        view.commit(was);
         commit(r, out);
         if (out.target >= 0 && out.flags) pipe.set_mac(r.mac, r.status);
         if (u.fsset >= 0) {
