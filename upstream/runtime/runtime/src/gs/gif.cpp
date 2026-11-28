@@ -22,6 +22,7 @@
 #endif
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -490,6 +491,21 @@ struct AtlasSink : GsSink {
 };
 
 void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
+    // One low bit per A+D descriptor, including the sixteenth lane
+    // when the tag encoded NREG as zero.
+    const auto address_slots=[](std::uint64_t regs,unsigned nreg) {
+        const auto x=regs ^ 0xeeeeeeeeeeeeeeeeull;
+        const auto match=~(x | (x >> 1) | (x >> 2) | (x >> 3)) & 0x1111111111111111ull;
+        return match & (UINT64_MAX >> (64 - nreg * 4));
+    };
+    const auto scan_address=[](const std::uint8_t *at) {
+        const auto reg=at[8];
+        if (!((reg >= 0x50 && reg <= 0x53) || (reg >= 0x60 && reg <= 0x62))) return;
+        std::uint64_t value;
+        std::memcpy(&value,at,8);
+        if (reg >= 0x60) gs::signal(reg,value);
+        else gs::note_transfer(reg,value);
+    };
     std::uint32_t i = 0;
     while (i < qwc) {
         Reg128 q;
@@ -502,22 +518,33 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
             p.regs = q.d[1];
             p.loop = 0;
             p.reg = 0;
-            p.address_data = false;
-            if (p.flg == 0)
-                for (std::uint32_t r = 0; r < p.nreg; ++r) p.address_data = p.address_data || ((p.regs >> (r * 4)) & 0xFu) == 0xEu;
+            p.address_data = p.flg == 0 && address_slots(p.regs, p.nreg);
             p.active = p.nloop != 0;
             ++i;
             continue;
         }
         if (p.flg == 0 && p.address_data) {
+            const auto slots = address_slots(p.regs, p.nreg);
+            if (std::has_single_bit(slots)) {
+                // For a single address lane every other descriptor has no
+                // synchronous effect. Skip straight to that lane once per
+                // row, then advance the serialized cursor in one step.
+                const auto left = (p.nloop - p.loop) * p.nreg - p.reg;
+                const auto take = std::min(left, qwc - i);
+                const unsigned lane = std::countr_zero(slots) / 4;
+                const auto first = (lane >= p.reg ? lane : lane + p.nreg) - p.reg;
+                for (auto n = first; n < take; n += p.nreg)
+                    scan_address(data + static_cast<std::size_t>(i + n) * 16);
+                const auto done = p.reg + take;
+                p.loop += done / p.nreg;
+                p.reg = done % p.nreg;
+                p.active = take != left;
+                i += take;
+                continue;
+            }
             for (; i < qwc && p.active; ++i) {
-                const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
-                if (((p.regs >> (p.reg * 4)) & 0xFu) == 0xEu && at[8] >= 0x50 && at[8] <= 0x62) {
-                    std::uint64_t value;
-                    std::memcpy(&value, at, 8);
-                    if (at[8] >= 0x60) gs::signal(at[8], value);
-                    else if (at[8] <= 0x53) gs::note_transfer(at[8], value);
-                }
+                if ((slots >> (p.reg * 4)) & 1u)
+                    scan_address(data + static_cast<std::size_t>(i) * 16);
                 if (++p.reg >= p.nreg) {
                     p.reg = 0;
                     if (++p.loop >= p.nloop) p.active = false;
