@@ -86,6 +86,19 @@ inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordi
         a.drawable_width==b.drawable_width && a.drawable_height==b.drawable_height;
 }
 inline void reset_presented() { std::lock_guard lock(display_mutex);successful_presents={}; }
+// A complete native present replaces the visible UI atomically, including
+// empty layers. Sealing a source only transfers a drawable candidate and
+// cannot retire the previous image. Failed attempts leave it untouched.
+inline void commit_presented(const std::array<PresentTicket,2> &tickets,bool success) {
+    if(!success)return;
+    std::lock_guard lock(display_mutex);
+    successful_presents={};
+    present_cursor=0;
+    for(const auto &ticket:tickets)
+        if(ticket.frame && ticket.owner_epoch && ticket.revision==current_display.revision)
+            successful_presents[present_cursor++]=ticket;
+}
+
 // Render-completion owner only. Admission/submission never certifies a picture.
 inline void record_presented(PresentTicket ticket,bool success) {
     std::lock_guard lock(display_mutex);
@@ -266,9 +279,8 @@ public:
     }
     void seal(std::uint64_t frame) {
         if(frame && frame==last_frame_)return; // same retained source
-        // Caller has drained the preceding presentation. A new source cannot
-        // keep interaction proof for a page absent from this picture.
-        reset_presented();
+        // Move only ownership of sealed candidates. Actual screen receipts
+        // advance separately on successful native presentation.
         shown_={};
         for(unsigned i=0;i<2;++i) {
             if(frame && pending_[i] && pending_[i]->packet.frame==frame)shown_[i]=std::move(pending_[i]);

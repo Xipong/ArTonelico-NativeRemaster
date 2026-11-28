@@ -176,7 +176,7 @@ void acknowledge_present(std::uint64_t frame, bool success, WindowReceipts recei
         }
     }
     host_presentation::completed(success,frame);
-    for(const auto &ticket:receipts)at1::window_ui::record_presented(ticket,success);
+    at1::window_ui::commit_presented(receipts,success);
     if (source) native_pointer_presented(source, success, source_viewport_matches);
 }
 void fail_lost_presentation() {
@@ -8539,6 +8539,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 
 void suspend_presentation() {
     post::drain(); // completion must retire its own immutable token first
+    at1::window_ui::reset_presented();
     g_raster_seal = {};
     g_retained_presented.store(false, std::memory_order_relaxed); // restore needs a redraw
     g_present_capture.discard(g_picture.capture_frame, "presentation suspended");
@@ -8560,7 +8561,6 @@ void reset_presentation() {
     retire_scene_texture();
     g_window_pictures.reset();
     g_hud_builder.reset();
-    at1::window_ui::reset_presented();
     if (g_pc_scene) hw::scene_reset();
     g_field = g_last_width = g_last_height = 0;
     g_have_previous = false;

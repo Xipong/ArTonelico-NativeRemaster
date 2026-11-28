@@ -520,14 +520,15 @@ int main(int argc, char **argv) {
         };
         for(unsigned kind=0;kind<3;++kind) {
             const std::uint64_t frame=900+kind;
-            stage_layer(frame,ui::Layer::modal,kind==1?0:83,1);
+            stage_layer(frame,ui::Layer::modal,kind==2?0:83,1);
             check(!ui::presented(frame,9,77),"submission invented a native receipt");
             fake::expected_window_frame=frame;fake::expected_window_receipt=kind==0;
-            fake::acquire=kind==2?WGPUSurfaceGetCurrentTextureStatus_Outdated:WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+            fake::acquire=kind==1?WGPUSurfaceGetCurrentTextureStatus_Outdated:WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
             check(present(src,frame),"window layer source not handled");post::drain();
             check(fake::window_ack_valid,"window layer native acknowledgement must precede pointer ACK");
-            fake::expect_ack(++expected,frame,kind!=2);
+            fake::expect_ack(++expected,frame,kind!=1);
             check(ui::presented(frame,9,77)==(kind==0),"window receipt ignored render/present outcome");
+            check(ui::presented(900,9,77)==(kind<2),"failed acquire retired visible UI or blank present kept it");
         }
         fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
         // Native scene refusal changes only the source image to centered 4:3.
@@ -556,6 +557,8 @@ int main(int argc, char **argv) {
                 std::unique_lock lock(fake::mutex);
                 check(fake::cv.wait_for(lock,std::chrono::seconds(3),[]{return fake::inside_present;}),
                       "wide-source async present did not reach worker");
+                check(!promoted || (ui::presented(1000,9,77) && ui::presented(1000,9,77,ui::Layer::hud) &&
+                          !ui::presented(1001,9,77)), "queued successor retired displayed layers before native completion");
                 // A later mutable picture cannot change the submitted job's
                 // geometry verdict. The worker owns its immutable bool/receipt.
                 g_picture.source_viewport_matches=!promoted;
@@ -726,7 +729,8 @@ int main(int argc, char **argv) {
         scheduled(false);
         post::drain();
         fake::expect_ack(++expected,1081,true);
-        check(ui::presented(1081,10,77,ui::Layer::hud) && fake::encoded_draws.size()==2 &&
+        check(!ui::presented(1080,10,77,ui::Layer::hud) &&
+              ui::presented(1081,10,77,ui::Layer::hud) && fake::encoded_draws.size()==2 &&
               fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(85) && fake::encoded_draws[1].instances==2,
               "canonical successor did not switch to its own HUD");
         fake::expected_window_frame=0;

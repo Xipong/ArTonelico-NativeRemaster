@@ -100,7 +100,14 @@ int main() {
     assert(!ui::presented(12,9,7) && !ui::presented(11,9,8));
     pictures.seal(11);assert(pictures.shown(metrics)[1]==modal); // repeat
     pictures.seal(12);assert(!pictures.shown(metrics)[0] && !pictures.shown(metrics)[1]);
-    assert(!ui::presented(11,9,7)); // next source with no layer retires proof
+    assert(ui::presented(11,9,7) && ui::presented(11,9,7,ui::Layer::hud)); // no present yet
+    ui::commit_presented({},false);
+    assert(ui::presented(11,9,7) && ui::presented(11,9,7,ui::Layer::hud)); // attempted only
+    ui::commit_presented({ui::PresentTicket{12,9,8,ui::Layer::hud},{}},true);
+    assert(!ui::presented(11,9,7) && !ui::presented(11,9,7,ui::Layer::hud) &&
+           ui::presented(12,9,8,ui::Layer::hud) && !ui::presented(12,9,8));
+    ui::commit_presented({},true);
+    assert(!ui::presented(12,9,8,ui::Layer::hud)); // successful picture with no UI
     // Changed DPI at identical drawable size still invalidates the layer/ACK.
     ++metrics.revision;metrics.client_width=1707;metrics.client_height=960;
     ui::publish_display(metrics);assert(!ui::presented(11,9,7));
