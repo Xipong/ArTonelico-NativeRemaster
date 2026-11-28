@@ -33,7 +33,9 @@ class NativeSourceMapping(unittest.TestCase):
         self.assertEqual(len(pairs), len(set(pairs.values())))
         # Independent examples: renamed HD destination and
         # the src/ canonical owner cannot be inferred from basenames alone.
-        self.assertEqual(pairs['native/at1_hd_replacement_stream.hpp'], 'runtime/src/gs/gpu/replacement_stream.hpp')
+        self.assertNotIn('native/at1_hd_replacement_stream.hpp', pairs)
+        self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp'],
+                         'runtime/src/gs/gpu/replacement_stream.hpp')
         self.assertEqual(pairs['native/at1_player_settings.hpp'], 'host/at1_player_settings.hpp')
         self.assertEqual(pairs['src/pcsx2_replacement_key.hpp'], 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp')
         for public in (*MAPPING['DIRECT_NATIVE_SOURCES'],

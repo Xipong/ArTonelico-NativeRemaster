@@ -24,7 +24,7 @@ class TextureOverrides(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='at1-texture-overrides-')
         cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name)
-        (cls.root/'replacement_stream.hpp').write_bytes((ROOT/'native/at1_hd_replacement_stream.hpp').read_bytes())
+        (cls.root/'replacement_stream.hpp').write_bytes((ROOT/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp').read_bytes())
         cls.binary = cls.root/'texture-overrides'
         flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread']
         if os.environ.get('AT1_HD_SANITIZE') == '1':

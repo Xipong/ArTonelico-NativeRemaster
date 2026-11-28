@@ -47,7 +47,7 @@ class HDQuality(unittest.TestCase):
         text = re.sub(r'case (\d+u) \{', r'case \1: {', text)
         text = text.replace('default {', 'default: {').replace('switch m {', 'switch (m) {')
         (cls.out/'native_hd_sampling_cpu.hpp').write_text(text)
-        (cls.out/'replacement_stream.hpp').write_bytes((P/'native/at1_hd_replacement_stream.hpp').read_bytes())
+        (cls.out/'replacement_stream.hpp').write_bytes((P/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp').read_bytes())
         cls.binary = cls.out/'hd-quality'
         flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-return-type', '-ffp-contract=off']
         if os.environ.get('AT1_HD_SANITIZE') == '1':

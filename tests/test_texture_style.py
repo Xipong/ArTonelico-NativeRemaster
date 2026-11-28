@@ -4,7 +4,7 @@ import os
 import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 def test_content_bound_profile(tmp_path):
-    (tmp_path/'replacement_stream.hpp').write_bytes((ROOT/'native/at1_hd_replacement_stream.hpp').read_bytes())
+    (tmp_path/'replacement_stream.hpp').write_bytes((ROOT/'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp').read_bytes())
     flags=['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-pthread']
     if os.environ.get('AT1_HD_SANITIZE')=='1':flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
     exe=tmp_path/'style'
@@ -14,7 +14,7 @@ def test_content_bound_profile(tmp_path):
     print(r.stdout)
 
 def test_real_submit_descriptor_policy_does_not_mutate_guest_setup():
-    source=(ROOT/'native/at1_hd_gpu.inc').read_text()
+    source=(ROOT/'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc').read_text()
     assert 'sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)' in source
     assert 'art_sampling_flags' not in source
     assert 'art_profiles' not in source

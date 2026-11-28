@@ -38,12 +38,12 @@ GS_RESOURCES = (
 HD_SOURCES = {
     'native/at1_hd_textures.hpp': 'runtime/src/gs/gpu/at1_hd_textures.hpp',
     'native/at1_hd_textures.cpp': 'runtime/src/gs/gpu/at1_hd_textures.cpp',
-    'native/at1_hd_gpu.inc': 'runtime/src/gs/gpu/at1_hd_gpu.inc',
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc': 'runtime/src/gs/gpu/at1_hd_gpu.inc',
     'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
     'native/at1_dds.hpp': 'runtime/src/gs/gpu/at1_dds.hpp',
     'native/at1_dds_file.hpp': 'runtime/src/gs/gpu/at1_dds_file.hpp',
     'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
-    'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
 }
 HD_SAMPLING = 'native/at1_hd_sampling.wgsl'
 HD_SHADER = 'runtime/src/gs/gpu/hwdraw.wgsl'
@@ -765,7 +765,7 @@ class ExportTests(unittest.TestCase):
         members = (*HD_SOURCES, HD_SAMPLING,
                    *('upstream/runtime/' + staged for staged in HD_SOURCES.values()),
                    'upstream/runtime/' + HD_SHADER)
-        for member in members:
+        for member in dict.fromkeys(members):
             with self.subTest(member=member):
                 # Includes the former accepted omissions: canonical replacement
                 # stream and staged textures.cpp, with honest ZIP membership.
@@ -809,8 +809,8 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
         fragment = (self.project / HD_SAMPLING).read_bytes()
         cases = (
-            ('native/at1_hd_replacement_stream.hpp', b'// rehashed changed canonical stream\n',
-             'archive canonical native source binding mismatch'),
+            ('upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', b'// rehashed changed canonical stream\n',
+             'archive complete runtime source binding mismatch'),
             ('upstream/runtime/' + HD_SOURCES['native/at1_hd_textures.cpp'], b'// rehashed changed staged textures\n',
              'archive complete runtime source binding mismatch'),
             (HD_SAMPLING, fragment + b'\n// rehashed changed canonical sampler\n',
@@ -842,9 +842,9 @@ class ExportTests(unittest.TestCase):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
         cases = (
-            (self.project, 'native/at1_hd_replacement_stream.hpp', None, 'missing regular input'),
+            (self.project, 'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', None, 'missing regular input'),
             (self.project, 'src/pcsx2_replacement_key.hpp', b'// changed key\n', 'canonical native/runtime source mismatch'),
-            (self.runtime, HD_SOURCES['native/at1_hd_gpu.inc'], None, 'missing regular input'),
+            (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc'], None, 'missing regular input'),
             (self.runtime, HD_SOURCES['native/at1_hd_textures.cpp'], b'// changed staged module\n', 'canonical native/runtime source mismatch'),
             (self.project, HD_SAMPLING, None, 'missing regular input'),
         )
@@ -866,7 +866,7 @@ class ExportTests(unittest.TestCase):
     def test_native_hd_binding_omission_refused_and_committed_source_retained(self):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
-        staged = HD_SOURCES['native/at1_hd_replacement_stream.hpp']
+        staged = HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp']
         cfg_path = self.project / 'config/runtime-text-binding.json'
         original = cfg_path.read_bytes()
         cfg = json.loads(original)
