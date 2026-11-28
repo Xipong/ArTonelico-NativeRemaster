@@ -43,7 +43,6 @@ static void reset_title(std::vector<std::uint8_t>& ram, unsigned O, std::uint8_t
     auto w32=[&](unsigned p,unsigned v){for(unsigned i=0;i<4;++i)ram[p+i]=v>>(8*i);};
     constexpr unsigned callbacks[]={0x2d333c,0x2d3448,0,0x2d3504};
     constexpr NativeMenuStage stages[]={{0x2d379c,0x2d37f4},{0x2d3834,0x2d3868},{0x2d3940,0x2d395c},{0x2d3a00,0x2d3bec}};
-auto fixture=[&](std::uint8_t available,std::uint8_t extra){
     for(unsigned i=0;i<2464;++i)ram[O+i]=0;
     w32(O+2448,0x14377c);w32(O-16,0x2d3e60);w16(O,3);w16(O+2,3);w32(O+8,O);w32(O+28,4);w32(O+1032,1);
     for(unsigned i=0;i<4;++i){w32(O+12+4*i,callbacks[i]);w32(O+32+4*i,stages[i].initialize);w32(O+432+4*i,stages[i].update);}
