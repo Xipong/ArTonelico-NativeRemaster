@@ -150,6 +150,24 @@ def put_sources(folder):
         'L_00161628:\n    c.legacy += 1;\n'
         '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001616D0u); fake_call(); }\n'
         'L_001616D0:\n    c.legacy += 1;\nL_00161708:\n    c.legacy += 1;\nL_0016180C:\n')
+    loads = (
+        '    ld128((c.r[16].w[0]) & ~15u, c.vu0.vf[16]);\n'
+        '    ld128((c.r[16].w[0] + 16u) & ~15u, c.vu0.vf[17]);\n'
+        '    ld128((c.r[16].w[0] + 32u) & ~15u, c.vu0.vf[18]);\n'
+        '    ld128((c.r[16].w[0] + 48u) & ~15u, c.vu0.vf[19]);\n'
+        '    set32(c.r[15], c.r[18].w[0] + 960u);\n'
+        '    ld128((c.r[15].w[0]) & ~15u, c.vu0.vf[20]);\n'
+        '    ld128((c.r[15].w[0] + 16u) & ~15u, c.vu0.vf[21]);\n'
+        '    ld128((c.r[15].w[0] + 32u) & ~15u, c.vu0.vf[22]);\n'
+        '    ld128((c.r[15].w[0] + 48u) & ~15u, c.vu0.vf[23]);\n'
+    )
+    for name, entry, continuation in (
+        ('unit_000C.cpp', '001300B4', '    c.budget -= 9;\n'),
+        ('unit_0037.cpp', '001DDC88', '    c.r[5].sd[0] = static_cast<std::int32_t>(0x00060000u);\n'),
+    ):
+        path = folder / name
+        prefix = path.read_text() if path.exists() else '#include "units.hpp"\n'
+        path.write_text(prefix + f'L_{entry}:\n' + loads + continuation)
     return folder
 
 
@@ -329,7 +347,10 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
     assert changed == {'unit_0090.cpp', 'unit_0028.cpp', wide.BATTLE_BURST_OWNER,
-                       *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, *wide.Q38_STEPS}
+                       *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, *wide.Q38_STEPS, *wide.FLOOR_CAMERA_SITES}
+    cameras = {owner: wide.floor_camera_original((output / owner).read_text(), owner)
+               for owner in wide.FLOOR_CAMERA_SITES}
+    assert cameras['unit_0037.cpp'] == before['unit_0037.cpp'].decode()
     assert wide.battle_burst_original((output / wide.BATTLE_BURST_OWNER).read_text()).encode() == before[wide.BATTLE_BURST_OWNER]
     assert set(result['hooks']) == {
         '003424C0', '001A2520', '0010F784', '0010F7BC', '00127E40', '00128144', '001284F8',
@@ -341,6 +362,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
           for lo, _, _ in wide.SCENE_LIST_SPANS[owner]),
         '0015BCB0', '0015BF84', '00161000', '001613C0', '00161400', '00161470',
         '00161548', '00161628', '001616D0', '00161708',
+        '001300B4', '001DDC88',
         *(f'{pc:08X}' for pc,_ in wide.PORTRAIT_INVOKE_SITES),
         *(f'{pc:08X}' for pc,_ in wide.BATTLE_BURST_SITES),
         *(f'{pc:08X}' for steps in wide.Q38_STEPS.values() for pc,_ in steps),
@@ -366,7 +388,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         if owner == 'unit_0014.cpp':
             assert wide.composition_original(owner, (output / owner).read_text()) == before[owner].decode()
             continue
-        restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        restored = (cameras[owner] if owner in cameras else (output / owner).read_text()).removeprefix(wide.INCLUDE)
         if owner in ('unit_0003.cpp', 'unit_0005.cpp'):
             assert restored.startswith(wide.BATTLE_HUD_INCLUDE)
             restored = restored.removeprefix(wide.BATTLE_HUD_INCLUDE)
@@ -590,6 +612,8 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
             # removing observer calls no longer reconstructs these units.
             assert after == q38[name]
         elif name not in ('unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS):
+            if name in wide.FLOOR_CAMERA_SITES:
+                after = wide.floor_camera_original(after.decode(), name).encode()
             assert before == after
     assert len(guards) == 9
     assert result['input'] == wide.snapshot(source, elf)  # complete source unchanged
