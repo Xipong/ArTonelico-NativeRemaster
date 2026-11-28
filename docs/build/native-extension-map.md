@@ -60,7 +60,9 @@ Source adapters remain canonical under `native/` (and mapped `src/`
 fragments). Runtime destinations are defined by the one
 `tools/native_sources.py::tracked_mirrors` mapping; run
 `python tools/native_sources.py --list` to locate them and
-`--sync` / `--check` after canonical edits. See
+`--sync` / `--check` after canonical edits. The same command synchronizes the
+marked canonical WGSL fragment; malformed or ambiguous markers refuse before
+any copy is written. See
 [SOURCE-BUILD](../../SOURCE-BUILD.md#канонические-исходники-и-зеркала).
 Host consumers and runtime-only implementations (including PCM under
 runtime/src/iop/) remain with their existing source owners.

@@ -17,13 +17,14 @@ python tools/native_sources.py --check
 ```
 
 Синхронизация обязательна до обновления runtime binding и сборки. Не
-создавайте symlinks. Встроенный WGSL-фрагмент
-`native/at1_hd_sampling.wgsl` должен один раз совпадать с его
-вставкой в `upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl`; после
-редактирования фрагмента синхронизируйте сборку shader явно, затем
-запустите проверку. Для генерируемых UI layouts и resource manifest
-сначала выполняйте их штатные команды регенерации. Build/package
-используют тот же runtime и сохраняют прежнюю область binding.
+создавайте symlinks. `--sync` материализует точные runtime-копии и единственную
+помеченную вставку `native/at1_hd_sampling.wgsl` в
+`upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl`. Байты вне маркеров вставки
+сохраняются. Отсутствующие, повторяющиеся или переставленные маркеры
+останавливают синхронизацию до записи файлов; сначала восстановите структуру
+shader, затем повторите `--sync` / `--check`. Не правьте копию фрагмента вручную.
+Для UI layouts и resource manifest сначала выполните их штатную регенерацию.
+Build/package используют общий mapping и сохраняют прежнюю область binding.
 
 ## Windows CI
 
