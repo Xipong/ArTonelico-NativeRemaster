@@ -31,11 +31,10 @@ class NativeSourceMapping(unittest.TestCase):
     def test_current_checkout_has_correct_complete_mirrors_and_special_paths(self):
         pairs = MAPPING['tracked_mirrors']()
         self.assertEqual(len(pairs), len(set(pairs.values())))
-        # Independent examples: renamed HD/video/setter destinations and
+        # Independent examples: renamed HD/setter destinations and
         # the src/ canonical owner cannot be inferred from basenames alone.
         self.assertEqual(pairs['native/at1_hd_replacement_stream.hpp'], 'runtime/src/gs/gpu/replacement_stream.hpp')
         self.assertEqual(pairs['native/at1_battle_pointer_setter.hpp'], 'runtime/include/ps2/battle_pointer_setter.hpp')
-        self.assertEqual(pairs['native/video_options.hpp'], 'runtime/include/ps2/native_video.hpp')
         self.assertEqual(pairs['native/at1_player_settings.hpp'], 'host/at1_player_settings.hpp')
         self.assertEqual(pairs['src/pcsx2_replacement_key.hpp'], 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp')
         self.assertNotIn('native/at1_hd_sampling.wgsl', pairs)

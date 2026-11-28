@@ -23,6 +23,7 @@ class NativeContract(unittest.TestCase):
         if not compiler:
             raise RuntimeError('an existing C++17 compiler is required')
         subprocess.run(compiler + ['-std=c++17', '-Wall', '-Wextra', '-Werror',
+                                   '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                                    str(ROOT / 'native/video_options_test.cpp'), '-o', str(cls.binary)], check=True)
 
     @classmethod
@@ -46,8 +47,6 @@ class NativeContract(unittest.TestCase):
                 self.assertEqual(int(result.stdout), expected)
 
     def test_current_runtime_executes_the_project_contract(self):
-        live = ROOT / 'upstream/runtime/runtime/include/ps2/native_video.hpp'
-        self.assertEqual(live.read_bytes(), (ROOT / 'native/video_options.hpp').read_bytes())
         projection = ROOT / 'upstream/runtime/runtime/include/at1_camera_projection.hpp'
         self.assertEqual(projection.read_bytes(), (ROOT / 'native/at1_camera_projection.hpp').read_bytes())
 

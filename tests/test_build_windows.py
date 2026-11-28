@@ -535,7 +535,8 @@ def stage_complete_native_runtime(runtime):
     for name in (*module.ADX_SOURCES, 'CMakeLists.txt', 'host/game_data_boot.hpp',
                  'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp', 'runtime/src/kernel.cpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp',
-                 'runtime/include/ps2/battle_pointer_setter.hpp', 'runtime/src/gs/gpu/hwdraw.wgsl'):
+                 'runtime/include/ps2/battle_pointer_setter.hpp', 'runtime/include/ps2/native_video.hpp',
+                 'runtime/src/gs/gpu/hwdraw.wgsl'):
         target = runtime / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((original / name).read_bytes())

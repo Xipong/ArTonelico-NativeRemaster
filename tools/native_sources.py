@@ -173,8 +173,6 @@ RETAINED_COMPONENT_MIRRORS = {
     **native_mirrors('at1_inventory_quantity.hpp'),
     # Model resource/transport fixtures versus runtime's production includes.
     **native_mirrors('at1_model_snapshot.hpp', 'at1_model_transport.hpp'),
-    # Renamed runtime header; test_video_options checks exact identity.
-    'native/video_options.hpp': 'runtime/include/ps2/native_video.hpp',
 }
 
 
