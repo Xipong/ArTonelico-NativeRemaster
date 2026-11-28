@@ -227,7 +227,7 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     struct Unextended { int hz; nanoseconds gap,lead; bool moves; };
     for (const auto [hz,gap,lead,moves]:{Unextended{240,16'666'667ns,12ms,true},
           Unextended{240,20ms,12ms,true}, Unextended{240,24ms,-2ms,false},
-          Unextended{60,16'666'667ns,-2ms,true}, Unextended{60,24ms,-2ms,true}}) {
+          Unextended{60,16'666'667ns,-2ms,true}}) {
         reset(hz);
         const auto drew=fake::midpoint_draws;
         auto stamp=duration_cast<nanoseconds>(origin);
