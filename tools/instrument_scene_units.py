@@ -161,6 +161,16 @@ def instrument_qmap_atlas(source, image=None):
                 (image is not None and sha(image.read(lo, hi-lo)) != elf) or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
+    # Keep the original Qmap dispatch and return PC after replacing its actual matrix producer.
+    basis = block(source, 0x15f428, 0x15f4f4)
+    if sha(basis.encode()) != '3f3bf3aac0d4a14b9b2cd5afaf4cb54c2e46ca5cc6e82a3b365bf4a2e6739b67':
+        raise ValueError('Qmap field-record matrix AOT drift')
+    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x0015F4F4u);'
+    if basis.count(call) != 1:
+        raise ValueError('Qmap field-record dispatch drift')
+    source = source.replace(basis, 'L_0015F428:\n'
+                            '    ps2::at1_qmap_atlas::prepare_field_record_basis<false>(c);\n'
+                            + basis[basis.index(call):], 1)
     prep = block(source, 0x15c33c, 0x15c4dc)
     source = source.replace(prep, 'L_0015C33C:\n'
                             '    ps2::at1_qmap_atlas::prepare_source_corners<4>(c);\n', 1)
@@ -200,6 +210,27 @@ def instrument_qmap_atlas(source, image=None):
     if sprite.count(tail)!=1 or source.count(tail)!=1:
         raise ValueError('Qmap sprite emission seam drift')
     source = source.replace(tail, '    ps2::at1_qmap_atlas::written_sprite(c);\n'+tail, 1)
+    # Replace the complete pinned per-item owner. Keep each authentic
+    # resume entry and the exact tail-dispatch policy for the live kind table.
+    roster = block(source, 0x15f730, 0x15f840)
+    entries = (0x15f730, 0x15f758, 0x15f764, 0x15f790, 0x15f79c, 0x15f7a4, 0x15f7b0,
+               0x15f7b8, 0x15f7c4, 0x15f7cc, 0x15f7d8, 0x15f7e0, 0x15f7ec, 0x15f82c)
+    replacement = ''
+    for i, pc in enumerate(entries):
+        label = f'L_{pc:08X}:'
+        if roster.count(label) != 1 or source.count(f'case {132+i}u: goto {label[:-1]};') != 1:
+            raise ValueError('Qmap regular item continuation drift')
+        replacement += (f'{label}\n'
+            f'    if (ps2::at1_qmap_atlas::route_item<unit_0016,unit_0017,unit_0005>(c, 0x{pc:08X}u, depth))\n'
+            '        goto AT1_QMAP_KIND_DISPATCH;\n'
+            '    return;\n')
+    replacement += ('AT1_QMAP_KIND_DISPATCH:\n'
+        '    if (c.pc - 0x0015C000u < 16384u) {\n'
+        '        entry = entries_0017[(c.pc - 0x0015C000u) >> 2];\n'
+        '        if (entry) goto dispatch_entry;\n'
+        '    }\n'
+        '    [[clang::musttail]] return dispatch(c, 0u, depth);\n')
+    source = source.replace(roster, replacement, 1)
     return '#include "at1_qmap_motion.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
         '    c.budget -= 68;\nL_0015CAB8:\n',
         '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)

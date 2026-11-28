@@ -1785,5 +1785,105 @@ inline DrawEdge draw_part(Cpu &c,DrawPart state,std::uint32_t depth) {
         }
     }
 }
+
+// Outer standard Shape submission. These are the source command brackets
+// around draw_part(), not permission to drop or replace any packet write.
+enum class DrawSubmission { begin, opened, finish, flushed, closed, restore_return, restore_frame };
+enum class DrawBoundary { stop, parts };
+
+template<UnitFn sdk>
+inline DrawBoundary draw_submission(Cpu &c,DrawSubmission state,std::uint32_t depth) {
+    constexpr std::uint64_t tag=(0x10000000ull<<32)|32769u;
+    auto &r=c.r;
+    const auto callback=[&](unsigned slot,unsigned target,unsigned next) {
+        if(depth>=kMaxDepth) { c.pc=target;return false; }
+        sdk(c,slot,depth+1);
+        return c.pc==next;
+    };
+    const auto failed=[&] {
+        r[3].d[0]=r[2].d[0];
+        c.budget-=3;
+        const bool error=r[3].d[0]!=0;
+        r[31].d[0]=ld64(r[29].w[0]+80);
+        return error;
+    };
+    if(state==DrawSubmission::begin) {
+        set32(r[29],r[29].w[0]-96);
+        st64(r[29].w[0]+16,r[17].d[0]);
+        st64(r[29].w[0]+80,r[31].d[0]);
+        r[17].d[0]=r[4].d[0];
+        st64(r[29].w[0]+64,r[20].d[0]);
+        st64(r[29].w[0]+48,r[19].d[0]);
+        st64(r[29].w[0]+32,r[18].d[0]);
+        c.budget-=9;
+        set32(r[31],0x337dc4);
+        st64(r[29].w[0],r[16].d[0]);
+        if(!callback(211,0x32e4c0,0x337dc4)) return DrawBoundary::stop;
+        state=DrawSubmission::opened;
+    }
+    if(state==DrawSubmission::opened) {
+        if(failed()) state=DrawSubmission::restore_frame;
+        else {
+            set32(r[20],0xa80000);
+            r[4].d[0]=tag;
+            set32(r[2],r[20].w[0]+14256);
+            st64(r[2].w[0],r[4].d[0]);
+            set32(r[5],26);set32(r[3],14);
+            st64(r[2].w[0]+24,r[5].d[0]);
+            r[4].d[0]=r[2].d[0];
+            st64(r[2].w[0]+8,r[3].d[0]);
+            set32(r[5],2);
+            c.budget-=14;
+            set32(r[31],0x337e08);
+            st64(r[2].w[0]+16,0);
+            if(!callback(298,0x32f710,0x337e08)) return DrawBoundary::stop;
+            return DrawBoundary::parts;
+        }
+    }
+    if(state==DrawSubmission::finish) {
+        c.budget-=2;
+        set32(r[31],0x337ee8);
+        if(!callback(247,0x32eb28,0x337ee8)) return DrawBoundary::stop;
+        state=DrawSubmission::flushed;
+    }
+    if(state==DrawSubmission::flushed) {
+        if(failed()) state=DrawSubmission::restore_frame;
+        else {
+            set32(r[2],r[20].w[0]+14256);
+            set32(r[4],14);set32(r[5],1);
+            r[3].d[0]=tag;
+            set32(r[6],26);
+            st64(r[2].w[0]+40,r[4].d[0]);
+            st64(r[2].w[0]+48,r[5].d[0]);
+            set32(r[4],r[2].w[0]+32);
+            st64(r[2].w[0]+32,r[3].d[0]);
+            set32(r[5],2);
+            c.budget-=14;
+            set32(r[31],0x337f2c);
+            st64(r[2].w[0]+56,r[6].d[0]);
+            if(!callback(298,0x32f710,0x337f2c)) return DrawBoundary::stop;
+            state=DrawSubmission::closed;
+        }
+    }
+    if(state==DrawSubmission::closed) {
+        if(failed()) state=DrawSubmission::restore_frame;
+        else {
+            c.budget-=2;
+            set32(r[31],0x337f40);
+            if(!callback(215,0x32e538,0x337f40)) return DrawBoundary::stop;
+            state=DrawSubmission::restore_return;
+        }
+    }
+    if(state==DrawSubmission::restore_return) {
+        r[31].d[0]=ld64(r[29].w[0]+80);
+        --c.budget;
+    }
+    for(unsigned reg=20;reg>=16;--reg)
+        r[reg].d[0]=ld64(r[29].w[0]+16*(reg-16));
+    c.budget-=7;
+    set32(r[29],r[29].w[0]+96);
+    c.pc=r[31].w[0];
+    return DrawBoundary::stop;
+}
 } // namespace hip_shape
 } // namespace ps2::at1_scene_lists

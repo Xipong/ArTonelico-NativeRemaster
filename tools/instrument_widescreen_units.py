@@ -419,6 +419,33 @@ def q38_transform(files):
             source = source[:begin] + '    ps2::at1_qmap_atlas::prepare_source_corners<2>(c);\n' + source[end:]
             hooks['0015BCB0'] = {'unit': owner, 'kind': 'native Qmap local corner source',
                                   'end': '0015BDC8', 'legacy_body_executable': False}
+        if owner == 'unit_0018.cpp':
+            first, resume = 'L_00161000:\n', 'L_00161040:\n'
+            call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00161080u);'
+            anchor = 'L_00161080:\n'
+            if (not all(source.count(x) == 1 for x in (first, resume, call, anchor)) or
+                    source.count('case 64u: goto L_00161000;') != 1 or
+                    source.count('case 65u: goto L_00161040;') != 1):
+                raise ValueError('Qmap field-list matrix source or entry drift')
+            begin, split, end, after = (source.index(x) for x in (first, resume, call, anchor))
+            if not begin < split < end < after:
+                raise ValueError('Qmap field-list matrix order drift')
+            source = (source[:begin] + first +
+                      '    ps2::at1_qmap_atlas::prepare_field_list_basis(c);\n'
+                      '    goto at1_qmap_field_list_dispatch;\n' + resume +
+                      '    ps2::at1_qmap_atlas::resume_field_list_basis(c);\n'
+                      'at1_qmap_field_list_dispatch:\n' + source[end:])
+            hooks['00161000'] = {'unit': owner, 'kind': 'native Qmap field-list matrix source',
+                                  'end': '00161080', 'legacy_body_executable': False}
+            selected = ('    set32(c.r[15], c.r[16].w[0] + 16u);\n'
+                        '    ld128((c.r[15].w[0]) & ~15u, c.r[6]);\n'
+                        '    st128((c.r[19].w[0]) & ~15u, c.r[6]);\n')
+            call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00161314u);'
+            if source.count(selected) != 1 or source.count(call) != 1 or source.index(selected) >= source.index(call):
+                raise ValueError('Qmap selected record matrix source drift')
+            source = (source[:source.index(selected)] +
+                      '    ps2::at1_qmap_atlas::prepare_field_record_basis<true>(c);\n' +
+                      source[source.index(call):])
         for pc, step in steps:
             label = f'L_{pc:08X}:\n'
             if source.count(label) != 1:
@@ -460,7 +487,7 @@ def q38_transform(files):
                 hooks[f'{lo:08X}']={'unit':owner,'kind':'native scene collection '+method,
                                    'end':f'{hi:08X}','legacy_body_executable':False}
         prefix = INCLUDE
-        if owner == 'unit_0016.cpp':
+        if owner in ('unit_0016.cpp', 'unit_0018.cpp'):
             prefix += '#include "at1_qmap_atlas.hpp"\n'
         transformed[owner] = (prefix + source).encode()
     return transformed, hooks

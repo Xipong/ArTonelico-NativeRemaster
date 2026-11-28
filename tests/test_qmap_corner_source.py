@@ -29,6 +29,27 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
         assert body.endswith(f'    c.budget -= {charge};\n')
         assert not re.search(r'\b(?:goto|return)\b|prepare_source_corners', body)
         (tmp_path / f'retail_{name}_corner_source.inc').write_text(body)
+    for unit, lo, ret, kind in (
+        ('0017', '0015F428', '0015F4F4', 'record'),
+        ('0018', '00161000', '00161080', 'list'),
+        ('0018', '00161040', '00161080', 'resume'),
+        ('0018', None, '00161314', 'selected'),
+    ):
+        raw = (Path(units) / f'unit_{unit}.cpp').read_text()
+        start = f'L_{lo}:\n' if lo else (
+            '    set32(c.r[15], c.r[16].w[0] + 16u);\n'
+            '    ld128((c.r[15].w[0]) & ~15u, c.r[6]);\n'
+            '    st128((c.r[19].w[0]) & ~15u, c.r[6]);\n')
+        callback = f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{ret}u);'
+        assert raw.count(start) == raw.count(callback) == 1
+        body = raw.split(start, 1)[1].split(callback, 1)[0]
+        if not lo:
+            body = start + body
+        charge = {'record': 51, 'selected': 52}.get(kind, 16)
+        assert body.endswith(f'    c.budget -= {charge};\n')
+        body = body.replace('L_00161040:\n', '')
+        assert not re.search(r'\b(?:goto|return)\b|field_.*_basis', body)
+        (tmp_path / f'retail_qmap_{kind}_basis.inc').write_text(body)
     compiler = shlex.split(os.environ.get('CXX') or 'clang++')
     include = ROOT / 'upstream/runtime/runtime/include'
     exe = tmp_path / 'qmap-corner-source'
@@ -39,3 +60,4 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     result = subprocess.run([exe], text=True, capture_output=True, timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
     assert '8192 exact' in result.stdout
+    assert '16384 exact' in result.stdout

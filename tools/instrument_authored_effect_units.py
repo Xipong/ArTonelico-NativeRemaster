@@ -321,13 +321,40 @@ def replace_hip_draw_scheduler(text):
     return text
 
 
+def replace_hip_draw_submission(text):
+    namespace = 'ps2::at1_scene_lists::hip_shape'
+    segments = (
+        (0x337da0,0x337e08,'7ec4103830c5be367df08c2ad33ec0a2ca0fa1ce09c9d6e9eca86adc6c71feac',
+         ((0x337da0,'begin'),(0x337dc4,'opened'))),
+        (0x337ee0,0x337f60,'abd0abb7e11ab5ec9abe6e406a36c39067bf2ad66e91bd5a15424ccf8761e594',
+         ((0x337ee0,'finish'),(0x337ee8,'flushed'),(0x337f2c,'closed'),
+          (0x337f40,'restore_return'),(0x337f44,'restore_frame'))),
+    )
+    for lo,hi,pin,entries in segments:
+        original = body(text,lo,hi)
+        if digest(original.encode('ascii')) != pin:
+            raise ValueError(f'HiP draw submission AOT body drift: {lo:08x}')
+        prefix,suffix = text.split(original)
+        labels = {row[:-1] for row in original.splitlines() if row.startswith('L_') and row.endswith(':')}
+        entry_labels = {f'L_{pc:08X}' for pc,_ in entries}
+        if any(label in prefix or label in suffix for label in labels-entry_labels):
+            raise ValueError(f'new external HiP draw submission continuation: {lo:08x}')
+        target = ''.join(
+            f'\nL_{pc:08X}:\n    {{\n'
+            f'        using namespace {namespace};\n'
+            f'        if(draw_submission<unit_008B>(c,DrawSubmission::{state},depth)==DrawBoundary::parts) goto L_00337E08;\n'
+            '        return;\n    }' for pc,state in entries)
+        text=prefix+target+suffix
+    return text
+
+
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_SHAPE_UNIT:
         return replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')
     if name == HIP_PREPARE_UNIT:
         prepared = replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
             'prepare<unit_008B,unit_008D>','Prepare',', depth')
-        return replace_hip_draw_scheduler(prepared)
+        return replace_hip_draw_submission(replace_hip_draw_scheduler(prepared))
     if name in SOURCE_HELPERS:
         for lo,hi,pin in SOURCE_HELPERS[name]:
             if digest(body(text,lo,hi).encode('ascii'))!=pin:

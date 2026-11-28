@@ -206,6 +206,79 @@ inline void prepare_source_corners(Cpu &c) {
     c.budget-=sprite ? 70 : 104;
 }
 
+// Qmap field traversals build the projection basis at context+208 from
+// the distinct input matrices at +144 and +336. These are the actual four
+// homogeneous columns, not the other camera matrix used by mouse picking.
+inline void compose_basis_column(Cpu &c) {
+    auto &v=c.vu0;
+    vu::mulabc4<0>(v,15,4,v.vf[8].w[0]);
+    vu::maddabc4<0>(v,15,5,v.vf[8].w[1]);
+    vu::maddabc4<0>(v,15,6,v.vf[8].w[2]);
+    vu::maddbc4<1>(v,15,9,7,v.vf[8].w[3]);
+}
+
+inline void publish_field_basis(Cpu &c,unsigned caller) {
+    set32(c.r[15],1);
+    st32(c.r[18].w[0]+1156u,c.r[15].w[0]);
+    c.r[4].d[0]=c.r[caller].d[0];
+}
+
+template<bool FirstLoaded>
+inline void compose_field_basis(Cpu &c,unsigned right,unsigned output,unsigned consumer) {
+    auto &v=c.vu0;
+    // No callback or safe point between the four stores and their reads.
+    // Unaligned, watched or nonidentical memory keeps the exact guest reads.
+    const bool retain=consumer==output && !(output&15u) && output<=kRamSize-64 && !g_watch_on;
+    for(unsigned i=0;i<4;++i) {
+        if (!FirstLoaded || i) ld128((right+16*i)&~15u,v.vf[8]);
+        compose_basis_column(c);
+        if constexpr(FirstLoaded) {
+            if(i==2) c.budget-=16; // original 0x161040 independently dispatchable boundary
+        }
+        if(retain) v.vf[20+i]=v.vf[9];
+        st128((output+16*i)&~15u,v.vf[9]);
+    }
+    if(!retain)
+        for(unsigned i=0;i<4;++i) ld128((consumer+16*i)&~15u,v.vf[20+i]);
+}
+
+template<bool Selected>
+inline void prepare_field_record_basis(Cpu &c) { // 0x15F428 and selected 0x161314 caller
+    auto &r=c.r;
+    auto &v=c.vu0;
+    if constexpr(Selected) set32(r[15],r[16].w[0]+16u);
+    const auto position=r[Selected ? 19 : 17].w[0];
+    ld128(r[15].w[0]&~15u,r[6]);
+    st128(position&~15u,r[6]);
+    for(unsigned i=0;i<4;++i) ld128((r[22].w[0]+16*i)&~15u,v.vf[4+i]);
+    ld128(position&~15u,v.vf[8]);
+    compose_basis_column(c);
+    st128(r[23].w[0]&~15u,v.vf[9]);
+    set32(r[15],r[18].w[0]+336u);
+    for(unsigned i=0;i<4;++i) ld128((r[20].w[0]+16*i)&~15u,v.vf[4+i]);
+    compose_field_basis<false>(c,r[15].w[0],r[21].w[0],r[18].w[0]+208u);
+    publish_field_basis(c,Selected ? 17 : 19);
+    c.budget-=Selected ? 52 : 51;
+}
+
+inline void prepare_field_list_basis(Cpu &c) { // 0x161000, first right column in vf8
+    compose_field_basis<true>(c,c.r[20].w[0],c.r[23].w[0],c.r[19].w[0]);
+    publish_field_basis(c,22);
+    c.budget-=16;
+}
+
+inline void resume_field_list_basis(Cpu &c) { // independent 0x161040 entry, third result in vf9
+    auto &v=c.vu0;
+    const auto output=c.r[23].w[0], consumer=c.r[19].w[0];
+    st128((output+32u)&~15u,v.vf[9]);
+    ld128((c.r[20].w[0]+48u)&~15u,v.vf[8]);
+    compose_basis_column(c);
+    st128((output+48u)&~15u,v.vf[9]);
+    for(unsigned i=0;i<4;++i) ld128((consumer+16*i)&~15u,v.vf[20+i]);
+    publish_field_basis(c,22);
+    c.budget-=16;
+}
+
 // Native owner of the authenticated Qmap homogeneous projection, shared
 // by the two-corner sprite and four-corner quad. The same stack spans hold local corners and projected
 // result, and the existing source writer owns clip, material and packet
@@ -310,6 +383,120 @@ inline bool accumulate_clip_flags(Cpu &c) {
             c.pc=Resume|kUnwind;
             return false;
         }
+    }
+}
+
+// Regular Qmap per-item owner (15F730). The dynamic kind jump retains its
+// live guest table and is delivered by the original unit's dispatch veneer,
+// without adding a host stack frame. All called source owners preserve their
+// continuation labels; a yield never reruns material/setup or a writer.
+template<UnitFn Unit16, UnitFn Unit17, UnitFn Unit05>
+inline bool route_item(Cpu &c,unsigned pc,unsigned depth) {
+    const auto invoke=[&]<UnitFn Unit,unsigned Entry,unsigned Target,unsigned Resume>() {
+        set32(c.r[31],Resume);
+        if (depth<kMaxDepth) Unit(c,Entry,depth+1);
+        else c.pc=Target;
+        return c.pc==Resume;
+    };
+    constexpr std::uint32_t kinds=0x992ea8;
+    auto sp=c.r[29].w[0];
+    switch(pc) {
+    case 0x15f730:
+        sp-=32;set32(c.r[29],sp);
+        st64(sp,c.r[16].d[0]);st64(sp+8,c.r[17].d[0]);st64(sp+16,c.r[31].d[0]);
+        c.r[17].d[0]=c.r[4].d[0];
+        set32(c.r[15],ld32(c.r[5].w[0]));
+        c.budget-=8;
+        c.r[16].d[0]=c.r[5].d[0];
+        if (!c.r[15].d[0]) goto FinishItem;
+        c.budget-=2;
+        c.r[5].sd[0]=std::int16_t(ld16(c.r[15].w[0]+12));
+        if (!invoke.template operator()<Unit16,67,0x159e0c,0x15f758>()) return false;
+        [[fallthrough]];
+    case 0x15f758:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        c.r[5].d[0]=c.r[16].d[0];
+        if (!invoke.template operator()<Unit17,146,0x15f840,0x15f764>()) return false;
+        [[fallthrough]];
+    case 0x15f764:
+        c.r[14].sd[0]=std::int8_t(ld8(c.r[16].w[0]+32));
+        c.r[15].d[0]=c.r[14].d[0]<5;
+        c.budget-=4;
+        if (!c.r[15].d[0]) {
+            set32(c.r[14],ld32(c.r[16].w[0]));
+            goto ItemSuffix;
+        }
+        set32(c.r[15],c.r[14].w[0]<<2);
+        set32(c.r[14],kinds);
+        set32(c.r[15],c.r[15].w[0]+c.r[14].w[0]);
+        set32(c.r[15],ld32(c.r[15].w[0]));
+        c.budget-=7;
+        c.pc=c.r[15].w[0];
+        return true;
+    case 0x15f790:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit16,183,0x15bcb0,0x15f79c>()) return false;
+        [[fallthrough]];
+    case 0x15f79c:
+        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+    case 0x15f7a4:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit17,15,0x15c33c,0x15f7b0>()) return false;
+        [[fallthrough]];
+    case 0x15f7b0:
+        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+    case 0x15f7b8:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit17,29,0x15cad0,0x15f7c4>()) return false;
+        [[fallthrough]];
+    case 0x15f7c4:
+        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+    case 0x15f7cc:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit17,56,0x15d848,0x15f7d8>()) return false;
+        [[fallthrough]];
+    case 0x15f7d8:
+        c.budget-=2;set32(c.r[14],ld32(c.r[16].w[0]));goto ItemSuffix;
+    case 0x15f7e0:
+        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
+        set32(c.r[5],ld32(c.r[16].w[0]+36));
+        if (!invoke.template operator()<Unit17,42,0x15d184,0x15f7ec>()) return false;
+        [[fallthrough]];
+    case 0x15f7ec:
+        set32(c.r[14],ld32(c.r[16].w[0]));--c.budget;
+ItemSuffix:
+        c.r[15].sd[0]=std::int16_t(ld16(c.r[14].w[0]+8));
+        set32(c.r[13],ld32(c.r[14].w[0]));
+        set32(c.r[14],20);
+        mmi::mult(c,0,c.r[15].w[0],c.r[14].w[0]);
+        c.r[15].d[0]=c.lo.d[0];
+        set32(c.r[15],c.r[15].w[0]+c.r[13].w[0]);
+        c.r[14].sd[0]=std::int16_t(ld16(c.r[15].w[0]+14));
+        c.r[15].d[0]=c.r[14].sd[0]<256;
+        c.budget-=9;
+        c.r[16].d[0]=ld64(c.r[29].w[0]);
+        if (c.r[15].d[0]) goto RestoreItem;
+        set32(c.r[5],c.r[14].w[0]+255);
+        c.r[15].d[0]=c.r[14].sd[0]<0;
+        if (!c.r[15].d[0]) c.r[5].d[0]=c.r[14].d[0];
+        set32(c.r[5],unsigned(std::int32_t(c.r[5].w[0])>>8));
+        c.budget-=6;
+        set32(c.r[4],ld32(c.r[17].w[0]));
+        if (!invoke.template operator()<Unit05,144,0x1164e4,0x15f82c>()) return false;
+        [[fallthrough]];
+    case 0x15f82c:
+FinishItem:
+        c.r[16].d[0]=ld64(c.r[29].w[0]);--c.budget;
+RestoreItem:
+        sp=c.r[29].w[0];
+        c.r[17].d[0]=ld64(sp+8);c.r[31].d[0]=ld64(sp+16);
+        c.budget-=4;set32(c.r[29],sp+32);c.pc=c.r[31].w[0];return false;
+    default:
+        bad_entry(c,pc);return false;
     }
 }
 
