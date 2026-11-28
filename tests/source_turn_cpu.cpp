@@ -52,6 +52,7 @@ void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
 bool midpoint_ready{};
 bool pending_midpoint_turn(){return midpoint_ready;}
+namespace motion { struct { std::uint64_t after{}; bool presented{}; } midpoint; }
 hp::Clock::time_point scheduled_source_deadline(){return {};}
 PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const ScheduledMotionSlot *slot){
     assert(!allow_repeat && !redraw && !slot);
@@ -91,6 +92,7 @@ struct Fixture {
         gpu::g_scheduled_presentation=gpu::g_scheduled_window_visible=gpu::g_surface=gpu::allow_submit=true;
         gpu::g_device_lost=gpu::g_present_inflight=false;
         gpu::g_picture={};gpu::g_pending_present_frame=0;
+        gpu::motion::midpoint={};
         shown.clear();retired.clear();q::ring={};gs::g_presented=0;
         assert(hp::boundary.begin(now)); // f9 uses the slot before f10 is sealed
         now+=3ms;
@@ -134,6 +136,15 @@ int main(){
         if(cap==60) now=hp::boundary.deadline()-100us; // equal rate, even a near slot does not stall GS
         if(cap==240) now-=1ms; // more than 2 ms to a legal slot
         assert(f.render()==Rendered::presented && retired==Frames{10});
+    }
+    {
+        Fixture f;
+        now=hp::boundary.deadline();
+        gpu::motion::midpoint={10,true};
+        assert(hp::source_edge.release(11));
+        assert(f.render()==Rendered::busy && q::ring.pending.front().arg0==11);
+        service_gpu_presentation(false);
+        assert(shown==Frames{10} && f.render()==Rendered::presented && retired.empty());
     }
     {
         Fixture f;

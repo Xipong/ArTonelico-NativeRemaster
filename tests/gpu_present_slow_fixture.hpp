@@ -403,35 +403,54 @@ void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
 
     // A genuinely cheaper left tape can recover before that cooldown ends.
     // Use real time only as a test bound; the production deadlines stay fake.
-    const auto fresh=origin+154ms;
-    submit(fresh,70);
-    const auto next=scheduled_motion_pair();
-    check(next.midpoint!=TestClock::time_point{},"finish lane did not reopen after an expired job");
-    check(service_midpoint_before_native(nullptr),"fresh optional finish did not launch");
-    wait_count(gate.entered,3,"fresh optional finish did not reach the controlled API");
-    permit_finish();
-    wait_count(gate.finished,3,"fresh optional finish did not complete");
-    const ScheduledMotionSlot slot{next.before,next.after,next.midpoint,next.midpoint_expires,240,1};
-    const auto bound=real_now()+seconds(2);
-    const auto previous=fake::submissions;
-    do {
-        present_scheduled_picture(false,false,&slot);
-        std::this_thread::yield();
-    } while (fake::submissions==previous && real_now()<bound);
-    check(fake::submissions==previous+1 && gate.queued==1 && fake::events().size()==6,
-          "a fresh command was not queued by the render owner or consumed a source ACK");
-    const auto prior_presents=fake::presents;
-    pump(next.midpoint);
-    check(fake::presents==prior_presents+1 && fake::events().size()==6,"fresh optional command did not present once without a source ACK");
-    pump(hp::boundary.deadline());ack(7);
+    const auto show_midpoint=[&](unsigned attempt,unsigned shown) {
+        const auto next=scheduled_motion_pair();
+        const auto count=fake::events().size();
+        check(next.midpoint!=TestClock::time_point{} && service_midpoint_before_native(nullptr),"fresh optional finish did not launch");
+        wait_count(gate.entered,attempt,"fresh optional finish did not reach the controlled API");
+        permit_finish();
+        wait_count(gate.finished,attempt,"fresh optional finish did not complete");
+        const ScheduledMotionSlot slot{next.before,next.after,next.midpoint,next.midpoint_expires,240,1};
+        const auto bound=real_now()+seconds(2);
+        const auto previous=fake::submissions;
+        do {
+            present_scheduled_picture(false,false,&slot);
+            std::this_thread::yield();
+        } while (fake::submissions==previous && real_now()<bound);
+        check(fake::submissions==previous+1 && gate.queued==shown && fake::events().size()==count,
+              "a fresh command was not queued by the render owner or consumed a source ACK");
+        const auto prior_presents=fake::presents;
+        pump(next.midpoint);
+        check(fake::presents==prior_presents+1 && fake::events().size()==count,"fresh optional command did not present once without a source ACK");
+    };
+    submit(origin+154ms,70);
+    show_midpoint(3,1);
+    const auto original_turn=hp::boundary.deadline();
+    set_time(original_turn);
+    // The next GS marker is at the head exactly when B first becomes due,
+    // but its EE edge already opened. Keep that marker for the normal host
+    // pump so C's seal can observe B's actual native ACK.
+    hp::SourceTurn source_turn;
+    check(edge.eligible(token+1) && pending_source_precedes(token+1) && source_turn.yield(token+1,60,original_turn),
+          "eligible next source overtook the visible midpoint's due original");
+    pump(original_turn);ack(7);
+    check(!pending_source_precedes(token+1),"the next source remained blocked after the original ACK");
 
     submit(origin+178ms,80);
+    show_midpoint(4,2);
+    pump(hp::boundary.deadline());ack(8);
+    submit(origin+202ms,90);
     check(service_midpoint_before_native(nullptr),"reset control did not launch a distinct optional finish");
-    wait_count(gate.entered,4,"reset control did not reach the controlled API");
+    wait_count(gate.entered,5,"reset control did not reach the controlled API");
     set_scheduled_presentation(false);
-    fake::expect_ack(8,ps2::native_pointer_source(7,token),false);
+    fake::expect_ack(9,ps2::native_pointer_source(7,token),false);
     permit_finish();
-    wait_count(gate.released,4,"a reset left optional work unretired");
-    check(gate.queued==1,"a canceled renderer generation submitted optional work");
+    wait_count(gate.released,5,"a reset left optional work unretired");
+    check(gate.queued==2,"a canceled renderer generation submitted optional work");
+    const auto &receipt=motion::totals;
+    auto accounted=receipt.extended;
+    for (const auto denied:receipt.denied) accounted+=denied;
+    check(accounted==receipt.missed_natural && receipt.denied[motion::ReceiptTotals::finish_reserve]>=3,
+          "adaptive denials did not account for busy and backing-off originals");
     std::puts("DX12 optional finish: late disposal, canonical progress, exact in-window queue and ACK PASS");
 }

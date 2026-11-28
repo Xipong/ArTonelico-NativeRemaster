@@ -3512,6 +3512,10 @@ std::uint64_t admitted{}, refused{}, shown{}, expired_acquire{};
 std::uint64_t offered{}, no_candidate{}, seal_refused{};
 struct ReceiptTotals {
     std::uint64_t certified{}, paired{}, missed_natural{}, published_late{}, extended{};
+    enum Denial { finish_reserve, nonshown_older, nonshown, timeline, pending_frame,
+                  gap, unfunded, window_shape, plan, cap_reserve, arm, reasons };
+    std::array<std::uint64_t,reasons> denied{};
+    std::uint64_t bank_refused{}; // earlier than the adaptive eligibility classification
     enum Turn { offered_turn, cap_blocked, queue_blocked, source_fence, draw_fence, count };
     std::array<std::uint64_t,count> turns{};
     std::uint64_t record_attempted{}, draw_submitted{}, blit_submitted{};
@@ -3621,6 +3625,7 @@ void publish() try {
     const bool reserve=paired && (!async_finish ||
         (optional_finish.can_prepare(g_live_submissions.epoch,record_cost,PresentationClock::now()) && optional_finish.start()));
     if (reserve && !output->spare_banks(completed(),[](WGPUTextureView view) { return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view); })) {
+        ++totals.bank_refused;
         refuse();
         return;
     }
@@ -3632,21 +3637,35 @@ void publish() try {
     const auto &a=output->left();
     const bool shown=paired && g_last_native_source==a.token && right.picture.frame==a.token;
     const bool same_timeline=paired && native_pointer_source_timeline(right.picture.pointer_source)==timeline;
-    const bool funded=headroom.observe(hz,same_timeline ? g_live_submissions.seal_produced-time(a.produced_ns) : hp::Clock::duration{});
+    const auto gap=same_timeline ? g_live_submissions.seal_produced-time(a.produced_ns) : hp::Clock::duration{};
+    const bool funded=headroom.observe(hz,gap);
     const bool missed=paired && !hp::nominal_motion_room(hz,right.picture.motion_deadline,deadline,published,
         shown ? g_last_native_shown : right.picture.motion_deadline);
     totals.missed_natural+=missed;
-    if (reserve && funded && missed && shown && same_timeline && native_pointer_source_frame(g_pending_present_source.load())==sealed->picture &&
-        motion_window_pair(right.picture,g_picture,at1::window_ui::display())) {
-        const auto plan=hp::pair_midpoint(hz,time(a.produced_ns),g_live_submissions.seal_produced,
-            g_last_native_shown,published,deadline,hp::boundary.deadline());
-        if (plan && hp::boundary.spare_before(plan.due,plan.successor) &&
-            output->arm_midpoint(ns(published),ns(plan.due),ns(plan.expires))) {
-            midpoint={plan,sealed->picture,false,midpoint_traces<8,published,g_live_submissions.seal_produced};
-            midpoint_traces+=midpoint.diagnostic;
-            headroom.spend();
-            turn_trace("armed");
-            ++totals.extended;
+    if (missed) {
+        // Count one denial per otherwise missed natural window; no logging on the frame path.
+        using T=ReceiptTotals;
+        auto &denied=totals.denied;
+        const bool invalid_gap=hz<=0 || gap<=hp::motion_grid(hz) || gap>hp::slow_motion_limit;
+        if (!reserve) ++denied[T::finish_reserve];
+        else if (!shown) ++denied[g_older_picture.available && g_older_picture.frame==a.token ? T::nonshown_older : T::nonshown];
+        else if (!same_timeline) ++denied[T::timeline];
+        else if (!funded) ++denied[invalid_gap ? T::gap : T::unfunded];
+        else if (native_pointer_source_frame(g_pending_present_source.load())!=sealed->picture) ++denied[T::pending_frame];
+        else if (!motion_window_pair(right.picture,g_picture,at1::window_ui::display())) ++denied[T::window_shape];
+        else {
+            const auto plan=hp::pair_midpoint(hz,time(a.produced_ns),g_live_submissions.seal_produced,
+                g_last_native_shown,published,deadline,hp::boundary.deadline());
+            if (!plan) ++denied[invalid_gap ? T::gap : T::plan];
+            else if (!hp::boundary.spare_before(plan.due,plan.successor)) ++denied[T::cap_reserve];
+            else if (!output->arm_midpoint(ns(published),ns(plan.due),ns(plan.expires))) ++denied[T::arm];
+            else {
+                midpoint={plan,sealed->picture,false,midpoint_traces<8,published,g_live_submissions.seal_produced};
+                midpoint_traces+=midpoint.diagnostic;
+                headroom.spend();
+                turn_trace("armed");
+                ++totals.extended;
+            }
         }
     }
     left=std::move(right);
@@ -8529,9 +8548,13 @@ void set_scheduled_surface_visible(bool visible) {
 
 bool pending_source_precedes(std::uint64_t next_source) {
     if (!g_scheduled_presentation || !g_scheduled_window_visible || next_source <= 1 ||
-        host_presentation::source_edge.eligible(next_source) ||
         g_present_inflight.load(std::memory_order_acquire)) return false;
     const auto pending = native_pointer_source_frame(g_pending_present_source.load(std::memory_order_acquire));
+    // An actual interior used this source's preceding slot. If the next EE
+    // edge is already open, still service the due original before replacing
+    // it: the next pair must observe this source's real native ACK.
+    const bool midpoint_successor=motion::midpoint.presented && motion::midpoint.after==pending;
+    if (!midpoint_successor && host_presentation::source_edge.eligible(next_source)) return false;
     return pending == next_source - 1 && g_picture.frame == pending && scheduled_picture_available();
 }
 
@@ -8953,6 +8976,11 @@ void finish_motion_output() {
             (unsigned long long)n.published_late,(unsigned long long)n.extended,turn(T::offered_turn),
             (unsigned long long)n.record_attempted,(unsigned long long)n.draw_submitted,(unsigned long long)n.blit_submitted,
             turn(T::cap_blocked),turn(T::queue_blocked),turn(T::source_fence),turn(T::draw_fence));
+        const auto denied=[&](T::Denial why) { return static_cast<unsigned long long>(n.denied[why]); };
+        std::fprintf(stderr,"[motion-output] adaptive_denied finish_reserve=%llu nonshown_older=%llu nonshown=%llu timeline=%llu pending_frame=%llu gap=%llu unfunded=%llu window_shape=%llu plan=%llu cap_reserve=%llu arm=%llu bank_refused=%llu\n",
+            denied(T::finish_reserve),denied(T::nonshown_older),denied(T::nonshown),denied(T::timeline),denied(T::pending_frame),
+            denied(T::gap),denied(T::unfunded),denied(T::window_shape),denied(T::plan),denied(T::cap_reserve),denied(T::arm),
+            static_cast<unsigned long long>(n.bank_refused));
     }
 }
 
