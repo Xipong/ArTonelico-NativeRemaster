@@ -261,6 +261,35 @@ int run(const char *folder) {
         const auto before_fallback=g_commands.size();
         need(!replace_native_geometry_kick(s,outside) && g_batch.prims.size()==before_kick+kPrimWords &&
             g_commands.size()==before_fallback,"off-scissor typed kick claimed work or changed geometry");
+        if (!index) {
+            // A real IMAGE fragment is waiting for the next admitted draw.
+            // A well-formed but fully clipped replacement may not publish it.
+            State image{};
+            image.bitbltbuf=(0x3500ull<<32)|(1ull<<48);
+            image.trxreg=4ull|(1ull<<32);
+            image_begin(image);
+            constexpr std::array<std::uint8_t,16> texels{
+                0,0,0,128, 1,2,3,128, 4,5,6,128, 7,8,9,128};
+            image_data(texels.data(),1); // a subpixel fragment cannot upload
+            image_data(texels.data()+1,texels.size()-1);
+            need(g_image.active && g_image.pending.size()==texels.size(),"missing pending image fixture");
+            const auto generation=g_setup_generation, serials=g_setup_serials;
+            const auto commands=g_commands.size(), prims=g_batch.prims.size();
+            at1_geometry::Draw floor{};
+            floor.header={3,0,scale,at1_geometry::world|at1_geometry::source_plane,
+                          3,unsigned(at1_geometry::Family::floor),{}};
+            floor.vertices[0]=outside.vertices[0];
+            floor.vertices[1]=outside.vertices[1];
+            floor.vertices[2]=outside.vertices[1]; floor.vertices[2].y+=6;
+            need(!replace_native_geometry_kick(s,floor),"clipped image-adjacent floor kick accepted");
+            need(g_image.active && g_image.pending.size()==texels.size() && !g_image.done &&
+                 g_setup_generation==generation && g_setup_serials==serials &&
+                 g_commands.size()==commands && g_batch.prims.size()==prims,
+                 "refused typed kick published a pending image or mutated the ordered setup");
+            flush_image();
+            need(!g_image.active && g_image.done==4 && g_image.pending.empty(),
+                 "pending image no longer completes in its explicit owner");
+        }
         Vertex stock[2]{};
         for(unsigned i=0;i<2;++i) {
             const auto &v=outside.vertices[i];

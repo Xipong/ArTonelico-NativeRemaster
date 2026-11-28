@@ -4591,6 +4591,10 @@ void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint3
     out[4] = mask;
 }
 
+static std::uint32_t scissor_pair(std::uint64_t pair) {
+    return static_cast<std::uint32_t>(pair)&0x07ff07ffu;
+}
+
 std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) {
     const Context &c = st.ctx[(attr >> 9) & 1u];
     std::uint32_t flags = 0;
@@ -4630,8 +4634,8 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) 
     if (st.dthe & 1u)
         for (unsigned cell=0;cell<16;++cell)
             w[8+cell/8] |= std::uint32_t((st.dimx>>(cell*4))&7u) << (8+(cell%8)*3);
-    w[10] = (static_cast<std::uint32_t>(c.scissor) & 0x7FFu) | ((static_cast<std::uint32_t>(c.scissor >> 16) & 0x7FFu) << 16);
-    w[11] = (static_cast<std::uint32_t>(c.scissor >> 32) & 0x7FFu) | ((static_cast<std::uint32_t>(c.scissor >> 48) & 0x7FFu) << 16);
+    w[10] = scissor_pair(c.scissor);
+    w[11] = scissor_pair(c.scissor>>32);
     w[12] = static_cast<std::uint32_t>(c.tex0) & 0x3FFFu;
     w[13] = static_cast<std::uint32_t>(c.tex0 >> 14) & 0x3Fu;
     w[14] = static_cast<std::uint32_t>(c.tex0 >> 20) & 0x3Fu;
@@ -6115,9 +6119,26 @@ struct KickMotion {
     std::uint32_t shape{};
     std::uint64_t part{}, lifetime{};
 };
+struct PreparedNativeRaster {
+    std::uint32_t words[kPrimWords]{};
+    int box[4]{};
+};
+
+// A source kick must not change the ordered setup or flush an earlier image
+// when its canonical raster is refused. This also gives fan admission a
+// pure prerequisite: prepare every triangle before transferring ownership.
+static bool prepare_native_kick(const at1_geometry::Shape &shape,const Context &ctx,
+                                std::uint64_t attr,PreparedNativeRaster &raster) {
+    if(!at1_geometry::raster::make_record(shape,raster.words,raster.box,float(g_scale),
+                                         scissor_pair(ctx.scissor),scissor_pair(ctx.scissor>>32),
+                                         (attr&0x100u)!=0,(attr&8u)!=0)) return false;
+    return std::max(0,raster.box[0])<=std::min(2047,raster.box[2]) &&
+           std::max(0,raster.box[1])<=std::min(2047,raster.box[3]);
+}
 static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
                       const at1_geometry::Shape *native = nullptr, const KickMotion *motion = nullptr,
-                      bool replacing_kick = false) {
+                      bool replacing_kick = false,
+                      PreparedNativeRaster *prepared = nullptr) {
     const auto *q38_neighbour=native?nullptr:q38_source::neighbour(st,v,count);
     auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
     const auto *const hse_key=!native && hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
@@ -6172,9 +6193,14 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
     const float samples = static_cast<float>(g_scale);
 
-    std::uint32_t rec[kPrimWords] = {};
+    std::uint32_t raw[kPrimWords];
+    auto &rec=prepared ? prepared->words : raw;
+    if(!prepared) std::fill_n(raw,kPrimWords,0u);
     int minx, miny, maxx, maxy;
-    if(native) {
+    if(prepared) {
+        const auto &box=prepared->box;
+        minx=box[0];miny=box[1];maxx=box[2];maxy=box[3];
+    } else if(native) {
         int box[4];
         if(!at1_geometry::raster::make_record(*native,rec,box,samples,setup[10],setup[11],fst,iip))return false;
         minx=box[0];miny=box[1];maxx=box[2];maxy=box[3];
@@ -6566,6 +6592,8 @@ static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &
     // a split, clipped or empty command and then ask GS to replay all of it.
     if(!supported || (replacing_kick && (!(d.header.flags&source_plane) ||
        !motion_topology || inline_count!=1 || !extra_shapes.empty()))) return false;
+    PreparedNativeRaster prepared;
+    if(replacing_kick && !prepare_native_kick(inline_shapes[0],ctx,attr,prepared))return false;
     State effective=st;
     effective.prmodecont=1;
     // Setup cache uses the ordered state generation, and all emitted shapes
@@ -6584,7 +6612,8 @@ static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &
             v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
         }
         const KickMotion marks{shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime};
-        return draw_impl(effective,aux,int(s.count),nullptr,&s,marks.part?&marks:nullptr,replacing_kick);
+        return draw_impl(effective,aux,int(s.count),nullptr,&s,marks.part?&marks:nullptr,replacing_kick,
+                         replacing_kick ? &prepared : nullptr);
     };
     if (replacing_kick) {
         const bool recorded=record(inline_shapes[0]);
