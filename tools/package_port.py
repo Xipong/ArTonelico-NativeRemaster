@@ -2247,8 +2247,7 @@ def verify_archive(path: Path) -> dict:
                 if (not {RU_BATTLE_TEXT, TEXTURE_LABEL_PACKAGE, *ru_names} <= names
                         or battle is None or battle != manifest['files'].get(RU_BATTLE_TEXT)
                         or not isinstance(parser_sha, str) or not SHA.fullmatch(parser_sha)
-                        or launcher_sources.get(RU_BATTLE_TEXT_HEADER) != parser_sha
-                        or bound.get('runtime/include/at1_battle_text.hpp') != parser_sha):
+                        or launcher_sources.get(RU_BATTLE_TEXT_HEADER) != parser_sha):
                     fail('RU battle text is missing its runtime/launcher parser or caption package binding')
                 required.add(RU_BATTLE_TEXT_DOC)
                 with archive.open(RU_BATTLE_TEXT) as stream:

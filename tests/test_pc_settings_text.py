@@ -143,7 +143,8 @@ int main(int argc, char **argv) {
     subprocess.run([str(binary), str(tmp_path), str(ROOT / "localization/pc-settings.lang")], check=True)
 
 
-def test_pc_settings_text_mirrors():
+def test_pc_settings_text_source_ownership():
     name = "at1_pc_settings_text.hpp"
-    assert (ROOT / "native" / name).read_bytes() == (ROOT / "upstream/runtime/runtime/include" / name).read_bytes()
+    assert (ROOT / "native" / name).is_file()
+    assert not (ROOT / "upstream/runtime/runtime/include" / name).exists()
     assert not (ROOT / "upstream/runtime/runtime/include/at1_pc_settings_model.hpp").exists()

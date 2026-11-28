@@ -11,6 +11,7 @@ class OriginalFont(unittest.TestCase):
             exe=Path(tmp)/'original-font'
             subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(ROOT/'native'),str(ROOT/'tests/native_original_font_tests.cpp'),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
-    def test_runtime_mirror(self):
-        self.assertEqual((ROOT/'native/at1_battle_glyphs.hpp').read_bytes(),(ROOT/'upstream/runtime/runtime/include/at1_battle_glyphs.hpp').read_bytes())
+    def test_canonical_source(self):
+        self.assertTrue((ROOT/'native/at1_battle_glyphs.hpp').is_file())
+        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_battle_glyphs.hpp').exists())
 if __name__=='__main__':unittest.main()

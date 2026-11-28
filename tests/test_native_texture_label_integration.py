@@ -19,7 +19,6 @@ build, port = bw.module, ep.port
 def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
     runtime = bw_fixture
     bw.stage_system_sources(runtime)
-    ep.put(runtime, 'runtime/include/at1_battle_text.hpp', (ROOT/'native/at1_battle_text.hpp').read_bytes())
     for public, mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items():
         if public == mirror:
             continue

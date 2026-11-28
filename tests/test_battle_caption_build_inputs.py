@@ -27,7 +27,7 @@ class CaptionBuildInputs(unittest.TestCase):
             consumer.parent.mkdir(parents=True)
             consumer.write_text('#include "at1_battle_materials.hpp"\n')
             self.assertEqual(b.host_support_sources(runtime),
-                             {'native/at1_battle_materials.hpp':'runtime/include/at1_battle_materials.hpp'})
+                             {'native/at1_battle_materials.hpp':'native/at1_battle_materials.hpp'})
 
     def test_actual_build_admission_rejects_missing_or_drifted_header(self):
         b=module('build_windows')

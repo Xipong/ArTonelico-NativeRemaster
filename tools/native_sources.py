@@ -195,7 +195,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'native/at1_texture_labels.cpp', 'native/at1_text_overlay.cpp', 'native/at1_resource_selection.hpp'),
     'at1_battle_text.hpp': ('native/at1_texture_labels.cpp',),
     'at1_battle_numbers.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
-    'at1_named_text.hpp': ('runtime/include/at1_battle_text.hpp', 'runtime/include/at1_pc_settings_text.hpp'),
+    'at1_named_text.hpp': ('native/at1_battle_text.hpp', 'native/at1_pc_settings_text.hpp', 'native/at1_battle_numbers.hpp'),
     'at1_pc_settings_text.hpp': ('native/at1_pc_settings_model.hpp',
                                  'native/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_battle_glyphs.hpp': ('native/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
@@ -220,7 +220,9 @@ def native_profile_sources() -> dict:
         **{'native/' + name: ('native/' if name in ('at1_input_events.hpp', 'at1_input_lifecycle.hpp', 'at1_utf8.hpp',
                             'at1_sha256.hpp', 'at1_resource_selection.hpp', 'at1_font_profiles.hpp',
                             'at1_camera_projection.hpp', 'at1_hud_layout.hpp', 'at1_hud_canvas.hpp',
-                            'at1_hud_bridge.hpp', 'at1_ui_canvas.hpp', 'at1_hud_packets.hpp')
+                            'at1_hud_bridge.hpp', 'at1_ui_canvas.hpp', 'at1_hud_packets.hpp',
+                            'at1_battle_glyphs.hpp', 'at1_battle_materials.hpp', 'at1_battle_numbers.hpp',
+                            'at1_battle_text.hpp', 'at1_named_text.hpp', 'at1_pc_settings_text.hpp')
                             else 'runtime/include/') + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
