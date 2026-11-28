@@ -21,30 +21,36 @@ def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
     bw.stage_system_sources(runtime)
     ep.put(runtime, 'runtime/include/at1_battle_text.hpp', (ROOT/'native/at1_battle_text.hpp').read_bytes())
     for public, mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items():
+        if public == mirror:
+            continue
         target = runtime/mirror
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT/public, target)
     cmake = runtime/'CMakeLists.txt'
-    cmake.write_text(cmake.read_text()+'\nruntime/src/at1_texture_labels.cpp\n')
+    cmake.write_text(cmake.read_text()+'\n${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp\n')
     accepted = build.validate_native_sources(runtime)
     assert set(build.TEXTURE_LABEL_NATIVE_SOURCES) <= accepted.keys()
     target = runtime/'runtime/src/at1_texture_labels.cpp'
-    if failure == 'bytes': target.write_bytes(target.read_bytes()+b'// drift\n')
+    if failure == 'bytes':
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT/'native/at1_texture_labels.cpp').read_bytes()+b'// drift\n')
     elif failure == 'cmake': cmake.write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\n')
     elif failure == 'system-reference':
         # Shared headers still belong to the System consumer. Keep its valid UI
         # layout so only the added reference activates the missing label module.
-        for mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.values():
+        for public, mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items():
             path = runtime / mirror
-            if path.name not in build.HOST_SUPPORT_HEADERS:
+            if public != mirror and path.name not in build.HOST_SUPPORT_HEADERS:
                 path.unlink()
         cmake.write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\n')
         assert 'native/at1_texture_labels.cpp' not in build.validate_native_sources(runtime)
         ep.put(runtime, 'runtime/src/system.cpp', '#include "at1_texture_labels.hpp"\n')
+    elif failure == 'symlink':
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(ROOT/'native/at1_texture_labels.cpp')
     else:
-        target.unlink()
-        if failure == 'symlink': target.symlink_to(ROOT/'native/at1_texture_labels.cpp')
-    with pytest.raises(ValueError, match='canonical|CMake'):
+        (runtime/'runtime/include/at1_texture_labels.hpp').unlink()
+    with pytest.raises(ValueError, match='canonical|CMake|retired native runtime mirror'):
         build.validate_native_sources(runtime)
 
 
@@ -82,13 +88,14 @@ def test_actual_label_producer_refusals(composed, failure, tmp_path):
 @pytest.mark.parametrize('member', [
     'native/at1_texture_labels.hpp', 'native/at1_texture_labels.cpp',
     'upstream/runtime/runtime/include/at1_texture_labels.hpp',
-    'upstream/runtime/runtime/src/at1_texture_labels.cpp', *build.TEXTURE_LABEL_TOOLS,
+    *build.TEXTURE_LABEL_TOOLS,
 ])
 def test_source_roster_and_rehashed_missing_member_refused(source_export, member):
     test = source_export
     port.export(source_args(test))
     with zipfile.ZipFile(test.destination) as archive:
         assert port.TEXTURE_LABEL_PACKAGE not in archive.namelist()
+        assert 'upstream/runtime/runtime/src/at1_texture_labels.cpp' not in archive.namelist()
         manifest = json.loads(archive.read('package-manifest.json'))
         assert 'texture_label_hooks' not in manifest['provenance']  # staging is not enabled AOT
         assert manifest['provenance']['texture_label_source_files'] == build.texture_label_source_files(test.project)

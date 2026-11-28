@@ -44,7 +44,7 @@ class CaptionBuildInputs(unittest.TestCase):
             generated_paths=(project/'native'/generated,runtime/'runtime/include'/generated)
             generated_bytes=(ROOT/'native'/generated).read_bytes()
             for path in generated_paths:path.write_bytes(generated_bytes)
-            (runtime/'CMakeLists.txt').write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\nruntime/src/at1_texture_labels.cpp\n')
+            (runtime/'CMakeLists.txt').write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\n${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp\n')
             b.__file__=str(project/'tools/build_windows.py')
             accepted=b.validate_native_sources(runtime,texture_label_hooks=True)
             for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_caption_transport.hpp'):

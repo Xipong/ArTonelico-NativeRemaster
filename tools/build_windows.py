@@ -273,7 +273,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     if 'runtime/src/at1_game_data_pak.cpp' in cmake_source:
         raise ValueError('retired AT1PAK runtime consumer; use component game-data sources')
     component_cmake = _NATIVE_SOURCES.direct_cmake_source('native/at1_game_data_layout.cpp') in cmake_source
-    labels = labels or 'runtime/src/at1_texture_labels.cpp' in cmake_source
+    labels = labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_texture_labels.cpp') in cmake_source
     system_source = runtime / 'runtime/src/system.cpp'
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
     system = (ui_text_hooks or labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_system_menu.cpp') in cmake_source
@@ -324,8 +324,6 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         result[public] = digest(canonical)
         if digest(path) != result[public]:
             raise ValueError('canonical native/runtime source mismatch: ' + staged)
-    if labels and 'runtime/src/at1_texture_labels.cpp' not in cmake_source:
-        raise ValueError('native texture-label source absent from runtime CMake consumer')
     if slices:
         resource_profile(project).validate_manifest(project)
         for name in (*(path for public, path in SLICE_NATIVE_SOURCES.items() if public != path), *ADX_SOURCES):
@@ -685,7 +683,7 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
     if None in expected.values() or record.get('module_sources') != expected or hooks.get('staged_module_sources') != staged:
         raise ValueError('texture-label producer module inventory drift')
     for name, mirror in mappings.items():
-        for source in (project / name, runtime / mirror):
+        for source in ((project / name,) if name == mirror else (project / name, runtime / mirror)):
             if not source.is_file() or source.is_symlink() or digest(source) != expected[name]:
                 raise ValueError('texture-label canonical/runtime source drift: ' + name)
     inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})

@@ -68,12 +68,15 @@ NAME_NATIVE_SOURCES = {
     'native/at1_name_text.cpp': 'native/at1_name_text.cpp',
 }
 
-TEXTURE_LABEL_NATIVE_SOURCES = native_mirrors(
-    'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
-    'at1_ui_layout_data.hpp',
-    'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
-    'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
-)
+TEXTURE_LABEL_NATIVE_SOURCES = {
+    public: public if public.endswith('.cpp') else staged
+    for public, staged in native_mirrors(
+        'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
+        'at1_ui_layout_data.hpp',
+        'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
+        'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
+    ).items()
+}
 
 BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
 
@@ -127,7 +130,7 @@ HOST_SUPPORT_HEADERS = {
                                   'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
     'at1_ui_layout_data.hpp': ('runtime/include/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
                               'runtime/include/at1_battle_commands.hpp', 'runtime/include/at1_battle_names.hpp',
-                              'runtime/src/at1_texture_labels.cpp'),
+                              'native/at1_texture_labels.cpp'),
     'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_hud_canvas.hpp',
                           'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
@@ -144,14 +147,14 @@ HOST_SUPPORT_HEADERS = {
     'at1_font_profiles.hpp': ('native/at1_text_bootstrap.cpp', 'native/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
-    'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'native/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
-    'at1_battle_text.hpp': ('runtime/src/at1_texture_labels.cpp',),
+    'at1_utf8.hpp': ('host/quickmenu.cpp', 'native/at1_texture_labels.cpp', 'native/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
+    'at1_battle_text.hpp': ('native/at1_texture_labels.cpp',),
     'at1_battle_numbers.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_named_text.hpp': ('runtime/include/at1_battle_text.hpp', 'runtime/include/at1_pc_settings_text.hpp'),
     'at1_pc_settings_text.hpp': ('runtime/include/at1_pc_settings_model.hpp',
                                  'native/at1_system_menu.cpp', 'host/window.cpp'),
-    'at1_battle_glyphs.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
-    'at1_battle_materials.hpp': ('runtime/src/at1_texture_labels.cpp',
+    'at1_battle_glyphs.hpp': ('native/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
+    'at1_battle_materials.hpp': ('native/at1_texture_labels.cpp',
                                  'runtime/src/gs/gpu/gpu.cpp'),
 }
 

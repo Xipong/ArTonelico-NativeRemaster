@@ -150,7 +150,7 @@ def test_builder_exporter_share_clean_scoped_identity_and_ignore_parent_dirt(sou
     assert 'runtime/include/at1_text_renderer.hpp' in explicit['source_files']
     assert 'runtime/include/at1_ui_canvas.hpp' in explicit['source_files']
     assert 'runtime/include/at1_texture_labels.hpp' in explicit['source_files']
-    assert 'runtime/src/at1_texture_labels.cpp' in explicit['source_files']
+    assert 'runtime/src/at1_texture_labels.cpp' not in explicit['source_files']
     assert 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp' in explicit['source_files']
     ep.put(test.project, 'README.md', 'unrelated tracked parent change\n')
     ep.put(test.project, 'untracked-parent.md', 'unrelated untracked parent change\n')

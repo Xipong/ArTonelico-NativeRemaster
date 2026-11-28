@@ -1821,7 +1821,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
     member = 'diagnostics/build/' + builder.TEXTURE_LABEL_RECEIPT
     cmake = 'upstream/runtime/CMakeLists.txt'
     source_ref = manifest['kind'] == 'source' and (
-        (cmake in names and b'runtime/src/at1_texture_labels.cpp' in archive.read(cmake)) or
+        (cmake in names and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' in archive.read(cmake)) or
         ('upstream/runtime/runtime/src/system.cpp' in names and
          b'at1_texture_labels' in archive.read('upstream/runtime/runtime/src/system.cpp')))
     active = source_ref or hooks is not None or asset is not None or member in names or TEXTURE_LABEL_PACKAGE in names or any(
@@ -1842,17 +1842,18 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
     expected = {name: canonical.get(name) for name in mappings}
     staged = {mirror: expected[name] for name, mirror in mappings.items()}
     if any(not isinstance(v, str) or not SHA.fullmatch(v) for v in expected.values()) or any(
-            bound.get(mirror) != expected[name] for name, mirror in mappings.items()):
+            bound.get(mirror) != expected[name] for name, mirror in mappings.items() if name != mirror):
         fail('texture-label canonical/runtime source inventory mismatch')
     if manifest['kind'] == 'source':
-        required.update((*sources, *mappings, *('upstream/runtime/' + n for n in mappings.values())))
-        if cmake in names and b'runtime/src/at1_texture_labels.cpp' not in archive.read(cmake):
+        required.update((*sources, *mappings, *('upstream/runtime/' + mirror for name, mirror in mappings.items()
+                                               if name != mirror)))
+        if cmake in names and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' not in archive.read(cmake):
             fail('texture-label SOURCE CMake consumer missing')
         for name, value in sources.items():
             if name in names and manifest['files'][name] != value:
                 fail('texture-label SOURCE tool/profile binding mismatch: ' + name)
         for name, mirror in mappings.items():
-            for n in (name, 'upstream/runtime/' + mirror):
+            for n in ((name,) if name == mirror else (name, 'upstream/runtime/' + mirror)):
                 if n in names and manifest['files'][n]['sha256'] != expected[name]:
                     fail('texture-label SOURCE canonical binding mismatch: ' + n)
         if hooks is not None or asset is not None or member in names or TEXTURE_LABEL_PACKAGE in names:

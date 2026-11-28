@@ -22,9 +22,9 @@ class NativeUtf8(unittest.TestCase):
                 subprocess.run([str(binary)],check=True,timeout=15,env=env)
 
     def test_runtime_mirrors(self):
-        for name,target in (('at1_utf8.hpp','include'),('at1_texture_labels.cpp','src')):
-            self.assertEqual((ROOT/'native'/name).read_bytes(),
-                             (ROOT/'upstream/runtime/runtime'/target/name).read_bytes())
+        self.assertEqual((ROOT/'native/at1_utf8.hpp').read_bytes(),
+                         (ROOT/'upstream/runtime/runtime/include/at1_utf8.hpp').read_bytes())
+        self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_texture_labels.cpp').exists())
 
 if __name__=='__main__':
     unittest.main()

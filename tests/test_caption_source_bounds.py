@@ -20,4 +20,4 @@ def test_caption_rejects_legacy_wide_packet_endpoints(tmp_path):
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
     assert result.returncode==0,result.stdout+result.stderr
     assert 'PASS raw caption endpoint gate rejects legacy wide packets' in result.stdout
-    assert (ROOT/'native/at1_texture_labels.cpp').read_bytes()==(ROOT/'upstream/runtime/runtime/src/at1_texture_labels.cpp').read_bytes()
+    assert not (ROOT/'upstream/runtime/runtime/src/at1_texture_labels.cpp').exists()
