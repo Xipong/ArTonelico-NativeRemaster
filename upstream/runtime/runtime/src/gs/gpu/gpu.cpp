@@ -6514,7 +6514,7 @@ void draw(const State &st, const Vertex *v, int count) {
 // native producer must provide additional material/target ownership.
 static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &d,bool replacing_kick) {
     using namespace at1_geometry;
-    if(!g_pc_scene || !valid(d) || (d.header.flags&(texture_write|atlas_cell)))return false;
+    if(!g_pc_scene || (d.header.flags&(texture_write|atlas_cell)))return false;
     const auto attr=d.header.prim;
     const auto &ctx=st.ctx[(attr>>9)&1u];
     if((attr&16u) && ctx.tex0!=d.header.tex0)return false; // actual CLUT/TEX0 write belongs to ordered caller
@@ -6542,7 +6542,7 @@ static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &
     };
     bool supported=true;
     bool motion_topology=true;
-    shapes(d,[&](Shape s){
+    if(!shapes(d,[&](Shape s){
         if(d.header.flags&source_plane)for(unsigned i=0;i<s.count;++i){
             s.vertices[i].x-=float(ctx.xyoffset&65535u)/16.f;
             s.vertices[i].y-=float((ctx.xyoffset>>32)&65535u)/16.f;
@@ -6561,7 +6561,7 @@ static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &
         };
         for(unsigned i=2;i<clipped.count;++i)
             keep({s.prim,3,{pack(clipped.vertices[0]),pack(clipped.vertices[i-1]),pack(clipped.vertices[i])}});
-    });
+    })) return false; // shapes validates the entire draw before visiting any shape
     // A stock kick is an all-or-nothing transaction. Never begin replacing
     // a split, clipped or empty command and then ask GS to replay all of it.
     if(!supported || (replacing_kick && (!(d.header.flags&source_plane) ||

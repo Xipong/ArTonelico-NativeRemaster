@@ -290,6 +290,21 @@ int run(const char *folder) {
         const auto prims=g_batch.prims.size(), commands=g_commands.size();
         need(!draw_native_geometry(s,rejected) && g_batch.prims.size()==prims && g_commands.size()==commands,
             "unsupported late shape changed the ordered draw frontier");
+        // Malformed data also fails before mutating setup or recording any of
+        // its earlier valid vertices. The same validation gates both entry points.
+        const auto setup=g_setup_generation;
+        const auto untouched=[&]{
+            return g_setup_generation==setup && g_batch.prims.size()==prims && g_commands.size()==commands;
+        };
+        auto malformed=typed;
+        malformed.vertices[1].q=std::numeric_limits<float>::quiet_NaN();
+        need(!replace_native_geometry_kick(s,malformed) && untouched(),"invalid typed kick affected the frontier");
+        malformed=sprites;
+        malformed.vertices[9].u=std::numeric_limits<float>::infinity();
+        need(!draw_native_geometry(s,malformed) && untouched(),"invalid late sprite affected the frontier");
+        malformed=sprites;
+        malformed.header.count=at1_geometry::max_vertices+1;
+        need(!draw_native_geometry(s,malformed) && untouched(),"overlong typed command affected the frontier");
         // Signed coordinates outside the old 16-bit raster still cross the
         // native viewport. Large near-plane output exercises double clipping.
         at1_geometry::Draw triangle{};triangle.header={3,0,scale,at1_geometry::world,3,unsigned(at1_geometry::Family::vfx)};
