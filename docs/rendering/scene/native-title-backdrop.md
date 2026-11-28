@@ -25,7 +25,7 @@ agent-storage run --task title-wgpu -- agent-python tests/run_title_backdrop_wgp
 <a id="negative-control-for-the-historical-seam"></a>
 ### Что показывает контроль шва
 
-`--qa-title-unclamped` требует `--frames` (1..36000) и `--present-frame` с `--present-dir`; не совмещается с `--qa-title-original`. В `gpu.cpp::scene_static_sprite_texture` он снимает только допуск `kSceneStaticSprite` для подтверждённой формы титульной полосы CT24 640×32; другие формы спрайтов сохраняют свою выборку. Он не заставляет renderer выбрать конкретный путь. Сам факт включения диагностического флага не доказывает, что
+`--qa-title-unclamped` требует `--frames` (1..36000) и `--present-frame` с `--present-dir`; не совмещается с `--qa-title-original`. В `gpu.cpp::mark_scene_static_material` он снимает только допуск `kSceneStaticSprite` для подтверждённой формы титульной полосы CT24 640×32; другие формы спрайтов сохраняют свою выборку. Он не заставляет renderer выбрать конкретный путь. Сам факт включения диагностического флага не доказывает, что
 потребитель был выбран. Нужны положительный offscreen-контроль на
 `TITLE_BG1.ipu` и отдельное сравнение реально показанных источников обоих
 путей. Совпадение PNG без этой проверки не локализует причину шва.
