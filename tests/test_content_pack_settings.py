@@ -121,13 +121,11 @@ int main(int argc, char **argv) {
                             str(cpp),"-o",str(exe)],check=True,timeout=60)
             subprocess.run([str(exe),tmp],check=True,timeout=30)
 
-    def test_host_and_aot_mirrors_are_identical(self):
-        for source, mirror in (
-            ("native/at1_player_settings.hpp","upstream/runtime/host/at1_player_settings.hpp"),
-            ("native/at1_pc_settings_model.hpp","upstream/runtime/runtime/include/at1_pc_settings_model.hpp"),
-            ("native/at1_system_menu.hpp","upstream/runtime/runtime/include/at1_system_menu.hpp"),
-        ):
-            self.assertEqual((ROOT/source).read_bytes(),(ROOT/mirror).read_bytes())
+    def test_host_and_aot_use_canonical_settings(self):
+        self.assertEqual((ROOT/'native/at1_player_settings.hpp').read_bytes(),
+                         (ROOT/'upstream/runtime/host/at1_player_settings.hpp').read_bytes())
+        for name in ('at1_pc_settings_model.hpp','at1_system_menu.hpp'):
+            self.assertFalse((ROOT/'upstream/runtime/runtime/include'/name).exists())
         self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists())
 
 

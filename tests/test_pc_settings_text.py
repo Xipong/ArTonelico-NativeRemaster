@@ -137,12 +137,13 @@ int main(int argc, char **argv) {
     binary = tmp_path / "pc-settings-text"
     subprocess.run(["g++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
-                    "-I" + str(ROOT / "upstream/runtime/runtime/include"),
+                    "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "native"),
                     "-I" + str(ROOT / "upstream/runtime/host"), str(source),
                     str(ROOT / "upstream/runtime/host/quickmenu.cpp"), "-o", str(binary)], check=True)
     subprocess.run([str(binary), str(tmp_path), str(ROOT / "localization/pc-settings.lang")], check=True)
 
 
 def test_pc_settings_text_mirrors():
-    for name in ("at1_pc_settings_text.hpp", "at1_pc_settings_model.hpp"):
-        assert (ROOT / "native" / name).read_bytes() == (ROOT / "upstream/runtime/runtime/include" / name).read_bytes()
+    name = "at1_pc_settings_text.hpp"
+    assert (ROOT / "native" / name).read_bytes() == (ROOT / "upstream/runtime/runtime/include" / name).read_bytes()
+    assert not (ROOT / "upstream/runtime/runtime/include/at1_pc_settings_model.hpp").exists()

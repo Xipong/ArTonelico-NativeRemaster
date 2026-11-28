@@ -232,7 +232,9 @@ def stage_system_sources(runtime):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, target)
     cmake = runtime / 'CMakeLists.txt'
-    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\nadd_library(system ${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp)\n')
+    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' +
+                     '\n'.join(module._NATIVE_SOURCES.direct_cmake_source(public)
+                               for public, staged in sources.items() if public == staged) + '\n')
     return {public: module.digest(ROOT / public) for public in sources}
 
 
@@ -262,8 +264,10 @@ def test_system_native_sources_do_not_require_russian_text_modules(fixture_repo)
     expected = stage_system_sources(fixture_repo)
     # The generated list must find both native producers and their shared
     # transport on the public runtime include path, independently of RU text.
-    for header in ('at1_system_menu.hpp', 'at1_battle_numbers_source.hpp', 'at1_native_ui.hpp'):
-        assert (fixture_repo / 'runtime/include' / header).read_bytes() == (ROOT / 'native' / header).read_bytes()
+    for header in ('at1_system_menu.hpp', 'at1_battle_numbers_source.hpp', 'at1_pc_settings_model.hpp'):
+        assert module._NATIVE_SOURCES.direct_native_source(ROOT, fixture_repo,
+            (fixture_repo/'CMakeLists.txt').read_text(), 'native/' + header) == ROOT/'native'/header
+    assert (fixture_repo/'runtime/include/at1_native_ui.hpp').read_bytes() == (ROOT/'native/at1_native_ui.hpp').read_bytes()
     shared = module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys()
     assert shared <= {'native/' + name for name in module.HOST_SUPPORT_HEADERS}
     assert not any((fixture_repo / staged).exists() for staged in module.RU_NATIVE_SOURCES.values()

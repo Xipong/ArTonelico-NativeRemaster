@@ -57,9 +57,10 @@ class NativePcWindow(unittest.TestCase):
     def test_producer_mirrors(self):
         for name in ("at1_system_menu.cpp", "at1_desktop_pointer.cpp"):
             self.assertFalse((ROOT / "upstream/runtime/runtime/src" / name).exists())
-        for name, folder in (("at1_system_menu.hpp", "include"), ("at1_desktop_pointer.hpp", "include")):
-            self.assertEqual((ROOT / "native" / name).read_bytes(),
-                             (ROOT / "upstream/runtime/runtime" / folder / name).read_bytes())
+        self.assertFalse((ROOT / "upstream/runtime/runtime/include/at1_system_menu.hpp").exists())
+        name = "at1_desktop_pointer.hpp"
+        self.assertEqual((ROOT / "native" / name).read_bytes(),
+                         (ROOT / "upstream/runtime/runtime/include" / name).read_bytes())
 
 
 if __name__ == "__main__":

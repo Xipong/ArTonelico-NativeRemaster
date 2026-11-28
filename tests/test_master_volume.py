@@ -76,8 +76,9 @@ int main(){
    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),str(src),str(ROOT/'upstream/runtime/host/stretch.cpp'),'-pthread','-o',str(exe)],check=True)
    subprocess.run([str(exe)],check=True)
  def test_mirrors_and_final_consumer(self):
-  for native,mirror in [('native/at1_player_settings.hpp','upstream/runtime/host/at1_player_settings.hpp'),('native/at1_system_menu.hpp','upstream/runtime/runtime/include/at1_system_menu.hpp'),('native/at1_pc_settings_model.hpp','upstream/runtime/runtime/include/at1_pc_settings_model.hpp')]:
-   self.assertEqual((ROOT/native).read_bytes(),(ROOT/mirror).read_bytes())
+  self.assertEqual((ROOT/'native/at1_player_settings.hpp').read_bytes(),(ROOT/'upstream/runtime/host/at1_player_settings.hpp').read_bytes())
+  for name in ('at1_system_menu.hpp','at1_pc_settings_model.hpp'):
+   self.assertFalse((ROOT/'upstream/runtime/runtime/include'/name).exists())
   self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists())
   launcher=(ROOT/'native/port_launcher.cpp').read_text()
   self.assertIn('{L"--master-volume", L"master_volume"}',launcher)

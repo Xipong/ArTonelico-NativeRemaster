@@ -56,7 +56,8 @@ RU_NATIVE_SOURCES = {
 }
 
 SYSTEM_NATIVE_SOURCES = {
-    public: public if public.endswith('.cpp') else staged
+    public: public if public.endswith(('.cpp', 'at1_system_menu.hpp', 'at1_pc_settings_model.hpp',
+                                      'at1_battle_numbers_source.hpp')) else staged
     for public, staged in native_mirrors(
         'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
         'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
@@ -169,7 +170,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_battle_text.hpp': ('native/at1_texture_labels.cpp',),
     'at1_battle_numbers.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_named_text.hpp': ('runtime/include/at1_battle_text.hpp', 'runtime/include/at1_pc_settings_text.hpp'),
-    'at1_pc_settings_text.hpp': ('runtime/include/at1_pc_settings_model.hpp',
+    'at1_pc_settings_text.hpp': ('native/at1_pc_settings_model.hpp',
                                  'native/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_battle_glyphs.hpp': ('native/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
     'at1_battle_materials.hpp': ('native/at1_texture_labels.cpp',

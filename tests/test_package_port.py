@@ -1292,7 +1292,7 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(source['provenance']['canonical_native_sources'][public],
                                  port.digest(self.project / public))
                 if public == staged:
-                    self.assertNotIn('upstream/runtime/runtime/src/' + name, archive.namelist())
+                    self.assertNotIn('upstream/runtime/' + port._NATIVE_SOURCES.native_mirrors(name)[public], archive.namelist())
                 else:
                     self.assertEqual(archive.read(public), archive.read('upstream/runtime/' + staged))
                     self.assertEqual(source['provenance']['canonical_native_sources'][public],
