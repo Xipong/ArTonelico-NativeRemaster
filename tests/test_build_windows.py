@@ -245,7 +245,7 @@ def bind_fixture_runtime(cache):
 
 def test_native_text_sources_require_canonical_ui_ownership(fixture_repo):
     assert module.validate_native_sources(fixture_repo) == {}
-    with pytest.raises(ValueError, match='source missing'):
+    with pytest.raises(ValueError, match='source missing|source absent from runtime CMake consumer'):
         module.validate_native_sources(fixture_repo, ui_text_hooks=True)
     expected = stage_ru_sources(fixture_repo)
     assert module.RU_NATIVE_SOURCES['native/at1_help_layout.hpp'] == 'native/at1_help_layout.hpp'
