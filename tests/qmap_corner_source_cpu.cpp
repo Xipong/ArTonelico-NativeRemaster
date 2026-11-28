@@ -504,10 +504,64 @@ static bool exercise_local_list(std::mt19937 &rng) {
     return yields>0 && draws>0 && accepts>0 && resumes>0;
 }
 
+using at1_qmap_atlas::RegistryMember;
+static RegistryMember retail_registry_member(Cpu &c,bool start) {
+    if(!start)goto L_001B0094;
+#include "retail_field_registry_member.inc"
+}
+static bool retail_registry_bounds(Cpu &c) {
+#include "retail_field_registry_bounds.inc"
+}
+
+static bool exercise_field_registry(std::mt19937 &rng) {
+    constexpr unsigned table=0xd11e20,object=0x190000,stack=0x180000;
+    for(unsigned i=0;i<8192;++i) {
+        Cpu a{};
+        for(auto &r:a.r)for(auto &w:r.w)w=rng();
+        a.budget=int(rng()%800)-400;
+        set32(a.r[14],0xd10000);set32(a.r[15],(i%2048)*4);
+        store(PS2_RAM+table+(i%2048)*4+120,i%4 ? object : 0u);
+        store(PS2_RAM+object+40,std::uint32_t(rng()));
+        const bool start=i%2;
+        auto b=a;
+        const auto aa=retail_registry_member(a,start);
+        const auto bb=start ? at1_qmap_atlas::select_field_registry_member<true>(b) :
+                              at1_qmap_atlas::select_field_registry_member<false>(b);
+        if(aa!=bb || std::memcmp(&a,&b,sizeof a))return false;
+        const int x=int(rng()%2200)-800,y=int(rng()%2200)-800;
+        set32(a.r[14],i%8 ? std::uint32_t(x) : rng());
+        set32(a.r[13],i%8 ? std::uint32_t(y) : rng());
+        set32(a.r[29],stack+(i%7==0));
+        set32(a.r[16],object);
+        for(unsigned off:{32u,34u,36u,38u})
+            store(PS2_RAM+object+off,std::uint16_t(i%8 ? (off%4 ? -128 : 128) : rng()));
+        b=a;
+        g_watch_on=i%5==0;g_watch_base=stack;g_watch_end=stack+32;
+        const auto run=[&](Cpu &cpu,auto fn) {
+            store(PS2_RAM+stack+4,std::uint64_t(UINT64_MAX));
+            watched_stores.clear();
+            return fn(cpu);
+        };
+        const auto first=run(a,retail_registry_bounds);
+        const auto expected_writes=watched_stores;
+        std::array<std::uint8_t,16> expected{};
+        std::memcpy(expected.data(),PS2_RAM+stack,expected.size());
+        const auto second=run(b,at1_qmap_atlas::select_field_registry_bounds);
+        if(first!=second || std::memcmp(&a,&b,sizeof a) || expected_writes!=watched_stores ||
+           std::memcmp(expected.data(),PS2_RAM+stack,expected.size())) {
+            std::fprintf(stderr,"field object registry bounds drift at %u\n",i);
+            return false;
+        }
+    }
+    return true;
+}
+
 int main() {
     std::mt19937 rng(0x3375d003u);
     if(!exercise_field_world_camera(rng)) return 1;
     std::puts("Field projection: 4096 exact camera and draw basis, CPU and watched store traces");
+    if(!exercise_field_registry(rng)) return 1;
+    std::puts("Qmap: 8192 exact field registry admission, bounds and guest writes");
     if(!exercise_local_list(rng)) return 1;
     std::puts("Qmap: 8192 exact local roster calls, writes, depth and yield states");
     if(!exercise_local_bounds(rng)) return 1;

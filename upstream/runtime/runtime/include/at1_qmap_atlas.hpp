@@ -436,6 +436,54 @@ inline void resume_field_list_basis(Cpu &c) { // independent 0x161040 entry, thi
     c.budget-=16;
 }
 
+// The main field roster checks registry state before it projects an anchor.
+enum class RegistryMember { end, skip, candidate };
+template<bool Begin>
+inline RegistryMember select_field_registry_member(Cpu &c) { // 0x1B0090 / 0x1B0094
+    auto &r=c.r;
+    if constexpr(Begin){r[14].sd[0]=0xD10000;--c.budget;}
+    set32(r[14],r[14].w[0]+7712);
+    set32(r[15],r[15].w[0]+r[14].w[0]);
+    set32(r[16],ld32(r[15].w[0]+120));c.budget-=5;
+    if(!r[16].d[0]){r[16].d[0]=r[22].d[0];return RegistryMember::end;}
+    set32(r[14],ld32(r[16].w[0]+40));r[15].d[0]=r[14].d[0]&256u;c.budget-=4;
+    if(r[15].d[0]){
+        r[15].d[0]=r[14].d[0]&512u;c.budget-=3;
+        if(!r[15].d[0])return RegistryMember::candidate;
+    }
+    set32(r[17],r[17].w[0]+1);return RegistryMember::skip;
+}
+
+// The home-room residency gate consumes the projected anchor plus its
+// original per-layer offsets and signed extents. Its authored margin is
+// not a drawable aperture. A reject still calls the original room release.
+inline bool select_field_registry_bounds(Cpu &c) { // 0x1B0138
+    auto &r=c.r;
+    st32(r[29].w[0]+4,r[13].w[0]);
+    const auto compare=[&](unsigned offset,unsigned axis,bool upper) {
+        r[15].sd[0]=std::int16_t(ld16(r[16].w[0]+offset));
+        set32(r[15],r[15].w[0]+r[axis].w[0]);
+        r[15].d[0]=upper ? r[12].sd[0]<r[15].sd[0] : r[15].sd[0]<-350;
+        return r[15].d[0]!=0;
+    };
+    const bool left=compare(34,14,false);c.budget-=6;
+    set32(r[12],990);
+    if(left){
+        set32(r[5],r[16].w[0]+8);--c.budget;
+    } else {
+        const bool right=compare(32,14,true);c.budget-=5;
+        set32(r[5],r[16].w[0]+8);
+        if(!right){
+            const bool top=compare(38,13,false);c.budget-=5;
+            if(top){r[4].sd[0]=0xD00000;return false;}
+            const bool bottom=compare(36,13,true);c.budget-=5;
+            if(!bottom){set32(r[16],r[16].w[0]+8);return true;}
+            set32(r[5],r[16].w[0]+8);--c.budget;
+        }
+    }
+    r[4].sd[0]=0xD00000;--c.budget;return false;
+}
+
 // The main field-scene list has the same factors, but places its world
 // anchor directly into +384 rather than first publishing context +64.
 inline void prepare_field_scene_basis(Cpu &c) { // 0x1B0218

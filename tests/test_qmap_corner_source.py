@@ -133,6 +133,18 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     body = start + retail.split(start, 1)[1].split(end, 1)[0]
     assert body.count('unit_0017(c,') == 2
     (tmp_path / 'retail_qmap_local_list.inc').write_text(body.replace('unit_0017(c,', 'local_list_callback(c,'))
+    registry = (Path(units) / 'unit_002C.cpp').read_text()
+    for name, first, last, epilogue in (
+        ('member', '001B0090', '001B00C4',
+         'return RegistryMember::candidate;\n'
+         'L_001B02EC:return RegistryMember::skip;\n'
+         'L_001B02FC:return RegistryMember::end;\n'),
+        ('bounds', '001B0138', '001B0194', 'L_001B0194:return false;\nL_001B01A4:return true;\n'),
+    ):
+        lo, hi = f'L_{first}:\n', f'L_{last}:\n'
+        assert registry.count(lo) == registry.count(hi) == 1
+        body = registry.split(lo, 1)[1].split(hi, 1)[0]
+        (tmp_path / f'retail_field_registry_{name}.inc').write_text(body+epilogue)
     compiler = shlex.split(os.environ.get('CXX') or 'clang++')
     include = ROOT / 'upstream/runtime/runtime/include'
     exe = tmp_path / 'qmap-corner-source'
@@ -142,6 +154,7 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
                    check=True, timeout=90)
     result = subprocess.run([exe], text=True, capture_output=True, timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert '8192 exact field registry' in result.stdout
     assert '8192 exact local roster' in result.stdout
     assert '8192 exact local list bounds' in result.stdout
     assert '8192 exact CPU, guest frame and watched store traces' in result.stdout

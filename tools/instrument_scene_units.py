@@ -204,6 +204,13 @@ QMAP_FIELD_BASIS = (0x1b0218,0x1b02d8,
     '9dae7b3365de80f7a899a837cbd4f030980dd69a7cbdd101982de186858cd13b',
     'f8560db41f5a36774f013ddec3da83fced822aa9fb9f11da3525d0301d78b3e3')
 
+FIELD_REGISTRY_MEMBER = (0x1b0090,0x1b00c4,
+    '5b1bcdd49b6a0d2c841add20ad63324a4df6fe76cacb7720a6b4cc78bd2869a5',
+    'efe805273d6208295ea906b5594e933a0296909c4508395d1f26a4456346e046')
+FIELD_REGISTRY_BOUNDS = (0x1b0138,0x1b0194,
+    '204ecedde59ec0b2a9e1911bbd167718168a1fe42574180a7b7455fdf9fdbc1d',
+    '574624109366bb024e116be614481d722e0a86a91436cfeffb6d1e6719b95635')
+
 
 def instrument_qmap_field_basis(source,image=None):
     lo,hi,aot,elf=QMAP_FIELD_BASIS
@@ -213,7 +220,26 @@ def instrument_qmap_field_basis(source,image=None):
     call='    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001B02D8u);'
     if body.count(call)!=1:raise ValueError('Qmap field-scene dispatch drift')
     owned='L_001B0218:\n    ps2::at1_qmap_atlas::prepare_field_scene_basis(c);\n'+body[body.index(call):]
-    return '#include "at1_qmap_atlas.hpp"\n'+source.replace(body,owned,1)
+    source = source.replace(body,owned,1)
+    member, bounds = (block(source,lo,hi) for lo,hi,_,_ in (FIELD_REGISTRY_MEMBER, FIELD_REGISTRY_BOUNDS))
+    for body,(lo,hi,aot,elf) in ((member, FIELD_REGISTRY_MEMBER), (bounds, FIELD_REGISTRY_BOUNDS)):
+        if sha(body.encode())!=aot or (image is not None and sha(image.read(lo,hi-lo))!=elf):
+            raise ValueError('Qmap field registry body drift')
+    for entry,at in ((11,0x1b0090),(12,0x1b0094),(21,0x1b0138)):
+        if source.count(f'case {entry}u: goto L_{at:08X};')!=1:
+            raise ValueError('Qmap field registry entry drift')
+    native_member = ''
+    for pc,begin in ((0x1b0090,'true'),(0x1b0094,'false')):
+        native_member += (f'L_{pc:08X}:\n'
+            f'    switch (ps2::at1_qmap_atlas::select_field_registry_member<{begin}>(c)) {{\n'
+            '    case ps2::at1_qmap_atlas::RegistryMember::end: goto L_001B02FC;\n'
+            '    case ps2::at1_qmap_atlas::RegistryMember::skip: goto L_001B02EC;\n'
+            '    case ps2::at1_qmap_atlas::RegistryMember::candidate: goto L_001B00C4;\n'
+            '    }\n')
+    source = source.replace(member,native_member,1)
+    source = source.replace(bounds,'L_001B0138:\n'
+        '    if (ps2::at1_qmap_atlas::select_field_registry_bounds(c)) goto L_001B01A4;\n',1)
+    return '#include "at1_qmap_atlas.hpp"\n'+source
 
 
 QMAP_OWNER = 'unit_0017.cpp'
