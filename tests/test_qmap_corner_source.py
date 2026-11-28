@@ -56,6 +56,11 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     emitter = retail.split(start, 1)[1].split(end, 1)[0]
     assert emitter.endswith('    c.budget -= 48;\n')
     (tmp_path / 'retail_sprite_packet.inc').write_text(emitter)
+    start, end = 'L_0015C9A8:\n', 'L_0015CAB8:\n'
+    assert retail.count(start) == retail.count(end) == 1
+    emitter = retail.split(start, 1)[1].split(end, 1)[0]
+    assert emitter.endswith('    c.budget -= 68;\n')
+    (tmp_path / 'retail_quad_packet.inc').write_text(emitter)
     raw = (Path(units) / 'unit_0018.cpp').read_text()
     start, end = 'L_00161470:\n', 'L_00161548:\n'
     assert raw.count(start) == raw.count(end) == 1
@@ -100,7 +105,8 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert '8192 exact' in result.stdout
     assert '16384 exact' in result.stdout
-    assert '4096 exact packet' in result.stdout
+    assert 'sprite emitter: 4096 exact packet' in result.stdout
+    assert 'quad emitter: 4096 exact packet' in result.stdout
     assert 'kind0 author: 8192 exact asset' in result.stdout
     assert 'kind1 author: 8192 exact asset' in result.stdout
     assert 'kind2 author: 8192 exact asset' in result.stdout

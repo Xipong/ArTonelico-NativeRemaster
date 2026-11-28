@@ -30,6 +30,7 @@ def test_qmap_atlas_writer(tmp_path, unused):
     old = (raw/'unit_0017.cpp').read_text()
     new = instrument_qmap_atlas(old,image)
     assert 'before_material_upload' not in new
+    assert new.count('ps2::at1_qmap_atlas::emit_quad_packet(c);') == 1
     assert new.count('ps2::at1_qmap_atlas::written_quad(c);') == 1
     assert new.count('ps2::at1_qmap_atlas::written_sprite(c);') == 1
     assert new.count(QMAP_SIDE_GATES[11].replace('c.r[11].d[0] == 0ull)',

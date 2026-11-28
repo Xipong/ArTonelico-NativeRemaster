@@ -235,6 +235,11 @@ def instrument_qmap_atlas(source, image=None):
         '    }\n'
         '    [[clang::musttail]] return dispatch(c, 0u, depth);\n')
     source = source.replace(roster, replacement, 1)
-    return '#include "at1_qmap_motion.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
-        '    c.budget -= 68;\nL_0015CAB8:\n',
-        '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)
+    emitter = block(source, 0x15c9a8, 0x15cab8)
+    if not emitter.endswith('    c.budget -= 68;\n'):
+        raise ValueError('Qmap quad packet writer drift')
+    source = source.replace(emitter, 'L_0015C9A8:\n'
+        '    ps2::at1_qmap_atlas::emit_quad_packet(c);\n'
+        '    ps2::at1_qmap_atlas::written_quad(c);\n'
+        '    c.budget -= 68;\n', 1)
+    return '#include "at1_qmap_motion.hpp"\n#include "ps2/system.hpp"\n' + source

@@ -151,7 +151,11 @@ static void retail_sprite_packet(Cpu &c) {
 #include "retail_sprite_packet.inc"
 }
 
-static bool exercise_sprite_packet(std::mt19937 &rng) {
+static void retail_quad_packet(Cpu &c) {
+#include "retail_quad_packet.inc"
+}
+
+template<bool Quad> static bool exercise_packet(std::mt19937 &rng) {
     constexpr unsigned ram=0x130000, scratch=kScratchpadBase+128;
     std::array<std::uint8_t,1024> input{},expected{};
     std::array<std::uint8_t,256> bank{},expected_bank{};
@@ -166,7 +170,7 @@ static bool exercise_sprite_packet(std::mt19937 &rng) {
             std::memcpy(PS2_RAM+ram,input.data(),input.size());
             std::memcpy(PS2_SPR+128,bank.data(),bank.size());
             store(PS2_RAM+display,cursor);
-            store(PS2_RAM+data+32,std::uint16_t(0));
+            store(PS2_RAM+data+(Quad ? 64 : 32),std::uint16_t(0));
             watched_stores.clear();
         };
         store(PS2_RAM+0xadeae0+32,(std::uint64_t(rng())<<32)|rng());
@@ -174,7 +178,7 @@ static bool exercise_sprite_packet(std::mt19937 &rng) {
         for(auto &r:seed.r) for(auto &w:r.w) w=rng();
         set32(seed.r[15],i%2);
         set32(seed.r[16],data);
-        set32(seed.r[18],display);
+        set32(seed.r[Quad ? 17 : 18],display);
         set32(seed.r[29],sp);
         seed.budget=int(rng()%800)-400;
         g_watch_on=i%5<2;
@@ -182,16 +186,17 @@ static bool exercise_sprite_packet(std::mt19937 &rng) {
         g_watch_end=g_watch_base+(spr ? bank.size() : input.size());
         auto a=seed,b=seed;
         reset();
-        retail_sprite_packet(a);
+        if constexpr(Quad) retail_quad_packet(a); else retail_sprite_packet(a);
         const auto stores=watched_stores;
         std::memcpy(expected.data(),PS2_RAM+ram,input.size());
         std::memcpy(expected_bank.data(),PS2_SPR+128,bank.size());
         reset();
-        at1_qmap_atlas::emit_sprite_packet(b);
-        b.budget-=48;
+        if constexpr(Quad) at1_qmap_atlas::emit_quad_packet(b);
+        else at1_qmap_atlas::emit_sprite_packet(b);
+        b.budget-=Quad ? 68 : 48;
         if(std::memcmp(&a,&b,sizeof a) || std::memcmp(expected.data(),PS2_RAM+ram,input.size()) ||
            std::memcmp(expected_bank.data(),PS2_SPR+128,bank.size()) || stores!=watched_stores) {
-            std::fprintf(stderr,"Qmap sprite packed output: case %u differs\n",i);
+            std::fprintf(stderr,"Qmap packed output (quad=%d): case %u differs\n",Quad,i);
             return false;
         }
     }
@@ -287,8 +292,10 @@ int main() {
     std::puts("Qmap local corner intake: 8192 exact CPU, guest frame and watched store traces");
     for(unsigned r=0;r<4;++r) if(!exercise_basis(rng,r)) return 1;
     std::puts("Qmap actual matrix producers: 16384 exact CPU/VU states, result columns and watched store traces");
-    if(!exercise_sprite_packet(rng)) return 1;
-    std::puts("Qmap native emitter: 4096 exact packet layouts and writer states");
+    if(!exercise_packet<false>(rng)) return 1;
+    std::puts("Qmap native sprite emitter: 4096 exact packet layouts and writer states");
+    if(!exercise_packet<true>(rng)) return 1;
+    std::puts("Qmap native quad emitter: 4096 exact packet layouts and writer states");
     if(!exercise_asset_quad<0>(rng)) return 1;
     std::puts("Qmap native kind0 author: 8192 exact asset, sprite and direct continuation states");
     if(!exercise_asset_quad<1>(rng)) return 1;

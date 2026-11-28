@@ -27,7 +27,7 @@ def source():
     signatures = ('static bool try_source_geometry(', 'static inline void kick(', 'static inline void vertex(',
                   'void write(std::uint32_t reg,',
                   'static inline void packed_one(', 'void write_packed(std::uint32_t reg,',
-                  'void write_packed_run(const std::uint8_t *data,',
+                  'void write_packed_run(const std::uint8_t *data,', 'void write_atlas_quad(',
                   'static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {')
     # Include the attributes on the three inline functions; the bodies are unmodified.
     sequence = next(line for line in gs_slice.splitlines() if line.startswith('static const char *const g_gsseq'))

@@ -1,5 +1,6 @@
 #include "at1_model_transport.hpp"
 #include "at1_backdrop.hpp"
+#include "at1_atlas_dma.hpp"
 #include "at1_geometry.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_title_backdrop.hpp"
@@ -2254,6 +2255,34 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
         if (g_gsseq) [[unlikely]] write_packed_generic(r, q);
         else packed_one(r, q);
         if (++reg >= nreg) reg = 0;
+    }
+}
+
+// Only the authenticated complete Qmap quad reaches here. Keep the normal
+// GS material/CLUT and vertex owners, but dispatch its fixed packet layout
+// directly rather than walking the same PACKED register descriptors again.
+void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::Proof &proof) {
+    const auto put=[&]<unsigned Reg>(unsigned index) {
+        Reg128 q;
+        std::memcpy(&q,data+16*index,16);
+        if (g_gsseq) [[unlikely]] write_packed_generic(Reg,q);
+        else packed_one(Reg,q);
+    };
+    put.template operator()<0x1>(0);
+    if (ctx) put.template operator()<0x7>(1);
+    else put.template operator()<0x6>(1);
+    const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+    for (unsigned corner=0;corner<4;++corner) {
+        const auto i=2+2*corner;
+        put.template operator()<0x3>(i);
+        if (corner<2) put.template operator()<0x4>(i+1);
+        else {
+            const atlas_dma::quad_kick::Scope tracked(proof.motion,data,corner-2);
+            if (proof.apron) {
+                const atlas_dma::Scope apron(cell);
+                put.template operator()<0x4>(i+1);
+            } else put.template operator()<0x4>(i+1);
+        }
     }
 }
 
