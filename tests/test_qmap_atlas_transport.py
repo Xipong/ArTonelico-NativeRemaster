@@ -72,6 +72,17 @@ def test_qmap_atlas_writer(tmp_path, unused):
         sprite = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
                         part(text,0x15c000,0x15c33c))
         fixture = fixture.replace(f'// {name}', wrap(name,sprite))
+    # Enter after the real compact sprite projection/flag accumulator to
+    # compare the same stock-rejected source values in both packet writers.
+    for suffix, text in (('original', old), ('wide', new)):
+        begin, end = 'L_0015CE40:' if suffix=='original' else 'L_0015CDD4:', 'L_0015D184:'
+        compact = text.split(begin, 1)[1].split(end, 1)[0]
+        gate = '    if (' + ('c.r[11].d[0] == 0ull)' if suffix=='original' else
+                         'ps2::at1_qmap_atlas::reject_sprite_horizontal<true>(c, ps2::g_options.widescreen))')
+        start = compact.index(gate) - (len('    c.budget -= 2;\n') if suffix=='original' else 0)
+        compact = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
+                         compact[start:])
+        fixture = fixture.replace(f'// compact_sprite_{suffix}',wrap(f'compact_sprite_{suffix}',compact))
     flush_original = (raw/'unit_0001.cpp').read_text()
     production_flush = labels.instrument_flush(flush_original)
     assert labels.inverse_flush(production_flush) == flush_original

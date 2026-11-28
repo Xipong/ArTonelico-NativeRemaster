@@ -395,6 +395,17 @@ def instrument_qmap_atlas(source, image=None):
         routed = gates[11].replace('c.r[11].d[0] == 0ull)',
             f'ps2::at1_qmap_atlas::reject_{method}_horizontal(c, ps2::g_options.widescreen))')
         source = source.replace(gate_pair, routed, 1)
+    # Type 2 uses the identical sprite GIF shape and classic screen limits
+    # but has its own return PC and compact record/tag source.
+    compact_gates = ''.join('    c.budget -= 2;\n' +
+        QMAP_SPRITE_GATES[r].replace('L_0015C328','L_0015D170') for r in (11,10))
+    compact = block(source,0x15cad0,0x15d184)
+    if compact.count(compact_gates)!=1:
+        raise ValueError('Qmap compact sprite horizontal gates drift')
+    compact_wide = QMAP_SPRITE_GATES[11].replace('c.r[11].d[0] == 0ull)',
+        'ps2::at1_qmap_atlas::reject_sprite_horizontal<true>(c, ps2::g_options.widescreen))').replace(
+        'L_0015C328','L_0015D170')
+    source=source.replace(compact,compact.replace(compact_gates,compact_wide,1),1)
     # The entire sprite unit is already pinned above. Keep the earlier
     # material/reserve callbacks and replace only the actual emitter.
     emitter = block(source, 0x15c264, 0x15c324)

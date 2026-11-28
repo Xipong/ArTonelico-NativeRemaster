@@ -19,11 +19,12 @@ struct Source {
     const std::uint8_t *row;
     unsigned kind, handle;
 };
-inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=false) noexcept {
+inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=false, bool compact=false) noexcept {
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
     const auto span=[](unsigned p,unsigned n){return p && p<=kRamSize-n;};
-    if (!span(slot,40) || !span(data,sprite?45u:80u) || ram[slot+32]!=(sprite?0:1) || word<unsigned>(ram+slot+36)!=data)
+    if (!span(slot,40) || !span(data,sprite?(compact?39u:45u):80u) ||
+        ram[slot+32]!=(sprite?(compact?2:0):1) || word<unsigned>(ram+slot+36)!=data)
         return {};
     const auto descriptor=word<unsigned>(ram+slot);
     if (!span(descriptor,16)) return {};
@@ -35,7 +36,7 @@ inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=fa
     const auto record=records+unsigned(index)*20;
     if (!span(record,20)) return {};
     const auto *row=ram+record;
-    const auto handle=word<std::uint16_t>(ram+data+(sprite?32:64));
+    const auto handle=word<std::uint16_t>(ram+data+(sprite?(compact?20:32):64));
     if (handle>0x7fffu || handle!=word<std::uint16_t>(row)) return {};
     return Source{row,kind,handle};
 }
@@ -1118,6 +1119,7 @@ inline bool reject_quad_horizontal(Cpu &c,bool authored_source) noexcept {
 // 15bcb0's two-vertex writer continues at 15c000 with projected positions
 // already rounded. Rescue horizontal rejects only; the original UVs, Z,
 // vertical gates, material calls, packet reservation and rollover stay live.
+template<bool Compact=false>
 inline bool sprite_visible(const Cpu &c,bool authored_source) noexcept {
     const auto x_scale=::at1::camera::active_x_scale();
     if(!authored_source || x_scale==::at1::camera::classic_x_scale || g_watch_on ||
@@ -1128,23 +1130,34 @@ inline bool sprite_visible(const Cpu &c,bool authored_source) noexcept {
     const auto get=[ram](unsigned address){return word<unsigned>(ram+address);};
     const auto sp=c.r[29].w[0], data=c.r[16].w[0], root=c.r[17].w[0], display=c.r[18].w[0];
     if(!sp || (sp&15u) || sp>kRamSize-192 || !root || root>kRamSize-4 || get(root)!=display ||
-       get(sp+184)!=0x15f79cu || get(0xa77cfc)!=0x44200000u || get(0xa77d00)!=0x43e00000u)
+       get(sp+184)!=(Compact?0x15f7c4u:0x15f79cu) ||
+       get(Compact?0xa77d08:0xa77cfc)!=0x44200000u || get(Compact?0xa77d0c:0xa77d00)!=0x43e00000u)
         return false;
-    const auto owner=source(get(sp+160),data,true);
-    if(!owner || ram[data+35]>1 || 0xadeae0u+owner->handle*320u>kRamSize-320 ||
+    const auto owner=source(get(sp+160),data,true,Compact);
+    if(!owner || ram[data+(Compact?23:35)]>1 || 0xadeae0u+owner->handle*320u>kRamSize-320 ||
        !field_visibility::writer_context(display)) return false;
     const auto x0=get(sp+96),y0=get(sp+100),x1=get(sp+112),y1=get(sp+116);
     if(std::max({x0,y0,x1,y1})>65535u) return false;
+    if constexpr(Compact) {
+        // The source is in its real compact layout, but its emitted tag is
+        // the same ordinary sprite tag used by the full-precision writer.
+        for(unsigned i=0;i<2;++i) {
+            const auto at=sp+96+16*i,uv=sp+64+16*i;
+            if(get(at+8)>0xffffffu || std::int32_t(get(at+12))<=0 ||
+               get(uv)>0x3fffu || get(uv+4)>0x3fffu)return false;
+        }
+    }
     return at1_scene_visibility::Bounds{int(std::min(x0,x1)),int(std::max(x0,x1)),
         int(std::min(y0,y1)),int(std::max(y0,y1))}.visible(x_scale);
 }
 
 // If either stock edge rejected, inspect the original sprite and aperture
 // only once. Both branch charges and their early-exit order remain exact.
+template<bool Compact=false>
 inline bool reject_sprite_horizontal(Cpu &c,bool authored_source) noexcept {
     c.budget-=2;
     const bool first=c.r[11].d[0]==0, second=c.r[10].d[0]==0;
-    const bool rescue=(first || second) && sprite_visible(c,authored_source);
+    const bool rescue=(first || second) && sprite_visible<Compact>(c,authored_source);
     if(first && !rescue) return true;
     c.budget-=2;
     return second && !rescue;

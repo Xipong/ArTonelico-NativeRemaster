@@ -8,7 +8,9 @@ static void test_callee(ps2::Cpu &c,unsigned unit,unsigned entry) {
     // by the saved GS state. Only the original writer and projection run here.
     const bool flush=(unit==0x8f&&(entry==253||entry==132||entry==239)) ||
                      (unit==0x8b&&entry==123) || (unit==0x11&&entry==69) || (unit==0xe&&entry==163);
-    if(!flush && !((unit==0x27&&(entry==155||entry==157))||(unit==3&&(entry==92||entry==108||entry==175||entry==205))))
+    const bool reserve=unit==1 && entry==259;
+    if(reserve)st32(c.r[4].w[0]+48,0);
+    if(!reserve && !flush && !((unit==0x27&&(entry==155||entry==157))||(unit==3&&(entry==92||entry==108||entry==175||entry==205))))
         throw std::runtime_error("unexpected original writer callee "+std::to_string(unit)+":"+std::to_string(entry));
     c.pc=c.r[31].w[0];
     if(flush) {
@@ -36,6 +38,8 @@ using namespace ps2;
 // ACTUAL ORIGINAL WRITER
 // sprite_original
 // sprite_wide
+// compact_sprite_original
+// compact_sprite_wide
 // ACTUAL EMPTY FLUSHES
 // ACTUAL CACHED SETUP
 
@@ -466,6 +470,54 @@ int main(int argc,char **argv){try{
     check(run(sprite_wide,farther,true,false)==0);
     ::at1::camera::publish_x_scale(1.f);
     check(run(sprite_wide,side,true)==0);
+    ::at1::camera::publish_x_scale(.75f);
+    const auto compact=[&](auto writer,int dx,float scale,bool vertical=true,bool owner=true,
+                          unsigned return_pc=0x15f7c4) {
+        auto c=seed();
+        st32(slot,0x562740);st8(slot+32,2);
+        st32(display,dest);st32(display+4,dest);st32(display+48,0);st32(display+64,bank_index);st32(display+100,0);
+        st16(data+20,sprite_handle);st8(data+23,0);st16(data+30,0);st8(data+34,255);
+        st32(0xa77d08,0x44200000);st32(0xa77d0c,0x43e00000);
+        c.budget=100000;c.r[29].w[0]=sp-192;c.r[16].w[0]=data;c.r[17].w[0]=display+128;c.r[18].w[0]=display;
+        std::memcpy(g_ram+sp-192,sprite_headers.data(),sprite_headers.size());
+        st64(sp-32,slot);st64(sp-24,0);st64(sp-16,0);st64(sp-8,return_pc);
+        st128(sp-64,Reg128{});
+        for(unsigned i=0;i<2;++i){
+            st32(sp-96+i*16,unsigned((i?25966:22350)+dx));st32(sp-92+i*16,i?29693:26397);
+            st32(sp-88+i*16,i?1832:1890);st32(sp-84+i*16,1);
+            st32(sp-128+i*16,i?4096:2288);st32(sp-124+i*16,i?1648:0);
+            st64(sp-120+i*16,0);
+        }
+        c.r[11].d[0]=25966+dx>=1728*16;c.r[10].d[0]=22350+dx<(1728+640)*16;
+        c.r[9].d[0]=vertical;c.r[8].d[0]=1;
+        g_options.widescreen=true;gs::authored_scene::wide_geometry_owner.store(owner);
+        ::at1::camera::publish_x_scale(scale);
+        std::memset(packet,0x75,8192);
+        writer(c,1,0);
+        check(c.pc==return_pc && c.r[29].w[0]==sp);
+        return ld32(display)-dest;
+    };
+    constexpr float wide14=::at1::camera::x_scale({14,9});
+    const int compact_side=right?16500:0;
+    check(compact(compact_sprite_original, center,1)==112);
+    std::array<std::uint8_t,112> compact_center;
+    std::memcpy(compact_center.data(),packet,compact_center.size());
+    check(compact(compact_sprite_wide,center,1)==112 && !std::memcmp(compact_center.data(),packet,112));
+    check(compact(compact_sprite_original,compact_side,.75f)==0);
+    check(compact(compact_sprite_wide,compact_side,1)==0);
+    check(compact(compact_sprite_wide,compact_side,wide14)==0);
+    check(compact(compact_sprite_wide,right?16000:1000,wide14)==112);
+    check(compact(compact_sprite_wide,compact_side,.75f,false)==0);
+    check(compact(compact_sprite_wide,compact_side,.75f,true,false)==0);
+    check(compact(compact_sprite_wide,compact_side,.75f,true,true,0x15f79c)==0);
+    check(compact(compact_sprite_wide,compact_side,.75f)==112);
+    gs::gpu::triangles.clear();gs::g_state.prmodecont=1;
+    gif::render(3,packet,7);
+    check(gs::gpu::triangles.size()==1);
+    const auto &compact_rect=gs::gpu::triangles.front();
+    check(compact_rect[0][0]==unsigned(22350+compact_side) && compact_rect[1][0]==unsigned(25966+compact_side));
+    check(compact_rect[0][1]==26397 && compact_rect[1][1]==29693 && compact_rect[0][2]==1890 && compact_rect[1][2]==1832);
+    check(compact_rect[0][3]==2288 && compact_rect[1][3]==4096 && compact_rect[0][4]==0 && compact_rect[1][4]==1648);
     ::at1::camera::publish_x_scale(.75f);
     // Same retail writer, same display role and descriptor, independently
     // projected source position. Bind without relying on equal packet hashes.
