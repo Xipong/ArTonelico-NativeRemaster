@@ -1,4 +1,4 @@
-"""Archived dependency selection only; synthetic bytes, no game/build acceptance."""
+"""Current HSE source and transform archive rejection checks."""
 import json
 import re
 import pytest
@@ -9,39 +9,6 @@ PUBLIC = 'native/' + NAME
 STAGED = 'runtime/include/' + NAME
 OWNER = 'upstream/runtime/runtime/include/at1_hse_owner_hooks.hpp'
 RECEIPT = 'diagnostics/build/' + port.SLICE_RECEIPTS['resource']
-
-class Archive:
-    def __init__(self, files): self.files = files
-    def read(self, name): return self.files[name]
-
-@pytest.mark.parametrize('kind', ['source', 'player'])
-@pytest.mark.parametrize('signal', ['missing', 'canonical', 'runtime', 'member', 'include', 'hook', 'receipt'])
-def test_archived_hse_dependency_cannot_drop_a_retained_requirement(monkeypatch, kind, signal):
-    canonical, bound, files = {}, {}, {}
-    provenance = {'canonical_native_sources': canonical, 'runtime_source': {},
-                  'native_slices': {'resource': {'adapter_sources': {}}}}
-    manifest = {'kind': kind, 'provenance': provenance}
-    monkeypatch.setattr(port, 'verified_source_files', lambda _: bound)
-    if signal == 'canonical': canonical[PUBLIC] = 'a'*64
-    elif signal == 'runtime': bound[STAGED] = 'a'*64
-    elif signal == 'member': files['upstream/runtime/'+STAGED] = b'helper'
-    elif signal == 'include': files[OWNER] = ('#include "'+NAME+'"\n').encode()
-    elif signal == 'hook': provenance['native_slices']['resource']['adapter_sources'][PUBLIC] = 'a'*64
-    elif signal == 'receipt': files[RECEIPT] = json.dumps({'adapter_sources': {PUBLIC: 'a'*64}}).encode()
-    selected = port.archive_slice_native_files(Archive(files), manifest, set(files))
-    # Omitting or weakening every historic signal still cannot select a partial profile.
-    assert NAME in selected
-    assert tuple(n for n in selected if n != NAME) == tuple(n for n in port.SLICE_NATIVE_FILES if n != NAME)
-
-
-def test_current_producer_and_archive_require_helper_with_no_metadata(monkeypatch):
-    assert NAME in port.SLICE_NATIVE_FILES
-    assert port.build_helper().SLICE_NATIVE_SOURCES[PUBLIC] == STAGED
-    monkeypatch.setattr(port, 'verified_source_files', lambda _: {})
-    manifest = {'kind': 'source', 'provenance': {'runtime_source': {}, 'canonical_native_sources': {}}}
-    files = {PUBLIC: b'current unused project helper', OWNER: b'/* #include "at1_hse_source_adapter.hpp" */\n'}
-    assert NAME in port.archive_slice_native_files(Archive(files), manifest, set(files))
-
 
 def _drop_bound_header(identity):
     identity.get('modified_files', {}).pop(STAGED, None)

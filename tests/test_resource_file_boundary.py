@@ -12,7 +12,6 @@ from test_native_resource_manifest import package_fixture
 import resource_directory
 import resource_profile
 import package_port
-import test_resource_package_delivery as delivery
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -118,24 +117,15 @@ def test_delivery_and_guest_boundary():
     assert 'ps2/' not in (ROOT/'native/at1_resource_file.cpp').read_text()
 
 
-def test_incomplete_metadata_cannot_remove_file_transport(tmp_path):
-    fixture=delivery.PackageDeliveryTests()
-    pair={'at1_resource_file.hpp','at1_resource_file.cpp'}
-    # The complete profile owns both halves even with no per-file hints.
-    assert pair.issubset(fixture.roster(fixture.manifest()))
-    for kind in ('source','player'):
-      for evidence in ('canonical','runtime','member','consumer','cmake','receipt'):
-        if kind=='source' and evidence=='receipt' or kind=='player' and evidence in ('consumer','cmake'):continue
-        m=fixture.manifest(kind);files={};p=m['provenance']
-        if evidence=='canonical':p['canonical_native_sources']['native/at1_resource_file.hpp']='a'*64
-        elif evidence=='runtime':p['runtime_source']=delivery.runtime_identity({'runtime/src/at1_resource_file.cpp': b'synthetic source'})
-        elif evidence=='member':files['upstream/runtime/runtime/include/at1_resource_file.hpp']=b'header'
-        elif evidence=='consumer':files['upstream/runtime/runtime/src/at1_native_resources.cpp']=b'read_package_file(path,binding)'
-        elif evidence=='cmake':files['upstream/runtime/CMakeLists.txt']=b'runtime/src/at1_resource_file.cpp'
-        else:files['diagnostics/build/'+package_port.SLICE_RECEIPTS['resource']]=json.dumps({'adapter_sources':{'native/at1_resource_file.cpp':'a'*64}}).encode()
-        assert pair.issubset(fixture.roster(m,files)),(kind,evidence)
-    (tmp_path/'native').mkdir();owner=tmp_path/'native/at1_native_resources.cpp'
-    owner.write_text('bool Package::load() {} // old self-contained IO')
-    assert {'native/'+n for n in pair}.issubset(resource_profile.build_inputs(tmp_path))
-    owner.write_text('read_package_file(path,binding)')
-    assert {'native/'+n for n in pair}.issubset(resource_profile.build_inputs(tmp_path))
+def test_resource_producer_requires_split_transport_and_parser(tmp_path):
+    (tmp_path/'native').mkdir()
+    owner=tmp_path/'native/at1_native_resources.cpp'
+    required={'native/at1_resource_file.hpp','native/at1_resource_file.cpp',
+              'native/at1_resource_package.cpp'}
+    for body in ('bool Session::configure() {}',
+                 'bool Package::load() {} // old self-contained IO',
+                 'read_package_file(path,binding)'):
+        owner.write_text(body)
+        assert required.issubset(resource_profile.build_inputs(tmp_path))
+    (tmp_path/'native/at1_resource_package.cpp').write_text('// split implementation')
+    assert required.issubset(resource_profile.build_inputs(tmp_path))

@@ -1657,11 +1657,6 @@ def slice_hook_owners(bound):
     return tuple(name for name in RESOURCE_OPTIONAL_HOOK_PCS if runtime_native_path(name) in bound)
 
 
-def archive_slice_native_files(archive, manifest, names):
-    bound = verified_source_files(manifest['provenance']['runtime_source'])
-    return (*SLICE_NATIVE_FILES, *(n for n in slice_hook_owners(bound) if n not in SLICE_NATIVE_FILES))
-
-
 def archive_slice_adapters(mode, canonical, tools, resource_inputs):
     """Resolve producer paths against independent source/tool pins, never its own receipt."""
     if mode == 'audio':
