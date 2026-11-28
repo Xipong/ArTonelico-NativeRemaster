@@ -44,6 +44,7 @@ def main():
     wrap_material = ['-Wl,--wrap=wgpuDeviceCreateBindGroup'] if args.authored_suffix else []
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
                     '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex',
+                    '-Wl,--wrap=wgpuDeviceCreateBuffer,--wrap=wgpuQueueWriteBuffer',
                     '-Wl,--wrap=wgpuDeviceCreateTexture,--wrap=wgpuTextureAddRef,--wrap=wgpuTextureRelease',
                     *wrap_material,
                     '-pthread',

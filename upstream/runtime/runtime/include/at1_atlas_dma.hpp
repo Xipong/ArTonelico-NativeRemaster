@@ -29,12 +29,29 @@ inline Consumer consumer;
 inline constexpr std::uint64_t quad_namespace=0x51ull<<56;
 inline constexpr std::uint64_t quad_bit=1ull<<55; // disjoint from type-50 sprite parts
 struct Motion { std::uint64_t part{}, lifetime{}; };
+// Projected compatibility operands, not the source of native world geometry.
+// Keep ADC separate: all 32 bits of depth_fog are meaningful to the GS.
+struct QuadVertex {
+    std::uint16_t x, y, u, v;
+    std::uint32_t depth_fog;
+    unsigned z() const noexcept {return depth_fog&0xffffffu;}
+    unsigned fog() const noexcept {return depth_fog>>24;}
+};
+struct TypedQuad {
+    static constexpr unsigned present=16, adc_mask=15, source_chart=32;
+    std::array<QuadVertex,4> vertices{};
+    scene_source::Matrix chart{};
+    unsigned flags{};
+    explicit operator bool() const noexcept {return flags&present;}
+    bool adc(unsigned i) const noexcept {return flags&(1u<<i);}
+};
 struct Proof {
     Cell cell{};
     std::uint32_t apron{};
     float rectangle_scale{}; // fills the prior alignment gap for Motion
     Motion motion{};
     scene_source::Qmap source{};
+    TypedQuad quad{};
 };
 struct Claim { std::uint32_t offset; Proof proof; };
 inline bool rectangle(const Proof &p) noexcept {
@@ -58,7 +75,8 @@ struct WireHeader {
     std::uint64_t epoch;
     std::uint32_t count, reserved;
 };
-static_assert(sizeof(WireHeader)==16 && sizeof(Proof)==400 && std::is_trivially_copyable_v<Claim>);
+static_assert(sizeof(WireHeader)==16 && sizeof(QuadVertex)==12 && sizeof(Proof)==520 &&
+              std::is_trivially_copyable_v<Claim>);
 inline std::atomic<std::uint64_t> epoch{1};
 inline bool current(std::uint64_t id) noexcept { return id && id==epoch.load(std::memory_order_relaxed); }
 inline void reset_epoch() noexcept {
@@ -276,6 +294,12 @@ inline bool valid_proof(std::span<const std::uint8_t> packet,const Proof &p) noe
     const auto part=p.motion.part;
     if(packet.size()!=packet_size(p) || !scene_source::valid(p.source) ||
        (p.source.version && !part))return false;
+    if(p.quad.flags && (!p.quad || (p.quad.flags&~(TypedQuad::present|TypedQuad::adc_mask|TypedQuad::source_chart)) ||
+       ((p.quad.flags&TypedQuad::source_chart) && !scene_source::finite(p.quad.chart)) ||
+       p.source.version!=scene_source::qmap_version || p.source.kind!=scene_source::qmap_quad ||
+       std::any_of(p.quad.vertices.begin(),p.quad.vertices.end(),[](const QuadVertex &v) {
+           return (v.u|v.v)>0x3fffu;
+       })))return false;
     const auto ctx=context(packet.data());
     if(rectangle(p)) {
         return p.source.version==scene_source::qmap_version && !p.apron && p.rectangle_scale>0.f &&
@@ -574,6 +598,7 @@ struct Endpoint {
 struct Kick {
     Endpoint endpoint;
     const std::uint8_t *payload;
+    const TypedQuad *quad;
     bool consumed{};
     CameraResult camera_result{};
     // Same immutable source camera for both synchronous strip triangles.
@@ -585,8 +610,8 @@ inline thread_local Kick *active;
 struct Packet {
     Kick claim;
     bool eligible;
-    Packet(const Proof &p,const std::uint8_t *data) noexcept
-        :claim{{0,p.motion.part,p.motion.lifetime,p.source},data},
+    Packet(const Proof &p,const std::uint8_t *data,const TypedQuad *quad=nullptr) noexcept
+        :claim{{0,p.motion.part,p.motion.lifetime,p.source},data,quad},
          eligible(p.motion.part && current(p.motion.lifetime>>32) && scene_source::valid(p.source)) {}
 };
 class Armed {
@@ -617,13 +642,19 @@ inline const Endpoint *check(const State &s,const Vertex *v,int count) noexcept 
     const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
     if(attr!=(0x174u|(ctx<<9)) || s.ctx[ctx].tex0!=word<std::uint64_t>(p+16))return nullptr;
     for(unsigned i=0;i<3;++i) {
-        const auto *uv=p+32+32*(k->endpoint.ordinal+i);
-        const auto *xyz=uv+16;
+        const unsigned corner=k->endpoint.ordinal+i;
         const auto &a=v[i];
-        if(a.x!=word<std::uint16_t>(xyz) || a.y!=word<std::uint16_t>(xyz+4) ||
-           a.z!=((word<std::uint32_t>(xyz+8)>>4)&0xffffffu) || a.f!=((word<std::uint32_t>(xyz+12)>>4)&255u) ||
-           a.u!=(word<std::uint16_t>(uv)&0x3fffu) || a.v!=(word<std::uint16_t>(uv+4)&0x3fffu) ||
-           a.r!=p[0] || a.g!=p[4] || a.b!=p[8] || a.a!=p[12])return nullptr;
+        if(a.r!=p[0] || a.g!=p[4] || a.b!=p[8] || a.a!=p[12])return nullptr;
+        if(k->quad) {
+            const auto &q=k->quad->vertices[corner];
+            if(a.x!=q.x || a.y!=q.y || a.z!=q.z() || a.f!=q.fog() || a.u!=q.u || a.v!=q.v)return nullptr;
+        } else {
+            const auto *uv=p+32+32*corner;
+            const auto *xyz=uv+16;
+            if(a.x!=word<std::uint16_t>(xyz) || a.y!=word<std::uint16_t>(xyz+4) ||
+               a.z!=((word<std::uint32_t>(xyz+8)>>4)&0xffffffu) || a.f!=((word<std::uint32_t>(xyz+12)>>4)&255u) ||
+               a.u!=(word<std::uint16_t>(uv)&0x3fffu) || a.v!=(word<std::uint16_t>(uv+4)&0x3fffu))return nullptr;
+        }
     }
     return &k->endpoint;
 }

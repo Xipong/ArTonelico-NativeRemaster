@@ -2315,8 +2315,9 @@ void write_atlas_rectangle(const std::uint8_t *data,unsigned ctx,const at1_geome
 }
 
 // Only the authenticated complete Qmap quad reaches here. Keep the normal
-// GS material/CLUT owner. Native takes a whole supported strip; the fixed
-// packet layout remains the exact per-kick fallback for refused sources.
+// GS material/CLUT owner. Native takes a whole supported strip. On refusal
+// replay typed operands through the same ordered kicks and ADC/FIFO as PACKED;
+// byte-only claims and the raw sequence tracer keep their original input.
 void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::Proof &proof) {
     const auto put=[&]<unsigned Reg>(unsigned index) {
         Reg128 q;
@@ -2328,26 +2329,21 @@ void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::P
     if (ctx) put.template operator()<0x7>(1);
     else put.template operator()<0x6>(1);
     const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
-#ifdef PS2_GPU
     auto &s=g_state;
-    if(gpu_on() && !s.count && s.q==1.f && native_geometry_slot_available() &&
-       proof.motion.part && atlas_dma::current(proof.motion.lifetime>>32)) {
+    const auto *quad=proof.quad && !g_gsseq && atlas_dma::current(proof.motion.lifetime>>32) ? &proof.quad : nullptr;
+#ifdef PS2_GPU
+    if(quad && !(quad->flags&atlas_dma::TypedQuad::adc_mask) && gpu_on() && !s.count && s.q==1.f &&
+       native_geometry_slot_available()) {
         Vertex vertices[4]{};
-        bool complete=true;
         for(unsigned i=0;i<4;++i) {
-            using atlas_dma::word;
-            const auto *uv=data+32+32*i,*xyz=uv+16;
-            const auto fog=word<std::uint32_t>(xyz+12);
-            complete&=(fog&0x8000u)==0;
+            const auto &p=quad->vertices[i];
             auto &v=vertices[i];
-            v.x=word<std::uint16_t>(xyz);v.y=word<std::uint16_t>(xyz+4);
-            v.z=(word<std::uint32_t>(xyz+8)>>4)&0xffffffu;v.f=(fog>>4)&255u;
-            v.u=word<std::uint16_t>(uv)&0x3fffu;v.v=word<std::uint16_t>(uv+4)&0x3fffu;
+            v.x=p.x;v.y=p.y;v.z=p.z();v.f=p.fog();v.u=p.u;v.v=p.v;
             v.r=data[0];v.g=data[4];v.b=data[8];v.a=data[12];v.q=1.f;
             v.s=std::bit_cast<float>(std::uint32_t(s.st));
             v.t=std::bit_cast<float>(std::uint32_t(s.st>>32));
         }
-        if(complete && gpu::replace_native_qmap_quad(s,vertices,proof.apron?&cell:nullptr,proof)) {
+        if(gpu::replace_native_qmap_quad(s,vertices,proof.apron?&cell:nullptr,proof)) {
             // The actual strip leaves vertices 2 and 3 live; the scratch
             // slot still contains vertex 3 for the next GS operation.
             s.queue[0]=vertices[2];s.queue[1]=s.queue[2]=vertices[3];s.count=2;
@@ -2357,21 +2353,27 @@ void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::P
         }
     }
 #endif
-    for (unsigned corner=0;corner<2;++corner) {
-        const auto i=2+2*corner;
-        put.template operator()<0x3>(i);
-        put.template operator()<0x4>(i+1);
-    }
-    atlas_dma::quad_kick::Packet tracked(proof,data);
-    for (unsigned corner=2;corner<4;++corner) {
-        const auto i=2+2*corner;
-        put.template operator()<0x3>(i);
-        const atlas_dma::quad_kick::Armed armed(tracked,corner-2);
-        if (proof.apron) {
-            const atlas_dma::Scope apron(cell);
-            put.template operator()<0x4>(i+1);
-        } else put.template operator()<0x4>(i+1);
-    }
+    const auto strip=[&](auto uv,auto xyz) {
+        for (unsigned i=0;i<2;++i) {uv(i);xyz(i);}
+        atlas_dma::quad_kick::Packet tracked(proof,data,quad);
+        for (unsigned i=2;i<4;++i) {
+            uv(i);
+            const atlas_dma::quad_kick::Armed armed(tracked,i-2);
+            if (proof.apron) { const atlas_dma::Scope apron(cell);xyz(i); }
+            else xyz(i);
+        }
+    };
+    if(quad) strip([&](unsigned i) {
+        const auto &p=quad->vertices[i];
+        s.uv=unsigned(p.u)|(unsigned(p.v)<<16);
+    },[&](unsigned i) {
+        const auto &p=quad->vertices[i];
+        const bool adc=quad->adc(i);
+        ++g_writes[adc ? 0x0C : 0x04];
+        vertex(p.x,p.y,p.z(),p.fog(),!adc);
+    });
+    else strip([&](unsigned i) {put.template operator()<0x3>(2+2*i);},
+               [&](unsigned i) {put.template operator()<0x4>(3+2*i);});
 }
 
 namespace {

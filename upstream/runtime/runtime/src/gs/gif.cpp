@@ -518,7 +518,9 @@ struct AtlasSink : GsSink {
             return GsSink::native_packet(at,qwc,tag);
         // This is the actual tag boundary, not merely an offset in DMA
         // memory. walk already applied PRE and reset Q and the HUD tracker.
-        // The sealed payload now belongs to the ordered quad command.
+        // The sealed payload now belongs to the ordered quad command. A
+        // source proof supplies the UV/XYZF/ADC operands directly; the
+        // ordinary bytes remain for unsupported transport and raw tracing.
         constexpr auto family=motion_ingress::Family::qmap_quad;
         motion_ingress::gs.hit(family,motion_ingress::Step::stock);
         const auto *data=at+16;

@@ -113,6 +113,10 @@ struct SceneMotionShape {
     std::uint64_t part{}, lifetime{};
     scene_source::Qmap source{}; // value-owned proof from the original local-geometry author
     std::array<std::uint32_t,2> xy_offset{}; // actual GS XYOFFSET, in sixteenths
+    // The source chart already produced by the verified placement. Absent
+    // for transport-only marks, which do not own the original draw geometry.
+    std::optional<scene_source::Matrix> chart;
+    std::array<std::uint32_t,4> uv{};
 };
 // Private scene-arena material tags. They are not DDS format codes.
 inline constexpr std::uint32_t kOwnedRgba = 0x204u;

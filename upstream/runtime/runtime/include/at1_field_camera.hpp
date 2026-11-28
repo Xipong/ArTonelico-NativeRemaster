@@ -82,7 +82,8 @@ inline Reg128 fixed_corner(const Reg128 &clip) noexcept {
 // changes the result. The native atlas kick still matches these fixed words
 // against the exact original primitive before it may take ownership.
 template<std::size_t Count,unsigned Kind>
-inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Count> &out) noexcept {
+inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Count> &out,
+                           scene_source::Matrix *chart=nullptr) noexcept {
     if(source.version!=scene_source::qmap_version || source.kind!=Kind ||
        !scene_source::valid(source) || source.anchor[3]!=1.f)return false;
     for(const auto &column:source.billboard)if(column[3]!=0.f)return false;
@@ -96,6 +97,7 @@ inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Co
     std::memcpy(placed.data(),source.billboard.data(),48);
     placed[3]=source_product(view,anchor);
     for(auto &column:placed)column=source_product(projection,column);
+    if(chart) std::memcpy(chart->data(),placed.data(),sizeof(placed));
     for(unsigned i=0;i<Count;++i) {
         std::memcpy(&local,source.local[i].data(),16);
         out[i]=fixed_corner(source_product(placed,local));
@@ -103,8 +105,9 @@ inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Co
     return true;
 }
 
-inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &out) noexcept {
-    return qmap_projected<4,scene_source::qmap_quad>(source,out);
+inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &out,
+                         scene_source::Matrix *chart=nullptr) noexcept {
+    return qmap_projected<4,scene_source::qmap_quad>(source,out,chart);
 }
 inline bool qmap_rect_corners(const scene_source::Qmap &source,std::array<Reg128,2> &out) noexcept {
     return qmap_projected<2,scene_source::qmap_rectangle>(source,out);

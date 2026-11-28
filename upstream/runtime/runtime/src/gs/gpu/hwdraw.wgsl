@@ -37,6 +37,7 @@ struct MotionView {
 @group(0) @binding(2) var<uniform> motion_view: MotionView;
 @group(0) @binding(3) var<storage, read> texture_pixels: array<u32>; // immutable decoded native RGBA
 @group(0) @binding(4) var<storage, read> texture_levels: array<vec4u>; // offset,width,height,source level
+@group(0) @binding(5) var<storage, read> world_geometry: array<u32>; // 20 words per immutable local mesh
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // independent native source image or frozen source snapshot
 @group(0) @binding(7) var dst_tex: texture_2d<f32>;  // immutable destination at this primitive's ordered frontier
 @group(0) @binding(8) var dst_depth: texture_2d<u32>; // exact integer Z at the same frontier
@@ -90,11 +91,60 @@ fn vertex_in_rect(v: VIn, clip_z: f32, size: vec2f) -> VOut {
 
 fn vertex(v: VIn, clip_z: f32) -> VOut { return vertex_in_rect(v,clip_z,view.xy); }
 
-@vertex
-fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
+fn world_local(mesh: u32, corner: u32) -> vec4f {
+    let p=mesh*20u+corner*4u;
+    return bitcast<vec4f>(vec4u(world_geometry[p],world_geometry[p+1u],world_geometry[p+2u],world_geometry[p+3u]));
+}
+
+fn world_gs(chart: mat4x4f, point: vec4f) -> vec3f {
+    let clip=chart*point;
+    return clip.xyz*(1.0/clip.w);
+}
+
+fn world_position(gs: vec3f, offset: u32, width: f32, scale: f32) -> vec2f {
+    var p=(trunc(gs.xy*16.0)-vec2f(f32(offset&65535u),f32(offset>>16u)))/16.0;
+    if (scale!=1.0) { p.x=fma(p.x-width*0.5,scale,width*0.5); }
+    return p;
+}
+
+fn setup_vec4(i: u32) -> vec4f {
+    return bitcast<vec4f>(vec4u(setups[i],setups[i+1u],setups[i+2u],setups[i+3u]));
+}
+
+fn source_vertex(v: VIn, vertex_index: u32, instance: u32, vertex_depth: bool) -> VOut {
+    if ((instance&0x80000000u)==0u) { return vertex(v,select(0.5,v.z,vertex_depth)); }
+    let draw=(instance&0x7fffffffu)>>4u;
+    let mesh_corner=setups[draw+1u];
+    let mesh=mesh_corner>>2u;
+    let corner=(mesh_corner&3u)+vertex_index;
+    let chart=mat4x4f(setup_vec4(draw+5u),setup_vec4(draw+9u),setup_vec4(draw+13u),setup_vec4(draw+17u));
+    let gs=world_gs(chart,world_local(mesh,corner));
+    let setup=(setups[draw]&~VERTEX_SETUP_FLAGS)*STRIDE;
+    let mode=setups[setup+50u];
+    let scale=select(select(bitcast<f32>(mode),0.75,mode==1u),1.0,mode==0u);
+    let uv=world_geometry[mesh*20u+16u+corner];
+    let tint=setups[draw+3u];
+    var pose: VIn;
+    pose.pos=world_position(gs,setups[draw+2u],view.x,scale);
+    pose.col=vec4f(vec4u(tint,tint>>8u,tint>>16u,tint>>24u)&vec4u(255u));
+    pose.st=vec3f(vec2f(vec2u(uv&65535u,uv>>16u)),1.0);
+    pose.fog=f32(setups[draw+4u]);
+    pose.si=setups[draw];
+    let z=u32(max(gs.z,0.0))&0xffffffu;
+    let origin=setups[setup+48u];
+    pose.z=f32(i32(z)-i32(origin));
+    return vertex(pose,select(0.5,sample_depth(z),vertex_depth));
+}
 
 @vertex
-fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
+fn vs(v: VIn, @builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> VOut {
+    return source_vertex(v,index,instance,true);
+}
+
+@vertex
+fn vs_depth(v: VIn, @builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> VOut {
+    return source_vertex(v,index,instance,false);
+}
 
 // Paired geometry is immutable. The visual tick changes only view.w; the
 // ordinary source shader and all material/depth formulas remain shared.
@@ -113,6 +163,12 @@ fn motion_arena_vec4(i: u32) -> vec4f {
     return bitcast<vec4f>(vec4u(scene_arena[i],scene_arena[i+1u],scene_arena[i+2u],scene_arena[i+3u]));
 }
 
+fn motion_qmap_local(geom: u32, corner: u32) -> vec4f {
+    let slot=scene_arena[geom+17u];
+    if (slot!=0u) { return world_local(slot-1u,corner); }
+    return motion_arena_vec4(geom+18u+corner*4u);
+}
+
 fn qmap_vertex(v: VIn, endpoint: vec2f, desc: u32, vertex_index: u32, ordinal: u32, vertex_depth: bool) -> VOut {
     let rect=motion_view.rect;
     if (rect.w==0.0) { return vertex_in_rect(v,select(0.5,v.z,vertex_depth),rect.xy); }
@@ -125,21 +181,16 @@ fn qmap_vertex(v: VIn, endpoint: vec2f, desc: u32, vertex_index: u32, ordinal: u
         let geom=scene_arena[desc+1u];
         let anchor=motion_view.camera_view*motion_arena_vec4(geom);
         let basis=mat4x4f(motion_arena_vec4(geom+4u),motion_arena_vec4(geom+8u),motion_arena_vec4(geom+12u),anchor);
-        let local=motion_arena_vec4(geom+16u+4u*(ordinal+corner));
+        let local=motion_qmap_local(geom,ordinal+corner);
         // The authored basis is camera-local, not world axes. Only the
         // anchor takes the view transform. Keep GS affine FST interpolation
         // by feeding divided/signed positions to the usual raster chart.
         let chart=motion_view.projection*basis;
-        let clip=chart*local;
-        let gs=clip.xyz*(1.0/clip.w);
-        let xy_offset=scene_arena[desc+2u];
-        pose.pos=(trunc(gs.xy*16.0)-vec2f(f32(xy_offset&65535u),f32(xy_offset>>16u)))/16.0;
-        let scale=bitcast<f32>(scene_arena[geom+32u]);
-        let center=rect.x*0.5;
-        if (scale!=1.0) { pose.pos.x=fma(pose.pos.x-center,scale,center); }
+        let gs=world_gs(chart,local);
+        let scale=bitcast<f32>(scene_arena[geom+16u]);
+        pose.pos=world_position(gs,scene_arena[desc+2u],rect.x,scale);
         z=u32(clamp(gs.z,0.0,16777215.0));
-        let first=chart*motion_arena_vec4(geom+16u+4u*ordinal);
-        z_origin=u32(clamp(first.z*(1.0/first.w),0.0,16777215.0));
+        z_origin=u32(clamp(world_gs(chart,motion_qmap_local(geom,ordinal)).z,0.0,16777215.0));
     }
     pose.z=f32(i32(z)-i32(z_origin));
     var out=vertex_in_rect(pose,select(0.5,sample_depth(z),vertex_depth),rect.xy);
@@ -190,9 +241,9 @@ fn vs_motion_depth(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) 
 }
 
 @vertex
-fn vs_field(v: VIn, @builtin(instance_index) shape: u32) -> VOut {
-    var o=vertex(v,0.5);
-    o.field_index=shape;
+fn vs_field(v: VIn, @builtin(vertex_index) index: u32, @builtin(instance_index) shape: u32) -> VOut {
+    var o=source_vertex(v,index,shape,false);
+    o.field_index=shape&15u;
     return o;
 }
 

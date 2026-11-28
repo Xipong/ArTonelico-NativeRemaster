@@ -30,6 +30,24 @@ struct LiveTexture { std::uint64_t bytes; unsigned refs; };
 std::unordered_map<WGPUTexture,LiveTexture> live_textures;
 std::uint64_t live_texture_bytes{};
 bool record_textures{};
+WGPUBuffer world_mesh_buffer{};
+unsigned world_mesh_writes{};
+}
+extern "C" WGPUBuffer __real_wgpuDeviceCreateBuffer(WGPUDevice,const WGPUBufferDescriptor *);
+extern "C" void __real_wgpuQueueWriteBuffer(WGPUQueue,WGPUBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice device,const WGPUBufferDescriptor *d) {
+    const auto buffer=__real_wgpuDeviceCreateBuffer(device,d);
+    if(d && d->label.data) {
+        const auto label=d->label.length==WGPU_STRLEN ? std::string_view(d->label.data) :
+            std::string_view(d->label.data,d->label.length);
+        if(label=="world Qmap geometry") world_mesh_buffer=buffer;
+    }
+    return buffer;
+}
+extern "C" void __wrap_wgpuQueueWriteBuffer(WGPUQueue queue,WGPUBuffer buffer,std::uint64_t offset,
+                                            const void *data,std::size_t size) {
+    if(world_mesh_buffer && buffer==world_mesh_buffer) ++world_mesh_writes;
+    __real_wgpuQueueWriteBuffer(queue,buffer,offset,data,size);
 }
 extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextureDescriptor *);
 extern "C" void __real_wgpuTextureAddRef(WGPUTexture);
@@ -1546,27 +1564,25 @@ void world_qmap_motion_regression(float x_scale, std::uint64_t first, bool affin
         c.alpha=0x44u|(128ull<<32);
         c.test=0x50000u;
         std::array<Reg128,4> corners;
-        need(field_camera::qmap_corners(q,corners),"original Qmap projector");
-        std::array<Vertex,4> v{};
+        atlas_dma::Proof proof{};
+        need(field_camera::qmap_corners(q,corners,&proof.quad.chart),"original Qmap projector");
+        Vertex v[4]{};
         for (unsigned i=0;i!=4;++i) {
             const auto &p=corners[i];
             v[i].x=p.w[0]; v[i].y=p.w[1]; v[i].z=std::max(0,std::int32_t(p.w[2]));
             v[i].u=4+(i%2)*23; v[i].v=5+(i/2)*23;
             v[i].r=118; v[i].g=111; v[i].b=126; v[i].a=87; v[i].f=231;
+            proof.quad.vertices[i]={std::uint16_t(v[i].x),std::uint16_t(v[i].y),
+                std::uint16_t(v[i].u),std::uint16_t(v[i].v),v[i].z|(std::uint32_t(v[i].f)<<24)};
         }
-        // The real XYZF2 owner consumes a scoped, exact producer receipt.
-        // Stock control has identical input but does not transfer ownership.
-        atlas_dma::Proof proof{};
+        // Whole-quad production admission, with a stock control which
+        // deliberately does not transfer ownership.
         proof.source=q;
+        proof.quad.flags=atlas_dma::TypedQuad::present|atlas_dma::TypedQuad::source_chart;
         proof.motion={atlas_dma::quad_namespace|atlas_dma::quad_bit|1,
             (atlas_dma::epoch.load()<<32)|1};
-        atlas_dma::quad_kick::Packet packet(proof,nullptr);
-        for (unsigned i=0;i<2;++i) {
-            if (claimed) {
-                const atlas_dma::quad_kick::Armed armed(packet,i);
-                need(draw_native_qmap_kick(field,v.data()+i,3,nullptr,packet.claim.endpoint),"native Qmap XYZF2 owner refused");
-            } else draw(field,v.data()+i,3);
-        }
+        if (claimed) need(replace_native_qmap_quad(field,v,nullptr,proof),"native Qmap quad owner refused");
+        else for (unsigned i=0;i<2;++i) draw(field,v+i,3);
         flush_all(); submit();
         // The intermediate must still obey this later, nearer writer.
         auto near=ground;
@@ -1606,8 +1622,13 @@ void world_qmap_motion_regression(float x_scale, std::uint64_t first, bool affin
         need(read_replay_buffer(buf,sizeof words,words.data()),"Qmap color readback");
         wgpuBufferRelease(buf);return words;
     };
+    // Perspective uses one mesh at all aspects; affine uses a different
+    // local slope. Neither the camera nor the viewport is a geometry key.
+    const auto expected_writes=world_mesh_writes+unsigned(x_scale==1.f || affine);
     const auto [left,left_pose,left_z]=frame(first,source(0),true);
+    need(world_mesh_writes==expected_writes,"Qmap mesh identity includes display state or omits local geometry");
     const auto [right,right_pose,right_z]=frame(first+1,source(1),true);
+    need(world_mesh_writes==expected_writes,"camera motion uploaded unchanged Qmap geometry");
     need(left_pose && right_pose && left_pose->replay && right_pose->replay &&
         left_pose->replay->moves_to(*right_pose->replay),"no sampled pre-projection Qmap pair");
     const auto rgba_a=read_color(left.color),rgba_b=read_color(right.color);
@@ -1639,6 +1660,7 @@ void world_qmap_motion_regression(float x_scale, std::uint64_t first, bool affin
     const auto [control_b,unused_b,control_z_b]=frame(first+7,source(1),false);
     need(read_color(control_a.color)==rgba_a && read_color(control_b.color)==rgba_b &&
         control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
+    need(world_mesh_writes==expected_writes,"intermediate poses uploaded unchanged Qmap geometry");
     wgpuTextureRelease(z);wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
     std::cout<<"Qmap local strip: exact source controls and four intermediate poses (RGBA and depth), projection "

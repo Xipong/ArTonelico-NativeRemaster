@@ -612,6 +612,18 @@ int main(int argc,char **argv){try{
     }
     if(compact)compact_camera_native(authored,direct_resume?57u:0u,0);else writer(authored,15,0);
     check(!std::memcmp(&authored,&c,sizeof c) && !std::memcmp(packet,original_packet.data(),176));
+    atlas_dma::Proof authored_proof;
+    if(has_source) {
+        if(scratch) {
+            const auto &batch=atlas_dma::scratch_cells::batches[0];
+            check(batch.count);
+            authored_proof=atlas_dma::scratch_cells::banks[0][batch.count-1].proof;
+        } else {
+            check(atlas_dma::used);
+            authored_proof=atlas_dma::pending[atlas_dma::used-1].proof;
+        }
+        check(authored_proof.quad && authored_proof.source.kind==scene_source::qmap_quad);
+    }
     std::array<Reg128,4> projected;
     check(field_camera::qmap_corners(source,projected)==bool(owners));
     for(unsigned i=0;owners && i<4;++i) {
@@ -624,12 +636,14 @@ int main(int argc,char **argv){try{
     }
     if(scratch)at1_qmap_atlas::arm(display,11);
     ps2::dma_fixture::g_ch[2].chcr=1;
+    gs::gpu::whole_quad_offers=0;
     ps2::dma_fixture::deliver(2,scratch?0x80000000u:bank,11);
     if(mode) {
         std::memset(packet,0,176);std::memset(g_ram+camera,0,264);
         std::memset(g_ram+context+80,0,128);std::memset(g_ram+data,0,80);
     }
     flush();
+    check(gs::gpu::whole_quad_offers==unsigned(has_source));
     const std::vector<unsigned> attempts=!has_source ? std::vector<unsigned>{} : cut ? std::vector<unsigned>{0} : std::vector<unsigned>{0,1};
     check(gs::gpu::native_atlas_attempts==attempts);
     const unsigned fallback_count=cut ? 1u : !has_source ? 2u : 2-unsigned(std::popcount(accepted));
@@ -657,10 +671,8 @@ int main(int argc,char **argv){try{
         check(stock_draws.size()==2);
         reset();
         atlas_dma::Message whole{};
-        const auto ep=atlas_dma::epoch.load();
-        whole.epoch=ep;whole.qwc=11;whole.count=1;whole.stream=original_packet;
-        auto &p=whole.claims[0].proof;
-        p.source=source;p.motion={atlas_dma::quad_namespace|(std::uint64_t{1}<<55)|4,(ep<<32)|1};
+        whole.epoch=authored_proof.motion.lifetime>>32;whole.qwc=11;whole.count=1;whole.stream=original_packet;
+        whole.claims[0]={0,authored_proof};
         check(atlas_dma::valid(whole));
         gs::gpu::whole_quad_accept=true;gs::gpu::whole_quad_offers=0;
         const auto before=gs::g_primitives,xyz=gs::g_writes[4];
@@ -671,8 +683,24 @@ int main(int argc,char **argv){try{
         for(unsigned i=0;i<4;++i) {
             const auto &v=gs::gpu::whole_quad_vertices[i];
             const auto &t=stock_draws[i>=3?1:0][i>=3?2:i];
-            check(v.x==t[0] && v.y==t[1] && v.z==t[2] && v.u==t[3] && v.v==t[4]);
+            check(v.x==t[0] && v.y==t[1] && v.z==t[2] && v.u==t[3] && v.v==t[4] && v.f==t[9]);
         }
+        // A matching ADC operand forbids the whole fast path but must still
+        // assemble the next strip endpoint, from the typed value alone.
+        auto adc_stream=original_packet;
+        adc_stream[64+2*32+13]|=0x80;
+        whole.stream=adc_stream;
+        whole.claims[0].proof.quad.flags|=1u<<2;
+        reset();gif::render(3,adc_stream.data(),11);
+        const auto adc_state=gs::g_state;
+        const auto adc_draws=gs::gpu::triangles;
+        check(adc_draws.size()==1);
+        reset();gs::gpu::whole_quad_offers=0;
+        const auto adc_writes=gs::g_writes[0x0c];
+        gif::render_atlas(whole);
+        check(!gs::gpu::whole_quad_offers && gs::gpu::native_atlas_attempts==std::vector<unsigned>{1} &&
+              gs::gpu::triangles==adc_draws && gs::g_writes[0x0c]==adc_writes+1 &&
+              !std::memcmp(&adc_state,&gs::g_state,sizeof adc_state));
         gs::gpu::whole_quad_accept=false;
     }
     atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);

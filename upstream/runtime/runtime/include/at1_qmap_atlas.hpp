@@ -70,6 +70,7 @@ struct Pending {
     unsigned sp{},slot{},data{},context{};
     atlas_dma::Motion identity{};
     scene_source::Qmap value{};
+    scene_source::Matrix chart{};
 };
 inline Placement placement{};
 inline std::array<Pending,8> pending{};
@@ -157,6 +158,7 @@ inline void begin(const Cpu &c,const std::array<Reg128,Count> &local,bool retain
     for(auto &p:pending)if(!p.sp){out=&p;break;}
     if(!out)out=&pending[next++%pending.size()];
     *out={sp,placed.slot,data,context,motion,value};
+    if constexpr(!rectangle) std::memcpy(out->chart.data(),placed.prepared.data(),sizeof(out->chart));
 }
 inline const Pending *take(unsigned sp) noexcept {
     if(!sp || !epoch())return nullptr;
@@ -173,7 +175,7 @@ inline const Pending *take(unsigned sp) noexcept {
 namespace quad_motion {
 template<unsigned Kind>
 inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned sp,unsigned slot,
-        unsigned data,unsigned display,const std::uint8_t *packet) noexcept {
+        unsigned data,unsigned display,const std::uint8_t *packet,atlas_dma::TypedQuad *projected) noexcept {
     if(g_watch_on)return {};
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
@@ -184,12 +186,23 @@ inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned 
        ctx>1 || table>kRamSize-320 || !atlas_dma::quad_header(packet,ctx) ||
        std::memcmp(packet,ram+sp+16*ctx,16) || std::memcmp(packet+16,ram+sp+224,16) ||
        word<std::uint64_t>(packet+32)!=word<std::uint64_t>(ram+table+32) || word<std::uint64_t>(packet+40))return {};
+    // The authenticated writer's operands are still in its own EE frame.
+    // Reuse the slots being verified; don't decode its emitted GIF tail.
+    unsigned flags=atlas_dma::TypedQuad::present;
     for(unsigned i=0;i<4;++i) {
-        const auto *uv=packet+48+32*i;
-        if(std::memcmp(uv,ram+sp+96+16*i,16) || std::memcmp(uv+16,ram+sp+160+16*i,16))return {};
+        const auto uv=word<Reg128>(ram+sp+96+16*i),xyz=word<Reg128>(ram+sp+160+16*i);
+        const auto *pair=packet+48+32*i;
+        if(std::memcmp(pair,&uv,16) || std::memcmp(pair+16,&xyz,16))return {};
+        if(projected) {
+            flags|=((xyz.w[3]>>15)&1u)<<i;
+            projected->vertices[i]={std::uint16_t(xyz.w[0]),std::uint16_t(xyz.w[1]),
+                std::uint16_t(uv.w[0]&0x3fffu),std::uint16_t(uv.w[1]&0x3fffu),
+                ((xyz.w[2]>>4)&0xffffffu)|((xyz.w[3]&0xff0u)<<20)};
+        }
     }
     const auto row=unsigned(owner.row-ram);
     const auto life=atlas_dma::quad_lifetimes::bind({slot,word<unsigned>(ram+slot),row,data,chart});
+    if(life && projected)projected->flags=flags;
     return life ? atlas_dma::Motion{atlas_dma::quad_namespace|atlas_dma::quad_bit|(std::uint64_t(row)<<25)|slot,life}
                 : atlas_dma::Motion{};
 }
@@ -235,13 +248,17 @@ inline void written_quad(const Cpu &c) noexcept {
         source->slot==slot && source->data==data && source->context==c.r[18].w[0] &&
         !std::memcmp(source->value.local.data(),ram+sp+32,64);
     if((Kind==1 && motion) || camera) {
-        const auto identity=quad_motion::source_proof<Kind>(c,*owner,sp,slot,data,display,packet);
+        const auto identity=quad_motion::source_proof<Kind>(c,*owner,sp,slot,data,display,packet,camera?&proof.quad:nullptr);
         if constexpr(Kind==1) { if(motion)proof.motion=identity; }
         if(camera && identity.part && source->identity.part==identity.part &&
            source->identity.lifetime==identity.lifetime) {
             proof.motion=identity; // protects the camera from stale placement/epoch
             proof.source=source->value;
-        }
+            if(scene_source::finite(source->chart)) {
+                proof.quad.chart=source->chart;
+                proof.quad.flags|=atlas_dma::TypedQuad::source_chart;
+            }
+        } else proof.quad.flags=0;
     }
     if(!proof.apron && !proof.motion.part)return;
     motion_ingress::ee.hit(family,motion_ingress::Step::owned);

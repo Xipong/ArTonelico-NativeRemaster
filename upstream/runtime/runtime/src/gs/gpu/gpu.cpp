@@ -6229,6 +6229,8 @@ struct KickMotion {
     std::uint32_t shape{};
     std::uint64_t part{}, lifetime{};
     const scene_source::Qmap *source{}; // borrowed until the ordered batch append
+    const scene_source::Matrix *chart{};
+    const std::array<std::uint32_t,4> *uv{};
 };
 struct PreparedNativeRaster {
     std::uint32_t words[kPrimWords]{};
@@ -6622,7 +6624,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     else append_batch_shape(b,rec);
     // Match a stock Qmap endpoint only when motion is captured. A scoped
     // claim is borrowed here; the immutable batch owns the resulting mark.
-    if ((motion || (!native && atlas_dma::quad_kick::active)) && hw::scene_motion_capturing()) try {
+    if ((motion && motion->chart) ||
+        ((motion || (!native && atlas_dma::quad_kick::active)) && hw::scene_motion_capturing())) try {
         const auto *q=!native ? atlas_dma::quad_kick::check<true>(st,v,count) : nullptr;
         const auto primitive=static_cast<std::uint32_t>(b.prims.size()/kPrimWords-1);
         if (q) b.motion.push_back({primitive,q->ordinal,q->part,q->lifetime});
@@ -6631,6 +6634,10 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_d
             if (motion->source) {
                 mark.source=*motion->source;
                 mark.xy_offset={std::uint32_t(c.xyoffset&65535u),std::uint32_t((c.xyoffset>>32)&65535u)};
+                if(motion->chart) {
+                    mark.chart=*motion->chart;
+                    mark.uv=*motion->uv;
+                }
             }
         }
     } catch (const std::bad_alloc &) { /* canonical draw has already been appended */ }
@@ -6869,9 +6876,10 @@ bool replace_native_field_fan(const State &st,const at1_geometry::Draw &d,bool r
 }
 
 using QmapCameraWords=std::array<std::array<std::uint32_t,3>,4>;
-static bool project_qmap_camera(const scene_source::Qmap &source,QmapCameraWords &xyz) {
+static bool project_qmap_camera(const scene_source::Qmap &source,QmapCameraWords &xyz,
+                                scene_source::Matrix *chart=nullptr) {
     std::array<Reg128,4> corners;
-    if(!field_camera::qmap_corners(source,corners)) return false;
+    if(!field_camera::qmap_corners(source,corners,chart)) return false;
     for(unsigned i=0;i<4;++i) {
         const auto &p=corners[i];
         if(p.w[0]>65535u || p.w[1]>65535u || std::int32_t(p.w[3])<=0) return false;
@@ -6908,7 +6916,18 @@ bool replace_native_qmap_quad(const State &st,const Vertex (&stock)[4],const atl
        (binding && (binding->attr!=attr || target.tex0!=binding->tex0)))return false;
 
     QmapCameraWords xyz;
-    if(!project_qmap_camera(proof.source,xyz)) return false;
+    scene_source::Matrix chart;
+    if(proof.quad.flags&atlas_dma::TypedQuad::source_chart) {
+        // This chart already produced the ordered writer's fixed operands.
+        // Reuse both; retain fixed XY for the ordered material/VRAM hazard
+        // planner, but do not run the VU projection twice.
+        if(!proof.quad || !scene_source::finite(proof.quad.chart))return false;
+        chart=proof.quad.chart;
+        for(unsigned i=0;i<4;++i) {
+            const auto &p=proof.quad.vertices[i];
+            xyz[i]={p.x,p.y,p.z()};
+        }
+    } else if(!project_qmap_camera(proof.source,xyz,&chart)) return false;
     std::array<at1_geometry::Shape,2> shapes;
     std::array<PreparedNativeRaster,2> rasters;
     std::uint32_t setup[kSetupWords];
@@ -6926,8 +6945,10 @@ bool replace_native_qmap_quad(const State &st,const Vertex (&stock)[4],const atl
     }
     // Commit both prevalidated triangles through the same ordered material
     // planner. Preserve strip PRIM, live palette and each pose identity.
+    std::array<std::uint32_t,4> uv;
+    for(unsigned i=0;i<4;++i) uv[i]=stock[i].u|(std::uint32_t(stock[i].v)<<16);
     for(unsigned i=0;i<2;++i) {
-        const KickMotion marks{i,proof.motion.part,proof.motion.lifetime,&proof.source};
+        const KickMotion marks{i,proof.motion.part,proof.motion.lifetime,&proof.source,&chart,&uv};
         if(!draw_impl(st,stock+i,3,binding?&binding->cell:nullptr,&shapes[i],&marks,true,&rasters[i]))
             throw std::logic_error("prepared atlas quad refused after transfer");
     }

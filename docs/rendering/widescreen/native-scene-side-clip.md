@@ -30,6 +30,15 @@
 
 Для camera-backed Qmap [`at1_scene_camera.hpp`](../../../upstream/runtime/runtime/include/at1_scene_camera.hpp) различает перспективную проекцию (`W = Z` камеры) и аффинную проекцию исходного автора `0x198DA0` (`W = 1024`). В обоих случаях объём движения покрывает весь интервал, а scissor, допустимая глубина и точные вершины исходников остаются ограничителями. Незнакомая проекция или меняющийся Z на материале без sloped-depth оставляют исходную позу; диагностические причины `qmap-unsafe-sweep` и `qmap-depth-raster` различаются.
 
+У подтверждённых полных Qmap quad локальные углы и UV живут в одном GPU-буфере
+для исходного рендера и промежуточных поз. Положение камеры и размер viewport
+не входят в идентичность геометрии. Автор передаёт готовую матрицу размещения,
+чтобы renderer не повторял проекцию VU перед своим draw. При этом
+упорядоченный транспорт ещё сохраняет DMA/GIF для привязки `TEX0`/CLUT,
+точного FIFO и совместимых читателей памяти; исходные projected XY нужны
+для планирования пересечений и текущего `NativeMotionReplay`. Это не владелец
+целой локации: пол, прочие спрайты, модели и HSE используют прежние границы.
+
 ## Как проверить
 
 - Source и AOT: [`test_field_camera_source.py`](../../../tests/test_field_camera_source.py), [`test_qmap_corner_source.py`](../../../tests/test_qmap_corner_source.py), [`test_instrumentation_composition.py`](../../../tests/test_instrumentation_composition.py) с оригинальным ELF. Сравнивайте гостевые записи, state VU, budget и continuation отдельно от результата draw.
