@@ -1,8 +1,8 @@
 """Real SDL dummy callback thread plus HD catalog/actual host pipe; no game build."""
 from pathlib import Path
 import os,struct,subprocess,tempfile,unittest
-ROOT=Path(__file__).resolve().parents[1]
-class HDADMAHost(unittest.TestCase):
+ROOT=Path(__file__).resolve().parents[2]
+class HDHost(unittest.TestCase):
  def test_pcm16_and_pcm24_through_host_callback(self):
   include=os.environ.get('AT1_SDL_INCLUDE');library=os.environ.get('AT1_SDL_LIBRARY')
   if not include or not library:self.skipTest('installed SDL2 headers/library required')
@@ -12,11 +12,11 @@ class HDADMAHost(unittest.TestCase):
   end=source.index('\n}\n',callback)+2
   fragment=source[start:end]
   self.assertEqual(fragment.count('void audio_callback('),1);self.assertEqual(fragment.count('g_pipe->render('),1);self.assertEqual(fragment.count('g_pipe->push('),1)
-  harness=(ROOT/'tests/audio_hd_adma_host_cpu.cpp').read_text();self.assertEqual(harness.count('// INSERT_PRODUCTION_CALLBACKS'),1)
+  harness=(ROOT/'tests/audio/audio_hd_host_cpu.cpp').read_text();self.assertEqual(harness.count('// INSERT_PRODUCTION_CALLBACKS'),1)
   with tempfile.TemporaryDirectory() as folder:
    folder=Path(folder);cpp=folder/'host.cpp';cpp.write_text(harness.replace('// INSERT_PRODUCTION_CALLBACKS',fragment));exe=folder/'host'
    host=ROOT/'upstream/runtime/host';iop=ROOT/'upstream/runtime/runtime/src/iop'
-   subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(host),'-I'+str(iop),'-I'+str(ROOT/'upstream/runtime/runtime/src'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+include,str(cpp),str(host/'stretch.cpp'),str(iop/'native_lossless_music.cpp'),library,'-pthread','-o',str(exe)],check=True,timeout=90)
+   subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(host),'-I'+str(iop),'-I'+include,str(cpp),str(host/'stretch.cpp'),str(iop/'native_lossless_music.cpp'),library,'-pthread','-o',str(exe)],check=True,timeout=90)
    for bits in (16,24):
     samples=[]
     for frame in range(2304):

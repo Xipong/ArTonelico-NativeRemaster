@@ -837,55 +837,25 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob('*')), before)
         self.assertFalse((self.fixture / 'user-data').exists())
 
-    def test_scene_replay_requires_bounded_opt_in_and_no_hd(self):
-        key = 'PS2_GPU_REPLAY_VERIFY'
+    def test_retired_replay_flags_do_not_launch_or_write(self):
+        # The old packed GS isolated-replay runtime was removed. Do not
+        # advertise a successful dry-run for a diagnostic with no consumer.
         data = self.root / 'scene replay данные'
         data.mkdir()
         scene = builder.winpath(data / 'scene.json')
-        base = ('--dry-run', '--user-data', builder.winpath(data))
-        ret, plan = self.call(*base)
-        self.assertEqual(ret.returncode, 0, plan)
-        self.assertNotIn(key, plan['environment'])
-        opt = ('--scene-capture', scene, '--no-hd', '--frames', '1300')
-        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '001200')
-        self.assertEqual(ret.returncode, 0, plan)
-        self.assertEqual(plan['environment'][key], '1200')
-        self.assertEqual(plan['environment']['PS2_SCENE_CAPTURE'], scene)
-        midpoint_key = 'PS2_GPU_MIDPOINT_OUTPUT'
-        self.assertNotIn(midpoint_key, plan['environment'])
-        present_key = 'PS2_GPU_MIDPOINT_PRESENT'
-        self.assertNotIn(present_key, plan['environment'])
-        ret, plan = self.call(*base, *opt, '--qa-midpoint-present')
-        self.assertEqual(ret.returncode, 2, plan)
-        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '1200', '--qa-midpoint-present')
-        self.assertEqual(ret.returncode, 0, plan)
-        self.assertEqual(plan['environment'][present_key], '1')
-        file = data / 'owned midpoint.ppm'
-        path = builder.winpath(file)
-        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', path)
-        self.assertEqual(ret.returncode, 0, plan)
-        self.assertEqual(plan['environment'][midpoint_key], path)
-        for options in [
-            (*opt, '--qa-midpoint-output', path),
-            (*opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', builder.winpath(self.root / 'outside.ppm')),
-            (*opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', builder.winpath(data / 'wrong.txt')),
-        ]:
-            ret, plan = self.call(*base, *options)
-            self.assertEqual(ret.returncode, 2, plan)
-            self.assertFalse(list(data.iterdir()))
-        for options, frame in [(opt, '1'), (opt, '1300'), (opt, '9999999999999999999'),
-                               (opt[:2] + opt[3:], '1200'), (opt[2:], '1200'),
-                               (opt + ('--snapshot', builder.winpath(data / 'raster.ppm')), '1200')]:
-            with self.subTest(options=options, frame=frame):
-                ret, plan = self.call(*base, *options, '--qa-scene-replay', frame)
+        base = ('--dry-run', '--user-data', builder.winpath(data),
+                '--scene-capture', scene, '--no-hd', '--frames', '1300')
+        for args in (
+            ('--qa-scene-replay', '1200'),
+            ('--qa-midpoint-present',),
+            ('--qa-midpoint-output', builder.winpath(data / 'midpoint.ppm')),
+        ):
+            with self.subTest(args=args):
+                ret, plan = self.call(*base, *args)
                 self.assertEqual(ret.returncode, 2, plan)
+                self.assertFalse(plan['launched'])
+                self.assertIn('unknown argument', plan['error'])
                 self.assertFalse(list(data.iterdir()))
-        self.assertFalse(list(data.iterdir()))
-        file.write_bytes(b'keep previous comparison')
-        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', path)
-        self.assertEqual(ret.returncode, 2, plan)
-        self.assertIn('overwrite', plan['error'])
-        self.assertEqual(file.read_bytes(), b'keep previous comparison')
 
     def test_original_music_cue_is_explicit_and_bounded(self):
         key = 'PS2_AT1_QA_ORIGINAL_MUSIC_CUE'

@@ -28,7 +28,7 @@ struct Desktop {bool focus=true;bool focused()const{return focus;}} g_desktop;
 host_settings::Video g_live_video;
 ps2sound::SoundPipe audio_pipe;ps2sound::SoundPipe* g_pipe=&audio_pipe;
 struct AudioOutputOps {static inline bool available=true;static inline std::vector<std::string> names{"USB headphones","Speakers","Duplicate","Duplicate","音楽","0123456789012345678901234567890-too-long"};static bool enumerate(std::vector<std::string>&out){out=names;return available;}
- // Owner tracing is exercised by test_audio_output_recovery.py.
+ // Owner tracing is exercised by tests/audio/test_audio_output_recovery.py.
  template<class Call> auto trace_call(const char*,Call call){return call();}
 } g_audio_ops;
 ps2sound::OutputChoiceCache g_audio_choices;

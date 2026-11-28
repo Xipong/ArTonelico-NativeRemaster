@@ -91,14 +91,18 @@ Point и line сохраняют дискретную семантику ист�
 
 Наличие callback в EE dispatch или исходного формата в importer само по себе не обозначает неперенесённый renderer. Для определения владельца нужно пройти до фактического потребителя: кто обходит объекты, вычисляет admission, хранит ресурс и исполняет draw. Для заменённых list/projection spans ответом является C++ owner; для draw и composition — WGPU native scene renderer.
 
-## Выполненная проверка и предел результата
+## Проверка и открытая граница
 
-В этом переходе использованы точный retail ELF, актуальный translator и production seed/indexed-jump-table параметры. Сгенерированные units `0013`, `0014`, `0015`, `0016` прошли проверку source hashes и границ замены; обратная композиция восстанавливает исходные тела. Выполнена синтаксическая компиляция C++ owners, их runtime mirrors и затронутых AOT units, а также проверка WGSL модулей интегрированного renderer.
+Для source author проверяйте exact retail ELF, AOT body and inverse
+composition, source entry/resume, low budget и отказ; для GPU —
+цвет, depth, blend, clip, порядок и живые readers.
+[Компонентные и PLAYER проверки](../testing/native-player-baseline.md)
+не заменяют полный игровой маршрут. Source adapters и packed readers
+остаются, пока у них есть потребители; перенос части author не является
+полным world-space renderer или допуском 240 Гц.
 
-На реальном offscreen WGPU/Vulkan проверяются пиксели CT24/CT32, source-over, DATE/FBMSK, нативный UI при уменьшении цели и FMV двух размеров. Для FMV полосы и цельное изображение сравниваются с независимым целочисленным YUV/CSC-эталоном. `test_native_source_memory_runtime.py` проверяет текущий `gpu.cpp` с настоящими buffers и шейдерами: sync/async readback, упорядоченные transfers, сохранение точных packed bits и восстановление. Прямая проверка состава модуля `test_native_render_ownership.py` не даёт вернуть raster в transfer shader или прежний tile scheduler в PLAYER.
 
-Offscreen-проверки не заменяют игровой Windows PLAYER, визуальное сравнение с оригиналом и измерение frame pacing. В игровом `--scene-audit` `native` означает показ готовой нативной цели, `source-import` — выбор изображения из исходного layout. Ни то, ни другое само по себе не считает draw. Source frame, render frame, GPU completion и фактический present учитываются отдельно.
-
-Большая нативная очередь кодируется ограниченными порциями. Промежуточная отправка закрывает все проходы, но оставляет живыми курсор сцены и снимки ресурсов. Общая арена записывается один раз; readback, публикация кадра и завершение логической отправки происходят только в конце. Проверка на 583 draw сравнивает содержимое color и depth до и после разбиения; порядок queue submission не меняет формат кадров и не возвращает другой растеризатор.
-
-Соседние source-memory dispatch могут использовать один compute pass, пока перед ними не требуется экспорт грязной color/depth-плоскости. Их порядок и границы экспорта не меняются. Повторное использование декодированного ресурса не расходует бюджет импорта. Если нет native overlay или чтения незалатченной палитры, importer применяет TEXA/CLUT при чтении исходных текселей в том же dispatch; для остальных материалов сохраняется порядок raw import → overlay → RGBA. Offscreen-проверка сверяет mip, AEM, T8H и обе тетрады T4HL/T4HH при 1×/2×.
+Точечные suites: `tests/test_native_render_ownership.py`,
+`tests/test_scene_geometry.py`, `tests/test_scene_transport.py`,
+`tests/test_native_model_shape_projection.py`, `tests/test_pc_scene_pabe.py`.
+Source geometry transform/inverse: `tools/instrument_scene_geometry_units.py`.

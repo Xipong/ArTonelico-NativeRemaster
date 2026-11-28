@@ -63,8 +63,9 @@ def test_delivery():
     for name in ('resource_profile.py','package_port.py','build_windows.py','instrument_resource_units.py'):
         s=(ROOT/'tools'/name).read_text();ast.parse(s)
         assert 'hse_dma' in s
-    for name in ('resource_profile.py','package_port.py','build_windows.py'):
-        s=(ROOT/'tools'/name).read_text();assert 'at1_hse_dma_hooks.hpp' in s and 'at1_hse_provisional_ranges.hpp' in s
+    from native_header_delivery import check_resource_header
+    for header in ('at1_hse_dma_hooks.hpp', 'at1_hse_provisional_ranges.hpp'):
+        check_resource_header(header)
     source=(ROOT/'upstream/runtime/runtime/src/dmac.cpp').read_text()
     assert source.count('at1_hse_dma_hooks::observe_dma(')==1
     case=source[source.index('    case 2: {'):source.index('    case 9:',source.index('    case 2: {'))]

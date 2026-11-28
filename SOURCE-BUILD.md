@@ -4,6 +4,27 @@
 
 `eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, а для неподготовленных VU-программ остаётся интерпретатор. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
+## Канонические исходники и зеркала
+
+Редактируйте канонический исходник в `native/` или `src/`, а не
+соответствующую tracked runtime-копию. Полный mapping определён в
+`tools/native_sources.py::tracked_mirrors`; выполняйте из корня:
+
+```sh
+python tools/native_sources.py --list
+python tools/native_sources.py --sync
+python tools/native_sources.py --check
+```
+
+Синхронизация обязательна до обновления runtime binding и сборки. Не
+создавайте symlinks. Встроенный WGSL-фрагмент
+`native/at1_hd_sampling.wgsl` должен один раз совпадать с его
+вставкой в `upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl`; после
+редактирования фрагмента синхронизируйте сборку shader явно, затем
+запустите проверку. Для генерируемых UI layouts и resource manifest
+сначала выполняйте их штатные команды регенерации. Build/package
+используют тот же runtime и сохраняют прежнюю область binding.
+
 ## Windows CI
 
 Workflow `.github/workflows/windows-runtime.yml` запускается вручную в приватном репозитории для точного 40-символьного commit SHA. Он использует `tools/ci_windows_runtime.py`: подготавливает закреплённые SDK, проверяет retail ELF, собирает translator, применяет полный граф преобразований, компилирует и линкует встроенный player, проверяет PE-зависимости и `--help`, затем сохраняет runtime artifact.

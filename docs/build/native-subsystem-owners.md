@@ -5,21 +5,10 @@
 существующая граница публикации принимает его целиком. Отказ не подтверждает
 показ кадра и не разрешает пропустить исходного автора.
 
-| Подсистема | Владелец | Реальный потребитель |
-|---|---|---|
-| Текстуры | `TextureResourceManager`, `engine/texture_resource_manager.cpp` | `EffectRenderer::Storage`: декодирование и загрузка неизменяемых HSE/TIM/RGBA-изображений, кэш, вытеснение и промежуточные color/depth targets |
-| Геометрия | `SceneRenderer`, `engine/scene_renderer.cpp` | `EffectRenderer::record`, `prepare` и `prepare_direct`: HSE-части, quads, sprites, indexed meshes, проекция, scissor, последовательность проходов и неизменяемые vertex buffers |
-| Alpha, depth, blend | `MaterialPipeline`, `engine/material_pipeline.cpp` | `Painter`: WGSL, bind layouts, samplers, выбор pipeline, alpha test, depth write и blend; `SceneRenderer` разрешает описанный автором материал через тот же контракт |
-| HSE | `effect_recipe::Compiler`, `engine/include/at1/effect_recipe_compiler.hpp` | `runtime/include/at1_effect_recipe_binding.hpp`: подготовленный wave/mode-5 plan превращается в типизированную `effect_author::Group` |
-| Шрифты | `at1::text_renderer`, `native/at1_text_renderer.hpp` | `at1_ui_text.cpp` и `at1_system_menu.cpp`: кэш глифов, outline/label layout, отрисовка имён и подписей, размещённые глифы и 4× raster |
-| HUD | `at1::ui_canvas::Hud`, `native/at1_ui_canvas.hpp` | `at1_hud_gpu.inc`: состояние canvas, порядок base/overlay, frame/epoch и публикация с откатом при отказе |
-| Ввод | `at1_host_input::InputDispatcher`, `host/input_dispatcher.hpp` | `window.cpp`: перевод физических событий в действия, общая очередь, menu/pointer/game dispatch, отзыв и активное устройство |
-| Промежуточные кадры | `MotionPresenter`, `engine/motion_presenter.cpp` | `OrderedModelMotion`: leases исходных целей, окна показа, GPU receipts, отдельные выходные банки и проверка готовности; `ScenePlayback` хранит и рисует геометрию |
-| Частота симуляции | `host_simulation::Clock`, `host/simulation_clock.hpp` | `window.cpp::pace`: 50/60 Гц, ограниченная коррекция по аудио, состояние остановившегося устройства и deadline без накопления долга |
-
-Пути `engine/`, `host/` и `runtime/` в таблице отсчитываются от
-`upstream/runtime/`. Заголовки `native/` имеют предусмотренные зеркала в
-`upstream/runtime/runtime/include/`.
+Поиск production-файлов и тестов — в
+[карте проекта](../PROJECT_MAP.md); реальные API/dispatch — в
+[карте extension seams](native-extension-map.md). Здесь — только
+инварианты на стыке producer, owner и consumer.
 
 ## Границы и время жизни
 
@@ -94,5 +83,5 @@ scene/motion, retail HSE recipe и полную composition AOT.
 стенды линкуют одни и те же новые реализации.
 
 Обычный Windows PLAYER и игровой маршрут проверяются по
-[правилам приёмки](../PROJECT_MAP.md#как-проверить-готовность). CPU/source и
+[правилам приёмки](../testing/portable-validation.md). CPU/source и
 offscreen Vulkan не заменяют этот этап.

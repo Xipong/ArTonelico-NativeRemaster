@@ -29,7 +29,9 @@ def test_actual_instrumentation():
     assert resources.inverse_sprite_capture(hooks.inverse(combined,'unit_0009.cpp'))==source
 
 def test_delivery_inventory():
-    for filename in ('resource_profile.py','package_port.py','build_windows.py','instrument_resource_units.py'):
+    for filename in ('resource_profile.py','package_port.py','instrument_resource_units.py'):
         source=(ROOT/'tools'/filename).read_text();ast.parse(source)
         assert 'at1_hse_owner' in source or 'hse_owner.' in source
+    from native_header_delivery import check_resource_header
+    check_resource_header('at1_hse_owner_hooks.hpp')
     assert 'tools/instrument_hse_owner_units.py' in (ROOT/'tools/resource_profile.py').read_text()

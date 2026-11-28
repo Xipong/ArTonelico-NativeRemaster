@@ -526,7 +526,8 @@ def expected_transform_events():
 def stage_complete_native_runtime(runtime):
     original = ROOT / 'upstream/runtime'
     mappings = {**module.native_profile_sources(), **module.DESKTOP_NATIVE_SOURCES,
-                **module.RECIPE_DESKTOP_NATIVE_SOURCES}
+                **module.RECIPE_DESKTOP_NATIVE_SOURCES,
+                **module.native_source_tools().RETAINED_COMPONENT_MIRRORS}
     for public, staged in mappings.items():
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)

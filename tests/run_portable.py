@@ -29,25 +29,28 @@ RUNTIME = ROOT / 'upstream/runtime'
 # These are source/tool prerequisites, not an allowlist of passing assertions.
 # New test modules are included automatically and failures remain failures.
 EXCLUDED = {
-    **dict.fromkeys(('test_port_launcher.py', 'test_texture_localization.py', 'test_embedded_player_startup.py',
-                    'test_native_pc_font_catalog_gdi.py'),
+    **dict.fromkeys(('tests/test_port_launcher.py', 'tests/test_texture_localization.py', 'tests/test_embedded_player_startup.py',
+                    'tests/test_native_pc_font_catalog_gdi.py'),
                    'Requires Windows compiler/process/desktop interop.'),
-    **dict.fromkeys(('test_native_external_dialogue.py', 'test_native_mirrored_balloon.py',
-                    'test_native_resources.py', 'test_native_ru_presentation.py',
-                    'test_native_text_overlay.py',
-                    'test_native_ui_text.py', 'test_native_input_prompts.py',
-                    'test_native_name_text.py', 'test_native_opening_payload.py'),
+    **dict.fromkeys(('tests/test_native_external_dialogue.py', 'tests/test_native_mirrored_balloon.py',
+                    'tests/test_native_resources.py', 'tests/test_native_ru_presentation.py',
+                    'tests/test_native_text_overlay.py',
+                    'tests/test_native_ui_text.py', 'tests/test_native_input_prompts.py',
+                    'tests/test_native_name_text.py', 'tests/test_native_opening_payload.py'),
                    'Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.'),
-    'test_game_data_real.py': 'Standalone full imported-game payload check; disc.at1pak is not supplied here.',
-    'test_help_texture_native.py': 'Requires prior Windows PLAYER receipt and retail HELP texture fixture.',
-    'test_inspect_art_trace.py': 'Requires previously captured retail art trace outside the repository.',
-    'test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
-    'test_native_font_raster.py': 'Historical runner hardcodes private runtime headers and Windows GDI toolchain.',
+    'tests/test_game_data_real.py': 'Standalone full imported-game payload check; disc.at1pak is not supplied here.',
+    'tests/test_help_texture_native.py': 'Requires prior Windows PLAYER receipt and retail HELP texture fixture.',
+    'tests/test_inspect_art_trace.py': 'Requires previously captured retail art trace outside the repository.',
+    'tests/test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
+    'tests/test_native_font_raster.py': 'Historical runner hardcodes private runtime headers and Windows GDI toolchain.',
 }
+# Fixture and vendored sources are not active suite directories.
+NON_SUITE_DIRECTORIES = frozenset(('fixtures', 'vendor', '__pycache__'))
+# Node IDs here use the same repo-relative paths as pytest.
 DESELECTED = {}
 # Only reviewed, assertion-bearing CPU/source scripts belong here. Normal
 # discovery still uses pytest; a __main__ block alone is not driver metadata.
-STANDALONE = {'test_pointer_aspect_gate.py': 'main'}
+STANDALONE = {'tests/test_pointer_aspect_gate.py': 'main'}
 SUITE_TIMEOUT = 600
 LOG_LIMIT = 16_384
 EXCERPT_LIMIT = 4_096
@@ -59,6 +62,41 @@ ABSOLUTE_PATH = re.compile(
     r'''|(?:(?<![\w/>])|(?<=-I)|(?<=-L))(?:[A-Za-z]:[\\/]|\\\\|~[/\\]|/)[^\s'"<>:;,)}\]]+'''
 )
 ABSOLUTE_LOCATION = re.compile(r'(?m)^(?P<indent>[ \t]*)(?:[A-Za-z]:[\\/]|\\\\|/)[^\r\n]*?(?=:\d+[:\s])')
+
+
+def discover_suites() -> dict[str, Path]:
+    tests = ROOT / 'tests'
+    return {
+        path.relative_to(ROOT).as_posix(): path
+        for path in sorted(tests.rglob('test_*.py'))
+        if path.is_file() and not any(
+            name in NON_SUITE_DIRECTORIES or name.startswith('.')
+            for name in path.relative_to(tests).parts[:-1])
+    }
+
+
+def select_suites(discovered: dict[str, Path], requested: list[str]) -> dict[str, Path]:
+    selected = {name: path for name, path in discovered.items() if name not in EXCLUDED}
+    if not requested:
+        return selected
+    resolved = set()
+    for name in requested:
+        path = Path(name)
+        key = path.as_posix()
+        if key in selected:
+            resolved.add(key)
+            continue
+        if len(path.parts) == 1:
+            # Check every discovered suite, including excluded ones. Never
+            # silently resolve an ambiguous basename by filtering prerequisites.
+            matches = [suite for suite, source in discovered.items() if source.name == key]
+            if len(matches) > 1:
+                raise ValueError(f'ambiguous suite {name!r}: ' + ', '.join(matches))
+            if len(matches) == 1 and matches[0] in selected:
+                resolved.add(matches[0])
+                continue
+        raise ValueError('unknown or nonportable suite: ' + name)
+    return {name: path for name, path in selected.items() if name in resolved}
 
 
 def redact(text: str, output: Path, elf: Path) -> str:
@@ -248,12 +286,14 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
 
 def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
               private_stage: bool = False) -> dict:
-    name = path.name
-    directory = output / path.stem
+    name = path.relative_to(ROOT).as_posix()
+    # Mirror the source path, including .py: same-named suites in different
+    # directories must never share scratch, even during parallel execution.
+    directory = output / name
     driver = 'standalone' if name in STANDALONE else 'pytest'
     log = directory / (driver + '.log')
     xml = directory / 'results.xml'
-    relative = path.relative_to(ROOT).as_posix()
+    relative = name
     command = [sys.executable, '-B', '-u']
     if driver == 'standalone':
         # Invoke the registered callable: a missing/renamed main is a failure,
@@ -269,7 +309,7 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
                     '-c', os.devnull, '--rootdir=.', '--confcutdir=.',
                     '-o', 'junit_logging=out-err', '-o', 'junit_log_passing_tests=false',
                     relative, '--junitxml=' + str(xml)]
-        command.extend('--deselect=tests/' + node for node in DESELECTED if node.startswith(name + '::'))
+        command.extend('--deselect=' + node for node in DESELECTED if node.startswith(name + '::'))
     entry = {'suite': name, 'driver': driver, 'command': [Path(sys.executable).name,
              *(redact(arg, output, elf) for arg in command[1:])],
              'status': 'failed', 'returncode': None}
@@ -344,20 +384,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, help='new directory for logs/receipts; default is a fresh temporary directory')
     parser.add_argument('--compiler', help='host C++20 compiler executable (default: clang++ or g++)')
-    parser.add_argument('--suite', action='append', default=[], help='run one included test module; may repeat')
+    parser.add_argument('--suite', action='append', default=[], help='run an included repo-relative suite path (unique basename also accepted); may repeat')
     parser.add_argument('--jobs', type=int, choices=range(1, 9), default=1,
                         help='maximum concurrent suites (default: 1)')
     parser.add_argument('--aot', action='store_true', help='also build the EE translator and regenerate from the exact retail ELF')
     parser.add_argument('--elf', type=Path, default=ROOT / 'game-data/boot.elf')
     parser.add_argument('--list', action='store_true', help='print selection and exclusions without running anything')
     args = parser.parse_args()
-    discovered = {p.name: p for p in sorted((ROOT / 'tests').glob('test_*.py'))}
-    selected = {name: path for name, path in discovered.items() if name not in EXCLUDED}
-    if args.suite:
-        requested = {Path(name).name for name in args.suite}
-        if not requested <= selected.keys():
-            parser.error('unknown or nonportable suites: ' + ', '.join(sorted(requested - selected.keys())))
-        selected = {name: path for name, path in selected.items() if name in requested}
+    discovered = discover_suites()
+    try:
+        selected = select_suites(discovered, args.suite)
+    except ValueError as error:
+        parser.error(str(error))
     report = {'scope': 'Portable CPU, source bindings and build/export fixtures; no full game/GPU/Windows acceptance.',
               'selected': list(selected), 'excluded_suites': {n: EXCLUDED[n] for n in discovered if n in EXCLUDED},
               'drivers': {name: 'standalone' if name in STANDALONE else 'pytest' for name in selected},

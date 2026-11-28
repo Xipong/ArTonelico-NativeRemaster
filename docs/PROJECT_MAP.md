@@ -1,50 +1,149 @@
 # Карта Ar tonelico Native Remaster
 
-[Направление проекта](../PROJECT_DIRECTION.md) · [Владельцы подсистем](build/native-subsystem-owners.md) · [Scope публичного релиза](RELEASE_SCOPE.md) · [Сборка](../SOURCE-BUILD.md) · [Запуск](../README-launcher.md) · [Проверки](testing/portable-validation.md)
+[Направление проекта](../PROJECT_DIRECTION.md) · [Release scope](RELEASE_SCOPE.md) · [Сборка](../SOURCE-BUILD.md) · [Проверки](testing/portable-validation.md)
 
 ## Что исполняется
 
-`ArTonelico.exe` → встроенный лаунчер → SDL2/host → статически перекомпилированный EE-код и нативные игровые операции → собственный WGPU-рендерер. Лаунчер принимает установленный `game-data` и отдельный пользовательский каталог. ISO и AT1PAK нужны для офлайн-импорта, не для запуска. PLAYER читает установленный Layout, а не монтирует образ. EE/VU JIT удалён; AOT и интерпретатор для оставшихся VU-программ не являются сменными графическими режимами. Общие списки моделей и полевых объектов, ранняя модельная проекция и все draw, включая offscreen, UI и FMV, имеют нативных владельцев. `hwdraw` владеет материалами и произвольными color/depth targets; отдельный importer создаёт texture resources. Исходные GIF/GS layouts остаются ABI данных и упорядоченных переносов памяти: удалённый `gs.wgsl` заменён `source_memory.wgsl` без raster engine. Игровые callbacks и симуляция сохраняют исходное время и побочные эффекты. [Контракт графического владения и фактически выполненная проверка](rendering/native-render-ownership.md).
+Embedded PLAYER → SDL2 host / clock → EE AOT и нативные игровые операции → source adapters и ещё живой GIF/DMA/GS ABI → WGPU scene/material renderer → presentation.
+Нативные ресурсы, UI, ввод и звук имеют собственных потребителей; ISO нужен для офлайн-импорта, не для запуска. Нативный draw не удаляет исходный ABI, а PCM-вывод не удаляет SPU2.
+Игровые тики, новые изображения, успешные presents и физическая развёртка — разные метрики.
 
-## Куда идти за изменением
+## Найти владельца
 
-Общие обязанности нативного пути закреплены за texture resource manager,
-scene renderer, material pipeline, HSE recipe compiler, text renderer,
-UI canvas, input dispatcher, motion presenter и simulation clock.
-[Таблица владельцев](build/native-subsystem-owners.md) перечисляет реальные
-потребители, границы исходных адаптеров и время жизни результатов.
+Локально, без сборки/сети: `python tools/locate.py render`, `python tools/locate.py "мерцание трава"`, `python tools/locate.py --symbol LiveSubmissions`, `python tools/locate.py --tests presentation`.
+Реестр [config/code-owners.json](../config/code-owners.json) хранит RU/EN aliases, канонические entry points, адаптеры, потребителей, контракты и ближайшие проверки.
+Эта карта генерируется: правь реестр, затем `python tools/locate.py --write-map` и `python tools/locate.py --check`. Номера строк не являются контрактом.
+Точные runtime-зеркала и композиция shader fragments определяются `tools/native_sources.py`; навигатор показывает только канонические пути, а `--mirrors` добавляет точные runtime mappings из общего источника.
+Windows CI вызывает штатный build driver; workflow в `.github/workflows/` входит в Git, не в SOURCE ZIP.
 
-| Если сломано… | Точка входа и владелец | Контракт / ближайшая проверка |
-|---|---|---|
-| Нужно изменить HUD 16:9, размер/отступ боевой надписи или посмотреть сетку атласа | `python tools/ui_layout.py list` → `config/ui-layout.json`; текст — `battle.at1text`; карта recipe — `tools/texture_label_editor.html` | [Редактирование UI](ui/ui-authoring.md), `tests/test_ui_layout.py`. Каталог перечисляет реальные editable consumers и единицы; `set` обновляет оба runtime-заголовка |
-| Запуск, обнаружение компонентов, язык, настройки запуска | `native/port_launcher.cpp`, `config/launcher-defaults.ini`; `upstream/runtime/host/main.cpp` принимает подготовленный запуск | `tests/test_port_launcher.py`, `tools/probe_portable.py`; [лаунчер](../README-launcher.md) |
-| Клавиатура, мышь, подсказки и выбор команды | `upstream/runtime/host/window.cpp`, `keymap.cpp`; `native/at1_desktop_pointer.*`, `at1_battle_pointer.*`; `tools/instrument_battle_pointer_units.py` для боевых селекторов | [События ввода](input/core/native-input-events.md), [боевой выбор](input/battle/native-battle-pointer.md), `tests/test_battle_desktop_pointer.py`. Координаты привязаны к реально показанному кадру и живому владельцу меню |
-| Диалог пропадает или смещается при 16:9/DPI | `native/at1_ui_text.cpp`, общий профиль `config/ui-layout.json`, `native/at1_hud_canvas.hpp` | [Редактирование UI](ui/ui-authoring.md), `tests/test_native_dialogue_ink.py`: отказ нативного вывода сохраняет исходную реплику в том же кадре и не продвигает затухание дважды. |
-| PC Settings, шрифт, диалог | `native/at1_system_menu.*`, `at1_pc_settings_model.hpp`, `at1_text_overlay.*`, `at1_font_raster.*`; транзакции в `upstream/runtime/host/` | [Модель настроек](ui/settings/native-pc-settings-model.md), [типографика](localization/native-russian-adapter.md), `tests/run_in_game_settings.py`, `tests/test_native_text_overlay.py` |
-| Пол, края 16:9, декорации, модели, HUD, VFX | `native/at1_scene_lists.hpp` владеет обходами и модельной проекцией; `native/at1_widescreen.*` / `tools/instrument_widescreen_units.py` — source seams; `gpu.cpp::record_scene_input` → `hwdraw.cpp::scene_batch` → `gpu.cpp::present` | [Графическое владение](rendering/native-render-ownership.md), [ранний клип](rendering/widescreen/native-scene-side-clip.md), [покадровый аудит](rendering/presentation/native-target-resolution.md). Сравнивать отдельно геометрию, texture sampling, color/depth и фактический present |
-| Материал, текстура, offscreen target, feedback или чтение графической памяти | `upstream/runtime/runtime/src/gs/gpu/`: `hwdraw.cpp` / `hwdraw.wgsl`, `native_texture_cache.hpp`, `native_memory_bridge.hpp`, `source_memory.wgsl` | [Контракт renderer и source-memory ABI](rendering/native-render-ownership.md). Draw исполняется на native attachments; decoder и bridge сохраняют версии ресурсов и границы очереди |
-| Режимы HSE-эффекта, волны и их перенос | `tools/hse_effect_inventory.py` → `engine/include/at1/effect_recipe_compiler.hpp`, `effect_plain_recipe.hpp` и `runtime/include/at1_effect_recipe_binding.hpp` внутри `upstream/runtime`; `at1_effect_graph_cut.hpp` владеет границей заменённых raster kicks | [Все 38 режимов и команды](rendering/hse/effect-mode-inventory.md), [plain/layered и прямой HSE](rendering/hse/native-plain-layers.md); `tests/test_effect_recipe.py` проверяет source/continuation, `test_effect_plain_family_wgpu.py` и `test_surface_compositor_wgpu.py` — цвет, depth, материалы и отказ на Vulkan |
-| Фризы, мерцание, потеря устройства, частота вывода | `upstream/runtime/runtime/src/gs/gpu/gpu.cpp` — запись, очередь и изображение; `upstream/runtime/host/presentation.hpp` / `window.cpp` — дедлайн и окно | [Тайминг](rendering/presentation/presentation-timing.md), `tests/test_gpu_upload_batch.py`, `tests/run_gpu_presentation.py`. Игровые тики, уникальные изображения, app presents и физическая развёртка — разные метрики |
-| Титул/ролики, декодирование или выбор текстур | `tools/instrument_menu_keyboard_units.py` для титула; `upstream/runtime/runtime/include/at1_fmv_frame.hpp` и `upstream/runtime/runtime/src/gs/` для роликов; `native/at1_hd_textures.*` и `src/pcsx2_replacement_key.hpp` для ключей совместимости паков | [Полосовые фоны](rendering/scene/native-title-backdrop.md), [замена текстур](content/textures/hd-textures.md), `tests/test_fmv_aot_gif.py`. Ключ формата не вводит внешний GS |
-| Ошибка исполнения исходной игры, события, загрузка | `upstream/runtime/recomp/`, `tools/instrument_*_units.py`; `upstream/runtime/engine/` для нативных ресурсов и событий; `upstream/runtime/runtime/src/system.cpp` для жизненного цикла | [Единый граф](build/native-only-pipeline.md), `tests/test_instrumentation_composition.py`, `tests/test_native_event_vm.py`, `tests/test_native_state_layout.py` |
-| Формат игровых файлов, музыка и звук | `tools/` импортирует retail; `upstream/runtime/runtime/src/at1_native_resources.cpp` и `upstream/runtime/runtime/src/iop/` обслуживают запросы и звук | [Компоненты](content/resources/component-data-format.md), [аудиомодуль](audio/README.md); `tests/test_native_resources.py`, `tests/test_audio_cpu.py` |
-| Runtime не находит EE entry / файл | `upstream/runtime/runtime/src/dispatch.cpp` (AOT), `src/disc.cpp` (установленный Layout) в том же runtime | `tests/test_static_dispatch.py`, `tests/test_component_disc_reader.py`; [граница runtime и офлайн-инструментов](build/native-only-pipeline.md). |
-| Компиляция и поставка | `tools/build_local_translator.py` → `tools/build_windows.py` (`NATIVE_TRANSFORMS`) → `tools/package_port.py`; `tools/ci_windows_runtime.py` использует тот же граф | [SOURCE/PLAYER](build/portable-package.md), [Windows CI](build/windows-runtime-ci.md), `tests/run_portable.py --aot` |
+<!-- Generated from config/code-owners.json. Do not edit owner routes manually. -->
 
-## Как найти актуальный код
+### geometry — Поле, декорации, геометрия и clipping
 
-- `native/` — исходный владелец большинства адаптеров. Их зеркала в `upstream/runtime/runtime/` собираются в PLAYER. Точные соответствия перечисляют сборщик и экспортёр; зеркала должны совпадать. `upstream/runtime/host/` и runtime-only код рендера/аудио редактируются на месте. [Примеры владельцев и зеркал](build/native-extension-map.md).
-- Для текущих проверок бери исходники и заголовки runtime из `upstream/runtime`. Приватный `runtime-desktop-v2` — вход только для воспроизведения исторических проверок, привязанных к старой сборке; не копируй туда текущие исправления. Приватные retail ELF, AOT и записи игры — отдельные входы стендов, а не второе дерево исходников.
-- `tools/` генерирует AOT из закреплённого ELF и применяет изменения в порядке `NATIVE_TRANSFORMS`. Сгенерированный C++ — артефакт, а не исходник для ручной правки. Смена порядка или добавление зависимости проверяется на полном графе трансформаций.
-- `game-data/`, `localization/`, `assets/`, `config/` описывают разные входы пакета. Полный retail-импорт, сохранения, снимки GPU и сборки находятся вне Git. Абсолютные пути и хеши конкретных прогонов относятся к их квитанциям, не задают интерфейс проекта.
+- **Владельцы:** [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `render_field_polygon`, `clip_field_plane`; [`native/at1_widescreen.cpp`](../native/at1_widescreen.cpp); [`native/at1_camera_projection.hpp`](../native/at1_camera_projection.hpp); [`native/at1_geometry.hpp`](../native/at1_geometry.hpp); [`upstream/runtime/runtime/src/gs/gpu/native_viewport_clip.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_viewport_clip.hpp) :: `aperture`.
+- **Адаптеры:** [`tools/instrument_widescreen_units.py`](../tools/instrument_widescreen_units.py); [`tools/instrument_scene_geometry_units.py`](../tools/instrument_scene_geometry_units.py).
+- **Потребители:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp) :: `render_scene`; [`upstream/runtime/runtime/src/gs/gs.cpp`](../upstream/runtime/runtime/src/gs/gs.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp) :: `scene_batch`.
+- **Контракт:** [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md); [`docs/rendering/widescreen/native-scene-side-clip.md`](rendering/widescreen/native-scene-side-clip.md).
+- **Проверки:** [`tests/test_scene_geometry.py`](../tests/test_scene_geometry.py); [`tests/test_native_scene_side_clip.py`](../tests/test_native_scene_side_clip.py); [`tests/test_qmap_atlas_transport.py`](../tests/test_qmap_atlas_transport.py); [`tests/rendering/geometry/test_native_geometry_contract.py`](../tests/rendering/geometry/test_native_geometry_contract.py); [`tests/rendering/geometry/run_native_geometry_wgpu.py`](../tests/rendering/geometry/run_native_geometry_wgpu.py).
 
-## История
+### render — Материалы, alpha, depth и порядок рисования
 
-Карта выше ведёт в действующий код. Исторические отчёты и результаты предыдущих выпусков — в Git: `git ls-tree -r --name-only 981e2b3 docs`, затем `git show 981e2b3:docs/<файл>`. Для перевода начни с [маршрута русификации](localization-workflow/ar-tonelico.md), а не с истории прототипа.
+- **Владельцы:** [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp) :: `scene_batch`, `pipeline_for`; [`upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl); [`upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp`](../upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp); [`upstream/runtime/engine/material_pipeline.cpp`](../upstream/runtime/engine/material_pipeline.cpp); [`upstream/runtime/engine/scene_renderer.cpp`](../upstream/runtime/engine/scene_renderer.cpp) :: `SceneRenderer::compile`.
+- **Адаптеры:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp).
+- **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp`](../upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp) :: `append_authored_scene`; [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) :: `record_scene_input`.
+- **Контракт:** [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md).
+- **Проверки:** [`tests/test_native_render_ownership.py`](../tests/test_native_render_ownership.py); [`tests/test_native_snapshot_planes.py`](../tests/test_native_snapshot_planes.py); [`tests/test_engine_scene_material_wgpu.py`](../tests/test_engine_scene_material_wgpu.py); [`tests/test_surface_compositor_wgpu.py`](../tests/test_surface_compositor_wgpu.py).
 
-## Как проверить готовность
+### textures — Текстуры, CLUT, UV, атласы и версии
 
-1. Проверить один реальный producer → consumer: кто владеет результатом, как он доходит до экрана/действия и что происходит при отказе. При переносе на нативный путь сохранить порядок, игровые побочные эффекты, отмену и сохранения.
-2. После крупных изменений запустить штатные профильные модули и [общую проверку с AOT](testing/portable-validation.md). Пропуски недоступных retail/SDK fixtures не считать успешными проверками.
-3. Пройти проблемные действия в обычном Windows PLAYER на изолированной карте: титул и настройки, выход из диалога, бой до атаки и выхода из него, продолжение из сохранения, обычное поле и переход. [Маршрут Виолы/Немо](testing/qa-ru-nemo-route.md) возвращает проверяемый поздний старт. Проверка включает фактический результат действия и новые кадры, а не одно достижение лимита EE. Ручной плейтест и прохождение всей кампании — отдельная работа.
-4. Для визуальной правки сохранить японский контроль и совпадающие кадры кандидата. Композицию оценивать по целому кадру, швы/резкость — по 1:1 PNG. Для скорости нужен отдельный прогон без readback, для VRR — физический наблюдатель. Финальную выдачу привязывать к точному EXE.
+- **Владельцы:** [`upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp) :: `TextureDecoder`; [`upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp) :: `Versions`; [`upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp); [`upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp`](../upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp); [`native/at1_hd_textures.cpp`](../native/at1_hd_textures.cpp) :: `Consumer::publish_ready`; [`native/at1_hd_sampling.wgsl`](../native/at1_hd_sampling.wgsl).
+- **Адаптеры:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp) :: `render_atlas`.
+- **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp).
+- **Контракт:** [`docs/content/textures/hd-textures.md`](content/textures/hd-textures.md); [`docs/rendering/widescreen/battle-atlas-sampling.md`](rendering/widescreen/battle-atlas-sampling.md).
+- **Проверки:** [`tests/test_native_texture_versions.py`](../tests/test_native_texture_versions.py); [`tests/test_qmap_atlas_transport.py`](../tests/test_qmap_atlas_transport.py); [`tests/test_native_hd_sources.py`](../tests/test_native_hd_sources.py); [`tests/test_native_hd_upload.py`](../tests/test_native_hd_upload.py).
+
+### memory — DMA, VRAM, alias, feedback, offscreen и readback
+
+- **Владельцы:** [`upstream/runtime/runtime/src/gs/gpu/native_memory_bridge.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_memory_bridge.hpp) :: `Bridge`; [`upstream/runtime/runtime/src/gs/gpu/source_memory.wgsl`](../upstream/runtime/runtime/src/gs/gpu/source_memory.wgsl); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp) :: `export_dirty_surfaces`; [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp).
+- **Адаптеры:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp) :: `transfer_native`.
+- **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp).
+- **Контракт:** [`docs/rendering/scene/vram-coherence.md`](rendering/scene/vram-coherence.md); [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md).
+- **Проверки:** [`tests/test_native_source_memory_runtime.py`](../tests/test_native_source_memory_runtime.py); [`tests/test_native_snapshot_planes.py`](../tests/test_native_snapshot_planes.py).
+
+### presentation — FPS, stalls, очередь GPU, кадры и ACK
+
+- **Владельцы:** [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) :: `LiveSubmissions`, `present`; [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp) :: `service_gpu_presentation`; [`upstream/runtime/host/presentation.hpp`](../upstream/runtime/host/presentation.hpp) :: `Boundary`, `SourceAckJournal`; [`upstream/runtime/host/simulation_clock.hpp`](../upstream/runtime/host/simulation_clock.hpp); [`upstream/runtime/host/simulation_wait.hpp`](../upstream/runtime/host/simulation_wait.hpp).
+- **Контракт:** [`docs/rendering/presentation/presentation-timing.md`](rendering/presentation/presentation-timing.md).
+- **Проверки:** [`tests/test_gpu_present_ack.py`](../tests/test_gpu_present_ack.py); [`tests/test_host_presentation.py`](../tests/test_host_presentation.py); [`tests/test_gpu_idle_present.py`](../tests/test_gpu_idle_present.py); [`tests/test_gpu_upload_batch.py`](../tests/test_gpu_upload_batch.py).
+
+### motion — Интерполяция движения, камера, replay и 240 Гц
+
+- **Владельцы:** [`upstream/runtime/engine/motion_presenter.cpp`](../upstream/runtime/engine/motion_presenter.cpp) :: `MotionPresenter::try_record`; [`upstream/runtime/engine/scene_motion.cpp`](../upstream/runtime/engine/scene_motion.cpp) :: `Pair::evaluate`; [`upstream/runtime/engine/wgpu_scene_playback.cpp`](../upstream/runtime/engine/wgpu_scene_playback.cpp); [`upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp`](../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp) :: `SceneMotionOutput`; [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp) :: `NativeMotionReplay`, `NativeMotionReplay::record_to`; [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) :: `present_motion`; [`upstream/runtime/host/presentation.hpp`](../upstream/runtime/host/presentation.hpp) :: `MotionLookahead`.
+- **Адаптеры:** [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `project_model`.
+- **Потребители:** [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp) :: `service_gpu_presentation`.
+- **Контракт:** [`docs/rendering/presentation/presentation-timing.md`](rendering/presentation/presentation-timing.md).
+- **Проверки:** [`tests/test_engine_scene_motion.py`](../tests/test_engine_scene_motion.py); [`tests/test_host_presentation.py`](../tests/test_host_presentation.py); [`tests/test_simulation_clock.py`](../tests/test_simulation_clock.py).
+
+### models — Модели, HiP, skinning, анимация и lifetime
+
+- **Владельцы:** [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `render_models`, `project_model`; [`native/at1_model_resource.hpp`](../native/at1_model_resource.hpp); [`native/at1_model_transport.hpp`](../native/at1_model_transport.hpp); [`native/at1_model_snapshot.hpp`](../native/at1_model_snapshot.hpp); [`upstream/runtime/engine/scene_renderer.cpp`](../upstream/runtime/engine/scene_renderer.cpp) :: `SceneRenderer::compile_direct`.
+- **Адаптеры:** [`tools/instrument_model_resource_units.py`](../tools/instrument_model_resource_units.py).
+- **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp); [`upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp`](../upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp) :: `stage_model_motion`.
+- **Контракт:** [`docs/rendering/scene/model-resource-lifetime.md`](rendering/scene/model-resource-lifetime.md); [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md).
+- **Проверки:** [`tests/test_model_resource.py`](../tests/test_model_resource.py); [`tests/test_model_resource_hooks.py`](../tests/test_model_resource_hooks.py); [`tests/test_model_resource_instrumentation.py`](../tests/test_model_resource_instrumentation.py).
+
+### hse — HSE, VFX, mode 5/17, волны и авторские эффекты
+
+- **Владельцы:** [`upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp`](../upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp) :: `Compiler`; [`upstream/runtime/engine/effect_wave.cpp`](../upstream/runtime/engine/effect_wave.cpp) :: `compose`; [`upstream/runtime/engine/hse_geometry.cpp`](../upstream/runtime/engine/hse_geometry.cpp); [`upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp`](../upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp) :: `append_authored_scene`.
+- **Адаптеры:** [`tools/hse_effect_inventory.py`](../tools/hse_effect_inventory.py); [`upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp`](../upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp); [`native/at1_hse_source_adapter.hpp`](../native/at1_hse_source_adapter.hpp).
+- **Потребители:** [`upstream/runtime/engine/scene_renderer.cpp`](../upstream/runtime/engine/scene_renderer.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp).
+- **Контракт:** [`docs/rendering/hse/effect-mode-inventory.md`](rendering/hse/effect-mode-inventory.md); [`docs/rendering/hse/native-plain-layers.md`](rendering/hse/native-plain-layers.md).
+- **Проверки:** [`tests/test_effect_recipe.py`](../tests/test_effect_recipe.py); [`tests/test_effect_hse_geometry.py`](../tests/test_effect_hse_geometry.py); [`tests/test_effect_plain_family_wgpu.py`](../tests/test_effect_plain_family_wgpu.py); [`tests/test_surface_compositor_wgpu.py`](../tests/test_surface_compositor_wgpu.py).
+
+### ui — HUD, диалог, шрифты, кириллица и UI layout
+
+- **Владельцы:** [`native/at1_ui_text.cpp`](../native/at1_ui_text.cpp) :: `begin_dialogue`, `paint_dialogue`; [`native/at1_text_overlay.cpp`](../native/at1_text_overlay.cpp); [`native/at1_text_renderer.hpp`](../native/at1_text_renderer.hpp); [`native/at1_hud_canvas.hpp`](../native/at1_hud_canvas.hpp); [`native/at1_ui_canvas.hpp`](../native/at1_ui_canvas.hpp); [`native/at1_font_raster.cpp`](../native/at1_font_raster.cpp); [`config/ui-layout.json`](../config/ui-layout.json).
+- **Адаптеры:** [`tools/ui_layout.py`](../tools/ui_layout.py).
+- **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/at1_hud_gpu.inc`](../upstream/runtime/runtime/src/gs/gpu/at1_hud_gpu.inc); [`upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl`](../upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl).
+- **Контракт:** [`docs/ui/ui-authoring.md`](ui/ui-authoring.md); [`docs/ui/typography/native-ui-text-consumer.md`](ui/typography/native-ui-text-consumer.md); [`docs/localization/native-russian-adapter.md`](localization/native-russian-adapter.md).
+- **Проверки:** [`tests/test_ui_layout.py`](../tests/test_ui_layout.py); [`tests/test_hud_canvas.py`](../tests/test_hud_canvas.py); [`tests/test_native_ui_text.py`](../tests/test_native_ui_text.py); [`tests/test_native_dialogue_ink.py`](../tests/test_native_dialogue_ink.py).
+
+### input — Мышь, клавиатура, gamepad и выбор боевой цели
+
+- **Владельцы:** [`upstream/runtime/host/input_dispatcher.hpp`](../upstream/runtime/host/input_dispatcher.hpp) :: `InputDispatcher`; [`native/at1_desktop_pointer.cpp`](../native/at1_desktop_pointer.cpp) :: `Coordinator::battle_observe`; [`native/at1_battle_pointer.cpp`](../native/at1_battle_pointer.cpp); [`native/at1_battle_pointer.hpp`](../native/at1_battle_pointer.hpp); [`upstream/runtime/host/keymap.cpp`](../upstream/runtime/host/keymap.cpp).
+- **Адаптеры:** [`tools/instrument_battle_pointer_units.py`](../tools/instrument_battle_pointer_units.py).
+- **Потребители:** [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp).
+- **Контракт:** [`docs/input/core/native-input-events.md`](input/core/native-input-events.md); [`docs/input/battle/native-battle-pointer.md`](input/battle/native-battle-pointer.md).
+- **Проверки:** [`tests/test_native_input_events.py`](../tests/test_native_input_events.py); [`tests/test_battle_desktop_pointer.py`](../tests/test_battle_desktop_pointer.py).
+
+### settings — Запуск, настройки, DPI, язык и транзакции меню
+
+- **Владельцы:** [`native/port_launcher.cpp`](../native/port_launcher.cpp) :: `launch_embedded`; [`native/at1_system_menu.cpp`](../native/at1_system_menu.cpp); [`native/at1_player_settings.hpp`](../native/at1_player_settings.hpp); [`upstream/runtime/host/settings.hpp`](../upstream/runtime/host/settings.hpp); [`config/launcher-defaults.ini`](../config/launcher-defaults.ini).
+- **Потребители:** [`upstream/runtime/host/main.cpp`](../upstream/runtime/host/main.cpp); [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp) :: `service_system_settings`.
+- **Контракт:** [`README-launcher.md`](../README-launcher.md); [`docs/ui/settings/native-pc-settings-model.md`](ui/settings/native-pc-settings-model.md); [`docs/ui/settings/native-system-menu.md`](ui/settings/native-system-menu.md).
+- **Проверки:** [`tests/test_port_launcher.py`](../tests/test_port_launcher.py); [`tests/test_settings_package.py`](../tests/test_settings_package.py).
+
+### movies — Ролики, титульные фоны и переходы
+
+- **Владельцы:** [`upstream/runtime/runtime/include/at1_fmv_frame.hpp`](../upstream/runtime/runtime/include/at1_fmv_frame.hpp) :: `capture_before_submit`; [`upstream/runtime/runtime/src/gs/gs.cpp`](../upstream/runtime/runtime/src/gs/gs.cpp) :: `render_title`; [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) :: `TitleBackdrop`.
+- **Адаптеры:** [`tools/instrument_fmv_units.py`](../tools/instrument_fmv_units.py); [`tools/instrument_menu_keyboard_units.py`](../tools/instrument_menu_keyboard_units.py); [`native/at1_title_source.hpp`](../native/at1_title_source.hpp).
+- **Потребители:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp).
+- **Контракт:** [`docs/rendering/presentation/native-movie-streaming.md`](rendering/presentation/native-movie-streaming.md); [`docs/rendering/scene/native-title-backdrop.md`](rendering/scene/native-title-backdrop.md); [`docs/runtime/native-new-game-transition.md`](runtime/native-new-game-transition.md).
+- **Проверки:** [`tests/test_fmv_aot_gif.py`](../tests/test_fmv_aot_gif.py); [`tests/test_title_backdrop.py`](../tests/test_title_backdrop.py); [`tests/run_new_game_transition_wgpu.py`](../tests/run_new_game_transition_wgpu.py).
+
+### runtime — EE/VU, AOT, RAM, guest scheduling и сохранения
+
+- **Владельцы:** [`upstream/runtime/runtime/src/dispatch.cpp`](../upstream/runtime/runtime/src/dispatch.cpp) :: `dispatch`; [`upstream/runtime/runtime/src/system.cpp`](../upstream/runtime/runtime/src/system.cpp); [`upstream/runtime/runtime/src/vu_micro.cpp`](../upstream/runtime/runtime/src/vu_micro.cpp); [`native/at1_native_memory.cpp`](../native/at1_native_memory.cpp); [`upstream/runtime/recomp/`](../upstream/runtime/recomp/).
+- **Адаптеры:** [`tools/build_windows.py`](../tools/build_windows.py) :: `NATIVE_TRANSFORMS`.
+- **Потребители:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp); [`upstream/runtime/host/main.cpp`](../upstream/runtime/host/main.cpp).
+- **Контракт:** [`docs/build/native-only-pipeline.md`](build/native-only-pipeline.md); [`docs/runtime/native-iop-memory.md`](runtime/native-iop-memory.md).
+- **Проверки:** [`tests/test_static_dispatch.py`](../tests/test_static_dispatch.py); [`tests/test_native_state_layout.py`](../tests/test_native_state_layout.py); [`tests/test_instrumentation_composition.py`](../tests/test_instrumentation_composition.py).
+
+### resources — Архивы, компоненты, ресурсы и загрузка
+
+- **Владельцы:** [`native/at1_native_resources.cpp`](../native/at1_native_resources.cpp) :: `Session::prepare`, `Session::finish`; [`native/at1_resource_provider.hpp`](../native/at1_resource_provider.hpp); [`native/at1_resource_package.cpp`](../native/at1_resource_package.cpp); [`native/at1_resource_file.cpp`](../native/at1_resource_file.cpp); [`upstream/runtime/runtime/src/disc.cpp`](../upstream/runtime/runtime/src/disc.cpp) :: `read_native_file`; [`upstream/runtime/host/game_data_boot.hpp`](../upstream/runtime/host/game_data_boot.hpp).
+- **Адаптеры:** [`tools/instrument_resource_units.py`](../tools/instrument_resource_units.py); [`native/at1_fastboot.cpp`](../native/at1_fastboot.cpp).
+- **Потребители:** [`upstream/runtime/host/main.cpp`](../upstream/runtime/host/main.cpp).
+- **Контракт:** [`docs/content/resources/component-data-format.md`](content/resources/component-data-format.md); [`docs/runtime/performance-and-fastboot.md`](runtime/performance-and-fastboot.md).
+- **Проверки:** [`tests/test_native_resources.py`](../tests/test_native_resources.py); [`tests/test_component_disc_reader.py`](../tests/test_component_disc_reader.py); [`tests/test_fastboot_instrumentation.py`](../tests/test_fastboot_instrumentation.py).
+
+### audio — Музыка, звук, ADX, loop и SPU2 (живой владелец)
+
+- **Владельцы:** [`native/at1_audio_adx.inc`](../native/at1_audio_adx.inc) :: `decode_adx_stereo_block`; [`native/at1_audio_replacement.inc`](../native/at1_audio_replacement.inc) :: `replacement_observe`; [`upstream/runtime/runtime/src/iop/native_lossless_game.cpp`](../upstream/runtime/runtime/src/iop/native_lossless_game.cpp) :: `configure_game_lossless`; [`upstream/runtime/runtime/src/iop/spu2.cpp`](../upstream/runtime/runtime/src/iop/spu2.cpp) :: `render_voice`; [`upstream/runtime/host/stretch.cpp`](../upstream/runtime/host/stretch.cpp).
+- **Адаптеры:** [`tools/instrument_audio_units.py`](../tools/instrument_audio_units.py).
+- **Потребители:** [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp).
+- **Контракт:** [`docs/audio/README.md`](audio/README.md).
+- **Проверки:** [`tests/test_audio_cpu.py`](../tests/test_audio_cpu.py); [`tests/audio/test_audio_direct_output.py`](../tests/audio/test_audio_direct_output.py); [`tests/test_native_music_real_loop_pipeline.py`](../tests/test_native_music_real_loop_pipeline.py).
+
+### build — Build, SOURCE, PLAYER, hooks, mirrors
+
+- **Владельцы:** [`tools/build_local_translator.py`](../tools/build_local_translator.py); [`tools/build_windows.py`](../tools/build_windows.py) :: `NATIVE_TRANSFORMS`, `native_profile_sources`, `validate_native_sources`; [`tools/native_sources.py`](../tools/native_sources.py) :: `tracked_mirrors`, `embedded_sources`; [`tools/package_port.py`](../tools/package_port.py); [`tools/ci_windows_runtime.py`](../tools/ci_windows_runtime.py); [`upstream/runtime/CMakeLists.txt`](../upstream/runtime/CMakeLists.txt).
+- **Контракт:** [`SOURCE-BUILD.md`](../SOURCE-BUILD.md); [`docs/build/portable-package.md`](build/portable-package.md); [`docs/build/windows-runtime-ci.md`](build/windows-runtime-ci.md); [`docs/testing/portable-validation.md`](testing/portable-validation.md).
+- **Проверки:** [`tests/run_portable.py`](../tests/run_portable.py); [`tests/test_package_port.py`](../tests/test_package_port.py); [`tests/test_source_tree_binding.py`](../tests/test_source_tree_binding.py); [`tests/test_instrumentation_composition.py`](../tests/test_instrumentation_composition.py).
+
+## Где НЕ искать владельца
+
+- Generated AOT, private captures, retail inputs, сборки, исторические recovery и private runtime snapshots — не канонические исходники. Для AOT меняй source transform и соблюдай порядок `NATIVE_TRANSFORMS`.
+- Runtime-зеркала не редактируй вручную; используй `python tools/native_sources.py --sync`. Runtime-only код host/engine/render/audio редактируется на месте. Точные соответствия определяет общий mapping.
+- Vendor и тестовые reference implementations/fixtures — не production owners. Не изменяй их вместо исправления реально исполняемого потребителя.
+- Не считай пропуск retail/SDK fixtures успешным тестом; Windows PLAYER и игровой прогон остаются отдельной проверкой. Полные receipts и история принадлежат Git/PR или private storage.

@@ -15,7 +15,18 @@ def test_missing_helper_is_not_silently_accepted(tmp_path):
     import subprocess
     script=tmp_path/'build_windows.py';script.write_bytes((ROOT/'tools/build_windows.py').read_bytes())
     result=subprocess.run([sys.executable,'-I',str(script),'--help'],capture_output=True,text=True,timeout=15)
-    assert result.returncode!=0 and 'input source profile helper missing/symlink' in result.stderr
+    assert result.returncode!=0 and 'native source mapping helper missing/symlink' in result.stderr
+    mapping=tmp_path/'native_sources.py'
+    mapping.symlink_to(ROOT/'tools/native_sources.py')
+    linked=subprocess.run([sys.executable,'-I',str(script),'--help'],capture_output=True,text=True,timeout=15)
+    assert linked.returncode!=0 and 'native source mapping helper missing/symlink' in linked.stderr
+    mapping.unlink()
+    mapping.write_bytes((ROOT/'tools/native_sources.py').read_bytes())
+    missing=subprocess.run([sys.executable,'-I',str(script),'--help'],capture_output=True,text=True,timeout=15)
+    assert missing.returncode!=0 and 'input source profile helper missing/symlink' in missing.stderr
+    (tmp_path/'input_source_profiles.py').symlink_to(ROOT/'tools/input_source_profiles.py')
+    linked=subprocess.run([sys.executable,'-I',str(script),'--help'],capture_output=True,text=True,timeout=15)
+    assert linked.returncode!=0 and 'input source profile helper missing/symlink' in linked.stderr
 
 
 def test_absolute_pointer_import_without_sibling_search_path(tmp_path):

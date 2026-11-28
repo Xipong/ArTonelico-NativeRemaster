@@ -47,7 +47,7 @@ or locale textures; compare lossless crops at the same pixel coordinates.
 | Visible symptom | First evidence to collect |
 | --- | --- |
 | Entire battle map flashes or narrows | Match the fitted rectangle and bank to the presented source. A missing source, an authored flash and a switch to GS are distinct. See the [scanout census](../rendering/scene/native-scanout-census.md). |
-| A floor, pipe, character layer or side area alone disappears | Check its authored geometry, material identity, and lifetime in the previous and next source. A full-width PC frame can still lack one layer. For arena layers see [the original writer boundary](../rendering/widescreen/native-scene-side-clip.md#что-срезало-пол-и-где-его-переносить). |
+| A floor, pipe, character layer or side area alone disappears | Check its authored geometry, material identity, and lifetime in the previous and next source. A full-width PC frame can still lack one layer. For arena layers see [the original writer boundary](../rendering/widescreen/native-scene-side-clip.md). |
 | A splash shows a square, or one texture is unusually blurry | Compare decoded source color **and alpha**, the artist's intended edge, UV/atlas bounds and the effective sampler/blend in the actual draw. Check another consumer of the same material contract before changing it. |
 | A label or speaker name jumps or changes face for a frame | Bind the affected rectangle to its actual title, name or dialogue owner. Count live native draws and old glyphs separately; successful text commit alone doesn't prove the player saw it. See [native UI typography](../ui/typography/native-ui-text-consumer.md). |
 | Camera is too close | Identify the exact scene and whether it is free field play or an authored cut. Compare JP framing; change the camera owner before projection, not the final image. Check picking, clipping and the next cut. |
@@ -61,10 +61,7 @@ animation, order and the remaining consumers' data correct; an image with
 
 Repeat the same route without capture, readback, scene audit, dummy audio or
 `--no-limit`. Create the isolated user-data directory first and use a new
-output name. Both compared revisions must support `--frame-timing`. For
-changes after the initial roadmap draft, `143f615` is the first candidate
-with this launcher option; do not compare a timing trace captured later
-against a visual capture or infer main-branch timings from it.
+output name. Both compared revisions must support `--frame-timing`. Do not compare timing against a visual capture.
 
 Use normal pacing for visual checks too. Serialize test windows and avoid
 overlapping a GPU/CPU measurement with a build. If a short diagnostic explicitly
@@ -133,20 +130,72 @@ snapshots and unfinished source transactions. A later run needs two new
 consecutive endpoints; an address or source frame repeated after reload is
 not evidence of object continuity. Ordinary memory cards remain unchanged.
 
-### One isolated motion witness
+### Motion witness
 
-Use a fresh isolated user-data directory and Japan retail/original art. A
-private replay requires the source evidence JSON and a stop after the
-selected VBlank. For the optional comparison image use the original raster
-grid, not the QHD timing profile; the probe reports only its qualified sprite
-target/crop, not the final window.
+Use the production motion fixture and separate exact-source capture.
+A VBlank is not a guarantee of scene identity on a different route.
+`tests/test_engine_scene_motion.py` and
+`tests/run_qmap_apron_wgpu.py --complete-motion-only` check actual pixel
+output under independently verified pose pairing. A refused pair must not
+be counted as a unique motion present. Keep readback out of timing.
+See [motion ownership](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
 
-```powershell
-New-Item -ItemType Directory -Path qa-motion
-.\ArTonelico.exe --user-data qa-motion --language japanese --no-hd --profile custom --width 640 --height 448 --render-percent 50 --frames 8500 --scene-capture qa-motion/scene.json --qa-scene-replay 8400 --qa-midpoint-output qa-motion/midpoint.ppm
-```
+## Component and diagnostic routes
 
-The VBlank is a renderer boundary, not a claim about the scene on a
-different save or input route. Use a boundary where the same sprite appears
-in both consecutive source frames. A refused candidate must not write a
-comparison image. Do not mix this readback run with timing measurements.
+Use the actual pinned WGPU SDK (`AT1_LINUX_WGPU_ROOT`, SDK layout
+`include/webgpu/{webgpu.h,wgpu.h}`, `lib/libwgpu_native.so`) and intended
+Vulkan ICD. Offscreen tests are source/pixel/lifetime evidence, not
+Windows display acceptance. Preserve assertions and report skipped private
+inputs separately.
+
+| Boundary | Verification from the repository root |
+|---|---|
+| Authored immutable scene color, cache leases and vertices | `python -m pytest -q tests/test_scene_texture_seal.py tests/test_engine_vertex_reuse.py tests/test_resident_texture_alias.py` |
+| Effect vertices, material, surface compositing | `python -m pytest -q tests/test_effect_renderer_wgpu.py tests/test_engine_scene_material_wgpu.py tests/test_surface_compositor_wgpu.py` |
+| CPU recipe / geometry / direct HSE and original source | `python -m pytest -q tests/test_effect_recipe.py tests/test_effect_projection.py tests/test_effect_hse_source.py tests/test_effect_hse_geometry.py tests/test_effect_projected_hse.py` |
+| Queued upload, ownership, ACK credit and worker modes 0/1/2 | `python -m pytest -q tests/test_gpu_upload_batch.py tests/test_gpu_present_ack.py tests/test_present_capture.py` |
+| HD resource residency and CPU eviction | `python -m pytest -q tests/test_native_hd.py::NativeHD::test_resident_dds_reuse_across_submits tests/test_native_hd.py::NativeHD::test_gpu_residency_does_not_pin_cpu_cache_or_reuse_expired_identity` |
+| Native build optimizations and blit | `python -m pytest -q tests/test_build_optimization.py`; `python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/native-blit"` |
+
+The `engine_vertex_reuse_wgpu` fixture executable accepts
+`--bench 1`, `--bench 16`, `--bench 128`; repeated and changing groups
+measure CPU preparation + GPU upload work, not frame rate. Do not change
+the independent output check or treat hash equality as vertex identity.
+Keep the old 300-distinct-stream page-streaming test as a distinct guard.
+
+### Render-tail counters and PSO trial
+
+`AT1_RENDER_TAIL_TRACE=FIRST:LAST` supports at most 256 source frames;
+compare only matched ranges and leave dropped source IDs visible.
+
+| Event | Field a | Field b |
+|---|---|---|
+| `scene-render-passes` | render passes | draw operations |
+| `scene-pipeline-miss` | exact PSO key | success |
+| `scene-pipeline-validation` | same key | blocking poll count |
+| `scene-fork-copy` | copies preserving leased color | bytes |
+| `scene-masked-import-copy` | ordered partial import copies | bytes |
+| `scene-masked-import-z` | partial hardware depth refreshes | scissored pixels before per-word mask |
+| `scene-alias-reclaim` | retained alias bytes | dirty planes (zero means no GPU export) |
+| `native-scene-prefix` | one-based prefix ordinal | indexed submissions in flight |
+| `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
+
+An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
+32 successful decimal/hex keys isolates a PSO cold miss from ongoing work.
+Keep ordinary cold and warmed traces separate.
+
+For a same-executable dense CLUT/native-draw encoder-cut diagnostic,
+set `AT1_GPU_FRONTIER_TRACE=FIRST:LAST` and leave
+`AT1_RENDER_TAIL_TRACE` unset. Compare stock with
+`AT1_SCENE_ENCODER_COALESCE_QA=1`, only for its bounded asynchronous,
+non-mip eligible workload without capture/readback/transfers.
+Compare `prefixes`, `coalesced_cuts`, `prefix_finish_ns` and final
+`finish_ns` in `[at1-gpu-frontier-post]` joined by frame and serial.
+Do not count a moved finish as a saved finish. Use untraced A/B for
+actual source cadence, latency/pressure and validation.
+
+For retail comparison include 4:3, 16:9 QHD and a 16:10 fitted window,
+DX12 and Vulkan as supported; inspect non-interpolated visual baseline
+before motion. `PresentMon`/physical display attribution and
+source/app ACK metrics are separate: see
+[presentation timing](../rendering/presentation/presentation-timing.md).

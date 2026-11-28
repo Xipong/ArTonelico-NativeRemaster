@@ -4,18 +4,46 @@
 
 ```sh
 python3 tests/run_portable.py --list
-python3 tests/run_portable.py --compiler clang++ --suite test_pointer_aspect_gate.py
+python3 tests/run_portable.py --compiler clang++ --suite tests/test_pointer_aspect_gate.py
 python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 ```
 
-`$results` — **новый** каталог; без `--output` runner создаст временный. `--suite` можно повторять. Нужны Python 3.12+, Git, CMake, Make, Clang с C++20 (`std::format` для использующих его тестов), `pytest Pillow numpy fonttools openpyxl`. В общем workspace используй существующий `scripts/agent-python` и `agent-storage run`; передай `--keep out/portable/summary.json`, а `--output "$AGENT_OUT_DIR/portable"` раскрывай **внутри** дочерней команды.
+`$results` — **новый** каталог; без `--output` runner создаст временный. `--suite` можно повторять. Используй путь модуля от корня репозитория; сокращённое имя файла допустимо, только если оно однозначно среди всех найденных suites. Нужны Python 3.12+, Git, CMake, Make, Clang с C++20 (`std::format` для использующих его тестов), `pytest Pillow numpy fonttools openpyxl`. В общем workspace используй существующий `scripts/agent-python` и `agent-storage run`; передай `--keep out/portable/summary.json`, а `--output "$AGENT_OUT_DIR/portable"` раскрывай **внутри** дочерней команды.
 
 ## Как читать результат
 
-- `--list` показывает реальный выбор и драйвер. По умолчанию новый `test_*.py` запускает pytest. `test_pointer_aspect_gate.py` запускается отдельно через `STANDALONE`, поэтому одного `python -m pytest tests` недостаточно. `test_wide_list_packets.py` запускается через pytest с `--aot`; наличие `main()` не определяет драйвер. `test_embedded_player_startup.py` — отдельная проверка Windows с `--layout` или `--player`, а не тест Linux.
-- У каждого модуля свои каталоги запуска, объектов, вывода и временных файлов. Runner очищает унаследованные `AGENT_*`, `AT1_*`, `PS2_*`, `PYTEST_*`, `PYTHONOPTIMIZE`; указывает `CXX` и runtime этого checkout. Чужие настройки pytest не должны скрывать падающие проверки.
+- `--list` показывает реальный выбор и драйвер по путям от корня репозитория. Discovery рекурсивно находит `test_*.py` внутри `tests/` (кроме каталогов `fixtures`, `vendor`, `__pycache__` и скрытых каталогов); по умолчанию модуль запускает pytest. `test_pointer_aspect_gate.py` запускается отдельно через `STANDALONE`, поэтому одного `python -m pytest tests` недостаточно. `test_wide_list_packets.py` запускается через pytest с `--aot`; наличие `main()` не определяет драйвер. `test_embedded_player_startup.py` — отдельная проверка Windows с `--layout` или `--player`, а не тест Linux.
+- У каждого модуля свои каталоги запуска, объектов, вывода и временных файлов. Внутри результата их путь совпадает с путём модуля (например, `tests/rendering/geometry/test_native_geometry_contract.py/`), включая одноимённые модули из разных каталогов. Runner очищает унаследованные `AGENT_*`, `AT1_*`, `PS2_*`, `PYTEST_*`, `PYTHONOPTIMIZE`; указывает `CXX` и runtime этого checkout. Чужие настройки pytest не должны скрывать падающие проверки.
 - Сохраняй `summary.json` **и при ненулевом коде**. Он обновляется после AOT и каждого модуля. `started` — выборка не закончена. Ошибка, тайм-аут, пустая коллекция или отсутствующий JUnit — не пропуск. `skipped` означает, что собранные тесты явно отказались от запуска; причины приведены отдельно. Самостоятельный процесс не создаёт фиктивных pytest-кейсов.
 - Для ошибки смотри `failure_reason`, `returncode`, `case_diagnostics` и `output_excerpt`; для тайм-аута — также `timeout_seconds`. `log` и `junit` отсчитываются от каталога результата. При передаче наружу проверь выдержки: полные JUnit, пути частных данных и сгенерированный retail-код не публикуются. Старый результат не пересчитывается после исправления: сохраняй результат нового прогона рядом.
+
+## Геометрия: общий wire ABI и знаковые координаты
+
+CPU-проверка transport/shape/clipping, включая дробные координаты, очень большие треугольники, depth и фрагментированную команду:
+
+```sh
+python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geometry_contract.py
+```
+
+Реальный offscreen WGPU/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
+
+```sh
+python3 tests/rendering/geometry/run_native_geometry_wgpu.py --work-dir "$results" --wgpu-root "$wgpu_package" --backend vulkan
+```
+
+Нужен Linux WGPU SDK из Python-пакета `wgpu` (`$wgpu_package/resources/` содержит заголовки и библиотеку), доступный backend Vulkan или OpenGL и Clang C++20. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/test_qmap_atlas_transport.py` (точные ELF / raw AOT), `tests/test_qmap_field_scratch_capture.py` (CPU).
+
+## Аудио: SPU2, SoundPipe и устройство
+
+`tests/audio/` содержит пары Python/C++ для SPU2 DMA/PCM/ADPCM/reverb и очереди, часов, смены режима и восстановления устройства:
+
+```sh
+python3 tests/run_portable.py --suite tests/audio/test_native_spu2_pcm.py \
+  --suite tests/audio/test_audio_clock.py \
+  --suite tests/audio/test_audio_output_recovery.py
+```
+
+Для отдельных проверок реального SDL-адаптера нужны `AT1_SDL_INCLUDE` и `AT1_SDL_LIBRARY` при прямом запуске pytest; portable runner очищает эти переменные намеренно. Синтетические CPU-проверки при этом остаются доступными. Общая проверка `tests/test_audio_cpu.py` и retail/ADX fixtures пока остаются вне этого каталога.
 
 ## Быстрая проверка текстур и нативного текста
 

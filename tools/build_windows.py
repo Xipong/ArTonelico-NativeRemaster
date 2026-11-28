@@ -105,56 +105,36 @@ def apply_api_transform(script: Path, source: Path, destination: Path, elf: Path
     return result
 
 
-def input_source_profiles():
-    # This driver is also imported by absolute path with no tools sys.path entry.
-    script = Path(__file__).with_name('input_source_profiles.py')
+def native_source_tools():
+    """Use the same source inventory for direct and absolute-path imports."""
+    script = Path(__file__).with_name('native_sources.py')
     if not script.is_file() or script.is_symlink():
-        raise ValueError('input source profile helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_input_source_profiles', script)
+        raise ValueError('native source mapping helper missing/symlink')
+    spec = importlib.util.spec_from_file_location('_at1_native_sources', script)
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     return helper
 
 
-_INPUT_SOURCE_PROFILES = input_source_profiles()
-POINTER_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('evd')
-DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('desktop')
-RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_desktop')
-
-
-def native_mirrors(*filenames: str) -> dict[str, str]:
-    """Default layout of named adapter files; GPU/host exceptions stay explicit."""
-    return {'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-            for name in filenames}
-
-
-TEXT_NATIVE_SOURCES = native_mirrors(
-    'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
-    'at1_text_overlay.cpp', 'at1_text_flow.hpp',
-)
-
-RU_NATIVE_SOURCES = native_mirrors(
-    'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
-    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
-)
-
-SYSTEM_NATIVE_SOURCES = native_mirrors(
-    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
-    'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
-)
-SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
-
-NAME_NATIVE_SOURCES = native_mirrors(
-    'at1_name_text.hpp', 'at1_name_text.cpp',
-)
-
-TEXTURE_LABEL_NATIVE_SOURCES = native_mirrors(
-    'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
-    'at1_ui_layout_data.hpp',
-    'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
-    'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
-)
+_NATIVE_SOURCES = native_source_tools()
+input_source_profiles = _NATIVE_SOURCES.input_source_profiles
+native_mirrors = _NATIVE_SOURCES.native_mirrors
+POINTER_NATIVE_SOURCES = _NATIVE_SOURCES.POINTER_NATIVE_SOURCES
+DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.DESKTOP_NATIVE_SOURCES
+RECIPE_DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.RECIPE_DESKTOP_NATIVE_SOURCES
+TEXT_NATIVE_SOURCES = _NATIVE_SOURCES.TEXT_NATIVE_SOURCES
+RU_NATIVE_SOURCES = _NATIVE_SOURCES.RU_NATIVE_SOURCES
+SYSTEM_NATIVE_SOURCES = _NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES
+NAME_NATIVE_SOURCES = _NATIVE_SOURCES.NAME_NATIVE_SOURCES
+TEXTURE_LABEL_NATIVE_SOURCES = _NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES
+BATTLE_NATIVE_SOURCES = _NATIVE_SOURCES.BATTLE_NATIVE_SOURCES
+HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
+HD_SAMPLING_SOURCE = _NATIVE_SOURCES.HD_SAMPLING_SOURCE
+SLICE_NATIVE_SOURCES = _NATIVE_SOURCES.SLICE_NATIVE_SOURCES
+GAME_DATA_NATIVE_SOURCES = _NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES
+HOST_SUPPORT_HEADERS = _NATIVE_SOURCES.HOST_SUPPORT_HEADERS
+ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
+native_profile_sources = _NATIVE_SOURCES.native_profile_sources
 
 TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
@@ -234,89 +214,10 @@ def composition_source_tools(roots, read):
                 pending.append(dependency)
     return tuple(result)
 
-BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
-
-
-HD_NATIVE_SOURCES = {
-    **{'native/' + name: 'runtime/src/gs/gpu/' + name for name in
-       ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp')},
-    'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
-    'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
-}
-HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
-SLICE_NATIVE_SOURCES = native_mirrors(
-    'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
-    'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
-    'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp',
-    'at1_audio_codec.hpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp',
-    'at1_audio_loop_contract.hpp', 'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
-    'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
-    'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp',
-    'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
-    'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
-    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
-    'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp',
-    'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp',
-    'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp',
-    'at1_hse_owner_observation.hpp', 'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
-    'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-    'at1_scene_provenance.hpp',
-)
-
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v8'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
-ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
-               'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
-               'runtime/src/iop/native_lossless_reader.inc',
-               'runtime/src/iop/native_lossless_manifest.inc',
-               'runtime/src/iop/native_music_source.hpp',
-               'runtime/src/iop/native_music_source_block.hpp',
-               'runtime/src/iop/native_music_replacement.hpp',
-               'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
-GAME_DATA_NATIVE_SOURCES = native_mirrors(
-    'at1_installed_rpk.hpp', 'at1_installed_stream.hpp', 'at1_game_data_layout.hpp',
-    'at1_game_data_layout.cpp',
-)
-
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
-
-
-HOST_SUPPORT_HEADERS = {
-    'at1_sha256.hpp': ('runtime/include/at1_model_sha256.hpp', 'runtime/src/at1_resource_package.cpp',
-                       'runtime/src/at1_text_overlay.cpp', 'runtime/src/at1_widescreen.cpp'),
-    'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'runtime/include/at1_widescreen.hpp',
-                                  'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
-                                  'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
-    'at1_ui_layout_data.hpp': ('runtime/include/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
-                              'runtime/include/at1_battle_commands.hpp', 'runtime/include/at1_battle_names.hpp',
-                              'runtime/src/at1_texture_labels.cpp'),
-    'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_hud_canvas.hpp',
-                          'runtime/src/gs/gpu/at1_hud_gpu.inc'),
-    'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
-                          'runtime/include/at1_hud_canvas.hpp'),
-    'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_native_ui.hpp',
-                               'runtime/include/at1_hud_packets.hpp'),
-    'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_text_renderer.hpp'),
-    'at1_text_renderer.hpp': ('runtime/src/at1_ui_text.cpp', 'runtime/src/at1_system_menu.cpp'),
-    'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp', 'runtime/src/at1_widescreen.cpp'),
-    'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
-    'at1_ui_canvas.hpp': ('runtime/include/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
-    'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
-    'at1_resource_selection.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
-    'at1_font_profiles.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
-    'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'runtime/include/ps2/system.hpp'),
-    'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
-    'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
-    'at1_battle_text.hpp': ('runtime/src/at1_texture_labels.cpp',),
-    'at1_battle_numbers.hpp': ('runtime/src/at1_widescreen.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
-    'at1_named_text.hpp': ('runtime/include/at1_battle_text.hpp', 'runtime/include/at1_pc_settings_text.hpp'),
-    'at1_pc_settings_text.hpp': ('runtime/include/at1_pc_settings_model.hpp',
-                                 'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
-    'at1_battle_glyphs.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
-    'at1_battle_materials.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_native_resources.cpp',
-                                 'runtime/src/gs/gpu/gpu.cpp'),
-}
 
 
 def includes_native_header(source: bytes, name: str) -> bool:
@@ -336,19 +237,6 @@ def host_support_sources(runtime: Path, bound: dict | None = None, canonical: di
                        includes_native_header((runtime / consumer).read_bytes(), name) for consumer in consumers)):
             selected[public] = staged
     return selected
-
-
-def native_profile_sources() -> dict:
-    """Canonical modules required by the supported native PC build profile."""
-    return {
-        **TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES,
-        **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
-        **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
-        **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
-        **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp', 'at1_scene_lists.hpp', 'at1_geometry.hpp'),
-        **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
-        'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp',
-    }
 
 
 def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
@@ -401,6 +289,13 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
     if complete:
         sources = native_profile_sources()
+    if complete:
+        errors = _NATIVE_SOURCES.mirror_errors(project, runtime, _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS)
+        if errors:
+            raise ValueError(errors[0])
+        for staged in _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS.values():
+            if staged.endswith('.cpp') and staged not in cmake_source:
+                raise ValueError('native source absent from runtime CMake consumer: ' + staged)
     if 'native/at1_ui_layout_data.hpp' in sources:
         ui_layout_tools().check_generated(project, runtime)
     for public, staged in sources.items():
@@ -435,7 +330,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         if not fragment.is_file() or any(p.is_symlink() for p in (fragment, *fragment.parents)):
             raise ValueError('canonical native HD sampling source missing or symlink')
         code = fragment.read_bytes().strip()
-        shader = runtime / 'runtime/src/gs/gpu/hwdraw.wgsl'
+        shader = runtime / _NATIVE_SOURCES.embedded_sources()[HD_SAMPLING_SOURCE]
         if not code or not shader.is_file() or shader.is_symlink() or shader.read_bytes().count(code) != 1:
             raise ValueError('canonical native HD sampling/runtime shader mismatch')
         if 'runtime/src/gs/gpu/at1_hd_textures.cpp' not in cmake_source:

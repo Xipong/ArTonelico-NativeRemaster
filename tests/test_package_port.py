@@ -430,6 +430,24 @@ class ExportTests(unittest.TestCase):
         put(self.project, 'native/at1_text_bootstrap.cpp', '// canonical copy changed')
         self.refused('canonical native/runtime source mismatch')
 
+    def test_retained_component_mirror_drift_refused(self):
+        put(self.project, 'native/at1_battle_hud.hpp', '// retained canonical copy changed')
+        self.refused('canonical native/runtime source mismatch', source=True)
+
+    def test_source_requires_mapping_helper_and_retained_component_mirrors(self):
+        self.call(source=True)
+        public = 'native/at1_battle_hud.hpp'
+        staged = 'upstream/runtime/runtime/include/at1_battle_hud.hpp'
+        with zipfile.ZipFile(self.destination) as archive:
+            self.assertTrue({'tools/native_sources.py', public, staged} <= set(archive.namelist()))
+            self.assertEqual(archive.read(public), archive.read(staged))
+        replacement = self.rewrite_archive({public: b'changed but rehashed'})
+        with self.assertRaisesRegex(ValueError, 'archive retained canonical/runtime source mismatch'):
+            port.verify_archive(replacement)
+        replacement = self.rewrite_archive({'tools/native_sources.py': None})
+        with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
+            port.verify_archive(replacement)
+
     def test_stale_receipt_with_new_valid_source_binding_refused(self):
         with (self.runtime / 'CMakeLists.txt').open('a') as stream:
             stream.write('\n# correctly rebound source, but old binary\n')

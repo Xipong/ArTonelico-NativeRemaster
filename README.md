@@ -38,6 +38,6 @@
 - [HD-арты](docs/content/textures/hd-art-authoring.md)
 - [Музыкальные паки](docs/audio/authoring/music-pack-source-authoring.md)
 - [Нативные заголовки](docs/localization/native-texture-labels.md) и [боевые подписи](docs/localization/native-battle-captions.md)
-- [Направление проекта](PROJECT_DIRECTION.md), [история изменений](CHANGELOG.md), [технический журнал](MODLOG.md)
+- [Направление проекта](PROJECT_DIRECTION.md), [история изменений](CHANGELOG.md)
 
 Исторические отчёты сохраняют результаты своих ревизий. Актуальные команды сборки и поставки приведены в руководствах выше.

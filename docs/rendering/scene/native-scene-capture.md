@@ -33,27 +33,19 @@
 
 `gif_cpu` требует настоящего GIF tag и совпавших GS kicks. `PRE PRIM=0x154` — **triangle strip**, ordinals XYZ2 3 и 4; ADC может подавить один или оба kick, тогда пустой `kicks` допустим. Атрибутированный `raster` — `kind=0`, финальные shape/setup/param и состояние собственной submission. Отброшенный, пропущенный или просроченный draw не завершён. `queue_completion_proven` не означает `present_proven`.
 
-Точный вход `HSE_WITNESS_ZIP` для `tests/test_battle_hse_midpoint.py` и `tests/test_battle_hse_raster.py` (приватный, относительно `agent-work-main`):
+Для приватного HSE evidence set сохраняйте exact `scene.json` с
+доказанным `dma` источника и его GIF/GS state. Успешный replay
+проверяет заданные bytes и состояние, а не обычное игровое исполнение.
 
-```text
-logs/agent-runs/at1-first-battle-dma-live-retry-385bb9caf20c4dd695ba6fb0b543ffd5/kept/out/hse-witness.zip
-SHA-256 7d949d169e374f37e6c08b5ebf42c92ddac5b51aecdd4e6d79f5eabec9ca6472
-```
+## Проверка владельца движения
 
-Член `scene.json`, строки с `dma`: source frames `30189,30380,30381`, cels 10/11. Реальный захват доказывал передачу; повтор этих байтов при заданном состоянии GIF/GS — отдельная проверка. Для offscreen: `AT1_HSE_OFFSCREEN=1 HSE_WITNESS_ZIP=/path/to/hse-witness.zip python -m pytest -q -s tests/test_battle_hse_midpoint.py`. В тесте нет guest execution или окна.
-
-<a id="opt-in-window-repeat"></a>
-## Диагностический midpoint, не режим игры
-
-`--qa-scene-replay VBLANK` требует `--scene-capture`, `--no-hd`, `2 <= VBLANK < --frames`; до 18 десятичных цифр. Отдельный запуск без snapshot/present-frame. `--qa-midpoint-output` (`PS2_GPU_MIDPOINT_OUTPUT`) допускает новый `.ppm` под user-data: P6, слева baseline, справа midpoint одного CT32/CT24 crop, не скриншот. Для пары нужны разные render VBlank, уникальный источник, неизменные origin/view/model/material, registry history, clipping и tile range, сдвиг не более 4 GS px по каждой оси. Только private submission патчит 28 слов; полный compute prefix раннего VBlank сохраняет последующие foreground draws. Устаревшие поколения, изменённые bindings, полностью закрытая/неизменившаяся выборка не дают сравнения.
-
-`--qa-midpoint-present` (`PS2_GPU_MIDPOINT_PRESENT=1`) разрешает один незарегистрированный показ на уже запланированном deadline. Ранний оригинал должен получить ACK, непосредственно следующий — оставаться в памяти, но ещё не быть показан. Оба поля progressive с нулевым origin, без PC scene, sidecars, второго display circuit, overlay или screenshot. Сначала baseline replay должен побайтно совпасть со старым полем; каждая пара оригиналов/середины должна различаться только в объединении соответствующих sprite bounds, при неизменных live bindings. ACK нового оригинала остаётся до следующего обычного срока. Reset/resize, замена источника или поздний запрос — отказ. В русском режиме `--no-hd` не отключает локализованные bitmap overrides: высокий счётчик presents может означать лишь повтор прежнего изображения.
-
-Полный отчёт по-прежнему указывает `interpolation_enabled=false`, `replay_enabled=false`, `fallback=original-raster`: без полного фона/порядка, slot0, камеры, жизненного цикла ресурсов/актёров и GS state нельзя обещать общую интерполяцию. Диагностическая пара не заменяет целевой QHD/UHD raster (2560×1440/3840×2160), проекцию мира или отдельные UI anchors.
+Standalone scene capture — source evidence, не разрешение интерполяции.
+Точный средний кадр production motion проверяется через
+[текущий timing contract](../presentation/presentation-timing.md)
+и соответствующие GPU/pose fixtures. Capture не измеряет физический
+scanout или скорость ввода.
 
 ```sh
 AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/test_native_scene_registry.py tests/test_scene_capture.py
-python -m pytest -q tests/test_scene_provenance.py tests/test_scene_queue.py tests/test_scene_gpu_provenance.py tests/test_runtime_scene_motion.py
+python -m pytest -q tests/test_scene_provenance.py tests/test_scene_queue.py tests/test_scene_gpu_provenance.py
 ```
-
-Исторические результаты с границами каждой фикстуры: [поиск](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-scene-registry.md), [capture/HSE](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-scene-capture.md), [DMA/GIF](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-scene-provenance.md), [GPU и отказы на Windows](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-scene-gpu-provenance.md).

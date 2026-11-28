@@ -15,6 +15,15 @@ def motion_slice(host):
     return 'struct WindowMotion' + host.split('struct WindowMotion', 1)[1].split('\n#endif', 1)[0]
 
 
+def test_source_tick_publication_order():
+    # Preserve the live EE/host boundary check from the retired packed replay
+    # fixture. Increment the source before announcing it to the host, then
+    # retire the VBlank through the hardware path.
+    system = (ROOT / 'upstream/runtime/runtime/src/system.cpp').read_text()
+    mark = system.index('g_options.on_vblank()')
+    assert system.rindex('++g_frames', 0, mark) < mark < system.index('hw::vblank_start();', mark)
+
+
 class HostPresentation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

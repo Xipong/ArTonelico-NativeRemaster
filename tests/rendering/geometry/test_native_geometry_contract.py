@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 
 def test_native_geometry_contract(tmp_path):
     native = ROOT / 'native' / 'at1_geometry.hpp'
@@ -13,6 +13,6 @@ def test_native_geometry_contract(tmp_path):
                     '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined',
                     '-fno-sanitize-recover=all', '-I' + str(native.parent),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/src/gs/gpu'),
-                    str(ROOT / 'tests/native_geometry_contract_cpu.cpp'),
+                    str(Path(__file__).with_name('native_geometry_contract_cpu.cpp')),
                     '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

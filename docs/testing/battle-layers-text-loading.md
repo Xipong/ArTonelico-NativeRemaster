@@ -1,252 +1,26 @@
-# Боковые слои, русский UI и загрузка: границы проверки
+# Acceptance route: battle layers, field geometry, text and startup
 
-Изменения подготовлены относительно `a3469c002deea260cc2824010d98a3820f6189f0`.
-Исходные проверки используют японский ELF с SHA-256
-`2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`
-и заново сгенерированный AOT с production bootstrap entries. Ни временные
-generated units, ни игровые ресурсы, ни видеокадры не входят в изменение.
+Use an ordinary Windows PLAYER from the exact source receipt and rebuilt
+resource pack, a disposable card, Japanese and Russian packs, matching
+input, both 16:9 and original 4:3. Independent original-style comparison
+and lossless exact-source captures are needed in addition to CPU/GPU fixtures.
 
-## Наблюдение в записи
+## Current contracts and open symptoms
 
-[Исходная запись](https://drive.google.com/file/d/1-mhJB0RhXeX4OqpZ7KsDMafliue_Z8wv/view)
-имеет размер 2560×1440 и частоту 60 кадров/с. Проверять следует обе боковые
-области одного кадра вместе с его предшественником и последователем:
+| Symptom / route | Owner and required evidence |
+|---|---|
+| Side floor/border/backdrop in first two battles; Qmap foliage, roots and stone/foreground geometry disappear as they approach a screen edge; one-sided grass/bag/tree truncation | [Scene clipping and Qmap ownership](../rendering/widescreen/native-scene-side-clip.md); distinguish whole scanout refusal from a layer missing in a wide frame. Trace descriptor/kind, material lease, TEX0/CLUT, lighting callback, bank/cursor/QWC, side records, offsets, empty frontier and actual accepted draw on adjacent sources. |
+| Encounter HUD drops then double frame with offset before returning | [HUD owner](../rendering/widescreen/native-window-hud.md). Fetch exact source and window receipt; whole authored group is admitted atomically before GIF retirement. MOE alpha=129 repair is not evidence of this exact drop→double case. |
+| Russian card/status/equipment comparison; guide wrapping, three-digit stats, Back, label style | [Source-bound UI text](../ui/typography/native-ui-text-consumer.md), [battle captions](../localization/native-battle-captions.md); original Japanese style, correct font and source role. Check actual draw/stock retirement separately from committed text. |
+| Transition/loading pause, cold/repeated launch, playable first screen, return from battles to field | [New game resource ownership](../runtime/native-new-game-transition.md) and [timing](../rendering/presentation/presentation-timing.md). Compare timing with no audit/readback; distinguish EE/IO stall, repeated picture, new source and display cadence. |
 
-| Бой | Время | Номер кадра с нуля | Наблюдение |
-| --- | --- | --- | --- |
-| Первый | 0:01.867 | 112 | Нижний слой теряет боковое покрытие на один кадр |
-| Второй | 1:31.317 | 5479 | Выпадение с обеих сторон, центральная часть остаётся |
-| Второй | 1:31.833 | 5510 | Почти та же форма выпадения, что на 0:01.867 |
-| Второй | 1:34.767 | 5686 | Повтор вне одной конкретной атаки |
+A recorded clip without source/build/input binding cannot assign an
+observed missing layer to a particular producer or prove a fix. A corrected
+empty-flush/pending-material path does not itself prove all field descriptors
+or all texture defects fixed. Use the exact neighboring source IDs after
+locating the symptom, not video timestamps.
 
-Это критерий проверки записи, а не таблица исключений для runtime. Номера
-кадров, таймкоды и номера материалов не управляют исправлением.
-
-## Боковое покрытие
-
-`native/at1_widescreen.cpp` раньше отказывал в расширении корректного fan,
-если отложенный clip менял число вершин, а scratch-банк, материал или бюджет
-ещё не были готовы. Для целиком боковых декораций проверка немедленного
-запаса могла вообще не допустить исходный writer.
-
-Теперь проверенная широкая геометрия доходит до того же исходного writer.
-Он выполняет подготовку текстуры/CLUT, рассчитывает фактический размер
-пакета, меняет банк и приостанавливается по своему обычному протоколу.
-Немедленный fast path сохраняет прежнюю проверку запаса и учёт бюджета.
-Проверки владельца, исходных операндов, проекции и диапазонов сохранены.
-
-Регрессии исполняют retail AOT, projector, material preparation и запись
-GIF/GS. Они покрывают два аутентичных исходных материала: лесной `0x396`
-и независимый tower/floor `0x4B6`, оба scratch-банка,
-fan 4→5 и 6→4, pending texture/CLUT, обычный refill и отрицательный бюджет
-на входе. Для декораций проверяются обе стороны, исходные STQ/Z и побайтовая
-неизменность центрального пакета. Те же расширенные стенды со старым
-исходником падают на ожидающей загрузке материала и смене банка.
-
-Оба боя новой записи происходят в лесу. Материал `0x4B6` — дополнительный
-source fixture, а не доказанная идентичность первого боя этой записи.
-В MP4 выпадает боковая листва примерно на `y=700…850`; исторические пробы
-пола у `y=1350…1430` из другой трассы не заменяют её проверку.
-
-Полностью пустой центральный stock fan остаётся отдельной веткой clip;
-данная регрессия соответствует наблюдению «центр остаётся». Целиком
-боковые декорации проверяются отдельным стендом. Подробности:
-[native-scene-side-clip.md](../rendering/widescreen/native-scene-side-clip.md).
-
-## Полевой Qmap: конечный flush при QWC=0
-
-Найдена отдельная воспроизводимая потеря боковых клеток в исходном пути
-`15f730 → 159e0c → 15c33c`. Для уже настроенных типов 50/51 настоящий
-`159e0c` может не записать ни одного GIF-слова. Затем projector `15c33c`
-отсекает клетку целиком за границей 4:3 до material preparation и записи
-исходного пакета, хотя клетка ещё видна в 16:9. Боковая геометрия уже
-сохранена с offset=0, но исходный банк остаётся пустым. Конечные flush
-`106a0c` и `106b6c` при QWC=0 не запускают DMA, а последующий discard
-снимал и эту геометрию. Обычная доставка вместе с непустым GIF-пакетом
-такой случай обслужить не могла.
-
-Теперь после исходных SDK waits, непосредственно перед проверкой QWC
-в `106a4c`/`106bac`, подтверждённый пустой хвост публикуется отдельным
-`kQmapSides`. Сообщение содержит собственную неизменяемую копию боковых
-quad и проходит обычные упорядоченные EE→render либо EE→VU→render очереди;
-синхронный режим использует тот же consumer. Новых исходных GIF-слов,
-DMA, записей в scratch-банк и изменений его счётчиков нет. Существующие
-ветви, смена банка и terminal discard остаются на своих местах.
-
-Допуск ограничен следующими инвариантами:
-
-- Точный source PC/return, SDK globals, допустимые stack/display и тот же
-  scratch-банк. Его cursor должен указывать на начало, QWC равняться нулю,
-  а display не находиться в отрицательном состоянии. Все сохранённые
-  records принадлежат этому display/банку и имеют offset=0.
-- Материал уже готов: текущие allocations texture и CLUT в строке
-  материала совпадают с захваченными TEX0.TBP0 и TEX0.CBP; поколения CLUT
-  `+304`/`+306` равны. Поле `+16==1` определяет palette mode и само по себе
-  готовности не доказывает. Отрицательные allocations, переезд материала
-  и ожидающий CLUT не допускают новый путь. Исходные upload-ветви
-  `15c8f4`/`15c934` вызывают `10de48`, добавляющий TEXFLUSH в тот же банк,
-  и обслуживаются исходным непустым путём. Узкий прежний D007 fallback
-  также не получает нового допуска без общей material/shading provenance.
-- `empty_frontier` действителен только до следующей исходной графической
-  отправки или Present со стороны EE. GIF/VIF/DMA, privileged GS writes
-  и прямой/очередной Present отзывают этот допуск. Добавление ещё одного
-  quad в тот же хвост его не восстанавливает. Обычный yield без новой
-  графики сохраняет допуск; позднее исполнение старых VU/render-команд
-  не отзывает новую EE-партию. Уже опубликованные сообщения сохраняют
-  своё место в очереди. Прежние проверки непустого DMA arm/seal не
-  зависят от этого дополнительного признака.
-- Pending-партия снимается до публикации и остаётся снятой при отказе.
-  Проверки epoch, GIF parser/PATH ownership, protected capture, размера
-  и формы сообщения действуют до доставки. Нехватка памяти не даёт
-  частичного сообщения; заполненная очередь сохраняет порядок через
-  обычное ожидание свободного места. Повторного показа партии нет.
-- Renderer принимает геометрию только в уже открытый PC color/depth bank
-  с подходящими FRAME/ZBUF и прежними material/blend/depth guards. Он
-  не открывает новый кадр и не очищает цель. Боковое рисование сохраняет
-  центральную 4:3-область, канонические GS VRAM/CLUT и исходный GS state.
-
-Реализация разделена между
-[`at1_qmap_atlas.hpp`](../../upstream/runtime/runtime/include/at1_qmap_atlas.hpp),
-[`at1_atlas_dma.hpp`](../../upstream/runtime/runtime/include/at1_atlas_dma.hpp)
-и существующими GIF/queue/renderer owners. Source seams закреплены
-[`instrument_texture_label_units.py`](../../tools/instrument_texture_label_units.py).
-
-### Доказательства для пустого полевого хвоста
-
-| Проверка | Подтверждённый результат |
-| --- | --- |
-| `test_qmap_atlas_transport.py` | 552 исполнения настоящих конечных flush: оба маршрута, оба scratch-банка, обе стороны и три режима очередей. CPU/RAM/SDK trace совпадает с исходным; benign yields сохраняют хвост, чужой GIF во время yield отзывает его. Повторного consume нет. Настоящий cached setup типов 50/51 не создаёт обязательного GIF-prefix. |
-| `test_qmap_field_scratch_capture.py` | Source owner, геометрия, UV и материалы проверяются до capture; неподходящие allocation/TEX0/CLUT generation отказывают только новому пустому пути. Прежний непустой DMA остаётся доступным. |
-| `test_qmap_side_transport.py`, production GIF/queue paths | 343 сценария, 14599 проверок: собственные копии payload, порядок, границы parser/PATH, epoch/reset, protected capture, отказ и terminal retirement. Это CPU-стенд transport; его renderer-наблюдатель не растеризует пиксели. |
-| `qmap_side_ring_cpu.cpp`, настоящий `Ring` | 8525 декодированных quad в списках по 1/17/257, wrap/spill и сохранение данных после изменения исходного буфера. Отдельно проверены отказ `malloc`, отсутствие частичной публикации и ожидание освобождения заполненной очереди без потери порядка. |
-| `test_native_source_presentation.py` | Восемь сценариев с настоящими `post_present`/`stamp_direct_present`, включая отзыв pending empty tail, невозможность восстановить его append-ом, сохранность ранее опубликованного сообщения и допуск новой партии. |
-| `qmap_apron_wgpu.cpp`, настоящий WebGPU | 28 условий через direct consumer и через production `side_only::encode → consume`. Проверены оба края/банка, смешанные допустимые и чужие соседние quad, порядок palette/depth, RGBA/fog/alpha, сохранность канонических VRAM/CLUT и отказы NoOpen/WrongPair/Classic. Четыре сценария runner с `--authored-suffix` завершились успешно под software Vulkan/Lavapipe. |
-
-Контроль RED использует тот же AOT-стенд с удалёнными только двумя новыми
-вызовами source publication. Он останавливается на первой пустой конечной
-партии: `empty final Qmap tail missing/replayed at route=0 queue=0 bank=0
-variant=0`. Возврат вызовов даёт GREEN для 552 случаев. Это изоляция
-прежней потери на source frontier, а не запуск старого полного PLAYER.
-Соседние caption flush проверены отдельно: 112 настоящих исполнений
-с неизменными CPU/RAM/call trace и без повторной доставки.
-
-WebGPU-стенд проверяет реальные пиксели consumer и его композицию с wire
-decoder. Полные EE/VU/GIF очереди проверяются отдельным transport-стендом;
-это не единый прогон всей игры и не проверка Windows GPU. Исправлена
-доказанная потеря пустого конечного Qmap-хвоста. Принадлежность конкретных
-деревьев, куба и корней из MP4 этому source-классу ещё требует живой
-трассы; кадровая привязка к recorded PLAYER/HD-pack SHA отсутствует.
-
-### Состав сборки и экспорт
-
-Два новых source seam включены и в точный список `valid_texture_label_hooks`
-сборщика: receipt должен содержать все десять ожидаемых PC и их исходные
-units. SOURCE/PLAYER export использует тот же validator. Старый список
-из восьми hooks, пропущенная точка, чужой unit и дополнительная точка
-отклоняются; проверка не заменена допуском подмножества.
-
-`test_native_slice_pipeline.py` проверяет настоящий producer через fresh
-и patch builder, затем SOURCE/PLAYER export и проверку архива. Отдельный
-архивный mutant удаляет два новых PC и согласованно пересчитывает все
-внешние хеши. Он должен отклоняться именно по semantic contract
-`texture-label archive transform/profile/chain mismatch`. Windows
-compiler/PE execution в этом стенде заменены fixture-границей: это
-проверка сборочного протокола, а не готовая Windows-сборка PLAYER.
-
-## Русские подписи и проверка шрифта
-
-Добавлены семь точных экземпляров исходных строк карточек и экипировки.
-Их источники отличаются от уже переведённых экземпляров тех же слов.
-Защищённый токен кнопки `IM01` сохранён. Восемь стихийных подписей сокращены,
-чтобы оставлять место трём цифрам в исходных колонках. Гарнитуры, размеры
-текста и геометрия виджетов не меняются.
-
-Новый тест проверяет оригинальные LUI/ADDIU производителей, хеш каждой
-строки, сборку пакета и 24 виджета на трёх страницах. Проверка ширины через
-закреплённый TTF и FreeType обнаруживает старые длинные подписи, однако
-не заменяет окончательный просмотр Windows GDI. Новый полный UI-пакет
-содержит 7253 строки и проходит production admission; хеш и mapping
-записаны в [README перевода](../../localization/ru-campaign/README.md).
-
-### Переведённая справка и перенос слов
-
-Две страницы справки уже содержались в переводе: «Вирусы»
-(`009316f8`, 241 глиф) и «Апостолы» (`009322e8`, 247 глифов).
-Однако обычный admission считал суммарную ширину всей страницы, которая
-превышала 65535 fixed units, и оставлял японский источник. Страница
-«Рыцари» (`009324c8`, 41 глиф) проходила проверку, но исходный автоматический
-перенос через 13 глифов разрывал русские слова.
-
-При холодной конфигурации теперь готовятся отдельные неизменяемые word
-layouts для точного plain Help owner с `image=-1` и ordinary/CR-токенами.
-Они используют настоящие метрики выбранного шрифта. Панель остаётся
-288×365, текст — 18 px с промежутком 4 px; допустимая область текста
-252×314 px учитывает поля бумаги. Общий admission для остальных UI
-не ослаблен. Другие владельцы, контролы, масштаб и геометрия сохраняют
-исходный путь. Указатель на исходный буфер, число колонок и измерительные
-массивы восстанавливаются при выходе из draw. Неизменяемый derived buffer
-остаётся опубликованным для следующих draw.
-
-`test_native_help_layout.py` использует каталог из 201 исходной страницы
-и настоящие AOT-конструкторы. Для контролируемых метрик получены 90/90
-plain layouts; три страницы с alternate-font контролами остаются на
-существующем пути, все 108 illustrated-проверок проходят как раньше.
-Три указанные страницы доходят до русского draw. Дополнительно проверены
-10 отказов по чужому owner/геометрии, границы бумаги, сохранение целых слов
-и 2913 реальных yield/resume исходного draw с восстановлением указателя,
-N и 126 байт layout. Этот plain draw не вызывает отдельный `132af0`
-measurement path; тест не заявляет такого покрытия.
-
-Отдельный процесс с более широкими метриками принимает 39/90 layouts,
-а обе длинные страницы сохраняют точный японский fallback, когда не
-помещаются по высоте. Это проверка безопасной границы, а не результат
-для default Windows GDI; финальная приёмка настоящего шрифта остаётся
-частью PLAYER-прогона.
-
-### Индекс FontList при загрузке
-
-Story/UI admission теперь строит точный индекс 65536 возможных пар
-FontList вместо повторного линейного поиска по 2279 парам для каждого
-глифа. Приём неизвестных символов, запрет коллизий, защищённые команды,
-исходные хеши и привязка к настоящему FontList сохраняются. Таблица не
-переносится между конфигурациями; динамическая story-проверка строит её
-из своего текущего источника.
-
-Разовый CPU-микрозамер production `validate_target` на всех 37052 непустых
-авторских частях (890925 глифов), GCC `-O2`, Linux:
-
-| Вариант | Три прогона, мс | Среднее, мс |
-| --- | --- | --- |
-| Исходный | 1296,26 / 1526,41 / 1703,23 | 1508,63 |
-| С индексом | 45,43 / 27,53 / 25,47 | 32,81 |
-
-В каждом варианте успешно выполнены 111156 проверок за три прогона.
-Это около 46× для данного поиска/валидатора. Измерение не включает полную
-загрузку пакета/EVD, дисковые чтения, GDI, GPU и запуск Windows PLAYER.
-Ускорение полного запуска этим результатом не установлено.
-
-## Захват кадра при переходах
-
-Существующий cache полного банка применялся только при New Game, хотя
-event- и scene/menu-переходы вызывают тот же исходный tiled capture
-`0x134420`. Теперь владельцем допуска служит сам capture и его точный
-SDK return/packet. Все проверки типа операции, размеров, координат,
-буфера назначения и фактических байтов пакета сохранены. New Game
-snapshot/fade и их внешние call-chain guards не расширены.
-
-Source-тест исполняет три настоящих callsite и сравнивает RAM, MMIO,
-бюджет, cleanup и возврат с исходным путём: 1120 исходных setup на прогон,
-включая forced yield после 560 и смену банка. Неподходящие packet/return
-не допускаются. При старом guard event/transition не получают cache.
-
-Существующий CPU-стенд полного GPU owner проверяет байты 1120 исходных
-запросов и инвалидирование после записи: в этом сценарии остаются три
-физических map вместо 280 с page cache или 1120 без него. Проверены три
-режима отправки. Граница WebGPU в этом стенде инертная; это проверка
-управления и числа операций, а не измерение задержки настоящего GPU.
-Устранение конкретной паузы выхода из боя требует измерения в PLAYER.
-
-## Воспроизведение компонентных проверок
+## Component verification
 
 Из корня репозитория, с обычным C++20 Clang и Python-зависимостями CI:
 
@@ -261,12 +35,6 @@ python -B tests/run_portable.py --compiler clang++ --aot \
   --suite test_qmap_side_transport.py --suite test_alternate_caption_flush.py \
   --output /absolute/new/validation-directory
 ```
-
-Целевой прогон с заново построенным AOT дал 51 passed в 12 наборах,
-0 failed/errors/skipped (`evidence/final-integrated-validation`). Два
-боевых набора decor/scene-side затем прошли на том же receipt:
-общий результат — 53 passed в 14 наборах, без пропусков. Это число
-pytest-тестов; внутренние матрицы source/transport указаны выше отдельно.
 
 Изменение списка hooks в build driver требует нового AOT receipt.
 Сборочный и упаковочный протокол проверяется отдельным свежим прогоном:
@@ -291,116 +59,33 @@ AGENT_OBJ_DIR=/absolute/new/qmap-validation-directory \
   python -B tests/run_qmap_apron_wgpu.py --authored-suffix
 ```
 
-Его успешный результат не входит в portable CPU total. В этой среде
-использован Lavapipe; Windows PLAYER и аппаратный Windows GPU этим
-прогоном не проверялись.
+Keep this separate from the portable CPU total. Software Vulkan does not substitute for a hardware Windows gameplay run.
 
-`rendering-components.yml` запускает новые тесты, включая отдельный
+`rendering-components.yml` запускает тесты, включая отдельный
 capture-cache control-flow test. Изменение переводов также запускает
 этот workflow. `summary.json` различает passed, failed и skipped;
 отсутствие retail-входа не считается подтверждением исходного пути.
 
-## Оставшаяся приёмка обычного PLAYER
 
-Требование `AGENTS.md` о Windows PLAYER и продолжении игры пока не
-выполнено в этой Linux-среде. Компонентные результаты не заменяют его.
+## PLAYER evidence
 
-1. Собрать обычный Windows PLAYER именно из head PR и пересобрать UI-пакет.
-   Использовать изолированные настройки/карту и записать source/package SHA.
-2. Пройти оба боя с тем же вводом. Проверить обе стороны нижнего слоя
-   непрерывно во время атак, ожидания и смены хода; отдельно проверить
-   центральную часть, 4:3 и неизменённый японский режим. Сохранить lossless
-   кропы 1:1 и независимое сравнение с японским оригиналом. Повторить
-   полевые эпизоды из таблицы ниже: источник конкретного обрыва должен
-   быть связан с capture/flush/consumer до признания эпизода исправленным.
-3. Открыть карточки, статус и сравнение экипировки. Проверить русские
-   подписи, кнопку «Назад», трёхзначные статы и исходный стиль шрифта.
-4. Выполнить холодный и повторный запуск; измерить время до управляемого
-   первого экрана. Затем завершить оба боя и подтвердить продолжение игры
-   на поле. Замер задержек выполнять отдельно от видеозахвата/readback.
-5. Для переходов раздельно фиксировать игровые тики, новые изображения
-   и успешные presents. Статичные кадры видеозаписи сами по себе не
-   определяют паузу симуляции или GPU.
+- Request `build-receipt.json` of the affected build and F9 report after
+  a reproducible field cut. `reports/<timestamp>_<frame>/info.txt` records
+  frame/command; `log.txt` and successful state/card/input capture identify
+  the route. Record selected packs and MOE `texture_fixes`.
+- Use `--scene-audit FIRST,LAST`, repeated `--present-frame N`, pre-created
+  `--present-dir` inside user-data; `AT1_QA_ENCOUNTER_KICKS=FIRST:LAST`
+  adds admission/refusal and GIF retirement observations. Five neighboring
+  sources often suffice. F9 `picture.png` uses `gs::display`; the
+  successful drawable `present_*.ppm` is the right side-area evidence.
+  `tools/probe_portable.py` archives native.log, metadata and lossless PNG.
+- Run both battles through one action/turn change, exit to field, open cards,
+  status and equipment comparison, and independently cold/warm launch
+  through first controlled screen. Inspect both side areas continuously.
+  Run timing separately and confirm normal pace, input and continuation.
+  Exact-source and normal PLAYER requirements:
+  [renderer validation](native-player-baseline.md).
 
-## Отдельные дефекты записи, требующие живой трассы
-
-Независимый просмотр выявил следующие события вне боёв. Это установленные
-изображением проявления; причина конкретного отказа ещё не установлена.
-
-| Время / кадр с нуля | Изменение относительно предыдущего кадра |
-| --- | --- |
-| 0:21.150 / 1269 | Исчезает дерево у правого края, ещё внутри окна |
-| 0:21.317 / 1279 | Исчезает правая грань каменного куба; передняя остаётся |
-| 0:21.733 / 1304 | Исчезает оставшаяся передняя грань куба |
-| 0:34.267 / 2056 | Исчезает прямоугольная секция корней слева; открывается грунт. Секция остаётся обрезанной до ухода за экран около кадра 2073 |
-| 0:50.633 / 3038 | Encounter HUD исчезает; 3039 содержит две рамки со смещением около 320 px, 3040 возвращается к обычному виду |
-| 1:03.117 / 3787 | Тот же цикл HUD: исчезновение → двойная рамка → обычный вид на 3789 |
-
-ROI исходного изображения: правые полевые объекты `x=1920,y=160,w=640,h=800`,
-левые корни `x=0,y=0,w=384,h=480`, HUD `x=1600,y=1000,w=960,h=440`.
-Центральное однокадровое выпадение текстуры при этом просмотре не
-подтверждено; перемещение всей сцены при прыжках не считалось выпадением.
-
-Полевой Qmap переходит от исходного clipping к боковому транспорту на
-границах X=0/640 (320/2240 px в этой записи). Описанная выше потеря при
-пустом конечном банке исправлена и покрыта source/transport/GPU-проверками,
-однако MP4 не показывает descriptor и причину отказа конкретного объекта.
-Для привязки остаётся нужна трасса descriptor/kind/material slot,
-готовности texture/TEX0/CLUT, lighting callback, bank/cursor/QWC,
-числа side records, offsets, `empty_frontier` и принятой renderer
-геометрии на соседних кадрах. Совпадение видимого края с границей 4:3
-само по себе эту причинную связь не устанавливает.
-
-Для HUD исправление MOE alpha=129 уже включено в main через #40.
-Проверки transport, production GPU adapter, alpha repair и retail
-source/AOT differential проходят. Authored HUD сначала проверяет и
-публикует всю группу, затем снимает её исходные raster kicks. Для
-конкретного drop→double нужны SHA записанного PLAYER/пакета и привязка
-оконной группы к удержанному GS attachment. В записи этих данных нет;
-успешные компонентные тесты не подтверждают устранение точной видеопары.
-
-Не считать эти полевые/HUD события закрытыми боевой регрессией и не
-заявлять по этому срезу устранение всех текстурных дефектов кампании.
-
-### Минимальные входы для следующего воспроизводимого прогона
-
-Нужны `build-receipt.json` проверяемого PLAYER и F9 report сразу после
-устойчивого полевого обрыва. Штатная папка `reports/<timestamp>_<frame>`
-содержит `info.txt` с source frame/командой и `log.txt`; при успешном
-захвате также сохраняются `report.state`, карта и лента ввода. Выбранный
-texture pack и наличие MOE `texture_fixes` должны быть известны.
-
-После определения source frame N обычный launcher поддерживает окно
-`--scene-audit FIRST,LAST`, повторяемый `--present-frame N` и заранее
-созданный внутри user-data `--present-dir`. Для HUD существующая переменная
-`AT1_QA_ENCOUNTER_KICKS=FIRST:LAST` добавляет причины отказа, приём группы и
-фактически прошедшие GIF retirement. Достаточно пяти соседних источников;
-номера видеокадров из таблиц не являются номерами source frame.
-
-Итоговые `present_*.ppm` появляются после успешного present и содержат
-source frame/viewport. F9 `picture.png` идёт через `gs::display` и не
-заменяет их при проверке боковых областей. См.
-[native-present-capture.md](../rendering/presentation/native-present-capture.md).
-Штатный `tools/probe_portable.py` умеет собрать такой запуск в
-`public-probe.zip` с `native.log`, метаданными и lossless PNG.
-
-Агрегат `[at1-qmap-apron]` показывает принятую геометрию, но не причины
-молчаливого отказа конкретного Qmap descriptor. Если этого набора будет
-недостаточно, потребуется адресная producer-телеметрия для найденного
-descriptor; готового публичного флага с полным набором этих полей нет.
-
-
-### Новая запись Виолы: мешок и дерево
-
-Запись пользователя 27.11, 2560×1440/60. На 0:49.150 и 0:49.417 у мешка сохраняется левая часть с прямым вертикальным срезом, на 0:49.250 он отсутствует, на 0:49.517 виден целиком. Срез перемещается с камерой вместе с объектом, поэтому это не обрезка финального drawable по фиксированному x=2240. Два отдельных кропа дерева показывают наклонную границу в дальнем слое и различное положение относительно камеры. Видеокадры не идентифицируют source writer или texture ID; проверить Qmap, actor/model cull и фактические отказы по source trace, не считать любой тёмный участок выпадением.
-
-В этом срезе устранён конкретный класс Qmap-отказа: private side capture больше не рисует stale cached TEX0/CLUT при pending material (в том числе nonempty DMA) и не теряет валидную геометрию, если её можно передать через существующий ordinary writer. Расширение допуска indexed материалов использует реальные форматы и размеры, а не номера текстур. Реальный маршрут на Windows, включая мешок и дерево, остаётся обязательной приёмкой; CPU/AOT и offscreen GPU не доказывают тождество причины двух скриншотов.
-
-
-### Follow-up recording 27.11 02:53:31 (2560×1440 / 60 fps)
-
-Field: the same foreground foliage region near the left edge changes between 3.333/3.350, 5.083/5.100 and 11.383/11.400, while the surrounding scene moves by much less than a tile. Battle at 0:58.500 has a dark gap at the upper-left edge of the floor/foliage boundary. Video does not identify the exact source descriptors or establish z-fighting. These are separate live regression targets, not frame-number rules.
-
-Two source defects remain after #50. The scene clipper's deferred branch previously required a nonempty stock fan, although a wide-visible fan may be wholly rejected in 4:3. When its material is pending or the current scratch bank is full, the new bounded path distinguishes a successful original early-out from a replay failure, completes the same wider private clip within the actual available EE budget and resumes the original projector/material/reservation writer. It does not invent a budget refill, change the camera or widen the frustum further. A clip that itself needs to yield remains unresolved in the wholly-culled case. Tests extend the actual retail clipper/writer fixture across both sides/materials/banks and pending texture/CLUT, with original fallback preserved.
-
-The Qmap side admission also conflated physical cursor with reservation QWC. The existing 10E194 prefix reserves three QW while storing two (already covered by the scene writer fixture). A legal preceding prefix can leave a charge surplus. Validate actual storage <= charge and use the physical tag boundary, retaining exact DMA/epoch/scratch-revision and GIF validation. The synthetic/retail AOT witnesses retain the counters and verify physical position. These are confirmed code-level fixes, not yet proof of the cause of the precise video regions. Surface ordering/depth and remaining late renderer refusals need a matching live trace.
+No ordinary Windows route may be marked accepted solely from a component
+pass, and the old recording's symptoms must not be asserted closed without
+a matching live owner and image.

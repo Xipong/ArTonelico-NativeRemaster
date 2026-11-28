@@ -156,10 +156,6 @@ def validate_profile(profile):
     package_binding(default, profile)
 
 
-def virtual_offset(data, address, count=1):
-    return ElfImage(data).offset(address, count)
-
-
 def validate_elf(data, profile):
     validate_profile(profile)
     if len(data) != profile['elf_size'] or ar.digest(data) != profile['elf_sha256']:

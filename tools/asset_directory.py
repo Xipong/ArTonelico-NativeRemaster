@@ -70,18 +70,6 @@ def load_json(path):
     return json.loads(bounded(path, 8 << 20), object_pairs_hook=unique_object)
 
 
-def digest_stream(stream):
-    stream.seek(0)
-    h = hashlib.sha256()
-    size = 0
-    while data := stream.read(CHUNK):
-        h.update(data)
-        size += len(data)
-        if size > MAX_SOURCE:
-            raise ValueError('source too large')
-    return size, h.hexdigest()
-
-
 def digest_byte_source(source):
     """Importer policy over one owned descriptor; never load the whole RPK."""
     if source.size > MAX_SOURCE:

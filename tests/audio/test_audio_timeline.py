@@ -7,13 +7,13 @@ import subprocess
 
 
 def test_audio_timeline(tmp_path):
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     runtime = root / "upstream/runtime"
     system = (runtime / "runtime/src/system.cpp").read_text()
     start = system.index("bool load_state(const std::uint8_t *data, std::size_t size) {")
     end = system.index("\nbool load_state(const std::string &path)", start)
     setter = next(line for line in system.splitlines() if line.startswith("void set_audio_discontinuity_sink("))
-    harness = (root / "tests/audio_timeline_cpu.cpp").read_text()
+    harness = (root / "tests/audio/audio_timeline_cpu.cpp").read_text()
     harness = harness.replace("// INSERT_PRODUCTION_LOAD_STATE", system[start:end])
     harness = harness.replace("// INSERT_PRODUCTION_SINK_SETTER", setter)
     source = tmp_path / "audio-timeline.cpp"

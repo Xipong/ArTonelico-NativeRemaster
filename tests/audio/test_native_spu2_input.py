@@ -7,7 +7,7 @@ import shlex
 import shutil
 import subprocess
 
-P = Path(__file__).resolve().parents[1]
+P = Path(__file__).resolve().parents[2]
 R = Path(os.environ.get('AT1_RUNTIME', P / 'upstream/runtime'))
 
 
@@ -15,7 +15,7 @@ def test_native_spu2_input():
     obj = Path(os.environ['AGENT_OBJ_DIR']) / 'spu2-input'
     obj.mkdir(exist_ok=True)
     output = Path(os.environ['AGENT_OUT_DIR']) / 'spu2-input.json'
-    source = P / 'tests/native_spu2_input_cpu.cpp'
+    source = P / 'tests/audio/native_spu2_input_cpu.cpp'
     bound = [source, Path(__file__).resolve(), R / 'runtime/src/iop/spu2.cpp',
              R / 'runtime/src/iop/native_adpcm.hpp', R / 'runtime/src/iop/native_pcm.hpp',
              R / 'runtime/src/iop/spu2.hpp', R / 'runtime/src/iop/kernel.hpp',

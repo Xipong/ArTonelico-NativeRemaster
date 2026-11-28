@@ -32,10 +32,8 @@ class ReaderModule(unittest.TestCase):
 
  def test_actual_dependency_inventory_and_binding_loops(self):
   trees={n:ast.parse((ROOT/'tools'/n).read_text()) for n in ('build_windows.py','package_port.py')}
-  inventories=[]
-  for tree in trees.values():
-   assignment=next(n for n in tree.body if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id=='ADX_SOURCES')
-   inventories.append(ast.literal_eval(assignment.value))
+  import runpy
+  inventories=[runpy.run_path(str(ROOT/'tools'/name))['ADX_SOURCES'] for name in trees]
   self.assertEqual(*inventories);self.assertEqual(inventories[0].count(SOURCE),1)
   build=next(n for n in trees['build_windows.py'].body if isinstance(n,ast.FunctionDef) and n.name=='validate_slice_receipts')
   binding=next(n for n in build.body if isinstance(n,ast.For) and isinstance(n.iter,ast.Name) and n.iter.id=='ADX_SOURCES')

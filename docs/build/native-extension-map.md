@@ -54,41 +54,26 @@ CI runs DDS checks in `components`, settings/audio/registry checks in
 `native-aot`. These establish CPU/source behavior; Windows PLAYER gameplay
 acceptance remains the separate project gate.
 
-## Source locations and mirrors
+## Source and delivery boundary
 
-Most project adapters are canonical under `native/`; their byte-identical
-runtime mirrors are selected by the maps in `tools/build_windows.py` and
-`tools/package_port.py`. Follow the mapped destination for the subsystem:
+Source adapters remain canonical under `native/` (and mapped `src/`
+fragments). Runtime destinations are defined by the one
+`tools/native_sources.py::tracked_mirrors` mapping; run
+`python tools/native_sources.py --list` to locate them and
+`--sync` / `--check` after canonical edits. See
+[SOURCE-BUILD](../../SOURCE-BUILD.md#канонические-исходники-и-зеркала).
+Host consumers and runtime-only implementations (including PCM under
+runtime/src/iop/) remain with their existing source owners.
 
-- Text, input, media-row and settings headers go to runtime `include/`.
-- Adapter `.cpp` files normally go to runtime `src/`.
-- DDS/HD headers are staged into runtime `src/gs/gpu/`, beside their consumer.
-- The PCM source, replacement and stream implementation already live under
-  `upstream/runtime/runtime/src/iop/`; keep that existing runtime source owner.
-
-Host-only consumers remain under `upstream/runtime/host/`. A header extracted
-from an adapter needs a real include/call and delivery inventory entry, even
-when it introduces no new compiled translation unit.
-
-## Small implementation sequence
-
-1. Identify the real consumer and its success/refusal behavior. Define which
-   inputs are borrowed, which output is owned, and what invalidates it.
-   Keep original state unchanged until the existing owner accepts publication.
-2. Implement one bounded change at the value/source boundary and connect that
-   consumer. Preserve its original fallback, commands and lifetime identities.
-   Add the canonical/runtime mirror using the subsystem's existing source map.
-3. Update the affected build and source-export inventories. Resource hooks use
-   `tools/resource_profile.py::adapter_sources`; input uses
-   `tools/input_source_profiles.py`; UI text records its adapter dependencies in
-   `tools/instrument_ui_text_units.py`. Include private headers/fragments too.
-4. Regenerate the affected transform receipt from its actual validated inputs.
-   Resource instrumentation records adapter hashes, input/output hashes and
-   hook sites in `at1-resource-instrumentation.json`. Keep this chain connected
-   to build/package provenance; a changed source needs a newly produced receipt.
-5. Run the affected consumer and delivery checks below, inspect the diff, and
-   commit that complete change. Describe what ran and what still needs actual
-   asset, GPU, device or gameplay acceptance.
+Source-bound hook changes must update the affected real consumer,
+build/package/source-export inventory and transform receipts.
+Resource instrumentation uses `tools/resource_profile.py::adapter_sources`;
+input uses `tools/input_source_profiles.py`; text uses
+`tools/instrument_ui_text_units.py`. Retain every required private
+header/fragment and the exact source instruction/asset binding. Do not
+reuse a prior receipt for changed inputs. The shared resource receipt
+`at1-resource-instrumentation.json` identifies adapter, input/output
+hashes and hook sites.
 
 ## Targeted verification
 
@@ -108,7 +93,7 @@ These tests exercise boundaries and consumers with explicitly bounded inputs.
 | Audio observation dispatch | `test_audio_trace_modules.py`, `test_native_music_loop_capture.py` |
 | HSE wave mode dispatch | `test_hse_effect_inventory.py`, `test_effect_recipe.py` |
 | Scene hooks and source delivery | `test_native_scene_registry.py`, `test_scene_capture.py`, `test_scene_delivery.py` |
-| Qmap source ownership and shading | `test_native_fog_callbacks.py`, `test_qmap_native_shading.py`, `test_qmap_atlas_transport.py`, `test_qmap_field_scratch_capture.py`; `run_qmap_apron_wgpu.py` for actual GPU pixels |
+| Qmap source ownership and shading | `test_native_fog_callbacks.py`, `test_qmap_atlas_transport.py`, `test_qmap_field_scratch_capture.py`; `run_qmap_apron_wgpu.py` for actual GPU pixels |
 
 For scene AOT differential tests, supply `AT1_GENERATED` with the original units
 and `AT1_ELF` with the accepted ELF. A skipped source/device-dependent test is
@@ -134,4 +119,4 @@ observations; a registry query preserves its original allocation/lifecycle owner
 - [Native DDS codec and intake](../content/textures/hd-textures.md)
 - [Native PC settings view model](../ui/settings/native-pc-settings-model.md)
 - [Native live scene actor queries](../rendering/scene/native-scene-capture.md)
-- [Native Qmap side geometry and shading](../rendering/widescreen/native-scene-side-clip.md#панорама-d007-и-люк-после-боя)
+- [Native Qmap side geometry and shading](../rendering/widescreen/native-scene-side-clip.md)

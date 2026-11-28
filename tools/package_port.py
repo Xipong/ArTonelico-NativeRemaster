@@ -29,6 +29,20 @@ from typing import NamedTuple, NoReturn
 import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
+
+def native_source_tools():
+    """Use the same source inventory for direct and absolute-path imports."""
+    script = Path(__file__).with_name('native_sources.py')
+    if not script.is_file() or script.is_symlink():
+        raise ValueError('native source mapping helper missing/symlink')
+    spec = importlib.util.spec_from_file_location('_at1_native_sources', script)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+_NATIVE_SOURCES = native_source_tools()
+
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 EMBEDDED_ENTRY_SOURCES = {
@@ -61,21 +75,25 @@ RETIRED_PAK_SOURCES = {'at1_game_data_pak.hpp', 'at1_game_data_pak.cpp'}
 
 READER_FILES = ('README-launcher.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
-TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp', 'at1_text_overlay.hpp', 'at1_text_flow.hpp')
-RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
-                   'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-                   'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')
-SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp')
+def source_filenames(mapping, *, excluding=()):
+    return tuple(Path(name).name for name in mapping if Path(name).name not in excluding)
+
+
+TEXT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXT_NATIVE_SOURCES)
+RU_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.RU_NATIVE_SOURCES)
+# Earlier System UI receipts do not claim the battle-number or GPU bridge owner.
+SYSTEM_UI_FILES = source_filenames(_NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES,
+                                  excluding=('at1_battle_numbers_source.hpp', 'at1_native_ui_bridge.hpp'))
 SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
-NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
-TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
-                 'at1_ui_layout_data.hpp',
-                 'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp')
+NAME_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.NAME_NATIVE_SOURCES)
+# The HUD packet owner is bound by the complete runtime, not the label receipt.
+TEXTURE_LABEL_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES,
+                                             excluding=('at1_hud_packets.hpp',))
 TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
 # Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.
 NATIVE_LABEL_BOUNDS = {b'AT1LBL1\0': (76, 64 << 10), b'AT1LBL2\0': (80, 16 << 20)}
-BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
-COMPONENT_NATIVE_FILES = ('at1_game_data_layout.hpp', 'at1_game_data_layout.cpp')
+BATTLE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.BATTLE_NATIVE_SOURCES)
+COMPONENT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES, excluding=SPLIT_NATIVE_FILES)
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
 SLICE_OPTIONAL_GROUPS = (
     ('at1_item_effects.hpp',),
@@ -83,15 +101,7 @@ SLICE_OPTIONAL_GROUPS = (
     ('at1_event_script.hpp', 'at1_event_script.cpp'),
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
-SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp', 'at1_native_lzr.cpp',
-                      'at1_native_strings.hpp', 'at1_native_strings.cpp',
-                      'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp',
-                      'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
-                      'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
-                      'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
-                      'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
-                      *(name for group in SLICE_OPTIONAL_GROUPS for name in group))
+SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
 SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
@@ -107,14 +117,7 @@ def resource_producer_tool(receipt):
     return 'tools/edit_native_resources.py' if edited_resource_tools(receipt) else 'tools/build_native_resources.py'
 
 
-ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
-               'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
-               'runtime/src/iop/native_lossless_reader.inc',
-               'runtime/src/iop/native_lossless_manifest.inc',
-               'runtime/src/iop/native_music_source.hpp',
-               'runtime/src/iop/native_music_source_block.hpp',
-               'runtime/src/iop/native_music_replacement.hpp',
-               'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
+ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
@@ -171,13 +174,8 @@ BUNDLED_ART_MANIFEST = BUNDLED_ART_DIR + '/manifest.json'
 BUNDLED_ART_FORMAT = 'at1-optional-hd-art-v1'
 BUNDLED_ART_TOOL = 'tools/index_hd_pack.py'
 BUNDLED_ART_MANIFEST_LIMIT = 4 << 20
-HD_NATIVE_SOURCES = {
-    **{'native/' + name: 'runtime/src/gs/gpu/' + name for name in
-       ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp')},
-    'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
-    'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
-}
-HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
+HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
+HD_SAMPLING_SOURCE = _NATIVE_SOURCES.HD_SAMPLING_SOURCE
 NAME_SOURCE_TOOLS = ('tools/instrument_name_text_units.py', 'tools/instrument_text_units.py',
                      'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
                      'tools/artonelico_resources.py')
@@ -699,12 +697,7 @@ def native_labels_package(path: Path) -> Path:
     return path
 
 
-def runtime_native_path(name: str) -> str:
-    if name == 'at1_player_settings.hpp':
-        return 'host/' + name
-    if name == 'at1_native_ui_bridge.hpp':
-        return 'runtime/src/gs/gpu/' + name
-    return 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+runtime_native_path = _NATIVE_SOURCES.runtime_native_path
 
 
 def component_data_reference(read):
@@ -733,12 +726,7 @@ def refuse_retired_pak_sources(names, read=None):
         fail('retired AT1PAK runtime consumer; build with AT1LAY01 component data')
 
 
-def package_native_sources() -> dict:
-    """One source roster for both current PLAYER and SOURCE packages."""
-    build = build_helper()
-    return {**build.native_profile_sources(), **build.DESKTOP_NATIVE_SOURCES,
-            **build.RECIPE_DESKTOP_NATIVE_SOURCES,
-            **build.native_mirrors('at1_fastboot.cpp', 'at1_fastboot.hpp')}
+package_native_sources = _NATIVE_SOURCES.package_native_sources
 
 
 def validate_native_sources(args, runtime: dict) -> dict:
@@ -748,6 +736,14 @@ def validate_native_sources(args, runtime: dict) -> dict:
         return contained(args.runtime_source, name).read_bytes()
     refuse_retired_pak_sources(bound, read_runtime)
     result = {}
+    # The remaining tracked component copies do not alter the historical native
+    # source receipt schema, but the exported runtime must still match them.
+    errors = _NATIVE_SOURCES.mirror_errors(args.project, args.runtime_source, _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS)
+    if errors:
+        fail(errors[0])
+    for public, staged in _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS.items():
+        if digest(contained(args.project, public)) != bound.get(staged):
+            fail('canonical native source missing from runtime binding: ' + staged)
     for public, staged in package_native_sources().items():
         canonical = digest(contained(args.project, public))
         if digest(contained(args.runtime_source, staged)) != canonical:
@@ -757,7 +753,7 @@ def validate_native_sources(args, runtime: dict) -> dict:
         result[public] = canonical
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
     builder = build_helper()
-    for name in (*package_native_sources().values(), *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS):
+    for name in (*_NATIVE_SOURCES.tracked_mirrors().values(), *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS):
         source = contained(args.runtime_source, name)
         if digest(source) != bound.get(name):
             fail('native runtime source binding missing: ' + name)
@@ -769,12 +765,12 @@ def validate_native_sources(args, runtime: dict) -> dict:
     builder.resource_profile(args.project).validate_manifest(args.project)
     builder.texture_label_source_files(args.project)
     source_tools = SLICE_TOOLS
-    for name in (*source_tools, *COMPONENT_TOOLS,
+    for name in ('tools/native_sources.py', *source_tools, *COMPONENT_TOOLS,
                  *('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)):
         contained(args.project, name)
     fragment = contained(args.project, HD_SAMPLING_SOURCE)
     code = fragment.read_bytes().strip()
-    if not code or contained(args.runtime_source, 'runtime/src/gs/gpu/hwdraw.wgsl').read_bytes().count(code) != 1:
+    if not code or contained(args.runtime_source, _NATIVE_SOURCES.embedded_sources()[HD_SAMPLING_SOURCE]).read_bytes().count(code) != 1:
         fail('canonical native HD sampling/runtime shader mismatch')
     result[HD_SAMPLING_SOURCE] = digest(fragment)
     return result
@@ -2270,6 +2266,18 @@ def verify_archive(path: Path) -> dict:
                     required.update(RESOURCE_DIRECTORY_TOOLS)
                 if b'BUNDLED_ART_FORMAT =' in exporter:
                     required.add(BUNDLED_ART_TOOL)
+                if b"with_name('native_sources.py')" in exporter:
+                    required.update(('tools/native_sources.py', 'tools/input_source_profiles.py'))
+                    for public, staged in _NATIVE_SOURCES.RETAINED_COMPONENT_MIRRORS.items():
+                        mirror = 'upstream/runtime/' + staged
+                        required.update((public, mirror))
+                        if public in names and manifest['files'][public]['sha256'] != bound.get(staged):
+                            fail('archive retained canonical/runtime source mismatch: ' + public)
+                        if mirror in names and manifest['files'][mirror]['sha256'] != bound.get(staged):
+                            fail('archive retained canonical/runtime source mismatch: ' + mirror)
+                        cmake = 'upstream/runtime/CMakeLists.txt'
+                        if staged.endswith('.cpp') and cmake in names and staged.encode() not in archive.read(cmake):
+                            fail('archive native CMake consumer missing: ' + staged)
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
             campaign = campaign_source_files(names.__contains__, archive.read)

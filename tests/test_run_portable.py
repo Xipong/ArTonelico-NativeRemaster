@@ -25,7 +25,9 @@ def portable(tmp_path):
 
     def run(files, *args, extra_env=None):
         for name, source in files.items():
-            (tests / name).write_text(source)
+            path = tests / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source)
         result = subprocess.run([sys.executable, '-B', str(runner), '--compiler', 'true',
                                  '--output', str(output), *args], cwd=tmp_path, env=env | (extra_env or {}),
                                 text=True, capture_output=True, timeout=20)
@@ -97,9 +99,9 @@ if __name__ == '__main__':
     assert result.returncode == 1, result.stderr
     data = json.loads((output / 'summary.json').read_text())
     assert data['status'] == 'failed'
-    assert data['selected'] == [ordinary, driver]
-    assert data['drivers'] == {ordinary: 'pytest', driver: 'standalone'}
-    assert 'test_port_launcher.py' in data['excluded_suites']
+    assert data['selected'] == ['tests/' + ordinary, 'tests/' + driver]
+    assert data['drivers'] == {'tests/' + ordinary: 'pytest', 'tests/' + driver: 'standalone'}
+    assert 'tests/test_port_launcher.py' in data['excluded_suites']
     zero, standalone = data['suites']
     assert (zero['status'], zero['returncode'], zero['failure_reason']) == ('failed', 5, 'no_tests_collected')
     assert zero['tests'] == 0
@@ -159,7 +161,7 @@ def test_setup(broken):
         assert 'private-user' not in log.read_text()
     assert (module['status'], module['returncode']) == ('failed', 1)
     assert module['skip_reasons'] == ['fixture not provided']
-    assert module['junit'] == 'test_sample/results.xml'
+    assert module['junit'] == 'tests/test_sample.py/results.xml'
     assert data['totals'] == {'tests': 4, 'failures': 1, 'errors': 1, 'skipped': 1, 'passed': 1}
     failure, error = module['case_diagnostics']
     assert failure['name'] == 'test_failure' and 'broken invariant' in failure['snippet']
@@ -228,3 +230,72 @@ def test_timeout_keeps_output_without_inventing_exit_code(tmp_path, monkeypatch)
     assert entry['timeout_seconds'] == 1 and 'tests' not in entry
     assert 'reached fixture' in entry['output_excerpt']
     assert 'reached fixture' in (output / entry['log']).read_text()
+
+
+
+def test_recursive_discovery_runs_same_named_suites_in_isolation(portable):
+    case = """def test_suite():
+    from pathlib import Path
+    import os
+    scratch = Path(os.environ['AGENT_RUN_DIR'])
+    assert not list(scratch.iterdir())
+    (scratch / 'ran').write_text(__file__)
+"""
+    result, output = portable({
+        'test_shared.py': case,
+        'rendering/geometry/test_shared.py': case,
+        'rendering/geometry/test_unique.py': case,
+        'fixtures/test_not_a_suite.py': 'raise AssertionError("fixture collected")',
+        'rendering/vendor/test_not_a_suite.py': 'raise AssertionError("vendor collected")',
+        'test_port_launcher.py': 'raise AssertionError("excluded collected")',
+    }, '--jobs', '3')
+    assert result.returncode == 0, result.stderr
+    data = json.loads((output / 'summary.json').read_text())
+    expected = ['tests/rendering/geometry/test_shared.py',
+                'tests/rendering/geometry/test_unique.py', 'tests/test_shared.py']
+    assert data['selected'] == expected
+    assert set(data['excluded_suites']) == {'tests/test_port_launcher.py'}
+    assert data['totals'] == {'tests': 3, 'passed': 3, 'failures': 0, 'errors': 0, 'skipped': 0}
+    assert [entry['suite'] for entry in data['suites']] == expected
+    for suite, entry in zip(expected, data['suites']):
+        assert entry['junit'] == f'{suite}/results.xml'
+        assert (output / entry['log']).is_file()
+        assert (output / suite / 'run/ran').read_text().endswith(suite)
+
+
+def test_list_and_unique_basename_select_nested_suite(portable):
+    case = 'def test_visible(): assert True'
+    result, _ = portable({
+        'rendering/geometry/test_nested.py': case,
+        'test_unrequested.py': case,
+        'test_pointer_aspect_gate.py': 'def main(): return 0',
+        'rendering/geometry/test_pointer_aspect_gate.py': case,
+    }, '--list', '--suite', 'test_nested.py',
+       '--suite', 'tests/rendering/geometry/test_pointer_aspect_gate.py')
+    assert result.returncode == 0, result.stderr
+    selection = json.loads(result.stdout)
+    expected = ['tests/rendering/geometry/test_nested.py',
+                'tests/rendering/geometry/test_pointer_aspect_gate.py']
+    assert selection['selected'] == expected
+    assert selection['drivers'] == dict.fromkeys(expected, 'pytest')
+
+
+@pytest.mark.parametrize('name, reason', [
+    ('test_same.py', 'ambiguous suite'),
+    ('test_port_launcher.py', 'ambiguous suite'),  # exclusion must not hide ambiguity
+    ('tests/test_port_launcher.py', 'unknown or nonportable suite'),
+    ('not_the_owner/test_same.py', 'unknown or nonportable suite'),
+])
+def test_suite_selection_rejects_ambiguous_and_incorrect_paths(portable, name, reason):
+    case = 'def test_visible(): assert True'
+    result, _ = portable({
+        'test_same.py': case,
+        'rendering/geometry/test_same.py': case,
+        'test_port_launcher.py': case,
+        'rendering/geometry/test_port_launcher.py': case,
+    }, '--list', '--suite', name)
+    assert result.returncode == 2, result.stderr
+    assert reason in result.stderr
+    if reason == 'ambiguous suite':
+        assert f'tests/{name}' in result.stderr
+        assert f'tests/rendering/geometry/{name}' in result.stderr
