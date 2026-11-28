@@ -16,7 +16,7 @@ class NativeDialogueInk(unittest.TestCase):
         cls.addClassCleanup(cls.directory.cleanup)
         cls.executable = Path(cls.directory.name) / "dialogue-ink"
         runtime = ROOT / "upstream/runtime/runtime"
-        for name in ("at1_ui_text.cpp", "at1_native_ui.hpp", "at1_text_renderer.hpp"):
+        for name in ("at1_ui_text.cpp", "at1_ui_text.hpp", "at1_name_text.cpp", "at1_native_ui.hpp", "at1_text_renderer.hpp"):
             target = runtime / ("src" if name.endswith(".cpp") else "include") / name
             if (ROOT / "native" / name).read_bytes() != target.read_bytes():
                 raise AssertionError(f"canonical/runtime mirror mismatch: {name}")
@@ -40,6 +40,10 @@ class NativeDialogueInk(unittest.TestCase):
 
     def test_identical_opaque_ink_still_needs_a_live_receipt(self):
         subprocess.run([str(self.executable), "stable-ink"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
+    def test_speaker_ink_reuses_exact_opaque_pixels_without_reusing_changed_inputs(self):
+        subprocess.run([str(self.executable), "speaker-ink"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
     def test_saved_dialogue_continuation(self):
