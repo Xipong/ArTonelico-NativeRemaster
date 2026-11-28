@@ -26,6 +26,7 @@ struct Header { unsigned type,arg0; };
 struct Ring {
     std::deque<Header> pending;
     unsigned pops=0, wakes=0;
+    nanoseconds message_cost{};
     bool peek(Header &h,const std::uint8_t *&) {
         if (pending.empty()) return false;
         h=pending.front(); return true;
@@ -194,5 +195,39 @@ int main(){
         if(veto==4) assert(hp::source_edge.release(11));
         if(veto==5) gpu::g_pending_present_frame=0; // pixels a repeat can reuse aren't a source token
         assert(f.render()==Rendered::presented && q::ring.pending.empty());
+    }
+    // The real render-ring ingress must yield after an expensive complete
+    // message, even with fewer than eight items and a ready picture waiting.
+    // These costs are controlled wall time, not a hardware timing claim.
+    for (const auto cost : {250us, 2000us, 20000us}) {
+        Fixture f;
+        q::ring.pending.clear();
+        q::ring.message_cost=cost;
+        for (unsigned i=0;i<7;++i) q::ring.pending.push_back({q::kGif,i});
+        const auto begin=now;
+        if (gs::render_turn(f.source_turn,.25)!=Rendered::busy ||
+            q::ring.pending.size()!=6 || now-begin!=cost) {
+            std::cerr<<"render slice crossed its budget before returning to the presenter\n";
+            return 2;
+        }
+        now=std::max(now,hp::boundary.deadline());
+        service_gpu_presentation(false);
+        assert(shown==Frames{10}); // host gets a legal turn before the next item
+        assert(gs::g_presented==1 && q::ring.wakes==1); // no fabricated source ACK
+        for (unsigned i=1;i<7;++i) {
+            assert(q::ring.pending.front().arg0==i); // FIFO ownership survives the yield
+            const auto result=gs::render_turn(f.source_turn,0.0);
+            assert(result==(i==6 ? Rendered::idle : Rendered::busy));
+        }
+        assert(q::ring.pending.empty()); // a zero budget still makes progress
+    }
+    {
+        Fixture f;
+        q::ring.pending.clear();
+        q::ring.message_cost=100us;
+        for (unsigned i=0;i<7;++i) q::ring.pending.push_back({q::kGif,i});
+        const auto begin=now;
+        assert(gs::render_turn(f.source_turn,.25)==Rendered::busy);
+        assert(now-begin==300us && q::ring.pending.size()==4);
     }
 }

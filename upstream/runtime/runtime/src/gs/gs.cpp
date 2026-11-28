@@ -3040,7 +3040,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
-        if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
+        // One native item can consume the entire host slice. Checking only
+        // every eighth message let six more expensive items cross a source
+        // or motion deadline before the host could present its ready image.
+        // Always make progress, then return between complete FIFO messages.
+        if (n > 1 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() >= budget_ms) return Rendered::busy;
 #ifdef PS2_GPU
         // Keep the future marker at the head, before GS seal can replace the
         // eligible predecessor. Return to the normal host pump, not an EE
