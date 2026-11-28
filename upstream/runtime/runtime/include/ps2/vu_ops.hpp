@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -101,16 +102,21 @@ inline std::uint32_t branch_target(std::uint32_t lo, std::uint32_t pc, std::uint
 }
 
 inline std::vector<std::uint32_t> reachable(const std::uint8_t *code, std::uint32_t mask, std::uint32_t entry) {
-    std::vector<std::uint8_t> seen((mask + 1) / 8, 0);
-    std::vector<std::uint32_t> work{entry & mask}, out;
-    while (!work.empty()) {
-        std::uint32_t pc = work.back();
-        work.pop_back();
+    // VU0 has 512 instruction pairs; VU1 has 2048. A bitmap both
+    // suppresses repeats during the walk and produces canonical PC order.
+    assert(mask == 4095u || mask == 16383u);
+    std::array<std::uint64_t, 32> seen{};
+    std::vector<std::uint32_t> work;
+    std::uint32_t count = 0;
+    std::uint32_t pc = entry & mask;
+    for (;;) {
         int stop_after = -1;
         for (int guard = 0; guard < 4096; ++guard) {
-            if (seen[pc >> 3]) break;
-            seen[pc >> 3] = 1;
-            out.push_back(pc);
+            auto &word = seen[pc >> 9];
+            const auto bit = std::uint64_t{1} << ((pc >> 3) & 63u);
+            if (word & bit) break;
+            word |= bit;
+            ++count;
             if (stop_after == 0) break;
             if (stop_after > 0) --stop_after;
             std::uint32_t lo, hi;
@@ -124,9 +130,16 @@ inline std::vector<std::uint32_t> reachable(const std::uint8_t *code, std::uint3
             }
             pc = (pc + 8u) & mask;
         }
+        if (work.empty()) break;
+        pc = work.back();
+        work.pop_back();
     }
-    std::vector<std::uint32_t> sorted(out);
-    std::sort(sorted.begin(), sorted.end());
+    std::vector<std::uint32_t> sorted;
+    sorted.reserve(count);
+    for (std::uint32_t word = 0; word <= (mask >> 9); ++word) {
+        for (auto bits = seen[word]; bits; bits &= bits - 1)
+            sorted.push_back((word << 9) | (std::countr_zero(bits) << 3) | (entry & 7u));
+    }
     return sorted;
 }
 

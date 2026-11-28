@@ -65,6 +65,13 @@ int main() {
     for(unsigned mask:{4095u,16383u}) {
         const auto count=(mask+1)/8;
         std::vector<Word> words(count);
+        // The final instruction jumps across the code-memory boundary. Its
+        // wrapped delay slot and the target's E delay are both reachable,
+        // but traversal order must not affect the canonical AOT key order.
+        words.back()={(0x20u<<25)|2u,0u};
+        words[2]={0u,0x40000000u};
+        const auto *wrap=reinterpret_cast<const std::uint8_t*>(words.data());
+        assert((reachable(wrap,mask,mask-7)==std::vector<unsigned>{0,16,24,mask-7}));
         for(unsigned iteration=0;iteration<24;++iteration) {
             std::fill(words.begin(),words.end(),Word{});
             for(unsigned k=8;k<count;k+=11) {

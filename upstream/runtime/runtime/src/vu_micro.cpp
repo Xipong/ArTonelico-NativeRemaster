@@ -875,8 +875,8 @@ bool candidate_matches(const Candidate &c, const std::uint8_t *unit_code) {
     return true;
 }
 
-Candidate make_candidate(std::vector<std::uint32_t> pcs, const std::uint8_t *unit_code) {
-    std::sort(pcs.begin(), pcs.end());
+Candidate make_candidate(const std::vector<std::uint32_t> &pcs, const std::uint8_t *unit_code) {
+    // The reachability walk supplies ascending, unique PCs.
     Candidate c;
     if (pcs.empty()) return c;
     c.code = std::make_unique_for_overwrite<std::uint8_t[]>(pcs.size() * 8u);
@@ -929,7 +929,7 @@ ProgramFn lookup_vu0(std::uint32_t address) {
     } else {
         std::vector<std::uint32_t> pcs = reachable(g_vu0_code, 4095u, address);
         e.key = program_key(g_vu0_code, pcs, address);
-        Candidate c = make_candidate(std::move(pcs), g_vu0_code);
+        Candidate c = make_candidate(pcs, g_vu0_code);
         c.key = e.key;
         e.pages = c.pages;
         if (e.candidates.size() < 4) e.candidates.push_back(std::move(c));
@@ -1346,7 +1346,7 @@ ProgramFn lookup(std::uint32_t address) {
     e.key = key;
     const auto it = g_programs.find(key);
     e.function = it == g_programs.end() ? nullptr : it->second;
-    Candidate c = make_candidate(std::move(pcs), g_vu1_code);
+    Candidate c = make_candidate(pcs, g_vu1_code);
     c.key = key;
     e.pages = c.pages;
     if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
