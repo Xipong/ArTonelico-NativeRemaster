@@ -154,6 +154,9 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
     if case == 'latched-palette-reuse':
         imports = events('scene-texture-import', 1)
         assert (sum(m for m, _ in imports), sum(h for _, h in imports)) == (4, 1), log
+        residency = events('scene-texture-residency', 1)
+        assert residency and all(size > 0 and evictions == 0 for size, evictions in residency), log
+        assert sum(revisions for revisions, _ in events('scene-texture-revised', 1)) >= 1, log
     if case == 'render-pass-materials':
         assert events('scene-render-passes', 1) == [(1, 8)], log
         # The two alternating real texture handles need only two descriptors.

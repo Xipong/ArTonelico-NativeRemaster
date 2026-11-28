@@ -6912,6 +6912,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
     auto *snapshot_census=trace_copies ? SnapshotCensus::for_frame(trace_frame) : nullptr;
+    const auto import_usage_before=trace_copies ? native_texture_decoder.cache_usage() : TextureDecoder::CacheUsage{};
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     std::uint64_t copy_count[6]{}, copy_bytes[6]{};
     std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0, draw_calls=0, joined_runs=0;
@@ -7868,8 +7869,15 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             tail_trace::event("scene-direct-field-groups",trace_frame,field_direct_groups,field_direct_bytes,trace_start,end);
         if (binding_creates || binding_hits)
             tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
-        if (import_misses || import_hits)
+        if (import_misses || import_hits) {
+            const auto usage=native_texture_decoder.cache_usage();
             tail_trace::event("scene-texture-import",trace_frame,import_misses,import_hits,trace_start,end);
+            tail_trace::event("scene-texture-residency",trace_frame,usage.bytes,
+                usage.budget_evictions-import_usage_before.budget_evictions,trace_start,end);
+            if (usage.revision_replacements!=import_usage_before.revision_replacements)
+                tail_trace::event("scene-texture-revised",trace_frame,
+                    usage.revision_replacements-import_usage_before.revision_replacements,0,trace_start,end);
+        }
         if (partial_z_passes)
             tail_trace::event("scene-masked-import-z",trace_frame,partial_z_passes,partial_z_pixels,trace_start,end);
     }
