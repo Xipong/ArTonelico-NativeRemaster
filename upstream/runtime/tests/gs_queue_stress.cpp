@@ -124,6 +124,31 @@ int check_split() {
     return 0;
 }
 
+int check_nonblocking_split() {
+    Ring ring;
+    ring.start(128);
+    std::uint8_t first[5]{2,3,5,7,11}, second[11]{13,17,19,23,29,31,37,41,43,47,53};
+    Header h{};
+    const std::uint8_t *payload=nullptr;
+    ring.hold();
+    for (unsigned i=0;i<4;++i)
+        if (!ring.try_post_split(kGif,3,i,first,sizeof first,second,sizeof second)) return 1;
+    // The failed reservation neither publishes the older held batch nor
+    // falls back to posting only the first range.
+    if (ring.try_post_split(kGif,3,4,first,sizeof first,second,sizeof second) ||
+        ring.try_post_split(kGif,3,5,first,sizeof first,second,UINT32_MAX) ||
+        ring.peek(h,payload)) return 1;
+    std::memset(first,0,sizeof first); std::memset(second,0,sizeof second);
+    ring.flush();
+    constexpr std::uint8_t expected[]{2,3,5,7,11,13,17,19,23,29,31,37,41,43,47,53};
+    for (unsigned i=0;i<4;++i) {
+        if (!ring.peek(h,payload) || h.type!=kGif || h.arg0!=3 || h.arg1!=i ||
+            h.bytes!=sizeof expected || std::memcmp(payload,expected,sizeof expected)) return 1;
+        ring.pop(h);
+    }
+    return ring.empty()?0:1;
+}
+
 int check_pressure_journal() {
     if (!ps2::tail_trace::defer_slow_steps()) return 0;
     auto &ring=vu();
@@ -157,7 +182,7 @@ int check_pressure_journal() {
 }  // namespace
 
 int main() {
-    int failed = check_split() | check_pressure_journal();
+    int failed = check_split() | check_nonblocking_split() | check_pressure_journal();
     failed |= run(64u << 10, 2000000, 1);
     failed |= run(256u << 10, 2000000, 2);
     failed |= run(1u << 20, 1000000, 3);

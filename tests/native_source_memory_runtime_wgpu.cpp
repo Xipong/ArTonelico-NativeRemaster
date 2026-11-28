@@ -37,13 +37,14 @@ extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder
 
 namespace {
 bool capture_material_planes{};
+unsigned capture_material_scale=1;
 std::array<WGPUTexture,3> material_planes{};
 }
 extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *);
 extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
     const auto tex=__real_wgpuDeviceCreateTexture(d,desc);
     if (capture_material_planes && (desc->usage & WGPUTextureUsage_RenderAttachment) &&
-        (desc->usage & WGPUTextureUsage_CopySrc) && desc->size.width==64 && desc->size.height==32) {
+        (desc->usage & WGPUTextureUsage_CopySrc) && desc->size.width==64*capture_material_scale && desc->size.height==32*capture_material_scale) {
         constexpr std::array formats{WGPUTextureFormat_RGBA8Unorm,WGPUTextureFormat_R32Uint,WGPUTextureFormat_Depth32Float};
         for (unsigned i=0;i<formats.size();++i) if (desc->format==formats[i] && !material_planes[i]) {
             material_planes[i]=tex;
@@ -775,13 +776,13 @@ std::vector<U> palette(U bias) {
 }
 
 void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
-            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1, U framebuffer = target, U zpsm = PSMZ24) {
+            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1, U framebuffer = target, U zpsm = PSMZ24, U depth_page = 350u, U y = 0) {
     State s{};
     s.prim = 6u | (blend ? 0x40u : 0u) | (tex_page ? 0x110u : 0u);
     s.prmodecont = s.colclamp = 1;
     auto &c = s.ctx[0];
     c.frame = (framebuffer / page) | (1ull << 16) | (std::uint64_t(psm) << 24) | (std::uint64_t(fbmsk) << 32);
-    c.zbuf = open_depth ? (((zpsm&15u)<<24) | 350u) : 1ull << 32;
+    c.zbuf = open_depth ? (((zpsm&15u)<<24) | depth_page) : 1ull << 32;
     c.alpha = (blend & 255u) | (std::uint64_t(fix) << 32);
     if (tex_page)
         c.tex0=tex_page*32u | (1ull<<14) | (std::uint64_t(tex_format)<<20) | (1ull<<26) | (1ull<<34) | (1ull<<35);
@@ -795,7 +796,8 @@ void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
     }
     v[0].x = x * 16;
     v[1].x = (x+2) * 16;
-    v[1].y = 1 * 16;
+    v[0].y = y * 16;
+    v[1].y = (y+1) * 16;
     ++g_setup_generation;
     draw(s, v.data(), v.size());
 }
@@ -1366,6 +1368,125 @@ void copy_native_halfwords() {
     }
 }
 
+void copy_resident_color_formats() {
+    constexpr U output=133*page, from=target/256, to=output/256;
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    const auto half=[](U psm) {return psm==PSMCT16 || psm==PSMCT16S;};
+    const auto raw=[&](U rgba,U psm) {
+        if(!half(psm)) return rgba & (psm==PSMCT24?0xffffffu:~0u);
+        return ((rgba&255u)>>3)|(((rgba>>8&255u)>>3)<<5)|(((rgba>>16&255u)>>3)<<10)|((rgba>>31)<<15);
+    };
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    const auto address=[&](U bp,U psm,U x,U y) {
+        return half(psm) ? bp*256+tables[(psm==PSMCT16?4096:8192)+64*y+x] : address32(bp,1,x,y);
+    };
+    constexpr std::array<U,4> palette_loss{0xa6b71983u,0x6cbf5c02u,0x1376aabfu,0xfc9d442du};
+    constexpr std::array<U,4> formats{PSMCT32,PSMCT24,PSMCT16,PSMCT16S};
+    for (U sp:formats) for(U dp:formats) {
+        // Reverse both axes for distinctly marked cells, across both raw
+        // width and swizzle changes. Retain all native sample lanes.
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+        sprite(ink,dp,0,false,0,0,2,0,PSMCT32,0,1,output);
+        sprite(ink,dp,0,false,0,0,2,0,PSMCT32,0,1,output,PSMZ24,350,1);
+        for(U i=0;i<4;++i) sprite(palette_loss[i],sp,0,false,0,0,i%2,0,PSMCT32,0,1,target,PSMZ24,350,i/2);
+        wait_idle();
+        const auto count=g_copy_resident,reads=g_dispatches[kCopyRead],writes=g_dispatches[kCopyWrite];
+        State st{};
+        st.bitbltbuf=from|(1ull<<16)|(std::uint64_t(sp)<<24)|
+            (std::uint64_t(to)<<32)|(1ull<<48)|(std::uint64_t(dp)<<56);
+        st.trxpos=(2ull<<32)|(3ull<<59);
+        st.trxreg=2|(2ull<<32);
+        local_copy(st);
+        wait_idle();
+        equal(g_copy_resident-count,!eager,"directed mixed-format color copy not admitted");
+        equal(g_dispatches[kCopyRead]-reads,eager,"directed mixed-format copy used packed read");
+        equal(g_dispatches[kCopyWrite]-writes,eager,"directed mixed-format copy used packed write");
+        Mirror m;
+        download(m.bytes.data(),output,128);
+        const U mask=half(dp)?65535u:dp==PSMCT24?0xffffffu:~0u;
+        for(U i=0;i<4;++i) {
+            const U actual=m.word(address(to,dp,2+i%2,i/2));
+            equal(actual&mask,raw(palette_loss[3-i],sp)&mask,"directed copy changed the native source bit pattern");
+            if(dp==PSMCT24) equal(actual>>24,sentinel>>24,"mixed-format CT24 copy changed destination high byte");
+        }
+    }
+}
+
+void copy_resident_rgb24() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, from=target/256, to=output/256;
+    constexpr U green=0x01bcfe11, orange=0xf32ae7ff;
+    auto initial=state_words(sentinel);
+    initial[address32(to,1,2,0)/4]=0x27111111;
+    initial[address32(to,1,3,0)/4]=0xce222222;
+    initial[address32(to,1,4,0)/4]=0xb7333333;
+    write_state(initial,1,palette(0x9fbc7031));
+    native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+    capture_material_scale=g_scale;capture_material_planes=true;
+    sprite(ink,PSMCT24,0,false,0,0,2,0,PSMCT32,0,1,output);
+    sprite(ink,PSMCT24,0,false,0,0,4,0,PSMCT32,0,1,output);
+    wait_idle();
+    capture_material_planes=false;
+    const auto color_plane=std::exchange(material_planes[0],nullptr);
+    for(auto &plane:material_planes) {
+        if(plane) wgpuTextureRelease(plane);
+        plane=nullptr;
+    }
+    need(color_plane,"native CT24 attachment not captured");
+    const auto pixels=[color_plane] {
+        auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;bd.size=256;bd.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
+        const auto b=wgpuDeviceCreateBuffer(g_device,&bd);
+        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=color_plane;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=b;to.layout={0,256,1};
+        const WGPUExtent3D size{6*g_scale,1,1};
+        wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&size);
+        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+        std::array<U,64> result{};
+        need(read_back(b,sizeof(result),result.data()),"native CT24 color readback failed");
+        wgpuBufferRelease(b);
+        return result;
+    };
+    const auto before=pixels();
+    sprite(green);
+    sprite(orange,PSMCT32,0,false,0,0,2);
+    wait_idle();
+    const auto resident=g_copy_resident, reads=g_dispatches[kCopyRead], writes=g_dispatches[kCopyWrite];
+    const auto copy=[](U sbase,U spsm,U sx,U dx) {
+        State s{};
+        s.bitbltbuf=sbase|(1ull<<16)|(std::uint64_t(spsm)<<24)|
+            (std::uint64_t(to)<<32)|(1ull<<48)|(std::uint64_t(PSMCT24)<<56);
+        s.trxreg=2|(1ull<<32);
+        s.trxpos=sx|(std::uint64_t(dx)<<32);
+        local_copy(s);
+    };
+    copy(from,PSMCT32,1,2); // source alpha differs from both destinations
+    copy(to,PSMCT24,2,3);   // overlapping copy must observe the previous one
+    wait_idle();
+    equal(g_copy_resident-resident,2u*!eager,"native RGB-only transfer was not admitted");
+    equal(g_dispatches[kCopyRead]-reads,2u*eager,"RGB-only transfer used packed read");
+    equal(g_dispatches[kCopyWrite]-writes,2u*eager,"RGB-only transfer used packed write");
+    need(hw::has_dirty_surfaces()==!eager,"native RGB-only transfer exported its attachments");
+    const auto after=pixels();
+    for (unsigned i=0;i<6*g_scale;++i) {
+        equal(after[i]>>24,before[i]>>24,"RGB-only copy changed alpha in the native attachment");
+        const auto x=i/g_scale;
+        const auto color=x==2 || x==3 ? green : x==4 ? orange : before[i];
+        equal(after[i]&0xffffffu,color&0xffffffu,"RGB-only copy rendered the wrong native sample");
+    }
+    wgpuTextureRelease(color_plane);
+    Mirror m;
+    download(m.bytes.data(),output,128);
+    equal(m.word(address32(to,1,2,0)),0x27bcfe11,"RGB-only copy lost the first destination alpha");
+    equal(m.word(address32(to,1,3,0)),0xcebcfe11,"RGB-only overlap did not preserve its own alpha");
+    equal(m.word(address32(to,1,4,0)),0xb72ae7ff,"RGB-only overlap lost the second source color");
+    equal(m.word(address32(to,1,5,0)),0x6d52be8e,"RGB-only transfer touched a neighboring pixel");
+}
+
 void copy_resident_halfwords() {
     const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
     constexpr U output=133*page, base=target/256, dst=output/256;
@@ -1465,6 +1586,76 @@ void copy_resident_attachments() {
     equal(mirror.word(address32(target/256,1,4,0)),untouched,"overlap lost the first transferred cell");
     equal(mirror.word(address32(target/256,1,5,0)),second,"overlap did not snapshot the second transferred cell");
 
+}
+
+void copy_resident_z32() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, src_z=350u, dst_z=351u;
+    constexpr U rare=0xfabc1234u, low=0x225555u, unchanged=0x112233u, tail=0x667788u;
+    write_state(state_words(sentinel),1,palette(0x9fbc7031));
+    native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+    capture_material_scale=g_scale;
+    capture_material_planes=true;
+    sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,unchanged,1,output,PSMZ32,dst_z);
+    sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,0x445566u,1,output,PSMZ32,dst_z);
+    sprite(ink,PSMCT32,0,true,0,0,4,0,PSMCT32,tail,1,output,PSMZ32,dst_z);
+    wait_idle();
+    capture_material_planes=false;
+    sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,rare,1,target,PSMZ32,src_z);
+    sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,low,1,target,PSMZ32,src_z);
+    wait_idle();
+    const auto resident=g_copy_resident, reads=g_dispatches[kCopyRead], writes=g_dispatches[kCopyWrite];
+    const auto blit=[](U from,U to,U sx,U dx) {
+        State s{};
+        s.bitbltbuf=from*32u|(1ull<<16)|(std::uint64_t(PSMZ32)<<24)|
+            (std::uint64_t(to*32u)<<32)|(1ull<<48)|(std::uint64_t(PSMZ32)<<56);
+        s.trxreg=2|(1ull<<32);
+        s.trxpos=sx|(std::uint64_t(dx)<<32);
+        local_copy(s);
+    };
+    blit(src_z,dst_z,1,2);
+    blit(dst_z,dst_z,2,3); // overlap must snapshot the already-published exact destination
+    wait_idle();
+    equal(g_copy_resident-resident,2u*!eager,"native raw Z32 writes were not admitted");
+    equal(g_dispatches[kCopyRead]-reads,2u*eager,"native Z32 transfer used packed read");
+    equal(g_dispatches[kCopyWrite]-writes,2u*eager,"native Z32 transfer used packed write");
+    need(hw::has_dirty_surfaces()==!eager,"native Z32 transfer exported the attachment");
+
+    const unsigned w=64*g_scale,h=32*g_scale;
+    const std::uint64_t bytes=std::uint64_t(w)*h*4;
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT; bd.size=3*bytes;
+    bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
+    const auto buffer=wgpuDeviceCreateBuffer(g_device,&bd);
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    for (unsigned i=0;i<material_planes.size();++i) {
+        need(material_planes[i],"native local depth transfer needs retained color/exact/float planes");
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=material_planes[i];
+        if(i==2) from.aspect=WGPUTextureAspect_DepthOnly;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={i*bytes,w*4,h};
+        const WGPUExtent3D size{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    }
+    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    std::vector<U> image(3*w*h);
+    need(read_back(buffer,bd.size,image.data()),"read native color and exact/float depth");
+    constexpr std::array expected{unchanged,unchanged,rare,rare,low,tail};
+    for(unsigned y=0;y<g_scale;++y) for(unsigned x=0;x<expected.size()*g_scale;++x) {
+        const auto at=y*w+x;
+        const auto z=expected[x/g_scale];
+        equal(image[at],ink,"Z32 copy changed independent color");
+        equal(image[w*h+at],z,"Z32 copy lost raw bits or overwrote an untargeted sample");
+        equal(image[2*w*h+at],std::bit_cast<U>(float(std::min(z,0xffffffu))/16777216.f),
+              "Z32 copy did not restore the hardware depth");
+    }
+    std::uint64_t digest=1469598103934665603ull;
+    for(auto p:image) {digest^=p;digest*=1099511628211ull;}
+    std::printf("resident Z32 three-plane witness=%016llx packed read/write=%llu/%llu\n",
+        static_cast<unsigned long long>(digest),static_cast<unsigned long long>(g_dispatches[kCopyRead]-reads),
+        static_cast<unsigned long long>(g_dispatches[kCopyWrite]-writes));
+    wgpuBufferRelease(buffer);
+    for(auto tex:material_planes) wgpuTextureRelease(tex);
 }
 
 void binding_reuse() {
@@ -1679,8 +1870,11 @@ int main(int argc, char **argv) {
         else if (name == "copy-native-source") copy_native_color_source();
         else if (name == "copy-native-low-lanes") copy_native_low_lanes();
         else if (name == "copy-native-halfwords") copy_native_halfwords();
+        else if (name == "copy-resident-color-formats") copy_resident_color_formats();
+        else if (name == "copy-resident-rgb24") copy_resident_rgb24();
         else if (name == "copy-resident-halfwords") copy_resident_halfwords();
         else if (name == "copy-resident") copy_resident_attachments();
+        else if (name == "copy-resident-z32") copy_resident_z32();
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
         else if (name == "render-pass-materials") render_pass_materials();

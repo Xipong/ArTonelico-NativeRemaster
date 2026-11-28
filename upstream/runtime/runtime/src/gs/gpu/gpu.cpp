@@ -4386,7 +4386,8 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             const auto &read=g_param_records[c.param];
             const auto &write=g_param_records[pair.param];
             if(read[5]==write[5] && read[6]==write[6] &&
-               hw::copy_resident_color(enc,pass,command_index+1,g_scratch,std::uint64_t(g_copy_words)*4,
+               hw::copy_resident_attachment(enc,pass,command_index+1,!chunks.split || chunks.work<512,
+                                            g_scratch,std::uint64_t(g_copy_words)*4,
                                        read.data(),write.data(),g_scale,*required,transfer_write_pages(pair))) {
                 resident_write_index=command_index+1;
                 ++g_copy_resident;

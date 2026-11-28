@@ -1339,12 +1339,10 @@ bool offer(transport::Stamp stamp,::at1::effect_author::Group &&group,
         std::memcpy(&q,original.data()+16*i,16);
         if (q.d[0]!=header || q.d[1]!=registers) return false;
     }
-    std::array<std::uint8_t,bank_qwc*16+sizeof(Trailer)> packet;
-    std::memcpy(packet.data(),original.data(),original.size());
     if (pending.try_publish(stamp,std::move(group),[&](auto ticket) noexcept {
         const Trailer m{ticket};
-        std::memcpy(packet.data()+original.size(),&m,sizeof m);
-        return queue::outbox().try_post(queue::kGif,3,qwc,packet.data(),qwc*16+sizeof m);
+        return queue::outbox().try_post_split(queue::kGif,3,qwc,
+                                             original.data(),qwc*16,&m,sizeof m);
     })!=transport::Publish::queued) return false;
     // No authenticated register here is A+D. Every row seals the same
     // idle scan cursor; retire once, without interpreting a GIF stream.

@@ -450,6 +450,7 @@ class Bridge {
     WGPUBuffer empty_coverage_{};
     NativeParameterArena<16,WGPUBufferUsage_Uniform> params_;
     std::map<std::array<std::uint32_t,5>,Surface> surfaces_;
+    WGPURenderPipeline copy_color_pipeline_[4]{};
     std::uint64_t serial_{};
     std::size_t dirty_planes_{};
     void set_dirty(bool &slot,bool value) {
@@ -465,6 +466,10 @@ public:
     void reset() {
         forget_sources();
         params_.reset();
+        for (auto &p:copy_color_pipeline_) {
+            if(p) wgpuRenderPipelineRelease(p);
+            p=nullptr;
+        }
         if(pipeline_) wgpuComputePipelineRelease(pipeline_);
         if(copy_plane_pipeline_) wgpuComputePipelineRelease(copy_plane_pipeline_);
         if(import_pipeline_) wgpuComputePipelineRelease(import_pipeline_);
@@ -798,21 +803,133 @@ private:
         }
         return source;
     }
+    // Color transfers with a direction or format change preserve the exact
+    // source bits. A CT24 target masks alpha instead of taking a destination
+    // snapshot; only aliasing the actual source requires linear scratch.
+    WGPURenderPipeline copy_color_pipeline(bool snapshot,bool rgb_only) {
+        auto &pipeline=copy_color_pipeline_[unsigned(snapshot)*2+unsigned(rgb_only)];
+        if(pipeline) return pipeline;
+        const auto code=std::string(attachment_raster)+R"WGSL(
+struct Copy { origins:vec4u, config:vec4u, extent:vec4u, }
+@group(0) @binding(0) var source_color:texture_2d<f32>;
+@group(0) @binding(1) var<storage,read> snapshot_rows:array<u32>;
+@group(0) @binding(2) var<uniform> plan:Copy;
+fn bytes(word:u32)->vec4u {
+    return (vec4u(word)>>vec4u(0u,8u,16u,24u))&vec4u(255u);
+}
+fn source_offset(pos:vec2u)->vec2u {
+    let physical=pos-plan.origins.xy;
+    let scale=plan.config.w;
+    let logical=physical/scale;
+    let dir=plan.config.z;
+    let flip=vec2<bool>((dir&1u)!=0u,(dir&2u)!=0u);
+    return select(logical,plan.extent.xy-vec2u(1u)-logical,flip)*scale+(physical%scale);
+}
+fn is_half(psm:u32)->bool { return psm==2u || psm==10u; }
+fn converted(rgba:vec4u)->vec4f {
+    let source=plan.config.x;
+    let destination_format=plan.config.y;
+    var word=rgba.x|(rgba.y<<8u)|(rgba.z<<16u)|select(rgba.w<<24u,0u,source==1u);
+    if(is_half(source)) {
+        word=(rgba.x>>3u)|((rgba.y>>3u)<<5u)|((rgba.z>>3u)<<10u)|((rgba.w>>7u)<<15u);
+    }
+    if(is_half(destination_format)) {
+        return vec4f(vec4u((word&31u)<<3u,((word>>5u)&31u)<<3u,((word>>10u)&31u)<<3u,((word>>15u)&1u)<<7u))/255.0;
+    }
+    return vec4f(bytes(word))/255.0;
+}
+@fragment fn direct(@builtin(position) pos:vec4f)->@location(0) vec4f {
+    let rgba=textureLoad(source_color,vec2i(source_offset(vec2u(pos.xy))+plan.origins.zw),0);
+    return converted(vec4u(round(rgba*255.0)));
+}
+@fragment fn snapshot(@builtin(position) pos:vec4f)->@location(0) vec4f {
+    let delta=source_offset(vec2u(pos.xy));
+    return converted(bytes(snapshot_rows[delta.y*plan.extent.z+delta.x]));
+}
+)WGSL";
+        auto wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
+        wgsl.code={code.data(),code.size()};
+        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.nextInChain=&wgsl.chain;
+        const auto module=wgpuDeviceCreateShaderModule(device_,&md);
+        if(!module) return nullptr;
+        auto target=WGPU_COLOR_TARGET_STATE_INIT;
+        target.format=WGPUTextureFormat_RGBA8Unorm;
+        if(rgb_only) target.writeMask=WGPUColorWriteMask_Red|WGPUColorWriteMask_Green|WGPUColorWriteMask_Blue;
+        auto fragment=WGPU_FRAGMENT_STATE_INIT;
+        fragment.module=module;
+        fragment.entryPoint=snapshot ? WGPUStringView{"snapshot",8} : WGPUStringView{"direct",6};
+        fragment.targetCount=1;fragment.targets=&target;
+        auto desc=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        desc.vertex.module=module;desc.vertex.entryPoint={"vertex",6};
+        desc.fragment=&fragment;
+        pipeline=wgpuDeviceCreateRenderPipeline(device_,&desc);
+        wgpuShaderModuleRelease(module);
+        return pipeline;
+    }
+    bool copy_converted_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUQueue queue,
+                              const Surface &source,const Surface &destination,
+                              const unsigned *read,const unsigned *write,unsigned scale,WGPUExtent3D extent,
+                              WGPUBuffer scratch,unsigned stride) {
+        const bool snapshot=source.color==destination.color;
+        const auto pipeline=copy_color_pipeline(snapshot,write[2]==1u);
+        if(!pipeline) return false;
+        const auto layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);
+        WGPUBindGroupEntry entries[2]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+        entries[0].binding=snapshot?1:0;
+        if(snapshot) {
+            entries[0].buffer=scratch;entries[0].size=std::uint64_t(stride)*extent.height;
+        } else entries[0].textureView=source.color_view;
+        entries[1].binding=2;
+        const WGPUOrigin3D from{read[3]*scale,read[4]*scale,0},to{write[3]*scale,write[4]*scale,0};
+        const std::array<std::uint32_t,16> values{to.x,to.y,from.x,from.y,read[2],write[2],write[7],scale,
+            read[5],read[6],stride/4};
+        params_.upload(device_,queue,values).bind(entries[1]);
+        auto bd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        bd.layout=layout;bd.entries=entries;bd.entryCount=2;
+        const auto group=wgpuDeviceCreateBindGroup(device_,&bd);
+        wgpuBindGroupLayoutRelease(layout);
+        if(!group) return false;
+        end_transfer_pass(pass);
+        if(snapshot) {
+            auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            src.texture=source.color;src.origin=from;
+            auto buffer=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            buffer.buffer=scratch;buffer.layout={0,stride,extent.height};
+            wgpuCommandEncoderCopyTextureToBuffer(encoder,&src,&buffer,&extent);
+        }
+        auto attachment=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        attachment.view=destination.color_view;attachment.loadOp=WGPULoadOp_Load;attachment.storeOp=WGPUStoreOp_Store;
+        auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        desc.colorAttachmentCount=1;desc.colorAttachments=&attachment;
+        const auto render=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
+        wgpuRenderPassEncoderSetPipeline(render,pipeline);
+        wgpuRenderPassEncoderSetBindGroup(render,0,group,0,nullptr);
+        wgpuRenderPassEncoderSetScissorRect(render,to.x,to.y,extent.width,extent.height);
+        wgpuRenderPassEncoderDraw(render,3,1,0,0);
+        wgpuRenderPassEncoderEnd(render);wgpuRenderPassEncoderRelease(render);wgpuBindGroupRelease(group);
+        return true;
+    }
+    static void end_transfer_pass(WGPUComputePassEncoder &pass) {
+        if(!pass) return;
+        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);pass=nullptr;
+    }
 public:
     // Exact RGBA transfers stay in native attachments. CT16 and CT16S
     // have different packed layouts, but share canonical RGBA5551 expansion
-    // in native textures. CT24 is excluded: its upper byte is not copied.
-    // The same surface
-    // uses linear GPU copy scratch to preserve snapshot semantics on overlap.
+    // in native textures. CT24 writes RGB only, including in-place copies.
+    // The same surface uses GPU scratch to preserve overlap semantics.
     // Non-identity charts can require a different sample at the destination.
     bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
                              WGPUTexture destination,const Layout &dst,
-                             WGPUBuffer scratch,std::uint64_t scratch_bytes,
+                             WGPUQueue queue,WGPUBuffer scratch,std::uint64_t scratch_bytes,
                              const unsigned *read,const unsigned *write,unsigned scale,
                              const std::bitset<512> &reads,const std::bitset<512> &writes) {
         const auto rgb5=[](unsigned psm) { return psm==2u || psm==10u; };
-        if(((read[2] || write[2]) && !(rgb5(read[2]) && rgb5(write[2]))) ||
-           write[7] || !dst.valid() || dst.fpsm!=write[2] || !bounds_copy_plane(dst,dst.fbp,write,scale)) return false;
+        const auto color=[&](unsigned psm) { return psm<=1u || rgb5(psm); };
+        if(!color(read[2]) || !color(write[2]) || write[7]>3u || !dst.valid() || dst.fpsm!=write[2] ||
+           !bounds_copy_plane(dst,dst.fbp,write,scale)) return false;
+        const bool byte_copy=!write[7] && ((!read[2] && !write[2]) || (rgb5(read[2]) && rgb5(write[2])));
         const auto identity=[](const Layout &layout) {
             return (layout.x_projection==0 || layout.x_projection==0x3f800000u) &&
                    layout.width==layout.logical_w*layout.scale && layout.height==layout.logical_h*layout.scale;
@@ -830,7 +947,7 @@ public:
         const auto row_bytes=(extent.width*4u+255u)&~255u;
         if(in_place && (!scratch || std::uint64_t(row_bytes)*extent.height>scratch_bytes)) return false;
         const auto destination_pages=plane_pages(dst,false);
-        bool owned_destination=false;
+        const Surface *owned_destination=nullptr;
         for(const auto &[key,s]:surfaces_) {
             if(s.layout.depth && (s.depth_pages&destination_pages).any()) return false;
             if(!s.layout.color || (s.color_pages&destination_pages).none()) continue;
@@ -839,14 +956,12 @@ public:
                s.layout.logical_w!=dst.logical_w || s.layout.logical_h!=dst.logical_h ||
                s.layout.width!=dst.width || s.layout.height!=dst.height || s.layout.scale!=dst.scale ||
                s.layout.x_projection!=dst.x_projection) return false;
-            owned_destination=true;
+            owned_destination=&s;
         }
         if(!owned_destination) return false;
-        if(pass) {
-            wgpuComputePassEncoderEnd(pass);
-            wgpuComputePassEncoderRelease(pass);
-            pass=nullptr;
-        }
+        if(!byte_copy)
+            return copy_converted_color(encoder,pass,queue,*source,*owned_destination,read,write,scale,extent,scratch,row_bytes);
+        end_transfer_pass(pass);
         auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         auto to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture=source->color;
@@ -862,6 +977,62 @@ public:
         } else {
             wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
         }
+        return true;
+    }
+    // Full raw Z32 cells can stay on the exact integer attachment. A
+    // depth-view copy is not used: Depth32Float subrect copies are not
+    // portable, and the dense canonical float must derive from the new raw Z.
+    template<class BeforeWrite>
+    bool copy_resident_z32(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
+                           WGPUTexture destination,WGPUTextureView exact,WGPUTextureView hardware,const Layout &dst,
+                           WGPUQueue queue,WGPUBuffer tables,WGPUBuffer scratch,std::uint64_t scratch_bytes,
+                           const unsigned *read,const unsigned *write,unsigned scale,
+                           const std::bitset<512> &reads,const std::bitset<512> &writes,BeforeWrite before_write) {
+        if(read[2]!=0x30u || write[2]!=0x30u || write[7] || !dst.valid() ||
+           dst.zpsm!=0x30u || !bounds_copy_plane(dst,dst.zbp,write,scale) || !destination || !exact || !hardware)
+            return false;
+        const auto identity=[](const Layout &l) {
+            return (l.x_projection==0 || l.x_projection==0x3f800000u) &&
+                   l.width==l.logical_w*l.scale && l.height==l.logical_h*l.scale;
+        };
+        const auto *source=exact_copy_source(read,scale,reads);
+        if(!source || !identity(source->layout) || !identity(dst) ||
+           !(wgpuTextureGetUsage(source->depth)&WGPUTextureUsage_CopySrc) ||
+           !(wgpuTextureGetUsage(destination)&WGPUTextureUsage_CopyDst)) return false;
+        const bool same=source->depth==destination;
+        if(!same && (reads&writes).any()) return false;
+        const WGPUExtent3D extent{read[5]*scale,read[6]*scale,1};
+        const auto row_bytes=(extent.width*4u+255u)&~255u;
+        if(same && (!scratch || std::uint64_t(row_bytes)*extent.height>scratch_bytes)) return false;
+        const auto destination_pages=plane_pages(dst,true);
+        bool owned_destination=false;
+        for(const auto &[key,s]:surfaces_) {
+            if(s.layout.color && (s.color_pages&destination_pages).any()) return false;
+            if(!s.layout.depth || (s.depth_pages&destination_pages).none()) continue;
+            if(owned_destination || s.depth!=destination || (same && &s!=source) || s.depth_excluded ||
+               s.layout.zbp!=dst.zbp || s.layout.fbw!=dst.fbw || s.layout.zpsm!=dst.zpsm ||
+               s.layout.logical_w!=dst.logical_w || s.layout.logical_h!=dst.logical_h ||
+               s.layout.width!=dst.width || s.layout.height!=dst.height || s.layout.scale!=dst.scale ||
+               s.layout.x_projection!=dst.x_projection) return false;
+            owned_destination=true;
+        }
+        if(!owned_destination) return false;
+        end_transfer_pass(pass);
+        before_write();
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture=source->depth;from.origin={read[3]*scale,read[4]*scale,0};
+        to.texture=destination;to.origin={write[3]*scale,write[4]*scale,0};
+        if(same) {
+            auto buffer=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            buffer.buffer=scratch;buffer.layout={0,row_bytes,extent.height};
+            wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&buffer,&extent);
+            wgpuCommandEncoderCopyBufferToTexture(encoder,&buffer,&to,&extent);
+        } else {
+            wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
+        }
+        auto layout=dst;layout.partial=false;
+        import_float_depth(encoder,queue,tables,layout,exact,hardware,nullptr,
+                           {to.origin.x,to.origin.y,extent.width,extent.height},true);
         return true;
     }
     // Read one fully covered native cell into linear copy scratch. Only
@@ -1011,7 +1182,7 @@ public:
     }
     void import_float_depth(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer tables,
                             const Layout &l,WGPUTextureView integer,WGPUTextureView target,
-                            const Coverage *coverage,ImportRect region) {
+                            const Coverage *coverage,ImportRect region,bool preserve_outside=false) {
         if(!region.width || !region.height)return;
         if(!depth_import_pipeline_) {
             std::string source=R"WGSL(
@@ -1082,7 +1253,7 @@ struct Params { a: array<vec4<u32>, 4>, }
         auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_import_layout_;gd.entryCount=entries.size();gd.entries=entries.data();
         const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
         auto d=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;d.view=target;
-        d.depthLoadOp=(coverage || l.partial)?WGPULoadOp_Load:WGPULoadOp_Clear;
+        d.depthLoadOp=(coverage || l.partial || preserve_outside)?WGPULoadOp_Load:WGPULoadOp_Clear;
         d.depthClearValue=0;d.depthStoreOp=WGPUStoreOp_Store;
         auto rd=WGPU_RENDER_PASS_DESCRIPTOR_INIT;rd.depthStencilAttachment=&d;
         const auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&rd);

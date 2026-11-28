@@ -1333,7 +1333,7 @@ struct LOp {
     bool motion_seed = false;
     bool motion_reset_color = false, motion_reset_z = false; // complete original solid coverage
     bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
-    bool resident_copy = false; // transfer already recorded into this exact writable color attachment
+    bool resident_copy = false; // transfer already recorded into this exact writable attachment
     bool motion_host_import = false; // source DMA, not local feedback or address-only coverage
     std::uint32_t rect[4] = {};
     bool clear = false;
@@ -6820,7 +6820,7 @@ WGPUBindGroup src_group_of(Gen &g, Gen &src, bool frozen = false, const DecodedT
 } // namespace live
 
 bool has_dirty_surfaces() { return live::native_memory_bridge.has_dirty_planes(); }
-bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,unsigned frontier,
+bool copy_resident_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,unsigned frontier,bool spare,
                          WGPUBuffer scratch,std::uint64_t scratch_bytes,const unsigned *read,const unsigned *write,unsigned scale,
                          const std::bitset<512> &reads,const std::bitset<512> &writes) {
     using namespace live;
@@ -6833,12 +6833,19 @@ bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass
     if(publish.kind!=LOp::SourceWrite || import.kind!=LOp::MemoryImport ||
        publish.after!=frontier || import.after!=frontier ||
        !publish.memory_coverage || publish.memory_coverage!=import.memory_coverage ||
-       !import.g || import.motion_host_import || !import.memory_layout.color || import.memory_layout.depth ||
+       !import.g || import.motion_host_import || import.memory_layout.color==import.memory_layout.depth ||
        !import.memory_layout.partial || (publish.memory_coverage->pages()&~writes).any()) return false;
     for(auto next=cursor+2;next<LV.ops.size() && LV.ops[next].after==frontier;++next)
         if(LV.ops[next].memory_coverage==publish.memory_coverage) return false;
-    if(!native_memory_bridge.copy_resident_color(encoder,pass,import.g->color,import.memory_layout,
-                                                 scratch,scratch_bytes,read,write,scale,reads,writes)) return false;
+    if(import.memory_layout.depth) {
+        auto &g=*import.g;
+        if(!g.depth_owner) return false;
+        auto &z=*g.depth_owner;
+        if(!native_memory_bridge.copy_resident_z32(encoder,pass,z.integer,z.integer_view,g.depth_view,import.memory_layout,
+                                                  LV.ctx.queue,LV.ctx.tables,scratch,scratch_bytes,read,write,scale,reads,writes,
+                                                  [&] { motion_before_z_write(encoder,import,spare); })) return false;
+    } else if(!native_memory_bridge.copy_resident_color(encoder,pass,import.g->color,import.memory_layout,
+                                                        LV.ctx.queue,scratch,scratch_bytes,read,write,scale,reads,writes)) return false;
     publish.kind=LOp::Absorbed;
     import.resident_copy=true;
     import.rect[0]=write[3]*scale; import.rect[1]=write[4]*scale;
@@ -7251,14 +7258,21 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 break;
             }
             if(op.resident_copy) {
-                charge(1);
+                charge(layout.depth ? 3u : 1u);
                 auto &g=*op.g;
                 auto &z=*g.depth_owner;
                 auto published=layout;
                 published.partial=false;
                 native_memory_bridge.record(published,g.color,g.color_view,z.integer,z.integer_view);
                 const ImportRect copied{op.rect[0],op.rect[1],op.rect[2],op.rect[3]};
-                retain_motion_import(enc,op,!chunks || !chunks->split || chunks->work<512,{copied,{},copied});
+                if(layout.depth) {
+                    // Outside the scissor the previous float-depth proof
+                    // still applies (or remains unproved).
+                    z.z16_range=false;
+                    retain_motion_import(enc,op,!chunks || !chunks->split || chunks->work<512,{{},copied,copied});
+                } else {
+                    retain_motion_import(enc,op,!chunks || !chunks->split || chunks->work<512,{copied,{},copied});
+                }
                 break;
             }
             const auto plan=plan_native_import(layout,coverage);
