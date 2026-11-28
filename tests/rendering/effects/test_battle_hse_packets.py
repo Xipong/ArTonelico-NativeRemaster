@@ -153,7 +153,7 @@ def test_retained_first_battle_producer(tmp_path):
                       .replace('/* PRODUCTION PREEMPT */', preempt))
     binary = tmp_path/'retail'
     runtime = P/'upstream/runtime/runtime/include'
-    assert (P/'native/at1_scene_capture.hpp').read_bytes() == (runtime/'at1_scene_capture.hpp').read_bytes()
+    assert not (runtime/'at1_scene_capture.hpp').exists()
     subprocess.run([cxx, '-std=c++20', '-O1', '-mavx2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
                     '-Wno-unused-parameter', '-Wno-misleading-indentation', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie',

@@ -237,6 +237,7 @@ class ShaderStartupCPU(unittest.TestCase):
             + '\nnamespace at1::hd {\n' + resolver + '\n}\n')
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
+               '-I' + str(PROJECT / 'native'),
                '-I' + str(Path(out)), '-I' + str(gpu.parent),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/shader_startup_cpu.cpp'),
                '-o', str(cls.binary)]

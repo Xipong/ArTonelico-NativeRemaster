@@ -11,7 +11,7 @@ def test_scene_provenance_cpu(tmp_path):
 
 
 def test_scene_provenance_wiring():
-    assert (ROOT/'native/at1_scene_provenance.hpp').read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_scene_provenance.hpp').read_bytes()
+    assert not (ROOT/'upstream/runtime/runtime/include/at1_scene_provenance.hpp').exists()
     source=(ROOT/'upstream/runtime/runtime/src/dmac.cpp').read_text()
     start=source.index('    case 2: {\n')
     stop=source.index('    case 9:',start)

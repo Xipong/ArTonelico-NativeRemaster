@@ -66,7 +66,7 @@ def test_production_vram_coherence(tmp_path, mutation):
     (tmp_path / 'vram_coherence.inc').write_text(source)
     binary = tmp_path / 'vram-coherence'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-               '-I' + str(tmp_path), '-I' + str(GPU), '-I' + str(RUNTIME / 'include'),
+               '-I' + str(tmp_path), '-I' + str(GPU), '-I' + str(RUNTIME / 'include'), '-I' + str(ROOT / 'native'),
                str(ROOT / 'tests/vram_coherence_cpu.cpp'), '-o', str(binary)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']

@@ -42,7 +42,7 @@ def main():
         helper = runtime / 'src/gs/gpu/isolated_replay.hpp'
         test = ROOT / 'tests/isolated_replay_wgpu.cpp'
         library = resources / 'libwgpu_native-release.so'
-        sources = [gs, shader, helper, helper.parent/'sprite_translation.hpp', runtime/'include/at1_scene_provenance.hpp', test, Path(__file__), library, resources/'webgpu.h', resources/'wgpu.h']
+        sources = [gs, shader, helper, helper.parent/'sprite_translation.hpp', ROOT/'native/at1_scene_provenance.hpp', test, Path(__file__), library, resources/'webgpu.h', resources/'wgpu.h']
         digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
         report['inputs'] = {str(p): digest(p) for p in sources}
         source = gs.read_text()
@@ -57,7 +57,7 @@ def main():
         for name in ('webgpu.h', 'wgpu.h'):
             shutil.copyfile(resources/name, include/name)
         binary = obj/'isolated-replay'
-        command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation', *['-I'+str(p) for p in (runtime/'include', runtime/'src', helper.parent, obj, include.parent)], str(test), str(library), '-Wl,-rpath,'+str(resources), '-o', str(binary)]
+        command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation', *['-I'+str(p) for p in (runtime/'include', ROOT/'native', runtime/'src', helper.parent, obj, include.parent)], str(test), str(library), '-Wl,-rpath,'+str(resources), '-o', str(binary)]
         build = subprocess.run(command, text=True, capture_output=True, timeout=120)
         report['compile'] = {'exit': build.returncode, 'output': build.stdout+build.stderr}
         if build.returncode:

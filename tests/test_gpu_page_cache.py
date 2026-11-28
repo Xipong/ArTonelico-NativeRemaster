@@ -20,6 +20,7 @@ class GPUPageCacheCPU(unittest.TestCase):
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
         cls.command = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                       '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
+                      '-I' + str(PROJECT / 'native'),
                       '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_page_cache_cpu.cpp'),
                       str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
                       str(RUNTIME / 'runtime/src/gs/queue.cpp'), '-o', str(cls.binary)]

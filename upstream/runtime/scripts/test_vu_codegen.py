@@ -884,7 +884,7 @@ with (contextlib.nullcontext(os.environ['VU_KEEP']) if os.environ.get('VU_KEEP')
     (tmp / 'generator.cpp').write_text('#define RANDOM_PROGRAMS %d\n' % RANDOM_PROGRAMS + GENERATOR)
     (tmp / 'cases.h').write_text(CASES_H)
     (tmp / 'interp.cpp').write_text('#define RANDOM_PROGRAMS %d\n#include <atomic>\n#include <vector>\nnamespace ps2 { std::uint64_t frame_count() { return 0; } bool halted() { return false; } namespace vif { std::uint32_t itop(int) { return 0; } void describe_vu1() {} } }\n' % RANDOM_PROGRAMS + INTERP)
-    base = [CXX, '-std=c++20', '-I.', '-Iruntime/include', f'-I{tmp}']
+    base = [CXX, '-std=c++20', '-I.', '-Iruntime/include', '-I../../native', f'-I{tmp}']
     with concurrent.futures.ThreadPoolExecutor(min(2, BUILD_JOBS)) as pool:
         interp = pool.submit(compile_, *base, '-O2' if os.environ.get('VU_BENCH') else '-O1', '-Iruntime/src', str(tmp / 'interp.cpp'), 'runtime/src/vu_micro.cpp', '-o', str(tmp / 'interp'))
         generator = pool.submit(compile_, *base, '-O2', str(tmp / 'generator.cpp'), '-o', str(tmp / 'generator'))

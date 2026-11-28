@@ -51,7 +51,7 @@ def main():
     env['WSLENV'] = ':'.join([k for k in env.get('WSLENV', '').split(':')
                               if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-ffp-contract=off', '-static-libgcc', '-static-libstdc++',
-                    '-I' + winpath(RUNTIME / 'src'), '-I' + winpath(RUNTIME / 'include'), '-I' + winpath(obj),
+                    '-I' + winpath(RUNTIME / 'src'), '-I' + winpath(RUNTIME / 'include'), '-I' + winpath(ROOT / 'native'), '-I' + winpath(obj),
                     '-I' + winpath(WGPU / 'include'), winpath(fixture), winpath(WGPU / 'lib/libwgpu_native.dll.a'),
                     '-o', winpath(bin_path)], check=True, env=env, timeout=180)
     inputs = (gs, shader, blit, renderer / 'gpu.cpp', renderer / 'setup.hpp', fixture, Path(__file__),
