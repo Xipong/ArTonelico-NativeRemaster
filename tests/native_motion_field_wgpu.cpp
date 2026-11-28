@@ -106,7 +106,7 @@ WGPUTexture replay_plane(WGPUTextureFormat format,WGPUTextureUsage usage) {
     return wgpuDeviceCreateTexture(g_device,&td);
 }
 
-void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case,bool mixed_case) {
+void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case,bool mixed_case,bool actor_wave) {
     build_tables();
     need(init(Mode::primary) && g_pc_scene,"replay renderer init");
     constexpr unsigned logical_w=640,logical_h=448;
@@ -136,7 +136,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
             // are pairwise disjoint. All coordinates derive from each pose.
             for (auto *t:{&l,&r}) {
                 NativeMotionReplay::Draw draw{};
-                const bool owned_actor=series==31 && j==17;
+                const bool owned_actor=series==31 && (j==17 || (actor_wave && j==0));
                 const bool translate=t==&r && (!actor || owned_actor) && (!mixed_case || j%2==0);
                 const unsigned x=ox+(field ? j%2 : (tiled_case ? 4u : 6u)*(j-12))+(translate ? 3u : 0u);
                 // The first fallback draw sometimes overlaps its preceding
@@ -174,7 +174,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
                                    {x0,float(y+8),0,128,78,120,a,8,104,1,255,0}};
                 }
                 draw.run.vertices=draw.vertices.size();
-                draw.mark.part=owned_actor ? 0x4143545200000001ull : 1u+series*18+j;
+                draw.mark.part=owned_actor ? (j==17 ? 0x4143545200000001ull : 0x4143545200000002ull) : 1u+series*18+j;
                 draw.mark.lifetime=1;
                 t->moving.emplace(NativeMotionReplay::PartKey{draw.mark.part,0},t->actions.size());
                 t->actions.emplace_back(std::move(draw));
@@ -216,7 +216,8 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         // Independently produce the already-rendered left prefix through the
         // same native raster path, before the ACTR draw is allowed to touch it.
         auto prefix=l;
-        prefix.actions.pop_back();
+        const auto cut=l.actions.size()-(actor_wave ? 18u : 1u);
+        prefix.actions.resize(cut);
         prefix.moving.clear();
         need(prefix.prepare_source(enc) && prefix.prepare_pair(prefix,enc),"seal exact pre-actor geometry");
         need(prefix.record_to(prefix,{1,2},enc,*target),"render exact pre-actor prefix");
@@ -235,7 +236,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         live::LV.motion_picture=preceding->picture;
         live::LV.previous_native_motion=preceding;
         history.native=std::make_unique<NativeMotionReplay>(std::move(prefix));
-        auto &tail=std::get<NativeMotionReplay::Draw>(l.actions.back());
+        auto &tail=std::get<NativeMotionReplay::Draw>(l.actions[cut]);
         live::LV.runs={tail.run};
         live::LV.motion_runs.emplace(tail.run.first_vertex,live::MotionRunMark{tail.mark,tail.cell_quad});
         live::LOp actor_op{};
@@ -243,7 +244,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         live::motion_actor_checkpoint(enc,actor_op,true);
         l.actor_seed=std::move(history.native->actor_seed);
         l.actor_frontier=history.native->actor_frontier;
-        need(l.actor_seed && l.actor_frontier==l.actions.size()-1,"live checkpoint at original ACTR boundary");
+        need(l.actor_seed && l.actor_frontier==cut,"live checkpoint at original ACTR boundary");
         const auto checkpoint=wgpuCommandEncoderFinish(enc,nullptr);
         wgpuQueueSubmit(g_queue,1,&checkpoint);
         wgpuCommandBufferRelease(checkpoint); wgpuCommandEncoderRelease(enc);
@@ -275,6 +276,14 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         r.actions.emplace_back(NativeMotionReplay::Authored{authored,true});
     }
     need(l.prepare_source(enc) && r.prepare_source(enc) && l.prepare_pair(r,enc),"seal immutable source pair");
+    if (actor) {
+        std::size_t suffix_vertices=0;
+        for (const auto &action:std::span(l.actions).subspan(l.actor_frontier))
+            if (const auto *draw=std::get_if<NativeMotionReplay::Draw>(&action)) suffix_vertices+=draw->vertices.size();
+        const auto endpoint_bytes=wgpuBufferGetSize(l.prepared_pair->endpoints.get());
+        std::cout<<"actor checkpoint retained endpoint bytes: "<<endpoint_bytes<<std::endl;
+        need(endpoint_bytes==suffix_vertices*10*sizeof(float),"actor checkpoint retains only suffix endpoints");
+    }
     if (mixed_case) {
         const auto &bounds=l.prepared_pair->bounds;
         using Box=NativeMotionReplay::PreparedPair::Box;
@@ -313,7 +322,10 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         <<" vertex_sets="<<state_vertices<<" blend_sets="<<state_blends<<" record_ms="
         <<std::chrono::duration<double,std::milli>(encoded-before).count()<<" finish_ms="
         <<std::chrono::duration<double,std::milli>(finished-encoded).count()<<'\n';
-    if (mixed_case) {
+    if (actor_wave && !serial) {
+        need(gather_clears==1 && render_passes>1 && render_passes<18 && draw_calls<36,
+            "checkpoint suffix must exercise ordered field gather and ordinary replay");
+    } else if (mixed_case) {
         std::cout<<"mixed replay: "<<limit_queries<<" optional device limit queries"<<std::endl;
         need(limit_queries==0,"optional render must reuse immutable field alignment");
     } else if (tiled_case && !serial) {
@@ -336,7 +348,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
     if (!serial && !actor && !mixed_case) need(state_scissors<=1+2*32,
         "native pass commands reuse the effective scissor across field members");
     need(vertex_buffers==unsigned(serial)+unsigned(authored_case),"visual samples never allocate a vertex stream");
-    need(!implicit_uploads && (mixed_case || staged_copies==unsigned(serial ? 3 : actor ? 1 : 2)),
+    need(!implicit_uploads && (mixed_case || staged_copies==unsigned(serial ? 3 : actor && !actor_wave ? 1 : 2)),
         "only view and moving field metadata upload in optional encoders");
     enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     constexpr std::size_t bytes=std::size_t(pw)*ph*4;
@@ -436,12 +448,12 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device,const WG
 }
 
 int main(int argc,char **argv) try {
-    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|authored|tiled-serial|tiled|mixed-serial|mixed [QUARTER] [ASPECT]");
+    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|actor-wave-serial|actor-wave-cut|authored|tiled-serial|tiled|mixed-serial|mixed [QUARTER] [ASPECT]");
     const std::string_view route=argv[2];
     const unsigned quarter=argc>3 ? std::stoul(argv[3]) : 2;
     if (quarter>4) throw std::runtime_error("quarter outside [0,4]");
     const float projection=argc>4 ? std::stof(argv[4]) : .75f;
-    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"),route.starts_with("mixed"));
+    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"),route.starts_with("mixed"),route.starts_with("actor-wave"));
     if (route=="waves" && argc==3) ps2::gs::gpu::hw::abandoned_replays();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

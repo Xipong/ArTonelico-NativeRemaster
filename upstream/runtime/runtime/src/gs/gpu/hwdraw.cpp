@@ -6087,51 +6087,51 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
     std::vector<std::array<float,10>> endpoints;
     const std::array ratio{double(width)/logical_w,double(height)/logical_h};
     for (std::size_t i=0;i<actions.size();++i) if (const auto *draw=std::get_if<Draw>(&actions[i])) {
+        // An admitted checkpoint fixes the entire prefix. None of its
+        // vertices or material variants can be reached by this pair.
+        if (i<pair->frontier) { ++pair->first_draw; continue; }
         const char *reason=nullptr;
         bool moved=false;
         const auto match=draw->mark.part ? right.corresponding(*draw,reason,moved) : nullptr;
         const auto *end=moved ? match : nullptr;
-        if (i<pair->frontier) ++pair->first_draw;
         const auto &a=draw->vertices;
         if (a.empty()) return false;
         const auto &b=end ? end->vertices : a;
         const auto *sc=draw->run.scissor;
         const scene_snapshot_batch::Rect clip{sc[0],sc[1],sc[2],sc[3]};
-        if (i>=pair->frontier) {
-            if (draw->destination || scene_copy_exact_depth(draw->run.look)) {
-                PreparedPair::MovingBounds box{{},{},{},clip};
-                for (unsigned axis=0;axis<2;++axis) {
-                    const auto value=[axis](const Vtx &v) { return axis ? v.y : v.x; };
-                    auto lo=std::size_t(0),hi=lo;
-                    for (std::size_t j=1;j<a.size();++j) {
-                        if (value(a[j])<value(a[lo])) lo=j;
-                        if (value(a[j])>value(a[hi])) hi=j;
-                    }
-                    box.from[axis]=value(a[lo]); box.from[axis+2]=value(a[hi]);
-                    box.to[axis]=value(b[lo]); box.to[axis+2]=value(b[hi]);
-                    // Matching endpoint extrema stay extrema for every linear sample.
-                    // A deformation that changes their ownership uses the conservative
-                    // union; it may split copies but cannot omit an affected pixel.
-                    if (std::ranges::any_of(b,[&](const Vtx &v) { return value(v)<box.to[axis] || value(v)>box.to[axis+2]; })) {
-                        for (const auto &v:b) {
-                            box.from[axis]=std::min(box.from[axis],value(v));
-                            box.from[axis+2]=std::max(box.from[axis+2],value(v));
-                        }
-                        box.to[axis]=box.from[axis]; box.to[axis+2]=box.from[axis+2];
-                    }
+        if (draw->destination || scene_copy_exact_depth(draw->run.look)) {
+            PreparedPair::MovingBounds box{{},{},{},clip};
+            for (unsigned axis=0;axis<2;++axis) {
+                const auto value=[axis](const Vtx &v) { return axis ? v.y : v.x; };
+                auto lo=std::size_t(0),hi=lo;
+                for (std::size_t j=1;j<a.size();++j) {
+                    if (value(a[j])<value(a[lo])) lo=j;
+                    if (value(a[j])>value(a[hi])) hi=j;
                 }
-                if (end && draw->cell_quad) {
-                    box.cell=draw->cell_quad;
-                    box.from={draw->cell_quad->origin[0],draw->cell_quad->origin[1],0,0};
-                    box.to={end->cell_quad->origin[0],end->cell_quad->origin[1],0,0};
+                box.from[axis]=value(a[lo]); box.from[axis+2]=value(a[hi]);
+                box.to[axis]=value(b[lo]); box.to[axis+2]=value(b[hi]);
+                // Matching endpoint extrema stay extrema for every linear sample.
+                // A deformation that changes their ownership uses the conservative
+                // union; it may split copies but cannot omit an affected pixel.
+                if (std::ranges::any_of(b,[&](const Vtx &v) { return value(v)<box.to[axis] || value(v)>box.to[axis+2]; })) {
+                    for (const auto &v:b) {
+                        box.from[axis]=std::min(box.from[axis],value(v));
+                        box.from[axis+2]=std::max(box.from[axis+2],value(v));
+                    }
+                    box.to[axis]=box.from[axis]; box.to[axis+2]=box.from[axis+2];
                 }
-                // Even with motion elsewhere in this pair, an invariant box
-                // needs neither projection nor rounding on the present path.
-                if (box.from==box.to) pair->bounds.emplace_back(box.sample(0,logical_w,projection,ratio));
-                else pair->bounds.emplace_back(box);
-            } else pair->bounds.emplace_back(clip);
-            pair->field.push_back(replay_field_material(*draw,a,*this,clip) && (!end || replay_field_material(*end,b,right,clip)));
-        }
+            }
+            if (end && draw->cell_quad) {
+                box.cell=draw->cell_quad;
+                box.from={draw->cell_quad->origin[0],draw->cell_quad->origin[1],0,0};
+                box.to={end->cell_quad->origin[0],end->cell_quad->origin[1],0,0};
+            }
+            // Even with motion elsewhere in this pair, an invariant box
+            // needs neither projection nor rounding on the present path.
+            if (box.from==box.to) pair->bounds.emplace_back(box.sample(0,logical_w,projection,ratio));
+            else pair->bounds.emplace_back(box);
+        } else pair->bounds.emplace_back(clip);
+        pair->field.push_back(replay_field_material(*draw,a,*this,clip) && (!end || replay_field_material(*end,b,right,clip)));
         for (std::size_t j=0;j<a.size();++j) {
             std::array<float,10> v{b[j].x,b[j].y};
             if (end && draw->cell_quad) {
@@ -6152,7 +6152,8 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
         else ready=pipeline_for(draw->run.look,false,false,nullptr,PipelineUse::Draw,true)!=nullptr;
         if (!ready) return false;
     }
-    if (endpoints.empty() || endpoints.size()*sizeof(endpoints.front())>(16ull<<20)) return false;
+    if (pair->first_draw>=geometry->starts.size() || endpoints.empty() ||
+        endpoints.size()*sizeof(endpoints.front())>(16ull<<20)) return false;
     pair->endpoints=upload_scene_range(device,encoder,std::as_bytes(std::span(endpoints)),WGPUBufferUsage_Vertex);
     if (!pair->endpoints) return false;
     if (field_capture_enabled() && field_pipelines_ok() && !g_gpu.motion_field_pipeline) {
@@ -6277,6 +6278,10 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
             else sampled.push_back(std::get<PreparedPair::MovingBounds>(bounds).sample(alpha,logical_w,projection,ratio));
         }
     }
+    // Use the same zero-based indices for both streams. Slot 0 still
+    // references the original immutable allocation; slot 1 contains only
+    // only vertices after the checkpoint. Vertex setup indices stay intact.
+    const auto base_vertex=pair ? starts.front() : 0u;
     const auto alignment=g_gpu.field_storage_alignment;
     auto waves=pair && g_gpu.motion_field_pipeline && field_capture_enabled() && alignment ?
         plan_replay_fields(*this,actions,vertices,starts,sampled,pair->field) : std::vector<ReplayFieldWave>{};
@@ -6391,7 +6396,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     const auto finish_pass=[&] { end_pass(rp); commands.reset(); };
     const auto start_vertices=[&](WGPURenderPassEncoder p) {
         commands.reset(p);
-        commands.vertices(0,vb);
+        commands.vertices(0,vb,std::uint64_t(base_vertex)*sizeof(Vtx));
         if (pair) commands.vertices(1,pair->endpoints.get());
     };
     if (initial) {
@@ -6509,7 +6514,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
                     if (!source) return false;
                     commands.binding(0,source);
                     commands.scissor(d.run.scissor);
-                    commands.draw(d.run.vertices,starts[b.vertex+j],b.first+j);
+                    commands.draw(d.run.vertices,starts[b.vertex+j]-base_vertex,b.first+j);
                 }
                 finish_pass();
                 ++gather_passes;
@@ -6558,7 +6563,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
         const auto paint=[&](WGPURenderPipeline pipeline,const Look &,bool,bool,std::uint32_t first,std::uint32_t count) {
             if (pipeline) {
                 commands.pipeline(pipeline);
-                commands.draw(count,first);
+                commands.draw(count,first-base_vertex);
             } else valid=false;
         };
         auto at=starts[n++];
