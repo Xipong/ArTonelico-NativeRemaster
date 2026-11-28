@@ -686,7 +686,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
     std::map<std::uint32_t, Lower> lowers;
     bool any_status = p.unit == 0, any_flags = false, any_q = false, any_status_low = false;
-    std::array<bool, 256> rollback_qwords{};
+    std::array<std::uint8_t, 256> rollback_lanes{};
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         Lower l;
@@ -701,8 +701,9 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         // analyzed callees. An unrecognized target is not executed before
         // rollback, and unknown write addresses retain the full snapshot.
         if (dyn) {
-            if (l.data_write == -2) rollback_qwords.fill(true);
-            else if (l.data_write >= 0) rollback_qwords[l.data_write] = true;
+            if (l.data_write == -2) rollback_lanes.fill(0xfu);
+            else if (l.data_write >= 0)
+                rollback_lanes[l.data_write] |= static_cast<std::uint8_t>((lo >> 21) & 0xfu);
         }
         lowers[pc] = l;
     }
@@ -985,13 +986,20 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         o += "    const Vu0Regs saved = r;\n";
         unsigned bytes = 0;
         std::string save;
-        for (unsigned first = 0; first < rollback_qwords.size();) {
-            if (!rollback_qwords[first]) { ++first; continue; }
+        // Each store writes the selected 32-bit lanes only; adjacent
+        // lanes still share one memcpy, including across qword boundaries.
+        const auto written = [&](unsigned word) {
+            return lane(rollback_lanes[word / 4], word % 4);
+        };
+        constexpr unsigned word_bytes = sizeof(std::uint32_t);
+        const auto words = rollback_lanes.size() * 4;
+        for (unsigned first = 0; first < words;) {
+            if (!written(first)) { ++first; continue; }
             unsigned end = first + 1;
-            while (end < rollback_qwords.size() && rollback_qwords[end]) ++end;
-            const unsigned extent = 16 * (end - first);
-            save += std::format("    std::memcpy(saved_mem + {}, mem + {}, {});\n", bytes, 16 * first, extent);
-            restore += std::format("    std::memcpy(mem + {}, saved_mem + {}, {});\n", 16 * first, bytes, extent);
+            while (end < words && written(end)) ++end;
+            const unsigned extent = word_bytes * (end - first);
+            save += std::format("    std::memcpy(saved_mem + {}, mem + {}, {});\n", bytes, word_bytes * first, extent);
+            restore += std::format("    std::memcpy(mem + {}, saved_mem + {}, {});\n", word_bytes * first, bytes, extent);
             bytes += extent;
             first = end;
         }
