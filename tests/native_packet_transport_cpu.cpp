@@ -85,6 +85,11 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  struct Outbox {
  void post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { queue::post(type,a,b,data,bytes); }
  bool try_post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { post(type,a,b,data,bytes); return true; }
+ bool try_post_split(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
+  if (!data || !bytes || !trailer || !n || std::uint64_t(bytes)+n>UINT32_MAX) return false;
+  post_with_trailer(type,a,b,data,bytes,trailer,n);
+  return true;
+ }
  void post_with_trailer(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n,
                          const void *records=nullptr,unsigned count=0) {
   const auto *suffix=static_cast<const std::uint8_t*>(trailer);
