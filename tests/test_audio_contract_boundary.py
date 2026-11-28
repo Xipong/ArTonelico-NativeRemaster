@@ -57,7 +57,7 @@ int main() {
             if actual!=expected: raise ValueError(message)
         names=('at1_native_music.hpp','at1_native_music.cpp','at1_audio_contract.hpp','at1_audio_codec.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                'at1_audio_guest_read.inc','at1_audio_trace.inc','at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc')
-        mapping={'native/'+n:('native/' if n.endswith(('.cpp','.inc')) else 'runtime/include/')+n
+        mapping={'native/'+n:('native/' if n.endswith(('.cpp','.inc')) or n == 'at1_audio_codec.hpp' else 'runtime/include/')+n
                  for n in names}
         scope={'Path':Path,'json':json,'digest':digest,'file_binding':binding,
                'same_binding':same_binding,'resource_manifest_binding':lambda _: {},

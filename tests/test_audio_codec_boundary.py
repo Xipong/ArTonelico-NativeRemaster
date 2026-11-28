@@ -15,7 +15,8 @@ def test_codec_without_guest_runtime(tmp_path):
     assert 'codec vectors 8192' in result.stdout
     header=(ROOT/'native/at1_audio_codec.hpp').read_text()
     assert 'ps2/' not in header and 'Cpu' not in header and 'c.budget' not in header
-    assert (ROOT/'native/at1_audio_codec.hpp').read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_audio_codec.hpp').read_bytes()
+    assert not (ROOT/'upstream/runtime/runtime/include/at1_audio_codec.hpp').exists()
+    assert '${AT1_NATIVE_SOURCE_DIR}/at1_audio_codec.hpp' in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()
     for name,folder in [('at1_audio_adx.inc','include'),('at1_native_music.cpp','src')]:
         assert not (ROOT/'upstream/runtime/runtime'/folder/name).exists()
     for file in ('build_windows.py','package_port.py','instrument_audio_units.py'):
