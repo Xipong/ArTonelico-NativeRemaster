@@ -1,4 +1,5 @@
 #include "queue.hpp"
+#include "ps2/at1_tail_trace.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -239,8 +240,10 @@ void Ring::publish() {
 // ring empty or goes to sleep; a wake missed between the two costs at most the 1 ms the sleep is bounded by, and needs the whole ring
 // unread.
 void Ring::wait_for_space(std::uint64_t until_tail) {
+    const bool stats = qs_on();
+    const bool trace = tail_trace::defer_slow_steps();
+    const auto begin = stats || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (write_ != published_) publish();
-    const std::uint64_t t0 = qs_on() ? now_us() : 0;
     for (;;) {
         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
         producer_waiting_.store(1, std::memory_order_seq_cst);
@@ -254,7 +257,22 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
 #endif
     }
     producer_waiting_.store(0, std::memory_order_relaxed);
-    if (qs_on()) { QStats &q = g_qs[this == &g_render ? 0 : 1]; q.full_waits.fetch_add(1); q.full_us.fetch_add(now_us() - t0); }
+    if (!stats && !trace) return;
+    const auto end = tail_trace::Clock::now();
+    if (stats) {
+        auto &q = g_qs[this == &g_render ? 0 : 1];
+        q.full_waits.fetch_add(1);
+        q.full_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(end-begin).count());
+    }
+    if (trace && end-begin >= std::chrono::milliseconds(1)) {
+        const char *route = this == &g_vu ? (g_role == Role::Emulation ? "ee-to-vu" : "other-to-vu") :
+            this != &g_render ? "private-ring" :
+            g_role == Role::Emulation ? "ee-to-render" :
+            g_role == Role::Vu ? "vu-to-render" : "render-loopback";
+        // Producer pressure is not a source frame or GPU execution interval.
+        // Correlate its monotonic interval with frame ACKs after capture.
+        tail_trace::slow_journal().add("producer-backpressure",route,0,0,0,begin,end);
+    }
 }
 
 void Ring::wake_producer() {
