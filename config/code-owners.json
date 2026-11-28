@@ -64,7 +64,7 @@
       "id": "models",
       "label": "Модели, HiP, skinning, анимация и lifetime",
       "aliases": ["models", "model", "hip", "skinning", "animation", "actor", "model resource", "модель", "модели", "анимация", "персонаж", "скелет"],
-      "owners": [{"path": "native/at1_scene_lists.hpp", "symbols": ["render_models", "project_model"]}, {"path": "native/at1_model_resource.hpp"}, {"path": "native/at1_model_transport.hpp"}, {"path": "native/at1_model_snapshot.hpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile_direct"]}],
+      "owners": [{"path": "native/at1_scene_lists.hpp", "symbols": ["render_models", "project_model"]}, {"path": "native/at1_model_resource.hpp"}, {"path": "upstream/runtime/runtime/include/at1_model_transport.hpp"}, {"path": "upstream/runtime/runtime/include/at1_model_snapshot.hpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile_direct"]}],
       "adapters": [{"path": "tools/instrument_model_resource_units.py"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["stage_model_motion"]}],
       "contracts": ["docs/rendering/scene/model-resource-lifetime.md", "docs/rendering/native-render-ownership.md"],

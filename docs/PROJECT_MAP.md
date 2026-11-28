@@ -66,7 +66,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 
 ### models — Модели, HiP, skinning, анимация и lifetime
 
-- **Владельцы:** [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `render_models`, `project_model`; [`native/at1_model_resource.hpp`](../native/at1_model_resource.hpp); [`native/at1_model_transport.hpp`](../native/at1_model_transport.hpp); [`native/at1_model_snapshot.hpp`](../native/at1_model_snapshot.hpp); [`upstream/runtime/engine/scene_renderer.cpp`](../upstream/runtime/engine/scene_renderer.cpp) :: `SceneRenderer::compile_direct`.
+- **Владельцы:** [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `render_models`, `project_model`; [`native/at1_model_resource.hpp`](../native/at1_model_resource.hpp); [`upstream/runtime/runtime/include/at1_model_transport.hpp`](../upstream/runtime/runtime/include/at1_model_transport.hpp); [`upstream/runtime/runtime/include/at1_model_snapshot.hpp`](../upstream/runtime/runtime/include/at1_model_snapshot.hpp); [`upstream/runtime/engine/scene_renderer.cpp`](../upstream/runtime/engine/scene_renderer.cpp) :: `SceneRenderer::compile_direct`.
 - **Адаптеры:** [`tools/instrument_model_resource_units.py`](../tools/instrument_model_resource_units.py).
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp); [`upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp`](../upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp) :: `stage_model_motion`.
 - **Контракт:** [`docs/rendering/scene/model-resource-lifetime.md`](rendering/scene/model-resource-lifetime.md); [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md).

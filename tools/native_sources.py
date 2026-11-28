@@ -171,8 +171,6 @@ RETAINED_COMPONENT_MIRRORS = {
     # Source setters and inventory helpers used by the runtime.
     'native/at1_battle_pointer_setter.hpp': 'runtime/include/ps2/battle_pointer_setter.hpp',
     **native_mirrors('at1_inventory_quantity.hpp'),
-    # Model resource/transport fixtures versus runtime's production includes.
-    **native_mirrors('at1_model_snapshot.hpp', 'at1_model_transport.hpp'),
 }
 
 
