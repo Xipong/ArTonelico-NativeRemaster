@@ -201,7 +201,7 @@ TextureResourceManager::ImageKey TextureResourceManager::image_key(const Image &
     if (!std::holds_alternative<Image::Indexed>(image.pixels)) alpha = {};
     const auto id=std::visit([](const auto &p)->const void * { return p.get(); },image.pixels);
     return {id,image.generation,
-        unsigned(image.pixels.index())|unsigned(image.linear)<<2|unsigned(image.sampling)<<3,
+        unsigned(image.pixels.index())|(image.linear?linear_sampler_bit:0u)|unsigned(image.sampling)<<3,
         unsigned(alpha.zero)|(unsigned(alpha.unflagged)<<8)|(unsigned(alpha.flagged)<<16)};
 }
 
@@ -214,13 +214,14 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::cached_material(const Ima
 }
 
 std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &image,
-        TextureExtent size, hse_source::Opacity alpha) {
+        TextureExtent size, hse_source::Opacity alpha, const ImageKey &key) {
     const auto indexed = std::get_if<Image::Indexed>(&image.pixels);
-    const auto key=image_key(image,alpha);
     if (auto cached=cached_material(key)) return cached;
     auto replacement = std::make_shared<ImageMaterial>();
-    auto sampling=key;sampling.mode^=1u<<2; // only the nearest/linear sampler bit differs
-    if (const auto sibling=image_index_.find(sampling);sibling!=image_index_.end()) {
+    const auto peer=sampling_peer(key);
+    const auto sibling=image_index_.find(peer);
+    bool shares_resident=sibling!=image_index_.end();
+    if (shares_resident) {
         // Do not promote this unrequested binding over the admitted working
         // set. It may be the next eviction victim once its texture is shared.
         if (!replacement->reuse_texture(materials_,device_,*sibling->second->gpu,image.linear)) return {};
@@ -240,19 +241,20 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &ima
         if (!replacement->upload_reusing(materials_, device_, queue_, size.width, size.height,
                                  std::as_bytes(rgba), image.linear, encoding,max_extent_,premultiply_scratch_)) return {};
     }
-    // Charge each resident binding conservatively as before. Sharing can only
-    // reduce physical memory; it cannot enlarge the established cache budget.
+    // Sampler variants share one immutable texture. The last cached
+    // binding owns its byte charge; the binding-count cap is unchanged.
     const auto bytes = std::uint64_t(size.width)*size.height*sizeof(hse_source::Pixel);
-    while (cached_bytes_+bytes>image_budget || cache_.size()>=max_images) {
+    while (cached_bytes_+(shares_resident?0:bytes)>image_budget || cache_.size()>=max_images) {
         const auto &oldest=cache_.back();
+        if (oldest.key==peer) shares_resident=false;
+        if (!image_index_.contains(sampling_peer(oldest.key))) cached_bytes_-=oldest.bytes;
         image_index_.erase(oldest.key);
-        cached_bytes_-=oldest.bytes;
         cache_.pop_back();
     }
     cache_.push_front({key,image,replacement,bytes});
     try { image_index_.emplace(key,cache_.begin()); }
     catch (...) { cache_.pop_front(); throw; }
-    cached_bytes_+=bytes;
+    if (!shares_resident) cached_bytes_+=bytes;
     return replacement;
 }
 
@@ -261,12 +263,22 @@ bool TextureResourceManager::acquire(std::span<const Image> images, hse_source::
     if (!ready() || images.size() > max_images || output.size() < images.size()) return false;
     std::uint64_t bytes = 0;
     std::array<TextureExtent,max_images> sizes{};
+    std::array<ImageKey,max_images> keys{};
     for (std::size_t i = 0; i < images.size(); ++i) {
         const auto size = texture_extent(images[i]);
-        if (!size || size->width > max_extent_ || size->height > max_extent_ ||
-            std::uint64_t(size->width)*size->height > (image_budget-bytes)/4) return false;
-        for (std::size_t j = 0; j < i; ++j) if (images[i].ordinal == images[j].ordinal) return false;
-        bytes += 4ull*size->width*size->height;
+        if (!size || size->width > max_extent_ || size->height > max_extent_) return false;
+        keys[i]=image_key(images[i],opacity);
+        const auto peer=sampling_peer(keys[i]);
+        bool repeated=false;
+        for (std::size_t j = 0; j < i; ++j) {
+            if (images[i].ordinal == images[j].ordinal) return false;
+            repeated |= keys[j]==keys[i] || keys[j]==peer;
+        }
+        if (!repeated) {
+            const auto pixels=std::uint64_t(size->width)*size->height;
+            if (pixels>(image_budget-bytes)/4) return false;
+            bytes+=4*pixels;
+        }
         sizes[i] = *size;
     }
     std::array<std::shared_ptr<ImageMaterial>,max_images> acquired;
@@ -276,9 +288,9 @@ bool TextureResourceManager::acquire(std::span<const Image> images, hse_source::
     // The validated set fits both limits, so misses can retire inactive LRU
     // entries without displacing any of these retained materials.
     for (std::size_t i = 0; i < images.size(); ++i)
-        acquired[i] = cached_material(image_key(images[i],opacity));
+        acquired[i] = cached_material(keys[i]);
     for (std::size_t i = 0; i < images.size(); ++i) {
-        if (!acquired[i]) acquired[i] = material(images[i], sizes[i], opacity);
+        if (!acquired[i]) acquired[i] = material(images[i], sizes[i], opacity,keys[i]);
         if (!acquired[i]) return false;
     }
     std::copy_n(acquired.begin(), images.size(), output.begin());

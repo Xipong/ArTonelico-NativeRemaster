@@ -494,6 +494,40 @@ void exercise_indexed_upload(WGPUDevice device,WGPUQueue queue) {
     std::cout<<"TIM8 upload: exact previous bytes, shared sampler texels, opacity/revision identity, retained recordings and Vulkan pixels passed\n";
 }
 
+void exercise_shared_texture_budget(WGPUDevice device,WGPUQueue queue) {
+    gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
+    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    // Eight RGBA textures fill 32 MiB exactly. A second sampler does not
+    // consume another 4 MiB, but has its own binding and LRU entry.
+    const auto image=[](unsigned ordinal) {
+        auto data=std::make_shared<author::RgbaImage>();
+        data->width=data->height=1024;
+        data->pixels.resize(1024u*1024u,Pixel{0,128,255,255});
+        return author::Image{static_cast<std::uint16_t>(ordinal),author::Image::Rgba{data},1,false};
+    };
+    std::vector<author::Image> full{image(0)};
+    auto linear=full[0];linear.ordinal=1;linear.linear=true;
+    full.push_back(linear);
+    for(unsigned i=2;i<9;++i)full.push_back(image(i));
+    std::array<std::shared_ptr<gpu::ImageMaterial>,9> warm;
+    const auto before=uploads;
+    assert(resources.acquire(full,{},warm) && uploads==before+8);
+    assert(warm[0]!=warm[1] && warm[0]->group()!=warm[1]->group());
+
+    auto ninth=image(9);
+    std::array<std::shared_ptr<gpu::ImageMaterial>,1> selected;
+    // A genuinely ninth distinct texture cannot fit an admission batch.
+    auto over=full;over[1]=ninth;
+    const auto preserve=warm;
+    assert(!resources.acquire(over,{},warm) && warm==preserve && uploads==before+8);
+    // A single additional texture fits only after both older sampler bindings
+    // of the first one are evicted. Evicting just one frees no physical bytes.
+    assert(resources.acquire(std::span(&ninth,1),{},selected) && uploads==before+9);
+    assert(resources.acquire(std::span(&full[2],1),{},selected) && selected[0]==warm[2] && uploads==before+9);
+    assert(resources.acquire(std::span(&full[1],1),{},selected) && selected[0]!=warm[1] && uploads==before+10);
+    std::cout<<"shared texture budget: 8 textures with 9 bindings; last-binding eviction passed\n";
+}
+
 void exercise_sampler_images(WGPUDevice device,WGPUQueue queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device,queue);
@@ -843,6 +877,7 @@ int main() {
     exercise_internal_coverage_snapshot(device,queue);
     exercise_resident_working_set(device,queue);
     exercise_sampler_images(device,queue);
+    exercise_shared_texture_budget(device,queue);
     exercise_indexed_upload(device,queue);
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);
