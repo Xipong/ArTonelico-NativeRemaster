@@ -136,9 +136,8 @@ class RetailNativeDifferential(unittest.TestCase):
     def test_retail_split_and_exact_native_reads(self):
         archive, elf = (Path(os.environ[n]) for n in ('AT1_RPK_SOURCE', 'AT1_RPK_ELF'))
         before = {p: rpk._stamp(p.stat()) for p in (archive, elf)}
-        mirror = ROOT / 'upstream/runtime/runtime/include'
-        self.assertEqual((ROOT / 'native/at1_installed_rpk.hpp').read_bytes(),
-                         (mirror / 'at1_installed_rpk.hpp').read_bytes())
+        native = ROOT / 'native'
+        self.assertFalse((ROOT / 'upstream/runtime/runtime/include/at1_installed_rpk.hpp').exists())
         with tempfile.TemporaryDirectory(prefix='at1-rpk-retail ') as dirname:
             tmp = Path(dirname)
             dest = tmp / rpk.PHYSICAL_PATH
@@ -146,7 +145,7 @@ class RetailNativeDifferential(unittest.TestCase):
             fixture = tmp / 'rpk-check'
             subprocess.run([
                 *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2', '-Wall', '-Wextra',
-                '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I' + str(mirror),
+                '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I' + str(native),
                 ROOT / 'tests/native_installed_rpk_cpu.cpp', '-o', fixture,
             ], check=True, timeout=60)
             install = [sys.executable, '-B', ROOT / 'tools/install_rpk_assets.py',

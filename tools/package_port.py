@@ -56,10 +56,10 @@ COMPONENT_FORMAT = 'at1-native-component-data-v1'
 COMPONENT_BUILDER = 'tools/build_component_data.py'
 STREAM_TOOL = 'tools/install_stream_audio.py'
 STREAM_NATIVE = 'at1_installed_stream.hpp'
-STREAM_RUNTIME = 'runtime/include/' + STREAM_NATIVE
+STREAM_READER = 'native/' + STREAM_NATIVE
 RPK_TOOL = 'tools/install_rpk_assets.py'
 RPK_NATIVE = 'at1_installed_rpk.hpp'
-RPK_RUNTIME = 'runtime/include/' + RPK_NATIVE
+RPK_READER = 'native/' + RPK_NATIVE
 # Offline importer closure, not a list of runtime data formats.
 LEGACY_COMPONENT_TOOLS = (COMPONENT_BUILDER, 'tools/asset_filesystem.py', 'tools/at1_pak.py', 'tools/build_game_data.py')
 STREAM_COMPONENT_TOOLS = (*LEGACY_COMPONENT_TOOLS, STREAM_TOOL)
@@ -1056,8 +1056,7 @@ def loose_inventory(files):
     return LOOSE_INVENTORY
 
 
-def add_component_data(payload: Payload, provenance: dict, root: Path, project: Path, elf_sha256: str,
-                       runtime_source: Path):
+def add_component_data(payload: Payload, provenance: dict, root: Path, project: Path, elf_sha256: str):
     record = validate_component_data_dir(root, project)
     streams, rpk = installed_stream_helper(), installed_rpk_helper()
     logical = record.get('logical_bytes')
@@ -1082,22 +1081,22 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
         if stream.read(9) != b'AT1LAY01\n':
             fail('game-data layout magic mismatch')
     slices = {}
-    bound = verified_source_files(provenance['runtime_source'])
+    canonical = provenance['canonical_native_sources']
     layout_source = 'native/at1_game_data_layout.cpp'
     layout_code = contained(project, layout_source).read_bytes()
     if hashlib.sha256(layout_code).hexdigest() != provenance['canonical_native_sources'].get(layout_source):
         fail('game-data layout producer source binding drift')
     for plan_key, label, helper, bank_type, physical_path, reader, consumer in (
         ('stream_plan', 'STREAM.AFS', streams, streams.InstalledStream, streams.COMPONENT_PATH,
-         STREAM_RUNTIME, b'installed_stream::Bank<'),
-        ('rpk_plan', 'RPK.BIN', rpk, rpk.InstalledRpk, rpk.PHYSICAL_PATH, RPK_RUNTIME, b'installed_rpk::Bank<'),
+         STREAM_READER, b'installed_stream::Bank<'),
+        ('rpk_plan', 'RPK.BIN', rpk, rpk.InstalledRpk, rpk.PHYSICAL_PATH, RPK_READER, b'installed_rpk::Bank<'),
     ):
         component = helper.COMPONENT_PATH
         prefix = physical_path + '/'
         archive_binding = {'size': helper.ARCHIVE_BYTES, 'sha256': helper.ARCHIVE_SHA256}
         plan = record.get(plan_key)
         if plan is not None or any(name.startswith(prefix) for name in sources):
-            if (reader not in bound or digest(contained(runtime_source, reader)) != bound[reader]
+            if (digest(contained(project, reader)) != canonical.get(reader)
                     or consumer not in layout_code):
                 fail(f'game-data split {label} requires a bound installed runtime consumer: {reader}')
         if plan is not None:
@@ -1138,7 +1137,8 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
             fail('game-data payload changed after producer validation: ' + name)
     provenance['game_data'] = {'format': COMPONENT_FORMAT, 'logical_bytes': logical,
         'files': {'game-data/' + name: row for name, row in sources.items()},
-        'producer_sources': {name: binding(contained(project, name)) for name in COMPONENT_TOOLS}}
+        'producer_sources': {name: binding(contained(project, name))
+                             for name in (*COMPONENT_TOOLS, STREAM_READER, RPK_READER)}}
 
 
 def texture_locale_manifest(data: bytes) -> dict:
@@ -1558,7 +1558,7 @@ def prepare(args):
             if missing:
                 fail('native game-data producer/source support missing: ' + ', '.join(missing))
         if component_data:
-            add_component_data(payload, provenance, game_data, args.project, native['elf_sha256'], args.runtime_source)
+            add_component_data(payload, provenance, game_data, args.project, native['elf_sha256'])
         if loose is not None:
             if native['elf_sha256'] != RESOURCE_ELF_SHA or 'native_slices' not in provenance:
                 fail('loose resources require the retail resource hook')
@@ -1896,20 +1896,22 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
 def verify_component_game_data(archive, manifest, record, data_names, launcher):
     """Check ZIP projection without extracting or executing bundled code."""
     producers = record.get('producer_sources')
-    bound = verified_source_files(manifest['provenance']['runtime_source'])
+    canonical = manifest['provenance'].get('canonical_native_sources', {})
     if not isinstance(producers, dict) or not all(valid_positive_binding(v) for v in producers.values()):
         fail('component game-data archive producer binding mismatch')
-    tools = set(producers)
-    if (tools not in (set(LEGACY_COMPONENT_TOOLS), set(STREAM_COMPONENT_TOOLS), set(COMPONENT_TOOLS))
-            or (STREAM_RUNTIME in bound and STREAM_TOOL not in tools)
-            or (RPK_RUNTIME in bound and RPK_TOOL not in tools)):
+    readers = {STREAM_READER, RPK_READER}
+    tools = set(producers) - readers
+    if tools != set(COMPONENT_TOOLS) or not readers <= producers.keys():
         fail('component game-data archive producer binding mismatch')
+    for reader in readers:
+        if producers[reader]['sha256'] != canonical.get(reader):
+            fail('archive canonical native source binding mismatch: ' + reader)
     files = manifest['files']
     streams, rpk = installed_stream_helper(), installed_rpk_helper()
     split_formats = {
         'game-data/' + streams.COMPONENT_PATH: ('STREAM.AFS', streams, streams.InstalledStream, STREAM_TOOL,
-                                                STREAM_RUNTIME, streams.COMPONENT_PATH),
-        'game-data/' + rpk.COMPONENT_PATH: ('RPK.BIN', rpk, rpk.InstalledRpk, RPK_TOOL, RPK_RUNTIME, rpk.PHYSICAL_PATH),
+                                                STREAM_READER, streams.COMPONENT_PATH),
+        'game-data/' + rpk.COMPONENT_PATH: ('RPK.BIN', rpk, rpk.InstalledRpk, RPK_TOOL, RPK_READER, rpk.PHYSICAL_PATH),
     }
     banks = {}
     layout = 'game-data/' + COMPONENT_LAYOUT
@@ -1961,7 +1963,7 @@ def verify_component_game_data(archive, manifest, record, data_names, launcher):
             split_names = {path for path in data_names if path.startswith(prefix)}
             matches = helper.matches_component(name, int(start), size, sha)
             if split_names:
-                if tool not in tools or reader not in bound or member in data_names or not matches:
+                if tool not in tools or reader not in producers or member in data_names or not matches:
                     fail(f'component game-data archive split {label} binding mismatch')
                 compat = prefix + helper.COMPAT_FILE
                 if compat not in split_names or archive.getinfo(compat).file_size != helper.COMPAT_BYTES:

@@ -21,10 +21,8 @@ disc = importer_fixture.disc
 port = base.port
 TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py',
          'tools/at1_pak.py', 'tools/build_game_data.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
-MIRRORS = {'native/at1_game_data_layout.hpp': 'native/at1_game_data_layout.hpp',
-           'native/at1_game_data_layout.cpp': 'native/at1_game_data_layout.cpp',
-           'native/at1_installed_stream.hpp': 'runtime/include/at1_installed_stream.hpp',
-           'native/at1_installed_rpk.hpp': 'runtime/include/at1_installed_rpk.hpp'}
+READERS = ('native/at1_game_data_layout.hpp', 'native/at1_game_data_layout.cpp',
+           'native/at1_installed_stream.hpp', 'native/at1_installed_rpk.hpp')
 
 
 @pytest.fixture
@@ -59,11 +57,9 @@ def component(disc, monkeypatch):
                     source, count = re.subn(rf'^{key} = .+$', f'{key} = {value!r}', source, flags=re.M)
                     assert count == 1
             base.put(case.project, name, source)
-        for public, staged in MIRRORS.items():
+        for public in READERS:
             code = (base.PROJECT / public).read_bytes()
             base.put(case.project, public, code)
-            if public != staged:
-                base.put(case.runtime, staged, code)
             case.native_receipt.setdefault('canonical_native_sources', {})[public] = hashlib.sha256(code).hexdigest()
         launcher_name = 'native/port_launcher.cpp'
         launcher = base.put(case.project, launcher_name, 'const char* layout = "disc.at1layout";\n')
@@ -72,7 +68,7 @@ def component(disc, monkeypatch):
         for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp'):
             base.put(case.runtime, name, (base.PROJECT / 'upstream/runtime' / name).read_bytes())
         with (case.runtime / 'CMakeLists.txt').open('a') as cmake:
-            cmake.write('add_library(layout ${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp ${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.hpp)\n')
+            cmake.write('add_library(layout ' + ' '.join('${AT1_NATIVE_SOURCE_DIR}/' + Path(n).name for n in READERS) + ')\n')
         from native_package_profile_fixture import bind_invented_elf
         bind_invented_elf(case, port, elf, base.json_put)
         # All policy and hash checks stay live; only the exact retail identity
@@ -118,7 +114,7 @@ def test_player_exports_exact_component_inventory_and_native_defaults(component,
     record = result['provenance']['game_data']
     assert record['format'] == 'at1-native-component-data-v1'
     assert record['files'] == files
-    assert set(record['producer_sources']) == set(TOOLS)
+    assert set(record['producer_sources']) == {*TOOLS, 'native/at1_installed_rpk.hpp', 'native/at1_installed_stream.hpp'}
     with zipfile.ZipFile(case.destination) as archive:
         assert {n for n in archive.namelist() if n.startswith('game-data/')} == files.keys()
         cfg = configparser.ConfigParser()
@@ -188,9 +184,9 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
     assert set(result['provenance']['component_data_tools']) == set(TOOLS)
     with zipfile.ZipFile(case.destination) as archive:
         names = set(archive.namelist())
-        assert {*TOOLS, *MIRRORS, *('upstream/runtime/' + staged for public, staged in MIRRORS.items() if public != staged)} <= names
+        assert {*TOOLS, *READERS} <= names
         assert 'upstream/runtime/runtime/src/at1_game_data_layout.cpp' not in names
-        assert 'upstream/runtime/runtime/include/at1_game_data_layout.hpp' not in names
+        assert all('upstream/runtime/runtime/include/' + Path(n).name not in names for n in READERS if n.endswith('.hpp'))
         assert not any(Path(n).name.startswith('at1_game_data_pak.') for n in names)
         assert not any(n.startswith(('docs/import scratch/', 'docs/old import/', 'game-data/')) for n in names)
         extracted = case.root / 'relocated SOURCE'
