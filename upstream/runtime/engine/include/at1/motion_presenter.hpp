@@ -92,8 +92,9 @@ struct MotionSlot {
     MotionFence completed;
     std::uint64_t shown_token{};
     std::int64_t shown_ns{}, now_ns{}, deadline_ns{}, expires_ns{};
-    // Positive authority from the render owner. False for any source work or
-    // attempt due, capture, menu, transition, or absence of a spare GPU/surface slot.
+    // Positive authority from the render owner. False for source work due,
+    // capture, menu or transition. CPU preparation needs no queue credit;
+    // submission/presentation still require a spare GPU/surface slot.
     bool spare{};
     unsigned ordinal{1}; // owner-assigned interior slot, 1..3 within a source pair
     // Optional recording lead only. It never advances the presentation window.
@@ -126,8 +127,11 @@ public:
 
 
     // Caller owns a disjoint optional encoder and an exclusive, preallocated
-    // output bank. Keep that bank exclusive through the optional submission
-    // and any downstream consumer, even if the qualification is retired.
+    // output bank. Immutable sources must be submitted in the same queue
+    // epoch, but CPU recording may overlap their execution. Readiness still
+    // requires the exact source and output completions. Keep the bank exclusive
+    // through the optional submission and any downstream consumer, even if
+    // the qualification is retired.
     [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &, WGPUCommandEncoder,
                                              HeldSceneTarget::Lease output);
     [[nodiscard]] MotionRecording try_record(const MotionSlot &, WGPUCommandEncoder,

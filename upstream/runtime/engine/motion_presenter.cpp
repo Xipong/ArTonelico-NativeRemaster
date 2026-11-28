@@ -159,7 +159,8 @@ bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int6
 bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const noexcept {
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.spare ||
         !paired() || !slot.held || *slot.held!=right_ ||
-        !left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed) ||
+        slot.completed.epoch!=right_.sealed.epoch ||
+        (!prepare && (!left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed))) ||
         slot.shown_token!=left_.token || slot.shown_ns<(midpoint_due_ ? left_.produced_ns : left_.deadline_ns) ||
         slot.shown_ns>=slot.deadline_ns || slot.now_ns<slot.shown_ns ||
         slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns) return false;

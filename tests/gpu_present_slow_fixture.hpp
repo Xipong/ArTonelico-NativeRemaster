@@ -340,7 +340,9 @@ void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
     const auto ack=[&](unsigned count) { fake::expect_ack(count,ps2::native_pointer_source(7,token),true); };
     const auto wait_count=[&](const unsigned &count,unsigned want,const char *why) {
         std::unique_lock lock(gate.mutex);
-        check(gate.cv.wait_for(lock,seconds(2),[&] { return count>=want; }),why);
+        // Presentation uses a frozen steady clock. The failure watchdog must
+        // use the real wall clock or a missing worker can wait forever.
+        check(gate.cv.wait_until(lock,system_clock::now()+seconds(2),[&] { return count>=want; }),why);
     };
     const auto permit_finish=[&] {
         std::lock_guard lock(gate.mutex);
@@ -396,14 +398,56 @@ void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
     check(scheduled_source_deadline()==origin+140ms,"ready finish extended the canonical deadline");
     pump(origin+140ms);ack(4);
 
+    // The GPU may still be executing B when the CPU could already prepare
+    // its optional pose. Keep the exact source fence pending while Finish
+    // completes, then admit only after the mandatory queue credit is free.
+    fake::queue_empty=false;
     submit(origin+160ms,50,20ms);
+    const auto overlap=scheduled_motion_pair();
+    const auto source_fence=g_live_submissions.seal_index;
+    const auto source_submissions=fake::submissions;
+    const auto source_acquisitions=fake::acquisitions;
+    check(overlap.midpoint!=TestClock::time_point{},"pending source did not retain its exact motion pair");
     service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,3,"reset control did not reach the controlled API");
-    set_scheduled_presentation(false);
-    fake::expect_ack(5,ps2::native_pointer_source(7,token),false);
+    wait_count(gate.entered,3,"pending GPU source blocked optional CPU preparation");
+    check(fake::submissions==source_submissions && fake::acquisitions==source_acquisitions &&
+          fake::events().size()==4 && g_live_submissions.completed<source_fence,
+          "CPU preparation spent GPU credit, acquired a drawable or completed the source");
     permit_finish();
-    wait_count(gate.released,3,"a reset left optional work unretired");
-    check(gate.queued==1,"a canceled renderer generation submitted optional work");
+    wait_count(gate.finished,3,"overlapped optional finish did not complete");
+    const ScheduledMotionSlot overlap_slot{overlap.before,overlap.after,overlap.midpoint,overlap.midpoint_expires,240,1};
+    check(present_scheduled_picture(false,false,&overlap_slot)==PictureAdmission::deferred &&
+          fake::submissions==source_submissions && gate.queued==1,
+          "ready CPU commands bypassed the pending source fence");
+    fake::poll_completed_index=source_fence;
+    const auto overlap_bound=real_now()+seconds(2);
+    do {
+        present_scheduled_picture(false,false,&overlap_slot);
+        std::this_thread::yield();
+    } while (fake::submissions==source_submissions && real_now()<overlap_bound);
+    check(fake::submissions==source_submissions+1 && gate.queued==2,
+          "completed source did not admit its already prepared optional command");
+    const auto drawing=g_live_submissions.last;
+    pump(overlap.midpoint);
+    check(fake::acquisitions==source_acquisitions && fake::events().size()==4,
+          "unfinished optional draw became a present or source ACK");
+    fake::complete_work(drawing);
+    pump(overlap.midpoint+250us);
+    check(fake::acquisitions==source_acquisitions+1 && fake::events().size()==4,
+          "completed overlapped pose was not shown exactly once without source ACK");
+    check(scheduled_source_deadline()==origin+180ms,"overlapped preparation moved the source deadline");
+    fake::queue_empty=true;
+    pump(origin+180ms);ack(5);
+
+    submit(origin+200ms,60,20ms);
+    service_midpoint_before_native(nullptr);
+    wait_count(gate.entered,4,"reset control did not reach the controlled API");
+    set_scheduled_presentation(false);
+    fake::expect_ack(6,ps2::native_pointer_source(7,token),false);
+    permit_finish();
+    wait_count(gate.released,4,"a reset left optional work unretired");
+    check(gate.queued==2,"a canceled renderer generation submitted optional work");
+    std::puts("DX12 optional finish: CPU preparation overlaps a pending source; submit and present retain exact fences PASS");
     std::puts("DX12 optional finish: late disposal, canonical progress, exact in-window queue and ACK PASS");
 }
 

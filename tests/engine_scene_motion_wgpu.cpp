@@ -654,7 +654,9 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
         gpu::MotionSlot slot{&b,done,1,t0,deadline-1,deadline,expires,true,ordinal,1};
         const auto enc=encoder();
         const auto &output=i ? spare : out;
-        auto invalid=slot; invalid.completed=a.sealed;
+        auto pending=slot; pending.completed=a.sealed;
+        assert(motion.can_prepare(pending) && !motion.ready(pending));
+        auto invalid=pending; ++invalid.completed.epoch;
         assert(!motion.try_record(invalid,enc,output));
         invalid=slot; invalid.shown_token=0;
         assert(!motion.try_record(invalid,enc,output));
@@ -905,7 +907,9 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         const auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc);
         auto bad=slot; bad.spare=false;
         assert(!motion.try_record(bad,renderer,enc,banks[i]));
-        bad=slot; bad.completed=a.sealed;
+        auto pending=slot; pending.completed=a.sealed;
+        assert(motion.can_prepare(pending) && !motion.ready(pending));
+        bad=pending; ++bad.completed.epoch;
         assert(!motion.try_record(bad,renderer,enc,banks[i]));
         bad=slot; bad.ordinal=4;
         assert(!motion.try_record(bad,renderer,enc,banks[i]));

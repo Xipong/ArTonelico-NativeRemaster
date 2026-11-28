@@ -9096,17 +9096,14 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         count(motion::ReceiptTotals::cap_blocked);
         return PictureAdmission::no_work;
     }
-    if (!g_live_submissions.try_spare(/*refresh_completion=*/true)) {
-        count(motion::ReceiptTotals::queue_blocked);
-        return PictureAdmission::deferred;
-    }
+    const bool spare=g_live_submissions.try_spare(/*refresh_completion=*/true);
     ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
         motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,
         std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count()};
-    if (!motion::output->left().sealed.reached_by(slot.completed) || !motion::output->right().sealed.reached_by(slot.completed)) {
-        count(motion::ReceiptTotals::source_fence);
-        return PictureAdmission::deferred;
-    }
+    const bool sources_ready=motion::output->left().sealed.reached_by(slot.completed) &&
+        motion::output->right().sealed.reached_by(slot.completed);
+    if (!spare) count(motion::ReceiptTotals::queue_blocked);
+    if (!sources_ready) count(motion::ReceiptTotals::source_fence);
     now=PresentationClock::now();
     slot.now_ns=motion::ns(now);
     if (now>=requested.expires) return PictureAdmission::no_work;
@@ -9123,11 +9120,18 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         auto &finish=motion::optional_finish;
         const motion::FinishKey key{g_live_submissions.epoch,pair.before,pair.after,requested.deadline,
                                     requested.expires,requested.ordinal};
-        if (auto result=finish.take(key); result.commands) {
-            if (motion::output->submitted(requested.ordinal,result.receipt,queue_draw(result.commands.get())))
-                finish.submitted();
-            return PictureAdmission::deferred; // never wait on the optional draw
+        if (spare && sources_ready) {
+            if (auto result=finish.take(key); result.commands) {
+                if (motion::output->submitted(requested.ordinal,result.receipt,queue_draw(result.commands.get())))
+                    finish.submitted();
+                return PictureAdmission::deferred; // never wait on the optional draw
+            }
         }
+        // The exact source seals are already submitted and immutable. Record
+        // and Finish on the CPU while that GPU work is running; waiting for
+        // its fence here serialized both costs inside the short optional slot.
+        // Bank reuse still checks its last reader. Only the guarded take above
+        // may submit, retaining the mandatory source's queue credit.
         if (early && finish.can_prepare(key.epoch,motion::record_cost,now) && motion::output->can_record(slot) && finish.start()) {
             ++motion::totals.record_attempted;
             auto recording=motion::output->prepare(slot,hw::scene_motion_renderer());
@@ -9137,6 +9141,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         }
         return PictureAdmission::deferred;
     }
+    if (!spare || !sources_ready) return PictureAdmission::deferred;
     if (early && motion::output->can_record(slot)) {
         ++motion::totals.record_attempted;
         if (motion::output->record(slot,hw::scene_motion_renderer(),queue_draw))
