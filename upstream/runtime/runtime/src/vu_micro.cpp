@@ -897,12 +897,66 @@ Candidate make_candidate(const std::vector<std::uint32_t> &pcs, const std::uint8
     return c;
 }
 
+// Only the selected candidate is known to have matched at the entry's
+// previous generation. A reset or explicit registration/blacklist invalidation
+// discards that proof and goes through ordinary full witness matching.
+bool candidate_matches_dirty(const Candidate &c, const std::uint8_t *unit_code,
+                             int unit, std::uint64_t previous) {
+    constexpr std::uint32_t page_bytes = 512;
+    std::uint32_t dirty = 0;
+    for (auto pages = c.pages; pages; pages &= pages - 1) {
+        const unsigned page = std::countr_zero(pages);
+        if (g_code_pages[unit][page] > previous) dirty |= 1u << page;
+    }
+    const auto *saved = c.code.get();
+    for (std::size_t i = 0; i < c.runs.size(); i += 2) {
+        const auto pc = c.runs[i], bytes = c.runs[i + 1];
+        for (auto pages = dirty & code_page_mask(pc, bytes); pages; pages &= pages - 1) {
+            const auto page = std::countr_zero(pages) * page_bytes;
+            const auto start = std::max(pc, page);
+            const auto end = std::min(pc + bytes, page + page_bytes);
+            if (std::memcmp(unit_code + start, saved + (start - pc), end - start) != 0)
+                return false;
+        }
+        saved += bytes;
+    }
+    return true;
+}
+
+template<class Entry>
+const Candidate *find_candidate(Entry &e, const std::uint8_t *unit_code,
+                                int unit, std::uint64_t previous) {
+    auto skip = e.candidates.size();
+    if (previous && g_full_code_change[unit] <= previous && e.selected < skip) {
+        skip = e.selected;
+        const auto &c = e.candidates[skip];
+        if (candidate_matches_dirty(c, unit_code, unit, previous)) return &c;
+    }
+    for (std::size_t i = 0; i < e.candidates.size(); ++i) {
+        if (i == skip || !candidate_matches(e.candidates[i], unit_code)) continue;
+        e.selected = static_cast<std::uint32_t>(i);
+        return &e.candidates[i];
+    }
+    return nullptr;
+}
+
+template<std::uint32_t Limit, class Entry>
+void remember_candidate(Entry &e, Candidate c) {
+    if (e.candidates.size() < Limit) {
+        e.selected = static_cast<std::uint32_t>(e.candidates.size());
+        e.candidates.push_back(std::move(c));
+    } else {
+        e.selected = e.next++ % Limit;
+        e.candidates[e.selected] = std::move(c);
+    }
+}
+
 struct Vu0Entry {
     std::uint64_t generation = 0, key = 0;
     std::uint32_t pages = 0;
     ProgramFn function = nullptr;
     std::vector<Candidate> candidates;  // the programs seen at this entry (only their keys are used: the function is looked up again)
-    std::uint32_t next = 0;
+    std::uint32_t next = 0, selected = UINT32_MAX;
 };
 Vu0Entry g_vu0_entries[512];
 std::unordered_set<std::uint64_t> g_vu0_rejected;
@@ -917,12 +971,7 @@ ProgramFn lookup_vu0(std::uint32_t address) {
     if (unchanged_code(0, previous, e.pages)) return e.function;
     // A game that uploads its VU0 code again and again (Silent Hill 2, several times a frame) finds the key of a program it ran before
     // by comparing the code of that program's pairs instead of walking the code and hashing it again (with two allocations).
-    const Candidate *known = nullptr;
-    for (const Candidate &c : e.candidates)
-        if (candidate_matches(c, g_vu0_code)) {
-            known = &c;
-            break;
-        }
+    const Candidate *known = find_candidate(e, g_vu0_code, 0, previous);
     if (known) {
         e.key = known->key;
         e.pages = known->pages;
@@ -932,8 +981,7 @@ ProgramFn lookup_vu0(std::uint32_t address) {
         Candidate c = make_candidate(pcs, g_vu0_code);
         c.key = e.key;
         e.pages = c.pages;
-        if (e.candidates.size() < 4) e.candidates.push_back(std::move(c));
-        else e.candidates[e.next++ % 4] = std::move(c);
+        remember_candidate<4>(e, std::move(c));
     }
     const auto it = g_vu0_programs.find(e.key);
     e.function = it == g_vu0_programs.end() || g_vu0_rejected.count(e.key) ? nullptr : it->second;
@@ -1028,7 +1076,7 @@ struct EntryCache {
     std::uint32_t pages = 0;
     ProgramFn function = nullptr;
     std::vector<Candidate> candidates;
-    std::uint32_t next = 0;
+    std::uint32_t next = 0, selected = UINT32_MAX;
 };
 
 std::int64_t *g_capture = nullptr;
@@ -1332,14 +1380,13 @@ ProgramFn lookup(std::uint32_t address) {
     const auto previous = e.generation;
     e.generation = g_generation[1];
     if (unchanged_code(1, previous, e.pages)) return e.function;
-    for (const Candidate &c : e.candidates)
-        if (candidate_matches(c, g_vu1_code)) {
-            e.key = c.key;
-            e.pages = c.pages;
-            const auto it = g_programs.find(e.key);
-            e.function = it == g_programs.end() ? nullptr : it->second;
-            return e.function;
-        }
+    if (const auto *known = find_candidate(e, g_vu1_code, 1, previous)) {
+        e.key = known->key;
+        e.pages = known->pages;
+        const auto it = g_programs.find(e.key);
+        e.function = it == g_programs.end() ? nullptr : it->second;
+        return e.function;
+    }
     std::vector<std::uint32_t> pcs = reachable(g_vu1_code, 16383u, address);
     const std::uint64_t key = program_key(g_vu1_code, pcs, address & 16383u);
     g_last_key = key;
@@ -1349,8 +1396,7 @@ ProgramFn lookup(std::uint32_t address) {
     Candidate c = make_candidate(pcs, g_vu1_code);
     c.key = key;
     e.pages = c.pages;
-    if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
-    else e.candidates[e.next++ % 8] = std::move(c);
+    remember_candidate<8>(e, std::move(c));
     static const std::string record = ps2::os::env("PS2_VU_RECORD");
     if (!e.function && (!record.empty() || g_options.on_vu_program)) {
         char name[64];
