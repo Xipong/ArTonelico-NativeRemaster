@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include "ps2/scratch_revision.hpp"
+#include "at1_scene_source.hpp"
 
 namespace ps2::gs { struct State; struct Vertex; }
 
@@ -33,6 +34,7 @@ struct Proof {
     Cell cell{};
     std::uint32_t apron{};
     Motion motion{};
+    scene_source::Qmap source{};
 };
 struct Claim { std::uint32_t offset; Proof proof; };
 // Claims describe actual emitted GIF quads. The source bytes are borrowed
@@ -209,6 +211,7 @@ inline bool quad(std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noex
 inline bool valid_proof(std::span<const std::uint8_t,quad_bytes> packet,const Proof &p) noexcept {
     const auto id=p.motion.lifetime;
     const auto part=p.motion.part;
+    if(!scene_source::valid(p.source) || (p.source.version && !part))return false;
     if(p.apron>1 || (!p.apron && !part) || (p.apron && !quad(packet,p.cell)))return false;
     if(!part)return !id;
     return (part&0xffc0000000000000ull)==(quad_namespace|quad_bit) &&
@@ -468,6 +471,7 @@ namespace quad_kick {
 struct Endpoint {
     std::uint32_t ordinal;
     std::uint64_t part, lifetime;
+    scene_source::Qmap source{};
 };
 struct Kick {
     Endpoint endpoint;
@@ -481,6 +485,11 @@ class Scope {
 public:
     Scope(Motion m,const std::uint8_t *payload,unsigned ordinal) noexcept
         :claim_{{ordinal,m.part,m.lifetime},payload},prior_(active) {active=prior_||!m.part||ordinal>1?nullptr:&claim_;}
+    Scope(const Proof &p,const std::uint8_t *payload,unsigned ordinal) noexcept
+        :Scope(p.motion,payload,ordinal) {
+        claim_.endpoint.source=p.source;
+        if(!scene_source::valid(p.source))active=nullptr;
+    }
     ~Scope(){active=prior_;}
     Scope(const Scope &)=delete;
     Scope &operator=(const Scope &)=delete;

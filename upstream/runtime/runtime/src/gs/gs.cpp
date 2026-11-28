@@ -2277,7 +2277,7 @@ void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::P
         put.template operator()<0x3>(i);
         if (corner<2) put.template operator()<0x4>(i+1);
         else {
-            const atlas_dma::quad_kick::Scope tracked(proof.motion,data,corner-2);
+            const atlas_dma::quad_kick::Scope tracked(proof,data,corner-2);
             if (proof.apron) {
                 const atlas_dma::Scope apron(cell);
                 put.template operator()<0x4>(i+1);
