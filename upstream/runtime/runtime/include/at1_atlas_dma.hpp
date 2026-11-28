@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -89,6 +90,58 @@ inline bool binding_written(Owner o,std::uint32_t begin,std::uint64_t end) noexc
            overlaps(o.descriptor,16) || overlaps(o.row,20) || overlaps(o.chart,4);
 }
 
+// Most stores inside the union envelopes update pose/anchor bytes, not a
+// binding. Index the existing lease slots by small memory chunks so those
+// stores do not walk the whole roster. Hash collisions only add candidates;
+// binding_written remains the exact byte-range test. One bit belongs to one
+// lease slot, so replacing it removes all of that slot's old addresses.
+template<std::size_t Capacity>
+struct BindingWrites {
+    static_assert(Capacity%64==0);
+    static constexpr unsigned chunk_shift=9,bucket_count=256;
+    using Mask=std::array<std::uint64_t,Capacity/64>;
+    std::array<Mask,bucket_count> buckets{};
+    template<class Visit>
+    static void addresses(Owner o,Visit visit) noexcept {
+        const auto span=[&](unsigned at,unsigned bytes) {
+            const auto end=at+bytes;
+            if(end<=at)return;
+            for(auto chunk=at>>chunk_shift;chunk<=((end-1)>>chunk_shift);++chunk)
+                visit(chunk&(bucket_count-1));
+        };
+        span(o.slot,4);span(o.slot+32,1);span(o.slot+36,4);
+        span(o.descriptor,16);span(o.row,20);span(o.chart,4);
+    }
+    void replace(unsigned index,Owner before,Owner after) noexcept {
+        // Invalidation retires birth, not the indexed addresses. Rebinding
+        // that same nonempty slot needs no bucket writes.
+        if(before.slot && before==after)return;
+        const auto word=index/64;
+        const auto bit=std::uint64_t(1)<<(index%64);
+        addresses(before,[&](unsigned bucket){buckets[bucket][word]&=~bit;});
+        addresses(after,[&](unsigned bucket){buckets[bucket][word]|=bit;});
+    }
+    void written(std::array<Lease,Capacity> &leases,std::uint32_t begin,std::uint64_t end) const noexcept {
+        if(begin>=end)return;
+        const auto first=std::uint64_t(begin)>>chunk_shift,last=(end-1)>>chunk_shift;
+        if(last-first>=bucket_count-1) {
+            for(auto &lease:leases)
+                if(lease.birth && binding_written(lease.owner,begin,end))lease.birth=0;
+            return;
+        }
+        auto candidates=buckets[first&(bucket_count-1)];
+        for(auto chunk=first+1;chunk<=last;++chunk) {
+            const auto &more=buckets[chunk&(bucket_count-1)];
+            for(unsigned i=0;i<candidates.size();++i)candidates[i]|=more[i];
+        }
+        for(unsigned word=0;word<candidates.size();++word)
+            for(auto bits=candidates[word];bits;bits&=bits-1) {
+                auto &lease=leases[64*word+std::countr_zero(bits)];
+                if(lease.birth && binding_written(lease.owner,begin,end))lease.birth=0;
+            }
+    }
+};
+
 // An index is only a hint. Never skip the real owner's birth/identity
 // check, and keep its original eviction and first-free order on misses.
 template<std::size_t Capacity>
@@ -111,6 +164,7 @@ struct SlotHint {
 };
 inline std::array<Lease,128> leases{};
 inline SlotHint<leases.size()> hint{};
+inline BindingWrites<leases.size()> writes{};
 inline unsigned next{};
 inline std::uint32_t serial{};
 inline Range slots, descriptors, rows, charts;
@@ -118,13 +172,13 @@ inline std::uint64_t producer_epoch{};
 inline void written(std::uint32_t begin,std::uint64_t end) noexcept {
     if(!producer_epoch || (!slots.intersects(begin,end) && !descriptors.intersects(begin,end) &&
        !rows.intersects(begin,end) && !charts.intersects(begin,end)))return;
-    for(auto &lease:leases) if(lease.birth && binding_written(lease.owner,begin,end)) lease.birth=0;
+    writes.written(leases,begin,end);
 }
 inline std::uint64_t bind(Owner owner) noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
     if (!id || id>UINT32_MAX) return 0;
     if (producer_epoch!=id) {
-        producer_epoch=id; leases={}; next=serial=0; slots=descriptors=rows=charts={};
+        producer_epoch=id; leases={}; writes={}; next=serial=0; slots=descriptors=rows=charts={};
     }
     if (const auto *lease=hint.find(leases,owner)) return (id<<32)|lease->birth;
     Lease *free=nullptr;
@@ -135,6 +189,7 @@ inline std::uint64_t bind(Owner owner) noexcept {
     }
     if(serial==UINT32_MAX)return 0;
     auto &lease=free ? *free : leases[next++%leases.size()];
+    writes.replace(unsigned(&lease-leases.data()),lease.owner,owner);
     lease={owner,++serial};
     slots.add(owner.slot,40);descriptors.add(owner.descriptor,16);
     rows.add(owner.row,20);charts.add(owner.chart,4);
@@ -148,11 +203,13 @@ namespace quad_lifetimes {
 using Owner=sprite_lifetimes::Owner;
 using Lease=sprite_lifetimes::Lease;
 using sprite_lifetimes::SlotHint;
+using sprite_lifetimes::BindingWrites;
 using sprite_lifetimes::Range;
 using sprite_lifetimes::binding_written;
 inline std::atomic<bool> enabled{false};
 inline std::array<Lease,512> leases{};
 inline SlotHint<leases.size()> hint{};
+inline BindingWrites<leases.size()> writes{};
 inline unsigned next{};
 inline std::uint32_t serial{};
 inline std::uint64_t producer_epoch{};
@@ -160,13 +217,13 @@ inline Range slots, descriptors, rows, charts;
 inline void written(std::uint32_t begin,std::uint64_t end) noexcept {
     if(!producer_epoch || (!slots.intersects(begin,end) && !descriptors.intersects(begin,end) &&
        !rows.intersects(begin,end) && !charts.intersects(begin,end)))return;
-    for(auto &lease:leases) if(lease.birth && binding_written(lease.owner,begin,end)) lease.birth=0;
+    writes.written(leases,begin,end);
 }
 inline std::uint64_t bind(Owner owner) noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
     if(!id || id>UINT32_MAX)return 0;
     if(producer_epoch!=id) {
-        producer_epoch=id;leases={};next=serial=0;slots=descriptors=rows=charts={};
+        producer_epoch=id;leases={};writes={};next=serial=0;slots=descriptors=rows=charts={};
     }
     if (const auto *lease=hint.find(leases,owner)) return (id<<32)|lease->birth;
     Lease *free=nullptr;
@@ -180,6 +237,7 @@ inline std::uint64_t bind(Owner owner) noexcept {
     }
     if(serial==UINT32_MAX)return 0;
     auto &lease=free ? *free : leases[next++%leases.size()];
+    writes.replace(unsigned(&lease-leases.data()),lease.owner,owner);
     lease={owner,++serial};
     slots.add(owner.slot,40);descriptors.add(owner.descriptor,16);
     rows.add(owner.row,20);charts.add(owner.chart,4);

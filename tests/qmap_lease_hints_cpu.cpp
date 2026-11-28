@@ -30,7 +30,7 @@ struct Linear {
         lease={o,++serial};
         return (id<<32)|lease.birth;
     }
-    void written(unsigned start,unsigned end) {
+    void written(unsigned start,std::uint64_t end) {
         if (start>=end) return;
         const auto overlaps=[&](unsigned at,unsigned n) { return start<at+n && end>at; };
         for (auto &lease : leases) {
@@ -41,8 +41,7 @@ struct Linear {
     }
 };
 
-template<bool Quad> static void source_binding_boundaries() {
-    const Owner owner{0x120000,0x130000,0x140000,0x150000,0x160000};
+template<bool Quad> static void source_binding_boundaries(Owner owner) {
     const auto bind=[&] {
         if constexpr (Quad) return atlas::quad_lifetimes::bind(owner);
         else return atlas::sprite_lifetimes::bind(owner);
@@ -73,6 +72,66 @@ template<bool Quad> static void source_binding_boundaries() {
     assert(bind()!=birth);
 }
 
+template<bool Quad> static void indexed_write_candidates() {
+    namespace sprites=atlas::sprite_lifetimes;
+    namespace quads=atlas::quad_lifetimes;
+    constexpr unsigned capacity=Quad ? 512 : 128;
+    Linear<Quad> original;
+    atlas::reset_epoch();
+    const auto epoch=atlas::epoch.load(std::memory_order_relaxed);
+    const auto &actual=[]() -> const std::array<Lease,capacity> & {
+        if constexpr(Quad)return quads::leases;
+        else return sprites::leases;
+    }();
+    const auto compare=[&] {
+        for(unsigned i=0;i<capacity;++i) {
+            assert(actual[i].birth==original.leases[i].birth);
+            assert(actual[i].owner==original.leases[i].owner);
+        }
+    };
+    const auto bind=[&](Owner owner) {
+        const auto life=[&] {
+            if constexpr(Quad)return quads::bind(owner);
+            else return sprites::bind(owner);
+        }();
+        assert(life==original.bind(owner,epoch));
+        compare();
+    };
+    const auto written=[&](unsigned begin,std::uint64_t end) {
+        if constexpr(Quad)quads::written(begin,end);
+        else sprites::written(begin,end);
+        original.written(begin,end);
+        compare();
+    };
+    const auto owner=[](unsigned i) {
+        // Distinct chunks collide every 256 slots. Several fields straddle
+        // a chunk boundary; some buckets wrap from the last to the first.
+        return Owner{0x21fff0u+512*i,0x81ffffu+17*i,0x101ffffu+21*i,
+                     0x1410000u+32*i,0x181ffffu+4*i};
+    };
+    for(unsigned i=0;i<capacity;++i)bind(owner(i));
+    for(unsigned i=0;i<capacity+64;++i) {
+        const auto o=owner(i);
+        written(o.slot+16,o.slot+32); // ordinary anchor store
+        bind(o);
+        written(o.descriptor+15,o.descriptor+16);bind(o);
+        written(o.row+19,o.row+20);bind(o);
+        written(o.chart+3,o.chart+4);bind(o);
+    }
+    // Recycled lease slots must lose their old bucket membership without
+    // removing another live lease's bit in that same bucket.
+    for(unsigned i=capacity+64;i<3*capacity+64;++i)bind(owner(i));
+    for(unsigned i=0;i<capacity;++i)written(owner(i).slot,owner(i).slot+40);
+    for(unsigned i=2*capacity+64;i<3*capacity+64;++i)bind(owner(i));
+    written(0x210000,0x250000); // several complete bucket cycles
+    written(0,UINT64_C(0x100000080)); // wide end must not wrap to 32 bits
+    for(unsigned i=0;i<capacity;++i)bind(owner(i));
+    const auto aliased=owner(capacity/2);
+    atlas::written(aliased.slot|0xa0000000u,4); // real AOT physical alias owner
+    original.written(aliased.slot,aliased.slot+4);
+    compare();bind(aliased);
+}
+
 int main() {
     namespace sprites=atlas::sprite_lifetimes;
     namespace quads=atlas::quad_lifetimes;
@@ -84,8 +143,17 @@ int main() {
         return Owner{0x220000u+0x30u*i,0x340000u+0x10u*(i%7),
                      0x440000u+0x14u*(i%33),0x540000u+0x10u*i,0x610000u+4u*(i%9)};
     };
-    source_binding_boundaries<false>();
-    source_binding_boundaries<true>();
+    for(const Owner o:std::array{
+            Owner{0x120000,0x130000,0x140000,0x150000,0x160000},
+            Owner{0x1201ff,0x1301ff,0x1401ff,0x150000,0x1601ff},
+            Owner{0x11fff0,0x13ffff,0x15ffff,0x170000,0x19ffff},
+            Owner{atlas::ram_bytes-48,atlas::ram_bytes-512,atlas::ram_bytes-256,
+                  0x170000,atlas::ram_bytes-128}}) {
+        source_binding_boundaries<false>(o);
+        source_binding_boundaries<true>(o);
+    }
+    indexed_write_candidates<false>();
+    indexed_write_candidates<true>();
     atlas::reset_epoch();
     std::uint64_t epoch=atlas::epoch.load(std::memory_order_relaxed);
     const auto bind=[&](Owner o) {
