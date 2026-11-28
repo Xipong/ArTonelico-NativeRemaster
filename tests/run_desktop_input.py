@@ -57,8 +57,7 @@ def main() -> int:
                     Path(__file__).resolve().parents[1] / 'native/at1_input_events.hpp']
     if '#include "at1_window_ui.hpp"' in (runtime / 'host/desktop_input.hpp').read_text():
         for header in ('at1_window_ui.hpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp'):
-            sources += [runtime / 'runtime/include' / header,
-                        Path(__file__).resolve().parents[1] / 'native' / header]
+            sources.append(Path(__file__).resolve().parents[1] / 'native' / header)
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     flags = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-DSDL_MAIN_HANDLED', '-Wall', '-Wextra', '-Werror',
              '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'), '-I' + winpath(sdl / 'include/SDL2')]

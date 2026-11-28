@@ -162,7 +162,7 @@ def install(test, port, project, put, json_put):
             hooks['binding'] = {'path': authored_binding, **port.binding(json_put(test.root, authored_binding, record))}
         elif mode == 'texture_label':
             modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
-                       'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+                       'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
             record.update(format='at1-texture-label-unit-output-v2',
                           profile_sha256=label_sources[build.TEXTURE_LABEL_PROFILE]['sha256'],
                           module_sources={n: canonical[n] for n in modules},

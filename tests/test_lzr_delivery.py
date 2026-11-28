@@ -62,7 +62,7 @@ class DeliveryTests(unittest.TestCase):
                 payloads={n:b'invented source' for n in (b.texture_label_tools() if current else b.TEXTURE_LABEL_TOOLS)}
                 sources={n:binding(v) for n,v in payloads.items()}
                 manifest={'kind':kind,'files':copy.deepcopy(sources),'provenance':{'texture_label_source_files':sources,
-                    'canonical_native_sources':{'native/at1_native_ui.hpp':sha},'runtime_source':{'runtime/include/at1_native_ui.hpp':sha}}}
+                    'canonical_native_sources':{'native/at1_native_ui.hpp':sha},'runtime_source':{}}}
                 buf=io.BytesIO()
                 with zipfile.ZipFile(buf,'w') as z:
                     for n,v in payloads.items():z.writestr(n,v)

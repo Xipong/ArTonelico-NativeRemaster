@@ -27,10 +27,11 @@ def test_ui_coordinates_delivery():
     import instrument_widescreen_units as wide
     import input_source_profiles as profiles
     name = 'native/at1_ui_coordinates.hpp'
-    assert (ROOT/name).read_bytes() == (ROOT/'upstream/runtime/runtime/include/at1_ui_coordinates.hpp').read_bytes()
+    assert (ROOT/name).is_file()
+    assert not (ROOT/'upstream/runtime/runtime/include/at1_ui_coordinates.hpp').exists()
     assert name in profiles.EVD_SOURCES and name in wide.ADAPTER_SOURCES
-    assert build.SYSTEM_NATIVE_SOURCES[name] == 'runtime/include/at1_ui_coordinates.hpp'
-    assert build.TEXTURE_LABEL_NATIVE_SOURCES[name] == 'runtime/include/at1_ui_coordinates.hpp'
+    assert build.SYSTEM_NATIVE_SOURCES[name] == name
+    assert build.TEXTURE_LABEL_NATIVE_SOURCES[name] == name
     assert 'at1_ui_coordinates.hpp' in package.SYSTEM_UI_FILES
 
 

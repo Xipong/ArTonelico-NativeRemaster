@@ -20,7 +20,6 @@ def test_native_ui_owners(tmp_path):
 
 
 def test_source_ownership():
-    assert (ROOT / "native/at1_text_renderer.hpp").read_bytes() == (
-        ROOT / "upstream/runtime/runtime/include/at1_text_renderer.hpp").read_bytes()
-    assert (ROOT / "native/at1_ui_canvas.hpp").is_file()
-    assert not (ROOT / "upstream/runtime/runtime/include/at1_ui_canvas.hpp").exists()
+    for name in ("at1_text_renderer.hpp", "at1_ui_canvas.hpp"):
+        assert (ROOT / "native" / name).is_file()
+        assert not (ROOT / "upstream/runtime/runtime/include" / name).exists()

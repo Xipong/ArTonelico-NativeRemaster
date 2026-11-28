@@ -58,7 +58,7 @@ def native_record(stages, labels=False, runtime=R):
         native['canonical_native_sources'].update({n: build.digest(ROOT/n) for n in
             (*build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')})
         native.update({key+'_hooks': {} for key in ('text', 'ui_text', 'name_text')})
-        mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+        mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
         native['texture_label_hooks'] = {
             'script': build.file_binding(ROOT/'tools/instrument_texture_label_units.py'),
             'receipt': build.file_binding(stages['texture_label']/build.TEXTURE_LABEL_RECEIPT),

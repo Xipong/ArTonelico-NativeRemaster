@@ -86,7 +86,6 @@ def test_edited_artwork_and_caption_render_consumers(tmp_path):
 
 
 def test_hud_layout_source_ownership():
-    for name in ('at1_hud_layout.hpp','at1_hud_canvas.hpp','at1_ui_canvas.hpp'):
+    for name in ('at1_hud_layout.hpp','at1_hud_canvas.hpp','at1_ui_canvas.hpp','at1_window_ui.hpp'):
         assert (ROOT/'native'/name).is_file()
         assert not (ROOT/'upstream/runtime/runtime/include'/name).exists()
-    assert (ROOT/'native/at1_window_ui.hpp').read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_window_ui.hpp').read_bytes()

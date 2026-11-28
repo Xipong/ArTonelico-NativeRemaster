@@ -240,17 +240,15 @@ def host_support_sources(runtime: Path, bound: dict | None = None, canonical: di
             return project / consumer
         return runtime / consumer
 
-    profile = native_profile_sources()
     for name, consumers in HOST_SUPPORT_HEADERS.items():
         public, former = 'native/' + name, 'runtime/include/' + name
-        staged = profile[public]
         path = runtime / former
         if (path.exists() or path.is_symlink() or former in (bound or {}) or public in (canonical or {})
-                or (public == staged and _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source)
+                or _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
                 or any(source is not None and source.is_file() and
                        includes_native_header(source.read_bytes(), name)
                        for source in map(consumer_path, consumers))):
-            selected[public] = staged
+            selected[public] = public
     return selected
 
 
@@ -271,8 +269,9 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                         for name in native_mirrors(*(Path(p).name for p in TEXTURE_LABEL_NATIVE_SOURCES)).values()
                                         if Path(name).name not in HOST_SUPPORT_HEADERS)
-    ru = ru or any(public == staged and _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
-                   for public, staged in {**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES}.items())
+    ru = ru or any(_NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
+                   for public in (*TEXT_NATIVE_SOURCES, *RU_NATIVE_SOURCES)
+                   if Path(public).name not in HOST_SUPPORT_HEADERS)
     if 'runtime/src/at1_game_data_pak.cpp' in cmake_source:
         raise ValueError('retired AT1PAK runtime consumer; use component game-data sources')
     component_cmake = _NATIVE_SOURCES.direct_cmake_source('native/at1_game_data_layout.cpp') in cmake_source
@@ -683,7 +682,7 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
             or record.get('input', {}).get('elf_sha256') != native.get('elf_sha256')
             or native.get('elf_sha256') != profile.get('elf_sha256')):
         raise ValueError('texture-label producer format/profile/ELF/hooks drift')
-    mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+    mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
     canonical = native.get('canonical_native_sources', {})
     expected = {name: canonical.get(name) for name in mappings}
     staged = {mirror: expected[name] for name, mirror in mappings.items()}

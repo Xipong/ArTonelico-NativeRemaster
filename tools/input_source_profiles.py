@@ -46,6 +46,4 @@ def staged_sources(profile: str) -> dict[str, str]:
         sources = DESKTOP_STAGED_ORDER
     elif profile == 'recipe_desktop':
         sources = DESKTOP_STAGED_ORDER + RECIPE_DESKTOP_SOURCES[len(DESKTOP_SOURCES):]
-    # Only the shared UI coordinates header still has a runtime consumer copy.
-    return {name: 'runtime/include/at1_ui_coordinates.hpp'
-            if name == 'native/at1_ui_coordinates.hpp' else name for name in sources}
+    return {name: name for name in sources}

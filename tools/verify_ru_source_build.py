@@ -232,7 +232,7 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
             hooks['source_profile'] = build.ui_source_profile(source)
         if mode == 'texture_label':
             mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
-                        'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+                        'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
             hooks['source_files'] = build.texture_label_source_files(source)
             hooks['staged_module_sources'] = {
                 mirror: native['canonical_native_sources'][name] for name, mirror in mappings.items()}

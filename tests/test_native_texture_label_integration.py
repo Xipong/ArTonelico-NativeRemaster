@@ -67,7 +67,7 @@ def test_actual_label_producer_refusals(composed, failure, tmp_path):
     _, _, stages, _ = composed
     runtime = tmp_path/'runtime'
     mappings = {**build.SLICE_NATIVE_SOURCES, **build.TEXTURE_LABEL_NATIVE_SOURCES,
-                'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+                'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
     for public, mirror in mappings.items():
         if public != mirror:
             ep.put(runtime, mirror, (ROOT/public).read_bytes())
@@ -79,7 +79,7 @@ def test_actual_label_producer_refusals(composed, failure, tmp_path):
     if failure == 'missing-producer': del native['texture_label_hooks']
     elif failure == 'predecessor': del native['name_text_hooks']
     elif failure == 'script': native['texture_label_hooks']['script']['sha256'] = '0'*64
-    elif failure == 'module': native['texture_label_hooks']['staged_module_sources'].pop('runtime/include/at1_native_ui.hpp')
+    elif failure == 'module': native['texture_label_hooks']['staged_module_sources'].pop('native/at1_native_ui.hpp')
     elif failure == 'source': native['texture_label_hooks']['source_files']['tools/build_native_labels.py']['sha256'] = '0'*64
     elif failure == 'raw': native['texture_label_hooks']['raw_inputs']['generated_files'].pop('unit_0005.cpp')
     else: native['texture_label_hooks']['receipt']['sha256'] = '0'*64

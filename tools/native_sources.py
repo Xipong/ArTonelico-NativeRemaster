@@ -46,24 +46,20 @@ TEXT_NATIVE_SOURCES = {
 }
 
 RU_NATIVE_SOURCES = {
-    public: public if public.endswith(('.cpp', 'at1_text_source.hpp', 'at1_help_layout.hpp',
-                                      'at1_text_layout.hpp', 'at1_font_raster.hpp',
-                                      'at1_story_controls.hpp', 'at1_text_heap.hpp',
-                                      'at1_ui_text.hpp', 'at1_input_prompts.hpp')) else staged
-    for public, staged in native_mirrors(
+    'native/' + name: 'native/' + name
+    for name in (
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
         'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
         'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
-    ).items()
+    )
 }
 
 SYSTEM_NATIVE_SOURCES = {
-    public: public if public.endswith(('.cpp', 'at1_system_menu.hpp', 'at1_pc_settings_model.hpp',
-                                      'at1_battle_numbers_source.hpp')) else staged
-    for public, staged in native_mirrors(
+    'native/' + name: 'native/' + name
+    for name in (
         'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
         'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
-    ).items()
+    )
 }
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'native/at1_native_ui_bridge.hpp'
 
@@ -73,16 +69,13 @@ NAME_NATIVE_SOURCES = {
 }
 
 TEXTURE_LABEL_NATIVE_SOURCES = {
-    public: public if public.endswith(('.cpp', 'at1_battle_names.hpp', 'at1_battle_commands.hpp',
-                                      'at1_rodin_pc_font.hpp', 'at1_texture_labels.hpp',
-                                      'at1_native_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
-                                      'at1_hud_packets.hpp', 'at1_ui_layout_data.hpp')) else staged
-    for public, staged in native_mirrors(
+    'native/' + name: 'native/' + name
+    for name in (
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',
         'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
         'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
-    ).items()
+    )
 }
 
 BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
@@ -96,44 +89,8 @@ HD_NATIVE_SOURCES = {
 }
 HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 SLICE_NATIVE_SOURCES = {
-    public: public if public.endswith(('.cpp', '.inc')) or public in (
-        'native/at1_event_script.hpp',
-        'native/at1_event_vm.hpp',
-        'native/at1_item_effects.hpp',
-        'native/at1_scene_registry.hpp',
-        'native/at1_model_resource.hpp',
-        'native/at1_model_sha256.hpp',
-        'native/at1_model_resource_hooks.hpp',
-        'native/at1_resource_identity.hpp',
-        'native/at1_resource_manifest.hpp',
-        'native/at1_native_resources.hpp',
-        'native/at1_resource_file.hpp',
-        'native/at1_resource_package.hpp',
-        'native/at1_resource_provider.hpp',
-        'native/at1_native_lzr.hpp',
-        'native/at1_native_strings.hpp',
-        'native/at1_native_memory.hpp',
-        'native/at1_audio_codec.hpp',
-        'native/at1_native_music.hpp',
-        'native/at1_audio_contract.hpp',
-        'native/at1_audio_trace.hpp',
-        'native/at1_audio_loop_contract.hpp',
-        'native/at1_scene_capture.hpp',
-        'native/at1_scene_provenance.hpp',
-        'native/at1_hse_owner_epoch.hpp',
-        'native/at1_hse_actor_session.hpp',
-        'native/at1_hse_owner_layout.hpp',
-        'native/at1_hse_source_signatures.hpp',
-        'native/at1_hse_hook_contexts.hpp',
-        'native/at1_hse_register_bridge.hpp',
-        'native/at1_hse_source_calls.hpp',
-        'native/at1_hse_owner_observation.hpp',
-        'native/at1_hse_provisional_ranges.hpp',
-        'native/at1_hse_owner_hooks.hpp',
-        'native/at1_hse_source_adapter.hpp',
-        'native/at1_hse_dma_hooks.hpp',
-    ) else staged
-    for public, staged in native_mirrors(
+    'native/' + name: 'native/' + name
+    for name in (
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
     'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp',
@@ -150,7 +107,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_hse_owner_observation.hpp', 'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
     'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
     'at1_scene_provenance.hpp',
-).items()}
+)}
 
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
@@ -171,18 +128,18 @@ HOST_SUPPORT_HEADERS = {
     'at1_sha256.hpp': ('native/at1_model_sha256.hpp',
                        'native/at1_text_overlay.cpp'),
     'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'native/at1_widescreen.hpp',
-                                  'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
+                                  'native/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
                                   'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
-    'at1_ui_layout_data.hpp': ('native/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
+    'at1_ui_layout_data.hpp': ('native/at1_hud_layout.hpp', 'native/at1_window_ui.hpp',
                               'native/at1_battle_commands.hpp', 'native/at1_battle_names.hpp',
                               'native/at1_texture_labels.cpp'),
     'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'native/at1_hud_canvas.hpp',
                           'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
                           'native/at1_hud_canvas.hpp'),
-    'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_native_ui.hpp',
+    'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                                'native/at1_hud_packets.hpp'),
-    'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_text_renderer.hpp'),
+    'at1_native_ui.hpp': ('host/desktop_input.hpp', 'native/at1_window_ui.hpp', 'native/at1_text_renderer.hpp'),
     'at1_text_renderer.hpp': ('native/at1_ui_text.cpp', 'native/at1_system_menu.cpp'),
     'at1_hud_packets.hpp': ('native/at1_native_packets.hpp',),
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
@@ -217,14 +174,7 @@ def native_profile_sources() -> dict:
         'native/at1_fmv_subtitles.hpp': 'native/at1_fmv_subtitles.hpp',
         'native/at1_geometry.hpp': 'native/at1_geometry.hpp',
         'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',
-        **{'native/' + name: ('native/' if name in ('at1_input_events.hpp', 'at1_input_lifecycle.hpp', 'at1_utf8.hpp',
-                            'at1_sha256.hpp', 'at1_resource_selection.hpp', 'at1_font_profiles.hpp',
-                            'at1_camera_projection.hpp', 'at1_hud_layout.hpp', 'at1_hud_canvas.hpp',
-                            'at1_hud_bridge.hpp', 'at1_ui_canvas.hpp', 'at1_hud_packets.hpp',
-                            'at1_battle_glyphs.hpp', 'at1_battle_materials.hpp', 'at1_battle_numbers.hpp',
-                            'at1_battle_text.hpp', 'at1_named_text.hpp', 'at1_pc_settings_text.hpp',
-                            'at1_ui_layout_data.hpp')
-                            else 'runtime/include/') + name for name in HOST_SUPPORT_HEADERS},
+        **{'native/' + name: 'native/' + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
             'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp', 'at1_encounter_hud_assets.hpp',

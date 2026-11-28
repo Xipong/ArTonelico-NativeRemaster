@@ -18,14 +18,13 @@ class NativeDialogueInk(unittest.TestCase):
         runtime = ROOT / "upstream/runtime/runtime"
         assert not (runtime / "src/at1_ui_text.cpp").exists()
         for name in ("at1_native_ui.hpp", "at1_text_renderer.hpp"):
-            target = runtime / "include" / name
-            if (ROOT / "native" / name).read_bytes() != target.read_bytes():
-                raise AssertionError(f"canonical/runtime mirror mismatch: {name}")
+            assert (ROOT / "native" / name).is_file()
+            assert not (runtime / "include" / name).exists()
         subprocess.run([
             *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
             "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
-            "-I", str(runtime / "include"), str(ROOT / "tests/native_dialogue_ink_cpu.cpp"),
+            "-I", str(ROOT / "native"), "-I", str(runtime / "include"), str(ROOT / "tests/native_dialogue_ink_cpu.cpp"),
             "-o", str(cls.executable),
         ], check=True, timeout=90)
 

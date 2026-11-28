@@ -273,7 +273,8 @@ def test_system_native_sources_do_not_require_russian_text_modules(fixture_repo)
     for header in ('at1_system_menu.hpp', 'at1_battle_numbers_source.hpp', 'at1_pc_settings_model.hpp'):
         assert module._NATIVE_SOURCES.direct_native_source(ROOT, fixture_repo,
             (fixture_repo/'CMakeLists.txt').read_text(), 'native/' + header) == ROOT/'native'/header
-    assert (fixture_repo/'runtime/include/at1_native_ui.hpp').read_bytes() == (ROOT/'native/at1_native_ui.hpp').read_bytes()
+    assert not (fixture_repo/'runtime/include/at1_native_ui.hpp').exists()
+    assert module._NATIVE_SOURCES.direct_cmake_source('native/at1_native_ui.hpp') in (fixture_repo/'CMakeLists.txt').read_text()
     shared = module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys()
     assert shared <= {'native/' + name for name in module.HOST_SUPPORT_HEADERS}
     assert not any((fixture_repo / staged).exists() for staged in module.RU_NATIVE_SOURCES.values()
@@ -1652,7 +1653,7 @@ def test_patch_still_checks_old_header_after_changed_roots_drop_that_include(gam
 def test_native_name_sources_require_the_complete_canonical_pair(fixture_repo):
     expected = stage_ru_sources(fixture_repo)
     assert module.validate_native_sources(fixture_repo) == expected
-    with pytest.raises(ValueError, match='source missing'):
+    with pytest.raises(ValueError, match='source absent from runtime CMake consumer'):
         module.validate_native_sources(fixture_repo, name_text_hooks=True)
     expected.update(stage_name_sources(fixture_repo))
     assert len(module.NAME_NATIVE_SOURCES) == 2

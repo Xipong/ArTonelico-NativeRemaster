@@ -429,14 +429,10 @@ class ExportTests(unittest.TestCase):
         put(self.project, 'native/port_launcher.cpp', '// source changed after launcher build')
         self.refused('launcher source binding drift')
 
-    def test_project_native_and_runtime_mirror_drift_refused(self):
-        put(self.project, 'native/at1_text_renderer.hpp', '// canonical copy changed')
-        self.refused('canonical native/runtime source mismatch')
-
     def test_project_direct_text_source_drift_refused(self):
         for name in ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp',
                      'at1_font_raster.hpp', 'at1_story_controls.hpp', 'at1_text_overlay.hpp',
-                     'at1_text_heap.hpp', 'at1_ui_text.hpp', 'at1_input_prompts.hpp'):
+                     'at1_text_heap.hpp', 'at1_ui_text.hpp', 'at1_input_prompts.hpp', 'at1_text_renderer.hpp'):
             path = self.project / 'native' / name
             original = path.read_bytes()
             with self.subTest(name=name):
@@ -1204,14 +1200,12 @@ class ExportTests(unittest.TestCase):
                 path.write_bytes(original)
 
     def test_partial_runtime_without_ui_modules_is_refused_for_both_package_kinds(self):
-        for name in port.RU_NATIVE_FILES:
-            staged = port.runtime_native_path(name)
-            if staged != 'native/' + name:
-                (self.runtime / staged).unlink()
+        cmake = self.runtime / 'CMakeLists.txt'
+        cmake.write_text(cmake.read_text().replace(port._NATIVE_SOURCES.direct_cmake_source('native/at1_ui_text.hpp'), ''))
         self.rebind_runtime_receipt()
         for source in (False, True):
             with self.subTest(source=source):
-                self.refused('missing regular input', source=source)
+                self.refused('native source absent from runtime CMake consumer', source=source)
 
     def test_ru_archive_missing_pair_member_even_if_manifest_rewritten_refused(self):
         self.call(*self.ru_flags())
@@ -1275,14 +1269,10 @@ class ExportTests(unittest.TestCase):
                 self.destination.unlink()
 
     def test_system_runtime_cannot_omit_shared_ui_modules(self):
-        for name in port.RU_NATIVE_FILES:
-            staged = port.runtime_native_path(name)
-            if staged != 'native/' + name:
-                (self.runtime / staged).unlink()
-        self.rebind_runtime_receipt()
+        (self.project / 'native/at1_native_ui.hpp').unlink()
         for source in (False, True):
             with self.subTest(source=source):
-                self.refused('missing regular input', source=source)
+                self.refused('canonical native/runtime source missing', source=source)
 
     def test_system_source_and_player_export_bind_the_pair_and_ui_ownership(self):
         self.system_sources(hooks=True)
@@ -1371,32 +1361,21 @@ class ExportTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.refused('native source absent from runtime CMake consumer', source=source)
 
-    def test_system_cmake_reference_requires_whole_absent_pair_after_rebinding(self):
+    def test_system_cmake_reference_requires_canonical_sources(self):
         self.system_sources()
         for name in port.SYSTEM_NATIVE_FILES:
-            staged = port.runtime_native_path(name)
-            if staged != 'native/' + name:
-                (self.runtime / staged).unlink()
-        self.rebind_runtime_receipt()
-        for remove_public in (False, True):
-            if remove_public:
-                for name in port.SYSTEM_NATIVE_FILES:
-                    (self.project / 'native' / name).unlink()
-            for source in (False, True):
-                with self.subTest(remove_public=remove_public, source=source):
-                    self.refused('missing regular input', source=source)
+            (self.project / 'native' / name).unlink()
+        for source in (False, True):
+            with self.subTest(source=source):
+                self.refused('canonical native/runtime source missing', source=source)
 
     def test_system_ui_receipt_requires_modules_even_when_staged_claims_are_removed(self):
         self.system_sources(hooks=True)
-        for name in port.SYSTEM_NATIVE_FILES:
-            staged = port.runtime_native_path(name)
-            if staged != 'native/' + name:
-                (self.runtime / staged).unlink()
         for name in port.SYSTEM_UI_FILES:
             self.native_receipt['ui_text_hooks']['staged_module_sources'].pop(port.runtime_native_path(name))
-        put(self.runtime, 'CMakeLists.txt', '# System staging and CMake reference both removed\n')
+        put(self.runtime, 'CMakeLists.txt', '# System source references removed\n')
         self.rebind_runtime_receipt()
-        self.refused('missing regular input')
+        self.refused('native source absent from runtime CMake consumer')
 
     def test_system_ui_producer_requires_matching_module_hashes_and_ownership(self):
         self.system_sources(hooks=True)

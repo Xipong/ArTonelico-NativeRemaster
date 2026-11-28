@@ -47,7 +47,7 @@ def main():
         files += sorted((P/'assets/cursors').glob('*'))
     if '#include "at1_window_ui.hpp"' in (R/'host/desktop_input.hpp').read_text():
         for header in ('at1_window_ui.hpp','at1_native_ui.hpp','at1_ui_coordinates.hpp'):
-            files += [P/'native'/header,R/'runtime/include'/header]
+            files.append(P/'native'/header)
     receipt['source_hashes']={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     try:
         sdk=WS/'toolchains/ps2-native-deps/windows-x64/sdl2';compiler=WS/'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'

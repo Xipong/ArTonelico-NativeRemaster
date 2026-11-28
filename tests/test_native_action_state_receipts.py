@@ -22,8 +22,8 @@ def test_actual_win32_action_dependencies(tmp_path):
         (project/'tests').mkdir();(project/'tests/run_desktop_input.py').write_bytes((ROOT/'tests/run_desktop_input.py').read_bytes());(project/'tests/desktop_input_win32.cpp').write_text('// no executable compilation in this metadata test\n')
         (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// receipt fixture\n')
         queue_dependencies=(runtime/'host/input_dispatcher.hpp',project/'native/at1_input_events.hpp')
-        window_dependencies=tuple(path for name in ('at1_window_ui.hpp','at1_native_ui.hpp','at1_ui_coordinates.hpp')
-                                  for path in (project/'native'/name,runtime/'runtime/include'/name))
+        window_dependencies=tuple(project/'native'/name for name in
+                                  ('at1_window_ui.hpp','at1_native_ui.hpp','at1_ui_coordinates.hpp'))
         if current:
             (runtime/'host/window.cpp').write_text('#include "input_dispatcher.hpp"\n')
             for path in queue_dependencies:

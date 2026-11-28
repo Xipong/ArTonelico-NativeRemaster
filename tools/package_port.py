@@ -1782,33 +1782,6 @@ def verify_native_profile(archive, manifest, names, required):
             fail('archive native producer provenance mismatch: ' + mode)
 
 
-def verify_host_support(archive, manifest, names, required):
-    builder = build_helper()
-    canonical = manifest['provenance'].get('canonical_native_sources', {})
-    bound = verified_source_files(manifest['provenance']['runtime_source'])
-    for name, consumers in builder.HOST_SUPPORT_HEADERS.items():
-        public, staged = 'native/' + name, runtime_native_path(name)
-        if public == staged:
-            continue  # verified by the mandatory canonical source profile above
-        member = 'upstream/runtime/' + staged
-        source_ref = manifest['kind'] == 'source' and any(
-            path in names and builder.includes_native_header(archive.read(path), name)
-            for path in (consumer if consumer.startswith('native/') else 'upstream/runtime/' + consumer
-                         for consumer in consumers))
-        # SOURCE includes current project sources beside a settled older runtime.
-        # An unused canonical file alone must not invent a runtime dependency.
-        if not (source_ref or public in canonical or staged in bound or member in names):
-            continue
-        expected = canonical.get(public)
-        if not isinstance(expected, str) or not SHA.fullmatch(expected) or bound.get(staged) != expected:
-            fail('host support canonical/runtime inventory mismatch: ' + name)
-        if manifest['kind'] == 'source':
-            required.update((public, member))
-            for path in (public, member):
-                if path in names and manifest['files'][path]['sha256'] != expected:
-                    fail('host support source binding mismatch: ' + path)
-
-
 def verify_texture_labels(archive, manifest, names, required, previous=None):
     """Read-only SOURCE/PLAYER contract, including self-consistently rehashed ZIPs."""
     provenance = manifest['provenance']
@@ -1837,7 +1810,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
         if (not isinstance(value, dict) or set(value) != {'size', 'sha256'} or type(value['size']) is not int
                 or value['size'] <= 0 or not isinstance(value['sha256'], str) or not SHA.fullmatch(value['sha256'])):
             fail('texture-label source binding malformed: ' + name)
-    mappings = {**builder.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+    mappings = {**builder.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
     expected = {name: canonical.get(name) for name in mappings}
     staged = {mirror: expected[name] for name, mirror in mappings.items()}
     if any(not isinstance(v, str) or not SHA.fullmatch(v) for v in expected.values()) or any(
@@ -2186,7 +2159,6 @@ def verify_archive(path: Path) -> dict:
         if 'frontend_sources' in provenance or any(name in names for name in
                 ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp', 'ArTonelicoLauncher.exe')):
             fail('retired sidecar frontend in native PC package')
-        verify_host_support(archive, manifest, names, required)
         canonical_settings = manifest['provenance'].get('canonical_native_sources', {}).get('native/at1_player_settings.hpp')
         settings_ref = (manifest['kind'] == 'source' and 'native/port_launcher.cpp' in names
                         and b'at1_player_settings.hpp' in archive.read('native/port_launcher.cpp'))
