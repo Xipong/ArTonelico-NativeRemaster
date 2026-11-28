@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from test_gpu_present_ack import (
-    PROJECT, RUNTIME, RETAINED_VISIBILITY_ROUTES, RUNTIME_MOTION_CASES, compile_presentation_fixture,
+    OLDER_SOURCE_CASES, PROJECT, RUNTIME, RETAINED_VISIBILITY_ROUTES, RUNTIME_MOTION_CASES, compile_presentation_fixture,
     presentation_scopes, run_presentation_case,
 )
 
@@ -71,6 +71,7 @@ def main():
         binary = compile_presentation_fixture(selected, out, 'gpu-presentation')
         cases = [(mode, arguments) for mode in (0, 1, 2)
                  for arguments in [(), ('slow-motion',), ('field-history',),
+                     *(('slow-motion', case) for case in OLDER_SOURCE_CASES),
                      *(('runtime-motion', case) for case in RUNTIME_MOTION_CASES)]]
         cases += [(2, ('motion-no-candidate',)), (0, ('optional-finish',)), (2, ('optional-finish',))]
         cases += [(mode, ('retained-visibility', backend)) for mode, backend in RETAINED_VISIBILITY_ROUTES]

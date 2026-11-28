@@ -8276,12 +8276,16 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     return sealed;
 }
 
+namespace {
+void refresh_motion_receipt();
+}
+
 bool present(const DisplaySource &src, std::uint64_t source, int aspect_override, std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
     const auto frame=std::uint64_t(native_pointer_source_frame(source));
     require_live_device();
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
     post::drain(); // complete the old blit and surface attempt before reusing its fields
-    motion::publish();
+    refresh_motion_receipt();
     hw::scene_motion_audit(motion::trace(frame) ? frame : 0);
     const bool same_picture = g_scheduled_presentation && g_picture.available && source && g_picture.pointer_source == source;
     if (!same_picture) {
@@ -8290,13 +8294,12 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         g_present_capture.discard(g_picture.capture_frame, "source replaced before capture");
         // Only the exact certified native texture can be held across source
         // ingestion. No second queue of mutable GS scratch, or delayed ACK.
-        if ((!g_older_picture.available || g_retained_presented.load(std::memory_order_acquire)==g_older_picture.revision) &&
+        if (!g_older_picture.available &&
             g_picture.motion_deadline!=PresentationClock::time_point{} && g_scene_texture.group &&
             g_pending_present_source.load() && motion::enabled() &&
             host_presentation::source_edge.motion_deadline(g_picture.frame)==g_picture.motion_deadline &&
             g_picture.frame && frame>g_picture.frame && frame-g_picture.frame==1 &&
             native_pointer_source_timeline(source)==native_pointer_source_timeline(g_picture.pointer_source)) {
-            retire_older_picture();
             g_older_picture=g_picture;
             g_older_texture=g_scene_texture;
             wgpuBindGroupAddRef(g_older_texture.group);
@@ -8439,10 +8442,12 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         if (!g_scheduled_presentation && source) native_pointer_presented(source, false);
         return true;
     }
-    g_live_submissions.admit("source-surface", frame); // don't hold a swapchain image across a backlog wait
     const auto pending = g_scheduled_presentation ? g_pending_present_source.exchange(0) : source;
     const auto token = std::uint64_t(native_pointer_source_frame(pending));
     start_present(pending, g_scheduled_presentation);
+    // Publish exact ACK ownership before a terminal fence error, but don't
+    // hold a swapchain image across the wait.
+    g_live_submissions.admit("source-surface", frame);
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     const auto acquire_from = PresentLog::Clock::now();
@@ -8736,16 +8741,31 @@ bool pending_source_precedes(std::uint64_t next_source) {
 
 namespace {
 bool older_first() {
-    return g_older_picture.available && g_retained_presented.load(std::memory_order_acquire)!=g_older_picture.revision;
+    return g_older_picture.available && g_older_present_source.load(std::memory_order_acquire);
 }
 const RetainedPicture &scheduled_picture() { return older_first() ? g_older_picture : g_picture; }
 void refresh_motion_receipt() {
     if (motion::async_finish && !motion::optional_finish.idle())
         motion::optional_finish.cancel(PresentationClock::now());
-    if ((motion::recipe || (g_older_picture.available && !older_first())) && post::try_idle()) {
-        if (g_older_picture.available && !older_first()) retire_older_picture();
-        motion::publish();
+    if ((!motion::recipe && !g_older_picture.available) || !post::try_idle()) return;
+    motion::publish();
+    if (!g_older_picture.available) return;
+    // A predecessor retained solely to get its first ACK cannot retry after
+    // consuming that token, or spend a cap turn needed by its successor.
+    if (!older_first()) { retire_older_picture(); return; }
+    namespace hp=host_presentation;
+    const auto now=PresentationClock::now();
+    const auto deadline=hp::source_edge.motion_deadline(g_picture.frame);
+    bool successor_first=hp::source_edge.eligible(g_picture.frame);
+    if (deadline!=PresentationClock::time_point{}) {
+        if (now>=deadline) successor_first=true; // even while the EE gate is unresolved
+        else if (g_picture.motion_deadline==deadline && motion::enabled()) {
+            const auto due=std::max({now, hp::boundary.deadline(),
+                motion::held(g_older_picture,now) ? g_older_picture.motion_deadline : now});
+            successor_first=!hp::boundary.spare_before(due,deadline);
+        }
     }
+    if (successor_first) retire_older_picture();
 }
 }
 bool scheduled_picture_available() {

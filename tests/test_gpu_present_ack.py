@@ -21,6 +21,7 @@ RUNTIME_MOTION_CASES = (
     'slots', 'source-fence', 'draw-fence', 'expired', 'acquire-failure',
     'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut',
 )
+OLDER_SOURCE_CASES = ('older-acquire-failure', 'older-superseded', 'older-cap', 'older-successor-gate')
 RETAINED_VISIBILITY_ROUTES = ((2, 'vulkan'), (2, 'metal'), (0, 'dx12'), (1, 'dx12'))
 
 
@@ -170,6 +171,14 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertIn('spare midpoint: completed exact fence, one native turn, canonical deadline unchanged PASS', proc.stdout)
                 self.assertIn('nominal motion: exact original precedes an eligible next source PASS', proc.stdout)
 
+    def test_older_original_leaves_the_successor_its_own_turn(self):
+        for mode in (0, 1, 2):
+            for scenario in OLDER_SOURCE_CASES:
+                with self.subTest(submit_thread=mode, scenario=scenario):
+                    proc = self.run_case(self.binary, mode, 'slow-motion', scenario)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f"overlapping seals: {scenario} cannot take successor's turn PASS", proc.stdout)
+
     def test_motion_without_typed_author_keeps_fused_source(self):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -199,7 +208,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
     def test_returned_device_loss_retires_exact_source_negatively(self):
         for mode in (0, 1, 2):
             for where in ('lose-on-submit', 'lose-on-present', 'lose-on-acquire', 'lose-on-retained-acquire',
-                          'lose-on-view', 'lose-on-retained-view'):
+                          'lose-on-view', 'lose-on-retained-view', 'lose-on-oldest-fence'):
                 with self.subTest(submit_thread=mode, error=where):
                     proc = self.run_case(self.binary, mode, where)
                     self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)

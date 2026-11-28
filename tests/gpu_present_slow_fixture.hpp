@@ -120,7 +120,7 @@ unsigned SDL_GetWindowFlags(bool) { return 0; }
 namespace ps2 { std::uint32_t picture_frame() { return std::uint32_t(fake::latest_ee_frame); } }
 #include "gpu_present_window.hpp"
 
-void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
+void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src, std::string_view overlap) {
     using namespace std::chrono;
     using namespace ps2::gs::gpu;
     using fake::check;
@@ -139,7 +139,7 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     auto pump=[&](nanoseconds t, bool pre=false) { advance(t); service_gpu_presentation(false,nullptr,pre); post::drain(); };
     auto time=[](nanoseconds t) { return PresentationClock::time_point(t); };
     std::uint64_t token=50;
-    auto submit=[&](nanoseconds stamp,unsigned x,nanoseconds lead=-4ms) {
+    auto submit=[&](nanoseconds stamp,unsigned x,nanoseconds lead=-4ms,bool release=true) {
         advance(stamp);
         fake::latest_ee_frame=++token;
         fake::scene_x=x;
@@ -150,7 +150,7 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
         post::drain();
         check(g_live_submissions.seal_frame==token && g_live_submissions.seal_produced==time(stamp),"wrong timed indexed seal");
         check(!edge.eligible(token) && fake::events().size()==count,"source handoff consumed a display/pointer ACK");
-        check(edge.release(token),"presentation touched the EE gate");
+        if (release) check(edge.release(token),"presentation touched the EE gate");
         return count;
     };
     auto ack=[&](std::size_t count,std::uint64_t f) { fake::expect_ack(count,ps2::native_pointer_source(7,f),true); };
@@ -248,6 +248,52 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     pump(last,true);ack(count+1,b);
     check(!pending_source_precedes(b+1),"original ACK failed to consume the pending source");
     std::puts("nominal motion: exact original precedes an eligible next source PASS");
+
+    // Adjacent native seals can overlap while A still owns its token. Once A
+    // failed or B reached its unmodified deadline, A cannot take another turn.
+    if (!overlap.empty()) {
+        const bool failed_acquire=overlap=="older-acquire-failure";
+        reset();
+        cap.configure(240);
+        edge.configure_motion(cap.effective_motion_rate(240));
+        stamp=duration_cast<nanoseconds>(origin);
+        count=submit(stamp,20,5ms);
+        const auto a=token;
+        const bool held=overlap=="older-successor-gate";
+        submit(stamp+1ms,40,20ms,!held);
+        const auto b=token;
+        const auto pending_a=ps2::native_pointer_source(7,a);
+        check(g_older_present_source==pending_a && fake::events().size()==count,
+              "fixture did not retain two pending original sources");
+        if (failed_acquire) {
+            fake::acquire=WGPUSurfaceGetCurrentTextureStatus_Timeout;
+            pump(stamp+5ms,true);
+            fake::expect_ack(count+1,pending_a,false);
+            fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+            const auto acquires=fake::acquisitions;
+            pump(stamp+11ms,true);
+            check(fake::acquisitions==acquires,"failed older source retried ahead of its successor");
+        }
+        const auto acquires=fake::acquisitions;
+        if (overlap=="older-cap") {
+            pump(stamp+20ms,true);
+            check(fake::acquisitions==acquires,"predecessor spent the cap turn needed by the successor");
+        }
+        if (held) {
+            pump(stamp+21ms,true);
+            check(fake::acquisitions==acquires && !edge.eligible(b),
+                  "due successor's unresolved EE gate let the predecessor spend its cap turn");
+            check(edge.release(b),"presentation touched the due successor's EE gate");
+        }
+        pump(stamp+21ms,true);
+        ack(count+2,b);
+        check(fake::acquisitions==acquires+1 && !g_older_present_source && !g_pending_present_source,
+              "older source took the successor's only due acquisition");
+        const auto receipts=fake::events();
+        check(receipts[count].frame==pending_a && !receipts[count].success,
+              "superseded older source did not retire exactly once with a negative ACK");
+        std::printf("overlapping seals: %.*s cannot take successor's turn PASS\n",int(overlap.size()),overlap.data());
+    }
     set_scheduled_presentation(false);
     motion::output.reset();
     std::puts("40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS");
