@@ -689,7 +689,7 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
                 return word(elf,s.off+va-s.va);
         throw std::runtime_error("Help catalog outside bound ELF segment");
     };
-    for(const auto [table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
+    for(const auto &[table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
     for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
         const auto row=table+80*topic+8+8*page,source=read(row);
         if(!source)break;
@@ -2045,7 +2045,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(pc==0x13f2e8){copied_dialogue(c);return false;}
     if(state.mode==at1_text::Mode::present && (pc==0x132e34 || pc==0x1324fc)){end(c,pc);return false;}
     if(pc==0x1321d4 || pc==0x132cd8 || pc==0x132c0c) {
-        if(state.mode==at1_text::Mode::present)metric(c,pc);return false;
+        if(state.mode==at1_text::Mode::present)metric(c,pc);
+        return false;
     }
     if(pc!=0x132af0 && pc!=0x13233c)return false;
     auto o=object(c,pc);if(!span(o,180))return false;
