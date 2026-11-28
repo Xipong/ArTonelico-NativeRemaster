@@ -155,7 +155,8 @@ def test_local_copy_exports_only_for_intersecting_packed_pages(native_runtime, t
         assert result.returncode == 0 and 'Validation Error' not in log, log
         assert f'copy export deferred={0 if eager else 4}' in log, log
         for case in ('copy-native-source', 'copy-native-low-lanes', 'copy-native-halfwords', 'copy-resident', 'copy-resident-halfwords', 'copy-resident-rgb24',
-                     'copy-resident-color-formats', 'copy-resident-z32'):
+                     'copy-resident-color-formats', 'copy-resident-z32', 'copy-resident-z24',
+                     'copy-resident-z16', 'copy-resident-z16s'):
             result = subprocess.run([native_runtime, case],
                                     env=env | {'AT1_PACKED_EXPORT_EAGER_QA': str(eager)},
                                     capture_output=True, text=True, timeout=120)
@@ -180,6 +181,9 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
     env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
                PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
                XDG_CACHE_HOME=str(tmp_path / 'cache'), AT1_RENDER_TAIL_TRACE='1:3' if case == 'exact-blend-clipped' else '1:2')
+    if case == 'authored-mixed-depth':
+        # This case asserts a snapshot. Capable adapters otherwise use direct sync.
+        env['AT1_AUTHORED_DEPTH_SNAPSHOT_QA'] = '1'
     result = subprocess.run([native_runtime, case], env=env, capture_output=True, text=True, timeout=120)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log

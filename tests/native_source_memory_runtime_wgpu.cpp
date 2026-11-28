@@ -1588,38 +1588,50 @@ void copy_resident_attachments() {
 
 }
 
-void copy_resident_z32() {
+void copy_resident_depth(U format=PSMZ32) {
     const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    const U mask=format==PSMZ32 ? 0xffffffffu : format==PSMZ24 ? 0xffffffu : 0xffffu;
     constexpr U output=133*page, src_z=350u, dst_z=351u;
-    constexpr U rare=0xfabc1234u, low=0x225555u, unchanged=0x112233u, tail=0x667788u;
+    constexpr U rare=0xfabc1234u, low=0x225555u, unchanged=0x112233u, tail=0x667788u, old=0xb3445566u;
     write_state(state_words(sentinel),1,palette(0x9fbc7031));
     native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
     capture_material_scale=g_scale;
     capture_material_planes=true;
-    sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,unchanged,1,output,PSMZ32,dst_z);
-    sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,0x445566u,1,output,PSMZ32,dst_z);
-    sprite(ink,PSMCT32,0,true,0,0,4,0,PSMCT32,tail,1,output,PSMZ32,dst_z);
+    sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,unchanged&mask,1,output,format,dst_z);
+    sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,old,1,output,format,dst_z);
+    sprite(ink,PSMCT32,0,true,0,0,4,0,PSMCT32,tail&mask,1,output,format,dst_z);
     wait_idle();
+    if (format!=PSMZ32) {
+        // Exercise preserved non-lane bits even though ordinary Z24/Z16
+        // sprites initialize only their declared bit range.
+        need(material_planes[1],"native depth attachment not captured");
+        const std::vector<U> raw(2*g_scale*g_scale,old);
+        auto raw_dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        raw_dst.texture=material_planes[1];raw_dst.origin={2*g_scale,0,0};
+        const WGPUTexelCopyBufferLayout data{0,8*g_scale,g_scale};
+        const WGPUExtent3D size{2*g_scale,g_scale,1};
+        wgpuQueueWriteTexture(g_queue,&raw_dst,raw.data(),raw.size()*sizeof(U),&data,&size);
+    }
     capture_material_planes=false;
     sprite(ink,PSMCT32,0,true,0,0,0,0,PSMCT32,rare,1,target,PSMZ32,src_z);
     sprite(ink,PSMCT32,0,true,0,0,2,0,PSMCT32,low,1,target,PSMZ32,src_z);
     wait_idle();
     const auto resident=g_copy_resident, reads=g_dispatches[kCopyRead], writes=g_dispatches[kCopyWrite];
-    const auto blit=[](U from,U to,U sx,U dx) {
+    const auto blit=[&](U from,U to,U sx,U dx,U source_format,bool flip=false) {
         State s{};
-        s.bitbltbuf=from*32u|(1ull<<16)|(std::uint64_t(PSMZ32)<<24)|
-            (std::uint64_t(to*32u)<<32)|(1ull<<48)|(std::uint64_t(PSMZ32)<<56);
+        s.bitbltbuf=from*32u|(1ull<<16)|(std::uint64_t(source_format)<<24)|
+            (std::uint64_t(to*32u)<<32)|(1ull<<48)|(std::uint64_t(format)<<56);
         s.trxreg=2|(1ull<<32);
-        s.trxpos=sx|(std::uint64_t(dx)<<32);
+        s.trxpos=sx|(std::uint64_t(dx)<<32)|(std::uint64_t(flip)<<59);
         local_copy(s);
     };
-    blit(src_z,dst_z,1,2);
-    blit(dst_z,dst_z,2,3); // overlap must snapshot the already-published exact destination
+    blit(src_z,dst_z,1,2,PSMZ32);
+    blit(dst_z,dst_z,2,3,format,format!=PSMZ32); // overlap must snapshot the already-published exact destination
     wait_idle();
-    equal(g_copy_resident-resident,2u*!eager,"native raw Z32 writes were not admitted");
-    equal(g_dispatches[kCopyRead]-reads,2u*eager,"native Z32 transfer used packed read");
-    equal(g_dispatches[kCopyWrite]-writes,2u*eager,"native Z32 transfer used packed write");
-    need(hw::has_dirty_surfaces()==!eager,"native Z32 transfer exported the attachment");
+    equal(g_copy_resident-resident,2u*!eager,"native raw depth writes were not admitted");
+    equal(g_dispatches[kCopyRead]-reads,2u*eager,"native depth transfer used packed read");
+    equal(g_dispatches[kCopyWrite]-writes,2u*eager,"native depth transfer used packed write");
+    need(hw::has_dirty_surfaces()==!eager,"native depth transfer exported the attachment");
 
     const unsigned w=64*g_scale,h=32*g_scale;
     const std::uint64_t bytes=std::uint64_t(w)*h*4;
@@ -1640,18 +1652,21 @@ void copy_resident_z32() {
     wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
     std::vector<U> image(3*w*h);
     need(read_back(buffer,bd.size,image.data()),"read native color and exact/float depth");
-    constexpr std::array expected{unchanged,unchanged,rare,rare,low,tail};
+    const auto masked=[&](U value) { return value&mask; };
+    const auto keep=(old&~mask);
+    const std::array expected{masked(unchanged),masked(unchanged),keep|masked(rare),
+        keep|masked(format==PSMZ32?rare:low),masked(format==PSMZ32?low:rare),masked(tail)};
     for(unsigned y=0;y<g_scale;++y) for(unsigned x=0;x<expected.size()*g_scale;++x) {
         const auto at=y*w+x;
         const auto z=expected[x/g_scale];
-        equal(image[at],ink,"Z32 copy changed independent color");
-        equal(image[w*h+at],z,"Z32 copy lost raw bits or overwrote an untargeted sample");
+        equal(image[at],ink,"depth copy changed independent color");
+        equal(image[w*h+at],z,"depth copy lost raw bits or overwrote an untargeted sample");
         equal(image[2*w*h+at],std::bit_cast<U>(float(std::min(z,0xffffffu))/16777216.f),
-              "Z32 copy did not restore the hardware depth");
+              "depth copy did not restore the hardware depth");
     }
     std::uint64_t digest=1469598103934665603ull;
     for(auto p:image) {digest^=p;digest*=1099511628211ull;}
-    std::printf("resident Z32 three-plane witness=%016llx packed read/write=%llu/%llu\n",
+    std::printf("resident depth three-plane witness=%016llx packed read/write=%llu/%llu\n",
         static_cast<unsigned long long>(digest),static_cast<unsigned long long>(g_dispatches[kCopyRead]-reads),
         static_cast<unsigned long long>(g_dispatches[kCopyWrite]-writes));
     wgpuBufferRelease(buffer);
@@ -1874,7 +1889,10 @@ int main(int argc, char **argv) {
         else if (name == "copy-resident-rgb24") copy_resident_rgb24();
         else if (name == "copy-resident-halfwords") copy_resident_halfwords();
         else if (name == "copy-resident") copy_resident_attachments();
-        else if (name == "copy-resident-z32") copy_resident_z32();
+        else if (name == "copy-resident-z32") copy_resident_depth();
+        else if (name == "copy-resident-z24") copy_resident_depth(PSMZ24);
+        else if (name == "copy-resident-z16") copy_resident_depth(PSMZ16);
+        else if (name == "copy-resident-z16s") copy_resident_depth(PSMZ16S);
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
         else if (name == "render-pass-materials") render_pass_materials();

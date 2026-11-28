@@ -6839,7 +6839,7 @@ bool copy_resident_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder 
         auto &g=*import.g;
         if(!g.depth_owner) return false;
         auto &z=*g.depth_owner;
-        if(!native_memory_bridge.copy_resident_z32(encoder,pass,z.integer,z.integer_view,g.depth_view,import.memory_layout,
+        if(!native_memory_bridge.copy_resident_depth(encoder,pass,z.integer,z.integer_view,g.depth_view,import.memory_layout,
                                                   LV.ctx.queue,LV.ctx.tables,scratch,scratch_bytes,read,write,scale,reads,writes,
                                                   [&] { motion_before_z_write(encoder,import,spare); })) return false;
     } else if(!native_memory_bridge.copy_resident_color(encoder,pass,import.g->color,import.memory_layout,
@@ -7266,7 +7266,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 if(layout.depth) {
                     // Outside the scissor the previous float-depth proof
                     // still applies (or remains unproved).
-                    z.z16_range=false;
+                    z.z16_range=z.z16_range && (layout.zpsm==0x32u || layout.zpsm==0x3au);
                     retain_motion_import(enc,op,!chunks || !chunks->split || chunks->work<512,{{},copied,copied});
                 } else {
                     retain_motion_import(enc,op,!chunks || !chunks->split || chunks->work<512,{copied,{},copied});
