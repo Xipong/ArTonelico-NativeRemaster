@@ -14,7 +14,9 @@ inline void write_matrix_ref(Cpu &c) {
     auto &r=c.r;
     const auto active_packet=r[17].w[0]+14096u;
     const auto count=r[16].w[0];
-    const auto shifted_count=r[6].w[0]<<16;
+    // The allocator returns UNPACK NUM in v0 ($2); the old body copied it
+    // into a2 ($6) before clearing v0 for the return value.
+    const auto shifted_count=r[2].w[0]<<16;
     const bool tops=ld32(double_buffer)!=0;
     const auto packet=ld32(active_packet);
     c.budget-=5;

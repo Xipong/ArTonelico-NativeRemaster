@@ -130,7 +130,7 @@ void consume(void (*writer)(Cpu &),bool tops,bool irq) {
     set32(c.r[29],stack);
     set32(c.r[17],sdk);
     set32(c.r[16],8);  // REF QWC and UNPACK NUM for these V4-32 coefficients
-    set32(c.r[18],matrix); set32(c.r[6],8); set32(c.r[19],19);
+    set32(c.r[18],matrix); set32(c.r[2],8); set32(c.r[6],0x35); set32(c.r[19],19);
     writer(c);
     assert(c.pc==0x337e98 && c.r[2].d[0]==0);
     // The original finalizer's END follows the writer's one REF tag. Change

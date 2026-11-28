@@ -4,6 +4,7 @@
 #undef main
 #include "gs/gpu/native_texture_cache.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_scene_camera.hpp"
 #include <string_view>
 #include <unordered_map>
 #ifdef AT1_NATIVE_MODEL_SHADOW
