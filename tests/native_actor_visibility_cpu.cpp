@@ -114,6 +114,11 @@ void verify_motion() {
         const auto sample=[&](float x,bool render=true,unsigned cel=0,std::span<const std::uint8_t> old={}) {
             check(wide.begin_frame(++frame),"motion source frame");
             auto c=projected(pc,x,96);
+            // This slice starts after both prologues. Motion authenticates
+            // the saved return of the 127a88 wrapper *and* its field caller;
+            // the earlier visibility-only fixture uses just its own seam.
+            store(g_ram+sp+296,std::uint64_t(0x127ab0));
+            store(g_ram+sp+352,std::uint64_t(0x1b5294));
             if(!old.empty()) std::copy(old.begin(),old.end(),g_spr+256);
             store(g_ram+actor+64+124,cel);
             store(g_ram+0xadeae0+32,0x20157c85ddb09d00ull);
@@ -147,6 +152,14 @@ void verify_motion() {
         ++motion_frame;
         check(motion::decode(sample(83),b)&&b.motion_part==a.motion_part&&b.motion_lifetime==a.motion_lifetime&&
               b.vertices[0].x-a.vertices[0].x==3,"consecutive modified retail projections share a lifetime");
+        if (a.header.count==2) {
+            check(a.header.prim==0x156u && b.header.prim==a.header.prim && a.header.tex0==b.header.tex0,
+                "ordinary projector must preserve the authentic fixed-UV sprite and ordered texture binding");
+            for (unsigned i=0;i<2;++i)
+                check(b.vertices[i].x-a.vertices[i].x==3 && b.vertices[i].y==a.vertices[i].y &&
+                      b.vertices[i].u==a.vertices[i].u && b.vertices[i].v==a.vertices[i].v && b.vertices[i].z==a.vertices[i].z,
+                      "both real projected sprite corners translate without changing UV or depth");
+        }
         ++motion_frame;
         check(motion::decode(sample(84,true,1),b)&&b.motion_lifetime!=a.motion_lifetime,"cel replacement splits actor lifetime");
         const auto cel=b.motion_lifetime;

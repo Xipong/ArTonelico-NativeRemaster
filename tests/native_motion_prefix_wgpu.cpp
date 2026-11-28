@@ -26,6 +26,40 @@ namespace ps2::gs::gpu::hw {
 namespace {
 using live::NativeMotionReplay;
 constexpr unsigned pw=2560,ph=1792;
+
+void sloped_startup_fixture() {
+    // Reconstruct the two effective CT24 states observed at first admit,
+    // independently of the startup profile. Z32 selects the sloped path.
+    unsigned setup[40]{};
+    setup[0]=512u|2048u|8u|32u; // ZTE, COLCLAMP, ABE, masked Z
+    setup[3]=1; setup[6]=0x30; // CT24, Z32
+    setup[7]=(0x44u<<12)|(1u<<8); // source-over, always
+    auto look=classify(setup,true);
+    look.sloped_depth=true;
+    const auto cached=[](const Look &l,bool depth,unsigned key) {
+        need(l.ok && pipe_key(l,depth,false)==key,"observed sloped GS pipeline identity");
+        const auto found=g_gpu.pipelines.find(key);
+        need(found!=g_gpu.pipelines.end() && found->second,"sloped descriptor already validated on startup");
+        need(pipeline_for(l,depth,false)==found->second,"live sloped descriptor reuses startup handle");
+    };
+    cached(look,false,0x30007003);
+    setup[0]=(setup[0]&~32u)|64u; // unmasked Z with alpha test
+    setup[7]=(0x44u<<12)|(2u<<8)|(2u<<4)|5u; // GEQUAL Z, AFAIL=ZB_ONLY
+    look=classify(setup,true);
+    look.sloped_depth=true;
+    need(look.two_pass,"sloped AFAIL retains both passes");
+    cached(look,false,0x30017a03);
+    cached(look,true,0x30037a03);
+
+    const auto capture=g_gpu.field_pipelines;
+    const auto commit=g_gpu.field_write;
+    const auto resolve=g_gpu.field_resolve;
+    need(resolve && std::ranges::all_of(capture,[](auto p) { return bool(p); }) &&
+         std::ranges::all_of(commit,[](auto p) { return bool(p); }),"ordinary direct field PSOs ready at startup");
+    need(field_pipelines_ok() && field_direct_ok() && capture==g_gpu.field_pipelines &&
+         commit==g_gpu.field_write && resolve==g_gpu.field_resolve,"first field uses the prepared PSOs");
+}
+
 void seed_pool_fixture() {
     hw::scene_motion_capture(true);
     const auto submit=[](WGPUCommandEncoder encoder) {
@@ -152,6 +186,7 @@ int main() try {
     using namespace ps2::gs::gpu;
     ps2::gs::build_tables();
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    hw::sloped_startup_fixture();
     hw::seed_pool_fixture();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
