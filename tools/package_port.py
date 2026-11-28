@@ -820,11 +820,13 @@ def validate_name_hooks(args, native: dict, runtime: dict, canonical: dict) -> d
     if not isinstance(staged, dict) or set(staged) != {runtime_native_path(n) for n in NAME_NATIVE_FILES}:
         fail('name_text_hooks staged_module_sources inventory mismatch')
     for name in NAME_NATIVE_FILES:
-        path = runtime_native_path(name)
+        public, path = 'native/' + name, runtime_native_path(name)
         expected = staged[path]
+        root = args.project if path == public else args.runtime_source
         if (not isinstance(expected, str) or not SHA.fullmatch(expected)
-                or expected != digest(contained(args.runtime_source, path))
-                or expected != canonical.get('native/' + name) or expected != verified_source_files(runtime).get(path)):
+                or expected != digest(contained(root, path))
+                or expected != canonical.get(public)
+                or (path != public and expected != verified_source_files(runtime).get(path))):
             fail('name_text_hooks canonical/runtime source binding mismatch: ' + path)
     # Staging a module does not establish that its AOT hook was enabled. Only
     # explicit producer metadata produces this normalized (path-free) evidence.
@@ -2513,7 +2515,7 @@ def verify_archive(path: Path) -> dict:
                 staged_path = runtime_native_path(name)
                 expected = staged[staged_path]
                 if (not isinstance(expected, str) or not SHA.fullmatch(expected)
-                        or expected != bound.get(staged_path)
+                        or (staged_path != 'native/' + name and expected != bound.get(staged_path))
                         or expected != manifest['provenance'].get('canonical_native_sources', {}).get('native/' + name)):
                     fail('archive name_text_hooks canonical/runtime source binding mismatch: ' + staged_path)
         if not required <= names:

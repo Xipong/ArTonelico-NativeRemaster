@@ -256,16 +256,18 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                             texture_label_hooks: bool = False) -> dict:
     """Validate selected unit-test groups or the complete production profile."""
     complete = ui_text_hooks and name_text_hooks and battle_pointer_hooks and texture_label_hooks
-    names = name_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                   for name in NAME_NATIVE_SOURCES.values())
+    cmake = runtime / 'CMakeLists.txt'
+    cmake_source = cmake.read_text() if cmake.is_file() else ''
+    names = name_text_hooks or any(
+        _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source if public == path
+        else (runtime / path).exists() or (runtime / path).is_symlink()
+        for public, path in NAME_NATIVE_SOURCES.items())
     ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
                                       for name in RU_NATIVE_SOURCES.values()
                                       if Path(name).name not in HOST_SUPPORT_HEADERS)
     labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                         for name in TEXTURE_LABEL_NATIVE_SOURCES.values()
                                         if Path(name).name not in HOST_SUPPORT_HEADERS)
-    cmake = runtime / 'CMakeLists.txt'
-    cmake_source = cmake.read_text() if cmake.is_file() else ''
     ru = ru or any(public == staged and _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
                    for public, staged in {**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES}.items())
     if 'runtime/src/at1_game_data_pak.cpp' in cmake_source:

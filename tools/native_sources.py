@@ -60,9 +60,10 @@ SYSTEM_NATIVE_SOURCES = native_mirrors(
 )
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 
-NAME_NATIVE_SOURCES = native_mirrors(
-    'at1_name_text.hpp', 'at1_name_text.cpp',
-)
+NAME_NATIVE_SOURCES = {
+    **native_mirrors('at1_name_text.hpp'),
+    'native/at1_name_text.cpp': 'native/at1_name_text.cpp',
+}
 
 TEXTURE_LABEL_NATIVE_SOURCES = native_mirrors(
     'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',

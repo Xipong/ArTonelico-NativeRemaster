@@ -70,7 +70,7 @@ else()
         runtime/src/at1_system_menu.cpp
         runtime/src/at1_texture_labels.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.cpp"
-        runtime/src/at1_name_text.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"

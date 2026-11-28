@@ -210,7 +210,12 @@ def stage_ru_sources(runtime):
 
 
 def stage_name_sources(runtime):
+    cmake = runtime / 'CMakeLists.txt'
+    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' +
+                     module._NATIVE_SOURCES.direct_cmake_source('native/at1_name_text.cpp') + '\n')
     for public, staged in module.NAME_NATIVE_SOURCES.items():
+        if public == staged:
+            continue
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, target)
@@ -1667,14 +1672,30 @@ def test_build_race_preserves_the_other_build_receipt(game_cache, tmp_path, monk
 def test_every_staged_name_mirror_is_required_even_without_flag(fixture_repo, public, drift):
     stage_ru_sources(fixture_repo)
     stage_name_sources(fixture_repo)
-    path = fixture_repo / module.NAME_NATIVE_SOURCES[public]
-    if drift == 'bytes':
-        path.write_bytes(path.read_bytes()+b'// stale name module\n')
+    staged = module.NAME_NATIVE_SOURCES[public]
+    if public == staged:
+        if drift == 'missing':
+            cmake = fixture_repo / 'CMakeLists.txt'
+            cmake.write_text(cmake.read_text().replace(module._NATIVE_SOURCES.direct_cmake_source(public), ''))
+            error = 'native source absent from runtime CMake consumer'
+        else:
+            retired = fixture_repo / 'runtime/src' / Path(public).name
+            retired.parent.mkdir(parents=True, exist_ok=True)
+            if drift == 'bytes':
+                retired.write_bytes((ROOT / public).read_bytes() + b'// stale name module\n')
+            else:
+                retired.symlink_to(ROOT / public)
+            error = 'retired native runtime mirror'
     else:
-        path.unlink()
-        if drift == 'symlink':
-            path.symlink_to(ROOT / public)
-    with pytest.raises(ValueError, match='canonical native/runtime source'):
+        path = fixture_repo / staged
+        if drift == 'bytes':
+            path.write_bytes(path.read_bytes()+b'// stale name module\n')
+        else:
+            path.unlink()
+            if drift == 'symlink':
+                path.symlink_to(ROOT / public)
+        error = 'canonical native/runtime source'
+    with pytest.raises(ValueError, match=error):
         module.validate_native_sources(fixture_repo)
 
 
