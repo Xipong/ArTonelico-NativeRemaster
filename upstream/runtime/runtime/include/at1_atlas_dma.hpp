@@ -279,16 +279,6 @@ inline std::span<const std::uint8_t> encode(const Message &m,WireBuffer &storage
 struct WireView {
     WireHeader header{};
     std::span<const std::uint8_t> stream, records;
-    std::span<const std::uint8_t> claim_bytes() const noexcept {
-        return records.first(std::size_t(header.count)*sizeof(Claim));
-    }
-    bool valid() const noexcept {
-        if(header.reserved || !header.count || header.count>capacity ||
-           records.size()!=std::size_t(header.count)*sizeof(Claim))return false;
-        return valid_claim_records(stream,header.count,[&](unsigned i) {
-            return word<Claim>(records.data()+std::size_t(i)*sizeof(Claim));
-        });
-    }
 };
 // Borrow from the queue item only for the duration of its consumer. The next
 // queue still takes an owned copy; this view never survives either queue call.
@@ -306,11 +296,16 @@ inline WireView view_wire(unsigned qwc,std::span<const std::uint8_t> wire) noexc
 }
 inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) noexcept {
     const auto view=view_wire(qwc,wire);
-    if(!current(view.header.epoch) || !view.valid())return false;
+    if(!current(view.header.epoch))return false;
     const auto &header=view.header;
+    // The queue suffix can be unaligned. Copy once into the final aligned
+    // records, then validate those values without another per-claim copy.
+    std::memcpy(m.claims.data(),view.records.data(),view.records.size());
+    if(!valid_claim_records(view.stream,header.count,[&](unsigned i) -> const Claim & {
+        return m.claims[i];
+    }))return false;
     m.epoch=header.epoch;m.qwc=qwc;m.count=header.count;
     m.stream=view.stream;
-    std::memcpy(m.claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
     return true;
 }
 

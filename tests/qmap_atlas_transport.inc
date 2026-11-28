@@ -312,6 +312,33 @@ int main(int argc,char **argv){try{
     check(!atlas_dma::decode(m.qwc,wire.first(wire.size()-1),decoded));
  }
  std::cout<<"PASS mixed quad/RECT wire preserves adjacent source owners and rejects overlapping/truncated records\n";
+ // The VU must preserve bounded claims for the actual render owner without
+ // consuming them. Corrupt only the suffix and compare the original colors,
+ // vertices and order. Semantic damage is refused at rendering; malformed
+ // framing or a retired epoch is refused already at the queue boundary.
+ for(unsigned defect:{0u,1u,2u,3u}) {
+    fresh(2);atlas_dma::reset_epoch();gs::g_state.prmodecont=1;
+    gs::gpu::triangles.clear();admitted.clear();
+    gif::render(3,bytes.data(),11);
+    const auto expected=gs::gpu::triangles;
+    fresh(2);gs::g_state.prmodecont=1;gs::gpu::triangles.clear();admitted.clear();
+    atlas_dma::Message m{};
+    m.epoch=atlas_dma::epoch.load();m.qwc=11;m.count=1;m.stream=bytes;
+    m.claims[0]={0,{{96,0,136,63},1,{}}};
+    atlas_dma::WireBuffer storage;
+    const auto wire=atlas_dma::encode(m,storage);
+    check(!wire.empty());
+    if(defect==1)storage[176+sizeof(atlas_dma::WireHeader)]=1; // unaligned claim
+    if(defect==2)storage.pop_back(); // malformed trailer framing
+    if(defect==3)atlas_dma::reset_epoch();
+    gs::queue::post(gs::queue::kGifAtlas,3,11,storage.data(),storage.size());
+    drain(true);
+    check(gs::queue::render_messages.size()==1 && gs::gpu::triangles.empty());
+    check(gs::queue::render_messages.front().type==(defect<=1 ? gs::queue::kGifAtlas : gs::queue::kGif));
+    drain(false);
+    check(gs::gpu::triangles==expected && admitted.size()==(defect ? 0u:2u));
+ }
+ std::cout<<"PASS VU forwards bounded atlas receipts without taking ownership; invalid claims keep original GIF exactly once\n";
  // A full monotonic bank has room to replace an existing owner but not
  // append a new one. After a low-address replay, the last receipt is no
  // longer the largest end. Replacing that larger address must still retire it.

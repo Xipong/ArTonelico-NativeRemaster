@@ -889,11 +889,12 @@ void transfer_atlas(const atlas_dma::Message &m) {
 void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
     if(atlas_dma::original_bytes(qwc,wire).empty())return;
-    // The VU owns PATH3 hold accounting. Validate the bounded quad receipt
-    // in place and forward it; render is the first typed consumer.
+    // The VU accounts the original PATH3 stream, but never interprets the
+    // claims. Only a current, bounded suffix can travel with those bytes;
+    // the renderer checks all claims before any typed draw.
     if(gs::queue::active() && gs::queue::role()==gs::queue::Role::Vu) {
         const auto view=atlas_dma::view_wire(qwc,wire);
-        if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch) && view.valid()) {
+        if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch)) {
             atlas_account_held(payload,qwc);
             gs::queue::post(gs::queue::kGifAtlas,3,qwc,payload,bytes);
             return;
@@ -907,27 +908,25 @@ void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::ui
     }
     transfer(3,payload,qwc);
 }
+static void render_validated_atlas(const atlas_dma::Message &m) {
+    AtlasSink sink{GsSink{3},m.stream.data(),std::span(m.claims).first(m.count)};
+    walk(g_paths[3],m.stream.data(),m.qwc,sink);
+}
 void render_atlas(const atlas_dma::Message &m) {
     if(!atlas_dma::valid_stream(m))return;
     if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || !native_ui_render_ready()) {
         render(3,m.stream.data(),m.qwc);return;
     }
-    AtlasSink sink{GsSink{3},m.stream.data(),std::span(m.claims).first(m.count)};
-    walk(g_paths[3],m.stream.data(),m.qwc,sink);
+    render_validated_atlas(m);
 }
 void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
-    const auto view=atlas_dma::view_wire(qwc,wire);
-    if(!native_ui_render_ready() || !atlas_dma::current(view.header.epoch) || !view.valid()) {
+    atlas_dma::Message m;
+    if(!native_ui_render_ready() || !atlas_dma::decode(qwc,wire,m)) {
         if(!atlas_dma::original_bytes(qwc,wire).empty())render(3,payload,qwc);
         return;
     }
-    // The queue owns the original GIF prefix until walk ends. Only the
-    // small, potentially unaligned claims need an aligned copy.
-    std::array<atlas_dma::Claim,atlas_dma::capacity> claims;
-    std::memcpy(claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
-    AtlasSink sink{GsSink{3},payload,std::span(claims).first(view.header.count)};
-    walk(g_paths[3],payload,qwc,sink);
+    render_validated_atlas(m);
 }
 bool native_packet_render_ready(bool sprite) {
     const auto &p=g_paths[3];
