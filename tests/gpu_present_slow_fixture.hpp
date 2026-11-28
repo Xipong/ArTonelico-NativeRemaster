@@ -250,20 +250,22 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
         const auto cut=submit(stamp,80,-2ms);pump(stamp+5ms);ack(cut+1,token);
         check(!g_picture.adaptive_motion && fake::midpoint_draws==drew+1,"short interval crossed a cut");
     }
-    for (const int variant:{0,1,2,3}) {
-        reset(variant>=2 ? 60 : 240);
+    struct Unextended { int hz; nanoseconds gap,lead; bool moves; };
+    for (const auto [hz,gap,lead,moves]:{Unextended{240,16'666'667ns,12ms,true},
+          Unextended{240,20ms,12ms,true}, Unextended{240,24ms,-2ms,false},
+          Unextended{60,16'666'667ns,-2ms,true}, Unextended{60,24ms,-2ms,true}}) {
+        reset(hz);
         const auto drew=fake::midpoint_draws;
         auto stamp=duration_cast<nanoseconds>(origin);
         for (unsigned i=0;i<4;++i) {
-            const auto lead=variant==0 ? 12ms : -2ms;
-            const auto count=submit(stamp,variant==1 ? 10 : 10+10*i,lead);
-            if (variant==0) {
+            const auto count=submit(stamp,moves ? 10+10*i : 10,lead);
+            if (lead>0ms) {
                 pump(stamp,true); // observe the exact receipt while the natural window is still open
                 check(!g_picture.adaptive_motion && fake::events().size()==count,"on-time source changed its planned deadline");
             }
-            pump(stamp+std::max(lead,0ms),true);ack(count+1,token);
+            pump(stamp+std::max(lead,0ns),true);ack(count+1,token);
             check(!g_picture.adaptive_motion,"delay added to on-time, stationary or capped originals");
-            stamp+=variant==1 || variant==3 ? 24ms : 16'666'667ns;
+            stamp+=gap;
         }
         check(fake::midpoint_draws==drew,"unfunded optional shader work");
     }
