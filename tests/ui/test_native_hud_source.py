@@ -153,4 +153,3 @@ def test_source_adapter_ownership():
         assert (ROOT / "native" / name).is_file()
         assert not (runtime / "runtime" / folder / name).exists()
         assert "${AT1_NATIVE_SOURCE_DIR}/" + name in cmake
-
