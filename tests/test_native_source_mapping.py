@@ -32,7 +32,7 @@ class NativeSourceMapping(unittest.TestCase):
         self.assertNotIn('native/at1_hd_replacement_stream.hpp', pairs)
         self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp'],
                          'runtime/src/gs/gpu/replacement_stream.hpp')
-        self.assertEqual(pairs['native/at1_player_settings.hpp'], 'host/at1_player_settings.hpp')
+        self.assertNotIn('native/at1_player_settings.hpp', pairs)
         self.assertNotIn('src/pcsx2_replacement_key.hpp', pairs)
         self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp'],
                          'runtime/src/gs/gpu/pcsx2_replacement_key.hpp')

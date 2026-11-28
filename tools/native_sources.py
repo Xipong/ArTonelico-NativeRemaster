@@ -99,6 +99,7 @@ SLICE_NATIVE_SOURCES = {
         'native/at1_item_effects.hpp',
         'native/at1_scene_registry.hpp',
         'native/at1_model_resource.hpp',
+        'native/at1_model_sha256.hpp',
         'native/at1_model_resource_hooks.hpp',
         'native/at1_resource_identity.hpp',
         'native/at1_resource_manifest.hpp',
@@ -157,12 +158,13 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/nativ
                'runtime/src/iop/native_music_replacement.hpp',
                'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = {
-    **native_mirrors('at1_installed_rpk.hpp', 'at1_installed_stream.hpp', 'at1_game_data_layout.hpp'),
+    **native_mirrors('at1_installed_rpk.hpp', 'at1_installed_stream.hpp'),
+    'native/at1_game_data_layout.hpp': 'native/at1_game_data_layout.hpp',
     'native/at1_game_data_layout.cpp': 'native/at1_game_data_layout.cpp',
 }
 
 HOST_SUPPORT_HEADERS = {
-    'at1_sha256.hpp': ('runtime/include/at1_model_sha256.hpp',
+    'at1_sha256.hpp': ('native/at1_model_sha256.hpp',
                        'native/at1_text_overlay.cpp'),
     'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'runtime/include/at1_widescreen.hpp',
                                   'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',

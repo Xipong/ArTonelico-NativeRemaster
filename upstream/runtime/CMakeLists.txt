@@ -97,6 +97,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_model_resource.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_model_sha256.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_model_resource_hooks.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.hpp"
         runtime/src/at1_native_effect_assets.cpp
@@ -181,6 +182,7 @@ else()
     "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.hpp"
         runtime/src/hw.cpp
         runtime/src/cop.cpp
         runtime/src/disc.cpp

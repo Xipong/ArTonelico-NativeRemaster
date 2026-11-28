@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_shared_sha256_padding_and_asset_bytes(tmp_path):
     native = ROOT / 'native'
     mirror = ROOT / 'upstream/runtime/runtime/include'
-    for name in ('at1_sha256.hpp', 'at1_model_sha256.hpp'):
-        assert (native / name).read_bytes() == (mirror / name).read_bytes()
+    assert (native / 'at1_sha256.hpp').read_bytes() == (mirror / 'at1_sha256.hpp').read_bytes()
+    assert (native / 'at1_model_sha256.hpp').is_file()
+    assert not (mirror / 'at1_model_sha256.hpp').exists()
 
     compiler = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('c++')
     if not compiler:

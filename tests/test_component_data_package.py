@@ -21,7 +21,7 @@ disc = importer_fixture.disc
 port = base.port
 TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py',
          'tools/at1_pak.py', 'tools/build_game_data.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
-MIRRORS = {'native/at1_game_data_layout.hpp': 'runtime/include/at1_game_data_layout.hpp',
+MIRRORS = {'native/at1_game_data_layout.hpp': 'native/at1_game_data_layout.hpp',
            'native/at1_game_data_layout.cpp': 'native/at1_game_data_layout.cpp',
            'native/at1_installed_stream.hpp': 'runtime/include/at1_installed_stream.hpp',
            'native/at1_installed_rpk.hpp': 'runtime/include/at1_installed_rpk.hpp'}
@@ -72,7 +72,7 @@ def component(disc, monkeypatch):
         for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp'):
             base.put(case.runtime, name, (base.PROJECT / 'upstream/runtime' / name).read_bytes())
         with (case.runtime / 'CMakeLists.txt').open('a') as cmake:
-            cmake.write('add_library(layout ${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp)\n')
+            cmake.write('add_library(layout ${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp ${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.hpp)\n')
         from native_package_profile_fixture import bind_invented_elf
         bind_invented_elf(case, port, elf, base.json_put)
         # All policy and hash checks stay live; only the exact retail identity
@@ -190,6 +190,7 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
         names = set(archive.namelist())
         assert {*TOOLS, *MIRRORS, *('upstream/runtime/' + staged for public, staged in MIRRORS.items() if public != staged)} <= names
         assert 'upstream/runtime/runtime/src/at1_game_data_layout.cpp' not in names
+        assert 'upstream/runtime/runtime/include/at1_game_data_layout.hpp' not in names
         assert not any(Path(n).name.startswith('at1_game_data_pak.') for n in names)
         assert not any(n.startswith(('docs/import scratch/', 'docs/old import/', 'game-data/')) for n in names)
         extracted = case.root / 'relocated SOURCE'
