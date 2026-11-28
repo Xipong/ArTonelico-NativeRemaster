@@ -46,7 +46,7 @@ TEXT_NATIVE_SOURCES = {
 }
 
 RU_NATIVE_SOURCES = {
-    public: public if public in ('native/at1_font_raster.cpp', 'native/at1_story_controls.cpp') else staged
+    public: public if public.endswith('.cpp') else staged
     for public, staged in native_mirrors(
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
         'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
@@ -131,7 +131,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_native_ui.hpp',
                                'runtime/include/at1_hud_packets.hpp'),
     'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_text_renderer.hpp'),
-    'at1_text_renderer.hpp': ('runtime/src/at1_ui_text.cpp', 'runtime/src/at1_system_menu.cpp'),
+    'at1_text_renderer.hpp': ('native/at1_ui_text.cpp', 'runtime/src/at1_system_menu.cpp'),
     'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp',),
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_ui_canvas.hpp': ('runtime/include/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),

@@ -1666,6 +1666,10 @@ def main() -> int:
             raise RuntimeError('generated game/header inputs changed during native compilation')
         if persistent and game_inputs(compile_generated, compile_runtime) != receipt['game_inputs']:
             raise RuntimeError('staged game/header inputs changed during native compilation')
+        if persistent:
+            for name, expected in canonical_sources.items():
+                if name.startswith('native/') and digest(compile_project / name) != expected:
+                    raise RuntimeError('compiled native source changed during compilation: ' + name)
         if validate_slice_receipts(generated, runtime, receipt) != receipt.get('native_slices', {}):
             raise RuntimeError('native slice receipts changed during native compilation')
         if source_identity(runtime, args.source_binding) != source:

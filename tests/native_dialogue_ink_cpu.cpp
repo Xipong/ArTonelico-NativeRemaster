@@ -1,6 +1,6 @@
 // Production dialogue painter with controlled guest RAM and font/output boundaries.
 // No game, GDI or GPU is executed: this checks real canvas admission and RAM continuation.
-#include "../upstream/runtime/runtime/src/at1_ui_text.cpp"
+#include "../native/at1_ui_text.cpp"
 #include <iostream>
 
 namespace ps2 {

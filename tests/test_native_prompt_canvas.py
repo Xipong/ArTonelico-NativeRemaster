@@ -42,9 +42,8 @@ def test_native_prompt_canvas_producer(retail):
     # Each mapped token is exercised on keyboard/mouse, PlayStation and Xbox.
     assert result['checks'] >= 343 and result['source_device_cases'] == (15 * 2 + 2) * 3
     (output / (prefix + '.json')).write_text(json.dumps(result) + '\n')
-    for canonical, mirror in [('native/at1_input_prompts.cpp', 'src/at1_input_prompts.cpp'),
-                              ('native/at1_input_prompts.hpp', 'include/at1_input_prompts.hpp')]:
-        assert (ROOT / canonical).read_bytes() == (RUNTIME / mirror).read_bytes()
+    assert not (RUNTIME / 'src/at1_input_prompts.cpp').exists()
+    assert (ROOT / 'native/at1_input_prompts.hpp').read_bytes() == (RUNTIME / 'include/at1_input_prompts.hpp').read_bytes()
 
 
 def test_native_prompt_gs_state_retirement():

@@ -28,8 +28,7 @@ from compile_native_text_overlay import BINDING
 class DialogueRecovery(unittest.TestCase):
     def test_original_draw_survives_native_refusal(self):
         runtime = ROOT / "upstream/runtime/runtime"
-        self.assertEqual((ROOT / "native/at1_ui_text.cpp").read_bytes(),
-                         (runtime / "src/at1_ui_text.cpp").read_bytes())
+        self.assertFalse((runtime / "src/at1_ui_text.cpp").exists())
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             predecessor, staged = work / "text", work / "ui"

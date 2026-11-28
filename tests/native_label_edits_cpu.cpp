@@ -1,5 +1,5 @@
 // Source-owning label entry, byte-preserving guest memory, controlled host font.
-#include "../upstream/runtime/runtime/src/at1_ui_text.cpp"
+#include "../native/at1_ui_text.cpp"
 #include <iostream>
 
 namespace ps2 {

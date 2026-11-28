@@ -16,8 +16,9 @@ class NativeDialogueInk(unittest.TestCase):
         cls.addClassCleanup(cls.directory.cleanup)
         cls.executable = Path(cls.directory.name) / "dialogue-ink"
         runtime = ROOT / "upstream/runtime/runtime"
-        for name in ("at1_ui_text.cpp", "at1_native_ui.hpp", "at1_text_renderer.hpp"):
-            target = runtime / ("src" if name.endswith(".cpp") else "include") / name
+        assert not (runtime / "src/at1_ui_text.cpp").exists()
+        for name in ("at1_native_ui.hpp", "at1_text_renderer.hpp"):
+            target = runtime / "include" / name
             if (ROOT / "native" / name).read_bytes() != target.read_bytes():
                 raise AssertionError(f"canonical/runtime mirror mismatch: {name}")
         subprocess.run([

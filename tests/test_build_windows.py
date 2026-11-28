@@ -1486,7 +1486,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     prepare_patch_archive(cache, [(p.name+'.obj', ('old:'+p.name).encode()) for p in cache['old'].glob('*.cpp')])
 
 
-@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_source', 'staged_system'])
+@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_header', 'staged_system', 'direct_ui_source', 'direct_prompt_source'])
 def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypatch, artifact):
     cache = game_cache
     stage_ru_sources(cache['runtime'])
@@ -1496,11 +1496,14 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
         path = {'binding': generated/'ui_text-hooks-binding.json',
                 'receipt': generated/'at1-ui-instrumentation.json',
                 'raw_source': tmp_path/'obj/battle_pointer-generated/unit.cpp',
-                'staged_source': cache['runtime']/'runtime/src/at1_ui_text.cpp',
+                'staged_header': cache['runtime']/'runtime/include/at1_ui_text.hpp',
+                'direct_ui_source': build.parent/'source/native/at1_ui_text.cpp',
+                'direct_prompt_source': build.parent/'source/native/at1_input_prompts.cpp',
                 'staged_system': cache['runtime']/'runtime/src/at1_system_menu.cpp'}[artifact]
         path.write_bytes(path.read_bytes()+b'\n')
-    argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch, tamper_on_build=tamper)
-    with pytest.raises((RuntimeError, ValueError), match='ui_text transform inputs changed|runtime source is modified'):
+    argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch,
+        tamper_on_build=tamper, build_cache=artifact.startswith('direct_'))
+    with pytest.raises((RuntimeError, ValueError), match='ui_text transform inputs changed|runtime source is modified|compiled native source changed'):
         module.main()
     assert not destination.exists()
     assert json.loads((out/'build-receipt.json').read_text())['status'] == 'failed'
