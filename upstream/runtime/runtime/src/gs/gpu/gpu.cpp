@@ -3659,6 +3659,82 @@ hw::texture_import::Pages palette_read_pages(const Command &c) {
     return reads;
 }
 
+// Opt-in CPU wall-clock census for at most three adjacent GS source markers.
+// Keep AT1_RENDER_TAIL_TRACE off for an uncontaminated scene span: its
+// per-call stderr writes are outside the existing scene-render-passes timer.
+struct EncodeFrontierTrace {
+    using Clock = tail_trace::Clock;
+    enum Phase { scene, prefix, prefix_finish, prefix_queue, prefix_fence, rgb24,
+                 proof, export_planes, dispatch, publish, suffix, phase_count };
+    static bool admit(std::uint64_t frame) {
+        static const auto range = [] {
+            std::array<std::uint64_t,2> value{};
+            const char *env = std::getenv("AT1_GPU_FRONTIER_TRACE");
+            if (!env) return value;
+            const std::string_view text(env);
+            const auto colon = text.find(':');
+            if (colon == text.npos) return value;
+            const auto parse = [](std::string_view part, std::uint64_t &out) {
+                const auto [end, ec] = std::from_chars(part.data(),part.data()+part.size(),out);
+                return ec==std::errc{} && end==part.data()+part.size();
+            };
+            std::uint64_t first{}, last{};
+            if (parse(text.substr(0,colon),first) && parse(text.substr(colon+1),last) &&
+                first && last>=first && last-first<=2) return std::array{first,last};
+            return value;
+        }();
+        if (!range[0] || frame<range[0] || frame>range[1]) return false;
+        // The last source marker can remain current during idle or transfer
+        // flushes. Bound samples per marker, not just the marker range.
+        static std::array<unsigned,3> admitted{}; // render owner
+        auto &count = admitted[frame-range[0]];
+        if (count==8) return false;
+        ++count;
+        return true;
+    }
+    static long long ns(Clock::duration span) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(span).count();
+    }
+    struct Sample { Clock::duration wall{}; unsigned calls{}; };
+    struct Scope {
+        Sample *sample;
+        Clock::time_point begin;
+        Scope(EncodeFrontierTrace *trace, Phase phase)
+            : sample(trace ? &trace->phases[phase] : nullptr), begin(sample ? Clock::now() : Clock::time_point{}) {}
+        ~Scope() {
+            if (sample) { sample->wall+=Clock::now()-begin; ++sample->calls; }
+        }
+        Scope(const Scope &)=delete;
+    };
+    std::uint64_t frame, serial;
+    Clock::time_point begin{}, end{};
+    bool async{};
+    std::array<Sample,phase_count> phases{};
+    std::array<unsigned,kPipelines> records{}, transfers{}, exports{};
+    EncodeFrontierTrace(std::uint64_t frame_, std::uint64_t serial_) : frame(frame_), serial(serial_) {}
+    ~EncodeFrontierTrace() {
+        // This runs after the final encoder was handed off/submitted. The
+        // measured phases never write diagnostic output themselves.
+        if (end==Clock::time_point{}) return;
+        const auto t = [&](Phase phase){ return ns(phases[phase].wall); };
+        const auto n = [&](Phase phase){ return phases[phase].calls; };
+        const auto wall = ns(end-begin);
+        std::fprintf(stderr,
+            "[at1-gpu-frontier] frame=%llu serial=%llu begin=%lld end=%lld async=%u "
+            "scene_ns=%lld scene_calls=%u prefix_ns=%lld prefixes=%u prefix_finish_ns=%lld prefix_queue_ns=%lld prefix_fence_ns=%lld "
+            "rgb24_ns=%lld rgb24_calls=%u proof_ns=%lld export_ns=%lld dispatch_ns=%lld publish_ns=%lld suffix_ns=%lld other_ns=%lld "
+            "records=%u,%u,%u,%u,%u,%u,%u,%u xfers=%u,%u,%u,%u,%u,%u,%u,%u exports=%u,%u,%u,%u,%u,%u,%u,%u\n",
+            static_cast<unsigned long long>(frame),static_cast<unsigned long long>(serial),
+            ns(begin.time_since_epoch()),ns(end.time_since_epoch()),unsigned(async),
+            t(scene),n(scene),t(prefix),n(prefix),t(prefix_finish),t(prefix_queue),t(prefix_fence),
+            t(rgb24),n(rgb24),t(proof),t(export_planes),t(dispatch),t(publish),t(suffix),
+            wall-t(scene)-t(rgb24)-t(proof)-t(export_planes)-t(dispatch)-t(publish)-t(suffix),
+            records[0],records[1],records[2],records[3],records[4],records[5],records[6],records[7],
+            transfers[0],transfers[1],transfers[2],transfers[3],transfers[4],transfers[5],transfers[6],transfers[7],
+            exports[0],exports[1],exports[2],exports[3],exports[4],exports[5],exports[6],exports[7]);
+    }
+};
+
 void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
     const GifWork::Scope sample(GifWork::submit);
     const auto profile = readback.source ? rb::render_token() : rb::Token{};
@@ -3750,10 +3826,15 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     post::g_presented_async = false;
     const bool post_writes = async && post::mode() == 1;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
-    struct ChunkState { bool deferred_upload; std::uint64_t frame; unsigned submitted{}; };
-    ChunkState chunk_state{post_writes, trace_frame};
+    std::optional<EncodeFrontierTrace> frontier;
+    const auto source = tail_trace::source_frame;
+    if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
+    auto *const trace = frontier ? &*frontier : nullptr;
+    struct ChunkState { bool deferred_upload; std::uint64_t frame; EncodeFrontierTrace *trace; unsigned submitted{}; };
+    ChunkState chunk_state{post_writes, trace_frame, trace};
     hw::SceneEncodeChunks chunks{&chunk_state, [](void *opaque, WGPUCommandEncoder &encoder) {
         auto &state = *static_cast<ChunkState *>(opaque);
+        const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix);
         const tail_trace::Scope prefix("native-scene-prefix",state.frame,state.submitted+1,g_live_submissions.size);
         // An early encoder consumes the same complete ordered arena as the
         // original final encoder. Upload it once on the active queue owner,
@@ -3764,11 +3845,15 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
         WGPUCommandBuffer command;
         {
+            const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix_finish);
             const LiveStep step{LiveStep::finish,"native-scene-chunk",state.frame,g_commands.size(),g_live_submissions.size};
             command = wgpuCommandEncoderFinish(encoder,nullptr);
         }
         require_live_device();
-        g_live_submissions.submit(command,"native-scene-chunk",state.frame,g_commands.size());
+        {
+            const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix_queue);
+            g_live_submissions.submit(command,"native-scene-chunk",state.frame,g_commands.size());
+        }
         wgpuCommandBufferRelease(command);
         wgpuCommandEncoderRelease(encoder);
         ++state.submitted;
@@ -3776,7 +3861,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         if (wt::g_on) ++wt::g_submits;
         // Queue order preserves dependencies; the ordinary indexed-fence
         // budget still applies to each physical submission.
-        g_live_submissions.admit("native-scene-chunk",state.frame);
+        {
+            const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix_fence);
+            g_live_submissions.admit("native-scene-chunk",state.frame);
+        }
         encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     }};
     if (!post_blit) write_blit();  // first, as present() did before
@@ -3810,6 +3898,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     const auto resident_skipped=encode_resident_textures(enc);
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
+    if (trace) { trace->async=async; trace->begin=EncodeFrontierTrace::Clock::now(); }
     WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
     writes.querySet = g_queries;
     writes.beginningOfPassWriteIndex = 0;
@@ -3833,45 +3922,62 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     std::size_t next_rgb24 = 0;
     const auto record_rgb24 = [&] {
         if (next_rgb24 == g_ordered_rgb24.size || g_ordered_rgb24.items[next_rgb24].before != command_index) return;
+        const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::rgb24);
         if (!pass) open_transfer_pass();
         g_ordered_rgb24.encode(pass,command_index,next_rgb24);
         hw::source_memory_written();
         current=kPipelines; // the next original dispatch must restore its bindings
     };
+    const auto record_scene = [&](std::uint32_t upto) {
+        const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::scene);
+        pass = hw::scene_encode(enc,upto,pass,g_group,&chunks);
+    };
     for (const Command &c : g_commands) {
+        if (trace) ++trace->records[c.pipeline];
         if (card_work && hw::scene_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
-            pass = hw::scene_encode(enc, command_index, pass, g_group, &chunks);
+            record_scene(command_index);
             current = kPipelines;
         }
         record_rgb24();
         ++command_index;
         if (native_command(c.pipeline)) continue;
         if (c.covered_clut) continue; // still service native operations at this index
-        const auto writes = c.pipeline==kUpload || c.pipeline==kCopyWrite
-            ? transfer_write_pages(c) : hw::texture_import::Pages{};
+        if (trace) ++trace->transfers[c.pipeline];
+        hw::texture_import::Pages writes;
         // Ordered dispatches in a compute pass preserve storage dependencies.
         // Disjoint uploads and palette reads don't consume native color/depth.
         // Keep dirty planes live until an overlapping or unclassified command;
         // export ALL planes then, preserving order among packed aliases.
-        if (hw::has_dirty_surfaces()) {
-            static const bool eager_reference=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
-            if (!eager_reference && c.pipeline==kLoadClut && !hw::dirty_surfaces_touch(palette_read_pages(c))) {
-                ++g_clut_export_deferred;
-            } else if (!eager_reference && c.pipeline==kUpload && !hw::dirty_surfaces_touch(writes)) {
-                ++g_upload_export_deferred;
-            } else {
-                if (pass) {
-                    wgpuComputePassEncoderEnd(pass);
-                    wgpuComputePassEncoderRelease(pass);
-                    pass=nullptr;
+        const bool needs_export = [&] {
+            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::proof);
+            if (c.pipeline==kUpload || c.pipeline==kCopyWrite) writes=transfer_write_pages(c);
+            if (hw::has_dirty_surfaces()) {
+                static const bool eager_reference=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+                if (!eager_reference && c.pipeline==kLoadClut && !hw::dirty_surfaces_touch(palette_read_pages(c))) {
+                    ++g_clut_export_deferred;
+                } else if (!eager_reference && c.pipeline==kUpload && !hw::dirty_surfaces_touch(writes)) {
+                    ++g_upload_export_deferred;
+                } else {
+                    return true;
                 }
-                hw::export_dirty_surfaces(enc);
-                current=kPipelines;
             }
+            return false;
+        }();
+        if (needs_export) {
+            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::export_planes);
+            if (trace) ++trace->exports[c.pipeline];
+            if (pass) {
+                wgpuComputePassEncoderEnd(pass);
+                wgpuComputePassEncoderRelease(pass);
+                pass=nullptr;
+            }
+            hw::export_dirty_surfaces(enc);
+            current=kPipelines;
         }
         ++g_dispatches[c.pipeline];
         const std::uint32_t offset = c.param * kParamStride;
         {
+            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::dispatch);
             if (!pass) open_transfer_pass();
             if (c.pipeline != current || c.mip != current_mip) {
                 wt::Scope s(wt::kSetPipeline);
@@ -3885,6 +3991,9 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             }
             wt::Scope s(wt::kDispatch);
             wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+        }
+        {
+            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::publish);
             if (c.pipeline==kUpload || c.pipeline==kCopyWrite) {
                 hw::source_memory_written(writes);
             } else if (c.pipeline==kLoadClut) {
@@ -3894,7 +4003,9 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             }
         }
     }
-    if (card_work) pass = hw::scene_encode(enc, ~0u, pass, g_group, &chunks);
+    if (card_work) record_scene(~0u);
+    const auto suffix_begin = trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
+    const auto rgb24_before_suffix = trace ? trace->phases[EncodeFrontierTrace::rgb24].wall : EncodeFrontierTrace::Clock::duration{};
     std::uint64_t motion_seal{};
     if (const auto requested=std::exchange(motion::request,0)) {
         if (card_work) motion::recipe=hw::take_scene_motion(requested,motion::layout);
@@ -3932,6 +4043,11 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
     }
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
+    if (trace) {
+        trace->end=EncodeFrontierTrace::Clock::now();
+        trace->phases[EncodeFrontierTrace::suffix].wall=trace->end-suffix_begin
+            -(trace->phases[EncodeFrontierTrace::rgb24].wall-rgb24_before_suffix);
+    }
     if (chunk_state.submitted && scene_audit_includes(frame_count()))
         std::fprintf(stderr,"[at1-native-submit] frame=%llu physical_submits=%u\n",
             static_cast<unsigned long long>(frame_count()),chunk_state.submitted+1);
