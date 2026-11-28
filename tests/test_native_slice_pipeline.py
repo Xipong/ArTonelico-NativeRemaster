@@ -69,7 +69,8 @@ def native_record(stages, labels=False, runtime=R):
     return native
 
 
-SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_resource_identity.hpp',
+SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_audio_contract.hpp',
+                 'native/at1_audio_trace.hpp', 'native/at1_audio_loop_contract.hpp', 'native/at1_resource_identity.hpp',
                  'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
                  'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
                  'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
@@ -213,7 +214,8 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
     assert receipt['native_slices']==build.validate_slice_receipts(Path(receipt['generated']),runtime,receipt)
     assert receipt['game_compile']==cache['compile']
     assert 'native/at1_native_resources.hpp' in receipt['canonical_native_sources']
-    assert 'runtime/include/at1_native_music.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'native/at1_native_music.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'runtime/include/at1_native_music.hpp' not in receipt['game_inputs']['runtime_headers']
     assert ('delta-build' in events) is patch_cache
     if patch_cache:
         assert receipt['game_cache']['mode']=='patched'

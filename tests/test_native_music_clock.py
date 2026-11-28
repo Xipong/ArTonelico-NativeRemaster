@@ -49,7 +49,7 @@ class MusicClock(unittest.TestCase):
         self.assertNotIn('raw_hex',str(result))
         with self.assertRaises(ValueError): module.summarize({'format':'other'})
 
-    def test_production_binding_and_mirrors(self):
+    def test_production_binding(self):
         main=(P/'upstream/runtime/host/main.cpp').read_text()
         # Compile the unchanged opt-in block; either the explicit trace request or
         # original-cue capture must register the host's actual clock callback.
@@ -70,8 +70,5 @@ class MusicClock(unittest.TestCase):
         attempt=stretch[stretch.index('bool SoundPipe::try_stats'):stretch.index('PipeStats SoundPipe::stats')]
         self.assertIn('std::try_to_lock',attempt)
         self.assertIn('if (!lock.owns_lock()) return false;',attempt)
-        for suffix,folder in [('hpp','include'),('cpp','src')]:
-            self.assertEqual((P/f'native/at1_native_music.{suffix}').read_bytes(),
-                (P/f'upstream/runtime/runtime/{folder}/at1_native_music.{suffix}').read_bytes())
 
 if __name__=='__main__':unittest.main()

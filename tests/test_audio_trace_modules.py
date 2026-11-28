@@ -40,15 +40,15 @@ class TraceModules(unittest.TestCase):
         runtime=ROOT/'upstream/runtime/runtime'
         with tempfile.TemporaryDirectory() as td:
             td=Path(td)
-            # Compile the current composition verbatim. Header lookup uses the
-            # deployed runtime tree, with no historical reconstructed adapter.
+            # Compile the canonical composition, using project headers and
+            # the runtime ABI. Private fragments are copied only for mutation.
             for name in ('at1_native_music.cpp',*MODULES):
                 (td/name).write_bytes((ROOT/'native'/name).read_bytes())
             exe=td/'trace'
             def compile_trace():
                 subprocess.run(['g++','-std=c++20','-O0','-Wall','-Wextra','-Werror',
                     '-fsanitize=undefined','-fno-sanitize-recover=all',
-                    '-I'+str(runtime/'include'),str(ROOT/'tests/native_music_trace.cpp'),
+                    '-I'+str(runtime/'include'),'-I'+str(ROOT/'native'),str(ROOT/'tests/native_music_trace.cpp'),
                     str(td/'at1_native_music.cpp'),'-o',str(exe)],check=True)
             compile_trace()
             for mode in capture.MODES:
@@ -69,14 +69,19 @@ class TraceModules(unittest.TestCase):
             self.assertIn('wrong ELF accepted',mutant.stderr)
 
     def test_single_owner_fragment_inventory(self):
+        headers=('at1_native_music.hpp','at1_audio_codec.hpp','at1_audio_contract.hpp',
+                 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp')
         for name,directory in [('at1_native_music.cpp','src'),
-                               *((name,'include') for name in MODULES)]:
+                               *((name,'include') for name in (*headers,*MODULES))]:
             self.assertTrue((ROOT/'native'/name).is_file())
             self.assertFalse((ROOT/'upstream/runtime/runtime'/directory/name).exists())
         for tool in ('build_windows.py','package_port.py','instrument_audio_units.py'):
             text=(ROOT/'tools'/tool).read_text()
             for name in MODULES:
                 self.assertIn(name,text)
+        cmake=(ROOT/'upstream/runtime/CMakeLists.txt').read_text()
+        for name in headers:
+            self.assertIn('${AT1_NATIVE_SOURCE_DIR}/'+name,cmake)
 
     def test_production_source_compiles_with_runtime_include_path(self):
         runtime=ROOT/'upstream/runtime/runtime'

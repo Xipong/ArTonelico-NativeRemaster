@@ -7,7 +7,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 
 class LoopContract(unittest.TestCase):
-    def test_exact_contract_and_mirrors(self):
+    def test_exact_contract(self):
         h=(ROOT/'native/at1_audio_loop_contract.hpp').read_text()
         block=h[h.index('// Independent read-only diagnostics.'): -2]
         self.assertEqual(hashlib.sha256(block.encode()).hexdigest(),
@@ -16,10 +16,6 @@ class LoopContract(unittest.TestCase):
         self.assertIn('#include "at1_audio_loop_contract.hpp"',old)
         self.assertNotIn('struct LoopMapper',old)
         self.assertIn('inline bool loop_capture_enabled=false;',old)
-        for name in ('at1_native_music.hpp','at1_audio_loop_contract.hpp'):
-            self.assertEqual((ROOT/'native'/name).read_bytes(),
-                             (ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
-        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_audio_loop.inc').exists())
         for tool in ('build_windows.py','package_port.py','instrument_audio_units.py'):
             self.assertIn('at1_audio_loop_contract.hpp',(ROOT/'tools'/tool).read_text())
 

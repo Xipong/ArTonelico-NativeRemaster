@@ -24,7 +24,7 @@ class LoopAot(unittest.TestCase):
   if not os.environ.get('AT1_GENERATED') or not os.environ.get('AT1_ELF'):self.skipTest('requires private pinned AT1_GENERATED and AT1_ELF')
   with tempfile.TemporaryDirectory() as tmp:
    tmp=Path(tmp);extract(Path(os.environ['AT1_GENERATED']),Path(os.environ['AT1_ELF']),tmp/'native_music_loop_aot.inc')
-   exe=tmp/'loop';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O0','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_music_loop_aot_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(exe)]
+   exe=tmp/'loop';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O0','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),str(ROOT/'tests/native_music_loop_aot_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True);result=subprocess.run([str(exe)],text=True,capture_output=True)
    self.assertEqual(result.returncode,0,result.stderr)
    metrics=json.loads(result.stdout);self.assertEqual(metrics['cases'],54)

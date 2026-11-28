@@ -41,8 +41,4 @@ class Replacement(unittest.TestCase):
         self.assertEqual(len(instrument.HOOKS)+len(instrument.REPLACEMENT_HOOKS)+len(instrument.LOOP_HOOKS)+4,37)
         self.assertEqual(set(instrument.REPLACEMENT_HOOKS),{0x3a13d4,0x3a1608,0x399688})
         self.assertIn("'at1-audio-native-block-v8'",(ROOT/'tools/instrument_audio_units.py').read_text())
-    def test_runtime_mirrors(self):
-        for suffix,destination in [('hpp','include'),('cpp','src')]:
-            self.assertEqual((ROOT/f'native/at1_native_music.{suffix}').read_bytes(),
-                (ROOT/f'upstream/runtime/runtime/{destination}/at1_native_music.{suffix}').read_bytes())
 if __name__=='__main__':unittest.main()
