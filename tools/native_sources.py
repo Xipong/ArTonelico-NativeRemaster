@@ -46,7 +46,8 @@ TEXT_NATIVE_SOURCES = {
 }
 
 RU_NATIVE_SOURCES = {
-    public: public if public.endswith('.cpp') or public == 'native/at1_text_source.hpp' else staged
+    public: public if public.endswith(('.cpp', 'at1_text_source.hpp', 'at1_help_layout.hpp',
+                                      'at1_text_layout.hpp')) else staged
     for public, staged in native_mirrors(
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
         'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
@@ -183,7 +184,8 @@ def native_profile_sources() -> dict:
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
         **{public: path for public, path in DESKTOP_NATIVE_SOURCES.items() if public == path},
-        **native_mirrors('at1_save_phase_art.hpp', 'at1_widescreen.hpp', 'at1_fastboot.hpp'),
+        **native_mirrors('at1_widescreen.hpp', 'at1_fastboot.hpp'),
+        'native/at1_save_phase_art.hpp': 'native/at1_save_phase_art.hpp',
         'native/at1_fmv_subtitles.hpp': 'native/at1_fmv_subtitles.hpp',
         'native/at1_geometry.hpp': 'native/at1_geometry.hpp',
         'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',

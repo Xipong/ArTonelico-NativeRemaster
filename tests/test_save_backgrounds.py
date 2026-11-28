@@ -17,13 +17,16 @@ import instrument_recipe_pointer_units as recipe
 import instrument_save_backgrounds_units as save
 
 
-def test_profile_and_mirror():
+def test_profile_and_source_ownership():
     stages=dict(build.NATIVE_TRANSFORMS)
     assert stages['save_backgrounds']==save.RECEIPT
     order=list(stages)
     assert order.index('menu_keyboard') < order.index('save_backgrounds') == order.index('resource') - 1
-    name=build.native_profile_sources()[save.HEADER]
-    assert (ROOT/save.HEADER).read_bytes()==(ROOT/'upstream/runtime'/name).read_bytes()
+    assert build.native_profile_sources()[save.HEADER]==save.HEADER
+    runtime=ROOT/'upstream/runtime'
+    assert not (runtime/'runtime/include'/Path(save.HEADER).name).exists()
+    assert build._NATIVE_SOURCES.direct_native_source(ROOT,runtime,
+        (runtime/'CMakeLists.txt').read_text(),save.HEADER)==ROOT/save.HEADER
     a='at1_resource_selection.hpp'
     assert (ROOT/'native'/a).read_bytes()==(ROOT/'upstream/runtime/runtime/include'/a).read_bytes()
 
@@ -67,5 +70,5 @@ def test_exact_retail_predecessor_and_one_site(tmp_path,desktop_text_inputs):
     compiler=shutil.which('clang++')
     assert compiler, 'real AOT compile requires clang++'
     r=ROOT/'upstream/runtime/runtime/include'
-    subprocess.run([compiler,'-std=c++20','-I'+str(r),'-I'+str(new),'-c',str(new/save.UNIT),
+    subprocess.run([compiler,'-std=c++20','-I'+str(r),'-I'+str(ROOT/'native'),'-I'+str(new),'-c',str(new/save.UNIT),
                     '-o',str(tmp_path/'save-owner.o')],check=True,timeout=60)

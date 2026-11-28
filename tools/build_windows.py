@@ -1468,7 +1468,7 @@ def main() -> int:
                     same_binding(transformed.get('module_sources', {}), {save_header: canonical_sources[save_header]},
                                  'Save Backgrounds module source binding')
                     receipt['save_backgrounds_hooks']['staged_module_sources'] = {
-                        native_mirrors('at1_save_phase_art.hpp')[save_header]: canonical_sources[save_header]}
+                        save_header: canonical_sources[save_header]}
                 if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds'):
                     if json.loads((result / result_name).read_text()) != transformed:
                         raise ValueError(mode + ' instrumenter receipt/return mismatch')
