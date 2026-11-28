@@ -1166,7 +1166,9 @@ void owner_cell_motion_regression() {
     const Pose left_pos{12,13},right_pos{27,8};
     constexpr unsigned other_bank=0x1180, prefix_left=0x80c07030, prefix_right=0x803070c0;
     enum class Reset { split, opaque_abe, translucent_abe, none };
-    const auto frame=[&](std::uint64_t token,Pose pos,unsigned bank,unsigned phase=0,Reset reset=Reset::split) {
+    enum class Tail { delayed, own_color, own_z };
+    const auto frame=[&](std::uint64_t token,Pose pos,unsigned bank,unsigned phase=0,Reset reset=Reset::split,
+                         Tail tail=Tail::delayed) {
         auto source=gs,material=sprite;
         source.ctx[0].frame|=bank/32;
         material.ctx[0].frame=source.ctx[0].frame;
@@ -1209,6 +1211,15 @@ void owner_cell_motion_regression() {
             need(draw_native_geometry(material,draw),"owner-cell typed Qmap sprite");
         }
         flush_all(); submit();
+        if (reset==Reset::split || reset==Reset::opaque_abe) {
+            // A realistic long suffix across multiple ordered submissions.
+            // Keep the same exact known patch RGB, but retain every action.
+            const auto paint=make_sprite({6,3,8,3},bank ? prefix_right : prefix_left);
+            for (unsigned i=0;i<600;++i) {
+                queue_state(rgb_writer,paint,0);
+                if ((i+1)%100==0) submit();
+            }
+        }
         // A masked later writer consults the integer depth snapshot, not
         // the float attachment. Distinguish 899 from the exact seed 900,
         // including under the sprite whose own 3456 must stay masked.
@@ -1223,16 +1234,40 @@ void owner_cell_motion_regression() {
         flush_all(); submit();
         const auto depth_view=hw::scene_attachment().depth;
         need(depth_view,"owner-cell depth view before scanout");
+        auto depth=probe.read(depth_view,w,h);
+        if (reset==Reset::split || reset==Reset::opaque_abe) {
+            // The next live color bank advances this exact same physical
+            // Z16S plane before the previous bank's delayed texture seal.
+            auto next=source;
+            next.ctx[0].frame^=other_bank/32;
+            next.ctx[0].frame|=0xffffffffull<<32;
+            auto foreign=clear;
+            foreign[0].z=foreign[1].z=z_seed-1;
+            queue_state(next,foreign,0); submit();
+            const auto current=hw::scene_attachment();
+            need(current.depth==depth_view,"delayed seal regression must actually share the physical Z attachment");
+            need(probe.read(current.depth,w,h)[0]==std::bit_cast<unsigned>(float(z_seed-1)/16777216.f),
+                 "foreign Z16S write did not reach the live owner before delayed seal");
+            if (tail!=Tail::delayed) {
+                // The old generation cannot claim the broken suffix merely
+                // because its depth was already frozen before the switch.
+                queue_state(tail==Tail::own_color ? rgb_writer : source,make_sprite({3,3,4,4},0x80102030),0);
+                submit();
+            }
+        }
         const auto pic=hw::scene_picture({bank,1,PSMCT24,0,0,lw,lh,0,false,false,token,false,true,true},true,true);
         need(pic.width==w && pic.height==h,"owner-cell native viewport");
         const auto seal=hw::scene_seal_texture();
-        const bool expect_motion=reset==Reset::split || reset==Reset::opaque_abe;
+        const bool expect_motion=tail==Tail::delayed && (reset==Reset::split || reset==Reset::opaque_abe);
         need(bool(seal) && seal.motion_candidate==(expect_motion ? token : 0),"owner-cell candidate preflight");
         submit();
         auto motion=hw::take_scene_motion(token,layout);
         need(expect_motion ? motion && motion->replay : !motion,"owner-cell prefix missing or mixed with a previously sealed pose");
+        if (motion) {
+            need(motion->target->views().depth!=depth_view && probe.read(motion->target->views().depth,w,h)==depth,
+                 "delayed seal leased next bank's 899 instead of its own exact 900");
+        }
         auto rgb=read_color(seal.color);
-        auto depth=probe.read(depth_view,w,h);
         hw::scene_extent(w,h,lw,lh,true);
         return std::tuple{std::move(motion),std::move(rgb),std::move(depth)};
     };
@@ -1287,9 +1322,11 @@ void owner_cell_motion_regression() {
     need(!right->replay->moves_to(*rephased->replay),"changed UV phase was mistaken for a translation");
     frame(52504,right_pos,0,0,Reset::none); // previous pose is not a source prefix
     frame(52505,right_pos,0,0,Reset::translucent_abe); // exact Z reset does not erase stale RGB
+    frame(52506,left_pos,0,0,Reset::split,Tail::own_color);
+    frame(52507,right_pos,other_bank,0,Reset::opaque_abe,Tail::own_z);
     wgpuTextureRelease(depth); wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
-    std::cout<<"Owner-cell Qmap motion: split CT24/Z16S prefix, distinct color banks, exact Z and signed fractional midpoints\n";
+    std::cout<<"Owner-cell Qmap motion: 600 ordered actions, delayed bank seals retain private Z16S, exact signed midpoints; own tail invalidates\n";
 }
 
 int field_regression(std::string_view test) {

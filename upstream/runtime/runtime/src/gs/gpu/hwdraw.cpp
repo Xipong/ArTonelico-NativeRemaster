@@ -1042,9 +1042,19 @@ struct MotionPrefixStamp {
     std::uint64_t epoch{},layout{};
     bool operator==(const MotionPrefixStamp &) const = default;
 };
+using MotionDepthTexture=std::shared_ptr<std::remove_pointer_t<WGPUTexture>>;
+struct MotionDepthClaim {
+    std::uint64_t epoch{},revision{};
+    MotionDepthTexture frozen;
+    unsigned slot{};
+};
 struct SceneDepth {
     // The same physical Z plane can be shared by several color banks.
     std::uint64_t motion_revision{};
+    // The active and deferred color banks may all share this physical Z.
+    // A claim lives with its recipe, not the Gen's mutable attachment view.
+    std::array<std::weak_ptr<MotionDepthClaim>,8> motion_claims;
+    unsigned motion_live_claims{}; // slots at the live revision, expired entries are harmless
     MotionPrefixStamp motion_clean_z; // proved overwrite, before any marked writer
     struct MotionImport {
         std::weak_ptr<const native_memory::Coverage> coverage;
@@ -1137,6 +1147,7 @@ struct Gen {
         ::at1::effect_author::Group group;
         std::vector<::at1::wgpu_scene::AuthoredPart> parts;
         std::unique_ptr<NativeMotionReplay> native;
+        std::shared_ptr<MotionDepthClaim> depth_claim;
         std::uint64_t epoch{},layout{},depth_revision{};
         std::size_t bytes{};
     };
@@ -1680,15 +1691,78 @@ bool motion_write(const LOp &op,bool depth) noexcept {
         g.motion_refusal=g.motion->epoch!=op.motion_epoch ? "motion-epoch-changed" : "shared-depth-intervening-write";
         g.motion.reset();
     }
-    if (depth && revision<UINT64_MAX) { ++revision; owner.motion_import={}; }
+    if (depth && revision<UINT64_MAX) { ++revision; owner.motion_import={}; owner.motion_live_claims=0; }
     if (revision==UINT64_MAX) {
         g.motion_refusal="motion-depth-revision-exhausted";
         g.motion.reset();
         return false;
     }
-    if (g.motion) g.motion->depth_revision=revision;
+    if (g.motion) {
+        g.motion->depth_revision=revision;
+        if (auto &claim=g.motion->depth_claim) {
+            if (claim->revision!=revision) {
+                claim->revision=revision;
+                claim->frozen.reset();
+            }
+            owner.motion_live_claims|=1u<<claim->slot;
+        }
+    }
     return true;
 }
+
+bool motion_has_parts(const Gen::MotionHistory &h) noexcept {
+    return !h.parts.empty() || (h.native && !h.native->moving.empty());
+}
+
+void motion_track_depth(Gen &g) noexcept try {
+    if (!g.depth_owner || !g.motion || g.motion->depth_claim || !motion_has_parts(*g.motion)) return;
+    auto &h=*g.motion;
+    auto &z=*g.depth_owner;
+    if (h.epoch!=LV.motion_epoch || h.depth_revision!=z.motion_revision) return;
+    for (unsigned i=0;i<z.motion_claims.size();++i) if (z.motion_claims[i].expired()) {
+        h.depth_claim=std::make_shared<MotionDepthClaim>(MotionDepthClaim{h.epoch,h.depth_revision,{},i});
+        z.motion_claims[i]=h.depth_claim;
+        z.motion_live_claims|=1u<<i;
+        return;
+    }
+} catch (const std::bad_alloc &) {} // a later seal must still have the live revision
+
+MotionDepthTexture motion_copy_depth(WGPUCommandEncoder encoder,const Gen &g) {
+    constexpr std::uint64_t depth_budget=32u<<20;
+    if (!g.depth || g.w<=0 || g.h<=0 || std::uint64_t(g.w)*g.h>depth_budget/4) return {};
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.dimension=WGPUTextureDimension_2D;
+    td.format=WGPUTextureFormat_Depth32Float;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopyDst|WGPUTextureUsage_TextureBinding;
+    td.size={static_cast<std::uint32_t>(g.w),static_cast<std::uint32_t>(g.h),1};
+    const auto texture=wgpuDeviceCreateTexture(LV.ctx.device,&td);
+    if (!texture) return {};
+    MotionDepthTexture result(texture,wgpuTextureRelease);
+    auto source=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, destination=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    source.texture=g.depth; destination.texture=texture;
+    source.aspect=destination.aspect=WGPUTextureAspect_DepthOnly;
+    wgpuCommandEncoderCopyTextureToTexture(encoder,&source,&destination,&td.size);
+    return result;
+}
+
+// Encode before the first foreign physical write, never from the resulting
+// depth at delayed scanout. Each endpoint owns a private float depth lease
+// (MotionPresenter requires disjoint endpoints even at the same revision).
+// Replay reconstructs exact integer Z from its seed and ordered writes.
+void motion_before_z_write(WGPUCommandEncoder enc,const LOp &op,bool spare) noexcept try {
+    if (!spare || !LV.motion_capture || op.motion_epoch!=LV.motion_epoch || !op.g || !op.g->depth_owner) return;
+    auto &g=*op.g;
+    auto &z=*g.depth_owner;
+    const auto *writing=g.motion ? g.motion->depth_claim.get() : nullptr;
+    const auto foreign=z.motion_live_claims&~(writing ? 1u<<writing->slot : 0u);
+    for (auto bits=foreign;bits;bits&=bits-1) {
+        const auto claim=z.motion_claims[std::countr_zero(bits)].lock();
+        if (!claim || claim->epoch!=op.motion_epoch ||
+            claim->revision!=z.motion_revision || claim->frozen) continue;
+        claim->frozen=motion_copy_depth(enc,g);
+        if (!claim->frozen) return;
+    }
+} catch (const std::bad_alloc &) {} // the old revision will then refuse at seal
 
 void motion_begin(Gen &g,const ::at1::effect_author::ClipTransform &clip,
         const ::at1::effect_author::Clear &clear,std::uint64_t layout) {
@@ -1833,6 +1907,9 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
     const auto no_history=std::exchange(g.motion_no_history,0u);
     const auto prefix=std::exchange(g.motion_prefix_audit,{});
     const auto previous=std::exchange(LV.motion_picture,0);
+    const auto *claim=history ? history->depth_claim.get() : nullptr;
+    const bool frozen=claim && claim->frozen && claim->epoch==op.motion_epoch && claim->revision==history->depth_revision;
+    const bool current=history && g.depth_owner && history->depth_revision==g.depth_owner->motion_revision;
     const auto audit=[&](const char *result) {
         if (op.picture && LV.motion_audit==op.picture) {
             unsigned qmap=0,actor=0,ground=0;
@@ -1842,10 +1919,10 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
                 else if (part>>56==0x51) ++qmap;
                 else ++ground;
             }
-            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s qmap=%u actor=%u ground_or_other=%u actions=%zu seen_qmap=%u seen_actor=%u seen_other=%u held_cells=%u overwritten=%u seed=%u skipped_without_tape=%u\n",
+            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s qmap=%u actor=%u ground_or_other=%u actions=%zu seen_qmap=%u seen_actor=%u seen_other=%u held_cells=%u overwritten=%u seed=%u skipped_without_tape=%u depth_frozen=%u\n",
                 static_cast<unsigned long long>(op.picture),result,qmap,actor,ground,
                 history && history->native ? history->native->actions.size() : 0,seen[0],seen[1],seen[2],held_cells,reseeded,
-                unsigned(history && history->native && bool(history->native->seed)),no_history);
+                unsigned(history && history->native && bool(history->native->seed)),no_history,unsigned(frozen));
             if (prefix.frontier || prefix.full_solid || prefix.host_import || prefix.other_import)
                 std::fprintf(stderr,"[motion-prefix] frame=%llu first=%u fb=%x/%x z=%x/%x clean_color=%u clean_z=%u prior_alpha_from_mover=%u prior_tape=%u spare=%u reset_color=%u reset_z=%u import_h2l=%u import_other=%u full_solid=%u solid_alpha=%02x solid_flags=%x solid_modes=%x frontier=%s prior=%s seal=%s\n",
                     static_cast<unsigned long long>(op.picture),prefix.command,prefix.fbp,prefix.fpsm,prefix.zbp,prefix.zpsm,
@@ -1855,34 +1932,25 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
                     prefix.previous_refusal ? prefix.previous_refusal : "none",result);
         }
     };
-    if (!op.texture_seal || !op.picture || !op.picture_layout || !spare_copy ||
-        !g.depth_owner || !g.depth || !history || (history->parts.empty() &&
-            (!history->native || history->native->moving.empty())) ||
+    if (!op.texture_seal || !op.picture || !op.picture_layout || (!spare_copy && !frozen) ||
+        !g.depth_owner || !g.depth || !history || !motion_has_parts(*history) ||
         op.motion_epoch!=LV.motion_epoch || history->epoch!=LV.motion_epoch || history->layout!=op.picture_layout ||
-        history->depth_revision!=g.depth_owner->motion_revision) {
-        audit(!op.texture_seal ? "not-texture-seal" : !spare_copy ? "queue-budget" : !op.motion_epoch ? "depth-or-non-gameplay" :
+        (!current && !frozen)) {
+        audit(!op.texture_seal ? "not-texture-seal" : !spare_copy && !frozen ? "queue-budget" : !op.motion_epoch ? "depth-or-non-gameplay" :
             !history ? g.motion_refusal : !g.depth_owner ? "unowned-motion-depth" :
             history->epoch!=LV.motion_epoch || op.motion_epoch!=LV.motion_epoch || history->layout!=op.picture_layout ? "stale-motion-layout" :
-            history->depth_revision!=g.depth_owner->motion_revision ? "shared-depth-before-seal" :
+            !current && !frozen ? "shared-depth-before-seal" :
             held_cells ? "owner-cell-sampling-unpaired" : g.motion_refusal);
         return;
     }
     auto color=g.sealed_color.lock();
-    constexpr std::uint64_t depth_budget=32u<<20;
-    if (!color || std::uint64_t(g.w)*g.h>depth_budget/4) { audit("depth-copy-budget"); return; }
-    // Color already has COW at tape insertion. Working depth can be shared
-    // and overwritten by either bank, even later in this encoder. Freeze Z
-    // here in command order; never retag a mutable attachment view.
-    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.dimension=WGPUTextureDimension_2D;
-    td.format=WGPUTextureFormat_Depth32Float;
-    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopyDst|WGPUTextureUsage_TextureBinding;
-    td.size={static_cast<std::uint32_t>(g.w),static_cast<std::uint32_t>(g.h),1};
-    const auto depth=wgpuDeviceCreateTexture(LV.ctx.device,&td);
-    if (!depth) return;
-    const auto target=scene::HeldSceneTarget::retain({op.picture_layout,td.size.width,td.size.height},
-        g.id,g.color,depth,0xffffffu,g.x_scale);
-    wgpuTextureRelease(depth);
+    if (!color) { audit("unowned-motion-color"); return; }
+    // If the depth revision is still live, freeze it now as before. A moved
+    // revision can only use the exact lease recorded at its own frontier.
+    const auto depth=frozen ? claim->frozen : motion_copy_depth(encoder,g);
+    if (!depth) { audit("depth-copy-budget"); return; }
+    const auto target=scene::HeldSceneTarget::retain({op.picture_layout,std::uint32_t(g.w),std::uint32_t(g.h)},
+        g.id,g.color,depth.get(),0xffffffu,g.x_scale);
     if (!target) { audit("target-retention"); return; }
     // Make the public target lease own the existing color COW token too.
     // Either canonical presentation or motion can outlive the other.
@@ -1893,11 +1961,7 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
         if (LV.motion_continuity==UINT64_MAX) return;
         ++LV.motion_continuity;
     }
-    auto source=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, destination=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-    source.texture=g.depth;
-    destination.texture=target->depth();
-    source.aspect=destination.aspect=WGPUTextureAspect_DepthOnly;
-    wgpuCommandEncoderCopyTextureToTexture(encoder,&source,&destination,&td.size);
+
     LV.motion_picture=op.picture;
     LV.motion_layout=op.picture_layout;
     if (history->native) {
@@ -5895,7 +5959,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             }
             break;
         case LOp::SceneFork:
-            op.g->motion=std::move(op.src->motion); // color cloned; this is the same physical Z owner
+            // Color COW transfers the recipe only if its physical depth
+            // owner is unchanged. Equal revision numbers alone prove nothing.
+            if (op.g->depth_owner!=op.src->depth_owner) break;
+            op.g->motion=std::move(op.src->motion);
             op.g->motion_clean_color=op.src->motion_clean_color;
             op.g->motion_alpha_from_mover=op.src->motion_alpha_from_mover;
             op.g->motion_refusal=op.src->motion_refusal;
@@ -5914,9 +5981,11 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         case LOp::TitleWhole:
             close();
             charge(2);
+            motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
             if (!SceneWork::TitleCompositor::record_committed_scene(enc,*LV.title_recordings[op.param]))
                 throw std::runtime_error("Native title endpoint recording failed");
             if (op.g->depth_owner) op.g->depth_owner->exact_float_view=false;
+            if (LV.motion_capture) motion_write(op,true);
             break;
         case LOp::SourceWrite:
             if(op.memory_coverage) native_memory_bridge.source_write(*op.memory_coverage);
@@ -5948,6 +6017,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             if(!coverage && !layout.partial && layout.valid() && layout.color && layout.depth) {
                 charge(2);
                 export_dirty_surfaces(enc);
+                motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
                 auto &z=*op.g->depth_owner;
                 native_memory_bridge.import_complete(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,
                     layout,op.g->color_view,z.integer_view,z.view);
@@ -5976,6 +6046,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             const bool copy_depth=coverage && area(depth_rect) && (coverage->partial_words() || layout.zpsm!=0x30u);
             charge(2+unsigned(area(depth_rect)!=0)+unsigned(copy_color)+unsigned(copy_depth));
             export_dirty_surfaces(enc);
+            if (area(depth_rect)) motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
             auto &z=*op.g->depth_owner;
             const auto copy=[&](WGPUTexture src,WGPUTexture dst,ImportRect box) {
                 auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -6032,6 +6103,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             // round trip. Auxiliary targets have independent depth owners.
             charge(authored_depth ? 4 : 2);
             if(authored_depth) {
+                motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
                 auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
                 from.texture=op.g->depth_owner->integer;to.texture=op.g->depth_owner->snapshot;
                 const WGPUExtent3D size{std::uint32_t(op.g->w),std::uint32_t(op.g->h),1};
@@ -6052,6 +6124,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 const auto &active=LV.ops[i];
                 record_motion_authored(active,LV.authored[active.param]);
             }
+            if (LV.motion_capture) motion_track_depth(*op.g);
             break;
         }
         case LOp::SourceCopy:
@@ -6494,6 +6567,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             }
             const bool direct_field=field.first==&op && field.direct;
             charge(3+std::uint64_t(run_count)+unsigned(direct_field)); // attachments and per-run material groups
+            if (LV.motion_capture && std::any_of(ordered.begin(),ordered.begin()+op_count,[](const LOp *write) {
+                return write->memory_layout.depth || write->clear;
+            })) motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
             if (op.motion_marked) motion_prefix_before_draw(enc,op,!chunks || !chunks->split || chunks->work<512);
             WGPURenderPassColorAttachment colors[2] = {
                 WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -6753,6 +6829,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         }
                     } catch (const std::bad_alloc &) { g.motion.reset(); }
                 }
+                motion_track_depth(g);
             }
             break;
         }
