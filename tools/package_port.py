@@ -796,7 +796,8 @@ def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict)
     for name in SYSTEM_UI_FILES:
         value = canonical.get('native/' + name)
         path = runtime_native_path(name)
-        if not isinstance(value, str) or not SHA.fullmatch(value) or bound.get(path) != value:
+        if (not isinstance(value, str) or not SHA.fullmatch(value)
+                or (path != 'native/' + name and bound.get(path) != value)):
             fail('System UI canonical/runtime source binding mismatch: ' + name)
         expected[path] = value
     if (not isinstance(record.get('system_widgets'), dict)

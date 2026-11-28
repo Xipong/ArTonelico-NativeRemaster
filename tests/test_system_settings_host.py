@@ -110,4 +110,4 @@ int main() {
     result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
     assert 'PASS native preview countdown captions' in result.stdout
-    assert (ROOT/'native/at1_system_menu.cpp').read_bytes()==(ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').read_bytes()
+    assert not (ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists()

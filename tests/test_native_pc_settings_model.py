@@ -22,7 +22,8 @@ class NativePcSettingsModel(unittest.TestCase):
                 subprocess.run([str(binary)],check=True,timeout=15,env=env)
 
     def test_runtime_mirrors(self):
-        for name,target in (('at1_pc_settings_model.hpp','include'),('at1_system_menu.hpp','include'),('at1_system_menu.cpp','src')):
+        for name,target in (('at1_pc_settings_model.hpp','include'),('at1_system_menu.hpp','include')):
             self.assertEqual((ROOT/'native'/name).read_bytes(),(ROOT/'upstream/runtime/runtime'/target/name).read_bytes())
+        self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists())
 
 if __name__=='__main__':unittest.main()

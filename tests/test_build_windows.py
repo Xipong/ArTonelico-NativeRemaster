@@ -226,11 +226,13 @@ def stage_system_sources(runtime):
     sources = {**module.SYSTEM_NATIVE_SOURCES,
                **module.host_support_sources(ROOT / 'upstream/runtime')}
     for public, staged in sources.items():
+        if public == staged:
+            continue
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, target)
     cmake = runtime / 'CMakeLists.txt'
-    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\nadd_library(system runtime/src/at1_system_menu.cpp)\n')
+    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\nadd_library(system ${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp)\n')
     return {public: module.digest(ROOT / public) for public in sources}
 
 
@@ -277,7 +279,7 @@ def test_system_native_sources_require_the_runtime_cmake_consumer(fixture_repo, 
         cmake.unlink()
     else:
         cmake.write_text('# complete pair exists but is not compiled\n')
-    with pytest.raises(ValueError, match='native System source absent from runtime CMake consumer'):
+    with pytest.raises(ValueError, match='native source absent from runtime CMake consumer'):
         module.validate_native_sources(fixture_repo)
 
 
@@ -286,10 +288,9 @@ def test_system_cmake_reference_requires_both_absent_modules_even_in_clean_runti
     stage_system_sources(fixture_repo)
     if with_ru:
         stage_ru_sources(fixture_repo)
-    for staged in module.SYSTEM_NATIVE_SOURCES.values():
-        # Shared window/source headers remain real host dependencies. Keep
-        # them so this case reaches the missing System CMake consumers.
-        if Path(staged).name in module.HOST_SUPPORT_HEADERS:
+    for public, staged in module.SYSTEM_NATIVE_SOURCES.items():
+        # The direct implementation remains present; remove the runtime headers.
+        if public == staged or Path(staged).name in module.HOST_SUPPORT_HEADERS:
             continue
         (fixture_repo / staged).unlink()
     subprocess.run(['git', '-C', str(fixture_repo), 'add', '.'], check=True)
@@ -308,14 +309,30 @@ def test_system_cmake_reference_requires_both_absent_modules_even_in_clean_runti
 @pytest.mark.parametrize('drift', ['missing', 'bytes', 'symlink'])
 def test_every_staged_system_mirror_is_required_without_ui_or_ru(fixture_repo, public, drift):
     stage_system_sources(fixture_repo)
-    path = fixture_repo / module.SYSTEM_NATIVE_SOURCES[public]
-    if drift == 'bytes':
-        path.write_bytes(path.read_bytes() + b'// stale System module\n')
+    staged = module.SYSTEM_NATIVE_SOURCES[public]
+    if public == staged:
+        if drift == 'missing':
+            cmake = fixture_repo / 'CMakeLists.txt'
+            cmake.write_text(cmake.read_text().replace(module._NATIVE_SOURCES.direct_cmake_source(public), ''))
+            error = 'native source absent from runtime CMake consumer'
+        else:
+            retired = fixture_repo / 'runtime/src' / Path(public).name
+            retired.parent.mkdir(parents=True, exist_ok=True)
+            if drift == 'bytes':
+                retired.write_bytes((ROOT / public).read_bytes() + b'// stale System module\n')
+            else:
+                retired.symlink_to(ROOT / public)
+            error = 'retired native runtime mirror'
     else:
-        path.unlink()
-        if drift == 'symlink':
-            path.symlink_to(ROOT / public)
-    with pytest.raises(ValueError, match='canonical native/runtime source'):
+        path = fixture_repo / staged
+        if drift == 'bytes':
+            path.write_bytes(path.read_bytes() + b'// stale System module\n')
+        else:
+            path.unlink()
+            if drift == 'symlink':
+                path.symlink_to(ROOT / public)
+        error = 'canonical native/runtime source'
+    with pytest.raises(ValueError, match=error):
         module.validate_native_sources(fixture_repo)
 
 
@@ -1491,7 +1508,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     prepare_patch_archive(cache, [(p.name+'.obj', ('old:'+p.name).encode()) for p in cache['old'].glob('*.cpp')])
 
 
-@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_header', 'staged_system', 'direct_ui_source', 'direct_prompt_source'])
+@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
 def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypatch, artifact):
     cache = game_cache
     stage_ru_sources(cache['runtime'])
@@ -1504,7 +1521,7 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
                 'staged_header': cache['runtime']/'runtime/include/at1_ui_text.hpp',
                 'direct_ui_source': build.parent/'source/native/at1_ui_text.cpp',
                 'direct_prompt_source': build.parent/'source/native/at1_input_prompts.cpp',
-                'staged_system': cache['runtime']/'runtime/src/at1_system_menu.cpp'}[artifact]
+                'direct_system': build.parent/'source/native/at1_system_menu.cpp'}[artifact]
         path.write_bytes(path.read_bytes()+b'\n')
     argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch,
         tamper_on_build=tamper, build_cache=artifact.startswith('direct_'))

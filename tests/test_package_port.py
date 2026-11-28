@@ -1244,13 +1244,18 @@ class ExportTests(unittest.TestCase):
         with zipfile.ZipFile(self.destination) as archive:
             for name in port.SYSTEM_NATIVE_FILES:
                 public, staged = 'native/' + name, port.runtime_native_path(name)
-                self.assertEqual(archive.read(public), archive.read('upstream/runtime/' + staged))
                 self.assertEqual(source['provenance']['canonical_native_sources'][public],
-                                 source['provenance']['runtime_source']['source_files'][staged])
+                                 port.digest(self.project / public))
+                if public == staged:
+                    self.assertNotIn('upstream/runtime/runtime/src/' + name, archive.namelist())
+                else:
+                    self.assertEqual(archive.read(public), archive.read('upstream/runtime/' + staged))
+                    self.assertEqual(source['provenance']['canonical_native_sources'][public],
+                                     source['provenance']['runtime_source']['source_files'][staged])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
         self.destination.unlink()
         player = self.call()
-        expected = {port.runtime_native_path(n): port.digest(self.runtime / port.runtime_native_path(n))
+        expected = {port.runtime_native_path(n): player['provenance']['canonical_native_sources']['native/' + n]
                     for n in port.SYSTEM_UI_FILES}
         self.assertEqual(player['provenance']['system_menu_hooks'], {'staged_module_sources': expected})
         with zipfile.ZipFile(self.destination) as archive:
@@ -1267,7 +1272,17 @@ class ExportTests(unittest.TestCase):
     def test_system_missing_or_changed_public_and_staged_modules_refuse_export(self):
         self.system_sources(hooks=True)
         for name in port.SYSTEM_NATIVE_FILES:
-            for root, relative in ((self.project, 'native/' + name), (self.runtime, port.runtime_native_path(name))):
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            if public == staged:
+                path = self.project / public
+                original = path.read_bytes()
+                path.write_bytes(original + b'changed')
+                self.refused('complete native producer/source inventory mismatch')
+                path.unlink()
+                self.refused('canonical native/runtime source missing', source=True)
+                path.write_bytes(original)
+                continue
+            for root, relative in ((self.project, public), (self.runtime, staged)):
                 path = root / relative
                 original = path.read_bytes()
                 for source in (False, True):
@@ -1284,13 +1299,21 @@ class ExportTests(unittest.TestCase):
     def test_system_partial_staging_still_requires_pair_after_rebinding(self):
         self.system_sources()
         for name in port.SYSTEM_NATIVE_FILES:
-            path = self.runtime / port.runtime_native_path(name)
-            original = path.read_bytes()
-            path.unlink()
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            if public == staged:
+                path = self.runtime / 'CMakeLists.txt'
+                original = path.read_bytes()
+                path.write_bytes(original.replace(port._NATIVE_SOURCES.direct_cmake_source(public).encode(), b''))
+                error = 'native source absent from runtime CMake consumer'
+            else:
+                path = self.runtime / staged
+                original = path.read_bytes()
+                path.unlink()
+                error = 'missing regular input'
             self.rebind_runtime_receipt()
             for source in (False, True):
                 with self.subTest(name=name, source=source):
-                    self.refused('missing regular input', source=source)
+                    self.refused(error, source=source)
             path.write_bytes(original)
         self.rebind_runtime_receipt()
 
@@ -1305,7 +1328,9 @@ class ExportTests(unittest.TestCase):
     def test_system_cmake_reference_requires_whole_absent_pair_after_rebinding(self):
         self.system_sources()
         for name in port.SYSTEM_NATIVE_FILES:
-            (self.runtime / port.runtime_native_path(name)).unlink()
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                (self.runtime / staged).unlink()
         self.rebind_runtime_receipt()
         for remove_public in (False, True):
             if remove_public:
@@ -1318,7 +1343,9 @@ class ExportTests(unittest.TestCase):
     def test_system_ui_receipt_requires_modules_even_when_staged_claims_are_removed(self):
         self.system_sources(hooks=True)
         for name in port.SYSTEM_NATIVE_FILES:
-            (self.runtime / port.runtime_native_path(name)).unlink()
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                (self.runtime / staged).unlink()
         for name in port.SYSTEM_UI_FILES:
             self.native_receipt['ui_text_hooks']['staged_module_sources'].pop(port.runtime_native_path(name))
         put(self.runtime, 'CMakeLists.txt', '# System staging and CMake reference both removed\n')
@@ -1361,18 +1388,20 @@ class ExportTests(unittest.TestCase):
         self.call(source=True)
         for name in port.SYSTEM_NATIVE_FILES:
             public, staged = 'native/' + name, port.runtime_native_path(name)
-            for member in (public, 'upstream/runtime/' + staged):
+            for member in ((public,) if public == staged else (public, 'upstream/runtime/' + staged)):
                 with self.subTest(member=member):
                     replacement = self.rewrite_archive({member: None})
                     with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
                         port.verify_archive(replacement)
                     replacement = self.rewrite_archive({member: b'changed but rehashed'})
-                    with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+                    with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                         port.verify_archive(replacement)
-            for mutate in (lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s),
-                           lambda m, p=public: m['provenance']['canonical_native_sources'].pop(p)):
+            mutations = [lambda m, p=public: m['provenance']['canonical_native_sources'].pop(p)]
+            if public != staged:
+                mutations.append(lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s))
+            for mutate in mutations:
                 replacement = self.rewrite_archive({}, mutate)
-                with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+                with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                     port.verify_archive(replacement)
         cmake = b'# complete sources do not compile the System consumer\n'
         def rebind_cmake(manifest):
@@ -1388,11 +1417,15 @@ class ExportTests(unittest.TestCase):
         removed = {}
         for name in port.SYSTEM_NATIVE_FILES:
             removed['native/' + name] = None
-            removed['upstream/runtime/' + port.runtime_native_path(name)] = None
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                removed['upstream/runtime/' + staged] = None
         def erase_module_evidence(manifest):
             for name in port.SYSTEM_NATIVE_FILES:
                 manifest['provenance']['canonical_native_sources'].pop('native/' + name)
-                manifest['provenance']['runtime_source']['source_files'].pop(port.runtime_native_path(name))
+                staged = port.runtime_native_path(name)
+                if staged != 'native/' + name:
+                    manifest['provenance']['runtime_source']['source_files'].pop(staged)
             rebind_archive_runtime(manifest)
         replacement = self.rewrite_archive(removed, erase_module_evidence)
         with self.assertRaisesRegex(ValueError, 'archive complete native source inventory mismatch'):
@@ -1404,10 +1437,11 @@ class ExportTests(unittest.TestCase):
         for name in port.SYSTEM_NATIVE_FILES:
             staged = port.runtime_native_path(name)
             mutations = [
-                (lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s),
-                 'complete source-tree/modified-file disagreement'),
                 (lambda m, p='native/' + name: m['provenance']['canonical_native_sources'].pop(p),
                  'archive complete native source inventory mismatch')]
+            if staged != 'native/' + name:
+                mutations.append((lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s),
+                                  'complete source-tree/modified-file disagreement'))
             if name in port.SYSTEM_UI_FILES:
                 mutations.append(
                     (lambda m, s=staged: m['provenance']['system_menu_hooks']['staged_module_sources'].pop(s),

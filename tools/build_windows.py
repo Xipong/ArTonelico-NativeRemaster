@@ -276,7 +276,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     labels = labels or 'runtime/src/at1_texture_labels.cpp' in cmake_source
     system_source = runtime / 'runtime/src/system.cpp'
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
-    system = (ui_text_hooks or labels or 'runtime/src/at1_system_menu.cpp' in cmake_source
+    system = (ui_text_hooks or labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_system_menu.cpp') in cmake_source
               or any((runtime / name).exists() or (runtime / name).is_symlink()
                      for name in SYSTEM_NATIVE_SOURCES.values() if Path(name).name not in HOST_SUPPORT_HEADERS))
     hd = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
@@ -324,8 +324,6 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         result[public] = digest(canonical)
         if digest(path) != result[public]:
             raise ValueError('canonical native/runtime source mismatch: ' + staged)
-    if system and 'runtime/src/at1_system_menu.cpp' not in cmake_source:
-        raise ValueError('native System source absent from runtime CMake consumer')
     if labels and 'runtime/src/at1_texture_labels.cpp' not in cmake_source:
         raise ValueError('native texture-label source absent from runtime CMake consumer')
     if slices:

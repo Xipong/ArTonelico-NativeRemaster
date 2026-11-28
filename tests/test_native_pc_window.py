@@ -55,8 +55,9 @@ class NativePcWindow(unittest.TestCase):
                            env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
     def test_producer_mirrors(self):
-        for name, folder in (("at1_system_menu.hpp", "include"), ("at1_system_menu.cpp", "src"),
-                             ("at1_desktop_pointer.hpp", "include"), ("at1_desktop_pointer.cpp", "src")):
+        for name in ("at1_system_menu.cpp", "at1_desktop_pointer.cpp"):
+            self.assertFalse((ROOT / "upstream/runtime/runtime/src" / name).exists())
+        for name, folder in (("at1_system_menu.hpp", "include"), ("at1_desktop_pointer.hpp", "include")):
             self.assertEqual((ROOT / "native" / name).read_bytes(),
                              (ROOT / "upstream/runtime/runtime" / folder / name).read_bytes())
 

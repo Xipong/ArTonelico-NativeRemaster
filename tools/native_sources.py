@@ -54,10 +54,13 @@ RU_NATIVE_SOURCES = {
     ).items()
 }
 
-SYSTEM_NATIVE_SOURCES = native_mirrors(
-    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
-    'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
-)
+SYSTEM_NATIVE_SOURCES = {
+    public: public if public.endswith('.cpp') else staged
+    for public, staged in native_mirrors(
+        'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
+        'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
+    ).items()
+}
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 
 NAME_NATIVE_SOURCES = {
@@ -132,13 +135,13 @@ HOST_SUPPORT_HEADERS = {
     'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_native_ui.hpp',
                                'runtime/include/at1_hud_packets.hpp'),
     'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_text_renderer.hpp'),
-    'at1_text_renderer.hpp': ('native/at1_ui_text.cpp', 'runtime/src/at1_system_menu.cpp'),
+    'at1_text_renderer.hpp': ('native/at1_ui_text.cpp', 'native/at1_system_menu.cpp'),
     'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp',),
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_ui_canvas.hpp': ('runtime/include/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_resource_selection.hpp': ('native/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
-    'at1_font_profiles.hpp': ('native/at1_text_bootstrap.cpp', 'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
+    'at1_font_profiles.hpp': ('native/at1_text_bootstrap.cpp', 'native/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'native/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
@@ -146,7 +149,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_battle_numbers.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_named_text.hpp': ('runtime/include/at1_battle_text.hpp', 'runtime/include/at1_pc_settings_text.hpp'),
     'at1_pc_settings_text.hpp': ('runtime/include/at1_pc_settings_model.hpp',
-                                 'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
+                                 'native/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_battle_glyphs.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
     'at1_battle_materials.hpp': ('runtime/src/at1_texture_labels.cpp',
                                  'runtime/src/gs/gpu/gpu.cpp'),

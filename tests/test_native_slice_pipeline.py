@@ -187,7 +187,7 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
     shutil.copytree(R/'engine/include',runtime/'engine/include',dirs_exist_ok=True)
     bw.stage_complete_native_runtime(runtime)
     # The checkout's real CMake file above must already own the System source.
-    assert build.SYSTEM_NATIVE_SOURCES['native/at1_system_menu.cpp'] in (runtime/'CMakeLists.txt').read_text()
+    assert build._NATIVE_SOURCES.direct_cmake_source('native/at1_system_menu.cpp') in (runtime/'CMakeLists.txt').read_text()
     source=build.source_identity(runtime,None)
     cache['receipt'].update(runtime_revision=source['revision'],runtime_source=source)
     # The fixture archive models only Windows compilation/linking. Its inputs

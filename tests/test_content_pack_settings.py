@@ -126,9 +126,9 @@ int main(int argc, char **argv) {
             ("native/at1_player_settings.hpp","upstream/runtime/host/at1_player_settings.hpp"),
             ("native/at1_pc_settings_model.hpp","upstream/runtime/runtime/include/at1_pc_settings_model.hpp"),
             ("native/at1_system_menu.hpp","upstream/runtime/runtime/include/at1_system_menu.hpp"),
-            ("native/at1_system_menu.cpp","upstream/runtime/runtime/src/at1_system_menu.cpp"),
         ):
             self.assertEqual((ROOT/source).read_bytes(),(ROOT/mirror).read_bytes())
+        self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists())
 
 
 if __name__ == "__main__":

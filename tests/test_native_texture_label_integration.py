@@ -30,7 +30,7 @@ def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
     assert set(build.TEXTURE_LABEL_NATIVE_SOURCES) <= accepted.keys()
     target = runtime/'runtime/src/at1_texture_labels.cpp'
     if failure == 'bytes': target.write_bytes(target.read_bytes()+b'// drift\n')
-    elif failure == 'cmake': cmake.write_text('runtime/src/at1_system_menu.cpp\n')
+    elif failure == 'cmake': cmake.write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\n')
     elif failure == 'system-reference':
         # Shared headers still belong to the System consumer. Keep its valid UI
         # layout so only the added reference activates the missing label module.
@@ -38,7 +38,7 @@ def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
             path = runtime / mirror
             if path.name not in build.HOST_SUPPORT_HEADERS:
                 path.unlink()
-        cmake.write_text('runtime/src/at1_system_menu.cpp\n')
+        cmake.write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\n')
         assert 'native/at1_texture_labels.cpp' not in build.validate_native_sources(runtime)
         ep.put(runtime, 'runtime/src/system.cpp', '#include "at1_texture_labels.hpp"\n')
     else:
