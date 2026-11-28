@@ -278,12 +278,23 @@ void exercise_internal_coverage_snapshot(WGPUDevice device,WGPUQueue queue) {
     compose.target=2;
     compose.material.blend=author::Material::Blend::coverage_source_over_rgb;
     compose.material.tint={0,1,0,0.5f};
+    // The first attempted quad clips away; the two visible, overlapping
+    // quads still need separate copies to accumulate over the blue base.
+    auto clipped=compose;
+    clipped.scissor=author::Scissor{1,0,side-1,side-1};
+    for (auto &v:clipped.sprites.front().vertices) v.x16-=3*16*side;
+    source.passes.emplace_back(std::move(clipped));
+    compose.sprites.push_back(compose.sprites.front());
     source.passes.emplace_back(std::move(compose));
     finish.source=2;
     source.passes.emplace_back(std::move(finish));
 
     const auto initial_limits=device_limits;
+    const auto initial_pages=pages,initial_dedicated=dedicated;
+    writes.clear();
+    observe_vertices=true;
     const auto first=renderer.prepare(source,target,{0,255,255});
+    observe_vertices=false;
     assert(first && device_limits==initial_limits); // even an image miss uses the cached immutable device limits
     const auto initial_groups=bind_groups;
     const auto warm=renderer.prepare(source,target,{0,255,255});
@@ -291,8 +302,15 @@ void exercise_internal_coverage_snapshot(WGPUDevice device,WGPUQueue queue) {
     const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
     assert(clear.encode(encoder,{color.view,depth.view,WGPULoadOp_Clear,{}},nullptr,0,{}));
     assert(renderer.record(encoder,*warm));
-    const Pixel expected{0,127,32,255};
+    const Pixel expected{0,191,16,255};
     read_pixels(device,queue,color,encoder,expected,expected);
+    assert(writes.size()==1);
+    std::cout<<"two coverage copies: "<<writes.front().size/sizeof(gpu::Vertex)
+             <<" uploaded vertices"<<std::endl;
+    assert(writes.front().size==30*sizeof(gpu::Vertex));
+    pages=initial_pages;
+    dedicated=initial_dedicated;
+    writes.clear();
     wgpuCommandEncoderRelease(encoder);
 }
 

@@ -263,7 +263,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             return std::nullopt;
         for (unsigned j=0;j<i;++j) if (images[i].ordinal==images[j].ordinal) return std::nullopt;
     }
-    std::size_t vertices=0;
+    std::size_t vertices=0, snapshot_vertices=0;
     for (const auto &entry:source.passes) {
         std::size_t count=0;
         if (const auto *draw=std::get_if<HseDraw>(&entry)) {
@@ -271,14 +271,20 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             count=6*draw->pose.parts.size();
         } else if (const auto *draw=std::get_if<SurfaceDraw>(&entry)) {
             if (draw->sprites.size()>max_vertices/6 || draw->quads.size()>max_vertices/6) return std::nullopt;
-            count=(draw->material.uses_surface_coverage()?12:6)*(draw->sprites.size()+draw->quads.size());
+            count=6*(draw->sprites.size()+draw->quads.size());
+            if (draw->material.uses_surface_coverage()) {
+                snapshot_vertices+=count;
+                count+=count;
+            }
         } else if (std::holds_alternative<ImageQuad>(entry)) count=6;
         else if (const auto *draw=std::get_if<MeshDraw>(&entry)) count=draw->count;
         if (count>max_vertices-vertices) return std::nullopt;
         vertices+=count;
     }
     EffectPlan plan;
-    plan.vertices.reserve(vertices);
+    // Keep the same authored input limit, but reserve one copy quad per plan.
+    plan.vertices.reserve(vertices-snapshot_vertices+(snapshot_vertices ? 6 : 0));
+    std::optional<unsigned> snapshot_quad;
     plan.batches.reserve(source.passes.size());
     std::array<bool,32> ready{}, read{};
     ready[0]=!complete_direct;
@@ -405,12 +411,14 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const auto compose=[&](const std::array<SpriteVertex,4> &quad) {
                 // One snapshot per authored quad preserves accumulation when
                 // two consumers overlap. Its two triangles share one copy.
-                const auto copy_first=static_cast<unsigned>(plan.vertices.size());
-                if (copy_first>max_vertices-12) return false;
-                constexpr std::array<Vertex,4> full{{
-                    {-1,1,0,0,0,1,1,1,1},{1,1,0,1,0,1,1,1,1},
-                    {-1,-1,0,0,1,1,1,1,1},{1,-1,0,1,1,1,1,1,1}}};
-                for (const auto i:triangles) plan.vertices.push_back(full[i]);
+                const auto start=static_cast<unsigned>(plan.vertices.size());
+                if (!snapshot_quad) {
+                    if (start>max_vertices-12) return false;
+                    constexpr std::array<Vertex,4> full{{
+                        {-1,1,0,0,0,1,1,1,1},{1,1,0,1,0,1,1,1,1},
+                        {-1,-1,0,0,1,1,1,1,1},{1,-1,0,1,1,1,1,1,1}}};
+                    for (const auto i:triangles) plan.vertices.push_back(full[i]);
+                }
                 const auto first=static_cast<unsigned>(plan.vertices.size());
                 if (!append_quad(plan,quad,clip,size,dest,draw.material.tint,true)) return false;
                 // Use the actual submitted clip vertices, including the
@@ -431,9 +439,12 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                     l=std::max(l,(*clipped)[0]); r=std::min(r,(*clipped)[0]+(*clipped)[2]);
                     t=std::max(t,(*clipped)[1]); b=std::min(b,(*clipped)[1]+(*clipped)[3]);
                 }
-                if (l>=r || t>=b) { plan.vertices.resize(copy_first); return true; }
+                if (l>=r || t>=b) { plan.vertices.resize(start); return true; }
+                // Copy NDC/UVs are identical for every destination; scissor,
+                // original binding and execution order are still per snapshot.
+                if (!snapshot_quad) snapshot_quad=start;
                 plan.batches.push_back({{snapshot.color,snapshot.depth,WGPULoadOp_Clear,{},{l,t,r-l,b-t}},
-                    {{snapshot.original,copy_first,6,Paint::solid,{{},DepthWrite::disabled}}},true});
+                    {{snapshot.original,*snapshot_quad,6,Paint::solid,{{},DepthWrite::disabled}}},true});
                 previous=targets.size();
                 emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,
                      true,snapshot.sampled);
