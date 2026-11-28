@@ -50,6 +50,35 @@ int run(const char *folder) {
             const auto d=box(families[i],250.f,20.f+50*i,390.f,45.f+50*i,colors[i],scale,true);
             need(draw_native_geometry(s,d),"native family ingress");
         }
+        // A substitutable source-plane kick gets a receipt only after its
+        // primitive enters the ordered batch. Ordinary off-scissor material
+        // belongs to the unchanged GS draw, including its wide-only output.
+        const auto source_sprite=[&](float l,float t,float r,float b,U color) {
+            auto d=box(unsigned(at1_geometry::Family::qmap),l+1728,t+1824,r+1728,b+1824,color,scale,true);
+            d.header.flags|=at1_geometry::source_plane;
+            return d;
+        };
+        const auto typed=source_sprite(300,5,340,10,0x80ffffff);
+        const auto before_kick=g_batch.prims.size();
+        need(replace_native_geometry_kick(s,typed) && g_batch.prims.size()==before_kick+kPrimWords,
+            "accepted typed kick did not record exactly one primitive");
+        auto split=typed;
+        split.header.count=4;
+        split.vertices[2]=split.vertices[0];split.vertices[3]=split.vertices[1];
+        need(!replace_native_geometry_kick(s,split) && g_batch.prims.size()==before_kick+kPrimWords,
+            "multi-shape replacement partially appended");
+        const auto outside=source_sprite(-32,4,-16,10,0x8000ffff);
+        const auto before_fallback=g_commands.size();
+        need(!replace_native_geometry_kick(s,outside) && g_batch.prims.size()==before_kick+kPrimWords &&
+            g_commands.size()==before_fallback,"off-scissor typed kick claimed work or changed geometry");
+        Vertex stock[2]{};
+        for(unsigned i=0;i<2;++i) {
+            const auto &v=outside.vertices[i];
+            stock[i].x=unsigned(v.x*16);stock[i].y=unsigned(v.y*16);stock[i].z=v.z;
+            stock[i].r=v.rgba&255;stock[i].g=(v.rgba>>8)&255;stock[i].b=(v.rgba>>16)&255;
+            stock[i].a=v.rgba>>24;stock[i].q=v.q;stock[i].f=v.fog;
+        }
+        draw(s,stock,2); // only the unowned branch emits the original kick
         // One draw crosses the inline/spill boundary. Layout and command
         // order both matter: five overlapping opaque sprites must end green.
         auto sprites=box(unsigned(at1_geometry::Family::decor),295,12,345,16,0x800000ff,scale,true);
@@ -88,6 +117,14 @@ int run(const char *folder) {
         for(unsigned i=0;i<8;++i){
             const U x=width/2,y=U((32.5+50*i)*height/448);
             need((pixels[std::size_t(y)*(pitch/4)+x]&0xffffff)==(colors[i]&0xffffff),"native family draw missing from pixels");
+        }
+        const U kick_y=U(7.*height/448);
+        need((pixels[std::size_t(kick_y)*(pitch/4)+width/2]&0xffffff)==0xffffff,
+            "accepted source-plane kick did not reach the renderer");
+        if (scale<1) {
+            const auto side_x=U((0.5+(-24./640-0.5)*scale)*width);
+            need((pixels[std::size_t(kick_y)*(pitch/4)+side_x]&0xffffff)==0xffff,
+                "ordinary wide fallback did not render the refused kick");
         }
         const U spill_y=U(14.*height/448);
         need((pixels[std::size_t(spill_y)*(pitch/4)+width/2]&0xffffff)==0xff00,"native spill geometry changed the draw order");

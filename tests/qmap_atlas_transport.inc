@@ -101,6 +101,72 @@ int main(int argc,char **argv){try{
  };
  auto original=seed();writer_original(original,15,0);check(ld32(display)==bank+176);
  std::array<std::uint8_t,176> bytes;std::memcpy(bytes.data(),g_ram+bank,176);
+ // One strip may accept the first typed replacement and refuse the
+ // second, or the opposite. The ordinary atlas fallback still sees the
+ // live TEX/CLUT and exactly the rolled strip vertices, once per refusal.
+ {
+    static std::vector<unsigned> attempts;
+    static unsigned consumed_mask;
+    static std::uint64_t expected_tex;
+    const auto consume=[](const gs::State &state,const at1_geometry::Draw &d) {
+        const unsigned ordinal=attempts.size();
+        attempts.push_back(unsigned(d.vertices[0].x*16));
+        check(ordinal<2 && state.ctx[(d.header.prim>>9)&1].tex0==expected_tex);
+        return bool(consumed_mask & (1u<<ordinal));
+    };
+    for(const unsigned ctx:{0u,1u}) {
+        std::array<std::uint8_t,176> packet=bytes;
+        const auto put64=[&](unsigned pos,std::uint64_t word){std::memcpy(packet.data()+pos,&word,8);};
+        put64(0,atlas_dma::quad_tag(ctx));put64(8,atlas_dma::quad_regs(ctx));
+        for(const unsigned mask:{0u,1u,2u,3u}) {
+            fresh(0);gs::g_state.prmodecont=1;gs::gpu::triangles.clear();admitted.clear();
+            gif::render(3,packet.data(),11);
+            const auto control=gs::gpu::triangles;
+            const auto control_state=gs::g_state;
+            check(control.size()==2 && control_state.count==2);
+            expected_tex=control_state.ctx[ctx].tex0;
+            atlas_dma::Kick cell{{96,0,136,63},expected_tex,0x174u|(ctx<<9)};
+            fresh(0);gs::g_state.prmodecont=1;gs::gpu::triangles.clear();admitted.clear();
+            attempts.clear();consumed_mask=mask;at1_geometry::consumer=consume;
+            std::array<std::uint64_t,128> before_writes{};
+            std::copy_n(gs::g_writes,before_writes.size(),before_writes.data());
+            const auto primitive_count=gs::g_primitives;
+            const auto put=[&](unsigned reg,unsigned qword) {
+                Reg128 w;std::memcpy(&w,packet.data()+16*qword,16);gs::write_packed(reg,w);
+            };
+            gs::write(0,0x174u|(ctx<<9));
+            gs::g_state.q=1.f;
+            put(1,1);put(6+ctx,2);
+            for(unsigned corner=0;corner<4;++corner) {
+                put(3,3+2*corner);
+                if(corner<2){put(4,4+2*corner);continue;}
+                at1_geometry::Draw d{};
+                d.header={0x173u|(ctx<<9),expected_tex,1.f,at1_geometry::world|at1_geometry::source_plane,
+                          3,unsigned(at1_geometry::Family::qmap),{}};
+                const auto &source=control[corner-2];
+                for(unsigned i=0;i<3;++i) {
+                    const auto &v=source[i];
+                    d.vertices[i]={float(v[0])/16,float(v[1])/16,v[2],v[5],float(v[3]),float(v[4]),
+                                   std::bit_cast<float>(v[6]),v[9]};
+                }
+                const atlas_dma::Scope fallback(cell);
+                const at1_geometry::KickScope claimed(d,4);
+                put(4,4+2*corner);
+            }
+            at1_geometry::consumer=nullptr;
+            check(attempts==std::vector<unsigned>{control[0][0][0],control[1][0][0]});
+            std::vector<gs::gpu::Triangle> expected;
+            for(unsigned i=0;i<2;++i)if(!(mask&(1u<<i)))expected.push_back(control[i]);
+            check(gs::gpu::triangles==expected && admitted.size()==expected.size());
+            check(gs::g_primitives-primitive_count==2 && gs::g_writes[4]-before_writes[4]==4);
+            check(gs::g_state.count==2 && gs::g_state.prim==control_state.prim &&
+                  gs::g_state.ctx[ctx].tex0==expected_tex &&
+                  std::memcmp(gs::g_state.queue,control_state.queue,2*sizeof(gs::Vertex))==0 &&
+                  std::equal(std::begin(gs::g_state.clut),std::end(gs::g_state.clut),std::begin(control_state.clut)));
+        }
+    }
+    std::cout<<"PASS typed Qmap claims own exactly one kick or preserve the original atlas fallback and strip FIFO\n";
+ }
  auto expected=[&](const gs::gpu::Triangle &t,unsigned i){check(t[0][0]==xs[i?1:0] && t[0][1]==ys[i?1:0]);
     check(t[2][0]==xs[i?3:2] && t[2][1]==ys[i?3:2]);
     check(t[2][3]==(i?2192u:1536u)&&t[2][4]==1024u);};

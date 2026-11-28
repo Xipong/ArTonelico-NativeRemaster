@@ -5211,6 +5211,7 @@ private:
 };
 
 static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell);
+static bool replace_native_geometry_kick(const State &, const at1_geometry::Draw &);
 
 static bool prepare_rgb24_band_pipelines(bool startup) {
     auto &painter=g_ordered_rgb24.painter;
@@ -5581,7 +5582,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return true;
     };
     g_current_mode = m;
-    if(g_pc_scene)at1_geometry::consumer=draw_native_geometry;
+    if(g_pc_scene)at1_geometry::consumer=replace_native_geometry_kick;
     if (m == Mode::primary) {
         atlas_dma::consumer = draw_atlas_cell_u;
         // Production geometry uses the ordinary source writer and scene_batch.
@@ -6088,13 +6089,14 @@ static bool atlas_cell_sampling_enabled() {
     return !g_hd.source_keys() && (!g_hd.enabled() || g_hd.locale_only_palette_tracking());
 }
 
-static void draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
-                      const at1_geometry::Shape *native = nullptr, hw::SceneMotionShape motion = {}) {
+static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
+                      const at1_geometry::Shape *native = nullptr, hw::SceneMotionShape motion = {},
+                      bool replacing_kick = false) {
     const auto *q38_neighbour=native?nullptr:q38_source::neighbour(st,v,count);
     auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
     const auto *const hse_key=!native && hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
     if (g_image.active && !g_image.pending.empty()) flush_image();
-    if (!native && draw_original_hud(st,v,count))return;
+    if (!native && draw_original_hud(st,v,count))return true;
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -6147,16 +6149,16 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     int minx, miny, maxx, maxy;
     if(native) {
         int box[4];
-        if(!at1_geometry::raster::make_record(*native,rec,box,samples,setup[10],setup[11],fst,iip))return;
+        if(!at1_geometry::raster::make_record(*native,rec,box,samples,setup[10],setup[11],fst,iip))return false;
         minx=box[0];miny=box[1];maxx=box[2];maxy=box[3];
     } else switch (prim) {
     case 3: case 4: case 5: {
-        if (count < 3) return;
+        if (count < 3) return false;
         // the corners, the edge rule and the box as vectors (setup.hpp; tests/draw_setup.cpp checks it against the scalar arithmetic)
         int box[4];
         if (!prim_setup::triangle(rec, box, v, ofx, ofy, samples, setup[10], setup[11], fst, iip)) {
             hse::raster_decline(hse_key,hse::RasterStage::culled);
-            return;
+            return false;
         }
         minx = box[0];
         miny = box[1];
@@ -6203,7 +6205,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         const int x = static_cast<int>(sx(v[0])), y = static_cast<int>(sy(v[0]));
         minx = maxx = x;
         miny = maxy = y;
-        if (x < scax0 || x > scax1 || y < scay0 || y > scay1) return;
+        if (x < scax0 || x > scax1 || y < scay0 || y > scay1) return false;
         rec[1] = 3;
         rec[4] = static_cast<std::uint32_t>(x);
         rec[5] = static_cast<std::uint32_t>(y);
@@ -6212,7 +6214,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         break;
     }
     default:
-        return;
+        return false;
     }
 
     minx = std::max(minx, 0);
@@ -6220,9 +6222,11 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
     if (minx > maxx || miny > maxy) {
-        draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
+        // A source kick without an ordinary record is still owned by GS:
+        // its original material may also need the native wide-only path.
+        if (!replacing_kick) draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
         hse::raster_decline(hse_key,hse::RasterStage::culled);
-        return;
+        return false;
     }
     if (stat::g_on) stat::shape(st, attr, v, count, flags, minx, miny, maxx, maxy, cache.tex.lo, cache.tex.hi);
     if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
@@ -6466,6 +6470,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         g_why = kWhySize;
         emit_all();
     }
+    return true; // the ordered batch owns this primitive
 }
 
 void draw(const State &st, const Vertex *v, int count) {
@@ -6476,7 +6481,7 @@ void draw(const State &st, const Vertex *v, int count) {
 // material planner and native scene recorder, not the GS vertex assembler.
 // Until source families are bound and validated, refuse modes for which the
 // native producer must provide additional material/target ownership.
-bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
+static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &d,bool replacing_kick) {
     using namespace at1_geometry;
     if(!g_pc_scene || !valid(d) || (d.header.flags&(texture_write|atlas_cell)))return false;
     const auto attr=d.header.prim;
@@ -6526,7 +6531,10 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
         for(unsigned i=2;i<clipped.count;++i)
             keep({s.prim,3,{pack(clipped.vertices[0]),pack(clipped.vertices[i-1]),pack(clipped.vertices[i])}});
     });
-    if(!supported)return false;
+    // A stock kick is an all-or-nothing transaction. Never begin replacing
+    // a split, clipped or empty command and then ask GS to replay all of it.
+    if(!supported || (replacing_kick && (!(d.header.flags&source_plane) ||
+       !motion_topology || inline_count!=1 || !extra_shapes.empty()))) return false;
     State effective=st;
     effective.prmodecont=1;
     // Setup cache uses the ordered state generation, and all emitted shapes
@@ -6544,13 +6552,26 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
             v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
             v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
         }
-        draw_impl(effective,aux,int(s.count),nullptr,&s,
-            {0,shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime});
+        return draw_impl(effective,aux,int(s.count),nullptr,&s,
+            {0,shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime},replacing_kick);
     };
+    if (replacing_kick) {
+        const bool recorded=record(inline_shapes[0]);
+        ++g_setup_generation;
+        return recorded;
+    }
     for(const auto &s:std::span(inline_shapes).first(inline_count)) record(s);
     for(const auto &s:extra_shapes) record(s);
     ++g_setup_generation;
     return true;
+}
+
+bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
+    return draw_native_geometry_impl(st,d,false);
+}
+
+static bool replace_native_geometry_kick(const State &st,const at1_geometry::Draw &d) {
+    return draw_native_geometry_impl(st,d,true);
 }
 
 
