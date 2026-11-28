@@ -67,7 +67,7 @@ SYSTEM_NATIVE_SOURCES = {
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 
 NAME_NATIVE_SOURCES = {
-    **native_mirrors('at1_name_text.hpp'),
+    'native/at1_name_text.hpp': 'native/at1_name_text.hpp',
     'native/at1_name_text.cpp': 'native/at1_name_text.cpp',
 }
 

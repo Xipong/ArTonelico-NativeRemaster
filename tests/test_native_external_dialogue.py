@@ -70,14 +70,14 @@ class ExternalDialogueTests(unittest.TestCase):
         support = [PROJECT / 'native' / n for n in ('at1_font_raster.cpp', 'at1_ui_text.cpp', 'at1_name_text.cpp', 'at1_story_controls.cpp')]
         sources = [PROJECT / 'tests/native_external_dialogue_test.cpp', *support]
         cls.exe = cls.out / 'external-dialogue'
-        result = command([CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-I'+str(INCLUDES), *sources, '-o', cls.exe])
+        result = command([CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-I'+str(PROJECT/'native'), '-I'+str(INCLUDES), *sources, '-o', cls.exe])
         cls.receipt['builds'].append({'backend': 'linux-controlled', 'exit': result.returncode, 'stderr': result.stderr[-6000:]})
         if result.returncode:
             cls.save_receipt()
             raise AssertionError(result.stdout + result.stderr)
         cls.backends['linux-controlled'] = (cls.exe, [ELF, UI, 'controlled'], None)
         cls.oldexe = cls.out / 'old-evd-contracts'
-        result = command([CXX, '-std=c++20', '-O1', '-g0', '-I'+str(INCLUDES), PROJECT / 'tests/native_text_overlay_test.cpp',
+        result = command([CXX, '-std=c++20', '-O1', '-g0', '-I'+str(PROJECT/'native'), '-I'+str(INCLUDES), PROJECT / 'tests/native_text_overlay_test.cpp',
                           *support, '-o', cls.oldexe])
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
@@ -103,7 +103,7 @@ class ExternalDialogueTests(unittest.TestCase):
             env['TEMP'] = env['TMP'] = winpath(cls.out)
             env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV', ''), 'TEMP', 'TMP']))
             result = command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra', '-Wno-deprecated-declarations',
-                              '-I'+winpath(INCLUDES), *[winpath(p) for p in sources], '-lgdi32', '-lbcrypt', '-o', winpath(exe)], env=env)
+                              '-I'+winpath(PROJECT/'native'), '-I'+winpath(INCLUDES), *[winpath(p) for p in sources], '-lgdi32', '-lbcrypt', '-o', winpath(exe)], env=env)
             cls.receipt['builds'].append({'backend': 'windows-gdi', 'exit': result.returncode, 'stderr': result.stderr[-6000:]})
             if result.returncode:
                 cls.save_receipt()

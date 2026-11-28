@@ -1517,12 +1517,10 @@ class ExportTests(unittest.TestCase):
                 public, staged = 'native/' + name, port.runtime_native_path(name)
                 self.assertEqual(source['provenance']['canonical_native_sources'][public],
                                  port.digest(self.project / public))
-                if public == staged:
-                    self.assertNotIn('upstream/runtime/runtime/src/' + name, names)
-                else:
-                    self.assertEqual(archive.read(public), archive.read('upstream/runtime/' + staged))
-                    self.assertEqual(source['provenance']['canonical_native_sources'][public],
-                                     source['provenance']['runtime_source']['source_files'][staged])
+                self.assertEqual(public, staged)
+                retired = port._NATIVE_SOURCES.native_mirrors(name)[public]
+                self.assertNotIn('upstream/runtime/' + retired, names)
+                self.assertNotIn(retired, source['provenance']['runtime_source']['source_files'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
         self.destination.unlink()
         player = self.call()
@@ -1535,91 +1533,52 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn('/historical/', archive.read('package-manifest.json').decode())
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
-    def test_name_missing_and_tampered_public_or_staged_sources_refuse_both_exports(self):
+    def test_name_missing_and_tampered_canonical_sources_refuse_both_exports(self):
         self.name_sources(hooks=True)
         self.assertEqual(self.call('--check')['status'], 'checked-only')
         for name in port.NAME_NATIVE_FILES:
-            public, staged = 'native/' + name, port.runtime_native_path(name)
-            if public == staged:
-                path = self.project / public
-                original = path.read_bytes()
+            path = self.project / 'native' / name
+            original = path.read_bytes()
+            try:
                 path.write_bytes(original + b'tampered')
                 self.refused('complete native producer/source inventory mismatch')
                 path.unlink()
-                self.refused('canonical native/runtime source missing', source=True)
-                path.write_bytes(original)
-                continue
-            for root, relative in ((self.project, public), (self.runtime, staged)):
-                path = root / relative
-                original = path.read_bytes()
                 for source in (False, True):
-                    with self.subTest(name=name, root=root.name, source=source):
-                        try:
-                            path.unlink()
-                            self.refused('missing regular input' if root == self.project else 'source file inventory drift', source=source)
-                            path.write_bytes(original + b'tampered')
-                            self.refused('canonical native/runtime source mismatch' if root == self.project
-                                         else 'source content drift', source=source)
-                        finally:
-                            path.write_bytes(original)
+                    self.refused('canonical native/runtime source missing', source=source)
+            finally:
+                path.write_bytes(original)
 
-    def test_name_one_sided_sources_refuse_even_with_fresh_source_binding(self):
+    def test_name_missing_canonical_pair_refused_even_with_fresh_source_binding(self):
         self.name_sources()
-        for root, names in ((self.project, ['native/' + n for n in port.NAME_NATIVE_FILES]),
-                            (self.runtime, [port.runtime_native_path(n) for n in port.NAME_NATIVE_FILES
-                                            if port.runtime_native_path(n) != 'native/' + n])):
-            originals = {n: (root / n).read_bytes() for n in names}
-            for missing in ([n] for n in names):
-                with self.subTest(root=root.name, missing=missing):
-                    for n in missing:
-                        (root / n).unlink()
-                    self.bind_source(self.runtime, 'runtime-text-binding')
-                    error = 'canonical native/runtime source missing' if missing == ['native/at1_name_text.cpp'] else 'missing regular input'
-                    self.refused(error, source=True)
-                    for n in missing:
-                        put(root, n, originals[n])
-            # Removing the whole side must not turn the optional feature off.
-            for n in names:
-                (root / n).unlink()
+        paths = [self.project / 'native' / n for n in port.NAME_NATIVE_FILES]
+        originals = {path: path.read_bytes() for path in paths}
+        try:
+            for path in paths:
+                path.unlink()
             self.bind_source(self.runtime, 'runtime-text-binding')
-            self.refused('missing regular input', source=True)
-            for n in names:
-                put(root, n, originals[n])
-        self.bind_source(self.runtime, 'runtime-text-binding')
+            self.refused('canonical native/runtime source missing', source=True)
+        finally:
+            for path, data in originals.items():
+                path.write_bytes(data)
 
-    def test_name_binding_omission_refused_and_committed_source_retained(self):
+    def test_name_retired_runtime_copies_refused_even_with_fresh_source_binding(self):
         self.name_sources()
-        cfg_path = self.project / 'config/runtime-text-binding.json'
-        original_cfg = cfg_path.read_bytes()
         for name in port.NAME_NATIVE_FILES:
-            staged = port.runtime_native_path(name)
-            if staged == 'native/' + name:
-                retired = put(self.runtime, 'runtime/src/' + name, 'retired name source')
-                self.bind_source(self.runtime, 'runtime-text-binding')
-                self.refused('retired native runtime mirror in source binding', source=True)
-                retired.unlink()
-                cfg_path.write_bytes(original_cfg)
-                continue
-            cfg = json.loads(original_cfg)
-            del cfg['files'][staged]
-            json_put(self.project, 'config/runtime-text-binding.json', cfg)
-            with self.subTest(staged=staged):
-                self.refused('source file inventory drift', source=True)
-            cfg_path.write_bytes(original_cfg)
-        # The complete current snapshot binds committed and modified files alike.
-        self.git(self.runtime, 'add', *(port.runtime_native_path(n) for n in port.NAME_NATIVE_FILES
-                                         if port.runtime_native_path(n) != 'native/' + n))
-        self.git(self.runtime, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'tracked names')
+            public = 'native/' + name
+            retired = port._NATIVE_SOURCES.native_mirrors(name)[public]
+            with self.subTest(retired=retired):
+                path = put(self.runtime, retired, (self.project / public).read_bytes())
+                try:
+                    self.bind_source(self.runtime, 'runtime-text-binding')
+                    self.refused('retired native runtime mirror in source binding', source=True)
+                finally:
+                    path.unlink()
         self.bind_source(self.runtime, 'runtime-text-binding')
         result = self.call('--check', source=True)
         for name in port.NAME_NATIVE_FILES:
-            public, staged = 'native/' + name, port.runtime_native_path(name)
-            if staged == public:
-                self.assertEqual(result['provenance']['canonical_native_sources'][public],
-                                 port.digest(self.project / public))
-            else:
-                self.assertEqual(result['provenance']['runtime_source']['source_files'][staged],
-                                 port.digest(self.runtime / staged))
+            public = 'native/' + name
+            self.assertEqual(result['provenance']['canonical_native_sources'][public],
+                             port.digest(self.project / public))
 
     def test_every_native_producer_is_required_for_player_export(self):
         original = json.loads(json.dumps(self.native_receipt))
@@ -1681,7 +1640,7 @@ class ExportTests(unittest.TestCase):
                 (self.runtime / staged).unlink()
         self.native_receipt['runtime_source'] = self.bind_source(self.runtime, 'runtime-text-binding')
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
-        self.refused('missing regular input')
+        self.refused('canonical native/runtime source missing')
 
     def test_name_source_export_and_verify_require_instrumenter_dependency_closure(self):
         self.name_sources()
@@ -1754,14 +1713,10 @@ module.main()
                     replacement = self.rewrite_archive({member: b'tampered but rehashed'})
                     with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                         port.verify_archive(replacement)
-        for side in ('native/', 'upstream/runtime/'):
-            members = {side + (n if side == 'native/' else port.runtime_native_path(n)): None
-                       for n in port.NAME_NATIVE_FILES
-                       if side == 'native/' or port.runtime_native_path(n) != 'native/' + n}
-            with self.subTest(missing_side=side):
-                replacement = self.rewrite_archive(members)
-                with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
-                    port.verify_archive(replacement)
+        members = {'native/' + name: None for name in port.NAME_NATIVE_FILES}
+        replacement = self.rewrite_archive(members)
+        with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
+            port.verify_archive(replacement)
         for name in port.NAME_NATIVE_FILES:
             staged = port.runtime_native_path(name)
             public = 'native/' + name

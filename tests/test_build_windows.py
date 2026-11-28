@@ -212,14 +212,10 @@ def stage_ru_sources(runtime):
 def stage_name_sources(runtime):
     cmake = runtime / 'CMakeLists.txt'
     cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' +
-                     module._NATIVE_SOURCES.direct_cmake_source('native/at1_name_text.cpp') + '\n')
-    for public, staged in module.NAME_NATIVE_SOURCES.items():
-        if public == staged:
-            continue
-        target = runtime / staged
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / public, target)
+                     '\n'.join(module._NATIVE_SOURCES.direct_cmake_source(public)
+                               for public in module.NAME_NATIVE_SOURCES) + '\n')
     return {public: module.digest(ROOT / public) for public in module.NAME_NATIVE_SOURCES}
+
 
 
 def stage_system_sources(runtime):

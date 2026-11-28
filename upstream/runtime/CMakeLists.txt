@@ -83,6 +83,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_rodin_pc_font.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_name_text.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
