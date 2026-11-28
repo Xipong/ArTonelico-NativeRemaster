@@ -1329,6 +1329,114 @@ void owner_cell_motion_regression() {
     std::cout<<"Owner-cell Qmap motion: 600 ordered actions, delayed bank seals retain private Z16S, exact signed midpoints; own tail invalidates\n";
 }
 
+void actor_cel_motion_regression() {
+    namespace g=::ps2::at1_geometry;
+    namespace s=::at1::wgpu_scene;
+    constexpr unsigned w=64,h=48,tbp=0x3000,cbp=0x2d00;
+    constexpr unsigned bg=0x80362412,left_ink=0x802080d0,right_ink=0x80e06010,front=0x80784a12;
+    constexpr std::uint64_t part=0x4143545200000000ull,life=41;
+    hw::scene_reset(); hw::scene_extent(w,h,w,h);
+    hw::scene_motion_capture(true);
+    const auto layout=authored_scene::layout.load();
+    auto gs=state(0,PSMCT32);
+    gs.ctx[0].zbuf=0x80;
+    gs.ctx[0].test=0x30000;
+    auto material=gs;
+    material.prim=0x156;
+    material.ctx[0].tex0=tbp|(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(3ull<<26)|(3ull<<30)|
+        (1ull<<34)|(1ull<<35)|(std::uint64_t(cbp)<<37)|(1ull<<61);
+    material.ctx[0].alpha=0x8000000044ull;
+    material.ctx[0].test=0x5000du; // GEQUAL Z and positive alpha
+    std::array<unsigned,256> palette{};
+    palette[1]=left_ink;palette[2]=right_ink;
+    apron_upload(cbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
+    load_clut(material.ctx[0].tex0,0);
+    const auto upload_cel=[&](unsigned ink) {
+        std::array<std::uint8_t,64> indices{};
+        for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x)
+            if (ink==1 ? x!=2 : y!=2) indices[y*8+x]=std::uint8_t(ink);
+        apron_upload(tbp,1,PSMT8,8,8,indices.data(),indices.size());
+        flush_all();submit();
+    };
+    const auto read_color=[&](WGPUTexture texture) {
+        const auto buf=make_buffer(w*h*4,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
+        const WGPUExtent3D extent{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+        std::vector<unsigned> pixels(w*h);
+        need(read_replay_buffer(buf,pixels.size()*4,pixels.data()),"actor cel color readback");
+        wgpuBufferRelease(buf);
+        return pixels;
+    };
+    const auto frame=[&](std::uint64_t token,float x,unsigned ink,std::uint64_t name,std::uint64_t lifetime,float span=6) {
+        upload_cel(ink);
+        queue_state(gs,make_sprite({0,0,w,h},bg),0);submit();
+        // A nearer stationary object wins depth at one of the midpoint samples.
+        auto occluder=make_sprite({21,14,1,2},front);
+        occluder[0].z=occluder[1].z=1000;
+        queue_state(gs,occluder,0);submit();
+        g::Draw draw{};
+        draw.header={unsigned(material.prim),material.ctx[0].tex0,1,g::world,2,unsigned(g::Family::actor)};
+        // The original actor sprite quad can be subpixel/non-unit; force
+        // the ordinary indexed atlas-span sampler, not the Qmap unit chart.
+        draw.vertices[0]={x,12,900,0x80808080,8,8};
+        draw.vertices[1]={x+span,18,900,0x80808080,72,72};
+        draw.motion_part=name;draw.motion_lifetime=lifetime;
+        need(draw_native_geometry(material,draw),"native indexed actor cel");
+        flush_all();submit();
+        hw::scene_picture({0,1,PSMCT32,0,0,w,h,0,false,false,token,false,true,true},true,true);
+        const auto seal=hw::scene_seal_texture();
+        need(bool(seal),"actor native color seal");submit();
+        auto motion=hw::take_scene_motion(token,layout);
+        need(bool(motion)==bool(name) && (!motion || motion->replay),"actor motion endpoint retention");
+        auto pixels=read_color(seal.color);
+        hw::scene_extent(w,h,w,h);
+        return std::pair{std::move(motion),std::move(pixels)};
+    };
+    const auto [left,left_rgb]=frame(52601,18.25f,1,part,life);
+    const auto [right,right_rgb]=frame(52602,22.25f,2,part,life);
+    need(left->replay->moves_to(*right->replay),"same actor cannot move through a decoded cel replacement");
+    const auto [cut,cut_rgb]=frame(52603,18.25f,1,part,life+1);
+    need(!right->replay->moves_to(*cut->replay),"recycled actor lifetime admitted");
+    const auto [other,other_rgb]=frame(52604,22.25f,2,part+4,life+1);
+    need(!cut->replay->moves_to(*other->replay),"different actor part admitted");
+    const auto [resized,resized_rgb]=frame(52605,18.25f,1,part+4,life+1,5);
+    need(!other->replay->moves_to(*resized->replay),"different local geometry admitted as translation");
+    const auto [jump,jump_rgb]=frame(52606,40.25f,2,part+4,life+1,5);
+    need(!resized->replay->moves_to(*jump->replay),"camera jump admitted by a reused actor tag");
+    const auto [unmarked,reference]=frame(52607,20.25f,1,0,0);
+    const auto pixel=[](const auto &rgb,unsigned x,unsigned y){return rgb[y*w+x]&0xffffffu;};
+    need(pixel(left_rgb,18,13)==(left_ink&0xffffffu) && pixel(right_rgb,22,13)==(right_ink&0xffffffu) &&
+         pixel(reference,18,13)==(bg&0xffffffu) && pixel(left_rgb,24,13)==(bg&0xffffffu) &&
+         pixel(reference,24,13)==(left_ink&0xffffffu) &&
+         pixel(reference,20,13)==(left_ink&0xffffffu) && pixel(reference,23,13)==(bg&0xffffffu) &&
+         pixel(reference,21,14)==(front&0xffffffu),"actor control lacks different cels, a transparent stripe or near occlusion");
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.dimension=WGPUTextureDimension_2D;td.size={w,h,1};td.format=s::Painter::color_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
+    const auto out=wgpuDeviceCreateTexture(g_device,&td);
+    td.format=s::Painter::depth_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
+    const auto depth=wgpuDeviceCreateTexture(g_device,&td);
+    const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff,left->target->views().x_scale);
+    need(bool(target),"actor midpoint target");
+    upload_cel(0); // live VRAM must not supply either retained image
+    const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    need(left->replay->record_to(*right->replay,{1,2},enc,*target),"actor-only midpoint encode");
+    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    need(read_color(out)==reference,"midpoint does not match independently drawn left cel at the new origin");
+    wgpuTextureRelease(depth);wgpuTextureRelease(out);
+    hw::scene_motion_capture(false);
+    std::cout<<"Indexed actor cel motion: distinct immutable cels, vacated coverage, nearer occluder, registry/part/span refusal\n";
+}
+
 int field_regression(std::string_view test) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
@@ -1339,6 +1447,7 @@ int field_regression(std::string_view test) {
     if (test=="target-pressure") { retained_target_pressure(); return 0; }
     if (test=="complete-motion") { complete_motion_regression(); return 0; }
     if (test=="owner-cell-motion") { owner_cell_motion_regression(); return 0; }
+    if (test=="actor-cel-motion") { actor_cel_motion_regression(); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (test=="authored-suffix") {
         need(hw::model_motion_enabled(),"authored-suffix requires model motion");
@@ -1346,7 +1455,7 @@ int field_regression(std::string_view test) {
         return 0;
     }
 #endif
-    throw std::runtime_error("expected center-clip, alpha-edge, depth-layers, target-pressure, complete-motion, owner-cell-motion or authored-suffix");
+    throw std::runtime_error("expected center-clip, alpha-edge, depth-layers, target-pressure, complete-motion, owner-cell-motion, actor-cel-motion or authored-suffix");
 }
 }
 }

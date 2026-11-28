@@ -89,7 +89,7 @@ void replay_fixture(const char *path,bool serial) {
                 draw.destination=true; draw.texture=texture;
                 if (qmap) {
                     const auto span=field ? 6 : 3;
-                    draw.cell_quad=live::MotionCellQuad{{int(x),int(y)},{span,span}};
+                    draw.cell_quad=live::MotionCellQuad{{float(x),float(y)},{float(span),float(span)}};
                     s[41]=68u|(mirror ? native_sprite_sampling::kSceneIndexedMirrorU : 0u);
                     s[42]=s[43]=7u<<16;
                     s[44]=std::bit_cast<unsigned>(mirror ? int(x)+span-1 : -int(x));
