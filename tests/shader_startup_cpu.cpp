@@ -31,6 +31,8 @@ std::condition_variable shader_ready;
 int shader_in_flight = 0, shader_peak = 0;
 std::thread::id startup_thread;
 std::array<int, ps2::gs::gpu::kPipelines> shader_calls{}, shader_releases{};
+WGPUComputePipeline native_clut_handle=reinterpret_cast<WGPUComputePipeline>(127);
+int native_clut_calls=0,native_clut_releases=0;
 constexpr std::array<std::string_view, 6> source_entries{
     "upload", "copy_read", "copy_write", "load_clut", "display", "resolve",
 };
@@ -79,6 +81,7 @@ void reset() {
     shader_in_flight = shader_peak = 0;
     startup_thread = std::this_thread::get_id();
     shader_calls.fill(0); shader_releases.fill(0); shader_errors.fill(false);
+    native_clut_calls=native_clut_releases=0;g_native_clut_pipeline=nullptr;
     texture_configs = locale_prepares = 0;
     compiling = false;
     setenv("PS2_AT1_TEXTURE_LOCALE_ROOT", "test-locale", 1);
@@ -124,7 +127,7 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
     fake::check(device==fake::device && queue && g_initializing && !post::g_state &&
                 fake::shader_scopes.size()==2 && fake::scene_grid,
                 "native material setup did not run at scoped startup");
-    fake::check(!ps2::atlas_dma::consumer && !ps2::at1_geometry::consumer &&
+    fake::check(!ps2::at1_geometry::consumer &&
                 !ps2::gs::authored_scene::wide_geometry_owner.load(),
                 "renderer admission published before required material setup completed");
     ++fake::authored_starts;
@@ -377,6 +380,10 @@ WGPUFuture wgpuDevicePopErrorScope(WGPUDevice, WGPUPopErrorScopeCallbackInfo cal
 void wgpuComputePipelineRelease(WGPUComputePipeline p) {
     std::lock_guard lock(fake::shader_mutex);
     if (p == fake::rgb24_compute) { ++fake::rgb24_releases; return; }
+    if (p == fake::native_clut_handle) {
+        fake::check(++fake::native_clut_releases==1 && fake::native_clut_calls==1,"invalid native CLUT release");
+        return;
+    }
     const auto index = reinterpret_cast<std::uintptr_t>(p) - 16;
     fake::check(index < fake::shader_calls.size() && fake::shader_calls[index] == 1 &&
                 ++fake::shader_releases[index] == 1, "released an invalid or already released pipeline");
@@ -395,14 +402,20 @@ WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice device, const WGP
     check(!dxc || std::this_thread::get_id() == startup_thread, "shared DXC object used outside its owner thread");
     const int index = static_cast<int>(std::find(kEntryPoints, kEntryPoints + kPipelines, entry) - kEntryPoints);
     const double scale = !expect_surface && std::getenv("PS2_SCALE") ? 4.0 : 1.0;
+    const bool native_clut=entry=="load_clut" && d->compute.constantCount==2 &&
+        text(d->compute.constants[1].key)=="NATIVE_CLUT" && d->compute.constants[1].value==1.0;
     check(index < kPipelines && std::find(source_entries.begin(), source_entries.end(), entry) != source_entries.end() &&
-          text(d->label) == entry && d->compute.constantCount == 1 &&
+          text(d->label) == entry && (d->compute.constantCount == 1 || native_clut) &&
           text(d->compute.constants[0].key) == "SCALE" && d->compute.constants[0].value == scale &&
           d->compute.module == reinterpret_cast<WGPUShaderModule>(10) && d->layout == g_pipeline_layout &&
           device == fake::device, "shipping source-memory descriptor (entry, overrides or handles) changed");
     std::unique_lock lock(shader_mutex);
     check(module_releases == 0 && shader_scopes == std::vector{WGPUErrorFilter_OutOfMemory, WGPUErrorFilter_Validation},
           "compile began without a live module and shared scopes");
+    if(native_clut) {
+        check(!shader_in_flight && ++native_clut_calls==1,"native CLUT specialization did not compile once after the source lanes");
+        return native_clut_handle;
+    }
     check(++shader_calls[index] == 1, "compiled the same descriptor twice");
     ++shader_in_flight;
     shader_peak = std::max(shader_peak, shader_in_flight);
@@ -525,8 +538,7 @@ int main(int argc, char **argv) {
                 check(!g_initializing, "startup owner flag survived return/unwind");
                 check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,
                       "partial renderer was published as ready");
-                check(ps2::atlas_dma::consumer == (ready ? draw_atlas_cell_u : nullptr) &&
-                      ps2::at1_geometry::consumer == (ready ? replace_native_geometry_kick : nullptr) &&
+                check(ps2::at1_geometry::consumer == (ready ? replace_native_geometry_kick : nullptr) &&
                       ps2::gs::authored_scene::wide_geometry_owner.load() == ready,
                       "renderer admission callbacks did not follow startup readiness");
                 check(!post::g_state, "initialization started the renderer submit worker");
@@ -547,6 +559,8 @@ int main(int argc, char **argv) {
                     }
                     check(std::ranges::count(fake::shader_calls, 1) == std::ssize(fake::source_entries),
                           "ready renderer did not compile every source conversion");
+                    check(fake::native_clut_calls==1 && !fake::native_clut_releases &&
+                          g_native_clut_pipeline==fake::native_clut_handle,"ready renderer lost the native CLUT specialization");
                     check(fake::authored_starts == 1 && !fake::authored_resets,"ready renderer published without warmed materials");
                     check(upload_authored_rgb24_scratch && fake::rgb24_builds == 2 && fake::rgb24_module_releases == 2 &&
                           fake::rgb24_releases == 2 * int(pair_refused) &&
@@ -564,6 +578,8 @@ int main(int argc, char **argv) {
                               fake::module_releases == 1 && fake::shader_in_flight == 0 && !fake::authored_starts &&
                               std::ranges::count(fake::shader_calls, 1) == std::ssize(fake::source_entries),
                               "shader failure bypassed startup caller or failed to join source conversions");
+                        check(fake::native_clut_calls==1 && fake::native_clut_releases==1 &&
+                              !g_native_clut_pipeline,"failed startup retained native CLUT specialization");
                         for (int i = 0; i < kPipelines; ++i) {
                             const bool null_handle = i == kUpload && fake::init_failure == "source-null";
                             check(fake::shader_releases[i] == (null_handle ? 0 : fake::shader_calls[i]),

@@ -23,6 +23,7 @@ class NativeParameterArena {
     WGPUBuffer page_{};
     std::uint64_t stride_{},next_{};
     Values last_{};
+    bool last_written_{};
 
 public:
     NativeParameterArena()=default;
@@ -31,24 +32,23 @@ public:
     ~NativeParameterArena() {reset();}
     void reset() {
         if(page_)wgpuBufferRelease(page_);
-        page_=nullptr;next_=stride_=0;
+        page_=nullptr;next_=stride_=0;last_written_=false;
     }
 
     // The caller creates bindings before the next upload (or retains the buffer
     // handle itself). Encoders/bind groups own older pages when the arena rolls
     // over. No synchronous fence, frame-index assumption, or queue reuse needed.
-    NativeBufferSlice upload(WGPUDevice device,WGPUQueue queue,const Values &values) {
-        if(next_ && values==last_)return {page_,(next_-1)*stride_,sizeof(values)};
+    NativeBufferSlice reserve(WGPUDevice device) {
         if(!page_ || next_==slots_) {
             if(!stride_) {
                 auto limits=WGPU_LIMITS_INIT;
                 if(wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success)
                     throw std::runtime_error("Cannot query native parameter buffer alignment");
-                const auto alignment=std::uint64_t(Usage==WGPUBufferUsage_Uniform ?
+                const auto alignment=std::uint64_t((Usage&WGPUBufferUsage_Uniform)!=0 ?
                     limits.minUniformBufferOffsetAlignment : limits.minStorageBufferOffsetAlignment);
                 if(!alignment || alignment==WGPU_LIMIT_U32_UNDEFINED)
                     throw std::runtime_error("Invalid native parameter buffer alignment");
-                stride_=((sizeof(values)+alignment-1)/alignment)*alignment;
+                stride_=((sizeof(Values)+alignment-1)/alignment)*alignment;
                 // An unusual adapter may have a smaller limit. In that case,
                 // ordinary WGPU resource validation still rejects bad extents.
                 if(stride_>limits.maxBufferSize/slots_)
@@ -63,9 +63,16 @@ public:
             page_=page;next_=0;
         }
         const auto offset=next_++*stride_;
-        wgpuQueueWriteBuffer(queue,page_,offset,values.data(),sizeof(values));
-        last_=values;
-        return {page_,offset,sizeof(values)};
+        last_written_=false;
+        return {page_,offset,sizeof(Values)};
+    }
+
+    NativeBufferSlice upload(WGPUDevice device,WGPUQueue queue,const Values &values) {
+        if(last_written_ && next_ && values==last_)return {page_,(next_-1)*stride_,sizeof(values)};
+        const auto slice=reserve(device);
+        wgpuQueueWriteBuffer(queue,slice.buffer,slice.offset,values.data(),sizeof(values));
+        last_=values;last_written_=true;
+        return slice;
     }
 };
 } // namespace ps2::gs::gpu::hw

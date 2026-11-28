@@ -3,6 +3,9 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 def test_scene_cull_has_a_bounded_apron_without_changing_visible_projection(tmp_path):
@@ -139,10 +142,11 @@ int main() {
 def test_floor_camera_aperture_accepts_triangles_without_reading_a_fourth_vertex(tmp_path):
     """The production floor camera gate treats supported 3/4-vertex fans alike."""
     root = Path(__file__).resolve().parents[3]
-    text = (root / 'native/at1_widescreen.cpp').read_text()
-    helper = text[text.index('float clip_float('):text.index('// Check a vertex')]
-    proof = text[text.index('std::uint32_t Patch::scene_clip_aperture('):
-                 text.index('bool Patch::native_decor_quad_visible(')]
+    path = root / 'native/at1_widescreen.cpp'
+    text = path.read_text()
+    from cpp_source import scope
+    helper = scope(text, 'float clip_float(') + scope(text, 'bool scene_position_finite(')
+    proof = scope(text, 'std::uint32_t Patch::scene_clip_aperture(')
     code = r'''
 #include "at1_camera_projection.hpp"
 #include <array>

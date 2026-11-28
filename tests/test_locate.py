@@ -34,7 +34,7 @@ class NavigatorTests(unittest.TestCase):
                 found = locate.routes(self.domains, query)
                 self.assertEqual(found[0]["id"] if found else None, expected)
         self.assertEqual(locate.routes(self.domains, "frame pacing", symbols_only=True), [])
-        self.assertEqual(locate.routes(self.domains, "NativeMotionReplay::record_to")[0]["id"], "motion")
+        self.assertEqual(locate.routes(self.domains, "OrderedSceneFrame::record_to")[0]["id"], "motion")
 
     def test_map_deterministic_and_routes_exist(self):
         self.assertEqual(locate.check_registry(ROOT, self.domains), [])
@@ -124,7 +124,7 @@ class NavigatorTests(unittest.TestCase):
         self.assertNotIn("Owner:", capture.getvalue())
 
     def test_symbol_definition_precedes_general_owner_routes(self):
-        for command in (["--symbol", "NativeMotionReplay"], ["NativeMotionReplay"]):
+        for command in (["--symbol", "OrderedSceneFrame"], ["OrderedSceneFrame"]):
             with self.subTest(command=command):
                 capture = io.StringIO()
                 with redirect_stdout(capture):

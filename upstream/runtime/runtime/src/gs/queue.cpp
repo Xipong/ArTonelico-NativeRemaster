@@ -155,6 +155,20 @@ bool Ring::try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
     return true;
 }
 
+bool Ring::try_post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                         const void *first, std::uint32_t first_bytes,
+                         const void *second, std::uint32_t second_bytes) noexcept {
+    const auto total = std::uint64_t(first_bytes) + second_bytes;
+    if (type == kWrap || (type & kSpilled) ||
+        !first || !second || !first_bytes || !second_bytes || total > UINT32_MAX ||
+        sizeof(Header) + align16(total) > spill_above_) return false;
+    const auto bytes = static_cast<std::uint32_t>(total);
+    if (!put<2, false>(Header{type, bytes, arg0, arg1}, first, first_bytes, second, second_bytes))
+        return false;
+    note_post(type, bytes);
+    return true;
+}
+
 void Ring::post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
                              const void *trailer, std::uint32_t trailer_bytes,
                              const void *records, std::uint32_t records_bytes) {

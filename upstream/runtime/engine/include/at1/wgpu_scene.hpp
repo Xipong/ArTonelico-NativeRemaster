@@ -21,6 +21,23 @@ struct Vertex {
     float w = 1.f;
 };
 
+// Immutable unit-quad parameters. Source arithmetic is evaluated in the
+// vertex shader; unchanged instances retain this exact GPU allocation.
+struct SpriteState {
+    std::array<float,4> x{},y{},uv{},tint{},chart{},params{};
+    std::array<std::int32_t,4> axis{};
+    std::array<std::array<float,4>,4> model{},view{},projection{};
+    std::array<float,4> wave{},box{};
+    std::array<std::array<float,4>,4> clip{}; // composed only on a dirty pose, never per vertex
+    bool operator==(const SpriteState &) const=default;
+};
+struct SpriteParameters {
+    WGPUBuffer vertices{},buffer{};
+    WGPUBindGroup group{};
+    std::uint32_t offset{};
+    ~SpriteParameters();
+};
+
 struct Draw {
     WGPUBindGroup material{};
     std::uint32_t first{}, count{};
@@ -29,6 +46,9 @@ struct Draw {
     // Required only for coverage paints. This is an immutable
     // snapshot of this draw's destination, supplied by the ordered owner.
     WGPUBindGroup backdrop{};
+    std::shared_ptr<const SpriteParameters> sprite{};
+    std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
+    std::uint32_t instances{}; // procedural source strips; zero denotes one ordinary instance
 };
 struct Pass {
     WGPUTextureView color{}, depth{};
@@ -94,7 +114,8 @@ private:
         std::array<VertexRange,2> streams{};
         WGPURenderPipeline pipeline{};
         WGPUBindGroup material{};
-        WGPUBindGroup backdrop{};
+        WGPUBindGroup backdrop{},sprite{};
+        std::uint32_t sprite_offset{};
     };
     bool supports_interpolation() const noexcept { return materials_.supports_interpolation(); }
     using Clip = std::array<std::uint32_t,4>;

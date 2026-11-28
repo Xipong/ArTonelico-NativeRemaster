@@ -25,7 +25,7 @@ class NativeLabelLifecycle(unittest.TestCase):
             return source[start:source.index(end, start)]
 
         declarations = prefix('bool boot_started = false;', 'struct Event {')
-        state = prefix('void machine_state(state::Stream &s) {', '    char magic[8];') + '    ++mutations;\n}\n'
+        state = prefix('void machine_state(state::Stream &s) {', '    s.pod(g_cpu);') + '    ++mutations;\n}\n'
         elf = prefix('bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {',
                      '    if (data.size() < 52') + '    (void)data; (void)entry; ++mutations; return true;\n}\n'
         boot = prefix('void boot(std::uint32_t entry, const std::vector<std::string> &args) {',
@@ -33,6 +33,7 @@ class NativeLabelLifecycle(unittest.TestCase):
         fixture = r'''
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -41,10 +42,11 @@ namespace ps2 {
 int mutations = 0;
 unsigned resets = 0;
 namespace scratch_revision { void invalidate(){++resets;} }
-namespace atlas_dma { void reset_epoch(){++resets;} }
-namespace at1_scene_capture { void retire_for_guest_reset(){++resets;} }
+namespace at1_scene_capture { void retire_for_guest_reset(bool = true){++resets;} }
 namespace at1::native_packets { void reset(){++resets;} }
 void reset_native_input(){++resets;}
+void invalidate_window_instances() {}
+namespace gs { unsigned reset_source_timeline(unsigned) { return 0; } }
 struct { std::string disc_path; } g_options;
 namespace disc {
 bool mounted = false;
@@ -58,7 +60,7 @@ namespace os { std::string env(const char *name) {
 } }
 namespace at1_texture_labels { bool state_requires_cold_boot() { return loaded; } }
 namespace at1_desktop_pointer {
-struct Session { void cancel() {} }; Session &session() { static Session s; return s; }
+struct Session { void cancel() {} void reset_timeline(unsigned) {} }; Session &session() { static Session s; return s; }
 }
 namespace at1_fastboot {
 enum class Phase { disabled };
@@ -73,7 +75,19 @@ namespace at1_widescreen {
 struct Session { bool enabled() { return false; } }; Session &session() { static Session s; return s; }
 }
 
-namespace state { struct Stream { bool read; bool loading() const { return read; } }; }
+constexpr char kStateMagic[8]{};
+constexpr std::uint32_t kStateVersion=15;
+namespace state { struct Stream {
+    bool read;
+    bool loading() const { return read; }
+    void bytes(char *, std::size_t) {}
+    void pod(std::uint32_t &) {}
+    void set_version(std::uint32_t) {}
+    void tag(const char *) {}
+}; }
+namespace at1_native_resources {
+struct Session { void state(state::Stream &) {} }; Session &session() { static Session s; return s; }
+}
 '''
         fixture += declarations + state + elf + boot + '\n}\n'
         fixture += r'''
@@ -89,7 +103,7 @@ int main() {
             try { machine_state(s); } catch (const std::runtime_error &) { refused = true; }
             check(refused == (has_catalog || opted));
             check(mutations == (refused ? 0 : 1));
-            check(resets == (refused ? 0u : 4u));
+            check(resets == (refused ? 0u : (reading ? 4u : 3u)));
         }
         boot_started = started; mutations = 0;
         std::uint32_t entry = 0x1234;

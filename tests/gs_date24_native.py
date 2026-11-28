@@ -55,7 +55,7 @@ def main():
     body = source.read_text()
     setup = '#include "gs/gs.hpp"\nnamespace date24_setup {\nusing namespace ps2::gs;\nunsigned g_clut_slot = 0;\n'
     for signature in ['std::uint32_t z_max(', 'void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out) {',
-                      'std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) {']:
+                      'static std::uint32_t scissor_pair(', 'std::uint32_t make_setup(']:
         setup += function(body, signature)
     (obj / 'gs_date24_setup.inc').write_text(setup + '}\n')
     memory_source = (RUNTIME / 'runtime/src/gs/gs.cpp').read_text()

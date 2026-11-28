@@ -4,19 +4,19 @@
       "id": "geometry",
       "label": "Поле, декорации, геометрия и clipping",
       "aliases": ["flicker", "missing geometry", "clipping", "grass", "qmap", "tree", "widescreen", "floor", "projection", "geometry", "мерцание", "трава", "дерево", "пол", "геометрия", "декор", "широкий экран", "обрезка", "проекция"],
-      "owners": [{"path": "native/at1_scene_lists.hpp", "symbols": ["render_field_polygon", "clip_field_plane"]}, {"path": "upstream/runtime/runtime/include/at1_qmap_atlas.hpp", "symbols": ["compose_field_basis"]}, {"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["load_floor_basis"]}, {"path": "native/at1_widescreen.cpp"}, {"path": "native/at1_camera_projection.hpp"}, {"path": "native/at1_geometry.hpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_viewport_clip.hpp", "symbols": ["aperture"]}],
-      "adapters": [{"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_scene_geometry_units.py"}],
-      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["render_scene"]}, {"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_batch"]}],
+      "owners": [{"path": "native/at1_scene_lists.hpp", "symbols": ["field_list", "render_field_polygon"]}, {"path": "native/at1_geometry.hpp", "symbols": ["WorldResources", "world_allocation_freed"]}, {"path": "upstream/runtime/runtime/include/at1_qmap_atlas.hpp", "symbols": ["render_world"]}, {"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["load_floor_basis"]}, {"path": "native/at1_widescreen.cpp"}],
+      "adapters": [{"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_scene_units.py"}, {"path": "upstream/runtime/runtime/include/at1_scene_source.hpp", "symbols": ["WorldDraw"]}],
+      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}],
       "contracts": ["docs/rendering/native-render-ownership.md", "docs/rendering/widescreen/native-scene-side-clip.md"],
-      "tests": ["tests/rendering/geometry/test_scene_geometry.py", "tests/rendering/geometry/test_native_scene_side_clip.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/geometry/test_qmap_corner_source.py", "tests/rendering/geometry/run_native_geometry_wgpu.py"]
+      "tests": ["tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/rendering/geometry/test_native_scene_side_clip.py", "tests/rendering/geometry/test_native_actor_visibility.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "render",
       "label": "Материалы, alpha, depth и порядок рисования",
       "aliases": ["renderer", "materials", "depth", "blend", "alpha", "pabe", "date", "fbmsk", "z", "draw order", "pixel", "рендер", "материал", "глубина", "прозрачность", "смешивание", "альфа", "порядок рисования"],
-      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_batch", "pipeline_for"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp"}, {"path": "upstream/runtime/engine/material_pipeline.cpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile"]}],
-      "adapters": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp"}],
-      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["record_scene_input"]}],
+      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw", "scene_batch", "pipeline_for"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp"}, {"path": "upstream/runtime/engine/material_pipeline.cpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile"]}],
+      "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp"}],
+      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry", "record_scene_input"]}],
       "contracts": ["docs/rendering/native-render-ownership.md"],
       "tests": ["tests/rendering/materials/test_native_render_ownership.py", "tests/rendering/source_memory/test_native_snapshot_planes.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py"]
     },
@@ -25,7 +25,7 @@
       "label": "Текстуры, CLUT, UV, атласы и версии",
       "aliases": ["texture", "textures", "uv", "atlas", "clut", "dds", "mip", "seams", "texture sampling", "текстура", "текстуры", "атлас", "швы", "выборка", "палитра"],
       "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp", "symbols": ["TextureDecoder"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp", "symbols": ["Versions"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp", "symbols": ["Consumer::publish_ready"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}],
-      "adapters": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["render_atlas"]}],
+      "adapters": [{"path": "upstream/runtime/runtime/include/at1_qmap_atlas.hpp", "symbols": ["render_world"]}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/content/textures/hd-textures.md", "docs/rendering/widescreen/battle-atlas-sampling.md"],
       "tests": ["tests/rendering/textures/test_native_texture_versions.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/textures/test_native_hd_sources.py", "tests/rendering/textures/test_native_hd_upload.py"]
@@ -52,33 +52,33 @@
     },
     {
       "id": "motion",
-      "label": "Интерполяция движения, камера, replay и 240 Гц",
-      "aliases": ["camera", "interpolation", "motion", "motion replay", "240 hz", "240 гц", "animation cadence", "камера", "интерполяция", "движение", "плавность"],
-      "owners": [{"path": "upstream/runtime/engine/motion_presenter.cpp", "symbols": ["MotionPresenter::try_record"]}, {"path": "upstream/runtime/engine/scene_motion.cpp", "symbols": ["Pair::evaluate"]}, {"path": "upstream/runtime/engine/wgpu_scene_playback.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp", "symbols": ["SceneMotionOutput"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["NativeMotionReplay", "NativeMotionReplay::record_to"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["present_motion"]}, {"path": "upstream/runtime/host/presentation.hpp", "symbols": ["SourceEdge", "motion_window", "SourceTurn"]}],
-      "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp", "symbols": ["post_present"]}, {"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["field_camera::world_matrix", "field_camera::publish"]}, {"path": "upstream/runtime/runtime/include/at1_scene_camera.hpp"}, {"path": "native/at1_scene_lists.hpp", "symbols": ["project_model"]}],
+      "label": "Интерполяция движения, камера, постоянная сцена и 240 Гц",
+      "aliases": ["camera", "interpolation", "motion", "world scene", "persistent scene", "240 hz", "240 гц", "animation cadence", "камера", "интерполяция", "движение", "плавность", "мировая сцена", "постоянная сцена"],
+      "owners": [{"path": "upstream/runtime/engine/motion_presenter.cpp", "symbols": ["MotionPresenter::try_record"]}, {"path": "upstream/runtime/engine/scene_motion.cpp", "symbols": ["Pair::evaluate"]}, {"path": "upstream/runtime/engine/include/at1/motion_presenter.hpp", "symbols": ["MotionScene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp", "symbols": ["SceneMotionOutput"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["OrderedSceneFrame", "seal_motion", "OrderedSceneFrame::record_to"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["present_motion"]}, {"path": "upstream/runtime/host/presentation.hpp", "symbols": ["SourceEdge", "motion_window", "SourceTurn"]}],
+      "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp", "symbols": ["post_present"]}, {"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["field_camera::world_matrix", "field_camera::publish"]}, {"path": "upstream/runtime/runtime/include/at1_scene_camera.hpp"}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp", "symbols": ["service_gpu_presentation"]}],
       "contracts": ["docs/rendering/presentation/presentation-timing.md"],
-      "tests": ["tests/rendering/presentation/test_engine_scene_motion.py", "tests/rendering/presentation/run_native_motion_field_wgpu.py", "tests/run_qmap_apron_wgpu.py", "tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_scene_camera_math.py", "tests/test_host_presentation.py"]
+      "tests": ["tests/rendering/presentation/test_engine_scene_motion.py", "tests/rendering/presentation/test_runtime_scene_motion.py", "tests/run_qmap_apron_wgpu.py", "tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_scene_camera_math.py", "tests/test_host_presentation.py", "tests/input/test_pointer_spaces.py"]
     },
     {
       "id": "models",
       "label": "Модели, HiP, skinning, анимация и lifetime",
       "aliases": ["models", "model", "hip", "skinning", "animation", "actor", "model resource", "модель", "модели", "анимация", "персонаж", "скелет"],
-      "owners": [{"path": "native/at1_scene_lists.hpp", "symbols": ["render_models", "project_model"]}, {"path": "native/at1_model_resource.hpp"}, {"path": "upstream/runtime/runtime/include/at1_model_transport.hpp"}, {"path": "upstream/runtime/runtime/include/at1_model_snapshot.hpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile_direct"]}],
-      "adapters": [{"path": "tools/instrument_model_resource_units.py"}],
-      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["stage_model_motion"]}],
+      "owners": [{"path": "native/at1_scene_lists.hpp", "symbols": ["render_models", "project_model"]}, {"path": "upstream/runtime/runtime/include/at1_hip_scene.hpp", "symbols": ["prepare_part", "model_state", "submission"]}, {"path": "native/at1_model_resource.hpp"}, {"path": "native/at1_geometry.hpp", "symbols": ["WorldResources"]}],
+      "adapters": [{"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_model_resource_units.py"}, {"path": "upstream/runtime/runtime/include/at1_hip_matrix_ref.hpp"}],
+      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}],
       "contracts": ["docs/rendering/scene/model-resource-lifetime.md", "docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/rendering/geometry/test_model_resource.py", "tests/rendering/geometry/test_model_resource_hooks.py", "tests/rendering/geometry/test_model_resource_instrumentation.py"]
+      "tests": ["tests/rendering/geometry/test_native_model_visibility.py", "tests/rendering/geometry/test_model_resource.py", "tests/rendering/geometry/test_model_resource_hooks.py", "tests/rendering/geometry/test_model_resource_instrumentation.py", "tests/rendering/geometry/test_model_aux_lifetime.py", "tests/test_hip_matrix_ref.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "hse",
-      "label": "HSE, VFX, mode 5/17, волны и авторские эффекты",
+      "label": "HSE, VFX, боевые частицы, mode 5/17 и волны",
       "aliases": ["hse", "vfx", "effect", "effects", "mode 5", "mode 17", "wave", "эффект", "эффекты", "волна", "волны"],
-      "owners": [{"path": "upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp", "symbols": ["Compiler"]}, {"path": "upstream/runtime/engine/effect_wave.cpp", "symbols": ["compose"]}, {"path": "upstream/runtime/engine/hse_geometry.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}],
-      "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}],
+      "owners": [{"path": "upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp", "symbols": ["Compiler"]}, {"path": "upstream/runtime/engine/effect_wave.cpp", "symbols": ["compose"]}, {"path": "upstream/runtime/engine/hse_geometry.cpp"}, {"path": "upstream/runtime/runtime/src/gs/battle_particle_ingress.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}],
+      "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "tools/instrument_authored_effect_units.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}],
       "consumers": [{"path": "upstream/runtime/engine/scene_renderer.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
-      "contracts": ["docs/rendering/hse/effect-mode-inventory.md", "docs/rendering/hse/native-plain-layers.md"],
-      "tests": ["tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py"]
+      "contracts": ["docs/rendering/hse/effect-mode-inventory.md", "docs/rendering/hse/ordered-pose-handoff.md", "docs/rendering/hse/native-plain-layers.md"],
+      "tests": ["tests/rendering/effects/test_instrument_authored_effect.py", "tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_battle_particle_source.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "ui",
@@ -98,7 +98,7 @@
       "adapters": [{"path": "tools/instrument_battle_pointer_units.py"}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp"}],
       "contracts": ["docs/input/core/native-input-events.md", "docs/input/battle/native-battle-pointer.md"],
-      "tests": ["tests/input/test_native_input_events.py", "tests/input/test_battle_desktop_pointer.py"]
+      "tests": ["tests/input/test_native_input_events.py", "tests/input/test_battle_desktop_pointer.py", "tests/input/test_pointer_spaces.py"]
     },
     {
       "id": "settings",

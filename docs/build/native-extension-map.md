@@ -25,7 +25,7 @@ authentication, guest-state continuation and publication receipts.
 | `at1::hd::Consumer` payload ownership | Localization preparation, synchronous intake and background completion in `upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp`. | Equal immutable base bytes share one CPU budget charge across selected layers. Hash lookup is followed by full byte equality; image key/source/format/geometry/style remain independent. All aliases must release their leases before the shared payload can be evicted; GPU residency does not pin it. |
 | `at1::pc_settings::View`, `Page`, `build`, `russian_line` | `decorate_page` and `pc_line` in `native/at1_system_menu.cpp`. | CPU-free strings from the unchanged `HostView` transport. Seven rows and 30 source glyphs; host errors/countdown override help. The host settings session owns preview, save and restore; font/fallback and input owners remain in the adapter. |
 | `tools/instrument_scene_units.py` transforms/inverses | `tools/instrument_resource_units.py` composes scene registry, actor capture and sprite hooks. | Exact original AOT bodies/entries are pinned; the resource stage also validates ELF bindings. Original fallthrough/resume code remains. Native runtime guards own acceptance, CPU/cycle retirement and source lifetime. |
-| `at1_qmap_atlas::source`, `source_shading`; `at1_native_fog::shade` | `field_side::capture` in runtime `at1_qmap_atlas.hpp` serves both sides and Qmap types 50/51. | Resolve the actual descriptor/record owner and evaluate authenticated light/color policy read-only. Preserve source light order and EE arithmetic. Eight RGB callbacks are native; unsupported callbacks refuse capture. The authenticated ninth gamma callback is admissible only at fog 255, where its RGB cannot contribute. No map-specific descriptor, handle or fixed-color fallback. |
+| `at1_qmap_atlas::render_world`, `WorldDraw` | Qmap source authors send local vertices, material and camera to `gs.cpp`; `gpu.cpp::draw_world_geometry` and `hwdraw.cpp::scene_world_draw` consume them. | Resolve the real descriptor and material, preserve source light order and authored UV/domain. Use `WorldResources` for geometry lifetime. No map-specific descriptor, handle or fixed-color fallback. |
 
 ## Subsystem dispatch tables
 
@@ -90,7 +90,7 @@ These tests exercise boundaries and consumers with explicitly bounded inputs.
 | Audio observation dispatch | `tests/audio/test_audio_trace_modules.py`, `tests/audio/test_native_music_loop_capture.py` |
 | HSE wave mode dispatch | `tests/rendering/effects/test_hse_effect_inventory.py`, `test_effect_recipe.py` |
 | Scene hooks and source delivery | `tests/rendering/geometry/test_native_scene_registry.py`, `test_scene_capture.py`, `test_scene_delivery.py` |
-| Qmap source ownership and shading | `tests/rendering/geometry/test_native_fog_callbacks.py`, `tests/rendering/geometry/test_qmap_atlas_transport.py`, `tests/rendering/geometry/test_qmap_field_scratch_capture.py`; `run_qmap_apron_wgpu.py` for actual GPU pixels |
+| Qmap source ownership and shading | `tests/rendering/geometry/test_native_fog_callbacks.py`, `tests/rendering/geometry/test_qmap_atlas_transport.py`, `tests/rendering/geometry/test_field_camera_source.py`; `tests/run_qmap_apron_wgpu.py --world-motion-only` for actual GPU pixels |
 
 For scene AOT differential tests, supply `AT1_GENERATED` with the original units
 and `AT1_ELF` with the accepted ELF. A skipped source/device-dependent test is

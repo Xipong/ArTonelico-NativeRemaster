@@ -30,6 +30,11 @@ bool finite_atlas(const Vertex &v) noexcept {
 
 } // namespace
 
+SpriteParameters::~SpriteParameters() {
+    if(group)wgpuBindGroupRelease(group);
+    if(buffer)wgpuBufferRelease(buffer);
+    if(vertices)wgpuBufferRelease(vertices);
+}
 Painter::~Painter() = default;
 
 void Painter::reset() { materials_.reset(); }
@@ -131,10 +136,13 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
         const auto &target=entry.target;
         if (!target.color || !target.depth || !target.valid_scissor() ||
             (target.load!=WGPULoadOp_Clear && target.load!=WGPULoadOp_Load)) return false;
-        has_draws |= !entry.draws.empty();
         for (const auto &draw:entry.draws) {
-            if (!draw.material || !draw.count || draw.count%3 || draw.first>vertex_count ||
-                draw.count>vertex_count-draw.first || draw.paint>=Paint::count ||
+            const bool resident=bool(draw.sprite);
+            has_draws|=!resident;
+            if(resident && (!draw.sprite->vertices || !draw.sprite->buffer || !draw.sprite->group ||
+               draw.first || draw.count!=6))return false;
+            if (!draw.material || !draw.count || draw.count%3 || (!resident && (draw.first>vertex_count ||
+                draw.count>vertex_count-draw.first)) || draw.paint>=Paint::count ||
                 !draw.policy.valid() ||
                 bool(draw.backdrop)!=reads_backdrop(draw.paint)) return false;
         }
@@ -201,16 +209,14 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
                            std::span<const Draw> ordered_draws, DrawState &state,
                            std::span<const Clip> clips) const {
     if (ordered_draws.empty()) return;
-    const auto bind=[&](unsigned slot,WGPUBuffer buffer,std::uint64_t offset) {
-        const DrawState::VertexRange range{buffer,offset,size};
+    const auto bind=[&](unsigned slot,WGPUBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
+        const DrawState::VertexRange range{buffer,offset,bytes};
         if (state.streams[slot]==range) return;
-        wgpuRenderPassEncoderSetVertexBuffer(render,slot,buffer,offset,size);
+        wgpuRenderPassEncoderSetVertexBuffer(render,slot,buffer,offset,bytes);
         state.streams[slot]=range;
     };
     // State is reset by the pass owner; never carry bindings across passes.
     // A streaming page alone is not identity: its immutable ranges differ.
-    bind(0,streams.vertices,streams.vertex_offset);
-    if (streams.previous) bind(1,streams.previous,streams.previous_offset);
     Clip active{};
     for (std::size_t i=0;i<ordered_draws.size();++i) {
         const auto &draw=ordered_draws[i];
@@ -218,11 +224,22 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
             active=clips[i];
             wgpuRenderPassEncoderSetScissorRect(render,active[0],active[1],active[2],active[3]);
         }
-        const auto p = materials_.select(draw.paint, draw.policy, streams.previous != nullptr);
+        const bool resident=bool(draw.sprite);
+        if(resident)bind(0,draw.sprite->vertices,0,6*sizeof(Vertex));
+        else {
+            bind(0,streams.vertices,streams.vertex_offset,size);
+            if(streams.previous)bind(1,streams.previous,streams.previous_offset,size);
+        }
+        const auto p = materials_.select(draw.paint, draw.policy, !resident && streams.previous != nullptr,resident);
         if (state.pipeline != p) wgpuRenderPassEncoderSetPipeline(render, state.pipeline = p);
         if (state.material != draw.material) wgpuRenderPassEncoderSetBindGroup(render, 0, state.material = draw.material, 0, nullptr);
-        if (draw.backdrop && state.backdrop!=draw.backdrop)
-            wgpuRenderPassEncoderSetBindGroup(render,1,state.backdrop=draw.backdrop,0,nullptr);
+        const auto backdrop=draw.backdrop ? draw.backdrop : resident ? draw.material : nullptr;
+        if(backdrop && state.backdrop!=backdrop)
+            wgpuRenderPassEncoderSetBindGroup(render,1,state.backdrop=backdrop,0,nullptr);
+        if(resident && (state.sprite!=draw.sprite->group || state.sprite_offset!=draw.sprite->offset)) {
+            state.sprite=draw.sprite->group;state.sprite_offset=draw.sprite->offset;
+            wgpuRenderPassEncoderSetBindGroup(render,2,state.sprite,1,&state.sprite_offset);
+        }
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample
         // fraction without uploads or device extensions.
@@ -230,15 +247,16 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
         // Validated triangle lists in the same immutable streams. Keep primitive
         // order; never bridge a gap, a clip boundary or a material/snapshot change.
         auto end = draw.first + draw.count;
-        while (i + 1 < ordered_draws.size()) {
+        while (!resident && i + 1 < ordered_draws.size()) {
             const auto &next = ordered_draws[i + 1];
-            if (next.first != end || next.material != draw.material || next.paint != draw.paint ||
+            if (next.sprite || next.first != end || next.material != draw.material || next.paint != draw.paint ||
                 next.policy != draw.policy || next.backdrop != draw.backdrop ||
                 (!clips.empty() && clips[i + 1] != active)) break;
             end += next.count;
             ++i;
         }
-        wgpuRenderPassEncoderDraw(render, end - draw.first, 1, draw.first, alpha_test | streams.fraction_bits);
+        wgpuRenderPassEncoderDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
+            draw.instances ? 0u : alpha_test | (resident ? 0u : streams.fraction_bits));
     }
 }
 

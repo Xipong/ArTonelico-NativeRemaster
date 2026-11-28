@@ -64,7 +64,7 @@ def test_paired_aot_path3_order(tmp_path, monkeypatch):
     exe = tmp_path / 'pair-order'
     sources = [ROOT/'tests/new_game_pair_order_cpu.cpp', *(R/'src'/p for p in ('gs/gif.cpp', 'gs/queue.cpp', 'dmac.cpp'))]
     subprocess.run([os.environ.get('CXX','clang++'), '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections',
-                    '-Wl,--gc-sections', '-pthread', *['-I'+str(p) for p in (R/'include', R/'src', ROOT/'native', tmp_path)],
+                    '-Wl,--gc-sections', '-pthread', *['-I'+str(p) for p in (R/'include', R/'src', R.parent/'engine/include', ROOT/'native', tmp_path)],
                     '-DPS2_GPU', *sources, '-o', exe], check=True, timeout=120)
     subprocess.run([exe, template], check=True, timeout=30)
     for mode, band, original in (('band', '1', '0'), ('scratch', '0', '0'), ('original', '0', '1'), ('clustered', '0', '0')):

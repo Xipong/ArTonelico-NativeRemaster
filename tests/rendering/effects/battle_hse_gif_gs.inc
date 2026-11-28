@@ -16,27 +16,12 @@ void download_source(State&){}
 std::uint32_t read_pixel(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t){std::abort();}
 /* ACTUAL_DRAW_TRACE */
 namespace gpu {
-unsigned native_atlas_accept_mask{};
-bool native_atlas_epoch_cut{};
-std::vector<unsigned> native_atlas_attempts;
-bool draw_native_qmap_kick(const State &state,const Vertex *v,int count,const atlas_dma::Kick *binding,
-                            const atlas_dma::quad_kick::Endpoint &endpoint) {
-    const auto ordinal=endpoint.ordinal;
-    native_atlas_attempts.push_back(ordinal);
-    if(count!=3 || ordinal>1 || (binding && state.ctx[(binding->attr>>9)&1].tex0!=binding->tex0) ||
-       (state.prim&7)!=4 || binding!=atlas_dma::active ||
-       !atlas_dma::quad_kick::active || &endpoint!=&atlas_dma::quad_kick::active->endpoint ||
-       !endpoint.part || !endpoint.lifetime || endpoint.source.kind!=scene_source::qmap_quad)std::abort();
-    for(unsigned i=0;i<3;++i) if(v[i].x>65535u || v[i].y>65535u || v[i].z>0xffffffu)std::abort();
-    if(!ordinal && native_atlas_epoch_cut)atlas_dma::reset_epoch();
-    return native_atlas_accept_mask&(1u<<ordinal);
-}
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { std::abort(); }
 // Not a GPU: record arguments at the actual CPU GS draw boundary.
 using Triangle=std::array<std::array<std::uint32_t,10>,3>;
 std::vector<Triangle> triangles;
-void draw(State &s,const Vertex *vertices,int needed) {
-    if((s.prim&7u)!=4 || needed!=3)return;
+void draw(const State &s,const Vertex *vertices,int needed) {
+    if(((s.prim&7u)!=4 && (s.prim&7u)!=5) || needed!=3)return;
     Triangle t;
     for(int i=0;i<needed;++i){
         const auto &v=vertices[i];

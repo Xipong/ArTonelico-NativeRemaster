@@ -58,7 +58,6 @@ jobs:
             --suite tests/rendering/materials/test_native_render_ownership.py \
             --suite tests/rendering/presentation/test_engine_scene_motion.py --suite tests/rendering/presentation/test_gpu_idle_present.py \
             --suite tests/rendering/effects/test_effect_hse_geometry.py --suite tests/rendering/effects/test_effect_hse_source.py \
-            --suite tests/rendering/geometry/test_model_picture_evidence.py \
             --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
             --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
             --suite tests/ui/test_text_font_validation.py --suite tests/ui/test_visible_campaign_ui.py \
@@ -100,7 +99,6 @@ jobs:
             --suite tests/test_native_source_mapping.py --suite tests/test_run_portable.py \
             --suite tests/ui/test_native_hud_transport.py --suite tests/ui/test_window_ui.py \
             --suite tests/build_tools/test_build_optimization.py \
-            --suite tests/rendering/geometry/test_qmap_field_scratch_capture.py \
             --suite tests/test_component_disc_reader.py --suite tests/test_native_file_io.py \
             --suite tests/resources/test_native_disc_transfer.py --suite tests/ui/test_native_text_bootstrap.py \
             --suite tests/runtime/test_state_stream.py \
@@ -181,14 +179,13 @@ jobs:
             tests/rendering/source_memory/test_native_source_memory_runtime.py \
             tests/rendering/presentation/test_native_film_holds_wgpu.py \
             tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
-            tests/rendering/presentation/test_engine_scene_motion.py::test_model_shadow_depth_wgpu \
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
           mkdir -p "$RUNNER_TEMP/at1-capture-cache"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-capture-cache" python -m pytest -q \
             tests/rendering/source_memory/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_replaces_physical_maps \
             --junitxml="$RUNNER_TEMP/native-capture-cache.xml"
           mkdir -p "$RUNNER_TEMP/at1-qmap"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py --authored-suffix
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-hd-alias" python -m pytest -q \
             tests/test_native_hd.py::NativeHD::test_resident_dds_reuse_across_submits \
@@ -253,8 +250,9 @@ jobs:
             --suite tests/ui/test_native_battle_numbers_source.py --suite tests/test_native_system_page.py \
             --suite tests/ui/test_native_system_menu.py --suite tests/test_native_item_effects.py \
             --suite tests/test_native_slice_pipeline.py --suite tests/resources/test_resource_archive_hook_count.py \
-            --suite tests/rendering/geometry/test_native_decor_quad.py --suite tests/rendering/geometry/test_native_scene_side_clip.py \
+            --suite tests/rendering/geometry/test_native_geometry_contract.py --suite tests/rendering/geometry/test_native_scene_side_clip.py \
             --suite tests/rendering/geometry/test_native_model_visibility.py --suite tests/rendering/geometry/test_native_actor_visibility.py \
+            --suite tests/test_hip_matrix_ref.py \
             --suite tests/test_new_game_readback_source.py --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/ui/test_native_help_layout.py \
             --suite tests/rendering/geometry/test_native_fog_callbacks.py \

@@ -45,7 +45,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
     binary = tmp_path / 'mode5-retail-vulkan'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
-        '-std=c++20', '-O1', '-ffp-contract=off',
+        '-std=c++20', '-O1', '-UNDEBUG', '-ffp-contract=off',
         '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', '-DAT1_MODE5_WGPU',
         '-I', ENGINE / 'include', '-I', ENGINE.parent / 'runtime/include',
         '-I', ROOT / 'tests/rendering/effects', '-I', tmp_path, '-I', sdk / 'include',

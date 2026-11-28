@@ -1,7 +1,6 @@
 #include "at1_native_packets.hpp"
-#include "at1_backdrop.hpp"
 #include "at1_scene_capture.hpp"
-#include "at1_qmap_motion.hpp"
+#include "at1_geometry.hpp"
 #include "ps2/cpu.hpp"
 #include <array>
 #include <cstring>
@@ -12,15 +11,10 @@ using ps2::Reg128;
 using ps2::load;
 namespace at1_geometry=ps2::at1_geometry;
 namespace at1_scene_capture=ps2::at1_scene_capture;
-namespace at1_backdrop=ps2::at1_backdrop;
-namespace at1_qmap_atlas=ps2::at1_qmap_atlas;
-namespace atlas_dma=ps2::atlas_dma;
 namespace motion_ingress=ps2::motion_ingress;
 namespace gs {
 struct {std::uint64_t fog{};} g_state;
 [[noreturn]] void write_packed_run(const std::uint8_t *,unsigned,std::uint64_t,unsigned,unsigned){std::abort();}
-[[noreturn]] void write_field_fan(const std::uint8_t *,unsigned,bool,const at1_backdrop::field_motion::Tag &){std::abort();}
-[[noreturn]] void write_backdrop_fan(const std::uint8_t *){std::abort();}
 }
 /* ACTUAL_WALK */
 struct Record {

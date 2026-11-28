@@ -7,7 +7,7 @@
 
 namespace ps2::gs::queue {
 
-enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kModelOwnership, kGifAtlas, kAuthoredScene, kAuthoredBand };
+enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kAuthoredScene, kAuthoredBand, kWorldScene, kWorldRetire, kWorldMaterial, kWorldUvResolve };
 
 enum class Role { Emulation, Vu, Render };
 
@@ -36,6 +36,10 @@ public:
     // current batch unpublished and does not reserve a message.
     [[nodiscard]] bool try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
                                 const void *data, std::uint32_t bytes) noexcept;
+    // A single nonblocking reservation for two required source ranges.
+    [[nodiscard]] bool try_post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                                      const void *first, std::uint32_t first_bytes,
+                                      const void *second, std::uint32_t second_bytes) noexcept;
     // One item, with an optional bounded trailer (up to two borrowed ranges).
     // If adding it would spill, post only the original payload.
     void post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,

@@ -2,6 +2,7 @@
 
 #include "at1/effect_author.hpp"
 #include "at1/wgpu_hse.hpp"
+#include <map>
 
 namespace at1::wgpu_scene {
 
@@ -31,7 +32,13 @@ struct EffectPlan {
         std::vector<Draw> draws;
         bool samples_surface{};
     };
+    struct Sprite {
+        SpriteState state;
+        std::uint64_t owner{},lifetime{};
+        std::uint32_t author{},part{};
+    };
     std::vector<Vertex> vertices;
+    std::vector<Sprite> sprites;
     std::vector<Batch> batches;
 
     // Call before publishing the output. The caller supplies a uniquely
@@ -63,6 +70,9 @@ public:
     WGPUBuffer upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
                       std::uint64_t &offset);
 
+    std::shared_ptr<const SpriteParameters> sprite(const MaterialPipeline &,const EffectPlan::Sprite &,bool sampled=false);
+    bool prepare_instances(EffectPlan &,const MaterialPipeline &);
+
     // Preparation has no device side effects. A refused group cannot publish
     // partial geometry, retire an original author or mutate a render target.
     static std::optional<EffectPlan> compile(const effect_author::Group &source,
@@ -92,6 +102,20 @@ private:
     void remember(std::vector<Vertex> &,std::size_t hash,WGPUBuffer,std::uint64_t offset) noexcept;
     WGPUBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
 
+    struct SpriteKey {
+        std::uint64_t owner{};std::uint32_t author{},part{};
+        auto operator<=>(const SpriteKey &) const=default;
+    };
+    struct ResidentSprite {
+        SpriteState state;
+        std::uint64_t lifetime{};
+        std::shared_ptr<const SpriteParameters> parameters;
+    };
+    std::map<SpriteKey,ResidentSprite> sprites_;
+    WGPUBuffer unit_quad_{},sprite_page_{};
+    WGPUBindGroup sprite_group_{};
+    std::uint32_t sprite_tail_{};
+    std::uint64_t sprite_epoch_{};
     WGPUDevice device_{};
     WGPUQueue queue_{};
     WGPUBuffer vertex_page{};

@@ -22,7 +22,7 @@ def test_actual_gif_consumer_boundary():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / 'test.cpp').write_text(source)
-        built = subprocess.run(['g++', '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+        built = subprocess.run(['g++', '-std=c++20','-I'+str(ROOT/'upstream/runtime/engine/include'), '-O1', '-g', '-Wall', '-Wextra', '-Werror',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
             '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/runtime/include'),
             str(tmp/'test.cpp'), '-o', str(tmp/'test')], capture_output=True, text=True, timeout=90)

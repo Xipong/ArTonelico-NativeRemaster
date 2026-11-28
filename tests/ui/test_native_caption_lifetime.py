@@ -29,7 +29,7 @@ def caption_lifetime_cpu(tmp_path_factory):
         'g++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(out), '-I' + str(ROOT / 'native'), '-I' + str(runtime / 'include'),
-        '-I' + str(runtime / 'src'),
+        '-I' + str(runtime / 'src'), '-I' + str(runtime.parent / 'engine/include'),
         str(ROOT / 'tests/ui/native_caption_lifetime_cpu.cpp'), '-o', str(executable),
     ], check=True, timeout=45)
     return executable

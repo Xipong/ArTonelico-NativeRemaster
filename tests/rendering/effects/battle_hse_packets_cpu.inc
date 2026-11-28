@@ -1,5 +1,4 @@
 #include "at1_scene_capture.hpp"
-#include "at1_atlas_dma.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_caption_transport.hpp"
 #include "../../dma_fixture_boundaries.hpp"
@@ -90,9 +89,7 @@ void observe(Cpu &c,bp::Seam seam){
     }
 }
 
-namespace at1::model_transport {
-struct Sender {bool running()const{return false;}int payload(unsigned,std::span<const std::uint8_t>){return 0;}} sender;
-}
+
 namespace ps2 {
 namespace vif {void transfer(int,const std::uint8_t *,unsigned){throw std::runtime_error("unexpected VIF");}}
 namespace at1_hse_dma_hooks {bool active=false;void observe_dma(unsigned,std::span<const std::uint8_t>,bool,bool){}}
@@ -107,13 +104,11 @@ void transfer_hse(const std::uint8_t *data,unsigned qwc,std::span<const at1_scen
 }
 void transfer_native(const at1::native_packets::Message &){throw std::runtime_error("HSE became a native caption claim");}
 void transfer_scene(const at1_scene_provenance::Message &){throw std::runtime_error("HSE became a world sprite claim");}
-void transfer_atlas(const atlas_dma::Message &){throw std::runtime_error("HSE became a RAM atlas claim");}
 void transfer_q38(const std::uint8_t *,unsigned,const q38_source::Receipt &){throw std::runtime_error("HSE became a Q38 claim");}
 }
 namespace dmac_fixture {
 struct Channel {unsigned chcr=1,sadr=0;}g_ch[10];
 const std::uint8_t *source(unsigned address){return (address&0x80000000u)?g_spr+(address&16383u):g_ram+(address&(kRamSize-16));}
-void model_marker(int) {throw std::runtime_error("unexpected model VIF");}
 /* PRODUCTION DMA */
 }
 namespace lifecycle_fixture {

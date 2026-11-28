@@ -2,6 +2,7 @@
 // Resource/material/DMA execution is an explicit controlled boundary here;
 // compilation verifies the retail source before replacing its projection and sort owners.
 #include "at1_scene_lists.hpp"
+#include "at1_hip_scene.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <bit>
@@ -200,6 +201,157 @@ void clip_guardband(float x,float w,bool rejected,float near=.125f) {
 
 #include "native_model_shape_packets.hpp"
 
+namespace {
+void long_mixed_model_sections() {
+    (void)model_source(4,{3});
+    at1_geometry::world_resources.clear();
+    // One real-size strip crosses the retained topology/anchor parameters.
+    // Small later sections exercise both source buffers and the full UV
+    // continuation wrap without inventing a smaller SDK capacity.
+    constexpr unsigned sections=1031;
+    constexpr std::array<unsigned,7> counts{4,4,5,6,5,5,4};
+    std::vector<std::pair<unsigned,bool>> descriptors;
+    auto cursor=authored_section;
+    for(unsigned section=0;section<sections;++section) {
+        const auto meshes=section && section%3==0 ? 2u : 1u;
+        std::memset(g_ram+cursor,0,48);
+        store(g_ram+cursor+4,meshes);
+        cursor+=48;
+        for(unsigned mesh=0;mesh<meshes;++mesh) {
+            const auto kind=section ? (section+mesh)%7 : 4u;
+            const auto count=section ? counts[kind] : 4200u;
+            const auto descriptor=cursor;
+            check(cursor+16+64*count<sp-4096,"long source overlaps the retail stack");
+            std::memset(g_ram+cursor,0,16);
+            store(g_ram+cursor+4,16*count);
+            store(g_ram+cursor+8,kind|((section&1u)?16u:0u));
+            store(g_ram+cursor+12,count);
+            for(unsigned i=0;i<count;++i) {
+                const std::array<scene_source::Vector,4> streams{{
+                    {float(i)+.125f,float(section)-.25f,float(mesh)+.5f,.1f},
+                    {0,0,1,.2f},{float(i)/16.f,float(section)/8.f,.15f,.05f},
+                    {320.f+float(i),-2.f-float(mesh),64,128}}};
+                for(unsigned stream=0;stream<4;++stream)
+                    std::memcpy(g_ram+cursor+16+16*(stream*count+i),streams[stream].data(),16);
+            }
+            descriptors.emplace_back(descriptor,mesh+1==meshes);
+            cursor+=16+64*count;
+        }
+    }
+    store(g_ram+authored_part+4,(cursor-authored_part-16)/4);
+    store(g_ram+authored_part+12,sections);
+    store(g_ram+shape_packet_ids,0u);
+    const auto prepared=hip_scene::prepare_part(shape_state,0);
+
+    source_batches_seen.clear();source_phase=0;collecting_source=false;
+    Cpu c{};c.budget=100000000;c.r[29].w[0]=sp;c.r[31].w[0]=0x14f410;
+    c.r[4].w[0]=202;c.r[5].w[0]=250;source_capacity::run(c);
+    collecting_source=true;
+    bool begin=true;
+    for(const auto &[descriptor,last]:descriptors) {
+        // 3379B74 resets capacity at each section; it does not consume an
+        // additional source continuation. Only a completed batch does so.
+        if(begin)source_reset::run(c);
+        c.r[4].w[0]=descriptor;c.r[5].w[0]=unsigned(last);
+        source_batches::run(c);
+        check(c.pc==0x14f410&&c.r[2].w[0]==0,"long retail batch owner result");
+        begin=last;
+    }
+    collecting_source=false;
+    check(source_phase>1024,"long mixed sections did not reach UV continuation wrap");
+    check(prepared->meshes.size()==source_batches_seen.size(),"long source batch extent");
+    for(unsigned m=0;m<prepared->meshes.size();++m) {
+        const auto &mesh=prepared->meshes[m];const auto &original=source_batches_seen[m];
+        check(mesh.address==original.descriptor&&mesh.buffer==original.phase,
+              "long source descriptor and phase");
+        check(mesh.geometry&&mesh.geometry->count==original.count,"long source primitive extent");
+        check(original.indices.size()==original.count,"long source carry extent");
+        const auto local=hip_scene::geometry(original.descriptor);
+        for(unsigned i=0;i<original.count;++i) {
+            const auto &expected=local->vertices[original.indices[i]];
+            const auto &actual=mesh.geometry->vertices[i];
+            check(actual.local==expected.local&&actual.normal==expected.normal&&
+                  actual.uv==expected.uv&&actual.extra==expected.extra,
+                  "long source lost a local or carried vertex");
+        }
+    }
+    check(hip_scene::prepare_part(shape_state,0)==prepared,"long unchanged source lost its lease");
+
+    using UvKind=scene_source::WorldUvExpression::Kind;
+    struct ExpectedUv {
+        UvKind kind=UvKind::constant;
+        std::array<std::uint32_t,2> literal{};
+        unsigned batch{},vertex{};
+    };
+    std::array<ExpectedUv,1024> expected{};
+    const auto word=[&](unsigned at,std::array<std::uint32_t,2> value) {
+        expected[at&1023u]={UvKind::constant,value,0,0};
+    };
+    const auto source_words=[&](unsigned at,unsigned source,unsigned count) {
+        for(unsigned i=0;i<count;++i)word(at+i,{ld32(source+16*i),ld32(source+16*i+4)});
+    };
+    constexpr unsigned record=0x1b10000;
+    for(unsigned offset=20;offset<48;offset+=4)st32(shape_state+offset,0x3e000001u+offset);
+    source_words(0,record+16,8);source_words(10,shape_state+16,2);
+    source_words(16,common_source,52);
+    word(8,{1,0x20000000});word(9,{0,0x30000000});
+    st32(program_table,hip_scene::programs[8]);hip_scene::bind_micro(micro_state);
+    at1_geometry::world_submit.store(collect_resident);at1_geometry::world_material.store(collect_tail);
+    at1_geometry::world_uv_prepare.store(+[](Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
+        return value&&value->source;
+    });
+    resident_draws.clear();resident_tails.clear();
+    hip_scene::draw(c,shape_state);
+    check(resident_draws.size()==source_batches_seen.size(),"long bank8 source draw extent");
+    std::array<bool,4> consumed{};
+    unsigned phase=~0u,base=0,output_offset=0;bool side=false;
+    ExpectedUv sampled;
+    for(unsigned m=0;m<source_batches_seen.size();++m) {
+        const auto &original=source_batches_seen[m];
+        if(original.phase!=phase) {
+            phase=original.phase;base=side?572:120;side=!side;output_offset=0;
+            auto input=base;
+            for(unsigned j=m;j<source_batches_seen.size()&&source_batches_seen[j].phase==phase;++j) {
+                const auto &batch=source_batches_seen[j];
+                const auto flags=ld32(batch.descriptor+8),count=ld32(batch.descriptor+12);
+                word(input++,{batch.count|(batch.flush?0x8000u:0u),flags&7u});
+                word(input++,{8,0});
+                for(const auto index:batch.indices)for(unsigned stream=0;stream<4;++stream) {
+                    const auto address=batch.descriptor+16+16*(stream*count+index);
+                    word(input++,{ld32(address),ld32(address+4)});
+                }
+            }
+            sampled=expected[(28u+phase)&1023u];
+        }
+        const auto &value=resident_draws[m].program->uv;
+        check(value&&value->source,"long bank8 lost its native UV dependency");
+        const auto &actual=*value->source;
+        check(actual.kind==sampled.kind,"long bank8 UV last-writer kind");
+        consumed[unsigned(sampled.kind)]=true;
+        if(sampled.kind==UvKind::constant)
+            check(actual.literal==sampled.literal,"long bank8 UV raw source words");
+        else {
+            check(actual.geometry==prepared->meshes[sampled.batch].source_geometry&&
+                  actual.vertex==sampled.vertex,"long bank8 UV source vertex owner");
+            check(actual.program&&actual.program->program==8,"long bank8 lost producer parameters");
+        }
+        if(m&&source_batches_seen[m-1].phase==phase)
+            check(value==resident_draws[m-1].program->uv,"same source batch resampled its UV offset");
+        const auto out=base+202+output_offset;
+        word(out,{1,0x20000000});word(out+1,{ld32(original.descriptor+8)&7u,0});
+        word(out+2,{8,0});word(out+3,{original.count|(original.flush?0x8000u:0u),0x30000000});
+        constexpr UvKind kinds[]{UvKind::stq,UvKind::color,UvKind::position};
+        for(unsigned i=0;i<original.count;++i)for(unsigned component=0;component<3;++component)
+            expected[(out+4+3*i+component)&1023u]={kinds[component],{},m,i};
+        output_offset+=4+3*original.count;
+    }
+    check(std::all_of(consumed.begin(),consumed.end(),[](bool value){return value;}),
+          "long bank8 did not consume raw, STQ, color and projected source values");
+    at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
+    at1_geometry::world_uv_prepare.store(nullptr);
+}
+}
+
 int main(int argc,char**argv) { try {
     using namespace ps2;check(argc==2,"ELF required");
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
@@ -243,6 +395,8 @@ int main(int argc,char**argv) { try {
     clip_guardband(-80,1,true,1);
     clip_to_packets(-80,false);clip_to_packets(680,false);
     clip_to_packets(-1800,true);clip_to_packets(2500,true);
+    resident_models();
+    long_mixed_model_sections();
     wide.finish_frame(frame);
     paired_first(-80,96,1,false,false);
     std::cout<<checks<<" original model AOT visibility checks PASS (ASan/UBSan)\n";

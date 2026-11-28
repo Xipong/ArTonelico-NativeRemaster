@@ -18,11 +18,6 @@ namespace at1::hd { struct Image; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
 
-namespace ps2::atlas_dma {
-struct Kick;
-namespace quad_kick { struct Endpoint; }
-}
-
 namespace ps2::gs::gpu {
 
 enum class Mode { off, primary };
@@ -48,10 +43,15 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
 bool draw_native_geometry(const State &,const at1_geometry::Draw &);
-// Ordered Qmap kick, with an optional already-proven atlas clamp.
-// False leaves the existing GS raster owner intact.
-bool draw_native_qmap_kick(const State &,const Vertex *,int,const atlas_dma::Kick *,
-                            const atlas_dma::quad_kick::Endpoint &);
+// Direct, ordered source object: transforms/camera never rebuild local vertices.
+void draw_world_geometry(const State &,const scene_source::WorldDraw &);
+void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
+void prepare_world_geometry(const scene_source::WorldMeshResource &);
+void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
+bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
+                      std::span<std::array<std::uint32_t,2>>);
+// False is a complete refusal before any renderer mutation. The caller
+// keeps its original field fan and the associated guest assembler state.
 // Caller proves the authored RGB bytes and exact position of this sprite in
 // the original stream. False means the caller must draw the original sprite.
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t> rgb);
@@ -113,7 +113,7 @@ bool present(const DisplaySource &src, std::uint64_t source = 0, int aspect_over
              std::optional<::at1::camera::AspectRatio> next_scene_aspect = {}, std::int64_t ee_time_ns = -1);
 // Render owner only. An open deadline can present with the source submission;
 // otherwise ingest and let the independent host deadline pump the retained one.
-void set_scheduled_presentation(bool enabled);
+void set_scheduled_presentation(bool enabled, void (*wake_render)() = nullptr);
 void set_scheduled_surface_visible(bool visible);
 // Render owner: an unreleased successor would replace one eligible, exact
 // unsubmitted predecessor. No submission, timing or capture-policy change.
@@ -136,6 +136,7 @@ struct ScheduledMotionSlot {
     unsigned hz{}, ordinal{};
 };
 ScheduledMotionPair scheduled_motion_pair();
+void prepare_nominal_motion(const ScheduledMotionSlot &slot); // CPU recording only; never acquires or submits
 bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
 PresentationClock::time_point scheduled_source_deadline();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);

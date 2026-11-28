@@ -20,6 +20,7 @@ struct Surface {
     std::uint64_t drag_owner{}; // source owner lifetime, NOT surface generation
     std::array<DragRegion,2> drag_regions{};
     PointerSpace space{PointerSpace::source_scene};
+    bool world_pick{}; // requires the camera of the actual displayed scene
 };
 struct PointerCommand {
     PointerAction action{};

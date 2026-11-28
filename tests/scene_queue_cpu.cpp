@@ -1,11 +1,8 @@
 #include "at1_scene_capture.hpp"
-#include "at1_model_transport.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_native_packets.hpp"
 #include "at1_hud_packets.hpp"
 #include "at1_new_game_transition.hpp"
-#include "at1_backdrop.hpp"
-#include "at1_qmap_motion.hpp"
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include <cassert>
@@ -17,9 +14,6 @@ using ps2::Reg128;
 using ps2::load;
 namespace at1_geometry=ps2::at1_geometry;
 namespace at1_scene_capture=ps2::at1_scene_capture;
-namespace at1_backdrop=ps2::at1_backdrop;
-namespace at1_qmap_atlas=ps2::at1_qmap_atlas;
-namespace atlas_dma=ps2::atlas_dma;
 namespace motion_ingress=ps2::motion_ingress;
 namespace gs=ps2::gs;
 at1_geometry::Pending g_native_geometry[4];
@@ -44,8 +38,6 @@ bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std
 void write(std::uint32_t reg,std::uint64_t value){if(reg==0){g_state.prim=value;g_state.count=0;}else if(reg==6)g_state.ctx[0].tex0=value;}
 void write_packed_generic(std::uint32_t reg,const Reg128&q){write(reg,q.d[0]);}
 /* ACTUAL_GS */
-void write_backdrop_fan(const std::uint8_t *){std::abort();}
-void write_field_fan(const std::uint8_t *,unsigned,bool,const at1_backdrop::field_motion::Tag &){std::abort();}
 }
 /* ACTUAL_WALK */
 struct Sink {
@@ -127,42 +119,5 @@ int main(){
  gs::queue::role()=gs::queue::Role::Vu;transport::transfer_scene(vu_message);assert(gs::queue::render().peek(h,bytes)&&h.type==gs::queue::kGifScene);
  p::Message render_message;std::memcpy(&render_message,bytes,sizeof render_message);gs::queue::render().pop(h);
  gs::queue::role()=gs::queue::Role::Render;transport::render_scene(render_message);assert(p::primitive_count==count+1&&transport::scans==1);
- // Exact actual GIF path and GS kick with renderer admission/refusal. Only
- // documentary data vary: the original state/vertices must retire the same.
- namespace actor=at1_scene_capture::actor_motion;
- const auto mark=[&](unsigned w,unsigned keep,unsigned data) {packet[w]|=data<<keep;};
- mark(8,8,actor::magic);mark(10,8,0x3fu); // scale bits = 1.f; slot 0, component 0
- mark(9,8,0x800000u);mark(11,8,1u);mark(21,14,actor::guard);
- static unsigned candidate_count{};
- static bool accepted{};
- at1_geometry::consumer=+[](const gs::State &s,const at1_geometry::Draw &draw) {
-  ++candidate_count;
-  assert(s.ctx[0].tex0==0x1234&&draw.header.tex0==0x1234&&draw.header.x_scale==1.f);
-  assert(draw.motion_part==actor::actor_namespace&&draw.motion_lifetime==1);
-  assert(draw.vertices[0].u==16.f&&draw.vertices[1].z==17&&draw.vertices[1].fog==79);
-  return accepted;
- };
- gs::g_state={};gs::g_state.fog=79ull<<56;gs::g_state.prmodecont=1;
- const auto initial=gs::g_state;
- const auto *stamped=reinterpret_cast<const std::uint8_t *>(packet.data());
- const auto census=motion_ingress::Range::parse("24:24");
- assert(!motion_ingress::Range::parse("24:88").first && !motion_ingress::Range::parse("24:24oops").first);
- motion_ingress::gs.turn(census,24,"gs");
- motion_ingress::gs.seal(25); // actual closing marker, intentionally different from the work tick
- gs::draws.clear();Sink typed;Path typed_path{};accepted=true;
- walk(typed_path,stamped,7,typed);assert(candidate_count==1&&gs::draws.empty());
- const auto typed_end=gs::g_state;
- gs::g_state=initial;Sink refused;Path refused_path{};accepted=false;
- walk(refused_path,stamped,7,refused);assert(candidate_count==2&&gs::draws.size()==1);
- assert(!std::memcmp(&typed_end,&gs::g_state,sizeof typed_end));
- for(unsigned cut=1;cut<7;++cut) {
-  gs::g_state=initial;gs::draws.clear();Sink split;Path split_path{};
-  walk(split_path,stamped,cut,split);walk(split_path,stamped+cut*16,7-cut,split);
-  assert(candidate_count==2&&gs::draws.size()==1&&!std::memcmp(&typed_end,&gs::g_state,sizeof typed_end));
- }
- motion_ingress::gs.turn(census,25,"gs");
- motion_ingress::gs.turn(census,24,"gs"); // rewind must not print this range again
- motion_ingress::gs.turn(census,25,"gs");
- at1_geometry::consumer=nullptr;
  std::cout<<"PASS actual two-ring owned transport, GIF walker/packed GS vertex/kick, exact primitive binding, identical state/draws, fragments and duplicate envelope; NOT interpolation\n";
 }

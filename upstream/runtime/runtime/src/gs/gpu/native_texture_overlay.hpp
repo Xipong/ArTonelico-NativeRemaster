@@ -60,7 +60,8 @@ class NativeTextureOverlay {
         std::memcpy(mapped,initial,bytes);wgpuBufferUnmap(value);return value;
     }
     void run(WGPUComputePassEncoder pass,WGPUBuffer tables,NativeBufferSlice setup,WGPUBuffer levels,WGPUBuffer raw,
-             const native_memory::NativePlane &plane,WGPUExtent3D grid,bool palette,bool &active) {
+             const native_memory::NativePlane &plane,WGPUExtent3D grid,unsigned mode,bool &active,
+             unsigned first=0,unsigned count=0,unsigned samples=1) {
         if(!pipeline_ || !setup.buffer || !levels || !raw) throw std::runtime_error("Native texture view is not initialized");
         const auto &l=plane.layout;
         const auto format=plane.depth ? l.zpsm : l.fpsm;
@@ -71,8 +72,8 @@ class NativeTextureOverlay {
         const std::array<std::uint32_t,16> values{
             plane.depth ? l.zbp : l.fbp,l.fbw,format,half ? 64u : 32u,
             l.logical_w,l.logical_h,l.width,l.height,
-            l.x_projection,std::uint32_t(plane.depth),type*4096u,std::uint32_t(palette),
-            l.scale,0u,0u,0u};
+            l.x_projection,std::uint32_t(plane.depth),type*4096u,mode,
+            l.scale,first,count,samples};
         const auto excluded=plane.excluded ? plane.excluded->buffer(device_,queue_) : empty_;
         const std::array<WGPUBuffer,9> buffers{nullptr,levels,tables,inverse_,raw,nullptr,nullptr,nullptr,excluded};
         std::array<WGPUBindGroupEntry,9> entries{};
@@ -161,6 +162,20 @@ public:
             if(palette)run(pass,tables,setup,dummy_levels_,palette,plane,{4,1,1},true,active);
         }
     }
+    // Gather only the entries named by this ordered CLUT command. The
+    // same physical-address overlay used by texture imports replaces
+    // dirty lanes in producer order. No native attachment is exported.
+    void gather_latched(WGPUComputePassEncoder pass,WGPUBuffer tables,WGPUBuffer records,
+                        WGPUBuffer packed,WGPUBuffer raw,unsigned first,unsigned count,unsigned samples,
+                        std::span<const native_memory::NativePlane> planes) {
+        if(planes.empty() || !count) throw std::runtime_error("Native palette gather has no producer");
+        const NativeBufferSlice setup{records,0,WGPU_WHOLE_SIZE};
+        const WGPUExtent3D grid{32,(count+7u)/8u,1};
+        bool active=false;
+        run(pass,tables,setup,packed,raw,planes.front(),grid,2,active,first,count,samples);
+        for(const auto &plane:planes)
+            run(pass,tables,setup,packed,raw,plane,grid,3,active,first,count,samples);
+    }
     static const char *shader() {
         static const std::string source=std::string{R"AT1_OVERLAY(
 // Conversion between a physical texture view and typed native attachments.
@@ -199,11 +214,29 @@ fn palette_address(entry:u32)->Address {
     let byte=setups[44u]*256u+forward_table[y*64u+x];
     return Address((byte&0x3fffffu)>>2u,0u,0xffffffffu);
 }
+// Same CSM1 permutation/CSM2 row and typed lanes as source_memory.clut_read.
+fn latched_address(r:u32,entry:u32)->Address {
+    let bp=setups[r+2u];let cpsm=setups[r+3u];
+    var x=entry&7u;var y=entry>>3u;var bw=1u;
+    if(setups[r+4u]!=0u) {
+        x=setups[r+8u]*16u+entry;y=setups[r+9u];bw=max(1u,setups[r+7u]);
+    } else if(setups[r+6u]!=0u) {
+        let j=(entry&~0x18u)|((entry&8u)<<1u)|((entry&16u)>>1u);
+        x=j&15u;y=j>>4u;
+    }
+    let half=cpsm==2u || cpsm==10u;
+    let ph=select(32u,64u,half);
+    let table=select(0u,select(4096u,8192u,cpsm==10u),half);
+    let byte=bp*256u+(x/64u+(y/ph)*bw)*8192u+forward_table[table+(y%ph)*64u+(x&63u)];
+    let mask=select(select(0xffffffffu,0xffffffu,cpsm==1u),65535u,half);
+    return Address((byte&0x3fffffu)>>2u,select(0u,(byte&2u)*8u,half),mask);
+}
 fn native_raw(cell:vec2<u32>)->u32 {
     let logical=vec2<f32>(f32(p(4u)),f32(p(5u)));
     // Aliased views use the source grid's first sample, matching source
     // upload semantics. Compatible views sample native charts directly.
-    var position=vec2<f32>(cell)+vec2<f32>(0.5/f32(max(p(12u),1u)));
+    let scale=max(p(12u),1u);
+    var position=(vec2<f32>(cell*scale)+vec2<f32>(0.5))/f32(scale);
     let projection=p(8u);
     if(projection!=0u) {
         let xs=select(bitcast<f32>(projection),0.75,projection==1u);
@@ -248,7 +281,22 @@ fn replace_native(address:Address,original:u32)->u32 {
 )AT1_OVERLAY"} + native_memory::coverage_lookup + native_mip_coordinates + R"AT1_OVERLAY(
 @compute @workgroup_size(8,8,1)
 fn overlay_native_texture(@builtin(global_invocation_id) invocation:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>) {
-    if(p(11u)!=0u) {
+    if(p(11u)>=2u) {
+        let record=invocation.y;let entry=invocation.x;
+        if(record>=p(14u)) {return;}
+        let r=p(13u)+record*12u;
+        if(entry>=select(16u,256u,setups[r+6u]!=0u)) {return;}
+        let address=latched_address(r,entry);
+        let at=record*256u+entry;
+        if(p(11u)==2u) {
+            let word=address.word*p(15u);
+            raw_pixels[at]=(levels[word/4u][word%4u]>>address.shift)&address.mask;
+        } else {
+            raw_pixels[at]=replace_native(address,raw_pixels[at]);
+        }
+        return;
+    }
+    if(p(11u)==1u) {
         // Each 8x8 tile covers 64 consecutive palette entries.
         let entry=(invocation.x/8u)*64u+invocation.y*8u+(invocation.x&7u);
         raw_pixels[entry]=replace_native(palette_address(entry),raw_pixels[entry]);return;

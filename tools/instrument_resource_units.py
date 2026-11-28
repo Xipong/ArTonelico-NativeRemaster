@@ -80,8 +80,9 @@ def instrument_memset(text):
 
 from instrument_scene_units import (
     QMAP_OWNER, QMAP_SPANS, instrument_qmap_atlas, QMAP_FIELD_BASIS, instrument_qmap_field_basis,
-    FIELD_CAMERA_OWNER, FIELD_CAMERA_SPANS, FIELD_CAMERA_HOOKS,
-    instrument_field_camera, validate_field_camera,
+    WORLD_FREE_OWNER, WORLD_FREE_SPAN, instrument_world_free,
+    FIELD_CAMERA_OWNER, FIELD_CAMERA_SPANS, FIELD_CAMERA_HOOKS, LOOK_AT_CAMERA_OWNER,
+    instrument_field_camera, instrument_look_at_camera, validate_field_camera,
     SCENE_OWNER, SCENE_QUERIES, CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS,
     block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
     instrument_scene_capture, inverse_scene_capture,
@@ -218,6 +219,7 @@ def validate(files, elf):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
     instrument_scene_capture(files[CAPTURE_OWNER].decode('utf-8'))
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
+    instrument_world_free(files[WORLD_FREE_OWNER].decode(),image)
     validate_field_camera(files,image)
     instrument_qmap_field_basis(files[CAPTURE_OWNER].decode(),image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
@@ -309,6 +311,7 @@ def validate(files, elf):
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
         scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS+SPRITE_SPANS},
+        world_free={'aot_sha256':WORLD_FREE_SPAN[2], 'elf_sha256':WORLD_FREE_SPAN[3]},
         qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
         field_camera={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in FIELD_CAMERA_SPANS},
@@ -323,13 +326,13 @@ def validate(files, elf):
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
-def instrument(folder, output, elf, binding=None):
+def instrument(folder, output, elf, binding=None, *, runtime=None):
     folder, output = plain_path(folder), plain_path(output)
     if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
         raise ValueError('fresh non-overlapping OWNED output required')
     files = read_inputs(folder)
     project=Path(__file__).resolve().parents[1]
-    adapter_sources = profiles.adapter_sources(project)
+    adapter_sources = profiles.adapter_sources(project, runtime)
     actual = validate(files,elf)
     if binding is not None and binding!=actual:
         raise ValueError('resource source snapshot drift')
@@ -388,7 +391,9 @@ def instrument(folder, output, elf, binding=None):
     transformed[CAPTURE_OWNER]=instrument_qmap_field_basis(
         instrument_scene_capture(files[CAPTURE_OWNER].decode())).encode()
     transformed[QMAP_OWNER]=instrument_qmap_atlas(files[QMAP_OWNER].decode()).encode()
+    transformed[WORLD_FREE_OWNER]=instrument_world_free(files[WORLD_FREE_OWNER].decode()).encode()
     transformed[FIELD_CAMERA_OWNER]=instrument_field_camera(files[FIELD_CAMERA_OWNER].decode()).encode()
+    transformed[LOOK_AT_CAMERA_OWNER]=instrument_look_at_camera(files[LOOK_AT_CAMERA_OWNER].decode()).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     for owner in hse_owner.SPANS:
@@ -423,14 +428,18 @@ def instrument(folder, output, elf, binding=None):
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00127F08':'opt-in actor packed sprite producer ownership begin; no guest mutation',
                '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
-               '0015C000':'left-side Qmap sprite admission at the original two-vertex writer',
-               '0015C008':'right-side Qmap sprite admission at the original two-vertex writer',
-               '0015C324':'source identity on emitting fallthrough in Qmap sprite PACKED ignored lanes; unchanged QWC',
-               '0015C724':'left-side Qmap viewport admission; proven visible quad continues original writer',
-               '0015C72C':'right-side Qmap viewport admission; proven visible quad continues original writer',
-               '0015CAB8':'after last Qmap PACKED write on emitting fallthrough only; no guest mutation',
+               '00127ABC':'serialized source actor phase initialization before the original prologue',
+               '00127CA4':'source-owned actor geometry and pose before projection',
+               '00127EE0':'ordered resident actor submission after original material callbacks',
+               '00127EFC':'serialized actor submission continuation after material flush',
+               '0015C000':'native Qmap sprite continuation owner; no projected scratch or packet geometry',
+               **{pc:'persistent Qmap local geometry and GPU projection with original material continuations'
+                  for pc in ('0015C33C','0015CAD0','0015D184','0015D848')},
+               '0015F730':'source Qmap scene traversal and preserved game callbacks',
+               '003DBF5C':'retire native geometry at actual SDK allocation free before coalescing',
                **{f'{pc:08X}':'source-owned field camera publication/cut; original simulation and view stores retained'
                   for pc,_,_ in FIELD_CAMERA_HOOKS},
+               '00342308':'exact battle camera world pose publication after original look-at constructor',
                '001B248C':'opt-in immutable scene evidence begin; unchanged guest draw',
                '001B24B0':'opt-in immutable scene evidence end; no replay/interpolation',
                **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
@@ -442,7 +451,7 @@ def instrument(folder, output, elf, binding=None):
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
         scope='manifest-bound logical TIM2, complete native LZR token execution, live scene actor queries, item effect state, event stream preparation and native strlen/memset loops; original allocation, preemption checkpoints, GS and raw .lzr ownership retained')
-    if profiles.adapter_sources(project)!=adapter_sources:
+    if profiles.adapter_sources(project, runtime)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):
         raise ValueError('resource AOT input changed while binding')
@@ -462,7 +471,7 @@ def instrument(folder, output, elf, binding=None):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('operation',choices=('snapshot','apply'))
-    for name in ('input','elf','output','binding'):
+    for name in ('input','elf','output','binding','runtime'):
         p.add_argument('--'+name,type=Path,required=name in ('input','elf'))
     a=p.parse_args()
     if a.operation=='snapshot':
@@ -473,7 +482,7 @@ def main():
         with path.open('x',encoding='utf-8') as f: json.dump(result,f,indent=2);f.write('\n')
     else:
         if not a.output: p.error('apply needs --output')
-        result=instrument(a.input,a.output,a.elf,load_binding(a.binding) if a.binding else None)
+        result=instrument(a.input,a.output,a.elf,load_binding(a.binding) if a.binding else None, runtime=a.runtime)
     print(json.dumps({'format':result['format'],'files':len(result['files'])}))
 
 

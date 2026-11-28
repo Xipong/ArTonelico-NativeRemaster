@@ -19,17 +19,12 @@
 проверяется до загрузки изображений. Записанный результат удерживает свои
 handles при вытеснении кэша или смене поколения.
 
-**Сцена и HSE.** Компилятор рецептов знает HSE-план, scratch generations и
-проекцию исходного автора. Scene renderer получает обычную группу surfaces,
-images и passes; ID конкретного игрового эффекта ему не нужен. Runtime binding
-по-прежнему владеет проверкой исходного AOT, source assets, continuation и
-игровыми побочными эффектами. Binding передаёт уже подготовленный plan;
-повторного планирования этой же группы нет. Геометрия и порядок проходят
-подготовку до записи команд; неполная группа не публикуется. Scene renderer
-также владеет кэшем восьми vertex streams, append-only страницами по 64 KiB
-и отдельной mapped-загрузкой. Точное сравнение вершин защищает повторное
-использование от совпадения хеша; опубликованные recordings удерживают свои
-buffer/range при вытеснении, смене страницы и разрушении владельца.
+**Сцена и HSE.** `WorldResources` владеет неизменяемыми локальными сетками
+и материалами; реальные записи источника, free и reset управляют ревизиями.
+`OrderedSceneFrame` удерживает их в исходном порядке. HSE и волны используют
+постоянные quad/strip meshes, текстуры и параметры позы/эффекта. Scene renderer
+обновляет изменившиеся uniforms, а не перестраивает экранные вершины.
+Runtime binding сохраняет source callbacks и serialized continuations.
 
 **Текст и HUD.** Текстовый renderer принимает decoded/placed glyphs и параметры
 рисования, без чтения EE RAM. Смена шрифта сбрасывает положительный и
@@ -45,23 +40,18 @@ Source adapter хранит journal, типографские роли, ауте
 активного устройства. Второй порт не переключает подсказки первого игрока.
 SDL остаётся адаптером окна, координат и физических устройств.
 
-**Поле до проекции.** [`at1_scene_lists.hpp`](../../native/at1_scene_lists.hpp),
-[`at1_field_camera.hpp`](../../upstream/runtime/runtime/include/at1_field_camera.hpp)
-и [`at1_qmap_atlas.hpp`](../../upstream/runtime/runtime/include/at1_qmap_atlas.hpp)
-обслуживают исходные hooks камеры, clip и packet author до упорядоченного
-растра. [Граница полевых адаптеров](../rendering/widescreen/native-scene-side-clip.md)
-отделяет эту работу от полного world-space snapshot.
+**Поле до проекции.** Исходные hooks передают локальную геометрию, материалы
+и камеру в постоянную сцену. [Граница полевых адаптеров](../rendering/widescreen/native-scene-side-clip.md)
+определяет игровую видимость, GPU-проекцию и picking.
 
-**Показ и симуляция.** [`MotionPresenter`](../../upstream/runtime/engine/motion_presenter.cpp)
-и [`SceneMotionOutput`](../../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp)
-владеют допуском позы, сроком, GPU receipts и банковскими leases.
-`hwdraw.cpp::seal_motion` сохраняет неизменяемые команды, color/depth и
-материалы. `ScenePlayback` обслуживает полностью authored poses,
-`NativeMotionReplay` — допущенный смешанный путь. `gpu.cpp::present_motion`
-проверяет индексы и выполняет необязательный вывод, без source ACK.
-Симуляция не видит FPS cap, interpolation Hz или swapchain; host сообщает
-состояние аудиоустройства, период и recovery policy определяет Clock.
-[Окна и порядок](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
+**Показ и симуляция.** `MotionPresenter` и `SceneMotionOutput` владеют допуском
+позы, сроком, GPU receipts и банковскими leases. `hwdraw.cpp::seal_motion`
+удерживает `OrderedSceneFrame`, color/depth и материалы. Новая выборка
+использует те же сетки и меняет состояние камеры и экземпляров.
+`gpu.cpp::present_motion` проверяет индексы и выполняет необязательный вывод,
+без source ACK. Симуляция не видит FPS cap, interpolation Hz или swapchain;
+host сообщает состояние аудиоустройства, а период и recovery policy
+определяет Clock. [Окна и порядок](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
 
 ## Что остаётся адаптерами
 
@@ -86,8 +76,8 @@ scene/motion, retail HSE recipe и полную composition AOT.
 Основные точечные модули: `tests/ui/test_native_ui_owners.py`,
 `tests/ui/test_native_dialogue_ink.py`, `tests/ui/test_hud_canvas.py`, `tests/input/test_native_action_queue.py`,
 `tests/input/test_host_input_lifecycle.py`, `tests/rendering/presentation/test_simulation_clock.py`,
-`tests/rendering/materials/test_engine_scene_material_wgpu.py`, `test_effect_renderer_wgpu.py`,
-`tests/rendering/presentation/test_engine_scene_motion.py`, `test_effect_recipe.py` и
+`tests/rendering/materials/test_engine_scene_material_wgpu.py`, `tests/rendering/effects/test_effect_renderer_wgpu.py`,
+`tests/rendering/presentation/test_engine_scene_motion.py`, `tests/rendering/effects/test_effect_recipe.py` и
 `test_instrumentation_composition.py`. Runtime CMake и самостоятельные WGPU
 стенды линкуют одни и те же новые реализации.
 

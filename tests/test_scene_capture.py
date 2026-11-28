@@ -70,9 +70,9 @@ def test_scene_capture_real_wrapper(tmp_path):
     (tmp_path/'scene_capture_aot.inc').write_text(output)
     binary=tmp_path/'capture'
     runtime=Path(os.environ.get('AT1_TEST_RUNTIME',ROOT/'upstream/runtime/runtime/include'))
-    subprocess.run(['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-label',
+    subprocess.run([os.environ.get('AT1_VISIBILITY_CXX',os.environ.get('CXX','clang++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-label',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                    '-I'+str(ROOT/'native'),'-I'+str(runtime),'-I'+str(tmp_path),str(ROOT/'tests/scene_capture_cpu.cpp'),'-o',str(binary)],check=True)
+                    '-I'+str(ROOT/'native'),'-I'+str(runtime),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(tmp_path),str(ROOT/'tests/scene_capture_cpu.cpp'),'-o',str(binary)],check=True)
     report=tmp_path/'observation.json'
     subprocess.run([str(binary),str(elf),str(report)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
     sprite_report=json.loads(Path(str(report)+'.sprites').read_text())
@@ -109,9 +109,9 @@ def test_scene_capture_delivery():
     assert 'at1_scene_capture.hpp' in package.SLICE_NATIVE_FILES
     import instrument_model_resource_units as model
     base = {'00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
-              '00127F08', '00128728', '001B248C', '001B24B0',
+              '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00127F08', '00128728', '001B248C', '001B24B0',
               '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
-              '003D7064', '003D70DC', '003D7158', '003D7178'}
+              '003D7064', '003D70DC', '003D7158', '003D7178', '003DBF5C'}
     current = base | {'0010694C', '00126790', '00125C00', '001DB6E8'} | {
         f'{pc:08X}' for rows in model.SITES.values() for pc in rows}
     assert package.RESOURCE_CURRENT_HOOK_PCS == current
@@ -159,5 +159,5 @@ for(auto bad:{L"/game/out.json",L"/game/user-data",L"/game/user-data/existing.js
 p.scene_capture=bad;bool rejected=false;try{scene_capture_target(p);}catch(...){rejected=true;}assert(rejected);}}
 '''
     unit=tmp_path/'launcher.cpp';unit.write_text(harness);binary=tmp_path/'launcher'
-    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(unit),'-o',str(binary)],check=True)
+    subprocess.run([os.environ.get('AT1_VISIBILITY_CXX',os.environ.get('CXX','clang++')),'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(unit),'-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True)

@@ -308,10 +308,6 @@ def test_current_pipeline_preserves_real_callbacks(composed):
             prefix = f'L_{pc:08X}:\n'
             if (name, pc) == ('unit_000A.cpp', 0x128728):
                 prefix += '    ps2::at1_scene_capture::sprite_end(c);\n'
-            if name == 'unit_000A.cpp' and pc in (0x12820C, 0x1285C0):
-                # Reserve the actor span before the existing HSE observer
-                # and before the writer advances the original cursor.
-                prefix += '    ps2::at1_scene_capture::actor_motion::reserve(c, 4);\n'
             assert final[name].count(prefix+call) == 1
             assert final[name].count(call) == 1
     assert final['unit_0007.cpp'].count('ps2::at1_battle_pointer::scoped_read(c, ps2::at1_desktop_pointer::session().selector_pressed(') == 1
@@ -335,7 +331,9 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         '002DBB7C', '002DD488', '002DD6C0', '003D5B7C', '003D5BB8',
         '003D5BDC', '003D5C18', '003D7064', '003D70DC', '003D7158', '003D7178'}
     expected_resource_hooks.update(f'{pc:08X}' for pc, _, _ in modules['resource'].ITEM_EFFECT_HOOKS.values())
-    expected_resource_hooks.update(('0015C000', '0015C008', '0015C324', '0015C724', '0015C72C', '0015CAB8',
+    expected_resource_hooks.update(('0015C000', '0015C33C', '0015CAD0', '0015D184', '0015D848',
+                                    '0015F730', '003DBF5C', '00342308',
+                                    '00127ABC', '00127CA4', '00127EE0', '00127EFC',
                                     '00195D4C', '00195DA0', '00194FD0', '00195040'))
     expected_resource_hooks.update(('001A1FA8', '001A271C', '001A2964', '001A2C98',
                                     '001A3024', '001A3134', '001A350C'))
@@ -349,13 +347,13 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         body = modules['resource'].block(final['unit_00B5.cpp'], begin, end)
         assert body.count(f'ps2::{owner}(c,') == len(continuations)
         assert all(token not in body for token in ('ld8(', 'ld64(', 'ld128(', 'st8(', 'st64(', 'st128('))
-    assert final['unit_0017.cpp'].count(
-        'L_0015C9A8:\n    ps2::at1_qmap_atlas::emit_quad_packet(c);\n'
-        '    ps2::at1_qmap_atlas::written_quad(c);\n'
-        '    c.budget -= 68;\nL_0015CAB8:\n') == 1
-    for pc in (0x15CC18, 0x15D2DC, 0x15DA48):
+    # All five Qmap families enter the retained world owner. Their old CPU
+    # projection and PACKED writer cannot reappear in a later transform.
+    for kind, pc in enumerate((0x15C000, 0x15C33C, 0x15CAD0, 0x15D848, 0x15D184)):
         assert final['unit_0017.cpp'].count(
-            f'L_{pc:08X}:\n    if (!ps2::at1_qmap_atlas::project_corners<0x{pc:08X}u>') == 1
+            f'L_{pc:08X}:\n    ps2::at1_qmap_atlas::render_world<{kind}>(c, 0x{pc:08X}u, depth);\n') == 1
+    for retired in ('::emit_quad_packet(', '::project_corners<', 'at1_qmap_motion'):
+        assert retired not in final['unit_0017.cpp']
     audio_hooks = receipts['audio']['hooks']
     assert len(audio_hooks) == 37
     for pc in modules['audio'].HOOKS:

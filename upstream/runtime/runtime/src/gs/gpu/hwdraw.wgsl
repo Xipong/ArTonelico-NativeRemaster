@@ -14,27 +14,59 @@ struct VIn {
 
 struct VOut {
     @invariant @builtin(position) pos: vec4<f32>, // shared raster edges across material/Z pipelines
-    @location(0) col: vec4<f32>,
-    @location(1) st: vec3<f32>,
-    @location(2) fog: f32,
+    @location(0) @interpolate(linear) col: vec4<f32>,
+    @location(1) @interpolate(linear) st: vec3<f32>,
+    @location(2) @interpolate(linear) fog: f32,
     @location(3) @interpolate(flat) si: u32,
-    @location(4) depth_delta: f32,
+    @location(4) @interpolate(linear) depth_delta: f32,
     @location(5) @interpolate(flat) field_index: u32,
-    @location(6) @interpolate(flat) cell_shift: vec2f,
-    @location(7) @interpolate(flat) qmap_depth_origin_plus_one: u32,
+    @location(7) @interpolate(flat) world_depth_origin_plus_one: u32,
+    @location(8) @interpolate(flat) world_uv_bounds: vec4f,
+    @location(9) @interpolate(flat) line_xy: vec4f,
+    @location(10) @interpolate(flat) line_st0: vec4f,
+    @location(11) @interpolate(flat) line_st1: vec4f,
+    @location(12) @interpolate(flat) line_color0: vec4f,
+    @location(13) @interpolate(flat) line_color1: vec4f,
+    @location(14) @interpolate(flat) line_info: vec4f,
 }
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
 @group(0) @binding(1) var<storage, read> scene_arena: array<u32>;
-@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, physical height, motion alpha (source ignores w)
-struct MotionView {
+@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height and physical height
+// Resident geometry uses the same material ABI. A visual tick changes this
+// compact instance state; no vertex stream is reconstructed or uploaded.
+struct WorldView {
     rect: vec4f,
     camera_view: mat4x4f,
     projection: mat4x4f,
+    model: mat4x4f,
+    billboard: mat4x4f,
+    xy_kind: vec4f,
+    tint: vec4f,
+    uv_transform: vec4f,
+    parameters: vec3f,
+    metadata_words: u32,
 }
-// Motion vertex entry points read an extended uniform at the same binding.
-// The source vertices and all fragment entry points require only its prefix.
-@group(0) @binding(2) var<uniform> motion_view: MotionView;
+@group(0) @binding(2) var<uniform> world_view: WorldView;
+struct ModelParameters {
+    info: vec4u,
+    camera: mat4x4f,
+    normal: mat4x4f,
+    eye: vec4f,
+    fog: vec4f,
+    clip: vec4f,
+    color: vec4f,
+    coefficients: array<vec4f,4>,
+    lights: array<vec4f,3>,
+    light_color: array<vec4f,4>,
+    blend: array<mat4x4f,4>,
+}
+@group(0) @binding(9) var<uniform> world_model: ModelParameters;
+@group(0) @binding(10) var<storage, read> world_uv_left: array<vec4u>;
+@group(0) @binding(11) var<storage, read> world_uv_right: array<vec4u>;
+@group(1) @binding(0) var<storage, read_write> world_uv_result: array<vec4u>;
+@group(1) @binding(1) var<uniform> world_uv_operation: vec4u;
+
 @group(0) @binding(3) var<storage, read> texture_pixels: array<u32>; // immutable decoded native RGBA
 @group(0) @binding(4) var<storage, read> texture_levels: array<vec4u>; // offset,width,height,source level
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // independent native source image or frozen source snapshot
@@ -96,97 +128,522 @@ fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
 @vertex
 fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
 
-// Paired geometry is immutable. The visual tick changes only view.w; the
-// ordinary source shader and all material/depth formulas remain shared.
-fn motion_axis(a: f32, b: f32, t: f32) -> f32 {
-    if (a==b) { return a; }
-    if ((a<=0.0 && b>=0.0) || (a>=0.0 && b<=0.0)) { return (1.0-t)*a+t*b; }
-    return a+t*(b-a);
-}
-
-fn motion_xy(a: vec2f, b: vec2f) -> vec2f {
-    let t=motion_view.rect.w;
-    return vec2f(motion_axis(a.x,b.x,t),motion_axis(a.y,b.y,t));
-}
-
-fn motion_arena_vec4(i: u32) -> vec4f {
+fn world_local_vec4(i: u32) -> vec4f {
     return bitcast<vec4f>(vec4u(scene_arena[i],scene_arena[i+1u],scene_arena[i+2u],scene_arena[i+3u]));
 }
 
-fn qmap_vertex(v: VIn, endpoint: vec2f, desc: u32, vertex_index: u32, ordinal: u32, vertex_depth: bool) -> VOut {
-    let rect=motion_view.rect;
-    if (rect.w==0.0) { return vertex_in_rect(v,select(0.5,v.z,vertex_depth),rect.xy); }
-    let corner=vertex_index-scene_arena[desc];
-    var pose=v;
-    var z=scene_arena[desc+4u+corner];
-    var z_origin=scene_arena[desc+4u];
-    pose.pos=endpoint;
-    if (rect.w!=1.0) {
-        let geom=scene_arena[desc+1u];
-        let anchor=motion_view.camera_view*motion_arena_vec4(geom);
-        let basis=mat4x4f(motion_arena_vec4(geom+4u),motion_arena_vec4(geom+8u),motion_arena_vec4(geom+12u),anchor);
-        let local=motion_arena_vec4(geom+16u+4u*(ordinal+corner));
-        // The authored basis is camera-local, not world axes. Only the
-        // anchor takes the view transform. Keep GS affine FST interpolation
-        // by feeding divided/signed positions to the usual raster chart.
-        let chart=motion_view.projection*basis;
-        let clip=chart*local;
-        let gs=clip.xyz*(1.0/clip.w);
-        let xy_offset=scene_arena[desc+2u];
-        pose.pos=(trunc(gs.xy*16.0)-vec2f(f32(xy_offset&65535u),f32(xy_offset>>16u)))/16.0;
-        let scale=bitcast<f32>(scene_arena[geom+32u]);
-        let center=rect.x*0.5;
-        if (scale!=1.0) { pose.pos.x=fma(pose.pos.x-center,scale,center); }
-        z=u32(clamp(gs.z,0.0,16777215.0));
-        let first=chart*motion_arena_vec4(geom+16u+4u*ordinal);
-        z_origin=u32(clamp(first.z*(1.0/first.w),0.0,16777215.0));
+struct ModelVertex {
+    position: vec4f,
+    normal: vec4f,
+    stq: vec4f,
+    color: vec4f,
+}
+struct ModelResult {
+    clip: vec4f,
+    stq: vec3f,
+    color: vec4f,
+    fog: f32,
+    raw_color: vec2u,
+}
+fn model_number(raw: u32) -> f32 {
+    let magnitude=min(raw&0x7fffffffu,0x7f7fffffu);
+    return bitcast<f32>((raw&0x80000000u)|select(0u,magnitude,magnitude>=0x00800000u));
+}
+fn model_normalize(value: f32) -> f32 {return model_number(bitcast<u32>(value));}
+fn model_product(matrix: mat4x4f, value: vec4f) -> vec4f {
+    var sum=matrix[0]*value.x;
+    sum=sum+matrix[1]*value.y;
+    sum=sum+matrix[2]*value.z;
+    return sum+matrix[3]*value.w;
+}
+fn model_product3(matrix: mat3x3f, value: vec3f) -> vec3f {
+    var sum=matrix[0]*value.x;
+    sum=sum+matrix[1]*value.y;
+    return sum+matrix[2]*value.z;
+}
+fn model_compose(a: mat4x4f,b: mat4x4f) -> mat4x4f {
+    return mat4x4f(model_product(a,b[0]),model_product(a,b[1]),
+                  model_product(a,b[2]),model_product(a,b[3]));
+}
+fn model_reciprocal(value: f32) -> f32 {
+    if(value==0.0) {return bitcast<f32>(0x7f7fffffu|(bitcast<u32>(value)&0x80000000u));}
+    return 1.0/value;
+}
+fn model_fixed(value: f32,fraction: u32) -> u32 {
+    let bits=bitcast<u32>(value);let exponent=(bits>>23u)&255u;
+    let scaled=exponent+fraction;
+    if(exponent==0u || scaled<127u) {return 0u;}
+    if(scaled>=158u) {return 2147483647u+(bits>>31u);}
+    let significand=(bits&8388607u)|8388608u;
+    var whole=0u;
+    if(scaled>=150u) {whole=significand<<(scaled-150u);}
+    else {whole=significand>>(150u-scaled);}
+    return select(whole,0u-whole,(bits&2147483648u)!=0u);
+}
+fn model_color(value: vec4f) -> vec4f {
+    // PACKED RGBA selects the low byte of the source's truncating conversion.
+    let fixed=vec4u(model_fixed(value.x,0u),model_fixed(value.y,0u),model_fixed(value.z,0u),model_fixed(value.w,0u));
+    return vec4f(fixed&vec4u(255u))/255.0;
+}
+// Particle extents and rotation cross EE and VU arithmetic before FTOI4.
+// Preserve their source truncation on the GPU, including the EE multiplier's
+// low product correction. The camera/model matrix is composed on dirty state.
+fn particle_add(a: f32,b: f32) -> f32 {
+    var wa=bitcast<u32>(a);var wb=bitcast<u32>(b);
+    var ea=i32((wa>>23u)&255u);var eb=i32((wb>>23u)&255u);
+    var ma=select(0u,(wa&0x7fffffu)|0x800000u,ea!=0);
+    var mb=select(0u,(wb&0x7fffffu)|0x800000u,eb!=0);
+    if(mb==0u) {return select(bitcast<f32>((wa&wb)&0x80000000u),a,ma!=0u);}
+    if(ma==0u) {return b;}
+    if(eb>ea || (eb==ea && mb>ma)) {
+        let tw=wa;wa=wb;wb=tw;let te=ea;ea=eb;eb=te;let tm=ma;ma=mb;mb=tm;
     }
-    pose.z=f32(i32(z)-i32(z_origin));
-    var out=vertex_in_rect(pose,select(0.5,sample_depth(z),vertex_depth),rect.xy);
-    out.qmap_depth_origin_plus_one=z_origin+1u;
-    return out;
+    let difference=ea-eb;
+    ma=ma<<1u;
+    mb=select((mb<<1u)>>u32(min(difference,31)),0u,difference>25);
+    if(((wa^wb)&0x80000000u)!=0u) {
+        ma=ma-mb;if(ma==0u) {return 0.0;}
+        let shift=countLeadingZeros(ma)-7u;ma=ma<<shift;ea=ea-i32(shift);
+    } else {
+        ma=ma+mb;if((ma&0x2000000u)!=0u) {ma=ma>>1u;ea=ea+1;}
+    }
+    let sign=wa&0x80000000u;
+    if(ea<=0) {return bitcast<f32>(sign);}
+    if(ea>255) {return bitcast<f32>(sign|0x7fffffffu);}
+    return bitcast<f32>(sign|(u32(ea)<<23u)|((ma>>1u)&0x7fffffu));
+}
+fn particle_mul(a: f32,b: f32,ee: bool) -> f32 {
+    let wa=bitcast<u32>(a);let wb=bitcast<u32>(b);
+    let ea=(wa>>23u)&255u;let eb=(wb>>23u)&255u;
+    let sign=(wa^wb)&0x80000000u;
+    if(ea==0u || eb==0u) {return bitcast<f32>(sign);}
+    let ma=(wa&0x7fffffu)|0x800000u;let mb=(wb&0x7fffffu)|0x800000u;
+    let low=(ma&65535u)*(mb&65535u);
+    let middle=(ma>>16u)*(mb&65535u)+(ma&65535u)*(mb>>16u);
+    var lo=low+(middle<<16u);
+    var hi=(ma>>16u)*(mb>>16u)+(middle>>16u)+select(0u,1u,lo<low);
+    let correction=select(0u,(mb>>1u)&1u,ee);hi-=select(0u,1u,lo<correction);lo-=correction;
+    let large=(hi&0x8000u)!=0u;let shift=select(23u,24u,large);
+    let mantissa=(lo>>shift)|(hi<<(32u-shift));
+    let exponent=i32(ea)+i32(eb)-127+select(0,1,large);
+    if(exponent<=0) {return bitcast<f32>(sign);}
+    if(exponent>255) {return bitcast<f32>(sign|0x7fffffffu);}
+    return bitcast<f32>(sign|(u32(exponent)<<23u)|(mantissa&0x7fffffu));
+}
+fn particle_reciprocal(value: f32) -> f32 {
+    let raw=bitcast<u32>(value);let sign=raw&0x80000000u;let exponent=(raw>>23u)&255u;
+    if(exponent==0u) {return bitcast<f32>(sign|0x7fffffffu);}
+    let divisor=(raw&0x7fffffu)|0x800000u;
+    if(divisor==0x800000u) {return bitcast<f32>(sign|((254u-exponent)<<23u));}
+    var remainder=0x800000u;var quotient=0u;
+    for(var i=0u;i<24u;i++) {
+        remainder=remainder<<1u;quotient=quotient<<1u;
+        if(remainder>=divisor) {remainder-=divisor;quotient|=1u;}
+    }
+    let e=253-i32(exponent);
+    if(e<=0) {return bitcast<f32>(sign);}
+    return bitcast<f32>(sign|(u32(e)<<23u)|(quotient&0x7fffffu));
+}
+fn particle_clip(local: vec4f) -> vec4f {
+    let point=world_view.billboard[3];let matrix=world_view.model;
+    var clip=vec4f(0.0);
+    for(var row=0u;row<4u;row++) {
+        var value=particle_mul(matrix[0][row],point.x,false);
+        value=particle_add(value,particle_mul(matrix[1][row],point.y,false));
+        value=particle_add(value,particle_mul(matrix[2][row],point.z,false));
+        clip[row]=particle_add(value,particle_mul(matrix[3][row],point.w,false));
+    }
+    let q=particle_reciprocal(clip.w);
+    let parameters=world_view.billboard[0];
+    let hx=particle_mul(parameters.x,q,false);let hy=particle_mul(parameters.y,q,false);
+    if(world_view.xy_kind.w==1.0) {
+        return vec4f(particle_add(particle_mul(clip.x,q,false),select(-hx,hx,local.x>0.0)),
+            particle_add(particle_mul(clip.y,q,false),select(-hy,hy,local.y>0.0)),
+            particle_mul(clip.z,q,false),1.0);
+    }
+    let cx=particle_mul(parameters.z,hx,true);let cy=particle_mul(parameters.z,hy,true);
+    let sx=particle_mul(parameters.w,hx,true);let sy=particle_mul(parameters.w,hy,true);
+    let dx=particle_add(select(-cx,cx,local.x>0.0),select(sy,-sy,local.y>0.0));
+    let dy=particle_add(select(-sx,sx,local.x>0.0),select(-cy,cy,local.y>0.0));
+    return vec4f(particle_add(particle_mul(clip.x,q,false),dx),
+        particle_add(particle_mul(clip.y,q,false),dy),particle_mul(clip.z,q,false),1.0);
+}
+fn model_light_basis(normal: mat4x4f,p: ModelParameters) -> mat3x3f {
+    let light=mat3x3f(p.lights[0].xyz,p.lights[1].xyz,p.lights[2].xyz);
+    return mat3x3f(model_product3(light,normal[0].xyz),
+                  model_product3(light,normal[1].xyz),
+                  model_product3(light,normal[2].xyz));
+}
+fn model_light_color(intensity: vec3f,p: ModelParameters) -> vec3f {
+    var sum=p.light_color[0].xyz*intensity.x;
+    sum=sum+p.light_color[1].xyz*intensity.y;
+    return sum+p.light_color[2].xyz*intensity.z;
+}
+fn model_gloss(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> vec4f {
+    let basis=model_light_basis(p.normal,p);
+    let raw=model_product3(basis,vertex.normal.xyz);
+    let diffuse=max(raw,vec3f(0.0));
+    let normals=transpose(mat3x3f(p.normal[0].xyz,p.normal[1].xyz,p.normal[2].xyz));
+    let rows=transpose(mat3x3f(model[0].xyz,model[1].xyz,model[2].xyz));
+    let stretch=vec3f((rows[0].x*normals[0].x+rows[0].y*normals[0].y)+rows[0].z*normals[0].z,
+        (rows[1].x*normals[1].x+rows[1].y*normals[1].y)+rows[1].z*normals[1].z,
+        (rows[2].x*normals[2].x+rows[2].y*normals[2].y)+rows[2].z*normals[2].z);
+    let local_eye=model_product3(normals,p.eye.xyz)-model_product3(normals,model[3].xyz);
+    let toward_eye=local_eye-vertex.position.xyz*stretch;
+    let square=toward_eye*toward_eye;
+    let distance=sqrt((square.x+square.y)+square.z);
+    let view=toward_eye*model_reciprocal(distance);
+    let directions=transpose(basis);
+    let reflected0=vertex.normal.xyz*(diffuse.x+diffuse.x)-directions[0];
+    let reflected1=vertex.normal.xyz*(diffuse.y+diffuse.y)-directions[1];
+    let reflected2=vertex.normal.xyz*(diffuse.z+diffuse.z)-directions[2];
+    let r0=reflected0*view; let r1=reflected1*view; let r2=reflected2*view;
+    let hemisphere=min(trunc(raw+vec3f(1.0)),vec3f(1.0));
+    let reflected=vec3f((r0.x+r0.y)+r0.z,(r1.y+r1.x)+r1.z,(r2.z+r2.y)+r2.x)*hemisphere;
+    let power=p.coefficients[1].w;
+    let denominator=(reflected*power-vec3f(power))-reflected;
+    let reciprocal=vec3f(model_reciprocal(denominator.x),model_reciprocal(denominator.y),
+                         model_reciprocal(denominator.z));
+    let specular=max(-(reflected*reciprocal),vec3f(0.0));
+    var rgb=model_light_color(specular,p)*p.coefficients[1].xyz;
+    rgb=rgb+p.light_color[3].xyz*p.coefficients[3].xyz;
+    rgb=rgb+p.coefficients[2].xyz;
+    rgb=rgb+model_light_color(diffuse,p)*p.coefficients[0].xyz;
+    return vec4f(min(rgb,vec3f(255.0)),p.coefficients[0].w);
+}
+fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelResult {
+    let program=p.info.x;
+    var result: ModelResult;
+    var normal=p.normal;
+    var position=vec4f(vertex.position.xyz,1.0);
+    var source_stq=vertex.stq.xyz;
+    if(program==5u) {
+        // The source envelope carries four weights in XYZ.W, normal.W and
+        // ST.ZW; its fifth weight is the remaining base-pose contribution.
+        let weights=vec4f(vertex.position.w,vertex.normal.w,vertex.stq.zw);
+        let remaining=1.0-(((weights.x+weights.y)+weights.z)+weights.w);
+        var blend=mat4x4f();
+        for(var column=0u;column<4u;column++) {
+            var sum=p.blend[0][column]*weights.x;
+            sum=sum+p.blend[1][column]*weights.y;
+            sum=sum+p.blend[2][column]*weights.z;
+            blend[column]=sum+p.blend[3][column]*weights.w;
+        }
+        let original=model_product(model,position);
+        let weighted=model_product(blend,position);
+        position=vec4f(weighted.xyz+original.xyz*remaining,1.0);
+        for(var column=0u;column<3u;column++) {normal[column]=normal[column]*remaining+blend[column];}
+        result.clip=model_product(p.camera,position);
+        source_stq.z=1.0;
+    } else {
+        result.clip=model_product(model_compose(p.camera,model),position);
+    }
+    var color=vertex.color;
+    if(program==0u || program==1u || program==5u || program==11u) {
+        let light=max(model_product3(model_light_basis(normal,p),vertex.normal.xyz),vec3f(0.0));
+        let intensity=min(model_light_color(light,p)+p.light_color[3].xyz,vec3f(1.0));
+        color=vec4f(intensity*color.xyz,color.w);
+    } else if(program==3u || program==4u) {
+        color=model_gloss(vertex,model,p);
+    } else if(program==9u || program==10u) {
+        color=color*p.color;
+    }
+    if(program==7u || program==10u) {source_stq=vec3f(source_stq.xy+p.eye.xy,source_stq.z);}
+    if(program==8u) {
+        // Animated UV values can retain raw packed integer bits from an
+        // earlier native model. Normalize before arithmetic, never as NaNs.
+        source_stq.x=model_normalize(model_normalize(source_stq.x)+model_normalize(p.eye.x));
+        source_stq.y=model_normalize(model_normalize(source_stq.y)+model_normalize(p.eye.y));
+    }
+    let reciprocal=model_reciprocal(result.clip.w);
+    result.stq=source_stq*reciprocal;
+    if(program==8u) {
+        result.stq.x=model_normalize(model_normalize(source_stq.x)*model_normalize(reciprocal));
+        result.stq.y=model_normalize(model_normalize(source_stq.y)*model_normalize(reciprocal));
+    }
+    result.color=model_color(color);
+    result.raw_color=vec2u(model_fixed(color.x,0u),model_fixed(color.y,0u));
+    result.fog=select(1.0,0.0,program==0u || program==5u);
+    if(program==2u) {
+        let fog=clamp((result.clip.z*reciprocal-p.fog.y)*p.fog.x,0.0,1.0);
+        result.fog=f32((u32(trunc(fog*4080.0))>>4u)&255u)/255.0;
+    }
+    return result;
 }
 
-fn motion_vertex(v: VIn, endpoint: vec2f, vertex_index: u32, vertex_depth: bool) -> VOut {
-    var pose=v;
-    pose.pos=motion_xy(v.pos,endpoint);
-    let rect=motion_view.rect;
-    var shift=vec2f(0.0);
-    // Replay bindings use their otherwise unused texture arena for one
-    // descriptor per retained draw. Setup and vertex indices are rebased
-    // independently after an actor checkpoint.
-    let b=1u+8u*((v.si & ~VERTEX_SETUP_FLAGS)-scene_arena[0]);
-    let projection=bitcast<f32>(scene_arena[b+7u]);
-    if (projection<0.0) { return qmap_vertex(v,endpoint,b,vertex_index,u32(-projection-1.0),vertex_depth); }
-    if (projection>0.0) {
-        let start_origin=vec2f(bitcast<f32>(scene_arena[b+1u]),bitcast<f32>(scene_arena[b+2u]));
-        let end_origin=vec2f(bitcast<f32>(scene_arena[b+3u]),bitcast<f32>(scene_arena[b+4u]));
-        let cell_extent=vec2f(bitcast<f32>(scene_arena[b+5u]),bitcast<f32>(scene_arena[b+6u]));
-        let corner_index=array<u32,6>(0u,1u,2u,1u,3u,2u)[vertex_index-scene_arena[b]];
-        let corner_offset=select(vec2f(0.0),cell_extent,(vec2u(corner_index) & vec2u(1u,2u))!=vec2u(0u));
-        let origin=motion_xy(start_origin,end_origin);
-        let corner=origin+corner_offset;
-        let center=0.5*rect.x;
-        pose.pos=vec2f(select(fma(corner.x-center,projection,center),corner.x,projection==1.0),corner.y);
-        shift=origin-start_origin;
-        // Original projected endpoints are the source-pose oracle. Avoid a
-        // second projection rounding at exactly either retained endpoint.
-        if (rect.w==0.0) { pose.pos=v.pos; }
-        if (rect.w==1.0) { pose.pos=endpoint; }
+fn world_clip(local: vec4f) -> vec4f {
+    if((u32(world_view.xy_kind.z)&4u)!=0u) {return particle_clip(local);}
+    if ((u32(world_view.xy_kind.z)&1u)==0u) {
+        let anchor=world_view.camera_view*world_view.billboard[3];
+        let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],anchor);
+        let chart=world_view.projection*basis;
+        return chart*(world_view.model*local);
     }
-    var out=vertex_in_rect(pose,select(0.5,v.z,vertex_depth),rect.xy);
-    out.cell_shift=shift;
+    let chart=world_view.projection*(world_view.camera_view*world_view.model);
+    return chart*local;
+}
+
+fn world_source_count() -> u32 {
+    return world_view.metadata_words/select(18u,23u,(u32(world_view.xy_kind.z)&2u)!=0u);
+}
+
+fn world_model_vertex(index: u32) -> ModelResult {
+    let count=world_source_count();
+    let stride=count*4u;
+    let at=index*4u;
+    let source=ModelVertex(world_local_vec4(at),world_local_vec4(stride+at),
+        world_local_vec4(stride*3u+at),world_local_vec4(stride*2u+at));
+    var model=world_model;
+    if((model.info.w&0x80000000u)!=0u) {
+        let a=world_uv_left[model.info.z].xy;
+        let b=world_uv_right[model.info.w&0x7fffffffu].xy;
+        let left=vec2f(model_number(a.x),model_number(a.y));
+        let right=vec2f(model_number(b.x),model_number(b.y));
+        var offset=left;
+        if(model.eye.w>=1.0) {offset=right;}
+        else if(model.eye.w>0.0) {offset=left*(1.0-model.eye.w)+right*model.eye.w;}
+        model.eye=vec4f(offset,model.eye.zw);
+    }
+    if(model.info.x==5u && (u32(world_view.xy_kind.z)&2u)!=0u) {
+        let residual=bitcast<f32>(scene_arena[count*18u+index]);
+        let prefix=world_local_vec4(count*19u+index*4u);
+        for(var column=0u;column<3u;column++) {
+            var prior=model.normal[column]*residual;
+            prior=prior+model.blend[0][column]*prefix.x;
+            prior=prior+model.blend[1][column]*prefix.y;
+            prior=prior+model.blend[2][column]*prefix.z;
+            model.normal[column]=prior+model.blend[3][column]*prefix.w;
+        }
+    }
+    return model_vertex(source,world_view.model,model);
+}
+
+@compute @workgroup_size(1)
+fn resolve_world_uv() {
+    let value=world_model_vertex(world_uv_operation.x);
+    var result=vec2u(0u);
+    switch(world_uv_operation.y) {
+    case 1u: {result=bitcast<vec2u>(value.stq.xy);}
+    case 2u: {result=value.raw_color;}
+    case 3u: {
+        let xy=value.clip.xy*model_reciprocal(value.clip.w);
+        result=vec2u(model_fixed(xy.x,4u),model_fixed(xy.y,4u));
+    }
+    case 4u: {result=bitcast<vec2u>(value.clip.xy*model_reciprocal(value.clip.w));}
+    default: {}
+    }
+    world_uv_result[world_uv_operation.z]=vec4u(result,0u,0u);
+}
+
+fn world_clip_index(index: u32) -> vec4f {
+    if(world_model.info.y!=0u) {
+        if(world_model.info.x==5u) {return world_model_vertex(index).clip;}
+        let local=world_local_vec4(index*4u);
+        return model_product(model_compose(world_model.camera,world_view.model),vec4f(local.xyz,1.0));
+    }
+    return world_clip(world_local_vec4(index*4u));
+}
+
+struct WorldVertexResult {
+    clip: vec4f,
+    stq: vec3f,
+    color: vec4f,
+    fog: f32,
+}
+
+fn world_vertex(index: u32) -> WorldVertexResult {
+    var result: WorldVertexResult;
+    if(world_model.info.y!=0u) {
+        let source=world_model_vertex(index);
+        result=WorldVertexResult(source.clip,source.stq,source.color*255.0,source.fog*255.0);
+        result.stq=vec3f(result.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*result.stq.z,result.stq.z);
+    } else {
+        let count=world_source_count();
+        result.clip=world_clip(world_local_vec4(index*4u));
+        result.color=unpack(scene_arena[count*16u+index]);
+        result.fog=bitcast<f32>(scene_arena[count*17u+index]);
+        let source=world_local_vec4(count*12u+index*4u);
+        let uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
+        result.stq=vec3f(uv*16.0,1.0);
+        if((setups[0]&16u)==0u) {
+            // The field writer takes this reciprocal after truncating W.
+            let q=model_reciprocal(trunc(result.clip.w))*source.z;
+            result.stq=vec3f(uv*q,q);
+        }
+    }
+    result.color*=world_view.tint;
+    result.fog*=world_view.parameters.x;
+    return result;
+}
+
+fn world_depth(clip: vec4f) -> u32 {
+    let z=clip.z*model_reciprocal(clip.w);
+    if(world_model.info.y!=0u || (u32(world_view.xy_kind.z)&4u)!=0u) {
+        // HiP writes PACKED XYZF2: FTOI4 is followed by the source
+        // register's four-bit shift and unsigned 24-bit depth mask.
+        return (model_fixed(z,4u)>>4u)&16777215u;
+    }
+    return u32(clamp(z,0.0,16777215.0));
+}
+
+fn world_model_inside(clip: vec4f) -> bool {
+    if(world_model.info.x==0u || world_model.info.x==5u) {return true;}
+    let screen=clip.xy*model_reciprocal(clip.w);
+    let test=vec3f((screen-vec2f(2048.0))*world_model.clip.xy,world_model.clip.z-clip.w);
+    let limit=vec3f(abs(world_model.clip.w));
+    return all(test>=-limit) && all(test<=limit);
+}
+
+fn world_model_visible(primitive: u32) -> bool {
+    let program=world_model.info.x;
+    if(program==0u || program==5u) {return true;}
+    let flags=scene_arena[primitive+5u];let kind=flags&7u;
+    var a=scene_arena[primitive];var b=scene_arena[primitive+1u];
+    let c=scene_arena[primitive+2u];
+    if(program==4u) {
+        // This source program keeps its three-vertex clip history even
+        // across descriptor boundaries and for points, lines and sprites.
+        a=scene_arena[primitive+4u];b=scene_arena[primitive+3u];
+    } else if(kind==6u) {a=0u;b=scene_arena[primitive];}
+    let first=world_clip_index(a);let second=world_clip_index(b);let third=world_clip_index(c);
+    if(!world_model_inside(first) || !world_model_inside(second) || !world_model_inside(third)) {return false;}
+    if(kind>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u)) {
+        let p=first.xy*model_reciprocal(first.w);
+        let q=second.xy*model_reciprocal(second.w);
+        let r=third.xy*model_reciprocal(third.w);
+        var area=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
+        if((flags&256u)!=0u) {area=-area;}
+        if(area<0.0) {return false;}
+    }
+    return true;
+}
+
+fn world_logical_xy(clip: vec4f) -> vec2f {
+    let gs=clip.xy*model_reciprocal(clip.w);
+    var fixed=trunc(gs*16.0);
+    if(world_model.info.y!=0u || (u32(world_view.xy_kind.z)&4u)!=0u) {
+        let integer=vec2u(model_fixed(gs.x,4u),model_fixed(gs.y,4u));
+        fixed=vec2f(integer&vec2u(65535u));
+    }
+    return (fixed-world_view.xy_kind.xy)/16.0;
+}
+
+fn world_aperture(value: vec2f) -> vec2f {
+    var xy=value;
+    let center=world_view.rect.x*0.5;
+    if (world_view.rect.w!=1.0) { xy.x=fma(xy.x-center,world_view.rect.w,center); }
+    return xy;
+}
+
+fn world_xy(clip: vec4f) -> vec2f {return world_aperture(world_logical_xy(clip));}
+
+fn world_reflected_xy(clip: vec4f) -> vec3f {
+    let p0=world_clip(world_local_vec4(0u));
+    let p1=world_clip(world_local_vec4(4u));
+    let p2=world_clip(world_local_vec4(8u));
+    let p3=world_clip(world_local_vec4(12u));
+    let a=trunc((p0.xy*(1.0/p0.w))*16.0);let b=trunc((p1.xy*(1.0/p1.w))*16.0);
+    let c=trunc((p2.xy*(1.0/p2.w))*16.0);let d=trunc((p3.xy*(1.0/p3.w))*16.0);
+    let origin=world_view.xy_kind.x;
+    let valid=all(vec4f(p0.w,p1.w,p2.w,p3.w)>vec4f(0.0)) &&
+        a.x>=0.0 && a.x<origin && origin-a.x<1707.0 && b.x>origin &&
+        b.x<=65535.0 && 2.0*a.x>=b.x && c.x==b.x && d.x==a.x &&
+        a.y==b.y && c.y==d.y && a.y<d.y;
+    let raw=trunc(clip.xy*(16.0/clip.w));
+    var xy=(vec2f(2.0*a.x-raw.x,raw.y)-world_view.xy_kind.xy)/16.0;
+    let center=world_view.rect.x*0.5;
+    if(world_view.rect.w!=1.0) {xy.x=fma(xy.x-center,world_view.rect.w,center);}
+    return vec3f(xy,select(0.0,1.0,valid));
+}
+
+struct WorldIndex { @location(0) source: u32, }
+
+fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
+    let primitive=world_view.metadata_words+(vertex_index/6u)*6u;
+    var a=world_vertex(scene_arena[primitive]);
+    let b=world_vertex(scene_arena[primitive+1u]);
+    if((setups[0]&1u)==0u) {a.color=b.color;}
+    var start=world_logical_xy(a.clip);
+    var end=world_logical_xy(b.clip);
+    let point=world_view.xy_kind.w==3.0;
+    if(point) {start=trunc(start);end=start;}
+    let steps=trunc(max(abs(end.x-start.x),abs(end.y-start.y)));
+    var low=floor(min(start,end))-vec2f(1.0);
+    var high=ceil(max(start,end))+vec2f(2.0);
+    if(point) {low=start;high=start+vec2f(1.0);}
+    let corner=vec2u(corner_index)&vec2u(1u,2u);
+    var pose: VIn;
+    pose.pos=world_aperture(select(low,high,corner!=vec2u(0u)));
+    pose.col=a.color;pose.st=a.stq;pose.fog=a.fog;
+    var out=vertex_in_rect(pose,0.5,world_view.rect.xy);
+    let z=world_depth(a.clip);
+    out.world_depth_origin_plus_one=z+1u;
+    out.line_xy=vec4f(start,end);
+    out.line_st0=vec4f(a.stq,a.fog);out.line_st1=vec4f(b.stq,b.fog);
+    out.line_color0=a.color;out.line_color1=b.color;
+    out.line_info=vec4f(steps+1.0,f32(i32(world_depth(b.clip))-i32(z)),world_view.parameters.y,world_view.rect.w);
+    if(world_model.info.y!=0u && !world_model_visible(primitive)) {
+        out.pos=vec4f(-2.0,-2.0,-1.0,1.0);
+    }
     return out;
 }
 
 @vertex
-fn vs_motion(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32) -> VOut {
-    return motion_vertex(v,endpoint,vertex_index,true);
-}
-
-@vertex
-fn vs_motion_depth(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32) -> VOut {
-    return motion_vertex(v,endpoint,vertex_index,false);
+fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index);}
+    let rectangle=world_view.xy_kind.w==1.0;
+    let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
+    let first_index=scene_arena[primitive];
+    let second_index=scene_arena[primitive+1u];
+    let third_index=scene_arena[primitive+2u];
+    var source=world_vertex(select(v.source,second_index,rectangle));
+    var first=source.clip;var second=source.clip;var third=source.clip;
+    if((u32(world_view.xy_kind.z)&4u)==0u) {
+        first=world_clip_index(first_index);second=world_clip_index(second_index);third=world_clip_index(third_index);
+    }
+    var xy=world_xy(source.clip);
+    var z_origin=world_depth(first);
+    var uv_bounds=vec4f(0.0);
+    if(rectangle) {
+        let a=world_vertex(first_index);
+        first=a.clip;second=source.clip;
+        let corner=vec2u(v.source)&vec2u(1u,2u);
+        xy=select(world_xy(first),world_xy(second),corner!=vec2u(0u));
+        source.stq=vec3f(select(a.stq.xy,source.stq.xy,corner!=vec2u(0u)),source.stq.z);
+        if((setups[0]&16u)!=0u) {
+            let ua=a.stq.xy/16.0;let ub=world_vertex(second_index).stq.xy/16.0;
+            let low=floor(min(ua,ub));
+            uv_bounds=vec4f(low,max(low,ceil(max(ua,ub))-1.0));
+        }
+        // Sprites keep the second corner's color, fog, Q and integer depth.
+        z_origin=world_depth(second);
+    } else if((setups[0]&1u)==0u) {
+        source.color=world_vertex(third_index).color;
+    }
+    var pose: VIn;
+    pose.pos=xy;
+    pose.z=f32(i32(world_depth(source.clip))-i32(z_origin));
+    pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
+    pose.si=select(0u,MATERIAL_AF,(setups[41u]&1048576u)!=0u);
+    var out=vertex_in_rect(pose,0.5,world_view.rect.xy);
+    // Front-facing primitives retain the source's exact affine raster chart.
+    // GPU homogeneous clipping owns field triangles crossing the camera plane.
+    let in_front=world_model.info.y!=0u || (first.w>0.0 && second.w>0.0 && third.w>0.0);
+    out.pos*=select(source.clip.w,1.0,in_front);
+    out.world_depth_origin_plus_one=z_origin+1u;
+    out.world_uv_bounds=uv_bounds;
+    if(world_model.info.y!=0u && !world_model_visible(primitive)) {
+        out.pos=vec4f(-2.0,-2.0,-1.0,1.0);
+    }
+    if(instance!=0u) {
+        let reflected=world_reflected_xy(source.clip);
+        if(reflected.z==0.0) {out.pos=vec4f(-2.0,-2.0,-1.0,1.0);}
+        else {
+            let p=reflected.xy/world_view.rect.xy;
+            out.pos=vec4f(p.x*2.0-1.0,1.0-p.y*2.0,0.5,1.0);
+        }
+    }
+    return out;
 }
 
 @vertex
@@ -213,16 +670,7 @@ fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     }
 }
 
-fn shifted_axis_cell(n: i32, d: i32, delta: f32) -> i32 {
-    // Integer quotient/remainder preserves the exact host sample centre.
-    // Subtract the chart shift before flooring, including across zero.
-    let q = select(n, n - d + 1, n < 0) / d;
-    let base = floor(delta);
-    let carry = fma(-(delta - base), f32(d), f32(n - q * d)) < 0.0;
-    return q - i32(base) - select(0, 1, carry);
-}
-
-fn indexed_composite_cell(pos: vec2<f32>, setup: u32, motion_shift: vec2f) -> vec2<i32> {
+fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     // Recover the integer GS cell at the host sample centre, including the
     // inverse of scene_project_x. Integer arithmetic keeps exact boundaries
     // independent of interpolator rounding, including odd target extents.
@@ -230,12 +678,6 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32, motion_shift: vec2f) -> ve
     let width = i32(setups[setup + 46u]);
     let xform = setups[setup + 47u];
     let sampling = setups[setup + 41u];
-    let stored_shift = (sampling & 32768u) != 0u;
-    let shifted = stored_shift || any(motion_shift!=vec2f(0.0));
-    var displacement = motion_shift;
-    if (stored_shift) {
-        displacement = vec2<f32>(bitcast<f32>(setups[setup + 58u]), bitcast<f32>(setups[setup + 59u]));
-    }
     var x: i32;
     let projection = setups[setup + 50u];
     if (projection > 1u) {
@@ -243,19 +685,17 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32, motion_shift: vec2f) -> ve
         // historical 16:9 integer phase. 1u still denotes no relocation.
         let placement = select(bitcast<f32>(xform), 0.0, xform == 1u);
         let target_x = f32(p.x-width) * view.x / (2.0 * f32(width)) - placement;
-        x = i32(floor(target_x / bitcast<f32>(projection) + 0.5 * view.x - displacement.x));
+        x = i32(floor(target_x / bitcast<f32>(projection) + 0.5 * view.x));
     } else {
         let wide = (xform & 1u) != 0u;
         let shift = bitcast<i32>(xform) >> 1u;
         let n = select(p.x, 4 * p.x - width, wide) * i32(view.x) - 8 * shift * width;
         let d = select(2, 6, wide) * width;
         x = select(n, n - d + 1, n < 0) / d;
-        if (shifted) { x = shifted_axis_cell(n, d, displacement.x); }
     }
     let ny = p.y * i32(view.y);
     let dy = 2 * i32(view.z);
     var y = ny / dy;
-    if (shifted) { y = shifted_axis_cell(ny, dy, displacement.y); }
     // Reflect the integer source cell after undoing projection/placement.
     // Reflecting the continuous UV would still read the next V row too soon.
     let mirror_u = (sampling & 1024u) != 0u;
@@ -399,6 +839,16 @@ struct SceneTexture {
     mode: vec2<u32>,
     mn: vec2<u32>,
     mx: vec2<u32>,
+    resident: bool,
+}
+
+fn pc_image_word(resident: bool,at: u32) -> u32 {
+    if(resident) {return texture_pixels[at];}
+    return scene_arena[at];
+}
+fn pc_image_length(resident: bool) -> u32 {
+    if(resident) {return arrayLength(&texture_pixels);}
+    return arrayLength(&scene_arena);
 }
 
 fn pc_hd_rgb565(v: u32) -> vec3<u32> {
@@ -407,21 +857,21 @@ fn pc_hd_rgb565(v: u32) -> vec3<u32> {
     let b = v & 31u;
     return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
 }
-fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32) -> u32 {
+fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32,resident: bool) -> u32 {
     if (fmt == 4u || fmt == 5u) {
-        let pixel=scene_arena[base+y*width+x];
+        let pixel=pc_image_word(resident,base+y*width+x);
         if(fmt==5u) { return (pixel&0xff00ff00u)|((pixel&255u)<<16u)|((pixel>>16u)&255u); }
         return pixel;
     }
     if (fmt < 1u || fmt > 3u) { return 0u; }
     let words = select(4u, 2u, fmt == 1u);
     let at = base + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
-    if (at > arrayLength(&scene_arena) || words > arrayLength(&scene_arena) - at) { return 0u; }
+    if (at > pc_image_length(resident) || words > pc_image_length(resident) - at) { return 0u; }
     let c = at + select(2u, 0u, fmt == 1u);
-    let a = scene_arena[c] & 65535u;
-    let b = scene_arena[c] >> 16u;
+    let a = pc_image_word(resident,c) & 65535u;
+    let b = pc_image_word(resident,c) >> 16u;
     let p = (y & 3u) * 4u + (x & 3u);
-    let n = (scene_arena[c + 1u] >> (p * 2u)) & 3u;
+    let n = (pc_image_word(resident,c + 1u) >> (p * 2u)) & 3u;
     let ca = pc_hd_rgb565(a);
     let cb = pc_hd_rgb565(b);
     var rgb = ca;
@@ -435,17 +885,17 @@ fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32) -> u32 {
             rgb = (ca * select(1u, 2u, n == 2u) + cb * select(2u, 1u, n == 2u)) / 3u;
         }
     }
-    if (fmt == 2u) { alpha = ((scene_arena[at + p / 8u] >> ((p % 8u) * 4u)) & 15u) * 17u; }
+    if (fmt == 2u) { alpha = ((pc_image_word(resident,at + p / 8u) >> ((p % 8u) * 4u)) & 15u) * 17u; }
     if (fmt == 3u) {
-        let a0 = scene_arena[at] & 255u;
-        let a1 = (scene_arena[at] >> 8u) & 255u;
+        let a0 = pc_image_word(resident,at) & 255u;
+        let a1 = (pc_image_word(resident,at) >> 8u) & 255u;
         let bit = p * 3u;
         // Alpha indices start at bit 16; support the tap crossing the 32-bit boundary.
         var ai = 0u;
         if (bit < 16u) {
-            ai = scene_arena[at] >> (16u + bit);
-            if (bit > 13u) { ai = ai | (scene_arena[at + 1u] << (16u - bit)); }
-        } else { ai = scene_arena[at + 1u] >> (bit - 16u); }
+            ai = pc_image_word(resident,at) >> (16u + bit);
+            if (bit > 13u) { ai = ai | (pc_image_word(resident,at + 1u) << (16u - bit)); }
+        } else { ai = pc_image_word(resident,at + 1u) >> (bit - 16u); }
         ai = ai & 7u;
         alpha = a0;
         if (ai == 1u) { alpha = a1; }
@@ -464,21 +914,22 @@ fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
     let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
     let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
     let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
-    return unpack(pc_hd_decode(t.at, t.size.x, t.format, xy.x, xy.y));
+    return unpack(pc_hd_decode(t.at,t.size.x,t.format,xy.x,xy.y,t.resident));
 }
 
 fn pc_hd_texture(b: u32) -> SceneTexture {
     let h = setups[b + 42u];
-    let size = vec2<u32>(scene_arena[h + 1u], scene_arena[h + 2u]);
-    let origin = vec2<i32>(i32(scene_arena[h + 3u]), i32(scene_arena[h + 4u]));
-    let base = vec2<u32>(scene_arena[h + 5u], scene_arena[h + 6u]);
+    let resident=(setups[b+41u]&524288u)!=0u;
+    let size = vec2<u32>(pc_image_word(resident,h + 1u), pc_image_word(resident,h + 2u));
+    let origin = vec2<i32>(i32(pc_image_word(resident,h + 3u)), i32(pc_image_word(resident,h + 4u)));
+    let base = vec2<u32>(pc_image_word(resident,h + 5u), pc_image_word(resident,h + 6u));
     let scale = vec2<i32>(size / base);
     let exp = vec2<u32>(setups[b + 15u] & 255u, setups[b + 15u] >> 8u);
     let modes = setups[b + 7u];
     let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
     let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
-    return SceneTexture(scene_arena[h], scene_arena[h + 7u] & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
-                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
+    return SceneTexture(pc_image_word(resident,h), pc_image_word(resident,h + 7u) & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u),resident);
 }
 
 fn pc_hd_linear(t: SceneTexture, p: vec2<f32>) -> vec4<f32> {
@@ -537,18 +988,22 @@ fn pc_material_offset(f: Footprint, i: u32) -> vec2<f32> {
     return clamp((f32(i) - f32(f.count - 1u)*0.5) * f.step, vec2<f32>(-3.5), vec2<f32>(3.5));
 }
 
-fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
+fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
-    if (!linear || (scene_arena[setups[b + 42u] + 7u] & 256u) != 0u) {
+    if (!linear || (pc_image_word(t.resident,setups[b+42u]+7u) & 256u) != 0u) {
         var tap = vec2<i32>(floor(p));
         if ((setups[b + 41u] & 4u) != 0u) {
             // Keep subtexel detail inside the guest footprint, then apply
             // addressing. A guest span intentionally crossing the page edge
             // must still repeat; only extra native coverage is excluded.
             let bounds = vec2<u32>(setups[b + 43u], setups[b + 44u]);
-            let lo = vec2<i32>(bounds & vec2<u32>(65535u)) * t.scale;
-            let hi = (vec2<i32>(bounds >> vec2<u32>(16u)) + 1) * t.scale - 1;
+            var lo = vec2<i32>(bounds & vec2<u32>(65535u)) * t.scale;
+            var hi = (vec2<i32>(bounds >> vec2<u32>(16u)) + 1) * t.scale - 1;
+            if((setups[b+41u]&262144u)!=0u) {
+                lo=(vec2i(world_bounds.xy)-t.origin)*t.scale;
+                hi=(vec2i(world_bounds.zw)+vec2i(1)-t.origin)*t.scale-vec2i(1);
+            }
             tap = clamp(tap, lo, hi);
         }
         return pc_hd_tap(t, tap);
@@ -688,8 +1143,8 @@ fn pc_owned_sample(tex: Tex, at: u32, size: vec2<u32>, uv: vec2<f32>, linear: bo
 // float conversion of the 32-bit origin is permitted before the comparison.
 fn source_depth(in: VOut) -> u32 {
     let setup=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
-    let sampled_qmap=in.qmap_depth_origin_plus_one!=0u;
-    let origin=select(setups[setup+48u],in.qmap_depth_origin_plus_one-1u,sampled_qmap);
+    let sampled_qmap=in.world_depth_origin_plus_one!=0u;
+    let origin=select(setups[setup+48u],in.world_depth_origin_plus_one-1u,sampled_qmap);
     var z=origin;
     if (setups[setup+49u]!=0u || sampled_qmap) {
         let step=floor(in.depth_delta);
@@ -854,7 +1309,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         }
         let linear = (flags & F_BILINEAR) != 0u;
         let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
-        let material = (in.si & MATERIAL_AF) != 0u && source == 0u && linear &&
+        let material = (in.si & MATERIAL_AF) != 0u && (source & ~(1048576u|524288u)) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (PC_SCENE_RGBA8 || direct_color);
         var dx = vec2<f32>(0.0);
         var dy = vec2<f32>(0.0);
@@ -926,7 +1381,8 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             }
         } else if (PC_SCENE_RGBA8) {
             let image = setups[b + 42u];
-            let format = scene_arena[image+7u];
+            let resident=(source&524288u)!=0u;
+            let format=pc_image_word(resident,image+7u);
             if (format == 0x204u || format == 0x404u) {
                 let size=vec2<u32>(scene_arena[image+1u],scene_arena[image+2u]);
                 // The film source's authored bias is half a destination
@@ -934,19 +1390,21 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
                 // samples at pixel centres. Title UVs have their own phase.
                 let bias=select(vec2<f32>(0.0),vec2<f32>(size)/vec2<f32>(1280.0,896.0),format==0x404u);
                 t = pc_owned_sample(tex,scene_arena[image],size,vec2<f32>(u,vv)-bias,linear);
-            } else if (material && (scene_arena[image + 7u] & 256u) == 0u) {
+            } else if (material && (pc_image_word(resident,image+7u) & 256u) == 0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
             } else {
-                t = pc_hd_sample(b, vec2<f32>(u,vv), linear);
+                t = pc_hd_sample(b,vec2<f32>(u,vv),linear,in.world_uv_bounds);
             }
         } else if ((flags & F_BILINEAR) == 0u) {
             var xy = vec2<i32>(floor(vec2<f32>(u, vv)));
             if ((source & 64u) != 0u) {
-                xy = indexed_composite_cell(in.pos.xy, b, in.cell_shift);
+                xy = indexed_composite_cell(in.pos.xy, b);
             }
             if ((source & 4u) != 0u) {
                 let bounds = vec2<u32>(setups[b + 42u], setups[b + 43u]);
-                xy = clamp(xy, vec2<i32>(bounds & vec2<u32>(65535u)), vec2<i32>(bounds >> vec2<u32>(16u)));
+                let low=select(vec2i(bounds & vec2u(65535u)),vec2i(in.world_uv_bounds.xy),(source&262144u)!=0u);
+                let high=select(vec2i(bounds >> vec2u(16u)),vec2i(in.world_uv_bounds.zw),(source&262144u)!=0u);
+                xy = clamp(xy,low,high);
             }
             let x = u32(wrap_coord(xy.x, sw, mu, minu, maxu));
             let y = u32(wrap_coord(xy.y, sh, mv, minv, maxv));
@@ -1019,10 +1477,58 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
     return vec4i(r,g,bl,a);
 }
 
+fn discrete_fragment(raw: VOut) -> VOut {
+    var result=raw;
+    if(raw.line_info.x==0.0) {return result;}
+    let scale=raw.line_info.w;
+    let pixel=vec2u(raw.pos.xy);
+    let pixels=vec2u(u32(raw.line_info.z),u32(view.z));
+    let size=vec2u(view.xy);
+    let owned=((pixel*2u+vec2u(1u))*size)/(pixels*2u);
+    let center=view.x*0.5;
+    // The source cell writer truncates Hor+ edges before mapping them to
+    // native sample centers. Invert that same ownership chart, including
+    // cells collapsed by the authored aperture.
+    let cell=vec2f(ceil((f32(owned.x+1u)-center)/scale+center)-1.0,f32(owned.y));
+    let clip=vec4u(setups[10u]&65535u,setups[11u]&65535u,setups[10u]>>16u,setups[11u]>>16u);
+    result.line_info.x=-1.0;
+    let start=raw.line_xy.xy;let delta=raw.line_xy.zw-start;
+    let steps=raw.line_info.x-1.0;
+    let count=max(1.0,steps);
+    let axis=select(1u,0u,abs(delta.x)>=abs(delta.y));
+    var estimate=0.0;
+    if(steps>0.0) {estimate=(cell[axis]-start[axis])*steps/delta[axis];}
+    let first=i32(floor(estimate))-1;
+    for(var candidate=0;candidate<4;candidate++) {
+        let k=first+candidate;
+        if(k<0 || f32(k)>=count) {continue;}
+        var t=0.0;
+        if(steps>0.0) {t=f32(k)/steps;}
+        let p=start+delta*t;
+        let rounded=sign(p)*floor(abs(p)+vec2f(0.5));
+        if(any(rounded<vec2f(clip.xy)) || any(rounded>vec2f(clip.zw))) {continue;}
+        let lx=fma(rounded.x-center,scale,center);
+        let rx=fma(rounded.x+1.0-center,scale,center);
+        let lo=vec2u(clamp(vec2f(lx,rounded.y),vec2f(0.0),view.xy));
+        let hi=vec2u(clamp(vec2f(rx,rounded.y+1.0),vec2f(0.0),view.xy));
+        let first_pixel=(2u*lo*pixels+size-vec2u(1u))/(2u*size);
+        let last_pixel=(2u*hi*pixels+size-vec2u(1u))/(2u*size);
+        if(any(pixel<first_pixel) || any(pixel>=last_pixel)) {continue;}
+        result.line_info.x=raw.line_info.x;
+        result.col=trunc(raw.line_color0+(raw.line_color1-raw.line_color0)*t);
+        result.st=raw.line_st0.xyz*(1.0-t)+raw.line_st1.xyz*t;
+        result.fog=trunc(raw.line_st0.w+(raw.line_st1.w-raw.line_st0.w)*t);
+        result.depth_delta=floor(raw.line_info.y*t);
+        return result;
+    }
+    return result;
+}
+
 fn shade(in: VOut) -> Shaded {
     // Keep derivatives before all setup-dependent branches and discards.
     let dsx=dpdxFine(in.st);
     let dsy=dpdyFine(in.st);
+    if(in.line_info.x<0.0) {discard;}
     let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
     let flags=setups[b];
     let modes=setups[b+7u];
@@ -1190,7 +1696,10 @@ struct NativeOut {
 }
 
 @fragment
-fn fs(in: VOut) -> NativeOut { return NativeOut(color(in,shade(in)),source_depth(in)); }
+fn fs(raw: VOut) -> NativeOut {
+    let in=discrete_fragment(raw);
+    return NativeOut(color(in,shade(in)),source_depth(in));
+}
 
 fn sample_depth(z: u32) -> f32 {
     // Float depth is only the hardware specialization and authored-effect
@@ -1206,7 +1715,8 @@ struct DepthOut {
 }
 
 @fragment
-fn fs_depth(in: VOut) -> DepthOut {
+fn fs_depth(raw: VOut) -> DepthOut {
+    let in=discrete_fragment(raw);
     let s = shade(in);
     var z = source_depth(in);
     if (FUSED_AFAIL && !HARDWARE_Z && s.keep_depth) {
@@ -1222,15 +1732,6 @@ fn fs_depth(in: VOut) -> DepthOut {
 @group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
 @group(1) @binding(1) var<storage,read_write> field_samples: array<vec2u>;
 
-// Same source transform and coverage as the ordinary motion pipeline.
-@vertex
-fn vs_motion_field(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32,
-        @builtin(instance_index) shape: u32) -> VOut {
-    var o=motion_vertex(v,endpoint,vertex_index,false);
-    o.field_index=shape;
-    return o;
-}
-
 fn field_address(shape: u32, at: vec2u) -> u32 {
     let r=field_meta[2u+2u*shape];
     let p=at-r.xy;
@@ -1244,10 +1745,13 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
     let dsy=dpdyFine(in.st);
     let at=field_address(in.field_index,vec2u(in.pos.xy));
     if (at!=0xffffffffu) {
-        // Admission restricts the source to byte MODULATE + GS fog and Z16S.
-        let c=vec4u(shade_source(in,(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE,dsx,dsy));
+        // Gather keeps the source shader and the original Z16S alpha gate.
+        let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
+        let c=vec4u(shade_source(in,b,dsx,dsy));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
-        field_samples[at]=vec2u(packed,0x10000u|source_depth(in));
+        // Keep the existing two-word sample: 16-bit Z, presence, 8-bit AREF.
+        let depth_and_gate=source_depth(in)|0x10000u|((setups[b+8u]&255u)<<24u);
+        field_samples[at]=vec2u(packed,depth_and_gate);
     }
     return vec4f(0.0); // color write mask is zero
 }
@@ -1286,7 +1790,7 @@ fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
         }
         // GEQUAL against the immediately preceding accepted depth. FB_ONLY
         // failures still blend RGB, but must keep both physical Z planes.
-        if (alpha>=64) { out.z=z; out.depth_written=true; }
+        if (u32(alpha)>=(s.y>>24u)) { out.z=z; out.depth_written=true; }
     }
     return out;
 }
@@ -1326,9 +1830,9 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
         if (addr==0xffffffffu) { continue; }
         let s=field_samples[addr];
         let alpha=s.x>>24u;
-        // A zero-alpha FB_ONLY sample cannot change either plane. On empty
-        // or fully rejected samples, avoid fetching the old RGB entirely.
-        if (s.y==0u || alpha==0u) { continue; }
+        let aref=(s.y>>24u);
+        // Zero changes no RGB, but passes the alpha gate at AREF=0.
+        if (s.y==0u || (alpha==0u && aref!=0u)) { continue; }
         if (!loaded_z) {
             loaded_z=true;
             z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;
@@ -1340,7 +1844,7 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
             rgb=vec3i(round(textureLoad(field_live_color,vec2i(at),0).rgb*255.0));
         }
         rgb=field_blend(rgb,s.x);
-        if (alpha>=64u) { z=source_z; depth_written=true; }
+        if (alpha>=aref) { z=source_z; depth_written=true; }
     }
     let c=vec3u(rgb);
     let packed=c.r|(c.g<<8u)|(c.b<<16u)|select(0u,0x1000000u,color_written);

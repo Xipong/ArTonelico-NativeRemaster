@@ -74,6 +74,11 @@ int main() {
     st8(gp-26616,1); st16(gp-26614,256); st16(gp-26612,256); st8(gp-26610,8); st8(gp-26609,8);
     st64(sp+8,ret);
     std::memcpy(g_ram+0xd01850+208,&projection,sizeof(projection));
+    at1::effect_projection::Matrix identity{};for(unsigned i=0;i<4;++i)identity[i][i]=1;
+    std::memcpy(g_ram+0xd01850+80,&identity,sizeof identity);
+    std::memcpy(g_ram+0xd01850+144,&projection,sizeof projection);
+    std::memcpy(g_ram+0xd01850+336,&identity,sizeof identity);
+    st32(sp,owner);
     st32(0xd01850+1156,1);
     source_asset();
     assets::Session images;
@@ -98,9 +103,9 @@ int main() {
     assert(c.pc==ret && setup_steps==3 && ld32(owner+3812)==effect);
     const auto draw=[&] {
         auto call=lifecycle(actor);
-        set32(call.r[5],1); set32(call.r[16],effect); set32(call.r[28],gp);
+        set32(call.r[5],1); set32(call.r[16],effect); set32(call.r[28],gp);set32(call.r[17],0xd01850);
         std::memcpy(call.vu0.vf+20,&projection,sizeof(projection));
-        const auto bound=binding::bind_plain(call,{chart,{}},images,nullptr,&session);
+        const auto bound=binding::bind_plain(call,{chart,{}},images,&session);
         assert(bound.value && bound.value->group.passes.size()==1);
         return std::get<model::ImageQuad>(bound.value->group.passes[0]);
     };
@@ -109,9 +114,10 @@ int main() {
     assert(a.motion_part==first && a.motion_lifetime);
     projection[3][0]+=24.f;
     std::memcpy(g_ram+0xd01850+208,&projection,sizeof(projection));
+    std::memcpy(g_ram+0xd01850+144,&projection,sizeof projection);
     const auto b=draw();
     assert(a.motion_part==b.motion_part && a.motion_lifetime==b.motion_lifetime);
-    assert(b.vertices[0].x16-a.vertices[0].x16==24*16);
+    assert(a.source && b.source && b.source->projection[3][0]-a.source->projection[3][0]==24.f);
     st16(actor+126,1);
     const auto other_cel=draw();
     assert(other_cel.motion_part==first+7 && other_cel.motion_lifetime==a.motion_lifetime);
@@ -132,4 +138,39 @@ int main() {
     c=lifecycle(owner); spawn(c,0); assert(draw().motion_lifetime);
     assert(session.synchronize(2));
     assert(!draw().motion_lifetime);
+
+    // The battle constructor uses the same effect reset/link source, outside
+    // the twenty field slots. Its resident group keeps one incarnation while
+    // camera parameters move, then cuts the interpolation at source reuse.
+    constexpr unsigned battle_owner=0x60000,battle_effect=0x70000,battle_actor=battle_owner+256;
+    std::memcpy(g_ram+battle_actor,g_ram+actor,160);
+    st32(battle_owner+180,battle_effect);st32(battle_effect+8,battle_actor);
+    st32(battle_effect+20,0);st64(battle_effect+256,0x500);st32(sp,battle_owner);st64(sp+8,0x1db8e8);
+    auto battle=lifecycle(battle_actor);set32(battle.r[16],battle_effect);set32(battle.r[5],1);
+    set32(battle.r[28],gp);set32(battle.r[17],0xd01850);
+    const auto first_battle=binding::bind_plain(battle,{chart,{}},images,&session);
+    assert(first_battle.value && first_battle.value->group.generation);
+    const auto generation=first_battle.value->group.generation;
+    st32(0xd01850+80+48,std::bit_cast<unsigned>(24.f));
+    const auto moved_battle=binding::bind_plain(battle,{chart,{}},images,&session);
+    assert(moved_battle.value && moved_battle.value->group.generation==generation);
+    assert(std::get<model::ImageQuad>(moved_battle.value->group.passes.front()).source->view[3][0]==24.f);
+    c=lifecycle(battle_effect);set32(c.r[5],battle_actor);effect_rebind(c);
+    const auto reused_battle=binding::bind_plain(battle,{chart,{}},images,&session);
+    assert(reused_battle.value && reused_battle.value->group.generation!=generation);
+
+    // Static HSE source/relocation rows are decoded once and shared across
+    // camera samples. A real part write replaces only that source lease;
+    // consumers already holding its previous cel remain immutable.
+    using Resources=binding::detail::Resources;
+    Resources source{images,table,0,2,{},binding::Refusal::hse_owner};
+    at1::effect_recipe::Actor selection{};selection.animation_table=table;selection.animation=0;selection.cel=0;selection.image_slots[0]=21;
+    assert(source.snapshot_hse(registry));
+    const auto old_asset=source.hse;
+    const auto old_pose=Resources::pose(&source,selection);
+    assert(old_pose && source.snapshot_hse(registry) && source.hse==old_asset && Resources::pose(&source,selection)==old_pose);
+    const auto old_x=old_pose->parts.front().x;st16(hse+36+4,old_x+3);
+    assert(source.snapshot_hse(registry) && source.hse!=old_asset);
+    const auto changed_pose=Resources::pose(&source,selection);
+    assert(changed_pose && changed_pose!=old_pose && changed_pose->parts.front().x==old_x+3 && old_pose->parts.front().x==old_x);
 }

@@ -1,8 +1,8 @@
 # Нативные одиночные и слоёные HSE-эффекты
 
-Штатный профиль `effect-families` передаёт одиночные **0/6/7** и слоёные
+Штатный профиль `at1-native-pc-v1` передаёт одиночные **0/6/7** и слоёные
 **1/2/8/9/10 при unsigned subtype ≥2/11/13–16/33–35** нативному автору
-до первой GIF-записи перенесённого автора. Dispatcher setup/bracket
+до записи исходной геометрии. Dispatcher setup/bracket
 продолжает исполняться. `effect_plain_recipe.hpp` получает собственные
 значения effect/actor, исходную HSE-позу, аренды TIM и матрицу камеры.
 Результат — обычный `effect_author::Group`: поколения поверхностей,
@@ -24,7 +24,7 @@ GS-растеризации, VRAM-зависимостей или обратно
 | Исходные камеры и проекция | `engine/effect_projection.cpp` |
 | Snapshot ресурсов и проверка источника вызова | `runtime/include/at1_effect_recipe_binding.hpp` |
 | Приём целой группы реальным render owner | `runtime/src/gs/authored_effect_ingress.cpp` |
-| Отключение заменённых raster kicks и продолжения | `runtime/include/at1_effect_graph_cut.hpp` |
+| Продолжения и состояние материала принятых участков | `runtime/include/at1_effect_graph_cut.hpp` |
 | Аутентификация AOT и постановка hooks | `tools/instrument_authored_effect_units.py` |
 
 Все пути таблицы находятся внутри `upstream/runtime`, кроме `tools`.
@@ -85,46 +85,19 @@ CPU и не подставляет host `sin/cos`. Проверка всего �
 Проверки материалов находятся у source adapter; backend получает только
 явные операции нативного графа.
 
-## Удаление заменённого GS-рисования
+## Удаление CPU-проекции и запись состояния
 
 Три точки direct dispatch и layered author имеют собственные completion
-boundaries. В местах записи raster kick меняется его дескриптор:
-`XYZ2/XYZF2` становится `XYZ3/XYZF3`. Исходный код по-прежнему записывает
-пакет, двигает указатель, выставляет материал и обновляет assembler.
-Поэтому следующие производители получают прежнее унаследованное состояние.
+boundaries. Принятый автор отдаёт локальные quad/strip meshes и параметры
+камеры/позы общему renderer; projection и raster выполняет GPU. Обычная и
+промежуточная выборки используют одну сетку. `MaterialTail` сохраняет
+унаследованные параметры без повторной записи вершин или скрытого kick.
 
-После yield полномочия восстанавливаются по идентичности CPU, guest thread,
-layout epoch, SP/RA и сохранённым frame владельца. У одиночного автора нет
-compound frame; layered сохраняет frame на 1376 байт. Прямой projected HSE
-дополнительно проверяет wrapper 80 байт и leaf 352 байта. Соседний world/HUD
-потребитель общего HSE writer не получает право отключить свою отрисовку.
-
-Аутентифицируются dispatcher, исходные plain/layered helpers, целиком
-projected-HSE author по обе стороны границы AOT units и его projector.
-Отдельно связываются исходные arithmetic helpers и sin/cos kernels.
-Известные predecessor hooks сохраняются; изменение исходного тела или
-повторное применение transform отклоняется до публикации generated output.
-
-## Повторное использование проекции
-
-`ProjectionBatch` передаёт исходному продолжению результат той проекции,
-которую `Compiler` уже вычислил для нативной поверхности. Помимо wave bands,
-он сохраняет пары углов обычных surface consumers: одиночные 0/6/7, слоёные
-семейства и standalone sprites режима 5. У каждого surface result своя
-матрица: прямая HSE-ветка между слоями может изменить context и VF20–23.
-Общий лимит для bands и surfaces остаётся равным 8192 парам углов. При
-исчерпании места нативный draw принимается, а продолжение вычисляет
-несохранённую проекцию исходным способом.
-
-Hook в `0x158758` проверяет владельца и полный frame даже при синхронном
-вызове, затем count, lane, VF0.w и точные байты VF4/VF20–23. При совпадении
-он восстанавливает ACC, VF5/VF6, Q, MAC и status из нативного результата.
-Исходные загрузка/запись вершины, clipping, budget, ветвления и продолжения
-исполняются в прежнем порядке. Отказ проверки оставляет исходный VU-блок.
-Весь batch публикуется только после успешной компиляции группы и действует
-в пределах принятого владельца, включая аутентифицированный yield/resume.
-Прямой float-projector HSE `0x128f2c` пока вычисляет свою проекцию в обоих
-путях; этот перенос касается общего projector обычных поверхностей.
+После yield управление возвращается по исходным guest PC/SP/RA, thread и
+сохранённой фазе. Выделение, flush накопленного материала, изменение
+матрицы для следующего слоя и последующие callbacks остаются у автора.
+Аутентификация закрепляет полные тела, точки входа и predecessor hooks.
+Не переносите сохранённую фазу на другой effect/actor или эпоху сцены.
 
 ## Воспроизводимые проверки
 
@@ -134,7 +107,7 @@ python -B tests/run_portable.py --compiler clang++ --aot \
   --suite test_instrument_authored_effect.py --suite test_effect_recipe.py \
   --suite test_effect_plain_plan.py --suite test_effect_projected_hse.py \
   --suite test_effect_projection.py --suite test_effect_source_trace.py \
-  --output /tmp/at1-native-effects
+  --output "$results"
 
 # С AT1_ELF, AT1_SYSTEM_MENU_GENERATED, AT1_LINUX_WGPU_ROOT и Vulkan:
 python -m pytest -q tests/rendering/effects/test_effect_plain_family_wgpu.py \
@@ -142,14 +115,11 @@ python -m pytest -q tests/rendering/effects/test_effect_plain_family_wgpu.py \
   tests/rendering/effects/test_effect_wave_family_wgpu.py
 ```
 
-CPU differential исполняет настоящий dispatcher/helpers/projector на
-контролируемых HSE/TIM, проверяет план, геометрию и записи в actor/effect.
-Continuation witness сравнивает все регистры CPU/FPU/VU, budget, память
-вне выходных пакетов, allocator и синхронные/возобновлённые результаты.
-Он также считает повторно использованные вершины и проверяет исходную
-арифметику при несовпадении матрицы или локальных координат.
-Production GIF/GS parser отдельно подтверждает ноль старых draw/clear при
-сохранении остальных записей. Отказ stage даёт прежние байты пакета.
+CPU differential в `tests/rendering/effects/test_effect_recipe.py` исполняет
+настоящие исходные dispatcher/helper/projector на управляемых HSE/TIM и
+проверяет параметры и порядок. `test_plain_cut_ownership` и
+`test_pooled_hse_motion_retail` наблюдают границы source owner и позы.
+Статическая composition отдельно проверяет точки замены в закреплённом AOT.
 
 Source→Vulkan witness сравнивает наблюдаемую исходную группу с нативной
 по всем RGBA/depth-пикселям: одиночные и слоёные материалы, half/full layout,
@@ -163,8 +133,7 @@ Source→Vulkan witness сравнивает наблюдаемую исходн
 | Оставшаяся зависимость | Почему её нельзя удалить вместе с этими effects |
 | --- | --- |
 | Modes 36/37 | Внешний painter и offset surface имеют других авторов и потребителей |
-| HiP/VIF модели | Native model ingress ещё выполняет shadow comparison; подавление исходной геометрии не подтверждено |
-| Общие scene/world/HUD producers | Native scene batches могут сосуществовать с canonical raster; source-native эффект не заменяет их |
+| Оставшиеся packet producers | Порядок UI, видео и графических операций совместимости сохраняется общей очередью |
 | Текстуры, палитры и поверхности | Часть материалов всё ещё читает GS VRAM/CLUT, а поддержанный native TIM-путь не покрывает все форматы |
 | Readback и переходы | Возврат изображения в EE RAM и его последующие читатели требуют нативного владельца данных |
 | FINISH/SIGNAL/CSR/IMR/BUSDIR | События и порядок исполнения влияют на симуляцию; их нельзя превратить в пустые функции |

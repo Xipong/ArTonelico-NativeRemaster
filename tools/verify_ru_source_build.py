@@ -218,6 +218,8 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
                                '--elf', str(elf), '--binding', str(binding)]
                     if operation == 'apply':
                         command += ['--output', str(destination)]
+                        if mode == 'resource':
+                            command += ['--runtime', str(runtime)]
                     subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
             sidecars[mode] = binding
             hooks['binding'] = {'path': str(binding), **bound(binding)}

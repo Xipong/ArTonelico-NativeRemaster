@@ -23,6 +23,8 @@ Test [client mapping](../../../tests/input/test_native_input_coordinates.py), [s
 
 ## Dialogue, choices and walking
 
+A [mixed motion picture](../../rendering/presentation/presentation-timing.md) is not a new source ACK. Until the renderer can certify a single camera for that whole picture, the SDL bridge does not queue a new field destination against the previous raster. An already queued click keeps its original camera; right-click stop and separate UI controls keep their normal owners. Field destinations resume on a matching original, including an exact re-display of the left original after an expired motion acquire. [Pointer-space fixture](../../../tests/input/test_pointer_spaces.py) covers these transitions and timeline reset.
+
 | Change | Source → original consequence | Check |
 | --- | --- | --- |
 | Advance an ordinary balloon | [Dialogue bridge](../../../native/at1_dialogue_pointer.cpp) and [instrumenter](../../../tools/instrument_dialogue_pointer_units.py). For one settled style-0 slot (`0x58efe0`, template `0x4177b0`), copy the final nine-patch body at `0x1401e0`, after name/origin adjustments, and require the actual draw return `0x1401ec`. A valid name or tail does not extend the hit rectangle. A click within the half-open body contributes `0x2000` only to the read at `0x13ebcc`; one click can finish typing, another **after a new picture** advances. Birth/reuse, close, pool reset or competing slots revoke it. No guessed text box or global pad write. | [Dialogue fixture](../../../tests/input/test_native_dialogue_pointer.py). |

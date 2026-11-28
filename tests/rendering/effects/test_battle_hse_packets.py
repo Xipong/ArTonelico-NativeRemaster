@@ -157,7 +157,8 @@ def test_retained_first_battle_producer(tmp_path):
     subprocess.run([cxx, '-std=c++20', '-O1', '-mavx2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
                     '-Wno-unused-parameter', '-Wno-misleading-indentation', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie',
-                    '-I'+str(runtime), '-I'+str(P/'native'), '-I'+str(P/'tests'), source, P/'native/at1_battle_pointer.cpp',
+                    '-I'+str(runtime), '-I'+str(P/'upstream/runtime/engine/include'), '-I'+str(P/'native'),
+                    '-I'+str(P/'tests'), source, P/'native/at1_battle_pointer.cpp',
                     '-o', binary], check=True, timeout=90)
     exe = subprocess.run([binary, *(str(tmp_path/f'{frame}.bin') for frame in FRAMES), tmp_path],
                          capture_output=True, text=True, timeout=45)
@@ -200,7 +201,7 @@ def test_retained_first_battle_producer(tmp_path):
                 else:
                     assert p['dma'] is None
     receipt = dict(scope='original CPU source slice and production DMAC delivery to controlled GIF sink, not live GPU/presentation',
-                   elf=elf, units=hashes, observation_sha256=sha((runtime/'at1_scene_capture.hpp').read_bytes()),
+                   elf=elf, units=hashes, observation_sha256=sha((P/'native/at1_scene_capture.hpp').read_bytes()),
                    fixture_sha256=sha(harness.encode()), test_sha256=sha(Path(__file__).read_bytes()),
                    pre_frame=FRAMES[0], post_frame=FRAMES[1], actual_commit_frame=28200,
                    packet_counts=[len(pre),len(post)], cel=[pre[0]['cel'],post[0]['cel']], writer_sites=observed_sites,

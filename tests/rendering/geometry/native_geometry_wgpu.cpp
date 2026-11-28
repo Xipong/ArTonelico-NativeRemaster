@@ -40,186 +40,93 @@ void indexed_atlas_kicks() {
         image_begin(image);image_data(static_cast<const std::uint8_t *>(data),bytes);
     };
     std::array<std::uint8_t,64> texels{};
-    for(unsigned i=0;i<64;++i) texels[i]=(i%8==1 || i%8==2);
-    upload(texture,PSMT8,8,8,texels.data(),sizeof(texels));
-    const auto palette=[&](unsigned bp,U color) {
-        std::array<U,256> colors{};
-        colors[0]=0x80ff0000;colors[1]=color;
-        upload(bp,PSMCT32,16,16,colors.data(),sizeof(colors));
-    };
-    palette(palette_a,0x800000ff);palette(palette_b,0x8000ff00);
+    for(unsigned i=0;i<64;++i)texels[i]=(i%8==1 || i%8==2);
+    upload(texture,PSMT8,8,8,texels.data(),sizeof texels);
+    for(unsigned palette:{palette_a,palette_b}) {
+        std::array<U,256> colors{};colors[0]=0x80ff0000;colors[1]=palette==palette_a?0x800000ff:0x8000ff00;
+        upload(palette,PSMCT32,16,16,colors.data(),sizeof colors);
+    }
     auto s=target();s.ctx[0].frame=10ull<<16;s.ctx[0].zbuf=depth/32u;
     need(draw_native_geometry(s,box(unsigned(at1_geometry::Family::offscreen),0,0,width,height,0x80000000,1,false)),
-        "clear indexed atlas target");
-    atlas_dma::Cell cell{1,1,2,2};
-    unsigned first_clut=0;
+        "clear indexed world target");
     for(unsigned version=0;version<2;++version) {
-        hw::scene_motion_capture(version!=0);
-        const unsigned ctx=version;
-        if(ctx) s.ctx[ctx]=s.ctx[0];
+        const unsigned ctx=version;if(ctx)s.ctx[ctx]=s.ctx[0];
         auto &c=s.ctx[ctx];
-        const unsigned pb=version?palette_b:palette_a;
-        c.tex0=texture | (1ull<<14) | (std::uint64_t(PSMT8)<<20) | (3ull<<26) |
-            (3ull<<30) | (1ull<<34) | (std::uint64_t(pb)<<37);
-        c.tex1=(1u<<5)|(1u<<6); c.alpha=0x44u;c.test=0x30000u;
-        s.prim=0x174u|(ctx<<9);
+        c.tex0=texture|(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(3ull<<26)|(3ull<<30)|
+            (1ull<<34)|(std::uint64_t(version?palette_b:palette_a)<<37);
+        c.tex1=(1u<<5)|(1u<<6);c.alpha=0x44u;c.test=0x30000u;
         load_clut(c.tex0,0);
-        if(!version) first_clut=g_clut_slot;
-        else need(g_clut_slot!=first_clut,"test did not change palette slots");
-        const atlas_dma::Kick witness{cell,c.tex0,unsigned(s.prim)};
-        for(bool apron:{false,true}) {
-          const auto *binding=apron?&witness:nullptr;
-          std::optional<atlas_dma::Scope> scope;
-          if(binding)scope.emplace(*binding);
-          for(bool typed:{false,true}) {
-            const unsigned base_x=(typed?64u:32u)+(apron?0u:64u),base_y=24+version*20;
-            atlas_dma::Proof source{};
-            source.motion={81,(atlas_dma::epoch.load()<<32)|1u};
-            auto &qmap=source.source;
-            qmap.version=scene_source::qmap_version;qmap.kind=scene_source::qmap_quad;
-            auto &camera=qmap.camera;
-            camera.identity=camera.generation=camera.sample=1;
-            for(unsigned i=0;i<4;++i) camera.view[i][i]=camera.projection[i][i]=1.f;
-            camera.view[3]={2,4,6,1};
-            camera.projection[3][3]=2.f;
-            camera.eye={-2,-4,-6,1};camera.bias_zoom={0,0,1,0};
-            for(unsigned i=0;i<3;++i) camera.axes[i][i]=qmap.billboard[i][i]=1.f;
-            qmap.anchor={4,4,4,1}; // V*anchor = {6,8,10,1}, followed by a divide by W=2.
-            for(unsigned i=0;i<4;++i)
-                qmap.local[i]={float(2*(1728+base_x+(i&1)*8)-6),
-                    float(2*(1824+base_y+(i>>1)*8)-8),float(2*(z+version)-10),1.f};
-            const std::array<std::uint8_t,atlas_dma::quad_bytes> source_storage{};
-            atlas_dma::quad_kick::Packet tracked(source,source_storage.data()+16);
-            for(unsigned order=0;order<2;++order) {
-                Vertex stock[3]{};
-                for(unsigned i=0;i<3;++i) {
-                    const unsigned k=order+i;
-                    auto &v=stock[i];
-                    v.x=(1728+base_x+(k&1)*8)*16;v.y=(1824+base_y+(k>>1)*8)*16;
-                    v.z=z+version;v.u=(unsigned(apron)+(k&1)*(3-unsigned(apron)))*16;v.v=(1+(k>>1)*2)*16;
-                    v.r=v.g=v.b=v.a=128;v.f=255;v.q=1.f;
-                }
-                if (!typed) {
-                    if(apron)draw_atlas_cell_u(s,stock,3,cell);
-                    else draw(s,stock,3);
-                    continue;
-                }
-                const auto before=g_batch.prims.size();
-                if(!order) {
-                    auto shifted=source;
-                    shifted.source.camera.projection[3][0]+=4.f;
-                    atlas_dma::quad_kick::Packet other(shifted,source_storage.data()+16);
-                    const atlas_dma::quad_kick::Armed wrong_camera(other,order);
-                    need(!draw_native_qmap_kick(s,stock,3,binding,other.claim.endpoint) &&
-                         g_batch.prims.size()==before,"mismatched camera claimed the old atlas triangle");
-                }
-                const atlas_dma::quad_kick::Armed armed(tracked,order);
-                need(atlas_dma::quad_kick::active,"typed atlas scope setup");
-                const auto &endpoint=tracked.claim.endpoint;
-                auto unowned=witness;unowned.cell.right++;
-                need(!draw_native_qmap_kick(s,stock,3,&unowned,endpoint) && g_batch.prims.size()==before,
-                    "unowned atlas cell accepted");
-                if(apron) {
-                    stock[0].u+=1;
-                    need(!draw_native_qmap_kick(s,stock,3,binding,endpoint) && g_batch.prims.size()==before,
-                        "unsupported cell sampler accepted");
-                    stock[0].u-=1;
-                }
-                need(draw_native_qmap_kick(s,stock,3,binding,endpoint),"exact atlas camera kick was not recorded");
-                const auto *record=g_batch.prims.data()+g_batch.prims.size()-kPrimWords;
-                const auto *setup=g_batch.setups.data()+record[0]*kSetupWords;
-                need(record[24]==z+version && setup[18]==(apron?(1u|2u<<16):0u) && setup[22]==g_clut_slot,
-                    "typed atlas record lost exact Z, cell or live palette slot");
-                if(version) {
-                    need(!g_batch.motion.empty(),"motion capture lost the accepted atlas kick");
-                    const auto &mark=g_batch.motion.back();
-                    need(mark.primitive==g_batch.prims.size()/kPrimWords-1 && mark.shape==order &&
-                        mark.part==endpoint.part && mark.lifetime==endpoint.lifetime,
-                        "ordered atlas kick lost its motion identity");
-                } else need(g_batch.motion.empty(),"untracked atlas kick allocated a motion entry");
-            }
-          }
-        }
-        // Two independent author points, not the diagonal of a rebuilt
-        // triangle strip. Compare the stock RECT under the same half alpha,
-        // texel/palette state and last-vertex depth.
-        s.prim=0x176u|(ctx<<9);
-        for(bool typed:{false,true}) {
-            const unsigned base_x=typed?208u:176u,base_y=24+version*20;
-            scene_source::Qmap rect{};
-            rect.version=scene_source::qmap_version;rect.kind=scene_source::qmap_rectangle;
-            auto &camera=rect.camera;
+        for(unsigned kind=0;kind<3;++kind)for(bool resident:{false,true}) {
+            const bool rectangle=kind==2,apron=kind==0;
+            const unsigned x=(kind==0?32:kind==1?96:176)+unsigned(resident)*32,y=24+version*20;
+            s.prim=(rectangle?0x176u:0x174u)|(ctx<<9);
+            Vertex stock[4]{};
+            auto mesh=std::make_shared<scene_source::WorldGeometry>();
+            mesh->revision=1;mesh->count=rectangle?2:4;
+            mesh->topology=rectangle?scene_source::WorldTopology::rectangle:scene_source::WorldTopology::strip;
+            mesh->clamp_cell=apron;mesh->sample_bounds={1,1,2,2};
+            scene_source::WorldDraw object;
+            object.resource=object.instance=0x10000+version*0x1000+kind*0x100+unsigned(resident);
+            object.lifetime=73;object.frame=1;object.geometry=mesh;object.tex0=c.tex0;object.prim=unsigned(s.prim);
+            object.source.version=scene_source::qmap_version;
+            object.source.kind=rectangle?scene_source::qmap_rectangle:scene_source::qmap_quad;
+            auto &camera=object.source.camera;
             camera.identity=camera.generation=camera.sample=1;
             for(unsigned i=0;i<4;++i)camera.view[i][i]=camera.projection[i][i]=1.f;
-            camera.view[3]={2,4,6,1};
-            camera.projection[3][3]=2.f;
-            for(unsigned i=0;i<3;++i)rect.billboard[i][i]=1.f;
-            rect.anchor={4,4,4,1};
-            Vertex stock[2]{};
-            for(unsigned i=0;i<2;++i) {
-                const unsigned z_at=z+version-2+2*i;
-                rect.local[i]={float(2*(1728+base_x+i*8)-6),float(2*(1824+base_y+i*8)-8),
-                    float(2*z_at-10),1.f};
+            camera.view[3]={2,4,6,1};camera.projection[3][3]=2.f;
+            camera.eye={-2,-4,-6,1};camera.bias_zoom={0,0,1,0};
+            for(unsigned i=0;i<3;++i)camera.axes[i][i]=object.source.billboard[i][i]=1.f;
+            object.source.anchor={4,4,4,1};
+            object.tint=rectangle?0x40808080u:0x80808080u;object.fog=rectangle?173.f:255.f;
+            for(unsigned i=0;i<mesh->count;++i) {
+                const unsigned ix=rectangle?i:i&1,iy=rectangle?i:i>>1;
+                const unsigned zi=z+version-(rectangle?2-2*i:0);
                 auto &v=stock[i];
-                v.x=(1728+base_x+i*8)*16;v.y=(1824+base_y+i*8)*16;
-                v.z=z_at;v.u=(1+i*2)*16;v.v=(1+i*2)*16;v.r=v.g=v.b=128;v.a=64;v.f=173;v.q=1.f;
+                v.x=(1728+x+ix*8)*16;v.y=(1824+y+iy*8)*16;v.z=zi;
+                v.u=((apron||rectangle?1:0)+ix*(apron||rectangle?2:3))*16;v.v=(1+iy*2)*16;
+                v.r=v.g=v.b=128;v.a=rectangle?64:128;v.f=rectangle?173:255;v.q=1.f;
+                auto &local=mesh->vertices[i];
+                local.local={float(2*(1728+x+ix*8)-6),float(2*(1824+y+iy*8)-8),float(2*zi-10),1};
+                local.uv={float(v.u)/16.f,float(v.v)/16.f};local.rgba=0x80808080u;
             }
-            if(!typed) {draw(s,stock,2);continue;}
-            std::array<Reg128,2> corners;
-            need(field_camera::qmap_rect_corners(rect,corners),"RECT shared camera projection refused");
-            at1_geometry::Draw draw{};
-            draw.header={unsigned(s.prim),c.tex0,1.f,at1_geometry::world|at1_geometry::source_plane,
-                2,unsigned(at1_geometry::Family::qmap),{}};
-            for(unsigned i=0;i<2;++i) {
-                const auto &p=corners[i];const auto &v=stock[i];
-                need(p.w[0]==v.x && p.w[1]==v.y && p.w[2]==v.z && p.w[3]==2,"shared camera RECT differs");
-                draw.vertices[i]={float(p.w[0])/16.f,float(p.w[1])/16.f,p.w[2],0x40808080,
-                    float(v.u),float(v.v),1.f,v.f};
+            if(resident) {draw_world_geometry(s,object);continue;}
+            if(rectangle)draw(s,stock,2);
+            else for(unsigned i=0;i<2;++i) {
+                auto reference=s;
+                if(apron)reference.ctx[ctx].clamp=2u|(1ull<<4)|(2ull<<14);
+                ++g_setup_generation;draw(reference,stock+i,3);++g_setup_generation;
             }
-            need(replace_native_geometry_kick(s,draw),"camera RECT did not reach native raster");
         }
     }
     flush_all();
-    hw::scene_motion_capture(false);
     const auto picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
-    need(picture.width==width && picture.height==height,"atlas scene target");
+    need(picture.width==width && picture.height==height,"world scene target");
     constexpr auto pitch=width*4;
     auto raw=make_buffer(std::uint64_t(pitch)*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
     hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(raw,pitch);submit();
     const auto pixels=read_pixels(raw,std::uint64_t(pitch)*height);wgpuBufferRelease(raw);
     for(unsigned version=0;version<2;++version) {
-        for(unsigned y=0;y<8;++y) for(unsigned x=0;x<8;++x) {
-            const auto start=(24+version*20+y)*width+x;
-            need(pixels[start+32]==pixels[start+64],"typed/indexed atlas pixels differ from stock cell");
-            need(pixels[start+96]==pixels[start+128],"typed arbitrary UV differs from stock wrap/filter");
-            need(pixels[start+176]==pixels[start+208],"typed camera RECT differs from stock alpha/CLUT");
+        for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x)for(unsigned left:{32u,96u,176u}) {
+            const auto at=(24+version*20+y)*width+x+left;
+            need(pixels[at]==pixels[at+32],"resident world differs from original material/coverage");
         }
-        const auto center=(28+version*20)*width+32+7;
-        need((pixels[center]&0xffffff)==(version?0xfe00u:0xfeu),"wrong palette or neighboring cell sampled");
-        need(pixels[center-7]!=pixels[center-7+64],"plain UV was clamped to the atlas cell");
-        need((pixels[center-7+144+4]&0xffffff)!=0,"paired RECTs did not produce visible blended pixels");
+        const auto center=(28+version*20)*width+39;
+        need((pixels[center]&0xffffff)==(version?0xfe00u:0xfeu),"world palette or neighboring atlas cell sampled");
+        need(pixels[center-7]!=pixels[center-7+64],"arbitrary UV was incorrectly atlas-clamped");
     }
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    hw::export_dirty_surfaces(encoder);
-    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);hw::export_dirty_surfaces(encoder);
+    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);wgpuQueueSubmit(g_queue,1,&commands);
     wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
-    std::vector<U> memory,clut;
-    U scale=0;
-    read_state(memory,scale,clut);
-    need(scale==1,"exact atlas depth readback density");
-    for(unsigned version=0;version<2;++version) for(unsigned x:{36u,68u,100u,132u,180u,212u}) {
+    std::vector<U> memory,clut;U scale=0;read_state(memory,scale,clut);need(scale==1,"world exact depth density");
+    for(unsigned version=0;version<2;++version)for(unsigned x:{36u,68u,100u,132u,180u,212u}) {
         const unsigned y=28+version*20;
         const auto offset=depth*256+(x/64+y/32*10)*8192+g_offz32[y%32][x%64];
-        need(memory[offset/4]==z+version,"typed or stock atlas exact depth was lost");
+        need(memory[offset/4]==z+version,"resident world exact depth changed");
     }
-    std::cout<<"PASS typed atlas and source RECT: source camera, arbitrary and cell UV, both contexts, live CLUT and exact color/depth\n";
+    std::cout<<"PASS resident world material: source camera, arbitrary/cell UV, rectangle alpha, both contexts, live CLUT, exact depth\n";
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
-    need(atlas_dma::quad_kick::camera_enabled.load(std::memory_order_relaxed) &&
-         !atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed),
-         "native camera should be active before motion capture is enabled");
     auto info=WGPU_ADAPTER_INFO_INIT;need(wgpuAdapterGetInfo(g_adapter,&info)==WGPUStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" backend="<<int(info.backendType)<<'\n';wgpuAdapterInfoFreeMembers(info);
     hw::Context context{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kSourceMemoryShader};

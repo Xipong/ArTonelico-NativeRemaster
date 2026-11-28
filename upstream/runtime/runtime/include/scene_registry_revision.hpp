@@ -1,13 +1,10 @@
 #pragma once
-#include "at1_atlas_dma.hpp"
+#include "at1_scene_source.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <limits>
 
-#ifdef AT1_HSE_SHADOW
-namespace ps2::at1_hse_shadow { void bank_written(std::uint32_t, std::uint32_t) noexcept; }
-#endif
 
 namespace ps2::scene_registry_revision {
 // EE-thread-owned registry-write history, not a guest allocation-generation ID.
@@ -26,10 +23,9 @@ inline void configure(bool on) {
     enabled.store(on&&!exhausted,std::memory_order_relaxed);
 }
 inline void written(std::uint32_t address,unsigned bytes) {
-#ifdef AT1_HSE_SHADOW
-    at1_hse_shadow::bank_written(address,bytes);
-#endif
-    atlas_dma::written(address,bytes);
+    if(scene_source::world_source_written(address,bytes))
+        if(const auto observer=scene_source::world_write_observer.load(std::memory_order_relaxed))
+            observer(address,bytes);
     // EE cached/uncached kernel aliases address the same physical RAM.
     const std::uint64_t a=address&0x1fffffffu,end=a+bytes;
     if(!bytes||a>=base+slots*4||end<=base||!enabled.load(std::memory_order_relaxed))return;

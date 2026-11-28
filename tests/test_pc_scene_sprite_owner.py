@@ -97,7 +97,6 @@ struct {
     std::vector<LOp> ops;
     std::vector<std::shared_ptr<const void>> authored, sealed_colors;
     std::vector<unsigned> vertices, setups, runs, title_coats, title_recordings;
-    std::unordered_map<std::uint32_t, SceneMotionShape> motion_runs;
     unsigned cursor = 0, at = 0;
     std::uint64_t fringe_lifetime = 1;
     bool fringe_prepared = false;

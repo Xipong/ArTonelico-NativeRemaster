@@ -79,7 +79,6 @@ def install(test, port, project, put, json_put):
                  'runtime/include/ps2/battle_pointer_setter.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
                  'runtime/include/ps2/items_target_setter.hpp',
-                 'runtime/include/at1_qmap_atlas.hpp', 'runtime/include/at1_qmap_motion.hpp', 'runtime/include/at1_atlas_dma.hpp',
                  *build._NATIVE_SOURCES.SCENE_CAMERA_HEADERS,
                  'host/main.cpp', 'host/music_capture_file.hpp'):
         if name != 'CMakeLists.txt':
@@ -142,7 +141,7 @@ def install(test, port, project, put, json_put):
             hooks['setter_sources'] = {n: port.binding(test.runtime / n) for n in
                                       ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
         elif mode in ('resource', 'audio'):
-            adapters = (build.resource_profile(test.project).adapter_sources(test.project) if mode == 'resource' else
+            adapters = (build.resource_profile(test.project).adapter_sources(test.project, test.runtime) if mode == 'resource' else
                         {'native/' + n: canonical['native/' + n] for n in
                          ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
                           'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',

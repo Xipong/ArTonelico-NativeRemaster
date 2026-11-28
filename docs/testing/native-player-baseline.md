@@ -145,10 +145,9 @@ an encoded draw do not prove a distinct intermediate present. The witness
 binds both retained originals and the interpolated fraction to a successful
 `SurfacePresent`. A refused pair must not count as a motion present.
 
-`tests/rendering/presentation/run_native_motion_field_wgpu.py` and
-`tests/run_qmap_apron_wgpu.py --complete-motion-only` check real offscreen
-color/depth and ordered composition under controlled pairing, not a
-physical display. See [motion ownership](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
+`tests/run_qmap_apron_wgpu.py --world-motion-only` checks world color and
+depth; `--complete-motion-only` checks ordered composition with controlled
+source pairs. Neither observes a physical display. See [motion ownership](../rendering/presentation/presentation-timing.md#ordered-model-motion-admission).
 
 ## Component and diagnostic routes
 

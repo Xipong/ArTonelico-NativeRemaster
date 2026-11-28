@@ -213,11 +213,9 @@ class ShaderStartupCPU(unittest.TestCase):
         from cpp_source import scope
         gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
         production = gpu.read_text()
-        # Keep production registration of atlas draws and native geometry
+        # Keep production registration of native geometry
         # admission, but never link or execute their gameplay bodies here.
         for signature, stub in (
-            ('static void draw_atlas_cell_u(const State &st,',
-             'static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell)'),
             ('static bool replace_native_geometry_kick(const State &st,',
              'static bool replace_native_geometry_kick(const State &, const at1_geometry::Draw &)'),
         ):

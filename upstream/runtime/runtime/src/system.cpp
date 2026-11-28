@@ -1,7 +1,7 @@
-#include "at1_model_transport.hpp"
+#include "at1_geometry.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_effect_graph_cut.hpp"
-#include "gs/hse_pose_shadow.hpp"
+#include "at1_hip_scene.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -34,9 +34,6 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
-#ifdef AT1_NATIVE_MODEL_SHADOW
-#include "at1_native_model_ingress.hpp"
-#endif
 #include "at1_native_music.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "ps2/native_pointer.hpp"
@@ -591,7 +588,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 14;
+constexpr std::uint32_t kStateVersion = 15;
 
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == hw::kEventVblank) return vblank;
@@ -634,6 +631,7 @@ void machine_state(state::Stream &s) {
     // 12 adds source-bound native resource activity and pending guest allocator frames.
     // 13 saves the GS CLUT's two load-comparison registers.
     // 14 saves the bounded in-flight native geometry payload on its GIF path.
+    // 15 saves source-owned HiP material, blend, light and wrapped UV history.
     if (version != kStateVersion && !(s.loading() && (version >= 4 && version < kStateVersion))) throw std::runtime_error("state file from another version");
     s.set_version(version);
     // Authenticate the optional package / pending allocator continuations BEFORE
@@ -641,8 +639,7 @@ void machine_state(state::Stream &s) {
     at1_native_resources::session().state(s);
     s.tag("ee");
     scratch_revision::invalidate();
-    atlas_dma::reset_epoch();
-    at1_scene_capture::retire_for_guest_reset();
+    at1_scene_capture::retire_for_guest_reset(s.loading());
     at1::native_packets::reset();
     if (s.loading()) {
         reset_native_input();
@@ -678,6 +675,14 @@ void machine_state(state::Stream &s) {
     sync_vu_thread();
     vif::state(s);
     vu::state(s);
+    if (s.loading() && version < 15) {
+        // One-time migration of old save-file values. New scene frames own
+        // these parameters directly and never read the VU execution memory.
+        std::array<std::array<std::uint32_t,4>,1024> parameters;
+        std::memcpy(parameters.data(),g_vu1_mem,sizeof parameters);
+        hip_scene::restore_legacy_parameters(parameters,(vif::read(1,0)&0x80u)!=0);
+    }
+    hip_scene::source_state(s);
     ipu::state(s);
     gs::state(s);
     gif::state(s);
@@ -704,10 +709,12 @@ bool save_state(const std::string &path) {
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
+    scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
+    hip_scene::reset_source(false);
+    at1_geometry::world_resources.clear();
+    if (const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
+        retire(0,UINT32_MAX);
     at1_native_effect_assets::session().reset(); // an old authored image cannot survive a timeline change
-#ifdef AT1_NATIVE_MODEL_SHADOW
-    at1_native_model_ingress::reset();
-#endif
     iop::spu2::output_discontinuity(); // revoke prior host PCM even when parsing fails before the SPU section
     at1_native_music::invalidate_replacement_bindings(); // even a partial failed load invalidates source position
     at1_native_music::invalidate_loop_capture_owners();
@@ -753,7 +760,6 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     }
     reset_native_input(); // retire old actions before any instruction/RAM replacement
     scratch_revision::invalidate();
-    atlas_dma::reset_epoch();
     at1_scene_capture::retire_for_guest_reset();
     at1::native_packets::reset();
     at1_desktop_pointer::session().cancel(); // invalidate old native UI before any RAM replacement
@@ -769,6 +775,11 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
         return false;
     }
     if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) return false;
+    scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
+    hip_scene::reset_source(true);
+    at1_geometry::world_resources.clear();
+    if (const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
+        retire(0,UINT32_MAX);
     // Like a state load, this replaces instruction RAM without FlushCache.
     // Drop matches before the first write, including on a later partial failure.
     invalidate_window_instances();
@@ -862,9 +873,6 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     boot_started = true;
     at1_native_resources::session().reset();
     at1_native_effect_assets::session().reset();
-#ifdef AT1_NATIVE_MODEL_SHADOW
-    at1_native_model_ingress::reset();
-#endif
     at1_native_music::invalidate_replacement_bindings();
     at1_native_music::invalidate_loop_capture_owners();
     init_watch();
@@ -1037,11 +1045,7 @@ int run() {
             const cost::EeScope dispatch_time(cost::kEeDispatch);
             if (at1_effect_graph_cut::pending())
                 at1_effect_graph_cut::before_dispatch(c,kernel::current_thread(),kernel::in_handler());
-#ifdef AT1_HSE_SHADOW
-            { at1_hse_shadow::Dispatch shadow(c); dispatch(c, 0, 0); }
-#else
             dispatch(c, 0, 0);
-#endif
             if (at1_effect_graph_cut::pending())
                 at1_effect_graph_cut::after_dispatch(c,kernel::current_thread(),kernel::in_handler());
         }
@@ -1121,7 +1125,6 @@ double vu_thread_idle_ms() { return g_vu_idle_ms.load(); }
 std::uint64_t vu1_interpreted_calls() { return vu::interpreted_calls(); }
 
 void run_vu_thread() {
-    bool model_ownership_active=false;
     gs::queue::role() = gs::queue::Role::Vu;
     gs::queue::Ring &in = gs::queue::vu();
     crash::enter_thread(crash::Thread::VectorUnit);
@@ -1155,25 +1158,11 @@ void run_vu_thread() {
                  h.type == gs::queue::kPath3Idle || h.type == gs::queue::kVuFence);
             const auto work_begin = instrument ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
             switch (h.type) {
-            case gs::queue::kModelOwnership: {
-                at1::model_transport::Marker m{};
-                if(h.bytes==sizeof m) std::memcpy(&m,payload,sizeof m);
-                // End follows kPath3Idle, so deferred MSCAL has already run.
-                // A masked/held PATH3 remainder cannot produce a clean receipt.
-                if(m.kind==at1::model_transport::Kind::end && !gif::native_ui_transfer_ready()) m.kind=at1::model_transport::Kind::cancel;
-                model_ownership_active=m.kind==at1::model_transport::Kind::begin && at1::model_transport::valid_scope(m.scope);
-                out.post(gs::queue::kModelOwnership,0,0,&m,sizeof m);
-                break;
-            }
             case gs::queue::kVif1: vif::transfer_queued(h.arg0, payload, h.bytes); break;
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes); break;
             case gs::queue::kGifScene: {
                 if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::transfer_scene(m);}
-                break;
-            }
-            case gs::queue::kGifAtlas: {
-                gif::forward_atlas_from_vu(payload,h.arg1,h.bytes);
                 break;
             }
             case gs::queue::kGifNative: {
@@ -1184,6 +1173,19 @@ void run_vu_thread() {
                 // Forward even when blocked, so the render owner can retire
                 // its lease. A held PATH3 stream must never be overtaken.
                 out.post(gs::queue::kAuthoredScene, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
+                break;
+            case gs::queue::kWorldScene:
+                // Immutable resources and source-only UV preparation do not
+                // depend on a compatibility packet or a GS material boundary.
+                out.post(gs::queue::kWorldScene,h.arg0 || (!h.arg1 && !gif::native_ui_transfer_ready()),h.arg1,payload,h.bytes);
+                break;
+            case gs::queue::kWorldMaterial:
+                // Relay only. No VIF, VU or GIF geometry work belongs to an
+                // already-authored world object; preserve prior material order.
+                out.post(static_cast<gs::queue::Type>(h.type),h.arg0 || !gif::native_ui_transfer_ready(),h.arg1,payload,h.bytes);
+                break;
+            case gs::queue::kWorldRetire:
+                out.post(gs::queue::kWorldRetire,h.arg0,h.arg1,payload,h.bytes);
                 break;
             case gs::queue::kNativeUi:
                 // PATH3 can still be held behind VIF's mask although its EE
@@ -1196,14 +1198,10 @@ void run_vu_thread() {
                 out.post(static_cast<gs::queue::Type>(h.type), h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
                 break;
             case gs::queue::kGifReset:
-                model_ownership_active=false;
                 gif::drop_held();
                 gs::queue::render().post(gs::queue::kGifReset, h.arg0, h.arg1, payload, h.bytes);
                 break;
             case gs::queue::kVuReset: {
-                const at1::model_transport::Marker invalid{};
-                if(model_ownership_active) out.post(gs::queue::kModelOwnership,0,0,&invalid,sizeof invalid);
-                model_ownership_active=false;
                 vif::reset_vu_side();
                 vu::reset();
                 break;

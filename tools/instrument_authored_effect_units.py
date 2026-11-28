@@ -2,8 +2,8 @@
 
 Authenticates the supported retail asset constructors and the exact dispatch
 and writer scopes. It does not look at frame numbers, draw lists or GS output.
-The runtime staging receipt decides whether the bounded original scope may
-retire its raster kicks. This transition is not a full legacy-renderer removal.
+HSE source owners retain their effect callbacks; HiP source owners prepare
+persistent local meshes and materials and remove the replaced VU/GIF builders.
 """
 from __future__ import annotations
 
@@ -15,9 +15,10 @@ import shutil
 from struct import unpack
 
 from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
-from instrument_hse_dma_units import shadow_flush
 from instrument_widescreen_units import VISIBILITY_SITES, sprite_visibility_rejection
 
+HIP_MATRIX_UNIT = 'unit_008B.cpp'
+HIP_MATRIX_REF = (0x32ee44,0x32ef64,'0bd4c72c5ee5a978049c951dea0215dc40044f9ea4ef01f701243cbfdf588da7')
 HIP_PREPARE_UNIT = 'unit_008D.cpp'
 HIP_PREPARE_RANGE = (
     (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
@@ -35,10 +36,12 @@ HIP_SHAPE_RANGES = (
 )
 
 SCOPES = {
+    HIP_MATRIX_UNIT: (),
     HIP_SHAPE_UNIT: (),
     HIP_PREPARE_UNIT: (),
-    'unit_0001.cpp': (), # terminal ordinary HSE writer DMA (see shadow_flush)
+    'unit_000B.cpp': (), # raw attached battle camera transform
     'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
+    'unit_001E.cpp': (), # resident surface leaves
     'unit_001F.cpp': (
         (0x17f244,0x17f24c,'dab810980ad223bdc886d125042cbe44f0d3c0e233819f05341e9820b91abba4'),
         (0x17f1a0,0x17f1a8,'0730db8a7c495e1765d5d21cde94788fa087eb2d83ba13352a6a5baf29985bf4'),
@@ -46,11 +49,7 @@ SCOPES = {
         (0x17f1bc,0x17f21c,'dfea571d966c57625fcdbf49bb54f3f47006208f6d2e049d305425b52b0915f2'),
         (0x17f22c,0x17f23c,'e21d6e1fe24585b45bb7e1bcdde7a1aa0fea2da4732d874f22e219e87f17f9c8'),
     ),
-    'unit_0016.cpp': (
-        (0x15806c,0x158080,'ad1af958e34aab161e15a493c867d98a4b2c870b347878cf9ecf8fb0d8a4eb50'),
-        (0x15873c,0x15884c,'72e9588c40fd86a0d32ddf895abea2d9e7295eaa2eec2287085a80f7b4d3345b'),
-    ),
-    'unit_0018.cpp': ((0x1626e8,0x162748,'0f0a5b0895643c0e60f311c3dcfe0056d992413825d854c11306b8cebf87f35b'),),
+    'unit_0018.cpp': (), # all native particle materials and both quad forms
     'unit_0009.cpp': (
         (0x126790,0x126abc,'bda0236474674d590f7e5a086b15211ced4061f95f57ca16814bdfd981027c6d'),
         (0x126abc,0x126edc,'c8b5dfe7acbcf1b760121d96b63689610124c230b7db771de338d0dff973aad4'),
@@ -60,14 +59,18 @@ SCOPES = {
         (0x128210,0x1282c0,'e2c94e726bfcb21ed54b111e884a98d6e334501299e47608719d9cb678682f4c'),
         (0x1285c0,0x128670,'f0169c6cd915babcd8c139e6a3749c43d0c2f76210e03907e42744a8779312ac'),
     ),
-    'unit_008F.cpp': ((0x33d8c8,0x33d9d0,'a18bb331d419920c6225b129d1485284c00f1de18aba46e5c51c0587c317cac5'),),
 }
 MODE5_ABI = {
-    'unit_001F.cpp': ((0x17ea7c,0x17f050,'ea87191a395b7ecdc1a7844acc4c24e862e5c7fb9c4eabc14c0b7a428204c1d4'),),
+    'unit_001F.cpp': (
+        (0x17ea7c,0x17f050,'ea87191a395b7ecdc1a7844acc4c24e862e5c7fb9c4eabc14c0b7a428204c1d4'),
+        (0x17c000,0x17c35c,'0e7ab48818a8f5188fa4ec4940a599f648252425bd1aea5cdd7163de109835ce'),
+    ),
     'unit_001E.cpp': (
         (0x17abd8,0x17b1dc,'872fadc01dd872a0bee63357f08afc5bc64db8b368b5e6c0731728d6ab6e9c08'),
         (0x17bb2c,0x17bf44,'adb10bfa06c416c275ac36f921dcabda688d61b004ec031f5bfeefcbc5026780'),
         (0x17b454,0x17b6cc,'c404328d012dcf3a5b4bdb2be4b3837a4890140b13954498a82f288441e2f1c7'),
+        (0x17b6cc,0x17bb2c,'ed97d802ebf66b1240bc382c44fc1bbb1ff377a6ef50ca563b3057c1291c21a5'),
+        (0x17b1dc,0x17b348,'1c66fe4e01bfb21cdbae49bd172472569882a6882cf9bb6360c7e1dfc5ada3e2'),
     ),
 }
 # These read-only author bodies determine the plain/layered call ABI and
@@ -144,17 +147,12 @@ PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
-QUALIFICATION = 'qualification'
-# Shadow and battle particles have independent (unqualified) consumers.
-EFFECT_UNITS = {'unit_001F.cpp', 'unit_001D.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp', HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
-MODE5_READ_ONLY = 'unit_001E.cpp'
+EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', HIP_MATRIX_UNIT, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
 
 
 def units_for(profile):
     if profile == PRODUCTION:
         return set(SITES) | EFFECT_UNITS
-    if profile == QUALIFICATION:
-        return set(SITES) | set(SCOPES)
     raise ValueError('unknown authored effect slice: '+str(profile))
 
 
@@ -213,8 +211,6 @@ def original_projected_hse(block):
     # moved hooks, changed arguments or any other predecessor edits.
     hooks=(
         (0x127f08,'ps2::at1_scene_capture::sprite_begin(c);'),
-        (0x12820c,'ps2::at1_scene_capture::actor_motion::reserve(c, 4);'),
-        (0x1285c0,'ps2::at1_scene_capture::actor_motion::reserve(c, 4);'),
         (0x12820c,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::hse_reserve_a);'),
         (0x1285c0,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::hse_reserve_b);'),
         (0x128728,'ps2::at1_scene_capture::sprite_end(c);'),
@@ -223,6 +219,10 @@ def original_projected_hse(block):
     for pc,hook in hooks:
         label=f'\nL_{pc:08X}:\n'
         block=known_optional(block,label+'    '+hook+'\n',label)
+    from instrument_scene_units import ACTOR_SCENE_HOOKS
+    for pc,hook in ACTOR_SCENE_HOOKS.items():
+        label=f'\nL_{pc:08X}:\n'
+        block=known_optional(block,label+hook,label)
     for pc,_ in VISIBILITY_SITES:
         label=f'\nL_{pc:08X}:\n'
         if label not in block:
@@ -290,93 +290,171 @@ def replace_hip_shape_owner(text,ranges,method,state,extra):
     return '#include "at1_scene_lists.hpp"\n'+text
 
 
-def replace_hip_draw_scheduler(text):
-    namespace = 'ps2::at1_scene_lists::hip_shape'
-    segments = (
-        (0x337e08,0x337e84,'c70be79f0c7bf9df8fdaac08017a6e23df509f39439a04f3c60f4fafcdef0733',
-         ((0x337e08,'initial'),(0x337e30,'select'),(0x337e38,'selected'),(0x337e74,'material'))),
-        (0x337e98,0x337ee0,'fa6c1c0580d64dcee799215cee9c16420c4c006629bc2d362060c7c72057ce99',
-         ((0x337e98,'matrix'),(0x337ebc,'committed'),(0x337ec8,'next'),(0x337ecc,'increment'))),
-    )
-    for lo,hi,pin,entries in segments:
-        original = body(text,lo,hi)
-        if digest(original.encode('ascii')) != pin:
-            raise ValueError(f'HiP draw scheduler AOT body drift: {lo:08x}')
-        prefix,suffix = text.split(original)
-        labels = {row[:-1] for row in original.splitlines() if row.startswith('L_') and row.endswith(':')}
-        entry_labels = {f'L_{pc:08X}' for pc,_ in entries}
-        if any(label in prefix or label in suffix for label in labels-entry_labels):
-            raise ValueError(f'new external HiP draw continuation: {lo:08x}')
-        target = ''.join(
-            f'\nL_{pc:08X}:\n    {{\n'
-            f'        using namespace {namespace};\n'
-            f'        switch(draw_part<unit_008B,unit_008E>(c,DrawPart::{state},depth)) {{\n'
-            '        case DrawEdge::setup_matrix: goto L_00337E84;\n'
-            '        case DrawEdge::finish: goto L_00337EE0;\n'
-            '        case DrawEdge::fail: goto L_00337F40;\n'
-            '        case DrawEdge::restore: goto L_00337F44;\n'
-            '        case DrawEdge::stop: return;\n'
-            '        }\n        return;\n    }' for pc,state in entries)
-        text=prefix+target+suffix
-    return text
+def replace_hip_matrix_ref(text):
+    lo, hi, pin = HIP_MATRIX_REF
+    source = body(text,lo,hi)
+    if digest(source.encode('ascii')) != pin:
+        raise ValueError('HiP VIF REF writer AOT body drift')
+    prefix, suffix = text.split(source)
+    for pc in (0x32eed0,0x32ef40):
+        label = f'L_{pc:08X}'
+        if label in prefix or label in suffix:
+            raise ValueError('new external HiP VIF REF writer continuation: '+label)
+    # Both the original SDK call's return and the central AOT dispatcher
+    # enter this label. The SDK error routes still use the shared epilogue.
+    if prefix.count('case 263u: goto L_0032EE44;') != 1:
+        raise ValueError('HiP VIF REF writer AOT entry drift')
+    return ('#include "at1_hip_matrix_ref.hpp"\n'+prefix+'\nL_0032EE44:\n'
+            '    ps2::at1_scene_lists::hip_shape::write_matrix_ref(c);\n'
+            '    goto L_0032EF64;'+suffix)
 
 
-def replace_hip_draw_submission(text):
-    namespace = 'ps2::at1_scene_lists::hip_shape'
-    segments = (
-        (0x337da0,0x337e08,'7ec4103830c5be367df08c2ad33ec0a2ca0fa1ce09c9d6e9eca86adc6c71feac',
-         ((0x337da0,'begin'),(0x337dc4,'opened'))),
-        (0x337ee0,0x337f60,'abd0abb7e11ab5ec9abe6e406a36c39067bf2ad66e91bd5a15424ccf8761e594',
-         ((0x337ee0,'finish'),(0x337ee8,'flushed'),(0x337f2c,'closed'),
-          (0x337f40,'restore_return'),(0x337f44,'restore_frame'))),
-    )
-    for lo,hi,pin,entries in segments:
-        original = body(text,lo,hi)
-        if digest(original.encode('ascii')) != pin:
-            raise ValueError(f'HiP draw submission AOT body drift: {lo:08x}')
-        prefix,suffix = text.split(original)
-        labels = {row[:-1] for row in original.splitlines() if row.startswith('L_') and row.endswith(':')}
-        entry_labels = {f'L_{pc:08X}' for pc,_ in entries}
-        if any(label in prefix or label in suffix for label in labels-entry_labels):
-            raise ValueError(f'new external HiP draw submission continuation: {lo:08x}')
-        target = ''.join(
-            f'\nL_{pc:08X}:\n    {{\n'
-            f'        using namespace {namespace};\n'
-            f'        if(draw_submission<unit_008B>(c,DrawSubmission::{state},depth)==DrawBoundary::parts) goto L_00337E08;\n'
-            '        return;\n    }' for pc,state in entries)
-        text=prefix+target+suffix
-    return text
+def replace_hip_source_scope(text, lo, hi, pin, replacement, owner="HiP", fallthrough=False):
+    """Retire the whole authenticated graphics owner, including its continuations."""
+    import re
+    start=text.index(f'\nL_{lo:08X}:\n')
+    end=text.index(f'\nL_{hi:08X}:\n',start) if hi is not None else text.rindex('\n}\n\n}')
+    original=text[start:end]
+    if digest(original.encode('ascii'))!=pin:
+        raise ValueError(f'{owner} source owner AOT body drift: {lo:08x}')
+    labels=set(re.findall(r'^L_([0-9A-F]{8}):$',original,re.M))
+    live=set(re.findall(r'^L_([0-9A-F]{8}):$',replacement,re.M))
+    # The central dispatch retains original slot numbers, but replaced packet
+    # continuations have no body and no legacy fallback. Any unexpected entry
+    # is a source/continuation contract error, never a second graphics path.
+    retired=labels-live
+    aliases=''.join(f'\nL_{pc}:\n' for pc in sorted(retired))
+    if aliases:
+        aliases+=f'    throw std::runtime_error("Retired {owner} graphics continuation");\n'
+    enter=f'\n    goto L_{lo:08X};\n' if fallthrough else ''
+    return text[:start]+enter+aliases+replacement+text[end:]
+
+
+def hip_source_unit(name,text):
+    cut=lambda lo,hi,pin,code: replace_hip_source_scope(text,lo,hi,pin,code)
+    if name==HIP_PREPARE_UNIT:
+        changes=(
+            (0x335ec8,0x335f60,'35ee1fb6c8fd2f144bf6ec55a0552c800972f521c70f8e969924b2c28c6cc080',
+             '\nL_00335EC8:\n    (void)ps2::hip_scene::program_index(c.r[5].w[0]);\n'
+             '    c.r[2].d[0]=c.r[5].d[0]; c.budget-=2; c.pc=c.r[31].w[0]; return;\n'),
+            (0x335f60,0x335fb8,'c334a3ab49759fe45263e8be91499c2be0385970b9c515db497528d6ca706558',
+             '\nL_00335F60:\n    ps2::hip_scene::source(c.r[4].w[0],832);\n'
+             '    c.r[2].d[0]=c.r[4].d[0]; c.budget-=2; c.pc=c.r[31].w[0]; return;\n'),
+            (0x336090,0x3360a0,'63929d91302f848c0178916b37cafb76884cd8eca631bda0328f386db62caaec',
+             '\nL_00336090:\n    c.budget-=4;\n'),
+            (0x336280,0x3362a4,'b77f67bc403e5ca7008ed58cc35ebd0313d82f63fb830da00f2d037e1130306b',
+             '\nL_00336280:\n    st32(c.r[19].w[0]+24,c.r[17].w[0]);\n'
+             '    st32(c.r[19].w[0]+28,0); c.budget-=2; goto L_0033640C;\n'),
+            (0x336310,0x336378,'e92ab9cec2d91102a17024c09b2df40785908755799af228d242b3704a9dc13e',
+             '\nL_00336310:\n    set32(c.r[17],ld32(c.r[19].w[0]+24));\n'
+             '    if(!c.r[17].w[0]) goto L_00336384;\n'
+             '    ps2::hip_scene::bind_micro(c.r[17].w[0]);\n'
+             '    c.r[2].d[0]=0; c.budget-=8; goto L_00336410;\n'),
+            (0x3363a4,0x3363e4,'ac4fcfb3a2ac4e8a81cb692eb97b2c2ac4128ee76dcc75898b02ca225d105e38',
+             '\nL_003363A4:\n    set32(c.r[16],0x0fffffffu); goto L_003363E4;\n'),
+            (0x3372c0,0x337bf8,'17f962eeee38e10b117896cf18a775099282c05d798ba05bd016a408a6c33b2a',''),
+            (0x337bf8,0x337d08,'ab4cefb3736d5932be0d56bfeaf2897cf63ccd5ca4995206c4f8f0deac72ade3',
+             '\nL_00337BF8:\n    ps2::hip_scene::author_part(c); return;\n'),
+            (0x337da0,0x337f60,'959c6e60b3c0e2d680bd56047903505b11242baf9ed268294bbcf641c2403252',
+             ''.join(f'\nL_{pc:08X}:\n    ps2::hip_scene::submission<unit_008B>(c,ps2::hip_scene::DrawEntry::{entry},depth); return;\n'
+                     for pc,entry in ((0x337da0,'begin'),(0x337dc4,'uploads_started'),(0x337e08,'uploads_complete')))),
+            (0x337f60,None,'c58fd6775ba7c3485e7caafcb4b2e3a795da39f82e33a1e451114e373de3ed77',
+             '\nL_00337F60:\n    ps2::hip_scene::cached_prepare(c); return;\n'),
+        )
+    elif name==HIP_SHAPE_UNIT:
+        changes=(
+            (0x338000,0x338120,'2f2f7b2bb4659d14652f461e97ba9e85309ecf93aa00074586c8628edc1569d4',''),
+            (0x338250,0x338298,'c8fee7a3e6cb4d421b655c0d379ac83cb01668f7b50e4ed5f8cd634b82a0a6b1',
+             '\nL_00338250:\n    set32(c.r[2],ld32(c.r[18].w[0]));\n'
+             '    set32(c.r[3],ld32(c.r[20].w[0]+52));\n'
+             '    set32(c.r[17],c.r[3].w[0]+4*c.r[2].w[0]);\n'
+             '    st32(c.r[17].w[0],c.r[19].w[0]); c.r[2].d[0]=0;\n'
+             '    c.budget-=5; goto L_00338298;\n'),
+            (0x3382f0,0x338378,'858ab370e9b7f349200a0187281059a0134d52abc71b09041a6129d2fd6feb7f',
+             '\nL_003382F0:\n    c.r[2].d[0]=0; c.budget-=2; c.pc=c.r[31].w[0]; return;\n'),
+            (0x3384dc,0x338514,'710489c61478486e89a53a499fb04f7cbe13df5dcf8b7f2001d9a7e7a6bdd7f0',
+             '\nL_003384DC:\n    set32(c.r[17],ld32(c.r[18].w[0]+24));\n'
+             '    if(!c.r[17].w[0]) goto L_00338530;\n'
+             '    c.r[4].d[0]=c.r[17].d[0]; set32(c.r[31],0x338500);\n'
+             '    if(depth<kMaxDepth) unit_008D(c,274u,depth+1u); else {c.pc=0x337da0;return;}\n'
+             '    if(c.pc!=0x338500) return;\n'
+             '\nL_00338500:\n    c.r[3].d[0]=c.r[2].d[0]; goto L_00338514;\n'),
+            (0x338540,0x3385d0,'0e67e84ad696abb1ae18cfa40348614b24f2177f32c3c262c3408bb22b45f851',
+             '\nL_00338540:\n    goto L_003385D0;\n'),
+            (0x338688,0x3386d8,'b2dfa54eab689780b501937102f7cda6accf5b6382b504c3029976b9f771a97a',
+             '\nL_00338688:\n    st32(c.r[4].w[0]+8,(c.r[2].w[0]&~1u)|(c.r[17].w[0]&1u));\n'
+             '    c.r[2].d[0]=0; c.budget-=4; goto L_003386D8;\n'),
+            (0x33871c,0x338764,'551df84d62128254ea4f9468160fe1e21ef4d9e778b2bd4aee49b2ef18efa7c4',
+             '\nL_0033871C:\n    st32(c.r[16].w[0]+48,c.r[17].w[0]);\n'
+             '    c.budget-=1; goto L_00338764;\n'),
+        )
+    else:
+        return text
+    for lo,hi,pin,replacement in changes:
+        text=cut(lo,hi,pin,replacement)
+    return '#include "at1_hip_scene.hpp"\n'+text
+
+
+def particle_source_unit(text):
+    for lo,hi,pin in (*PARTICLE_ABI,*PARTICLE_LIFECYCLE_ABI):
+        if digest(body(text,lo,hi).encode('ascii'))!=pin:
+            raise ValueError(f'particle source AOT body drift at {lo:#x}')
+    text=replace_hip_source_scope(text,0x1623d0,0x1625c0,
+        '437eb63d5b292303301f4fb481d6617ef4910ad3259bd8023b39cae44f26278b',
+        '\nL_001623D0:\n    ps2::at1_battle_particle_ingress::prepare(c);\n    goto L_001625C0;\n', 'particle', True)
+    text=replace_hip_source_scope(text,0x162660,0x162858,
+        'd57b33b914f8bbd4cb8d373d4b279e0270393d2819df08646e663fb968e92db0',
+        '\nL_00162660:\n    if (!ps2::at1_battle_particle_ingress::flush(c,depth)) return;\n    goto L_00162858;\n'
+        '\nL_0016267C:\n    ps2::at1_battle_particle_ingress::complete(c);\n    goto L_00162858;\n', 'particle', True)
+    text=exact(text,'\nL_001625C0:\n    set32(c.r[8], c.f[0]);\n    c.vu0.vf[4] = c.r[8];\n'
+        '    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[4].w[0]);\n','\nL_001625C0:\n')
+    for pc,hook in ((0x1622bc,'entry'),(0x161e5c,'clear_pool'),(0x161ec8,'clear_pool'),(0x163460,'retain_position')):
+        anchor=f'\nL_{pc:08X}:\n'
+        text=exact(text,anchor,anchor+f'    ps2::at1_battle_particle_ingress::{hook}(c);\n')
+    for start,end,store,hook in (
+        (0x162b24,0x162b88,'st32((c.r[15].w[0]), c.r[14].w[0]);','spawn'),
+        (0x1633fc,0x163428,'st16((c.r[16].w[0] + 10u), static_cast<std::uint16_t>(c.r[15].w[0]));','advance'),
+    ):
+        block=body(text,start,end);anchor='    '+store+'\n'
+        text=text.replace(block,exact(block,anchor,f'    ps2::at1_battle_particle_ingress::{hook}(c);\n'+anchor),1)
+    return PARTICLE_INGRESS+text
 
 
 def graph_unit(name, text, profile=PRODUCTION):
+    if name == HIP_MATRIX_UNIT:
+        return replace_hip_matrix_ref(text)
     if name == HIP_SHAPE_UNIT:
-        return replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')
+        return hip_source_unit(name,replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry',''))
     if name == HIP_PREPARE_UNIT:
         prepared = replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
             'prepare<unit_008B,unit_008D>','Prepare',', depth')
-        return replace_hip_draw_submission(replace_hip_draw_scheduler(prepared))
+        return hip_source_unit(name,prepared)
     if name in SOURCE_HELPERS:
         for lo,hi,pin in SOURCE_HELPERS[name]:
             if digest(body(text,lo,hi).encode('ascii'))!=pin:
                 raise ValueError(f'authored projected-HSE helper AOT body drift at {lo:#x}')
         return text
     authenticate_projected_hse(name,text)
+    if name=='unit_001E.cpp':
+        # The horizontal leaf crosses the translator's unit boundary.
+        start='\nL_0017BF44:\n'
+        if text.count(start)!=1 or digest(text[text.index(start):].encode('ascii'))!='de2ff12fcc75feaf29c672d95902130e70030795f7424217aca08ba9b3c45b29':
+            raise ValueError('authored surface AOT body drift at 0x17bf44')
     for lo,hi,pin in MODE5_ABI.get(name,()):
         if digest(body(text,lo,hi).encode('ascii'))!=pin:
             raise ValueError(f'authored mode-5 AOT body drift at {lo:#x}')
     for lo,hi,pin in PLAIN_ABI.get(name,()):
         if digest(body(text,lo,hi).encode('ascii'))!=pin:
             raise ValueError(f'authored plain-effect AOT body drift at {lo:#x}')
-    if name==MODE5_READ_ONLY:
-        return text
     if name=='unit_001D.cpp':
         return INGRESS+hse_motion_unit(name,text)
-    if name=='unit_0001.cpp':
-        return shadow_flush(text)
     if name=='unit_0018.cpp':
-        for lo,hi,pin in (*PARTICLE_ABI,*PARTICLE_LIFECYCLE_ABI):
-            if digest(body(text,lo,hi).encode('ascii'))!=pin:
-                raise ValueError(f'authored particle AOT body drift at {lo:#x}')
+        return particle_source_unit(text)
+    if name=='unit_000B.cpp':
+        if digest(body(text,0x12cb38,0x12cc38).encode('ascii'))!='fe95b84c1924eb3c590838b7ce9c0cb1b457f5215d35d262a4e4e897aa2371aa':
+            raise ValueError('particle attached camera source drift')
+        anchor='\nL_0012CB38:\n'
+        return PARTICLE_INGRESS+exact(text,anchor,anchor+'    ps2::at1_battle_particle_ingress::camera_model(c);\n')
     if name=='unit_0009.cpp':
         leaf=body(text,0x126328,0x126f18)
         if digest(original_hse(leaf).encode('ascii'))!='d4ccdd19ea85c170b190f0d2a28f918fce48bac791ea268303dd719cb7f24122':
@@ -418,62 +496,42 @@ def graph_unit(name, text, profile=PRODUCTION):
             anchor=f'\nL_{return_pc:08X}:\n'
             changed=exact(changed,anchor,anchor+
                 f'    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author});\n')
-        elif lo == 0x15806c:
-            store='    st128((c.r[14].w[0]) & ~15u, c.r[15]);\n'
-            changed=exact(block,store,store.replace('c.r[15]',
-                'ps2::at1_effect_graph_cut::projected_wave_tag(c,c.r[15],c.r[14].w[0])'))
-        elif lo == 0x15873c:
-            start=block.index('    vu::mulabc4<0>(c.vu0, 15u, 20u, c.vu0.vf[4].w[0]);\n')
-            end=block.index('    st128((c.r[14].w[0]) & ~15u, c.vu0.vf[6]);\n',start)
-            # All architectural effects in this straight-line range are
-            # owned by the cached result. Never skip the following SQ,
-            # visibility tests, or the generated budget/continuation logic.
-            changed=block[:start]+'    if (!ps2::at1_effect_graph_cut::reuse_projected_vertex(c)) {\n'+\
-                ''.join('    '+line for line in block[start:end].splitlines(keepends=True))+'    }\n'+block[end:]
-        elif lo == 0x1626e8:
-            label='\nL_001626E8:\n'
-            changed=exact(block,label,label+'    ps2::at1_battle_particle_ingress::record_rotated(c);\n')
+        elif lo in (0x15806c,0x15873c):
+            changed=block  # admitted surface owners bypass both complete leaves
         elif lo in (0x127f08,0x128210,0x1285c0):
-            store='st64((c.r[13].w[0] + 8u), c.r[15].d[0]);'
-            changed=exact(block,store,store.replace('c.r[15].d[0]',
-                'ps2::at1_effect_graph_cut::projected_hse_regs(c,c.r[15].d[0])'))
+            changed=block  # the admitted source owner bypasses the complete writers
+
         elif lo == 0x33d8c8:
-            changed=block
-            for offset in (56,72):
-                store=f'st64((c.r[6].w[0] + {offset}u), c.r[5].d[0]);'
-                changed=exact(changed,store,store.replace('c.r[5].d[0]',
-                    'ps2::at1_effect_graph_cut::clear_address(c,c.r[5].d[0])'))
+            changed=block  # resident clear owns the complete effect clear leaf
         else:
-            store='st64((c.r[13].w[0] + 8u), c.r[15].d[0]);'
-            rotated='true' if lo==0x126abc else 'false'
-            regs='ps2::at1_effect_graph_cut::hse_regs(c,c.r[15].d[0])'
-            if profile==QUALIFICATION:
-                regs='ps2::at1_hse_pose_cut::regs(c,'+regs+','+rotated+')'
-            changed=exact(block,store,store.replace('c.r[15].d[0]',regs))
+            changed=block  # native HSE source owner bypasses the complete leaf
         text=text.replace(block,changed,1)
     if name=='unit_001F.cpp':
         text=exact(text,'\nL_0017F24C:\n    c.budget -= 2;\n',
                    '\nL_0017F24C:\n    ps2::at1_effect_graph_cut::finish(c);\n    c.budget -= 2;\n')
         text=exact(text,'\nL_0017F1A8:\n    c.budget -= 2;\n',
                    '\nL_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n    c.budget -= 2;\n')
-    if name=='unit_0018.cpp':
-        for pc in (0x161e5c,0x161ec8):
-            anchor=f'\nL_{pc:08X}:\n'
-            text=exact(text,anchor,anchor+'    ps2::at1_battle_particle_ingress::clear_pool(c);\n')
-        for start,end,store,hook in (
-            (0x162b24,0x162b88,'st32((c.r[15].w[0]), c.r[14].w[0]);','spawn'),
-            (0x1633fc,0x163428,'st16((c.r[16].w[0] + 10u), static_cast<std::uint16_t>(c.r[15].w[0]));','advance'),
-            (0x163540,0x163568,'st32((c.r[14].w[0]), c.r[16].w[0]);','link_sorted'),
+    if name=='unit_0009.cpp':
+        for pc,statement in (
+            (0x126328,'ps2::at1_effect_graph_cut::hse_entry(c);'),
+            (0x1264d8,'if (ps2::at1_effect_graph_cut::hse_prepare(c)) goto L_001266D0;'),
+            (0x126768,'if (ps2::at1_effect_graph_cut::hse_active(c)) { if (!ps2::at1_effect_graph_cut::hse_flush(c,depth)) return; goto L_00126EA0; }'),
+            (0x126784,'if (ps2::at1_effect_graph_cut::hse_active(c)) { ps2::at1_effect_graph_cut::hse_complete(c); goto L_00126EA0; }'),
+            (0x127abc,'ps2::at1_effect_graph_cut::projected_hse_entry(c);'),
+            (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
+            (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { if (!ps2::at1_effect_graph_cut::projected_hse_flush(c,depth)) return; [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
+            (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_active(c)) { ps2::at1_effect_graph_cut::projected_hse_complete(c); [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
         ):
-            block=body(text,start,end)
-            anchor='    '+store+'\n'
-            text=text.replace(block,exact(block,anchor,'    ps2::at1_battle_particle_ingress::'+hook+'(c);\n'+anchor),1)
-        return PARTICLE_INGRESS+text
-    if name=='unit_0009.cpp' and profile==QUALIFICATION:
-        for pc, call in ((0x126328,'entry'),(0x126ea0,'appended'),(0x126ee4,'completion')):
             anchor=f'\nL_{pc:08X}:\n'
-            text=exact(text,anchor,anchor+f'    ps2::at1_hse_pose_cut::{call}(c);\n')
-        text='#include "at1_hse_pose_cut.hpp"\n'+text
+            text=exact(text,anchor,anchor+'    '+statement+'\n')
+    if name=='unit_001E.cpp':
+        for pc,hook in ((0x17b268,'if (ps2::at1_effect_graph_cut::clear_finish(c,depth)) return;'),
+                        (0x17b2c8,'if (ps2::at1_effect_graph_cut::clear_active(c)) { (void)ps2::at1_effect_graph_cut::clear_finish(c,depth); return; }')):
+            anchor=f'\nL_{pc:08X}:\n'
+            text=exact(text,anchor,anchor+'    '+hook+'\n')
+        for kind,pc in enumerate((0x17b454,0x17b6cc,0x17bb2c,0x17bf44)):
+            anchor=f'\nL_{pc:08X}:\n'
+            text=exact(text,anchor,anchor+f'    if (ps2::at1_effect_graph_cut::surface(c,{kind},depth)) return;\n')
     if name=='unit_000A.cpp':
         text=replace_actor_projector(text)
     return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+hse_motion_unit(name,text)
@@ -482,21 +540,20 @@ def graph_unit(name, text, profile=PRODUCTION):
 def plan(source, elf, *, profile=PRODUCTION):
     raw = elf.read_bytes()
     image = authenticate_elf(raw)  # also binds every byte of the dispatch/writer ELF
-    if profile==QUALIFICATION:
-        for pc, word in PARTICLE_ELF_WORDS.items():
-            if unpack('<I',image.read(pc,4))[0] != word:
-                raise ValueError(f'authored particle ELF word drift at {pc:#x}')
-        sorter=source/'unit_000B.cpp'
-        if sorter.is_symlink() or not sorter.is_file():
-            raise ValueError('authored particle sorter AOT unit missing or symlinked')
-        text=sorter.read_bytes().decode('ascii')
-        for lo,hi,pin in PARTICLE_SORTER_ABI:
-            if digest(body(text,lo,hi).encode('ascii'))!=pin:
-                raise ValueError(f'authored particle sorter AOT body drift at {lo:#x}')
+    for pc, word in PARTICLE_ELF_WORDS.items():
+        if unpack('<I',image.read(pc,4))[0] != word:
+            raise ValueError(f'authored particle ELF word drift at {pc:#x}')
+    sorter=source/'unit_000B.cpp'
+    if sorter.is_symlink() or not sorter.is_file():
+        raise ValueError('authored particle sorter AOT unit missing or symlinked')
+    text=sorter.read_bytes().decode('ascii')
+    for lo,hi,pin in PARTICLE_SORTER_ABI:
+        if digest(body(text,lo,hi).encode('ascii'))!=pin:
+            raise ValueError(f'authored particle sorter AOT body drift at {lo:#x}')
     # Authenticate the source authors and arithmetic helpers without
     # advertising unchanged files as transitions. The predecessor inventory
     # retains their complete content identities.
-    for name in (MODE5_READ_ONLY,*SOURCE_HELPERS):
+    for name in SOURCE_HELPERS:
         readonly=source/name
         if readonly.is_symlink() or not readonly.is_file():
             raise ValueError('authored effect AOT unit missing or symlinked: '+name)
@@ -544,9 +601,8 @@ def main():
     p.add_argument('--elf',required=True,type=Path)
     p.add_argument('--binding',required=True,type=Path)
     p.add_argument('--output',type=Path)
-    p.add_argument('--qualification',action='store_true')
     a=p.parse_args()
-    profile=QUALIFICATION if a.qualification else PRODUCTION
+    profile=PRODUCTION
     if a.mode=='snapshot':
         binding,_=plan(a.source,a.elf,profile=profile)
         with a.binding.open('x',encoding='utf-8') as stream:

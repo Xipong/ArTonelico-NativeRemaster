@@ -42,6 +42,13 @@ class NativeSourceMapping(unittest.TestCase):
         self.assertNotIn('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h', pairs)
         self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'],
                          'runtime/src/gs/gpu/at1_hd_xxhash.h')
+        # The persistent world and HiP owners are runtime headers, not direct
+        # native adapters. Receipt coverage must not restore native duplicates.
+        for name in ('at1_scene_source.hpp', 'at1_hip_scene.hpp', 'at1_hip_matrix_ref.hpp'):
+            relative = 'runtime/include/' + name
+            self.assertIn(relative, MAPPING['SCENE_CAMERA_HEADERS'])
+            self.assertTrue((ROOT / 'upstream/runtime' / relative).is_file())
+            self.assertFalse((ROOT / 'native' / name).exists())
         self.assertEqual(MAPPING['check'](ROOT), [])
 
     def test_build_and_package_use_shared_receipt_inventory(self):

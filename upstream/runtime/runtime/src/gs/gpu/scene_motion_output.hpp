@@ -25,8 +25,8 @@ public:
         explicit operator bool() const noexcept { return bool(receipt); }
     };
     explicit SceneMotionOutput(WGPUDevice device) : device_(device), presenter_(device) {}
-    bool publish(const Source &source, ::at1::wgpu_scene::MotionReplay::Lease replay) {
-        if (!presenter_.publish(source,std::move(replay))) { reset(); return false; }
+    bool publish(const Source &source, ::at1::wgpu_scene::MotionScene::Lease scene, bool link_previous=true) {
+        if (!presenter_.publish(source,std::move(scene),link_previous)) { reset(); return false; }
         left_=std::move(right_);
         right_=source;
         attempted_={};
@@ -54,14 +54,16 @@ public:
     bool arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
         return presenter_.arm_midpoint(ready,due,expires);
     }
-    bool spare_banks(Fence completed, auto &&make_group) {
-        if (!right_.target) return false;
+    // Output banks are optional scratch. Failing or retaining one must not
+    // revoke the current endpoints or a different ordinal's usable bank.
+    void warm_banks(unsigned ordinals, Fence completed, auto &&make_group) {
+        if (!right_.target) return;
         const auto layout=right_.target->layout();
         const auto views=right_.target->views();
-        bool ready=true;
-        for (auto &bank:banks_) {
-            if (bank.compatible(*right_.target)) continue;
-            if (!bank.reusable(completed)) { ready=false; continue; }
+        for (unsigned i=0; i<banks_.size(); ++i) {
+            if (!(ordinals & (1u<<i))) continue;
+            auto &bank=banks_[i];
+            if (bank.compatible(*right_.target) || !bank.reusable(completed)) continue;
             bank.clear();
             auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
             desc.dimension=WGPUTextureDimension_2D;
@@ -80,9 +82,8 @@ public:
             }
             if (depth) wgpuTextureRelease(depth);
             if (color) wgpuTextureRelease(color);
-            if (!bank.group) { bank.clear(); ready=false; }
+            if (!bank.group) bank.clear();
         }
-        return ready;
     }
     bool can_record(const Slot &slot) const noexcept {
         if (!presenter_.can_prepare(slot)) return false;
@@ -111,6 +112,9 @@ public:
         return submitted(slot.ordinal,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
+    Target::Lease claim_ordered(const Slot &slot, Fence exact_tail) noexcept {
+        return presenter_.take_ordered(slot,exact_tail);
+    }
     std::optional<::at1::wgpu_scene::MotionCamera> claimed_camera(const Slot &slot) const noexcept {
         return presenter_.claimed_camera(slot);
     }

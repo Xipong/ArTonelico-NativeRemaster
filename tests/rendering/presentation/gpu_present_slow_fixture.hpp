@@ -41,15 +41,15 @@ std::vector<double> sampled_alphas;
 std::vector<at1::scene_motion::Sample> sampled_times;
 unsigned scene_x=0,scene_lifetime=1,midpoint_draws=0,scene_work=500;
 std::optional<double> last_midpoint;
-class Quad final : public scene::MotionReplay {
+class Quad final : public scene::MotionScene {
 public:
     Quad(unsigned x,unsigned lifetime):x_(x),lifetime_(lifetime),work_(scene_work) {}
     std::size_t work_units() const noexcept override { return work_; }
-    bool moves_to(const MotionReplay &right) const noexcept override {
+    bool moves_to(const MotionScene &right) const noexcept override {
         const auto *r=dynamic_cast<const Quad *>(&right);
         return r && lifetime_==r->lifetime_ && x_!=r->x_;
     }
-    bool record_to(const MotionReplay &right,at1::scene_motion::Sample sample,
+    bool record_to(const MotionScene &right,at1::scene_motion::Sample sample,
                    WGPUCommandEncoder encoder,const scene::HeldSceneTarget &) const override {
         check(moves_to(right) && sample.alpha()>0 && sample.alpha()<1,
               "stationary, cut or invalid interior pose reached encoding");
@@ -340,7 +340,9 @@ void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
     const auto ack=[&](unsigned count) { fake::expect_ack(count,ps2::native_pointer_source(7,token),true); };
     const auto wait_count=[&](const unsigned &count,unsigned want,const char *why) {
         std::unique_lock lock(gate.mutex);
-        check(gate.cv.wait_for(lock,seconds(2),[&] { return count>=want; }),why);
+        // Presentation uses a frozen steady clock. The failure watchdog must
+        // use the real wall clock or a missing worker can wait forever.
+        check(gate.cv.wait_until(lock,system_clock::now()+seconds(2),[&] { return count>=want; }),why);
     };
     const auto permit_finish=[&] {
         std::lock_guard lock(gate.mutex);
@@ -396,14 +398,97 @@ void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
     check(scheduled_source_deadline()==origin+140ms,"ready finish extended the canonical deadline");
     pump(origin+140ms);ack(4);
 
+    // The GPU may still be executing B when the CPU could already prepare
+    // its optional pose. Keep the exact source fence pending while Finish
+    // completes, then admit only after the mandatory queue credit is free.
+    fake::queue_empty=false;
     submit(origin+160ms,50,20ms);
+    const auto overlap=scheduled_motion_pair();
+    const auto source_fence=g_live_submissions.seal_index;
+    const auto source_submissions=fake::submissions;
+    const auto source_acquisitions=fake::acquisitions;
+    check(overlap.midpoint!=TestClock::time_point{},"pending source did not retain its exact motion pair");
     service_midpoint_before_native(nullptr);
-    wait_count(gate.entered,3,"reset control did not reach the controlled API");
-    set_scheduled_presentation(false);
-    fake::expect_ack(5,ps2::native_pointer_source(7,token),false);
+    wait_count(gate.entered,3,"pending GPU source blocked optional CPU preparation");
+    check(fake::submissions==source_submissions && fake::acquisitions==source_acquisitions &&
+          fake::events().size()==4 && g_live_submissions.completed<source_fence,
+          "CPU preparation spent GPU credit, acquired a drawable or completed the source");
     permit_finish();
-    wait_count(gate.released,3,"a reset left optional work unretired");
-    check(gate.queued==1,"a canceled renderer generation submitted optional work");
+    wait_count(gate.finished,3,"overlapped optional finish did not complete");
+    const ScheduledMotionSlot overlap_slot{overlap.before,overlap.after,overlap.midpoint,overlap.midpoint_expires,240,1};
+    check(present_scheduled_picture(false,false,&overlap_slot)==PictureAdmission::deferred &&
+          fake::submissions==source_submissions && gate.queued==1,
+          "ready CPU commands bypassed the pending source fence");
+    fake::poll_completed_index=source_fence;
+    const auto overlap_bound=real_now()+seconds(2);
+    do {
+        present_scheduled_picture(false,false,&overlap_slot);
+        std::this_thread::yield();
+    } while (fake::submissions==source_submissions && real_now()<overlap_bound);
+    check(fake::submissions==source_submissions+1 && gate.queued==2,
+          "completed source did not admit its already prepared optional command");
+    const auto drawing=g_live_submissions.last;
+    set_time(overlap.midpoint);
+    check(present_scheduled_picture(false,false,&overlap_slot)==PictureAdmission::completed &&
+          g_live_submissions.completed==source_fence && g_live_submissions.last>drawing,
+          "exact optional draw did not order its blit without advancing physical completion");
+    check(fake::acquisitions==source_acquisitions+1 && fake::events().size()==4,
+          "ordered overlapped pose was not presented exactly once without source ACK");
+    fake::complete_work(g_live_submissions.last);
+    g_live_submissions.collect();
+    check(scheduled_source_deadline()==origin+180ms,"overlapped preparation moved the source deadline");
+    fake::queue_empty=true;
+    pump(origin+180ms);ack(5);
+
+    submit(origin+200ms,60,20ms);
+    service_midpoint_before_native(nullptr);
+    wait_count(gate.entered,4,"reset control did not reach the controlled API");
+    set_scheduled_presentation(false);
+    fake::expect_ack(6,ps2::native_pointer_source(7,token),false);
+    permit_finish();
+    wait_count(gate.released,4,"a reset left optional work unretired");
+    check(gate.queued==2,"a canceled renderer generation submitted optional work");
+    wait_idle();
+
+    // Start a nominal pose before the ordinary one-millisecond lead. The
+    // window's pre-GS turn may record but cannot acquire or submit anything.
+    set_scheduled_presentation(true,[] {
+        auto &finish=fake::optional_finish;
+        std::lock_guard lock(finish.mutex);
+        ++finish.wakes;
+        finish.cv.notify_all();
+    });
+    submit(origin+240ms,70,3ms);pump(origin+243ms);ack(7);
+    submit(origin+244ms,80,15'700us);
+    const auto nominal=scheduled_motion_pair();
+    const auto nominal_due=origin+243ms+hp::motion_grid(240);
+    check(nominal && nominal.midpoint==TestClock::time_point{} && nominal.after_deadline==origin+259'700us,
+          "early preparation fixture did not retain an exact nominal pair");
+    check(PresentationClock::now()+hp::motion_record_lead < nominal_due,
+          "nominal preparation fixture is already in the normal recording turn");
+    const auto nominal_submissions=fake::submissions, nominal_acquires=fake::acquisitions;
+    service_midpoint_before_native(nullptr);
+    wait_count(gate.entered,5,"nominal pre-GS turn did not start the optional finish worker");
+    check(fake::submissions==nominal_submissions && fake::acquisitions==nominal_acquires &&
+          fake::events().size()==7 && scheduled_source_deadline()==nominal.after_deadline,
+          "nominal CPU-only preparation consumed a GPU, drawable or source turn");
+    permit_finish();
+    wait_count(gate.wakes,1,"nominal finish was not published and did not wake the window");
+    set_time(nominal_due-hp::motion_record_lead);
+    const auto nominal_bound=real_now()+seconds(2);
+    do {
+        service_gpu_presentation(false);
+        std::this_thread::yield();
+    } while (fake::submissions==nominal_submissions && real_now()<nominal_bound);
+    check(fake::submissions==nominal_submissions+1 && fake::acquisitions==nominal_acquires,
+          "exact nominal finish was not submitted within its original slot");
+    set_time(nominal_due);
+    service_gpu_presentation(false);post::drain();
+    check(fake::acquisitions==nominal_acquires+1 && fake::events().size()==7,
+          "nominal pose did not present at its own turn independently of source ACK");
+    pump(nominal.after_deadline);ack(8);
+    std::puts("DX12 nominal finish: early CPU-only recording, unchanged slot and source ACK PASS");
+    std::puts("DX12 optional finish: CPU preparation overlaps a pending source; submit and present retain exact fences PASS");
     std::puts("DX12 optional finish: late disposal, canonical progress, exact in-window queue and ACK PASS");
 }
 
@@ -596,11 +681,11 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
             check(fake::acquisitions==initial_acquires,"motion recording acquired a drawable before its deadline");
             const auto draw_fence=g_live_submissions.last;
             advance(request.deadline);
-            if (scenario=="source-fence" || scenario=="draw-fence") {
+            if (scenario=="source-fence") fake::poll_completed_index=draw_fence;
+            if (scenario=="draw-fence") {
                 fake::complete_work(source_fence);
-                check(attempt()==PictureAdmission::deferred && fake::acquisitions==initial_acquires,
-                      "partial completion exposed unfinished motion output");
-                fake::poll_completed_index=draw_fence;
+                check(g_live_submissions.last==draw_fence && draw_fence>source_fence,
+                      "fixture did not retain the exact unfinished motion draw");
             }
             if (scenario=="reset") {
                 const auto shown=fake::presents;
@@ -633,6 +718,12 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
                 fake::trace_present_completion=true;
             }
             const auto result=attempt();
+            if (scenario=="draw-fence") {
+                check(g_live_submissions.completed==source_fence && g_live_submissions.last>draw_fence,
+                      "same-queue blit did not follow the exact draw without pretending completion");
+                fake::complete_work(g_live_submissions.last);
+                g_live_submissions.collect();
+            }
             if (scenario=="completion-poll") {
                 fake::trace_present_completion=false;
                 check(fake::present_completion_steps==std::vector<std::string_view>{"present","release","poll"},

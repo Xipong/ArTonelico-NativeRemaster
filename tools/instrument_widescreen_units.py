@@ -92,42 +92,13 @@ Q38_UNIT_PINS = {
     'unit_0018.cpp': 'f2ccf6590ec6eee1fbdaeafbf409add7e93518990d2cc64007bc2558c4bc5def',
 }
 Q38_STEPS = {
-    'unit_0018.cpp': ((0x160f0c,'Begin'),(0x160fb8,'Item'),(0x161094,'End')),
-    'unit_0016.cpp': ((0x15bdc8,'W'),),
-    'unit_0017.cpp': ((0x15c000,'Gate'),(0x15c328,'Exit')),
+    'unit_0018.cpp': (),
+    'unit_0016.cpp': (),
+    'unit_0017.cpp': (),
 }
-DECOR_QUAD_UNITS = {n: digest for n, digest in SCENE_CLIP_UNITS.items() if n != 'unit_0090.cpp'}
-DECOR_QUAD_BRANCH = ('L_001573E8:\n    c.budget -= 2;\n'
-                     '    { const bool t = c.r[2].d[0] != 0ull; set32(c.r[15], 0u + 320u);'
-                     '  if (t) { goto L_001575FC; } }\n')
-# Exact result of the UNMODIFIED fastboot helper on the pinned unit above.
-# Do not strip arbitrary prior hooks or let a caller snapshot bless new bytes.
-# Since fastboot refuses widescreen's new 0013, order text -> fastboot -> wide.
+# Exact result of the unmodified fastboot helper on the pinned model unit.
 FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5ac5467bb'
 SESSION = 'ps2::at1_widescreen::session()'
-DECOR_QUAD_ADMISSION = f'(depth > kMaxDepth - 2u ? c.r[2].d[0] != 0ull : !{SESSION}.native_decor_quad_visible(c))'
-BACKDROP_TAG_STORE = ('    ld128((c.r[15].w[0] - 18048u) & ~15u, c.r[15]);\n'
-                      '    st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);\n')
-BACKDROP_TAG_SOURCE = f'{SESSION}.native_backdrop_tag(c, c.r[15])'
-FIELD_FAN_ENDS = ((0x157394, 0x1575fc, 0x157584), (0x157614, 0x157948, 0x1578d0))
-
-
-def field_fan_call(writer):
-    return f'    ps2::at1_scene_lists::field_motion::finish_direct(c, 0x{writer:08X}u);\n'
-
-
-def field_fan_stage(source, inverse=False):
-    # After the last XYZ store, on the fallthrough only (a culled fan jumps
-    # straight to the epilogue label). The full retail unit is hash-pinned.
-    for writer, end, loop in FIELD_FAN_ENDS:
-        label = f'L_{end:08X}:\n'
-        anchor = f'goto L_{loop:08X}; }}\n'
-        old, new = anchor+label, anchor+field_fan_call(writer)+label
-        before, after = (new, old) if inverse else (old, new)
-        if source.count(before)!=1:
-            raise ValueError(f'field fan tail drift: {writer:08X}')
-        source = source.replace(before, after, 1)
-    return source
 PORTRAIT_UNIT_PINS = {
     'unit_0004.cpp': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
     'unit_0022.cpp': 'a764467ae2c984cc1df9c307f988659a8adb01e2fabd93575d1dd4673d8b0b88',
@@ -178,7 +149,11 @@ SCENE_LIST_SPANS = {
     'unit_0014.cpp': ((0x150000,0x1500b8,'render_models'),
                       (0x1500b8,0x1505e8,'sort_models'),
                       (0x1505e8,0x150680,'collect_models')),
-    'unit_0015.cpp': ((0x157960,0x157d28,'render_field_polygon'),),
+    'unit_0015.cpp': ((0x155eb8,0x15611c,'render_field_direct,decor_strip'),
+                      (0x15611c,0x156440,'render_field_direct,backdrop_strip'),
+                      (0x157394,0x157614,'render_field_direct,decor_fan'),
+                      (0x157614,0x157960,'render_field_direct,backdrop_fan'),
+                      (0x157960,0x157d28,'render_field_polygon'),),
     'unit_0016.cpp': ((0x15884c,0x158b58,'clip_field_plane'),
                       (0x159fb4,0x159fc4,'init_field_record'),
                       (0x159fc4,0x15aaa8,'author_fields'),
@@ -218,8 +193,7 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'upstream/runtime/runtime/include/at1_q38_source.hpp',
                    'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
                    'upstream/runtime/runtime/include/at1_field_camera.hpp',
-                   'upstream/runtime/runtime/include/at1_scene_source.hpp',
-                   'upstream/runtime/runtime/include/at1_backdrop.hpp')
+                   'upstream/runtime/runtime/include/at1_scene_source.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
 CALL_3D = '    ps2::at1_widescreen::session().observe_projection_3d(c);\n'
@@ -451,23 +425,25 @@ def q38_sprite_original(source):
 
 
 def q38_transform(files):
-    """Bind native field owners and retain the kind0 projection observations."""
+    """Bind native field/source owners; all Qmap projection belongs to the GPU."""
     transformed, hooks = {}, {}
     for owner, steps in Q38_STEPS.items():
         if owner not in files or sha(files[owner]) != Q38_UNIT_PINS[owner]:
             raise ValueError('pinned Q38 AOT unit drift: ' + owner)
         source = files[owner].decode()
         if owner == 'unit_0016.cpp':
-            enter, projector = 'L_0015BCB0:\n', 'L_0015BDC8:\n'
-            if (source.count(enter) != 1 or source.count(projector) != 1 or
-                    source.count('case 183u: goto L_0015BCB0;') != 1):
-                raise ValueError('Qmap sprite corner source drift')
-            begin, end = source.index(enter) + len(enter), source.index(projector)
-            if end <= begin:
-                raise ValueError('Qmap sprite corner order drift')
-            source = source[:begin] + '    ps2::at1_qmap_atlas::prepare_source_corners<2>(c);\n' + source[end:]
-            hooks['0015BCB0'] = {'unit': owner, 'kind': 'native Qmap local corner source',
-                                  'end': '0015BDC8', 'legacy_body_executable': False}
+            begin=source.index('L_0015BCB0:\n')
+            end=source.rfind('}\n\n}')
+            original=source[begin:end]
+            labels=re.findall(r'^L_([0-9A-F]{8}):$',original,re.MULTILINE)
+            if not labels or labels[0]!='0015BCB0':
+                raise ValueError('Qmap world sprite source drift')
+            replacement=''.join(f'L_{pc}:\n'
+                f'    ps2::at1_qmap_atlas::render_world<0>(c, 0x{pc}u, depth);\n'
+                '    return;\n' for pc in labels)
+            source=source[:begin]+replacement+source[end:]
+            hooks['0015BCB0']={'unit':owner,'kind':'persistent Qmap source owner',
+                'end':'0015C000','legacy_body_executable':False}
         if owner == 'unit_0018.cpp':
             first, resume = 'L_00161000:\n', 'L_00161040:\n'
             call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00161080u);'
@@ -557,41 +533,6 @@ def q38_transform(files):
                       source[end:])
             hooks['00161708'] = {'unit': owner, 'kind': 'native Qmap asset compact local corners and atlas UV',
                                   'end': '0016180C', 'legacy_body_executable': False}
-        for pc, step in steps:
-            label = f'L_{pc:08X}:\n'
-            if source.count(label) != 1:
-                raise ValueError('Q38 AOT boundary drift: ' + label)
-            at = source.index(label) + len(label)
-            if step == 'W':
-                # Exact whole-unit pin above also authenticates the two
-                # corner homogeneous loop and its source/continuation.
-                finish = 'L_0015BE58:\n'
-                if source.count(finish) != 1 or source.count('case 184u: goto L_0015BDC8;') != 1:
-                    raise ValueError('Qmap sprite projection continuation drift')
-                end = source.index(finish, at)
-                observer = q38_step_call(step).strip()
-                replacement = ('    if (!ps2::at1_qmap_atlas::project_corners<0x15BDC8u>(c, '
-                               '[](const ps2::Cpu &c) { ' + observer + ' })) return;\n')
-                source = source[:at] + replacement + source[end:]
-                hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'native Qmap sprite projection and read-only W observer',
-                                      'end': '0015BE58', 'legacy_body_executable': False}
-                clip_label = 'L_0015BF84:\n'
-                transfer = '    [[clang::musttail]] return unit_0017(c, 1u, depth);\n'
-                if source.count(clip_label) != 1 or source.count(transfer) != 1 or \
-                        source.count('case 185u: goto L_0015BF84;') != 1:
-                    raise ValueError('Qmap sprite clip accumulator drift')
-                clip_start = source.index(clip_label) + len(clip_label)
-                clip_end = source.index(transfer, clip_start)
-                source = (source[:clip_start] +
-                          '    if (!ps2::at1_qmap_atlas::accumulate_clip_flags<96,2,0x15BF84u>(c)) return;\n' +
-                          source[clip_end:])
-                hooks['0015BF84'] = {'unit': owner, 'kind': 'native Qmap sprite clip flags and depth',
-                                     'end': '0015C000', 'legacy_body_executable': False}
-                continue
-            emit = q38_step_call(step)
-            source = source[:at] + emit + source[at:]
-            hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'read-only Q38 source ' + step,
-                                  'original_instructions_preserved': True}
         if owner in SCENE_LIST_SPANS:
             source=scene_list_stage(source,owner)
             for lo,hi,method in SCENE_LIST_SPANS[owner]:
@@ -604,35 +545,6 @@ def q38_transform(files):
     return transformed, hooks
 
 
-def decor_quad_transform(files, emit=None):
-    """Resolve the original writer branch using the shared early aperture."""
-    for unit, digest in DECOR_QUAD_UNITS.items():
-        if unit not in files or sha(files[unit]) != digest:
-            raise ValueError('pinned scene decor quad unit drift: ' + unit)
-    emit = files[SCENE_CLIP_OWNER] if emit is None else emit
-    source = emit.decode()
-    if source.count(DECOR_QUAD_BRANCH) != 1:
-        raise ValueError('scene decor quad branch drift')
-    replacement = DECOR_QUAD_BRANCH.replace('c.r[2].d[0] != 0ull;', DECOR_QUAD_ADMISSION + ';')
-    lo, hi = (source.index(f'L_{pc:08X}:\n') for pc in (0x157500, 0x157584))
-    writer = source[lo:hi]
-    if writer.count(BACKDROP_TAG_STORE) != 1:
-        raise ValueError('scene backdrop fan tag store drift')
-    decorated = BACKDROP_TAG_STORE.replace(
-        'st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);',
-        f'st128((c.r[14].w[0] + 8u) & ~15u, {BACKDROP_TAG_SOURCE});')
-    source = source[:lo] + writer.replace(BACKDROP_TAG_STORE, decorated, 1) + source[hi:]
-    source = field_fan_stage(source.replace(DECOR_QUAD_BRANCH, replacement, 1))
-    return source.encode(), {
-        '001575FC': {'unit': SCENE_CLIP_OWNER, 'kind': 'completed original decor fan motion birth'},
-        '00157948': {'unit': SCENE_CLIP_OWNER, 'kind': 'completed original backdrop fan motion birth'},
-        '00157500': {'unit': SCENE_CLIP_OWNER, 'kind': 'wide panorama fan side policy',
-                     'units': DECOR_QUAD_UNITS, 'original_packet_length_preserved': True},
-        '001573E8': {'unit': SCENE_CLIP_OWNER, 'kind': 'native decorative quad horizontal visibility',
-                     'units': DECOR_QUAD_UNITS, 'source_projector_unchanged': True,
-                     'original_packet_writer': '001573F0'}}
-
-
 def scene_clip_transform(files):
     """Replace the complete native floor geometry owner and plane cutter.
 
@@ -643,8 +555,8 @@ def scene_clip_transform(files):
     for unit, digest in SCENE_CLIP_UNITS.items():
         if unit not in files or sha(files[unit]) != digest:
             raise ValueError('pinned native field polygon unit drift: ' + unit)
-    decorated, hooks = decor_quad_transform(files)
-    source = scene_list_stage(decorated.decode(), SCENE_CLIP_OWNER)
+    hooks={}
+    source = scene_list_stage(files[SCENE_CLIP_OWNER].decode(), SCENE_CLIP_OWNER)
     for lo, hi, method in SCENE_LIST_SPANS[SCENE_CLIP_OWNER]:
         hooks[f'{lo:08X}'] = {'unit': SCENE_CLIP_OWNER, 'kind': 'native field geometry ' + method,
                               'end': f'{hi:08X}', 'units': SCENE_CLIP_UNITS,
@@ -657,14 +569,6 @@ def scene_clip_original(source):
     if not source.startswith(INCLUDE):
         raise ValueError('native field polygon owner prefix drift')
     source = scene_list_stage(source[len(INCLUDE):], SCENE_CLIP_OWNER, inverse=True)
-    source = field_fan_stage(source, inverse=True)
-    branch = DECOR_QUAD_BRANCH.replace('c.r[2].d[0] != 0ull;', DECOR_QUAD_ADMISSION + ';')
-    store = BACKDROP_TAG_STORE.replace(
-        'st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);',
-        f'st128((c.r[14].w[0] + 8u) & ~15u, {BACKDROP_TAG_SOURCE});')
-    if source.count(branch) != 1 or source.count(store) != 1:
-        raise ValueError('native field polygon decor inverse drift')
-    source = source.replace(branch, DECOR_QUAD_BRANCH, 1).replace(store, BACKDROP_TAG_STORE, 1)
     if sha(source.encode()) != SCENE_CLIP_UNITS[SCENE_CLIP_OWNER]:
         raise ValueError('native field polygon inverse complete source drift')
     return source

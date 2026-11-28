@@ -122,9 +122,9 @@ ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
-    '00127F08', '00128728', '001B248C', '001B24B0',
+    '00127ABC', '00127CA4', '00127EE0', '00127EFC', '00127F08', '00128728', '001B248C', '001B24B0',
     '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
-    '003D7064', '003D70DC', '003D7158', '003D7178',
+    '003D7064', '003D70DC', '003D7158', '003D7178', '003DBF5C',
     '0010694C', '00126790', '00125C00', '001DB6E8',
     '0014EFE4', '0014F0D4', '0014F4A0', '0014FDA8', '002DBAF0',
     '002DBB60', '002DBB7C', '002DD488', '002DD6C0', '001003C0',
@@ -132,9 +132,8 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
 
 
 RESOURCE_OPTIONAL_HOOK_PCS = {
-    'at1_qmap_atlas.hpp': {'0015C000', '0015C008', '0015C724', '0015C72C', '0015CAB8'},
-    'at1_qmap_motion.hpp': {'0015C324'},
-    'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134'},
+    'at1_qmap_atlas.hpp': {'0015C000', '0015C33C', '0015CAD0', '0015D184', '0015D848', '0015F730'},
+    'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134', '00342308'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
     'at1_event_script.hpp': {'00195D4C', '00195DA0'},
     'at1_event_vm.hpp': {'00194FD0', '00195040'},
@@ -719,6 +718,7 @@ package_native_sources = _NATIVE_SOURCES.package_native_sources
 
 
 def validate_native_sources(args, runtime: dict) -> dict:
+    _NATIVE_SOURCES.check_project_mirrors(args.project)
     build_helper().ui_layout_tools().check_generated(args.project, args.runtime_source)
     bound = verified_source_files(runtime)
     def read_runtime(name):
@@ -1661,14 +1661,14 @@ def slice_hook_owners(bound, canonical):
                      else runtime_native_path(name) in bound))
 
 
-def archive_slice_adapters(mode, canonical, tools, resource_inputs):
+def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
     """Resolve producer paths against independent source/tool pins, never its own receipt."""
     if mode == 'audio':
         modules = ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
                    'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',
                    'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc',
                    'at1_audio_loop.inc', 'at1_audio_adx.inc')
-        inputs = ()
+        runtime_sources, inputs = (), ()
     elif mode == 'resource':
         modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
                    'at1_scene_provenance.hpp', 'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp',
@@ -1680,17 +1680,21 @@ def archive_slice_adapters(mode, canonical, tools, resource_inputs):
                    *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
                                              'at1_native_strings', 'at1_native_memory')
                      for ext in ('.hpp', '.cpp')))
+        runtime_sources = build_helper().resource_profile().RESOURCE_WORLD_ADAPTERS
         inputs = resource_inputs
     else:
         fail('unknown native slice: ' + mode)
-    paths = (*('native/' + name for name in modules), *inputs)
-    return {name: canonical[name] if name.startswith('native/') else tools[name]['sha256'] for name in paths}
+    paths = (*('native/' + name for name in modules), *runtime_sources, *inputs)
+    return {name: source_pins[name] if name.startswith(('native/', 'upstream/runtime/'))
+            else tools[name]['sha256'] for name in paths}
 
 
 def verify_native_profile(archive, manifest, names, required):
     provenance = manifest['provenance']
     if provenance.get('build_profile') != 'at1-native-pc-v1':
         fail('archive requires the complete native PC build profile')
+    if any(name in names for name in _NATIVE_SOURCES.RETIRED_PROJECT_MIRRORS):
+        fail('archive contains a retired project mirror of a runtime owner')
     canonical = provenance.get('canonical_native_sources', {})
     bound = verified_source_files(provenance['runtime_source'])
     mappings = package_native_sources()
@@ -2404,12 +2408,14 @@ def verify_archive(path: Path) -> dict:
                 archived_slice_files = slice_hook_owners(bound, canonical)
                 resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
                                    *edited_resource_tools(resource_manifest['package']), *selected)
+                slice_source_pins = {**canonical, **{'upstream/runtime/' + name: bound[name]
+                                     for name in _NATIVE_SOURCES.SCENE_CAMERA_HEADERS}}
                 previous = None
                 for mode,filename in SLICE_RECEIPTS.items():
                     member = 'diagnostics/build/'+filename
                     required.add(member)
                     hook = record.get(mode)
-                    adapters = archive_slice_adapters(mode, canonical, tools, resource_inputs)
+                    adapters = archive_slice_adapters(mode, slice_source_pins, tools, resource_inputs)
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
                             or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
                             or hook.get('adapter_sources')!=adapters or manifest['files'].get(member)!=hook.get('receipt')):

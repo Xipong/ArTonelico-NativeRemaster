@@ -88,7 +88,8 @@ def test_original_model_cull_and_callers(tmp_path):
                     '-Wno-unused-label', '-Wno-deprecated-declarations', '-Wno-misleading-indentation',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    '-I' + str(tmp_path), str(ROOT / 'native/at1_widescreen.cpp'),
+                    '-I' + str(ROOT / 'upstream/runtime/engine/include'), '-I' + str(tmp_path),
+                    str(ROOT / 'native/at1_widescreen.cpp'),
                     str(ROOT / 'tests/rendering/geometry/native_model_visibility_cpu.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary), str(elf)], check=True,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
@@ -100,5 +101,6 @@ def test_native_buckets_on_budget_boundaries(tmp_path):
     subprocess.run([compiler, '-std=c++20', '-mavx2', '-O2', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                     str(ROOT / 'tests/rendering/geometry/native_depth_buckets_cpu.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))

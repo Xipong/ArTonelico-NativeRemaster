@@ -1,8 +1,5 @@
 #pragma once
 #include <bitset>
-#ifdef AT1_NATIVE_MODEL_SHADOW
-#include "scene_authored_history.hpp"
-#endif
 // Native PC scene resources and ordered submission into the GPU command stream.
 #include <webgpu/webgpu.h>
 #include <array>
@@ -19,6 +16,7 @@
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
+namespace at1::hd { struct Image; }
 namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
 
 namespace ps2::gs::gpu::hw {
@@ -108,12 +106,6 @@ struct NativeEffect {
 };
 
 enum class TitleLayer { none, begin, end, whole };
-struct SceneMotionShape {
-    std::uint32_t primitive{}, shape{};
-    std::uint64_t part{}, lifetime{};
-    scene_source::Qmap source{}; // value-owned proof from the original local-geometry author
-    std::array<std::uint32_t,2> xy_offset{}; // actual GS XYOFFSET, in sixteenths
-};
 // Private scene-arena material tags. They are not DDS format codes.
 inline constexpr std::uint32_t kOwnedRgba = 0x204u;
 inline constexpr std::uint32_t kOwnedFmvRgba = 0x404u;
@@ -141,7 +133,6 @@ struct SceneBatch {
     bool audit_wide = false; // actual ingress frame is in the existing scene-audit window
     std::span<const std::uint32_t> mipmaps{}; // eight immutable TEX1/level words per setup
     std::optional<::at1::wgpu_scene::RGB24WholeLayer> title_coat;
-    std::span<const SceneMotionShape> motion_shapes;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -183,6 +174,29 @@ FringePosition scene_fringe_position(const FringeMaterial &material, const std::
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
                  std::span<const std::uint32_t> arena = {});
 
+// Direct source-resource submission. Local geometry belongs to the location,
+// independently of camera samples and presentation targets. Material words are
+// imported once into native material storage; they are never raster commands.
+struct SceneWorldDraw {
+    scene_source::WorldDraw object;
+    std::array<std::uint32_t,40> setup{};
+    std::array<std::uint32_t,8> mipmaps{};
+    std::array<std::uint32_t,2> xy_offset{};
+    std::shared_ptr<const ::at1::hd::Image> replacement;
+    std::array<std::uint32_t,4> replacement_rect{};
+    std::uint64_t replacement_generation{};
+    bool static_texture{};
+};
+void scene_world_draw(const SceneWorldDraw &);
+void scene_world_prepare(const scene_source::WorldMeshResource &);
+void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
+bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
+                           std::span<std::array<std::uint32_t,2>>);
+// Release the owner's meshes/materials at the actual location/resource unload.
+// In-flight source and sampled frames retain their immutable GPU allocations.
+void scene_world_retire(std::uint64_t lifetime);
+void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes);
+
 // Exact source-memory writes are imported at their ordered command boundary.
 // The first eight upload words describe the destination; formats preserve
 // physical halfword, byte and nibble lanes in every aliased native target.
@@ -212,9 +226,6 @@ struct ScenePicture {
     std::uint32_t detail[6]{};
     std::uint32_t ct16_effects = 0;
     std::uint64_t audit_bank = 0; // render attachment generation, not source frame
-#ifdef AT1_NATIVE_MODEL_SHADOW
-    std::uint64_t current_bank = 0; // zero for a deferred/reused bank; not scene coverage
-#endif
 };
 // Sprite-only promotion requires a wide-source decision, an authenticated
 // classic title, or a complete clear-owned raster for actual 4:3 scanout.
@@ -271,7 +282,7 @@ struct SceneMotionFrame {
     ::at1::wgpu_scene::HeldSceneTarget::Lease target;
     ::at1::effect_author::Group group;
     std::vector<::at1::wgpu_scene::AuthoredPart> parts;
-    ::at1::wgpu_scene::MotionReplay::Lease replay;
+    ::at1::wgpu_scene::MotionScene::Lease scene;
 };
 // Render owner only. Capture never changes canonical draw admission, and
 // defaults to off. A seal is consumable once, after its command is recorded.
@@ -279,11 +290,6 @@ void scene_motion_capture(bool enabled) noexcept;
 bool scene_motion_capturing() noexcept;
 void scene_motion_audit(std::uint64_t picture) noexcept;
 [[nodiscard]] std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t picture,std::uint64_t layout) noexcept;
-#ifdef AT1_HSE_SHADOW
-enum class ShadowDepth { gs, preview };
-bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t source, std::uint64_t layout,
-                          ShadowDepth depth=ShadowDepth::gs);
-#endif
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,
 // target generation and canonical command position. The callback owns pass
@@ -296,10 +302,8 @@ using RecordSceneWork = void (*)(WGPUCommandEncoder, std::span<const void *const
 bool scene_authored_room();
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
                   SceneDepthAccess depth=SceneDepthAccess::may_write,
-                  const ::at1::effect_author::Group *recipe=nullptr);
-#ifdef AT1_NATIVE_MODEL_SHADOW
-[[nodiscard]] SceneAuthoredHistory::SealedSuffix take_scene_authored_suffix(std::uint64_t picture,std::uint64_t layout) noexcept;
-#endif
+                  const ::at1::effect_author::Group *recipe=nullptr,
+                  std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> resident={});
 bool scene_pending();
 bool scene_before(std::uint32_t command);
 // Post-planning canonical command classification. An uncovered ordinary
@@ -329,11 +333,20 @@ inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
 }
 // Query after encoding preceding native work, even while a pass is open.
 bool has_dirty_surfaces();
+bool copy_resident_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,unsigned frontier,bool spare,
+                         WGPUBuffer scratch,std::uint64_t scratch_bytes,const unsigned *read,const unsigned *write,unsigned scale,
+                         const std::bitset<512> &reads,const std::bitset<512> &writes);
+bool copy_native_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUBuffer scratch,
+                       const unsigned *read,unsigned scale,const std::bitset<512> &pages);
+WGPUBuffer gather_native_palette(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
+                                 WGPUBuffer records,unsigned first,unsigned count,unsigned scale,
+                                 const std::bitset<512> &pages);
 bool dirty_surfaces_touch(const std::bitset<512> &pages);
 // Close any open pass, encode the preceding native work, then call at a
 // source-memory read/write boundary. Packed bytes are an export of native
 // attachments and never an independent raster result.
-void export_dirty_surfaces(WGPUCommandEncoder enc);
+// With a classified footprint, retain any disjoint dirty alias components.
+void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required_pages=nullptr);
 void source_memory_written();
 void source_memory_written(const std::bitset<512> &pages);
 void source_palette_written(const std::uint32_t *record);

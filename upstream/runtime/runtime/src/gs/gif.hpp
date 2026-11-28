@@ -4,7 +4,6 @@
 #include <span>
 #include "at1_native_packets.hpp"
 #include "at1_scene_provenance.hpp"
-#include "at1_atlas_dma.hpp"
 
 namespace ps2::state {
 class Stream;
@@ -29,10 +28,6 @@ void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
 void transfer_native_capture(const std::uint8_t *data, std::uint32_t qwc, const gs::at1_new_game_transition::ReadbackSlice &);
 void transfer_hse(const std::uint8_t *data, std::uint32_t qwc, std::span<const at1_scene_capture::hse_gif::Claim>);
 void transfer_q38(const std::uint8_t *data, std::uint32_t qwc, const q38_source::Receipt &);
-void transfer_atlas(const atlas_dma::Message &message);
-void render_atlas(const atlas_dma::Message &message);
-void forward_atlas_from_vu(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes);
-void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes);
 void transfer_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 void render_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 // Title/FMV see only the original bytes. If either stages this item, HSE metadata is retired.

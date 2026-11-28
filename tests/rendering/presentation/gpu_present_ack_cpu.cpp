@@ -36,7 +36,7 @@ struct OptionalFinish {
     std::condition_variable cv;
     std::thread::id render_owner;
     WGPUCommandEncoder encoder{};
-    unsigned entered{}, finished{}, released{}, queued{};
+    unsigned entered{}, finished{}, released{}, queued{}, wakes{};
     bool allowed{};
 } optional_finish;
 std::uintptr_t encoder_id=20000;

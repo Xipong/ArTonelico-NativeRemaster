@@ -85,11 +85,15 @@ HD_NATIVE_SOURCES = {
                  'pcsx2_replacement_key.hpp', 'replacement_stream.hpp', 'hwdraw.wgsl')
 }
 HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
-# These owners are runtime headers, not former copies of native adapters.
-# Keep them in the runtime binding (scene-camera math is also used by SOURCE tests).
-SCENE_CAMERA_HEADERS = ('runtime/include/at1_field_camera.hpp',
+# World scene/camera producers owned by the runtime, not project adapters.
+SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
+                        'runtime/include/at1_field_camera.hpp',
                         'runtime/include/at1_scene_source.hpp',
-                        'runtime/include/at1_scene_camera.hpp')
+                        'runtime/include/at1_scene_camera.hpp',
+                        'runtime/include/at1_hip_scene.hpp',
+                        'runtime/include/at1_hip_matrix_ref.hpp')
+RETIRED_PROJECT_MIRRORS = ('native/at1_hd_sampling.wgsl', 'native/at1_scene_source.hpp',
+                           'native/at1_hip_scene.hpp')
 SLICE_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
     for name in (
@@ -235,11 +239,22 @@ def _file(root: Path, name: str) -> Path:
     return path
 
 
+def check_project_mirrors(root: Path) -> None:
+    for name in RETIRED_PROJECT_MIRRORS:
+        path = root / name
+        if path.exists() or path.is_symlink():
+            raise ValueError('retired project mirror of runtime owner: ' + name)
+
+
 def check(root: Path, runtime: Path | None = None) -> list[str]:
     """Reject duplicate source mappings and restored retired copies."""
     runtime = root / 'upstream/runtime' if runtime is None else runtime
     errors = ['duplicate native source mapping: ' + public + ' -> ' + staged
               for public, staged in tracked_mirrors().items()]
+    try:
+        check_project_mirrors(root)
+    except ValueError as error:
+        errors.append(str(error))
     try:
         cmake = _file(runtime, 'CMakeLists.txt').read_text(encoding='utf-8')
     except (OSError, ValueError) as error:

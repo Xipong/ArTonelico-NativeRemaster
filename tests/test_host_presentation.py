@@ -74,7 +74,7 @@ class HostPresentation(unittest.TestCase):
         # WGPU outcomes; GPU tests cover submission and ACK separately.
         source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
         self.assertIn('g_scheduled_gpu = threads;', source)
-        self.assertIn('ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu);', source)
+        self.assertIn('ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);', source)
         self.assertIn('if (g_scheduled_gpu) return;', source)
         self.assertIn('g_menu_redraw && !g_scheduled_gpu', source)
         self.assertIn('ps2::gs::gpu::suspend_presentation();', source)
@@ -292,14 +292,14 @@ int main(){
             '        queue::render().pop(h);\n        if (presented) {',1)[1].split('\n}',1)[0] + '\n}'
         shim = r'''
 namespace ps2::gs {
-Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn) {
+Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget_ms=8.0) {
     queue::Header h{};
     const std::uint8_t *payload=nullptr;
     const auto start=::now;
-    constexpr double budget_ms=8.0;
 '''
         marker = r'''
         const bool presented = h.type==queue::kPresent;
+        ::now+=queue::render().message_cost;
         if (presented) gpu::seal(h.arg0);
 '''
         gpu_owner = 'namespace ps2::gs::gpu {\n' + scope(gpu,'bool pending_source_precedes(') + '\n}\n'
@@ -308,9 +308,12 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn) {
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         old_ingress, removed = re.subn(r'#ifdef PS2_GPU\n.*?\n#endif\n', '', ingress, flags=re.S)
         self.assertEqual(removed,1)  # original peek → dispatch path, no presentation guard
-        for guarded, expected in ((False,1),(True,0)):
-            with self.subTest(guarded=guarded):
+        for guarded, batched_budget, expected in ((False,False,1),(True,False,0),(True,True,2)):
+            with self.subTest(guarded=guarded, batched_budget=batched_budget):
                 observed = (ingress if guarded else old_ingress).replace('std::chrono::steady_clock::now()', '::now')
+                if batched_budget:
+                    observed, replacements = re.subn(r'n > 1 &&', '!(n & 7u) &&', observed)
+                    self.assertEqual(replacements,1)
                 slice_file.write_text(gpu_owner + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
@@ -322,6 +325,8 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn) {
                 self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
                 if not guarded:
                     self.assertEqual(result.stderr, 'source 10 replaced before its first legal present slot\n')
+                if batched_budget:
+                    self.assertEqual(result.stderr, 'render slice crossed its budget before returning to the presenter\n')
 
     def test_clock_edge_publishes_the_source_without_changing_diagnostic_order(self):
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()

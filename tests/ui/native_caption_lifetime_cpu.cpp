@@ -13,14 +13,6 @@
 #include <stdexcept>
 #include <vector>
 
-namespace at1::model_transport {
-struct Sender {
-    bool running() const { return false; }
-    int payload(std::uint32_t, std::span<const std::uint8_t>) {
-        throw std::runtime_error("unexpected model diagnostic");
-    }
-} sender;
-}
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
@@ -77,9 +69,6 @@ void transfer_native(const at1::native_packets::Message &message) {
 void transfer_scene(const at1_scene_provenance::Message &) {
     throw std::runtime_error("unexpected scene transfer");
 }
-void transfer_atlas(const atlas_dma::Message &) {
-    throw std::runtime_error("unexpected atlas transfer");
-}
 void transfer_q38(const std::uint8_t *, unsigned, const q38_source::Receipt &) {
     throw std::runtime_error("unexpected Q38 transfer");
 }
@@ -92,7 +81,6 @@ const std::uint8_t *source(std::uint32_t address) {
     return address & 0x80000000u ? g_spr + (address & (kScratchpadSize - 1))
                                  : g_ram + (address & (kRamSize - 16));
 }
-void model_marker(int) { throw std::runtime_error("unexpected model marker"); }
 
 #include "actual_dma.inc"
 }

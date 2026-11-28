@@ -78,12 +78,12 @@ void MotionPresenter::reset() noexcept {
     retire();
     left_=right_={};
     midpoint_due_=midpoint_expires_=0;
-    left_replay_.reset();
-    right_replay_.reset();
+    left_scene_.reset();
+    right_scene_.reset();
     playback_.reset();
 }
 
-bool MotionPresenter::admit_source(const MotionSource &source, bool replay) noexcept {
+bool MotionPresenter::admit_source(const MotionSource &source, bool scene) noexcept {
     if (!owner_ || !source.target || !source.token || !source.sealed.epoch || !source.sealed.index ||
         source.deadline_ns<0 || source.produced_ns<0 || source.timeline.time_ns<0) {
         reset();
@@ -100,7 +100,7 @@ bool MotionPresenter::admit_source(const MotionSource &source, bool replay) noex
     if (!same_epoch || source.token-right_.token!=1 || source.deadline_ns<=right_.deadline_ns ||
         source.timeline.time_ns-right_.timeline.time_ns>scene_motion::nominal_pair_limit_ns ||
         source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
-        !source.target->disjoint(*right_.target) || bool(right_replay_)!=replay) reset();
+        !source.target->disjoint(*right_.target) || bool(right_scene_)!=scene) reset();
     return true;
 }
 
@@ -127,21 +127,21 @@ ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source,
     return ticket;
 }
 
-bool MotionPresenter::publish(const MotionSource &source, MotionReplay::Lease replay) {
-    if (!replay) {
+bool MotionPresenter::publish(const MotionSource &source, MotionScene::Lease scene, bool link_previous) {
+    if (!scene) {
         reset();
         return false;
     }
     if (!admit_source(source,true)) return false;
-    const bool moves=right_replay_ && same_layout(*right_.target,*source.target) && right_replay_->moves_to(*replay);
+    const bool moves=link_previous && right_scene_ && same_layout(*right_.target,*source.target) && right_scene_->moves_to(*scene);
     advance_source(source);
-    left_replay_=moves ? std::move(right_replay_) : MotionReplay::Lease{};
-    right_replay_=std::move(replay);
+    left_scene_=moves ? std::move(right_scene_) : MotionScene::Lease{};
+    right_scene_=std::move(scene);
     return true;
 }
 
 bool MotionPresenter::paired() const noexcept {
-    return left_.target && right_.target && (left_replay_ || playback_.pair_);
+    return left_.target && right_.target && (left_scene_ || playback_.pair_);
 }
 
 bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
@@ -159,7 +159,8 @@ bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int6
 bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const noexcept {
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.spare ||
         !paired() || !slot.held || *slot.held!=right_ ||
-        !left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed) ||
+        slot.completed.epoch!=right_.sealed.epoch ||
+        (!prepare && (!left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed))) ||
         slot.shown_token!=left_.token || slot.shown_ns<(midpoint_due_ ? left_.produced_ns : left_.deadline_ns) ||
         slot.shown_ns>=slot.deadline_ns || slot.now_ns<slot.shown_ns ||
         slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns) return false;
@@ -204,14 +205,14 @@ MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const Effect
     const auto sample=scene_motion::sample_at(left_.timeline,right_.timeline,
                                             left_.deadline_ns,right_.deadline_ns,slot.deadline_ns);
     if (!sample || sample->offset_ns<=0 || sample->offset_ns>=sample->span_ns) return {};
-    if (left_replay_) {
-        if (!left_replay_->record_to(*right_replay_,*sample,encoder,*output)) return {};
+    if (left_scene_) {
+        if (!left_scene_->record_to(*right_scene_,*sample,encoder,*output)) return {};
     } else if (!renderer || !playback_.record_authored_sample(*renderer,encoder,output->layout(),output->views(),
                                                              *sample)) return {};
     last_recorded_=slot.ordinal;
     const MotionRecording recording{++next_serial_,owner_};
     slots_[last_recorded_-1]={std::move(output),recording,{},slot.deadline_ns,slot.expires_ns,false,{},*sample};
-    if (left_replay_) slots_[last_recorded_-1].camera=left_replay_->camera_at(*right_replay_,*sample);
+    if (left_scene_) slots_[last_recorded_-1].camera=left_scene_->camera_at(*right_scene_,*sample);
     return recording;
 }
 
@@ -239,12 +240,23 @@ bool MotionPresenter::ready(const MotionSlot &slot) const noexcept {
 }
 
 HeldSceneTarget::Lease MotionPresenter::take_ready(const MotionSlot &slot) noexcept {
+    return take(slot,{});
+}
+
+HeldSceneTarget::Lease MotionPresenter::take_ordered(const MotionSlot &slot, MotionFence tail) noexcept {
+    if (!tail.index || tail.epoch!=slot.completed.epoch || tail.index<=slot.completed.index) return {};
+    return take(slot,tail);
+}
+
+HeldSceneTarget::Lease MotionPresenter::take(const MotionSlot &slot, MotionFence exact_tail) noexcept {
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.held || *slot.held!=right_) return {};
     auto &entry=slots_[slot.ordinal-1];
     if (!entry.matches(slot)) return {};
     // Expiry retires only this receipt, not its bank or the next slot.
     if (slot.now_ns>=entry.expires_ns) entry.expired=true;
-    if (!ready(slot)) return {};
+    if (exact_tail.index) {
+        if (slot.ordinal<=last_claimed_ || !eligible(slot) || entry.submitted!=exact_tail) return {};
+    } else if (!ready(slot)) return {};
     last_claimed_=slot.ordinal;
     return entry.bank;
 }
@@ -261,7 +273,7 @@ std::optional<scene_motion::Sample> MotionPresenter::claimed_sample(const Motion
     if (!slot.ordinal || slot.ordinal!=last_claimed_ || slot.ordinal>slots_.size() ||
         !slot.held || *slot.held!=right_) return {};
     const auto &entry=slots_[slot.ordinal-1];
-    if (!entry.matches(slot) || entry.expired || !entry.submitted.reached_by(slot.completed)) return {};
+    if (!entry.matches(slot) || entry.expired) return {};
     return entry.sample;
 }
 

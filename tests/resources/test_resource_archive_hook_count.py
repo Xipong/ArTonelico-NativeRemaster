@@ -45,7 +45,7 @@ def producer_hooks():
 
 
 SLICE_HEADERS = ('at1_event_script.hpp', 'at1_event_vm.hpp', 'at1_item_effects.hpp',
-                 'at1_qmap_atlas.hpp', 'at1_qmap_motion.hpp', 'at1_field_camera.hpp')
+                 'at1_qmap_atlas.hpp', 'at1_field_camera.hpp')
 
 
 def rejects(transform, mode='resource', archived_slice_files=SLICE_HEADERS):
@@ -96,12 +96,11 @@ def test_base_roster_requires_absence_of_optional_campaign_slice_headers():
         assert rejects(archived, archived_slice_files=(header,))
 
 
-def test_historical_qmap_atlas_does_not_imply_native_motion():
+def test_persistent_qmap_requires_every_source_owner():
     archived = receipt()
-    headers = tuple(name for name in SLICE_HEADERS if name != 'at1_qmap_motion.hpp')
-    assert rejects(archived, archived_slice_files=headers)
-    del archived['hooks']['0015C324']
-    assert not rejects(archived, archived_slice_files=headers)
+    assert not rejects(archived)
+    del archived['hooks']['0015C33C']
+    archived['hooks']['0015C324'] = 'retired projected-packet owner'
     assert rejects(archived)
 
 

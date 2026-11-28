@@ -23,12 +23,13 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 - Сохраняй `summary.json` **и при ненулевом коде**. Он обновляется после AOT и каждого модуля. `started` — выборка не закончена. Ошибка, тайм-аут, пустая коллекция или отсутствующий JUnit — не пропуск. `skipped` означает, что собранные тесты явно отказались от запуска; причины приведены отдельно. Самостоятельный процесс не создаёт фиктивных pytest-кейсов.
 - Для ошибки смотри `failure_reason`, `returncode`, `case_diagnostics` и `output_excerpt`; для тайм-аута — также `timeout_seconds`. `log` и `junit` отсчитываются от каталога результата. При передаче наружу проверь выдержки: полные JUnit, пути частных данных и сгенерированный retail-код не публикуются. Старый результат не пересчитывается после исправления: сохраняй результат нового прогона рядом.
 
-## Геометрия: общий wire ABI и знаковые координаты
+## Геометрия: исходный wire ABI и постоянные ресурсы
 
-CPU-проверка transport/shape/clipping, включая дробные координаты, очень большие треугольники, depth и фрагментированную команду:
+CPU-проверка wire ABI, ресурсов и границ color/depth:
 
 ```sh
-python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geometry_contract.py
+python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geometry_contract.py \
+  --suite tests/rendering/geometry/test_native_scene_side_clip.py
 ```
 
 Реальный offscreen WGPU/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
@@ -37,7 +38,7 @@ python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geome
 python3 tests/rendering/geometry/run_native_geometry_wgpu.py --work-dir "$results" --wgpu-root "$wgpu_package" --backend vulkan
 ```
 
-Нужен Linux WGPU SDK из Python-пакета `wgpu` (`$wgpu_package/resources/` содержит заголовки и библиотеку), доступный backend Vulkan или OpenGL и Clang C++20. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` (точные ELF / raw AOT), `tests/rendering/geometry/test_qmap_field_scratch_capture.py` (CPU).
+Нужен Linux WGPU SDK из Python-пакета `wgpu` (`$wgpu_package/resources/` содержит заголовки и библиотеку), доступный backend Vulkan или OpenGL и Clang C++20. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
 
 ## Аудио: SPU2, SoundPipe и устройство
 
@@ -59,11 +60,11 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 ```
 
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
-побитового сравнения RGBA, целочисленной плоскости и depth на реальном Vulkan
-запусти `tests/rendering/presentation/run_native_motion_field_wgpu.py --suite all`
-через `agent-storage run` с `AT1_LINUX_WGPU_ROOT` (SDK с `include/webgpu` и
-`lib/libwgpu_native.so`). Отдельный `--suite prefix` проверяет повторное
-использование префикса; `--suite field` — parity поля. Эти тесты не запускают PLAYER.
+сравнения RGBA и depth на реальном Vulkan запусти
+`python -B tests/run_qmap_apron_wgpu.py --world-motion-only` через `agent-storage run`
+с `AT1_LINUX_WGPU_ROOT` (SDK с `include/webgpu` и `lib/libwgpu_native.so`).
+`--complete-motion-only` проверяет полную упорядоченную композицию,
+`--particle-motion-only` — источник частиц и промежуточные позы. Эти тесты не запускают PLAYER.
 
 ## Быстрая проверка текстур и нативного текста
 
@@ -71,7 +72,7 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 независимые от игровых данных модули. В SOURCE workflow не поставляется; локально
 доступны те же модули, в том числе:
 согласованность CPU-копий VRAM и очереди GPU, общий UI canvas, диалоговый
-журнал и растеризацию, правки названий, перенос строк, UTF-8 и апертуру раннего отсечения 16:9. Для этой
+журнал и растеризацию, правки названий, перенос строк, UTF-8 и видимость исходных объектов. Для этой
 выборки достаточно Python 3.12, `pytest` и GCC с C++20. Повторить локально:
 
 ```sh
@@ -127,7 +128,7 @@ raster kicks. Отдельный `test_effect_wave_family_wgpu.py` требуе�
 
 Runner по исходникам компилирует EE translator, проверяет `game-data/boot.elf` (или `--elf /путь/boot.elf`), извлекает `.init`/`.fini` через тот же `bootstrap_entries`, что и Windows builder, и передаёт их через `--entries`. Результат — `aot/generated-raw` и `aot/receipt.json` с хешами входов и выхода. Незасеянные units, другой ELF и ранее модифицированное дерево не эквивалентны этому входу. До начала зависимых тестов валидируются тела функций загрузчика, аллокатора и direct-entry ID. Ошибка генерации делает общий результат неуспешным; независимые CPU-проверки могут продолжиться.
 
-- [`test_game_source_bindings.py`](../../tests/build_tools/test_game_source_bindings.py) и [`test_instrumentation_composition.py`](../../tests/test_instrumentation_composition.py) проверяют реальные исходные тела и порядок преобразований `NATIVE_TRANSFORMS`, включая совместное изменение камеры пола и glyph writer. [`test_field_camera_source.py`](../../tests/rendering/geometry/test_field_camera_source.py) и [`test_qmap_corner_source.py`](../../tests/rendering/geometry/test_qmap_corner_source.py) проверяют авторов до проекции. Для автономных fixtures передавай в `AT1_GENERATED` именно **raw**, не PLAYER-дерево с уже установленными перехватами: повторная инструментация может дважды сдвинуть один глиф.
+- [`test_game_source_bindings.py`](../../tests/build_tools/test_game_source_bindings.py) и [`test_instrumentation_composition.py`](../../tests/test_instrumentation_composition.py) проверяют реальные исходные тела и порядок преобразований `NATIVE_TRANSFORMS`, включая совместное изменение камеры пола и glyph writer. [`test_field_camera_source.py`](../../tests/rendering/geometry/test_field_camera_source.py) и [`test_qmap_atlas_transport.py`](../../tests/rendering/geometry/test_qmap_atlas_transport.py) проверяют авторов до проекции. Для автономных fixtures передавай в `AT1_GENERATED` именно **raw**, не PLAYER-дерево с уже установленными перехватами: повторная инструментация может дважды сдвинуть один глиф.
 - `test_native_slice_pipeline.py` проверяет обычный build driver, AOT, привязки адаптеров и отказы SOURCE/PLAYER при повреждении. Он моделирует Windows link, а не собирает рабочий EXE. Проверка исторического кэша требует исходного комплекта, а не его имитации.
 - GCC годится для самого EE translator, но не заменяет Clang для VU или полного runtime. Не меняй CMake guard ради зелёного отчёта.
 
@@ -136,6 +137,6 @@ Runner по исходникам компилирует EE translator, пров�
 | Вопрос | Где проверять |
 |---|---|
 | PCM, фазировка стерео, очередь при загрузке сохранения, бинарный формат состояния | `tests/audio/test_audio_cpu.py`, `tests/runtime/test_native_state_layout.py`: настоящий SPU2/SoundPipe, writer/reader, v11/v12 и повреждённые данные; устройство и планировщик в CPU-тестах изолированы. Для Windows audio предусмотрены `WINDOWS_CXX` и `WINDOWS_PYTHON`. |
-| Очередь GPU, invalidation, device loss, успешный present | [`test_gpu_present_ack.py`](../../tests/rendering/presentation/test_gpu_present_ack.py) и [`test_runtime_scene_motion.py`](../../tests/rendering/presentation/test_runtime_scene_motion.py) исполняют реального владельца с подставными GPU-вызовами. [`run_native_motion_field_wgpu.py`](../../tests/rendering/presentation/run_native_motion_field_wgpu.py) проверяет цвет и обе плоскости глубины на Vulkan. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
+| Очередь GPU, invalidation, device loss, успешный present | [`test_gpu_present_ack.py`](../../tests/rendering/presentation/test_gpu_present_ack.py) и [`test_runtime_scene_motion.py`](../../tests/rendering/presentation/test_runtime_scene_motion.py) исполняют реального владельца с подставными GPU-вызовами. [`run_qmap_apron_wgpu.py`](../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` сравнивает цвет и глубину мира на Vulkan. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
 | Выполнение оконного UI-шейдера | `tests/run_window_ui_wgpu.py --work-dir <owned-output> --backend vulkan`: штатный `window_ui.wgsl`, C++ packet encoder, цветовые readback при разных размерах и DPI. Нужен `wgpu-py` с версией native SDK из [manifest](../../tests/vendor/wgpu-native/manifest.json). Это проверка окна, не бывшего GS compute canvas. |
 | Игра, скорость, изображение, сохранения | [Обычный Windows PLAYER](../../SOURCE-BUILD.md), [изолированный прогон](native-player-baseline.md), [маршрут с русским пакетом](qa-ru-nemo-route.md). Для сравнения фиксируй данные, настройки и участок, для скорости — отдельно median/p95/p99 времени кадра, темп симуляции и показ. |

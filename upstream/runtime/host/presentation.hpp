@@ -328,7 +328,9 @@ inline PairMidpoint pair_midpoint(int hz, Clock::duration nominal, Clock::time_p
         right_produced<=left_produced || now<right_produced || now-right_produced>slow_motion_limit ||
         shown<left_produced || shown>now || now-shown>slow_motion_limit) return {};
     const auto grid=motion_grid(hz), gap=right_produced-left_produced;
-    if (gap<=nominal || gap<2*grid+2ms || gap>slow_motion_limit) return {};
+    // Near-nominal source production can still miss the nominal display
+    // window. Only actual output turns and the unchanged B deadline matter.
+    if (gap<2*grid+2ms || gap>slow_motion_limit) return {};
     const auto lead=std::clamp<Clock::duration>(gap/3,5ms,slow_motion_record_lead);
     constexpr auto grace=2ms;
     // Final submit/receipt publication is mandatory work, not optional

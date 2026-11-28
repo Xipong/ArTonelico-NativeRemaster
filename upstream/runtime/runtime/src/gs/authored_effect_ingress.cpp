@@ -23,17 +23,16 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
     // call family. The painter applies the destination's real aperture and
     // raster dimensions independently. Never infer them from GS VRAM.
     const SceneClip chart{{1728*16,1824*16,640,448},model::Scissor{0,0,639,447}};
-    recipe::ProjectionBatch projection{};
     hse_motion_actors.synchronize(kernel::current_incarnation().machine);
     auto bound=[&] {
-        if constexpr (SourceAuthor==Author::mode5) return bind_mode5(cpu,chart,assets::session(),&projection);
-        else if constexpr (SourceAuthor==Author::plain) return bind_plain(cpu,chart,assets::session(),&projection,&hse_motion_actors);
-        else if constexpr (SourceAuthor==Author::layered) return bind_layered(cpu,chart,assets::session(),&projection,&hse_motion_actors);
-        else return bind_wave(cpu,chart,assets::session(),&projection);
+        if constexpr (SourceAuthor==Author::mode5) return bind_mode5(cpu,chart,assets::session(),&hse_motion_actors);
+        else if constexpr (SourceAuthor==Author::plain) return bind_plain(cpu,chart,assets::session(),&hse_motion_actors);
+        else if constexpr (SourceAuthor==Author::layered) return bind_layered(cpu,chart,assets::session(),&hse_motion_actors);
+        else return bind_wave(cpu,chart,assets::session(),&hse_motion_actors);
     }();
     if (!bound.value) return false;
     if (!gs::authored_scene::stage_for_cutover(stamp,std::move(bound.value->group))) return false;
-    at1_effect_graph_cut::stage_guest(guest,frame,std::move(projection));
+    at1_effect_graph_cut::stage_guest(guest,frame);
     return true;
 }
 }

@@ -6,17 +6,19 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 from zipfile import ZipFile
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from rendering.presentation.test_gpu_present_ack import scope
 from test_native_packet_transport import ROOT, RT, production_transport_source
 
 HERE = Path(__file__).resolve().parent
 FLAGS = ['-std=c++20', '-DPS2_GPU', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-no-pie',
          '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-         '-I'+str(ROOT/'native'), '-I'+str(RT/'include'), '-I'+str(RT/'src'), '-I'+str(RT/'src/gs')]
+         '-I'+str(ROOT/'upstream/runtime/engine/include'), '-I'+str(RT/'include'), '-I'+str(RT/'src'), '-I'+str(RT/'src/gs'), '-I'+str(ROOT/'native')]
 
 
 def source():
@@ -27,7 +29,7 @@ def source():
     signatures = ('static bool try_source_geometry(', 'static inline void kick(', 'static inline void vertex(',
                   'void write(std::uint32_t reg,',
                   'static inline void packed_one(', 'void write_packed(std::uint32_t reg,',
-                  'void write_packed_run(const std::uint8_t *data,', 'void write_atlas_quad(',
+                  'void write_packed_run(const std::uint8_t *data,',
                   'static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {')
     # Include the attributes on the three inline functions; the bodies are unmodified.
     sequence = next(line for line in gs_slice.splitlines() if line.startswith('static const char *const g_gsseq'))
@@ -41,7 +43,7 @@ def source():
     cpu = re.sub(r'\btrace\b', 'fixture_trace', cpu)
     trace = gs[gs.index('namespace trace {\n\nconst char *spec()'):gs.index('\nnamespace at1_title_backdrop {\nnamespace {')]
     gs_boundary = (HERE/'battle_hse_gif_gs.inc').read_text().replace('/* ACTUAL_DRAW_TRACE */', trace)
-    cpu = cpu[:cpu.index('void write(unsigned reg,')] + gs_boundary + extracted + '\n' + cpu[cpu.index('void write_backdrop_fan('):]
+    cpu = cpu[:cpu.index('void write(unsigned reg,')] + gs_boundary + extracted + '\n' + cpu[cpu.index('void write_image('):]
     # Use the actual kGif dispatch statements for an ordinary HSE trailer.
     # This fixture doesn't install a backdrop or an ordered particle lease.
     vu = re.search(r'case gs::queue::kGif: (gif::[^;]+;)', system)
@@ -54,7 +56,6 @@ def source():
     assert n == 1
     csr = gs[gs.index('void write_privileged('):].split('case 0x1000:',1)[1].split('case 0x1010:',1)[0]
     cpu = cpu.replace('struct Item {', 'struct Header {unsigned type, bytes, arg0, arg1;};\nstruct Item {')
-    cpu = cpu.replace('kGifReset,kGifScene,kGifAtlas}', 'kGifReset,kGifScene,kGifAtlas,kSoftReset}')
     cpu = cpu.replace('bool native_sprite_ready(){', '''
 std::uint64_t g_csr{};
 unsigned g_finish_pending{},g_finish_queued{};
@@ -74,7 +75,7 @@ bool native_sprite_ready(){''')
         cpu = cpu.replace(sig, '[[maybe_unused]] '+sig)
     return ('#define AT1_PACKET_TRANSPORT_HELPERS_ONLY\n#include "gs/gs.hpp"\n#include "ps2/os.hpp"\n#include <sstream>\n'
             'namespace ps2::vu { std::uint32_t g_trace_vu1_pc; void trace_dump(const char *){std::abort();} }\n'
-            +cpu+'\n'+(HERE/'battle_hse_gif_cpu.inc').read_text())
+            +cpu+(HERE/'battle_hse_gif_cpu.inc').read_text())
 
 
 @pytest.fixture(scope='module')

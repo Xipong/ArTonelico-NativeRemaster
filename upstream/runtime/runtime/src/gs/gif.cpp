@@ -1,14 +1,11 @@
 #include "at1_new_game_transition.hpp"
 #include "gif.hpp"
 #include "at1_geometry.hpp"
-#include "at1_qmap_motion.hpp"
 #include <stdexcept>
 #include "at1_q38_source.hpp"
 #include "at1_encounter_hud_qa.hpp"
-#include "battle_particle_ordered.hpp"
 
 #include "gs.hpp"
-#include "at1_backdrop.hpp"
 #include "queue.hpp"
 #include "../vif.hpp"
 #include "../vu_micro.hpp"
@@ -17,9 +14,6 @@
 #include "ps2/at1_motion_ingress.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_scene_capture.hpp"
-#ifdef AT1_SCENE_GEOMETRY_DIAG
-#include "scene_geometry_diag.hpp"
-#endif
 
 #include <algorithm>
 #include <bit>
@@ -189,80 +183,6 @@ struct GsSink {
     }
     unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
         hud.begin_tag(data,remaining,tag.d[0],tag.d[1]);
-        const auto census=[&](motion_ingress::Family family,unsigned complete,bool marked) {
-            motion_ingress::gs.hit(family,motion_ingress::Step::stock);
-            if (remaining<complete) motion_ingress::gs.hit(family,motion_ingress::Step::split);
-            if (marked) motion_ingress::gs.hit(family,motion_ingress::Step::marked);
-        };
-        const bool trace=path==3 && motion_ingress::gs.active();
-        if (trace) [[unlikely]] {
-            namespace qmap=at1_qmap_atlas;
-            const auto ctx=unsigned((tag.d[0]>>56)&1u);
-            if (tag.d[0]==qmap::sprite_header(ctx) && tag.d[1]==qmap::sprite_registers(ctx))
-                census(motion_ingress::Family::qmap_sprite,7,remaining>=3 && load<unsigned>(data+40)==qmap::sprite_marker);
-            if (tag.d[0]==atlas_dma::quad_tag(ctx) && tag.d[1]==atlas_dma::quad_regs(ctx))
-                census(motion_ingress::Family::qmap_quad,atlas_dma::quad_words,false); // motion mark is out-of-band
-        }
-        // A field actor stamp can be read only at this real, complete PATH3
-        // tag. Split/unmarked packets remain stock; their stamped bits are
-        // already ignored by PACKED RGBAQ and UV. PRE has executed once in
-        // tag(); the ordinary run still owns TEX0/CLUT, UV and vertex queues.
-        namespace actor=at1_scene_capture::actor_motion;
-        const auto actor_qwc=tag.d[0]==actor::sprite_tag && tag.d[1]==actor::sprite_regs ? 7u :
-            tag.d[0]==actor::strip_tag && tag.d[1]==actor::strip_regs ? 11u : 0u;
-        const auto actor_family=actor_qwc==7 ? motion_ingress::Family::actor_sprite : motion_ingress::Family::actor_strip;
-        if (trace && actor_qwc)
-            census(actor_family,actor_qwc,remaining>=3 && (load<unsigned>(data+32)>>8)==actor::magic);
-        if(path==3 && !scene_claim && actor_qwc && remaining>=actor_qwc && (load<unsigned>(data+32)>>8)==actor::magic) {
-            at1_geometry::Draw draw;
-            if(actor::decode({data,actor_qwc*16u},draw)) {
-                motion_ingress::gs.hit(actor_family,motion_ingress::Step::decoded);
-                hud.clear();
-                const auto fog=static_cast<std::uint8_t>(gs::g_state.fog>>56);
-                for(unsigned i=0;i<draw.header.count;++i) draw.vertices[i].fog=fog;
-                const auto *payload=data+16;
-                if(actor_qwc==7) {
-                    const at1_geometry::KickScope scope(draw);
-                    gs::write_packed_run(payload,6,tag.d[1],6,0);
-                } else {
-                    // Exact triangle-strip queue order: no raster for the
-                    // first two vertices, then one owned draw at each kick.
-                    gs::write_packed_run(payload,6,tag.d[1],10,0);
-                    for(unsigned i=0;i<2;++i) {
-                        const auto triangle=actor::triangle(draw,i);
-                        const at1_geometry::KickScope scope(triangle,4u);
-                        gs::write_packed_run(payload+(6+i*2)*16,2,tag.d[1],10,6+i*2);
-                    }
-                }
-                return actor_qwc; // shared kick performs stock fallback if native admission fails
-            }
-        }
-        namespace field=at1_backdrop::field_motion;
-        if (path==3 && tag.d[1]==at1_backdrop::fan_regs) {
-            const unsigned corners=unsigned(tag.d[0]&0x7fffu), qwc=1+3*corners;
-            const auto stock=(at1_backdrop::fan_tag&~0x7fffull)|corners;
-            const auto original=tag.d[0]&~field::flag;
-            const bool reflect=corners==4 && original==(stock|at1_backdrop::extend_left);
-            const bool motion=(tag.d[0]&field::flag)==field::flag && !scene_claim && (reflect || original==stock);
-            if (trace && (reflect || original==stock) && corners>=3 && corners<=field::max_corners)
-                census(motion_ingress::Family::field,qwc,(tag.d[0]&field::flag)==field::flag);
-            if ((reflect || motion) && corners>=3 && corners<=field::max_corners && remaining>=qwc) {
-                // Validate the entire fan before offering any triangle. Split
-                // packets and ADC changes keep their ordinary GS assembler.
-                for (unsigned i=0; i<corners; ++i)
-                    if (load<std::uint32_t>(data+(3u+i*3u)*16u+12u)&0x8000u) return 0;
-                if(motion) {
-                    const auto id=field::decode({data,qwc*16u});
-                    if(id.life && (id.layer==field::Layer::floor || corners==4) &&
-                       (!reflect || id.layer==field::Layer::backdrop)) {
-                        motion_ingress::gs.hit(motion_ingress::Family::field,motion_ingress::Step::decoded);
-                        gs::write_field_fan(data+16u,corners,reflect,id);
-                        return qwc;
-                    }
-                }
-                if(reflect) { gs::write_backdrop_fan(data+16u); return qwc; }
-            }
-        }
         const auto qwc=at1::native_packets::packet_qwc(tag.d[0],tag.d[1]);
         if (!qwc) return 0;
         if (remaining<qwc) {
@@ -338,19 +258,6 @@ struct GsSink {
                     throw std::runtime_error("invalid native geometry payload");
             }
             return;
-        }
-        if(path==3 && reg==0 && nreg==6 && count==6 && at1_geometry::consumer) [[unlikely]] {
-            namespace qmap=at1_qmap_atlas;
-            const auto tag=g_last_tag[3][0];
-            const auto ctx=unsigned((tag>>56)&1u);
-            if(tag==qmap::sprite_header(ctx) && regs==qmap::sprite_registers(ctx)) {
-                if(const auto d=qmap::sprite_draw(data,ctx)) {
-                    motion_ingress::gs.hit(motion_ingress::Family::qmap_sprite,motion_ingress::Step::decoded);
-                    const at1_geometry::KickScope scope(*d);
-                    gs::write_packed_run(data,count,regs,nreg,reg);
-                    return;
-                }
-            }
         }
         if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
         const auto *claim=scene_claim;
@@ -459,80 +366,6 @@ void render_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r
     }
     render(3,data,qwc);
 }
-
-struct AtlasSink : GsSink {
-    const std::uint8_t *base;
-    std::span<const atlas_dma::Claim> remaining;
-
-    static std::optional<at1_geometry::Draw> source_rectangle(const std::uint8_t *data,unsigned ctx,
-                                                            const atlas_dma::Proof &proof) {
-        if(!at1_geometry::consumer || !atlas_dma::current(proof.motion.lifetime>>32))return {};
-        std::array<Reg128,2> corners;
-        if(!field_camera::qmap_rect_corners(proof.source,corners))return {};
-        at1_geometry::Draw d{};
-        using atlas_dma::word;
-        d.header={0x176u|(ctx<<9),word<std::uint64_t>(data+16),proof.rectangle_scale,
-            at1_geometry::world|at1_geometry::source_plane,2,unsigned(at1_geometry::Family::qmap),{}};
-        d.motion_part=proof.motion.part;d.motion_lifetime=proof.motion.lifetime;
-        const auto rgba=unsigned(data[0])|(unsigned(data[4])<<8)|(unsigned(data[8])<<16)|(unsigned(data[12])<<24);
-        for(unsigned i=0;i<2;++i) {
-            const auto *uv=data+32+32*i,*xy=uv+16;
-            const auto &p=corners[i];
-            const auto depth=std::int32_t(p.w[2])<0?0u:p.w[2]&0xffffffu;
-            const auto fog=word<std::uint32_t>(xy+12);
-            // Compare the two authored points themselves. Insets, altered
-            // material cuts and ADC keep the ordinary packet and owner.
-            if(p.w[0]>65535u || p.w[1]>65535u || std::int32_t(p.w[3])<=0 ||
-               p.w[0]!=word<std::uint16_t>(xy) || p.w[1]!=word<std::uint16_t>(xy+4) ||
-               depth!=((word<std::uint32_t>(xy+8)>>4)&0xffffffu) || (fog&0x8000u))return {};
-            d.vertices[i]={float(p.w[0])/16.f,float(p.w[1])/16.f,depth,rgba,
-                float(word<std::uint16_t>(uv)&0x3fffu),float(word<std::uint16_t>(uv+4)&0x3fffu),
-                1.f,(fog>>4)&255u};
-        }
-        return d;
-    }
-
-    unsigned native_packet(const std::uint8_t *at,std::uint32_t qwc,const Reg128 &tag) {
-        const auto offset=static_cast<std::size_t>(at-base);
-        while(!remaining.empty() && remaining.front().offset<offset)remaining=remaining.subspan(1);
-        if(remaining.empty() || remaining.front().offset!=offset)
-            return GsSink::native_packet(at,qwc,tag);
-        const auto *owned=&remaining.front();
-        remaining=remaining.subspan(1);
-        const auto ctx=unsigned((tag.d[0]>>56)&1u);
-        if(atlas_dma::rectangle(owned->proof)) {
-            if(qwc<atlas_dma::rect_words || tag.d[0]!=atlas_dma::rect_tag(ctx) ||
-               tag.d[1]!=atlas_dma::rect_regs(ctx))
-                return GsSink::native_packet(at,qwc,tag);
-            if(const auto draw=source_rectangle(at+16,ctx,owned->proof)) {
-                constexpr auto family=motion_ingress::Family::qmap_sprite;
-                motion_ingress::gs.hit(family,motion_ingress::Step::stock);
-                motion_ingress::gs.hit(family,motion_ingress::Step::marked);
-                motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
-                hud.clear();
-                const at1_geometry::KickScope scope(*draw);
-                gs::write_packed_run(at+16,6,tag.d[1],6,0);
-                return atlas_dma::rect_words;
-            }
-            return GsSink::native_packet(at,qwc,tag);
-        }
-        if(qwc<atlas_dma::quad_words || tag.d[0]!=atlas_dma::quad_tag(ctx) || tag.d[1]!=atlas_dma::quad_regs(ctx))
-            return GsSink::native_packet(at,qwc,tag);
-        // This is the actual tag boundary, not merely an offset in DMA
-        // memory. walk already applied PRE and reset Q and the HUD tracker.
-        // The sealed payload now belongs to the ordered quad command.
-        constexpr auto family=motion_ingress::Family::qmap_quad;
-        motion_ingress::gs.hit(family,motion_ingress::Step::stock);
-        const auto *data=at+16;
-        const auto &proof=owned->proof;
-        if(proof.motion.part) {
-            motion_ingress::gs.hit(family,motion_ingress::Step::marked);
-            if(atlas_dma::current(proof.motion.lifetime>>32))motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
-        }
-        gs::write_atlas_quad(data,ctx,proof);
-        return atlas_dma::quad_words;
-    }
-};
 
 void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
     // One low bit per A+D descriptor, including the sixteenth lane
@@ -759,7 +592,6 @@ void reset() {
     // epoch bump in render_reset would wrongly cancel packets posted after it.
     at1_scene_capture::reset_battle_hse();
     q38::invalidate();
-    atlas_dma::reset_epoch();
     at1::native_ui::packet_consumer::invalidate();
     g_stat = 0;
     if (hold_here()) drop_held();
@@ -856,65 +688,6 @@ void render_scene(const at1_scene_provenance::Message &m) {
         return;
     }
     GsSink sink{3};sink.scene=&m;walk(g_paths[3],m.stream.data(),m.qwc,sink);
-}
-static void atlas_account_held(const std::uint8_t *data,std::uint32_t qwc) {
-    std::uint32_t done=0;
-    while(done<qwc)done+=packet_length(data+std::size_t(done)*16,qwc-done);
-}
-void transfer_atlas(const atlas_dma::Message &m) {
-    if(!atlas_dma::valid_stream(m))return;
-    const auto *data=m.stream.data();
-    const bool hold=hold_here();
-    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold&&!native_ui_transfer_ready())) {
-        transfer(3,data,m.qwc);return;
-    }
-    if(hold && !gs::queue::active()) {
-        atlas_account_held(data,m.qwc);
-        render_atlas(m);
-        return;
-    }
-    // The ring copies the original bytes, trailer header and claim records
-    // directly from their owners before publishing a single PATH3 item.
-    const atlas_dma::WireHeader header{m.epoch,m.count,0};
-    const auto claim_bytes=m.count*sizeof(atlas_dma::Claim);
-    if(hold)atlas_account_held(data,m.qwc);
-    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],data,m.qwc);
-    gs::queue::outbox().post_with_trailer(gs::queue::kGifAtlas,3,m.qwc,data,m.qwc*16,
-                                             &header,sizeof(header),m.claims.data(),claim_bytes);
-}
-void forward_atlas_from_vu(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
-    const std::span<const std::uint8_t> wire(payload,bytes);
-    if(atlas_dma::original_bytes(qwc,wire).empty())return;
-    // This entry is the VU inbox, not an alternate producer of claims.
-    // Only the render queue decodes semantics; malformed framing or held
-    // PATH3 uses the existing ordinary stream once.
-    const auto view=atlas_dma::view_wire(qwc,wire);
-    if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch)) {
-        atlas_account_held(payload,qwc);
-        gs::queue::post(gs::queue::kGifAtlas,3,qwc,payload,bytes);
-        return;
-    }
-    transfer(3,payload,qwc);
-}
-static void render_validated_atlas(const atlas_dma::Message &m) {
-    AtlasSink sink{GsSink{3},m.stream.data(),std::span(m.claims).first(m.count)};
-    walk(g_paths[3],m.stream.data(),m.qwc,sink);
-}
-void render_atlas(const atlas_dma::Message &m) {
-    if(!atlas_dma::valid_stream(m))return;
-    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || !native_ui_render_ready()) {
-        render(3,m.stream.data(),m.qwc);return;
-    }
-    render_validated_atlas(m);
-}
-void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
-    const std::span<const std::uint8_t> wire(payload,bytes);
-    atlas_dma::Message m;
-    if(!native_ui_render_ready() || !atlas_dma::decode(qwc,wire,m)) {
-        if(!atlas_dma::original_bytes(qwc,wire).empty())render(3,payload,qwc);
-        return;
-    }
-    render_validated_atlas(m);
 }
 bool native_packet_render_ready(bool sprite) {
     const auto &p=g_paths[3];
@@ -1025,83 +798,8 @@ static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,st
     h.data.insert(h.data.end(), data, data + static_cast<std::size_t>(qwc) * 16);
 }
 
-#ifdef AT1_SCENE_GEOMETRY_DIAG
-namespace geo=at1_scene_geometry::diagnostic;
-namespace geo_scene=gs::authored_scene;
-
-// Certify whole tags and the exact marker frontier. No command semantics
-// are used to build the native geometry; this is only ordered delivery.
-bool geometry_whole(const std::uint8_t *data,unsigned qwc,const geo::Trailer &m) noexcept {
-    if (!qwc || qwc>512 || m.magic!=geo::Trailer{}.magic || m.reserved ||
-        !m.ticket.serial || !m.scene || !m.layout ||
-        (m.offset&15u) || (m.bytes&15u) || std::uint64_t(m.offset)+m.bytes>16*qwc) return false;
-    bool matched=false,eop=false;
-    for (unsigned at=0;at<qwc;) {
-        std::uint64_t tag{};
-        std::memcpy(&tag,data+16*at,8);
-        const unsigned loops=tag&0x7fff, fmt=(tag>>58)&3, nr=tag>>60;
-        const unsigned packed=loops*(nr?nr:16);
-        const unsigned count=1+(fmt==0?packed:fmt==1?(packed+1)/2:loops);
-        if (count>qwc-at) return false;
-        if (16*at==m.offset) {
-            const auto fan=std::span(data+16*at,16*count);
-            matched=fan.size()==m.bytes && m.expected_exec==loops-2 && at1_scene_geometry::no_kick_registers(fan).has_value();
-        }
-        eop=tag&0x8000;
-        at+=count;
-    }
-    return matched && eop;
-}
-void geometry_out(const std::uint8_t *data,std::uint32_t qwc,const geo::Trailer &m) {
-    if (gs::queue::role()==gs::queue::Role::Emulation) scan(g_scan[3],data,qwc);
-    gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,16*qwc,&m,sizeof m);
-}
-std::optional<geo::Trailer> geometry_trailer(int path,const std::uint8_t *data,
-                                             unsigned qwc,unsigned bytes) noexcept {
-    if (path!=3 || !qwc || qwc>512 || bytes!=16*qwc+sizeof(geo::Trailer)) return {};
-    geo::Trailer m;
-    std::memcpy(&m,data+16*qwc,sizeof m);
-    return m.magic==geo::Trailer{}.magic ? std::optional(m) : std::nullopt;
-}
-void geometry_render(const std::uint8_t *data,std::uint32_t qwc,const geo::Trailer &m) {
-    const auto stamp=geo_scene::source_stamp(gs::geometry_source());
-    const bool exact=geometry_whole(data,qwc,m) && native_ui_render_ready() &&
-        stamp==geo_scene::transport::Stamp{m.scene,m.layout};
-    const char *reason=exact?"ticket-refused":"order-or-source";
-    std::uint64_t target=0, exec=0;
-    if (exact) {
-        render(3,data,m.offset/16);
-        const bool frontier=!g_paths[3].active && (gs::g_state.prim&7)==5 && gs::g_state.count==0;
-        (void)geo_scene::commands.consume(m.ticket,frontier?stamp:geo_scene::transport::Stamp{},[&](const auto &work) {
-            reason=gs::gpu::hw::draw_geometry_diagnostic(work.group,m.scene,m.layout,target);
-        });
-        if (!frontier) reason="not-fan-frontier";
-        const auto before=gs::primitives_drawn();
-        render(3,data+m.offset,m.bytes/16);
-        exec=gs::primitives_drawn()-before;
-        const auto end=m.offset+m.bytes;
-        render(3,data+end,qwc-end/16);
-    } else {
-        (void)geo_scene::commands.consume(m.ticket,{},[](const auto &) noexcept {});
-        render(3,data,qwc);
-    }
-    std::fprintf(stderr,"[scene-geometry] source=%llu render_source=%llu layout=%llu ticket=%llu bank=%x offset=%u bytes=%u image=%016llx generation=%llu expected_exec=%u legacy_exec=%llu counted=%u removed_exec=0 reason=%s\n",
-        (unsigned long long)m.scene,(unsigned long long)stamp.scene,(unsigned long long)m.layout,
-        (unsigned long long)m.ticket.serial,m.bank,m.offset,m.bytes,(unsigned long long)m.image_version,
-        (unsigned long long)target,m.expected_exec,(unsigned long long)exec,unsigned(exact),reason);
-}
-#endif
 
 void transfer(int path,const std::uint8_t *data,std::uint32_t qwc) {
-#ifdef AT1_SCENE_GEOMETRY_DIAG
-    if (path==3 && gs::queue::active() && gs::queue::role()==gs::queue::Role::Emulation &&
-        geo::scratch(data,qwc) && authored_path3_boundary()) {
-        if (const auto m=geo::collect(data,qwc)) {
-            if (geometry_whole(data,qwc,*m)) return geometry_out(data,qwc,*m);
-            geo::discard(*m);
-        }
-    }
-#endif
     transfer_impl(path,data,qwc,{});
 }
 void transfer_native_capture(const std::uint8_t *data, std::uint32_t qwc,
@@ -1134,11 +832,7 @@ static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
     return static_cast<unsigned>(extra/sizeof(hse::Claim));
 }
 std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
-    if (gs::battle_particle_ordered::extent(path,qwc,bytes)) return qwc*16;
     if (path==2 && qwc==6 && bytes==qwc*16+sizeof(gs::at1_new_game_transition::ReadbackSlice)) return qwc*16;
-#ifdef AT1_SCENE_GEOMETRY_DIAG
-    if (path==3 && qwc<=512 && bytes==qwc*16+sizeof(geo::Trailer)) return qwc*16;
-#endif
     return (q38_trailer(path,qwc,bytes)||trailer_count(path,qwc,bytes))?qwc*16:bytes;
 }
 
@@ -1157,28 +851,6 @@ std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
     else render_hse(data,qwc,claims);
 }
 void transfer_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
-    namespace particle=gs::battle_particle_ordered;
-    static_assert(sizeof(particle::Trailer)!=sizeof(q38::Receipt) && sizeof(particle::Trailer)%sizeof(hse::Claim)!=0);
-    if (const auto m=particle::trailer(path,data,qwc,bytes)) {
-        if (native_ui_transfer_ready() && gs::queue::outbox().try_post(gs::queue::kGif,3,qwc,data,bytes)) {
-            // The EE carrier ends at EOP; this is the completed PATH3 hold
-            // state transition that ordinary transfer_impl would make.
-            g_held.eop=true;
-            return;
-        }
-        transfer_impl(3,data,qwc,{});
-        // The original may still be held. Only the terminal discard, with
-        // no GIF bytes and no right to draw, goes straight to render.
-        gs::queue::outbox().post(gs::queue::kGif,3,0,&*m,sizeof *m);
-        return;
-    }
-#ifdef AT1_SCENE_GEOMETRY_DIAG
-    if (const auto m=geometry_trailer(path,data,qwc,bytes)) {
-        if (native_ui_transfer_ready() && geometry_whole(data,qwc,*m)) return geometry_out(data,qwc,*m);
-        geo::discard(*m);
-        return transfer_impl(path,data,qwc,{});
-    }
-#endif
     if(q38_trailer(path,qwc,bytes))transfer_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
     else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(true,data,qwc,count);
     else transfer(path,data,qwc);
@@ -1190,9 +862,6 @@ void render_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint
         std::memcpy(&slice,data+qwc*16,sizeof slice);
         return gs::at1_new_game_transition::render_capture_setup(data,qwc,slice);
     }
-#ifdef AT1_SCENE_GEOMETRY_DIAG
-    if (const auto m=geometry_trailer(path,data,qwc,bytes)) return geometry_render(data,qwc,*m);
-#endif
     if(q38_trailer(path,qwc,bytes))render_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
     else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(false,data,qwc,count);
     else render(path,data,qwc);
@@ -1293,32 +962,3 @@ void state(ps2::state::Stream &s) {
 }
 
 }
-
-namespace ps2::gs::battle_particle_ordered {
-bool offer(transport::Stamp stamp,::at1::effect_author::Group &&group,
-           std::span<const std::uint8_t> original) {
-    if (!queue::active() || !gif::authored_path3_boundary() || original.empty() ||
-        original.size()>bank_qwc*16 || original.size()%(16*primitive_qwc)) return false;
-    const auto qwc=static_cast<unsigned>(original.size()/16);
-    // Authenticate the exact EOP shape at the transport boundary. These
-    // tags contain no A+D, so scanning after a successful try_post merely
-    // updates the EE's private parser state (no MMIO signal side effects).
-    for (unsigned i=0;i<qwc;i+=primitive_qwc) {
-        Reg128 q;
-        std::memcpy(&q,original.data()+16*i,16);
-        if (q.d[0]!=header || q.d[1]!=registers) return false;
-    }
-    std::array<std::uint8_t,bank_qwc*16+sizeof(Trailer)> packet;
-    std::memcpy(packet.data(),original.data(),original.size());
-    if (pending.try_publish(stamp,std::move(group),[&](auto ticket) noexcept {
-        const Trailer m{ticket};
-        std::memcpy(packet.data()+original.size(),&m,sizeof m);
-        return queue::outbox().try_post(queue::kGif,3,qwc,packet.data(),qwc*16+sizeof m);
-    })!=transport::Publish::queued) return false;
-    // Exactly one EE signal scan, on the original. The queue owns its copy.
-    gif::scan_signals(3,packet.data(),qwc);
-    if (!queue::vu_active()) gif::g_held.eop=true;
-    return true;
-}
-}
-

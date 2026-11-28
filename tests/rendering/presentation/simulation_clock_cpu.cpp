@@ -83,6 +83,15 @@ static void verify_causal_motion_clock() {
     assert(cap.effective_motion_rate(165)==165);
     cap.configure(240);
     assert(cap.effective_motion_rate(240)==240);
+    const auto production_a=first, production_b=first+16'500us;
+    const auto receipt=production_b+17ms, source_b=receipt+13ms;
+    const auto spare=hp::pair_midpoint(240,16'666'667ns,production_a,production_b,
+                                       first+16ms,receipt,source_b,receipt);
+    assert(spare && spare.due==receipt+5'500us && spare.expires+hp::motion_grid(240)<=source_b);
+    assert(!hp::pair_midpoint(60,16'666'667ns,production_a,production_b,
+                              first+16ms,receipt,source_b,receipt));
+    assert(!hp::pair_midpoint(240,16'666'667ns,production_a,production_b,
+                              first+16ms,receipt,receipt+10ms,receipt));
     hp::SourceEdge edge;
     for (const unsigned source_hz : {50, 60}) {
         edge.configure_motion(0);

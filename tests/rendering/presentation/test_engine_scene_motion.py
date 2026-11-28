@@ -75,37 +75,3 @@ def test_qhd_motion_benchmark(tmp_path):
 def test_engine_scene_retail_hse_wgpu(tmp_path):
     from rendering.effects.test_effect_hse_source import extract_hse_effect_sources
     _run_scene_wgpu(tmp_path, extract_hse_effect_sources(tmp_path))
-
-
-def test_engine_authored_model_motion_wgpu(tmp_path):
-    installed = os.environ.get('AT1_MODEL_GAME_DATA')
-    if not installed:
-        return pytest.skip('set AT1_MODEL_GAME_DATA to installed retail components for authored motion')
-    from test_native_model_tex2d_wgpu import retail_model
-    resource = tmp_path / 'model.bin'
-    resource.write_bytes(retail_model(Path(installed)))
-    _run_scene_wgpu(tmp_path, (resource,))
-
-
-def test_model_shadow_depth_wgpu(tmp_path):
-    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
-    if not sdk_root:
-        return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
-    sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
-    runtime = tmp_path / 'runtime'
-    runtime.mkdir(mode=0o700)
-    binary = tmp_path / 'model-shadow'
-    rt = ENGINE.parent / 'runtime'
-    subprocess.run([
-        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-        '-ffunction-sections', '-fdata-sections', '-DPS2_GPU', '-DAT1_HSE_SHADOW', '-DAT1_NATIVE_MODEL_SHADOW',
-        '-I', ENGINE / 'include', '-I', sdk / 'include', '-I', rt / 'include', '-I', rt / 'src',
-        '-I', ROOT / 'native',
-        ROOT / 'tests/rendering/presentation' / 'gpu_shadow_depth_wgpu.cpp',
-        ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'scene_renderer.cpp', ENGINE / 'effect_wave.cpp',
-        ENGINE / 'hse_geometry.cpp', library, f'-Wl,-rpath,{library.parent}',
-        '-Wl,--gc-sections,--wrap=wgpuDeviceCreateTexture', '-pthread', '-o', binary,
-    ], check=True, timeout=90)
-    subprocess.run([binary], check=True, timeout=60,
-                   env={**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache')})

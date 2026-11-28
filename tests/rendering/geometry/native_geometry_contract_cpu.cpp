@@ -5,7 +5,60 @@
 #include <limits>
 #include <vector>
 using namespace ps2::at1_geometry;
+namespace {
+unsigned retired_ranges{};
+unsigned prepared_meshes{};
+void persistent_resources() {
+    namespace source=ps2::scene_source;
+    WorldResources resources;
+    std::array<std::uint8_t,16> bytes{};
+    unsigned reads=0,decodes=0;
+    world_mesh_prepare.store(+[](const source::WorldMeshResource &resource) {
+        assert(resource.resource==0x12000 && resource.lifetime && resource.geometry);
+        ++prepared_meshes;return true;
+    });
+    const auto load=[&] {
+        return resources.get(0x12000,unsigned(bytes.size()),
+            [&] { ++reads;return std::span<const std::uint8_t>(bytes); },
+            [&](source::WorldGeometry &mesh,std::span<const std::uint8_t> input) {
+                ++decodes;mesh.count=3;mesh.topology=source::WorldTopology::strip;
+                mesh.vertices[0].local={float(input[0]),0,0,1};
+                mesh.vertices[1].local={1,0,0,1};mesh.vertices[2].local={0,1,0,1};
+                return true;
+            },0x12000);
+    };
+    auto first=load();
+    assert(first && reads==1 && decodes==1 && prepared_meshes==1);
+    const auto lifetime=resources.lifetime(0x12000);
+    for(unsigned frame=0;frame<240;++frame)assert(load()==first);
+    assert(reads==1 && decodes==1 && prepared_meshes==1);
+    resources.written(0x22000,16);assert(load()==first && reads==1);
+    resources.written(0x80012000,16); // uncached/cached aliases share dirty history
+    assert(load()==first && reads==2 && decodes==1 && prepared_meshes==1);
+    bytes[0]=3;resources.written(0x12000,1);
+    auto changed=load();
+    assert(changed!=first && changed->revision!=first->revision && reads==3 && decodes==2);
+    assert(prepared_meshes==2);
+    assert(first->vertices[0].local[0]==0 && changed->vertices[0].local[0]==3);
+    assert(resources.lifetime(0x12000)==lifetime);
+    world_retire.store(+[](std::uint32_t begin,unsigned size) {
+        assert((begin==0x11ff8 || begin==0x22000) && size==32);++retired_ranges;
+    });
+    resources.release(0x22000,32);assert(retired_ranges==1);
+    resources.release(0x11ff8,32);assert(retired_ranges==2);
+    auto reused=load();
+    assert(reused!=changed && resources.lifetime(0x12000)!=lifetime);
+    assert(changed->vertices[0].local[0]==3); // retained frame lease survives unload
+    const auto before_restore=resources.lifetime(0x12000);
+    source::world_epoch.fetch_add(1);
+    assert(load()!=reused && resources.lifetime(0x12000)!=before_restore);
+    assert(prepared_meshes==4);
+    world_retire.store(nullptr);
+    world_mesh_prepare.store(nullptr);
+}
+}
 int main(){
+    persistent_resources();
     Draw d{};d.header={0x0c,0x12345000000999ull,.75f,world|atlas_cell,4,unsigned(Family::qmap),{0,0,15,15}};
     d.vertices[0]={-2000,-1900,100,0x80604020,0,0,1,255};
     d.vertices[1]={1000,-1900,101,0x80604020,256,0,1,255};
@@ -25,15 +78,6 @@ int main(){
     std::vector<Shape> list;assert(shapes(p.draw,[&](Shape s){list.push_back(s);}));
     assert(list.size()==2 && list[1].vertices[0].z==102 && list[1].vertices[1].z==101 && list[1].vertices[2].z==103);
     assert(!append(p,1,n-1,std::span(wire).subspan(32,16)) && !p.complete);
-    d.motion_part=0x514d000100000022ull;
-    assert(!encode(d,wire)); // do not admit a part without an owning lifetime
-    d.motion_lifetime=0x0000000300001234ull;
-    const auto with_motion=encode(d,wire);
-    assert(with_motion==n+1);
-    for(unsigned i=0;i<with_motion-1;++i)
-        assert(append(p,i,with_motion-1,std::span(wire).subspan((i+1)*16,16))==(i==with_motion-2));
-    assert(p.draw.motion_part==d.motion_part && p.draw.motion_lifetime==d.motion_lifetime);
-    assert(encode(Draw{d.header,d.vertices},wire)==n); // original wire remains accepted
     // Invalid count and non-finite attributes must not publish partial work.
     put(wire,4+5,max_vertices+1);
     for(unsigned i=0;i<n-1;++i)assert(!append(p,i,n-1,std::span(wire).subspan((i+1)*16,16)));
