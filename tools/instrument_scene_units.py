@@ -355,15 +355,16 @@ def instrument_qmap_atlas(source, image=None):
         if lo==0x15d498:
             replacement += '    goto L_0015D514;\n'
         source = source[:at]+replacement+source[end:]
-    for lo,hi,quad,handle,charge in ((0x15d0ac,0x15d16c,False,20,48),
-                                    (0x15d770,0x15d830,False,20,48),
-                                    (0x15df0c,0x15e01c,True,40,68)):
+    for lo,hi,quad,handle,charge,kind in ((0x15d0ac,0x15d16c,False,20,48,2),
+                                    (0x15d770,0x15d830,False,20,48,4),
+                                    (0x15df0c,0x15e01c,True,40,68,3)):
         emitter = block(source,lo,hi)
         if not emitter.endswith(f'    c.budget -= {charge};\n'):
             raise ValueError('Qmap compact packet writer drift')
         source = source.replace(emitter,f'L_{lo:08X}:\n'
             f'    ps2::at1_qmap_atlas::emit_qmap_packet<{str(quad).lower()},{handle}>(c);\n'
-            f'    c.budget -= {charge};\n',1)
+            +(f'    ps2::at1_qmap_atlas::written_rect<{kind}>(c);\n' if not quad else '')
+            +f'    c.budget -= {charge};\n',1)
     # Retire the authenticated 4-corner homogeneous projector, but retain
     # the original dispatch target for a budget-preempted invocation.
     projector = block(source, 0x15c4dc, 0x15c56c)

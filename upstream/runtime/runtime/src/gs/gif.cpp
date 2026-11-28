@@ -464,6 +464,34 @@ struct AtlasSink : GsSink {
     const std::uint8_t *base;
     std::span<const atlas_dma::Claim> remaining;
 
+    static std::optional<at1_geometry::Draw> source_rectangle(const std::uint8_t *data,unsigned ctx,
+                                                            const atlas_dma::Proof &proof) {
+        if(!at1_geometry::consumer || !atlas_dma::current(proof.motion.lifetime>>32))return {};
+        std::array<Reg128,2> corners;
+        if(!field_camera::qmap_rect_corners(proof.source,corners))return {};
+        at1_geometry::Draw d{};
+        using atlas_dma::word;
+        d.header={0x176u|(ctx<<9),word<std::uint64_t>(data+16),proof.rectangle_scale,
+            at1_geometry::world|at1_geometry::source_plane,2,unsigned(at1_geometry::Family::qmap),{}};
+        d.motion_part=proof.motion.part;d.motion_lifetime=proof.motion.lifetime;
+        const auto rgba=unsigned(data[0])|(unsigned(data[4])<<8)|(unsigned(data[8])<<16)|(unsigned(data[12])<<24);
+        for(unsigned i=0;i<2;++i) {
+            const auto *uv=data+32+32*i,*xy=uv+16;
+            const auto &p=corners[i];
+            const auto depth=std::int32_t(p.w[2])<0?0u:p.w[2]&0xffffffu;
+            const auto fog=word<std::uint32_t>(xy+12);
+            // Compare the two authored points themselves. Insets, altered
+            // material cuts and ADC keep the ordinary packet and owner.
+            if(p.w[0]>65535u || p.w[1]>65535u || std::int32_t(p.w[3])<=0 ||
+               p.w[0]!=word<std::uint16_t>(xy) || p.w[1]!=word<std::uint16_t>(xy+4) ||
+               depth!=((word<std::uint32_t>(xy+8)>>4)&0xffffffu) || (fog&0x8000u))return {};
+            d.vertices[i]={float(p.w[0])/16.f,float(p.w[1])/16.f,depth,rgba,
+                float(word<std::uint16_t>(uv)&0x3fffu),float(word<std::uint16_t>(uv+4)&0x3fffu),
+                1.f,(fog>>4)&255u};
+        }
+        return d;
+    }
+
     unsigned native_packet(const std::uint8_t *at,std::uint32_t qwc,const Reg128 &tag) {
         const auto offset=static_cast<std::size_t>(at-base);
         while(!remaining.empty() && remaining.front().offset<offset)remaining=remaining.subspan(1);
@@ -472,6 +500,22 @@ struct AtlasSink : GsSink {
         const auto *owned=&remaining.front();
         remaining=remaining.subspan(1);
         const auto ctx=unsigned((tag.d[0]>>56)&1u);
+        if(atlas_dma::rectangle(owned->proof)) {
+            if(qwc<atlas_dma::rect_words || tag.d[0]!=atlas_dma::rect_tag(ctx) ||
+               tag.d[1]!=atlas_dma::rect_regs(ctx))
+                return GsSink::native_packet(at,qwc,tag);
+            if(const auto draw=source_rectangle(at+16,ctx,owned->proof)) {
+                constexpr auto family=motion_ingress::Family::qmap_sprite;
+                motion_ingress::gs.hit(family,motion_ingress::Step::stock);
+                motion_ingress::gs.hit(family,motion_ingress::Step::marked);
+                motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
+                hud.clear();
+                const at1_geometry::KickScope scope(*draw);
+                gs::write_packed_run(at+16,6,tag.d[1],6,0);
+                return atlas_dma::rect_words;
+            }
+            return GsSink::native_packet(at,qwc,tag);
+        }
         if(qwc<atlas_dma::quad_words || tag.d[0]!=atlas_dma::quad_tag(ctx) || tag.d[1]!=atlas_dma::quad_regs(ctx))
             return GsSink::native_packet(at,qwc,tag);
         // This is the actual tag boundary, not merely an offset in DMA

@@ -20,7 +20,7 @@
 namespace ps2::gs { struct State; struct Vertex; }
 
 namespace ps2::atlas_dma {
-inline constexpr unsigned quad_words=11, quad_bytes=quad_words*16, capacity=48, bank_bytes=8192;
+inline constexpr unsigned quad_words=11, quad_bytes=quad_words*16, rect_words=7, rect_bytes=rect_words*16, capacity=48, bank_bytes=8192;
 inline constexpr std::uint32_t ram_bytes=32u<<20;
 struct Cell { std::uint16_t left,top,right,bottom; };
 // Bound once by the GPU owner before normal execution. Without that consumer
@@ -33,10 +33,18 @@ struct Motion { std::uint64_t part{}, lifetime{}; };
 struct Proof {
     Cell cell{};
     std::uint32_t apron{};
+    float rectangle_scale{}; // fills the prior alignment gap for Motion
     Motion motion{};
     scene_source::Qmap source{};
 };
 struct Claim { std::uint32_t offset; Proof proof; };
+inline bool rectangle(const Proof &p) noexcept {
+    return p.source.kind==scene_source::qmap_rectangle;
+}
+inline unsigned packet_size(const Proof &p) noexcept {return rectangle(p)?rect_bytes:quad_bytes;}
+inline std::uint64_t rect_tag(unsigned ctx) noexcept {return 0x60bb400000008001ull|(std::uint64_t(ctx)<<56);}
+inline std::uint64_t rect_regs(unsigned ctx) noexcept {return 0xffffffffff434361ull+std::uint64_t(ctx)*16;}
+
 // Claims describe actual emitted GIF quads. The source bytes are borrowed
 // only during the DMA/queue consumer call. Posting takes the first owned copy
 // and must complete before the guest DMA bank or previous queue item is reused.
@@ -51,7 +59,7 @@ struct WireHeader {
     std::uint64_t epoch;
     std::uint32_t count, reserved;
 };
-static_assert(sizeof(WireHeader)==16 && std::is_trivially_copyable_v<Claim>);
+static_assert(sizeof(WireHeader)==16 && sizeof(Proof)==400 && std::is_trivially_copyable_v<Claim>);
 using WireBuffer=std::vector<std::uint8_t>;
 inline std::atomic<std::uint64_t> epoch{1};
 inline bool current(std::uint64_t id) noexcept { return id && id==epoch.load(std::memory_order_relaxed); }
@@ -208,24 +216,35 @@ inline bool quad(std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noex
     }
     return true;
 }
-inline bool valid_proof(std::span<const std::uint8_t,quad_bytes> packet,const Proof &p) noexcept {
+inline bool valid_proof(std::span<const std::uint8_t> packet,const Proof &p) noexcept {
     const auto id=p.motion.lifetime;
     const auto part=p.motion.part;
-    if(!scene_source::valid(p.source) || (p.source.version && !part))return false;
-    if(p.apron>1 || (!p.apron && !part) || (p.apron && !quad(packet,p.cell)))return false;
+    if(packet.size()!=packet_size(p) || !scene_source::valid(p.source) ||
+       (p.source.version && !part))return false;
+    const auto ctx=context(packet.data());
+    if(rectangle(p)) {
+        return p.source.version==scene_source::qmap_version && !p.apron && p.rectangle_scale>0.f &&
+            p.rectangle_scale<=1.f && (part&0xffc0000000000000ull)==quad_namespace &&
+            (id>>32) && (id&UINT32_MAX) &&
+            word<std::uint64_t>(packet.data())==rect_tag(ctx) &&
+            word<std::uint64_t>(packet.data()+8)==rect_regs(ctx);
+    }
+    if(p.apron>1 || (!p.apron && !part) ||
+       (p.apron && !quad(std::span<const std::uint8_t,quad_bytes>(packet.data(),quad_bytes),p.cell)))return false;
     if(!part)return !id;
     return (part&0xffc0000000000000ull)==(quad_namespace|quad_bit) &&
-           (id>>32) && (id&UINT32_MAX) && quad_header(packet.data(),context(packet.data()));
+           (id>>32) && (id&UINT32_MAX) && quad_header(packet.data(),ctx);
 }
 template<class ReadClaim>
 inline bool valid_claim_records(std::span<const std::uint8_t> stream, unsigned count, ReadClaim read) noexcept {
-    if(stream.size()<quad_bytes || !count || count>capacity) return false;
+    if(stream.size()<rect_bytes || !count || count>capacity) return false;
     unsigned end=0;
     for(unsigned i=0;i<count;++i) {
         const auto &c=read(i);
-        if((c.offset&15) || c.offset<end || c.offset>stream.size()-quad_bytes ||
-           !valid_proof(std::span<const std::uint8_t,quad_bytes>(stream.data()+c.offset,quad_bytes),c.proof))return false;
-        end=c.offset+quad_bytes;
+        const auto bytes=packet_size(c.proof);
+        if((c.offset&15) || c.offset<end || c.offset>stream.size() || bytes>stream.size()-c.offset ||
+           !valid_proof(stream.subspan(c.offset,bytes),c.proof))return false;
+        end=c.offset+bytes;
     }
     return true;
 }
@@ -298,17 +317,22 @@ inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) n
 // EE thread only. Observe physical RAM writes after reservation, even if they
 // restore the same bytes. Two display banks may be alive before DMA. The cheap
 // union-envelope test avoids traversing pending records for ordinary stores.
-struct Pending { std::uint32_t at; Proof proof; std::array<std::uint8_t,quad_bytes> packet; };
+struct Pending { std::uint32_t at, length; Proof proof; std::array<std::uint8_t,quad_bytes> packet; };
 inline std::array<Pending,capacity*2> pending;
 inline unsigned used;
 inline std::uint32_t low=ram_bytes,high;
 inline std::uint64_t producer_epoch;
 inline void rebind() noexcept {
     low=ram_bytes;high=0;
-    for(unsigned i=0;i<used;++i){const auto at=pending[i].at;if(at<low)low=at;if(at+quad_bytes>high)high=at+quad_bytes;}
+    for(unsigned i=0;i<used;++i) {
+        const auto &p=pending[i];
+        const auto end=p.at+p.length;
+        if(p.at<low)low=p.at;
+        if(end>high)high=end;
+    }
 }
 inline void clear() noexcept { used=0; low=ram_bytes; high=0; }
-inline bool overlaps(std::uint64_t lo,std::uint64_t hi,const Pending &p) noexcept {return lo<p.at+quad_bytes && p.at<hi;}
+inline bool overlaps(std::uint64_t lo,std::uint64_t hi,const Pending &p) noexcept {return lo<p.at+p.length && p.at<hi;}
 inline void written(std::uint32_t address,unsigned size) noexcept {
     const auto at=address&0x1fffffffu;
     const auto end=std::uint64_t(at)+size;
@@ -323,14 +347,15 @@ inline void written(std::uint32_t address,unsigned size) noexcept {
     }
     if(keep!=used){used=keep;rebind();}
 }
-inline bool stage(std::uint32_t at,std::span<const std::uint8_t,quad_bytes> bytes,const Proof &proof) noexcept {
+inline bool stage(std::uint32_t at,std::span<const std::uint8_t> bytes,const Proof &proof) noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
     if(id!=producer_epoch){clear();producer_epoch=id;}
-    if(!id || !at || (at&15) || at>ram_bytes-quad_bytes || used==pending.size() || !valid_proof(bytes,proof))return false;
-    auto &out=pending[used++];out.at=at;out.proof=proof;
-    std::memcpy(out.packet.data(),bytes.data(),quad_bytes);
+    const auto length=packet_size(proof);
+    if(!id || !at || (at&15) || at>ram_bytes-length || used==pending.size() || !valid_proof(bytes,proof))return false;
+    auto &out=pending[used++];out.at=at;out.length=length;out.proof=proof;
+    std::memcpy(out.packet.data(),bytes.data(),length);
     if(at<low)low=at;
-    if(at+quad_bytes>high)high=at+quad_bytes;
+    if(at+length>high)high=at+length;
     return true;
 }
 inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool normal,Message &out) noexcept {
@@ -339,7 +364,7 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     // Do not let a scratch transfer retire a disjoint RAM owner. Partial and
     // unsupported RAM transfers DO retire their overlapped claims.
     if((address&0x80000000u) || at>=high || std::uint64_t(at)+bytes.size()<=low)return false;
-    const bool admissible=normal && !(at&15) && bytes.size()>=quad_bytes && bytes.size()<=bank_bytes &&
+    const bool admissible=normal && !(at&15) && bytes.size()>=rect_bytes && bytes.size()<=bank_bytes &&
                           !(bytes.size()&15) && at<ram_bytes && bytes.size()<=ram_bytes-at;
     unsigned count=0,keep=0;
     for(unsigned i=0;i<used;++i) {
@@ -349,8 +374,9 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
             ++keep;
             continue;
         }
-        if(!admissible || p.at<at || p.at-at>bytes.size()-quad_bytes ||
-           std::memcmp(p.packet.data(),bytes.data()+p.at-at,quad_bytes))continue;
+        const auto length=p.length;
+        if(!admissible || p.at<at || p.at-at>bytes.size() || length>bytes.size()-(p.at-at) ||
+           std::memcmp(p.packet.data(),bytes.data()+p.at-at,length))continue;
         if(count<capacity)out.claims[count++]={p.at-at,p.proof};
     }
     used=keep;rebind();
@@ -372,12 +398,12 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
 
 // The retail field writer normally emits the same PACKED quad into SPR,
 // not RAM. Preserve its exact cell ownership across either 8 KiB bank.
-// A three-snapshot cover (0..79,64..143,96..175) authenticates all 11 QW,
-// including identical-byte overwrites after the source owner completes.
+// Overlapping snapshots cover all original QWs (11 for a quad, 7 for a
+// rectangle), including identical-byte overwrites after source completion.
 namespace scratch_cells {
 inline constexpr unsigned scratch_base=0x70000000u, dma_base=0x80000000u;
 struct Pending {
-    unsigned offset{};
+    unsigned offset{},length{};
     Proof proof{};
     std::array<std::uint8_t,quad_bytes> packet{};
     std::array<scratch_revision::Snapshot,3> revisions{};
@@ -392,10 +418,11 @@ inline void sync() noexcept {
     if(id!=producer_epoch){discard();producer_epoch=id;}
 }
 inline bool has_pending() noexcept {sync();return batches[0].count || batches[1].count;}
-inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t,quad_bytes> packet,const Proof &proof) noexcept {
+inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t> packet,const Proof &proof) noexcept {
     sync();
+    const auto length=packet_size(proof);
     if(!producer_epoch || (offset&15u) || offset>=2*bank_bytes ||
-       offset%bank_bytes>bank_bytes-quad_bytes || !valid_proof(packet,proof))return false;
+       offset%bank_bytes>bank_bytes-length || !valid_proof(packet,proof))return false;
     const auto bank=offset/bank_bytes;
     auto &list=banks[bank];auto &batch=batches[bank];
     if(batch.display!=display || batch.transfer_bytes)batch={display};
@@ -404,7 +431,7 @@ inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t,
     // overlapping older claims even if their bytes happen to match.
     unsigned keep=0;
     for(unsigned i=0;i<count;++i)
-        if(list[i].offset+quad_bytes<=offset || offset+quad_bytes<=list[i].offset) {
+        if(list[i].offset+list[i].length<=offset || offset+length<=list[i].offset) {
             // Appending into the same bank is normally disjoint. Do not
             // rewrite every previously staged packet/revision on each draw.
             if(keep!=i)list[keep]=list[i];
@@ -412,14 +439,16 @@ inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t,
         }
     count=keep;
     if(count==capacity)return false;
-    const std::array revisions{scratch_revision::snapshot80(offset),scratch_revision::snapshot80(offset+64),
-                               scratch_revision::snapshot80(offset+96)};
-    if(std::any_of(revisions.begin(),revisions.end(),[](const auto &s){return !s.epoch;}))return false;
+    const bool rect=length==rect_bytes;
+    const std::array revisions{scratch_revision::snapshot80(offset),
+        scratch_revision::snapshot80(offset+(rect?32u:64u)),
+        rect?scratch_revision::Snapshot{}:scratch_revision::snapshot80(offset+96)};
+    if(!revisions[0].epoch || !revisions[1].epoch || (!rect && !revisions[2].epoch))return false;
     // Only this synchronous writer borrows the proof. Fill its final slot
     // once, then expose it to the next DMA seal by advancing the count.
     auto &claim=list[count];
-    claim.offset=offset;claim.proof=proof;claim.revisions=revisions;
-    std::memcpy(claim.packet.data(),packet.data(),quad_bytes);
+    claim.offset=offset;claim.length=length;claim.proof=proof;claim.revisions=revisions;
+    std::memcpy(claim.packet.data(),packet.data(),length);
     ++count;
     return true;
 }
@@ -453,9 +482,11 @@ inline bool append(unsigned address,std::span<const std::uint8_t> bytes,bool nor
     for(unsigned i=0;i<batch.count;++i) {
         const auto &p=banks[bank][i];
         const auto offset=p.offset-bank*bank_bytes;
-        if(offset>bytes.size() || bytes.size()-offset<quad_bytes ||
-           std::memcmp(bytes.data()+offset,p.packet.data(),quad_bytes) ||
-           !std::all_of(p.revisions.begin(),p.revisions.end(),scratch_revision::matches))continue;
+        const auto length=p.length;
+        const auto revision_end=p.revisions.begin()+(length==rect_bytes?2:3);
+        if(offset>bytes.size() || bytes.size()-offset<length ||
+           std::memcmp(bytes.data()+offset,p.packet.data(),length) ||
+           !std::all_of(p.revisions.begin(),revision_end,scratch_revision::matches))continue;
         out.claims[accepted++]={offset,p.proof};
     }
     if(!accepted)return false;
@@ -468,6 +499,15 @@ inline bool append(unsigned address,std::span<const std::uint8_t> bytes,bool nor
     return valid(out);
 }
 } // namespace scratch_cells
+
+inline bool stage_rect(unsigned display,unsigned address,std::span<const std::uint8_t,rect_bytes> packet,
+                       const Proof &proof) noexcept {
+    if(!rectangle(proof))return false;
+    if(address>=scratch_cells::scratch_base)
+        return scratch_cells::stage(display,address-scratch_cells::scratch_base,packet,proof);
+    return stage(address,packet,proof);
+}
+
 
 // Render-thread stack scope around one actual XYZF2 descriptor. Only an
 // ordinary completed GS kick with this matching effective state can consume it.

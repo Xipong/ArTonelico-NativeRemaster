@@ -10,7 +10,6 @@ namespace ps2::at1_qmap_atlas {
 inline constexpr std::uint64_t sprite_tag=0x60bb400000008001ull;
 inline constexpr unsigned sprite_packet_bytes=7*16;
 inline constexpr std::uint32_t sprite_marker=0x51534d31; // Qmap sprite motion v1
-inline constexpr std::uint64_t sprite_namespace=0x51ull<<56;
 
 inline constexpr std::uint64_t sprite_registers(unsigned ctx) noexcept {
     return (0xffffffffff434361ull + 16u*ctx);
@@ -87,6 +86,58 @@ inline void written_sprite(const Cpu &c) noexcept {
     st64(at+88,life);
     st64(at+40,std::uint64_t(sprite_marker)|(std::uint64_t(std::bit_cast<std::uint32_t>(scale))<<32));
     motion_ingress::ee.hit(family,motion_ingress::Step::stamped);
+}
+
+// A compact rectangle has two independent authored endpoints and one
+// original XY/UV/XYZF register pair. Seal only its complete in-order packet;
+// the renderer verifies the camera projection before owning its kick.
+template<unsigned Kind>
+inline void written_rect(const Cpu &c) noexcept {
+    static_assert(Kind==2 || Kind==4);
+    constexpr auto family=motion_ingress::Family::qmap_sprite;
+    constexpr auto return_pc=Kind==2 ? 0x15f7c4u : 0x15f7ecu;
+    const auto sp=c.r[29].w[0];
+    if(!quad_source::camera_enabled() || !field_camera::span(sp,192) || (sp&15u) || g_watch_on)return;
+    const auto *receipt=quad_source::take(sp);
+    if(!receipt || receipt->value.kind!=scene_source::qmap_rectangle)return;
+    motion_ingress::ee.hit(family,motion_ingress::Step::writer);
+    using atlas_dma::word;
+    const auto *ram=PS2_RAM;
+    const auto get=[ram](unsigned a){return word<unsigned>(ram+a);};
+    const auto data=c.r[16].w[0], chart=c.r[17].w[0], display=c.r[18].w[0];
+    if(receipt->data!=data || receipt->context!=chart || receipt->slot!=get(sp+160) ||
+       word<std::uint64_t>(ram+sp+184)!=return_pc || !field_camera::span(chart,4) || get(chart)!=display ||
+       !field_visibility::writer_context(display) ||
+       std::memcmp(receipt->value.local.data(),ram+sp+32,32))return;
+    const auto owner=source(receipt->slot,data,true,Kind);
+    if(!owner)return;
+    const auto table=0xadeae0u+owner->handle*320u;
+    const auto ctx=ram[data+23];
+    if(ctx>1 || !field_camera::span(table,320))return;
+    const auto bank=get(display+4), end=get(display);
+    if(end-bank<sprite_packet_bytes)return;
+    const auto at=end-sprite_packet_bytes;
+    const auto *packet=bank>=kScratchpadBase?PS2_SPR+(at-kScratchpadBase):ram+at;
+    if(word<std::uint64_t>(packet)!=sprite_header(ctx) || word<std::uint64_t>(packet+8)!=sprite_registers(ctx) ||
+       std::memcmp(packet,ram+sp+16*ctx,16) || std::memcmp(packet+16,ram+sp+128,16) ||
+       word<std::uint64_t>(packet+32)!=word<std::uint64_t>(ram+table+32) || word<std::uint64_t>(packet+40))return;
+    for(unsigned i=0;i<2;++i) {
+        const auto uv=sp+64+16*i, xyz=sp+96+16*i;
+        if(std::memcmp(packet+48+32*i,ram+uv,16) || std::memcmp(packet+64+32*i,ram+xyz,16) ||
+           word<std::uint64_t>(ram+uv+8) || get(uv)>0x3fffu || get(uv+4)>0x3fffu ||
+           get(xyz)>0xffffu || get(xyz+4)>0xffffu || get(xyz+8)>0xffffff0u || get(xyz+12)>0xff0u)return;
+    }
+    const auto scale=::at1::camera::active_x_scale();
+    if(!std::isfinite(scale) || scale<=0 || scale>1)return;
+    const auto slot=receipt->slot,row=unsigned(owner->row-ram);
+    const auto life=atlas_dma::sprite_lifetimes::bind({slot,get(slot),row,data,chart});
+    const auto part=sprite_namespace|(std::uint64_t(row)<<25)|slot;
+    if(!life || receipt->identity.lifetime!=life || receipt->identity.part!=part)return;
+    atlas_dma::Proof proof{};
+    proof.motion={part,life};proof.source=receipt->value;proof.rectangle_scale=scale;
+    motion_ingress::ee.hit(family,motion_ingress::Step::owned);
+    if(atlas_dma::stage_rect(display,at,std::span<const std::uint8_t,sprite_packet_bytes>(packet,sprite_packet_bytes),proof))
+        motion_ingress::ee.hit(family,motion_ingress::Step::stamped);
 }
 
 // After material resolution and reservation, publish the original sprite or

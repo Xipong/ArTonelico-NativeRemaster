@@ -37,6 +37,8 @@ def test_qmap_atlas_writer(tmp_path, unused):
         'ps2::at1_qmap_atlas::reject_quad_horizontal(c, ps2::g_options.widescreen))')) == 1
     assert new.count('reject_sprite_horizontal(c, ps2::g_options.widescreen)') == 1
     assert new.count('ps2::at1_qmap_atlas::written_quad<3>(c);') == 1
+    for kind in (2,4):
+        assert new.count(f'ps2::at1_qmap_atlas::written_rect<{kind}>(c);') == 1
     assert 'route_side(c,' not in new
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift'):
         instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:', 'c.budget -= 69;\nL_0015CAB8:', 1),image)
@@ -78,6 +80,12 @@ def test_qmap_atlas_writer(tmp_path, unused):
         sprite = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
                         part(text,0x15c000,0x15c33c))
         fixture = fixture.replace(f'// {name}', wrap(name,sprite))
+    for kind, begin, end in ((2,0x15cad0,0x15d184),(4,0x15d184,0x15d848)):
+        for suffix, text in (('original',old),('native',new)):
+            rect = part(text,begin,end)
+            rect = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'test_callee(c,0x\1,\2)',rect)
+            name = f'camera_rect_{kind}_{suffix}'
+            fixture = fixture.replace(f'// {name}',wrap(name,rect))
     # Enter after the real compact sprite projection/flag accumulator to
     # compare the same stock-rejected source values in both packet writers.
     for kind, before_original, before_wide, end in (
@@ -145,7 +153,8 @@ def test_qmap_atlas_writer(tmp_path, unused):
     fixture = fixture.replace('// ACTUAL CACHED SETUP',setup_table.group()+'\n'+wrap('cached_setup',setup_dispatch+setup))
     payload = tmp_path/'source.bin'
     payload.write_bytes(image.read(0x992c78,32) + image.read(0x4f56e0,20) + image.read(0x4f4ffc,20) + image.read(0x992a80,48)
-                        + image.read(0x992cd8,32) + image.read(0x992c58,32) + image.read(0x562740,16) + image.read(0x561ac0,20))
+                        + image.read(0x992cd8,32) + image.read(0x992c58,32) + image.read(0x562740,16) + image.read(0x561ac0,20)
+                        + image.read(0x992c98,32) + image.read(0x992cb8,32))
     unit = tmp_path/'qmap.cpp'
     fixture = fixture.replace('\nint main(', f'\n#line {main_line} "{fixture_path}"\nint main(', 1)
     unit.write_text(cpu+'\n'+fixture)

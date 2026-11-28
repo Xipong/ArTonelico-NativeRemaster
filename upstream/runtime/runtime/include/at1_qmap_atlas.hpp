@@ -12,6 +12,7 @@
 #include <optional>
 
 namespace ps2::at1_qmap_atlas {
+inline constexpr std::uint64_t sprite_namespace=0x51ull<<56;
 // The original type-50/51 descriptor owns the flattened quad's resource and
 // UV record. Resolve it once for both emitted cells and culled native quads;
 // a map address, a texture handle or one captured record is never an owner.
@@ -108,39 +109,45 @@ inline void place(const Cpu &c,unsigned context,unsigned slot,bool layout,bool c
     placement.context=context;placement.slot=slot;
     std::memcpy(placement.prepared.data(),c.vu0.vf+20,64);
 }
-template<unsigned Kind>
-inline void begin(const Cpu &c,const std::array<Reg128,4> &local,bool retained) noexcept {
-    static_assert(Kind==1 || Kind==3);
-    constexpr unsigned data_bytes=Kind==3 ? 59 : 80;
-    constexpr unsigned return_pc=Kind==3 ? 0x15f7d8u : 0x15f7b0u;
+template<unsigned Kind,std::size_t Count>
+inline void begin(const Cpu &c,const std::array<Reg128,Count> &local,bool retained) noexcept {
+    static_assert(Kind>=1 && Kind<=4);
+    constexpr bool rectangle=Kind==2 || Kind==4;
+    static_assert(Count==(rectangle ? 2 : 4));
+    constexpr unsigned frame=rectangle ? 192 : 288;
+    constexpr unsigned data_bytes=std::array{80u,39u,59u,52u}[Kind-1];
+    constexpr unsigned return_pc=std::array{0x15f7b0u,0x15f7c4u,0x15f7d8u,0x15f7ecu}[Kind-1];
     if(!epoch()){invalidate_placement();return;}
     const auto placed_context=std::exchange(placement.context,0u);
     const auto &placed=placement;
-    const auto sp=c.r[29].w[0],data=c.r[16].w[0],context=c.r[18].w[0];
+    const auto sp=c.r[29].w[0],data=c.r[16].w[0],context=c.r[rectangle ? 17 : 18].w[0];
     for(auto &p:pending)if(p.sp==sp)p.sp=0;
     if(!retained || !placed_context || placed_context!=context || g_watch_on ||
-       !(motion_enabled() || camera_enabled()) ||
-       !field_camera::span(sp,288) || !field_camera::span(data,data_bytes) ||
-       atlas_dma::word<unsigned>(PS2_RAM+sp+280)!=return_pc ||
-       atlas_dma::word<unsigned>(PS2_RAM+sp+256)!=placed.slot ||
-       !disjoint(sp,288,data,data_bytes) || !disjoint(sp,288,context,1184) ||
-       !disjoint(sp,288,placed.slot,48) ||
+       !(camera_enabled() || (!rectangle && motion_enabled())) ||
+       !field_camera::span(sp,frame) || !field_camera::span(data,data_bytes) ||
+       atlas_dma::word<unsigned>(PS2_RAM+sp+frame-8)!=return_pc ||
+       atlas_dma::word<unsigned>(PS2_RAM+sp+frame-32)!=placed.slot ||
+       !disjoint(sp,frame,data,data_bytes) || !disjoint(sp,frame,context,1184) ||
+       !disjoint(sp,frame,placed.slot,48) ||
        std::memcmp(placed.prepared.data(),c.vu0.vf+20,64) ||
        std::memcmp(placed.value.anchor.data(),PS2_RAM+placed.slot+16,16))return;
-    const auto owner=source(placed.slot,data,false,Kind==3 ? 3 : 0);
+    const auto owner=source(placed.slot,data,rectangle,Kind==1 ? 0 : Kind);
     if(!owner)return;
     // No re-entrant call occurs before the owned pending slot is filled.
     // Reuse the unkeyed placement buffer instead of copying it to a temporary.
     auto &value=placement.value;
-    std::memcpy(value.local.data(),local.data(),64);
+    value.kind=rectangle ? scene_source::qmap_rectangle : scene_source::qmap_quad;
+    std::memcpy(value.local.data(),local.data(),Count*16);
+    if constexpr(rectangle)value.local[2]=value.local[3]={};
     if(!scene_source::valid(value))return;
-    for(const auto &v:value.local)if(v[3]!=1.f)return;
+    for(unsigned i=0;i<Count;++i)if(value.local[i][3]!=1.f)return;
     const auto row=unsigned(owner->row-PS2_RAM);
-    const auto life=atlas_dma::quad_lifetimes::bind({placed.slot,
-        atlas_dma::word<unsigned>(PS2_RAM+placed.slot),row,data,context});
+    const atlas_dma::sprite_lifetimes::Owner binding{placed.slot,
+        atlas_dma::word<unsigned>(PS2_RAM+placed.slot),row,data,context};
+    const auto life=rectangle ? atlas_dma::sprite_lifetimes::bind(binding) : atlas_dma::quad_lifetimes::bind(binding);
     if(!life)return;
-    const atlas_dma::Motion motion{atlas_dma::quad_namespace|atlas_dma::quad_bit|
-        (std::uint64_t(row)<<25)|placed.slot,life};
+    const auto family=rectangle ? sprite_namespace : atlas_dma::quad_namespace|atlas_dma::quad_bit;
+    const atlas_dma::Motion motion{family|(std::uint64_t(row)<<25)|placed.slot,life};
     Pending *out=nullptr;
     for(auto &p:pending)if(!p.sp){out=&p;break;}
     if(!out)out=&pending[next++%pending.size()];
@@ -314,7 +321,7 @@ inline void prepare_source_corners(Cpu &c) {
         st32(sp+st+16*i+12,c.f[1]);
     }
     forward(st,xyz);
-    if constexpr((Kind==1 || Kind==3) && !Resume) quad_source::begin<Kind>(c,corners,retain);
+    if constexpr(Kind!=0 && !Resume) quad_source::begin<Kind>(c,corners,retain);
     else {
         quad_source::invalidate_placement();
         if constexpr(Kind==3) (void)quad_source::take(sp);

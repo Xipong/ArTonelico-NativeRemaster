@@ -140,6 +140,44 @@ void indexed_atlas_kicks() {
             }
           }
         }
+        // Two independent author points, not the diagonal of a rebuilt
+        // triangle strip. Compare the stock RECT under the same half alpha,
+        // texel/palette state and last-vertex depth.
+        s.prim=0x176u|(ctx<<9);
+        for(bool typed:{false,true}) {
+            const unsigned base_x=typed?208u:176u,base_y=24+version*20;
+            scene_source::Qmap rect{};
+            rect.version=scene_source::qmap_version;rect.kind=scene_source::qmap_rectangle;
+            auto &camera=rect.camera;
+            camera.identity=camera.generation=camera.sample=1;
+            for(unsigned i=0;i<4;++i)camera.view[i][i]=camera.projection[i][i]=1.f;
+            camera.view[3]={2,4,6,1};
+            camera.projection[3][3]=2.f;
+            for(unsigned i=0;i<3;++i)rect.billboard[i][i]=1.f;
+            rect.anchor={4,4,4,1};
+            Vertex stock[2]{};
+            for(unsigned i=0;i<2;++i) {
+                const unsigned z_at=z+version-2+2*i;
+                rect.local[i]={float(2*(1728+base_x+i*8)-6),float(2*(1824+base_y+i*8)-8),
+                    float(2*z_at-10),1.f};
+                auto &v=stock[i];
+                v.x=(1728+base_x+i*8)*16;v.y=(1824+base_y+i*8)*16;
+                v.z=z_at;v.u=(1+i*2)*16;v.v=(1+i*2)*16;v.r=v.g=v.b=128;v.a=64;v.f=173;v.q=1.f;
+            }
+            if(!typed) {draw(s,stock,2);continue;}
+            std::array<Reg128,2> corners;
+            need(field_camera::qmap_rect_corners(rect,corners),"RECT shared camera projection refused");
+            at1_geometry::Draw draw{};
+            draw.header={unsigned(s.prim),c.tex0,1.f,at1_geometry::world|at1_geometry::source_plane,
+                2,unsigned(at1_geometry::Family::qmap),{}};
+            for(unsigned i=0;i<2;++i) {
+                const auto &p=corners[i];const auto &v=stock[i];
+                need(p.w[0]==v.x && p.w[1]==v.y && p.w[2]==v.z && p.w[3]==2,"shared camera RECT differs");
+                draw.vertices[i]={float(p.w[0])/16.f,float(p.w[1])/16.f,p.w[2],0x40808080,
+                    float(v.u),float(v.v),1.f,v.f};
+            }
+            need(replace_native_geometry_kick(s,draw),"camera RECT did not reach native raster");
+        }
     }
     flush_all();
     hw::scene_motion_capture(false);
@@ -154,10 +192,12 @@ void indexed_atlas_kicks() {
             const auto start=(24+version*20+y)*width+x;
             need(pixels[start+32]==pixels[start+64],"typed/indexed atlas pixels differ from stock cell");
             need(pixels[start+96]==pixels[start+128],"typed arbitrary UV differs from stock wrap/filter");
+            need(pixels[start+176]==pixels[start+208],"typed camera RECT differs from stock alpha/CLUT");
         }
         const auto center=(28+version*20)*width+32+7;
         need((pixels[center]&0xffffff)==(version?0xfe00u:0xfeu),"wrong palette or neighboring cell sampled");
         need(pixels[center-7]!=pixels[center-7+64],"plain UV was clamped to the atlas cell");
+        need((pixels[center-7+144+4]&0xffffff)!=0,"paired RECTs did not produce visible blended pixels");
     }
     auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     hw::export_dirty_surfaces(encoder);
@@ -168,12 +208,12 @@ void indexed_atlas_kicks() {
     U scale=0;
     read_state(memory,scale,clut);
     need(scale==1,"exact atlas depth readback density");
-    for(unsigned version=0;version<2;++version) for(unsigned x:{36u,68u,100u,132u}) {
+    for(unsigned version=0;version<2;++version) for(unsigned x:{36u,68u,100u,132u,180u,212u}) {
         const unsigned y=28+version*20;
         const auto offset=depth*256+(x/64+y/32*10)*8192+g_offz32[y%32][x%64];
         need(memory[offset/4]==z+version,"typed or stock atlas exact depth was lost");
     }
-    std::cout<<"PASS typed atlas: source camera, arbitrary and cell UV, both contexts, live CLUT and exact color/depth\n";
+    std::cout<<"PASS typed atlas and source RECT: source camera, arbitrary and cell UV, both contexts, live CLUT and exact color/depth\n";
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");

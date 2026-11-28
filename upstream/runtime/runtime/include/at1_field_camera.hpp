@@ -81,11 +81,12 @@ inline Reg128 fixed_corner(const Reg128 &clip) noexcept {
 // picker's P*V to the entire local quad, or reassociating P*(V*anchor),
 // changes the result. The native atlas kick still matches these fixed words
 // against the exact original primitive before it may take ownership.
-inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &out) noexcept {
-    if(source.version!=scene_source::qmap_version || source.kind!=scene_source::qmap_quad ||
+template<std::size_t Count,unsigned Kind>
+inline bool qmap_projected(const scene_source::Qmap &source,std::array<Reg128,Count> &out) noexcept {
+    if(source.version!=scene_source::qmap_version || source.kind!=Kind ||
        !scene_source::valid(source) || source.anchor[3]!=1.f)return false;
     for(const auto &column:source.billboard)if(column[3]!=0.f)return false;
-    for(const auto &corner:source.local)if(corner[3]!=1.f)return false;
+    for(unsigned i=0;i<Count;++i)if(source.local[i][3]!=1.f)return false;
 
     std::array<Reg128,4> view,projection,placed;
     Reg128 anchor,local;
@@ -95,11 +96,18 @@ inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &
     std::memcpy(placed.data(),source.billboard.data(),48);
     placed[3]=source_product(view,anchor);
     for(auto &column:placed)column=source_product(projection,column);
-    for(unsigned i=0;i<4;++i) {
+    for(unsigned i=0;i<Count;++i) {
         std::memcpy(&local,source.local[i].data(),16);
         out[i]=fixed_corner(source_product(placed,local));
     }
     return true;
+}
+
+inline bool qmap_corners(const scene_source::Qmap &source,std::array<Reg128,4> &out) noexcept {
+    return qmap_projected<4,scene_source::qmap_quad>(source,out);
+}
+inline bool qmap_rect_corners(const scene_source::Qmap &source,std::array<Reg128,2> &out) noexcept {
+    return qmap_projected<2,scene_source::qmap_rectangle>(source,out);
 }
 
 struct Publication {
