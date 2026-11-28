@@ -10,7 +10,7 @@ bool measure_replay{};
 bool stress_replay{};
 unsigned scratch_textures{};
 unsigned replay_bindings{}, color_copies{}, depth_copies{}, direct_passes{}, gather_clears{}, staged_copies{}, implicit_uploads{};
-unsigned vertex_buffers{};
+unsigned vertex_buffers{},limit_queries{};
 std::uint64_t upload_bytes{},color_copy_pixels{},depth_copy_pixels{};
 unsigned state_scissors{},state_pipelines{},state_bindings{},state_vertices{},state_blends{};
 WGPUTexture replay_z{};
@@ -40,6 +40,12 @@ extern "C" void __real_wgpuRenderPassEncoderSetBlendConstant(WGPURenderPassEncod
 extern "C" void __wrap_wgpuRenderPassEncoderSetBlendConstant(WGPURenderPassEncoder p,const WGPUColor *color) {
     state_blends+=measure_replay;
     __real_wgpuRenderPassEncoderSetBlendConstant(p,color);
+}
+
+extern "C" WGPUStatus __real_wgpuDeviceGetLimits(WGPUDevice,WGPULimits *);
+extern "C" WGPUStatus __wrap_wgpuDeviceGetLimits(WGPUDevice d,WGPULimits *limits) {
+    limit_queries+=measure_replay;
+    return __real_wgpuDeviceGetLimits(d,limits);
 }
 
 extern "C" void __real_wgpuCommandEncoderClearBuffer(WGPUCommandEncoder,WGPUBuffer,std::uint64_t,std::uint64_t);
@@ -100,7 +106,7 @@ WGPUTexture replay_plane(WGPUTextureFormat format,WGPUTextureUsage usage) {
     return wgpuDeviceCreateTexture(g_device,&td);
 }
 
-void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case) {
+void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,float projection,bool authored_case,bool tiled_case,bool mixed_case) {
     build_tables();
     need(init(Mode::primary) && g_pc_scene,"replay renderer init");
     constexpr unsigned logical_w=640,logical_h=448;
@@ -131,7 +137,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
             for (auto *t:{&l,&r}) {
                 NativeMotionReplay::Draw draw{};
                 const bool owned_actor=series==31 && j==17;
-                const bool translate=t==&r && (!actor || owned_actor);
+                const bool translate=t==&r && (!actor || owned_actor) && (!mixed_case || j%2==0);
                 const unsigned x=ox+(field ? j%2 : (tiled_case ? 4u : 6u)*(j-12))+(translate ? 3u : 0u);
                 // The first fallback draw sometimes overlaps its preceding
                 // field. Grouping snapshots across this boundary is illegal.
@@ -269,6 +275,13 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         r.actions.emplace_back(NativeMotionReplay::Authored{authored,true});
     }
     need(l.prepare_source(enc) && r.prepare_source(enc) && l.prepare_pair(r,enc),"seal immutable source pair");
+    if (mixed_case) {
+        const auto &bounds=l.prepared_pair->bounds;
+        using Box=NativeMotionReplay::PreparedPair::Box;
+        const auto fixed=std::ranges::count_if(bounds,[](const auto &b) { return std::holds_alternative<Box>(b); });
+        need(fixed==288 && bounds.size()==576,"immutable guarded bounds for every held draw");
+        std::cout<<"mixed replay: "<<fixed<<" fixed and "<<bounds.size()-fixed<<" moving copy bounds"<<std::endl;
+    }
     const auto required=wgpuCommandEncoderFinish(enc,nullptr);
     wgpuQueueSubmit(g_queue,1,&required);
     wgpuCommandBufferRelease(required); wgpuCommandEncoderRelease(enc);
@@ -276,6 +289,7 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
     enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     render_passes=draw_calls=direct_passes=replay_bindings=color_copies=depth_copies=0;
     color_copy_pixels=depth_copy_pixels=0;
+    limit_queries=0;
     planes[0]=rgba; planes[1]=replay_z;
     measure_replay=true;
     const auto before=std::chrono::steady_clock::now();
@@ -299,7 +313,10 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         <<" vertex_sets="<<state_vertices<<" blend_sets="<<state_blends<<" record_ms="
         <<std::chrono::duration<double,std::milli>(encoded-before).count()<<" finish_ms="
         <<std::chrono::duration<double,std::milli>(finished-encoded).count()<<'\n';
-    if (tiled_case && !serial) {
+    if (mixed_case) {
+        std::cout<<"mixed replay: "<<limit_queries<<" optional device limit queries"<<std::endl;
+        need(limit_queries==0,"optional render must reuse immutable field alignment");
+    } else if (tiled_case && !serial) {
         std::cout<<"tiled replay copied pixels: RGBA="<<color_copy_pixels<<" exact Z="<<depth_copy_pixels<<std::endl;
         need(color_copies<=66 && depth_copies+1==color_copies,"tiled replay snapshots are coalesced");
     } else if (authored_case) {
@@ -316,10 +333,10 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         "expected one field gather, ordered resolution and disjoint-copy savings");
     // The 32 field batches share their gather clip. Resolving each batch and
     // resuming its following draws needs at most two more clip changes.
-    if (!serial && !actor) need(state_scissors<=1+2*32,
+    if (!serial && !actor && !mixed_case) need(state_scissors<=1+2*32,
         "native pass commands reuse the effective scissor across field members");
     need(vertex_buffers==unsigned(serial)+unsigned(authored_case),"visual samples never allocate a vertex stream");
-    need(!implicit_uploads && staged_copies==unsigned(serial ? 3 : actor ? 1 : 2),
+    need(!implicit_uploads && (mixed_case || staged_copies==unsigned(serial ? 3 : actor ? 1 : 2)),
         "only view and moving field metadata upload in optional encoders");
     enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     constexpr std::size_t bytes=std::size_t(pw)*ph*4;
@@ -419,12 +436,12 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device,const WG
 }
 
 int main(int argc,char **argv) try {
-    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|authored|tiled-serial|tiled [QUARTER] [ASPECT]");
+    if (argc<3 || argc>5) throw std::runtime_error("usage: native-motion-field PLANES serial|waves|actor-serial|actor-cut|authored|tiled-serial|tiled|mixed-serial|mixed [QUARTER] [ASPECT]");
     const std::string_view route=argv[2];
     const unsigned quarter=argc>3 ? std::stoul(argv[3]) : 2;
     if (quarter>4) throw std::runtime_error("quarter outside [0,4]");
     const float projection=argc>4 ? std::stof(argv[4]) : .75f;
-    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"));
+    ps2::gs::gpu::hw::replay_fixture(argv[1],route.ends_with("serial"),route.starts_with("actor"),quarter,projection,route=="authored",route.starts_with("tiled"),route.starts_with("mixed"));
     if (route=="waves" && argc==3) ps2::gs::gpu::hw::abandoned_replays();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

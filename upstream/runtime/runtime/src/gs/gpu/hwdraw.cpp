@@ -596,6 +596,7 @@ struct Gpu {
     std::array<WGPURenderPipeline,3> field_pipelines{};
     WGPURenderPipeline motion_field_pipeline{};
     bool field_pipeline_attempted{},field_dynamic_meta{};
+    std::uint32_t field_storage_alignment{};
     WGPUBindGroupLayout field_read_layout{};
     WGPUPipelineLayout field_write_pl{};
     WGPUComputePipeline field_resolve{};
@@ -952,6 +953,8 @@ bool field_pipelines_ok() {
     if (wgpuDeviceGetLimits(c.device,&l)!=WGPUStatus_Success ||
         l.maxStorageBufferBindingSize<field_sample_bytes || l.maxBufferSize<field_sample_bytes ||
         l.maxStorageBuffersPerShaderStage<6) return false;
+    if (l.minStorageBufferOffsetAlignment!=WGPU_LIMIT_U32_UNDEFINED)
+        g.field_storage_alignment=l.minStorageBufferOffsetAlignment;
     wgpuDevicePushErrorScope(c.device,WGPUErrorFilter_Validation);
     auto meta=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, samples=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
     samples.visibility=WGPUShaderStage_Fragment|WGPUShaderStage_Compute;
@@ -6042,11 +6045,33 @@ struct NativeMotionReplay::PreparedPair {
     std::weak_ptr<const unsigned> right_identity;
     Buffer endpoints;
     std::size_t frontier{}, first_draw{};
-    struct Bounds {
+    using Box=scene_snapshot_batch::Rect;
+    struct MovingBounds {
         std::array<float,4> from{}, to{}; // xmin,ymin,xmax,ymax
         std::optional<MotionCellQuad> cell;
+        Box clip;
+
+        Box sample(float alpha,unsigned logical_w,float projection,std::array<double,2> ratio) const {
+            auto lo=std::array{std::lerp(from[0],to[0],alpha),std::lerp(from[1],to[1],alpha)};
+            auto hi=std::array{std::lerp(from[2],to[2],alpha),std::lerp(from[3],to[3],alpha)};
+            if (cell) {
+                hi={lo[0]+cell->span[0],lo[1]+cell->span[1]};
+                lo[0]=scene_project_x(lo[0],logical_w,projection);
+                hi[0]=scene_project_x(hi[0],logical_w,projection);
+            }
+            std::array box{clip.x,clip.y,clip.w,clip.h};
+            for (unsigned axis=0;axis<2;++axis) {
+                if (!std::isfinite(lo[axis]) || !std::isfinite(hi[axis])) continue;
+                const auto first=std::max(double(box[axis]),std::floor(double(lo[axis])*ratio[axis])-1);
+                const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(double(hi[axis])*ratio[axis])+1);
+                if (end<=first) { box[axis+2]=0; break; }
+                box[axis]=static_cast<std::uint32_t>(first);
+                box[axis+2]=static_cast<std::uint32_t>(end-first);
+            }
+            return {box[0],box[1],box[2],box[3]};
+        }
     };
-    std::vector<Bounds> bounds;
+    std::vector<std::variant<Box,MovingBounds>> bounds;
     std::vector<std::uint8_t> field;
 };
 
@@ -6060,45 +6085,51 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
     pair->right_identity=right.identity;
     pair->frontier=replay_frontier(right);
     std::vector<std::array<float,10>> endpoints;
+    const std::array ratio{double(width)/logical_w,double(height)/logical_h};
     for (std::size_t i=0;i<actions.size();++i) if (const auto *draw=std::get_if<Draw>(&actions[i])) {
         const char *reason=nullptr;
         bool moved=false;
         const auto match=draw->mark.part ? right.corresponding(*draw,reason,moved) : nullptr;
         const auto *end=moved ? match : nullptr;
         if (i<pair->frontier) ++pair->first_draw;
-        PreparedPair::Bounds box;
         const auto &a=draw->vertices;
         if (a.empty()) return false;
         const auto &b=end ? end->vertices : a;
-        for (unsigned axis=0;axis<2;++axis) {
-            const auto value=[axis](const Vtx &v) { return axis ? v.y : v.x; };
-            auto lo=std::size_t(0),hi=lo;
-            for (std::size_t j=1;j<a.size();++j) {
-                if (value(a[j])<value(a[lo])) lo=j;
-                if (value(a[j])>value(a[hi])) hi=j;
-            }
-            box.from[axis]=value(a[lo]); box.from[axis+2]=value(a[hi]);
-            box.to[axis]=value(b[lo]); box.to[axis+2]=value(b[hi]);
-            // Matching endpoint extrema stay extrema for every linear sample.
-            // A deformation that changes their ownership uses the conservative
-            // union; it may split copies but cannot omit an affected pixel.
-            if (std::ranges::any_of(b,[&](const Vtx &v) { return value(v)<box.to[axis] || value(v)>box.to[axis+2]; })) {
-                for (const auto &v:b) {
-                    box.from[axis]=std::min(box.from[axis],value(v));
-                    box.from[axis+2]=std::max(box.from[axis+2],value(v));
-                }
-                box.to[axis]=box.from[axis]; box.to[axis+2]=box.from[axis+2];
-            }
-        }
-        if (end && draw->cell_quad) {
-            box.cell=draw->cell_quad;
-            box.from={draw->cell_quad->origin[0],draw->cell_quad->origin[1],0,0};
-            box.to={end->cell_quad->origin[0],end->cell_quad->origin[1],0,0};
-        }
         const auto *sc=draw->run.scissor;
         const scene_snapshot_batch::Rect clip{sc[0],sc[1],sc[2],sc[3]};
         if (i>=pair->frontier) {
-            pair->bounds.push_back(box);
+            if (draw->destination || scene_copy_exact_depth(draw->run.look)) {
+                PreparedPair::MovingBounds box{{},{},{},clip};
+                for (unsigned axis=0;axis<2;++axis) {
+                    const auto value=[axis](const Vtx &v) { return axis ? v.y : v.x; };
+                    auto lo=std::size_t(0),hi=lo;
+                    for (std::size_t j=1;j<a.size();++j) {
+                        if (value(a[j])<value(a[lo])) lo=j;
+                        if (value(a[j])>value(a[hi])) hi=j;
+                    }
+                    box.from[axis]=value(a[lo]); box.from[axis+2]=value(a[hi]);
+                    box.to[axis]=value(b[lo]); box.to[axis+2]=value(b[hi]);
+                    // Matching endpoint extrema stay extrema for every linear sample.
+                    // A deformation that changes their ownership uses the conservative
+                    // union; it may split copies but cannot omit an affected pixel.
+                    if (std::ranges::any_of(b,[&](const Vtx &v) { return value(v)<box.to[axis] || value(v)>box.to[axis+2]; })) {
+                        for (const auto &v:b) {
+                            box.from[axis]=std::min(box.from[axis],value(v));
+                            box.from[axis+2]=std::max(box.from[axis+2],value(v));
+                        }
+                        box.to[axis]=box.from[axis]; box.to[axis+2]=box.from[axis+2];
+                    }
+                }
+                if (end && draw->cell_quad) {
+                    box.cell=draw->cell_quad;
+                    box.from={draw->cell_quad->origin[0],draw->cell_quad->origin[1],0,0};
+                    box.to={end->cell_quad->origin[0],end->cell_quad->origin[1],0,0};
+                }
+                // Even with motion elsewhere in this pair, an invariant box
+                // needs neither projection nor rounding on the present path.
+                if (box.from==box.to) pair->bounds.emplace_back(box.sample(0,logical_w,projection,ratio));
+                else pair->bounds.emplace_back(box);
+            } else pair->bounds.emplace_back(clip);
             pair->field.push_back(replay_field_material(*draw,a,*this,clip) && (!end || replay_field_material(*end,b,right,clip)));
         }
         for (std::size_t j=0;j<a.size();++j) {
@@ -6240,35 +6271,14 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     } else {
         starts=std::span(geometry->starts).subspan(pair->first_draw);
         sampled.reserve(pair->bounds.size());
-        std::size_t n=0;
-        for (const auto &action:actions) if (const auto *draw=std::get_if<Draw>(&action)) {
-            const auto &bounds=pair->bounds[n++];
-            const auto *sc=draw->run.scissor;
-            std::array box{sc[0],sc[1],sc[2],sc[3]};
-            if (draw->destination || scene_copy_exact_depth(draw->run.look)) {
-                auto lo=std::array{std::lerp(bounds.from[0],bounds.to[0],alpha),std::lerp(bounds.from[1],bounds.to[1],alpha)};
-                auto hi=std::array{std::lerp(bounds.from[2],bounds.to[2],alpha),std::lerp(bounds.from[3],bounds.to[3],alpha)};
-                if (bounds.cell) {
-                    hi={lo[0]+bounds.cell->span[0],lo[1]+bounds.cell->span[1]};
-                    lo[0]=scene_project_x(lo[0],logical_w,projection);
-                    hi[0]=scene_project_x(hi[0],logical_w,projection);
-                }
-                const double ratio[]{double(width)/logical_w,double(height)/logical_h};
-                for (unsigned axis=0;axis<2;++axis) {
-                    if (!std::isfinite(lo[axis]) || !std::isfinite(hi[axis])) continue;
-                    const auto first=std::max(double(box[axis]),std::floor(double(lo[axis])*ratio[axis])-1);
-                    const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(double(hi[axis])*ratio[axis])+1);
-                    if (end<=first) { box[axis+2]=0; break; }
-                    box[axis]=static_cast<std::uint32_t>(first);
-                    box[axis+2]=static_cast<std::uint32_t>(end-first);
-                }
-            }
-            sampled.push_back({box[0],box[1],box[2],box[3]});
+        const std::array ratio{double(width)/logical_w,double(height)/logical_h};
+        for (const auto &bounds:pair->bounds) {
+            if (const auto fixed=std::get_if<Box>(&bounds)) sampled.push_back(*fixed);
+            else sampled.push_back(std::get<PreparedPair::MovingBounds>(bounds).sample(alpha,logical_w,projection,ratio));
         }
     }
-    auto limits=WGPU_LIMITS_INIT;
-    auto waves=pair && g_gpu.motion_field_pipeline && field_capture_enabled() &&
-        wgpuDeviceGetLimits(device,&limits)==WGPUStatus_Success && limits.minStorageBufferOffsetAlignment ?
+    const auto alignment=g_gpu.field_storage_alignment;
+    auto waves=pair && g_gpu.motion_field_pipeline && field_capture_enabled() && alignment ?
         plan_replay_fields(*this,actions,vertices,starts,sampled,pair->field) : std::vector<ReplayFieldWave>{};
     const float wh[]{float(logical_w),float(logical_h),float(height),alpha};
     auto &view=buffers.values[2], &metadata=buffers.values[3];
@@ -6279,10 +6289,10 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     if (!upload(view,std::span(wh),WGPUBufferUsage_Uniform)) return false;
     if (!waves.empty()) {
         std::vector<std::uint32_t> words;
-        const auto alignment=std::max<std::size_t>(4,limits.minStorageBufferOffsetAlignment);
+        const auto aligned=std::max<std::size_t>(4,alignment);
         const auto append=[&](std::span<const std::array<std::uint32_t,8>> shapes,Box b={}) {
             const auto size=words.size()*4;
-            const auto offset=(size+alignment-1)/alignment*alignment;
+            const auto offset=(size+aligned-1)/aligned*aligned;
             words.resize(offset/4);
             words.insert(words.end(),{static_cast<std::uint32_t>(shapes.size()),0,0,0,b.x,b.y,b.w,b.h});
             for (const auto &shape:shapes) words.insert(words.end(),shape.begin(),shape.end());
