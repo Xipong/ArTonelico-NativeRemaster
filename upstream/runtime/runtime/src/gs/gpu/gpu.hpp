@@ -18,12 +18,6 @@ namespace at1::hd { struct Image; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
 
-namespace ps2::atlas_dma {
-struct Kick;
-struct Proof;
-namespace quad_kick { struct Endpoint; }
-}
-
 namespace ps2::gs::gpu {
 
 enum class Mode { off, primary };
@@ -49,16 +43,15 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
 bool draw_native_geometry(const State &,const at1_geometry::Draw &);
+// Direct, ordered source object: transforms/camera never rebuild local vertices.
+void draw_world_geometry(const State &,const scene_source::WorldDraw &);
+void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
+void prepare_world_geometry(const scene_source::WorldMeshResource &);
+void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
+bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
+                      std::span<std::array<std::uint32_t,2>>);
 // False is a complete refusal before any renderer mutation. The caller
 // keeps its original field fan and the associated guest assembler state.
-bool replace_native_field_fan(const State &,const at1_geometry::Draw &,bool reflect=false);
-// True transfers both authenticated strip triangles, or neither.
-bool replace_native_qmap_quad(const State &,const Vertex (&)[4],const atlas_dma::Kick *,
-                              const atlas_dma::Proof &);
-// Ordered Qmap kick, with an optional already-proven atlas clamp.
-// False leaves the existing GS raster owner intact.
-bool draw_native_qmap_kick(const State &,const Vertex *,int,const atlas_dma::Kick *,
-                            const atlas_dma::quad_kick::Endpoint &);
 // Caller proves the authored RGB bytes and exact position of this sprite in
 // the original stream. False means the caller must draw the original sprite.
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t> rgb);

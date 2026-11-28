@@ -2,12 +2,10 @@
 #include "caption_impl.inc"
 #include "dma_fixture_boundaries.hpp"
 #include "at1_q38_source.hpp"
-#include "at1_atlas_dma.hpp"
 #include "at1_qmap_atlas.hpp"
 #include "at1_system_menu.hpp"
 #include "ps2/mmi.hpp"
 #include "ps2/system.hpp"
-#include "at1_model_transport.hpp"
 #include "at1_scene_capture.hpp"
 // Localize existing formatting warnings in the real dormant HSE observer;
 // keep the fixture and extracted DMA body under the unchanged -Werror gate.
@@ -60,14 +58,12 @@ void transfer_hse(const std::uint8_t *data,unsigned qwc,std::span<const at1_scen
 }
 void transfer_native(const at1::native_packets::Message&m){++native_deliveries;last_message=m;transfer(3,m.packet.data(),m.qwc);}
 void transfer_scene(const at1_scene_provenance::Message&){throw std::runtime_error("unexpected scene transfer");}
-void transfer_atlas(const atlas_dma::Message&){throw std::runtime_error("unexpected atlas transfer");}
 void transfer_q38(const std::uint8_t *,unsigned,const q38_source::Receipt &){throw std::runtime_error("unexpected Q38 transfer");}
 }
 namespace ps2::vif { void transfer(int,const std::uint8_t*,unsigned){throw std::runtime_error("unexpected VIF");} }
 namespace ps2::dma_test {
 struct Channel{unsigned sadr=0,chcr=0;};Channel g_ch[10];
 const std::uint8_t*source(unsigned a){return a&0x80000000u?g_spr+(a&16383):g_ram+(a&(kRamSize-16));}
-void model_marker(std::optional<at1::model_transport::Marker>){throw std::runtime_error("unexpected model marker");}
 #include "actual_dma.inc"
 }
 namespace ps2 {

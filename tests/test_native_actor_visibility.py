@@ -47,15 +47,17 @@ def test_original_actor_visibility_and_packets(tmp_path):
                         re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source)})
     projector = raw['unit_000A.cpp'].split('L_00128F2C:\n', 1)[1].split('L_0012903C:\n', 1)[0]
     output = 'namespace original_projector { using namespace ps2; void run(Cpu &c) {\n' + projector + '} }\n'
-    for name, texts in (('original_actor', raw), ('native_actor', modified), ('motion_actor', motion)):
-        first = texts['unit_0009.cpp'].split('L_00127E40:\n', 1)[1]
+    authored = {n: effects.graph_unit(n, text) for n, text in motion.items()}
+    for name, texts in (('original_actor', raw), ('native_actor', modified), ('motion_actor', motion), ('resident_effect', authored)):
+        entry = 'L_00127CA4' if name in ('motion_actor','resident_effect') else 'L_00127E40'
+        first = texts['unit_0009.cpp'].split(entry + ':\n', 1)[1]
         tail = '    [[clang::musttail]] return unit_000A(c, 1u, depth);\n}\n\n}\n'
         assert first.endswith(tail)
-        body = 'L_00127E40:\n' + first[:-len(tail)] + '    goto L_00128000;\n'
+        body = entry + ':\n' + first[:-len(tail)] + '    goto L_00128000;\n'
         rest = texts['unit_000A.cpp']
         body += rest[rest.index('L_00128000:\n'):rest.index('L_00128728:\n')]
         body += 'L_00128728:\n'
-        if name == 'motion_actor':
+        if name in ('motion_actor','resident_effect'):
             assert rest.count('L_00128728:\n    ps2::at1_scene_capture::sprite_end(c);\n') == 1
             body += '    ps2::at1_scene_capture::sprite_end(c);\n'
         body += '    return;\n'
@@ -63,19 +65,46 @@ def test_original_actor_visibility_and_packets(tmp_path):
                       lambda m: 'goto ' + entries[m[1], int(m[2])] + ';', body)
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                       r'material_call(c, \1);', body)
+        body = body.replace('actor_scene::flush(c, depth)', 'actor_scene::flush(c, 0)')
+        body = body.replace('projected_hse_flush(c,depth)', 'projected_hse_flush(c,0)')
         assert 'depth' not in body
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         output += ('namespace ' + name + ' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {' +
-                   ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc, _ in wide.VISIBILITY_SITES) +
+                   ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in ([pc for pc, _ in wide.VISIBILITY_SITES] + ([0x127ca4,0x127efc] if name in ('motion_actor','resident_effect') else []))) +
                    'default:throw std::runtime_error("unknown actor continuation");}\n' + body + '} }\n')
+    for name,text in (('original_hse',raw['unit_0009.cpp']),('resident_hse',authored['unit_0009.cpp'])):
+        body=text[text.index('L_00126328:\n'):text.index('L_00126F18:\n')]
+        body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
+                    r'material_call(c, \1);',body)
+        body=body.replace('hse_flush(c,depth)','hse_flush(c,0)')
+        assert 'depth' not in body
+        output+=('namespace '+name+' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
+                 ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x126328,0x126784))+
+                 'default:throw std::runtime_error("unknown HSE continuation");}\n'+body+'} }\n')
+    surface=effects.graph_unit('unit_001E.cpp',(Path(generated)/'unit_001E.cpp').read_text())
+    output+='namespace resident_surface { using namespace ps2; void run(Cpu &c) { switch(c.pc) {\n'
+    for pc in (0x17b454,0x17b6cc,0x17bb2c,0x17bf44):
+        hook=surface.split(f'\nL_{pc:08X}:\n',1)[1].splitlines()[0]
+        assert '::surface(c,' in hook
+        output+=f'case 0x{pc:08X}: {{ '+hook.replace(',depth)',',0)')+' break; }\n'
+    output+='} throw std::runtime_error("surface entered retired vertex writer"); } }\n'
+    body=effects.body(surface,0x17b1dc,0x17b348)
+    body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
+                r'material_call(c, \1);',body)
+    body=body.replace('clear_finish(c,depth)','clear_finish(c,0)')
+    assert 'depth' not in body
+    output+=('namespace resident_clear { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
+             ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x17b1dc,0x17b2c8))+
+             'default:throw std::runtime_error("unknown clear continuation");}\n'+body+'} }\n')
     (tmp_path / 'actor_visibility_aot.inc').write_text(output)
     binary = tmp_path / 'actor-visibility'
-    compiler = os.environ.get('AT1_VISIBILITY_CXX', 'g++')
+    compiler = os.environ.get('AT1_VISIBILITY_CXX', os.environ.get('CXX','clang++'))
     subprocess.run([compiler, '-std=c++20', '-mavx2', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                     '-Wno-unused-label', '-Wno-deprecated-declarations', '-Wno-misleading-indentation',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                     '-I' + str(tmp_path), str(ROOT / 'native/at1_widescreen.cpp'),
                     str(ROOT / 'tests/native_actor_visibility_cpu.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary), str(elf)], check=True,

@@ -24,7 +24,7 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTex
 
 namespace ps2::gs::gpu::hw {
 namespace {
-using live::NativeMotionReplay;
+using live::OrderedSceneFrame;
 constexpr unsigned pw=2560,ph=1792;
 
 void sloped_startup_fixture() {
@@ -92,24 +92,21 @@ void seed_pool_fixture() {
         measure_seed=false;
         need(g.motion && g.motion->native && g.motion->native->seed,"retained production prefix");
         auto &t=*g.motion->native;
-        t.moving.emplace(NativeMotionReplay::PartKey{1,0},0);
-        NativeMotionReplay::Draw retained{};
-        retained.setup[0]=2048; retained.setup[3]=1; retained.setup[6]=0x30; retained.setup[7]=1u<<8;
-        retained.run.look=classify(retained.setup.data(),true);
-        retained.run.vertices=3; retained.run.shapes=1;
-        retained.run.scissor[2]=g.w; retained.run.scissor[3]=g.h;
-        retained.vertices={{2,2,0,255,128,64,128,0,0,1,255,0},
-                           {6,2,0,255,128,64,128,0,0,1,255,0},
-                           {2,6,0,255,128,64,128,0,0,1,255,0}};
-        retained.mark={0,0,1,1};
-        t.actions.emplace_back(std::move(retained));
+        // Prefix ownership is independent of the legacy raster command
+        // stream. A stable world instance admits the source; this fixture
+        // verifies the retained planes, so it does not draw that instance.
+        auto instance=std::make_shared<live::WorldInstance>();
+        instance->source.object.instance=1;
+        instance->source.object.lifetime=1;
+        instance->source.object.source.camera.identity=1;
+        t.world_nodes.emplace(OrderedSceneFrame::WorldKey{1,1},std::move(instance));
         live::seal_motion(encoder,op,true);
         auto frame=hw::take_scene_motion(token,layout);
-        need(frame && frame->replay && frame->target,"real sealed native endpoint");
+        need(frame && frame->scene && frame->target,"real sealed native endpoint");
         return std::move(*frame);
     };
-    const auto seed=[](const auto &frame) -> const NativeMotionReplay::Seed & {
-        return *static_cast<const NativeMotionReplay &>(*frame.replay).seed;
+    const auto seed=[](const auto &frame) -> const OrderedSceneFrame::Seed & {
+        return *static_cast<const OrderedSceneFrame &>(*frame.scene).seed;
     };
     {
         auto a=live::make_gen(64,8,64,8), b=live::make_gen(64,8,64,8), c=live::make_gen(64,8,64,8);

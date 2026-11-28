@@ -79,28 +79,6 @@ public:
 // 0x127b4c composes the context matrix with an authored scale matrix using
 // VU operations, then leaves both the context and active camera changed.
 std::optional<Matrix> scale_hse_matrix(const Matrix &,float x,float y) noexcept;
-struct SurfaceProjection {
-    Matrix matrix;
-    StripState corners;
-    bool operator==(const SurfaceProjection &) const = default;
-};
-struct ProjectionBatch {
-    static constexpr std::size_t max_retained_strips=8192;
-    // Wave authors keep one matrix. A plain/layered author may change the
-    // active matrix through direct HSE before its next surface consumer.
-    Matrix matrix{};
-    std::vector<std::vector<StripState>> waves;
-    std::vector<SurfaceProjection> surfaces;
-    std::size_t retained_strips{};
-
-    StripState *retain_surface(const Matrix &source) {
-        if (retained_strips>=max_retained_strips) return nullptr;
-        auto &entry=surfaces.emplace_back(SurfaceProjection{source,{}});
-        ++retained_strips;
-        return &entry.corners;
-    }
-};
-
 // Project two authored corners, not a four-corner world quad. Preserve the
 // original 1/16 XY truncation and 640x448 coarse rejection. No partial
 // result on unsupported 2D placement, missing matrix, or unproved Z range.

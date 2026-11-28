@@ -1,6 +1,3 @@
-#include "at1_model_transport.hpp"
-#include "at1_backdrop.hpp"
-#include "at1_atlas_dma.hpp"
 #include "at1_geometry.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_title_backdrop.hpp"
@@ -11,12 +8,6 @@
 #include "clut_comparators.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_motion_ingress.hpp"
-#if defined(PS2_GPU) && defined(AT1_HSE_SHADOW)
-#include "gpu/hwdraw.hpp"
-#endif
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-#include "gpu/model_picture_evidence.hpp"
-#endif
 #include "at1_q38_source.hpp"
 #include "readback_profile.hpp"
 #include "ps2/native_pointer.hpp"
@@ -29,7 +20,6 @@
 #include "gif.hpp"
 #include "queue.hpp"
 #include "authored_scene.hpp"
-#include "battle_particle_ordered.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
 #ifdef PS2_GPU
@@ -59,6 +49,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <variant>
 #include <vector>
 
 namespace ps2::vu { extern std::uint32_t g_trace_vu1_pc; void trace_dump(const char *path); }
@@ -95,6 +87,178 @@ bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
 #else
 constexpr bool gpu_on() { return false; }
 #endif
+
+// The ordinary ordered bus owns these leases until the render thread consumes
+// their marker. Geometry itself remains shared with the persistent scene; a
+// source/visual frame only contributes the instance state and material binding.
+using WorldWork=std::variant<scene_source::WorldDraw,std::shared_ptr<scene_source::WorldUvValue>,
+                             scene_source::WorldMeshResource>;
+authored_scene::transport::WorkPool<256,WorldWork> g_world_work;
+std::atomic<std::uint32_t> g_world_consumed{};
+void apply_world_material(const scene_source::WorldMaterial &);
+void apply_world_tail(const scene_source::MaterialTail &);
+
+bool submit_world_work(WorldWork &&owned) {
+    const auto kind=static_cast<unsigned>(owned.index());
+    if (queue::role()!=queue::Role::Emulation || (!kind && !gif::authored_path3_boundary())) return false;
+    // Resource preparation and source UV values own no render target and
+    // consume no GS state; an unfinished compatibility packet cannot block them.
+    const auto stamp=kind ? authored_scene::transport::Stamp{1,1} : authored_scene::source_stamp(1);
+    for (;;) {
+        const auto seen=g_world_consumed.load(std::memory_order_acquire);
+        const auto status=g_world_work.try_publish(stamp,std::move(owned),[kind](const auto &ticket) noexcept {
+            try {
+                queue::outbox().post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
+                return true;
+            } catch (...) { return false; }
+        });
+        if (status==authored_scene::transport::Publish::queued) return true;
+        if (status!=authored_scene::transport::Publish::full)
+            throw std::runtime_error("persistent scene publication failed");
+        // Required scene work has backpressure, never an optional-work drop.
+        // Publish before waiting: the consumer must be able to retire a lease.
+        queue::outbox().flush();
+        queue::wait(g_world_consumed,seen);
+    }
+}
+
+bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source) {
+#ifdef PS2_GPU
+    if (!gpu_on() || !scene_source::valid(source)) return false;
+    if (!queue::active()) {
+        if (source.material) apply_world_material(*source.material);
+        if (!source.material_only) gpu::draw_world_geometry(g_state,source);
+        return true;
+    }
+    return submit_world_work(WorldWork{source});
+#else
+    (void)source;
+    return false;
+#endif
+}
+
+bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
+#ifdef PS2_GPU
+    if (!gpu_on() || !value) return false;
+    if (!queue::active()) { gpu::prepare_world_uv(value); return true; }
+    return submit_world_work(WorldWork{value});
+#else
+    (void)value;
+    return false;
+#endif
+}
+
+bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
+#ifdef PS2_GPU
+    if (!gpu_on() || !source.resource || !source.lifetime || !source.geometry ||
+        !scene_source::valid_lease(*source.geometry)) return false;
+    if (!queue::active()) { gpu::prepare_world_geometry(source); return true; }
+    return submit_world_work(WorldWork{source});
+#else
+    (void)source;
+    return false;
+#endif
+}
+
+void consume_world_geometry(const queue::Header &header,const std::uint8_t *payload) {
+    using namespace authored_scene::transport;
+    if (header.bytes!=sizeof(Ticket) || header.arg1>2) throw std::logic_error("invalid world scene marker");
+    Ticket ticket;
+    std::memcpy(&ticket,payload,sizeof ticket);
+    struct Retired {
+        ~Retired() {
+            g_world_consumed.fetch_add(1,std::memory_order_release);
+            queue::notify(g_world_consumed);
+        }
+    } retired;
+    // A stale layout still retires its strong geometry lease. It cannot be
+    // reinterpreted as an object in a new location or device lifetime.
+    const auto stamp=header.arg1 ? Stamp{1,1} : authored_scene::source_stamp(1);
+    const auto status=g_world_work.consume(ticket,header.arg0 ? Stamp{} : stamp,
+        [&](const auto &work) {
+            if (work.group.index()!=header.arg1) throw std::logic_error("world scene marker type mismatch");
+#ifdef PS2_GPU
+            if (const auto *source=std::get_if<scene_source::WorldDraw>(&work.group)) {
+                if (source->material) apply_world_material(*source->material);
+                if (!source->material_only) gpu::draw_world_geometry(g_state,*source);
+            } else if (const auto *value=std::get_if<std::shared_ptr<scene_source::WorldUvValue>>(&work.group))
+                gpu::prepare_world_uv(*value);
+            else gpu::prepare_world_geometry(std::get<scene_source::WorldMeshResource>(work.group));
+#else
+            (void)work;
+#endif
+        });
+    if (status==Delivery::unknown_ticket)
+        throw std::logic_error("expired world scene marker");
+    if (header.arg0)
+        throw std::logic_error("world scene object overtook an unfinished material transfer");
+}
+
+// Saving resolves native UV history once, after prior ordered scene work.
+// The request owns its completion word until the render-side wake finishes.
+struct WorldUvReadback : std::enable_shared_from_this<WorldUvReadback> {
+    std::span<const std::shared_ptr<scene_source::WorldUvValue>> values;
+    std::span<std::array<std::uint32_t,2>> result;
+    std::atomic<std::uint32_t> done{};
+    bool accepted{};
+    std::exception_ptr error;
+};
+bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
+                      std::span<std::array<std::uint32_t,2>> result) {
+#ifdef PS2_GPU
+    if (!gpu_on() || values.size()!=result.size()) return false;
+    if (!queue::active()) return gpu::resolve_world_uv(values,result);
+    if (queue::role()!=queue::Role::Emulation) return false;
+    auto request=std::make_shared<WorldUvReadback>();
+    request->values=values;request->result=result;
+    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kWorldUvResolve,0,0,&pointer,sizeof pointer);
+    queue::outbox().flush();
+    for (auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
+        queue::wait(request->done,done);
+    if (request->error) std::rethrow_exception(request->error);
+    return request->accepted;
+#else
+    (void)values;(void)result;
+    return false;
+#endif
+}
+void consume_world_uv_readback(const queue::Header &header,const std::uint8_t *payload) {
+    if (header.bytes!=sizeof(std::uintptr_t)) throw std::logic_error("invalid world UV state request");
+    std::uintptr_t pointer;
+    std::memcpy(&pointer,payload,sizeof pointer);
+    auto request=reinterpret_cast<WorldUvReadback *>(pointer)->shared_from_this();
+    try {
+#ifdef PS2_GPU
+        request->accepted=gpu_on() && gpu::resolve_world_uv(request->values,request->result);
+#endif
+    } catch (...) { request->error=std::current_exception(); }
+    request->done.store(1,std::memory_order_release);
+    queue::notify(request->done);
+}
+
+bool submit_world_material(Cpu &,unsigned display,const scene_source::MaterialTail &tail) {
+#ifdef PS2_GPU
+    if (!gpu_on()) return false;
+    if (!queue::active()) { apply_world_tail(tail); return true; }
+    if (queue::role()!=queue::Role::Emulation || !gif::authored_path3_boundary()) return false;
+    queue::outbox().post(queue::kWorldMaterial,0,display,&tail,sizeof tail);
+    return true;
+#else
+    (void)display;(void)tail;
+    return false;
+#endif
+}
+
+void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
+#ifdef PS2_GPU
+    if (!bytes || !gpu_on()) return;
+    if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,nullptr,0);
+    else gpu::retire_world_geometry(begin,bytes);
+#else
+    (void)begin;(void)bytes;
+#endif
+}
 
 // A synchronous admission only, not a present/ACK. The native canvas is owned
 // by this EE call until render has copied it into its submit arena. Queue order
@@ -200,8 +364,7 @@ bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
     auto &capture = g_title_capture;
     if (request.title_op == TitleOp::begin) {
         if (capture.id) capture.replay();
-        if (transfer_blocked || !gpu_on() || !native_sprite_ready() || !gif::native_ui_render_ready() ||
-            at1::model_transport::receiver.active()) return false;
+        if (transfer_blocked || !gpu_on() || !native_sprite_ready() || !gif::native_ui_render_ready()) return false;
         auto plan = *request.title;
         if (plan.draw_only) {
             if (!strip_draw_state(plan, g_state)) return false;
@@ -418,8 +581,7 @@ std::optional<at1_new_game_transition::OldBand> observe_new_game_band_message(co
         h.arg1 <= ng::image_qwc) {
         const std::span<const Reg128> gif(reinterpret_cast<const Reg128 *>(payload), h.arg1);
         if (band.packet) {
-            if (gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() &&
-                !at1::model_transport::receiver.active() && !title_replay && !fmv_kick &&
+            if (gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() && !title_replay && !fmv_kick &&
                 ng::qualify_old_band_packet(gif, *band.packet, band.source, g_state)) {
                 auto source = std::move(band.source);
                 band = {};
@@ -502,8 +664,7 @@ void consume_authored_band(const queue::Header &header,const std::uint8_t *paylo
     const auto status=g_authored_bands.consume(ticket,header.arg0 ? transport::Stamp{} : authored_scene::source_stamp(1),[&](const auto &work) {
         const auto &value=work.group;
         const bool ready=gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() &&
-            !g_title_capture.id && !g_fmv_capture.id && !g_new_game_capture.id && !g_new_game_pair_capture &&
-            !at1::model_transport::receiver.active();
+            !g_title_capture.id && !g_fmv_capture.id && !g_new_game_capture.id && !g_new_game_pair_capture;
         if (value.image) {
             if (ready && !enable_new_game_band() && !qualify_new_game_pair() && !use_original_title() && !band.id &&
                 !g_new_game_scratch.image && value.image->rgb.size() == at1_new_game_transition::band_bytes) {
@@ -533,7 +694,7 @@ void consume_authored_band(const queue::Header &header,const std::uint8_t *paylo
 bool render_new_game(const NativeUiRequest &request, bool transfer_blocked) {
     auto &capture = g_new_game_capture;
     const bool ready = !transfer_blocked && gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() &&
-        !g_title_capture.id && !g_fmv_capture.id && !at1::model_transport::receiver.active();
+        !g_title_capture.id && !g_fmv_capture.id;
     const auto op=request.new_game_op;
     if (op==NewGameOp::pair_begin) {
         if (!qualify_new_game_pair() || use_original_title() || capture.id || g_new_game_pair_capture ||
@@ -613,7 +774,7 @@ bool stage_fmv_gif(const queue::Header &h, const std::uint8_t *payload) {
 
 bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
     const bool ready = !transfer_blocked && gpu_on() && gpu::can_draw_fmv() &&
-        native_sprite_ready() && gif::native_ui_render_ready() && !at1::model_transport::receiver.active();
+        native_sprite_ready() && gif::native_ui_render_ready();
     if (request.movie_op == FmvOp::begin) {
         if (!ready || g_title_capture.id || g_fmv_capture.id || !request.movie_id) return false;
         g_fmv_capture.id = request.movie_id;
@@ -1081,6 +1242,79 @@ void load_clut(std::uint64_t tex0) {
 #endif
 }
 
+// Compatibility state at a completed source primitive. No vertex is
+// assembled, transformed or kicked here: the persistent object owns it.
+void apply_world_tail(const scene_source::MaterialTail &tail) {
+    using namespace scene_source;
+    constexpr auto fields=material_prim|material_tex0|material_rgbaq|material_uv|material_st|material_fog|
+        material_prmode|material_prmodecont|material_test;
+    if (tail.mask&~fields) throw std::logic_error("invalid world material fields");
+    if (tail.mask&material_prim) { g_state.prim=tail.prim; g_state.count=0; }
+    if (tail.mask&material_tex0) {
+        g_state.ctx[(tail.prim>>9)&1u].tex0=tail.tex0;
+        load_clut(tail.tex0);
+    }
+    if (tail.mask&material_rgbaq) {
+        g_state.rgbaq=tail.rgbaq;
+        const auto q=std::uint32_t(tail.rgbaq>>32);
+        std::memcpy(&g_state.q,&q,sizeof q);
+    }
+    if (tail.mask&material_uv) g_state.uv=tail.uv;
+    if (tail.mask&material_st) g_state.st=tail.st;
+    if (tail.mask&material_fog) g_state.fog=std::uint64_t(tail.fog&255u)<<56;
+    if (tail.mask&material_prmode) g_state.prmode=tail.prmode;
+    if (tail.mask&material_prmodecont) g_state.prmodecont=tail.prmodecont;
+    if (tail.mask&material_test) g_state.ctx[(tail.prim>>9)&1u].test=tail.test;
+    if (tail.mask&(material_prim|material_tex0|material_prmode|material_prmodecont|material_test)) ++g_setup_generation;
+}
+
+// Decoded once from the authored material record, separately from local
+// geometry. This only updates the shared material binding; it is not a GS
+// command-list replay and cannot contain transfers, signals or vertices.
+void apply_world_material(const scene_source::WorldMaterial &material) {
+    auto &s=g_state;
+    for (const auto &[reg,value]:material.registers) switch (reg) {
+    case 0x00: s.prim=value; s.count=0; break;
+    case 0x01: s.rgbaq=value; break;
+    case 0x02: s.st=value; break;
+    case 0x03: s.uv=value; break;
+    case 0x06: case 0x07: s.ctx[reg-6].tex0=value; load_clut(value); break;
+    case 0x08: case 0x09: s.ctx[reg-8].clamp=value; break;
+    case 0x0a: s.fog=value; break;
+    case 0x14: case 0x15: s.ctx[reg-0x14].tex1=value; break;
+    case 0x16: case 0x17: {
+        auto &c=s.ctx[reg-0x16]; constexpr std::uint64_t mask=0xffffffe003f00000ull;
+        c.tex0=(c.tex0&~mask)|(value&mask); load_clut(c.tex0); break;
+    }
+    case 0x18: case 0x19: s.ctx[reg-0x18].xyoffset=value; break;
+    case 0x1a: s.prmodecont=value; break;
+    case 0x1b: s.prmode=value; break;
+    case 0x1c: s.texclut=value; break;
+    case 0x22: s.scanmsk=value; break;
+    case 0x34: case 0x35: s.ctx[reg-0x34].miptbp1=value; break;
+    case 0x36: case 0x37: s.ctx[reg-0x36].miptbp2=value; break;
+    case 0x3b: s.texa=value; break;
+    case 0x3d: s.fogcol=value; break;
+    case 0x3f:
+#ifdef PS2_GPU
+        if (gpu_on()) gpu::texflush();
+#endif
+        break;
+    case 0x40: case 0x41: s.ctx[reg-0x40].scissor=value; break;
+    case 0x42: case 0x43: s.ctx[reg-0x42].alpha=value; break;
+    case 0x44: s.dimx=value; break;
+    case 0x45: s.dthe=value; break;
+    case 0x46: s.colclamp=value; break;
+    case 0x47: case 0x48: s.ctx[reg-0x47].test=value; break;
+    case 0x49: s.pabe=value; break;
+    case 0x4a: case 0x4b: s.ctx[reg-0x4a].fba=value; break;
+    case 0x4c: case 0x4d: s.ctx[reg-0x4c].frame=value; break;
+    case 0x4e: case 0x4f: s.ctx[reg-0x4e].zbuf=value; break;
+    default: throw std::logic_error("world material contains a non-material operation");
+    }
+    ++g_setup_generation;
+}
+
 }
 
 std::uint8_t *memory() { return g_memory; }
@@ -1204,6 +1438,12 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
                                   target->surface, target->width, target->height};
     if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
+    at1_geometry::world_submit.store(submit_world_geometry,std::memory_order_release);
+    at1_geometry::world_material.store(submit_world_material,std::memory_order_release);
+    at1_geometry::world_retire.store(retire_world_geometry,std::memory_order_release);
+    at1_geometry::world_uv_prepare.store(prepare_world_uv,std::memory_order_release);
+    at1_geometry::world_uv_resolve.store(resolve_world_uv,std::memory_order_release);
+    at1_geometry::world_mesh_prepare.store(prepare_world_geometry,std::memory_order_release);
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
     at1::battle_numbers::submitter.store(submit_battle_numbers,std::memory_order_release);
     at1::hud_packets::frame_provider.store(+[]()->std::uint64_t {
@@ -1224,11 +1464,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
 void init() { init_for_window(nullptr); }
 
 void render_reset() {
-    at1::model_transport::receiver.reset();
     at1::native_packets::reset();
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-    gpu::hw::reset_model_motion();
-#endif
 
 #ifdef PS2_GPU
     if (gpu::title_pending) gpu::reset_title();
@@ -1248,11 +1484,7 @@ void render_reset() {
 // A reset through CSR clears the drawing environment, not just the vertex queue,
 // as PCSX2 does: Downhill Domination's movie player leaves SCANMSK set for it.
 void soft_reset() {
-    at1::model_transport::receiver.reset();
     at1::native_packets::reset();
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-    gpu::hw::reset_model_motion();
-#endif
 
 #ifdef PS2_GPU
     if (gpu::title_pending) gpu::reset_title();
@@ -1875,12 +2107,6 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
     if(!claim || std::exchange(claim->consumed,true))return false;
     const auto &d=claim->draw;
     const auto &h=d.header;
-    namespace ingress=motion_ingress;
-    const auto family=static_cast<at1_geometry::Family>(h.family);
-    const auto observed=family==at1_geometry::Family::actor ? (claim->assembled_kind==6 ? ingress::Family::actor_sprite : ingress::Family::actor_strip) :
-        family==at1_geometry::Family::qmap ? ingress::Family::qmap_sprite : ingress::Family::field;
-    const bool observe=d.motion_part && ingress::gs.active();
-    if(observe) ingress::gs.hit(observed,ingress::Step::kick);
     if(!at1_geometry::consumer)return false;
     const auto kind=unsigned(s.prim)&7u;
     const auto prim=(s.prmodecont&1u)?s.prim:(kind|(s.prmode&~7ull));
@@ -1896,10 +2122,7 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
         if((prim&0x100u) ? (p.u!=float(v[i].u) || p.v!=float(v[i].v)) :
                            (p.u!=v[i].s || p.v!=v[i].t || p.q!=v[i].q))return false;
     }
-    if(observe) ingress::gs.hit(observed,ingress::Step::matched);
-    const bool accepted=at1_geometry::consumer(s,d);
-    if (observe && accepted) ingress::gs.hit(observed,ingress::Step::admitted);
-    return accepted;
+    return at1_geometry::consumer(s,d);
 }
 #endif
 
@@ -1918,7 +2141,6 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
             const auto attrs=(s.prmodecont&1u)?s.prim:s.prmode;
             endpoint=observation->kick(prim,s.queue,needed,s.ctx[(attrs>>9)&1u].tex0);
         }
-        if(at1::model_transport::receiver.active()) at1::model_transport::receiver.primitive(static_cast<unsigned>(needed));
         if (trace::g_any) [[unlikely]] trace::observe_draw(s, needed);
         at1_scene_provenance::primitive(prim,s.queue,needed);
 #ifdef PS2_GPU
@@ -1934,19 +2156,6 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
             } else if(endpoint) [[unlikely]] {
                 const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
                 gpu::draw(s, s.queue, needed);
-            } else if (prim==4 && needed==3 && (atlas_dma::active || atlas_dma::quad_kick::active)) [[unlikely]] {
-                const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
-                const auto *cell=atlas_dma::active;
-                if(cell && (attr!=cell->attr || s.ctx[(attr>>9)&1u].tex0!=cell->tex0 || !atlas_dma::consumer))
-                    cell=nullptr;
-                auto *const claim=atlas_dma::quad_kick::active;
-                if(const auto *endpoint=atlas_dma::quad_kick::peek(s,s.queue,needed);
-                   endpoint && endpoint->source.version==scene_source::qmap_version &&
-                   endpoint->source.kind==scene_source::qmap_quad && cell==atlas_dma::active &&
-                   gpu::draw_native_qmap_kick(s,s.queue,needed,cell,*endpoint))
-                    claim->consumed=true;
-                else if(cell)atlas_dma::consumer(s,s.queue,needed,cell->cell);
-                else gpu::draw(s,s.queue,needed);
             } else gpu::draw(s, s.queue, needed);
         }
 #endif
@@ -2265,338 +2474,6 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
         else packed_one(r, q);
         if (++reg >= nreg) reg = 0;
     }
-}
-
-#ifdef PS2_GPU
-static bool native_geometry_slot_available() {
-    return !g_gsseq && !trace::g_any && !title_replay && !fmv_kick && !g_new_game_band_kick &&
-        !at1_geometry::active_kick && !at1_scene_capture::hse_gif::active &&
-        !at1::model_transport::receiver.active() && !at1_scene_provenance::active.claim &&
-        !motion_ingress::gs.active();
-}
-#endif
-
-bool draw_path1_untextured_triangles(const std::uint8_t *data,unsigned corners) {
-#ifdef PS2_GPU
-    auto &s=g_state;
-    if(!corners || corners%3 || s.count || s.prim!=3u || (s.prmodecont&1u) ||
-       (s.prmode&~0x40ull) || !gpu_on() || !native_geometry_slot_available()) return false;
-
-    // The material has already been applied by A+D in GIF order. Feed
-    // complete typed triangles to the existing ordered raster recorder.
-    // ADC belongs to the last corner of each independent triangle; rejected
-    // triangles still leave the exact final FIFO/register tail and counters.
-    const auto uv=static_cast<std::uint32_t>(s.uv);
-    for(unsigned i=0;i<corners;i+=3,data+=144) {
-        std::array<std::uint32_t,3> fog;
-        for(unsigned j=0;j<3;++j) {
-            std::memcpy(&fog[j],data+48*j+44,4);
-            ++g_writes[(fog[j]&0x8000u) ? 0x0c : 0x04];
-        }
-        const bool draw=!(fog[2]&0x8000u);
-        if(!draw && i+3<corners) continue;
-        for(unsigned j=0;j<3;++j) {
-            Reg128 st,rgba,xyz;
-            std::memcpy(&st,data+48*j,16);
-            std::memcpy(&rgba,data+48*j+16,16);
-            std::memcpy(&xyz,data+48*j+32,16);
-            auto &v=s.queue[j];
-            v.x=xyz.w[0]&65535u;v.y=xyz.w[1]&65535u;v.z=(xyz.w[2]>>4)&0xffffffu;
-            v.r=rgba.w[0]&255u;v.g=rgba.w[1]&255u;v.b=rgba.w[2]&255u;v.a=rgba.w[3]&255u;
-            v.f=(fog[j]>>4)&255u;
-            v.s=std::bit_cast<float>(st.w[0]);v.t=std::bit_cast<float>(st.w[1]);v.q=std::bit_cast<float>(st.w[2]);
-            v.u=uv&0x3fffu;v.v=(uv>>16)&0x3fffu;
-            if(j==2) {
-                s.st=st.d[0];
-                s.q=v.q;
-                s.rgbaq=std::uint64_t(v.r)|(std::uint64_t(v.g)<<8)|(std::uint64_t(v.b)<<16)|
-                         (std::uint64_t(v.a)<<24)|(std::uint64_t(st.w[2])<<32);
-            }
-        }
-        if(draw) {
-            s.count=3;
-            gpu::draw(s,s.queue,3);
-            ++g_primitives;
-            s.count=0;
-        }
-    }
-    return true;
-#else
-    (void)data;
-    (void)corners;
-    return false;
-#endif
-}
-
-// The bound RECT already contains exact XY, UV, Z and color.
-// Apply the live material once at the actual tag boundary, then give its
-// native draw to the same ordered planner. Only the final guest FIFO and
-// registers remain on success; refusal executes the original XYZF2 once.
-void write_atlas_rectangle(const std::uint8_t *data,unsigned ctx,const at1_geometry::Draw &source) {
-    const auto regs=atlas_dma::rect_regs(ctx);
-#ifdef PS2_GPU
-    auto &s=g_state;
-    const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
-    if(gpu_on() && !s.count && s.q==1.f && attr==source.header.prim &&
-       at1_geometry::consumer && native_geometry_slot_available()) {
-        s.rgbaq=source.vertices[0].rgba|(std::uint64_t{0x3f800000}<<32);
-        write(0x06u+ctx,source.header.tex0); // this also owns the ordered CLD
-        if(at1_geometry::consumer(s,source)) {
-            for(unsigned i=0;i<2;++i) {
-                const auto &p=source.vertices[i];
-                auto &v=s.queue[i];
-                v.x=unsigned(p.x*16.f);v.y=unsigned(p.y*16.f);v.z=p.z;v.f=p.fog;
-                v.r=p.rgba&255u;v.g=(p.rgba>>8)&255u;v.b=(p.rgba>>16)&255u;v.a=p.rgba>>24;
-                v.q=1.f;v.s=std::bit_cast<float>(std::uint32_t(s.st));
-                v.t=std::bit_cast<float>(std::uint32_t(s.st>>32));
-                v.u=unsigned(p.u);v.v=unsigned(p.v);
-            }
-            s.uv=s.queue[1].u|(s.queue[1].v<<16);
-            g_writes[0x04]+=2;
-            ++g_primitives;
-            return;
-        }
-        // Material and CLUT are already final. The vertex-only tail is the
-        // original fallback; it must not call the same rejected owner again.
-        write_packed_run(data+32,4,regs,6,2);
-        return;
-    }
-#endif
-    const at1_geometry::KickScope scope(source);
-    write_packed_run(data,6,regs,6,0);
-}
-
-// Only the authenticated complete Qmap quad reaches here. Keep the normal
-// GS material/CLUT owner. Native takes a whole supported strip; the fixed
-// packet layout remains the exact per-kick fallback for refused sources.
-void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::Proof &proof) {
-    const auto put=[&]<unsigned Reg>(unsigned index) {
-        Reg128 q;
-        std::memcpy(&q,data+16*index,16);
-        if (g_gsseq) [[unlikely]] write_packed_generic(Reg,q);
-        else packed_one(Reg,q);
-    };
-    put.template operator()<0x1>(0);
-    if (ctx) put.template operator()<0x7>(1);
-    else put.template operator()<0x6>(1);
-    const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
-#ifdef PS2_GPU
-    auto &s=g_state;
-    if(gpu_on() && !s.count && s.q==1.f && native_geometry_slot_available() &&
-       proof.motion.part && atlas_dma::current(proof.motion.lifetime>>32)) {
-        Vertex vertices[4]{};
-        bool complete=true;
-        for(unsigned i=0;i<4;++i) {
-            using atlas_dma::word;
-            const auto *uv=data+32+32*i,*xyz=uv+16;
-            const auto fog=word<std::uint32_t>(xyz+12);
-            complete&=(fog&0x8000u)==0;
-            auto &v=vertices[i];
-            v.x=word<std::uint16_t>(xyz);v.y=word<std::uint16_t>(xyz+4);
-            v.z=(word<std::uint32_t>(xyz+8)>>4)&0xffffffu;v.f=(fog>>4)&255u;
-            v.u=word<std::uint16_t>(uv)&0x3fffu;v.v=word<std::uint16_t>(uv+4)&0x3fffu;
-            v.r=data[0];v.g=data[4];v.b=data[8];v.a=data[12];v.q=1.f;
-            v.s=std::bit_cast<float>(std::uint32_t(s.st));
-            v.t=std::bit_cast<float>(std::uint32_t(s.st>>32));
-        }
-        if(complete && gpu::replace_native_qmap_quad(s,vertices,proof.apron?&cell:nullptr,proof)) {
-            // The actual strip leaves vertices 2 and 3 live; the scratch
-            // slot still contains vertex 3 for the next GS operation.
-            s.queue[0]=vertices[2];s.queue[1]=s.queue[2]=vertices[3];s.count=2;
-            s.uv=vertices[3].u|(vertices[3].v<<16);
-            g_writes[0x04]+=4;g_primitives+=2;
-            return;
-        }
-    }
-#endif
-    for (unsigned corner=0;corner<2;++corner) {
-        const auto i=2+2*corner;
-        put.template operator()<0x3>(i);
-        put.template operator()<0x4>(i+1);
-    }
-    atlas_dma::quad_kick::Packet tracked(proof,data);
-    for (unsigned corner=2;corner<4;++corner) {
-        const auto i=2+2*corner;
-        put.template operator()<0x3>(i);
-        const atlas_dma::quad_kick::Armed armed(tracked,corner-2);
-        if (proof.apron) {
-            const atlas_dma::Scope apron(cell);
-            put.template operator()<0x4>(i+1);
-        } else put.template operator()<0x4>(i+1);
-    }
-}
-
-namespace {
-namespace field=at1_backdrop::field_motion;
-#ifdef PS2_GPU
-// One complete field tag has already decoded XYZ/STQ/RGBA. The
-// specialized assembler never unpacks the same vertex through GS registers.
-void field_vertex_registers(State &s,const at1_geometry::Vertex &v) {
-    const auto bits=[](float value){return std::bit_cast<std::uint32_t>(value);};
-    s.st=std::uint64_t(bits(v.u)) | (std::uint64_t(bits(v.v))<<32);
-    s.q=v.q;
-    s.rgbaq=v.rgba | (std::uint64_t(bits(v.q))<<32);
-}
-void field_fifo_vertex(Vertex &out,const State &s,const at1_geometry::Vertex &v) {
-    out.x=unsigned(v.x*16.f);out.y=unsigned(v.y*16.f);out.z=v.z;
-    out.f=static_cast<std::uint8_t>(s.fog>>56);
-    out.r=v.rgba&255u;out.g=(v.rgba>>8)&255u;out.b=(v.rgba>>16)&255u;out.a=v.rgba>>24;
-    out.s=v.u;out.t=v.v;out.q=v.q;
-    // FST is off for this tag, but the real FIFO still retains live UV.
-    out.u=static_cast<std::uint32_t>(s.uv)&0x3fffu;
-    out.v=static_cast<std::uint32_t>(s.uv>>16)&0x3fffu;
-}
-void write_typed_field_vertex(const at1_geometry::Vertex &v) {
-    auto &s=g_state;
-    field_vertex_registers(s,v);
-    ++g_writes[0x05];
-    if(s.count>=3)s.count=2;
-    field_fifo_vertex(s.queue[s.count++],s,v);
-    kick(true);
-}
-
-// The raster owner has committed the complete fan in order. Only the first
-// and last vertices survive its stock assembler; queue[2] still contains
-// the last submitted vertex. Preserve that tail without feeding N kicks.
-void finish_typed_field_fan(const at1_geometry::Draw &fan) {
-    auto &s=g_state;
-    const auto &tail=fan.vertices[fan.header.count-1];
-    field_vertex_registers(s,tail);
-    field_fifo_vertex(s.queue[0],s,fan.vertices[0]);
-    field_fifo_vertex(s.queue[2],s,tail);
-    s.queue[1]=s.queue[2];
-    s.count=2;
-    g_writes[0x05]+=fan.header.count;
-    g_primitives+=fan.header.count-2;
-}
-#endif
-void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect,const field::Tag *id) {
-#ifdef PS2_GPU
-    const auto &s = g_state;
-    const auto attr = s.prmodecont & 1u ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull);
-    const auto &ctx = s.ctx[(attr >> 9) & 1u];
-    const bool starting = gpu_on() && !s.count && (attr & 0x117u) == 0x15u;
-    bool typed=starting && id && corners>=3 && corners<=field::max_corners &&
-        at1_geometry::consumer && ctx.tex0==id->tex0;
-    const unsigned origin=ctx.xyoffset&65535u;
-    const bool extend=reflect && starting && (ctx.scissor&0xffffffffu)==(639u<<16) &&
-                      ((ctx.frame>>16)&63u)==10u;
-    bool qualified=typed || (extend && !id && at1_geometry::consumer);
-    bool all_non_adc=true;
-    std::array<at1_geometry::Vertex,field::max_corners> expected{};
-    if(qualified) for(unsigned i=0;i<corners;++i) {
-        Reg128 st,rgba,xyz;
-        std::memcpy(&st,data+i*48,16);
-        std::memcpy(&rgba,data+i*48+16,16);
-        std::memcpy(&xyz,data+i*48+32,16);
-        auto &p=expected[i];
-        p={float(xyz.w[0]&65535u)/16.f,float(xyz.w[1]&65535u)/16.f,xyz.w[2],
-           (rgba.w[0]&255u)|((rgba.w[1]&255u)<<8)|((rgba.w[2]&255u)<<16)|((rgba.w[3]&255u)<<24),
-           std::bit_cast<float>(st.w[0]),std::bit_cast<float>(st.w[1]),std::bit_cast<float>(st.w[2]),
-           unsigned(s.fog>>56)};
-        all_non_adc &= !(xyz.w[3]&0x8000u);
-        if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=qualified=false;break;}
-    }
-    std::optional<at1_geometry::Draw> field_draw;
-    if(typed) {
-        auto &draw=field_draw.emplace();
-        const auto layer=id->layer==field::Layer::floor ? at1_geometry::Family::floor :
-                         id->layer==field::Layer::decor ? at1_geometry::Family::decor : at1_geometry::Family::backdrop;
-        draw.header={unsigned((attr&~7ull)|3u),id->tex0,id->scale,at1_geometry::world|at1_geometry::source_plane,
-                     3,unsigned(layer),{}};
-        draw.motion_lifetime=id->life;
-        const bool ordinary=id->layer==field::Layer::floor ||
-            (id->layer==field::Layer::decor && corners==4);
-        if(ordinary && id->life && !reflect && all_non_adc && native_geometry_slot_available()) {
-            draw.header.prim=unsigned(attr);
-            draw.header.count=corners;
-            draw.motion_part=field::part(*id,0);
-            std::copy_n(expected.begin(),corners,draw.vertices.begin());
-            if(gpu::replace_native_field_fan(s,draw)) {
-                finish_typed_field_fan(draw);
-                return;
-            }
-            // No raster was recorded. Leave all register and kick state for
-            // the ordinary path, including the authenticated per-kick owner.
-            draw.header.prim=unsigned((attr&~7ull)|3u);
-            draw.header.count=3;
-        }
-    }
-    if(qualified && extend && all_non_adc && native_geometry_slot_available() &&
-       (!id || (id->layer==field::Layer::backdrop && id->life))) {
-        // The ordered renderer supplies the drawable scale for the unmarked
-        // stock panorama; only marked commands own persistent motion keys.
-        auto &draw=field_draw ? *field_draw : field_draw.emplace();
-        draw.header={unsigned(attr),ctx.tex0,id?id->scale:1.f,
-                     at1_geometry::world|at1_geometry::source_plane,4,
-                     unsigned(at1_geometry::Family::backdrop),{}};
-        draw.motion_part=id?field::part(*id,0):0;
-        draw.motion_lifetime=id?id->life:0;
-        std::copy_n(expected.begin(),4,draw.vertices.begin());
-        if(gpu::replace_native_field_fan(s,draw,true)) {
-            finish_typed_field_fan(draw);
-            return;
-        }
-        draw.header.prim=unsigned((attr&~7ull)|3u);
-        draw.header.count=3;
-    }
-    const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
-                            const at1_geometry::Vertex &c) -> const at1_geometry::Draw & {
-        auto &draw=*field_draw;
-        draw.motion_part=field::part(*id,ordinal);
-        draw.vertices[0]=a;draw.vertices[1]=b;draw.vertices[2]=c;
-        return draw;
-    };
-    if (typed || extend) {
-        std::array<Vertex, 4> v;
-        const bool direct=typed && all_non_adc && !g_gsseq;
-        const auto write_corner=[&](unsigned i) {
-            if (direct) write_typed_field_vertex(expected[i]);
-            else write_packed_run(data+i*48,3,0x512,3,0);
-        };
-        for (unsigned i = 0; i < corners; ++i) {
-            if(typed && i>=2) {
-                const auto &d=triangle(i-2,expected[0],expected[i-1],expected[i]);
-                const at1_geometry::KickScope scope(d,5u);
-                write_corner(i);
-            } else write_corner(i);
-            if(extend) v[i]=s.queue[i!=0];
-        }
-        if(!extend) return;
-        // Only a non-degenerate rectangle strictly beyond the canonical
-        // left edge can contribute the extra wide draw.
-        if(!at1_backdrop::reflect_left({v[0].x,v[1].x,v[2].x,v[3].x},
-                                      {v[0].y,v[1].y,v[2].y,v[3].y},origin))return;
-        const auto edge=v[0].x;
-        for (auto &p : v) {
-            if (!std::isfinite(p.q) || p.q <= 0.f || !std::isfinite(p.s) || !std::isfinite(p.t)) return;
-            p.x = 2u*edge - p.x;
-        }
-        const auto reflected=[&](unsigned i) {
-            const Vertex vertices[]{v[0],v[i-1],v[i]};
-            if(typed) {
-                auto a=expected[0],b=expected[i-1],c=expected[i];
-                a.x=float(vertices[0].x)/16.f;b.x=float(vertices[1].x)/16.f;c.x=float(vertices[2].x)/16.f;
-                const auto &d=triangle(8+i-2,a,b,c);
-                const at1_geometry::KickScope scope(d,5u);
-                if(try_source_geometry(s,vertices,3)) return;
-            }
-            gpu::draw(s,vertices,3);
-        };
-        reflected(2);reflected(3);
-        return;
-    }
-#else
-    (void)reflect;(void)id;
-#endif
-    write_packed_run(data,3*corners,0x512,3,0);
-}
-} // namespace
-void write_backdrop_fan(const std::uint8_t *data) {
-    write_field_fan_impl(data,4,true,nullptr);
-}
-void write_field_fan(const std::uint8_t *data,unsigned corners,bool reflect,const field::Tag &id) {
-    write_field_fan_impl(data,corners,reflect,&id);
 }
 
 static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {
@@ -3116,51 +2993,6 @@ void post_present() {
     }
 }
 
-#ifdef PS2_GPU
-static bool draw_world_battle_particles(const ::at1::effect_author::Group &group, authored_scene::transport::Stamp stamp) {
-    if (stamp!=authored_scene::source_stamp(trace::g_frame) || !gpu_on() ||
-        !native_sprite_ready() || group.surfaces.empty()) return false;
-    const auto &clip=group.surfaces.front().clip;
-    // The authenticated tag selects PRE/PRIM 0x174 (context 0) and
-    // does not write SCISSOR or XYOFFSET. Match the inherited world clip
-    // before dropping the old draw; a narrow source clip stays original.
-    const auto &ctx=g_state.ctx[0];
-    if (!(g_state.prmodecont&1) || !clip.width || !clip.height ||
-        (ctx.scissor&0x07ff07ff07ff07ffull)!=
-            ((std::uint64_t(clip.width-1)<<16) | (std::uint64_t(clip.height-1)<<48)) ||
-        (ctx.xyoffset&0x0000ffff0000ffffull)!=
-            (std::uint64_t(clip.x16) | (std::uint64_t(clip.y16)<<32))) return false;
-    // The source material projects additive RGB onto a CT24 target with
-    // no depth writes. Authenticated geometry cannot authorize replacing
-    // another inherited blend, alpha/depth test or channel write policy.
-    if ((ctx.frame>>24&63)!=PSMCT24 || (ctx.frame>>32&0xffffff) ||
-        !(ctx.zbuf&(1ull<<32)) || (ctx.test&0x77fffull)!=0x5140b ||
-        (ctx.alpha&0xff)!=0x48 || (g_state.pabe&1) || !(g_state.colclamp&1) ||
-        (g_state.scanmsk&3) || (g_state.fogcol&0xffffff) || (ctx.fba&1)) return false;
-    return gpu::draw_authored_scene_for_target(group,ctx.frame,ctx.zbuf);
-}
-#endif
-
-static void render_battle_particle_gif(battle_particle_ordered::Trailer trailer, const std::uint8_t *payload,
-                                       unsigned qwc, bool allowed) {
-    const auto stamp=allowed && native_sprite_ready() ? authored_scene::source_stamp(trace::g_frame) :
-        authored_scene::transport::Stamp{};
-    battle_particle_ordered::render(trailer,payload,qwc,stamp,[&](const auto &group,unsigned count) {
-#ifdef PS2_GPU
-        if (!draw_world_battle_particles(group,stamp)) return false;
-        if (tail_trace::includes(stamp.scene)) std::fprintf(stderr,
-            "[authored-particle-ordered] frame=%llu retired=%u materials=%zu first=%u second=%u\n",
-            static_cast<unsigned long long>(stamp.scene),count,group.images.size(),
-            group.images.empty() ? 0u : unsigned(group.images[0].ordinal),
-            group.images.size()<2 ? 0u : unsigned(group.images[1].ordinal));
-        return true;
-#else
-        (void)group; (void)count;
-        return false;
-#endif
-    });
-}
-
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
 #ifdef PS2_GPU
@@ -3207,28 +3039,14 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             continue;
         }
 #endif
-        const auto particle=h.type==queue::kGif ? battle_particle_ordered::trailer(h.arg0,payload,h.arg1,h.bytes) : std::nullopt;
-        if (particle && !h.arg1) {
-            battle_particle_ordered::retire(*particle);
-            queue::render().pop(h);
-            continue;
-        }
         auto original=h;
-        if (particle) original.bytes=h.arg1*16;
-        const bool particle_blocked=particle && (g_title_capture.id || at1::model_transport::receiver.active()
-#ifdef PS2_GPU
-            || g_new_game_band.id || g_new_game_pair_capture || g_new_game_capture.id || g_fmv_capture.id
-#endif
-            );
 #ifdef PS2_GPU
         auto band = g_new_game_band.id ? observe_new_game_band_message(original, payload) : std::nullopt;
         if (g_new_game_pair_capture && stage_new_game_pair_gif(original,payload)) {
-            if (particle) battle_particle_ordered::retire(*particle);
             queue::render().pop(h);
             continue;
         }
         if (g_new_game_capture.id && stage_new_game_gif(original, payload)) {
-            if (particle) battle_particle_ordered::retire(*particle);
             queue::render().pop(h);
             continue;
         }
@@ -3243,15 +3061,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             if (h.type == queue::kGif && !(g_title_capture.id && g_title_capture.plan.draw_only))
                 original.bytes = gif::stream_bytes(h.arg0,h.arg1,h.bytes);
             const auto *original_payload=payload;
-            if (h.type==queue::kGifAtlas && !atlas_dma::original_bytes(h.arg1,{payload,h.bytes}).empty()) {
-                original.type=queue::kGif; original.bytes=h.arg1*16;
-            }
             if (stage_title_gif(original,original_payload)
 #ifdef PS2_GPU
                 || stage_fmv_gif(original,original_payload)
 #endif
             ) {
-                if (particle) battle_particle_ordered::retire(*particle);
                 queue::render().pop(h);
                 continue;
             }
@@ -3262,108 +3076,55 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         const auto next_seal = h.type == queue::kPresent ? h.arg0 : tail_trace::source_frame + 1;
         const auto message_begin = tail_trace::includes(next_seal) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
         switch (h.type) {
+        case queue::kWorldScene:
+            consume_world_geometry(h,payload);
+            break;
+        case queue::kWorldUvResolve:
+            consume_world_uv_readback(h,payload);
+            break;
+        case queue::kWorldMaterial: {
+            if (h.arg0 || h.bytes!=sizeof(scene_source::MaterialTail))
+                throw std::logic_error("world material overtook an unfinished transfer");
+            scene_source::MaterialTail tail;
+            std::memcpy(&tail,payload,sizeof tail);
+            apply_world_tail(tail);
+            break;
+        }
+        case queue::kWorldRetire:
+#ifdef PS2_GPU
+            gpu::retire_world_geometry(h.arg0,h.arg1);
+#endif
+            break;
         case queue::kGif: {
             if (hitch_on) gif_work.emplace();
             hitch::GifWork::Message sample(gif_work ? &*gif_work : nullptr,step_start);
-            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.packet(h.arg0);
 #ifdef PS2_GPU
             if (band) {
-                if (particle) battle_particle_ordered::retire(*particle);
                 render_ordered_gif(original, payload, &*band);
             }
             else
 #endif
             {
-                if (particle) render_battle_particle_gif(*particle,payload,h.arg1,!particle_blocked);
-                else gif::render_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes);
+                gif::render_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes);
             }
             break;
         }
-        case queue::kModelOwnership: {
-            if(h.bytes!=sizeof(at1::model_transport::Marker)) at1::model_transport::receiver.reset();
-            else { at1::model_transport::Marker m;std::memcpy(&m,payload,sizeof m);
-                if(m.kind==at1::model_transport::Kind::end && (!gif::native_ui_render_ready() || trace::g_any)) m.kind=at1::model_transport::Kind::cancel;
-                at1::model_transport::receiver.marker(m,static_cast<unsigned>(g_state.count || !gif::native_ui_render_ready() || trace::g_any)); }
-            break;
-        }
         case queue::kGifScene: {
-            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::render_scene(m);}
             break;
         }
-        case queue::kGifAtlas: {
-            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
-            gif::render_atlas_queued(payload,h.arg1,h.bytes);
-            break;
-        }
         case queue::kGifNative: {
-            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             gif::render_native_queued(payload,h.arg1,h.bytes); break;
         }
         case queue::kAuthoredScene: {
             authored_scene::Command command{};
-#ifdef AT1_NATIVE_MODEL_SHADOW
-            authored_scene::ModelCommand model{};
-            const bool has_model=h.bytes==sizeof model;
-            if (has_model) {
-                std::memcpy(&model,payload,sizeof model);
-                command=model.base;
-            } else
-#endif
             {
                 if (h.bytes!=sizeof command) break;
                 std::memcpy(&command,payload,sizeof command);
             }
-            const bool model_shadow=command.shadow==authored_scene::Command::Shadow::model;
-#ifdef AT1_NATIVE_MODEL_SHADOW
-            const bool valid_kind=has_model==model_shadow;
-#else
-            constexpr bool valid_kind=true;
-#endif
-            const auto stamp=(valid_kind && !h.arg0 && (model_shadow || gif::native_ui_render_ready()) && !at1::model_transport::receiver.active()) ?
+            const auto stamp=(!h.arg0 && gif::native_ui_render_ready()) ?
                 authored_scene::source_stamp(trace::g_frame) : authored_scene::transport::Stamp{};
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-            bool observed_model=false;
-#endif
             [[maybe_unused]] const auto delivery=authored_scene::receive(command,stamp,[&](const authored_scene::transport::Work &work) {
-                if (command.shadow!=authored_scene::Command::Shadow::none) {
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-                    if (!has_model || !model_shadow || command.requires_receipt || command.offset || command.bytes ||
-                        command.transfer || !command.invocation || command.invocation!=model.pose.generation ||
-                        work.stamp.layout!=model.pose.layout) return false;
-                    if (gpu_on() && gpu::hw::model_motion_enabled()) {
-                        observed_model=gpu::hw::stage_model_motion(work.stamp,model.pose,model.time_ns,work.group);
-                        return false; // private staging is never a live draw receipt
-                    }
-                    const bool submitted=gpu_on() && gpu::hw::draw_authored_shadow(
-                        work.group,work.stamp.scene,work.stamp.layout,gpu::hw::ShadowDepth::preview);
-                    if (tail_trace::includes(work.stamp.scene))
-                        std::fprintf(stderr,"[hip-model-shadow] source=%llu layout=%llu generation=%llu submitted=%u\n",
-                            (unsigned long long)work.stamp.scene,(unsigned long long)work.stamp.layout,
-                            (unsigned long long)command.invocation,unsigned(submitted));
-                    return submitted;
-#else
-                    return false;
-#endif
-                }
-#if defined(PS2_GPU) && defined(AT1_HSE_SHADOW)
-                if (command.transfer) {
-                    static std::uint64_t last_shadow_ticket=0;
-                    if (command.requires_receipt || !command.invocation || !command.bytes ||
-                        (command.offset&15u) || (command.bytes&15u) ||
-                        std::uint64_t(command.offset)+command.bytes>8192 || command.ticket.serial<=last_shadow_ticket)
-                        return false;
-                    last_shadow_ticket=command.ticket.serial;
-                    const auto submitted=gpu_on() && gpu::hw::draw_authored_shadow(work.group,work.stamp.scene,work.stamp.layout);
-                    if (tail_trace::includes(work.stamp.scene))
-                        std::fprintf(stderr,"[authored-shadow] source=%llu layout=%llu ticket=%llu invocation=%llu transfer=%llu offset=%u bytes=%u parts=%zu submitted=%u\n",
-                            (unsigned long long)work.stamp.scene,(unsigned long long)work.stamp.layout,
-                            (unsigned long long)command.ticket.serial,(unsigned long long)command.invocation,
-                            (unsigned long long)command.transfer,command.offset,command.bytes,work.group.passes.size(),unsigned(submitted));
-                    return submitted;
-                }
-#endif
-                if (command.transfer) return false; // never send a Shadow to the main target
 #ifdef PS2_GPU
                 return gpu_on() && gpu::draw_authored_scene(work.group);
 #else
@@ -3371,31 +3132,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
                 return false;
 #endif
             });
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-            // WorkPool delivery only means bytes arrived. A malformed
-            // duplicate also cuts the interval, even if the ticket was valid.
-            if ((model_shadow || has_model) && gpu::hw::model_motion_enabled() &&
-                (!observed_model || delivery!=authored_scene::transport::Delivery::delivered))
-                gpu::hw::reject_model_motion();
-#endif
             break;
         }
         case queue::kGifReset:
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-            gpu::hw::reset_model_motion();
-#endif
-            at1::model_transport::receiver.reset(); gif::render_reset(); break;
+            gif::render_reset(); break;
         case queue::kReset: render_reset(); break;
         case queue::kSoftReset: soft_reset(); break;
         case queue::kVblank:
             tail_trace::source_frame = h.arg0;
             motion_ingress::gs.turn(motion_ingress::range(),h.arg0,"gs");
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-            // kPresent, if any, already chose the scanout. Never allow the
-            // closing interval to supply evidence to the next picture.
-            if (gpu::hw::model_motion_enabled()) gpu::hw::reset_model_motion();
-#endif
-            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             rb::render_boundary(h.arg0);
             trace::frame_start(h.arg0);
 #ifdef PS2_GPU
@@ -3406,7 +3151,6 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             tail_trace::source_frame = h.arg0;
             motion_ingress::gs.seal(h.arg0);
             const tail_trace::Scope seal("gs-seal", h.arg0, g_presented.load(std::memory_order_relaxed)+1);
-            at1::model_transport::receiver.present(h.arg0);
             QueuedPicture picture;
             std::memcpy(&picture, payload, sizeof picture);
             g_next_scene_aspect = picture.next_scene_aspect;
@@ -3419,28 +3163,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #ifdef PS2_GPU
             if (gpu::title_pending) gpu::reset_title();
 #endif
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-            struct ModelPictureScope {
-                bool enabled;
-                ~ModelPictureScope() { if (enabled) gpu::hw::finish_model_picture(); }
-            } model_picture{gpu_on() && gpu::hw::model_motion_enabled()};
-            if (model_picture.enabled) {
-                const bool adjacent=trace::g_frame<h.arg0 && h.arg0-trace::g_frame==1;
-                // Both IDs come from the actual queue boundary. Adjacency
-                // is an extra refusal check, not how the picture ID is made.
-                gpu::hw::seal_model_motion(adjacent && !g_present_movie ?
-                    authored_scene::source_stamp(trace::g_frame) : authored_scene::transport::Stamp{},h.arg0);
-            }
-#endif
             on_present(picture.regs);
             presented = true;
             break;
         }
         case queue::kState:
-#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-            gpu::hw::reset_model_motion();
-#endif
-            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             serve_state(payload); break;
         case queue::kAuthoredBand:
 #ifdef PS2_GPU
@@ -3460,7 +3187,6 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
                 request->accepted = render_fmv(*request, h.arg0 != 0);
 #endif
             } else {
-                if (request->title_op == TitleOp::none && at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
                 request->accepted = request->title_op != TitleOp::none ? render_title(*request, h.arg0 != 0) :
                     !h.arg0 && (request->numbers ? render_battle_numbers(*request->numbers) :
                         request->window ? render_window_ui(*request->window) : render_native_ui(*request->canvas));

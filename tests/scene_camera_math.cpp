@@ -114,6 +114,45 @@ int main() {
     auto cut=next;++cut.camera.generation;
     assert(!camera::qmap_envelope(q,cut));
 
+    // World instances retain their local mesh while both camera and object
+    // move. A 180-degree turn must retain scale at the interior sample.
+    next=q;
+    next.anchor={12,8,60,1};
+    next.billboard=rotation(2,180);
+    for (unsigned column=0;column<3;++column) {
+        for (unsigned row=0;row<3;++row) {
+            q.billboard[column][row]*=float(column+1);
+            next.billboard[column][row]*=float(2*(column+1));
+        }
+    }
+    const auto source_a=camera::evaluate_instance(q,next,0);
+    const auto source_b=camera::evaluate_instance(q,next,1);
+    assert(source_a && *source_a==q && source_b && *source_b==next);
+    const auto instance=camera::evaluate_instance(q,next,.5);
+    assert(instance && instance->local==q.local && (instance->anchor==Vector{6,4,50,1}));
+    auto expected_rotation=rotation(2,90);
+    for (unsigned column=0;column<3;++column) for (unsigned row=0;row<3;++row)
+        assert(near(instance->billboard[column][row],expected_rotation[column][row]*1.5f*float(column+1)));
+    for (auto *p:{&q,&next}) for (auto &v:p->billboard[0]) v=-v;
+    const auto reflected=camera::evaluate_instance(q,next,.5);
+    assert(reflected && near(reflected->billboard[0][1],-1.5f));
+    auto reflection_cut=next;
+    for (auto &v:reflection_cut.billboard[0]) v=-v;
+    assert(!camera::evaluate_instance(q,reflection_cut,.5));
+    auto mesh_cut=next;mesh_cut.local[0][0]+=1;
+    assert(!camera::evaluate_instance(q,mesh_cut,.5));
+    auto camera_cut=next;++camera_cut.camera.generation;
+    assert(!camera::evaluate_instance(q,camera_cut,.5));
+    auto shear_cut=next;shear_cut.billboard[1][0]+=1;
+    assert(!camera::evaluate_instance(q,shear_cut,.5));
+    const Matrix transform_a{q.billboard[0],q.billboard[1],q.billboard[2],q.anchor};
+    const Matrix transform_b{next.billboard[0],next.billboard[1],next.billboard[2],next.anchor};
+    const auto transform_mid=camera::evaluate_transform(transform_a,transform_b,.5);
+    assert(transform_mid && (*transform_mid)[3]==reflected->anchor);
+    for (unsigned column=0;column<3;++column) assert((*transform_mid)[column]==reflected->billboard[column]);
+    assert(camera::evaluate_transform(transform_a,transform_b,0)==transform_a);
+    assert(camera::evaluate_transform(transform_a,transform_b,1)==transform_b);
+
     // Both endpoints have positive representable W, but with rotating view
     // and moving eye the midpoint is behind the original projector plane.
     q.camera=make(1,60,1);next.camera=make(1,-60,2);

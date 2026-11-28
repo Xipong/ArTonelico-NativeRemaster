@@ -18,7 +18,6 @@ std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected slow read
 void slow_st8(unsigned,std::uint8_t){throw std::runtime_error("unexpected slow write");}
 void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected slow write");}
 void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected slow write");}
-inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 unsigned calls=0,pause_at=0;std::uint64_t source_frame=100;
 std::uint64_t frame_number(){return source_frame;}
 void callee(Cpu &c,unsigned address){
@@ -98,40 +97,6 @@ int main(int argc,char **argv){try{
    auto path=std::string(argv[2])+".sprites";auto *f=std::fopen(path.c_str(),"wb");check(capture::write_report(f));check(!std::fclose(f));
   }
  }
- // Use the real wrapper stack with primary actor slot zero, then run the
- // real PACKED writer in ordinary (non-snapshot) mode for two moved poses.
- namespace actor_motion=capture::actor_motion;
- constexpr unsigned sp=0x1e00000,component=0x1800000,command=0x1700000,offset=256;
- capture::configure(false,frame_number);
- std::uint64_t lifetime=0;
- float prior_x=0;
- for (unsigned i=0;i<2;++i) {
-  source_frame=110+i;
-  Cpu draw{};draw.budget=1000;draw.r[29].w[0]=sp+368;draw.r[31].w[0]=0x1b5294;
-  field_sprite_stack(draw);check(draw.r[29].w[0]==sp && capture::field_sprite_caller(sp));
-  draw.r[30].w[0]=actor_motion::context;draw.r[20].w[0]=actor+64;draw.r[19].w[0]=component;
-  draw.r[13].w[0]=kScratchpadBase+offset;draw.r[16].w[0]=command;
-  draw.r[18].w[0]=0;draw.r[22].w[0]=32;draw.r[23].w[0]=48;
-  store(g_ram+actor_motion::context,command);store(g_ram+command,kScratchpadBase+offset);
-  store(g_ram+sp+196,1u);store(g_ram+sp+208,0u);store(g_ram+sp+192,0u);
-  store(g_ram+actor+64+8,0x1900000u);store(g_ram+actor+64+124,0u);store(g_ram+actor+64+144,std::uint64_t(0));
-  store(g_ram+sp+128,0x7100u+i*64u);store(g_ram+sp+132,0x7200u);
-  store(g_ram+sp+136,50u);store(g_ram+sp+140,0u);
-  store(g_ram+sp+144,0x7200u+i*64u);store(g_ram+sp+148,0x7300u);
-  store(g_ram+sp+152,50u);store(g_ram+sp+156,0u);
-  store(g_ram+sp+296,0x1b5294u);actor_motion::reserve(draw,2);check(!actor_motion::pending.vertices);
-  store(g_ram+sp+296,0x127ab0u);store(g_ram+sp+352,0x1db93cu);
-  actor_motion::reserve(draw,2);check(!actor_motion::pending.vertices);
-  store(g_ram+sp+352,0x1b5294u);
-  store(g_ram+0xd11e24,actor);actor_motion::reserve(draw,2);check(!actor_motion::pending.vertices);
-  store(g_ram+0xd11e24,actor+512);
-  observed_sprite::run(draw);
-  at1_geometry::Draw pose{};check(actor_motion::decode({g_spr+offset,112},pose));
-  check(pose.motion_part==actor_motion::actor_namespace && pose.motion_lifetime);
-  if(i) check(pose.motion_lifetime==lifetime && prior_x!=pose.vertices[0].x);
-  lifetime=pose.motion_lifetime;prior_x=pose.vertices[0].x;
- }
- source_frame=100;
  // Unmatched caller, scratch bank crossing and changed owner must not attribute.
  std::memcpy(g_ram,initial.data(),kRamSize);capture::configure(true,frame_number);
  Cpu outer{};outer.r[29].w[0]=stack;outer.r[31].w[0]=0xdead0000;capture::begin(outer);

@@ -127,7 +127,7 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
     fake::check(device==fake::device && queue && g_initializing && !post::g_state &&
                 fake::shader_scopes.size()==2 && fake::scene_grid,
                 "native material setup did not run at scoped startup");
-    fake::check(!ps2::atlas_dma::consumer && !ps2::at1_geometry::consumer &&
+    fake::check(!ps2::at1_geometry::consumer &&
                 !ps2::gs::authored_scene::wide_geometry_owner.load(),
                 "renderer admission published before required material setup completed");
     ++fake::authored_starts;
@@ -538,8 +538,7 @@ int main(int argc, char **argv) {
                 check(!g_initializing, "startup owner flag survived return/unwind");
                 check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,
                       "partial renderer was published as ready");
-                check(ps2::atlas_dma::consumer == (ready ? draw_atlas_cell_u : nullptr) &&
-                      ps2::at1_geometry::consumer == (ready ? replace_native_geometry_kick : nullptr) &&
+                check(ps2::at1_geometry::consumer == (ready ? replace_native_geometry_kick : nullptr) &&
                       ps2::gs::authored_scene::wide_geometry_owner.load() == ready,
                       "renderer admission callbacks did not follow startup readiness");
                 check(!post::g_state, "initialization started the renderer submit worker");

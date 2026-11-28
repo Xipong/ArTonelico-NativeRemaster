@@ -255,19 +255,20 @@ void exercise_part_alpha(Context &c) {
         author::Group g;
         g.surfaces={{{0,0,width,height}}};
         g.images.push_back({1,author::Image::Indexed{image},1,false});
-        author::HseDraw draw{0,{},{{0,-8}},100,{},0,{}};
+        auto pose=std::make_shared<at1::hse_source::Pose>();
+        author::HseDraw draw{0,pose,{{0,-8}},100,{},0,{}};
         draw.material.tint[3]=alpha/128.f;
         // Mixed source flags: full, partial, and strongest fade. Both part
         // order and low flag bits are deliberately independent of image ID.
         for (unsigned x=0;x<width;++x) {
             const unsigned flags=x<2?0u:x<4?512u:x<6?1016u:1023u;
-            draw.pose.parts.push_back({.flags=flags,.image=1,.width=1,.height=height,
+            pose->parts.push_back({.flags=flags,.image=1,.width=1,.height=height,
                 .x=static_cast<std::int16_t>(128+x),.y=128,.x_scale=4096,.y_scale=4096});
         }
         g.passes.emplace_back(draw);
         const auto output=run(c,renderer,g,{0,0,0,255});
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
-            const auto flags=draw.pose.parts[x].flags;
+            const auto flags=draw.pose->parts[x].flags;
             const unsigned part=alpha*(128-((flags&1023)/8))/128;
             const auto red=static_cast<std::uint8_t>((255*part+64)/128);
             assert((output.color[y*width+x]==Pixel{red,0,0,255}));
@@ -293,9 +294,10 @@ void exercise_replaced_alpha(Context &c) {
     g.images.push_back({1,author::Image::Indexed{image},1,false});
     g.passes.emplace_back(author::Clear{1,{}});
     for (unsigned layer=0;layer<2;++layer) {
-        author::HseDraw draw{1,{},{{0,-8}},100,{},0,{}};
+        auto pose=std::make_shared<at1::hse_source::Pose>();
+        author::HseDraw draw{1,pose,{{0,-8}},100,{},0,{}};
         draw.material.blend=author::Material::Blend::source_over_replace_alpha;
-        draw.pose.parts.push_back({.image=1,.u=static_cast<std::uint16_t>(layer*width),
+        pose->parts.push_back({.image=1,.u=static_cast<std::uint16_t>(layer*width),
             .width=width,.height=height,.x=128,.y=128,.x_scale=4096,.y_scale=4096});
         g.passes.emplace_back(std::move(draw));
     }

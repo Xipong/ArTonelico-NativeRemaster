@@ -50,6 +50,19 @@ struct Quad {
     std::array<Vertex, 4> vertices;
 };
 
+// One unit quad with source-derived instance coefficients. Geometry is always
+// (-1,-1), (1,-1), (-1,1), (1,1); the vertex shader applies these rows, the
+// original EE addition/truncation, and the atlas interval. Camera/actor changes
+// therefore update parameters without rebuilding or uploading four corners.
+struct Instance {
+    std::array<float,4> x{}, y{}; // center, horizontal coefficient, vertical coefficient, unused
+    std::array<std::int32_t,4> uv16{}; // u0,v0,u1,v1
+    std::array<std::int32_t,4> axis{}; // exact integer center XY, half extents XY
+    bool quantize{};
+};
+std::optional<Instance> instance(const hse_source::Pose &,const hse_source::Part &,
+                               const Transform &,Trig = {}) noexcept;
+
 // Build one quad per part in the current cel, in input order. Supports the
 // source's 256x256 atlas domain. Rejection leaves the entire output unchanged.
 // No asset lookup, animation update, depth/alpha inference, or rendering.

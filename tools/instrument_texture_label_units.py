@@ -125,9 +125,6 @@ def packet_validation_body(source):
 
 def flush_validation_source(source):
     """Validation view only; the resource-owned HSE callbacks stay in output."""
-    if 'at1_hse_pose_transfer::FlushSite' in source:
-        import instrument_hse_dma_units as dma
-        source=dma.shadow_flush_original(source)
     if 'at1_hse_dma_hooks' not in source:
         return source
     import instrument_hse_dma_units as dma
@@ -239,19 +236,13 @@ LIFETIME_HASHES = {1075392: '6c7448e7e5a6727f009d2df2b70a54d28125825fe27cb7ea3ba
 LIFETIME_HASHES[0x106b6c] = 'e35630aa404768c4971702582e706d3f874a589986bc98e0040e43dc7276f391'
 LIFETIME_HASHES[0x106320] = '7923e8d68db8698b49898f395863ef76f7d767c145f174f94911c131db510d0a'
 FLUSH_PREFIX = ('#include "at1_native_packets.hpp"\n'
-                 '#include "at1_qmap_atlas.hpp"\n'
                  '#include "ps2/system.hpp"\n')
-FLUSH_INSERTION = ('    at1::native_packets::discard_pending();\n'
-                   '    ps2::at1_qmap_atlas::discard_pending();\n')
-QMAP_DMA_ARM = '    ps2::at1_qmap_atlas::arm(c.r[16].w[0], c.r[6].w[0]);\n'
-QMAP_DMA_RETURNS = (0x1069cc, 0x106a90, 0x106bf0)
-def qmap_dma_call(return_pc):
-    return f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{return_pc:08X}u); set32(c.r[5], ld32((c.r[14].w[0])));'
+FLUSH_INSERTION = '    at1::native_packets::discard_pending();\n'
 
 def inverse_flush(source):
     if 'at1_qmap_atlas::finish_empty' in source:
         raise ValueError('retired private Qmap empty-flush hook in production writer')
-    return source.removeprefix(FLUSH_PREFIX).replace(FLUSH_INSERTION, '').replace(QMAP_DMA_ARM, '')
+    return source.removeprefix(FLUSH_PREFIX).replace(FLUSH_INSERTION, '')
 
 def instrument_flush(source):
     begin,end='L_0010694C:\n','L_00106A0C:\n'
@@ -270,14 +261,6 @@ def instrument_flush(source):
     # scratch bytes until its original call at 106be8 returns at 106bf0.
     for pc in (0x106320,0x1068c0,0x1069d0,0x106a90,0x106bf4):
         label=f'L_{pc:08X}:\n';source=source.replace(label,label+FLUSH_INSERTION,1)
-    # AOT still calls the original sender and owns all its DMA effects. Arm
-    # only immediately before the three checked SDK calls; never on entry
-    # to a function that may skip or reset its bank without submitting it.
-    for pc in QMAP_DMA_RETURNS:
-        seam=qmap_dma_call(pc)
-        if source.count(seam)!=1:
-            raise ValueError('Qmap scratch DMA call drift')
-        source=source.replace(seam,QMAP_DMA_ARM+seam,1)
     return FLUSH_PREFIX+source
 
 def instrument(folder, output, elf, binding, binding_path=PROFILE):

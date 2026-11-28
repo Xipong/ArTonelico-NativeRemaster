@@ -12,6 +12,7 @@ def test_native_geometry_contract(tmp_path):
     subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2',
                     '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined',
                     '-fno-sanitize-recover=all', '-I' + str(native.parent),
+                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/src/gs/gpu'),
                     str(ROOT / 'tests/native_geometry_contract_cpu.cpp'),
                     '-o', str(exe)], check=True)

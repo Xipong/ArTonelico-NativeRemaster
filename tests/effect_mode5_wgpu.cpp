@@ -234,6 +234,7 @@ public:
             std::vector<model::Pass> composites;
             reordered.passes.clear();
             for (auto &pass:shifted.passes) if (auto *draw=std::get_if<model::SurfaceDraw>(&pass); draw && draw->wave) {
+                if(draw->resident)draw->resident->box[1]+=24;
                 for (auto &sprite:draw->sprites) for (auto &vertex:sprite.vertices) vertex.y16+=16*24;
             }
             for (const auto &pass:native.passes) {

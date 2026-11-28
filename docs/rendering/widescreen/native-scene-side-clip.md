@@ -1,38 +1,36 @@
 # Пол, Qmap и боковая геометрия
 
-[Карта проекта](../../PROJECT_MAP.md) · [Общее графическое владение](../native-render-ownership.md) · [Наблюдение авторов](../scene/native-scene-capture.md).
+[Карта проекта](../../PROJECT_MAP.md) · [Владение графикой](../native-render-ownership.md).
 
 <a id="что-срезало-пол-и-где-его-переносить"></a>
-## Пол: камера, клип и выпуск пакета
+## Пол: исходные вершины и GPU-проекция
 
-| Граница исходника | Канонический владелец |
+| Граница исходника | Владелец |
 | --- | --- |
-| `0x15B730–0x15B780` | [`native/at1_scene_lists.hpp`](../../../native/at1_scene_lists.hpp): `field_list(floor)` |
-| `0x159FC4–0x15AAA8`, `0x15B7F8–0x15BB08` | `author_fields` / `field_quad`: descriptor и вершины |
-| `0x157960–0x157D28`, `0x15884C–0x158B58` | `render_field_polygon`, `clip_field_plane`: world transform, clip, projection и выпуск пакета |
-| `0x1300B4`, `0x1DDC88` | [`at1_field_camera.hpp`](../../../upstream/runtime/runtime/include/at1_field_camera.hpp): `load_floor_basis`, до отсечения |
-| DDS/CLUT, цвет, exact Z, feedback | [`hwdraw.cpp`](../../../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp) и [`native_texture_cache.hpp`](../../../upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp) |
+| `0x15B730–0x15B780` | `at1_scene_lists.hpp::field_list`: обход и видимость исходных объектов |
+| `0x159FC4–0x15AAA8`, `0x15B7F8–0x15BB08` | Descriptor, локальные вершины, материал и постоянный `WorldGeometry` |
+| `0x157960–0x157D28`, `0x15884C–0x158B58` | Прямая публикация мировой геометрии; прежние CPU clip/project/packet loops удалены |
+| `0x1300B4`, `0x1DDC88` | `at1_field_camera.hpp`: исходные P/V и отдельные игровые матрицы |
+| Raster и sampling | `hwdraw.wgsl`, `hwdraw.cpp`, `native_texture_cache.hpp` |
 
-Обычный внутренний полигон, 4:3 и широкая геометрия используют один алгоритм. `Patch::scene_clip_aperture` выбирает исходные либо подтверждённые расширенные плоскости. Если доказательства камеры/материала нет, сохраняются исходные границы; это не второй rasterizer. Clip оставляет исходными W, near plane, перспективное ST, epsilon и раздельное округление. Реальные ёмкости position/ST и резерва пакета, наблюдаемые гостевые записи и EE budget сохраняются. Продолжение может вернуться на ребро, плоскость, projection vertex или packet vertex, без повторного исполнения завершённого материала.
+Пол сохраняет локальные вершины в GPU-буфере. Поворот или перемещение камеры меняет uniform state. Near clipping, перспектива, STQ, цвет и integer depth вычисляются шейдером. Геометрия не обрезается навсегда по текущему кадру: исходные вершины остаются доступны промежуточной камере и широкому полю зрения.
 
-Штатный `scissor` и исходный автор TEX0/CLUT определяют допустимость. Нативный raster preflight выполняется до сброса pending IMAGE и изменения ordered state. Недопущенная замена не теряет штатный kick. Формат и порядок `TEX0`, STQ, RGBA, XYZ, scratch-bank и необходимые callbacks всё ещё составляют исходный ABI.
-
-[`instrument_widescreen_units.py`](../../../tools/instrument_widescreen_units.py) закрепляет подлинный ELF, исходные тела и точки возобновления. Камера пола и glyph writer делят `unit_000C`: [`instrument_ui_text_units.py`](../../../tools/instrument_ui_text_units.py) восстанавливает для проверки только точную известную подстановку камеры, проверяет полный хеш предшественника и компилирует преобразованный исходник, не проверочную копию. Лишний, удалённый или изменённый шов не принимается.
+Материал и порядок исходных callbacks сохраняются. Yield не повторяет завершённый callback и не возвращает управление удалённому writer. Типизированный `MaterialTail` оставляет необходимые наследуемые регистры без скрытого kick.
 
 <a id="панорама-d007-и-люк-после-боя"></a>
-## Qmap: материал, боковая геометрия и продолжение
+## Qmap, panorama и billboard
 
-[`at1_qmap_atlas.hpp`](../../../upstream/runtime/runtime/include/at1_qmap_atlas.hpp) и [`at1_scene_lists.hpp`](../../../native/at1_scene_lists.hpp) владеют локальными вершинами, матрицами и штатными quad/sprite авторами. Три неизменившиеся колонки billboard переиспользуются по точным значениям проекции, базиса и эпохи; колонка положения, гостевые записи и VU status остаются авторскими. Qmap-атрибуция идёт по принятым байтам из RAM/SPR через [`at1_atlas_dma.hpp`](../../../upstream/runtime/runtime/include/at1_atlas_dma.hpp) и [`gif.cpp`](../../../upstream/runtime/runtime/src/gs/gif.cpp) к реальному GS kick. Совпадение адреса, соседней текстуры или номера кадра не подтверждает материал.
+Пять исходных Qmap writer families публикуют локальные вершины непосредственно через `at1_qmap_atlas.hpp`. Типы 50 и 51, пол, decor, backdrop и billboard используют постоянные resource leases. Прежняя атрибуция через `at1_atlas_dma`, PACKED и GS kick удалена.
 
-`field_side::capture` переносит доказанные боковые записи с фактическим материалом. Для исходной индексированной ячейки сохраняются UV phase, зеркальность, фильтр, палитра и exact depth. При `QWC=0` конечный flush всё ещё публикует подтверждённые записи; физический курсор и размер резерва не обязаны совпадать. Материал, потребовавший продолжения, проверяется в своей очереди. Не подставляйте соседний CLUT и не выбрасывайте потенциально видимый wide fan только потому, что его исходная 4:3 ветка пуста.
+`WorldResources` проверяет реальные записи исходной памяти и освобождение блока. Неизменённая сетка сохраняется между исходными и промежуточными кадрами. UV phase, зеркальность, фильтр, палитра, STQ и глубина принадлежат ресурсу/материалу; положение billboard и камера принадлежат экземпляру.
 
-Это нативные авторы до проекции и сохранённая привязка исходных draws. Они не дают полного списка всех слоёв мира до cull и не удостоверяют матрицу для промежуточного picking. [Граница вывода поз](../presentation/presentation-timing.md#ordered-model-motion-admission).
+`at1_scene_camera.hpp` различает перспективную камеру (`W = Z`) и исходную affine-камеру `0x198DA0` (`W = 1024`). Панорама сохраняет свой исходный расчёт отражения и проекции. `OrderedSceneFrame` удерживает геометрию, material/image leases и порядок слоёв; выборка между исходниками изменяет только камеру и динамическое состояние.
 
-Для camera-backed Qmap [`at1_scene_camera.hpp`](../../../upstream/runtime/runtime/include/at1_scene_camera.hpp) различает перспективную проекцию (`W = Z` камеры) и аффинную проекцию исходного автора `0x198DA0` (`W = 1024`). В обоих случаях объём движения покрывает весь интервал, а scissor, допустимая глубина и точные вершины исходников остаются ограничителями. Незнакомая проекция или меняющийся Z на материале без sloped-depth оставляют исходную позу; диагностические причины `qmap-unsafe-sweep` и `qmap-depth-raster` различаются.
+В 16:9 и 16:10 ширина нативной апертуры меняется без повторного преобразования исходной геометрии. Полный scissor расширяется, частичный сохраняет исходный смысл. Игровой picking использует исходные игровые матрицы.
 
-## Как проверить
+## Проверка
 
-- Source и AOT: [`test_field_camera_source.py`](../../../tests/test_field_camera_source.py), [`test_qmap_corner_source.py`](../../../tests/test_qmap_corner_source.py), [`test_instrumentation_composition.py`](../../../tests/test_instrumentation_composition.py) с оригинальным ELF. Сравнивайте гостевые записи, state VU, budget и continuation отдельно от результата draw.
-- Transport: [`test_qmap_atlas_transport.py`](../../../tests/test_qmap_atlas_transport.py), [`test_qmap_field_scratch_capture.py`](../../../tests/test_qmap_field_scratch_capture.py). Проверяйте обе половины SPR, RAM, позднюю перезапись и native refusal.
-- Vulkan: [`run_native_geometry_wgpu.py`](../../../tests/run_native_geometry_wgpu.py), [`run_qmap_apron_wgpu.py`](../../../tests/run_qmap_apron_wgpu.py) при `AT1_LINUX_WGPU_ROOT`. Сравните RGBA и depth с независимым эталоном, а не только число принятых draws.
-- Windows PLAYER: повторите прогулку в Виоле, первые бои, панораму D007 и люк после боя на изолированной карте. Для 4:3, 16:10 и 16:9 проверьте центр и края на последовательных кадрах. Wide viewport не доказывает наличие отдельного слоя. Для изменений изображения нужны японский контроль и lossless PNG-кропы 1:1. [Сценарии QA](../../testing/battle-layers-text-loading.md).
+- Source/AOT: `test_field_camera_source.py`, `test_qmap_corner_source.py`, `test_instrumentation_composition.py` с оригинальным ELF. Проверяются локальные координаты, материалы, callbacks, budget и continuation.
+- Resource/transport: `test_native_geometry_contract.py`, `test_qmap_atlas_transport.py` и существующие scene transport fixtures проверяют dirty/free/reuse и удержание старого кадра.
+- WGPU: `run_qmap_apron_wgpu.py --world-motion-only` сравнивает RGBA и depth для Qmap, STQ fan, panorama, affine camera, resident DDS, HiP, point/line и широких апертур. Камера не должна загружать геометрию; неизменная выборка не должна записывать uniforms.
+- Обычный PLAYER: прогулка, бои, панорама и переходы с lossless сравнением исходных и промежуточных кадров. Компонентные проверки не устанавливают темп всей кампании.

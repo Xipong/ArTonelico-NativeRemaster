@@ -1,0 +1,862 @@
+#ifndef PS2_AT1_HIP_SCENE_HPP
+#define PS2_AT1_HIP_SCENE_HPP
+// Authored HiP Shape resources, before SDK command lists and VIF assembly.
+// The four planar streams and their source material records remain immutable
+// until the existing RAM write boundary marks their allocation dirty.
+#include "at1_geometry.hpp"
+#include "at1_field_camera.hpp"
+#include "ps2/generated.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/state.hpp"
+#include <limits>
+#include <stdexcept>
+
+namespace ps2::hip_scene {
+inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
+inline std::span<const std::uint8_t> source(unsigned address,std::size_t bytes) {
+    address=physical(address);
+    if(address<16 || address>kRamSize || bytes>kRamSize-address)
+        throw std::runtime_error("HiP source resource exceeds its RAM allocation");
+    return {PS2_RAM+address,bytes};
+}
+template<class T> inline T read(unsigned address) {
+    const auto bytes=source(address,sizeof(T));T value;
+    std::memcpy(&value,bytes.data(),sizeof(value));return value;
+}
+inline unsigned pointer(unsigned address) {return physical(read<std::uint32_t>(address));}
+inline unsigned advance(unsigned address,std::uint64_t bytes) {
+    const auto at=physical(address);
+    if(bytes>kRamSize || at>kRamSize-bytes)
+        throw std::runtime_error("HiP source record extent is invalid");
+    return at+unsigned(bytes);
+}
+inline unsigned next_record(unsigned address) {
+    return advance(address,16ull+4ull*read<std::uint32_t>(address+4));
+}
+inline unsigned block(unsigned chunk,unsigned index) {
+    const auto count=read<std::uint32_t>(chunk+12);
+    if(index>=count)throw std::runtime_error("HiP part selector exceeds Shape source");
+    auto at=advance(chunk,16);
+    for(unsigned i=0;i<index;++i)at=next_record(at);
+    return at;
+}
+inline unsigned first_mesh(unsigned section) {
+    // 0x33B888: the high bits of the second span are material flags.
+    const auto header=advance(section,16);
+    return advance(header,16ull*(2ull+read<std::uint32_t>(header+12)+
+        (read<std::uint32_t>(header+16)&0x7fffu)));
+}
+inline unsigned next_section(unsigned section) {
+    auto at=first_mesh(section);
+    for(unsigned i=0,n=read<std::uint32_t>(section+4);i<n;++i)at=next_record(at);
+    return at;
+}
+inline std::shared_ptr<const scene_source::WorldGeometry> geometry(unsigned descriptor) {
+    descriptor=physical(descriptor);
+    const auto count=read<std::uint32_t>(descriptor+12);
+    if(count>(1u<<20) || count>(kRamSize-16)/64)
+        throw std::runtime_error("HiP vertex count is invalid");
+    const auto bytes=16u+64u*count;
+    if(read<std::uint32_t>(descriptor+4)!=16u*count)
+        throw std::runtime_error("HiP planar geometry extent disagrees with its descriptor");
+    source(descriptor,bytes);at1_geometry::observe_world_resources();
+    auto result=at1_geometry::world_resources.get_object<scene_source::WorldGeometry>(descriptor,bytes,
+        [=]{return source(descriptor,bytes);},
+        [=](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> input) {
+            std::uint32_t flags;std::memcpy(&flags,input.data()+8,4);
+            mesh.count=count;mesh.topology=scene_source::WorldTopology(flags&7u);
+            mesh.revision=at1_geometry::world_resources.next_revision();
+            mesh.vertices.resize(count);
+            for(unsigned i=0;i<count;++i) {
+                auto &vertex=mesh.vertices[i];
+                const auto position=input.data()+16+16*i;
+                std::memcpy(vertex.local.data(),position,16);
+                std::memcpy(vertex.normal.data(),position+16*count,16);
+                std::memcpy(vertex.uv.data(),position+32*count,8);
+                std::memcpy(&vertex.q,position+32*count+8,4);
+                std::memcpy(&vertex.uv_w,position+32*count+12,4);
+                std::memcpy(vertex.extra.data(),position+48*count,16);
+                vertex.rgba=0x80808080u;
+            }
+            return true;
+        });
+    if(!result)throw std::runtime_error("HiP authored vertex resource is invalid");
+    return result;
+}
+
+inline void register_value(scene_source::WorldMaterial &material,unsigned reg,std::uint64_t value) {
+    if(reg==0x7f || reg==0xf)return;
+    if(reg>=0x50)throw std::runtime_error("HiP material contains a transfer or signal operation");
+    // Geometry coordinates are owned by the local mesh. A material record
+    // cannot hide a second raster operation in the persistent source path.
+    if(reg==4 || reg==5 || reg==0xc || reg==0xd)
+        throw std::runtime_error("HiP material contains a geometry operation");
+    material.registers.push_back({reg,value});
+}
+inline bool decode_material(scene_source::WorldMaterial &material,std::span<const std::uint8_t> input) {
+    const auto word=[&]<class T>(std::size_t offset) {
+        if(offset>input.size() || sizeof(T)>input.size()-offset)
+            throw std::runtime_error("HiP material extent is invalid");
+        T value;std::memcpy(&value,input.data()+offset,sizeof(T));return value;
+    };
+    const auto lo=word.template operator()<std::uint64_t>(0),regs=word.template operator()<std::uint64_t>(8);
+    const auto loops=unsigned(lo&0x7fff),mode=unsigned((lo>>58)&3),nreg=unsigned((lo>>60)&15u);
+    const auto stride=nreg ? nreg : 16u;
+    if((lo>>46)&1u)register_value(material,0,(lo>>47)&0x7ffu);
+    if(mode>1)throw std::runtime_error("HiP material contains an image transfer");
+    for(unsigned i=0;i<loops*stride;++i) {
+        const auto reg=unsigned((regs>>(4*(i%stride)))&15u);
+        if(reg==15)continue;
+        const auto at=16u+std::size_t(i)*(mode==0 ? 16u : 8u);
+        const auto value=word.template operator()<std::uint64_t>(at);
+        if(mode==1) {
+            if(reg==14)throw std::runtime_error("Invalid HiP material register-list descriptor");
+            register_value(material,reg,value);
+        } else if(reg==14) {
+            register_value(material,unsigned(word.template operator()<std::uint64_t>(at+8)),value);
+        } else if(reg==1) {
+            std::uint32_t rgba{};
+            for(unsigned lane=0;lane<4;++lane)
+                rgba|=(word.template operator()<std::uint32_t>(at+4*lane)&255u)<<(8*lane);
+            register_value(material,reg,std::uint64_t(rgba)|(std::uint64_t(0x3f800000u)<<32));
+        } else if(reg==0 || reg==6 || reg==7 || reg==8 || reg==9) {
+            register_value(material,reg,value);
+        } else {
+            throw std::runtime_error("HiP material contains a per-vertex attribute");
+        }
+    }
+    return true;
+}
+inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned address,
+        std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
+    address=physical(address);
+    const auto tag=read<std::uint64_t>(address);
+    const auto loops=unsigned(tag&0x7fff),nreg=unsigned((tag>>60)&15u),mode=unsigned((tag>>58)&3u);
+    const auto values=std::uint64_t(loops)*(nreg ? nreg : 16u);
+    if(mode>1 || values>32768)
+        throw std::runtime_error("HiP material record is invalid");
+    const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
+    if(!loops && !((tag>>46)&1))return parent;
+    source(address,bytes);at1_geometry::observe_world_resources();
+    return at1_geometry::world_resources.get_material(address,bytes,
+        [=]{return source(address,bytes);},decode_material,std::move(parent));
+}
+inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsigned address,
+        std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
+    address=physical(address);source(address,16);at1_geometry::observe_world_resources();
+    return at1_geometry::world_resources.get_material(address,16,
+        [=]{return source(address,16);},
+        [](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
+            std::uint64_t value,reg;std::memcpy(&value,input.data(),8);std::memcpy(&reg,input.data()+8,8);
+            register_value(out,unsigned(reg),value);return true;
+        },std::move(parent));
+}
+struct TextureIndex {bool packet{};std::vector<unsigned> records;};
+inline unsigned indexed_texture(unsigned chunk,unsigned index,bool packet) {
+    chunk=physical(chunk);
+    if(const auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk))
+        if(known->packet==packet && index<known->records.size())return known->records[index];
+    auto end=advance(chunk,16);
+    for(unsigned i=0;i<=index;++i) {
+        if(i>65535)throw std::runtime_error("HiP texture selector is invalid");
+        const auto bytes=packet ? 16ull*(1ull+(read<std::uint64_t>(end)&0x7fffu)) :
+            4ull*(8ull+read<std::uint32_t>(end+16)+read<std::uint32_t>(end+20));
+        end=advance(end,bytes);
+    }
+    at1_geometry::observe_world_resources();
+    const auto bytes=end-chunk;
+    const auto table=at1_geometry::world_resources.get_object<TextureIndex>(chunk,bytes,
+        [=]{return source(chunk,bytes);},[=](TextureIndex &out,std::span<const std::uint8_t>) {
+            out.packet=packet;auto record=advance(chunk,16);
+            for(unsigned i=0;i<=index;++i) {
+                out.records.push_back(record);
+                const auto width=packet ? 16ull*(1ull+(read<std::uint64_t>(record)&0x7fffu)) :
+                    4ull*(8ull+read<std::uint32_t>(record+16)+read<std::uint32_t>(record+20));
+                record=advance(record,width);
+            }
+            return record==end;
+        });
+    if(!table || index>=table->records.size())throw std::runtime_error("HiP texture index is invalid");
+    return table->records[index];
+}
+using UvWord=std::array<std::uint32_t,2>;
+using UvWords=std::vector<UvWord>;
+inline UvWord uv_word(const void *value) noexcept {
+    UvWord result;std::memcpy(result.data(),value,8);return result;
+}
+struct Mesh {
+    unsigned address{},section{},flags{};
+    unsigned batch{},buffer{},attributes{},output_offset{},count_word{},coefficient_count{};
+    bool section_first{},has_primitive{};
+    std::array<unsigned,4> coefficient_sources{};
+    std::shared_ptr<const scene_source::WorldGeometry> geometry;
+    std::shared_ptr<const scene_source::WorldGeometry> source_geometry;
+    std::shared_ptr<const UvWords> input;
+};
+struct Part {std::vector<Mesh> meshes;std::array<unsigned,4> coefficient_sources{};};
+inline unsigned render_attributes() {
+    // 330DD8 returns the SDK's source material context, not GS/VU state.
+    const auto holder=pointer(0x8be684),context=pointer(holder+8);
+    return unsigned(read<std::uint64_t>(context+56));
+}
+inline std::shared_ptr<const scene_source::WorldMaterial> mesh_material(unsigned state,const Mesh &mesh) {
+    if(!read<std::uint32_t>(mesh.section+12))return {};
+    const auto selector=read<std::uint32_t>(mesh.section+8);
+    if(const auto packets=pointer(state+8)) {
+        auto value=material(mesh.section+32);
+        return material(indexed_texture(packets,selector,true),std::move(value));
+    }
+    if(const auto texture=pointer(state+4))return texture_material(indexed_texture(texture,selector,false));
+    return {};
+}
+// Original 337710 primitive grouping and strip/fan carry vertices. This is
+// evaluated once from the resource. It is not a frame-time packet builder:
+// the resulting local meshes, normal-prefix coefficients and UV phase are
+// permanent source data shared by every camera sample and presentation.
+inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
+    const auto table=pointer(state+56),slot=advance(table,4ull*index);
+    auto part=pointer(slot);
+    if(const auto known=at1_geometry::world_resources.find_object<Part>(part))return known;
+    // A pre-native save can still contain SDK command addresses in this
+    // derived table. Rebind its cold entry to the authored Shape record.
+    const auto authored_part=block(pointer(state),index);
+    if(part!=authored_part){part=authored_part;st32(slot,part);}
+    if(const auto known=at1_geometry::world_resources.find_object<Part>(part))return known;
+    const auto bytes=next_record(part)-part;
+    const auto capacity=read<std::uint32_t>(state+16);
+    if(capacity<18 || capacity>1024)throw std::runtime_error("HiP authored part capacity is invalid");
+    const auto attributes=render_attributes();
+    at1_geometry::observe_world_resources();
+    const auto result=at1_geometry::world_resources.get_object<Part>(part,bytes,
+        [=]{return source(part,bytes);},
+        [=](Part &out,std::span<const std::uint8_t>,const std::shared_ptr<const Part> &previous) {
+            std::array<float,5> prefix{1,0,0,0,0};
+            std::array<scene_source::Vector,2> guard_previous{};
+            unsigned guard_count=0;
+            std::vector<std::pair<std::uint32_t,unsigned>> ranges{{part,16}};
+            unsigned buffer=0,ordinal=0,output_offset=0;
+            auto input_words=std::make_shared<UvWords>();
+            auto section=advance(part,16);
+            for(unsigned group=0,groups=read<std::uint32_t>(part+12);group<groups;++group) {
+                const auto coefficient_count=read<std::uint32_t>(section+28);
+                // Coefficient values and texture selectors are instance
+                // material data. Their animation must not prepare unchanged
+                // local geometry again. Only layout/vertex source writes
+                // invalidate the prepared part.
+                ranges.emplace_back(section+4,4);
+                ranges.emplace_back(section+28,4);
+                ranges.emplace_back(section+32,2);
+                const auto coefficients=coefficient_count ?
+                    advance(section,16ull*(3ull+(read<std::uint32_t>(section+32)&0x7fffu))) : 0u;
+                if(coefficient_count>4)throw std::runtime_error("HiP section coefficients exceed source Common slots");
+                if(coefficients)source(coefficients,16u*coefficient_count);
+                for(unsigned i=0;i<coefficient_count;++i)out.coefficient_sources[i]=coefficients+16*i;
+                const auto first_section_mesh=out.meshes.size();
+                unsigned input=capacity,output=250;
+                auto descriptor=first_mesh(section);
+                for(unsigned m=0,meshes=read<std::uint32_t>(section+4);m<meshes;++m) {
+                    const auto authored=geometry(descriptor);
+                    ranges.emplace_back(descriptor,16+64*authored->count);
+                    const auto flags=read<std::uint32_t>(descriptor+8),kind=flags&7u;
+                    constexpr unsigned grouping[]={4,4,3,3,4,4,1};
+                    constexpr unsigned overlap[]={0,0,1,0,2,1,0};
+                    if(kind>6)throw std::runtime_error("HiP authored primitive is invalid");
+                    unsigned cursor=0,remaining=authored->count,batch=0;
+                    while(remaining) {
+                        if(input<2 || output<3)throw std::runtime_error("HiP source group exceeds its authored capacity");
+                        const auto available=std::min((input-2)/4,(output-3)/4);
+                        const bool carry_center=kind==5 && cursor!=0;
+                        const auto count=std::min(available-available%grouping[kind],remaining+unsigned(carry_center));
+                        if(!count || count<=unsigned(carry_center))throw std::runtime_error("HiP source group has no vertices");
+                        const bool flushed=available-count<5 || m+1==meshes;
+                        auto local=std::make_shared<scene_source::WorldGeometry>();
+                        local->topology=authored->topology;local->count=count;local->vertices.resize(count);
+                        local->guard_previous=guard_previous;local->guard_count=guard_count;
+                        for(unsigned i=0;i<count;++i) {
+                            const auto from=carry_center && i==0 ? 0u : cursor+i-unsigned(carry_center);
+                            if(from>=authored->count)throw std::runtime_error("HiP carried vertex exceeds its resource");
+                            auto &vertex=local->vertices[i];vertex=authored->vertices[from];
+                            guard_previous[1]=guard_previous[0];guard_previous[0]=vertex.local;
+                            guard_count=std::min(2u,guard_count+1);
+                            vertex.normal_residual=prefix[0];
+                            for(unsigned j=0;j<4;++j)vertex.normal_prefix[j]=prefix[j+1];
+                            const std::array<float,4> weights{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
+                            const float remainder=1.f-(((weights[0]+weights[1])+weights[2])+weights[3]);
+                            prefix[0]*=remainder;
+                            for(unsigned j=0;j<4;++j)prefix[j+1]=prefix[j+1]*remainder+weights[j];
+                        }
+                        // Incomplete trailing list primitives consume source
+                        // weights but have no raster primitive, just as the
+                        // original list assembler. Keep that prefix ordering.
+                        unsigned raster=count;
+                        if(kind==1 || kind==6)raster-=raster%2;
+                        else if(kind==3)raster-=raster%3;
+                        else if((kind==4 || kind==5) && raster<3)raster=0;
+                        else if(kind==2 && raster<2)raster=0;
+                        auto full=local;
+                        if(raster!=count)local=std::make_shared<scene_source::WorldGeometry>(*full);
+                        local->count=raster;local->vertices.resize(raster);
+                        // A source material or coefficient edit must not upload
+                        // unchanged vertices; retain the original immutable lease.
+                        std::shared_ptr<const scene_source::WorldGeometry> lease;
+                        if(previous && ordinal<previous->meshes.size()) {
+                            const auto &prior=previous->meshes[ordinal];
+                            if(prior.address==descriptor && prior.batch==batch && prior.geometry && prior.geometry->topology==local->topology &&
+                               prior.geometry->count==local->count &&
+                               prior.geometry->guard_count==local->guard_count &&
+                               prior.geometry->guard_previous==local->guard_previous &&
+                               !std::memcmp(prior.geometry->vertices.data(),local->vertices.data(),
+                                            local->count*sizeof(scene_source::WorldVertex)))lease=prior.geometry;
+                        }
+                        if(!lease && raster) {
+                            local->revision=at1_geometry::world_resources.next_revision();
+                            if(!scene_source::valid(*local))throw std::runtime_error("HiP resident group is invalid");
+                            lease=std::move(local);
+                        }
+                        std::shared_ptr<const scene_source::WorldGeometry> source_lease;
+                        if(raster==count)source_lease=lease;
+                        else {
+                            // Full source results include incomplete raster tails.
+                            // Their indexed parameter lease is a point set; the
+                            // actual render lease keeps its authored topology.
+                            full->topology=scene_source::WorldTopology::points;
+                            if(previous && ordinal<previous->meshes.size()) {
+                                const auto &prior=previous->meshes[ordinal].source_geometry;
+                                if(prior && prior->count==full->count && prior->topology==full->topology &&
+                                   prior->guard_count==full->guard_count && prior->guard_previous==full->guard_previous &&
+                                   !std::memcmp(prior->vertices.data(),full->vertices.data(),count*sizeof(scene_source::WorldVertex)))
+                                    source_lease=prior;
+                            }
+                            if(!source_lease) {
+                                full->revision=at1_geometry::world_resources.next_revision();
+                                if(!scene_source::valid(*full))throw std::runtime_error("HiP source parameter group is invalid");
+                                source_lease=std::move(full);
+                            }
+                        }
+                        Mesh item;
+                        item.address=descriptor;item.section=section;item.flags=flags;
+                        item.batch=batch++;item.buffer=buffer;
+                        item.attributes=(attributes&8u)|((flags&attributes)&16u);
+                        item.geometry=std::move(lease);
+                        if(item.geometry && (!previous || ordinal>=previous->meshes.size() ||
+                           previous->meshes[ordinal].geometry!=item.geometry)) {
+                            const auto prepare=at1_geometry::world_mesh_prepare.load(std::memory_order_acquire);
+                            const scene_source::WorldMeshResource resource{
+                                (std::uint64_t(0x80000000u|item.batch)<<32)|descriptor,
+                                at1_geometry::world_resources.lifetime(descriptor),item.geometry};
+                            if(prepare && !prepare(resource))throw std::runtime_error("HiP resident mesh preparation failed");
+                        }
+                        item.source_geometry=std::move(source_lease);
+                        item.input=input_words;item.output_offset=output_offset;
+                        item.count_word=count|(flushed ? 0x8000u : 0u);
+                        item.coefficient_count=coefficient_count;
+                        input_words->push_back({item.count_word,kind});
+                        input_words->push_back({item.attributes,0});
+                        for(const auto &vertex:item.source_geometry->vertices) {
+                            input_words->push_back(uv_word(vertex.local.data()));
+                            input_words->push_back(uv_word(vertex.normal.data()));
+                            input_words->push_back(uv_word(vertex.uv.data()));
+                            input_words->push_back(uv_word(vertex.extra.data()));
+                        }
+                        output_offset+=4+3*count;
+                        item.section_first=out.meshes.size()==first_section_mesh;item.has_primitive=true;
+                        item.coefficient_sources=out.coefficient_sources;
+                        if(item.section_first)(void)mesh_material(state,item);
+                        out.meshes.push_back(std::move(item));++ordinal;
+                        input-=2+4*count;output-=3+4*count;
+                        auto consumed=count-unsigned(carry_center);
+                        if(consumed!=remaining)consumed-=overlap[kind];
+                        if(!consumed || consumed>remaining)throw std::runtime_error("HiP source group does not advance");
+                        remaining-=consumed;cursor+=consumed;
+                        if(flushed){input=capacity;output=250;++buffer;output_offset=0;input_words=std::make_shared<UvWords>();}
+                    }
+                    descriptor=next_record(descriptor);
+                }
+                if(out.meshes.size()==first_section_mesh) {
+                    Mesh item;item.address=section;item.section=section;item.section_first=true;
+                    item.coefficient_count=coefficient_count;
+                    item.coefficient_sources=out.coefficient_sources;
+                    (void)mesh_material(state,item);out.meshes.push_back(std::move(item));++ordinal;
+                }
+                section=descriptor;
+            }
+            at1_geometry::world_resources.geometry_ranges(part,std::move(ranges));
+            return true;
+        });
+    if(!result)throw std::runtime_error("HiP source part failed preparation");
+    return result;
+}
+inline void prepare(unsigned state) {
+    const auto shape=pointer(state),count=read<std::uint32_t>(shape+12);
+    for(unsigned i=0;i<count;++i)(void)prepare_part(state,i);
+}
+
+inline constexpr std::array<unsigned,12> programs{
+    0x3df5a0,0x3dfb20,0x3e0740,0x3e1790,0x3e0ff0,0x3e3240,
+    0x3e39c0,0x3e4190,0x3e47c0,0x3e4df0,0x3e55d0,0x3e64b0};
+inline unsigned program_index(unsigned address) {
+    address=physical(address);
+    for(unsigned i=0;i<programs.size();++i)if(programs[i]==address)return i;
+    throw std::runtime_error("HiP model uses an unauthenticated source program");
+}
+struct UvOutput {
+    std::array<UvWord,4> headers{};
+    scene_source::WorldUvExpression vertex;
+};
+// The animated UV source reads an ordered parameter history. Retain ranges
+// of authored words or native vertex results, rather than revisiting vertices
+// when a model is submitted. Only a consumed result becomes a GPU expression.
+class UvHistory {
+    struct Range {
+        unsigned begin{},end{},offset{};
+        std::shared_ptr<const UvWords> words;
+        std::shared_ptr<const UvOutput> output;
+        bool anchor{},interpolate{};
+        std::uint64_t identity{};
+    };
+    std::vector<Range> ranges_;
+    struct Literal {
+        UvWord words{};
+        bool interpolate{};
+        std::uint64_t identity{};
+        std::shared_ptr<scene_source::WorldUvValue> value;
+    };
+    mutable std::array<Literal,1024> literals_{};
+    bool initial_zero_{};
+    void replace(Range next) {
+        std::vector<Range> ranges;ranges.reserve(ranges_.size()+2);
+        bool inserted=false;
+        for(const auto &old:ranges_) {
+            if(old.end<=next.begin){ranges.push_back(old);continue;}
+            if(!inserted) {
+                if(old.begin<next.begin){auto left=old;left.end=next.begin;ranges.push_back(std::move(left));}
+                ranges.push_back(next);inserted=true;
+            }
+            if(old.begin>=next.end){ranges.push_back(old);continue;}
+            if(old.end>next.end) {
+                auto right=old;right.offset+=next.end-old.begin;right.begin=next.end;
+                ranges.push_back(std::move(right));
+            }
+        }
+        if(!inserted)ranges.push_back(std::move(next));
+        ranges_=std::move(ranges);
+    }
+    void assign(unsigned at,unsigned count,Range value) {
+        while(count) {
+            const auto begin=at&1023u,n=std::min(count,1024u-begin);
+            value.begin=begin;value.end=begin+n;replace(value);
+            at+=n;count-=n;value.offset+=n;
+        }
+    }
+public:
+    void reset(bool known_zero) {ranges_.clear();literals_={};initial_zero_=known_zero;}
+    void words(unsigned at,std::shared_ptr<const UvWords> values) {
+        if(values && !values->empty()) {
+            const auto count=unsigned(values->size());
+            assign(at,count,{0,0,0,std::move(values),{},false});
+        }
+    }
+    void words(unsigned at,const void *data,unsigned count) {
+        auto values=std::make_shared<UvWords>();values->reserve(count);
+        const auto *bytes=static_cast<const std::uint8_t *>(data);
+        for(unsigned i=0;i<count;++i)values->push_back(uv_word(bytes+16*i));
+        words(at,std::move(values));
+    }
+    void literal(unsigned at,UvWord value,bool interpolate=false,std::uint64_t identity=0) {
+        assign(at,1,{0,0,0,std::make_shared<const UvWords>(UvWords{value}),{},false,interpolate,identity});
+    }
+    void output(unsigned at,std::shared_ptr<const UvOutput> value,unsigned count) {
+        assign(at,4+3*count,{0,0,0,{},std::move(value),false});
+    }
+    void anchor(std::shared_ptr<const UvOutput> value) {
+        assign(119,1,{0,0,0,{},std::move(value),true});
+    }
+private:
+    const Range *range_at(unsigned at) const {
+        const auto it=std::upper_bound(ranges_.begin(),ranges_.end(),at,
+            [](unsigned address,const Range &range){return address<range.begin;});
+        return it==ranges_.begin() ? nullptr : &*std::prev(it);
+    }
+    bool literal_at(unsigned at,UvWord &value) const {
+        at&=1023u;
+        const auto *range=range_at(at);
+        if(!range || at>=range->end) {
+            if(!initial_zero_)throw std::runtime_error("HiP source UV history was not restored");
+            value={};return true;
+        }
+        const auto index=range->offset+at-range->begin;
+        if(range->words){value=range->words->at(index);return true;}
+        if(!range->anchor && index<4){value=range->output->headers[index];return true;}
+        return false;
+    }
+    std::shared_ptr<const scene_source::WorldUvExpression> expression(unsigned at) const {
+        at&=1023u;
+        auto expression=std::make_shared<scene_source::WorldUvExpression>();
+        const auto *range=range_at(at);
+        if(range && at<range->end) {
+            const auto index=range->offset+at-range->begin;
+            if(range->words)expression->literal=range->words->at(index);
+            else if(!range->anchor && index<4)expression->literal=range->output->headers[index];
+            else {
+                *expression=range->output->vertex;
+                if(range->anchor){expression->kind=scene_source::WorldUvExpression::Kind::anchor;expression->vertex=0;}
+                else {
+                    expression->vertex=(index-4)/3;
+                    constexpr scene_source::WorldUvExpression::Kind kinds[]{
+                        scene_source::WorldUvExpression::Kind::stq,scene_source::WorldUvExpression::Kind::color,
+                        scene_source::WorldUvExpression::Kind::position};
+                    expression->kind=kinds[(index-4)%3];
+                }
+            }
+        } else if(!initial_zero_)throw std::runtime_error("HiP source UV history was not restored");
+        return expression;
+    }
+public:
+    std::shared_ptr<scene_source::WorldUvValue> sample(unsigned at,std::uint64_t frame) const {
+        UvWord words;
+        if(literal_at(at,words)) {
+            at&=1023u;
+            const auto *range=range_at(at);
+            const bool interpolate=range && at<range->end && range->interpolate;
+            const auto identity=interpolate ? range->identity : 0;
+            auto &literal=literals_[at];
+            if(literal.value && literal.words==words && literal.interpolate==interpolate &&
+               literal.identity==identity)return literal.value;
+            auto source=std::make_shared<scene_source::WorldUvExpression>();source->literal=words;
+            source->interpolate_literal=interpolate;source->resource=identity;
+            auto value=std::make_shared<scene_source::WorldUvValue>();
+            literal.words=words;literal.interpolate=interpolate;literal.identity=identity;
+            value->source=std::move(source);literal.value=value;
+            return value;
+        }
+        auto value=std::make_shared<scene_source::WorldUvValue>();value->frame=frame;value->source=expression(at);
+        return value;
+    }
+    void state(state::Stream &stream) {
+        std::array<UvWord,1024> values{};
+        if(stream.saving()) {
+            std::vector<std::shared_ptr<scene_source::WorldUvValue>> derived;
+            std::vector<unsigned> indices;
+            for(unsigned i=0;i<values.size();++i)if(!literal_at(i,values[i])) {
+                auto value=std::make_shared<scene_source::WorldUvValue>();value->source=expression(i);
+                derived.push_back(std::move(value));indices.push_back(i);
+            }
+            if(!derived.empty()) {
+                std::vector<UvWord> resolved(derived.size());
+                const auto resolve=at1_geometry::world_uv_resolve.load(std::memory_order_acquire);
+                if(!resolve || !resolve(derived,resolved))throw std::runtime_error("HiP UV parameter save failed");
+                for(unsigned i=0;i<indices.size();++i)values[indices[i]]=resolved[i];
+            }
+        }
+        stream.pod(values);
+        if(stream.loading()) {
+            reset(true);words(0,std::make_shared<const UvWords>(values.begin(),values.end()));
+        }
+    }
+};
+// The Micro plugin has one current source binding, just as the original
+// graph has one current Common/program. This is small instance state; it
+// owns neither decoded vertices nor a second model command stream.
+struct Binding {
+    std::uint64_t epoch{};
+    unsigned common{},program{},blend{};
+    std::array<unsigned,4> coefficients{};
+    std::array<scene_source::Matrix,4> blend_values{};
+    scene_source::Basis transformed_lights{};
+    bool blend_known{},lights_known{};
+    bool input_side{};
+    std::array<UvWord,2> headers{};
+    UvHistory uv;
+};
+inline Binding binding;
+inline void reset_source(bool known_zero) {
+    binding={};binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+    binding.blend_known=binding.lights_known=known_zero;
+    binding.uv.reset(known_zero);
+}
+inline void restore_legacy_parameters(const std::array<std::array<std::uint32_t,4>,1024> &words,
+        bool input_side) {
+    std::memcpy(binding.blend_values.data(),words.data()+72,sizeof binding.blend_values);
+    std::memcpy(binding.transformed_lights.data(),words.data()+103,sizeof binding.transformed_lights);
+    binding.blend_known=binding.lights_known=true;
+    binding.input_side=input_side;
+    binding.headers={uv_word(words[8].data()),uv_word(words[9].data())};
+    binding.uv.reset(true);binding.uv.words(0,words.data(),1024);
+}
+inline void source_state(state::Stream &stream) {
+    if(stream.version()<15)return;
+    stream.tag("hipscene");
+    stream.pod(binding.common);stream.pod(binding.program);stream.pod(binding.blend);
+    stream.pod(binding.coefficients);stream.pod(binding.blend_values);
+    stream.pod(binding.transformed_lights);stream.pod(binding.blend_known);stream.pod(binding.lights_known);
+    stream.pod(binding.input_side);stream.pod(binding.headers);binding.uv.state(stream);
+    if(stream.loading()) {
+        binding.epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+        if(binding.program)(void)program_index(binding.program);
+        if(binding.common)source(binding.common,832);
+    }
+}
+inline void binding_epoch() {
+    if(binding.epoch!=scene_source::world_epoch.load(std::memory_order_acquire))reset_source(false);
+}
+inline void bind_blend(unsigned address) {
+    binding.blend=physical(address);
+    binding.blend_values=read<std::array<scene_source::Matrix,4>>(binding.blend);
+    binding.blend_known=true;
+    binding.uv.words(72,binding.blend_values.data(),16);
+}
+inline void bind_lights(unsigned record) {
+    const auto program=program_index(binding.program);
+    if(program!=3 && program!=4)return;
+    const auto normal=read<scene_source::Matrix>(record+80);
+    const auto lights=read<scene_source::Basis>(binding.common+256);
+    // Both source programs retain light-basis * normal-pose columns at
+    // their entry. These twelve parameters contain no projected vertices.
+    for(unsigned column=0;column<3;++column)for(unsigned lane=0;lane<4;++lane) {
+        volatile float value=lights[0][lane]*normal[column][0];
+        for(unsigned i=1;i<3;++i) {
+            volatile float product=lights[i][lane]*normal[column][i];
+            value=value+product;
+        }
+        volatile float product=(lane==3 ? 1.f : 0.f)*normal[column][3];
+        binding.transformed_lights[column][lane]=value+product;
+    }
+    binding.lights_known=true;
+    binding.uv.words(103,binding.transformed_lights.data(),3);
+}
+inline void bind_micro(unsigned state,bool publish=true) {
+    state=physical(state);source(state,56);
+    binding_epoch();
+    auto selected=read<std::int32_t>(state+32);
+    const auto count=read<std::uint32_t>(state+52);
+    if(selected < -1)throw std::runtime_error("HiP program selector is invalid");
+    if(selected>=0) {
+        if(unsigned(selected)>=count){selected=0;st32(state+32,0);}
+        binding.program=pointer(advance(pointer(state+36),4ull*unsigned(selected)));
+        (void)program_index(binding.program);
+        if(publish) {
+            const auto flags=read<std::uint32_t>(advance(pointer(state+40),4ull*unsigned(selected)));
+            binding.input_side=false;
+            binding.headers={UvWord{1,0x20000000u},UvWord{0,(flags&2u ? 4u : 3u)<<28}};
+            binding.uv.literal(8,binding.headers[0]);binding.uv.literal(9,binding.headers[1]);
+        }
+    }
+    binding.common=pointer(state+44);source(binding.common,832);
+    for(unsigned i=0;i<4;++i)binding.coefficients[i]=binding.common+128+16*i;
+    if(publish) {
+        binding.uv.words(16,source(binding.common,832).data(),52);
+        // Common owns this continuous UV/eye parameter. Other raw words,
+        // including wrapped source/output headers, remain discrete values.
+        binding.uv.literal(28,uv_word(source(binding.common+192,16).data()),true,binding.common+192);
+    }
+}
+inline void author_part(Cpu &c) {
+    const auto state=physical(c.r[4].w[0]),index=c.r[5].w[0];
+    const auto part=block(pointer(state),index);
+    st32(advance(pointer(state+56),4ull*index),part);
+    (void)prepare_part(state,index);
+    c.r[2].d[0]=0;c.budget-=8;c.pc=c.r[31].w[0];
+}
+inline void cached_prepare(Cpu &c) {
+    // The old "cached" flag remains a gameplay-owned preference. Both flag
+    // values now refer to the same persistent source resources.
+    prepare(physical(c.r[4].w[0]));st32(c.r[4].w[0]+60,0);
+    c.r[2].d[0]=0;c.budget-=2;c.pc=c.r[31].w[0];
+}
+inline void inherit_part(unsigned state,unsigned index) {
+    const auto part=prepare_part(state,index);
+    for(unsigned i=0;i<4;++i)if(part->coefficient_sources[i])binding.coefficients[i]=part->coefficient_sources[i];
+}
+inline void inherit_shape(unsigned state) {
+    const auto hierarchy=pointer(state+12),count=read<std::uint32_t>(hierarchy+12);
+    const auto blends=pointer(state+52);
+    for(unsigned i=0;i<count;++i) {
+        const auto record=advance(hierarchy,16ull+144ull*i);
+        if(read<std::uint32_t>(record+8)&1u)continue;
+        const auto blend=read<std::uint32_t>(advance(blends,4ull*i));
+        if(blend!=~0u)binding.blend=physical(blend);
+        const auto selected=read<std::int32_t>(record+12);
+        if(selected!=-1)inherit_part(state,unsigned(selected));
+    }
+}
+inline bool recover_binding(unsigned node,unsigned target,unsigned depth=0) {
+    // Only used once after loading a state between graph callbacks. Read the
+    // same ordered source graph; never execute callbacks or rebuild packets.
+    if(!node)return false;
+    if(depth>=128)throw std::runtime_error("HiP source graph exceeds its nesting bound");
+    source(node,32);
+    if(read<std::uint8_t>(node+3)&16u)return false;
+    if(node==target)return true;
+    const auto callback=pointer(node+8),state=pointer(node+24);
+    if(callback==0x3360d0 && state)bind_micro(state,false);
+    else if(callback==0x338378 && state && binding.common)inherit_shape(state);
+    const auto children=read<std::int8_t>(node+16);
+    for(int i=0;i<children;++i) {
+        const auto slot=advance(node,32ull+16ull*unsigned(i));
+        if(read<std::uint8_t>(slot+3)&16u)continue;
+        const auto child=pointer(slot+8);
+        constexpr std::uint64_t uid_mask=0x00ffffff00ffff00ull;
+        if(child && (read<std::uint64_t>(child)&uid_mask)==(read<std::uint64_t>(slot)&uid_mask))
+            if(recover_binding(child,target,depth+1))return true;
+    }
+    return false;
+}
+inline void begin_binding(unsigned) {
+    binding_epoch();
+    if(!binding.common || !binding.program) {
+        binding.common=binding.program=binding.blend=0;binding.coefficients={};
+        const auto current=pointer(0xa836dc),root=pointer(0xa836d8);
+        if(!root || !current || !recover_binding(root,current) || !binding.common || !binding.program)
+            throw std::runtime_error("HiP draw has no source Micro binding");
+    }
+}
+inline scene_source::Camera model_camera(unsigned common) {
+    constexpr unsigned camera=0xc26870;
+    const auto combined=read<scene_source::Matrix>(common),view=read<scene_source::Matrix>(common+64);
+    const auto projection=read<scene_source::Matrix>(camera);
+    if(combined==read<scene_source::Matrix>(camera+192) && view==read<scene_source::Matrix>(camera+64))
+        if(const auto known=field_camera::find_matrices(view,projection))return *known;
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    return *field_camera::hold_matrices(common,combined,identity);
+}
+inline scene_source::WorldModelState model_state(unsigned record,unsigned,
+        const std::array<unsigned,4> &coefficients) {
+    scene_source::WorldModelState result;
+    result.program=program_index(binding.program);
+    result.camera=read<scene_source::Matrix>(binding.common);
+    result.normal=read<scene_source::Matrix>(record+80);
+    result.eye=read<scene_source::Vector>(binding.common+192);
+    result.fog=read<scene_source::Vector>(binding.common+208);
+    result.clip=read<scene_source::Vector>(binding.common+224);
+    result.color=read<scene_source::Vector>(binding.common+240);
+    result.lights=read<scene_source::Basis>(binding.common+256);
+    result.light_color=read<std::array<scene_source::Vector,4>>(binding.common+384);
+    for(unsigned i=0;i<4;++i)result.coefficients[i]=read<scene_source::Vector>(coefficients[i]);
+    if(binding.blend_known)result.blend=binding.blend_values;
+    else if(result.program==5)throw std::runtime_error("HiP weighted model has no restored blend parameters");
+    return result;
+}
+inline void draw(Cpu &c,unsigned state) {
+    begin_binding(state);
+    const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
+    const auto material_tail=at1_geometry::world_material.load(std::memory_order_acquire);
+    if(!submit || !material_tail)throw std::runtime_error("HiP persistent scene consumer is unavailable");
+    const auto camera=model_camera(binding.common);
+    const auto hierarchy=pointer(state+12),count=read<std::uint32_t>(hierarchy+12),blends=pointer(state+52);
+    scene_source::MaterialTail tail;
+    tail.mask=scene_source::material_prmodecont;tail.prmodecont=1;
+    for(unsigned i=0;i<count;++i) {
+        const auto record=advance(hierarchy,16ull+144ull*i);
+        if(read<std::uint32_t>(record+8)&1u)continue;
+        const auto blend=read<std::uint32_t>(advance(blends,4ull*i));
+        if(blend!=~0u)bind_blend(blend);
+        const auto selected=read<std::int32_t>(record+12);
+        if(selected==-1)continue;
+        binding.uv.words(0,source(record+16,128).data(),8);
+        binding.uv.words(10,source(state+16,32).data(),2);
+        bind_lights(record);
+        const auto part=prepare_part(state,unsigned(selected));
+        const auto inherited=binding.coefficients;
+        const auto model=read<scene_source::Matrix>(record+16);
+        const auto capacity=read<std::uint32_t>(state+16);
+        unsigned instance=0,input_base=0;
+        const UvWords *input_words=nullptr;
+        std::shared_ptr<scene_source::WorldUvValue> uv;
+        for(const auto &mesh:part->meshes) {
+            auto coefficients=inherited;
+            for(unsigned j=0;j<4;++j)if(mesh.coefficient_sources[j])coefficients[j]=mesh.coefficient_sources[j];
+            if(mesh.section_first)for(unsigned j=0;j<mesh.coefficient_count;++j)
+                binding.uv.words(24+j,source(coefficients[j],16).data(),1);
+            if(mesh.input && input_words!=mesh.input.get()) {
+                input_words=mesh.input.get();input_base=120u+(binding.input_side ? 452u : 0u);
+                binding.input_side=!binding.input_side;
+                // The whole authored input group precedes its first output;
+                // a UV read may refer to a later mesh in that same group.
+                binding.uv.words(input_base,mesh.input);
+                if(program_index(binding.program)==8) {
+                    uv=binding.uv.sample(28u+mesh.buffer,camera.sample);
+                    const auto prepare=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
+                    if(!prepare || !prepare(c,0,uv))throw std::runtime_error("HiP UV parameter preparation failed");
+                }
+            }
+            scene_source::WorldDraw item;
+            item.resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
+            item.instance=(std::uint64_t(record)<<32)|++instance;
+            const auto resource=mesh.geometry ? mesh.address : pointer(advance(pointer(state+56),4ull*unsigned(selected)));
+            item.lifetime=at1_geometry::world_resources.lifetime(resource);
+            item.frame=camera.sample;
+            if(mesh.section_first)item.material=mesh_material(state,mesh);
+            const auto common_attributes=read<std::uint32_t>(binding.common+216);
+            const auto primitive=(mesh.flags&7u)|mesh.attributes|common_attributes;
+            if(mesh.has_primitive) {
+                tail.mask|=scene_source::material_prim|scene_source::material_prmode;
+                tail.prim=mesh.flags&7u;tail.prmode=primitive&~7u;
+            }
+            std::shared_ptr<const scene_source::WorldModelState> program;
+            if(mesh.source_geometry) {
+                auto parameters=std::make_shared<scene_source::WorldModelState>(model_state(record,mesh.buffer,coefficients));
+                parameters->uv=uv;program=std::move(parameters);
+                auto output=std::make_shared<UvOutput>();
+                output->headers={binding.headers[0],UvWord{mesh.flags&7u,0},
+                    UvWord{(common_attributes&65535u)|mesh.attributes,0},UvWord{mesh.count_word&65535u,binding.headers[1][1]}};
+                auto &vertex=output->vertex;
+                vertex.resource=mesh.source_geometry==mesh.geometry ? item.resource :
+                    (std::uint64_t(0xc0000000u|mesh.batch)<<32)|mesh.address;
+                vertex.frame=item.frame;vertex.lifetime=item.lifetime;vertex.instance=item.instance;
+                vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
+                binding.uv.output(input_base+capacity+mesh.output_offset,output,mesh.source_geometry->count);
+                const auto mode=program->program;
+                if(mode==1 || mode==2 || mode==3 || mode==4 || mode==6 || mode==9) {
+                    const bool anchor=mode!=4 && (mesh.flags&7u)>=5;
+                    binding.uv.literal(118,{0,std::bit_cast<std::uint32_t>(anchor ? 1.f : -1.f)});
+                    if(anchor)binding.uv.anchor(std::move(output));
+                }
+            }
+            if(mesh.geometry) {
+                item.geometry=mesh.geometry;item.space=scene_source::WorldSpace::world;
+                item.model=model;
+                item.source.version=scene_source::qmap_version;item.source.kind=scene_source::qmap_quad;
+                item.source.camera=camera;item.prim=primitive;
+                item.program=std::move(program);
+            } else if(item.material)item.material_only=true;
+            else continue;
+            if(!scene_source::valid(item) || !submit(c,0,item))
+                throw std::runtime_error("HiP authored source submission failed");
+        }
+        for(unsigned j=0;j<4;++j)if(part->coefficient_sources[j])binding.coefficients[j]=part->coefficient_sources[j];
+    }
+    if(!material_tail(c,0,tail))throw std::runtime_error("HiP inherited material submission failed");
+}
+
+enum class DrawEntry { begin, uploads_started, uploads_complete };
+template<UnitFn sdk>
+inline void submission(Cpu &c,DrawEntry entry,unsigned depth) {
+    auto &r=c.r;
+    const auto call=[&](unsigned slot,unsigned target,unsigned resume) {
+        set32(r[31],resume);
+        if(depth>=kMaxDepth){c.pc=target;return false;}
+        sdk(c,slot,depth+1);return c.pc==resume;
+    };
+    if(entry==DrawEntry::begin) {
+        set32(r[29],r[29].w[0]-96);
+        for(unsigned reg=16;reg<=20;++reg)st64(r[29].w[0]+16*(reg-16),r[reg].d[0]);
+        st64(r[29].w[0]+80,r[31].d[0]);r[17].d[0]=r[4].d[0];
+        begin_binding(physical(r[17].w[0]));
+        // Only real texture/material calls can remain in this SDK queue.
+        // Retain its actual yielding upload barrier before the ordered scene
+        // marker. A source-only frame performs neither SDK call.
+        if(read<std::uint32_t>(0xa83740)) {
+            if(!call(111,0x32d5b8,0x337dc4))return;
+            entry=DrawEntry::uploads_started;
+        } else entry=DrawEntry::uploads_complete;
+    }
+    if(entry==DrawEntry::uploads_started) {
+        if(!call(123,0x32d808,0x337e08))return;
+    }
+    draw(c,physical(r[17].w[0]));
+    r[31].d[0]=ld64(r[29].w[0]+80);
+    for(unsigned reg=16;reg<=20;++reg)r[reg].d[0]=ld64(r[29].w[0]+16*(reg-16));
+    set32(r[29],r[29].w[0]+96);r[2].d[0]=0;c.budget-=16;c.pc=r[31].w[0];
+}
+} // namespace ps2::hip_scene
+#endif

@@ -1,8 +1,6 @@
 #pragma once
 // UI retirement tests record the WGPU submission boundary, not raster pixels.
 #include "gs/gs.hpp"
-#include "at1_atlas_dma.hpp"
-#include "at1_model_transport.hpp"
 #include "at1_new_game_transition.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_scene_provenance.hpp"

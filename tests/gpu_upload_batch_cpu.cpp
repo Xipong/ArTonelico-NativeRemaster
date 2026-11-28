@@ -448,6 +448,44 @@ void bulk() {
         if (pass) check(g_cache_ring.size() == count, "cache lost disjoint entries behind its allocation head");
     }
 }
+void resident_images() {
+    g_pc_scene=true;
+    const auto target=state(PSMCT32,128,1,0,0,16,16);
+    const auto payload=bytes(1024,82);
+    reference(target,payload);
+    const auto expected=snapshot();
+    std::memset(ps2::gs::memory(),0,kMemorySize);
+    feed(target,payload);finish();
+    check(snapshot()==expected,"resident texture cold upload differs");
+    const auto cold_uploads=uploads,cold_writes=cache_writes;
+    for (unsigned frame=0;frame<32;++frame) { feed(target,payload);finish(); }
+    check(uploads==cold_uploads && cache_writes==cold_writes,
+          "unchanged resident texture submitted another transfer");
+    check(snapshot()==expected,"unchanged texture changed resident pixels");
+    // Source tracking may start after the image became resident. Its new
+    // CPU witness must receive the payload even when physical VRAM did not
+    // change; the next identical source is resident again.
+    g_battle_probe.enable_original_tracking(true);
+    feed(target,payload);finish();
+    check(uploads==cold_uploads+1,"late source tracking did not receive resident image");
+    feed(target,payload);finish();
+    check(uploads==cold_uploads+1,"valid source witness forced another upload");
+    g_battle_probe.reset();
+    feed(target,payload);finish();
+    check(uploads==cold_uploads+2,"reset source witness reused stale image ownership");
+    // Actual intervening IMAGE writes revoke the destination even when the
+    // original source payload remains byte-identical and resident.
+    feed(target,bytes(1024,83));finish();
+    const auto changed=uploads;
+    feed(target,payload);finish();
+    check(uploads==changed+1 && snapshot()==expected,"dirty texture destination was incorrectly reused");
+    const auto restored=uploads;
+    feed(target,payload);finish();
+    check(uploads==restored,"restored texture was not resident");
+    reset_source_identities();
+    feed(target,payload);finish();
+    check(uploads==restored+1,"reset reused an expired texture destination");
+}
 void ring() {
     // Prime variable-sized entries, then cross both the physical end and old entries.
     // Cache hashes are deliberately identical: byte comparisons must still decide hits.
@@ -1371,7 +1409,7 @@ MotionPresenter::MotionPresenter(WGPUDevice device) : playback_(device,0), owner
 void MotionPresenter::reset() noexcept { fake::unexpected_motion(); }
 bool MotionPresenter::paired() const noexcept { fake::unexpected_motion(); }
 bool MotionPresenter::arm_midpoint(std::int64_t, std::int64_t, std::int64_t) noexcept { fake::unexpected_motion(); }
-bool MotionPresenter::publish(const MotionSource &, MotionReplay::Lease) { fake::unexpected_motion(); }
+bool MotionPresenter::publish(const MotionSource &, MotionScene::Lease, bool) { fake::unexpected_motion(); }
 ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &, const EffectRenderer &, const AuthoredPose &,
     const effect_author::Group &, hse_source::Opacity) { fake::unexpected_motion(); }
 HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget,std::uint64_t,WGPUTexture,WGPUTexture,std::uint32_t,float) {
@@ -1454,7 +1492,7 @@ bool copy_native_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuff
 WGPUBuffer gather_native_palette(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuffer,
                                 unsigned,unsigned,unsigned,const std::bitset<512> &) { fake::forbidden(); return nullptr; }
 bool dirty_surfaces_touch(const std::bitset<512> &) { fake::forbidden(); return false; }
-void export_dirty_surfaces(WGPUCommandEncoder enc,const std::bitset<512> *) {
+void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
 }
 void source_memory_written() { texture_import::invalidate(); }
@@ -1675,6 +1713,7 @@ int main(int argc, char **argv) {
         fake::init();
         const std::string test(argv[1]);
         if (test == "bulk") fake::bulk();
+        else if (test == "resident-images") fake::resident_images();
         else if (test == "rendered-image-pages") fake::rendered_page_provenance();
         else if (test == "ring") fake::ring();
         else if (test == "rendered-pages") fake::rendered_pages();

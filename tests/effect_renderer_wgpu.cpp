@@ -1,4 +1,5 @@
 #include "at1/wgpu_effect.hpp"
+#include "at1/effect_trig.hpp"
 #include <webgpu/wgpu.h>
 
 #include <atomic>
@@ -7,6 +8,7 @@
 #include <iostream>
 #include <latch>
 #include <limits>
+#include <set>
 #include <string_view>
 #include <thread>
 
@@ -110,7 +112,7 @@ void __wrap_wgpuQueueWriteTexture(WGPUQueue q, const WGPUTexelCopyTextureInfo *d
 
 namespace {
 constexpr unsigned side=8;
-constexpr auto pipeline_count=2*static_cast<unsigned>(gpu::Paint::count); // each blend with and without depth writes
+constexpr auto pipeline_count=4*static_cast<unsigned>(gpu::Paint::count); // stream and resident-sprite entries, each with both depth policies
 using Pixel = at1::hse_source::Pixel;
 constexpr Pixel red{255,0,0,255};
 struct Texture {
@@ -144,7 +146,7 @@ auto group() {
 
 void read_pixels(WGPUDevice device,WGPUQueue queue,const Texture &color,WGPUCommandEncoder encoder,
                  Pixel left=red,Pixel right=red,const Texture *depth=nullptr,std::array<float,2> z={},
-                 std::optional<Pixel> last_column={}) {
+                 std::optional<Pixel> last_column={},std::span<const Pixel> exact={}) {
     constexpr std::size_t pitch=256, plane=pitch*side;
     auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
     desc.size=depth ? 2*plane : plane;
@@ -175,7 +177,8 @@ void read_pixels(WGPUDevice device,WGPUQueue queue,const Texture &color,WGPUComm
     assert(raw);
     const auto *pixels=reinterpret_cast<const Pixel *>(raw);
     for (unsigned y=0;y<side;++y) for (unsigned x=0;x<side;++x) {
-        const auto expected=(last_column && x==side-1) ? *last_column : x<side/2 ? left : right;
+        const auto expected=!exact.empty() ? exact[y*side+x] :
+            (last_column && x==side-1) ? *last_column : x<side/2 ? left : right;
         assert(pixels[y*(pitch/sizeof(Pixel))+x]==expected);
         if (depth) {
             const auto *depths=reinterpret_cast<const float *>(raw+plane+y*pitch);
@@ -361,6 +364,7 @@ void exercise_internal_coverage_snapshot(WGPUDevice device,WGPUQueue queue) {
 }
 
 void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
+    constexpr Pixel black{0,0,0,255};
     using Material = author::Material;
     using enum Material::AlphaCompare;
     gpu::EffectRenderer renderer;
@@ -381,8 +385,9 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     atlas->palette[1]=0x7fff;
     source.images.push_back({8,author::Image::Indexed{atlas}});
     const auto hse=[&](int x,std::uint16_t width,int z,Material material) {
-        author::HseDraw draw{1,{},{{0,-8}},z,material,0,{}};
-        draw.pose.parts.push_back({.image=8,.width=width,.height=side,.x=static_cast<std::int16_t>(128+x),
+        auto pose=std::make_shared<at1::hse_source::Pose>();
+        author::HseDraw draw{1,pose,{{0,-8}},z,material,0,{}};
+        pose->parts.push_back({.image=8,.width=width,.height=side,.x=static_cast<std::int16_t>(128+x),
             .y=128,.x_scale=4096,.y_scale=4096});
         source.passes.emplace_back(std::move(draw));
     };
@@ -398,6 +403,10 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     const auto run=[&](Pixel left,Pixel right) {
         const auto work=renderer.prepare(source,target,{0,255,255});
         assert(work);
+        writes.clear();observe_vertices=true;
+        const auto retained=renderer.prepare(source,target,{0,255,255});
+        observe_vertices=false;
+        assert(retained && writes.empty() && "unchanged HSE must upload neither vertices nor instance state");
         const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,WGPULoadOp_Clear,{0,0,32/255.,1}},nullptr,0,{}));
         assert(renderer.record(encoder,*work));
@@ -425,6 +434,109 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     hse_material.blend=Material::Blend::source_over;
     hse_material.alpha.compare=static_cast<Material::AlphaCompare>(255);
     assert(!renderer.prepare(source,target,{0,255,255}));
+
+    // Both original and 240-Hz sample positions use the same immutable unit
+    // mesh. The independent expected mask comes from source translation.
+    author::Group resident;
+    resident.owner=0x1234;resident.lifetime=7;resident.generation=11;
+    resident.surfaces.push_back({{0,0,side,side}});
+    resident.images.push_back({8,author::Image::Indexed{atlas},1});
+    auto pose=std::make_shared<at1::hse_source::Pose>();
+    author::HseDraw moving{0,pose,{{-64,-8}},100,{{1,0,0,1}},0,{}};
+    pose->parts.push_back({.offset=28,.image=8,.width=side/2,.height=side,
+        .x=128,.y=128,.x_scale=4096,.y_scale=4096});
+    resident.passes.emplace_back(moving);
+    const auto left=renderer.prepare(resident,target,{0,255,255});assert(left);
+    std::get<author::HseDraw>(resident.passes.front()).transform.origin.x16=64;
+    const auto right=renderer.prepare(resident,target,{0,255,255});assert(right);
+    assert(renderer.moves_to(*left,*right));
+    const Texture sampled_color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
+    const Texture sampled_depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    const gpu::EffectTarget sampled{sampled_color.view,sampled_depth.view,nullptr,side,side,255};
+    WGPUBuffer unit{};
+    const auto initial_pages=pages,initial_dedicated=dedicated;
+    for(unsigned step=0;step<=4;++step) {
+        writes.clear();bindings.clear();observe_vertices=true;
+        const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(encoder);
+        assert(clear.encode(encoder,{sampled.color,sampled.depth,WGPULoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        assert(renderer.record_sample(encoder,*left,right.get(),step/4.,sampled));
+        assert(bindings.size()==1);
+        if(unit)assert(bindings.front().buffer==unit);else unit=bindings.front().buffer;
+        assert(std::ranges::all_of(writes,[](const auto &write){return write.size==sizeof(gpu::SpriteState);}));
+        if(step==0 || step==4)assert(writes.empty());
+        observe_vertices=false;
+        std::array<Pixel,side*side> expected;
+        const int first=-4+int(step)*2;
+        for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
+            expected[y*side+x]=int(x)>=first && int(x)<first+4 ? red : black;
+        read_pixels(device,queue,sampled_color,encoder,red,red,nullptr,{}, {},expected);
+        wgpuCommandEncoderRelease(encoder);
+    }
+    assert(pages==initial_pages && dedicated==initial_dedicated);
+    writes.clear();observe_vertices=true;
+    const auto unchanged=renderer.prepare(resident,target,{0,255,255});assert(unchanged);
+    observe_vertices=false;assert(writes.empty());
+    resident.generation=12;
+    const auto reused=renderer.prepare(resident,target,{0,255,255});assert(reused && !renderer.moves_to(*left,*reused));
+
+    // A source world billboard projects on GPU with a 90-degree local part.
+    // No ImageQuad screen vertices or CPU projection are supplied.
+    author::ImageQuad projected{0,8,{},{{1,0,0,1}}, {}};
+    projected.source.emplace();auto &world=*projected.source;
+    world.x={4,0,-4,0};world.y={4,2,0,0};world.uv16={0,0,64,128};world.billboard=true;
+    for(unsigned i=0;i<4;++i)world.model[i][i]=world.view[i][i]=world.projection[i][i]=1;
+    world.projection[3][2]=100;
+    resident.passes={projected};
+    const auto billboard=renderer.prepare(resident,target,{0,255,255});assert(billboard);
+    const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(encoder);
+    assert(clear.encode(encoder,{target.color,target.depth,WGPULoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+    writes.clear();bindings.clear();observe_vertices=true;
+    assert(renderer.record(encoder,*billboard));observe_vertices=false;
+    assert(writes.empty() && bindings.size()==1 && bindings.front().buffer==unit);
+    std::array<Pixel,side*side> expected;
+    for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)expected[y*side+x]=y>=2 && y<6 ? red : black;
+    read_pixels(device,queue,color,encoder,red,red,nullptr,{}, {},expected);
+    wgpuCommandEncoderRelease(encoder);
+
+    author::Group waving;waving.owner=0xfeed;waving.lifetime=7;waving.generation=13;
+    waving.surfaces={{{0,0,side,side}},{{0,0,256,256}}};
+    waving.passes.emplace_back(author::Clear{1,{128,0,0,128}});
+    author::SurfaceDraw wave;wave.source=1;wave.resident.emplace();
+    auto &parameters=*wave.resident;parameters.horizontal=true;
+    parameters.box={2,0,4,8};parameters.wave={-.5f,.001f,8,8};
+    for(unsigned i=0;i<4;++i)parameters.transform.model[i][i]=parameters.transform.view[i][i]=parameters.transform.projection[i][i]=1;
+    parameters.transform.projection[3][2]=100;
+    waving.passes.emplace_back(wave);
+    const auto wave_left=renderer.prepare(waving,target,{0,255,255});assert(wave_left);
+    std::get<author::SurfaceDraw>(waving.passes.back()).resident->wave[0]=.5f;
+    const auto wave_right=renderer.prepare(waving,target,{0,255,255});assert(wave_right && renderer.moves_to(*wave_left,*wave_right));
+    std::set<std::array<Pixel,side*side>> unique;
+    for(unsigned step=0;step<=4;++step) {
+        writes.clear();bindings.clear();observe_vertices=true;
+        const auto sample_encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(sample_encoder);
+        assert(clear.encode(sample_encoder,{sampled.color,sampled.depth,WGPULoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        assert(renderer.record_sample(sample_encoder,*wave_left,wave_right.get(),step/4.,sampled));
+        observe_vertices=false;
+        assert(bindings.size()==1 && bindings.front().buffer==unit);
+        assert(std::ranges::all_of(writes,[](const auto &write){return write.size==sizeof(gpu::SpriteState);}));
+        std::uint32_t fcr{};
+        const auto word=[](float value){return std::bit_cast<std::uint32_t>(value);};
+        for(unsigned y=0;y<side;++y) {
+            const auto angle=ps2::fp::ee::add(fcr,word(-.5f+step*.25f),
+                ps2::fp::ee::mul(fcr,word(float(int(y)-128)),word(.001f)));
+            const auto offset=std::bit_cast<float>(ps2::fp::ee::mul(fcr,word(8.f),word(std::sin(std::bit_cast<float>(angle)))));
+            const int first=2+int(offset);
+            for(unsigned x=0;x<side;++x)expected[y*side+x]=int(x)>=first && int(x)<first+4 ? red : black;
+        }
+        unique.insert(expected);
+        read_pixels(device,queue,sampled_color,sample_encoder,red,red,nullptr,{}, {},expected);
+        wgpuCommandEncoderRelease(sample_encoder);
+    }
+    assert(unique.size()==5);
+    writes.clear();observe_vertices=true;
+    const auto held_wave=renderer.prepare(waving,target,{0,255,255});assert(held_wave);
+    observe_vertices=false;assert(writes.empty());
+    std::cout<<"resident HSE/wave: five unique sampled states each, shared unit mesh, parameter-only dirty writes, unchanged source stays zero-write\n";
 }
 
 void exercise_resident_working_set(WGPUDevice device,WGPUQueue queue) {

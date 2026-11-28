@@ -55,7 +55,7 @@ SHA-256 7d949d169e374f37e6c08b5ebf42c92ddac5b51aecdd4e6d79f5eabec9ca6472
 AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/test_native_scene_registry.py tests/test_scene_capture.py
 python -m pytest -q tests/test_scene_provenance.py tests/test_scene_queue.py tests/test_scene_gpu_provenance.py
 # Отдельно с закреплённым AT1_LINUX_WGPU_ROOT внутри agent-storage:
-python -B tests/run_native_motion_field_wgpu.py
+python -B tests/run_qmap_apron_wgpu.py --world-motion-only
 ```
 
 Исторические результаты с границами каждой фикстуры: [поиск](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-scene-registry.md), [capture/HSE](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-scene-capture.md), [DMA/GIF](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-scene-provenance.md), [GPU и отказы на Windows](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-scene-gpu-provenance.md).

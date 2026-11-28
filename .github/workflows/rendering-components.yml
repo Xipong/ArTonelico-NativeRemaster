@@ -49,7 +49,6 @@ jobs:
             --suite test_native_render_ownership.py \
             --suite test_engine_scene_motion.py --suite test_gpu_idle_present.py \
             --suite test_effect_hse_geometry.py --suite test_effect_hse_source.py \
-            --suite test_model_picture_evidence.py \
             --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
             --suite test_native_text_flow.py --suite test_native_utf8.py \
             --suite test_text_font_validation.py --suite test_visible_campaign_ui.py \
@@ -169,7 +168,6 @@ jobs:
             tests/test_native_source_memory_runtime.py \
             tests/test_native_film_holds_wgpu.py \
             tests/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
-            tests/test_engine_scene_motion.py::test_model_shadow_depth_wgpu \
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
           mkdir -p "$RUNNER_TEMP/at1-capture-cache"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-capture-cache" python -m pytest -q \
@@ -241,7 +239,7 @@ jobs:
             --suite test_native_battle_numbers_source.py --suite test_native_system_page.py \
             --suite test_native_system_menu.py --suite test_native_item_effects.py \
             --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
-            --suite test_native_decor_quad.py --suite test_native_scene_side_clip.py \
+            --suite test_native_geometry_contract.py --suite test_native_scene_side_clip.py \
             --suite test_native_model_visibility.py --suite test_native_actor_visibility.py \
             --suite test_new_game_readback_source.py --suite test_qmap_atlas_transport.py \
             --suite test_native_help_layout.py \

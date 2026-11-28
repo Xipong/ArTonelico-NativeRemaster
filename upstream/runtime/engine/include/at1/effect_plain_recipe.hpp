@@ -155,7 +155,7 @@ namespace detail {
 // truncate before half-layout scaling, and rotation projects four count=1
 // calls in strip order. The scene matrix is captured at the source boundary.
 inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,bool half,
-        const Source &source,model::SurfaceId surface,ProjectionBatch *batch=nullptr) {
+        const Source &source,model::SurfaceId surface) {
     const auto &a=entry.actor;
     if (entry.direct_hse || (entry.texa_alpha && a.material.blend!=1) ||
         (!entry.texa_alpha && a.material.rgba[3]>128) ||
@@ -168,8 +168,8 @@ inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,
         material=model::Material{{1,1,1,a.material.rgba[3]/128.f},
             model::Material::Blend::coverage_source_over_rgb};
     }
-    auto projector=effect_projection::Projector::prepare({a.flags,source.projection});
-    if (!material || !projector) return {};
+    const auto transform=surface_source(source,a.flags);
+    if (!material || !transform) return {};
     // The source scratch keeps earlier RGB while every part replaces alpha.
     // Both MODULATE and HIGHLIGHT2 therefore sample its nonzero color/alpha
     // coverage; alpha alone loses colored history under transparent parts.
@@ -194,37 +194,20 @@ inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,
     draw.material=*material;
     // The source adds 360 in a 32-bit register before signed remainder.
     const auto phase=std::bit_cast<std::int32_t>(std::bit_cast<std::uint32_t>(entry.phase)+360u)%360;
-    if (!phase) {
-        const auto projected=projector->project({{{x,y,a.z},{x+width,y+height,a.z}}},
-            batch ? batch->retain_surface(*source.projection) : nullptr);
-        if (!projected) return {};
-        const auto &p=projected->diagonal;
-        draw.sprites.push_back({{{{p[0].x16,p[0].y16,p[0].z,8,8},
-                                  {p[1].x16,p[1].y16,p[1].z,extent*16+8,extent*16+8}}},projected->culled});
-        return draw;
-    }
+    draw.resident.emplace();draw.resident->transform=*transform;
+    auto &instance=draw.resident->transform;
+    instance.x={x+width/2.f,width/2.f,0,float(a.z)};
+    instance.y={y+height/2.f,0,height/2.f,0};
+    if(!phase)return draw;
     constexpr float degrees=0.017453288659453392f;
     const float angle=std::bit_cast<float>(mul(integer(phase),word(degrees)));
     const auto sn=word(std::sin(angle)),cs=word(std::cos(angle));
-    const auto cx=integer(x+width/2),cy=integer(y+height/2);
-    const std::array<int,4> xs{-width/2,width/2,-width/2,width/2};
-    const std::array<int,4> ys{-height/2,-height/2,height/2,height/2};
-    std::array<effect_projection::Corner,4> corners;
-    for (unsigned i=0;i<4;++i) {
-        const auto lx=integer(xs[i]),ly=integer(ys[i]);
-        const auto px=fp::ee::madd(fcr,add(cx,mul(lx,cs)),ly,sn);
-        const auto py=fp::ee::madd(fcr,sub(cy,mul(lx,sn)),ly,cs);
-        corners[i]={trunc(px),trunc(py),a.z};
-    }
-    const auto projected=projector->project_quad(corners);
-    if (!projected) return {};
-    model::SurfaceDraw::Quad quad{};
-    quad.culled=projected->culled;
-    for (unsigned i=0;i<4;++i) {
-        const auto &p=projected->corners[i];
-        quad.vertices[i]={p.x16,p.y16,p.z,(i&1) ? extent*16+8 : 8,(i&2) ? extent*16+8 : 8};
-    }
-    draw.quads.push_back(quad);
+    const auto half_x=integer(width/2),half_y=integer(height/2);
+    instance.x={float(x+width/2),std::bit_cast<float>(mul(half_x,cs)),
+        std::bit_cast<float>(mul(half_y,sn)),float(a.z)};
+    instance.y={float(y+height/2),-std::bit_cast<float>(mul(half_x,sn)),
+        std::bit_cast<float>(mul(half_y,cs)),1};
+    instance.rectangle=false;
     return draw;
 }
 
@@ -250,19 +233,16 @@ inline bool append_hse(model::Group &group,const Actor &actor,const Source &sour
         group.images.push_back({part.image,std::move(image)});
     }
     material->blend=model::Material::Blend::source_over_replace_alpha;
-    group.passes.emplace_back(model::HseDraw{target,std::move(*pose),
+    group.passes.emplace_back(model::HseDraw{target,std::move(pose),
         transform,
         actor.z,*material,actor.color_mask,{}});
     return true;
 }
 
-inline std::optional<model::Group> compile_plain_plan(const PlainRecipe &plan,const Source &source,
-                                                      ProjectionBatch *replay) {
+inline std::optional<model::Group> compile_plain_plan(const PlainRecipe &plan,const Source &source) {
     if (!source.scene_output || !source.scene.width || !source.scene.height) return {};
     model::Group group;
     group.surfaces.push_back({source.scene});
-    ProjectionBatch projection;
-    if (replay && source.projection) projection.matrix=*source.projection;
     auto cursor=source;
     for (const auto *gen:{&plan.leading,&plan.middle,&plan.trailing}) {
         model::SurfaceId id{};
@@ -279,26 +259,22 @@ inline std::optional<model::Group> compile_plain_plan(const PlainRecipe &plan,co
                 continue;
             }
             if (!id) return {};
-            auto draw=projected_plain(entry,plan.layout==WaveRecipe::SurfaceLayout::half_scale,cursor,id,
-                                      replay ? &projection : nullptr);
+            auto draw=projected_plain(entry,plan.layout==WaveRecipe::SurfaceLayout::half_scale,cursor,id);
             if (!draw) return {};
             group.passes.emplace_back(std::move(*draw));
         }
     }
-    if (replay) *replay=std::move(projection);
     return group;
 }
 }
 
-inline std::optional<model::Group> compile_plain(const PlainInput &in,const Source &source,
-                                                ProjectionBatch *replay=nullptr) {
+inline std::optional<model::Group> compile_plain(const PlainInput &in,const Source &source) {
     const auto plan=plan_plain(in,source.scene_output);
-    return plan ? detail::compile_plain_plan(*plan,source,replay) : std::nullopt;
+    return plan ? detail::compile_plain_plan(*plan,source) : std::nullopt;
 }
-inline std::optional<model::Group> compile_layered(const LayeredInput &in,const Source &source,
-                                                  ProjectionBatch *replay=nullptr) {
+inline std::optional<model::Group> compile_layered(const LayeredInput &in,const Source &source) {
     const auto plan=plan_layered(in,source.scene_output);
-    return plan ? detail::compile_plain_plan(*plan,source,replay) : std::nullopt;
+    return plan ? detail::compile_plain_plan(*plan,source) : std::nullopt;
 }
 
 } // namespace at1::effect_recipe

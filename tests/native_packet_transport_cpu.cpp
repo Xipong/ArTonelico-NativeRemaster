@@ -1,9 +1,7 @@
 #include "at1_native_packets.hpp"
 #include "at1_caption_transport.hpp"
 #include "at1_scene_capture.hpp"
-#include "at1_model_transport.hpp"
 #include "at1_q38_source.hpp"
-#include "at1_backdrop.hpp"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
@@ -52,21 +50,8 @@ void write(unsigned reg,std::uint64_t value){
  }
 }
 void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
-bool draw_path1_untextured_triangles(const std::uint8_t *,unsigned){return false;}
 void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsigned nreg,unsigned reg){
  for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
-}
-#ifndef AT1_PACKET_TRANSPORT_HELPERS_ONLY
-void write_atlas_rectangle(const std::uint8_t*,unsigned,const at1_geometry::Draw&) {
-    throw std::runtime_error("unexpected authenticated Qmap rectangle");
-}
-#endif
-void write_atlas_quad(const std::uint8_t*,unsigned,const atlas_dma::Proof&){
-    throw std::runtime_error("unexpected authenticated Qmap quad");
-}
-void write_backdrop_fan(const std::uint8_t*){throw std::runtime_error("unexpected marked panorama fan");}
-void write_field_fan(const std::uint8_t*,unsigned,bool,const at1_backdrop::field_motion::Tag&){
-    throw std::runtime_error("unexpected source field fan");
 }
 void write_image(const std::uint8_t*,unsigned n){image_qwords+=n;}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
@@ -76,7 +61,6 @@ enum class Role {Emulation,Vu,Render};
 struct Ring {static constexpr std::uint32_t kSpilled=0x80000000u;};
 struct Item {Type type;unsigned arg0,arg1;std::vector<std::uint8_t> bytes;};
 std::deque<Item> vu_messages,render_messages;bool on=false,vu_on=false;Role who=Role::Emulation;
-bool drop_atlas_trailer=false;
 bool active(){return on;}bool vu_active(){return vu_on;}Role &role(){return who;}
 void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  const auto*p=static_cast<const std::uint8_t*>(data);Item item{type,a,b,{}};
@@ -95,7 +79,6 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
                          const void *records=nullptr,unsigned count=0) {
   const auto *suffix=static_cast<const std::uint8_t*>(trailer);
   post(type,a,b,data,bytes);
-  if(type==kGifAtlas && std::exchange(drop_atlas_trailer,false))return;
   auto &item=(who==Role::Emulation&&vu_on?vu_messages:render_messages).back();
   item.bytes.insert(item.bytes.end(),suffix,suffix+n);
   if(count) {
@@ -131,7 +114,6 @@ namespace gif {
 namespace vif {void transfer(unsigned,const std::uint8_t*,unsigned){throw std::runtime_error("unexpected VIF");}}
 namespace dma_fixture {
 struct Channel {unsigned sadr=0,chcr=1;}g_ch[10];
-void model_marker(std::optional<at1::model_transport::Marker>){throw std::runtime_error("unexpected model VIF");}
 const std::uint8_t*source(unsigned a){return(a&0x80000000)?g_spr+(a&16383):g_ram+(a&(kRamSize-16));}
 /* ACTUAL_DMA */
 }
@@ -165,7 +147,6 @@ void fresh(unsigned mode){
  ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;
  ps2::gs::g_title_capture={};ps2::gs::g_new_game_scratch={};ps2::gs::g_new_game_band={};
  ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};ps2::gs::g_new_game_pair_capture=false;
- at1::model_transport::receiver={};
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::vu_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
  ps2::gs::queue::vu_messages.clear();ps2::gs::queue::render_messages.clear();
  for(auto&p:ps2::gif::g_paths)p={};

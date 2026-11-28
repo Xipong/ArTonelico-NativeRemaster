@@ -29,6 +29,7 @@ def producer_hooks():
     context = {
         'model_resource': SimpleNamespace(SITES=literal(tree('instrument_model_resource_units.py'), 'SITES')),
         'SCENE_QUERIES': literal(tree('instrument_scene_units.py'), 'SCENE_QUERIES'),
+        'FIELD_CAMERA_HOOKS': literal(tree('instrument_scene_units.py'), 'FIELD_CAMERA_HOOKS'),
         'STRLEN_CONTINUATIONS': literal(module, 'STRLEN_CONTINUATIONS'),
         'MEMSET_CONTINUATIONS': literal(module, 'MEMSET_CONTINUATIONS'),
         'EVENT_VM_BODIES': literal(module, 'EVENT_VM_BODIES'),
@@ -38,7 +39,8 @@ def producer_hooks():
     return eval(compile(ast.Expression(producer.value), '<actual producer hook expression>', 'eval'), context)
 
 
-SLICE_HEADERS = ('at1_event_script.hpp', 'at1_event_vm.hpp', 'at1_item_effects.hpp', 'at1_qmap_atlas.hpp', 'at1_qmap_motion.hpp')
+SLICE_HEADERS = ('at1_event_script.hpp', 'at1_event_vm.hpp', 'at1_item_effects.hpp',
+                 'at1_qmap_atlas.hpp', 'at1_field_camera.hpp')
 
 
 def rejects(transform, mode='resource', archived_slice_files=SLICE_HEADERS):
@@ -81,20 +83,19 @@ def test_actual_producer_count_matches_player_verifier():
 
 def test_base_roster_requires_absence_of_optional_campaign_slice_headers():
     archived = receipt()
-    for key in ('00195D4C', '00195DA0', '00194FD0', '00195040', '00184FF4', '0031ABE0', '00327DA0',
-                '0015C000', '0015C008', '0015C324', '0015C724', '0015C72C', '0015CAB8'):
-        del archived['hooks'][key]
+    for markers in port.RESOURCE_OPTIONAL_HOOK_PCS.values():
+        for key in markers:
+            del archived['hooks'][key]
     assert not rejects(archived, archived_slice_files=())
     for header in SLICE_HEADERS:
         assert rejects(archived, archived_slice_files=(header,))
 
 
-def test_historical_qmap_atlas_does_not_imply_native_motion():
+def test_persistent_qmap_requires_every_source_owner():
     archived = receipt()
-    headers = tuple(name for name in SLICE_HEADERS if name != 'at1_qmap_motion.hpp')
-    assert rejects(archived, archived_slice_files=headers)
-    del archived['hooks']['0015C324']
-    assert not rejects(archived, archived_slice_files=headers)
+    assert not rejects(archived)
+    del archived['hooks']['0015C33C']
+    archived['hooks']['0015C324'] = 'retired projected-packet owner'
     assert rejects(archived)
 
 

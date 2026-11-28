@@ -14,8 +14,8 @@
 | Шрифты | `at1::text_renderer`, `native/at1_text_renderer.hpp` | `at1_ui_text.cpp` и `at1_system_menu.cpp`: кэш глифов, outline/label layout, отрисовка имён и подписей, размещённые глифы и 4× raster |
 | HUD | `at1::ui_canvas::Hud`, `native/at1_ui_canvas.hpp` | `at1_hud_gpu.inc`: состояние canvas, порядок base/overlay, frame/epoch и публикация с откатом при отказе |
 | Ввод | `at1_host_input::InputDispatcher`, `host/input_dispatcher.hpp` | `window.cpp`: перевод физических событий в действия, общая очередь, menu/pointer/game dispatch, отзыв и активное устройство |
-| Промежуточные кадры | [`MotionPresenter`](../../upstream/runtime/engine/motion_presenter.cpp), [`SceneMotionOutput`](../../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp) | `hwdraw.cpp::seal_motion` передаёт неизменяемый сценарий и цели; `gpu.cpp::present_motion` подтверждает GPU-индексы и выполняет вывод. `ScenePlayback` обслуживает полностью authored poses, `NativeMotionReplay` — ещё живой смешанный путь. [Окна и порядок](../rendering/presentation/presentation-timing.md) |
-| Полевые авторы и pre-projection | [`native/at1_scene_lists.hpp`](../../native/at1_scene_lists.hpp), [`at1_field_camera.hpp`](../../upstream/runtime/runtime/include/at1_field_camera.hpp), [`at1_qmap_atlas.hpp`](../../upstream/runtime/runtime/include/at1_qmap_atlas.hpp) | Stock hooks → нативные projection/clip/packet owners → упорядоченный raster. [Граница владения и точные проверки](../rendering/widescreen/native-scene-side-clip.md) |
+| Промежуточные кадры | [`MotionPresenter`](../../upstream/runtime/engine/motion_presenter.cpp), [`SceneMotionOutput`](../../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp) | `hwdraw.cpp::seal_motion` передаёт неизменяемый сценарий и цели; `gpu.cpp::present_motion` подтверждает GPU-индексы и выполняет вывод. `OrderedSceneFrame` и `MotionScene` удерживают общие постоянные ресурсы; выборки меняют только состояние камеры и экземпляров. [Окна и порядок](../rendering/presentation/presentation-timing.md) |
+| Полевые авторы и pre-projection | [`native/at1_scene_lists.hpp`](../../native/at1_scene_lists.hpp), [`at1_field_camera.hpp`](../../upstream/runtime/runtime/include/at1_field_camera.hpp), [`at1_qmap_atlas.hpp`](../../upstream/runtime/runtime/include/at1_qmap_atlas.hpp) | Source hooks → постоянные локальные meshes/materials → GPU projection и упорядоченный raster. [Граница владения и точные проверки](../rendering/widescreen/native-scene-side-clip.md) |
 | Частота симуляции | `host_simulation::Clock`, `host/simulation_clock.hpp` | `window.cpp::pace`: 50/60 Гц, ограниченная коррекция по аудио, состояние остановившегося устройства и deadline без накопления долга |
 
 Пути `engine/`, `host/` и `runtime/` в таблице отсчитываются от
@@ -31,17 +31,7 @@
 проверяется до загрузки изображений. Записанный результат удерживает свои
 handles при вытеснении кэша или смене поколения.
 
-**Сцена и HSE.** Компилятор рецептов знает HSE-план, scratch generations и
-проекцию исходного автора. Scene renderer получает обычную группу surfaces,
-images и passes; ID конкретного игрового эффекта ему не нужен. Runtime binding
-по-прежнему владеет проверкой исходного AOT, source assets, continuation и
-игровыми побочными эффектами. Binding передаёт уже подготовленный plan;
-повторного планирования этой же группы нет. Геометрия и порядок проходят
-подготовку до записи команд; неполная группа не публикуется. Scene renderer
-также владеет кэшем восьми vertex streams, append-only страницами по 64 KiB
-и отдельной mapped-загрузкой. Точное сравнение вершин защищает повторное
-использование от совпадения хеша; опубликованные recordings удерживают свои
-buffer/range при вытеснении, смене страницы и разрушении владельца.
+**Сцена и HSE.** `WorldResources` владеет неизменяемыми локальными meshes и материалами; реальные source writes/free/reset управляют их ревизиями. `OrderedSceneFrame` удерживает эти leases в исходном порядке. HSE и волны используют постоянные unit quads/strips, текстуры и исходные параметры позы/эффекта. Scene renderer готовит uniform ranges только при изменении состояния. Он не строит заново спроецированные вершины на каждом исходном или промежуточном кадре. Runtime binding сохраняет source callbacks и serialized continuations; исходные geometry packet writers и `ProjectionBatch` удалены.
 
 **Текст и HUD.** Текстовый renderer принимает decoded/placed glyphs и параметры
 рисования, без чтения EE RAM. Смена шрифта сбрасывает положительный и

@@ -23,6 +23,16 @@ struct SceneTexture {
     mode: vec2<u32>,
     mn: vec2<u32>,
     mx: vec2<u32>,
+    resident: bool,
+}
+
+fn pc_image_word(resident: bool,at: u32) -> u32 {
+    if(resident) {return texture_pixels[at];}
+    return scene_arena[at];
+}
+fn pc_image_length(resident: bool) -> u32 {
+    if(resident) {return arrayLength(&texture_pixels);}
+    return arrayLength(&scene_arena);
 }
 
 fn pc_hd_rgb565(v: u32) -> vec3<u32> {
@@ -31,21 +41,21 @@ fn pc_hd_rgb565(v: u32) -> vec3<u32> {
     let b = v & 31u;
     return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
 }
-fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32) -> u32 {
+fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32,resident: bool) -> u32 {
     if (fmt == 4u || fmt == 5u) {
-        let pixel=scene_arena[base+y*width+x];
+        let pixel=pc_image_word(resident,base+y*width+x);
         if(fmt==5u) { return (pixel&0xff00ff00u)|((pixel&255u)<<16u)|((pixel>>16u)&255u); }
         return pixel;
     }
     if (fmt < 1u || fmt > 3u) { return 0u; }
     let words = select(4u, 2u, fmt == 1u);
     let at = base + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
-    if (at > arrayLength(&scene_arena) || words > arrayLength(&scene_arena) - at) { return 0u; }
+    if (at > pc_image_length(resident) || words > pc_image_length(resident) - at) { return 0u; }
     let c = at + select(2u, 0u, fmt == 1u);
-    let a = scene_arena[c] & 65535u;
-    let b = scene_arena[c] >> 16u;
+    let a = pc_image_word(resident,c) & 65535u;
+    let b = pc_image_word(resident,c) >> 16u;
     let p = (y & 3u) * 4u + (x & 3u);
-    let n = (scene_arena[c + 1u] >> (p * 2u)) & 3u;
+    let n = (pc_image_word(resident,c + 1u) >> (p * 2u)) & 3u;
     let ca = pc_hd_rgb565(a);
     let cb = pc_hd_rgb565(b);
     var rgb = ca;
@@ -59,17 +69,17 @@ fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32) -> u32 {
             rgb = (ca * select(1u, 2u, n == 2u) + cb * select(2u, 1u, n == 2u)) / 3u;
         }
     }
-    if (fmt == 2u) { alpha = ((scene_arena[at + p / 8u] >> ((p % 8u) * 4u)) & 15u) * 17u; }
+    if (fmt == 2u) { alpha = ((pc_image_word(resident,at + p / 8u) >> ((p % 8u) * 4u)) & 15u) * 17u; }
     if (fmt == 3u) {
-        let a0 = scene_arena[at] & 255u;
-        let a1 = (scene_arena[at] >> 8u) & 255u;
+        let a0 = pc_image_word(resident,at) & 255u;
+        let a1 = (pc_image_word(resident,at) >> 8u) & 255u;
         let bit = p * 3u;
         // Alpha indices start at bit 16; support the tap crossing the 32-bit boundary.
         var ai = 0u;
         if (bit < 16u) {
-            ai = scene_arena[at] >> (16u + bit);
-            if (bit > 13u) { ai = ai | (scene_arena[at + 1u] << (16u - bit)); }
-        } else { ai = scene_arena[at + 1u] >> (bit - 16u); }
+            ai = pc_image_word(resident,at) >> (16u + bit);
+            if (bit > 13u) { ai = ai | (pc_image_word(resident,at + 1u) << (16u - bit)); }
+        } else { ai = pc_image_word(resident,at + 1u) >> (bit - 16u); }
         ai = ai & 7u;
         alpha = a0;
         if (ai == 1u) { alpha = a1; }
@@ -88,21 +98,22 @@ fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
     let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
     let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
     let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
-    return unpack(pc_hd_decode(t.at, t.size.x, t.format, xy.x, xy.y));
+    return unpack(pc_hd_decode(t.at,t.size.x,t.format,xy.x,xy.y,t.resident));
 }
 
 fn pc_hd_texture(b: u32) -> SceneTexture {
     let h = setups[b + 42u];
-    let size = vec2<u32>(scene_arena[h + 1u], scene_arena[h + 2u]);
-    let origin = vec2<i32>(i32(scene_arena[h + 3u]), i32(scene_arena[h + 4u]));
-    let base = vec2<u32>(scene_arena[h + 5u], scene_arena[h + 6u]);
+    let resident=(setups[b+41u]&524288u)!=0u;
+    let size = vec2<u32>(pc_image_word(resident,h + 1u), pc_image_word(resident,h + 2u));
+    let origin = vec2<i32>(i32(pc_image_word(resident,h + 3u)), i32(pc_image_word(resident,h + 4u)));
+    let base = vec2<u32>(pc_image_word(resident,h + 5u), pc_image_word(resident,h + 6u));
     let scale = vec2<i32>(size / base);
     let exp = vec2<u32>(setups[b + 15u] & 255u, setups[b + 15u] >> 8u);
     let modes = setups[b + 7u];
     let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
     let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
-    return SceneTexture(scene_arena[h], scene_arena[h + 7u] & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
-                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
+    return SceneTexture(pc_image_word(resident,h), pc_image_word(resident,h + 7u) & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u),resident);
 }
 
 fn pc_hd_linear(t: SceneTexture, p: vec2<f32>) -> vec4<f32> {
@@ -161,18 +172,22 @@ fn pc_material_offset(f: Footprint, i: u32) -> vec2<f32> {
     return clamp((f32(i) - f32(f.count - 1u)*0.5) * f.step, vec2<f32>(-3.5), vec2<f32>(3.5));
 }
 
-fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
+fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
-    if (!linear || (scene_arena[setups[b + 42u] + 7u] & 256u) != 0u) {
+    if (!linear || (pc_image_word(t.resident,setups[b+42u]+7u) & 256u) != 0u) {
         var tap = vec2<i32>(floor(p));
         if ((setups[b + 41u] & 4u) != 0u) {
             // Keep subtexel detail inside the guest footprint, then apply
             // addressing. A guest span intentionally crossing the page edge
             // must still repeat; only extra native coverage is excluded.
             let bounds = vec2<u32>(setups[b + 43u], setups[b + 44u]);
-            let lo = vec2<i32>(bounds & vec2<u32>(65535u)) * t.scale;
-            let hi = (vec2<i32>(bounds >> vec2<u32>(16u)) + 1) * t.scale - 1;
+            var lo = vec2<i32>(bounds & vec2<u32>(65535u)) * t.scale;
+            var hi = (vec2<i32>(bounds >> vec2<u32>(16u)) + 1) * t.scale - 1;
+            if((setups[b+41u]&262144u)!=0u) {
+                lo=(vec2i(world_bounds.xy)-t.origin)*t.scale;
+                hi=(vec2i(world_bounds.zw)+vec2i(1)-t.origin)*t.scale-vec2i(1);
+            }
             tap = clamp(tap, lo, hi);
         }
         return pc_hd_tap(t, tap);

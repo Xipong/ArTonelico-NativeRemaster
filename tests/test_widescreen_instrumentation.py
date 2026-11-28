@@ -194,8 +194,8 @@ def bound(tmp_path, synthetic_elf, monkeypatch):
     monkeypatch.setattr(wide, 'VISIBILITY_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.VISIBILITY_UNITS})
     monkeypatch.setattr(wide, 'PORTRAIT_UNIT_PINS', {n: wide.sha((source/n).read_bytes()) for n in wide.PORTRAIT_UNIT_PINS})
     monkeypatch.setattr(wide, 'Q38_UNIT_PINS', {n: wide.sha((source/n).read_bytes()) for n in wide.Q38_UNIT_PINS})
-    # Scene replay depends on complete retail units and is exercised
-    # with the real production transform in test_native_scene_side_clip.py.
+    # Complete source owners are exercised against retail in the existing
+    # Qmap and field camera fixtures.
     monkeypatch.setattr(wide, 'scene_clip_transform', lambda files: (files[wide.SCENE_CLIP_OWNER], {}))
     (source / wide.SCENE_CLIP_OWNER).write_text('#include "units.hpp"\n')
     return source, elf, wide.snapshot(source, elf)

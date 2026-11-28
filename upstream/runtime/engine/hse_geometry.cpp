@@ -96,8 +96,8 @@ struct Angles {
     } actor, part;
 };
 
-bool part_quad(SourceMath &m, const hse_source::Pose &pose, const hse_source::Part &part,
-               const Transform &tr, Trig trig, Angles &angles, Quad &out) noexcept {
+bool part_instance(SourceMath &m, const hse_source::Pose &pose, const hse_source::Part &part,
+               const Transform &tr, Trig trig, Angles &angles, Instance &out) noexcept {
     if (!part.width || !part.height || part.u + part.width > atlas_size ||
         part.v + part.height > atlas_size || part.image > 32767) return false;
     Axis x{}, y{};
@@ -111,19 +111,16 @@ bool part_quad(SourceMath &m, const hse_source::Pose &pose, const hse_source::Pa
     const bool rotated = combined % 4096 != 0 && combined % 4096 != 4095;
     const auto u = uv(part.u, part.width, bool(part.flags & 1) != (!rotated && tr.flip_x));
     const auto v = uv(part.v, part.height, bool(part.flags & 2) != (!rotated && tr.flip_y));
-    out.part_offset = part.offset;
-    out.image = part.image;
+    out.uv16={u[0],v[0],u[1],v[1]};
 
     if (!rotated) {
         const Wide cx = tr.origin.x16 + x.center;
         const Wide cy = tr.origin.y16 + y.center + 8; // half-pixel bias in the axis branch only
-        for (unsigned j = 0; j < 2; ++j)
-            for (unsigned i = 0; i < 2; ++i) {
-                const Wide px = cx + (i ? x.half : -x.half);
-                const Wide py = cy + (j ? y.half : -y.half);
-                if (!std::in_range<Word>(px) || !std::in_range<Word>(py)) return false;
-                out.vertices[2*j+i] = {static_cast<Word>(px), static_cast<Word>(py), u[i], v[j]};
-            }
+        if (!std::in_range<Word>(cx-x.half) || !std::in_range<Word>(cx+x.half) ||
+            !std::in_range<Word>(cy-y.half) || !std::in_range<Word>(cy+y.half)) return false;
+        out.x={float(cx),float(x.half),0,0};out.y={float(cy),0,float(y.half),0};
+        out.axis={static_cast<Word>(cx),static_cast<Word>(cy),static_cast<Word>(x.half),static_cast<Word>(y.half)};
+        out.quantize=false;
         return true;
     }
 
@@ -145,24 +142,25 @@ bool part_quad(SourceMath &m, const hse_source::Pose &pose, const hse_source::Pa
     if (tr.flip_x) x.half = -x.half;
     if (tr.flip_y) y.half = -y.half;
 
-    // Retain the source's per-operation rounding, including origin addition
-    // before the second term. Using a fused host rotation may move a corner.
-    for (unsigned i = 0; i < 2; ++i) {
-        const auto dx = m.from_int(static_cast<Word>(i ? x.half : -x.half));
-        const auto px = m.add(m.from_int(static_cast<Word>(cx)), m.mul(dx, sine));
-        const auto py = m.sub(m.from_int(static_cast<Word>(cy)), m.mul(dx, cosine));
-        for (unsigned j = 0; j < 2; ++j) {
-            const auto dy = m.from_int(static_cast<Word>(j ? y.half : -y.half));
-            auto &dst = out.vertices[2*j+i];
-            if (!m.to_int(m.add(px, m.mul(dy, cosine)), dst.x16) ||
-                !m.to_int(m.add(py, m.mul(dy, sine)), dst.y16)) return false;
-            dst.u16 = u[i];
-            dst.v16 = v[j];
-        }
-    }
+    // Products are author parameters, independent of the resident unit
+    // corners. Keep exact EE coefficients; the shader retains the two source
+    // additions and final truncation rather than using a fused affine dot.
+    const auto xh=m.from_int(static_cast<Word>(x.half)),yh=m.from_int(static_cast<Word>(y.half));
+    const auto real=[](Bits value){return std::bit_cast<float>(value);};
+    out.x={float(cx),real(m.mul(xh,sine)),real(m.mul(yh,cosine)),0};
+    out.y={float(cy),real(m.mul(xh,cosine)) * -1.f,real(m.mul(yh,sine)),0};
+    out.quantize=true;
     return true;
 }
 } // namespace
+
+std::optional<Instance> instance(const hse_source::Pose &pose,const hse_source::Part &part,
+                                 const Transform &transform,Trig trig) noexcept {
+    if (!std::isnormal(transform.x_scale) || !std::isnormal(transform.y_scale)) return {};
+    SourceMath math;Angles angles;Instance out;
+    if (!part_instance(math,pose,part,transform,trig,angles,out)) return {};
+    return out;
+}
 
 bool build(const hse_source::Pose &pose, const Transform &transform,
            std::span<Quad> output, Trig trig) noexcept {
@@ -175,8 +173,28 @@ bool build(const hse_source::Pose &pose, const Transform &transform,
     // Axis-only cels never sample trig, and a refused build publishes nothing.
     Angles angles;
     std::array<Quad, max_parts> staging;
-    for (unsigned i = 0; i < output.size(); ++i)
-        if (!part_quad(math, pose, pose.parts[i], transform, trig, angles, staging[i])) return false;
+    for (unsigned i=0;i<output.size();++i) {
+        Instance state;
+        if (!part_instance(math,pose,pose.parts[i],transform,trig,angles,state)) return false;
+        auto &quad=staging[i];quad.part_offset=pose.parts[i].offset;quad.image=pose.parts[i].image;
+        for(unsigned corner=0;corner<4;++corner) {
+            const auto sign=[](float value,bool positive){return std::bit_cast<Bits>(value)^(positive ? 0u : fp::kSign);};
+            const auto evaluate=[&](const std::array<float,4> &row,Word &out,unsigned axis) {
+                if (!state.quantize) {
+                    const auto value=Wide(state.axis[axis])+((corner&(1u<<axis)) ?
+                        Wide(state.axis[axis+2]) : -Wide(state.axis[axis+2]));
+                    if(!std::in_range<Word>(value))return false;
+                    out=static_cast<Word>(value);return true;
+                }
+                return math.to_int(math.add(math.add(std::bit_cast<Bits>(row[0]),sign(row[1],corner&1)),
+                    sign(row[2],corner&2)),out);
+            };
+            auto &v=quad.vertices[corner];
+            if(!evaluate(state.x,v.x16,0) || !evaluate(state.y,v.y16,1))return false;
+            v.u16=static_cast<std::uint16_t>(state.uv16[corner&1 ? 2 : 0]);
+            v.v16=static_cast<std::uint16_t>(state.uv16[corner&2 ? 3 : 1]);
+        }
+    }
     std::copy_n(staging.begin(), output.size(), output.begin());
     return true;
 }

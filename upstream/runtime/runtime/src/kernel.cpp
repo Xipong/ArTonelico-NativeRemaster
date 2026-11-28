@@ -30,9 +30,6 @@
 #include <map>
 #include <vector>
 
-#ifdef AT1_HSE_SHADOW
-namespace ps2::at1_hse_shadow { void interrupt() noexcept; }
-#endif
 
 namespace ps2::kernel {
 
@@ -248,9 +245,6 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     ThreadContext saved;
     save_context(c, saved);
     const bool nested = g_in_handler;
-#ifdef AT1_HSE_SHADOW
-    at1_hse_shadow::interrupt();
-#endif
     g_in_handler = true;
     const std::uint32_t status = c.cop0[12];
     c.cop0[12] = (status & ~0x10001u) | 0x2u;

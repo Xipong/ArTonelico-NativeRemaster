@@ -11,12 +11,9 @@
 #include "at1_caption_transport.hpp"
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
-#include "at1_model_transport.hpp"
 #include "at1_new_game_transition.hpp"
 #include "at1_hse_dma_hooks.hpp"
-#include "gs/hse_pose_shadow.hpp"
 #include "at1_q38_source.hpp"
-#include "at1_battle_particle_ingress.hpp"
 #include "gs/queue.hpp"
 #include <optional>
 #include "vif.hpp"
@@ -98,8 +95,6 @@ std::uint8_t *target(std::uint32_t address) {
     return g_ram + (address & (kRamSize - 16));
 }
 
-void model_marker(std::optional<at1::model_transport::Marker> m);
-
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
     static std::vector<std::uint8_t> buffer;
@@ -114,7 +109,6 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     switch (ch) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1:
-        if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
         if (qwc == 7 && (g_ch[1].chcr & 0xdu) == 1u) {
             const auto slice = gs::at1_new_game_transition::SetupDma::current({data,bytes});
             if (slice) {
@@ -125,9 +119,6 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         vif::transfer(1, data, qwc);
         break;
     case 2: {
-#ifdef AT1_HSE_SHADOW
-        bool ordinary=false;
-#endif
         const auto deliver_gif = [&](const std::uint8_t *data, std::span<const at1_scene_capture::hse_gif::Claim> hse = {}) {
             const auto fringe=q38_source::take(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u);
             // Observe only value-owned ranges in the pinned HSE flush scope. This
@@ -155,35 +146,11 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             } else if (address & 0x80000000u) {
                 at1::native_packets::discard_dma_range(address & (kScratchpadSize - 1), bytes);
             }
-            // Ordinary RAM GIF transfers do not consume an original scratch bank.
-            // Caption and the separate 112-byte scene owner keep precedence.
-            // Their earlier branches retire this diagnostic join, never post twice.
-            if (address<kRamSize && address<atlas_dma::high && std::uint64_t(address)+bytes>atlas_dma::low) {
-                atlas_dma::Message atlas{};
-                const bool normal=(g_ch[2].chcr&0xdu)==1u;
-                if (atlas_dma::seal(address,{data,bytes},normal,atlas)) {
-                    gif::transfer_atlas(atlas);
-                    return;
-                }
-            }
             if (scene) gif::transfer_scene(*scene);
             else if (!hse.empty()) gif::transfer_hse(data,qwc,hse);
             else if (fringe.invocation) gif::transfer_q38(data,qwc,fringe);
-            else if ((g_ch[2].chcr&0xdu)!=1u || !gif::authored_path3_boundary() ||
-                !at1_battle_particle_ingress::deliver_ordered(address,{data,bytes},
-                    [](const std::uint8_t *chunk,std::uint32_t count) { gif::transfer(3,chunk,count); })) {
-                if ((address&0x80000000u) && atlas_dma::scratch_cells::has_pending()) [[unlikely]] {
-                    atlas_dma::Message atlas{};
-                    const bool normal=(g_ch[2].chcr&0xdu)==1u;
-                    if(atlas_dma::scratch_cells::append(address,{data,bytes},normal,atlas)) {
-                        gif::transfer_atlas(atlas);
-                        return;
-                    }
-                }
+            else {
                 gif::transfer(3, data, qwc);
-#ifdef AT1_HSE_SHADOW
-                ordinary=(g_ch[2].chcr&0xdu)==1u;
-#endif
             }
         };
         if (at1_scene_capture::enabled.load(std::memory_order_relaxed) && at1_scene_capture::frame_number)
@@ -191,13 +158,6 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
                 false, at1_scene_capture::frame_number(), deliver_gif);
         else
             deliver_gif(data);
-#ifdef AT1_HSE_SHADOW
-        at1_hse_shadow::after_path3(address,{data,bytes},ordinary);
-#endif
-        // Other typed owners can consume the same DMA first. Retire any
-        // remaining SPR cell witness for that bank without a second post.
-        if(address&0x80000000u)atlas_dma::scratch_cells::retire(address,bytes);
-        at1_battle_particle_ingress::retire_transfer(address,bytes);
         break;
     }
     case 9:
@@ -231,11 +191,6 @@ void pause(int ch, bool end) {
     g_ch[ch].pause_end = end;
 }
 
-void model_marker(std::optional<at1::model_transport::Marker> m) {
-    if(m && m->kind==at1::model_transport::Kind::end && !gs::queue::vu_active() && !gif::native_ui_transfer_ready()) m->kind=at1::model_transport::Kind::cancel;
-    if (m && gs::queue::active()) gs::queue::post(gs::queue::kModelOwnership,0,0,&*m,sizeof *m);
-}
-
 void run_chain(int ch);
 
 void finish(int ch) {
@@ -244,8 +199,7 @@ void finish(int ch) {
     if (trace && ch <= 4) std::fprintf(stderr, "[dma] ch%d done chcr 0x%08X tadr 0x%08X madr 0x%08X\n", ch, c.chcr, c.tadr, c.madr);
     c.chcr &= ~0x100u;
     if (ch == 1) {
-        gif::vif1_idle(); // Worker flushes deferred MSCAL before the following end.
-        if(at1::model_transport::sender.pending()) model_marker(at1::model_transport::sender.finish());
+        gif::vif1_idle(); // Complete deferred work before the DMA interrupt.
     }
     hw::dmac_raise(static_cast<unsigned>(ch));
     if (ch == 8 && g_mfifo_waiting && (g_ch[1].chcr & 0x100u) && !g_ch[1].paused) {
@@ -381,11 +335,6 @@ void run_chain(int ch) {
             return;
         }
         const std::uint8_t *tagp = source(c.tadr);
-        if (ch==1 && at1::model_transport::sender.running()) {
-            at1::model_transport::Tag owned{}; owned.address=c.tadr;
-            std::memcpy(owned.words.data(),tagp,16);
-            model_marker(at1::model_transport::sender.tag(owned));
-        }
         std::uint64_t tag;
         std::memcpy(&tag, tagp, 8);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
@@ -473,10 +422,6 @@ void run_chain(int ch) {
 
 void start(int ch) {
     Channel &c = g_ch[ch];
-    if(ch==1 && at1::model_transport::sender.pending()) {
-        if(!gs::queue::active() || c.qwc) model_marker(at1::model_transport::sender.cancel());
-        else model_marker(at1::model_transport::sender.start(c.tadr,c.chcr,mfifo_vif1()));
-    }
     c.paused = false;
     c.tag_end = c.qwc && chain_ends_after_current(c);
     ++g_starts[ch];
@@ -587,9 +532,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 }
 
 void reset() {
-    model_marker(at1::model_transport::sender.cancel());
     scratch_revision::invalidate();
-    atlas_dma::reset_epoch();
     at1_scene_capture::retire_for_guest_reset();
     at1::native_packets::discard_pending();
     for (Channel &c : g_ch) c = Channel{};
@@ -673,7 +616,6 @@ void write(std::uint32_t a, std::uint32_t v) {
             const bool was = c.chcr & 0x100u;
             c.chcr = v;
             if (!(v & 0x100u)) {
-                if(ch==1) model_marker(at1::model_transport::sender.cancel());
                 c.paused = false;
                 g_start_pending &= ~(1u << ch);
                 if (ch == 1) g_mfifo_waiting = false;
@@ -712,7 +654,6 @@ void state(ps2::state::Stream &s) {
     s.pod(g_stadr);
     s.pod(g_enable);
     if (s.loading()) {
-        model_marker(at1::model_transport::sender.cancel());
         const Channel &v = g_ch[1];
         g_mfifo_waiting = mfifo_vif1() && (v.chcr & 0x100u) && !v.paused && !v.qwc && ring(v.tadr) == ring(g_ch[8].madr);
     }

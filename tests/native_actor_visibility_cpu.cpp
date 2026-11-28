@@ -2,7 +2,9 @@
 // boundary; projection, rejection and all three packet writers are original.
 #include "at1_widescreen.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "ps2/generated.hpp"
+#include "at1/effect_hse_projected.hpp"
 #include <array>
 #include <bit>
 #include <cstring>
@@ -27,10 +29,33 @@ void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32
 void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
 void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
-unsigned material_calls{};
+unsigned material_calls{},flush_calls{};
+bool pause_flush{};
+std::vector<unsigned> boundaries;
+std::vector<scene_source::WorldDraw> world_draws;
+std::vector<scene_source::MaterialTail> material_tails;
+bool world_material(Cpu &,unsigned,const scene_source::MaterialTail &tail) {
+    boundaries.push_back(0x10000000u);material_tails.push_back(tail);return true;
+}
+std::vector<std::pair<unsigned,unsigned>> retired_actors;
+void world_retire(unsigned address,unsigned bytes) { retired_actors.emplace_back(address,bytes); }
+void dispatch(Cpu &c,std::uint32_t,std::uint32_t) {
+    if(c.pc!=0x10694c)throw std::runtime_error("unexpected world material flush");
+    if(pause_flush){pause_flush=false;c.pc|=kUnwind;return;}
+    ++flush_calls;boundaries.push_back(0x10694c);
+    const auto display=c.r[4].w[0];
+    st32(display,ld32(display+4));st32(display+48,0);
+    c.pc=c.r[31].w[0];
+}
+bool world_submit(Cpu &,unsigned,const scene_source::WorldDraw &draw) {
+    boundaries.push_back(0x127ee0);world_draws.push_back(draw);return true;
+}
 void material_call(Cpu &c, unsigned address) {
-    if (address != 0x10d954) throw std::runtime_error("unexpected material boundary");
-    ++material_calls;
+    if (address!=0x10d954 && address!=0x10cbd4 && address!=0x10cd80 && address!=0x10e194 && address!=0x10ecdc && address!=0x33d6e0)
+        throw std::runtime_error("unexpected material boundary");
+    ++material_calls;boundaries.push_back(address);
+    if(address==0x33d6e0)
+        for(unsigned i=0;i<8;++i) { st64(c.r[4].w[0]+16*i,0x1000000000000000ull+i);st64(c.r[4].w[0]+16*i+8,0x4c+i); }
     c.pc = c.r[31].w[0];
 }
 }
@@ -106,72 +131,257 @@ std::vector<std::uint8_t> packet(unsigned continuation) {
     return {g_spr+256,g_spr+256+size};
 }
 
-void verify_motion() {
-    namespace motion=at1_scene_capture::actor_motion;
-    auto &wide=at1_widescreen::session();
-    at1_scene_capture::configure(false,motion_number);
-    for(unsigned pc:{0x127e40u,0x128144u,0x1284f8u}) {
-        const auto sample=[&](float x,bool render=true,unsigned cel=0,std::span<const std::uint8_t> old={}) {
-            check(wide.begin_frame(++frame),"motion source frame");
-            auto c=projected(pc,x,96);
-            // This slice starts after both prologues. Motion authenticates
-            // the saved return of the 127a88 wrapper *and* its field caller;
-            // the earlier visibility-only fixture uses just its own seam.
-            store(g_ram+sp+296,std::uint64_t(0x127ab0));
-            store(g_ram+sp+352,std::uint64_t(0x1b5294));
-            if(!old.empty()) std::copy(old.begin(),old.end(),g_spr+256);
-            store(g_ram+actor+64+124,cel);
-            store(g_ram+0xadeae0+32,0x20157c85ddb09d00ull);
-            if(render)motion_actor::run(c);else original_actor::run(c);
-            check(material_calls==1,"motion retains one original material call");
-            const auto bytes=packet(pc);
-            check(ld32(command)==scratch+bytes.size(),"motion retains original scratch allocation");
-            for(unsigned i=0;i<(pc==0x127e40?2u:4u);++i)
-                check(load<unsigned>(bytes.data()+64+i*32)==ld32(sp+128+i*16),"motion retains projected endpoints");
-            wide.finish_frame(frame);
-            return bytes;
-        };
-        ++motion_frame;
-        const auto stock=sample(80,false), first=sample(80);
-        at1_geometry::Draw a,b;
-        check(!motion::decode(stock,b)&&motion::decode(first,a),"private writer supplies native tags, not the stock packet");
-        check(a.header.tex0==0x20157c85ddb09d00ull&&a.header.family==unsigned(at1_geometry::Family::actor),"source material and actor family");
-        check(a.motion_part==(motion::actor_namespace|(std::uint64_t{motion::max_parts}<<2)),"real actor registry slot and ordered part");
-        for(unsigned i=0;i<first.size();i+=4) {
-            unsigned mask=0xffffffffu;
-            if(i>=32&&i<=44) mask=255u;
-            if(i==48||i==52||i==80||i==84) mask=16383u;
-            check((load<unsigned>(stock.data()+i)&mask)==(load<unsigned>(first.data()+i)&mask),"modified a live GS operand");
+void verify_effect_sources() {
+    namespace cut=at1_effect_graph_cut;
+    constexpr unsigned object=actor+64,writer=0xade9c0,resource=0x1680000,slot=17,owner=0x1660000;
+    const auto setup=[&] {
+        std::memset(g_ram+object,0,160);std::memset(g_ram+resource,0,128);
+        st32(object+8,resource);st32(resource+4,resource+32);st32(resource+12,resource+48);
+        st32(resource+16,resource+64);st32(resource+64,component);
+        st16(resource+32,0);st16(resource+38,0);st16(resource+40,0);st8(resource+48,1);
+        st16(object+52,slot);st16(object+124,0);st16(object+126,0);
+        st32(object+116,0x80808080);st8(object+131,1);st32(object+140,bits(1));st32(object+144,bits(1));
+        st16(component,11);st16(component+2,17);st16(component+4,128);st16(component+6,128);
+        st32(component+8,0);st16(component+12,32);st16(component+14,48);st16(component+16,0);
+        st32(component+20,0);st16(component+24,4096);st16(component+26,4096);
+        st32(0xadeae0+320*slot,0);st16(0xadeae0+320*slot+16,0);
+        st64(0xadeae0+320*slot+32,0x2000000400200000ull);
+        st32(writer,scratch);st32(writer+4,scratch);st32(writer+48,0);st32(context,writer);st32(context+1156,1);
+        boundaries.clear();material_tails.clear();material_calls=flush_calls=0;
+    };
+    setup();Cpu original{};original.pc=0x126328;original.budget=1000000;
+    set32(original.r[4],object);set32(original.r[29],sp);set32(original.r[31],0xdeadbeef);
+    original_hse::run(original);check(original.pc==0xdeadbeef,"original HSE source returned");
+    scene_source::MaterialTail expected;
+    expected.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
+    expected.prim=(ld64(scratch)>>47)&0x7ffu;expected.tex0=ld64(scratch+16);
+    expected.rgbaq=(ld32(scratch+32)&255u)|((ld32(scratch+36)&255u)<<8)|
+        ((ld32(scratch+40)&255u)<<16)|((ld32(scratch+44)&255u)<<24)|(std::uint64_t{0x3f800000}<<32);
+    expected.uv=(ld32(scratch+80)&0x3fffu)|(std::uint64_t(ld32(scratch+84)&0x3fffu)<<16);
+    for(bool projected:{false,true})for(bool yielding:{false,true}) {
+        setup();const auto root=projected ? sp+560 : sp+128;
+        st32(owner+8,object);st32(owner+20,0);st32(owner+24,0);st32(owner+36,0);st64(owner+256,0x500);
+        st64(root+8,0x1db8e8);
+        Cpu c{};c.budget=1000000;set32(c.r[16],owner);set32(c.r[4],object);set32(c.r[5],1);
+        set32(c.r[29],root);set32(c.r[31],0x17f190);
+        cut::cancel();cut::stage_guest(1);at1_geometry::world_material.store(&world_material);
+        {
+            cut::Scoped native(c,true,true,cut::Author::plain);
+            check(cut::pending(),"native HSE must own its source graph");
+            const auto wrapper=projected ? sp+432 : sp;
+            st64(wrapper+32,owner);st64(wrapper+104,0x17f190);
+            set32(c.r[29],sp);set32(c.r[4],object);set32(c.r[31],0x179bc4);
+            if(projected) {
+                set32(c.r[20],object);set32(c.r[19],component);set32(c.r[30],context);
+                st64(sp+296,0x127a58);st64(sp+352+72,0x179a80);st32(sp+208,0);
+            }
+            std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_flush=yielding;
+            c.pc=projected ? 0x127ca4 : 0x126328;
+            if(projected)resident_effect::run(c);else resident_hse::run(c);
+            if(yielding) {
+                check(c.pc==(0x10694cu|kUnwind) && material_tails.empty(),"HSE must wait for material flush");
+                cut::cancel(); // saved guest phase, no host continuation after load
+                c.pc=0x10694c;dispatch(c,0,0);
+                if(projected)resident_effect::run(c);else resident_hse::run(c);
+            }
+            check(material_tails.size()==1 && flush_calls==1,"HSE publishes only after resource flush");
+            const auto &tail=material_tails.front();
+            check(tail.mask==expected.mask && tail.tex0==expected.tex0 && tail.rgbaq==expected.rgbaq,
+                  "HSE final inherited material changed");
+            check(tail.prim==(projected ? 0x156u : expected.prim),"HSE original primitive mode changed");
+            const auto uv=projected ? std::uint64_t((11+32)*16)|std::uint64_t((17+48)*16)<<16 : expected.uv;
+            check(tail.uv==uv,"HSE exact final UV changed");
+            check(std::all_of(g_spr,g_spr+1024,[](auto byte){return byte==0xa5;}),"HSE generated a replaced vertex packet");
+            check(boundaries.back()==0x10000000u,"HSE typed material state must follow flush");
         }
-        if(a.header.count==4) {
-            const auto first_triangle=motion::triangle(a,0), second_triangle=motion::triangle(a,1);
-            check(first_triangle.motion_part!=second_triangle.motion_part&&second_triangle.header.prim==0x153&&
-                  first_triangle.vertices[1].x==second_triangle.vertices[0].x&&
-                  second_triangle.vertices[2].x==a.vertices[3].x,"strip provenance and actual queue order");
-        }
-        ++motion_frame;
-        check(motion::decode(sample(83),b)&&b.motion_part==a.motion_part&&b.motion_lifetime==a.motion_lifetime&&
-              b.vertices[0].x-a.vertices[0].x==3,"consecutive modified retail projections share a lifetime");
-        if (a.header.count==2) {
-            check(a.header.prim==0x156u && b.header.prim==a.header.prim && a.header.tex0==b.header.tex0,
-                "ordinary projector must preserve the authentic fixed-UV sprite and ordered texture binding");
-            for (unsigned i=0;i<2;++i)
-                check(b.vertices[i].x-a.vertices[i].x==3 && b.vertices[i].y==a.vertices[i].y &&
-                      b.vertices[i].u==a.vertices[i].u && b.vertices[i].v==a.vertices[i].v && b.vertices[i].z==a.vertices[i].z,
-                      "both real projected sprite corners translate without changing UV or depth");
-        }
-        ++motion_frame;
-        check(motion::decode(sample(84,true,1),b)&&b.motion_lifetime!=a.motion_lifetime,"cel replacement splits actor lifetime");
-        const auto cel=b.motion_lifetime;
-        ++motion_frame;
-        st32(table+4,actor); // even the same value is a registry rewrite, not continuity
-        check(motion::decode(sample(85,true,1),b)&&b.motion_lifetime!=cel,"same-address actor reuse splits lifetime");
-        const auto stale=sample(85,false,1,first); // stock writer overwrites the stamped words in the same slot
-        check(!motion::decode(stale,b),"unannotated scratch reuse must not acquire motion");
-        at1_scene_capture::retire_for_guest_reset();
-        check(!motion::decode(first,b),"retired render queue claim must not acquire motion");
+        at1_geometry::world_material.store(nullptr);cut::cancel();
     }
-    at1_scene_capture::configure(false);
+}
+
+void verify_surface_sources() {
+    namespace cut=at1_effect_graph_cut;
+    constexpr unsigned object=actor+64,writer=0xade9c0,owner=0x1660000,gp=0x100000;
+    std::memcpy(g_ram,initial.data(),kRamSize);
+    const auto prepare=[&](Cpu &c,unsigned kind,bool half) {
+        const bool wave=kind>=2;
+        const auto root=sp+128+(wave ? 1456 : 0);
+        std::memset(g_ram+object,0,160);std::memset(g_ram+owner,0,264);
+        st32(object+116,0x53627f11);st32(object+140,bits(1));st32(object+144,bits(1));st32(object+148,32);
+        st32(owner+8,object);st32(owner+20,wave ? (kind==2 ? 4 : 17) : 0);
+        st64(owner+256,wave ? cut::observed_flags : 0x500);
+        st64(root+8,0x1db8e8);st32(context,writer);st32(writer,scratch+16);st32(writer+4,scratch);st32(writer+48,1);
+        st16(gp-26614,256);st16(gp-26612,256);st8(gp-26615,half);
+        set32(c.r[16],owner);set32(c.r[4],wave ? owner : object);set32(c.r[5],wave ? kind==3 : 1);
+        set32(c.r[29],root);set32(c.r[31],wave ? 0x17f24c : 0x17f190);set32(c.r[28],gp);c.budget=100000;
+        boundaries.clear();material_tails.clear();material_calls=flush_calls=0;
+        cut::cancel();cut::stage_guest(1);at1_geometry::world_material.store(world_material);
+    };
+    for(unsigned kind=0;kind<4;++kind)for(bool half:{false,true})for(bool yielding:{false,true}) {
+        Cpu c{};prepare(c,kind,half);
+        cut::Scoped native(c,true,true,kind<2 ? cut::Author::plain : cut::Author::wave);
+        check(cut::pending(),"resident surface must own source author");
+        st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
+        if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
+        const auto caller=kind==0 ? 0x179d14 : kind==1 ? 0x179d30 : kind==2 ? 0x17b07c : 0x17b0c0;
+        const auto entry=kind==0 ? 0x17b454 : kind==1 ? 0x17b6cc : kind==2 ? 0x17bb2c : 0x17bf44;
+        set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
+        set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);c.pc=entry;
+        const auto vu=c.vu0;
+        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);pause_flush=yielding;
+        resident_surface::run(c);
+        if(yielding) {
+            check(c.pc==(0x10694cu|kUnwind) && material_tails.empty(),"surface must wait for ordered resource flush");
+            cut::cancel();c.pc=0x10694c;dispatch(c,0,0);resident_surface::run(c);
+        }
+        check(c.pc==unsigned(caller) && c.r[29].w[0]==sp,"surface continuation must restore its original stack and return");
+        check(flush_calls==1 && material_tails.size()==1,"surface must retire material once after flush");
+        const auto &tail=material_tails.front();
+        check(tail.prim==((ld64(kind==1 ? 0x992a60 : 0x992a50)>>47)&0x7ffu),"surface primitive changed");
+        const auto terminal=(half ? 511u : 255u)*256/(half ? 512u : 256u)*16+24;
+        const auto u=kind==2 ? terminal : 4104u,v=kind==3 ? terminal : 4104u;
+        check(tail.tex0==0x2000000400200000ull && tail.rgbaq==0x3f80000053627f11ull &&
+              tail.uv==(std::uint64_t(u)|(std::uint64_t(v)<<16)),"surface final inherited material changed");
+        check(!std::memcmp(&vu,&c.vu0,sizeof vu),"surface evaluated the retired VU projector");
+        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}),"surface emitted retired vertices");
+        check(boundaries==std::vector<unsigned>{0x10694c,0x10000000},"surface material state bypassed the original flush");
+        cut::cancel();
+    }
+    for(bool yielding:{false,true}) {
+        Cpu c{};prepare(c,0,false);st32(writer,scratch);st32(writer+48,0);
+        cut::Scoped native(c,true,true,cut::Author::plain);
+        st64(sp+32,owner);st64(sp+104,0x17f190);
+        set32(c.r[29],sp);set32(c.r[4],writer);set32(c.r[5],0x1234);set32(c.r[31],0x179b38);c.pc=0x17b1dc;
+        const auto saved16=c.r[16].d[0],saved17=c.r[17].d[0],saved18=c.r[18].d[0];
+        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);pause_flush=yielding;resident_clear::run(c);
+        if(yielding) {
+            check(c.pc==(0x10694cu|kUnwind) && material_tails.empty(),"clear must await its original setup flush");
+            cut::cancel();c.pc=0x10694c;dispatch(c,0,0);resident_clear::run(c);
+        }
+        check(c.pc==0x179b38 && c.r[29].w[0]==sp && c.r[16].d[0]==saved16 && c.r[17].d[0]==saved17 && c.r[18].d[0]==saved18,
+              "clear must preserve source callee state");
+        check(material_calls==1 && flush_calls==1 && material_tails.size()==1,"clear setup and flush must execute once");
+        check(ld64(scratch+16)==(0x1000000000000000ull|((0x1234>>5)&511)),"clear changed scratch FRAME routing");
+        check(std::all_of(g_spr+256+144,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}),"clear emitted a removed geometry tag");
+        const auto &tail=material_tails.front();
+        check(tail.prim==6 && tail.rgbaq==0x3f80000000000000ull && tail.test==0x30000 &&
+              tail.mask==(scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_test),
+              "clear final inherited state changed");
+        check(boundaries==std::vector<unsigned>{0x33d6e0,0x10694c,0x10000000},"clear setup order changed");
+        cut::cancel();
+    }
+    at1_geometry::world_material.store(nullptr);
+}
+
+void verify_motion() {
+    namespace scene=at1_scene_capture::actor_scene;
+    at1_scene_capture::configure(false,motion_number);
+    at1_geometry::world_submit.store(world_submit);at1_geometry::world_retire.store(world_retire);
+    std::memcpy(g_ram,initial.data(),kRamSize);
+    std::memset(g_spr,0x65,kScratchpadSize);
+    for(unsigned i=0;i<30;++i)store(g_ram+table+4*i,0u);
+    store(g_ram+table+4,actor);
+    store(g_ram+sp+296,std::uint64_t(0x127ab0));
+    store(g_ram+sp+352,std::uint64_t(0x1b5294));
+    store(g_ram+sp+192,0u);store(g_ram+sp+196,1u);store(g_ram+sp+208,0u);
+    store(g_ram+sp+200,17u);store(g_ram+sp+204,9u);
+    store(g_ram+context,command);store(g_ram+context+1156,1u);
+    std::memset(g_ram+actor+64,0,160);
+    store(g_ram+actor+64+8,0x1c00000u);
+    store(g_ram+actor+64+116,0x80808080u);
+    store(g_ram+actor+64+140,bits(1));store(g_ram+actor+64+144,bits(1));
+    std::memset(g_ram+component,0,28);
+    store(g_ram+component,std::uint16_t(9));store(g_ram+component+2,std::uint16_t(17));
+    store(g_ram+component+4,std::int16_t(128));store(g_ram+component+6,std::int16_t(128));
+    store(g_ram+component+12,std::uint16_t(32));store(g_ram+component+14,std::uint16_t(48));
+    store(g_ram+component+24,std::int16_t(4096));store(g_ram+component+26,std::int16_t(4096));
+    std::memset(g_ram+0xadeae0,0,320);store(g_ram+0xadeae0+32,0x20157c85ddb09d00ull);
+    scene_source::Camera camera;
+    camera.identity=1;camera.generation=1;camera.sample=1;
+    camera.view={{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    camera.projection=camera.view;camera.axes={{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
+    std::memcpy(g_ram+context+80,camera.view.data(),64);std::memcpy(g_ram+context+144,camera.projection.data(),64);
+    std::memcpy(g_ram+context+336,camera.axes.data(),48);
+    field_camera::current_epoch();field_camera::cameras[0]={context,1,camera};
+    std::memset(g_ram+sp+64,0xa5,128);
+    const auto source_bytes=std::vector<std::uint8_t>(g_ram+sp+64,g_ram+sp+192);
+    const auto scratch_bytes=std::vector<std::uint8_t>(g_spr,g_spr+kScratchpadSize);
+    auto run=[&](float x,bool yielding=false,bool restored=false) {
+        ++motion_frame;world_draws.clear();boundaries.clear();material_calls=flush_calls=0;
+        const scene_source::Vector anchor{x,96,100,1};std::memcpy(g_ram+context+64,anchor.data(),16);
+        // One real pending resource/setup command; the world source must
+        // finish its ordinary material callback and flush before publication.
+        store(g_ram+command,scratch+16);store(g_ram+command+4,scratch);store(g_ram+command+48,1u);
+        Cpu c{};c.pc=0x127ca4;c.budget=10000;c.r[29].w[0]=sp;c.r[30].w[0]=context;
+        c.r[20].w[0]=actor+64;c.r[19].w[0]=component;
+        pause_flush=yielding;motion_actor::run(c);
+        if(yielding) {
+            check(world_draws.empty() && (c.pc&kUnwind),"a yielded flush must not publish out of order");
+            if(restored) {
+                scene_source::world_epoch.fetch_add(1);
+                at1_scene_capture::retire_for_guest_reset();
+                check(scene::active(c) && !scene::pending.stack,"saved guest phase must survive host scene reset");
+            }
+            c.pc=0x10694c;dispatch(c,0,0);motion_actor::run(c);
+        }
+        check(material_calls==1 && flush_calls==1,"world actor retains original material call and one pending flush");
+        check(boundaries==std::vector<unsigned>({0x10d954,0x10694c,0x127ee0}),"world actor texture/flush/publication order");
+        check(world_draws.size()==1 && !scene::active(c),"world actor owns exactly one source part");
+        check(ld32(command)==scratch && !ld32(command+48),"world actor allocates no draw packet");
+        check(std::equal(source_bytes.begin(),source_bytes.end(),g_ram+sp+64),"world actor prepared/projected scratch again");
+        check(std::equal(scratch_bytes.begin(),scratch_bytes.end(),g_spr),"world actor wrote a GIF draw");
+        return world_draws.front();
+    };
+    const auto first=run(80),moved=run(83,true);
+    check(first.geometry==moved.geometry && first.instance==moved.instance && first.lifetime==moved.lifetime,
+          "camera/actor movement must retain the same mesh and allocation identity");
+    check(first.source.anchor[0]+3==moved.source.anchor[0] && first.model==moved.model &&
+          first.uv_transform==moved.uv_transform,"movement changes only instance placement");
+    check(first.tex0==0x20157c85ddb09d00ull && first.prim==0x156,"original HSE material and primitive");
+    check(std::uint32_t(first.resource)==actor,"actor GPU alias must retire with its source allocation");
+    at1_scene_capture::retire_for_guest_reset(false);
+    const auto saved=run(83);
+    check(saved.geometry==first.geometry && saved.instance==first.instance && saved.lifetime==first.lifetime,
+          "saving must retain the resident actor identity");
+    store(g_ram+actor+64+119,std::uint8_t(64));const auto faded=run(84);
+    check(faded.geometry==first.geometry && faded.tint==0x40808080u,"fade must only update material tint");
+    store(g_ram+component,std::uint16_t(11));const auto cel=run(85);
+    check(cel.geometry==first.geometry && cel.instance==first.instance && cel.uv_transform[2]==11,
+          "animation cel changes UV parameters while retaining the mesh");
+    // Independent existing HSE source math is the local transform oracle.
+    for(unsigned mirror=0;mirror<4;++mirror)for(int rotation:{0,137,4095}) {
+        store(g_ram+actor+64+148,mirror<<1);store(g_ram+actor+64+132,std::int16_t(rotation));
+        store(g_ram+actor+64+134,std::int16_t(3));store(g_ram+actor+64+136,std::int16_t(-7));
+        const auto draw=run(86);
+        ::at1::hse_source::Pose pose;pose.x=17;pose.y=9;
+        ::at1::hse_source::Part part;part.u=11;part.v=17;part.width=32;part.height=48;
+        part.x=128;part.y=128;part.x_scale=part.y_scale=4096;
+        ::at1::effect_recipe::Actor actor;actor.rotation=std::int16_t(rotation);actor.flags=mirror<<1;
+        actor.pivot_x=3;actor.pivot_y=-7;
+        const auto reference=::at1::effect_recipe::detail::projected_hse_instance(pose,part,actor,true,::at1::effect_trig::source);
+        check(bool(reference),"original HSE local oracle");
+        for(unsigned i=0;i<draw.geometry->count;++i) {
+            const auto &v=draw.geometry->vertices[i].local;
+            const float x=draw.model[0][0]*v[0]+draw.model[1][0]*v[1]+draw.model[3][0];
+            const float y=draw.model[0][1]*v[0]+draw.model[1][1]*v[1]+draw.model[3][1];
+            const float expected_x=reference->x[0]+reference->x[1]*v[0]+reference->x[2]*v[1];
+            const float expected_y=reference->y[0]+reference->y[1]*v[0]+reference->y[2]*v[1];
+            check(std::abs(x-expected_x)<0.00003f && std::abs(y-expected_y)<0.00003f,
+                  "world actor affine transform changed source HSE corners");
+        }
+    }
+    const auto prior=run(87);const auto retired_count=retired_actors.size();
+    st32(table+4,actor);const auto reused=run(88);
+    check(prior.instance!=reused.instance && prior.geometry==reused.geometry,"registry reuse replaces instance identity, retaining immutable resource");
+    check(retired_actors.size()==retired_count+1 && retired_actors.back()==std::pair<unsigned,unsigned>{actor,432},
+          "registry reuse must retire the old GPU allocation");
+    const auto restored=run(89,true,true);
+    check(restored.geometry==reused.geometry && restored.lifetime!=reused.lifetime && restored.instance!=reused.instance,
+          "saved material continuation must republish source into the restored scene lifetime");
+    check(restored.source.anchor[0]==89 && restored.model==reused.model,
+          "restored material continuation must retain exact source transforms");
+    at1_scene_capture::retire_for_guest_reset();check(!scene::pending.stack,"reset retires unfinished actor source state");
+    at1_geometry::world_submit.store(nullptr);at1_geometry::world_retire.store(nullptr);at1_scene_capture::configure(false);
 }
 }
 
@@ -290,6 +500,8 @@ int main(int argc,char **argv) { try {
         wide.movie_packet();check(!decision(c,pc),"movie accepted");wide.finish_frame(frame);
         check(!decision(c,pc),"sealed source frame accepted");
     }
+    verify_effect_sources();
+    verify_surface_sources();
     verify_motion();
     std::cout<<"PASS original actor projector/3 packet arms: "<<checks<<" checks; source coordinates and motion identity retained\n";
     return 0;

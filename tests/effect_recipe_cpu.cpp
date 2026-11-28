@@ -19,6 +19,80 @@ void at1_wave_family_wgpu_compare(const model::Group &, const model::Group &,
                                    std::uint32_t mode, std::uint32_t subtype);
 #endif
 
+// Independent test-only expansion of source instance parameters. Production
+// never calls the CPU projector; Vulkan comparisons below render the original
+// resident descriptor, while this checks the source arithmetic against AOT.
+static model::SurfaceDraw expanded_surface(model::SurfaceDraw draw) {
+    if(!draw.resident)return draw;
+    const auto r=*draw.resident;const auto &t=r.transform;
+    const auto product=[](const auto &m,const auto &v) {
+        std::array<float,4> out{};
+        for(unsigned row=0;row<4;++row) {
+            auto a=ps2::fp::mul(std::bit_cast<std::uint32_t>(m[0][row]),std::bit_cast<std::uint32_t>(v[0]));
+            for(unsigned c=1;c<4;++c)a=ps2::fp::add(a,ps2::fp::mul(std::bit_cast<std::uint32_t>(m[c][row]),std::bit_cast<std::uint32_t>(v[c])));
+            out[row]=std::bit_cast<float>(a);
+        }
+        return out;
+    };
+    auto matrix=t.model;
+    if(t.billboard)matrix[3]=product(t.view,matrix[3]);
+    else for(unsigned col=0;col<4;++col)matrix[col]=product(t.view,t.model[col]);
+    for(auto &col:matrix)col=product(t.projection,col);
+    auto projector=at1::effect_projection::Projector::prepare({32,matrix});assert(projector);
+    std::uint32_t fcr{};
+    const auto word=[](float x){return std::bit_cast<std::uint32_t>(x);};
+    const auto value=[](std::uint32_t x){return std::bit_cast<float>(x);};
+    const auto add=[&](float a,float b){return value(ps2::fp::ee::add(fcr,word(a),word(b)));};
+    const auto mul=[&](float a,float b){return value(ps2::fp::ee::mul(fcr,word(a),word(b)));};
+    const auto local=[&](unsigned corner) {
+        return at1::effect_projection::Corner{int(add(add(t.x[0],corner&1 ? t.x[1] : -t.x[1]),corner&2 ? t.x[2] : -t.x[2])),
+            int(add(add(t.y[0],corner&1 ? t.y[1] : -t.y[1]),corner&2 ? t.y[2] : -t.y[2])),int(t.x[3])};
+    };
+    const auto append=[&](auto diagonal,int u0,int v0,int u1,int v1) {
+        const auto p=projector->project(diagonal);assert(p);
+        draw.sprites.push_back({{{{p->diagonal[0].x16,p->diagonal[0].y16,p->diagonal[0].z,u0,v0},
+            {p->diagonal[1].x16,p->diagonal[1].y16,p->diagonal[1].z,u1,v1}}},p->culled});
+    };
+    if(r.wave[3]>0) {
+        const auto count=int(r.wave[3]);
+        for(int i=0;i<count;++i) {
+            auto angle=add(r.wave[0],mul(float(i-128),r.wave[1]));
+            constexpr float pi=3.141592025756836f;
+            if(angle>=pi)angle=add(angle,-2*pi);else if(angle< -pi)angle=add(angle,2*pi);
+            const int offset=int(mul(r.wave[2],std::sin(angle)));
+            const int x=int(r.box[0])+(r.horizontal ? offset : i),y=int(r.box[1])+(r.horizontal ? i : offset);
+            const std::array<at1::effect_projection::Corner,2> diagonal{{{x,y,int(t.x[3])},
+                {x+(r.horizontal ? int(r.box[2]) : 1),y+(r.horizontal ? 1 : int(r.box[3])),int(t.x[3])}}};
+            const auto uv=i*256/count*16+8;
+            append(diagonal,r.horizontal ? 8 : uv,r.horizontal ? uv : 8,
+                r.horizontal ? 4104 : uv+16,r.horizontal ? uv+16 : 4104);
+        }
+    } else if(t.rectangle) {
+        append(std::array{local(0),local(3)},t.uv16[0],t.uv16[1],t.uv16[2],t.uv16[3]);
+    } else {
+        const auto p=projector->project_quad({local(0),local(1),local(2),local(3)});assert(p);
+        model::SurfaceDraw::Quad q{};q.culled=p->culled;
+        for(unsigned i=0;i<4;++i)q.vertices[i]={p->corners[i].x16,p->corners[i].y16,p->corners[i].z,
+            t.uv16[i&1 ? 2 : 0],t.uv16[i&2 ? 3 : 1]};
+        draw.quads.push_back(q);
+    }
+    draw.resident.reset();return draw;
+}
+
+#ifdef AT1_RECIPE_RETAIL
+static void bind_source_camera(ps2::Cpu &c,const recipe::Source &source,std::uint32_t effect) {
+    using namespace ps2;
+    constexpr auto owner=0x60000u,context=0xd01850u;
+    st32(c.r[29].w[0],owner);st32(owner+3812,effect);st8(owner+26,1);st32(owner+180,effect);
+    std::memset(g_ram+owner+48,0,32);set32(c.r[17],context);
+    at1::effect_projection::Matrix identity{};for(unsigned i=0;i<4;++i)identity[i][i]=1;
+    std::memcpy(g_ram+context+80,&identity,sizeof identity);
+    std::memcpy(g_ram+context+336,&identity,sizeof identity);
+    std::memcpy(g_ram+context+144,&*source.projection,sizeof identity);
+    std::memcpy(g_ram+context+208,&*source.projection,sizeof identity);
+}
+#endif
+
 struct Resources {
     // Three authored cels; the distinct selected indices test selection
     // rather than a resolver returning the same geometry for any request.
@@ -30,9 +104,10 @@ static recipe::Source source(Resources &res) {
     return {{1728*16,1824*16,640,448},true,model::Scissor{31,19,610,411},
         at1::effect_projection::Matrix{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{2048,2048,0,1}}},
         &res,
-        [](void *p,const recipe::Actor &a) -> std::optional<hse::Pose> {
+        [](void *p,const recipe::Actor &a) -> std::shared_ptr<const hse::Pose> {
             assert(a.animation==0 && a.animation_table==0x14000);
-            return hse::pose(static_cast<Resources*>(p)->bytes,a.cel,a.image_slots);
+            auto pose=hse::pose(static_cast<Resources*>(p)->bytes,a.cel,a.image_slots);
+            return pose ? std::make_shared<const hse::Pose>(std::move(*pose)) : nullptr;
         },
         [](void *p,std::uint16_t i) -> std::shared_ptr<const hse::IndexedImage> {
             assert(i==11);
@@ -125,9 +200,9 @@ static void cpu_test() {
     for (const auto [start,n]: {std::pair{0u,1u},std::pair{4u,2u},std::pair{7u,3u}}) {
         assert(std::get<model::Clear>(group->passes[start]).target==n);
         const auto &p=std::get<model::HseDraw>(group->passes[start+1]);
-        assert(p.target==n && p.pose.duration==10 && p.transform.origin.y16==2144*16);
+        assert(p.target==n && p.pose->duration==10 && p.transform.origin.y16==2144*16);
         assert(p.material==model::Material{});
-        const auto &w=std::get<model::SurfaceDraw>(group->passes[start+2]);
+        const auto w=expanded_surface(std::get<model::SurfaceDraw>(group->passes[start+2]));
         assert(w.source==n && w.target==0 && w.sprites.size()==(n==2 ? 128 : 32));
         assert((w.material==model::Material{{17/128.f,127/128.f,0,(n==1 ? 80 : n==2 ? 83 : 40)/128.f},
             n==2 ? Blend::source_over : Blend::additive}));
@@ -141,8 +216,8 @@ static void cpu_test() {
     auto moved=src;
     (*moved.projection)[3][0]+=20.f;
     auto shifted=recipe::Compiler::compile(*in,moved);
-    assert(shifted && std::get<model::SurfaceDraw>(shifted->passes[2]).sprites[0].vertices[0].x16==
-        std::get<model::SurfaceDraw>(group->passes[2]).sprites[0].vertices[0].x16+20*16);
+    assert(shifted && expanded_surface(std::get<model::SurfaceDraw>(shifted->passes[2])).sprites[0].vertices[0].x16==
+        expanded_surface(std::get<model::SurfaceDraw>(group->passes[2])).sprites[0].vertices[0].x16+20*16);
     moved.projection.reset();
     assert(!recipe::Compiler::compile(*in,moved));
     res.atlas->indices.clear();
@@ -186,7 +261,7 @@ static void family_test() {
         assert(plan->leading.waves[0].axis==(vertical ? at1::effect_wave::Axis::vertical_bands : at1::effect_wave::Axis::horizontal_bands));
         assert(bool(recipe::plan_horizontal_wave(*state,true))==horizontal);
         assert(bool(recipe::plan_mode17(*state,true))==(mode==17));
-        const auto &draw=std::get<model::SurfaceDraw>(group->passes[2]);
+        const auto draw=expanded_surface(std::get<model::SurfaceDraw>(group->passes[2]));
         assert(draw.sprites.size()==(vertical ? 128u : 32u));
         assert(draw.sprites[0].vertices[1].u16==(vertical ? 24 : 4104));
         assert(draw.sprites[0].vertices[1].v16==(vertical ? 4104 : 24));
@@ -197,63 +272,7 @@ static void family_test() {
     assert(!recipe::plan_wave(state,true) && !recipe::Compiler::compile(state,src));
 }
 
-static void surface_replay_test() {
-    auto res=resources();
-    auto src=source(res);
-    for (const unsigned mode:{0u,6u,7u,1u,2u,8u,9u,10u,11u,13u,14u,15u,16u,33u,34u,35u}) {
-        Snapshot input;
-        put(input.effect,20,mode);put(input.effect,24,mode==10 ? 2u : 0u);
-        recipe::ProjectionBatch batch;
-        const auto group=recipe::plain_mode(mode) ?
-            recipe::compile_plain(*recipe::read_plain(input.effect,input.actor),src,&batch) :
-            recipe::compile_layered(*recipe::read_layered(input.effect,input.actor),src,&batch);
-        assert(group && batch.waves.empty() && !batch.surfaces.empty());
-        std::size_t consumers=0;
-        for (const auto &pass:group->passes) if (const auto *draw=std::get_if<model::SurfaceDraw>(&pass))
-            consumers+=draw->sprites.size();
-        assert(batch.surfaces.size()==consumers && batch.retained_strips==consumers);
-        for (const auto &surface:batch.surfaces) assert(surface.matrix==*src.projection);
-    }
-
-    Snapshot input;put(input.effect,20,1u);put(input.actor,119,std::uint8_t{128});
-    src.hse_projection=recipe::Source::HseProjection{*src.projection,false};
-    auto plan=recipe::plan_layered(*recipe::read_layered(input.effect,input.actor),true);
-    assert(plan && plan->middle.draws[0].direct_hse);
-    recipe::ProjectionBatch batch;
-    assert(recipe::Compiler::compile(*plan,src,&batch));
-    assert(batch.surfaces.size()==3 && batch.retained_strips==3);
-    assert(batch.surfaces.front().matrix==*src.projection);
-    assert(batch.surfaces.back().matrix!=*src.projection);
-    assert((*src.projection)[1][1]==1.f && src.hse_projection->matrix==*src.projection);
-
-    // A late refusal must not replace the previously published replay with
-    // a partial batch, including a matrix changed by the intervening HSE.
-    const auto accepted=batch;
-    plan->trailing.draws.push_back(plan->trailing.draws.back());
-    plan->trailing.draws.back().actor.flags&=~32u;
-    assert(!recipe::Compiler::compile(*plan,src,&batch));
-    assert(batch.matrix==accepted.matrix && batch.waves==accepted.waves &&
-           batch.surfaces==accepted.surfaces && batch.retained_strips==accepted.retained_strips);
-
-    // Surface replay shares the wave budget. A full cache does not refuse
-    // the native draw; its source continuation simply computes that result.
-    recipe::ProjectionBatch limited;
-    limited.retained_strips=recipe::ProjectionBatch::max_retained_strips-1;
-    for (unsigned i=0;i<2;++i)
-        assert(recipe::detail::projected_plain(plan->leading.draws.front(),false,src,1,&limited));
-    assert(limited.surfaces.size()==1 && limited.retained_strips==recipe::ProjectionBatch::max_retained_strips);
-}
-
 #ifdef AT1_RECIPE_RETAIL
-#ifdef AT1_RECIPE_CONTINUATION
-#ifdef AT1_RECIPE_PLAIN
-#include "effect_plain_continuation_cpu.inc"
-#elif defined(AT1_RECIPE_MODE5)
-#include "effect_mode5_continuation_cpu.inc"
-#else
-#include "effect_continuation_cpu.inc"
-#endif
-#endif
 static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts) {
     using namespace ps2;
     // Populate data segments exactly as in the existing trace witness.
@@ -300,15 +319,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
     st8(table+8,3); st32(table+12,arena+516); st32(table+16,arena+4);
     for (unsigned i=0;i<3;++i) { st8(arena+516+i,1); st32(arena+4+4*i,start+48+28*i); }
 #endif
-#ifdef AT1_RECIPE_CONTINUATION
-#ifdef AT1_RECIPE_PLAIN
-    plain_continuation_test(res,src,artifacts);
-#elif defined(AT1_RECIPE_MODE5)
-    mode5_continuation_test(res,src,artifacts);
-#else
-    wave_family_continuation_test(*src.projection,artifacts);
-#endif
-#elif defined(AT1_RECIPE_PLAIN)
+#if defined(AT1_RECIPE_PLAIN)
     plain_retail_test(res,src,session);
 #elif defined(AT1_RECIPE_MODE5)
     mode5_retail_test(res,src);
@@ -358,6 +369,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             set32(bind_cpu.r[4],owner); set32(bind_cpu.r[29],sp-16);
             set32(bind_cpu.r[5],recipe::horizontal_wave_mode(mode,subtype) ? 1 : 0);
             st64(sp-8,0x130448);
+            bind_source_camera(bind_cpu,src,owner);
             auto bound=binding::bind_wave(bind_cpu,{src.scene,src.scissor},session);
             assert(bound.value && bound.value->input.mode==mode && bound.value->input.subtype==subtype);
             assert(std::memcmp(g_ram+owner,input.effect.data(),input.effect.size())==0);
@@ -398,10 +410,10 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                     assert(a->target==std::get<model::Clear>(y).target);
                 } else if (const auto *p=std::get_if<model::HseDraw>(&x)) {
                     const auto &q=std::get<model::HseDraw>(y);
-                    assert(p->target==q.target && p->pose.duration==q.pose.duration && p->material==q.material);
+                    assert(p->target==q.target && p->pose->duration==q.pose->duration && p->material==q.material);
                     assert(p->transform.origin.y16==q.transform.origin.y16 && p->transform.y_scale==q.transform.y_scale);
                 } else {
-                    const auto &a=std::get<model::SurfaceDraw>(x), &b=std::get<model::SurfaceDraw>(y);
+                    const auto a=expanded_surface(std::get<model::SurfaceDraw>(x)),b=expanded_surface(std::get<model::SurfaceDraw>(y));
                     assert(a.source==b.source && a.material==b.material);
                     assert(a.scissor && b.scissor && a.scissor->top==b.scissor->top);
                     assert(a.wave->axis==b.wave->axis && a.wave->phase_degrees==b.wave->phase_degrees && a.wave->amplitude==b.wave->amplitude);
@@ -431,7 +443,6 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
 int main(int argc,char **argv) {
     cpu_test();
     family_test();
-    surface_replay_test();
 #ifdef AT1_RECIPE_MODE5
     mode5_cpu_test();
 #endif

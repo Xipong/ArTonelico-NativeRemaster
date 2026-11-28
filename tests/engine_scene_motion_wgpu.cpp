@@ -1,4 +1,3 @@
-#include "at1/native_model_tex2d.hpp"
 #include "at1/wgpu_effect.hpp"
 #include "at1/wgpu_hse.hpp"
 #include "at1/motion_presenter.hpp"
@@ -496,7 +495,7 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
 
 // A complete four-draw test scene, rendered using the real Painter. This
 // fixture exercises the opaque seam, not the PLAYER's renderer capture.
-class OrderedQuadReplay final : public gpu::MotionReplay {
+class OrderedQuadReplay final : public gpu::MotionScene {
     struct Op {
         unsigned tag;
         int left, top, right, bottom;
@@ -514,14 +513,14 @@ public:
         }} {}
 
     mutable unsigned matches{};
-    bool moves_to(const MotionReplay &right) const noexcept override {
+    bool moves_to(const MotionScene &right) const noexcept override {
         ++matches;
         const auto *next=dynamic_cast<const OrderedQuadReplay *>(&right);
         return next && next->picture_==picture_+1 && white_==next->white_ &&
             ops_[2].tag==next->ops_[2].tag && ops_[2].left!=next->ops_[2].left;
     }
 
-    bool record_to(const MotionReplay &right, at1::scene_motion::Sample sample,
+    bool record_to(const MotionScene &right, at1::scene_motion::Sample sample,
                    WGPUCommandEncoder enc, const gpu::HeldSceneTarget &output) const override {
         assert(sample.offset_ns>0 && sample.offset_ns<sample.span_ns);
         const auto &next=dynamic_cast<const OrderedQuadReplay &>(right);
@@ -529,7 +528,7 @@ public:
         return record(enc,output,&next,sample.alpha());
     }
 
-    std::optional<gpu::MotionCamera> camera_at(const MotionReplay &right,at1::scene_motion::Sample sample) const noexcept override {
+    std::optional<gpu::MotionCamera> camera_at(const MotionScene &right,at1::scene_motion::Sample sample) const noexcept override {
         if (!moves_to(right)) return {};
         // A tagged value tests receipt lifetime independently of this screen
         // fixture's pixels. Production world-camera equivalence has its own
@@ -654,7 +653,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     assert(motion.publish(a,first) && motion.publish(b,second) && paired());
     assert(!motion.publish(b,second) && !paired()); // duplicate receipt cannot seed a pair
     assert(motion.publish(a,first) && motion.publish(b,second) && paired());
-    const std::weak_ptr<const gpu::MotionReplay> pinned_left=first, pinned_right=second;
+    const std::weak_ptr<const gpu::MotionScene> pinned_left=first, pinned_right=second;
     first.reset(); second.reset();
     assert(!pinned_left.expired() && !pinned_right.expired());
     const auto plan=scheduled_fixture_slots(a.deadline_ns,b.deadline_ns);
@@ -711,7 +710,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     const auto stationary_right=seal(*still,r,2);
     assert(motion.publish(a,make(1,16,49)) && motion.publish(stationary_right,still) && !paired());
     motion.reset();
-    assert(!motion.publish(a,gpu::MotionReplay::Lease{}) && !paired());
+    assert(!motion.publish(a,gpu::MotionScene::Lease{}) && !paired());
 
     // Transport can be slower than the authored source interval. A late
     // spare slot still samples its scheduled visual time, not a fixed half.
@@ -1116,157 +1115,6 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     std::cout<<"240 Hz engine gate: ordered scissors, clipped passes and three independent slots\n";
 }
 
-void authored_model_motion(WGPUDevice device,WGPUQueue queue,const char *path) {
-    namespace author=at1::effect_author;
-    namespace model=at1::native_model;
-    const auto resource=[&] {
-        std::ifstream file(path,std::ios::binary); assert(file);
-        return std::vector<std::uint8_t>{std::istreambuf_iterator<char>(file),{}};
-    }();
-    const auto model_source=model::decode_textured_shape(resource); assert(model_source);
-    const auto cover_image=std::make_shared<const author::RgbaImage>(author::RgbaImage{1,1,{green}});
-    const auto group=[&](float translation) {
-        // Real decoded Shape/Tex2D and native model producer, controlled
-        // camera/world poses. W varies both across the model and over time.
-        const model::LocalToClip clip{{{1.f/256,0,0,translation},{0,1.f/256,0,0},
-                                      {0,0,0,0.4f},{1.f/1024,0,0,1+translation/4}}};
-        author::Material opaque;
-        opaque.depth_write=true;
-        const auto draw=model::build_textured_shape_draw(*model_source,clip,0,7,19,opaque,false);
-        assert(draw);
-        const author::ImageQuad cover{0,2,{{{62*16,24*16,99,0,0},{66*16,24*16,99,16,0},
-                                          {62*16,51*16,99,0,16},{66*16,51*16,99,16,16}}},opaque,{}};
-        auto corner=cover;
-        corner.vertices={{{2*16,2*16,99,0,0},{6*16,2*16,99,16,0},
-                          {2*16,6*16,99,0,16},{6*16,6*16,99,16,16}}};
-        // Neighboring draws can share a material, but remain different parts.
-        return author::Group{{{{0,0,width,height}}},{{2,cover_image,17,false},draw->image},
-                             {author::Clear{0,{0,0,128,128}},cover,corner,draw->draw}};
-    };
-    const auto l=group(-0.5625f), r=group(0.5625f), m=group(0);
-    constexpr std::array ids{gpu::AuthoredPart{4,12},gpu::AuthoredPart{5,12},gpu::AuthoredPart{4,33}};
-    constexpr gpu::PoseTarget layout{5,width,height}, retired{6,width,height};
-    constexpr std::int64_t span=20'000'000, due=30'000'000;
-    constexpr at1::hse_source::Opacity opacity{0,255,255};
-    const gpu::AuthoredPose left{10,20,0,layout,ids,gpu::TargetCoverage::complete};
-    const gpu::AuthoredPose right{11,20,span,layout,ids,gpu::TargetCoverage::complete};
-    const Texture color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
-    const Texture other(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    const Texture other_depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
-    const gpu::EffectTarget src{color.view,depth.view,{},width,height,999};
-    const gpu::EffectTarget out{other.view,other_depth.view,{},width,height,999};
-    gpu::Painter standard; assert(standard.init(device));
-    gpu::EffectRenderer renderer; assert(renderer.init(device,queue,gpu::NearDepth::small,gpu::Interpolation::enabled));
-    gpu::ScenePlayback playback(device,span);
-
-    // Independent full draw from an authored pose (ordinary LOAD consumer
-    // after a clear), not a playback publication or a blend of the endpoints.
-    const auto reference=[&](author::Group complete,bool cover=true) {
-        complete.passes.erase(complete.passes.begin(),complete.passes.begin()+(cover?1:3));
-        return readback(device,queue,color,[&](auto enc) {
-            assert(standard.encode(enc,{src.color,src.depth,WGPULoadOp_Clear,{0,0,1,1}},nullptr,0,{}));
-            assert(renderer.record(enc,complete,src,opacity));
-        });
-    };
-    const auto want_left=reference(l), want_right=reference(r), want_mid=reference(m);
-    const auto uncovered=reference(m,false);
-    unsigned disoccluded=0, new_coverage=0, occluded=0;
-    for (unsigned i=0;i<want_mid.size();++i) {
-        disoccluded+=want_left[i]!=blue && want_mid[i]==blue;
-        new_coverage+=want_left[i]==blue && want_right[i]==blue && want_mid[i]!=blue && want_mid[i]!=green;
-        occluded+=want_mid[i]==green && uncovered[i]!=blue;
-    }
-    assert(disoccluded>100 && new_coverage>20 && occluded>10);
-
-    // Publish temporary typed groups; never read the source targets back to
-    // build the intermediate. A dirty independent destination is cleared by
-    // the retained scene itself. Off and rejected attempts don't spend a slot.
-    const auto a=playback.publish_authored(renderer,left,group(-0.5625f),src,opacity);
-    const auto b=playback.publish_authored(renderer,right,group(0.5625f),src,opacity);
-    assert(a && b && a->tick()==10 && b->tick()==11 && b->time_ns()==span);
-    assert(readback(device,queue,color,[&](auto enc) { assert(a->record(renderer,enc,layout,src)); })==want_left);
-    assert(readback(device,queue,color,[&](auto enc) {
-        assert(b->record(renderer,enc,layout,src));
-        assert(!playback.record_intermediate(due,renderer,enc,layout,src)); // Off
-    })==want_right);
-    assert(playback.configure(200));
-    const auto mid=readback(device,queue,other,[&](auto enc) {
-        assert(standard.encode(enc,{out.color,out.depth,WGPULoadOp_Clear,{1,0,0,1}},nullptr,0,{}));
-        assert(!playback.record_intermediate(span,renderer,enc,layout,out)); // left endpoint
-        assert(!playback.record_intermediate(due,renderer,enc,retired,out));
-        auto resized=out; ++resized.width;
-        assert(!playback.record_intermediate(due,renderer,enc,layout,resized));
-        auto scaled=out; scaled.x_scale=.75f;
-        assert(!playback.record_intermediate(due,renderer,enc,layout,scaled));
-        assert(!playback.record_intermediate(due,standard,enc,layout,{out.color,out.depth}));
-        assert(playback.record_intermediate(due,renderer,enc,layout,out));
-        assert(!playback.record_intermediate(due,renderer,enc,layout,out)); // same slot
-        assert(!playback.record_intermediate(2*span,renderer,enc,layout,out)); // right endpoint
-        playback.reset(); // discard history, not the separately encoded draw
-    });
-    assert(mid==want_mid && mid!=want_left && mid!=want_right);
-    assert(readback(device,queue,color,[&](auto enc) { assert(b->record(renderer,enc,layout,src)); })==want_right);
-
-    const auto no_draw=[&] {
-        const auto unchanged=readback(device,queue,other,[&](auto enc) {
-            assert(standard.encode(enc,{out.color,out.depth,WGPULoadOp_Clear,{1,0,0,1}},nullptr,0,{}));
-            assert(!playback.record_intermediate(due,renderer,enc,layout,out));
-        });
-        assert(std::ranges::all_of(unchanged,[](auto c){return c==red;}));
-    };
-    const auto seed=[&] {
-        playback.reset();
-        assert(playback.publish_authored(renderer,left,l,src,opacity));
-        assert(playback.publish_authored(renderer,right,r,src,opacity));
-    };
-    auto third=right; ++third.tick; third.time_ns+=span;
-    auto incomplete=third; incomplete.coverage=gpu::TargetCoverage::incomplete;
-    seed(); assert(!playback.publish_authored(renderer,incomplete,r,src,opacity)); no_draw();
-    auto missing=r; missing.passes.front()=missing.passes[1];
-    seed(); assert(!playback.publish_authored(renderer,third,missing,src,opacity)); no_draw();
-    auto feedback=r; feedback.passes.back()=author::SurfaceDraw{};
-    seed(); assert(!playback.publish_authored(renderer,third,feedback,src,opacity)); no_draw();
-    auto multipart=r; multipart.surfaces.push_back(multipart.surfaces[0]);
-    seed(); assert(!playback.publish_authored(renderer,third,multipart,src,opacity)); no_draw();
-    auto scissors=r; std::get<author::MeshDraw>(scissors.passes.back()).scissor=author::Scissor{1,1,20,20};
-    seed(); assert(playback.publish_authored(renderer,third,scissors,src,opacity)); no_draw();
-    auto anonymous=third; const std::array duplicate{ids[0],ids[0],ids[2]}; anonymous.parts=duplicate;
-    seed(); assert(!playback.publish_authored(renderer,anonymous,r,src,opacity)); no_draw();
-
-    const auto rejects_pair=[&](const gpu::AuthoredPose &source,const author::Group &g) {
-        playback.reset();
-        assert(playback.publish_authored(renderer,left,l,src,opacity));
-        assert(playback.publish_authored(renderer,source,g,src,opacity)); // source is still valid
-        no_draw();
-    };
-    auto recolored=r; ++recolored.images.back().generation;
-    rejects_pair(right,recolored);
-    auto cut=right; ++cut.continuity;
-    rejects_pair(cut,r);
-    auto swapped=r;
-    auto &mesh=std::get<author::MeshDraw>(swapped.passes.back());
-    auto geometry=std::make_shared<author::MeshGeometry>(*mesh.geometry);
-    // Retail corners 1 and 3 are two instances of the same position/UV.
-    // This changes topology but cannot be detected by comparing shading.
-    assert(geometry->vertices[1].clip==geometry->vertices[3].clip && geometry->vertices[1].uv==geometry->vertices[3].uv);
-    std::swap(geometry->indices[1],geometry->indices[3]);
-    mesh.geometry=std::move(geometry);
-    rejects_pair(right,swapped);
-    auto new_clear=r; std::get<author::Clear>(new_clear.passes.front()).rgba={0,0,0,128};
-    rejects_pair(right,new_clear);
-    seed();
-    renderer.reset();
-    assert(renderer.init(device,queue,gpu::NearDepth::small,gpu::Interpolation::enabled));
-    no_draw();
-    assert(readback(device,queue,color,[&](auto enc) {
-        assert(standard.encode(enc,{src.color,src.depth,WGPULoadOp_Clear,{0,0,1,1}},nullptr,0,{}));
-        assert(!a->record(renderer,enc,layout,src));
-    })==std::vector<Color>(width*height,blue));
-    std::cout<<"retail authored motion: "<<disoccluded<<" disoccluded, "<<new_coverage
-             <<" new and "<<occluded<<" depth-occluded samples\n";
-}
-
 // Data from the installed archive, not a captured framebuffer. The camera
 // and opacity choices below are fixture inputs, not recovered game state.
 void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
@@ -1343,7 +1191,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
         author_data::Group group;
         group.surfaces={{{0,0,width,height}},{{-340*16,-200*16,680,400}}};
         group.passes.emplace_back(author_data::Clear{1,{}});
-        group.passes.emplace_back(author_data::HseDraw{1,*pose,{},400,author_data::Material{},0,{}});
+        group.passes.emplace_back(author_data::HseDraw{1,std::make_shared<const source::Pose>(*pose),{},400,author_data::Material{},0,{}});
         const std::array<gpu::EffectTarget,2> targets{{
             {screen.view,depth.view,nullptr,width,height,999},
             {field.view,field_depth.view,retained,width,height,999}}};
@@ -1364,8 +1212,10 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
             wave.sprites.push_back({{point(s.x0,s.y0,s.u0,s.v0),point(s.x1,s.y1,s.u1,s.v1)},false});
         }
         group.passes.emplace_back(wave);
-        const auto prepared=gpu::SceneRenderer::compile(group,targets,images,trig);
+        auto prepared=gpu::SceneRenderer::compile(group,targets,images,trig);
         assert(prepared && prepared->batches.size()==2 && prepared->batches.back().draws.size()==1);
+        gpu::SceneRenderer resident(device,queue);
+        assert(resident.prepare_instances(*prepared,p.materials()));
         const gpu::ScenePass clear{{screen.view,depth.view,WGPULoadOp_Clear,{0,0,0,0}}, {}};
         const auto from_group=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),&*prepared);
         const auto compiled_coverage=std::count_if(from_group.begin(),from_group.end(),[](Color c){return c[3]!=0;});
@@ -1480,7 +1330,6 @@ int main(int argc,char **argv) {
     while (!device) wgpuInstanceProcessEvents(instance);
     auto q=wgpuDeviceGetQueue(device); assert(q);
     if (gpu_timestamps || (argc==2 && std::string_view(argv[1])=="--bench-qhd")) benchmark_qhd_motion(device,q,gpu_timestamps);
-    else if (argc==2) authored_model_motion(device,q,argv[1]);
     else {
         exercise(device,q);
         authored_motion_slots(device,q);

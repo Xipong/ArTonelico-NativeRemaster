@@ -119,7 +119,7 @@ struct Capture {
                                                     : ::at1::hse_geometry::origin_2d(x,y);
         const bool offscreen=paint_actor==actor;
         if (offscreen && !current_surface) { failed=true; return; }
-        model::HseDraw pass{offscreen ? current_surface : 0,std::move(*source),
+        model::HseDraw pass{offscreen ? current_surface : 0,std::make_shared<const hse::Pose>(std::move(*source)),
             {origin,x_scale,y_scale,read<std::int16_t>(actor+132),bool(flags&2),bool(flags&4)},
             read<std::int32_t>(actor+16),*mat,read<std::uint8_t>(actor+122),{}};
         if (offscreen && plain_family()) {
@@ -132,7 +132,7 @@ struct Capture {
             pass.projection=model::HseDraw::Projection{read<std::array<float,16>>(projection+208),
                                                        read<std::array<float,16>>(projection+16)};
         }
-        for (const auto &part:pass.pose.parts) {
+        for (const auto &part:pass.pose->parts) {
             if (std::any_of(group.images.begin(),group.images.end(),[&](const auto &img) { return img.ordinal==part.image; })) continue;
             auto image=feed.image(feed.context,part.image);
             if (!image || image->indices.size()!=hse::IndexedImage::width*hse::IndexedImage::height) {

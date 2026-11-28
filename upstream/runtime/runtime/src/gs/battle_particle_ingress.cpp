@@ -1,315 +1,242 @@
 #include "at1_battle_particle_ingress.hpp"
 #include "at1_battle_particle_binding.hpp"
-#include "at1_native_effect_assets.hpp"
-#include "authored_scene.hpp"
-#include "battle_particle_ordered.hpp"
+#include "at1_field_camera.hpp"
+#include "at1_geometry.hpp"
+#include "at1/effect_trig.hpp"
 #include "ps2/system.hpp"
-#include "../kernel.hpp"
 #include <algorithm>
-#include <array>
-#include <cstdlib>
+#include <bit>
 #include <cstring>
-#include <new>
+#include <limits>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace ps2::at1_battle_particle_ingress {
 namespace {
 namespace binding=at1_battle_particle_binding;
-namespace scene=gs::authored_scene;
-namespace assets=at1_native_effect_assets;
-namespace source=binding::source;
-using Stamp=scene::transport::Stamp;
-namespace ordered=gs::battle_particle_ordered;
-constexpr source::model::ClipTransform chart{1728*16,1824*16,640,448};
-using ordered::header, ordered::registers, ordered::bank_qwc, ordered::primitive_qwc;
-struct ListLink { std::uint32_t context{}, record{}, next{}; };
-struct Pending {
-    Stamp stamp{};
-    source::model::Image material{};
-    source::Evaluation evaluation{};
-    std::uint64_t texture{};
-    scratch_revision::LaneSnapshot header_owner{}, regs_owner{}, image_owner{};
-    ListLink list{};
-};
-struct Bank {
-    unsigned begin=bank_qwc, end{};
-    std::array<Pending,bank_qwc> entries;
-    void clear() noexcept {
-        for (unsigned i=begin;i<end;++i) entries[i]={};
-        begin=bank_qwc; end=0;
-    }
-};
-using Banks=std::array<Bank,2>;
-thread_local std::unique_ptr<Banks> pending;
-
-std::optional<unsigned> bank_index(std::uint32_t address) noexcept {
-    if (address==0x80000000u || address==0x80002000u) return unsigned((address>>13)&1u);
-    return {};
-}
-std::uint64_t word(std::span<const std::uint8_t> data,unsigned qwc,unsigned slot=0) noexcept {
-    std::uint64_t result;
-    std::memcpy(&result,data.data()+16*qwc+8*slot,8);
-    return result;
-}
-bool ee_author() noexcept {
-    return kernel::current_thread()>=0 && !kernel::in_handler() && gs::queue::active() &&
-           gs::queue::role()==gs::queue::Role::Emulation;
-}
+using scene_source::Matrix,scene_source::Vector;
+constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+constexpr std::uint64_t particle_namespace=std::uint64_t{0x505254}<<32;
+constexpr std::uint64_t phase_cookie=std::uint64_t{0x5057524c}<<32;
+constexpr unsigned camera_address=0xc26870;
 struct Lifetime {
-    std::uint64_t birth;
-    std::uint32_t pool, countdown;
-    std::int32_t remaining;
-    std::uint16_t age{};
-    Stamp linked{};
+    std::uint64_t birth{},source_frame{};
+    unsigned pool{},countdown{},age{};
+    scene_source::WorldDraw draw;
+    std::uint32_t rotation{};
+    bool has_rotation{};
 };
 struct Lifetimes {
-    std::uint64_t machine{};
-    std::unordered_map<std::uint32_t,Lifetime> records;
+    std::uint64_t epoch{};
+    std::unordered_map<unsigned,Lifetime> records;
 };
 thread_local Lifetimes lifetimes;
+struct CameraAttachment { std::uint64_t epoch{};Matrix model{identity},combined{}; };
+thread_local CameraAttachment attachment;
+struct CameraParameters { std::uint64_t epoch{};Matrix projection{},view{},combined{};bool ordinary{}; };
+thread_local CameraParameters camera_parameters;
 std::atomic<std::uint64_t> next_birth{1};
-std::uint64_t new_birth() noexcept {
-    auto next=next_birth.load(std::memory_order_relaxed);
-    do {
-        if (next>UINT32_MAX) return 0; // high 32 bits of the part are its author namespace
-    } while (!next_birth.compare_exchange_weak(next,next+1,std::memory_order_relaxed));
-    return next;
+
+void current_lifetimes() {
+    const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
+    if(epoch!=lifetimes.epoch){lifetimes.records.clear();lifetimes.epoch=epoch;attachment={};}
 }
-bool current_lifetimes() noexcept {
-    // The existing EE scratch ownership epoch is revoked before machine RAM
-    // is restored/reset. No guest clock or serialized state can resurrect a
-    // prior birth, even if all pool/record bytes and addresses are identical.
-    const auto machine=scratch_revision::snapshot64(0).epoch;
-    if (machine!=lifetimes.machine) {
-        lifetimes.records.clear();
-        lifetimes.machine=machine;
+void retire(unsigned record) {
+    lifetimes.records.erase(record);
+    if(const auto release=at1_geometry::world_retire.load(std::memory_order_acquire))release(record,binding::record_bytes);
+}
+Lifetime &lifetime(const binding::PoolSlot &slot) {
+    current_lifetimes();
+    auto [it,inserted]=lifetimes.records.try_emplace(slot.record);
+    auto &value=it->second;
+    if(inserted || value.pool!=slot.pool || value.countdown!=slot.countdown) {
+        const auto id=next_birth.fetch_add(1,std::memory_order_relaxed);
+        if(!id || id>UINT32_MAX)throw std::runtime_error("Particle instance identity exhausted");
+        value={};value.birth=particle_namespace|id;value.pool=slot.pool;value.countdown=slot.countdown;
     }
-    return machine!=0;
-}
-std::uint64_t birth_for(std::uint32_t record, Stamp stamp) noexcept {
-    if (!current_lifetimes()) return 0;
-    const auto it=lifetimes.records.find(record);
-    if (it==lifetimes.records.end()) return 0;
-    const auto &life=it->second;
-    if (!stamp || life.linked!=stamp || ld16(record+10)!=life.age ||
-        ld32(life.countdown)!=std::bit_cast<std::uint32_t>(life.remaining)) return 0;
-    return life.birth;
-}
-enum class Route { native, mixed, original };
-Route route() noexcept {
-    static const auto value=[] {
-        const auto *v=std::getenv("AT1_BATTLE_PARTICLE_ORDERED_QA");
-        if (v && std::strcmp(v,"mixed")==0) return Route::mixed;
-        if (v && std::strcmp(v,"original")==0) return Route::original;
-        return Route::native;
-    }();
     return value;
 }
+template<class T>T read(unsigned address) {
+    if(!binding::ram_span(address,sizeof(T)))throw std::runtime_error("Invalid particle source range");
+    T result;std::memcpy(&result,PS2_RAM+address,sizeof result);return result;
 }
-
-void spawn(const Cpu &cpu) noexcept {
-    if (route()==Route::original || !current_lifetimes()) return;
-    const auto slot=binding::spawning_slot(cpu);
-    if (!slot) { lifetimes.records.clear(); return; }
-    // Every spawn first revokes the old occupant, even if the guest duration
-    // and recipe are identical or the new particle takes the unsorted route.
-    lifetimes.records.erase(slot->record);
-    const auto remaining=std::bit_cast<std::int32_t>(cpu.r[14].w[0]);
-    if (!ee_author() || !remaining || !ld32(cpu.r[29].w[0]+20) || lifetimes.records.size()>=8192) return;
-    if (const auto id=new_birth()) {
-        try { lifetimes.records.emplace(slot->record,Lifetime{id,slot->pool,slot->countdown,remaining}); }
-        catch (const std::bad_alloc &) {} // draw normally, without motion
+Matrix compose(const Matrix &left,const Matrix &right) {
+    Matrix out;
+    const auto word=[](float value){return std::bit_cast<unsigned>(value);};
+    for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
+        auto value=fp::mul(word(left[0][row]),word(right[col][0]));
+        for(unsigned k=1;k<4;++k)value=fp::add(value,fp::mul(word(left[k][row]),word(right[col][k])));
+        out[col][row]=std::bit_cast<float>(value);
     }
+    return out;
+}
+void camera(scene_source::WorldDraw &draw) {
+    const auto projection=read<Matrix>(camera_address),view=read<Matrix>(camera_address+64);
+    const auto combined=read<Matrix>(camera_address+192);
+    if(camera_parameters.epoch!=lifetimes.epoch || camera_parameters.projection!=projection ||
+       camera_parameters.view!=view || camera_parameters.combined!=combined) {
+        camera_parameters={lifetimes.epoch,projection,view,combined,combined==compose(projection,view)};
+    }
+    const scene_source::Camera *published{};
+    draw.particle.camera_transform=identity;
+    if(camera_parameters.ordinary) {
+        published=field_camera::find_matrices(view,projection);
+        if(!published)published=field_camera::hold_matrices(camera_address,view,projection);
+    } else if(attachment.epoch==lifetimes.epoch && combined==attachment.combined) {
+        draw.particle.camera_transform=attachment.model;
+        published=field_camera::find_matrices(view,projection);
+        if(!published)published=field_camera::hold_matrices(camera_address,view,projection);
+    } else {
+        // A state restored inside an old camera helper has no native source
+        // publication yet. Its exact authored combined matrix is still valid;
+        // keep that endpoint until a complete camera source is published.
+        published=field_camera::hold_matrices(camera_address+192,identity,combined);
+    }
+    if(!published)throw std::runtime_error("Particle camera source is invalid");
+    draw.source.camera=*published;
+}
+const std::shared_ptr<const scene_source::WorldGeometry> &mesh(bool rectangle) {
+    static const auto meshes=[] {
+        std::array<std::shared_ptr<const scene_source::WorldGeometry>,2> result;
+        for(unsigned rectangle=0;rectangle<2;++rectangle) {
+            auto geometry=std::make_shared<scene_source::WorldGeometry>();
+            geometry->revision=rectangle+1;geometry->count=rectangle ? 2u : 4u;
+            geometry->topology=rectangle ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip;
+            for(unsigned i=0;i<geometry->count;++i) {
+                const auto corner=rectangle ? i*3 : i;
+                auto &v=geometry->vertices[i];v.local={(corner&1)?1.f:-1.f,(corner&2)?1.f:-1.f,0,1};
+                v.uv={float(corner&1),float((corner>>1)&1)};v.rgba=0x80808080;
+            }
+            result[rectangle]=std::move(geometry);
+        }
+        return result;
+    }();
+    return meshes[rectangle];
+}
+void source_pose(Lifetime &life,const binding::PoolSlot &slot) {
+    auto &draw=life.draw;
+    draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::actor_strip;
+    draw.source.anchor=binding::retained_position(slot.record);
+    draw.source.billboard={identity[0],identity[1],identity[2]};
+    draw.particle.translation=read<Vector>(slot.pool+32);draw.particle.translation[3]=1;
+    const auto model=ld32(slot.record+24);draw.model=model ? read<Matrix>(model) : identity;
+    camera(draw);life.source_frame=frame_count();
+}
+void source_parameters(Lifetime &life,const binding::PoolSlot &slot) {
+    auto &draw=life.draw;const auto record=slot.record;
+    const auto angle=ld32(record+16);const bool rectangle=!fp::key(angle);
+    draw.geometry=mesh(rectangle);draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
+    draw.source.local={};
+    draw.resource=(std::uint64_t{0x505254u+unsigned(rectangle)}<<32)|record;
+    draw.instance=life.birth;draw.lifetime=lifetimes.epoch;draw.frame=frame_count();
+    draw.space=scene_source::WorldSpace::particle;draw.prim=rectangle ? 0x176u : 0x174u;
+    draw.particle.extent_rotation[0]=std::bit_cast<float>(ld32(record+112));
+    draw.particle.extent_rotation[1]=std::bit_cast<float>(ld32(record+116));
+    if(!life.has_rotation || life.rotation!=angle) {
+        const auto rotation=::at1::effect_trig::sample(nullptr,std::bit_cast<float>(angle));
+        if(!rotation)throw std::runtime_error("Invalid particle rotation source");
+        const auto cosine=std::bit_cast<unsigned>(rotation->cos);
+        unsigned status{};
+        auto sine=fp::sqrt(fp::ee::sub(status,fp::kOne,fp::ee::mul(status,cosine,cosine)));
+        if(fp::key(angle)<0)sine^=fp::kSign;
+        draw.particle.extent_rotation[2]=rotation->cos;
+        draw.particle.extent_rotation[3]=std::bit_cast<float>(sine);
+        life.rotation=angle;life.has_rotation=true;
+    }
+    const auto u0=std::bit_cast<std::int32_t>(ld32(record+96)),v0=std::bit_cast<std::int32_t>(ld32(record+100));
+    const auto u1=std::bit_cast<std::int32_t>(ld32(record+104)),v1=std::bit_cast<std::int32_t>(ld32(record+108));
+    draw.uv_transform={float(u1-u0)/16.f,float(v1-v0)/16.f,float(u0)/16.f,float(v0)/16.f};
+    draw.tint=0;for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+64+4*i)&255u)<<(8*i);
+}
+Lifetime &prepared(Cpu &c) {
+    const auto sp=c.r[29].w[0],record=c.r[17].w[0];
+    if(!binding::source_caller(c) || ld64(sp)!=(phase_cookie|record))
+        throw std::runtime_error("Particle source continuation lost its owner");
+    const auto slot=binding::retained_slot(record);
+    if(!slot)throw std::runtime_error("Particle source continuation lost its pool");
+    auto &life=lifetime(*slot);
+    if(!life.draw.geometry || life.source_frame!=frame_count())source_pose(life,*slot);
+    source_parameters(life,*slot);
+    life.draw.fog=float((c.r[19].w[0]>>4)&255u);
+    return life;
+}
 }
 
-void advance(const Cpu &cpu) noexcept {
-    if (lifetimes.records.empty() || !current_lifetimes()) return;
+void spawn(const Cpu &cpu) {
+    if(g_watch_on)return;
+    current_lifetimes();const auto slot=binding::spawning_slot(cpu);
+    if(!slot)throw std::runtime_error("Particle birth source ABI changed");
+    retire(slot->record);(void)lifetime(*slot);
+    // The previous occupant's retained pose is never a new particle's source.
+    st32(slot->record+172,0);
+}
+void advance(const Cpu &cpu) {
+    if(g_watch_on)return;
     const auto slot=binding::updating_slot(cpu);
-    if (!slot) { lifetimes.records.clear(); return; }
-    const auto it=lifetimes.records.find(slot->record);
-    if (it==lifetimes.records.end()) return;
-    auto &life=it->second;
-    const auto remaining=std::bit_cast<std::int32_t>(ld32(slot->countdown));
-    const auto age=cpu.r[15].w[0];
-    if (!ee_author() || life.pool!=slot->pool || life.countdown!=slot->countdown || !remaining ||
-        remaining!=(life.remaining>0 ? life.remaining-1 : life.remaining) ||
-        ld16(slot->record+10)!=life.age || age!=unsigned(life.age)+1 || age>UINT16_MAX) {
-        lifetimes.records.erase(it);
-        return;
-    }
-    life.remaining=remaining;
-    life.age=static_cast<std::uint16_t>(age);
-    life.linked={}; // the source may cull this update before the sorted list
+    if(!slot)throw std::runtime_error("Particle update source ABI changed");
+    auto &life=lifetime(*slot);life.age=cpu.r[15].w[0];
 }
-
-void link_sorted(const Cpu &cpu) noexcept {
-    if (lifetimes.records.empty() || !ee_author() || !current_lifetimes()) return;
+void clear_pool(const Cpu &cpu) {
+    current_lifetimes();const auto pool=cpu.r[4].w[0]+binding::pool_offset;
+    for(auto it=lifetimes.records.begin();it!=lifetimes.records.end();) {
+        if(it->second.pool!=pool){++it;continue;}
+        const auto record=it->first;++it;retire(record);
+    }
+}
+void retain_position(const Cpu &cpu) {
     const auto slot=binding::updating_slot(cpu);
-    if (!slot) return;
-    const auto it=lifetimes.records.find(slot->record);
-    if (it==lifetimes.records.end()) return;
-    const auto buckets=ld32(slot->pool+48);
-    const auto head=cpu.r[14].d[0];
-    auto &life=it->second;
-    if (!binding::ram_span(buckets,4096*8,16) || head<buckets || head>=buckets+4096*8 || ((head-buckets)&7) ||
-        life.pool!=slot->pool || life.countdown!=slot->countdown || !life.age || ld8(slot->pool+52) ||
-        ld32(slot->record+4)!=11 || ld16(slot->record+10)!=life.age ||
-        ld32(slot->countdown)!=std::bit_cast<std::uint32_t>(life.remaining)) return;
-    life.linked=scene::source_stamp(frame_count());
+    if(!slot)throw std::runtime_error("Particle position source ABI changed");
+    // This is a simulation position snapshot, not another corner preparation
+    // or screen-space reconstruction. The original sort/cull still follows.
+    for(unsigned i=0;i<3;++i)st32(slot->record+160+4*i,ld32(slot->record+32+4*i));
+    st32(slot->record+172,slot->pool);
+    auto &life=lifetime(*slot);source_pose(life,*slot);
 }
-
-void clear_pool(const Cpu &cpu) noexcept {
-    if (lifetimes.records.empty() || !current_lifetimes()) return;
-    const auto pool=cpu.r[4].d[0]+binding::pool_offset;
-    std::erase_if(lifetimes.records,[pool](const auto &item) {return item.second.pool==pool;});
+void camera_model(const Cpu &cpu) {
+    current_lifetimes();const auto model=read<Matrix>(cpu.r[4].w[0]);
+    const auto projection=read<Matrix>(camera_address),view=read<Matrix>(camera_address+64);
+    attachment={lifetimes.epoch,model,compose(projection,compose(view,model))};
 }
-
-void record_rotated(const Cpu &cpu) noexcept {
-    if (!ee_author()) return;
-    const auto selected=route();
-    if (selected==Route::original) return;
-    const auto stamp=scene::source_stamp(frame_count());
-    const bool mixed=selected==Route::mixed;
-    const auto call=mixed ? binding::read_rotated_call(cpu) : binding::read_projected_call(cpu);
-    if (!stamp || !call) return;
-    if (mixed && (call->owner!=binding::DrawOwner::particle_list || call->input.draw_mode!=3 ||
-                  call->fog!=255 || ld32(0x00c26aa0))) return;
-    const auto offset=cpu.r[16].w[0]-kScratchpadBase;
-    const auto slot=(offset&0x1fff)/16;
-    if (!pending) pending.reset(new (std::nothrow) Banks{});
-    if (!pending) return;
-    auto &bank=(*pending)[offset/0x2000];
-    // A new bank starts on qword zero after its preceding DMA ownership ends.
-    if (!slot || (bank.begin<bank.end && bank.entries[bank.begin].stamp!=stamp)) bank.clear();
-    bank.entries[slot]={};
-    const assets::ImageId id{call->input.image};
-    if (mixed ? !assets::authored_tim2(id) : id.value!=assets::eff1_id) return;
-    const auto lease=assets::session().resident_tim2(id);
-    const auto packet=cpu.r[16].w[0];
-    if (!lease || ld64(packet)!=header || ld64(packet+8)!=registers) return;
-    // Original projection writes the remaining nine quadwords later. A
-    // write to these three already-authored lanes revokes the claim even if
-    // another writer happens to emit identical tag and texture words.
-    ListLink link;
-    if (mixed) {
-        // These operands have been checked by read_rotated_call. The retail
-        // list continues at record->next after its rotated writer returns.
-        const auto record=cpu.r[17].w[0];
-        link={ld32(cpu.r[29].w[0]+80),record,ld32(record)};
+void entry(const Cpu &cpu) {
+    const auto stack=cpu.r[29].w[0];
+    if(stack<112 || !binding::ram_span(stack-112,112,16))throw std::runtime_error("Particle stack is invalid");
+    st64(stack-112,0);
+}
+void prepare(Cpu &c) {
+    if(!binding::source_caller(c))throw std::runtime_error("Particle source caller ABI changed");
+    const auto slot=binding::retained_slot(c.r[17].w[0]);
+    if(!slot)throw std::runtime_error("Particle has no retained source position");
+    auto &life=lifetime(*slot);
+    if(!life.draw.geometry || life.source_frame!=frame_count())source_pose(life,*slot);
+    source_parameters(life,*slot);life.draw.fog=float((c.r[19].w[0]>>4)&255u);
+    if(!scene_source::valid(life.draw))throw std::runtime_error("Invalid persistent particle source");
+    st64(c.r[29].w[0],phase_cookie|slot->record);
+}
+void complete(Cpu &c) {
+    auto &life=prepared(c);auto &draw=life.draw;
+    const auto record=c.r[17].w[0],writer=c.r[16].w[0];
+    const auto image=ld16(record+8);const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t(image)*320;
+    if(descriptor>kRamSize-40)throw std::runtime_error("Particle texture descriptor is invalid");
+    draw.tex0=ld64(descriptor+32);
+    const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
+    if(!submit || !submit(c,writer,draw))throw std::runtime_error("Persistent particle publication failed");
+    scene_source::MaterialTail tail;
+    tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|
+              scene_source::material_uv|scene_source::material_fog;
+    tail.prim=draw.prim;tail.tex0=draw.tex0;tail.rgbaq=draw.tint|(std::uint64_t{fp::kOne}<<32);
+    tail.uv=(ld32(record+104)&0x3fffu)|(std::uint64_t(ld32(record+108)&0x3fffu)<<16);
+    tail.fog=static_cast<unsigned>(draw.fog);
+    const auto material=at1_geometry::world_material.load(std::memory_order_acquire);
+    if(!material || !material(c,writer,tail))throw std::runtime_error("Particle material retirement failed");
+    st64(c.r[29].w[0],0);
+}
+bool flush(Cpu &c,unsigned depth) {
+    (void)prepared(c);const auto writer=c.r[16].w[0];
+    if(ld32(writer)!=ld32(writer+4)) {
+        c.r[4].d[0]=c.r[16].d[0];set32(c.r[31],0x16267cu);c.pc=0x10694cu;
+        if(depth<kMaxDepth)dispatch(c,0,depth+1);
+        if(c.pc!=0x16267cu)return false;
     }
-    const auto birth=mixed ? 0 : birth_for(cpu.r[17].w[0],stamp);
-    bank.entries[slot]={stamp,lease->material,{call->input.particle,call->cosine,birth},ld64(packet+16),
-        scratch_revision::snapshot64(offset),scratch_revision::snapshot64(offset+8),scratch_revision::snapshot64(offset+16),link};
-    bank.begin=std::min(bank.begin,slot);
-    bank.end=std::max(bank.end,slot+1);
+    complete(c);return true;
 }
-
-void retire_transfer(std::uint32_t address,std::size_t bytes) noexcept {
-    if (!pending || !(address&0x80000000u) || !bytes) return;
-    const auto offset=address&(kScratchpadSize-1);
-    if (offset<0x2000 || bytes>kScratchpadSize-offset) (*pending)[0].clear();
-    if (offset>=0x2000 || bytes>0x2000-offset) (*pending)[1].clear();
-}
-
-bool deliver_ordered(std::uint32_t address,std::span<const std::uint8_t> data,DeliverLegacy legacy) {
-    const auto bank_id=bank_index(address);
-    if (!pending || !bank_id || !legacy || (data.size()&15u) || data.size()>16*bank_qwc || !ee_author() ||
-        (!gs::queue::vu_active() && !gif::native_ui_transfer_ready())) return false;
-    auto &bank=(*pending)[*bank_id];
-    if (bank.begin>=bank.end) return false;
-    const auto stamp=scene::source_stamp(frame_count());
-    const unsigned qwc=data.size()/16;
-    // Validate complete tags in this transport, only to locate order
-    // boundaries. Geometry, textures and blend state come from the author.
-    // Never split a Path3 packet before EOP (another path may interleave).
-    std::array<bool,bank_qwc> candidate{};
-    // Scratch ownership proves the packet, not the resource named by it.
-    // Resolve current generations once per admitted material on the EE owner.
-    std::array<std::optional<std::uint64_t>,2> live_generations;
-    const auto live_image = [&](const source::model::Image &image) {
-        const assets::ImageId id{image.ordinal};
-        if (!assets::authored_tim2(id)) return false;
-        auto &generation=live_generations[id.value-assets::eff1_id];
-        if (!generation) {
-            const auto live=assets::session().resident_tim2(id);
-            generation=live ? live->material.generation : 0;
-        }
-        return *generation && *generation==image.generation;
-    };
-    bool any=false, boundary=true;
-    for (unsigned i=0;i<qwc;) {
-        const std::uint64_t tag=word(data,i);
-        const unsigned nloop=tag&0x7fff, mode=(tag>>58)&3, nreg=(tag>>60)?tag>>60:16;
-        const auto length=1+(mode==0 ? nloop*nreg : mode==1 ? (nloop*nreg+1)/2 : nloop);
-        if (length>qwc-i) return false;
-        const auto &item=bank.entries[i];
-        if (length==primitive_qwc && boundary && item.stamp==stamp && item.stamp && tag==header &&
-            scratch_revision::matches64(item.header_owner) && scratch_revision::matches64(item.regs_owner) &&
-            scratch_revision::matches64(item.image_owner) &&
-            word(data,i,1)==registers && word(data,i+1)==item.texture && live_image(item.material)) any=candidate[i]=true;
-        boundary=(tag&0x8000u)!=0;
-        i+=length;
-    }
-    if (!any) return false;
-    const auto selected=route();
-    unsigned sent=0;
-    const auto deliver=[&](unsigned from,unsigned to) { if (to>from) legacy(data.data()+16*from,to-from); };
-    if (selected==Route::mixed) {
-        // Experiment only: two adjoining complete packets from one linked
-        // retail list, in 231 -> 232 order. Do not cut either half alone or
-        // move it across a foreign packet, path frontier or failed claim.
-        constexpr unsigned pair_qwc=2*primitive_qwc;
-        bool handled=false;
-        for (unsigned first=0;first+pair_qwc<=qwc;++first) {
-            const auto second=first+primitive_qwc;
-            if (!candidate[first] || !candidate[second]) continue;
-            const auto &a=bank.entries[first], &b=bank.entries[second];
-            if (a.material.ordinal!=assets::eff1_id || b.material.ordinal!=assets::eff2_id ||
-                a.material.generation==b.material.generation || !a.list.context ||
-                a.list.context!=b.list.context || a.list.next!=b.list.record) continue;
-            const std::array draws{source::BoundEvaluation{&a.evaluation,&a.material},
-                                   source::BoundEvaluation{&b.evaluation,&b.material}};
-            std::optional<source::model::Group> group;
-            try { group=source::author_ordered(chart,std::nullopt,draws); }
-            catch (const std::bad_alloc &) {}
-            if (!group) continue;
-            deliver(sent,first);
-            handled=true;
-            sent=first;
-            if (ee_author() && ordered::offer(stamp,std::move(*group),data.subspan(16*first,16*pair_qwc)))
-                sent=first+pair_qwc;
-            first+=pair_qwc-1;
-        }
-        if (handled) deliver(sent,qwc);
-        return handled;
-    }
-    std::array<source::Evaluation,bank_qwc/primitive_qwc> evaluations;
-    for (unsigned first=0;first<qwc;) {
-        if (!candidate[first]) { ++first; continue; }
-        const auto &image=bank.entries[first].material;
-        unsigned count=0,last=first;
-        do {
-            evaluations[count++]=bank.entries[last].evaluation;
-            last+=primitive_qwc;
-        } while (last<qwc && candidate[last] && bank.entries[last].material.generation==image.generation &&
-                 bank.entries[last].material.ordinal==image.ordinal);
-        std::optional<source::model::Group> group;
-        // Both render routes prove the inherited full-world clip before the
-        // cut. A literal source rectangle would crop the wide attachment.
-        try { group=source::author(chart,std::nullopt,image,std::span(evaluations.data(),count)); }
-        catch (const std::bad_alloc &) {}
-        if (group) {
-            deliver(sent,first); // publish every earlier legacy operation first
-            sent=first;
-            // The render owner must record the typed draw at this exact EOP
-            // range before retiring the old raster. EE never waits for it.
-            if (ee_author() && ordered::offer(stamp,std::move(*group),data.subspan(16*first,16*(last-first))))
-                sent=last;
-        }
-        first=last;
-    }
-    deliver(sent,qwc); // includes every refused or unrecognized run
-    return true;
-}
-
 } // namespace ps2::at1_battle_particle_ingress

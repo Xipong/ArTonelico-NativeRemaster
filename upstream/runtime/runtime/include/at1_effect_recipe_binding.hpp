@@ -5,10 +5,13 @@
 #include "at1_hse_actor_session.hpp"
 #include "at1_hse_source_calls.hpp"
 #include "at1_native_effect_assets.hpp"
+#include "at1_scene_source.hpp"
+#include "at1_geometry.hpp"
 #include "ps2/memory.hpp"
 
 #include <cstring>
 #include <type_traits>
+#include <unordered_map>
 
 namespace ps2::at1_effect_recipe_binding {
 namespace recipe = ::at1::effect_recipe;
@@ -85,9 +88,9 @@ inline std::uint32_t hse_owner(std::uint32_t table,std::uint16_t resource) noexc
     return owner;
 }
 
-// EE-only ledger for the 20 effect descriptors published by 0x175168. A
-// ticket is for one live link from a pool owner to its HSE component and
-// resident resource, not an address or a count of dispatches/frames.
+// Source lifetimes follow the effect constructors, actor resets and resource
+// releases in field and battle. The 20 field slots also retain their original
+// cel identity proof from the owner link published by 0x175168.
 class HseMotionActors {
     using Event=at1_authored_effect_ingress::HseMotionEvent;
     static constexpr std::uint32_t pool_slot=0x0060bba0, effect_offset=0x6fb90;
@@ -100,10 +103,15 @@ class HseMotionActors {
     struct NoDrawReceipt { ::at1::hse_owner_epoch::Ticket actor{}; std::uint64_t draw_sequence{}; };
     ::at1::hse_actor_session::Session<NoDrawReceipt,count> lifetime_;
     std::array<Binding,count> active_{};
-    std::uint64_t machine_{};
+    struct Instance { Binding binding;std::uint64_t generation{}; };
+    std::unordered_map<std::uint32_t,Instance> instances_;
+    std::uint64_t machine_{},next_instance_{};
 
-    void clear() noexcept { lifetime_.clear_ownership(); active_={}; }
-    void retire(unsigned i) noexcept { lifetime_.retire(i+1); active_[i]={}; }
+    void clear() noexcept { lifetime_.clear_ownership(); active_={};instances_.clear(); }
+    void retire(unsigned i) noexcept {
+        if(active_[i].effect)instances_.erase(active_[i].effect);
+        lifetime_.retire(i+1);active_[i]={};
+    }
     static std::optional<unsigned> index(std::uint64_t effect) noexcept {
         const auto pool=read<std::uint32_t>(pool_slot);
         const auto start=std::uint64_t(pool)+effect_offset;
@@ -149,15 +157,18 @@ public:
         }
         case Event::effect_reset:
             if (const auto i=index(arg)) retire(*i);
+            if(arg<kRamSize)instances_.erase(static_cast<std::uint32_t>(arg));
             return;
         case Event::owner_retire:
             for (unsigned i=0;i<count;++i) if (arg && active_[i].owner==arg) retire(i);
+            std::erase_if(instances_,[&](const auto &entry){return arg && entry.second.binding.owner==arg;});
             return;
         case Event::pool_reset: clear(); return;
         case Event::actor_reset: {
             if (arg>=kRamSize || !::at1::hse_source_calls::reset_entry({PS2_RAM,kRamSize},
                 {c.r[4].w[0],c.r[29].w[0],c.r[31].d[0]})) return;
             for (unsigned i=0;i<count;++i) if (active_[i].actor==arg) retire(i);
+            std::erase_if(instances_,[&](const auto &entry){return entry.second.binding.actor==arg;});
             return;
         }
         case Event::resource_release:
@@ -166,8 +177,22 @@ public:
             [[fallthrough]];
         case Event::resource_reset:
             for (unsigned i=0;i<count;++i) if (arg && active_[i].registry==arg) retire(i);
+            std::erase_if(instances_,[&](const auto &entry){return arg && entry.second.binding.registry==arg;});
             return;
         }
+    }
+    std::uint64_t identity(std::uint32_t effect,std::uint32_t actor,std::uint32_t owner,
+                           std::uint32_t registry) {
+        if(!machine_ || ram(effect,effect_size).empty() || ram(actor,160).empty() || !owner ||
+           read<std::uint32_t>(effect+8)!=actor ||
+           !(read<std::uint64_t>(effect+256)&256))return 0;
+        const Binding current{effect,owner,actor,read<std::uint32_t>(actor+8),registry,read<std::uint16_t>(actor+122)};
+        auto &instance=instances_[effect];
+        if(instance.binding!=current || !instance.generation) {
+            if(next_instance_==UINT64_MAX)return 0;
+            instance={current,++next_instance_};
+        }
+        return instance.generation;
     }
     recipe::Source::HseMotion current(std::uint32_t effect,std::uint32_t actor,std::uint32_t table,
                                       std::uint16_t resource,std::uint32_t resolved_registry) noexcept {
@@ -184,62 +209,111 @@ public:
 };
 
 struct Resources {
+    using Pose=::at1::hse_source::Pose;
+    using Slots=std::array<std::int16_t,32>;
+    struct Descriptor {
+        std::uint32_t commands{},counts{},parts{};
+        std::uint8_t cels{},groups{};
+    };
+    struct Relocation {
+        std::array<std::uint32_t,127> parts{};
+        std::array<std::uint8_t,127> counts{};
+    };
+    struct HseAsset {
+        std::vector<std::uint8_t> source;
+        unsigned counts_at{},parts_at{},cels{},groups{};
+        // This is part of the existing immutable source lease. Image slots
+        // select material variants; a cel is decoded once on first use.
+        mutable std::map<Slots,std::vector<std::shared_ptr<const Pose>>> poses;
+        mutable std::weak_ptr<const Relocation> validated_row;
+        std::shared_ptr<const Pose> select(unsigned cel,const Slots &slots) const {
+            if(cel>=cels)return {};
+            auto &variants=poses[slots];
+            if(variants.empty())variants.resize(cels);
+            if(!variants[cel]) {
+                auto selected=::at1::hse_source::pose(source,cel,slots);
+                if(!selected)return {};
+                variants[cel]=std::make_shared<const Pose>(std::move(*selected));
+            }
+            return variants[cel];
+        }
+    };
     const assets::Session &session;
     std::uint32_t table;
     std::int16_t animation;
     std::uint16_t resource_id;
-    std::vector<std::uint8_t> hse;
+    std::shared_ptr<const HseAsset> hse;
     Refusal refusal{};
 
     bool snapshot_hse(std::uint32_t owner) {
-        // 0x125dfc stores the result of 0x12a828 in actor+8. The latter
-        // looks up actor+122 (u16) in this 32-slot registry. It allocates
-        // separate spans of n*20, n*648, n*4 bytes under the same owner.
-        // 0x12ae30 writes counts and per-group pointers into the selected
-        // 648-byte row and roots the HSE allocation in owner+12.
+        // The loader's descriptor, relocation row and immutable HSE allocation
+        // use the same selective write/free owner as Qmap and HiP. Warm draws
+        // only acquire their existing leases and select a cel; source scans,
+        // byte copies and part decoding occur after actual resource changes.
+        at1_geometry::observe_world_resources();
+        auto &resources=at1_geometry::world_resources;
         const auto n=read<std::uint16_t>(owner+16);
         const auto arena=read<std::uint32_t>(owner+8), allocations=read<std::uint32_t>(owner+12);
         if (animation<0 || animation>=n || n>49 || (arena&15) || (allocations&15) ||
             ram(table,n*20u).empty() || ram(arena,n*648u).empty() || ram(allocations,n*4u).empty()) return false;
-        const auto descriptor=std::uint64_t(table)+20u*animation;
-        const auto row=std::uint64_t(arena)+648u*animation;
+        const auto descriptor=table+20u*animation,row=arena+648u*animation;
         const auto start=read<std::uint32_t>(std::uint64_t(allocations)+4u*animation);
-        const auto commands=read<std::uint32_t>(descriptor+4);
-        if (!start || (start&15) || commands!=std::uint64_t(start)+12 ||
-            read<std::uint32_t>(descriptor+12)!=row+516 || read<std::uint32_t>(descriptor+16)!=row+4)
-            return false;
-
+        const auto desc=resources.get_object<Descriptor>(descriptor,20,[&]{return ram(descriptor,20);},
+            [](Descriptor &out,std::span<const std::uint8_t> src) {
+                out={recipe::detail::le<std::uint32_t>(src,4),recipe::detail::le<std::uint32_t>(src,12),
+                    recipe::detail::le<std::uint32_t>(src,16),src[0],src[8]};return true;
+            });
+        if (!desc || !start || (start&15) || desc->commands!=std::uint64_t(start)+12 ||
+            desc->counts!=row+516 || desc->parts!=row+4) return false;
         refusal=Refusal::hse_payload;
-        const auto head=ram(start,12);
-        if (head.empty() || head[0]!='H' || head[1]!='S' || head[2]!='E') return false;
-        const auto cels=head[3], groups=head[4];
-        const auto command_count=recipe::detail::le<std::uint16_t>(head,8);
-        if (!cels || !groups || groups>127 || command_count>128 || cels>command_count ||
-            cels!=read<std::uint8_t>(descriptor) || groups!=read<std::uint8_t>(descriptor+8)) return false;
-        const auto aligned=[](unsigned v){return (v+3)&~3u;};
-        const unsigned counts_at=12+aligned(command_count*10), parts_at=counts_at+aligned(groups);
-        const auto counts=ram(std::uint64_t(start)+counts_at,groups);
-        if (counts.empty() || !std::ranges::equal(counts,ram(row+516,groups))) return false;
-        unsigned total=0;
-        for (unsigned g=0;g<groups;++g) {
-            if (counts[g]>127 || read<std::uint32_t>(row+4+4u*g)!=std::uint64_t(start)+parts_at+28u*total)
-                return false;
-            total+=counts[g];
+        hse=resources.find_object<HseAsset>(start);
+        if(!hse) {
+            const auto head=ram(start,12);
+            if (head.empty() || head[0]!='H' || head[1]!='S' || head[2]!='E') return false;
+            const auto cels=head[3],groups=head[4];
+            const auto commands=recipe::detail::le<std::uint16_t>(head,8);
+            if(!cels || !groups || groups>127 || commands>128 || cels>commands)return false;
+            const auto aligned=[](unsigned v){return (v+3)&~3u;};
+            const unsigned counts_at=12+aligned(commands*10),parts_at=counts_at+aligned(groups);
+            const auto counts=ram(std::uint64_t(start)+counts_at,groups);
+            if(counts.empty())return false;
+            unsigned total{};
+            for(const auto count:counts) {if(count>127)return false;total+=count;}
+            const unsigned bytes=parts_at+28u*total;
+            hse=resources.get_object<HseAsset>(start,bytes,[&]{return ram(start,bytes);},
+                [&](HseAsset &out,std::span<const std::uint8_t> src) {
+                    out.source.assign(src.begin(),src.end());out.counts_at=counts_at;out.parts_at=parts_at;
+                    out.cels=cels;out.groups=groups;return true;
+                });
+            if(!hse)return false;
         }
-        const auto source=ram(start,parts_at+28u*total);
-        if (source.empty()) return false;
-        hse.assign(source.begin(),source.end());
-        refusal=Refusal::none;
-        return true;
+        if(desc->cels!=hse->cels || desc->groups!=hse->groups)return false;
+        const auto relocated=resources.get_object<Relocation>(row,648,[&]{return ram(row,648);},
+            [](Relocation &out,std::span<const std::uint8_t> src) {
+                for(unsigned i=0;i<127;++i) {
+                    out.parts[i]=recipe::detail::le<std::uint32_t>(src,4+4*i);out.counts[i]=src[516+i];
+                }
+                return true;
+            });
+        if(!relocated)return false;
+        if(hse->validated_row.lock()!=relocated) {
+            unsigned total{};
+            for(unsigned i=0;i<hse->groups;++i) {
+                const auto count=hse->source[hse->counts_at+i];
+                if(relocated->counts[i]!=count || relocated->parts[i]!=std::uint64_t(start)+hse->parts_at+28u*total)return false;
+                total+=count;
+            }
+            hse->validated_row=relocated;
+        }
+        refusal=Refusal::none;return true;
     }
 
-    static std::optional<::at1::hse_source::Pose> pose(void *p,const recipe::Actor &a) {
+    static std::shared_ptr<const Pose> pose(void *p,const recipe::Actor &a) {
         auto &r=*static_cast<Resources *>(p);
-        if (a.animation_table==r.table && a.animation==r.animation && a.cel>=0) {
-            if (auto selected=::at1::hse_source::pose(r.hse,a.cel,a.image_slots)) return selected;
+        if (a.animation_table==r.table && a.animation==r.animation && a.cel>=0 && r.hse) {
+            if(auto selected=r.hse->select(a.cel,a.image_slots))return selected;
         }
-        r.refusal=Refusal::hse_payload;
-        return {};
+        r.refusal=Refusal::hse_payload;return {};
     }
     static assets::Image image(void *p,std::uint16_t ordinal) {
         auto &r=*static_cast<Resources *>(p);
@@ -251,11 +325,11 @@ struct Resources {
 // Only at the executable-pinned dispatcher hooks. There
 // must be no yielding, guest mutation or deferred RAM lookup while binding.
 // c.pc is not authoritative for an AOT label; use the hook, call ABI and
-// stack-saved caller. These retail callers explicitly loaded VF20-23 before
-// dispatch (0x1db8b8 / 0x130414); other paths have not established their source.
+// stack-saved caller. These retail callers establish the raw camera, source
+// model/billboard basis and context before dispatch (0x1db8b8 / 0x130414).
 enum class Author { wave, mode5, plain, layered };
 template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, const assets::Session &session,
-                                             recipe::ProjectionBatch *replay,HseMotionActors *motion=nullptr) noexcept {
+                                             HseMotionActors *motion=nullptr) noexcept {
     using Input = std::conditional_t<Kind==Author::mode5,recipe::Mode5Input,
         std::conditional_t<Kind==Author::plain,recipe::PlainInput,
         std::conditional_t<Kind==Author::layered,recipe::LayeredInput,recipe::WaveInput>>>;
@@ -319,7 +393,7 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
                  clip->left>clip->right || clip->top>clip->bottom)) return reject(Refusal::scene);
     ::at1::effect_projection::Matrix matrix{};
     for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row) {
-        matrix[col][row]=std::bit_cast<float>(c.vu0.vf[20+col].w[row]);
+        matrix[col][row]=detail::read<float>(0x00d01850u+208+16*col+4*row);
         if (!std::isfinite(matrix[col][row])) return reject(Refusal::projection);
     }
     try {
@@ -352,6 +426,47 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
         res.refusal=Refusal::none;
         recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
         source.inherited_scissor=scene.inherited;
+        {
+            recipe::Source::HseProjection::World world;
+            constexpr auto context=0x00d01850u;
+            const auto owner=detail::read<std::uint32_t>(sp);
+            const auto read_matrix=[&](std::uint32_t address,auto &out) {
+                if(detail::ram(address,64).empty())return false;
+                for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
+                    const auto value=detail::read<float>(address+16*col+4*row);
+                    if(!std::isfinite(value))return false;
+                    out[col][row]=value;
+                }
+                return true;
+            };
+            if(c.r[17].d[0]!=context || !read_matrix(context+80,world.view) ||
+               !read_matrix(context+144,world.projection))return reject(Refusal::projection);
+            for(unsigned i=0;i<4;++i)world.model[i][i]=1;
+            world.billboard=true;
+            std::uint32_t anchor{};
+            if(caller==0x1db8e8) {
+                // 1db56c builds identity camera-local axes and V*owner+48;
+                // no inverse/fitted chart is needed to recover its source.
+                if(detail::ram(owner,2064).empty() || detail::read<std::uint32_t>(owner+180)!=effect)
+                    return reject(Refusal::projection);
+                anchor=owner+48;
+            } else {
+                // 1302e4's two authored billboard kinds preserve their exact
+                // basis and choose the live world anchor before V*anchor.
+                if(detail::ram(owner,4224).empty() || detail::read<std::uint32_t>(owner+3812)!=effect)
+                    return reject(Refusal::projection);
+                const auto kind=detail::read<std::uint8_t>(owner+26);
+                if(kind!=1 && kind!=4)return reject(Refusal::projection);
+                anchor=owner+(kind==1 ? 64 : 48);
+                for(unsigned col=0;col<3;++col)for(unsigned row=0;row<4;++row)
+                    world.model[col][row]=detail::read<float>(context+336+16*col+4*row);
+            }
+            for(unsigned row=0;row<3;++row)world.model[3][row]=detail::read<float>(anchor+4*row);
+            if(!std::ranges::all_of(world.model,[](const auto &col) {
+                return std::ranges::all_of(col,[](float value){return std::isfinite(value);});
+            }))return reject(Refusal::projection);
+            source.world=world;
+        }
         if (direct_hse) {
             if (motion) source.hse_motion=motion->current(effect,actor,res.table,res.resource_id,resolved_registry);
             constexpr auto context=0x00d01850u;
@@ -365,10 +480,14 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
                 projection.matrix[col][row]=coefficient;
             }
             projection.sprites=detail::read<std::uint32_t>(context+1156)!=0;
+            projection.world=source.world;
             source.hse_projection=projection;
         }
-        auto group=recipe::Compiler::compile(*plan,source,replay);
+        auto group=recipe::Compiler::compile(*plan,source);
         if (!group) return reject(res.refusal==Refusal::none ? Refusal::recipe : res.refusal);
+        group->owner=effect;
+        group->lifetime=scene_source::world_epoch.load(std::memory_order_relaxed);
+        group->generation=motion ? motion->identity(effect,actor,detail::read<std::uint32_t>(sp),resolved_registry) : 0;
         // A recipe may deduplicate the atlas across several surfaces. Bind its immutable
         // revision once per distinct image, not once per painted part or output slot.
         for (auto &image : group->images) {
@@ -385,37 +504,35 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
 } // namespace detail
 
 inline Result bind_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
-                        recipe::ProjectionBatch *replay=nullptr) noexcept {
-    return detail::bind_author<detail::Author::wave>(c,scene,session,replay);
+                        detail::HseMotionActors *motion=nullptr) noexcept {
+    return detail::bind_author<detail::Author::wave>(c,scene,session,motion);
 }
 
-inline Result bind_horizontal_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
-                                   recipe::ProjectionBatch *replay=nullptr) noexcept {
+inline Result bind_horizontal_wave(const Cpu &c, SceneClip scene, const assets::Session &session) noexcept {
     const auto effect=std::uint64_t(c.r[4].w[0]);
     if (!recipe::horizontal_wave_mode(detail::read<std::uint32_t>(effect+20),detail::read<std::uint32_t>(effect+24)))
         return {{},Refusal::horizontal_wave};
-    return bind_wave(c,std::move(scene),session,replay);
+    return bind_wave(c,std::move(scene),session);
 }
 
 // Compatibility for the existing single-mode diagnostic consumer.
-inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &session,
-                          recipe::ProjectionBatch *replay=nullptr) noexcept {
+inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &session) noexcept {
     if (detail::read<std::uint32_t>(std::uint64_t(c.r[4].w[0])+20)!=17)
         return {{},Refusal::mode17};
-    return bind_horizontal_wave(c,std::move(scene),session,replay);
+    return bind_horizontal_wave(c,std::move(scene),session);
 }
 
 inline Mode5Result bind_mode5(const Cpu &c, SceneClip scene, const assets::Session &session,
-                             recipe::ProjectionBatch *replay=nullptr) noexcept {
-    return detail::bind_author<detail::Author::mode5>(c,scene,session,replay);
+                             detail::HseMotionActors *motion=nullptr) noexcept {
+    return detail::bind_author<detail::Author::mode5>(c,scene,session,motion);
 }
 
 inline PlainResult bind_plain(const Cpu &c, SceneClip scene, const assets::Session &session,
-                             recipe::ProjectionBatch *replay=nullptr,detail::HseMotionActors *motion=nullptr) noexcept {
-    return detail::bind_author<detail::Author::plain>(c,scene,session,replay,motion);
+                             detail::HseMotionActors *motion=nullptr) noexcept {
+    return detail::bind_author<detail::Author::plain>(c,scene,session,motion);
 }
 inline LayeredResult bind_layered(const Cpu &c, SceneClip scene, const assets::Session &session,
-                                 recipe::ProjectionBatch *replay=nullptr,detail::HseMotionActors *motion=nullptr) noexcept {
-    return detail::bind_author<detail::Author::layered>(c,scene,session,replay,motion);
+                                 detail::HseMotionActors *motion=nullptr) noexcept {
+    return detail::bind_author<detail::Author::layered>(c,scene,session,motion);
 }
 } // namespace ps2::at1_effect_recipe_binding
