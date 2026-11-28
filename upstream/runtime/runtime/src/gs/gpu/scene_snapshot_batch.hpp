@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <span>
 
 namespace ps2::gs::gpu::hw::scene_snapshot_batch {
 
@@ -15,6 +16,40 @@ inline Rect unite(Rect a, Rect b) {
     if (!a.area()) return b;
     const auto x=std::min(a.x,b.x), y=std::min(a.y,b.y);
     return {x,y,std::max(a.x+a.w,b.x+b.w)-x,std::max(a.y+a.h,b.y+b.h)-y};
+}
+
+// Regions already belong to one authorized copy frontier for one plane.
+// Gaps between clusters must not turn inexpensive local copies into a large
+// rectangle; any emitted union fits the budget of the originals it replaces.
+template<class Emit>
+void emit_copy_regions(std::span<const Rect> regions, Emit emit) {
+    Rect combined{};
+    std::uint64_t pixels=0;
+    for (const auto r:regions) {
+        combined=unite(combined,r);
+        pixels+=r.area();
+    }
+    if (!pixels) return;
+    if (combined.area()<=pixels) {
+        emit(combined);
+        return;
+    }
+
+    combined={};
+    pixels=0;
+    for (const auto r:regions) {
+        const auto next=unite(combined,r);
+        const auto area=r.area();
+        if (next.area()>pixels+area) {
+            emit(combined);
+            combined=r;
+            pixels=area;
+        } else {
+            combined=next;
+            pixels+=area;
+        }
+    }
+    if (pixels) emit(combined);
 }
 
 struct Point {

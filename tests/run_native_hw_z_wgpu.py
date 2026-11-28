@@ -57,6 +57,17 @@ def main():
                 print(result.stdout, end='', flush=True)
                 results.append(image.read_bytes())
             assert all(result == results[0] for result in results[1:]), f'{alias}: RGBA8/R32Uint/Depth32Float must match bitwise'
+        sparse = []
+        for route in ('serial', 'snapshot'):
+            image = out / f'sparse-{route}'
+            result = subprocess.run([binary, image, route, 'sparse'],
+                                    env=env | {'AT1_NATIVE_SNAPSHOT_COMPARE_QA': '1'},
+                                    capture_output=True, text=True, timeout=120)
+            if result.returncode or 'Validation Error' in result.stderr or 'on Vulkan' not in result.stdout + result.stderr:
+                raise RuntimeError(f'sparse {route} exit {result.returncode}\n{result.stdout}{result.stderr}')
+            print(result.stdout, end='', flush=True)
+            sparse.append(image.read_bytes())
+        assert sparse[0] == sparse[1], 'sparse frontier RGBA8/R32Uint/Depth32Float must match bitwise'
         return
     for layout in ('32', '16s'):
         results = []

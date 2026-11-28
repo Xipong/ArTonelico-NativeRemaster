@@ -7270,25 +7270,14 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 if (trace_copies) { ++snapshot_groups; snapshot_triangles+=count; }
                 snapshot_group_end=begin+2*count;
                 for (unsigned plane=1;plane<=2;++plane) {
-                    batch::Rect combined{};
-                    std::uint64_t pixels=0;
-                    for (auto at=begin;at<snapshot_group_end;at+=2) {
-                        const auto &copy=LV.ops[at];
-                        if (!needed(at,plane)) continue;
-                        combined=batch::unite(combined,rect(copy));
-                        pixels+=rect(copy).area();
-                    }
-                    if (!pixels) continue;
-                    // Coalescing cannot increase copy traffic. A sparse
-                    // group still shares its pass, keeping separate regions.
-                    if (combined.area()<=pixels) {
+                    std::array<batch::Rect,max_group_ops> regions;
+                    unsigned region_count=0;
+                    for (auto at=begin;at<snapshot_group_end;at+=2)
+                        if (needed(at,plane)) regions[region_count++]=rect(LV.ops[at]);
+                    batch::emit_copy_regions(std::span(regions).first(region_count),[&](batch::Rect box) {
                         charge(1);
-                        emit_copy(combined,plane);
-                    } else for (auto at=begin;at<snapshot_group_end;at+=2) {
-                        if (!needed(at,plane)) continue;
-                        charge(1);
-                        emit_copy(rect(LV.ops[at]),plane);
-                    }
+                        emit_copy(box,plane);
+                    });
                 }
             } else {
                 const bool color=op.kind==LOp::SourceCopy || op.copy_color;
