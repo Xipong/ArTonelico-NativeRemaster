@@ -845,7 +845,8 @@ def _include_directives(data: bytes, sha256: str) -> tuple[str, ...]:
     return found
 
 
-def game_inputs(generated: Path, runtime: Path, original_source: dict | None = None) -> dict:
+def game_inputs(generated: Path, runtime: Path, original_source: dict | None = None, *,
+                native_root: Path | None = None, original_native_headers: dict | None = None) -> dict:
     """Bind generated files and only their local transitive include closure.
 
     Historical unmodified headers come from Git, NEVER from today's worktree.
@@ -880,6 +881,23 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
         except subprocess.CalledProcessError as error:
             raise ValueError('missing original runtime Git base: ' + revision) from error
     contents = {}
+    native_root = native_root or Path(__file__).resolve().parents[1] / 'native'
+    original_native_headers = original_native_headers or {}
+
+    def read_native(name):
+        if name not in contents:
+            path = native_root / name.removeprefix('native/')
+            if revision is not None and name not in original_native_headers:
+                contents[name] = None
+            else:
+                data = path.read_bytes() if path.is_file() else None
+                if data is not None and (path.is_symlink() or not path.resolve().is_relative_to(native_root.resolve())):
+                    raise ValueError('native header escapes its directory: ' + name)
+                if revision is not None and (data is None or
+                        {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != original_native_headers[name]):
+                    raise ValueError('original native header unavailable/content drift: ' + name)
+                contents[name] = data
+        return contents[name]
 
     def read_runtime(name):
         if name not in contents:
@@ -904,10 +922,11 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
         if (kind, name) in visited:
             continue
         visited.add((kind, name))
-        data = files[name].read_bytes() if kind == 'generated' else read_runtime(name)
+        data = (files[name].read_bytes() if kind == 'generated' else
+                read_native(name) if kind == 'native' else read_runtime(name))
         sha256 = hashlib.sha256(data).hexdigest()
         binding = {'size': len(data), 'sha256': sha256}
-        (headers if kind == 'runtime' else generated_binding)[name] = binding
+        (generated_binding if kind == 'generated' else headers)[name] = binding
         # Conservative across #if branches. Macro includes cannot be proven by
         # this quoted-include binding, so fail closed rather than guess.
         for directive in _include_directives(data, sha256):
@@ -920,11 +939,14 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
             if '\\' in quoted or quoted.startswith('/') or ':' in quoted:
                 raise ValueError('unsupported quoted include in ' + name + ': ' + quoted)
             candidates = [(kind, posixpath.join(posixpath.dirname(name), quoted)),
-                          ('generated', quoted), ('runtime', 'runtime/include/' + quoted)]
+                          ('generated', quoted), ('runtime', 'runtime/include/' + quoted),
+                          ('native', 'native/' + quoted)]
             for location, candidate in candidates:
                 candidate = posixpath.normpath(candidate)
                 if location == 'generated':
                     exists = candidate in files
+                elif location == 'native':
+                    exists = candidate.startswith('native/') and read_native(candidate) is not None
                 else:
                     exists = candidate.startswith(('runtime/include/', 'engine/include/')) and read_runtime(candidate) is not None
                 if exists:
@@ -937,7 +959,8 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
 
 
 def game_compile_commands(build: Path, generated_windows: str, include_windows: str,
-                          compiler_windows: str, target: str, profile_windows: str | None = None) -> dict:
+                          compiler_windows: str, target: str, profile_windows: str | None = None,
+                          native_windows: str | None = None) -> dict:
     """Capture actual flags, normalizing bound source/profile staging paths."""
     units = {}
     prefix = generated_windows.replace('\\', '/').rstrip('/') + '/'
@@ -964,6 +987,8 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
                 index += 2
                 continue
             item = item.replace(generated_windows, '$GENERATED').replace(include_windows, '$RUNTIME_INCLUDE')
+            if native_windows:
+                item = item.replace(native_windows.replace('\\', '/'), '$NATIVE_INCLUDE')
             if profile_windows:
                 profile = profile_windows.replace('\\', '/')
                 if item.casefold() == ('-fprofile-use=' + profile).casefold():
@@ -1019,7 +1044,8 @@ def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
         old_generated = Path(prior_receipt.get('generated', ''))
         if not old_generated.is_absolute():
             raise ValueError('missing absolute prior generated input path')
-        original = game_inputs(old_generated, runtime, source)
+        original = game_inputs(old_generated, runtime, source,
+                               original_native_headers=prior_receipt.get('game_inputs', {}).get('runtime_headers', {}))
         current = game_inputs(generated, runtime)
         rebuilt, reused = [], []
         if allow_cpp_delta:
@@ -1557,7 +1583,7 @@ def main() -> int:
         plan = Path(os.environ['AGENT_OBJ_DIR']) / ('delta' if args.game_cache_patch is not None else 'plan')
         plan.mkdir()
         compile_inputs = (winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
-                          winpath(compiler), target, profile_windows)
+                          winpath(compiler), target, profile_windows, winpath(compile_project / 'native'))
         expected_units = {name for name in receipt['game_inputs']['generated_files']
                           if '/' not in name and name.endswith('.cpp')}
         plan_files = ('compile_commands.json', 'build.ninja')
@@ -1599,8 +1625,7 @@ def main() -> int:
                     windows_run([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'],
                                 configure, [winpath(cmake), '--build', '.', '--parallel', str(args.jobs),
                                             '--target', *changed_targets], workdir=delta)
-                    if (game_compile_commands(delta, winpath(generated), winpath(runtime / 'runtime/include'),
-                                              winpath(compiler), target, profile_windows) != compile_binding
+                    if (game_compile_commands(delta, *compile_inputs) != compile_binding
                             or game_object_targets(delta, winpath(generated), compile_binding['units']) != objects):
                         raise RuntimeError('delta generated compile contract changed during native compilation')
                     actual_objects = {p.relative_to(delta).as_posix() for p in (delta / 'CMakeFiles/ps2game.dir').rglob('*')
@@ -1619,8 +1644,7 @@ def main() -> int:
             imported_plan = Path(os.environ['AGENT_OBJ_DIR']) / 'import-plan'
             imported_plan.mkdir()
             windows_run(imported, workdir=imported_plan)
-            if game_compile_commands(imported_plan, winpath(generated), winpath(runtime / 'runtime/include'),
-                                     winpath(compiler), target, profile_windows)['units']:
+            if game_compile_commands(imported_plan, *compile_inputs)['units']:
                 raise ValueError('CMake did not consume PS2_GAME_LIB; generated game would be recompiled')
             verify_game_import(imported_plan, winpath(game_archive))
             configure = imported
@@ -1662,7 +1686,8 @@ def main() -> int:
             raise RuntimeError('UI source profile changed during native compilation')
         if game_inputs(generated, runtime) != receipt['game_inputs']:
             raise RuntimeError('generated game/header inputs changed during native compilation')
-        if persistent and game_inputs(compile_generated, compile_runtime) != receipt['game_inputs']:
+        if persistent and game_inputs(compile_generated, compile_runtime,
+                                      native_root=compile_project / 'native') != receipt['game_inputs']:
             raise RuntimeError('staged game/header inputs changed during native compilation')
         if persistent:
             for name, expected in canonical_sources.items():

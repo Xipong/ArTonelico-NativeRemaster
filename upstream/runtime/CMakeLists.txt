@@ -79,6 +79,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_story_controls.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_bootstrap.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_scene_lists.hpp"
         runtime/src/at1_encounter_gauge.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp"
@@ -133,7 +134,7 @@ else()
     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
     at1_apply_player_optimization(ps2runtime)
 endif()
-target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
+target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${AT1_NATIVE_SOURCE_DIR}")
 if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
     if(PS2_PREBUILT)
         message(FATAL_ERROR "Authored effects require the source-bound runtime")

@@ -532,6 +532,33 @@ def test_aot_engine_source_headers_are_bound_transitively(game_cache):
         module.game_inputs(generated, runtime)
 
 
+def test_aot_canonical_headers_use_real_include_order_and_bind_history(game_cache, tmp_path):
+    generated, runtime = game_cache['generated'], game_cache['runtime']
+    native = tmp_path / 'native'
+    native.mkdir()
+    (generated / 'scene.hpp').write_text('#include "at1_scene_lists.hpp"\n')
+    (native / 'at1_scene_lists.hpp').write_text('#include "scene_detail.hpp"\n')
+    (native / 'scene_detail.hpp').write_text('// canonical sibling\n')
+    (runtime / 'runtime/include/scene_detail.hpp').write_text('// different search root\n')
+    current = module.game_inputs(generated, runtime, native_root=native)
+    headers = current['runtime_headers']
+    assert {'native/at1_scene_lists.hpp', 'native/scene_detail.hpp'} <= headers.keys()
+    assert 'runtime/include/scene_detail.hpp' not in headers
+    source = module.source_tree_binding().capture(runtime)
+    assert module.game_inputs(generated, runtime, source, native_root=native,
+                              original_native_headers=headers) == current
+    (native / 'scene_detail.hpp').write_text('// changed canonical sibling\n')
+    with pytest.raises(ValueError, match='original native header unavailable/content drift'):
+        module.game_inputs(generated, runtime, source, native_root=native,
+                           original_native_headers=headers)
+    write_compile_database(tmp_path, generated, runtime / 'runtime/include', game_cache['compiler'],
+                           flags=[*FIXTURE_FLAGS, '-I' + str(native)])
+    plan = module.game_compile_commands(tmp_path, str(generated), str(runtime / 'runtime/include'),
+                                        str(game_cache['compiler']), module.WINDOWS_TARGET,
+                                        native_windows=str(native))
+    assert all('-I$NATIVE_INCLUDE' in flags for flags in plan['units'].values())
+
+
 def write_compile_database(build, generated, include, compiler, flags=None, imported=False, archive=''):
     entries = []
     if not imported:
@@ -609,14 +636,15 @@ def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
 
 @pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_widescreen.cpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp',
                                   'at1_text_bootstrap.cpp', 'at1_text_overlay.cpp',
-                                  'at1_font_raster.cpp', 'at1_story_controls.cpp'])
+                                  'at1_font_raster.cpp', 'at1_story_controls.cpp', 'at1_scene_lists.hpp'])
 def test_windows_profile_refuses_retired_source_mirror(fixture_repo, name):
     stage_complete_native_runtime(fixture_repo)
     profile = dict(ui_text_hooks=True, name_text_hooks=True,
                    battle_pointer_hooks=True, texture_label_hooks=True)
     public = 'native/' + name
     assert module.validate_native_sources(fixture_repo, **profile)[public] == module.digest(ROOT / public)
-    (fixture_repo / 'runtime/src' / name).write_bytes((ROOT / public).read_bytes())
+    retired = fixture_repo / module._NATIVE_SOURCES.native_mirrors(name)[public]
+    retired.write_bytes((ROOT / public).read_bytes())
     with pytest.raises(ValueError, match='retired native runtime mirror'):
         module.validate_native_sources(fixture_repo, **profile)
 
