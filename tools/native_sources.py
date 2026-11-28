@@ -32,8 +32,9 @@ RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_de
 
 
 def native_mirrors(*filenames: str) -> dict[str, str]:
-    """Default layout of named adapter files; GPU/host exceptions stay explicit."""
-    return {'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+    """Former runtime paths for native adapters, including the host settings owner."""
+    return {'native/' + name: ('host/' if name == 'at1_player_settings.hpp' else
+            'runtime/' + ('src/' if name.endswith('.cpp') else 'include/')) + name
             for name in filenames}
 
 
@@ -200,7 +201,7 @@ def native_profile_sources() -> dict:
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
             'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp', 'at1_encounter_hud_assets.hpp',
             'at1_encounter_hud_qa.hpp')},
-        'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp',
+        'native/at1_player_settings.hpp': 'native/at1_player_settings.hpp',
     }
 
 

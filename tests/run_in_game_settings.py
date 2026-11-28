@@ -22,9 +22,9 @@ def main():
     args=parser.parse_args()
     out=Path(os.environ['AGENT_OUT_DIR']); obj=Path(os.environ['AGENT_OBJ_DIR'])
     r=args.runtime.resolve(strict=True)
-    files=[P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/at1_player_settings.hpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',r/'host/window.cpp',P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
+    files=[P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',r/'host/window.cpp',P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
     hashes={str(p):builder.digest(p) for p in files}
-    assert (P/'native/at1_player_settings.hpp').read_bytes()==(r/'host/at1_player_settings.hpp').read_bytes(), 'canonical staged owner drift'
+    assert not (r/'host/at1_player_settings.hpp').exists(), 'retired settings copy shadows canonical owner'
     receipt={'scope':'CPU-only; no game, GUI, GPU or OS input','sources':hashes,'commands':[],'status':'started'}
     def run(command,env=None):
         receipt['commands'].append(command)

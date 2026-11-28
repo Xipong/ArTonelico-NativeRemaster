@@ -45,5 +45,5 @@ int main(){
    p=Path(tmp)/'test.cpp';p.write_text(harness);exe=Path(tmp)/'test'
    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),str(p),'-o',str(exe)],check=True)
    subprocess.run([str(exe)],check=True)
-  self.assertEqual((ROOT/'native/at1_player_settings.hpp').read_bytes(),(ROOT/'upstream/runtime/host/at1_player_settings.hpp').read_bytes())
+  self.assertFalse((ROOT/'upstream/runtime/host/at1_player_settings.hpp').exists())
 if __name__=='__main__':unittest.main()

@@ -555,7 +555,8 @@ int main(int argc,char **argv){
 
     def test_native_settings_share_refresh_aware_preset_owner(self):
         owner = ROOT / 'native/at1_player_settings.hpp'
-        self.assertEqual(owner.read_bytes(), (ROOT / 'upstream/runtime/host/at1_player_settings.hpp').read_bytes())
+        self.assertTrue(owner.is_file())
+        self.assertFalse((ROOT / 'upstream/runtime/host/at1_player_settings.hpp').exists())
         host = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
         self.assertIn('host_presentation::rates_for_display(at1_player_settings::presentation_rates,hz,g_settings.draft.fps)', host)
         self.assertIn('host_settings::cycle(g_settings.draft.fps,step,rates)', host)

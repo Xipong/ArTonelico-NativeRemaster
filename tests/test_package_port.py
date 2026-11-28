@@ -196,7 +196,6 @@ class ExportTests(unittest.TestCase):
         put(self.runtime, 'CMakeLists.txt', '# patched runtime\n')
         for name in port.EMBEDDED_ENTRY_SOURCES:
             put(self.project, name, '// disc.at1layout' if name == 'native/port_launcher.cpp' else '// fixture')
-        put(self.runtime, 'host/at1_player_settings.hpp', '// fixture')
         put(self.runtime, 'host/settings.hpp', '// fixture')
         put(self.runtime, 'host/quickmenu.hpp', '// fixture')
         for name in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES):

@@ -29,10 +29,11 @@ class SettingsPackageTests(unittest.TestCase):
     hd_stamp=base.ExportTests.hd_stamp
     def setUp(self):
         base.ExportTests.setUp(self)
-    def test_source_contains_equal_canonical_and_staged_owner(self):
+    def test_source_contains_only_canonical_owner(self):
         self.call(source=True)
         with zipfile.ZipFile(self.destination) as z:
-            self.assertEqual(z.read('native/at1_player_settings.hpp'),z.read('upstream/runtime/host/at1_player_settings.hpp'))
+            self.assertIn('native/at1_player_settings.hpp',z.namelist())
+            self.assertNotIn('upstream/runtime/host/at1_player_settings.hpp',z.namelist())
             self.assertIn('upstream/runtime/host/settings.hpp',z.namelist())
             self.assertIn('upstream/runtime/host/quickmenu.hpp',z.namelist())
         self.assertEqual(port.verify_archive(self.destination)['kind'],'source')
@@ -40,10 +41,10 @@ class SettingsPackageTests(unittest.TestCase):
         self.native_receipt['entrypoint_source_files'].pop('native/at1_player_settings.hpp')
         base.json_put(self.nb,'build-receipt.json',self.native_receipt)
         self.assertIn('public startup source inventory incomplete',self.call(success=False)['error'])
-    def test_runtime_mirror_drift_refused(self):
+    def test_retired_runtime_copy_refused(self):
         base.put(self.runtime,'host/at1_player_settings.hpp','// changed mirror\n')
         self.rebind_runtime_receipt()
-        self.assertIn('canonical native/runtime source mismatch',self.call(success=False)['error'])
+        self.assertIn('retired native runtime mirror in source binding',self.call(success=False)['error'])
     def test_source_cannot_drop_owner_even_with_manifest_rewritten(self):
         self.call(source=True)
         forged=self.rewrite_archive({'native/at1_player_settings.hpp':None})

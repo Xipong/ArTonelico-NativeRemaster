@@ -68,5 +68,6 @@ int main(int argc,char**argv){
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),str(src),'-o',str(exe)],check=True)
     subprocess.run([str(exe),str(tmp_path/'player.ini')],check=True)
 
-def test_canonical_settings_mirror():
-    assert (ROOT/'native/at1_player_settings.hpp').read_bytes()==(ROOT/'upstream/runtime/host/at1_player_settings.hpp').read_bytes()
+def test_canonical_settings_owner():
+    assert (ROOT/'native/at1_player_settings.hpp').is_file()
+    assert not (ROOT/'upstream/runtime/host/at1_player_settings.hpp').exists()

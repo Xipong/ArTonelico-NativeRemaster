@@ -122,8 +122,7 @@ int main(int argc, char **argv) {
             subprocess.run([str(exe),tmp],check=True,timeout=30)
 
     def test_host_and_aot_use_canonical_settings(self):
-        self.assertEqual((ROOT/'native/at1_player_settings.hpp').read_bytes(),
-                         (ROOT/'upstream/runtime/host/at1_player_settings.hpp').read_bytes())
+        self.assertFalse((ROOT/'upstream/runtime/host/at1_player_settings.hpp').exists())
         for name in ('at1_pc_settings_model.hpp','at1_system_menu.hpp'):
             self.assertFalse((ROOT/'upstream/runtime/runtime/include'/name).exists())
         self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists())

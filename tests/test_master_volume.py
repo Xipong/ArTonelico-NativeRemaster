@@ -76,7 +76,7 @@ int main(){
    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),str(src),str(ROOT/'upstream/runtime/host/stretch.cpp'),'-pthread','-o',str(exe)],check=True)
    subprocess.run([str(exe)],check=True)
  def test_mirrors_and_final_consumer(self):
-  self.assertEqual((ROOT/'native/at1_player_settings.hpp').read_bytes(),(ROOT/'upstream/runtime/host/at1_player_settings.hpp').read_bytes())
+  self.assertFalse((ROOT/'upstream/runtime/host/at1_player_settings.hpp').exists())
   for name in ('at1_system_menu.hpp','at1_pc_settings_model.hpp'):
    self.assertFalse((ROOT/'upstream/runtime/runtime/include'/name).exists())
   self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').exists())

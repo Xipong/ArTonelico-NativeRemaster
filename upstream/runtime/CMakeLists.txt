@@ -73,6 +73,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_text_layout.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_save_phase_art.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_player_settings.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_pc_settings_model.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_battle_numbers_source.hpp"

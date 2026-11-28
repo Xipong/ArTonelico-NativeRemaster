@@ -2187,15 +2187,15 @@ def verify_archive(path: Path) -> dict:
         if (canonical_settings is not None or settings_ref or 'host/at1_player_settings.hpp' in bound
                 or 'host/settings.hpp' in bound or 'native/at1_player_settings.hpp' in names):
             if (not isinstance(canonical_settings, str) or not SHA.fullmatch(canonical_settings)
-                    or bound.get('host/at1_player_settings.hpp') != canonical_settings
+                    or 'host/at1_player_settings.hpp' in bound
                     or not {'host/settings.hpp', 'host/quickmenu.hpp'} <= set(bound)):
                 fail('in-game settings canonical/runtime inventory mismatch')
             if manifest['kind'] == 'source':
-                required.update(('native/at1_player_settings.hpp', 'upstream/runtime/host/at1_player_settings.hpp',
+                required.update(('native/at1_player_settings.hpp',
                                  'upstream/runtime/host/settings.hpp', 'upstream/runtime/host/quickmenu.hpp'))
-                for member in ('native/at1_player_settings.hpp', 'upstream/runtime/host/at1_player_settings.hpp'):
-                    if member in names and manifest['files'][member]['sha256'] != canonical_settings:
-                        fail('in-game settings source binding mismatch: ' + member)
+                member = 'native/at1_player_settings.hpp'
+                if member in names and manifest['files'][member]['sha256'] != canonical_settings:
+                    fail('in-game settings source binding mismatch: ' + member)
             elif manifest['provenance'].get('project_build_inputs', {}).get('launcher_sources', {}).get('native/at1_player_settings.hpp') != canonical_settings:
                 fail('in-game settings launcher producer inventory mismatch')
         cursors = manifest['provenance'].get('cursor_assets')

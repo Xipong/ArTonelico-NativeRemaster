@@ -288,8 +288,9 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     game_data = (complete or component_cmake or (runtime / 'host/game_data_boot.hpp').is_file()
                  or any((runtime / name).exists() or (runtime / name).is_symlink()
                         for name in GAME_DATA_NATIVE_SOURCES.values()))
-    settings = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
-                   for name in ('host/at1_player_settings.hpp', 'host/settings.hpp'))
+    settings = (complete or _NATIVE_SOURCES.direct_cmake_source('native/at1_player_settings.hpp') in cmake_source
+                or any((runtime / name).exists() or (runtime / name).is_symlink()
+                       for name in ('host/at1_player_settings.hpp', 'host/settings.hpp')))
     slices = complete or any(
         _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source if public == path
         else (runtime / path).exists() or (runtime / path).is_symlink()
@@ -306,7 +307,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **(BATTLE_NATIVE_SOURCES if battle else {}),
                **(GAME_DATA_NATIVE_SOURCES if game_data else {}),
                **(SLICE_NATIVE_SOURCES if slices else {}),
-               **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
+               **({'native/at1_player_settings.hpp': 'native/at1_player_settings.hpp'} if settings else {})}
     if complete:
         sources = native_profile_sources()
         for public in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES:
