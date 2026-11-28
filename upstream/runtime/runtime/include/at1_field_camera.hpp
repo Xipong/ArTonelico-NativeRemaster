@@ -232,4 +232,21 @@ inline const WorldMatrix *world_matrix(unsigned context) noexcept {
        std::memcmp(p.matrix.data(),PS2_RAM+context+960,sizeof p.matrix))return nullptr;
     return &p.matrix;
 }
+// The two floor-roster entries load this basis before any polygon culling.
+// Use the same immutable P*V sample as field picking; the physical +960
+// read remains authoritative for direct continuations, stale/orphaned
+// publications and unusual guest/scratch layouts.
+inline void load_floor_basis(Cpu &c) {
+    const auto model=c.r[16].w[0],context=c.r[18].w[0];
+    for(unsigned i=0;i<4;++i)ld128((model+16*i)&~15u,c.vu0.vf[16+i]);
+    set32(c.r[15],context+960u);
+    if(!(context&15u) && context<=kRamSize-1024 && model==context+16u) {
+        if(const auto *world=world_matrix(context)) {
+            std::memcpy(c.vu0.vf+20,world->data(),64);
+            return;
+        }
+    }
+    for(unsigned i=0;i<4;++i)ld128((c.r[15].w[0]+16*i)&~15u,c.vu0.vf[20+i]);
+}
+
 } // namespace ps2::field_camera

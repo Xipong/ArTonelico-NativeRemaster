@@ -27,6 +27,26 @@ def test_field_world_projection_consumer(tmp_path):
     subprocess.run([target], check=True, timeout=30)
 
 
+def test_floor_camera_retires_only_exact_setup_loads():
+    units = os.environ.get('AT1_GENERATED')
+    if not units:
+        pytest.skip('requires raw AT1_GENERATED')
+    import sys
+    sys.path.insert(0, str(ROOT / 'tools'))
+    from instrument_widescreen_units import FLOOR_CAMERA_SITES, floor_camera_transform
+    for owner, (entry, tail) in FLOOR_CAMERA_SITES.items():
+        before = (Path(units) / owner).read_text()
+        after = floor_camera_transform(before, owner).split('\n', 1)[1]
+        label = f'L_{entry:08X}:\n'
+        old_head, old_rest = before.split(label, 1)
+        new_head, new_rest = after.split(label, 1)
+        assert new_head == old_head
+        assert new_rest == '    ps2::field_camera::load_floor_basis(c);\n' + old_rest[old_rest.index(tail):]
+        with pytest.raises(ValueError, match='floor camera register loads drift'):
+            floor_camera_transform(before.replace(
+                label+'    ld128(', label+'    ld32(', 1), owner)
+
+
 def test_field_camera_pose_matches_raw_constructor(tmp_path):
     elf, generated = os.environ.get('AT1_ELF'), os.environ.get('AT1_GENERATED')
     if not elf or not generated:

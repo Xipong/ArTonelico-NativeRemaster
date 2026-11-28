@@ -2,6 +2,7 @@
 
 #include "at1_scene_visibility.hpp"
 #include "at1_backdrop.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -164,15 +165,12 @@ inline void camera_args(Cpu &c,bool background) {
     if(background) c.f[14]=fp::ee::mul(c.fcr31,c.f[14],c.f[20]);
     c.f[15]=ld32(0xa77af0);
 }
-inline void transform_preloaded(Cpu &c,unsigned destination) {
-    vu::mulabc4<0>(c.vu0,15,16,c.vu0.vf[4].w[0]);
-    vu::maddabc4<0>(c.vu0,15,17,c.vu0.vf[4].w[1]);
-    vu::maddabc4<0>(c.vu0,15,18,c.vu0.vf[4].w[2]);
-    vu::maddbc4<1>(c.vu0,15,destination,19,c.vu0.vf[4].w[3]);
+inline void transform_preloaded(Cpu &c) {
+    field_camera::project_column<16,5,true>(c.vu0,c.vu0.vf[4]);
 }
-inline void transform(Cpu &c,unsigned source,unsigned destination) {
+inline void transform(Cpu &c,unsigned source) {
     ld128(source&~15u,c.vu0.vf[4]);
-    transform_preloaded(c,destination);
+    transform_preloaded(c);
 }
 
 // The floor's local coordinates are still guest-authored; consume their
@@ -186,7 +184,7 @@ struct FloorLocalCorner {
         const auto offset=16*ordinal;
         ld128((record+176+offset)&~15u,xyzw);
         c.vu0.vf[4]=xyzw;
-        transform_preloaded(c,5);
+        transform_preloaded(c);
         st128(frame+32+offset,c.vu0.vf[5]);
         ld128((record+16+offset)&~15u,st);
         c.r[6]=st;
@@ -249,7 +247,7 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
     const auto sp=c.r[29].w[0],object=c.r[17].w[0];
     while(c.r[13].w[0]<8) {
         const auto vertex=sp+16*c.r[13].w[0];
-        detail::transform(c,object+144+16*c.r[13].w[0],5);
+        detail::transform(c,object+144+16*c.r[13].w[0]);
         vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
         c.r[8].d[0]=0x450e000045140000ull;
         c.r[9].d[0]=0x44e4000044d80000ull;
@@ -512,7 +510,7 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
         const auto object=ld32(c.r[16].w[0]);
         st32(object+108,c.r[2].d[0]!=0); c.budget-=6;
         if(c.r[2].d[0] || !ld32(object+512)) { pc=0x1502a0; continue; }
-        detail::transform(c,object+144,5);
+        detail::transform(c,object+144);
         st128((object+112)&~15u,c.vu0.vf[5]); c.budget-=17;
         const auto sp=c.r[29].w[0];
         if(!c.r[21].d[0]) {
@@ -1361,10 +1359,9 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         set32(c.r[13],c.r[29].w[0]+672);c.r[15].d[0]=0;c.budget-=2;pc=0x157ab8;continue;
     case 0x157ab8: {
         const auto i=c.r[16].w[0];ld128((c.r[19].w[0]+16*i)&~15u,c.vu0.vf[4]);
-        vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
-        vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
-        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
-        vu::ftoi4(c.vu0,15,6,5,4);vu::ftoi4(c.vu0,3,6,5,0);st128(c.r[29].w[0]+672+16*i,c.vu0.vf[6]);
+        field_camera::project_column<20,5,false>(c.vu0,c.vu0.vf[4]);
+        field_camera::finish_qmap_corner(c.vu0,c.vu0.vf[0].w[3]);
+        st128(c.r[29].w[0]+672+16*i,c.vu0.vf[6]);
         set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=17;
         if(c.r[16].sd[0]<c.r[20].sd[0]) {if(detail::pause(c,0x157ab8)) return;continue;}
         pc=0x157afc;continue;
