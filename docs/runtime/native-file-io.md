@@ -23,4 +23,4 @@ AT1_FILE_IO_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
   tests/test_iop_file_state.py tests/test_iop_read_bound.py
 ```
 
-Сравнивать полный guest RAM/соседние байты, position, уведомление и ответы при truncation/allocation failure, пустом/просроченном fd, alias и перекрытии. Используются настоящие именованные Layout с синтетическими файлами: границы 2 MiB/64 KiB, старое fd ABI, обрыв каждой позиции state section и повтор чтения из того же открытого файла после устранения truncation. Профили выделений и скорости копирования: [native-file-io.md в `981e2b3`](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-file-io.md), не оценка текущего PLAYER.
+Сравнивать полный guest RAM/соседние байты, position, уведомление и ответы при truncation/allocation failure, пустом/просроченном fd, alias и перекрытии. Используются настоящие именованные Layout с синтетическими файлами: границы 2 MiB/64 KiB, старое fd ABI, обрыв каждой позиции state section и повтор чтения из того же открытого файла после устранения truncation.

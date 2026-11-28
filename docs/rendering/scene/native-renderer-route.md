@@ -12,12 +12,10 @@ PLAYER использует один встроенный WGPU-рендерер.
 
 ## Nearest по ранее отрисованному источнику
 
-Проверяйте производителя исходной текстуры и версию native color/depth attachments, которую импортёр видит на границе чтения. Отдельно сверяйте фазу UV, CLAMP и выбор nearest/bilinear в материале. Старые тесты `exact_candidate` и tilebin из истории относятся к удалённому вычислительному raster path, а не к текущей геометрии.
+Проверяйте производителя исходной текстуры и версию native color/depth attachments, которую импортёр видит на границе чтения. Отдельно сверяйте фазу UV, CLAMP и выбор nearest/bilinear в материале.
 
 ## FMV: что действительно установлено
 
 Для видимого шва сравните одинаковую фазу и кроп на 1× и повышенном масштабе, отдельно — пиксели до GS и после выборки. Одна решётка на скриншоте не отличает ошибку IPU/VRAM от coverage, границ sprite/UV или фильтра. Учитывайте XYZ/XYOFFSET, UV/STQ, TEX0/TEX1, CLAMP, FRAME и alpha-test. Не лечите отдельный фон глобальным сдвигом. Для воспроизводимого сравнения полос и цельного слоя см. [титульный фон](native-title-backdrop.md).
 
 Для разбора задержки отделите время WGPU (`PS2_GPU_WGPU_TIME=300`), readback (`PS2_READBACK_LOG`) и hitch (`PS2_HITCH_LOG=<ms>`). `PS2_PRESENT_LOG` меняет режим submit thread; для окончательного сравнения оставьте одинаковые окно, поток и capture policy без лишнего лога.
-
-История: [исследование native/внешнего GS и его замеры](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-renderer-route.md); [первый эксперимент nearest](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-render-target-sampling.md). Их конфигурации и результаты не описывают текущий PLAYER.

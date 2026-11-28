@@ -16,7 +16,7 @@ Receiver отказывает при повторном/устаревшем tok
 python -m pytest -q tests/test_model_resource.py tests/test_model_resource_hooks.py tests/test_model_resource_instrumentation.py tests/test_model_aux_lifetime.py tests/test_model_transport.py
 ```
 
-Дополнительные входы: `AT1_PRIVATE_MODELS` с `grathno_{red,green,blue,purple}.bin`, `AT1_MODEL_ELF`, `AT1_MODEL_GENERATED` для исходной AOT. Публичные проверки включают устаревшие ticket/поколения, порядок/overlap, pause/resume и изменение payload при неизменном теге; часть периферии и внешние Shop frames управляются fixture. Не публикуйте retail-байты. Подробные исторические прогоны: [ресурс](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/model-resource-lifetime.md), [source hooks](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/model-resource-source-hooks.md), [выделения](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/model-auxiliary-lifetime.md), [DMA](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/model-ownership-transport.md).
+Дополнительные входы: `AT1_PRIVATE_MODELS` с `grathno_{red,green,blue,purple}.bin`, `AT1_MODEL_ELF`, `AT1_MODEL_GENERATED` для исходной AOT. Публичные проверки включают устаревшие ticket/поколения, порядок/overlap, pause/resume и изменение payload при неизменном теге; часть периферии и внешние Shop frames управляются fixture. Не публикуйте retail-байты.
 
 <a id="private-hip-motion"></a>
 ## Промежуточная поза модели HiP (приватная проверка)
