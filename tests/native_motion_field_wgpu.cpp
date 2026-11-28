@@ -276,14 +276,16 @@ void replay_fixture(const char *path,bool serial,bool actor,unsigned quarter,flo
         r.actions.emplace_back(NativeMotionReplay::Authored{authored,true});
     }
     need(l.prepare_source(enc) && r.prepare_source(enc) && l.prepare_pair(r,enc),"seal immutable source pair");
-    if (actor) {
-        std::size_t suffix_vertices=0;
-        for (const auto &action:std::span(l.actions).subspan(l.actor_frontier))
-            if (const auto *draw=std::get_if<NativeMotionReplay::Draw>(&action)) suffix_vertices+=draw->vertices.size();
-        const auto endpoint_bytes=wgpuBufferGetSize(l.prepared_pair->endpoints.get());
-        std::cout<<"actor checkpoint retained endpoint bytes: "<<endpoint_bytes<<std::endl;
-        need(endpoint_bytes==suffix_vertices*10*sizeof(float),"actor checkpoint retains only suffix endpoints");
-    }
+    const auto endpoint_bytes=wgpuBufferGetSize(l.prepared_pair->endpoints.get());
+    std::size_t suffix_draws=0,suffix_vertices=0;
+    for (const auto &action:std::span(l.actions).subspan(l.prepared_pair->frontier))
+        if (const auto *draw=std::get_if<NativeMotionReplay::Draw>(&action)) {
+            ++suffix_draws;
+            suffix_vertices+=draw->vertices.size();
+        }
+    std::cout<<"retained endpoint bytes: "<<endpoint_bytes<<" for "<<suffix_draws<<" draws / "<<suffix_vertices<<" vertices"<<std::endl;
+    need(endpoint_bytes==(1+8*suffix_draws+2*suffix_vertices)*sizeof(std::uint32_t) &&
+         endpoint_bytes<suffix_vertices*10*sizeof(float),"one cell descriptor per draw, not per vertex");
     if (mixed_case) {
         const auto &bounds=l.prepared_pair->bounds;
         using Box=NativeMotionReplay::PreparedPair::Box;

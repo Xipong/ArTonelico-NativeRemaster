@@ -97,20 +97,30 @@ fn motion_xy(a: vec2f, b: vec2f) -> vec2f {
     return vec2f(motion_axis(a.x,b.x,view.w),motion_axis(a.y,b.y,view.w));
 }
 
-fn motion_vertex(v: VIn, endpoint: vec4f, cell: vec4f, projection: vec2f, clip_z: f32) -> VOut {
+fn motion_vertex(v: VIn, endpoint: vec2f, vertex_index: u32, clip_z: f32) -> VOut {
     var pose=v;
-    pose.pos=motion_xy(v.pos,endpoint.xy);
+    pose.pos=motion_xy(v.pos,endpoint);
     var shift=vec2f(0.0);
-    if (projection.x>0.0) {
-        let origin=motion_xy(endpoint.zw,cell.xy);
-        let corner=origin+cell.zw;
+    // Replay bindings use their otherwise unused texture arena for one
+    // descriptor per retained draw. Setup and vertex indices are rebased
+    // independently after an actor checkpoint.
+    let b=1u+8u*((v.si & ~VERTEX_SETUP_FLAGS)-scene_arena[0]);
+    let projection=bitcast<f32>(scene_arena[b+7u]);
+    if (projection>0.0) {
+        let start_origin=vec2f(bitcast<f32>(scene_arena[b+1u]),bitcast<f32>(scene_arena[b+2u]));
+        let end_origin=vec2f(bitcast<f32>(scene_arena[b+3u]),bitcast<f32>(scene_arena[b+4u]));
+        let cell_extent=vec2f(bitcast<f32>(scene_arena[b+5u]),bitcast<f32>(scene_arena[b+6u]));
+        let corner_index=array<u32,6>(0u,1u,2u,1u,3u,2u)[vertex_index-scene_arena[b]];
+        let corner_offset=select(vec2f(0.0),cell_extent,(vec2u(corner_index) & vec2u(1u,2u))!=vec2u(0u));
+        let origin=motion_xy(start_origin,end_origin);
+        let corner=origin+corner_offset;
         let center=0.5*view.x;
-        pose.pos=vec2f(select(fma(corner.x-center,projection.x,center),corner.x,projection.x==1.0),corner.y);
-        shift=origin-endpoint.zw;
+        pose.pos=vec2f(select(fma(corner.x-center,projection,center),corner.x,projection==1.0),corner.y);
+        shift=origin-start_origin;
         // Original projected endpoints are the source-pose oracle. Avoid a
         // second projection rounding at exactly either retained endpoint.
         if (view.w==0.0) { pose.pos=v.pos; }
-        if (view.w==1.0) { pose.pos=endpoint.xy; }
+        if (view.w==1.0) { pose.pos=endpoint; }
     }
     var out=vertex(pose,clip_z);
     out.cell_shift=shift;
@@ -118,13 +128,13 @@ fn motion_vertex(v: VIn, endpoint: vec4f, cell: vec4f, projection: vec2f, clip_z
 }
 
 @vertex
-fn vs_motion(v: VIn, @location(6) endpoint: vec4f, @location(7) cell: vec4f, @location(8) projection: vec2f) -> VOut {
-    return motion_vertex(v,endpoint,cell,projection,v.z);
+fn vs_motion(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32) -> VOut {
+    return motion_vertex(v,endpoint,vertex_index,v.z);
 }
 
 @vertex
-fn vs_motion_depth(v: VIn, @location(6) endpoint: vec4f, @location(7) cell: vec4f, @location(8) projection: vec2f) -> VOut {
-    return motion_vertex(v,endpoint,cell,projection,0.5);
+fn vs_motion_depth(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32) -> VOut {
+    return motion_vertex(v,endpoint,vertex_index,0.5);
 }
 
 @vertex
@@ -1159,9 +1169,9 @@ fn fs_depth(in: VOut) -> DepthOut {
 
 // Same source transform and coverage as the ordinary motion pipeline.
 @vertex
-fn vs_motion_field(v: VIn, @location(6) endpoint: vec4f, @location(7) cell: vec4f, @location(8) projection: vec2f,
+fn vs_motion_field(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32,
         @builtin(instance_index) shape: u32) -> VOut {
-    var o=motion_vertex(v,endpoint,cell,projection,0.5);
+    var o=motion_vertex(v,endpoint,vertex_index,0.5);
     o.field_index=shape;
     return o;
 }

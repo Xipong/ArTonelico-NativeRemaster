@@ -724,16 +724,14 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     vbl.arrayStride = sizeof(Vtx);
     vbl.attributeCount = 6;
     vbl.attributes = attrs;
-    WGPUVertexAttribute endpoint[3]{WGPU_VERTEX_ATTRIBUTE_INIT,WGPU_VERTEX_ATTRIBUTE_INIT,WGPU_VERTEX_ATTRIBUTE_INIT};
-    for (unsigned i=0;i<3;++i) {
-        endpoint[i].format=i==2 ? WGPUVertexFormat_Float32x2 : WGPUVertexFormat_Float32x4;
-        endpoint[i].shaderLocation=6+i; endpoint[i].offset=i*4*sizeof(float);
-    }
+    auto endpoint=WGPU_VERTEX_ATTRIBUTE_INIT;
+    endpoint.format=WGPUVertexFormat_Float32x2;
+    endpoint.shaderLocation=6;
     std::array<WGPUVertexBufferLayout,2> motion_vertices{vbl,WGPU_VERTEX_BUFFER_LAYOUT_INIT};
-    motion_vertices[1].arrayStride=10*sizeof(float);
+    motion_vertices[1].arrayStride=2*sizeof(float);
     motion_vertices[1].stepMode=WGPUVertexStepMode_Vertex;
-    motion_vertices[1].attributeCount=std::size(endpoint);
-    motion_vertices[1].attributes=endpoint;
+    motion_vertices[1].attributeCount=1;
+    motion_vertices[1].attributes=&endpoint;
     WGPUBlendState bs = WGPU_BLEND_STATE_INIT;
     bs.color.operation = l.op == 0 ? WGPUBlendOperation_Add : l.op == 1 ? WGPUBlendOperation_Subtract : WGPUBlendOperation_ReverseSubtract;
     bs.color.srcFactor = factor_of(l.src);
@@ -1059,7 +1057,10 @@ bool build_layouts(Context &c) {
         rl[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
         rl[i].binding = static_cast<std::uint32_t>(i);
     }
-    rl[0].visibility = rl[1].visibility = WGPUShaderStage_Fragment;
+    rl[0].visibility = WGPUShaderStage_Fragment;
+    // Source draws use their texture arena in the fragment stage. Replay
+    // has no such materials, and uses the same binding for cell descriptors.
+    rl[1].visibility = WGPUShaderStage_Vertex|WGPUShaderStage_Fragment;
     rl[0].buffer.type = rl[1].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
     rl[2].visibility = static_cast<WGPUShaderStage>(WGPUShaderStage_Vertex | WGPUShaderStage_Fragment);  // the fragment stage reads view.z (the depth load)
     rl[2].buffer.type = WGPUBufferBindingType_Uniform;
@@ -1185,6 +1186,7 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     struct Geometry {
         Buffer vertices, setups;
         std::vector<std::uint32_t> starts;
+        std::size_t vertex_count{};
     };
     struct PreparedPair;
     std::shared_ptr<const Geometry> geometry;
@@ -6032,6 +6034,7 @@ bool NativeMotionReplay::prepare_source(WGPUCommandEncoder encoder) noexcept try
     }
     constexpr std::size_t budget=16ull<<20; // the existing source geometry budget
     if (vertices.empty() || vertices.size()*sizeof(Vtx)+setups.size()*4>budget) return false;
+    candidate->vertex_count=vertices.size();
     candidate->vertices=upload_scene_range(device,encoder,std::as_bytes(std::span(vertices)),WGPUBufferUsage_Vertex);
     candidate->setups=upload_scene_range(device,encoder,std::as_bytes(std::span(setups)),WGPUBufferUsage_Storage);
     if (!candidate->vertices || !candidate->setups) return false;
@@ -6044,7 +6047,7 @@ struct NativeMotionReplay::PreparedPair {
     // and scalar descriptors are value-owned; there is no A -> B -> A cycle.
     std::weak_ptr<const unsigned> right_identity;
     Buffer endpoints;
-    std::size_t frontier{}, first_draw{};
+    std::size_t frontier{}, first_draw{}, endpoint_vertex_offset{};
     using Box=scene_snapshot_batch::Rect;
     struct MovingBounds {
         std::array<float,4> from{}, to{}; // xmin,ymin,xmax,ymax
@@ -6084,12 +6087,28 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
     auto pair=std::make_shared<PreparedPair>();
     pair->right_identity=right.identity;
     pair->frontier=replay_frontier(right);
-    std::vector<std::array<float,10>> endpoints;
+    const auto prefix=std::span(actions).first(pair->frontier);
+    pair->first_draw=std::ranges::count_if(prefix,[](const auto &a) { return std::holds_alternative<Draw>(a); });
+    if (pair->first_draw>=geometry->starts.size()) return false;
+    const auto base_vertex=geometry->starts[pair->first_draw];
+    const auto draws=geometry->starts.size()-pair->first_draw;
+    const auto cells_begin=std::size_t(1);
+    const auto xy=cells_begin+draws*8;
+    const auto vertices=geometry->vertex_count-base_vertex;
+    const auto words=xy+vertices*2;
+    if (!vertices || words>(16ull<<20)/sizeof(std::uint32_t)) return false;
+    // One allocation bound both as read-only cell metadata and as a vertex
+    // source of exact right-endpoint XY. The slot 1 byte offset begins XY.
+    std::vector<std::uint32_t> endpoints;
+    endpoints.reserve(words);
+    endpoints.resize(xy);
+    endpoints[0]=static_cast<std::uint32_t>(pair->first_draw);
+    pair->endpoint_vertex_offset=xy*sizeof(std::uint32_t);
+    std::size_t draw_number=0;
     const std::array ratio{double(width)/logical_w,double(height)/logical_h};
-    for (std::size_t i=0;i<actions.size();++i) if (const auto *draw=std::get_if<Draw>(&actions[i])) {
-        // An admitted checkpoint fixes the entire prefix. None of its
-        // vertices or material variants can be reached by this pair.
-        if (i<pair->frontier) { ++pair->first_draw; continue; }
+    for (const auto &action:std::span(actions).subspan(pair->frontier)) if (const auto *draw=std::get_if<Draw>(&action)) {
+        // This binding is still the native texture arena on the source.
+        if (draw->run.look.scene_rgba8 || draw_number>=draws) return false;
         const char *reason=nullptr;
         bool moved=false;
         const auto match=draw->mark.part ? right.corresponding(*draw,reason,moved) : nullptr;
@@ -6132,17 +6151,20 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
             else pair->bounds.emplace_back(box);
         } else pair->bounds.emplace_back(clip);
         pair->field.push_back(replay_field_material(*draw,a,*this,clip) && (!end || replay_field_material(*end,b,right,clip)));
-        for (std::size_t j=0;j<a.size();++j) {
-            std::array<float,10> v{b[j].x,b[j].y};
-            if (end && draw->cell_quad) {
-                constexpr unsigned corner[]{0,1,2,1,3,2};
-                v[2]=draw->cell_quad->origin[0]; v[3]=draw->cell_quad->origin[1];
-                v[4]=end->cell_quad->origin[0]; v[5]=end->cell_quad->origin[1];
-                v[6]=(corner[j]&1) ? draw->cell_quad->span[0] : 0.f;
-                v[7]=(corner[j]&2) ? draw->cell_quad->span[1] : 0.f;
-                v[8]=projection;
-            }
-            endpoints.push_back(v);
+        if (end && draw->cell_quad) {
+            if (a.size()!=6) return false; // canonical two-triangle quad order
+            const auto &from=draw->cell_quad->origin;
+            const auto &to=end->cell_quad->origin;
+            const auto &span=draw->cell_quad->span;
+            const auto bits=[](float v) { return std::bit_cast<std::uint32_t>(v); };
+            const std::array cell{std::uint32_t((endpoints.size()-xy)/2),bits(from[0]),bits(from[1]),
+                bits(to[0]),bits(to[1]),bits(span[0]),bits(span[1]),bits(projection)};
+            std::ranges::copy(cell,endpoints.begin()+cells_begin+draw_number*cell.size());
+        }
+        ++draw_number;
+        for (const auto &v:b) {
+            endpoints.push_back(std::bit_cast<std::uint32_t>(v.x));
+            endpoints.push_back(std::bit_cast<std::uint32_t>(v.y));
         }
         // Resolve the existing native material variants on the source owner,
         // before optional render-time work begins.
@@ -6152,9 +6174,9 @@ bool NativeMotionReplay::prepare_pair(const NativeMotionReplay &right,WGPUComman
         else ready=pipeline_for(draw->run.look,false,false,nullptr,PipelineUse::Draw,true)!=nullptr;
         if (!ready) return false;
     }
-    if (pair->first_draw>=geometry->starts.size() || endpoints.empty() ||
-        endpoints.size()*sizeof(endpoints.front())>(16ull<<20)) return false;
-    pair->endpoints=upload_scene_range(device,encoder,std::as_bytes(std::span(endpoints)),WGPUBufferUsage_Vertex);
+    if (draw_number!=draws || endpoints.size()!=words) return false;
+    pair->endpoints=upload_scene_range(device,encoder,std::as_bytes(std::span(endpoints)),
+        WGPUBufferUsage_Vertex|WGPUBufferUsage_Storage);
     if (!pair->endpoints) return false;
     if (field_capture_enabled() && field_pipelines_ok() && !g_gpu.motion_field_pipeline) {
         wgpuDevicePushErrorScope(device,WGPUErrorFilter_Validation);
@@ -6363,7 +6385,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
         auto &cached=bindings.materials[draw.texture.get()][unsigned(destination)|unsigned(draw.self_source)*2u];
         if (!serial && cached) return cached;
         if (destination) make_shadow(target);
-        const SceneBindingKey key{sb,LV.dummy_buf,view,
+        const SceneBindingKey key{sb,pair ? pair->endpoints.get() : LV.dummy_buf,view,
             draw.texture ? draw.texture->pixels : LV.dummy_buf,draw.texture ? draw.texture->levels : LV.dummy_buf,
             draw.self_source ? target.source_snapshot_view : LV.dummy_view,
             destination ? target.shadow_view : LV.dummy_view,target.depth_owner->snapshot_view};
@@ -6397,7 +6419,7 @@ bool NativeMotionReplay::record_sample(const MotionReplay &other,::at1::scene_mo
     const auto start_vertices=[&](WGPURenderPassEncoder p) {
         commands.reset(p);
         commands.vertices(0,vb,std::uint64_t(base_vertex)*sizeof(Vtx));
-        if (pair) commands.vertices(1,pair->endpoints.get());
+        if (pair) commands.vertices(1,pair->endpoints.get(),pair->endpoint_vertex_offset);
     };
     if (initial) {
         copy(initial->color,output.color());
