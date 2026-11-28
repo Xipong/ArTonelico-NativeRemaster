@@ -23,8 +23,8 @@ inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=fa
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
     const auto span=[](unsigned p,unsigned n){return p && p<=kRamSize-n;};
-    if (!span(slot,40) || !span(data,sprite?(compact_kind==4?52u:compact_kind==2?39u:45u):80u) ||
-        ram[slot+32]!=(sprite?compact_kind:1) || word<unsigned>(ram+slot+36)!=data)
+    if (!span(slot,40) || !span(data,sprite?(compact_kind==4?52u:compact_kind==2?39u:45u):(compact_kind==3?59u:80u)) ||
+        ram[slot+32]!=(sprite?compact_kind:(compact_kind==3?3:1)) || word<unsigned>(ram+slot+36)!=data)
         return {};
     const auto descriptor=word<unsigned>(ram+slot);
     if (!span(descriptor,16)) return {};
@@ -36,7 +36,7 @@ inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=fa
     const auto record=records+unsigned(index)*20;
     if (!span(record,20)) return {};
     const auto *row=ram+record;
-    const auto handle=word<std::uint16_t>(ram+data+(sprite?(compact_kind?20:32):64));
+    const auto handle=word<std::uint16_t>(ram+data+(sprite?(compact_kind?20:32):(compact_kind==3?40:64)));
     if (handle>0x7fffu || handle!=word<std::uint16_t>(row)) return {};
     return Source{row,kind,handle};
 }
@@ -1040,6 +1040,7 @@ inline bool writer_context(unsigned display) noexcept {
 // Authenticate the completed projection independently
 // of the *result* of the original horizontal tests. Vertical/W/Z and
 // source/packet ownership remain unchanged for this source family.
+template<bool Compact=false>
 inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c) noexcept {
     if (c.r[11].d[0]>1 || c.r[10].d[0]>1 ||
         c.r[9].d[0] != 1 || c.r[8].d[0] != 1) return {};
@@ -1049,16 +1050,23 @@ inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c
     const auto get = [ram](std::uint32_t at) { return word<std::uint32_t>(ram + at); };
 
     const auto sp = c.r[29].w[0], display = c.r[17].w[0], data = c.r[16].w[0];
-    if ((sp & 15u) || !span(sp,288) || get(sp+280) != 0x15f7b0u ||
-        !span(display,104) || !span(data,80)) return {};
-    const auto owner=source(get(sp+256),data);
+    if ((sp & 15u) || !span(sp,288) || get(sp+280) != (Compact?0x15f7d8u:0x15f7b0u) ||
+        !span(display,104) || !span(data,Compact?59:80)) return {};
+    const auto owner=source(get(sp+256),data,false,Compact?3:0);
     if (!owner) return {};
     const auto table=0xadeae0u+owner->handle*320u;
     if (!span(table,320)) return {};
-    const auto context = ram[data+67];
-    if (context > 1 || get(0xa77cfc) != 0x44200000 || get(0xa77d00) != 0x43e00000)
+    const auto context = ram[data+(Compact?43:67)];
+    constexpr unsigned limits=Compact?0xa77d20:0xa77cfc;
+    if (context > 1 || get(limits) != 0x44200000 || get(limits+4) != 0x43e00000)
         return {};
 
+
+    if constexpr(Compact) {
+        const auto root=c.r[18].w[0];
+        if(!span(root,4) || get(root)!=display ||
+           !atlas_dma::quad_header(ram+sp+16*context,context))return {};
+    }
 
     struct Vertex { std::uint32_t x16,y16; };
     std::array<Vertex,4> vertices{};
@@ -1070,8 +1078,13 @@ inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c
         // The writer packs Z by shifting left four, and the GS XYZF decoder
         // shifts it back. Keep the already clamped pre-rejection Z.
         if (point.x16 > 65535 || point.y16 > 65535 || get(at+8)>0xffffff ||
-            word<std::int32_t>(ram+at+12)<=0 || word<std::uint16_t>(ram+data+48+4*i)>0x3fffu ||
-            word<std::uint16_t>(ram+data+50+4*i)>0x3fffu) return {};
+            word<std::int32_t>(ram+at+12)<=0 || word<std::uint16_t>(ram+data+(Compact?10*i:48+4*i))>0x3fffu ||
+            word<std::uint16_t>(ram+data+(Compact?10*i+2:50+4*i))>0x3fffu) return {};
+        if constexpr(Compact) {
+            const auto uv=sp+96+16*i;
+            if(get(uv)!=word<std::uint16_t>(ram+data+10*i) ||
+               get(uv+4)!=word<std::uint16_t>(ram+data+10*i+2))return {};
+        }
         xmin = std::min(xmin,point.x16);
         xmax = std::max(xmax,point.x16);
         ymin = std::min(ymin,point.y16);
@@ -1096,6 +1109,7 @@ inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c
 // authenticate is not a cull: preserve the original decision (including
 // state-bearing degenerate packets). No material residency, private
 // transport, or later GPU acknowledgement participates in this decision.
+template<bool Compact=false>
 inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool authored_source) noexcept {
     using at1_scene_visibility::Decision;
     const auto x_scale=::at1::camera::active_x_scale();
@@ -1104,7 +1118,7 @@ inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool authored_so
     if(!authored_source || x_scale==::at1::camera::classic_x_scale || g_watch_on ||
        !gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire))
         return Decision::unavailable;
-    const auto bounds=field_visibility::projected_bounds(cpu);
+    const auto bounds=field_visibility::projected_bounds<Compact>(cpu);
     if(!bounds || !field_visibility::writer_context(cpu.r[17].w[0]))return Decision::unavailable;
     return bounds->visible(x_scale)?Decision::visible:Decision::outside;
 }
@@ -1114,6 +1128,18 @@ inline bool reject_quad_horizontal(Cpu &c,bool authored_source) noexcept {
     if(at1_scene_visibility::reject(decision,c.r[11].d[0]==0)) return true;
     c.budget-=2;
     return at1_scene_visibility::reject(decision,c.r[10].d[0]==0);
+}
+
+// Compact quad uses the same exact triangle strip and native off-scissor
+// consumer, but rescue only stock rejects. Never remove a stock state write.
+inline bool reject_compact_quad_horizontal(Cpu &c,bool authored_source) noexcept {
+    using at1_scene_visibility::Decision;
+    c.budget-=2;
+    const bool first=c.r[11].d[0]==0,second=c.r[10].d[0]==0;
+    const bool rescue=(first || second) && visibility<true>(c,authored_source)==Decision::visible;
+    if(first && !rescue)return true;
+    c.budget-=2;
+    return second && !rescue;
 }
 
 // 15bcb0's two-vertex writer continues at 15c000 with projected positions

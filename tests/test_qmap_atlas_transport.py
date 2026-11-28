@@ -88,6 +88,27 @@ def test_qmap_atlas_writer(tmp_path, unused):
                              compact[start:])
             name=f'compact_sprite_{kind}_{suffix}'
             fixture = fixture.replace(f'// {name}',wrap(name,compact))
+    for suffix, text in (('original', old), ('wide', new)):
+        compact = text.split('L_0015DC14:',1)[1].split('L_0015E034:',1)[0]
+        gate = '    if (' + ('c.r[11].d[0] == 0ull)' if suffix=='original' else
+            'ps2::at1_qmap_atlas::reject_compact_quad_horizontal(c, ps2::g_options.widescreen))')
+        start = compact.index(gate) - (len('    c.budget -= 2;\n') if suffix=='original' else 0)
+        compact = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
+                         compact[start:])
+        name=f'compact_quad_{suffix}'
+        fixture=fixture.replace(f'// {name}',wrap(name,compact))
+    # Run the exact consumer aperture predicate as well as the actual
+    # GIF/GS assembly. Only supply the active output and framebuffer view.
+    hwdraw=(RT/'src/gs/gpu/hwdraw.cpp').read_text()
+    aperture = ('namespace wide_consumer {\n'
+                'struct Chart { bool on=true,widescreen=true; unsigned width=1920,height=1080,'
+                'logical_w=640,logical_h=448;float x_scale=.75f; };\n'
+                'namespace live { Chart SC,scene_output; }\nusing namespace live;\n'
+                'float f(std::uint32_t x) {return std::bit_cast<float>(x); }\n' +
+                '\n'.join(scope(hwdraw, finder) for finder in (
+                    'float scene_project_x(', 'bool scene_full_x_scissor(', 'bool scene_unclipped_visible(')) +
+                '\n}\n')
+    fixture=fixture.replace('// ACTUAL WIDE CONSUMER',aperture)
     flush_original = (raw/'unit_0001.cpp').read_text()
     production_flush = labels.instrument_flush(flush_original)
     assert labels.inverse_flush(production_flush) == flush_original

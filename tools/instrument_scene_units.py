@@ -408,6 +408,15 @@ def instrument_qmap_atlas(source, image=None):
             f'ps2::at1_qmap_atlas::reject_sprite_horizontal<{kind}>(c, ps2::g_options.widescreen))').replace(
             'L_0015C328',finish)
         source=source.replace(compact,compact.replace(compact_gates,compact_wide,1),1)
+    compact_quad = block(source,0x15d848,0x15e034)
+    quad_gates = ''.join('    c.budget -= 2;\n' +
+        QMAP_SIDE_GATES[r].replace('L_0015CABC','L_0015E020') for r in (11,10))
+    if compact_quad.count(quad_gates)!=1:
+        raise ValueError('Qmap compact quad horizontal gates drift')
+    quad_wide = QMAP_SIDE_GATES[11].replace('c.r[11].d[0] == 0ull)',
+        'ps2::at1_qmap_atlas::reject_compact_quad_horizontal(c, ps2::g_options.widescreen))').replace(
+        'L_0015CABC','L_0015E020')
+    source=source.replace(compact_quad,compact_quad.replace(quad_gates,quad_wide,1),1)
     # The entire sprite unit is already pinned above. Keep the earlier
     # material/reserve callbacks and replace only the actual emitter.
     emitter = block(source, 0x15c264, 0x15c324)

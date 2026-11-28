@@ -42,6 +42,9 @@ using namespace ps2;
 // compact_sprite_2_wide
 // compact_sprite_4_original
 // compact_sprite_4_wide
+// compact_quad_original
+// compact_quad_wide
+// ACTUAL WIDE CONSUMER
 // ACTUAL EMPTY FLUSHES
 // ACTUAL CACHED SETUP
 
@@ -410,6 +413,82 @@ int main(int argc,char **argv){try{
     check(gs::gpu::triangles==reference);
  }
  std::cout<<"PASS production wide Qmap writer retains ordered source triangles in all queue and bank modes\n";
+ // The completed kind3 quad uses the original two ordered GIF/GS kicks.
+ // Compare every vertex/state field with the same geometry moved in bounds.
+ for(unsigned bank_index:{0u,1u})for(bool right:{false,true}) {
+    const auto dest=kScratchpadBase+8192*bank_index;
+    auto *packet=PS2_SPR+8192*bank_index;
+    const auto draw=[&](auto writer,int dx,float scale,bool owner=true,unsigned caller=0x15f7d8) {
+        auto c=seed();
+        const auto st=sp-288;
+        st8(slot+32,3);st32(0xa77d20,0x44200000);st32(0xa77d24,0x43e00000);
+        st32(display,dest);st32(display+4,dest);st32(display+48,0);
+        st32(display+64,bank_index);st32(display+100,0);
+        const unsigned handle=ld16(0x4f4ffc);
+        st16(data+40,handle);st8(data+43,bank_index);
+        st16(data+50,0);st8(data+54,173);st32(0x58eba8,0);
+        c.r[29].w[0]=st;c.r[16].w[0]=data;c.r[17].w[0]=display;c.r[18].w[0]=display+128;
+        std::memcpy(PS2_RAM+st,PS2_RAM+0x992c78,32);
+        st64(st+256,slot);st64(st+264,0);st64(st+272,0);st64(st+280,caller);
+        Reg128 tint{}; tint.w[0]=51;tint.w[1]=109;tint.w[2]=137;tint.w[3]=93;
+        st128(st+224,tint);
+        c.r[11].d[0]=c.r[10].d[0]=0;
+        for(unsigned i=0;i<4;++i){
+            const unsigned col=(i&1)^bank_index,row=i>>1;
+            const int x=(col?25966:22350)-int(row)*180+dx;
+            const unsigned y=26400+row*3200+col*53;
+            c.r[11].d[0]|=x>=1728*16;c.r[10].d[0]|=x<(1728+640)*16;
+            Reg128 xy{};xy.w[0]=x;xy.w[1]=y;xy.w[2]=1700+i*31;xy.w[3]=1;
+            st128(st+160+16*i,xy);
+            Reg128 uv{};uv.w[0]=2048+(col?768:0)+row*10;uv.w[1]=1024+row*700+col*16;
+            st128(st+96+16*i,uv);
+            st16(data+10*i,std::uint16_t(uv.w[0]));st16(data+10*i+2,std::uint16_t(uv.w[1]));
+        }
+        c.r[9].d[0]=c.r[8].d[0]=1;
+        g_options.widescreen=true;gs::authored_scene::wide_geometry_owner.store(owner);
+        ::at1::camera::publish_x_scale(scale);
+        std::memset(packet,0x75,8192);
+        writer(c,0,0);
+        check(c.pc==caller && c.r[29].w[0]==sp);
+        gs::gpu::triangles.clear();gs::g_state.prmodecont=1;
+        if(ld32(display)>dest)gif::render(3,packet,11);
+        return ld32(display)-dest;
+    };
+    constexpr int middle=6300;
+    const int side=right?16750:170;
+    constexpr float wide14=::at1::camera::x_scale({14,9});
+    check(draw(compact_quad_original,middle,1)==176 && gs::gpu::triangles.size()==2);
+    const auto core=gs::gpu::triangles;
+    const auto prim=gs::g_state.prim, state_tex0=gs::g_state.ctx[bank_index].tex0;
+    std::array<std::uint8_t,176> original;std::memcpy(original.data(),packet,176);
+    check(draw(compact_quad_wide,middle,1)==176 && !std::memcmp(original.data(),packet,176));
+    check(draw(compact_quad_original,side,.75f)==0 && gs::gpu::triangles.empty());
+    check(draw(compact_quad_wide,side,1)==0);
+    check(draw(compact_quad_wide,side,wide14)==0);
+    check(draw(compact_quad_wide,right?16150:1000,wide14)==176);
+    check(draw(compact_quad_wide,side,.75f,false)==0);
+    check(draw(compact_quad_wide,side,.75f,true,0x15f7b0)==0);
+    check(draw(compact_quad_wide,side,.75f)==176 && gs::gpu::triangles.size()==2);
+    auto expected=core;
+    for(auto &tri:expected)for(auto &v:tri)if(v[1])v[0]+=side-middle;
+    check(gs::gpu::triangles==expected && gs::g_state.prim==prim && gs::g_state.ctx[bank_index].tex0==state_tex0);
+    wide_consumer::live::scene_output.x_scale=.75f;
+    std::uint32_t draw_setup[40]{};
+    constexpr std::uint32_t scissor_x=639u<<16,scissor_y=447u<<16;
+    draw_setup[2]=10;draw_setup[10]=scissor_x;draw_setup[11]=scissor_y;
+    for(const auto &tri:gs::gpu::triangles) {
+        gs::Vertex vertices[3]{};
+        for(unsigned i=0;i<3;++i) {vertices[i].x=tri[i][0];vertices[i].y=tri[i][1];}
+        int box[4];
+        std::uint32_t record[28]{};
+        check(gs::gpu::prim_setup::triangle(record,box,vertices,1728*16,1824*16,1.f,scissor_x,scissor_y,true,false));
+        check(box[0]>box[2]); // actual GPU setup reaches its off-scissor branch
+        check(wide_consumer::scene_unclipped_visible(draw_setup,record,0,nullptr));
+    }
+    for(const auto &tri:expected)for(const auto &v:tri)check(v[9]==173 && (v[5]>>24)==93);
+ }
+ ::at1::camera::publish_x_scale(.75f);
+ std::cout<<"PASS compact Qmap quad reaches both original ordered wide kicks with exact texture, vertices and state\n";
  // The split 15bcb0→15c000 writer of Viola's two-vertex type-50 cell.
  // The left case uses the final projected values of a retained stock reject;
  // the centre reference moves the same sprite, with its state and UVs intact.
