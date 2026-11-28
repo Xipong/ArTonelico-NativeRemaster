@@ -127,13 +127,13 @@ ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source,
     return ticket;
 }
 
-bool MotionPresenter::publish(const MotionSource &source, MotionReplay::Lease replay) {
+bool MotionPresenter::publish(const MotionSource &source, MotionReplay::Lease replay, bool link_previous) {
     if (!replay) {
         reset();
         return false;
     }
     if (!admit_source(source,true)) return false;
-    const bool moves=right_replay_ && same_layout(*right_.target,*source.target) && right_replay_->moves_to(*replay);
+    const bool moves=link_previous && right_replay_ && same_layout(*right_.target,*source.target) && right_replay_->moves_to(*replay);
     advance_source(source);
     left_replay_=moves ? std::move(right_replay_) : MotionReplay::Lease{};
     right_replay_=std::move(replay);

@@ -118,7 +118,9 @@ public:
         const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
     // Admits a source, not necessarily a moving pair. A cut may seed a new
     // pair; authored tickets and renderer replays never pair with each other.
-    [[nodiscard]] bool publish(const MotionSource &, MotionReplay::Lease);
+    // An already expired interval needs the exact right source for the next
+    // pair, but no matching, geometry planning or recording for this one.
+    [[nodiscard]] bool publish(const MotionSource &, MotionReplay::Lease, bool link_previous=true);
     bool paired() const noexcept;
     // Pair-local spare presentation window. Neither canonical deadline nor GPU
     // receipt is rewritten. Its visual sample follows the same clock mapping.

@@ -3721,7 +3721,11 @@ void publish() try {
         g_picture.motion_timeline};
     const ::at1::wgpu_scene::AuthoredPose pose{source.token,sealed->continuity,source.timeline.time_ns,source.target->layout(),
         sealed->parts,::at1::wgpu_scene::TargetCoverage::complete};
-    const bool certified=sealed->replay ? output->publish(source,std::move(sealed->replay)) :
+    // Pair qualification walks authored geometry. Neither nominal nor spare
+    // slots can execute after B's unchanged deadline. Keep B as a possible
+    // left endpoint without running optional matching on the mandatory path.
+    const bool link_previous=PresentationClock::now()<deadline;
+    const bool certified=sealed->replay ? output->publish(source,std::move(sealed->replay),link_previous) :
         output->publish(source,hw::scene_motion_renderer(),pose,sealed->group,{0,255,255});
     if (!certified) { refuse(); return; }
     ++totals.certified;

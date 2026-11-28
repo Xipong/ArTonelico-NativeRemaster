@@ -513,7 +513,9 @@ public:
             {0,overlay_x,26,overlay_x+4,42,0.4f,{255,255,0,255}},
         }} {}
 
+    mutable unsigned matches{};
     bool moves_to(const MotionReplay &right) const noexcept override {
+        ++matches;
         const auto *next=dynamic_cast<const OrderedQuadReplay *>(&right);
         return next && next->picture_==picture_+1 && white_==next->white_ &&
             ops_[2].tag==next->ops_[2].tag && ops_[2].left!=next->ops_[2].left;
@@ -631,6 +633,16 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     wgpuDevicePoll(device,true,&b.sealed.index);
     gpu::MotionPresenter motion(device);
     const auto paired=[&] { return motion.paired(); };
+    {
+        const auto third=make(3,128,100);
+        const auto c=seal(*third,spare,3);
+        const auto skipped=first->matches, resumed=second->matches;
+        assert(motion.publish(a,first));
+        assert(motion.publish(b,second,false) && !paired() && first->matches==skipped);
+        assert(motion.publish(c,third) && paired() && second->matches==resumed+1);
+        motion.reset();
+        wgpuDevicePoll(device,true,&c.sealed.index);
+    }
     assert(motion.publish(a,first) && !paired());
     auto bad=b; bad.target=wrong_source;
     assert(motion.publish(bad,second) && !paired());
