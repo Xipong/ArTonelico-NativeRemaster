@@ -2379,12 +2379,14 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
         draw.header={unsigned((attr&~7ull)|3u),id->tex0,id->scale,at1_geometry::world|at1_geometry::source_plane,
                      3,unsigned(layer),{}};
         draw.motion_lifetime=id->life;
-        if(id->layer==field::Layer::floor && id->life && !reflect && all_non_adc && can_replace_field_fan()) {
+        const bool ordinary=id->layer==field::Layer::floor ||
+            (id->layer==field::Layer::decor && corners==4);
+        if(ordinary && id->life && !reflect && all_non_adc && can_replace_field_fan()) {
             draw.header.prim=unsigned(attr);
             draw.header.count=corners;
             draw.motion_part=field::part(*id,0);
             std::copy_n(expected.begin(),corners,draw.vertices.begin());
-            if(gpu::replace_native_floor_fan(s,draw)) {
+            if(gpu::replace_native_field_fan(s,draw)) {
                 finish_typed_field_fan(draw);
                 return;
             }

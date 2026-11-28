@@ -200,8 +200,11 @@ static void field_fan_assembly() {
     check((d.header.prim&7u)==3u && d.header.count==3 && d.motion_part && d.motion_lifetime);
     ++individual;return false;
  };
+ for(const auto layer:{field::Layer::floor,field::Layer::decor,field::Layer::backdrop})
  for(const unsigned count:{3u,4u,7u,10u})for(unsigned ctx:{0u,1u})
  for(bool override_prim:{false,true})for(bool adc:{false,true}) {
+    if(layer!=field::Layer::floor && count!=4)continue;
+    const bool native_offer=layer!=field::Layer::backdrop && !adc;
     constexpr unsigned prefix=48;
     std::array<std::uint8_t,prefix+16+48*field::max_corners> packet{};
     const auto w64=[&](unsigned at,std::uint64_t word){std::memcpy(packet.data()+at,&word,8);};
@@ -234,7 +237,7 @@ static void field_fan_assembly() {
     const auto primitives=gs::g_primitives-count_before,writes=gs::g_writes[5]+gs::g_writes[0x0d]-writes_before;
     check(stock.size()==count-2-adc && primitives==stock.size() && writes==count);
     w64(prefix,tag|field::flag);
-    const auto id=field::encode({0x190000,field::Layer::floor,1,tex0,.75f});
+    const auto id=field::encode({0x190000,layer,1,tex0,.75f});
     for(unsigned j=0;j<id.size()*4;++j)
         packet[prefix+field::rgba_lane(j)]=std::uint8_t(id[j/4]>>(8*(j%4)));
     // Whole rejection must have no prefix effects of its own; old kicks
@@ -243,13 +246,13 @@ static void field_fan_assembly() {
         reset();gs::gpu::floor_accept=permit;
         count_before=gs::g_primitives;writes_before=gs::g_writes[5]+gs::g_writes[0x0d];
         gif::render(3,packet.data(),qwc);
-        const bool whole=permit && !adc;
-        check(gs::gpu::floor_offers==!adc && individual==(!adc && !whole?count-2:0));
+        const bool whole=permit && native_offer;
+        check(gs::gpu::floor_offers==native_offer && individual==(!adc && !whole?count-2:0));
         check(gs::gpu::floor_shapes==(whole?stock:std::vector<gs::gpu::Triangle>{}));
         check(gs::gpu::triangles==(whole?std::vector<gs::gpu::Triangle>{}:stock));
         check(!std::memcmp(&tail,&gs::g_state,sizeof tail) &&
               gs::g_primitives-count_before==primitives && gs::g_writes[5]+gs::g_writes[0x0d]-writes_before==writes);
-        if(!adc)check(gs::gpu::floor_alpha==alpha && gs::gpu::floor_tex0==tex0);
+        if(native_offer)check(gs::gpu::floor_alpha==alpha && gs::gpu::floor_tex0==tex0);
     }
     reset();gs::gpu::floor_accept=true;
     gif::render(3,packet.data(),prefix/16+3);

@@ -248,15 +248,17 @@ void floor_fan_transactions() {
     };
     need(draw_native_geometry(s,box(unsigned(at1_geometry::Family::offscreen),0,0,width,height,0x800f0f0f,1,false)),
          "floor fan clear");
-    auto comparison=build_fan(44);
-    for(unsigned i=2;i<comparison.header.count;++i) {
-        auto tri=comparison;
-        tri.header.prim=(tri.header.prim&~7u)|3u;
-        tri.header.count=3;
-        tri.vertices[1]=comparison.vertices[i-1];tri.vertices[2]=comparison.vertices[i];
-        tri.motion_part|=i-2;
-        need(replace_native_geometry_kick(s,tri),"original per-kick fixture refused");
-    }
+    const auto old_path=[&](const at1_geometry::Draw &comparison) {
+        for(unsigned i=2;i<comparison.header.count;++i) {
+            auto tri=comparison;
+            tri.header.prim=(tri.header.prim&~7u)|3u;
+            tri.header.count=3;
+            tri.vertices[1]=comparison.vertices[i-1];tri.vertices[2]=comparison.vertices[i];
+            tri.motion_part|=i-2;
+            need(replace_native_geometry_kick(s,tri),"original per-kick fixture refused");
+        }
+    };
+    old_path(build_fan(44));
 
     auto valid=build_fan(96);
     auto partial=valid;
@@ -274,8 +276,8 @@ void floor_fan_transactions() {
         return g_batch.prims.size()==prims && g_batch.motion.size()==motion &&
                g_commands.size()==commands && g_setup_generation==generation && g_setup_serials==serial;
     };
-    need(!replace_native_floor_fan(s,partial) && unchanged(),"late invalid floor corner changed frontier");
-    need(!replace_native_floor_fan(s,wide_only) && unchanged(),"late outside floor triangle changed frontier");
+    need(!replace_native_field_fan(s,partial) && unchanged(),"late invalid floor corner changed frontier");
+    need(!replace_native_field_fan(s,wide_only) && unchanged(),"late outside floor triangle changed frontier");
     set_chart({16,9});wide_only.header.x_scale=.75f;
     auto last=at1_geometry::Shape{unsigned(s.prim&~7u)|3u,3,
         {wide_only.vertices[0],wide_only.vertices[3],wide_only.vertices[4]}};
@@ -289,13 +291,13 @@ void floor_fan_transactions() {
     invisible.vertices[0].x=1728-180;
     invisible.vertices[3].x=1728-170;
     invisible.vertices[4].x=1728-172;
-    need(!replace_native_floor_fan(s,invisible) && unchanged(),"beyond-aperture final triangle partly claimed");
+    need(!replace_native_field_fan(s,invisible) && unchanged(),"beyond-aperture final triangle partly claimed");
     set_chart({4,3});wide_only.header.x_scale=1.f;
 
     auto alias=s;
     alias.ctx[0].tex0=ctx.tex0&~0x3fffull; // texture overlaps color
     auto aliased=valid;aliased.header.tex0=alias.ctx[0].tex0;
-    need(!replace_native_floor_fan(alias,aliased) && unchanged(),"feedback floor fan changed frontier");
+    need(!replace_native_field_fan(alias,aliased) && unchanged(),"feedback floor fan changed frontier");
 
     // Late refusal must not advance an unrelated earlier fragmented image.
     State pending{};
@@ -304,13 +306,13 @@ void floor_fan_transactions() {
     std::array<std::uint8_t,16> bytes{};
     image_begin(pending);image_data(bytes.data(),1);image_data(bytes.data()+1,bytes.size()-1);
     need(g_image.active && g_image.pending.size()==bytes.size(),"missing fan IMAGE fixture");
-    need(!replace_native_floor_fan(s,wide_only) && unchanged() && !g_image.done &&
+    need(!replace_native_field_fan(s,wide_only) && unchanged() && !g_image.done &&
          g_image.pending.size()==bytes.size(),"late refusal changed the earlier IMAGE frontier");
     // Clear this isolated fixture before the subsequent order comparison.
     g_image={};
 
     hw::scene_motion_capture(true);
-    need(replace_native_floor_fan(s,valid),"ordinary floor fan refused");
+    need(replace_native_field_fan(s,valid),"ordinary floor fan refused");
     const auto n=unsigned(valid.header.count-2);
     need(g_batch.prims.size()==prims+n*kPrimWords && g_batch.motion.size()==motion+n &&
          g_setup_serials==serial+1,"floor fan did not record all triangles with one setup");
@@ -320,6 +322,19 @@ void floor_fan_transactions() {
              mark.part==(valid.motion_part|i) && mark.lifetime==valid.motion_lifetime,
              "floor fan changed ordered triangle identity");
     }
+    auto decoration=build_fan(144);
+    decoration.header.family=unsigned(at1_geometry::Family::decor);
+    decoration.motion_part|=1ull<<29;
+    const auto before_decor=g_batch.prims.size();
+    need(!replace_native_field_fan(s,decoration) && g_batch.prims.size()==before_decor,
+         "non-quad decoration partially recorded");
+    decoration.header.count=4;
+    old_path(decoration);
+    for(unsigned i=0;i<4;++i)decoration.vertices[i].x+=52;
+    const auto dec_start=g_batch.prims.size(),dec_motion=g_batch.motion.size();
+    need(replace_native_field_fan(s,decoration) && g_batch.prims.size()==dec_start+2*kPrimWords &&
+         g_batch.motion.size()==dec_motion+2 && g_batch.motion[dec_motion+1].part==(decoration.motion_part|1),
+         "decoration quad did not advance as a complete ordered unit");
     flush_all();
     hw::scene_motion_capture(false);
     const auto picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
@@ -332,6 +347,7 @@ void floor_fan_transactions() {
     for(unsigned y=72;y<91;++y)for(unsigned x=0;x<20;++x) {
         const auto a=pixels[y*width+44+x], b=pixels[y*width+96+x];
         need(a==b,"floor fan color differs from ordered individual kicks");
+        need(pixels[y*width+144+x]==pixels[y*width+196+x],"decoration quad color changed");
         changed+=a!=0x800f0f0f;
     }
     need(changed>120,"floor fan did not draw a visible texture");
@@ -345,13 +361,16 @@ void floor_fan_transactions() {
     const auto z=[&](unsigned x,unsigned y) {
         return memory[(depth*256+(x/64+y/32*10)*8192+g_offz32[y%32][x%64])/4];
     };
-    for(unsigned y=72;y<91;++y)for(unsigned x=0;x<20;++x)
+    for(unsigned y=72;y<91;++y)for(unsigned x=0;x<20;++x) {
         need(z(44+x,y)==z(96+x,y),"floor fan changed packed depth");
+        need(z(144+x,y)==z(196+x,y),"decoration quad changed packed depth");
+    }
+    need(z(147,76)!=0,"decoration depth was not recorded");
     need(z(47,76)!=0,"floor fan depth is absent");
     set_chart({16,9});wide_only.header.x_scale=.75f;
     auto reference=wide_only;
     for(unsigned i=0;i<5;++i)reference.vertices[i].y+=60;
-    need(replace_native_floor_fan(s,wide_only),"mixed-aperture floor fan did not transfer");
+    need(replace_native_field_fan(s,wide_only),"mixed-aperture floor fan did not transfer");
     for(unsigned i=2;i<reference.header.count;++i) {
         auto tri=reference;
         tri.header.prim=(tri.header.prim&~7u)|3u;
@@ -381,7 +400,7 @@ void floor_fan_transactions() {
         if(x<79)side+=(a&0x00ffffffu)!=0;
     }
     need(side>100,"wide-only fan lacked visible pixels to compare");
-    std::cout<<"PASS whole floor fan: material order, canonical+wide color, packed depth, motion keys and complete refusal\n";
+    std::cout<<"PASS whole field fan: floor and decor material order, canonical+wide color, packed depth, motion keys and complete refusal\n";
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");

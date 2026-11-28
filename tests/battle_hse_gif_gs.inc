@@ -39,7 +39,7 @@ bool floor_accept{};
 unsigned floor_offers{};
 std::vector<Triangle> floor_shapes;
 std::uint64_t floor_alpha{},floor_tex0{};
-bool replace_native_floor_fan(const State &s,const at1_geometry::Draw &d) {
+bool replace_native_field_fan(const State &s,const at1_geometry::Draw &d) {
     ++floor_offers;
     const auto ctx=(d.header.prim>>9)&1u;
     floor_alpha=s.ctx[ctx].alpha;floor_tex0=s.ctx[ctx].tex0;

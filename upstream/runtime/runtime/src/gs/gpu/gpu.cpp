@@ -6712,13 +6712,15 @@ static bool replace_native_geometry_kick(const State &st,const at1_geometry::Dra
 }
 
 
-bool replace_native_floor_fan(const State &st,const at1_geometry::Draw &d) {
+bool replace_native_field_fan(const State &st,const at1_geometry::Draw &d) {
     using namespace at1_geometry;
     constexpr unsigned limit=10;
     const auto attr=(st.prmodecont&1u)?st.prim:((st.prim&7u)|(st.prmode&~7ull));
     viewport::Rect bounds{};
+    const bool field_geometry=d.header.family==unsigned(Family::floor) ||
+                              (d.header.family==unsigned(Family::decor) && d.header.count==4);
     if(st.count || (attr&0x117u)!=0x15u || attr!=d.header.prim ||
-       d.header.family!=unsigned(Family::floor) || d.header.flags!=(world|source_plane) ||
+       !field_geometry || d.header.flags!=(world|source_plane) ||
        d.header.count>limit || !d.motion_part || (d.motion_part&15u) || !d.motion_lifetime ||
        !native_geometry_chart(st,d,bounds))return false;
     const auto &ctx=st.ctx[(attr>>9)&1u];
@@ -6773,7 +6775,7 @@ bool replace_native_floor_fan(const State &st,const at1_geometry::Draw &d) {
         const bool canonical=canonical_coverage(rasters[i]);
         const KickMotion marks{0,canonical ? d.motion_part|i : 0,d.motion_lifetime};
         if(!record_native_raster(effective,triangles[i],ctx,marks,canonical,&rasters[i]))
-            throw std::logic_error("prepared floor raster refused after ownership transfer");
+            throw std::logic_error("prepared field raster refused after ownership transfer");
     }
     ++g_setup_generation;
     return true;
