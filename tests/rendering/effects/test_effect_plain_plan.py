@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_plain_and_layered_plans_retail(tmp_path):
@@ -40,7 +40,7 @@ def test_plain_and_layered_plans_retail(tmp_path):
     source += 'default: std::abort();\n}\n' + blocks + 'std::abort();\n}\n'
     source += 'void source_layout(Cpu &c,unsigned,unsigned) {\n' + body(e, 0x17995c, 0x1799b0) + '}\n'
     (tmp_path/'effect_plain_plan_retail.inc').write_text(source, encoding='ascii')
-    harness = (ROOT/'tests/effect_source_trace_cpu.cpp').read_text('ascii')
+    harness = (ROOT/'tests/rendering/effects/effect_source_trace_cpu.cpp').read_text('ascii')
     (tmp_path/'effect_plan_memory.inc').write_text(
         harness[harness.index('namespace ps2 {'):harness.index('\nnamespace gen {')], encoding='ascii')
     binary = tmp_path/'effect-plain-plans'
@@ -48,6 +48,6 @@ def test_plain_and_layered_plans_retail(tmp_path):
         os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
         '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         '-I', ROOT/'upstream/runtime/engine/include', '-I', ROOT/'upstream/runtime/runtime/include',
-        '-I', tmp_path, ROOT/'tests/effect_plain_plan_cpu.cpp', '-o', binary,
+        '-I', tmp_path, ROOT/'tests/rendering/effects/effect_plain_plan_cpu.cpp', '-o', binary,
     ], check=True, timeout=90)
     subprocess.run([binary, elf], check=True, timeout=30)

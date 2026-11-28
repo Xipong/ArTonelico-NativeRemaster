@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 ENGINE = ROOT / 'upstream/runtime/engine'
 
 
@@ -112,7 +112,7 @@ void unit_0090(Cpu &c,unsigned entry,unsigned) {
         os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
         '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         '-I', ENGINE / 'include', '-I', ENGINE.parent / 'runtime/include', '-I', ENGINE.parent / 'host',
-        '-I', tmp_path, ROOT / 'tests/effect_projected_hse_cpu.cpp', ENGINE / 'effect_projection.cpp',
+        '-I', tmp_path, ROOT / 'tests/rendering/effects/effect_projected_hse_cpu.cpp', ENGINE / 'effect_projection.cpp',
         ENGINE / 'hse_geometry.cpp', '-o', binary,
     ], check=True, timeout=90)
     subprocess.run([binary, elf], check=True, timeout=60,

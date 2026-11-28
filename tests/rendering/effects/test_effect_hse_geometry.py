@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 
 import pytest
-import test_effect_hse_source as retail
+import rendering.effects.test_effect_hse_source as retail
 from test_native_animation_timing import source_unit
 
 ROOT = retail.ROOT
@@ -19,7 +19,7 @@ def run_geometry(tmp_path, *inputs):
                  '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/host')]
     subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(ENGINE/'include'),
-                    *flags, str(ENGINE/'hse_geometry.cpp'), str(ROOT/'tests/effect_hse_geometry_cpu.cpp'),
+                    *flags, str(ENGINE/'hse_geometry.cpp'), str(ROOT/'tests/rendering/effects/effect_hse_geometry_cpu.cpp'),
                     '-o', str(exe)], check=True)
     subprocess.run([exe, *inputs], check=True)
 

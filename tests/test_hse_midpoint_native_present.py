@@ -11,9 +11,9 @@ from zipfile import ZipFile
 import json
 
 import pytest
-from test_battle_hse_gif import HERE, ROOT, RT, source
-from test_battle_hse_midpoint import BACKDROP, HEIGHT, WIDTH, rows_for_pair, source_midpoint, source_raster
-from test_battle_hse_raster import retained_rows
+from rendering.effects.test_battle_hse_gif import HERE, ROOT, RT, source
+from rendering.effects.test_battle_hse_midpoint import BACKDROP, HEIGHT, WIDTH, rows_for_pair, source_midpoint, source_raster
+from rendering.effects.test_battle_hse_raster import retained_rows
 from test_gpu_present_ack import scope
 
 

@@ -11,7 +11,7 @@ import pytest
 from test_encounter_gauge_widescreen import ROOT, PINS, SPANS, wide
 from artonelico_resources import read_elf_index, read_fp_index, decompress_lzr
 from compare_battle_typography import decode_linear_indexed
-from test_battle_hse_gif import source as transport_source, FLAGS as TRANSPORT_FLAGS
+from rendering.effects.test_battle_hse_gif import source as transport_source, FLAGS as TRANSPORT_FLAGS
 
 
 

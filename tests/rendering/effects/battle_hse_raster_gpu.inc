@@ -1,7 +1,7 @@
 // Keep production gpu.cpp and stub only the native scene and WebGPU boundaries.
 #define AT1_HSE_SCENE_FIXTURE
 #define main upload_fixture_main
-#include "gpu_upload_batch_cpu.cpp"
+#include "../../gpu_upload_batch_cpu.cpp"
 #undef main
 #include <cassert>
 

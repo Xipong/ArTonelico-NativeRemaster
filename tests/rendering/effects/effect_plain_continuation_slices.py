@@ -1,7 +1,7 @@
 """Actual native-retirement edits on the retail direct/layered author chain."""
 import subprocess
 
-from effect_continuation_slices import add_state_slices, once
+from rendering.effects.effect_continuation_slices import add_state_slices, once
 
 
 def add_plain_state_slices(units, body, emit, harness, f, e, hse):
@@ -36,7 +36,7 @@ def add_plain_state_slices(units, body, emit, harness, f, e, hse):
         'void unit_000A(Cpu&, unsigned, unsigned);\n'
         'void unit_0090(Cpu&, unsigned, unsigned);\n'
         'static bool fixture_yield_hse;\n')
-    from test_effect_projected_hse import retail_trig_slices
+    from rendering.effects.test_effect_projected_hse import retail_trig_slices
     first=harness.index('void unit_00B2(Cpu& c, unsigned entry, unsigned) {')
     last=harness.index('\n}\n',first)+3
     harness='#include <stdexcept>\n'+harness[:first]+retail_trig_slices(units)+harness[last:]
@@ -61,7 +61,7 @@ def add_plain_state_slices(units, body, emit, harness, f, e, hse):
 
 
 def replay_plain_gs(tmp_path):
-    from test_battle_hse_gif import FLAGS, HERE, source
+    from rendering.effects.test_battle_hse_gif import FLAGS, HERE, source
     text=source().split('#include "gpu/setup.hpp"',1)[0]
     text=once(text,'void draw(State &s,const Vertex *vertices,int needed) {',
         'unsigned long long effect_draws{},effect_clears{},effect_transfers{};\n'

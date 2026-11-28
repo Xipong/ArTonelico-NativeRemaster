@@ -8,7 +8,7 @@ import struct
 import subprocess
 
 import pytest
-from test_effect_hse_source import ASSETS, ROOT, ar, fp_tables, load_profile
+from rendering.effects.test_effect_hse_source import ASSETS, ROOT, ar, fp_tables, load_profile
 from test_native_battle_pointer import wrap
 
 from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
@@ -74,6 +74,6 @@ def test_retail_tim_loader_ingress(tmp_path):
                     '-Wno-unused-label','-Wno-unused-parameter','-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all',*('-I'+str(path) for path in
                     (rt/'runtime/include',rt/'engine/include',tmp_path)),
-                    str(ROOT/'tests/effect_asset_ingress_cpu.cpp'),
+                    str(ROOT/'tests/rendering/effects/effect_asset_ingress_cpu.cpp'),
                     str(rt/'runtime/src/at1_native_effect_assets.cpp'),'-o',str(exe)],check=True,timeout=120)
     subprocess.run([exe,*inputs],check=True,timeout=30)

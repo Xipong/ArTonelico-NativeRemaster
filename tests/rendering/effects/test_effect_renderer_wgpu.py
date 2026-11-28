@@ -6,7 +6,7 @@ import subprocess
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
 
 
@@ -19,7 +19,7 @@ def test_effect_renderer_warmup(tmp_path):
     binary = tmp_path / 'effect-renderer'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
-        '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests' / 'effect_renderer_wgpu.cpp',
+        '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/rendering/effects' / 'effect_renderer_wgpu.cpp',
         *(ENGINE / name for name in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         *(f'-Wl,--wrap=wgpu{name}' for name in ('DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'QueueWriteTexture',
                                                'CommandEncoderBeginRenderPass', 'DeviceCreateBuffer',
@@ -38,7 +38,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
     sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
     if not sdk_root:
         pytest.skip('set AT1_LINUX_WGPU_ROOT for the retail mode-5 Vulkan comparison')
-    from test_effect_recipe import prepare_mode5_retail
+    from rendering.effects.test_effect_recipe import prepare_mode5_retail
     elf = prepare_mode5_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
     library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
@@ -48,8 +48,8 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
         '-std=c++20', '-O1', '-ffp-contract=off',
         '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', '-DAT1_MODE5_WGPU',
         '-I', ENGINE / 'include', '-I', ENGINE.parent / 'runtime/include',
-        '-I', ROOT / 'tests', '-I', tmp_path, '-I', sdk / 'include',
-        ROOT / 'tests/effect_recipe_cpu.cpp', ROOT / 'tests/effect_mode5_wgpu.cpp',
+        '-I', ROOT / 'tests/rendering/effects', '-I', tmp_path, '-I', sdk / 'include',
+        ROOT / 'tests/rendering/effects/effect_recipe_cpu.cpp', ROOT / 'tests/rendering/effects/effect_mode5_wgpu.cpp',
         ENGINE.parent / 'runtime/src/at1_native_effect_assets.cpp',
         *(ENGINE / name for name in ('effect_projection.cpp', 'effect_wave.cpp',
                                      'wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),

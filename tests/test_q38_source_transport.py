@@ -2,7 +2,7 @@
 import os
 import subprocess
 
-from test_battle_hse_gif import FLAGS, RT, source, scope
+from rendering.effects.test_battle_hse_gif import FLAGS, RT, source, scope
 
 
 def test_q38_exact_original_tag_transport(tmp_path):

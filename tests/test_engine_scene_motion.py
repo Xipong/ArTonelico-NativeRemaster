@@ -69,7 +69,7 @@ def test_qhd_motion_benchmark(tmp_path):
 
 
 def test_engine_scene_retail_hse_wgpu(tmp_path):
-    from test_effect_hse_source import extract_hse_effect_sources
+    from rendering.effects.test_effect_hse_source import extract_hse_effect_sources
     _run_scene_wgpu(tmp_path, extract_hse_effect_sources(tmp_path))
 
 

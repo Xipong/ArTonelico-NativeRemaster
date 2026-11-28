@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from test_effect_recipe import ENGINE, ROOT, RUNTIME, prepare_mode17_retail
+from rendering.effects.test_effect_recipe import ENGINE, ROOT, RUNTIME, prepare_mode17_retail
 
 
 def test_wave_family_retail_vulkan(tmp_path):
@@ -19,9 +19,9 @@ def test_wave_family_retail_vulkan(tmp_path):
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1',
         '-ffp-contract=off', '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_WAVE_FAMILY', '-DAT1_WAVE_FAMILY_WGPU',
-        '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests', '-I', tmp_path,
-        '-I', sdk/'include', ROOT/'tests/effect_recipe_cpu.cpp',
-        ROOT/'tests/effect_wave_family_wgpu.cpp',
+        '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests/rendering/effects', '-I', tmp_path,
+        '-I', sdk/'include', ROOT/'tests/rendering/effects/effect_recipe_cpu.cpp',
+        ROOT/'tests/rendering/effects/effect_wave_family_wgpu.cpp',
         *(ENGINE/name for name in ('effect_projection.cpp', 'effect_wave.cpp',
                                   'wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         ROOT/'upstream/runtime/runtime/src/at1_native_effect_assets.cpp',

@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 ENGINE = ROOT / 'upstream/runtime/engine'
 
 
@@ -18,7 +18,7 @@ def test_native_surface_coverage(tmp_path):
     binary = tmp_path / 'surface-compositor'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-        '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/surface_compositor_wgpu.cpp',
+        '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/rendering/effects/surface_compositor_wgpu.cpp',
         *(ENGINE / name for name in ('wgpu_effect.cpp', 'wgpu_scene.cpp', 'hse_geometry.cpp', 'material_pipeline.cpp',
                                   'texture_resource_manager.cpp', 'scene_renderer.cpp')),
         '-Wl,--wrap=wgpuDeviceCreateTexture', f'-Wl,-rpath,{library.parent}', library,

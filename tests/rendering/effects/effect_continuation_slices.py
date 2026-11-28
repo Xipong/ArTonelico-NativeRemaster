@@ -33,7 +33,7 @@ def cut_projected_writer(source):
 
 
 def replay_gs(tmp_path):
-    from test_battle_hse_gif import FLAGS, HERE, source
+    from rendering.effects.test_battle_hse_gif import FLAGS, HERE, source
     text = source().split('#include "gpu/setup.hpp"', 1)[0]
     text = once(text, 'void draw(State &s,const Vertex *vertices,int needed) {', '''
 unsigned long long effect_draws{},effect_clears{},effect_transfers{};
@@ -56,7 +56,7 @@ void draw(State &s,const Vertex *vertices,int needed) {
 
 
 def replay_mode5_gs(tmp_path):
-    from test_battle_hse_gif import FLAGS, HERE, source
+    from rendering.effects.test_battle_hse_gif import FLAGS, HERE, source
     text = source().split('#include "gpu/setup.hpp"', 1)[0]
     text = once(text, 'void draw(State &s,const Vertex *vertices,int needed) {', '''
 unsigned long long effect_draws{},effect_clears{},effect_transfers{};

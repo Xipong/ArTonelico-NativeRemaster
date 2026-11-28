@@ -7,7 +7,7 @@ from zipfile import ZipFile
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 ENGINE = ROOT / 'upstream/runtime/engine'
 
 
@@ -16,7 +16,7 @@ def run_projection(tmp_path, *extra):
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
         '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I', ENGINE / 'include', *extra,
-        ROOT / 'tests/effect_projection_cpu.cpp', ENGINE / 'effect_projection.cpp', '-o', out,
+        ROOT / 'tests/rendering/effects/effect_projection_cpu.cpp', ENGINE / 'effect_projection.cpp', '-o', out,
     ], check=True, timeout=45)
     subprocess.run([out], check=True, timeout=10)
 

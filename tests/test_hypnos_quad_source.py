@@ -15,7 +15,7 @@ import sys
 
 import pytest
 
-from test_effect_hse_source import capture
+from rendering.effects.test_effect_hse_source import capture
 from test_native_battle_pointer import HARNESS
 
 ROOT = Path(__file__).resolve().parents[1]

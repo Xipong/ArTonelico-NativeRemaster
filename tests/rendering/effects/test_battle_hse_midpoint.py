@@ -2,7 +2,7 @@
 
 Run with AT1_HSE_OFFSCREEN=1 and HSE_WITNESS_ZIP (the pinned private receipt
 used by test_battle_hse_raster and listed in docs/rendering/scene/native-scene-capture.md):
-    python -m pytest -q -s tests/test_battle_hse_midpoint.py
+    python -m pytest -q -s tests/rendering/effects/test_battle_hse_midpoint.py
 No guest execution, window, or user assets.
 """
 import os
@@ -11,8 +11,8 @@ import struct
 import subprocess
 
 import pytest
-from test_battle_hse_gif import HERE, ROOT, RT, source
-from test_battle_hse_raster import retained_rows
+from rendering.effects.test_battle_hse_gif import HERE, ROOT, RT, source
+from rendering.effects.test_battle_hse_raster import retained_rows
 from test_gpu_present_ack import scope
 
 

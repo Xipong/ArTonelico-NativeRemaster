@@ -8,7 +8,7 @@ import subprocess
 from zipfile import ZipFile
 
 import pytest
-from test_battle_hse_gif import HERE, ROOT, RT, source
+from rendering.effects.test_battle_hse_gif import HERE, ROOT, RT, source
 from test_gpu_present_ack import scope
 
 

@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import pytest
-from test_battle_hse_gif import source
+from rendering.effects.test_battle_hse_gif import source
 from test_gpu_present_ack import scope
 from test_native_battle_pointer import part, wrap
 from test_native_packet_transport import ROOT, RT

@@ -208,9 +208,9 @@ jobs:
           PY
       - name: Compare native effects and coverage with source and pixel oracles
         run: |
-          python -m pytest -q tests/test_effect_renderer_wgpu.py \
-            tests/test_surface_compositor_wgpu.py \
-            tests/test_effect_wave_family_wgpu.py tests/test_effect_plain_family_wgpu.py \
+          python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py \
+            tests/rendering/effects/test_surface_compositor_wgpu.py \
+            tests/rendering/effects/test_effect_wave_family_wgpu.py tests/rendering/effects/test_effect_plain_family_wgpu.py \
             --junitxml="$RUNNER_TEMP/native-effect-gpu.xml"
       - name: Preserve native GPU results
         if: always()

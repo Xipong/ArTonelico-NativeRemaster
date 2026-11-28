@@ -5,7 +5,7 @@ from struct import pack, unpack_from
 import subprocess
 
 import pytest
-from test_effect_hse_source import ROOT, capture, extract_hse_effect_sources
+from rendering.effects.test_effect_hse_source import ROOT, capture, extract_hse_effect_sources
 from native_state_layout import RAM_SIZE, read_layout
 from instrument_effect_source_units import authenticate_elf, transform_unit
 
@@ -72,6 +72,6 @@ def test_retail_mode17_before_author(tmp_path):
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra',
                     '-Werror', '-Wno-unused-label', '-ffp-contract=off', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-I', rt/'runtime/include', '-I', rt/'engine/include', '-I', tmp_path,
-                    ROOT/'tests/effect_recipe_binding_cpu.cpp', rt/'engine/effect_projection.cpp',
+                    ROOT/'tests/rendering/effects/effect_recipe_binding_cpu.cpp', rt/'engine/effect_projection.cpp',
                     rt/'runtime/src/at1_native_effect_assets.cpp', '-o', exe], check=True, timeout=90)
     subprocess.run([exe, fixture, tim], check=True, timeout=20)

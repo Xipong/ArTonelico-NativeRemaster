@@ -141,7 +141,7 @@ def test_retained_first_battle_producer(tmp_path):
     visible = retained_inputs(tmp_path)
     prefix, producer, hashes = original_producer()
     source = tmp_path/'retail.cpp'
-    harness = (P/'tests/battle_hse_packets_cpu.inc').read_text()
+    harness = (P/'tests/rendering/effects/battle_hse_packets_cpu.inc').read_text()
     host = (P/'upstream/runtime/host/main.cpp').read_text()
     marker = '[](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {'
     assert host.count(marker) == 1 and host.index(marker) > host.index('ps2::at1_battle_pointer::set_hooks({')
