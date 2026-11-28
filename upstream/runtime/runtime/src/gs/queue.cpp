@@ -56,14 +56,29 @@ void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeou
     syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAIT_PRIVATE, seen, timeout_ms < 0 ? nullptr : &limit, nullptr, 0);
 }
 
-void futex_wake(std::atomic<std::uint32_t> &word) { syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0); }
+void futex_wake(std::atomic<std::uint32_t> &word, int count) {
+    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, count, nullptr, nullptr, 0);
+}
 #elif defined(_WIN32)
 void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeout_ms) {
     WaitOnAddress(&word, &seen, sizeof seen, timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms));
 }
 
-void futex_wake(std::atomic<std::uint32_t> &word) { WakeByAddressAll(&word); }
+void futex_wake(std::atomic<std::uint32_t> &word, int count) {
+    if (count == 1) WakeByAddressSingle(&word);
+    else WakeByAddressAll(&word);
+}
 #endif
+
+// Each ring-private ticket has one dedicated owner waiting on it. Keep
+// broadcast behavior for the public completion-ticket API below.
+void notify_ring_waiter(std::atomic<std::uint32_t> &word) {
+#if defined(__linux__) || defined(_WIN32)
+    futex_wake(word, 1);
+#else
+    word.notify_one();
+#endif
+}
 
 }
 
@@ -78,7 +93,7 @@ void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen) {
 
 void notify(std::atomic<std::uint32_t> &value) {
 #if defined(__linux__) || defined(_WIN32)
-    futex_wake(value);
+    futex_wake(value, INT_MAX);
 #else
     value.notify_all();
 #endif
@@ -100,7 +115,9 @@ void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, s
 
 void Ring::start(std::size_t capacity) {
     while (capacity & (capacity - 1)) capacity &= capacity - 1;   // a power of two (8 MiB for the drawing thread, 32 MiB for the vector-unit thread), so a position is a mask away
-    buffer_ = std::make_unique<std::uint8_t[]>(capacity);
+    // Readers only see a published header and its copied bytes. Leaving
+    // unwritten capacity alone avoids touching the entire ring at startup.
+    buffer_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
     capacity_ = capacity;
     mask_ = capacity - 1;
     spill_above_ = capacity / 4;
@@ -212,7 +229,7 @@ void Ring::publish() {
         if (consumer_waiting_.exchange(0)) {
             posted_.fetch_add(1);
             if (qs_on()) g_qs[this == &g_render ? 0 : 1].notifies.fetch_add(1, std::memory_order_relaxed);
-            notify(posted_);
+            notify_ring_waiter(posted_);
         }
     }
 }
@@ -243,7 +260,7 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
 void Ring::wake_producer() {
     if (producer_waiting_.exchange(0)) {
         freed_.fetch_add(1);
-        notify(freed_);
+        notify_ring_waiter(freed_);
     }
 }
 
@@ -289,7 +306,7 @@ void Ring::pop(const Header &header) {
 
 void Ring::wake() {
     posted_.fetch_add(1);
-    if (consumer_waiting_.exchange(0)) notify(posted_);
+    if (consumer_waiting_.exchange(0)) notify_ring_waiter(posted_);
 }
 
 // Looking for new work for a few microseconds before going to sleep: a sleep and the wake-up of the other thread are two system calls

@@ -22,6 +22,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <utility>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -823,13 +825,13 @@ void run_reference(int n, std::uint32_t address);
 // uploaded again and those pairs hold the same code, reachable() would find the same pairs and program_key() the same key.
 struct Candidate {
     std::vector<std::uint32_t> runs;
-    std::vector<std::uint8_t> code;
+    std::unique_ptr<std::uint8_t[]> code;
     std::uint64_t key = 0;
     std::uint32_t pages = 0;
 };
 
 bool candidate_matches(const Candidate &c, const std::uint8_t *unit_code) {
-    const std::uint8_t *code = c.code.data();
+    const std::uint8_t *code = c.code.get();
     for (std::size_t i = 0; i < c.runs.size(); i += 2) {
         if (std::memcmp(unit_code + c.runs[i], code, c.runs[i + 1]) != 0) return false;
         code += c.runs[i + 1];
@@ -840,14 +842,21 @@ bool candidate_matches(const Candidate &c, const std::uint8_t *unit_code) {
 Candidate make_candidate(std::vector<std::uint32_t> pcs, const std::uint8_t *unit_code) {
     std::sort(pcs.begin(), pcs.end());
     Candidate c;
-    for (std::uint32_t pc : pcs) {
-        c.pages |= code_page_mask(pc, 8);
-        if (!c.runs.empty() && c.runs[c.runs.size() - 2] + c.runs.back() == pc) c.runs.back() += 8;
-        else {
-            c.runs.push_back(pc);
-            c.runs.push_back(8);
-        }
-        c.code.insert(c.code.end(), unit_code + pc, unit_code + pc + 8);
+    if (pcs.empty()) return c;
+    c.code = std::make_unique_for_overwrite<std::uint8_t[]>(pcs.size() * 8u);
+    auto *saved = c.code.get();
+    for (std::size_t first = 0; first < pcs.size();) {
+        auto end = first + 1;
+        while (end < pcs.size() && pcs[end] == pcs[end - 1] + 8u) ++end;
+        const auto pc = pcs[first];
+        const auto bytes = static_cast<std::uint32_t>((end - first) * 8u);
+        c.runs.push_back(pc);
+        c.runs.push_back(bytes);
+        c.pages |= code_page_mask(pc, bytes);
+        // Store, and later compare, the exact reachable bytes (not a hash).
+        std::memcpy(saved, unit_code + pc, bytes);
+        saved += bytes;
+        first = end;
     }
     return c;
 }
@@ -1200,7 +1209,7 @@ void run_entry(int unit, std::uint32_t pc) {
     if (unit == 1 && !interpret_only) {
         const ProgramFn fn = lookup(pc);
         if (fn) {
-            ++compiled;
+            if (count) ++compiled;
             static std::uint64_t sampled = 0;
             static const bool check_vs_interpreter = std::getenv("PS2_VU_CHECK") != nullptr;
             static bool checking = false;
@@ -1290,13 +1299,13 @@ ProgramFn lookup(std::uint32_t address) {
             e.function = it == g_programs.end() ? nullptr : it->second;
             return e.function;
         }
-    const std::vector<std::uint32_t> pcs = reachable(g_vu1_code, 16383u, address);
+    std::vector<std::uint32_t> pcs = reachable(g_vu1_code, 16383u, address);
     const std::uint64_t key = program_key(g_vu1_code, pcs, address & 16383u);
     g_last_key = key;
     e.key = key;
     const auto it = g_programs.find(key);
     e.function = it == g_programs.end() ? nullptr : it->second;
-    Candidate c = make_candidate(pcs, g_vu1_code);
+    Candidate c = make_candidate(std::move(pcs), g_vu1_code);
     c.key = key;
     e.pages = c.pages;
     if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
@@ -1338,8 +1347,13 @@ void run_fast(int n, std::uint32_t address) {
     static const bool record_jumps = !ps2::os::env("PS2_VU_RECORD").empty() || static_cast<bool>(g_options.on_vu_program);
     if (count && ++calls % 20000 == 0) std::fprintf(stderr, "[vu1] %llu calls, %llu instructions\n", (unsigned long long)calls, (unsigned long long)total);
     BranchView view;
-    for (std::uint32_t steps = 0; steps < 1'000'000; ++steps, ++total) {
-        if (!(steps & 0xFFu) && halted()) return;  // the window was closed: a program that does not end must not hold the close up for seconds
+    constexpr std::uint32_t max_steps = 1'000'000;
+    for (std::uint32_t steps = 0; steps < max_steps; ++steps) {
+        // Keep the shutdown check and advance diagnostic totals only once.
+        if (!(steps & 0xFFu) && halted()) {
+            if (count) total += steps;
+            return;
+        }
         std::uint32_t lo, hi;
         std::memcpy(&lo, u.code + pc, 4);
         std::memcpy(&hi, u.code + pc + 4, 4);
@@ -1398,10 +1412,12 @@ void run_fast(int n, std::uint32_t address) {
         if (ending) {
             pipe.flush_q(r);
             r.tpc = pc;
+            if (count) total += steps + 1;
             return;
         }
         if (hi & 0x40000000u) ending = true;
     }
+    if (count) total += max_steps;
     std::fprintf(stderr, "[vu%d] program at 0x%04X did not end\n", n, address);
     if (std::getenv("PS2_VU_TRACE_STUCK")) {  // where a program that never ends is stuck
         std::fprintf(stderr, "[vu%d] stuck at pc 0x%04X, vi:", n, pc);

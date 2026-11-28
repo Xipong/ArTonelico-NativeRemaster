@@ -138,7 +138,7 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
         post::drain();
         check(g_live_submissions.seal_frame==token && g_live_submissions.seal_produced==time(stamp),"wrong timed indexed seal");
         check(!edge.eligible(token) && fake::events().size()==count,"source handoff consumed a display/pointer ACK");
-        check(edge.release(token),"adaptive delay touched the EE gate");
+        check(edge.release(token),"presentation touched the EE gate");
         return count;
     };
     auto ack=[&](std::size_t count,std::uint64_t f) { fake::expect_ack(count,ps2::native_pointer_source(7,f),true); };
@@ -152,64 +152,28 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
         edge.configure_motion(cap.effective_motion_rate(240));
         ++origin;
     };
+    // Sources produced after their nominal presentation deadline are never
+    // pushed into a catch-up queue or held to manufacture midpoint windows.
     for (const auto gap:{40ms,60ms,80ms}) {
         reset();
         auto stamp=duration_cast<nanoseconds>(origin);
         const auto drew=fake::midpoint_draws;
-        for (unsigned i=0;i<4;++i,stamp+=gap) {
-            const auto count=submit(stamp,100);pump(stamp,true);
+        for (unsigned i=0;i<5;++i,stamp+=gap) {
+            const auto count=submit(stamp,10+10*i);
+            check(edge.motion_deadline(token)==time(stamp-4ms),"source deadline unexpectedly moved");
+            pump(stamp,true);
             ack(count+1,token);
-            check(!g_picture.adaptive_motion && !scheduled_motion_pair(),"stationary source held or invented motion");
+            check(!scheduled_motion_pair(),"late source invented a midpoint window");
         }
-        check(fake::midpoint_draws==drew,"stationary interval spent an optional submission");
-        reset();
-        stamp=origin;
-        for (unsigned i=0;i<2;++i,stamp+=gap) {
-            const auto count=submit(stamp,10+10*i);pump(stamp);
-            ack(count+1,token); // one slow gap is not sustained evidence
-        }
-        const auto left_count=submit(stamp,30);
-        const auto left=token;
-        pump(stamp);
-        const auto delay=gap/2+8ms;
-        check(g_picture.adaptive_motion && g_picture.motion_deadline==time(stamp+delay),"bounded lookahead was not applied");
-        check(fake::events().size()==left_count,"lookahead treated a queued source as shown");
-        pump(stamp+delay);ack(left_count+1,left);
-        advance(stamp+gap-1ms);
-        const auto presents=fake::presents;
-        service_gpu_presentation(true);post::drain();
-        check(fake::presents==presents,"idle duplicate competed with the slow midpoint");
-        stamp+=gap;
-        const auto count=submit(stamp,50);
-        const auto right=token;
-        const auto pair=scheduled_motion_pair();
-        check(pair.before==left && pair.after==right && pair.slow_produced==time(stamp),"actual shown+held pair unavailable");
-        const auto submits=fake::submissions;
-        pump(stamp+1ms);
-        check(fake::submissions==submits,"recorded before the 6-ms lead");
-        pump(stamp+3ms,true);
-        check(fake::midpoint_draws==drew+1 && fake::last_midpoint==40.0 && fake::submissions==submits+1 &&
-              fake::presents==presents,"missing early midpoint draw/index or blit before deadline");
-        pump(stamp+8ms);
-        check(fake::presents==presents+1 && fake::submissions==submits+2 && fake::events().size()==count,
-              "one completed midpoint must blit without minting a source ACK");
-        pump(stamp+13ms);
-        check(fake::presents==presents+1 && fake::submissions==submits+2,"slow interval replayed an ordinal");
-
-        const auto recovery=submit(stamp+16ms,60);pump(stamp+16ms);
-        check(g_older_picture.frame==right && !g_older_picture.adaptive_motion && !g_picture.adaptive_motion,
-              "fast recovery delayed/purged a real original");
-        pump(stamp+25ms);ack(recovery+1,right);
-        pump(stamp+42ms);ack(recovery+2,token);
-        check(fake::midpoint_draws==drew+1,"recovery fabricated an extra pose");
-        const auto after=stamp+150ms;
-        auto novel=submit(after,80);pump(after);ack(novel+1,token);
-        check(!g_picture.adaptive_motion && fake::midpoint_draws==drew+1,"stall stretched or replayed motion");
+        check(fake::midpoint_draws==drew,"expired interval spent an optional submission");
+        const auto recovery=submit(stamp,70);pump(stamp);
+        ack(recovery+1,token);
         ++fake::scene_lifetime;
-        novel=submit(after+gap,90);pump(after+gap);ack(novel+1,token);
-        check(!g_picture.adaptive_motion && fake::midpoint_draws==drew+1,"cut produced a fake continuity");
+        const auto cut=submit(stamp+gap,80);pump(stamp+gap);
+        ack(cut+1,token);
+        check(fake::midpoint_draws==drew,"cut produced false continuity");
     }
     set_scheduled_presentation(false);
     motion::output.reset();
-    std::puts("40/60/80 ms: idle, stationary, midpoint, recovery, cut and stall PASS");
+    std::puts("40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS");
 }

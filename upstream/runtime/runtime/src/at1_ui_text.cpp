@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1386,6 +1387,63 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
     return !canvas.width || submit(canvas);
 }
 
+// These labels already belong to the native UI consumer. Preserve the
+// existing per-draw authentication/admission, but keep successful, identical
+// opaque payloads on the EE owner rather than repeating glyph layout and
+// dense rasterization. Space/clip remain logical: the renderer still
+// projects and clips each submission against that frame's actual drawable.
+// The bundled face is immutable until prepare_label_font() resets it;
+// externally installed/mutable providers and animated opacity don't cache.
+struct PreparedLabel {
+    std::u32string text;
+    ui::LabelRole role;
+    int x16,y16,cell16;
+    coordinates::Rect clip;
+    std::uint32_t rgb;
+    ui::Canvas canvas;
+    bool matches(std::u32string_view value, ui::LabelRole r,int x,int y,int cell,
+                 coordinates::Rect bounds,std::uint32_t color) const {
+        return role==r && x16==x && y16==y && cell16==cell && rgb==color &&
+            clip.left==bounds.left && clip.top==bounds.top &&
+            clip.right==bounds.right && clip.bottom==bounds.bottom && text==value;
+    }
+};
+thread_local std::list<PreparedLabel> prepared_labels;
+thread_local std::size_t prepared_label_bytes{};
+
+const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
+                                coordinates::Rect clip,std::uint32_t color,unsigned opacity,
+                                ui::Canvas &scratch,int cell=0) {
+    const bool reusable=opacity==128 && label_font==bundled_label_glyph && label_renderer.ready();
+    if(reusable) {
+        const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
+            return entry.matches(text,role,x,y,cell,clip,color);
+        });
+        if(found!=prepared_labels.end()) {
+            prepared_labels.splice(prepared_labels.begin(),prepared_labels,found);
+            return &found->canvas;
+        }
+    }
+    if(!::at1::text_renderer::paint_label(text,role,x,y,clip,color,opacity,label_font,scratch,cell) ||
+       std::none_of(scratch.rgba.begin(),scratch.rgba.end(),[](std::uint32_t pixel){return pixel>>24;}))
+        return nullptr;
+    constexpr std::size_t byte_budget=4*1024*1024, entry_limit=32;
+    const auto bytes=scratch.rgba.capacity()*sizeof(std::uint32_t);
+    if(!reusable || bytes>byte_budget)return &scratch;
+    try {
+        // Validate and draw even when this optional cache cannot allocate.
+        // Build the key before relinquishing the caller's valid scratch.
+        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,x,y,cell,clip,color,{}});
+    } catch(const std::bad_alloc &) { return &scratch; }
+    prepared_labels.front().canvas=std::move(scratch);
+    prepared_label_bytes+=bytes;
+    while(prepared_labels.size()>entry_limit || prepared_label_bytes>byte_budget) {
+        prepared_label_bytes-=prepared_labels.back().canvas.rgba.capacity()*sizeof(std::uint32_t);
+        prepared_labels.pop_back();
+    }
+    return &prepared_labels.front().canvas;
+}
+
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
                  ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={}) try {
     const auto submit=ui::submitter.load();
@@ -1405,13 +1463,13 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
     ui::Canvas canvas;
     const auto paint=[&](std::u32string_view value) {
-        return ::at1::text_renderer::paint_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,label_font,canvas) &&
-            std::any_of(canvas.rgba.begin(),canvas.rgba.end(),[](std::uint32_t pixel){return pixel>>24;});
+        return prepare_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
     };
     // A rejected edit gets a chance with the stock native text; an actual
     // renderer refusal must go straight to the original AOT, not retry ink.
     // A bus enqueue ACK is not sufficient to suppress that fallback.
-    if (!edit.empty() && edit.size()<=ld8(o+30) && paint(edit)) return submit(canvas);
+    if (!edit.empty() && edit.size()<=ld8(o+30))
+        if (const auto *prepared=paint(edit)) return submit(*prepared);
     const auto i=find_source(label.source);
     const auto text=state.configured && state.mode==at1_text::Mode::present && i<state.targets.size()
         ? std::span<const std::uint8_t>(state.targets[i].target) : std::span<const std::uint8_t>(source_bytes);
@@ -1428,7 +1486,8 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
         }
         decoded[at/2]=ch;
     }
-    return paint({decoded.data(),text.size()/2}) && submit(canvas);
+    const auto *prepared=paint({decoded.data(),text.size()/2});
+    return prepared && submit(*prepared);
 } catch(const std::bad_alloc &) {
     // No source draw is retired before the synchronous receipt. Preserve that
     // same fallback when the font, canvas or render owner cannot allocate;
@@ -1442,6 +1501,8 @@ void set_dialogue_font(const at1_text::NativeFontConfig &font) {
 }
 
 void prepare_label_font() {
+    prepared_labels.clear();
+    prepared_label_bytes=0;
     load_label_edits();
     label_renderer.reset();
     dialogue_renderer.reset();
@@ -1718,13 +1779,12 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     ui::Canvas canvas;
     const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
     const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
-    if(!::at1::text_renderer::paint_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
-                       {left,top,right,bottom},color,ld8(object+19),label_font,canvas,localized?0:cell16) ||
-       std::none_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto rgba){return rgba>>24;}))
-        return refuse("name-ink-or-fit");
+    const auto *prepared=prepare_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
+                                      {left,top,right,bottom},color,ld8(object+19),canvas,localized?0:cell16);
+    if(!prepared)return refuse("name-ink-or-fit");
     if(!resumed && ld32(ctx+48)) return 1; // original queued chrome must precede the name
     if(ld32(ctx+48)) return refuse("chrome-not-flushed");
-    if(!submit(canvas)) return refuse("renderer-refused");
+    if(!submit(*prepared)) return refuse("renderer-refused");
     static bool reported=false;
     if(!reported) {
         reported=true;

@@ -146,12 +146,12 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertIn('GPU presentation acknowledgement CPU: PASS', proc.stdout)
                 print(proc.stdout.strip())
 
-    def test_measured_slow_sources_follow_real_host_and_submit_owners(self):
+    def test_late_sources_keep_their_deadline_on_real_host_and_submit_owners(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 proc = self.run_case(self.binary, mode, 'slow-motion')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('40/60/80 ms: idle, stationary, midpoint, recovery, cut and stall PASS', proc.stdout)
+                self.assertIn('40/60/80 ms: no late midpoint hold; source ACK, recovery and cut PASS', proc.stdout)
 
     def test_motion_without_typed_author_keeps_fused_source(self):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')

@@ -112,7 +112,6 @@ struct RetainedPicture {
     host_presentation::Clock::time_point capture_deadline{};
     host_presentation::Clock::time_point repeat_after{};
     PresentationClock::time_point motion_deadline{};
-    bool adaptive_motion{};
     std::uint32_t blit[8] = {};
     WindowPicture window;
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -3005,7 +3004,21 @@ struct LiveSubmissions {
     std::uint64_t epoch{}, seal_frame{};
     host_presentation::Clock::time_point seal_produced{};
     unsigned size = 0, next = 0;
-    std::atomic<std::uint64_t> waits{0};
+    std::atomic<std::uint64_t> waits{0}, partial_retirements{0}, unobserved{0};
+
+    // A callback belongs to the exact queue prefix registered immediately
+    // after its submit. It publishes only a verdict, never ring state: the
+    // render/post owner that acquired the CPU handoff retires the credits.
+    // Indexed fallback can complete a fence before its callback is delivered.
+    // Keep those records until the callback itself returns (also on rebind),
+    // with a bounded observer pool and no per-submit allocations or wakeups.
+    enum class Verdict : std::uint8_t { free, waiting, success, failed };
+    struct Receipt {
+        std::atomic<Verdict> verdict{Verdict::free};
+        std::uint64_t epoch{};
+        WGPUSubmissionIndex fence{};
+    };
+    std::array<Receipt, 4 * limit> receipts{};
 
     void bind_queue() {
         ++epoch;
@@ -3014,28 +3027,73 @@ struct LiveSubmissions {
         seal_produced={};
     }
 
+    void retire_through(WGPUSubmissionIndex index) {
+        // A successful completion for this queue also completes its prefix.
+        if (index<=completed || index>last) return;
+        completed=index;
+        while (size && fences[(next+limit-size)%limit]<=completed) --size;
+    }
+
+    void collect() {
+        auto done=completed;
+        for (auto &receipt:receipts) {
+            const auto verdict=receipt.verdict.load(std::memory_order_acquire);
+            if (verdict!=Verdict::success && verdict!=Verdict::failed) continue;
+            if (verdict==Verdict::success && receipt.epoch==epoch)
+                done=std::max(done,receipt.fence);
+            receipt.verdict.store(Verdict::free,std::memory_order_relaxed);
+        }
+        // A callback failure never releases a credit. Terminal device loss
+        // keeps its existing owner; recoverable/abandoned callbacks fall back
+        // to the same indexed wait that was used before this observer.
+        if (done>completed && done<last) partial_retirements.fetch_add(1,std::memory_order_relaxed);
+        retire_through(done);
+    }
+
+    void watch(WGPUSubmissionIndex fence) {
+        for (auto &receipt:receipts) {
+            if (receipt.verdict.load(std::memory_order_relaxed)!=Verdict::free) continue;
+            receipt.epoch=epoch;
+            receipt.fence=fence;
+            receipt.verdict.store(Verdict::waiting,std::memory_order_relaxed);
+            WGPUQueueWorkDoneCallbackInfo cb=WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+            cb.mode=WGPUCallbackMode_AllowProcessEvents;
+            cb.userdata1=&receipt;
+            cb.callback=[](WGPUQueueWorkDoneStatus status,WGPUStringView,void *data,void *) {
+                static_cast<Receipt *>(data)->verdict.store(
+                    status==WGPUQueueWorkDoneStatus_Success ? Verdict::success : Verdict::failed,
+                    std::memory_order_release);
+            };
+            wgpuQueueOnSubmittedWorkDone(g_queue,cb);
+            return;
+        }
+        unobserved.fetch_add(1,std::memory_order_relaxed);
+    }
+
     void admit(const char *route = "gpu", std::uint64_t frame = 0) {
         require_live_device();
         // A source-bound capture can allocate a full drawable readback.
         // Keep less overlapping work from attach until its exact capture(s)
         // retire. This is independent of the driver's swapchain image hint.
         const unsigned budget = g_present_capture.armed() ? capture_limit : limit;
+        if (size>=budget) collect();
         while (size >= budget) {
             const LiveStep step{LiveStep::fence, route, frame, 0, size};
-            const unsigned oldest = (next + limit - size) % limit;
+            const auto oldest = fences[(next + limit - size) % limit];
             // 'false' means other work is still queued, not that this
             // particular blocking wait failed.
-            const bool empty = wgpuDevicePoll(g_device, true, &fences[oldest]);
+            const bool empty = wgpuDevicePoll(g_device, true, &oldest);
             require_live_device();
-            completed=empty ? last : fences[oldest];
-            size = empty ? 0 : size - 1;
+            retire_through(empty ? last : oldest);
+            collect();
             waits.fetch_add(1, std::memory_order_relaxed);
         }
     }
     // Render owner only after a nonblocking CPU handoff check. Reserve one
-    // credit for canonical work; a repeat never waits on an indexed fence.
+    // credit for canonical work; neither motion nor a repeat waits on a fence.
     bool try_spare() {
         if (g_present_capture.armed()) return false;
+        if (size >= limit-1) collect();
         if (size >= limit-1) poll();
         return size < limit-1;
     }
@@ -3052,12 +3110,15 @@ struct LiveSubmissions {
         fences[next] = fence;
         next = (next + 1) % limit;
         ++size;
+        collect();
+        watch(fence); // no subsequent queue producer can run before this registration
         return fence;
     }
     void poll() {
         const bool empty = wgpuDevicePoll(g_device, false, nullptr);
         require_live_device();
-        if (empty) { size=0; completed=last; }
+        collect();
+        if (empty) retire_through(last);
     }
 } g_live_submissions;
 
@@ -3332,7 +3393,6 @@ namespace motion {
 std::optional<hw::SceneMotionFrame> recipe;
 std::uint64_t request{}, layout{};
 std::unique_ptr<SceneMotionOutput> output;
-host_presentation::MotionLookahead lookahead;
 WGPUDevice owner{};
 struct Blit {
     RetainedPicture picture{};
@@ -3357,13 +3417,11 @@ std::int64_t ns(PresentationClock::time_point t) {
 MotionFence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void clear() noexcept {
     if (output) output->reset();
-    lookahead={};
     recipe.reset();
     request=layout=0;
     left={}; right={};
     g_picture.motion_deadline={};
     g_older_picture.motion_deadline={};
-    g_picture.adaptive_motion=g_older_picture.adaptive_motion=false;
 }
 bool enabled() {
     return g_scheduled_presentation && g_scheduled_window_visible && !g_overlay.on &&
@@ -3379,10 +3437,10 @@ void publish() try {
     namespace hp=host_presentation;
     if (!recipe) return;
     auto sealed=std::exchange(recipe,std::nullopt);
-    const auto epoch=hp::source_edge.motion_epoch();
-    auto deadline=hp::source_edge.motion_deadline(sealed->picture);
+    const auto deadline=hp::source_edge.motion_deadline(sealed->picture);
     const auto refuse=[] { ++refused; clear(); };
-    if (!enabled() || deadline==PresentationClock::time_point{} || !sealed->target || !sealed->continuity ||
+    if (!enabled() || deadline==PresentationClock::time_point{} || PresentationClock::now()>=deadline ||
+        !sealed->target || !sealed->continuity ||
         sealed->picture!=g_picture.frame || sealed->picture!=g_live_submissions.seal_frame ||
         !g_scene_texture.group || sealed->target->color()!=g_scene_texture.texture.color ||
         sealed->layout!=sealed->target->layout().generation) { refuse(); return; }
@@ -3401,24 +3459,6 @@ void publish() try {
     if (!output->spare_banks(completed(),[](WGPUTextureView view) { return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view); })) {
         refuse();
         return;
-    }
-    const auto timeline=native_pointer_source_timeline(g_picture.pointer_source);
-    const auto delay=lookahead.observe({sealed->picture,timeline,sealed->continuity,epoch,g_live_submissions.seal_produced},
-                                      hp::source_edge.motion_hz());
-    // Only a proven moving pair can arm lookahead for the latest original.
-    // The predecessor may already be staged: the GS credit isn't display ACK.
-    if (delay>deadline && delay>PresentationClock::now() &&
-        native_pointer_source_timeline(right.picture.pointer_source)==timeline &&
-        motion_window_pair(right.picture,g_picture,at1::window_ui::display()) &&
-        output->defer_right_deadline(ns(delay)) && hp::source_edge.delay_motion_source(epoch,sealed->picture,delay)) {
-        deadline=delay;
-        g_picture.adaptive_motion=true;
-        // A duplicate must not spend the turn before the actual next pose.
-        g_picture.repeat_after=deadline+hp::slow_motion_limit;
-    } else if (g_older_picture.adaptive_motion) {
-        // Recovery, stationarity or a cut cancels the old speculation too.
-        g_older_picture.motion_deadline={};
-        g_older_picture.adaptive_motion=false;
     }
     left=std::move(right);
     g_picture.motion_deadline=deadline;
@@ -7126,9 +7166,11 @@ void stats() {
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
-    std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu\n",
+    std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu partial-completions=%llu observer-overflows=%llu\n",
                  LiveSubmissions::limit, LiveSubmissions::capture_limit,
-                 static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)));
+                 static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(g_live_submissions.partial_retirements.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(g_live_submissions.unobserved.load(std::memory_order_relaxed)));
     std::fprintf(stderr,"[gpu] CLUT: %llu requests, %llu current-slot reuses (generation-checked, no-HD/locale-only)\n",
                  static_cast<unsigned long long>(g_clut_requests),
                  static_cast<unsigned long long>(g_clut_reused - g_clut_native_rebound));
@@ -7898,7 +7940,6 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     g_picture.pointer_source = source;
     g_picture.revision = g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
     g_picture.motion_deadline={};
-    g_picture.adaptive_motion=false;
     // The compositor already has these pixels after the first successful
     // present. Give the next two nominal 60 Hz sources room before spending
     // swapchain credit on an idle duplicate. Long idle periods still repeat.
@@ -8286,7 +8327,7 @@ bool scheduled_picture_available() {
     refresh_motion_receipt();
     const auto &picture=scheduled_picture();
     return host_presentation::source_edge.eligible(picture.frame) &&
-           (&picture==&g_older_picture || !motion::recipe) && !motion::held(picture,PresentationClock::now());
+           !motion::held(picture,PresentationClock::now()); // optional pose publication never gates a source
 }
 
 bool scheduled_picture_needs_present() {
@@ -8529,8 +8570,10 @@ ScheduledMotionPair scheduled_motion_pair() {
         host_presentation::source_edge.motion_deadline(a.token)!=motion::left.picture.motion_deadline ||
         native_pointer_source_timeline(motion::left.picture.pointer_source)!=native_pointer_source_timeline(g_picture.pointer_source) ||
         !motion_window_pair(motion::left.picture,motion::right.picture,at1::window_ui::display())) return {};
-    const bool slow=motion::left.picture.adaptive_motion && g_picture.adaptive_motion;
-    if (!slow && (motion::left.picture.adaptive_motion || g_picture.adaptive_motion)) return {};
+    // Slower source intervals can offer a midpoint only if it fits the
+    // already scheduled right deadline; never move that deadline for motion.
+    const bool slow=b.deadline_ns>a.deadline_ns &&
+        b.deadline_ns-a.deadline_ns>::at1::scene_motion::nominal_pair_limit_ns;
     return {a.token,b.token,motion::left.picture.motion_deadline,g_picture.motion_deadline,g_last_native_shown,
             slow ? PresentationClock::time_point{std::chrono::duration_cast<PresentationClock::duration>(
                         std::chrono::nanoseconds(b.produced_ns))} : PresentationClock::time_point{}};

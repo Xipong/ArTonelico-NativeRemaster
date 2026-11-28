@@ -30,6 +30,15 @@ bool block = false, inside_present = false, release = false;
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
 bool queue_empty = true;
 std::vector<WGPUSubmissionIndex> waited;
+struct WorkDone { WGPUSubmissionIndex index; WGPUQueueWorkDoneCallbackInfo callback; };
+std::vector<WorkDone> completion;
+void complete_work(WGPUSubmissionIndex through) {
+    while (!completion.empty() && completion.front().index<=through) {
+        const auto cb=completion.front().callback;
+        completion.erase(completion.begin());
+        cb.callback(WGPUQueueWorkDoneStatus_Success,{},cb.userdata1,cb.userdata2);
+    }
+}
 bool outstanding_image = false;
 WGPUSurfaceGetCurrentTextureStatus acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
 WGPUStatus present_status = WGPUStatus_Success;
@@ -181,8 +190,14 @@ WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, std::size_t count, 
 }
 void wgpuCommandBufferRelease(WGPUCommandBuffer) {}
 void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
+WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo callback) {
+    fake::completion.push_back({WGPUSubmissionIndex(fake::submissions),callback});
+    return {};
+}
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool sync, const WGPUSubmissionIndex *index) {
     if (sync && index) fake::waited.push_back(*index);
+    if (fake::queue_empty || (sync && !index)) fake::complete_work(fake::submissions);
+    else if (sync && index) fake::complete_work(*index);
     return fake::queue_empty;
 }
 WGPUFuture wgpuBufferMapAsync(WGPUBuffer, WGPUMapMode, std::size_t, std::size_t, WGPUBufferMapCallbackInfo) { std::abort(); }
@@ -238,6 +253,24 @@ int main(int argc, char **argv) {
         fake::queue_empty = true;
         busy.poll(); busy.admit();
         check(!busy.size && fake::waited.size()==3,"empty poll must retire the window without a blocking wait");
+
+        fake::queue_empty=false;
+        const auto command=reinterpret_cast<WGPUCommandBuffer>(12);
+        busy.bind_queue();
+        const auto first=busy.submit(command);
+        busy.submit(command);
+        fake::complete_work(first); busy.poll();
+        check(busy.completed==first && busy.size==1,"exact callback did not retire a busy queue's completed prefix");
+        busy.admit();
+        check(fake::waited.size()==3,"confirmed completion did not restore submission credit");
+        const auto abandoned=busy.last;
+        busy.bind_queue();
+        const auto current=busy.submit(command);
+        fake::complete_work(abandoned); busy.poll();
+        check(busy.completed==0 && busy.size==1,"abandoned queue epoch retired a live credit");
+        fake::complete_work(current); busy.poll();
+        check(busy.completed==current && !busy.size,"current queue epoch did not complete");
+        fake::queue_empty=true;
         g_surface = reinterpret_cast<WGPUSurface>(1);
         g_surface_width = 1280; g_surface_height = 720;
         g_video_limits.maxTextureDimension2D = 16384;

@@ -1,3 +1,4 @@
+#include <deque>
 // Actual production upload, cache ring, pre-op grouping, submit and download.
 // Only the WebGPU C boundary is interpreted on the CPU; no graphics API opens.
 #include "gs/gpu/gpu.cpp"
@@ -1583,8 +1584,14 @@ const void *wgpuBufferGetConstMappedRange(WGPUBuffer b, std::size_t offset, std:
 }
 void wgpuBufferUnmap(WGPUBuffer b) { fake::check(b->map == WGPUBufferImpl::mapped, "unmap without completed map"); b->map = WGPUBufferImpl::unmapped; ++fake::unmaps; }
 #ifndef AT1_HSE_SCENE_FIXTURE
+namespace fake {
+struct WorkDone { WGPUSubmissionIndex index; WGPUQueueWorkDoneCallbackInfo callback; };
+std::deque<WorkDone> work_done;
+}
 WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo cb) {
-    cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2); return {};
+    if (fake::hold_fences) fake::work_done.push_back({WGPUSubmissionIndex(fake::submits),cb});
+    else cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2);
+    return {};
 }
 #endif
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *index) {
@@ -1596,6 +1603,13 @@ WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *in
     if (wait) { ++fake::blocking_polls; fake::complete_maps(); }
     if (!fake::hold_fences || (wait && (!index || fake::empty_on_wait))) fake::retired = fake::submits;
     else if (wait && index) fake::retired = *index;
+#ifndef AT1_HSE_SCENE_FIXTURE
+    while (!fake::work_done.empty() && fake::work_done.front().index<=fake::retired) {
+        const auto cb=fake::work_done.front().callback;
+        fake::work_done.pop_front();
+        cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2);
+    }
+#endif
     return fake::retired == WGPUSubmissionIndex(fake::submits);
 }
 void wgpuInstanceProcessEvents(WGPUInstance) { fake::complete_maps(); }

@@ -84,6 +84,33 @@ fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
 @vertex
 fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
 
+// Only the paired vertex pipeline uses the instance index as a per-draw
+// scalar. There is no instance-rate buffer, and these draws have one instance.
+fn motion_axis(a: f32, b: f32, t: f32) -> f32 {
+    if (a==b) { return a; }
+    if ((a<=0.0 && b>=0.0) || (a>=0.0 && b<=0.0)) { return (1.0-t)*a+t*b; }
+    return a+t*(b-a);
+}
+
+fn motion_xy(a: vec2f, b: vec2f, instance: u32) -> vec2f {
+    let t=bitcast<f32>(instance);
+    return vec2f(motion_axis(a.x,b.x,t),motion_axis(a.y,b.y,t));
+}
+
+@vertex
+fn vs_motion(v: VIn, @location(6) next_xy: vec2f, @builtin(instance_index) instance: u32) -> VOut {
+    var pose=v;
+    pose.pos=motion_xy(v.pos,next_xy,instance);
+    return vertex(pose, v.z);
+}
+
+@vertex
+fn vs_motion_depth(v: VIn, @location(6) next_xy: vec2f, @builtin(instance_index) instance: u32) -> VOut {
+    var pose=v;
+    pose.pos=motion_xy(v.pos,next_xy,instance);
+    return vertex(pose, 0.5);
+}
+
 @vertex
 fn vs_field(v: VIn, @builtin(instance_index) shape: u32) -> VOut {
     var o=vertex(v,0.5);

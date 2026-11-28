@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <span>
+#include <vector>
 #include "native_texture_overlay.hpp"
 #include "native_texture_versions.hpp"
 
@@ -30,19 +31,18 @@ inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s
 }
 
 struct DecodedTexture {
-    WGPUBuffer pixels{},levels{},palette{};
+    WGPUBuffer pixels{},levels{};
     std::uint64_t bytes{};
     std::uint32_t width{},height{},level_count{};
     ~DecodedTexture() {
         if(pixels)wgpuBufferRelease(pixels);
         if(levels)wgpuBufferRelease(levels);
-        if(palette)wgpuBufferRelease(palette);
     }
 };
 
 class TextureDecoder {
     struct Key {
-        std::array<std::uint32_t,25> words{};
+        std::array<std::uint32_t,23> words{};
         bool operator==(const Key &)const=default;
     };
     struct Hash {
@@ -54,7 +54,7 @@ class TextureDecoder {
     };
     WGPUDevice device_{};
     WGPUQueue queue_{};
-    WGPUBuffer memory_{},tables_{},clut_{},unused_palette_{};
+    WGPUBuffer memory_{},tables_{},clut_{},unused_palette_{},palette_scratch_{};
     NativeParameterArena<64,WGPUBufferUsage_Storage> setups_;
     std::map<std::array<std::uint32_t,32>,WGPUBuffer> level_buffers_;
     WGPUBindGroupLayout layout_{};
@@ -67,6 +67,9 @@ class TextureDecoder {
         std::shared_ptr<DecodedTexture> texture;
         std::list<Key>::iterator recent;
         std::uint64_t packed_revision, palette_revision;
+        // Overlay revisions are a version of a single resident image, not
+        // separate assets that should compete for space in the image LRU.
+        std::vector<std::uint64_t> overlays;
     };
     std::list<Key> recent_;
     std::unordered_map<Key,Entry,Hash> cache_;
@@ -120,9 +123,10 @@ public:
     void reset() {
         clear_cache();clear_levels();epoch_=0;
         setups_.reset();overlay_.reset();
+        if(palette_scratch_)wgpuBufferRelease(palette_scratch_);
         if(unused_palette_)wgpuBufferRelease(unused_palette_);
         if(queue_)wgpuQueueRelease(queue_);
-        unused_palette_=nullptr;queue_=nullptr;
+        unused_palette_=palette_scratch_=nullptr;queue_=nullptr;
         if(pipeline_)wgpuComputePipelineRelease(pipeline_);
         if(palette_pipeline_)wgpuComputePipelineRelease(palette_pipeline_);
         if(finish_pipeline_)wgpuComputePipelineRelease(finish_pipeline_);
@@ -205,18 +209,18 @@ public:
         key.words[18]=latched ? setup[16] : 0;
         key.words[19]=latched && four ? (setup[17]&15u) : 0;
         key.words[20]=texa ? setup[20] : 0;key.words[21]=texa ? (setup[0]&32768u) : 0;
-        next=22;
-        std::uint64_t version=1469598103934665603ull;
-        for(const auto &plane:native_sources) {version^=plane.revision;version*=1099511628211ull;}
-        key.words[next++]=std::uint32_t(version);key.words[next++]=std::uint32_t(version>>32u);
-        key.words[24]=palette.canonical; // CBP domain must not alias the physical-slot domain
+        key.words[22]=palette.canonical; // CBP domain must not alias the physical-slot domain
         if(auto found=cache_.find(key);found!=cache_.end()) {
-            if(found->second.packed_revision==packed_revision && found->second.palette_revision==palette.revision) {
+            const auto &entry=found->second;
+            const bool same_overlays=std::equal(entry.overlays.begin(),entry.overlays.end(),
+                native_sources.begin(),native_sources.end(),
+                [](std::uint64_t revision,const auto &plane) {return revision==plane.revision;});
+            if(entry.packed_revision==packed_revision && entry.palette_revision==palette.revision && same_overlays) {
                 recent_.splice(recent_.begin(),recent_,found->second.recent);
                 return found->second.texture;
             }
-            // Future lookups cannot recover the old range revision. Keep
-            // only the new import in the LRU; recorded draws own their refs.
+            // Old images are still available to frozen and recorded draws.
+            // The next live lookup names the currently ordered source only.
             bytes_-=found->second.texture->bytes;
             recent_.erase(found->second.recent);
             cache_.erase(found);
@@ -246,7 +250,7 @@ public:
         const auto columns=(width+7u)/8u;
         const WGPUExtent3D grid{columns,(tiles+columns-1u)/columns,1};
         const std::uint64_t pixels_bytes=std::uint64_t(words)*4;
-        const std::uint64_t bytes=pixels_bytes+(overlay_palette?1024u:0u)+sizeof(levels);
+        const std::uint64_t bytes=pixels_bytes+sizeof(levels);
         while(!cache_.empty() && bytes_+bytes>budget_) {
             const auto victim=cache_.find(recent_.back());
             bytes_-=victim->second.texture->bytes;cache_.erase(victim);recent_.pop_back();
@@ -256,9 +260,12 @@ public:
         const auto descriptor=setups_.upload(device_,queue_,state);
         value->levels=retain_levels(levels);
         value->pixels=buffer(pixels_bytes,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
-        if(overlay_palette)value->palette=buffer(1024,WGPUBufferUsage_Storage);
+        // Unlatched aliased palettes are temporary. Import writes all 256
+        // entries, then overlays and finish consume them in this same pass.
+        // Neither a material nor a frozen/motion draw binds this scratch.
+        if(overlay_palette && !palette_scratch_)palette_scratch_=buffer(1024,WGPUBufferUsage_Storage);
         const std::array<WGPUBuffer,7> buffers{memory_,tables_,clut_,nullptr,value->pixels,value->levels,
-            overlay_palette?value->palette:unused_palette_};
+            overlay_palette?palette_scratch_:unused_palette_};
         std::array<WGPUBindGroupEntry,7> entries{};
         for(unsigned i=0;i<entries.size();++i) {entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=WGPU_WHOLE_SIZE;}
         descriptor.bind(entries[3]);
@@ -276,7 +283,7 @@ public:
         // source generation. No draw/transfer interleaves with the overlays.
         for(const auto &plane:native_sources) {
             overlay_.overlay(pass,descriptor,value->levels,value->pixels,plane,grid);
-            if(overlay_palette)overlay_.overlay_palette(pass,descriptor,value->palette,plane);
+            if(overlay_palette)overlay_.overlay_palette(pass,descriptor,palette_scratch_,plane);
         }
         if(finish_after) {
             wgpuComputePassEncoderSetPipeline(pass,finish_pipeline_);
@@ -284,8 +291,11 @@ public:
             wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);
         }
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
+        std::vector<std::uint64_t> overlays;
+        overlays.reserve(native_sources.size());
+        for(const auto &plane:native_sources)overlays.push_back(plane.revision);
         const auto recent=recent_.insert(recent_.begin(),key);
-        try {cache_.emplace(key,Entry{value,recent,packed_revision,palette.revision});}
+        try {cache_.emplace(key,Entry{value,recent,packed_revision,palette.revision,std::move(overlays)});}
         catch(...) {recent_.erase(recent);throw;}
         bytes_+=bytes;return value;
     }
