@@ -10,7 +10,7 @@
 |---|---|---|
 | Списки моделей, сортировка, bounds и ранняя проекция | `native/at1_scene_lists.hpp` | Нативный обход до проекции, настоящие восемь углов bounds, исходные порядок, глубина и игровые побочные эффекты |
 | Описатели и геометрия полевых объектов | `native/at1_scene_lists.hpp` | Все 55 видов описателя, обход decor/backdrop/floor, построение quad, полный floor clip/projector/packet author |
-| Общая широкая видимость и координаты | `native/at1_scene_visibility.hpp`, `native/at1_widescreen.*` | Единая горизонтальная апертура; сохраняются W/Y/Z, специфические ограничения источника и точная принадлежность геометрии |
+| Общая широкая видимость и координаты | `runtime/include/at1_scene_visibility.hpp`, `native/at1_widescreen.*` | Единая горизонтальная апертура; сохраняются W/Y/Z, специфические ограничения источника и точная принадлежность геометрии |
 | Аутентифицированная установка владельцев | `tools/instrument_widescreen_units.py` | Полная замена тел исходных обходов вместе с продолжениями; проверка исходных хешей и композиции AOT |
 | Очередь графических данных | `runtime/src/gs/gpu/gpu.cpp` | Единый `record_scene_input`, исходный порядок материалов, transfer, CLUT, draw, UI и scanout |
 | Геометрия, материалы и исполнение draw | `runtime/src/gs/gpu/hwdraw.cpp`, `hwdraw.wgsl` | Обычная растеризация WGPU и нативная композиция на выбранных PC attachments |
@@ -18,7 +18,7 @@
 | Color/depth и обратная связь | `runtime/src/gs/gpu/hwdraw.cpp`, `native_memory_bridge.hpp` | Произвольные допустимые layouts, точный integer depth, ordered snapshots, импорт/экспорт на границах потребителей памяти |
 | Переносы и преобразования исходной памяти | `runtime/src/gs/gpu/source_memory.wgsl` | Upload, local copy, CLUT, resolve, display и операции нативного canvas; исходного raster entry point нет |
 
-Пути `runtime/` в таблице относятся к `upstream/runtime/runtime/`. Канонический `native/at1_scene_lists.hpp` зеркалируется в `upstream/runtime/runtime/include/at1_scene_lists.hpp`; сборка и экспорт SOURCE включают оба предусмотренных владельцем пути.
+Пути `runtime/` в таблице относятся к `upstream/runtime/runtime/`. Runtime и экспорт SOURCE используют `native/at1_scene_lists.hpp` напрямую; копия в `runtime/include/` не нужна.
 
 ## Списки объектов до проекции
 
@@ -100,7 +100,7 @@ Qmap quad `0x15C33C` и sprite `0x15BCB0` начинают с общего на�
 
 `source_memory.wgsl` содержит преобразования и переносы памяти, загрузку палитры, resolve/display и native canvas operations. `kSceneDraw` и `kNativeUi` обозначают позиции нативных операций в общей очереди; для них не создаются и не запускаются старые compute raster pipelines. Старые `kSnapshot` и `kDecode` удалены; текстурные ресурсы импортирует самостоятельный `TextureDecoder`. `hwdraw` инициализируется также для offscreen/headless исполнения. FMV и UI подчиняются этому же порядку записи и жизненному циклу ресурсов.
 
-Маскированный импорт после DMA освежает attachment для его нативных потребителей, но не делает его новой записью целой плоскости. Для декодирования затронутые биты читаются из packed memory; вне маски остаётся исходный порядок native planes. Иначе частичный импорт в старый CT24 возвращал старый RGB поверх более свежего CT32 даже в соседнем, не записанном DMA текселе. `test_native_source_memory_runtime.py` (`partial-alias-import`, 1×/2×) проверяет оба текселя и сохранение старшего байта.
+Маскированный импорт после DMA освежает attachment для его нативных потребителей, но не делает его новой записью целой плоскости. Для декодирования затронутые биты читаются из packed memory; вне маски остаётся исходный порядок native planes. Иначе частичный импорт в старый CT24 возвращал старый RGB поверх более свежего CT32 даже в соседнем, не записанном DMA текселе. `tests/rendering/source_memory/test_native_source_memory_runtime.py` (`partial-alias-import`, 1×/2×) проверяет оба текселя и сохранение старшего байта.
 
 ## Что остаётся исходным ABI
 
@@ -119,7 +119,7 @@ composition, source entry/resume, low budget и отказ; для GPU —
 полным world-space renderer или допуском 240 Гц.
 
 
-Точечные suites: `tests/test_native_render_ownership.py`,
-`tests/test_scene_geometry.py`, `tests/test_scene_transport.py`,
-`tests/test_native_model_shape_projection.py`, `tests/test_pc_scene_pabe.py`.
+Точечные suites: `tests/rendering/materials/test_native_render_ownership.py`,
+`tests/rendering/geometry/test_scene_geometry.py`, `tests/test_scene_transport.py`,
+`tests/rendering/geometry/test_native_model_shape_projection.py`, `tests/rendering/materials/test_pc_scene_pabe.py`.
 Source geometry transform/inverse: `tools/instrument_scene_geometry_units.py`.

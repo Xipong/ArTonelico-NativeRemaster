@@ -8,7 +8,7 @@ RT=ROOT/'upstream/runtime/runtime'
 
 def production_transport_source():
     """Keep the actual DMA/GIF owners shared by caption and HUD regressions."""
-    from test_gpu_present_ack import scope
+    from rendering.presentation.test_gpu_present_ack import scope
     gif=(RT/'src/gs/gif.cpp').read_text()
     pieces=[scope(gif,'struct Path {')+';',
         next(line for line in gif.splitlines() if line.startswith('at1_geometry::Pending g_native_geometry[')),

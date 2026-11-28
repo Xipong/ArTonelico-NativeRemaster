@@ -31,10 +31,10 @@ jobs:
           python -B tools/package_port.py --verify "$kit" > /dev/null
           python -B tools/locate.py --check
           python -B tests/run_portable.py --compiler clang++ \
-            --suite test_campaign_source_package.py --suite test_cloud_source.py --suite test_game_data.py \
-            --suite test_pointer_aspect_gate.py --suite test_run_portable.py \
+            --suite tests/build_tools/test_campaign_source_package.py --suite tests/build_tools/test_cloud_source.py --suite tests/resources/test_game_data.py \
+            --suite tests/input/test_pointer_aspect_gate.py --suite tests/test_run_portable.py \
             --suite tests/test_native_source_mapping.py \
-            --suite test_source_tree_binding.py --output "$RUNNER_TEMP/at1-portable"
+            --suite tests/build_tools/test_source_tree_binding.py --output "$RUNNER_TEMP/at1-portable"
           cd "$kit_dir"
           sha256sum ArTonelico-Contributor-SOURCE.zip > SHA256SUMS
       - name: Publish verified contributor SOURCE

@@ -80,7 +80,7 @@ def install(test, port, project, put, json_put):
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
                  'runtime/include/ps2/items_target_setter.hpp',
                  'runtime/include/at1_qmap_atlas.hpp', 'runtime/include/at1_qmap_motion.hpp', 'runtime/include/at1_atlas_dma.hpp',
-                 'runtime/include/at1_field_camera.hpp', 'runtime/include/at1_scene_source.hpp',
+                 *build._NATIVE_SOURCES.SCENE_CAMERA_HEADERS,
                  'host/main.cpp', 'host/music_capture_file.hpp'):
         if name != 'CMakeLists.txt':
             put(test.runtime, name, (runtime / name).read_bytes())

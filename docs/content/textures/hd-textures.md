@@ -33,7 +33,7 @@ GPU-резидентность не закрепляет CPU-копию DDS: п�
 потребителем. Отклонённый из-за бюджета запрос проверяется снова при появлении
 подходящих общих данных; неизменное давление памяти не вызывает повторных чтений
 на каждом кадре. Проверки этого контракта находятся в
-[`test_texture_overrides.py`](../../../tests/test_texture_overrides.py).
+[`tests/rendering/textures/test_texture_overrides.py`](../../../tests/rendering/textures/test_texture_overrides.py).
 
 ## Достоверность копии VRAM
 
@@ -51,7 +51,7 @@ CPU-копии `g_hd` и `g_battle_probe` подтверждают содерж�
 битовые плоскости и независимые страницы сохраняют свою достоверность.
 Это правило не меняет команды GPU или порядок обычных копирований.
 
-[`test_gpu_upload_batch.py`](../../../tests/test_gpu_upload_batch.py) проверяет
+[`tests/rendering/source_memory/test_gpu_upload_batch.py`](../../../tests/rendering/source_memory/test_gpu_upload_batch.py) проверяет
 обоих владельцев при включённой и выключенной native scene, трёх режимах
 submit thread, алиасинге строк и оборачивании координат, а также восстановление
 после корректной загрузки. Для проверки CLUT создаются два синтетических DDS;
@@ -70,7 +70,7 @@ python tools/index_hd_pack.py index "$PACK" --source-elf "$ELF" \
 python tools/index_hd_pack.py verify "$OUT" --pack-root "$PACK" --source-elf "$ELF"
 ```
 
-Не переименовывайте US-пак как JP: равенство отдельных ключей не означает совместимость всего пака. Файловый индекс не доказывает попадание в игре. Для проверки выбора слоя и отказов — [override tests](../../../tests/test_texture_overrides.py), для формата — [DDS](../../../tests/test_lossless_dds.py), для provenance — [ресурс → upload → отрисовка](../../../tests/test_resource_provenance.py). Для видимого дефекта нужны фактический draw, его UV/CLUT и сравнение исходной сцены с паком и без него; счётчик загрузок и FPS этого не заменяют.
+Не переименовывайте US-пак как JP: равенство отдельных ключей не означает совместимость всего пака. Файловый индекс не доказывает попадание в игре. Для проверки выбора слоя и отказов — [override tests](../../../tests/rendering/textures/test_texture_overrides.py), для формата — [DDS](../../../tests/rendering/textures/test_lossless_dds.py), для provenance — [ресурс → upload → отрисовка](../../../tests/resources/test_resource_provenance.py). Для видимого дефекта нужны фактический draw, его UV/CLUT и сравнение исходной сцены с паком и без него; счётчик загрузок и FPS этого не заменяют.
 
 ### Шкала встреч с MOE HD
 
@@ -105,7 +105,7 @@ python tools/repair_moe_encounter_atlas.py HD-Art/SLUS-21445/replacements HD-Art
 какой фильтр усилил контраст. Exact resolve проверяйте при равных размерах;
 масштабирование и повышение резкости оценивайте отдельно от декодирования TIM2.
 
-[`test_hd_quality.py`](../../../tests/test_hd_quality.py) сверяет DDS CPU и
+[`tests/rendering/textures/test_hd_quality.py`](../../../tests/rendering/textures/test_hd_quality.py) сверяет DDS CPU и
 арифметику канонического WGSL с независимо декодированным Pillow-изображением,
 включая дробные координаты, repeat/clamp и BC1/2/3. Дополнительный
 `AT1_HD_READONLY_PACK` разрешает один неизменяемый DDS из выбранного пака.

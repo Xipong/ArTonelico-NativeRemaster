@@ -24,7 +24,7 @@ fallback в staging. Headless A/B проверяет повтор на обе с
 
 Для сравнения bank capture используйте один EXE: `AT1_NATIVE_CAPTURE_BANK=0` против штатного пути, один и тот же ввод. Сверяйте число логических запросов, физические maps, точное содержимое и source ACK. EE post→wake и GPU wait вложены, не суммируются.
 
-`test_new_game_readback_source.py` исполняет исходный retail producer и сверяет RAM/записи MMIO; `test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_replaces_physical_maps` проверяет исходную упаковку FIFO, переключение банка и новую запись посреди чтения во всех трёх режимах submit. Чистый оконный blit не меняет VRAM и больше не отзывает снимок; проверка удерживает асинхронный `Present` до получения страницы из готового снимка. Оптимизация не отменяет настоящие записи VRAM и не подменяет новые кадры повторами.
+`test_new_game_readback_source.py` исполняет исходный retail producer и сверяет RAM/записи MMIO; `tests/rendering/source_memory/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_replaces_physical_maps` проверяет исходную упаковку FIFO, переключение банка и новую запись посреди чтения во всех трёх режимах submit. Чистый оконный blit не меняет VRAM и больше не отзывает снимок; проверка удерживает асинхронный `Present` до получения страницы из готового снимка. Оптимизация не отменяет настоящие записи VRAM и не подменяет новые кадры повторами.
 
 ## Хвост fade после захвата
 

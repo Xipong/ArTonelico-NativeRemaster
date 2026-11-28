@@ -8,11 +8,11 @@
 
 Исходные XY/UV/Z, цвет, TEX0 и порядок загрузки CLUT не меняются. Метка занимает только игнорируемые биты в полностью переписываемых словах PACKED RGBAQ/UV — длина исходной передачи и границы банков сохраняются. Только полный действительный PATH3 tag может предложить `at1_geometry::Draw` на месте исходного kick: один sprite или два треугольника strip в порядке GS. Если renderer отказал, тег разделён между передачами или идентичность потеряна, исполняется обычный draw. Диагностический запуск `--scene-capture` оставляет исходные байты нетронутыми. Это не ветка HiP, не доказательство полного покрытия сцены и не подтверждение, что конкретный Лайнёр в Виоле использовал именно этот путь.
 
-`tests/test_native_actor_visibility.py` проверяет исходный проектор и три AOT-ветки с приватными `AT1_ELF`/`AT1_GENERATED`; адреса материалов контролирует стенд. `tests/test_scene_queue.py` проверяет решение на реальном GIF/GS kick с тестовой границей renderer — отсутствие двойной растеризации, сохранение состояния при отказе и fallback на разрезанном пакете. Игра и вывод промежуточного снимка в эти проверки не входят.
+`tests/rendering/geometry/test_native_actor_visibility.py` проверяет исходный проектор и три AOT-ветки с приватными `AT1_ELF`/`AT1_GENERATED`; адреса материалов контролирует стенд. `tests/test_scene_queue.py` проверяет решение на реальном GIF/GS kick с тестовой границей renderer — отсутствие двойной растеризации, сохранение состояния при отказе и fallback на разрезанном пакете. Игра и вывод промежуточного снимка в эти проверки не входят.
 
 ## Исходные слои Qmap в Виоле
 
-В ограниченной трассе Виолы (VBlank 8500–8531) наблюдались 8 767 штатных Qmap quad tags, 1 203 Qmap sprite tags и 64 projected actor sprite tags; авторы классического floor/fan и actor strip в этом отрезке не сработали. Из quad tags 5 571 были опознаны на EE, но только 640 получили прежнюю атрибуцию для защиты краёв атласа. Теперь `0x15c33c` привязывает quad к исходным list slot, descriptor, resource row и chart независимо от защиты краёв. Полный исходный PACKED tag проходит прежний PATH3; только совпавшие исходные `XYZF2` kicks получают часть и время жизни. `tests/test_qmap_atlas_transport.py` проверяет штатный writer, перенос через RAM и обе половины SPR, потерю атрибуции после записи и перемещение с устойчивой идентичностью. Трасса и тест не доказывают, что был показан промежуточный кадр.
+В ограниченной трассе Виолы (VBlank 8500–8531) наблюдались 8 767 штатных Qmap quad tags, 1 203 Qmap sprite tags и 64 projected actor sprite tags; авторы классического floor/fan и actor strip в этом отрезке не сработали. Из quad tags 5 571 были опознаны на EE, но только 640 получили прежнюю атрибуцию для защиты краёв атласа. Теперь `0x15c33c` привязывает quad к исходным list slot, descriptor, resource row и chart независимо от защиты краёв. Полный исходный PACKED tag проходит прежний PATH3; только совпавшие исходные `XYZF2` kicks получают часть и время жизни. `tests/rendering/geometry/test_qmap_atlas_transport.py` проверяет штатный writer, перенос через RAM и обе половины SPR, потерю атрибуции после записи и перемещение с устойчивой идентичностью. Трасса и тест не доказывают, что был показан промежуточный кадр.
 
 ## Кто создаёт объект и что попадает в отчёт
 
@@ -46,6 +46,6 @@ Standalone scene capture — source evidence, не разрешение инте
 scanout или скорость ввода.
 
 ```sh
-AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/test_native_scene_registry.py tests/test_scene_capture.py
+AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/rendering/geometry/test_native_scene_registry.py tests/test_scene_capture.py
 python -m pytest -q tests/test_scene_provenance.py tests/test_scene_queue.py tests/test_scene_gpu_provenance.py
 ```

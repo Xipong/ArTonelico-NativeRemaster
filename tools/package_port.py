@@ -2238,10 +2238,10 @@ def verify_archive(path: Path) -> dict:
                         or hook in provenance or any(
                         'native/' + n in canonical or runtime_native_path(n) in bound for n in group)):
                     for name in group:
-                        public, path = 'native/' + name, runtime_native_path(name)
+                        public, staged = 'native/' + name, runtime_native_path(name)
                         expected = canonical.get(public)
                         if (not isinstance(expected, str) or not SHA.fullmatch(expected)
-                                or (path != public and expected != bound.get(path))):
+                                or (staged != public and expected != bound.get(staged))):
                             fail('archive ' + label + ' canonical/runtime source binding mismatch: ' + name)
                     if hook == 'component_game_data' and any(not isinstance(bound.get(name), str)
                             or not SHA.fullmatch(bound[name]) for name in COMPONENT_CONSUMERS):

@@ -29,12 +29,6 @@ def load_registry(root):
     return json.loads((root / REGISTRY).read_text(encoding="utf-8"))["domains"]
 
 
-def mirror_maps():
-    """Use the same source inventory as the builder/exporter."""
-    import native_sources
-    return {src: "upstream/runtime/" + dst for src, dst in native_sources.tracked_mirrors().items()}
-
-
 def words(value):
     return tuple(re.findall(r"[^\W_]+", value.casefold()))
 
@@ -167,7 +161,7 @@ def project_path(root, value):
     return path
 
 
-def check_registry(root, domains, mirrors):
+def check_registry(root, domains):
     # Directory routes must actually own tracked files (not a leftover empty
     # build directory). SOURCE exports use the real local source tree instead.
     tracked = None
@@ -203,8 +197,6 @@ def check_registry(root, domains, mirrors):
                     tracked_path.startswith(value.rstrip("/") + "/") for tracked_path in tracked
                 ):
                     errors.append(f"{ident}: directory route has no tracked source files {value}")
-                if value in mirrors.values():
-                    errors.append(f"{ident}: {value} is a mirror, route to its canonical source")
                 symbols = entry.get("symbols", [])
                 if symbols and not path.is_file():
                     errors.append(f"{ident}: symbols require a file: {value}")
@@ -214,7 +206,7 @@ def check_registry(root, domains, mirrors):
                 if symbols:
                     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
                     for symbol in symbols:
-                        pattern = exact_symbol(symbol) if SYMBOL.fullmatch(symbol) else None
+                        pattern = exact_symbol(symbol.split("::")[-1]) if SYMBOL.fullmatch(symbol) else None
                         if not pattern or not any(
                             pattern.search(line) and definition_like(lines, i, symbol)
                             for i, line in enumerate(lines, 1)
@@ -240,8 +232,7 @@ def check_registry(root, domains, mirrors):
 
 def check(root, domains):
     import native_sources
-    mirrors = mirror_maps()
-    errors = check_registry(root, domains, mirrors)
+    errors = check_registry(root, domains)
     if not (root / MAP).is_file() or (root / MAP).read_text(encoding="utf-8") != generate_map(domains):
         errors.append(f"stale or missing {MAP}; run python tools/locate.py --write-map")
     errors.extend(native_sources.check(root))
@@ -315,9 +306,7 @@ def definition_like(lines, index, query):
     return False
 
 
-def symbol_hits(root, domains, query, *, include_mirrors=False, limit=12):
-    mirrors = mirror_maps()
-    mirror_to_source = {mirror: source for source, mirror in mirrors.items()}
+def symbol_hits(root, domains, query, *, limit=12):
     owners = {entry["path"] for domain in domains for entry in domain["owners"]}
     adapters = {
         entry["path"] for domain in domains for entry in domain["adapters"]
@@ -339,20 +328,19 @@ def symbol_hits(root, domains, query, *, include_mirrors=False, limit=12):
         scope.extend(test for domain in registered for test in domain["tests"])
     else:
         scope.append("tests")  # only unknown symbols need this fallback
+    leaf = query.split("::")[-1]
     pattern = exact_symbol(query)
+    leaf_pattern = exact_symbol(leaf)
     lines_by_path = {}
     hits = []
-    for path, line, content in candidate_lines(root, query, scope):
-        if not pattern.search(content):
+    for path, line, content in candidate_lines(root, leaf, scope):
+        # A registered qualified name can be declared inside its scope rather
+        # than spelled fully qualified. Don't match bare homonyms elsewhere.
+        if not pattern.search(content) and not (path in canonical and leaf_pattern.search(content)):
             continue
         if re.match(r"\s*(?://|/\*|\*|#(?!define))", content):
             continue
-        if path in mirror_to_source:
-            if not include_mirrors:
-                continue
-            role = "runtime mirror → " + mirror_to_source[path]
-            rank = 3
-        elif path.startswith("tests/"):
+        if path.startswith("tests/"):
             role = "fixture" if "/fixtures/" in path else "test"
             rank = 4
         elif path in adapters or path.startswith("tools/instrument_"):
@@ -367,8 +355,8 @@ def symbol_hits(root, domains, query, *, include_mirrors=False, limit=12):
         if path not in lines_by_path:
             lines_by_path[path] = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
         definition = definition_like(lines_by_path[path], line, query)
-        # Production definitions first, then source-adapter definitions, other
-        # production references, runtime copies, fixture/test references.
+        # Production definitions first, then source-adapter definitions,
+        # production references, and fixture/test references.
         order = (rank if definition and rank < 2 else rank + 2,
                  0 if path in canonical else 1, 0 if definition else 1, path, line)
         hits.append((order, definition, role, path, line, content.strip()))
@@ -385,13 +373,11 @@ def symbol_hits(root, domains, query, *, include_mirrors=False, limit=12):
     return result
 
 
-def show_route(domain, mirrors, *, tests_only=False, query=None, include_mirrors=False):
+def show_route(domain, *, tests_only=False, query=None):
     print(f"Domain: {domain['id']} — {domain['label']}")
     if not tests_only:
         for role, entry in iter_entries(domain):
             print(f"{ROLE_NAMES[role]}: {entry_text(entry)}")
-            if include_mirrors and entry["path"] in mirrors:
-                print(f"  Runtime mirror (do not edit): {mirrors[entry['path']]}")
         print("Contract: " + ", ".join(domain["contracts"]))
     print("Tests: " + ", ".join(domain["tests"]))
     if not tests_only:
@@ -400,7 +386,7 @@ def show_route(domain, mirrors, *, tests_only=False, query=None, include_mirrors
             name == query or name.split("::")[-1] == query for name in entry.get("symbols", [])
         )]
         if exact_entries or names:
-            symbol = query if exact_entries else names[0]
+            symbol = (query if exact_entries and query else names[0]).split("::")[-1]
             paths = [entry["path"] for entry in exact_entries or domain["owners"]]
             print(f"Search next: git grep -n -F -e {shlex.quote(symbol)} -- " + " ".join(map(shlex.quote, paths)))
 
@@ -410,17 +396,14 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--symbol", metavar="NAME", help="find exact symbol definitions and references")
     mode.add_argument("--tests", metavar="DOMAIN", help="show closest test suites")
-    mode.add_argument("--check", action="store_true", help="validate routes, generated map and mirrors")
+    mode.add_argument("--check", action="store_true", help="validate routes, generated map and source ownership")
     mode.add_argument("--write-map", action="store_true", help="regenerate docs/PROJECT_MAP.md")
-    parser.add_argument("--mirrors", action="store_true", help="include runtime mirrors")
     parser.add_argument("query", nargs="*", help="domain, RU/EN symptoms or registered symbol")
     args = parser.parse_args(argv)
     if args.query and (args.symbol or args.tests or args.check or args.write_map):
         parser.error("choose a query or one option")
     if not (args.query or args.symbol or args.tests or args.check or args.write_map):
         parser.error("provide a domain, symptom or option")
-    if args.mirrors and (args.check or args.write_map or args.tests):
-        parser.error("--mirrors requires a domain, symptom or --symbol")
     if args.symbol and not SYMBOL.fullmatch(args.symbol):
         parser.error("--symbol expects an identifier, optionally qualified with ::")
     try:
@@ -430,22 +413,21 @@ def main(argv=None):
             if errors:
                 print("\n".join(errors), file=sys.stderr)
                 return 1
-            print(f"Owner routes, generated map and mirror identity OK ({len(domains)} domains)")
+            print(f"Owner routes, generated map and canonical source ownership OK ({len(domains)} domains)")
             return 0
         if args.write_map:
             (ROOT / MAP).write_text(generate_map(domains), encoding="utf-8", newline="\n")
             return 0
-        mirrors = mirror_maps()
         query = args.symbol or args.tests or " ".join(args.query)
         matched = routes(domains, query, symbols_only=bool(args.symbol))
         for i, domain in enumerate(matched[:3]):
             if i:
                 print()
-            show_route(domain, mirrors, tests_only=bool(args.tests), query=query, include_mirrors=args.mirrors)
+            show_route(domain, tests_only=bool(args.tests), query=query)
         if len(matched) > 3:
             print("Other matching domains: " + ", ".join(d["id"] for d in matched[3:]))
-        if args.symbol or (not matched and not args.tests and SYMBOL.fullmatch(query)):
-            hits = symbol_hits(ROOT, domains, query, include_mirrors=args.mirrors)
+        if args.symbol or (not args.tests and (not matched or "::" in query) and SYMBOL.fullmatch(query)):
+            hits = symbol_hits(ROOT, domains, query)
             if hits:
                 if matched:
                     print()

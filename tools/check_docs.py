@@ -64,7 +64,6 @@ def heading_anchors(text: str) -> set[str]:
 def check(root: Path) -> tuple[list[str], int, int]:
     root = root.resolve()
     files = repository_files(root)
-    known = {path.resolve() for path in files}
     anchors = {}
     errors, links, commands = [], 0, 0
     for path in sorted(files):
@@ -82,7 +81,7 @@ def check(root: Path) -> tuple[list[str], int, int]:
                     links += 1
                     if not target.is_relative_to(root):
                         errors.append(f'{rel}:{number}: link escapes repository: {link}')
-                    elif not target.exists() and target not in known:
+                    elif not target.exists():
                         errors.append(f'{rel}:{number}: missing link: {link}')
                     elif fragment and target.suffix == '.md' and target.is_file():
                         if target not in anchors:
@@ -90,17 +89,16 @@ def check(root: Path) -> tuple[list[str], int, int]:
                         if fragment not in anchors[target]:
                             errors.append(f'{rel}:{number}: missing anchor: {link}')
             # These are path checks, not a claim that private inputs or every
-            # command-line option are available. Literal examples only.
+            # command-line option are available. Check literal script paths
+            # on continuation lines and in inline route references too.
             snippets = [line] if fence in ('sh', 'bash', 'shell', 'powershell', 'ps1', 'bat') else (
                 re.findall(r'`([^`]+)`', line) if fence is None else [])
             for snippet in snippets:
-                if not re.search(r'\b(?:python\d*(?:\.\d+)?|pytest)\b', snippet):
-                    continue
                 for script in SCRIPT.findall(snippet):
                     if '...' in script:
                         continue
                     commands += 1
-                    if root / script not in files and not (root / script).is_file():
+                    if not (root / script).is_file():
                         errors.append(f'{rel}:{number}: missing command script: {script}')
     return errors, links, commands
 

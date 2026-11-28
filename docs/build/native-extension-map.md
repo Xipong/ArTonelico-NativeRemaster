@@ -56,16 +56,11 @@ acceptance remains the separate project gate.
 
 ## Source and delivery boundary
 
-Source adapters remain canonical under `native/` (and mapped `src/`
-fragments). Runtime destinations are defined by the one
-`tools/native_sources.py::tracked_mirrors` mapping; run
-`python tools/native_sources.py --list` to locate them and
-`--sync` / `--check` after canonical edits. The same command synchronizes the
-marked canonical WGSL fragment; malformed or ambiguous markers refuse before
-any copy is written. See
-[SOURCE-BUILD](../../SOURCE-BUILD.md#канонические-исходники-и-зеркала).
-Host consumers and runtime-only implementations (including PCM under
-runtime/src/iop/) remain with their existing source owners.
+Source adapters under `native/` are consumed directly, including by the
+SOURCE closure. Host consumers and runtime-only implementations (including
+PCM under `runtime/src/iop/`) remain with their existing source owners.
+See the [canonical source check](../../SOURCE-BUILD.md#канонические-исходники)
+before changing a build or package boundary; do not recreate retired copies.
 
 Source-bound hook changes must update the affected real consumer,
 build/package/source-export inventory and transform receipts.
@@ -84,18 +79,18 @@ These tests exercise boundaries and consumers with explicitly bounded inputs.
 
 | Changed area | Existing tests under `tests/` |
 | --- | --- |
-| PCM source/game adapter | `test_native_music_source.py`, `test_native_music_source_block.py` |
-| CRI stream scheduling | `test_native_lossless_stream.py` |
-| Input and source media rows | `test_input_lifecycle_cpu.py`, `test_host_input_lifecycle.py`, `test_source_media_rows.py` |
-| Shared Items/Recipe rows | `test_native_items_pointer.py`, `test_native_recipe_pointer.py`, `test_items_desktop_pointer.py`, `test_recipe_desktop_pointer.py`, `test_input_source_profiles.py` |
-| Text layout/Unicode consumers | `test_native_text_flow.py`, `test_native_utf8.py` |
-| DDS parsing and real intake | `test_native_dds_codec.py`, `test_lossless_dds.py`, `test_texture_overrides.py` |
-| PC settings model/host session | `test_native_pc_settings_model.py`, `test_system_settings_host.py`, `test_system_advanced_settings.py`, `test_system_audio_settings.py`, `test_content_pack_settings.py`, `test_settings_recovery.py` |
-| Menu hook dispatch and draw contracts | `test_menu_registry_components.py`, `test_menu_keyboard_instrumentation.py`, `test_desktop_pointer_coordinator.py` |
-| Audio observation dispatch | `test_audio_trace_modules.py`, `test_native_music_loop_capture.py` |
-| HSE wave mode dispatch | `test_hse_effect_inventory.py`, `test_effect_recipe.py` |
-| Scene hooks and source delivery | `test_native_scene_registry.py`, `test_scene_capture.py`, `test_scene_delivery.py` |
-| Qmap source ownership and shading | `test_native_fog_callbacks.py`, `test_qmap_atlas_transport.py`, `test_qmap_field_scratch_capture.py`; `run_qmap_apron_wgpu.py` for actual GPU pixels |
+| PCM source/game adapter | `tests/audio/test_native_music_source.py`, `tests/audio/test_native_music_source_block.py` |
+| CRI stream scheduling | `tests/audio/test_native_lossless_stream.py` |
+| Input and source media rows | `tests/input/test_input_lifecycle_cpu.py`, `tests/input/test_host_input_lifecycle.py`, `test_source_media_rows.py` |
+| Shared Items/Recipe rows | `test_native_items_pointer.py`, `tests/input/test_native_recipe_pointer.py`, `tests/input/test_items_desktop_pointer.py`, `tests/input/test_recipe_desktop_pointer.py`, `tests/input/test_input_source_profiles.py` |
+| Text layout/Unicode consumers | `tests/ui/test_native_text_flow.py`, `tests/ui/test_native_utf8.py` |
+| DDS parsing and real intake | `tests/rendering/textures/test_native_dds_codec.py`, `tests/rendering/textures/test_lossless_dds.py`, `tests/rendering/textures/test_texture_overrides.py` |
+| PC settings model/host session | `tests/ui/test_native_pc_settings_model.py`, `tests/ui/test_system_settings_host.py`, `tests/ui/test_system_advanced_settings.py`, `tests/ui/test_system_audio_settings.py`, `tests/ui/test_content_pack_settings.py`, `tests/ui/test_settings_recovery.py` |
+| Menu hook dispatch and draw contracts | `test_menu_registry_components.py`, `test_menu_keyboard_instrumentation.py`, `tests/input/test_desktop_pointer_coordinator.py` |
+| Audio observation dispatch | `tests/audio/test_audio_trace_modules.py`, `tests/audio/test_native_music_loop_capture.py` |
+| HSE wave mode dispatch | `tests/rendering/effects/test_hse_effect_inventory.py`, `test_effect_recipe.py` |
+| Scene hooks and source delivery | `tests/rendering/geometry/test_native_scene_registry.py`, `test_scene_capture.py`, `test_scene_delivery.py` |
+| Qmap source ownership and shading | `tests/rendering/geometry/test_native_fog_callbacks.py`, `tests/rendering/geometry/test_qmap_atlas_transport.py`, `tests/rendering/geometry/test_qmap_field_scratch_capture.py`; `run_qmap_apron_wgpu.py` for actual GPU pixels |
 
 For scene AOT differential tests, supply `AT1_GENERATED` with the original units
 and `AT1_ELF` with the accepted ELF. A skipped source/device-dependent test is

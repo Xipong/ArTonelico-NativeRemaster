@@ -1,0 +1,31 @@
+"""CPU parser/decoder regression only; no game or GPU performance assertion."""
+from pathlib import Path
+import os
+import shlex
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
+
+class LosslessDDS(unittest.TestCase):
+    def test_authoring_sources_keep_runtime_lossless_formats(self):
+        shader = (GPU/'hwdraw.wgsl').read_text()
+        self.assertIn('if (fmt == 4u || fmt == 5u)', shader)
+
+    def test_formats_and_envelope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'dds'
+            cmd = shlex.split(os.environ.get('CXX', 'g++')) + [
+                '-std=c++20', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                '-I' + str(GPU), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                str(Path(__file__).with_name('lossless_dds.cpp')),
+                str(GPU / 'at1_hd_textures.cpp'), '-Wl,--gc-sections', '-o', str(exe)]
+            if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':
+                cmd += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+            subprocess.run(cmd, check=True)
+            subprocess.run([str(exe)], check=True)
+
+if __name__ == '__main__':
+    unittest.main()

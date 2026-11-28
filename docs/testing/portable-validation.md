@@ -4,11 +4,17 @@
 
 ```sh
 python3 tests/run_portable.py --list
-python3 tests/run_portable.py --compiler clang++ --suite tests/test_pointer_aspect_gate.py
+python3 tests/run_portable.py --compiler clang++ --suite tests/input/test_pointer_aspect_gate.py
 python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 ```
 
 `$results` — **новый** каталог; без `--output` runner создаст временный. `--suite` можно повторять. Используй путь модуля от корня репозитория; сокращённое имя файла допустимо, только если оно однозначно среди всех найденных suites. Нужны Python 3.12+, Git, CMake, Make, Clang с C++20 (`std::format` для использующих его тестов), `pytest Pillow numpy fonttools openpyxl`. В общем workspace используй существующий `scripts/agent-python` и `agent-storage run`; передай `--keep out/portable/summary.json`, а `--output "$AGENT_OUT_DIR/portable"` раскрывай **внутри** дочерней команды.
+
+## Маршруты по области проверки
+
+- `tests/rendering/{geometry,materials,textures,source_memory,presentation,effects}/` — геометрия, материалы, текстуры, исходная видеопамять, показ и эффекты.
+- `tests/{ui,input,audio,resources,runtime,build_tools}/` — UI, ввод, звук, загрузка данных, исполнение и инструменты сборки.
+- Общие harnesses, внешние runtime/retail entrypoints и межсистемные проверки могут оставаться в `tests/`. Исходники фикстур обычно лежат рядом с владельцем; `tests/fixtures/` и `tests/vendor/` не входят в discovery.
 
 ## Как читать результат
 
@@ -31,7 +37,7 @@ python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geome
 python3 tests/rendering/geometry/run_native_geometry_wgpu.py --work-dir "$results" --wgpu-root "$wgpu_package" --backend vulkan
 ```
 
-Нужен Linux WGPU SDK из Python-пакета `wgpu` (`$wgpu_package/resources/` содержит заголовки и библиотеку), доступный backend Vulkan или OpenGL и Clang C++20. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/test_qmap_atlas_transport.py` (точные ELF / raw AOT), `tests/test_qmap_field_scratch_capture.py` (CPU).
+Нужен Linux WGPU SDK из Python-пакета `wgpu` (`$wgpu_package/resources/` содержит заголовки и библиотеку), доступный backend Vulkan или OpenGL и Clang C++20. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` (точные ELF / raw AOT), `tests/rendering/geometry/test_qmap_field_scratch_capture.py` (CPU).
 
 ## Аудио: SPU2, SoundPipe и устройство
 
@@ -43,23 +49,37 @@ python3 tests/run_portable.py --suite tests/audio/test_native_spu2_pcm.py \
   --suite tests/audio/test_audio_output_recovery.py
 ```
 
-Для отдельных проверок реального SDL-адаптера нужны `AT1_SDL_INCLUDE` и `AT1_SDL_LIBRARY` при прямом запуске pytest; portable runner очищает эти переменные намеренно. Синтетические CPU-проверки при этом остаются доступными. Общая проверка `tests/test_audio_cpu.py` и retail/ADX fixtures пока остаются вне этого каталога.
+Для отдельных проверок реального SDL-адаптера нужны `AT1_SDL_INCLUDE` и `AT1_SDL_LIBRARY` при прямом запуске pytest; portable runner очищает эти переменные намеренно. Синтетические CPU-проверки при этом остаются доступными. Там же находятся `tests/audio/test_audio_cpu.py` и проверки ADX; для retail-вариантов нужны указанные в тесте исходные данные.
+
+## Показ и промежуточные кадры
+
+```sh
+python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_present_ack.py \
+  --suite tests/rendering/presentation/test_runtime_scene_motion.py
+```
+
+Это production CPU-логика с контролируемыми границами GPU/растра. Для
+побитового сравнения RGBA, целочисленной плоскости и depth на реальном Vulkan
+запусти `tests/rendering/presentation/run_native_motion_field_wgpu.py --suite all`
+через `agent-storage run` с `AT1_LINUX_WGPU_ROOT` (SDK с `include/webgpu` и
+`lib/libwgpu_native.so`). Отдельный `--suite prefix` проверяет повторное
+использование префикса; `--suite field` — parity поля. Эти тесты не запускают PLAYER.
 
 ## Быстрая проверка текстур и нативного текста
 
 [`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
-запускает на pull request семь независимых от игровых данных модулей:
+запускает на pull request независимые от игровых данных модули, в том числе:
 согласованность CPU-копий VRAM и очереди GPU, общий UI canvas, диалоговый
 журнал и растеризацию, правки названий, перенос строк, UTF-8 и апертуру раннего отсечения 16:9. Для этой
 выборки достаточно Python 3.12, `pytest` и GCC с C++20. Повторить локально:
 
 ```sh
 python3 -B tests/run_portable.py --compiler g++ \
-  --suite test_gpu_upload_batch.py --suite test_native_ui.py \
-  --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
-  --suite test_native_text_flow.py --suite test_native_utf8.py \
-  --suite test_native_battle_numbers_renderer.py \
-  --suite test_native_scene_cull.py \
+  --suite tests/rendering/source_memory/test_gpu_upload_batch.py --suite tests/ui/test_native_ui.py \
+  --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
+  --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
+  --suite tests/ui/test_native_battle_numbers_renderer.py \
+  --suite tests/rendering/geometry/test_native_scene_cull.py \
   --output "$results"
 ```
 
@@ -114,7 +134,7 @@ Runner по исходникам компилирует EE translator, пров�
 
 | Вопрос | Где проверять |
 |---|---|
-| PCM, фазировка стерео, очередь при загрузке сохранения, бинарный формат состояния | `test_audio_cpu.py`, `test_native_state_layout.py`: настоящий SPU2/SoundPipe, writer/reader, v11/v12 и повреждённые данные; устройство и планировщик в CPU-тестах изолированы. Для Windows audio предусмотрены `WINDOWS_CXX` и `WINDOWS_PYTHON`. |
+| PCM, фазировка стерео, очередь при загрузке сохранения, бинарный формат состояния | `tests/audio/test_audio_cpu.py`, `tests/runtime/test_native_state_layout.py`: настоящий SPU2/SoundPipe, writer/reader, v11/v12 и повреждённые данные; устройство и планировщик в CPU-тестах изолированы. Для Windows audio предусмотрены `WINDOWS_CXX` и `WINDOWS_PYTHON`. |
 | Очередь GPU, invalidation, device loss, успешный present | CPU-тесты компилируют реального владельца с подставными вызовами и заголовками `tests/vendor/wgpu-native/include`. Они не выполняют WGSL и не измеряют GPU. |
 | Выполнение UI-шейдера | `tests/run_native_ui_linux.py --wgpu-library <sdk>/lib/libwgpu_native.so --backend vulkan --red-control`: реальные readback, шесть масштабов, отрицательные контроли alpha, sampling и origin. Нужен SDK с подходящими заголовками `include/webgpu`. |
 | Игра, скорость, изображение, сохранения | [Обычный Windows PLAYER](../../SOURCE-BUILD.md), [изолированный прогон](native-player-baseline.md), [маршрут с русским пакетом](qa-ru-nemo-route.md). Для сравнения фиксируй данные, настройки и участок, для скорости — отдельно median/p95/p99 времени кадра, темп симуляции и показ. |

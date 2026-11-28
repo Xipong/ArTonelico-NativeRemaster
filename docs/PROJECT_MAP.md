@@ -20,11 +20,11 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 
 ### geometry — Поле, декорации, геометрия и clipping
 
-- **Владельцы:** [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `render_field_polygon`, `clip_field_plane`; [`native/at1_widescreen.cpp`](../native/at1_widescreen.cpp); [`native/at1_camera_projection.hpp`](../native/at1_camera_projection.hpp); [`native/at1_geometry.hpp`](../native/at1_geometry.hpp); [`upstream/runtime/runtime/src/gs/gpu/native_viewport_clip.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_viewport_clip.hpp) :: `aperture`.
+- **Владельцы:** [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `render_field_polygon`, `clip_field_plane`; [`upstream/runtime/runtime/include/at1_qmap_atlas.hpp`](../upstream/runtime/runtime/include/at1_qmap_atlas.hpp); [`native/at1_widescreen.cpp`](../native/at1_widescreen.cpp); [`native/at1_camera_projection.hpp`](../native/at1_camera_projection.hpp); [`native/at1_geometry.hpp`](../native/at1_geometry.hpp); [`upstream/runtime/runtime/src/gs/gpu/native_viewport_clip.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_viewport_clip.hpp) :: `aperture`.
 - **Адаптеры:** [`tools/instrument_widescreen_units.py`](../tools/instrument_widescreen_units.py); [`tools/instrument_scene_geometry_units.py`](../tools/instrument_scene_geometry_units.py).
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp) :: `render_scene`; [`upstream/runtime/runtime/src/gs/gs.cpp`](../upstream/runtime/runtime/src/gs/gs.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp) :: `scene_batch`.
 - **Контракт:** [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md); [`docs/rendering/widescreen/native-scene-side-clip.md`](rendering/widescreen/native-scene-side-clip.md).
-- **Проверки:** [`tests/test_scene_geometry.py`](../tests/test_scene_geometry.py); [`tests/test_native_scene_side_clip.py`](../tests/test_native_scene_side_clip.py); [`tests/test_qmap_atlas_transport.py`](../tests/test_qmap_atlas_transport.py); [`tests/rendering/geometry/test_native_geometry_contract.py`](../tests/rendering/geometry/test_native_geometry_contract.py); [`tests/rendering/geometry/run_native_geometry_wgpu.py`](../tests/rendering/geometry/run_native_geometry_wgpu.py).
+- **Проверки:** [`tests/rendering/geometry/test_scene_geometry.py`](../tests/rendering/geometry/test_scene_geometry.py); [`tests/rendering/geometry/test_native_scene_side_clip.py`](../tests/rendering/geometry/test_native_scene_side_clip.py); [`tests/rendering/geometry/test_qmap_atlas_transport.py`](../tests/rendering/geometry/test_qmap_atlas_transport.py); [`tests/rendering/geometry/test_native_geometry_contract.py`](../tests/rendering/geometry/test_native_geometry_contract.py); [`tests/rendering/geometry/run_native_geometry_wgpu.py`](../tests/rendering/geometry/run_native_geometry_wgpu.py).
 
 ### render — Материалы, alpha, depth и порядок рисования
 
@@ -32,7 +32,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp).
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp`](../upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp) :: `append_authored_scene`; [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) :: `record_scene_input`.
 - **Контракт:** [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md).
-- **Проверки:** [`tests/test_native_render_ownership.py`](../tests/test_native_render_ownership.py); [`tests/test_native_snapshot_planes.py`](../tests/test_native_snapshot_planes.py); [`tests/test_engine_scene_material_wgpu.py`](../tests/test_engine_scene_material_wgpu.py); [`tests/rendering/effects/test_surface_compositor_wgpu.py`](../tests/rendering/effects/test_surface_compositor_wgpu.py).
+- **Проверки:** [`tests/rendering/materials/test_native_render_ownership.py`](../tests/rendering/materials/test_native_render_ownership.py); [`tests/rendering/source_memory/test_native_snapshot_planes.py`](../tests/rendering/source_memory/test_native_snapshot_planes.py); [`tests/rendering/materials/test_engine_scene_material_wgpu.py`](../tests/rendering/materials/test_engine_scene_material_wgpu.py); [`tests/rendering/effects/test_surface_compositor_wgpu.py`](../tests/rendering/effects/test_surface_compositor_wgpu.py).
 
 ### textures — Текстуры, CLUT, UV, атласы и версии
 
@@ -40,7 +40,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp) :: `render_atlas`.
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp).
 - **Контракт:** [`docs/content/textures/hd-textures.md`](content/textures/hd-textures.md); [`docs/rendering/widescreen/battle-atlas-sampling.md`](rendering/widescreen/battle-atlas-sampling.md).
-- **Проверки:** [`tests/test_native_texture_versions.py`](../tests/test_native_texture_versions.py); [`tests/test_qmap_atlas_transport.py`](../tests/test_qmap_atlas_transport.py); [`tests/test_native_hd_sources.py`](../tests/test_native_hd_sources.py); [`tests/test_native_hd_upload.py`](../tests/test_native_hd_upload.py).
+- **Проверки:** [`tests/rendering/textures/test_native_texture_versions.py`](../tests/rendering/textures/test_native_texture_versions.py); [`tests/rendering/geometry/test_qmap_atlas_transport.py`](../tests/rendering/geometry/test_qmap_atlas_transport.py); [`tests/rendering/textures/test_native_hd_sources.py`](../tests/rendering/textures/test_native_hd_sources.py); [`tests/rendering/textures/test_native_hd_upload.py`](../tests/rendering/textures/test_native_hd_upload.py).
 
 ### memory — DMA, VRAM, alias, feedback, offscreen и readback
 
@@ -48,21 +48,21 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp) :: `transfer_native`.
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp`](../upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp).
 - **Контракт:** [`docs/rendering/scene/vram-coherence.md`](rendering/scene/vram-coherence.md); [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md).
-- **Проверки:** [`tests/test_native_source_memory_runtime.py`](../tests/test_native_source_memory_runtime.py); [`tests/test_native_snapshot_planes.py`](../tests/test_native_snapshot_planes.py).
+- **Проверки:** [`tests/rendering/source_memory/test_native_source_memory_runtime.py`](../tests/rendering/source_memory/test_native_source_memory_runtime.py); [`tests/rendering/source_memory/test_native_snapshot_planes.py`](../tests/rendering/source_memory/test_native_snapshot_planes.py).
 
 ### presentation — FPS, stalls, очередь GPU, кадры и ACK
 
 - **Владельцы:** [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) :: `LiveSubmissions`, `present`; [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp) :: `service_gpu_presentation`; [`upstream/runtime/host/presentation.hpp`](../upstream/runtime/host/presentation.hpp) :: `Boundary`, `SourceAckJournal`; [`upstream/runtime/host/simulation_clock.hpp`](../upstream/runtime/host/simulation_clock.hpp); [`upstream/runtime/host/simulation_wait.hpp`](../upstream/runtime/host/simulation_wait.hpp).
 - **Контракт:** [`docs/rendering/presentation/presentation-timing.md`](rendering/presentation/presentation-timing.md).
-- **Проверки:** [`tests/test_gpu_present_ack.py`](../tests/test_gpu_present_ack.py); [`tests/test_host_presentation.py`](../tests/test_host_presentation.py); [`tests/test_gpu_idle_present.py`](../tests/test_gpu_idle_present.py); [`tests/test_gpu_upload_batch.py`](../tests/test_gpu_upload_batch.py).
+- **Проверки:** [`tests/rendering/presentation/test_gpu_present_ack.py`](../tests/rendering/presentation/test_gpu_present_ack.py); [`tests/test_host_presentation.py`](../tests/test_host_presentation.py); [`tests/rendering/presentation/test_gpu_idle_present.py`](../tests/rendering/presentation/test_gpu_idle_present.py); [`tests/rendering/source_memory/test_gpu_upload_batch.py`](../tests/rendering/source_memory/test_gpu_upload_batch.py).
 
 ### motion — Интерполяция движения, камера, replay и 240 Гц
 
 - **Владельцы:** [`upstream/runtime/engine/motion_presenter.cpp`](../upstream/runtime/engine/motion_presenter.cpp) :: `MotionPresenter::try_record`; [`upstream/runtime/engine/scene_motion.cpp`](../upstream/runtime/engine/scene_motion.cpp) :: `Pair::evaluate`; [`upstream/runtime/engine/wgpu_scene_playback.cpp`](../upstream/runtime/engine/wgpu_scene_playback.cpp); [`upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp`](../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp) :: `SceneMotionOutput`; [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp) :: `NativeMotionReplay`, `NativeMotionReplay::record_to`; [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) :: `present_motion`; [`upstream/runtime/host/presentation.hpp`](../upstream/runtime/host/presentation.hpp) :: `SourceEdge`, `motion_window`, `SourceTurn`.
-- **Адаптеры:** [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `project_model`.
+- **Адаптеры:** [`upstream/runtime/runtime/include/at1_field_camera.hpp`](../upstream/runtime/runtime/include/at1_field_camera.hpp) :: `field_camera::world_matrix`, `field_camera::publish`; [`upstream/runtime/runtime/include/at1_scene_camera.hpp`](../upstream/runtime/runtime/include/at1_scene_camera.hpp); [`native/at1_scene_lists.hpp`](../native/at1_scene_lists.hpp) :: `project_model`.
 - **Потребители:** [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp) :: `service_gpu_presentation`.
 - **Контракт:** [`docs/rendering/presentation/presentation-timing.md`](rendering/presentation/presentation-timing.md).
-- **Проверки:** [`tests/test_engine_scene_motion.py`](../tests/test_engine_scene_motion.py); [`tests/test_host_presentation.py`](../tests/test_host_presentation.py); [`tests/test_simulation_clock.py`](../tests/test_simulation_clock.py).
+- **Проверки:** [`tests/rendering/presentation/test_engine_scene_motion.py`](../tests/rendering/presentation/test_engine_scene_motion.py); [`tests/rendering/geometry/test_field_camera_source.py`](../tests/rendering/geometry/test_field_camera_source.py); [`tests/rendering/geometry/test_scene_camera_math.py`](../tests/rendering/geometry/test_scene_camera_math.py); [`tests/test_host_presentation.py`](../tests/test_host_presentation.py).
 
 ### models — Модели, HiP, skinning, анимация и lifetime
 
@@ -70,7 +70,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/instrument_model_resource_units.py`](../tools/instrument_model_resource_units.py).
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp); [`upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp`](../upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp) :: `stage_model_motion`.
 - **Контракт:** [`docs/rendering/scene/model-resource-lifetime.md`](rendering/scene/model-resource-lifetime.md); [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md).
-- **Проверки:** [`tests/test_model_resource.py`](../tests/test_model_resource.py); [`tests/test_model_resource_hooks.py`](../tests/test_model_resource_hooks.py); [`tests/test_model_resource_instrumentation.py`](../tests/test_model_resource_instrumentation.py).
+- **Проверки:** [`tests/rendering/geometry/test_model_resource.py`](../tests/rendering/geometry/test_model_resource.py); [`tests/rendering/geometry/test_model_resource_hooks.py`](../tests/rendering/geometry/test_model_resource_hooks.py); [`tests/rendering/geometry/test_model_resource_instrumentation.py`](../tests/rendering/geometry/test_model_resource_instrumentation.py).
 
 ### hse — HSE, VFX, mode 5/17, волны и авторские эффекты
 
@@ -86,7 +86,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/ui_layout.py`](../tools/ui_layout.py).
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/at1_hud_gpu.inc`](../upstream/runtime/runtime/src/gs/gpu/at1_hud_gpu.inc); [`upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl`](../upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl).
 - **Контракт:** [`docs/ui/ui-authoring.md`](ui/ui-authoring.md); [`docs/ui/typography/native-ui-text-consumer.md`](ui/typography/native-ui-text-consumer.md); [`docs/localization/native-russian-adapter.md`](localization/native-russian-adapter.md).
-- **Проверки:** [`tests/test_ui_layout.py`](../tests/test_ui_layout.py); [`tests/test_hud_canvas.py`](../tests/test_hud_canvas.py); [`tests/test_native_ui_text.py`](../tests/test_native_ui_text.py); [`tests/test_native_dialogue_ink.py`](../tests/test_native_dialogue_ink.py).
+- **Проверки:** [`tests/ui/test_ui_layout.py`](../tests/ui/test_ui_layout.py); [`tests/ui/test_hud_canvas.py`](../tests/ui/test_hud_canvas.py); [`tests/test_native_ui_text.py`](../tests/test_native_ui_text.py); [`tests/ui/test_native_dialogue_ink.py`](../tests/ui/test_native_dialogue_ink.py).
 
 ### input — Мышь, клавиатура, gamepad и выбор боевой цели
 
@@ -94,14 +94,14 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/instrument_battle_pointer_units.py`](../tools/instrument_battle_pointer_units.py).
 - **Потребители:** [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp).
 - **Контракт:** [`docs/input/core/native-input-events.md`](input/core/native-input-events.md); [`docs/input/battle/native-battle-pointer.md`](input/battle/native-battle-pointer.md).
-- **Проверки:** [`tests/test_native_input_events.py`](../tests/test_native_input_events.py); [`tests/test_battle_desktop_pointer.py`](../tests/test_battle_desktop_pointer.py).
+- **Проверки:** [`tests/input/test_native_input_events.py`](../tests/input/test_native_input_events.py); [`tests/input/test_battle_desktop_pointer.py`](../tests/input/test_battle_desktop_pointer.py).
 
 ### settings — Запуск, настройки, DPI, язык и транзакции меню
 
 - **Владельцы:** [`native/port_launcher.cpp`](../native/port_launcher.cpp) :: `launch_embedded`; [`native/at1_system_menu.cpp`](../native/at1_system_menu.cpp); [`native/at1_player_settings.hpp`](../native/at1_player_settings.hpp); [`upstream/runtime/host/settings.hpp`](../upstream/runtime/host/settings.hpp); [`config/launcher-defaults.ini`](../config/launcher-defaults.ini).
 - **Потребители:** [`upstream/runtime/host/main.cpp`](../upstream/runtime/host/main.cpp); [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp) :: `service_system_settings`.
 - **Контракт:** [`README-launcher.md`](../README-launcher.md); [`docs/ui/settings/native-pc-settings-model.md`](ui/settings/native-pc-settings-model.md); [`docs/ui/settings/native-system-menu.md`](ui/settings/native-system-menu.md).
-- **Проверки:** [`tests/test_port_launcher.py`](../tests/test_port_launcher.py); [`tests/test_settings_package.py`](../tests/test_settings_package.py).
+- **Проверки:** [`tests/test_port_launcher.py`](../tests/test_port_launcher.py); [`tests/ui/test_settings_package.py`](../tests/ui/test_settings_package.py).
 
 ### movies — Ролики, титульные фоны и переходы
 
@@ -109,7 +109,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/instrument_fmv_units.py`](../tools/instrument_fmv_units.py); [`tools/instrument_menu_keyboard_units.py`](../tools/instrument_menu_keyboard_units.py); [`native/at1_title_source.hpp`](../native/at1_title_source.hpp).
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp).
 - **Контракт:** [`docs/rendering/presentation/native-movie-streaming.md`](rendering/presentation/native-movie-streaming.md); [`docs/rendering/scene/native-title-backdrop.md`](rendering/scene/native-title-backdrop.md); [`docs/runtime/native-new-game-transition.md`](runtime/native-new-game-transition.md).
-- **Проверки:** [`tests/test_fmv_aot_gif.py`](../tests/test_fmv_aot_gif.py); [`tests/test_title_backdrop.py`](../tests/test_title_backdrop.py); [`tests/run_new_game_transition_wgpu.py`](../tests/run_new_game_transition_wgpu.py).
+- **Проверки:** [`tests/runtime/test_fmv_aot_gif.py`](../tests/runtime/test_fmv_aot_gif.py); [`tests/test_title_backdrop.py`](../tests/test_title_backdrop.py); [`tests/run_new_game_transition_wgpu.py`](../tests/run_new_game_transition_wgpu.py).
 
 ### runtime — EE/VU, AOT, RAM, guest scheduling и сохранения
 
@@ -117,7 +117,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/build_windows.py`](../tools/build_windows.py) :: `NATIVE_TRANSFORMS`.
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp); [`upstream/runtime/host/main.cpp`](../upstream/runtime/host/main.cpp).
 - **Контракт:** [`docs/build/native-only-pipeline.md`](build/native-only-pipeline.md); [`docs/runtime/native-iop-memory.md`](runtime/native-iop-memory.md).
-- **Проверки:** [`tests/test_static_dispatch.py`](../tests/test_static_dispatch.py); [`tests/test_native_state_layout.py`](../tests/test_native_state_layout.py); [`tests/test_instrumentation_composition.py`](../tests/test_instrumentation_composition.py).
+- **Проверки:** [`tests/runtime/test_static_dispatch.py`](../tests/runtime/test_static_dispatch.py); [`tests/runtime/test_native_state_layout.py`](../tests/runtime/test_native_state_layout.py); [`tests/test_instrumentation_composition.py`](../tests/test_instrumentation_composition.py).
 
 ### resources — Архивы, компоненты, ресурсы и загрузка
 
@@ -125,7 +125,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/instrument_resource_units.py`](../tools/instrument_resource_units.py); [`native/at1_fastboot.cpp`](../native/at1_fastboot.cpp).
 - **Потребители:** [`upstream/runtime/host/main.cpp`](../upstream/runtime/host/main.cpp).
 - **Контракт:** [`docs/content/resources/component-data-format.md`](content/resources/component-data-format.md); [`docs/runtime/performance-and-fastboot.md`](runtime/performance-and-fastboot.md).
-- **Проверки:** [`tests/test_native_resources.py`](../tests/test_native_resources.py); [`tests/test_component_disc_reader.py`](../tests/test_component_disc_reader.py); [`tests/test_fastboot_instrumentation.py`](../tests/test_fastboot_instrumentation.py).
+- **Проверки:** [`tests/test_native_resources.py`](../tests/test_native_resources.py); [`tests/test_component_disc_reader.py`](../tests/test_component_disc_reader.py); [`tests/resources/test_fastboot_instrumentation.py`](../tests/resources/test_fastboot_instrumentation.py).
 
 ### audio — Музыка, звук, ADX, loop и SPU2 (живой владелец)
 
@@ -133,13 +133,13 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/instrument_audio_units.py`](../tools/instrument_audio_units.py).
 - **Потребители:** [`upstream/runtime/host/window.cpp`](../upstream/runtime/host/window.cpp).
 - **Контракт:** [`docs/audio/README.md`](audio/README.md).
-- **Проверки:** [`tests/test_audio_cpu.py`](../tests/test_audio_cpu.py); [`tests/audio/test_audio_direct_output.py`](../tests/audio/test_audio_direct_output.py); [`tests/test_native_music_real_loop_pipeline.py`](../tests/test_native_music_real_loop_pipeline.py).
+- **Проверки:** [`tests/audio/test_audio_cpu.py`](../tests/audio/test_audio_cpu.py); [`tests/audio/test_audio_direct_output.py`](../tests/audio/test_audio_direct_output.py); [`tests/audio/test_native_music_real_loop_pipeline.py`](../tests/audio/test_native_music_real_loop_pipeline.py).
 
 ### build — Build, SOURCE, PLAYER, hooks, mirrors
 
 - **Владельцы:** [`tools/build_local_translator.py`](../tools/build_local_translator.py); [`tools/build_windows.py`](../tools/build_windows.py) :: `NATIVE_TRANSFORMS`, `native_profile_sources`, `validate_native_sources`; [`tools/native_sources.py`](../tools/native_sources.py) :: `tracked_mirrors`; [`tools/package_port.py`](../tools/package_port.py); [`tools/ci_windows_runtime.py`](../tools/ci_windows_runtime.py); [`upstream/runtime/CMakeLists.txt`](../upstream/runtime/CMakeLists.txt).
 - **Контракт:** [`SOURCE-BUILD.md`](../SOURCE-BUILD.md); [`docs/build/portable-package.md`](build/portable-package.md); [`docs/build/windows-runtime-ci.md`](build/windows-runtime-ci.md); [`docs/testing/portable-validation.md`](testing/portable-validation.md).
-- **Проверки:** [`tests/run_portable.py`](../tests/run_portable.py); [`tests/test_package_port.py`](../tests/test_package_port.py); [`tests/test_source_tree_binding.py`](../tests/test_source_tree_binding.py); [`tests/test_instrumentation_composition.py`](../tests/test_instrumentation_composition.py).
+- **Проверки:** [`tests/run_portable.py`](../tests/run_portable.py); [`tests/test_package_port.py`](../tests/test_package_port.py); [`tests/build_tools/test_source_tree_binding.py`](../tests/build_tools/test_source_tree_binding.py); [`tests/test_instrumentation_composition.py`](../tests/test_instrumentation_composition.py).
 
 ## Где НЕ искать владельца
 

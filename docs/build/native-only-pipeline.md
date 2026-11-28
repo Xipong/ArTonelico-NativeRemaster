@@ -16,7 +16,7 @@ presenter, отдельного frontend или browser runtime.
    CI и проверка SOURCE. Каждый этап аутентифицирует исходники и публикует
    собственную квитанцию; generated units не редактируются вручную.
 3. `upstream/runtime/CMakeLists.txt` собирает `ps2game`, `ps2runtime` и host
-   со штатным native engine и WGPU. Канонические исходники/зеркала определяет
+   со штатным native engine и WGPU. Канонические исходники определяет
    общий `tools/native_sources.py`; подробные входы и варианты сборки находятся
    только в [SOURCE-BUILD.md](../../SOURCE-BUILD.md).
 4. `tools/package_port.py` проверяет связанный снимок исходников, runtime и
@@ -76,7 +76,7 @@ continuation, бюджет и watch/MMIO-порядок.
 
 - `test_instrumentation_composition.py` — полный порядок transform и точные
   границы source/AOT; частичный профиль не считается готовым PLAYER.
-- `test_native_clock_compat.py`, `test_simulation_clock.py` — serializer/replay
+- `tests/rendering/presentation/test_native_clock_compat.py`, `tests/rendering/presentation/test_simulation_clock.py` — serializer/replay
   и независимость симуляции от presentation.
 - `ps2savetest` — реальные команды карты, отложенная/атомарная запись,
   резервная копия и восстановление после прерывания. Аварийная остановка

@@ -14,9 +14,9 @@
 
 ## Как проверить
 
-`tests/test_present_capture.py` проверяет lifecycle, `tests/test_gpu_present_ack.py`
+`tests/rendering/presentation/test_present_capture.py` проверяет lifecycle, `tests/rendering/presentation/test_gpu_present_ack.py`
 — ACK, `tests/test_probe_portable.py` — упаковку захвата. Отдельный
-`tests/run_present_capture_wgpu.py` использует настоящий blit и WGPU swapchain
+`tests/rendering/presentation/run_present_capture_wgpu.py` использует настоящий blit и WGPU swapchain
 на изолированном Win32 desktop. Ему нужны Windows/WSL interop и SDK,
 объявленные в `tests/gs_date24_native.py`, а также свежие `AGENT_OBJ_DIR` и
 `AGENT_OUT_DIR` от storage runner:
@@ -24,7 +24,7 @@
 ```sh
 agent-storage run --task at-present-dx12 \
   --keep out/present-capture.json --keep out/present-capture-dx12-qhd.png -- \
-  agent-python -B tests/run_present_capture_wgpu.py --backend dx12
+  agent-python -B tests/rendering/presentation/run_present_capture_wgpu.py --backend dx12
 ```
 
 Для второго API используйте `--backend vulkan` в отдельном запуске.

@@ -74,11 +74,11 @@ Motion presenter выделен из существующего нативног
 simulation clock, material color/depth и texture lifecycle на Vulkan,
 scene/motion, retail HSE recipe и полную composition AOT.
 
-Основные точечные модули: `test_native_ui_owners.py`,
-`test_native_dialogue_ink.py`, `test_hud_canvas.py`, `test_native_action_queue.py`,
-`test_host_input_lifecycle.py`, `test_simulation_clock.py`,
-`test_engine_scene_material_wgpu.py`, `test_effect_renderer_wgpu.py`,
-`test_engine_scene_motion.py`, `test_effect_recipe.py` и
+Основные точечные модули: `tests/ui/test_native_ui_owners.py`,
+`tests/ui/test_native_dialogue_ink.py`, `tests/ui/test_hud_canvas.py`, `tests/input/test_native_action_queue.py`,
+`tests/input/test_host_input_lifecycle.py`, `tests/rendering/presentation/test_simulation_clock.py`,
+`tests/rendering/materials/test_engine_scene_material_wgpu.py`, `test_effect_renderer_wgpu.py`,
+`tests/rendering/presentation/test_engine_scene_motion.py`, `test_effect_recipe.py` и
 `test_instrumentation_composition.py`. Runtime CMake и самостоятельные WGPU
 стенды линкуют одни и те же новые реализации.
 

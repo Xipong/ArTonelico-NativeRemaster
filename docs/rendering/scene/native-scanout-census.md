@@ -2,7 +2,7 @@
 
 ## Текущий контракт
 
-1. **Порядок и выбор.** `gs.cpp::post_present`/`kPresent` фиксируют frame/aspect/`DisplayRegs`; `gs.cpp::present` декодирует именно выбранный circuit в `DisplaySource`. `gpu.cpp::present` сначала `flush_all()`, затем `seal_pc_scene`; `hw::scene_position`/`scene_encode` ставят `SceneSeal` после нужных writers и перед следующими. Текущая независимая `ordered native 4:3` ветка `seal_pc_scene` использует `g_dense_classic_to_seal` и копию в `g_scene_pixels` в `submit`; она дополняет рабочий `hw::scene_picture`, а не заменяет его. Проверить две банки до расширения этой ветки: ссылка на pool/`Gen::id` идентифицирует память, не содержимое. Передавать seal конкретного поколения с layout, epoch, projection/extent и порядковой границей. Если A ещё показывается, а B частично написан, сохранять A и незавершённый B (с живой Z). Копия A должна идти до записи, меняющей A, даже если тот же buffer повторно используется. Не объявлять B готовым по первому batch; следующий read после clear→partial→write→flip должен брать именно новую версию.
+1. **Порядок и выбор.** `gs.cpp::post_present`/`kPresent` фиксируют frame/aspect/`DisplayRegs`; `gs.cpp::present` декодирует выбранный circuit в `DisplaySource`. `gpu.cpp::seal_pc_scene` проверяет полный источник через `hw::scene_picture`, затем удерживает immutable color через `scene_seal_texture` либо записывает `scene_seal` в `g_scene_pixels`. Позиция определяется после нужных writers и перед следующими. Ссылка на pool/`Gen::id` идентифицирует память, не содержимое. Если A ещё показывается, а B частично написан, сохранять A и незавершённый B с живой Z. Копия A, если нужна, идёт до изменяющей A записи. Читатель после clear→partial→write→flip берёт новую версию, не первый batch из B.
 2. **Aspect отдельно от содержания.** `aspect_override == 1` в вызове `seal_pc_scene` сейчас служит также `non_movie_source`; `hw::scene_picture` использует его для sprite/canvas-only и широкого долгого retention. True classic triangle path уже работает; для классической sprite/canvas сцены нужен свой положительный признак полноты и non-movie, не снять проверку глобально. Сохранить правильное центрированное 4:3, queued projection, следующую extent при Preview/Keep/Cancel и отказ при несовпадении projection. Overlay, half-fields, смещения, ясность film disposition требуют своего доказательства; первый GS field после progressive native не смешивать с невыписанным previous field. Не выдавать `kDisplay`→копию как native re-rasterization.
 3. **Промежуточные ресурсы.** Версия чтения — точные VRAM/page/lane, CLUT slot или immutable плотная поверхность в данной позиции, а не TBP или frame id. Учесть transport, depth и CLUT side effects. Простой native target можно seal без `kDisplay`; это не означает, что kRaster/transfer можно пропустить для другого гостевого читателя. Для migrated writer — одна авторитетная запись и упорядоченный export только нужных packed lanes/coverage для реальных CLUT/texture/CPU/local-copy читателей. Не воспроизводить пририсованную сцену вторым рендерером ради отчётности и не обобщать CT16 на любую неизвестную feedback/read-write пару.
 4. **Не менять владельца показа.** `encode_picture`/UI получают неизменяемый sealed color + параметры и source token; cap/drop/worker/present ACK, capture и pointer берут тот же token/фактический fitted. `present_again` — blit-only, без потребления следующего GS всплеска, смены deinterlace history и без нового ACK. Отказ на новом источнике возвращает его **текущую** canonical картинку, не последний успешный native кадр и не чёрный кадр. Mixed source dispositions обозначать в аудите отдельно от swap success.
@@ -10,9 +10,9 @@
 ### CT24 System и запись страниц
 
 `gpu.cpp` передаёт действительные upload operands в
-`hwdraw.cpp::scene_writer`. `scene_ct24_upload` / `scene_upload_rebase` /
-`scene_mirror_upload` поддерживают оба расположения CT24 16×16
-patch: 640 pitch, DBP=0/Y=448 физически соответствует DBP=0x1180/Y=0.
+`hwdraw.cpp::scene_writer` → `scene_import_transfer`. Эквивалентные
+размещения CT24 16×16 patch проверяются по физическим страницам:
+при pitch 640 DBP=0/Y=448 соответствует DBP=0x1180/Y=0.
 Только RGB24 lanes изменяются; high-byte, реальные Z/alias overlaps,
 порядок читателей и поколение банка сохраняются. Не смешивать upload и
 local-copy: `kCopyRead → kCopyWrite` фиксирует версию источника между
@@ -37,8 +37,9 @@ CT16S пары с одинаковым материалом/состоянием
 исходную область, уже покрытый квад или Y; чужая запись, ранний submit,
 неполная пара отказывают. Штатные packed writers нужны живым
 гостевым читателям.
-`tests/run_native_bank_clear_wgpu.py` проверяет центр, изменившиеся
-боковые пробы и отдельные отрицательные случаи.
+Для проверки живого scanout сохраняйте центр и обе боковые пробы
+изолированного боя вместе с `--scene-audit`: смена aperture и исходный
+вихрь — разные события.
 
 <a id="ct16-наблюдавшийся-producer-не-допуск-по-номеру-кадра"></a>
 ### CT16: граница производителя
@@ -62,8 +63,8 @@ draw bytes. CLUT load остаётся побочным эффектом и у �
   revisions, clear, layout, source и fitted; отдельное исчезновение
   слоя при wide frame ведёт к [geometry owner](../widescreen/native-scene-side-clip.md).
 - Проверки: `tests/test_pc_scene_sprite_owner.py`,
-  `tests/test_pc_scene_ct24_batch.py`, `tests/test_pc_scene_portrait_atomic.py`,
-  `tests/run_native_bank_clear_wgpu.py`,
+  `tests/rendering/source_memory/test_pc_scene_ct24_batch.py`, `tests/test_pc_scene_portrait_atomic.py`,
+  `tests/rendering/source_memory/test_native_source_memory_runtime.py`,
   `tests/run_fmv_whole_frame_wgpu.py --record 35` с локальными
   retail-входами. Проверяйте hold-A/build-B/flip, invalidating alias,
   resize, partial/no-op writes, real read-after-write.
@@ -76,4 +77,4 @@ draw bytes. CLUT load остаётся побочным эффектом и у �
 
 Неподдержанные interlaced/feedback/layout могут законно выбрать GS
 ингресс. Удалять его до закрытия реальных consumers нельзя.
-Не объявляйте отдельную canonical route закрытой по среднему census.
+Полноту источника проверяют на каждом затронутом участке, не по среднему.

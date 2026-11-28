@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from test_gpu_present_ack import scope
+from rendering.presentation.test_gpu_present_ack import scope
 from test_native_packet_transport import ROOT, RT, production_transport_source
 
 HERE = Path(__file__).resolve().parent

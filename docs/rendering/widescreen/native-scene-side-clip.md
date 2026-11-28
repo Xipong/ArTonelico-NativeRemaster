@@ -53,8 +53,8 @@ material требует продолжения с актуальным сост�
   и фактически принятой геометрией. `[at1-qmap-apron]` — агрегат,
   не доказательство материала отдельного descriptor.
 - `tests/rendering/geometry/test_native_geometry_contract.py`,
-  `tests/test_native_fog_callbacks.py`,
-  `tests/test_qmap_atlas_transport.py`, `tests/test_qmap_field_scratch_capture.py`
+  `tests/rendering/geometry/test_native_fog_callbacks.py`,
+  `tests/rendering/geometry/test_qmap_atlas_transport.py`, `tests/rendering/geometry/test_qmap_field_scratch_capture.py`
   — source/material/transport. `tests/rendering/geometry/run_native_geometry_wgpu.py` и
   `tests/run_qmap_apron_wgpu.py` —
   полный color/depth offscreen, непрерывность и side-apron.

@@ -6,8 +6,8 @@
 
 | Что пропало | Где решается | Как проверить |
 |---|---|---|
-| Край спрайта актёра | [`Patch::native_sprite_visible`](../../../native/at1_widescreen.cpp): три продолжения проектора (`0x127E40`, `0x128144`, `0x1284F8`). Только завершённая проекция и отказ по X; W, диапазон GS и Y остаются исходными. | [Актёры: оригинальный проектор и три writer](../../../tests/test_native_actor_visibility.py) |
-| Модель за краем | `Patch::native_model_visible` проверяет восемь углов, граф HiP и место под пакеты. Типы 0/5 без сортировки; тип 3 — только открытая группа с тем же материалом. Остальные, включая Anime/Skin, сохраняют исходное решение. VU CLIP/ADC защищает диапазон координат GS, а не окно шириной 640. | [Модели](../../../tests/test_native_model_visibility.py), [исходная граница VU](../../../tests/test_native_vu_source_audit.py) |
+| Край спрайта актёра | [`Patch::native_sprite_visible`](../../../native/at1_widescreen.cpp): три продолжения проектора (`0x127E40`, `0x128144`, `0x1284F8`). Только завершённая проекция и отказ по X; W, диапазон GS и Y остаются исходными. | [Актёры: оригинальный проектор и три writer](../../../tests/rendering/geometry/test_native_actor_visibility.py) |
+| Модель за краем | `Patch::native_model_visible` проверяет восемь углов, граф HiP и место под пакеты. Типы 0/5 без сортировки; тип 3 — только открытая группа с тем же материалом. Остальные, включая Anime/Skin, сохраняют исходное решение. VU CLIP/ADC защищает диапазон координат GS, а не окно шириной 640. | [Модели](../../../tests/rendering/geometry/test_native_model_visibility.py), [исходная граница VU](../../../tests/runtime/test_native_vu_source_audit.py) |
 | Пол или борт первого боя | [Клип полигона и отдельный допуск декора](native-scene-side-clip.md) перед GIF. У стены и HUD другие списки. | Сравнить боковые области при одинаковой высоте, с исходной текстурой и перспективой. |
 | Край плиток карты | [Общий тракт Qmap](native-scene-side-clip.md) передаёт исходные квады типов 50 и 51, отвергнутые боковыми границами 4:3, в открытый нативный проход карты. | Проверьте оба края, центр кадра и порядок загрузки материала при одинаковом вводе в 16:9. |
 | Камень под портретом, ступень стены или краткая смена формата | [Портрет и слои зала](native-portrait-panel.md): у этих трёх дефектов разные владельцы. | Сравнить конечный drawable, выбранный банк и соседние кадры, а не только запрошенный viewport. |
@@ -25,7 +25,7 @@
 кадр. Проверки near/far и W, порядок writer'ов и лимиты пакетов действуют
 как прежде. Запас применяется только к существующей геометрии
 подтверждённых авторов в 16:9.
-Проверка апертуры без игры: `python -m pytest -q tests/test_native_scene_cull.py`.
+Проверка апертуры без игры: `python -m pytest -q tests/rendering/geometry/test_native_scene_cull.py`.
 
 ## Меню и координаты мыши
 
@@ -33,7 +33,7 @@
 
 [`at1_desktop_pointer.cpp`](../../../native/at1_desktop_pointer.cpp) публикует координаты из подтверждённого показа, не из запрошенного режима. Для центрированной области нормализованные left/width — `8192/49152` из `65536`; границы строк полуоткрыты. В System исходные `bounds16` сохраняются: `bounds64.x = 3*x16 + 5120` в 16:9, `4*x16` в 4:3; Y — `4*y16`. Повторная публикация не применяет пересчёт дважды. Для Items/Recipe нужны все шесть концов cap/fill/cap, для вкладок — все восемь строк. Неполный пакет, чужой viewport, устаревшая ревизия или неудачный ACK не разрешают клик. Клавиатура имеет собственное подтверждение; свидетельство подсветки Shop само по себе не включает широкую мышь Shop.
 
-[Проверка списка](../../../tests/test_wide_list_packets.py) сравнивает исходные GIF-байты, а координаты — отдельно. Запуск от корня: `python tests/run_portable.py --compiler clang++ --aot --elf "$AT1_ELF" --suite test_wide_list_packets.py`. При прямом запуске нужен подготовленный text-stage в `AT1_SYSTEM_MENU_GENERATED`. См. также [титул](../../../tests/test_widescreen_title.py), [главное меню и ACK](../../../tests/test_desktop_pointer_coordinator.py), [вкладки](../../../tests/test_wide_items_category_desktop.py), [карточки](../../../tests/test_wide_items_target_desktop.py), [Shop](../../../tests/test_shop_wide_witness.py).
+[Проверка списка](../../../tests/test_wide_list_packets.py) сравнивает исходные GIF-байты, а координаты — отдельно. Запуск от корня: `python tests/run_portable.py --compiler clang++ --aot --elf "$AT1_ELF" --suite test_wide_list_packets.py`. При прямом запуске нужен подготовленный text-stage в `AT1_SYSTEM_MENU_GENERATED`. См. также [титул](../../../tests/rendering/geometry/test_widescreen_title.py), [главное меню и ACK](../../../tests/input/test_desktop_pointer_coordinator.py), [вкладки](../../../tests/test_wide_items_category_desktop.py), [карточки](../../../tests/test_wide_items_target_desktop.py), [Shop](../../../tests/test_shop_wide_witness.py).
 
 ## Как отличить 4:3 от отсутствующей детали
 

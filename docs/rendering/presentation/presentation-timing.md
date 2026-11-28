@@ -10,11 +10,11 @@
 
 | Граница | Что остаётся неизменным | Проверка из корня проекта |
 |---|---|---|
-| `upstream/runtime/host/window.cpp::pace` → `host_simulation::Clock::deadline` (`simulation_clock.hpp`) | При отсутствии/остановке аудиоустройства `wait_until` сохраняет фазу при обычном опоздании, исключает unsigned underflow при раннем пробуждении и сбрасывает долг после двух пропущенных периодов; reset при возврате из меню. Аудиоуправление, starvation ceiling и `PS2_NO_LIMIT` независимы от FPS вывода. | `tests/test_simulation_clock.py`: 6000 шагов при 50/60 Гц для каждого cap 60/120/165/200/240; early wake, pause, stall, overflow. Не тест плавности. |
-| `window.cpp::service_gpu_presentation` → `gpu.cpp::present_again` | Обычный threaded SDL2/WGPU: `set_scheduled_presentation(true)`. `gpu::present` принимает источник с токеном, фиксирует DAR, deinterlace, поля и восемь слов blit; `present_again` меняет размер назначения и host look, не читает изменившиеся GS-регистры. При `PS2_ONE_THREAD`, `PS2_TIME` или `--frames-dir` сохраняется source-bound режим. | `tests/test_host_presentation.py`, `tests/test_gpu_present_ack.py`. |
-| `gpu.cpp::present_again`: `post::drain()` → проверка `host_presentation::Boundary` (`host/presentation.hpp`) → допуск fence до acquire | Просроченный слот не отрабатывается серией presents. Меню, hide/restore, reset/load и shutdown не воскрешают ACK. Первую попытку подтверждают только для удержанного источника, по результату native call; вытесненный невидимый источник уходит с `false`, повтор — без нового ACK. Очередь не равна успеху. Прямой и worker submit вместе: максимум два живых, один при вооружённом exact capture. CPU drain сам по себе не освобождает GPU fence. | `tests/test_gpu_upload_batch.py`, `tests/test_gpu_present_ack.py`, `tests/test_present_capture.py`. |
+| `upstream/runtime/host/window.cpp::pace` → `host_simulation::Clock::deadline` (`simulation_clock.hpp`) | При отсутствии/остановке аудиоустройства `wait_until` сохраняет фазу при обычном опоздании, исключает unsigned underflow при раннем пробуждении и сбрасывает долг после двух пропущенных периодов; reset при возврате из меню. Аудиоуправление, starvation ceiling и `PS2_NO_LIMIT` независимы от FPS вывода. | `tests/rendering/presentation/test_simulation_clock.py`: 6000 шагов при 50/60 Гц для каждого cap 60/120/165/200/240; early wake, pause, stall, overflow. Не тест плавности. |
+| `window.cpp::service_gpu_presentation` → `gpu.cpp::present_again` | Обычный threaded SDL2/WGPU: `set_scheduled_presentation(true)`. `gpu::present` принимает источник с токеном, фиксирует DAR, deinterlace, поля и восемь слов blit; `present_again` меняет размер назначения и host look, не читает изменившиеся GS-регистры. При `PS2_ONE_THREAD`, `PS2_TIME` или `--frames-dir` сохраняется source-bound режим. | `tests/test_host_presentation.py`, `tests/rendering/presentation/test_gpu_present_ack.py`. |
+| `gpu.cpp::present_again`: `post::drain()` → проверка `host_presentation::Boundary` (`host/presentation.hpp`) → допуск fence до acquire | Просроченный слот не отрабатывается серией presents. Меню, hide/restore, reset/load и shutdown не воскрешают ACK. Первую попытку подтверждают только для удержанного источника, по результату native call; вытесненный невидимый источник уходит с `false`, повтор — без нового ACK. Очередь не равна успеху. Прямой и worker submit вместе: максимум два живых, один при вооружённом exact capture. CPU drain сам по себе не освобождает GPU fence. | `tests/rendering/source_memory/test_gpu_upload_batch.py`, `tests/rendering/presentation/test_gpu_present_ack.py`, `tests/rendering/presentation/test_present_capture.py`. |
 
-История чересстрочных полей не определяется одним размером. В живом показе предыдущий буфер годится только после actual field scanout: равный по размеру progressive GS fallback или диагностический вывод не является полем. Повтор того же source ID и пропуск/перемотка ID тоже не продолжают историю. Два соседних поля прежнего размера по-прежнему смешиваются. Host receipt, field adjacency и границу источника проверяет `tests/test_gpu_present_ack.py`.
+История чересстрочных полей не определяется одним размером. В живом показе предыдущий буфер годится только после actual field scanout: равный по размеру progressive GS fallback или диагностический вывод не является полем. Повтор того же source ID и пропуск/перемотка ID тоже не продолжают историю. Два соседних поля прежнего размера по-прежнему смешиваются. Host receipt, field adjacency и границу источника проверяет `tests/rendering/presentation/test_gpu_present_ack.py`.
 
 <a id="ordered-model-motion-admission"></a>
 ### Допуск упорядоченной нативной сцены
@@ -47,8 +47,9 @@
   GPU интерполирует соответствующие вершины; near/far clip выполняется
   для целого треугольника, недействительные координаты и W отказывают паре.
 - Дедлайн использует общий steady clock, идентичность последнего
-  успешного источника и удержанный следующий. `MotionLookahead` использует
-  времена точных source submit, не повторы или ACK. Внутренний слот живёт
+  успешного источника и удержанный следующий. Для расчёта пары берётся
+  `LiveSubmissions::seal_produced` конкретного source submit, не время
+  повтора или ACK. Внутренний слот живёт
   в `[deadline, expires)` до дедлайна следующего источника. Он не ждёт
   worker/GPU, не забирает токен и не вытесняет исходный кадр, retry,
   меню или точный захват. После acquire допуск проверяется повторно: если
@@ -132,8 +133,8 @@ PLAYER и отдельные замеры бюджета. Не обещайте 
 - В тяжёлой сцене CLUT учитывайте физические dispatch отдельно от
   записей; у обычного `gpu::load_clut` лимит 512 реально исполняемых
   loads на submit. `AT1_CLUT_SUBMIT_LOADS_QA` — диагностический контроль,
-  не изменение штатного лимита. `tests/run_direct_clut_wgpu.py --locale-reuse`
-  проверяет reuse и режим наблюдения.
+  не изменение штатного лимита. Не принимайте число запросов или
+  повторное использование slot за число реально исполненных dispatch.
 
 <a id="native-density-125-timing"></a>
 ### Кампания и плотность
@@ -157,22 +158,22 @@ PLAYER и отдельные замеры бюджета. Не обещайте 
 ### Компонентные проверки
 
 ```sh
-python -m pytest -q tests/test_host_presentation.py tests/test_compare_frame_timing.py
+python -m pytest -q tests/test_host_presentation.py tests/rendering/presentation/test_compare_frame_timing.py
 python tests/run_pc_input_prompts.py --presentation-only
-python -m pytest -q tests/test_gpu_upload_batch.py tests/test_gpu_present_ack.py
-python -m pytest -q tests/test_simulation_clock.py tests/test_engine_scene_motion.py
+python -m pytest -q tests/rendering/source_memory/test_gpu_upload_batch.py tests/rendering/presentation/test_gpu_present_ack.py
+python -m pytest -q tests/rendering/presentation/test_simulation_clock.py tests/rendering/presentation/test_engine_scene_motion.py
 python tests/run_qmap_apron_wgpu.py --complete-motion-only
 ```
 
 `run_qmap_apron_wgpu.py --authored-suffix` проверяет порядок частичного
 набора, а `--complete-motion-only` — clear, текстурированную сетку и HUD
-с независимым попиксельным эталоном. `test_engine_scene_motion.py`
+с независимым попиксельным эталоном. `tests/rendering/presentation/test_engine_scene_motion.py`
 проверяет слоты, окклюзию, material refusal и разные цели.
 
 Для Linux WGPU с `AT1_LINUX_WGPU_ROOT`:
 
 ```sh
-AT1_BENCH_QHD_MOTION=gpu python -m pytest -qs tests/test_engine_scene_motion.py::test_qhd_motion_benchmark
+AT1_BENCH_QHD_MOTION=gpu python -m pytest -qs tests/rendering/presentation/test_engine_scene_motion.py::test_qhd_motion_benchmark
 python tests/benchmark_native_qhd_draw.py --compare HEAD
 ```
 
@@ -187,12 +188,14 @@ wgpu-native 29.0.1.1: `tests/run_qhd_motion_windows.ps1 -Compiler <clang++.exe>
 Изолированный сравнительный запуск и дополнительные phase counters:
 [native-player-baseline.md](../../testing/native-player-baseline.md).
 
-`test_gpu_present_ack.py` исполняет GPU/host admission и `MotionPresenter`
-с подменой только границы raster/WGPU. Проверяет два полных источника,
-три слота 240 Гц, точные source/draw fences, отказ и просрочку acquire,
-resize/reset, смену lifetime, видимый idle grace и возврат кредита после
-`SurfacePresent → release → completion poll`. Сохраняет отрицательные
-контроли потери токена, viewport, window receipt и обхода cap. Capture
-deadline и отмена также проверяются в `tests/test_present_capture.py`.
+`tests/rendering/presentation/test_gpu_present_ack.py` исполняет GPU/host admission и `MotionPresenter`
+на управляемой границе raster/WGPU: видимый idle grace, retry, field
+adjacency, просроченная подача и отрицательные контроли потери токена,
+viewport, window receipt и обхода cap. `tests/rendering/presentation/test_runtime_scene_motion.py`
+исполняет ветку `runtime-motion` того же `gpu_present_ack_cpu.cpp` и
+проверяет два полных источника, три слота 240 Гц,
+точные source/draw fences, отказ и просрочку acquire, resize/reset, смену
+lifetime и возврат кредита после `SurfacePresent → release → completion poll`.
+Capture deadline и отмена также проверяются в `tests/rendering/presentation/test_present_capture.py`.
 CPU fixture не заменяет Windows PLAYER; `test_shader_startup.py` отдельно
 компилирует полный `gpu.cpp`.

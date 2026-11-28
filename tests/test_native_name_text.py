@@ -36,7 +36,7 @@ def command(args):
 
 
 def name_transport_source():
-    from test_gpu_present_ack import scope
+    from rendering.presentation.test_gpu_present_ack import scope
     from test_native_packet_transport import production_transport_source
 
     # Reuse the real GIF parser/DMA delivery projection, replacing its deque

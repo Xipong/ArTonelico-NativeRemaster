@@ -11,6 +11,9 @@ import pytest
 import run_portable
 
 
+STANDALONE_SUITE = 'input/test_pointer_aspect_gate.py'
+
+
 @pytest.fixture
 def portable(tmp_path):
     repo = tmp_path / 'private checkout'
@@ -77,7 +80,7 @@ def test_real_failure():
 
 
 def test_only_registered_standalone_uses_its_entrypoint(portable):
-    driver = 'test_pointer_aspect_gate.py'
+    driver = STANDALONE_SUITE
     ordinary = 'test_has_main_but_no_tests.py'
     result, output = portable({
         driver: '''import os
@@ -95,14 +98,14 @@ if __name__ == '__main__':
 ''',
         'test_asset_portable_names.py': 'raise AssertionError("not selected")',
         'test_port_launcher.py': 'raise AssertionError("excluded")',
-    }, '--suite', ordinary, '--suite', driver)
+    }, '--suite', ordinary, '--suite', 'tests/' + driver)
     assert result.returncode == 1, result.stderr
     data = json.loads((output / 'summary.json').read_text())
     assert data['status'] == 'failed'
-    assert data['selected'] == ['tests/' + ordinary, 'tests/' + driver]
+    assert data['selected'] == ['tests/' + driver, 'tests/' + ordinary]
     assert data['drivers'] == {'tests/' + ordinary: 'pytest', 'tests/' + driver: 'standalone'}
     assert 'tests/test_port_launcher.py' in data['excluded_suites']
-    zero, standalone = data['suites']
+    standalone, zero = data['suites']
     assert (zero['status'], zero['returncode'], zero['failure_reason']) == ('failed', 5, 'no_tests_collected')
     assert zero['tests'] == 0
     assert 'DO NOT RUN THIS' not in (output / zero['log']).read_text()
@@ -115,7 +118,7 @@ if __name__ == '__main__':
 
 def test_failed_pytest_and_standalone_preserve_bounded_reasons(portable):
     result, output = portable({
-        'test_pointer_aspect_gate.py': r'''import sys
+        STANDALONE_SUITE: r'''import sys
 
 def main():
     sys.stderr.write('error: cannot read C:\\Users\\private-user\\private.dat\n')
@@ -144,7 +147,7 @@ def broken():
 def test_setup(broken):
     pass
 ''',
-    }, '--suite', 'test_pointer_aspect_gate.py', '--suite', 'test_sample.py')
+    }, '--suite', 'tests/' + STANDALONE_SUITE, '--suite', 'test_sample.py')
     assert result.returncode == 1, result.stderr
     raw = (output / 'summary.json').read_text()
     data = json.loads(raw)
@@ -182,9 +185,9 @@ def test_missing_junit_is_never_a_pass(portable, code):
 
 
 def test_missing_standalone_entrypoint_and_failed_aot_are_not_skips(portable):
-    filename = 'test_pointer_aspect_gate.py'
+    filename = STANDALONE_SUITE
     result, output = portable({filename: '"""Missing registered callable."""\n'},
-                              '--suite', filename, '--aot', '--elf', '/private/not-supplied/boot.elf')
+                              '--suite', 'tests/' + filename, '--aot', '--elf', '/private/not-supplied/boot.elf')
     assert result.returncode == 1, result.stderr
     raw = (output / 'summary.json').read_text()
     data = json.loads(raw)
@@ -218,7 +221,8 @@ def test_existing_pytest_skip_stays_a_skip(portable):
 def test_timeout_keeps_output_without_inventing_exit_code(tmp_path, monkeypatch):
     tests = tmp_path / 'tests'
     tests.mkdir()
-    path = tests / 'test_pointer_aspect_gate.py'
+    path = tests / STANDALONE_SUITE
+    path.parent.mkdir()
     path.write_text('import time\ndef main():\n    print("reached fixture", flush=True)\n    time.sleep(20)\n')
     monkeypatch.setattr(run_portable, 'ROOT', tmp_path)
     monkeypatch.setattr(run_portable, 'SUITE_TIMEOUT', 1)
@@ -268,7 +272,7 @@ def test_list_and_unique_basename_select_nested_suite(portable):
     result, _ = portable({
         'rendering/geometry/test_nested.py': case,
         'test_unrequested.py': case,
-        'test_pointer_aspect_gate.py': 'def main(): return 0',
+        STANDALONE_SUITE: 'def main(): return 0',
         'rendering/geometry/test_pointer_aspect_gate.py': case,
     }, '--list', '--suite', 'test_nested.py',
        '--suite', 'tests/rendering/geometry/test_pointer_aspect_gate.py')

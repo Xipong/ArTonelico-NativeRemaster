@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from test_gpu_present_ack import scope
+from rendering.presentation.test_gpu_present_ack import scope
 
 
 def test_live_submission_depths(tmp_path):

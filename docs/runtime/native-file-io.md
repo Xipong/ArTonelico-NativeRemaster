@@ -19,8 +19,8 @@
 AT1_FILE_IO_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
   UBSAN_OPTIONS=halt_on_error=1 python -m pytest -q \
   tests/test_native_file_io.py tests/test_component_disc_reader.py \
-  tests/test_native_disc_transfer.py tests/test_native_fileio_spans.py \
-  tests/test_iop_file_state.py tests/test_iop_read_bound.py
+  tests/resources/test_native_disc_transfer.py tests/resources/test_native_fileio_spans.py \
+  tests/runtime/test_iop_file_state.py tests/runtime/test_iop_read_bound.py
 ```
 
 Сравнивать полный guest RAM/соседние байты, position, уведомление и ответы при truncation/allocation failure, пустом/просроченном fd, alias и перекрытии. Используются настоящие именованные Layout с синтетическими файлами: границы 2 MiB/64 KiB, старое fd ABI, обрыв каждой позиции state section и повтор чтения из того же открытого файла после устранения truncation.

@@ -46,9 +46,10 @@ python3 tools/build_windows.py \
 ## Быстрые повторные сборки
 
 Для правок HUD и боевой типографики используйте `python tools/ui_layout.py set <ID> <поле>=<значение>`:
-команда обновляет `config/ui-layout.json` и оба runtime-заголовка. После ручной
-правки JSON выполните `python tools/ui_layout.py generate`. Сборка проверяет их
-соответствие и отклоняет устаревшую генерацию до компиляции.
+команда обновляет `config/ui-layout.json` и единственный заголовок
+`native/at1_ui_layout_data.hpp`. После ручной правки JSON выполните
+`python tools/ui_layout.py generate`. Сборка отклоняет устаревший заголовок
+и возвращённое runtime-зеркало до компиляции.
 [Каталог параметров, сетки и предпросмотр](docs/ui/ui-authoring.md).
 
 Собрать или переиспользовать Linux-версию `eerecomp` отдельно от Windows-графа:

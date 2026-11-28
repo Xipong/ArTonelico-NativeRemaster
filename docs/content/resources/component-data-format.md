@@ -31,7 +31,7 @@ python3 tools/install_stream_audio.py --source /input/STREAM.AFS --output /stage
 python3 tools/install_stream_audio.py --validate /stage/STREAM.AFS
 ```
 
-Сначала нужны оригинальные файлы и свободные имена под `/stage`. Публичные фикстуры: [импорт](../../../tests/test_component_data_import.py), [упаковка и перемещение](../../../tests/test_component_data_package.py), [файловые чтения](../../../tests/test_installed_file_io.py). Побайтовая проверка на retail требует частных `AT1_RPK_SOURCE` + `AT1_RPK_ELF` для [RPK](../../../tests/test_installed_rpk_assets.py), `AT1_STREAM_AFS` для [ADX](../../../tests/test_installed_stream_audio.py). Чтение архива не проверяет живое воспроизведение.
+Сначала нужны оригинальные файлы и свободные имена под `/stage`. Публичные фикстуры: [импорт](../../../tests/resources/test_component_data_import.py), [упаковка и перемещение](../../../tests/resources/test_component_data_package.py), [файловые чтения](../../../tests/resources/test_installed_file_io.py). Побайтовая проверка на retail требует частных `AT1_RPK_SOURCE` + `AT1_RPK_ELF` для [RPK](../../../tests/resources/test_installed_rpk_assets.py), `AT1_STREAM_AFS` для [ADX](../../../tests/audio/test_installed_stream_audio.py). Чтение архива не проверяет живое воспроизведение.
 
 ## Атрибуция задержки на границе EE / mounted I/O / IPU
 

@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,23 +37,20 @@ class NavigatorTests(unittest.TestCase):
         self.assertEqual(locate.routes(self.domains, "NativeMotionReplay::record_to")[0]["id"], "motion")
 
     def test_map_deterministic_and_routes_exist(self):
-        mirrors = locate.mirror_maps()
-        self.assertEqual(locate.check_registry(ROOT, self.domains, mirrors), [])
+        self.assertEqual(locate.check_registry(ROOT, self.domains), [])
         self.assertEqual((ROOT / locate.MAP).read_text(encoding="utf-8"),
                          locate.generate_map(self.domains))
 
-    def test_exact_symbol_prefers_definition_and_distinguishes_copies(self):
+    def test_exact_symbol_prefers_definition_over_calls_and_fixtures(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             canonical = "native/owner.cpp"
-            mirror = "upstream/runtime/runtime/src/owner.cpp"
             call = "upstream/runtime/runtime/src/call.cpp"
             fixture = "tests/fixtures/capture.cpp"
             vendor = "upstream/runtime/runtime/src/vendor/reference.cpp"
             untracked = "native/untracked.cpp"
             definitions = {
                 canonical: "bool needle(int x) { return x > 0; }\n",
-                mirror: "bool needle(int x) { return x > 0; }\n",
                 call: "void service() { needle(3); }\n",
                 fixture: "bool needle(int x) { return x < 0; }\n",
                 vendor: "bool needle(int x) { return false; }\n",
@@ -65,35 +61,42 @@ class NavigatorTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             subprocess.run(["git", "-C", str(root), "add", "."], check=True)
             (root / untracked).write_text("bool needle(int x) { return false; }\n", encoding="utf-8")
-            with patch.object(locate, "mirror_maps", return_value={canonical: mirror}):
-                default_hits = locate.symbol_hits(root, [], "needle")
-                hits = locate.symbol_hits(root, [], "needle", include_mirrors=True)
-            self.assertEqual(default_hits[0][:3], (True, "production", canonical))
-            self.assertFalse(any(hit[2] == mirror for hit in default_hits))
+            hits = locate.symbol_hits(root, [], "needle")
             self.assertEqual(hits[0][:3], (True, "production", canonical))
-            self.assertTrue(any(hit[1] == "runtime mirror → " + canonical and hit[2] == mirror for hit in hits))
             self.assertTrue(any(hit[1] == "fixture" and hit[2] == fixture for hit in hits))
             self.assertTrue(any(hit[1] == "production" and hit[2] == call for hit in hits))
             self.assertFalse(any(hit[2] in (vendor, untracked) for hit in hits))
             self.assertFalse(any(hit[2] == call and hit[0] for hit in hits))
 
-    def test_single_shader_owner_is_visible_with_or_without_mirrors(self):
+    def test_shader_definition_and_call_are_distinct(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             target = "upstream/runtime/runtime/src/composed.wgsl"
             (root / target).parent.mkdir(parents=True, exist_ok=True)
             (root / target).write_text("fn needle() {}\nfn caller() { needle(); }\n", encoding="utf-8")
-            with patch.object(locate, "mirror_maps", return_value={}):
-                default_hits = locate.symbol_hits(root, [], "needle")
-                all_hits = locate.symbol_hits(root, [], "needle", include_mirrors=True)
-            self.assertEqual(default_hits, all_hits)
-            self.assertTrue(any(hit[2] == target and hit[0] for hit in default_hits))
-            self.assertTrue(any(hit[2] == target and hit[3] == 2 for hit in default_hits))
+            hits = locate.symbol_hits(root, [], "needle")
+            self.assertIn((True, "production", target, 1, "fn needle() {}"), hits)
+            self.assertIn((False, "production", target, 2, "fn caller() { needle(); }"), hits)
 
-    def test_missing_symbol_duplicate_and_mirror_owner_are_errors(self):
+    def test_registered_qualified_definition_ignores_unqualified_homonym(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for path in ("native/current.cpp", "runtime/copy.cpp", "docs/contract.md", "tests/test_current.py"):
+            canonical = "native/owner.hpp"
+            homonym = "native/homonym.cpp"
+            (root / "native").mkdir()
+            (root / canonical).write_text(
+                "struct Clock {\n    bool needle() { return true; }\n};\n", encoding="utf-8")
+            (root / homonym).write_text("bool needle() { return false; }\n", encoding="utf-8")
+            route = {"id": "clock", "label": "Clock", "aliases": [], "adapters": [],
+                     "consumers": [], "tests": [],
+                     "owners": [{"path": canonical, "symbols": ["Clock::needle"]}]}
+            hits = locate.symbol_hits(root, [route], "Clock::needle")
+            self.assertEqual([hit[:4] for hit in hits], [(True, "production", canonical, 2)])
+
+    def test_missing_symbol_and_duplicate_routes_are_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for path in ("native/current.cpp", "docs/contract.md", "tests/test_current.py"):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text("bool actual() { return true; }\n", encoding="utf-8")
             route = {
@@ -101,35 +104,25 @@ class NavigatorTests(unittest.TestCase):
                 "label": "Broken",
                 "aliases": ["frame pacing", "frame-pacing"],
                 "owners": [{"path": "native/current.cpp", "symbols": ["missing"]},
-                           {"path": "runtime/copy.cpp"},
                            {"path": "native/current.cpp"}],
                 "adapters": [],
                 "consumers": [],
                 "contracts": ["docs/contract.md"],
                 "tests": ["tests/test_missing.py"],
             }
-            errors = "\n".join(locate.check_registry(root, [route], {"native/current.cpp": "runtime/copy.cpp"}))
-            for message in ("duplicate or empty aliases", "missing symbol", "is a mirror",
+            errors = "\n".join(locate.check_registry(root, [route]))
+            for message in ("duplicate or empty aliases", "missing symbol",
                             "duplicate route", "missing tests file"):
                 self.assertIn(message, errors)
 
-    def test_tests_only_and_mirror_display(self):
+    def test_tests_only_display(self):
         route = locate.routes(self.domains, "presentation")[0]
         capture = io.StringIO()
         with redirect_stdout(capture):
-            locate.show_route(route, {}, tests_only=True)
-        self.assertIn("Tests: tests/test_gpu_present_ack.py", capture.getvalue())
+            locate.show_route(route, tests_only=True)
+        self.assertIn("Tests: tests/rendering/presentation/test_gpu_present_ack.py", capture.getvalue())
         self.assertNotIn("Owner:", capture.getvalue())
 
-        route = locate.routes(self.domains, "geometry")[0]
-        capture = io.StringIO()
-        with redirect_stdout(capture):
-            locate.show_route(route, {"native/at1_scene_lists.hpp": "some/runtime/path"})
-        self.assertNotIn("some/runtime/path", capture.getvalue())
-        capture = io.StringIO()
-        with redirect_stdout(capture):
-            locate.show_route(route, {"native/at1_scene_lists.hpp": "some/runtime/path"}, include_mirrors=True)
-        self.assertIn("Runtime mirror (do not edit): some/runtime/path", capture.getvalue())
 
 
 if __name__ == "__main__":

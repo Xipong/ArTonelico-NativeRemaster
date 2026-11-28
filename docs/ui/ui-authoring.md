@@ -26,12 +26,12 @@
 # Найти владельца, текущие значения, пределы и связанные строки.
 python tools/ui_layout.py show battle.commands
 
-# Одна операция обновляет JSON и оба заголовка.
+# Одна операция обновляет JSON и канонический заголовок.
 python tools/ui_layout.py set battle.commands font_px=16 baseline_px=17.5
 python tools/ui_layout.py set field.encounter anchor=right offset_x=-24 offset_y=12
 python tools/ui_layout.py set battle.party anchor=right extra_inset_px=6 burst_gap_px=3
 
-# После ручной правки JSON: обновить оба заголовка.
+# После ручной правки JSON: обновить канонический заголовок.
 python tools/ui_layout.py generate
 python tools/ui_layout.py validate
 

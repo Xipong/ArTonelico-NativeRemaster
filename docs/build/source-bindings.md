@@ -13,4 +13,4 @@ python3 tools/source_tree_binding.py check --root upstream/runtime --binding "$o
 
 Снимок включает tracked и nonignored untracked обычные файлы. Отсутствующие, изменённые, лишние, нештатные типы, symlink, submodule, скрытые флаги индекса, конфликтующие записи и смена входов во время чтения отклоняются. Удаление/перемещение существующего runtime-файла требует **новой зафиксированной базы**, а не ручного удаления записи из снимка. Не перепривязывай уже выпущенный бинарник редактированием его квитанции.
 
-Проверка: `python3 -m unittest discover -s tests -p test_source_tree_binding.py`. [Сборка](../../SOURCE-BUILD.md) · [Экспорт](portable-package.md).
+Проверка: `python3 -m unittest discover -s tests/build_tools -p test_source_tree_binding.py`. [Сборка](../../SOURCE-BUILD.md) · [Экспорт](portable-package.md).

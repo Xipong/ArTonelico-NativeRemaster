@@ -34,7 +34,7 @@
 ```sh
 python tools/hse_effect_inventory.py \
   --elf "$AT1_ELF" --generated "$AT1_SYSTEM_MENU_GENERATED" --format json
-python -m pytest -q tests/test_hse_effect_inventory.py
+python -m pytest -q tests/rendering/effects/test_hse_effect_inventory.py
 ```
 
 `--generated` требует **raw AOT до инструментирования**. JSON содержит
@@ -134,7 +134,7 @@ call ABI, а не основание игнорировать stage/subtype и �
 
 
 Общий двухосевой автор `0x17E5F0` перенесён к одной native recipe
-для **девяти mode IDs**: 3, 4, 10, 12, 17, 18, 19, 20, 21.  у mode 10 принимается
+для **девяти mode IDs**: 3, 4, 10, 12, 17, 18, 19, 20, 21. У mode 10 принимается
 только ветка subtype `<2`. Номера режимов не поступают в общий WGPU
 renderer: source adapter выбирает ось и формирует обычную группу проходов.
 В штатном профиле также подключён [mode 5](native-mode5.md), но у него
@@ -190,6 +190,26 @@ render admission. Инициализаторы, update handlers, игровые 
   относится к state ownership, а не добавлению пустых renderer cases.
 - Другие служебные AOT/GS transport и raster consumers удаляются только
   после переноса всех читателей и исходных side effects.
+
+### Боевые частицы вне режимов HSE
+
+Штатный AOT hook `0x1626E8` цепочки `0x12F948 → 0x1622BC` фиксирует
+повёрнутый quad и живую версию `eff_1.tm2` до записи UV/XYZ. В
+`battle_particle_ingress.cpp::deliver_ordered` штатный синхронный cut
+сверяет scratch, полную границу EOP и текущее поколение изображения;
+только receipt render owner разрешает заменить kicks, оставив нужное
+состояние GIF в исходном порядке. Отказ оставляет штатные пакеты.
+Motion identity удостоверяют рождение, возраст и публикация исходной
+частицы в сортировщике; повторный spawn в тот же слот отзывает прежнюю
+жизнь даже при равных байтах. Один адрес или TEX0 этого не доказывает.
+
+`AT1_BATTLE_PARTICLE_ORDERED_QA=1` и `mixed` — отдельные диагностические
+маршруты; `mixed` принимает только соседние полные пакеты `231→232`
+одного связанного списка, не произвольные соседние draw сортировщика.
+`tests/rendering/effects/test_battle_particle_source.py` проверяет рождение, source/viewport
+отказы, reload того же TIM2 и упорядоченный offscreen WGPU-проход.
+Совпадение изображения без фактической замены и offscreen receipt не
+доказывают live coverage или выигрыш каденса.
 
 ### Оставшиеся границы этих семейств
 

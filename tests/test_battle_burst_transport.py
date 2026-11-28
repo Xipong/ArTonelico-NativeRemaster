@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from test_native_packet_transport import production_transport_source
-from test_gpu_present_ack import scope
+from rendering.presentation.test_gpu_present_ack import scope
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = ROOT.parents[1] / 'builds/ArTonelicoNative/private'

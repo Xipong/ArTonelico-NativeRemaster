@@ -56,7 +56,7 @@ python -m pytest -q \
 Для повторения нужны свежие `AT1_ELF`, `AT1_SYSTEM_MENU_GENERATED`, Clang и `AT1_LINUX_WGPU_ROOT` с `include/webgpu` и `lib/libwgpu_native.so`:
 
 ```sh
-python -m pytest tests/rendering/effects/test_effect_recipe.py tests/test_instrument_authored_effect.py
+python -m pytest tests/rendering/effects/test_effect_recipe.py tests/rendering/effects/test_instrument_authored_effect.py
 python -m pytest tests/rendering/effects/test_effect_renderer_wgpu.py
 ```
 

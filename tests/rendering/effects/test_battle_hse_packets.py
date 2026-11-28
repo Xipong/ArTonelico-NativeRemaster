@@ -12,7 +12,7 @@ import zipfile
 import pytest
 import test_native_battle_target_pointer as retail
 from test_native_battle_pointer import HARNESS, part, wrap
-from test_gpu_present_ack import scope
+from rendering.presentation.test_gpu_present_ack import scope
 from native_state_layout import RAM_SIZE, SCRATCHPAD_SIZE, read_layout
 
 P = retail.P

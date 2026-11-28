@@ -1,6 +1,6 @@
 # Native film seals and bank holds
 
-`tests/test_native_film_holds_wgpu.py` checks both canonical film output and
+`tests/rendering/presentation/test_native_film_holds_wgpu.py` checks both canonical film output and
 native source retention. It reuses the whole-frame fixture build and independent
 native pixel oracle. Inputs are deterministic, non-neutral YUV plus descriptors
 satisfying the checked-in record-35 contract. They are not a retail movie,
@@ -30,7 +30,7 @@ Run it with a pinned Linux WGPU SDK and Vulkan ICD:
 
 ```sh
 AT1_LINUX_WGPU_ROOT=/path/to/wgpu-sdk CXX=clang++ \
-  python -m pytest -q tests/test_native_film_holds_wgpu.py
+  python -m pytest -q tests/rendering/presentation/test_native_film_holds_wgpu.py
 ```
 
 The native GPU CI job runs the same gate. The fixture uses NumPy; the

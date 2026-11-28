@@ -50,7 +50,7 @@ NON_SUITE_DIRECTORIES = frozenset(('fixtures', 'vendor', '__pycache__'))
 DESELECTED = {}
 # Only reviewed, assertion-bearing CPU/source scripts belong here. Normal
 # discovery still uses pytest; a __main__ block alone is not driver metadata.
-STANDALONE = {'tests/test_pointer_aspect_gate.py': 'main'}
+STANDALONE = {'tests/input/test_pointer_aspect_gate.py': 'main'}
 SUITE_TIMEOUT = 600
 LOG_LIMIT = 16_384
 EXCERPT_LIMIT = 4_096

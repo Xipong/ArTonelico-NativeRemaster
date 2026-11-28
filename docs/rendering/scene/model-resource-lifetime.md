@@ -13,7 +13,7 @@
 Receiver отказывает при повторном/устаревшем token, carryover strip/fan, незавершённом GIF, чужом PATH (включая PATH2), held/masked PATH3, лишних вершинах, сбросе и пересечении границы state-service/vblank/present. Полный поток Shop не разрешён одной этой цепочкой. Для использования в игре отдельно нужны доказанные callback graph, эксклюзивная работа, потребление VIF/VU/GIF, clipping/occlusion и ACK показанного кадра.
 
 ```sh
-python -m pytest -q tests/test_model_resource.py tests/test_model_resource_hooks.py tests/test_model_resource_instrumentation.py tests/test_model_aux_lifetime.py tests/test_model_transport.py
+python -m pytest -q tests/rendering/geometry/test_model_resource.py tests/rendering/geometry/test_model_resource_hooks.py tests/rendering/geometry/test_model_resource_instrumentation.py tests/rendering/geometry/test_model_aux_lifetime.py tests/rendering/geometry/test_model_transport.py
 ```
 
 Дополнительные входы: `AT1_PRIVATE_MODELS` с `grathno_{red,green,blue,purple}.bin`, `AT1_MODEL_ELF`, `AT1_MODEL_GENERATED` для исходной AOT. Публичные проверки включают устаревшие ticket/поколения, порядок/overlap, pause/resume и изменение payload при неизменном теге; часть периферии и внешние Shop frames управляются fixture. Не публикуйте retail-байты.

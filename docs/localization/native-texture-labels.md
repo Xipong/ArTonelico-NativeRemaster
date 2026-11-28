@@ -171,8 +171,8 @@ rectangle may include transparent margins; it is not automatically sprite width.
 
 ## Build boundary and verification
 
-The canonical module is `native/at1_texture_labels.{hpp,cpp}`; use the shared
-[mirror mapping](../../SOURCE-BUILD.md#канонические-исходники-и-зеркала).
+Edit `native/at1_texture_labels.{hpp,cpp}` directly; see the shared
+[canonical source check](../../SOURCE-BUILD.md#канонические-исходники).
 `tools/instrument_texture_label_units.py snapshot/apply` follows the audio
 stage in `NATIVE_TRANSFORMS` and changes units 0005/0006. Source input is
 read-only; output must be fresh and disjoint. Inventory, reapply, overlap and

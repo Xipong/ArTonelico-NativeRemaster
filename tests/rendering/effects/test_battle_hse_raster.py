@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 import pytest
 from rendering.effects.test_battle_hse_gif import HERE, ROOT, RT, source
-from test_gpu_present_ack import scope
+from rendering.presentation.test_gpu_present_ack import scope
 
 
 def build_exe(tmp):

@@ -35,7 +35,7 @@ by real presentation/resource ownership checks; these are not claimed here.
 
 ## Original viewer wait boundary
 
-`test_native_viewer_wait.py` separately executes pinned original `106aa8..106b50`
+`tests/runtime/test_native_viewer_wait.py` separately executes pinned original `106aa8..106b50`
 wait-accounting statements and `343570..343600` polling statements. The viewer
 calls `106b50 -> 106a0c`; this computes `ceil(timer0 / 262)`, pads to display
 state `+72` through sync calls, records accounted fields, and requests one final
