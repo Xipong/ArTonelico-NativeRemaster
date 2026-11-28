@@ -70,26 +70,26 @@ public:
         // unchanged limit must not grant an extra frame or shift cadence.
         if (period == period_) return;
         period_ = period;
-        armed_ = false;
         deadline_write_ = deadline_used_ = 0;
         deadline_resyncs_ = 0;
+        next_.store(unarmed,std::memory_order_release);
     }
     bool ready(Clock::time_point now = Clock::now()) const {
-        std::lock_guard lock(mutex_);
-        return !period_.count() || !armed_ || now >= next_;
+        return now >= observed_deadline();
     }
     // Predict begin() without spending the slot: an optional present must
     // leave the exact succeeding original an open slot at its own deadline.
     bool spare_before(Clock::time_point now,Clock::time_point original) const {
         std::lock_guard lock(mutex_);
-        if(now>=original || (armed_ && period_.count() && now<next_)) return false;
-        const auto phase=armed_ && now-next_<period_ ? next_ : now;
+        const auto next=next_.load(std::memory_order_relaxed);
+        if(now>=original || now<next) return false;
+        const auto phase=next!=unarmed && now-next<period_ ? next : now;
         return !period_.count() || period_<=original-phase;
     }
     // Optional trace of the existing cap; does not reserve a slot.
     Clock::time_point deadline() const {
-        std::lock_guard lock(mutex_);
-        return period_.count() && armed_ ? next_ : Clock::time_point{};
+        const auto next=observed_deadline();
+        return next!=unarmed ? next : Clock::time_point{};
     }
     int effective_motion_rate(int requested) const {
         if (requested != 120 && requested != 144 && requested != 165 && requested != 200 && requested != 240) return 0;
@@ -107,39 +107,40 @@ public:
         std::lock_guard lock(mutex_);
         constexpr auto second = std::chrono::nanoseconds(std::chrono::seconds(1)).count();
         if (!source_hz || period_.count() >= (second + source_hz - 1) / source_hz) return {};
-        const auto slot = period_.count() && armed_ ? std::max(next_, now) : now;
+        const auto slot = std::max(next_.load(std::memory_order_relaxed), now);
         return slot - now <= std::chrono::milliseconds(2) ? slot : Clock::time_point{};
     }
     // Render-owner waits must wake for the next presentation deadline even if
     // the EE/VU queues are empty. Round DOWN: the final sub-ms tail is yielded,
     // never a fixed sleep that quantizes 165/200/240 Hz to the source cadence.
     int wait_timeout_ms(int maximum, Clock::time_point now = Clock::now()) const {
-        std::lock_guard lock(mutex_);
-        if (!period_.count() || !armed_ || now >= next_) return 0;
-        return std::min(maximum, int(std::chrono::duration_cast<std::chrono::milliseconds>(next_ - now).count()));
+        const auto next=observed_deadline();
+        if (now >= next) return 0;
+        return std::min(maximum, int(std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count()));
     }
     double work_budget_ms(double maximum, Clock::time_point now = Clock::now()) const {
-        std::lock_guard lock(mutex_);
-        if (!period_.count() || !armed_) return std::min(maximum, 0.25);
-        return std::min(maximum, std::max(0.25, std::chrono::duration<double, std::milli>(next_ - now).count()));
+        const auto next=observed_deadline();
+        if (now >= next) return std::min(maximum, 0.25);
+        return std::min(maximum, std::max(0.25, std::chrono::duration<double, std::milli>(next - now).count()));
     }
     // Call immediately BEFORE the actual SDL_RenderPresent/wgpuSurfacePresent.
     // No sleep or source-clock change. Keep phase across normal source jitter,
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {
         std::lock_guard lock(mutex_);
-        if (period_.count() && armed_) {
-            if (now < next_) { ++capped_; return false; }
-            const auto late = now - next_;
+        if (!period_.count()) return true;
+        const auto next=next_.load(std::memory_order_relaxed);
+        Clock::time_point following;
+        if (next!=unarmed) {
+            if (now < next) { ++capped_; return false; }
+            const auto late = now - next;
             deadline_late_[deadline_write_++ % deadline_late_.size()] = std::chrono::duration<double, std::milli>(late).count();
             deadline_used_ = std::min(deadline_used_ + 1, deadline_late_.size());
-            if (late < period_) next_ += period_;
-            else {
-                ++deadline_resyncs_;
-                next_ = now + period_;
-            }
-        } else next_ = now + period_;
-        armed_ = true;
+            if (late < period_) following=next+period_;
+            else { ++deadline_resyncs_; following=now+period_; }
+        }
+        else following=now+period_;
+        next_.store(following,std::memory_order_release);
         return true;
     }
     // Call only AFTER the native presentation result is known; acquire failure
@@ -185,8 +186,14 @@ private:
     mutable std::mutex mutex_;
     std::atomic<std::uint64_t> ee_{0};
     std::chrono::nanoseconds period_{};
-    Clock::time_point next_{}, last_{};
-    bool armed_{}, have_present_{};
+    // The planner sees one whole deadline without contending with the
+    // submit worker's native completion counters. Only begin/configure
+    // change it; period+deadline admission still remains under the mutex.
+    static constexpr auto unarmed=Clock::time_point::min();
+    std::atomic<Clock::time_point> next_{unarmed};
+    Clock::time_point observed_deadline() const { return next_.load(std::memory_order_acquire); }
+    Clock::time_point last_{};
+    bool have_present_{};
     std::uint64_t presents_{}, failed_{}, capped_{}, intervals_{};
     double interval_ms_{};
     std::array<double, 240> gaps_{}; // bounded recent successful-present intervals
