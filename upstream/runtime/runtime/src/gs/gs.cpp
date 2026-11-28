@@ -1934,10 +1934,19 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
             } else if(endpoint) [[unlikely]] {
                 const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
                 gpu::draw(s, s.queue, needed);
-            } else if (const auto *cell=atlas_dma::active; cell && prim==4 && needed==3 &&
-                       ((s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull)))==cell->attr &&
-                       s.ctx[(cell->attr>>9)&1u].tex0==cell->tex0 && atlas_dma::consumer) [[unlikely]] {
-                atlas_dma::consumer(s,s.queue,needed,cell->cell);
+            } else if (prim==4 && needed==3 && (atlas_dma::active || atlas_dma::quad_kick::active)) [[unlikely]] {
+                const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
+                const auto *cell=atlas_dma::active;
+                if(cell && (attr!=cell->attr || s.ctx[(attr>>9)&1u].tex0!=cell->tex0 || !atlas_dma::consumer))
+                    cell=nullptr;
+                auto *const claim=atlas_dma::quad_kick::active;
+                if(const auto *endpoint=atlas_dma::quad_kick::peek(s,s.queue,needed);
+                   endpoint && endpoint->source.version==scene_source::qmap_version &&
+                   endpoint->source.kind==scene_source::qmap_quad && cell==atlas_dma::active &&
+                   gpu::draw_native_qmap_kick(s,s.queue,needed,cell,*endpoint))
+                    claim->consumed=true;
+                else if(cell)atlas_dma::consumer(s,s.queue,needed,cell->cell);
+                else gpu::draw(s,s.queue,needed);
             } else gpu::draw(s, s.queue, needed);
         }
 #endif
@@ -2272,17 +2281,20 @@ void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::P
     if (ctx) put.template operator()<0x7>(1);
     else put.template operator()<0x6>(1);
     const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
-    for (unsigned corner=0;corner<4;++corner) {
+    for (unsigned corner=0;corner<2;++corner) {
         const auto i=2+2*corner;
         put.template operator()<0x3>(i);
-        if (corner<2) put.template operator()<0x4>(i+1);
-        else {
-            const atlas_dma::quad_kick::Scope tracked(proof.motion,data,corner-2);
-            if (proof.apron) {
-                const atlas_dma::Scope apron(cell);
-                put.template operator()<0x4>(i+1);
-            } else put.template operator()<0x4>(i+1);
-        }
+        put.template operator()<0x4>(i+1);
+    }
+    atlas_dma::quad_kick::Packet tracked(proof,data);
+    for (unsigned corner=2;corner<4;++corner) {
+        const auto i=2+2*corner;
+        put.template operator()<0x3>(i);
+        const atlas_dma::quad_kick::Armed armed(tracked,corner-2);
+        if (proof.apron) {
+            const atlas_dma::Scope apron(cell);
+            put.template operator()<0x4>(i+1);
+        } else put.template operator()<0x4>(i+1);
     }
 }
 

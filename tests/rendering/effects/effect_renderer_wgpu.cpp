@@ -14,7 +14,7 @@ namespace author = at1::effect_author;
 namespace gpu = at1::wgpu_scene;
 namespace {
 using Clock = std::chrono::steady_clock;
-unsigned pipelines{}, textures{}, uploads{}, render_passes{}, bind_groups{}, device_limits{};
+unsigned pipelines{}, textures{}, texture_views{}, uploads{}, render_passes{}, bind_groups{}, device_limits{}, buffer_sizes{};
 double pipeline_ms{};
 struct VertexRange {
     WGPUBuffer buffer;
@@ -54,6 +54,11 @@ WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d, const WGPUTextureDescri
     ++textures;
     return __real_wgpuDeviceCreateTexture(d,desc);
 }
+WGPUTextureView __real_wgpuTextureCreateView(WGPUTexture,const WGPUTextureViewDescriptor *);
+WGPUTextureView __wrap_wgpuTextureCreateView(WGPUTexture t,const WGPUTextureViewDescriptor *desc) {
+    ++texture_views;
+    return __real_wgpuTextureCreateView(t,desc);
+}
 WGPUBuffer __real_wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *);
 WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice d, const WGPUBufferDescriptor *desc) {
     if (observe_vertices && (desc->usage & WGPUBufferUsage_Vertex)) {
@@ -67,6 +72,11 @@ WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice d, const WGPUBufferDescripto
         }
     }
     return __real_wgpuDeviceCreateBuffer(d,desc);
+}
+std::uint64_t __real_wgpuBufferGetSize(WGPUBuffer);
+std::uint64_t __wrap_wgpuBufferGetSize(WGPUBuffer b) {
+    ++buffer_sizes;
+    return __real_wgpuBufferGetSize(b);
 }
 void __real_wgpuQueueWriteBuffer(WGPUQueue,WGPUBuffer,std::uint64_t,const void *,std::size_t);
 void __wrap_wgpuQueueWriteBuffer(WGPUQueue q,WGPUBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
@@ -177,6 +187,52 @@ void read_pixels(WGPUDevice device,WGPUQueue queue,const Texture &color,WGPUComm
     wgpuCommandBufferRelease(commands);
 }
 
+void exercise_image_ordinals(WGPUDevice device,WGPUQueue queue) {
+    gpu::Painter painter;
+    assert(painter.init(device,gpu::NearDepth::large));
+    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    const Texture color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment);
+    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    const auto tex=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{red}});
+    const auto wider=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{red,red}});
+    const std::array<author::Image,2> pair{{{0,author::Image::Rgba{tex},1,false},
+                                         {1,author::Image::Rgba{wider},1,false}}};
+    std::array<std::shared_ptr<gpu::ImageMaterial>,2> sampled;
+    assert(resources.acquire(pair,{},sampled));
+    for (bool shuffled:{false,true}) {
+        author::Group group;
+        group.surfaces.push_back({{0,0,side,side}});
+        std::array<gpu::EffectImage,256> prepared;
+        for (unsigned i=0;i<prepared.size();++i) {
+            const unsigned j=shuffled?(i*53u)%256u:i;
+            const auto id=static_cast<std::uint16_t>(j*257u);
+            auto source=pair[j==255]; source.ordinal=id;
+            group.images.push_back(source);
+            prepared[i]={id,sampled[j==255]->group()};
+        }
+        const std::array<author::SpriteVertex,4> corners{{{0,0,1,0,0},{16,0,1,16,0},
+            {0,16,1,0,16},{16,16,1,16,16}}};
+        group.passes.emplace_back(author::Clear{});
+        group.passes.emplace_back(author::ImageQuad{0,65535,corners,{},{}});
+        group.passes.emplace_back(author::ImageQuad{0,0,corners,{},{}});
+        std::array<std::size_t,2> indices{};
+        const auto plan=gpu::SceneRenderer::compile_direct(group,std::span(&target,1),prepared,indices);
+        assert(plan && plan->batches.size()==1 && plan->batches[0].draws.size()==2);
+        assert((indices==std::array<std::size_t,2>{1,2}));
+        assert(plan->batches[0].draws[0].material==sampled[1]->group());
+        assert(plan->batches[0].draws[1].material==sampled[0]->group());
+        assert(plan->vertices[1].u==.5f && plan->vertices[7].u==1.f);
+        auto missing=group;
+        std::get<author::ImageQuad>(missing.passes.back()).image=65534;
+        assert(!gpu::SceneRenderer::compile_direct(missing,std::span(&target,1),prepared,indices));
+        auto duplicate=group;
+        duplicate.images.back().ordinal=duplicate.images.front().ordinal;
+        prepared.back().ordinal=prepared.front().ordinal;
+        assert(!gpu::SceneRenderer::compile_direct(duplicate,std::span(&target,1),prepared,indices));
+    }
+}
+
 void exercise_world_aperture(WGPUDevice device,WGPUQueue queue) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
@@ -268,12 +324,23 @@ void exercise_internal_coverage_snapshot(WGPUDevice device,WGPUQueue queue) {
     compose.target=2;
     compose.material.blend=author::Material::Blend::coverage_source_over_rgb;
     compose.material.tint={0,1,0,0.5f};
+    // The first attempted quad clips away; the two visible, overlapping
+    // quads still need separate copies to accumulate over the blue base.
+    auto clipped=compose;
+    clipped.scissor=author::Scissor{1,0,side-1,side-1};
+    for (auto &v:clipped.sprites.front().vertices) v.x16-=3*16*side;
+    source.passes.emplace_back(std::move(clipped));
+    compose.sprites.push_back(compose.sprites.front());
     source.passes.emplace_back(std::move(compose));
     finish.source=2;
     source.passes.emplace_back(std::move(finish));
 
     const auto initial_limits=device_limits;
+    const auto initial_pages=pages,initial_dedicated=dedicated;
+    writes.clear();
+    observe_vertices=true;
     const auto first=renderer.prepare(source,target,{0,255,255});
+    observe_vertices=false;
     assert(first && device_limits==initial_limits); // even an image miss uses the cached immutable device limits
     const auto initial_groups=bind_groups;
     const auto warm=renderer.prepare(source,target,{0,255,255});
@@ -281,8 +348,15 @@ void exercise_internal_coverage_snapshot(WGPUDevice device,WGPUQueue queue) {
     const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
     assert(clear.encode(encoder,{color.view,depth.view,WGPULoadOp_Clear,{}},nullptr,0,{}));
     assert(renderer.record(encoder,*warm));
-    const Pixel expected{0,127,32,255};
+    const Pixel expected{0,191,16,255};
     read_pixels(device,queue,color,encoder,expected,expected);
+    assert(writes.size()==1);
+    std::cout<<"two coverage copies: "<<writes.front().size/sizeof(gpu::Vertex)
+             <<" uploaded vertices"<<std::endl;
+    assert(writes.front().size==30*sizeof(gpu::Vertex));
+    pages=initial_pages;
+    dedicated=initial_dedicated;
+    writes.clear();
     wgpuCommandEncoderRelease(encoder);
 }
 
@@ -353,6 +427,61 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     assert(!renderer.prepare(source,target,{0,255,255}));
 }
 
+void exercise_resident_working_set(WGPUDevice device,WGPUQueue queue) {
+    gpu::Painter painter;
+    assert(painter.init(device,gpu::NearDepth::large));
+    const Texture color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    constexpr std::array<gpu::Vertex,6> quad{{{-1,-1,1,0,0,1,1,1,1},{1,-1,1,1,0,1,1,1,1},
+        {-1,1,1,0,1,1,1,1,1},{1,-1,1,1,0,1,1,1,1},{1,1,1,1,1,1,1,1,1},{-1,1,1,0,1,1,1,1,1}}};
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
+    bd.size=sizeof(quad);bd.usage=WGPUBufferUsage_Vertex;bd.mappedAtCreation=true;
+    const auto vertices=wgpuDeviceCreateBuffer(device,&bd);assert(vertices);
+    std::copy(quad.begin(),quad.end(),static_cast<gpu::Vertex *>(wgpuBufferGetMappedRange(vertices,0,sizeof(quad))));
+    wgpuBufferUnmap(vertices);
+    const auto render=[&](const auto &material,Pixel expected) {
+        const gpu::Draw draw{material->group(),0,6,gpu::Paint::solid,{}};
+        const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(encoder);
+        assert(painter.encode(encoder,{color.view,depth.view,WGPULoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
+        read_pixels(device,queue,color,encoder,expected,expected);
+        wgpuCommandEncoderRelease(encoder);
+    };
+    bool retained=true;
+    for (const auto [count,extent]:std::array<std::array<unsigned,2>,2>{{{64,1},{8,1024}}}) {
+        gpu::TextureResourceManager resources(painter.materials(),device,queue);
+        const auto pixel=[](unsigned i) {return Pixel{static_cast<std::uint8_t>(1+3*i),static_cast<std::uint8_t>(128+i),5,255};};
+        const auto image=[&](unsigned i) {
+            auto p=std::make_shared<author::RgbaImage>();p->width=p->height=extent;
+            p->pixels.resize(std::size_t(extent)*extent,pixel(i));
+            return author::Image{static_cast<std::uint16_t>(65535u-263u*i),author::Image::Rgba{p},1,false};
+        };
+        std::vector<author::Image> initial;
+        for (unsigned i=0;i<count;++i) initial.push_back(image(i));
+        std::vector<std::shared_ptr<gpu::ImageMaterial>> previous(count),current(count);
+        assert(resources.acquire(initial,{},previous));
+        std::vector<author::Image> next{image(count)};
+        next.insert(next.end(),initial.begin(),initial.end()-1);
+        const auto before=uploads;
+        assert(resources.acquire(next,{},current));
+        const auto reuploads=uploads-before;
+        std::cout<<"resident working set: images="<<count<<" extent="<<extent
+                 <<" changed=1 uploads="<<reuploads<<std::endl;
+        retained&=reuploads==1;
+        for (unsigned i=1;i<count;++i) retained&=current[i]==previous[i-1];
+        // Malformed requests cannot publish a partial new result or churn the
+        // cache, even when their first image would otherwise be a miss.
+        auto invalid=next;invalid[0]=image(count+1);invalid.back().ordinal=invalid[0].ordinal;
+        const auto accepted=current;const auto valid_uploads=uploads;
+        assert(!resources.acquire(invalid,{},current) && current==accepted && uploads==valid_uploads);
+        resources.reset();
+        render(previous.back(),pixel(count-1)); // evicted source still lives in its recording
+        render(current.front(),pixel(count));
+        render(current.back(),pixel(count-2));
+    }
+    wgpuBufferRelease(vertices);
+    assert(retained && "one changed image must not evict the rest of an admitted working set");
+}
+
 void exercise_indexed_upload(WGPUDevice device,WGPUQueue queue) {
     namespace src=at1::hse_source;
     gpu::Painter painter;
@@ -370,13 +499,14 @@ void exercise_indexed_upload(WGPUDevice device,WGPUQueue queue) {
     std::vector<Pixel> straight(atlas->indices.size());
     std::shared_ptr<gpu::ImageMaterial> previous;
     for (const src::Opacity opacity: {src::Opacity{0,255,255},{9,141,73},{255,0,1},{0,128,254}}) {
+        std::vector<std::byte> fused;
         for (const bool linear:{false,true}) {
             images[0].linear=linear;
             observe_texels=true;
             const auto before=uploads;
             assert(resources.acquire(images,opacity,output));
-            assert(uploads==before+1 && output[0]!=previous);
-            const auto fused=uploaded_texels;
+            assert(uploads==before+unsigned(!linear) && output[0]!=previous);
+            if (!linear) fused=uploaded_texels;
             // Real upload via the previous straight-RGBA conversion path is
             // the oracle, including rounding and transparent colored texels.
             assert(src::expand(*atlas,opacity,straight));
@@ -435,7 +565,99 @@ void exercise_indexed_upload(WGPUDevice device,WGPUQueue queue) {
     };
     render(second,{191,191,191,191},{0,127,0,127});
     render(first,{73,73,73,73},{0,141,0,141});
-    std::cout<<"TIM8 upload: exact previous bytes, opacity/filter/revision cache identity, retained recordings and Vulkan pixels passed\n";
+    std::cout<<"TIM8 upload: exact previous bytes, shared sampler texels, opacity/revision identity, retained recordings and Vulkan pixels passed\n";
+}
+
+void exercise_shared_texture_budget(WGPUDevice device,WGPUQueue queue) {
+    gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
+    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    // Eight RGBA textures fill 32 MiB exactly. A second sampler does not
+    // consume another 4 MiB, but has its own binding and LRU entry.
+    const auto image=[](unsigned ordinal) {
+        auto data=std::make_shared<author::RgbaImage>();
+        data->width=data->height=1024;
+        data->pixels.resize(1024u*1024u,Pixel{0,128,255,255});
+        return author::Image{static_cast<std::uint16_t>(ordinal),author::Image::Rgba{data},1,false};
+    };
+    std::vector<author::Image> full{image(0)};
+    auto linear=full[0];linear.ordinal=1;linear.linear=true;
+    full.push_back(linear);
+    for(unsigned i=2;i<9;++i)full.push_back(image(i));
+    std::array<std::shared_ptr<gpu::ImageMaterial>,9> warm;
+    const auto before=uploads;
+    assert(resources.acquire(full,{},warm) && uploads==before+8);
+    assert(warm[0]!=warm[1] && warm[0]->group()!=warm[1]->group());
+
+    auto ninth=image(9);
+    std::array<std::shared_ptr<gpu::ImageMaterial>,1> selected;
+    // A genuinely ninth distinct texture cannot fit an admission batch.
+    auto over=full;over[1]=ninth;
+    const auto preserve=warm;
+    assert(!resources.acquire(over,{},warm) && warm==preserve && uploads==before+8);
+    // A single additional texture fits only after both older sampler bindings
+    // of the first one are evicted. Evicting just one frees no physical bytes.
+    assert(resources.acquire(std::span(&ninth,1),{},selected) && uploads==before+9);
+    assert(resources.acquire(std::span(&full[2],1),{},selected) && selected[0]==warm[2] && uploads==before+9);
+    assert(resources.acquire(std::span(&full[1],1),{},selected) && selected[0]!=warm[1] && uploads==before+10);
+    std::cout<<"shared texture budget: 8 textures with 9 bindings; last-binding eviction passed\n";
+}
+
+void exercise_sampler_images(WGPUDevice device,WGPUQueue queue) {
+    gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
+    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    auto pixels=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{{255,0,0,255},{0,0,255,255}}});
+    std::array<author::Image,2> images{{{7,author::Image::Rgba{pixels},1,false},
+                                      {8,author::Image::Rgba{pixels},1,true}}};
+    std::array<std::shared_ptr<gpu::ImageMaterial>,2> sampled;
+    const auto before_textures=textures,before_views=texture_views,before_uploads=uploads,before_bindings=bind_groups;
+    assert(resources.acquire(images,{},sampled));
+    std::cout<<"sampler variants: textures="<<textures-before_textures<<" views="<<texture_views-before_views
+             <<" uploads="<<uploads-before_uploads<<" bindings="<<bind_groups-before_bindings<<std::endl;
+    assert(textures==before_textures+1 && texture_views==before_views+1 &&
+           uploads==before_uploads+1 && bind_groups==before_bindings+2);
+    assert(sampled[0]!=sampled[1] && sampled[0]->group()!=sampled[1]->group());
+    // Generation and straight/premultiplied semantics still invalidate the
+    // texels. Sharing a sampler binding must never reuse either stale version.
+    auto changed=images[0];++changed.generation;
+    std::array<std::shared_ptr<gpu::ImageMaterial>,1> other;
+    auto before=uploads;
+    assert(resources.acquire(std::span(&changed,1),{},other) && uploads==before+1);
+    changed=images[0];changed.sampling=author::Image::Sampling::straight_alpha128;
+    before=uploads;
+    assert(resources.acquire(std::span(&changed,1),{},other) && uploads==before+1);
+    assert(!other[0]->supports(gpu::Paint::solid));
+    // Force both sampler cache entries out, then release the owner cache.
+    // Their independently retained texture must remain available to draws.
+    std::vector<author::Image> pressure;
+    for (unsigned i=0;i<64;++i) {
+        auto p=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{0,255,0,255}}});
+        pressure.push_back({static_cast<std::uint16_t>(i),author::Image::Rgba{p},1,false});
+    }
+    std::array<std::shared_ptr<gpu::ImageMaterial>,64> unused;
+    assert(resources.acquire(pressure,{},unused));
+    resources.reset();
+    const Texture color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    constexpr std::array<gpu::Vertex,6> quad{{{-1,-1,1,.375f,.5f,1,1,1,1},{1,-1,1,.375f,.5f,1,1,1,1},
+        {-1,1,1,.375f,.5f,1,1,1,1},{1,-1,1,.375f,.5f,1,1,1,1},{1,1,1,.375f,.5f,1,1,1,1},{-1,1,1,.375f,.5f,1,1,1,1}}};
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;bd.size=sizeof(quad);bd.usage=WGPUBufferUsage_Vertex;bd.mappedAtCreation=true;
+    const auto vertices=wgpuDeviceCreateBuffer(device,&bd);assert(vertices);
+    std::copy(quad.begin(),quad.end(),static_cast<gpu::Vertex *>(wgpuBufferGetMappedRange(vertices,0,sizeof(quad))));
+    wgpuBufferUnmap(vertices);
+    for (unsigned linear=0;linear<2;++linear) {
+        gpu::ImageMaterial reference;
+        assert(reference.upload(painter.materials(),device,queue,2,1,std::as_bytes(std::span(pixels->pixels)),linear));
+        const auto expected=linear ? Pixel{191,0,64,255} : Pixel{255,0,0,255};
+        for (const auto material:{sampled[linear]->group(),reference.group()}) {
+            const gpu::Draw draw{material,0,6,gpu::Paint::solid,{}};
+            const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(encoder);
+            assert(painter.encode(encoder,{color.view,depth.view,WGPULoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
+            read_pixels(device,queue,color,encoder,expected,expected);
+            wgpuCommandEncoderRelease(encoder);
+        }
+        sampled[linear].reset();
+    }
+    wgpuBufferRelease(vertices);
 }
 
 void exercise_recording_batch(WGPUDevice device,WGPUQueue queue) {
@@ -461,10 +683,11 @@ void exercise_recording_batch(WGPUDevice device,WGPUQueue queue) {
         g.passes={q};
         return g;
     };
+    const auto sizes_before=buffer_sizes;
     const auto first=renderer.prepare(make_draw(side/2,128,{1,0,0,1},true),target,{});
     const auto second=renderer.prepare(make_draw(side,64,{0,1,0,1},true),target,{});
     const auto third=renderer.prepare(make_draw(side,192,{0,0,1,1},false,author::Scissor{side/2,0,side-1,side-1}),target,{});
-    assert(first && second && third);
+    assert(first && second && third && buffer_sizes==sizes_before+3);
     const std::array sequence{first.get(),second.get(),third.get()};
     for (bool batched:{false,true}) {
         const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
@@ -478,6 +701,33 @@ void exercise_recording_batch(WGPUDevice device,WGPUQueue queue) {
         read_pixels(device,queue,color,encoder,red,{0,255,255,255},&depth,{.5f,.25f});
         wgpuCommandEncoderRelease(encoder);
     }
+
+    assert(buffer_sizes==sizes_before+3); // neither single nor batch recording revalidates
+    // Consecutive draw recordings sharing a pass and exact immutable
+    // range need one binding. A different offset on the same page, and
+    // reopening a render pass, each require another binding.
+    for(bool repeated:{true,false}) {
+        const auto batch_encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(batch_encoder);
+        assert(clear.encode(batch_encoder,{color.view,depth.view,WGPULoadOp_Clear},nullptr,0,{}));
+        std::array<const gpu::EffectRenderer::Recording *,8> replicas;
+        replicas.fill(second.get());
+        if(!repeated)replicas[4]=first.get();
+        observe_vertices=true;bindings.clear();
+        assert(renderer.record_batch(batch_encoder,replicas));
+        assert(bindings.size()==(repeated?1u:3u));
+        if(!repeated) {
+            assert(bindings[0].buffer==bindings[1].buffer);
+            assert(bindings[0].offset!=bindings[1].offset && bindings[0].offset==bindings[2].offset);
+        }
+        assert(renderer.record(batch_encoder,*second));
+        assert(bindings.size()==(repeated?2u:4u));
+        observe_vertices=false;bindings.clear();
+        const Pixel want_left=repeated?Pixel{0,255,0,255}:Pixel{255,255,0,255};
+        read_pixels(device,queue,color,batch_encoder,want_left,{0,255,0,255},&depth,{repeated?.25f:.5f,.25f});
+        wgpuCommandEncoderRelease(batch_encoder);
+    }
+
+    assert(buffer_sizes==sizes_before+3); // including exact-range reuse and offset changes
 
     const auto main_image=renderer.prepare(make_draw(side,224,{0,1,0,1},false),target,{});
     const auto composite=renderer.prepare(group(),target,{});
@@ -729,10 +979,14 @@ int main() {
     exercise(device,queue);
     exercise_typed_material(device,queue);
     exercise_internal_coverage_snapshot(device,queue);
+    exercise_resident_working_set(device,queue);
+    exercise_sampler_images(device,queue);
+    exercise_shared_texture_budget(device,queue);
     exercise_indexed_upload(device,queue);
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);
     exercise_world_aperture(device,queue);
+    exercise_image_ordinals(device,queue);
     exercise_vertex_stream(device,queue);
     wgpuDevicePoll(device,true,nullptr);
     assert(!errors.load());

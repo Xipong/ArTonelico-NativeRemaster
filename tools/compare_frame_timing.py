@@ -189,6 +189,72 @@ def strict_route_budget(events: list[tuple[int, int]], first: int, last: int, *,
     }
 
 
+def load_route_phases(path: Path) -> tuple[list[dict], str, int]:
+    """Read existing sparse CPU-side journal, never infer absence means zero cost."""
+    event = re.compile(rb'\[route-step\] phase=([!-~]+) route=([!-~]+) frame=(\d+) '
+                       rb'commands=(\d+) queued=(\d+) begin=(-?\d+) end=(-?\d+)')
+    footer = re.compile(rb'\[route-steps\] records=(\d+) dropped=(\d+)')
+    phases = []
+    dropped = 0
+    state = 'absent'
+    with zipfile.ZipFile(path) as archive:
+        names = [name for name in archive.namelist() if Path(name).name == 'native.log']
+        if len(names) != 1:
+            raise ValueError('exactly one native.log required: '+str(path))
+        with archive.open(names[0]) as log:
+            for line in log:
+                if line.startswith(b'[route-step]'):
+                    m = event.fullmatch(line.rstrip(b'\r\n'))
+                    if not m or len(phases)>=4096:
+                        raise ValueError('malformed or oversized route phase journal')
+                    frame, commands, queued, start, end = map(int,m.groups()[2:])
+                    if end < start:
+                        raise ValueError('route phase ends before it begins')
+                    if state != 'invalid':
+                        state = 'partial' if state in ('absent', 'partial') else 'invalid'
+                    phases.append({'phase':m[1].decode('ascii'), 'route':m[2].decode('ascii'),
+                                   'context_frame':frame, 'commands':commands, 'queued':queued,
+                                   'begin_ns':start, 'end_ns':end})
+                elif line.startswith(b'[route-steps]'):
+                    m = footer.fullmatch(line.rstrip(b'\r\n'))
+                    if not m or state not in ('absent', 'partial') or int(m[1]) != len(phases):
+                        state = 'invalid'
+                    else:
+                        dropped = int(m[2])
+                        state = 'truncated' if dropped else 'complete'
+    return phases, state, dropped
+
+
+def attach_route_phases(report: dict, events: list[tuple[int, int]], path: Path) -> None:
+    phases, state, dropped = load_route_phases(path)
+    report['phase_journal'] = {'status':state, 'records':len(phases), 'dropped':dropped,
+                               'scope':'sparse CPU-side phases on the same monotonic clock; not GPU execution'}
+    if state in ('absent','invalid'):
+        return
+    first_time = {}
+    for token,time in events:
+        first_time[token] = min(time,first_time.get(token,time))
+    for gap in report['worst_intervals']:
+        first, last = first_time[gap['previous']], first_time[gap['next']]
+        clips = []
+        for entry in phases:
+            start, end = max(first,entry['begin_ns']), min(last,entry['end_ns'])
+            if start < end:
+                clips.append((start,end,entry))
+        # A nested finish/poll can overlap drain. Count the union, not a
+        # sum of phases. This does not assert causality or total CPU/GPU work.
+        covered = 0
+        right = first
+        for start,end,_ in sorted(clips,key=lambda c:(c[0],c[1])):
+            covered += max(0,end-max(right,start))
+            right = max(right,end)
+        clipped = sorted(clips,key=lambda c:c[1]-c[0],reverse=True)
+        gap['recorded_phase_coverage_ns'] = covered
+        gap['phase_overlap_count'] = len(clips)
+        gap['largest_phase_overlaps'] = [dict(entry, overlap_ns=end-start)
+                                         for start,end,entry in clipped[:8]]
+
+
 def app_budget(report: dict, *, max_gap_ms: float | None = None) -> dict:
     """Judge one preselected active window, not scanout or release readiness."""
     median_limit, p99_limit = 25, 20
@@ -221,6 +287,8 @@ def main() -> int:
                              help='require a complete source journal with every interval below 18 ms')
     route_limit.add_argument('--strict-route-ms', type=int, dest='route_ms', metavar='MS',
                              help='require every source interval strictly below this many milliseconds; no missing sources')
+    p.add_argument('--route-phases', action='store_true',
+                   help='attach recorded CPU phase overlap to the worst strict source ACK gaps')
     p.add_argument('--route-range', action='append', metavar='FIRST:LAST',
                    help='inclusive expected source tokens for a strict route (not inferred from observed ACKs)')
     a = p.parse_args()
@@ -240,6 +308,8 @@ def main() -> int:
         route_bounds = route_first, route_last
     elif a.route_range:
         p.error('--route-range requires --strict-18ms or --strict-route-ms')
+    if a.route_phases and route_bounds is None:
+        p.error('--route-phases requires a strict source route')
     if (a.require_source_budget or a.strict_20ms) and not (a.source_acks and a.ranges):
         p.error('source budget checks need --source-acks and at least one explicit --range')
     before, after = load(a.before), load(a.after)
@@ -294,6 +364,8 @@ def main() -> int:
             events, overflow, journal = load_source_ack_trace(path)
             route[label] = strict_route_budget(events, route_first, route_last, overflow=overflow, journal=journal,
                                                limit_ns=route['exclusive_limit_ns'])
+            if a.route_phases:
+                attach_route_phases(route[label],events,path)
         result['source_ack_route'] = route
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')

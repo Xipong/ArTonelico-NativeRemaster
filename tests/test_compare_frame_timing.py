@@ -268,6 +268,44 @@ class StrictSourceAckRoute(unittest.TestCase):
         self.assertEqual(data['ranges']['8:13']['after']['last_frame'], 13)
         self.assertEqual(data['source_ack_route']['after']['last_observed'], 13)
 
+    def test_route_phases_use_exact_overlap_not_context_frame_or_summed_drain(self):
+        events = [(frame, time + (19_000_000 if frame>=11 else 0))
+                  for frame,time in self.nominal]
+        start = dict(events)[10]
+        def phase(name, lo, hi, context=300):
+            return (f'[route-step] phase={name} route=worker frame={context} commands=3 queued=1 '
+                    f'begin={start+lo*1_000_000} end={start+hi*1_000_000}\n')
+        # Drain clips to the gap start, finish nests inside drain, Present
+        # extends it; a step ending exactly at the gap start doesn't overlap.
+        log = phase('present',20,46) + phase('finish',4,12) + phase('drain',-4,23)
+        log += phase('past',-5,0) + '[route-steps] records=4 dropped=0\n'
+        self.write(self.after,events,extra_log=log)
+        result = self.run_tool(self.args + self.strict + ['--route-phases'])
+        self.assertEqual(result.returncode,1,result.stderr)  # still judged by the ACK budget
+        route = json.loads(self.output.read_text())['source_ack_route']
+        self.assertEqual(route['before']['phase_journal']['status'],'absent')
+        self.assertNotIn('recorded_phase_coverage_ns',route['before']['worst_intervals'][0])
+        self.assertEqual(route['after']['phase_journal']['status'],'complete')
+        gap = route['after']['worst_intervals'][0]
+        self.assertEqual((gap['previous'],gap['next'],gap['recorded_phase_coverage_ns']),(10,11,35_000_000))
+        self.assertEqual(gap['phase_overlap_count'],3)
+        self.assertEqual([(p['phase'],p['overlap_ns']) for p in gap['largest_phase_overlaps']],
+                         [('drain',23_000_000),('present',15_000_000),('finish',8_000_000)])
+        self.assertTrue(all(p['context_frame']==300 for p in gap['largest_phase_overlaps']))
+
+    def test_route_phase_incomplete_journal_is_not_complete_evidence(self):
+        for trailer, status in [('', 'partial'),
+                                ('[route-steps] records=1 dropped=4\n','truncated'),
+                                ('[route-steps] records=2 dropped=0\n','invalid')]:
+            with self.subTest(status=status):
+                self.write(self.after,self.nominal,extra_log=
+                    '[route-step] phase=finish route=worker frame=11 commands=3 queued=1 begin=17 end=20\n'
+                    +trailer)
+                result=self.run_tool(self.args+self.strict+['--route-phases'])
+                self.assertEqual(result.returncode,0,result.stderr)
+                report=json.loads(self.output.read_text())['source_ack_route']['after']
+                self.assertEqual(report['phase_journal']['status'],status)
+
     def test_requires_one_explicit_supported_route(self):
         self.write(self.after, self.nominal)
         cases = [

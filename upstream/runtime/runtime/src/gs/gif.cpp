@@ -22,6 +22,7 @@
 #endif
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -462,37 +463,93 @@ void render_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r
 struct AtlasSink : GsSink {
     const std::uint8_t *base;
     std::span<const atlas_dma::Claim> remaining;
-    const atlas_dma::Claim *quad=nullptr;
 
-    void scene_tag(const std::uint8_t *at,std::uint32_t qwc) {
-        quad=nullptr;
+    static std::optional<at1_geometry::Draw> source_rectangle(const std::uint8_t *data,unsigned ctx,
+                                                            const atlas_dma::Proof &proof) {
+        if(!at1_geometry::consumer || !atlas_dma::current(proof.motion.lifetime>>32))return {};
+        std::array<Reg128,2> corners;
+        if(!field_camera::qmap_rect_corners(proof.source,corners))return {};
+        at1_geometry::Draw d{};
+        using atlas_dma::word;
+        d.header={0x176u|(ctx<<9),word<std::uint64_t>(data+16),proof.rectangle_scale,
+            at1_geometry::world|at1_geometry::source_plane,2,unsigned(at1_geometry::Family::qmap),{}};
+        d.motion_part=proof.motion.part;d.motion_lifetime=proof.motion.lifetime;
+        const auto rgba=unsigned(data[0])|(unsigned(data[4])<<8)|(unsigned(data[8])<<16)|(unsigned(data[12])<<24);
+        for(unsigned i=0;i<2;++i) {
+            const auto *uv=data+32+32*i,*xy=uv+16;
+            const auto &p=corners[i];
+            const auto depth=std::int32_t(p.w[2])<0?0u:p.w[2]&0xffffffu;
+            const auto fog=word<std::uint32_t>(xy+12);
+            // Compare the two authored points themselves. Insets, altered
+            // material cuts and ADC keep the ordinary packet and owner.
+            if(p.w[0]>65535u || p.w[1]>65535u || std::int32_t(p.w[3])<=0 ||
+               p.w[0]!=word<std::uint16_t>(xy) || p.w[1]!=word<std::uint16_t>(xy+4) ||
+               depth!=((word<std::uint32_t>(xy+8)>>4)&0xffffffu) || (fog&0x8000u))return {};
+            d.vertices[i]={float(p.w[0])/16.f,float(p.w[1])/16.f,depth,rgba,
+                float(word<std::uint16_t>(uv)&0x3fffu),float(word<std::uint16_t>(uv+4)&0x3fffu),
+                1.f,(fog>>4)&255u};
+        }
+        return d;
+    }
+
+    unsigned native_packet(const std::uint8_t *at,std::uint32_t qwc,const Reg128 &tag) {
         const auto offset=static_cast<std::size_t>(at-base);
         while(!remaining.empty() && remaining.front().offset<offset)remaining=remaining.subspan(1);
-        if(remaining.empty() || remaining.front().offset!=offset)return;
-        if(qwc>=atlas_dma::quad_words)quad=&remaining.front();
+        if(remaining.empty() || remaining.front().offset!=offset)
+            return GsSink::native_packet(at,qwc,tag);
+        const auto *owned=&remaining.front();
         remaining=remaining.subspan(1);
-    }
-    void packed_run(const std::uint8_t *data,std::uint32_t count,std::uint64_t regs,std::uint32_t nreg,std::uint32_t reg) {
-        const auto *owned=quad;quad=nullptr;
-        if(!owned || count!=10 || nreg!=10 || reg!=0 || data!=base+owned->offset+16) {
-            GsSink::packed_run(data,count,regs,nreg,reg);return;
+        const auto ctx=unsigned((tag.d[0]>>56)&1u);
+        if(atlas_dma::rectangle(owned->proof)) {
+            if(qwc<atlas_dma::rect_words || tag.d[0]!=atlas_dma::rect_tag(ctx) ||
+               tag.d[1]!=atlas_dma::rect_regs(ctx))
+                return GsSink::native_packet(at,qwc,tag);
+            if(const auto draw=source_rectangle(at+16,ctx,owned->proof)) {
+                constexpr auto family=motion_ingress::Family::qmap_sprite;
+                motion_ingress::gs.hit(family,motion_ingress::Step::stock);
+                motion_ingress::gs.hit(family,motion_ingress::Step::marked);
+                motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
+                hud.clear();
+                const at1_geometry::KickScope scope(*draw);
+                gs::write_packed_run(at+16,6,tag.d[1],6,0);
+                return atlas_dma::rect_words;
+            }
+            return GsSink::native_packet(at,qwc,tag);
         }
-        const auto ctx=atlas_dma::context(data-16);
-        if (regs!=atlas_dma::quad_regs(ctx)) {
-            GsSink::packed_run(data,count,regs,nreg,reg);return;
-        }
-        auto proof=owned->proof;
+        if(qwc<atlas_dma::quad_words || tag.d[0]!=atlas_dma::quad_tag(ctx) || tag.d[1]!=atlas_dma::quad_regs(ctx))
+            return GsSink::native_packet(at,qwc,tag);
+        // This is the actual tag boundary, not merely an offset in DMA
+        // memory. walk already applied PRE and reset Q and the HUD tracker.
+        // The sealed payload now belongs to the ordered quad command.
+        constexpr auto family=motion_ingress::Family::qmap_quad;
+        motion_ingress::gs.hit(family,motion_ingress::Step::stock);
+        const auto *data=at+16;
+        const auto &proof=owned->proof;
         if(proof.motion.part) {
-            constexpr auto family=motion_ingress::Family::qmap_quad;
             motion_ingress::gs.hit(family,motion_ingress::Step::marked);
             if(atlas_dma::current(proof.motion.lifetime>>32))motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
-            else proof.motion={};
         }
         gs::write_atlas_quad(data,ctx,proof);
+        return atlas_dma::quad_words;
     }
 };
 
 void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
+    // One low bit per A+D descriptor, including the sixteenth lane
+    // when the tag encoded NREG as zero.
+    const auto address_slots=[](std::uint64_t regs,unsigned nreg) {
+        const auto x=regs ^ 0xeeeeeeeeeeeeeeeeull;
+        const auto match=~(x | (x >> 1) | (x >> 2) | (x >> 3)) & 0x1111111111111111ull;
+        return match & (UINT64_MAX >> (64 - nreg * 4));
+    };
+    const auto scan_address=[](const std::uint8_t *at) {
+        const auto reg=at[8];
+        if (!((reg >= 0x50 && reg <= 0x53) || (reg >= 0x60 && reg <= 0x62))) return;
+        std::uint64_t value;
+        std::memcpy(&value,at,8);
+        if (reg >= 0x60) gs::signal(reg,value);
+        else gs::note_transfer(reg,value);
+    };
     std::uint32_t i = 0;
     while (i < qwc) {
         Reg128 q;
@@ -505,22 +562,33 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
             p.regs = q.d[1];
             p.loop = 0;
             p.reg = 0;
-            p.address_data = false;
-            if (p.flg == 0)
-                for (std::uint32_t r = 0; r < p.nreg; ++r) p.address_data = p.address_data || ((p.regs >> (r * 4)) & 0xFu) == 0xEu;
+            p.address_data = p.flg == 0 && address_slots(p.regs, p.nreg);
             p.active = p.nloop != 0;
             ++i;
             continue;
         }
         if (p.flg == 0 && p.address_data) {
+            const auto slots = address_slots(p.regs, p.nreg);
+            if (std::has_single_bit(slots)) {
+                // For a single address lane every other descriptor has no
+                // synchronous effect. Skip straight to that lane once per
+                // row, then advance the serialized cursor in one step.
+                const auto left = (p.nloop - p.loop) * p.nreg - p.reg;
+                const auto take = std::min(left, qwc - i);
+                const unsigned lane = std::countr_zero(slots) / 4;
+                const auto first = (lane >= p.reg ? lane : lane + p.nreg) - p.reg;
+                for (auto n = first; n < take; n += p.nreg)
+                    scan_address(data + static_cast<std::size_t>(i + n) * 16);
+                const auto done = p.reg + take;
+                p.loop += done / p.nreg;
+                p.reg = done % p.nreg;
+                p.active = take != left;
+                i += take;
+                continue;
+            }
             for (; i < qwc && p.active; ++i) {
-                const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
-                if (((p.regs >> (p.reg * 4)) & 0xFu) == 0xEu && at[8] >= 0x50 && at[8] <= 0x62) {
-                    std::uint64_t value;
-                    std::memcpy(&value, at, 8);
-                    if (at[8] >= 0x60) gs::signal(at[8], value);
-                    else if (at[8] <= 0x53) gs::note_transfer(at[8], value);
-                }
+                if ((slots >> (p.reg * 4)) & 1u)
+                    scan_address(data + static_cast<std::size_t>(i) * 16);
                 if (++p.reg >= p.nreg) {
                     p.reg = 0;
                     if (++p.loop >= p.nloop) p.active = false;
@@ -794,7 +862,7 @@ static void atlas_account_held(const std::uint8_t *data,std::uint32_t qwc) {
     while(done<qwc)done+=packet_length(data+std::size_t(done)*16,qwc-done);
 }
 void transfer_atlas(const atlas_dma::Message &m) {
-    if(m.qwc>atlas_dma::bank_bytes/16)return;
+    if(!atlas_dma::valid_stream(m))return;
     const auto *data=m.stream.data();
     const bool hold=hold_here();
     if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold&&!native_ui_transfer_ready())) {
@@ -805,57 +873,48 @@ void transfer_atlas(const atlas_dma::Message &m) {
         render_atlas(m);
         return;
     }
-    // Serialize before advancing either scanner: an allocation refusal must
-    // fall back through the original transfer owner without scanning twice.
-    atlas_dma::WireBuffer storage;
-    const auto wire=atlas_dma::encode(m,storage);
-    if(wire.empty()){transfer(3,data,m.qwc);return;}
+    // The ring copies the original bytes, trailer header and claim records
+    // directly from their owners before publishing a single PATH3 item.
+    const atlas_dma::WireHeader header{m.epoch,m.count,0};
+    const auto claim_bytes=m.count*sizeof(atlas_dma::Claim);
     if(hold)atlas_account_held(data,m.qwc);
     if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],data,m.qwc);
-    gs::queue::post(gs::queue::kGifAtlas,3,m.qwc,wire.data(),static_cast<std::uint32_t>(wire.size()));
+    gs::queue::outbox().post_with_trailer(gs::queue::kGifAtlas,3,m.qwc,data,m.qwc*16,
+                                             &header,sizeof(header),m.claims.data(),claim_bytes);
 }
-void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
+void forward_atlas_from_vu(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
     if(atlas_dma::original_bytes(qwc,wire).empty())return;
-    // The VU owns PATH3 hold accounting. Validate the bounded quad receipt
-    // in place and forward it; render is the first typed consumer.
-    if(gs::queue::active() && gs::queue::role()==gs::queue::Role::Vu) {
-        const auto view=atlas_dma::view_wire(qwc,wire);
-        if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch) && view.valid()) {
-            atlas_account_held(payload,qwc);
-            gs::queue::post(gs::queue::kGifAtlas,3,qwc,payload,bytes);
-            return;
-        }
-    } else {
-        atlas_dma::Message m;
-        if(atlas_dma::decode(qwc,wire,m)) {
-            transfer_atlas(m);
-            return;
-        }
+    // This entry is the VU inbox, not an alternate producer of claims.
+    // Only the render queue decodes semantics; malformed framing or held
+    // PATH3 uses the existing ordinary stream once.
+    const auto view=atlas_dma::view_wire(qwc,wire);
+    if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch)) {
+        atlas_account_held(payload,qwc);
+        gs::queue::post(gs::queue::kGifAtlas,3,qwc,payload,bytes);
+        return;
     }
     transfer(3,payload,qwc);
 }
-void render_atlas(const atlas_dma::Message &m) {
-    if(m.qwc>atlas_dma::bank_bytes/16)return;
-    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || !native_ui_render_ready()) {
-        render(3,m.stream.data(),m.qwc);return;
-    }
+static void render_validated_atlas(const atlas_dma::Message &m) {
     AtlasSink sink{GsSink{3},m.stream.data(),std::span(m.claims).first(m.count)};
     walk(g_paths[3],m.stream.data(),m.qwc,sink);
 }
+void render_atlas(const atlas_dma::Message &m) {
+    if(!atlas_dma::valid_stream(m))return;
+    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || !native_ui_render_ready()) {
+        render(3,m.stream.data(),m.qwc);return;
+    }
+    render_validated_atlas(m);
+}
 void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
-    const auto view=atlas_dma::view_wire(qwc,wire);
-    if(!native_ui_render_ready() || !atlas_dma::current(view.header.epoch) || !view.valid()) {
+    atlas_dma::Message m;
+    if(!native_ui_render_ready() || !atlas_dma::decode(qwc,wire,m)) {
         if(!atlas_dma::original_bytes(qwc,wire).empty())render(3,payload,qwc);
         return;
     }
-    // The queue owns the original GIF prefix until walk ends. Only the
-    // small, potentially unaligned claims need an aligned copy.
-    std::array<atlas_dma::Claim,atlas_dma::capacity> claims;
-    std::memcpy(claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
-    AtlasSink sink{GsSink{3},payload,std::span(claims).first(view.header.count)};
-    walk(g_paths[3],payload,qwc,sink);
+    render_validated_atlas(m);
 }
 bool native_packet_render_ready(bool sprite) {
     const auto &p=g_paths[3];
@@ -908,14 +967,24 @@ static void release_before_transfer(Held &h) {
 
 bool transfer_wrapped_path1(const std::uint8_t *head, std::uint32_t head_qwc,
                             const std::uint8_t *tail, std::uint32_t tail_qwc) {
-    // Only the VU producer has no synchronous SIGNAL scan. Other roles
-    // retain the original contiguous transfer and its existing semantics.
-    if (!gs::queue::active() || gs::queue::role() != gs::queue::Role::Vu ||
-        !head || !tail || !head_qwc || !tail_qwc || std::uint64_t(head_qwc) + tail_qwc > 1024)
+    // The queue assembles this into one owned message; a synchronous
+    // renderer still needs the caller's contiguous buffer.
+    if (!gs::queue::active() || !head || !tail || !head_qwc || !tail_qwc ||
+        std::uint64_t(head_qwc) + tail_qwc > 1024)
         return false;
-    release_before_transfer(g_held);
-    return gs::queue::render().post_split(gs::queue::kGif, 1, head_qwc + tail_qwc,
-                                         head, head_qwc * 16, tail, tail_qwc * 16);
+    auto &out = gs::queue::outbox();
+    if (!out.active()) return false;
+    if (hold_here()) release_before_transfer(g_held);
+    if (gs::queue::role() != gs::queue::Role::Vu) {
+        // The scanner retains incomplete tags between spans. Keep GS
+        // SIGNAL/FINISH/transfer writes on the same thread and before post.
+        scan(g_scan[1], head, head_qwc);
+        scan(g_scan[1], tail, tail_qwc);
+    }
+    // With an active outbox and valid nonempty bounded ranges post_split
+    // cannot refuse; the scan and held packet release must run only once.
+    return out.post_split(gs::queue::kGif, 1, head_qwc + tail_qwc,
+                          head, head_qwc * 16, tail, tail_qwc * 16);
 }
 
 static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims,

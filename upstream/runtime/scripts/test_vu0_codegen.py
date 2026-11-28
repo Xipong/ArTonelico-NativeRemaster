@@ -126,6 +126,21 @@ inline std::vector<Pair> program(unsigned seed, unsigned bad, unsigned &poke) {
     poke = starts[1] + 1u;
     return p;
 }
+inline std::vector<Pair> rollback_after_callee() {
+    // The known callee at pair 6 updates VF8 before returning to pair 12.
+    // That indirect destination stops with E, so it is not a known callee
+    // or return site. The native owner must restore VF3 and VF8 before retry.
+    std::vector<Pair> p(14, kNop);
+    p[0] = {iaddiu(1, 0, 6), add(3, 3, 2)};
+    p[1] = {iaddiu(4, 0, 12), kUnop};
+    p[2] = {(0x25u << 25) | (15u << 16) | (1u << 11), kUnop};
+    p[4][1] |= kEnd;
+    p[6] = {kLnop, add(8, 8, 2)};
+    p[7] = {(0x24u << 25) | (4u << 11), kUnop};
+    p[12][1] |= kEnd;
+    return p;
+}
+
 }
 '''
 CALL_PROGRAMS = 240
@@ -161,6 +176,18 @@ int main(int argc, char **argv) {
                                  i % 3 == 1 ? has("saved_mem[") && has("mem + 4080, 16);") && !has("saved_mem[4096]") :
                                               has("saved_mem[4096]");
         if (!snapshot_ok) { std::fprintf(stderr, "unexpected rollback write set for call program %u\n", i); return 8; }
+    }
+    add(callprog::rollback_after_callee());
+    {
+        Program p{inputs.back().key, 0, inputs.back().code, 0};
+        std::string name;
+        const auto text = generate(p, name);
+        if (text.find("saved_vf_3[1]") == std::string::npos ||
+            text.find("saved_vf_8[1]") == std::string::npos ||
+            text.find("const Vu0Regs saved") != std::string::npos ||
+            text.find("saved_mem[") != std::string::npos ||
+            text.find("case 48u: if (vu::vu0_key(48u)") == std::string::npos)
+            return 8;
     }
     // Code wrap and 4 KiB data wrap, plus final flags with no microcode reader.
     add({{tc::sq(15, 1, 0, 256), tc::add(3, 1, 2) | tc::kEnd}, {tc::lq(15, 4, 0, 256), tc::kUnop}}, 4088);
@@ -312,6 +339,12 @@ static int check_calls() {
                 changed += vu::g_vu0_restarts - before;
             }
         }
+    }
+    const auto sparse = callprog::rollback_after_callee();
+    for (unsigned seed = 0; seed < 8; ++seed) {
+        const auto before = vu::g_vu0_restarts;
+        compare(sparse, seed);
+        if (vu::g_vu0_restarts != before + 1u) return 9;
     }
     if (!restarted || !changed) { std::fprintf(stderr, "the way back to the interpreter was not taken (%llu, %llu)\n", (unsigned long long)restarted, (unsigned long long)changed); return 9; }
     std::printf("VU0 calls: %llu runs compiled to the end, %llu unknown targets and %llu changed subroutines through the interpreter, all exact\n",

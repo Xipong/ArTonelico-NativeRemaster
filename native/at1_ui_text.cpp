@@ -689,7 +689,7 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
                 return word(elf,s.off+va-s.va);
         throw std::runtime_error("Help catalog outside bound ELF segment");
     };
-    for(const auto [table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
+    for(const auto &[table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
     for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
         const auto row=table+80*topic+8+8*page,source=read(row);
         if(!source)break;
@@ -1364,27 +1364,77 @@ bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCod
     return false;
 }
 
+// This is immutable logical text ink, not a retained frame or a draw
+// receipt. Stable internal faces may reuse only an exact AOT journal.
+// Fades and custom/mutable providers stay on the ordinary painter.
+struct DialogueInk {
+    struct Glyph {
+        std::uint32_t rgba{};
+        int x16{},y16{};
+        char32_t scalar{};
+        bool operator==(const Glyph &) const = default;
+    };
+    struct Key {
+        std::array<Glyph,max_dialogue_glyphs> glyphs;
+        unsigned count{},cell_x{},cell_y{};
+        ui::LabelRaster raster{};
+        std::span<const Glyph> used() const { return std::span(glyphs).first(count); }
+        bool matches(const Key &other) const {
+            return raster==other.raster && cell_x==other.cell_x && cell_y==other.cell_y &&
+                   std::ranges::equal(used(),other.used());
+        }
+    };
+    Key key;
+    ui::Canvas canvas;
+};
+thread_local std::shared_ptr<const DialogueInk> prepared_dialogue;
+thread_local std::uint64_t dialogue_ink_font_epoch{};
+
 bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> pairs) {
     const auto submit=ui::submitter.load();
     const auto raster=dialogue_raster(text);
     if(!submit || !raster) return false;
-    std::vector<::at1::text_renderer::PlacedGlyph> ink;
-    for(unsigned i=0;i<ld32(frame+dialogue_count);++i) {
+    const unsigned count=ld32(frame+dialogue_count);
+    if(count>max_dialogue_glyphs)return false;
+    const auto font_epoch=dialogue_ink_font_epoch;
+    DialogueInk::Key key;
+    key.raster=raster;
+    key.cell_x=ld16(text+22);
+    key.cell_y=ld16(text+24);
+    bool reusable=raster==bundled_label_glyph && label_renderer.ready();
+#ifdef _WIN32
+    reusable=reusable || (raster==selected_dialogue_glyph && dialogue_renderer.ready());
+#endif
+    for(unsigned i=0;i<count;++i) {
         const auto entry=frame+64+i*10;
         const auto rgba=std::uint32_t(ld16(entry))|(std::uint32_t(ld16(entry+2))<<16);
         if(!(rgba>>24))continue;
+        reusable &= (rgba>>24)==128;
+        key.glyphs[key.count++]={rgba,int(ld16(entry+4))-coordinates::gs_origin_x*16,
+            int(ld16(entry+6))-coordinates::gs_origin_y*16,dialogue_scalar(ld16(entry+8),pairs)};
+    }
+    if(const auto saved=reusable ? prepared_dialogue : nullptr; saved && saved->key.matches(key))
+        return submit(saved->canvas); // current synchronous receipt remains mandatory
+
+    std::vector<::at1::text_renderer::PlacedGlyph> ink;
+    ink.reserve(key.count);
+    for(const auto &entry:key.used()) {
         ui::LabelGlyph glyph;
-        if(!raster(dialogue_scalar(ld16(entry+8),pairs),glyph) || !glyph.tile)return false;
-        const int x16=int(ld16(entry+4))-coordinates::gs_origin_x*16;
-        const int y16=int(ld16(entry+6))-coordinates::gs_origin_y*16;
-        ink.push_back({std::move(glyph),x16,y16,rgba});
+        if(!raster(entry.scalar,glyph) || !glyph.tile)return false;
+        ink.push_back({std::move(glyph),entry.x16,entry.y16,entry.rgba});
     }
     ui::Canvas canvas;
-    if(!::at1::text_renderer::paint_placed(ink,ld16(text+22),ld16(text+24),
+    if(!::at1::text_renderer::paint_placed(ink,key.cell_x,key.cell_y,
             {0,0,coordinates::width,coordinates::height},canvas))return false;
-    // Only the renderer's synchronous receipt may retire the source glyphs.
     // Empty ink deliberately draws nothing and needs no output allocation.
-    return !canvas.width || submit(canvas);
+    if(!canvas.width)return true;
+    if(!submit(canvas))return false;
+    constexpr std::size_t byte_budget=4*1024*1024;
+    if(reusable && font_epoch==dialogue_ink_font_epoch &&
+       canvas.rgba.capacity()<=byte_budget/sizeof(std::uint32_t)) try {
+        prepared_dialogue=std::make_shared<DialogueInk>(DialogueInk{std::move(key),std::move(canvas)});
+    } catch(const std::bad_alloc &) { /* Cache allocation cannot revoke an accepted draw. */ }
+    return true;
 }
 
 // These labels already belong to the native UI consumer. Preserve the
@@ -1501,6 +1551,8 @@ void set_dialogue_font(const at1_text::NativeFontConfig &font) {
 }
 
 void prepare_label_font() {
+    ++dialogue_ink_font_epoch;
+    prepared_dialogue.reset();
     prepared_labels.clear();
     prepared_label_bytes=0;
     load_label_edits();
@@ -2045,7 +2097,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(pc==0x13f2e8){copied_dialogue(c);return false;}
     if(state.mode==at1_text::Mode::present && (pc==0x132e34 || pc==0x1324fc)){end(c,pc);return false;}
     if(pc==0x1321d4 || pc==0x132cd8 || pc==0x132c0c) {
-        if(state.mode==at1_text::Mode::present)metric(c,pc);return false;
+        if(state.mode==at1_text::Mode::present)metric(c,pc);
+        return false;
     }
     if(pc!=0x132af0 && pc!=0x13233c)return false;
     auto o=object(c,pc);if(!span(o,180))return false;

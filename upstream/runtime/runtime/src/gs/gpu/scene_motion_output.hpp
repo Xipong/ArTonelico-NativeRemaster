@@ -111,6 +111,9 @@ public:
         return submitted(slot.ordinal,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
+    std::optional<::at1::wgpu_scene::MotionCamera> claimed_camera(const Slot &slot) const noexcept {
+        return presenter_.claimed_camera(slot);
+    }
     Fence queued_draw(const Slot &slot) const noexcept { return presenter_.queued_draw(slot); }
     bool eligible(const Slot &slot) const noexcept { return presenter_.eligible(slot); }
     bool ready(const Slot &slot) const noexcept { return presenter_.ready(slot); }

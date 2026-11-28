@@ -217,7 +217,8 @@ MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const Effect
                                                              sample)) return {};
     last_recorded_=slot.ordinal;
     const MotionRecording recording{++next_serial_,owner_};
-    slots_[last_recorded_-1]={std::move(output),recording,{},slot.deadline_ns,slot.expires_ns};
+    slots_[last_recorded_-1]={std::move(output),recording,{},slot.deadline_ns,slot.expires_ns,false,{}};
+    if (left_replay_) slots_[last_recorded_-1].camera=left_replay_->camera_at(*right_replay_,sample);
     return recording;
 }
 
@@ -253,6 +254,14 @@ HeldSceneTarget::Lease MotionPresenter::take_ready(const MotionSlot &slot) noexc
     if (!ready(slot)) return {};
     last_claimed_=slot.ordinal;
     return entry.bank;
+}
+
+std::optional<MotionCamera> MotionPresenter::claimed_camera(const MotionSlot &slot) const noexcept {
+    if (!slot.ordinal || slot.ordinal!=last_claimed_ || slot.ordinal>slots_.size() ||
+        !slot.held || *slot.held!=right_) return {};
+    const auto &entry=slots_[slot.ordinal-1];
+    if (!entry.matches(slot) || entry.expired || !entry.submitted.reached_by(slot.completed)) return {};
+    return entry.camera;
 }
 
 } // namespace at1::wgpu_scene

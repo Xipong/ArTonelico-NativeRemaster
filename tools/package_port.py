@@ -134,6 +134,7 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
 RESOURCE_OPTIONAL_HOOK_PCS = {
     'at1_qmap_atlas.hpp': {'0015C000', '0015C008', '0015C724', '0015C72C', '0015CAB8'},
     'at1_qmap_motion.hpp': {'0015C324'},
+    'at1_field_camera.hpp': {'001A1FA8', '001A271C', '001A2C98', '001A3024', '001A350C', '001A2964', '001A3134'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
     'at1_event_script.hpp': {'00195D4C', '00195DA0'},
     'at1_event_vm.hpp': {'00194FD0', '00195040'},

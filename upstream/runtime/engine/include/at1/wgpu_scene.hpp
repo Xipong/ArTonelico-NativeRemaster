@@ -86,6 +86,12 @@ private:
         std::span<const ScenePass> passes;
     };
     struct DrawState {
+        struct VertexRange {
+            WGPUBuffer buffer{};
+            std::uint64_t offset{},size{};
+            bool operator==(const VertexRange &) const = default;
+        };
+        std::array<VertexRange,2> streams{};
         WGPURenderPipeline pipeline{};
         WGPUBindGroup material{};
         WGPUBindGroup backdrop{};
@@ -101,6 +107,10 @@ private:
                         std::span<const Draw>, std::span<const Clip>) const;
     bool encode_passes(WGPUCommandEncoder, Streams, std::uint32_t vertex_count,
                        std::span<const ScenePass>) const;
+    // An owning Recording may use this only after valid_passes succeeds
+    // on its final immutable ranges and draw list.
+    bool encode_validated_passes(WGPUCommandEncoder, Streams, std::uint32_t vertex_count,
+                                 std::span<const ScenePass>) const;
     // Only EffectRenderer can certify ordered work with owned immutable images
     // and explicit reads of its temporary attachments.
     bool encode_recordings(WGPUCommandEncoder, std::span<const RecordingView>) const;

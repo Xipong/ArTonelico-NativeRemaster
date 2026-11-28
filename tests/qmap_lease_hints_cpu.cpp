@@ -31,14 +31,47 @@ struct Linear {
         return (id<<32)|lease.birth;
     }
     void written(unsigned start,unsigned end) {
+        if (start>=end) return;
         const auto overlaps=[&](unsigned at,unsigned n) { return start<at+n && end>at; };
         for (auto &lease : leases) {
             const auto &o=lease.owner;
             if (overlaps(o.slot,4)||overlaps(o.slot+32,1)||overlaps(o.slot+36,4)||
-                (Quad&&(overlaps(o.descriptor,16)||overlaps(o.row,20)||overlaps(o.chart,4)))) lease.birth=0;
+                overlaps(o.descriptor,16)||overlaps(o.row,20)||overlaps(o.chart,4)) lease.birth=0;
         }
     }
 };
+
+template<bool Quad> static void source_binding_boundaries() {
+    const Owner owner{0x120000,0x130000,0x140000,0x150000,0x160000};
+    const auto bind=[&] {
+        if constexpr (Quad) return atlas::quad_lifetimes::bind(owner);
+        else return atlas::sprite_lifetimes::bind(owner);
+    };
+    const auto written=[](unsigned first,unsigned last) {
+        if constexpr (Quad) atlas::quad_lifetimes::written(first,last);
+        else atlas::sprite_lifetimes::written(first,last);
+    };
+    atlas::reset_epoch();
+    auto birth=bind();
+    for (const auto &[first,bytes] : std::array<std::array<unsigned,2>,6>{{
+            {owner.slot,4},{owner.slot+32,1},{owner.slot+36,4},
+            {owner.descriptor,16},{owner.row,20},{owner.chart,4}}}) {
+        const auto last=first+bytes;
+        written(first-1,first); assert(bind()==birth);
+        written(last,last+1); assert(bind()==birth);
+        written(first,first); assert(bind()==birth);
+        written(first+bytes/2,first+bytes/2); assert(bind()==birth);
+        written(last-1,last); assert(bind()!=birth); birth=bind();
+        written(first,first+1); assert(bind()!=birth); birth=bind();
+        written(first,last); assert(bind()!=birth); birth=bind();
+    }
+    // Animation is pose data and the slot's unused bytes are not bindings.
+    written(owner.data,owner.data+64); assert(bind()==birth);
+    written(owner.slot+4,owner.slot+32); assert(bind()==birth);
+    written(owner.slot+33,owner.slot+36); assert(bind()==birth);
+    atlas::reset_epoch();
+    assert(bind()!=birth);
+}
 
 int main() {
     namespace sprites=atlas::sprite_lifetimes;
@@ -51,7 +84,10 @@ int main() {
         return Owner{0x220000u+0x30u*i,0x340000u+0x10u*(i%7),
                      0x440000u+0x14u*(i%33),0x540000u+0x10u*i,0x610000u+4u*(i%9)};
     };
-    std::uint64_t epoch=1;
+    source_binding_boundaries<false>();
+    source_binding_boundaries<true>();
+    atlas::reset_epoch();
+    std::uint64_t epoch=atlas::epoch.load(std::memory_order_relaxed);
     const auto bind=[&](Owner o) {
         assert(sprites::bind(o)==sprite.bind(o,epoch));
         assert(quads::bind(o)==quad.bind(o,epoch));

@@ -23,6 +23,8 @@ def test_mpg_dirty_pages_and_flag_certificate(tmp_path):
         between(micro, 'enum Hazards :', '\nvoid commit('),
         between(micro, 'void code_changed(int unit, std::uint32_t pages)', '\nvoid register_programs'),
         between(header, 'constexpr std::uint32_t code_page_mask', '\nvoid code_changed('),
+        between(micro, 'struct Candidate {', 'struct Vu0Entry {')
+        .replace('std::memcmp(', 'witness_compare('),
     ]
     case = between(vif, '    case 0x4A: {', '    case 0x50: case 0x51:')
     source = tmp_path / 'vu_pages.cpp'
@@ -30,8 +32,14 @@ def test_mpg_dirty_pages_and_flag_certificate(tmp_path):
 #include "ps2/vu_ops.hpp"
 #include <array>
 #include <cassert>
+#include <memory>
 using namespace ps2::vu;
 namespace vu {
+std::size_t witness_bytes;
+int witness_compare(const void *a, const void *b, std::size_t size) {
+    witness_bytes += size;
+    return std::memcmp(a,b,size);
+}
 ''' + '\n'.join(sources) + r'''
 alignas(16) std::uint8_t g_vu0_code[4096],g_vu1_code[16384];
 struct Context { bool dry=false; };
@@ -44,6 +52,53 @@ void resolve(unsigned unit) {
     if (g_scan[unit]) scan_flags(unit,unit?g_vu1_code:g_vu0_code);
 }
 }
+// Both VU lookup owners select an AOT candidate with these production helpers.
+void test_candidates() {
+    using namespace vu;
+    struct Entry {
+        std::vector<Candidate> candidates;
+        std::uint32_t next=0, selected=UINT32_MAX;
+    };
+    for (int unit=0; unit<2; ++unit) {
+        Entry e;
+        std::uint8_t *code=unit ? g_vu1_code : g_vu0_code;
+        const unsigned size=unit ? 16384u : 4096u;
+        const unsigned last=1u << ((size-1)/512);
+        std::memset(code,0,size);
+        code[size-121]=0x40; // E, then one delay pair
+        const auto remember=[&] {
+            const auto pcs=reachable(code,size-1,0);
+            auto c=make_candidate(pcs,code);
+            const auto key=c.key=program_key(code,pcs,0);
+            remember_candidate<4>(e,std::move(c));
+            return key;
+        };
+        const auto original=remember();
+        auto prior=g_generation[unit];
+        code[size-4]=1; // outside the witness, but on a page it overlaps
+        code_changed(unit,last);
+        assert(candidate_matches(e.candidates[0],code));
+        witness_bytes=0;
+        assert(find_candidate(e,code,unit,prior)->key==original);
+        assert(witness_bytes==400);
+        witness_bytes=0;
+        assert(find_candidate(e,code,unit,0)->key==original); // registration/blacklist refresh
+        assert(witness_bytes==size-112);
+
+        prior=g_generation[unit];
+        code[size-120]=1; // alter a reachable instruction in the delay pair
+        code_changed(unit,last);
+        assert(!find_candidate(e,code,unit,prior));
+        const auto changed=remember();
+        assert(changed!=original);
+        prior=g_generation[unit];
+        code[size-120]=0;
+        code_changed(unit,UINT32_MAX); // restored state must compare all bytes
+        assert(find_candidate(e,code,unit,prior)->key==original);
+        assert(e.selected==0);
+    }
+}
+
 int main() {
     using namespace vu;
     // Scoped MPG miss across 512: only the lower word in page 1 changes.
@@ -78,6 +133,7 @@ int main() {
     code_changed(1,UINT32_MAX);
     resolve(1);
     assert(!g_flags_used[1] && !g_clock_used[1]);
+    test_candidates();
 }
 ''')
     binary = tmp_path / 'vu_pages'

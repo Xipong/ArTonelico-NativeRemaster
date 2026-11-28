@@ -79,7 +79,44 @@ void record(const Draw &s,unsigned at,bool z16) {
     reset_batch();
 }
 
-void run_z(const char *output,bool control,bool z16) {
+struct ScopedDepthWrite {
+    WGPUTextureView depth{};
+    WGPURenderPipeline pipeline{};
+    ~ScopedDepthWrite() { if(pipeline) wgpuRenderPipelineRelease(pipeline); }
+};
+std::shared_ptr<ScopedDepthWrite> authored_write(WGPUTextureView depth) {
+    auto work=std::make_shared<ScopedDepthWrite>();
+    work->depth=depth;
+    auto wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code={R"WGSL(
+@vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
+    let p=array<vec2<f32>,3>(vec2<f32>(-1.,-1.),vec2<f32>(3.,-1.),vec2<f32>(-1.,3.));
+    return vec4<f32>(p[i],0.,1.);
+}
+@fragment fn fs()->@builtin(frag_depth) f32 { return bitcast<f32>(0x3e000001u); }
+)WGSL",WGPU_STRLEN};
+    auto shader=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    shader.nextInChain=&wgsl.chain;
+    const auto module=wgpuDeviceCreateShaderModule(g_device,&shader);
+    auto pipeline=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pipeline.vertex.module=module;
+    pipeline.vertex.entryPoint={"vs",2};
+    auto fragment=WGPU_FRAGMENT_STATE_INIT;
+    fragment.module=module;
+    fragment.entryPoint={"fs",2};
+    pipeline.fragment=&fragment;
+    auto z=WGPU_DEPTH_STENCIL_STATE_INIT;
+    z.format=WGPUTextureFormat_Depth32Float;
+    z.depthCompare=WGPUCompareFunction_Always;
+    z.depthWriteEnabled=WGPUOptionalBool_True;
+    pipeline.depthStencil=&z;
+    work->pipeline=wgpuDeviceCreateRenderPipeline(g_device,&pipeline);
+    wgpuShaderModuleRelease(module);
+    need(work->pipeline,"scoped authored depth pipeline");
+    return work;
+}
+
+void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
     build_tables();
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless scene initialization");
     hw::scene_extent(w,h,w,h);
@@ -105,14 +142,17 @@ void run_z(const char *output,bool control,bool z16) {
             // A real opaque author writes an off-grid float. The production
             // bridge rounds integer Z but does not rewrite that float.
             hw::scene_position(i);
-            auto owner=std::make_shared<WGPUTextureView>(attachment.depth);
+            const auto owner=authored_write(attachment.depth);
             need(hw::scene_append(attachment.generation,owner,+[](WGPUCommandEncoder enc,std::span<const void *const> work) noexcept {
+                const auto &author=*static_cast<const ScopedDepthWrite *>(work.front());
                 auto depth=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-                depth.view=*static_cast<const WGPUTextureView *>(work.front());
-                depth.depthLoadOp=WGPULoadOp_Clear; depth.depthStoreOp=WGPUStoreOp_Store;
-                depth.depthClearValue=off_grid;
+                depth.view=author.depth;
+                depth.depthLoadOp=WGPULoadOp_Load; depth.depthStoreOp=WGPUStoreOp_Store;
                 auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
                 const auto pass=wgpuCommandEncoderBeginRenderPass(enc,&desc);
+                wgpuRenderPassEncoderSetScissorRect(pass,0,0,w,24); // preserve saturated raw Z below the cut
+                wgpuRenderPassEncoderSetPipeline(pass,author.pipeline);
+                wgpuRenderPassEncoderDraw(pass,3,1,0,0);
                 wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
             },hw::SceneDepthAccess::may_write),"ordered off-grid authored depth");
         }
@@ -138,7 +178,7 @@ void run_z(const char *output,bool control,bool z16) {
         need(!hw::scene_encode(enc,i,nullptr,nullptr),"AFAIL/compare left a compute pass open");
         const auto &s=sequence[i];
         const bool fallback=z16 ? !s.zmask && s.z<=0xffffu : s.z>=0xffffffu || s.slope;
-        const unsigned expect_z=(!s.fixed && (control || fallback || i>=authored_at))+unsigned(i==authored_at);
+        const unsigned expect_z=(!s.fixed && (control || fallback || i>=authored_at))+unsigned(authored_snapshot && i==authored_at);
         const unsigned expect_rgb=!s.fixed && (control || s.blend || s.mask==0x3cu);
         if (z_copies-old_z!=expect_z || rgb_copies-old_rgb!=expect_rgb)
             throw std::runtime_error("snapshot counts at " + std::to_string(i) + ": Z=" + std::to_string(z_copies-old_z) +
@@ -169,7 +209,10 @@ void run_z(const char *output,bool control,bool z16) {
             }
         };
         for (unsigned i=0;i<sequence.size();++i) {
-            if (i==authored_at) { check(0); depth=0x200000u; fdepth=off_grid; }
+            if (i==authored_at) {
+                check(0);
+                if(y<24) { depth=0x200000u; fdepth=off_grid; }
+            }
             const auto &s=sequence[i];
             const auto mask=z16 ? 0xffffu : ~0u;
             const auto src_z=std::min(s.z,mask), old_z=depth&mask;
@@ -193,13 +236,15 @@ void run_z(const char *output,bool control,bool z16) {
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"write bitwise A/B evidence");
     std::cout<<"PASS CT24/"<<(z16 ? "Z16S" : "Z32")<<" physical copies: RGBA="<<rgb_copies<<" Z="<<z_copies
+             <<"; authored sync="<<(authored_snapshot ? "snapshot" : "in-place")
              <<"; 3072 exact samples/plane at each of two checkpoints\n";
 }
 }
 }
 
 int main(int argc,char **argv) try {
-    if (argc!=4) throw std::runtime_error("usage: native-hw-z OUTPUT snapshot|attachment 32|16s");
-    ps2::gs::gpu::run_z(argv[1],std::string_view(argv[2])=="snapshot",std::string_view(argv[3])=="16s");
+    if (argc!=5) throw std::runtime_error("usage: native-hw-z OUTPUT snapshot|attachment 32|16s snapshot|in-place");
+    ps2::gs::gpu::run_z(argv[1],std::string_view(argv[2])=="snapshot",std::string_view(argv[3])=="16s",
+                        std::string_view(argv[4])=="snapshot");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }

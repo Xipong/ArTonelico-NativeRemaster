@@ -2,6 +2,7 @@
 
 #include "at1_scene_visibility.hpp"
 #include "at1_backdrop.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -164,15 +165,12 @@ inline void camera_args(Cpu &c,bool background) {
     if(background) c.f[14]=fp::ee::mul(c.fcr31,c.f[14],c.f[20]);
     c.f[15]=ld32(0xa77af0);
 }
-inline void transform_preloaded(Cpu &c,unsigned destination) {
-    vu::mulabc4<0>(c.vu0,15,16,c.vu0.vf[4].w[0]);
-    vu::maddabc4<0>(c.vu0,15,17,c.vu0.vf[4].w[1]);
-    vu::maddabc4<0>(c.vu0,15,18,c.vu0.vf[4].w[2]);
-    vu::maddbc4<1>(c.vu0,15,destination,19,c.vu0.vf[4].w[3]);
+inline void transform_preloaded(Cpu &c) {
+    field_camera::project_column<16,5,true>(c.vu0,c.vu0.vf[4]);
 }
-inline void transform(Cpu &c,unsigned source,unsigned destination) {
+inline void transform(Cpu &c,unsigned source) {
     ld128(source&~15u,c.vu0.vf[4]);
-    transform_preloaded(c,destination);
+    transform_preloaded(c);
 }
 
 // The floor's local coordinates are still guest-authored; consume their
@@ -186,7 +184,7 @@ struct FloorLocalCorner {
         const auto offset=16*ordinal;
         ld128((record+176+offset)&~15u,xyzw);
         c.vu0.vf[4]=xyzw;
-        transform_preloaded(c,5);
+        transform_preloaded(c);
         st128(frame+32+offset,c.vu0.vf[5]);
         ld128((record+16+offset)&~15u,st);
         c.r[6]=st;
@@ -249,7 +247,7 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
     const auto sp=c.r[29].w[0],object=c.r[17].w[0];
     while(c.r[13].w[0]<8) {
         const auto vertex=sp+16*c.r[13].w[0];
-        detail::transform(c,object+144+16*c.r[13].w[0],5);
+        detail::transform(c,object+144+16*c.r[13].w[0]);
         vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
         c.r[8].d[0]=0x450e000045140000ull;
         c.r[9].d[0]=0x44e4000044d80000ull;
@@ -264,18 +262,27 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
         st128(vertex&~15u,c.vu0.vf[6]);
         const auto x=c.vu0.vf[6].sw[0],y=c.vu0.vf[6].sw[1];
         const auto custom=ld32(object+304);
-        const bool point_inside=use_apron ? at1_scene_visibility::overlaps_apron(x,x,y,y,x_scale)
-                                          : (cfc2(c,16)&192u)==0;
+        const bool classic_inside=(c.vu0.status&192u)==0;
+        const bool wide_inside=use_apron && at1_scene_visibility::overlaps_apron(x,x,y,y,x_scale);
+        const bool front=!use_apron || fp::key(c.vu0.vf[5].w[3])>0;
         c.budget-=32;
-        if(point_inside) {
+        if(front && (use_apron ? wide_inside : classic_inside)) {
             c.budget-=3;
-            if(!custom) { c.budget-=2; finish(false); return; }
-            c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
-            c.f[0]=ld32(custom+36);
-            fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));
-            c.budget-=8;
-            if(c.fcr31&kFpuCondition) { finish(false); return; }
-            c.budget-=1;
+            if(!custom) {
+                // The retail centre can keep its early acceptance. A corner
+                // admitted only by widening must still pass the old far test.
+                if(classic_inside || fp::key(fp::cvt_s_w(c.vu0.vf[6].w[3]))<=
+                                     fp::key(ld32(0xc26870+456))) {
+                    c.budget-=2; finish(false); return;
+                }
+            } else {
+                c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
+                c.f[0]=ld32(custom+36);
+                fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));
+                c.budget-=8;
+                if(c.fcr31&kFpuCondition) { finish(false); return; }
+                c.budget-=1;
+            }
         }
         c.f[1]=fp::cvt_s_w(c.vu0.vf[6].w[3]);
         c.f[0]=ld32(custom ? custom+36 : 0xc26870+456);
@@ -283,7 +290,7 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
         c.budget-=custom ? 10 : 9;
         if(c.fcr31&kFpuCondition) set32(c.r[18],c.r[18].w[0]+1);
         c.budget-=5;
-        if(c.vu0.vf[6].sw[3]<0) {
+        if(!front || c.vu0.vf[6].sw[3]<0) {
             st32(vertex,65536u-c.vu0.vf[6].w[0]);
             st32(vertex+4,65536u-c.vu0.vf[6].w[1]);
             set32(c.r[19],c.r[19].w[0]+1);
@@ -467,6 +474,38 @@ inline void render_models(Cpu &c,unsigned pc,unsigned depth) {
     }
 }
 
+namespace detail {
+// Sort-list workspace is guest-visible across callbacks. Batch only the
+// prefix that cannot reach a preemption callback. The watched/slow path and
+// the first over-budget iteration retain the individual writes.
+inline bool init_depth_buckets(Cpu &c) {
+    constexpr unsigned linked=4095;
+    const auto base=c.r[29].w[0];
+    while(c.r[13].w[0]<linked) {
+        const auto index=c.r[13].w[0];
+#ifndef AT1_HSE_SHADOW
+        if(!g_watch_on && !(base&3u) && base<=kRamSize-32768 && c.budget>=16) {
+            const auto end=index+std::min(linked-index,unsigned(c.budget)/8);
+            const auto first=base+8*index;
+            note_scratch_write(first,8*(end-index));
+            auto *dst=g_ram+first;
+            for(auto i=index;i<end;++i,dst+=8)
+                store(dst,std::uint64_t(base+8*(i+1)));
+            set32(c.r[13],end);
+            c.budget-=8*int(end-index);
+            continue;
+        }
+#endif
+        const auto bucket=base+8*index;
+        st32(bucket,bucket+8); st32(bucket+4,0);
+        set32(c.r[13],index+1); c.budget-=8;
+        if(c.r[13].w[0]<linked && pause(c,0x150110)) return false;
+    }
+    st32(base+32760,0); st32(base+32764,0); c.budget-=5;
+    return true;
+}
+} // namespace detail
+
 // Stable retail bucket order: reverse insertion within each of the 4096 depth
 // buckets, followed by the 2/3, 1 and 4 material passes. Native visibility writes
 // the ordinary visibility/depth fields, so every type uses the same list and
@@ -483,13 +522,7 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
         c.r[23].d[0]=c.r[2].d[0]; c.r[13].d[0]=0; c.budget-=8;
         [[fallthrough]];
     case 0x150110:
-        while(c.r[13].w[0]<4095) {
-            const auto bucket=c.r[29].w[0]+8*c.r[13].w[0];
-            st32(bucket,bucket+8); st32(bucket+4,0);
-            set32(c.r[13],c.r[13].w[0]+1); c.budget-=8;
-            if(c.r[13].w[0]<4095 && detail::pause(c,0x150110)) return;
-        }
-        st32(c.r[29].w[0]+32760,0); st32(c.r[29].w[0]+32764,0); c.budget-=5;
+        if(!detail::init_depth_buckets(c)) return;
         pc=0x150118; continue;
     case 0x150118:
         c.r[17].d[0]=c.r[21].d[0]=0;
@@ -512,7 +545,7 @@ inline void sort_models(Cpu &c,unsigned pc,unsigned depth) {
         const auto object=ld32(c.r[16].w[0]);
         st32(object+108,c.r[2].d[0]!=0); c.budget-=6;
         if(c.r[2].d[0] || !ld32(object+512)) { pc=0x1502a0; continue; }
-        detail::transform(c,object+144,5);
+        detail::transform(c,object+144);
         st128((object+112)&~15u,c.vu0.vf[5]); c.budget-=17;
         const auto sp=c.r[29].w[0];
         if(!c.r[21].d[0]) {
@@ -1361,10 +1394,9 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         set32(c.r[13],c.r[29].w[0]+672);c.r[15].d[0]=0;c.budget-=2;pc=0x157ab8;continue;
     case 0x157ab8: {
         const auto i=c.r[16].w[0];ld128((c.r[19].w[0]+16*i)&~15u,c.vu0.vf[4]);
-        vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
-        vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
-        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
-        vu::ftoi4(c.vu0,15,6,5,4);vu::ftoi4(c.vu0,3,6,5,0);st128(c.r[29].w[0]+672+16*i,c.vu0.vf[6]);
+        field_camera::project_column<20,5,false>(c.vu0,c.vu0.vf[4]);
+        field_camera::finish_qmap_corner(c.vu0,c.vu0.vf[0].w[3]);
+        st128(c.r[29].w[0]+672+16*i,c.vu0.vf[6]);
         set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=17;
         if(c.r[16].sd[0]<c.r[20].sd[0]) {if(detail::pause(c,0x157ab8)) return;continue;}
         pc=0x157afc;continue;

@@ -1,0 +1,231 @@
+// The optional Python driver extracts authenticated retail bodies privately.
+#include "at1_field_camera.hpp"
+#include "at1_scene_camera.hpp"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on{};
+std::uint32_t g_watch_base{},g_watch_end{};
+void watch_hit(unsigned,unsigned,const char *) {std::abort();}
+bool preempt(Cpu &) {std::abort();}
+std::uint8_t slow_ld8(unsigned){std::abort();}
+std::uint16_t slow_ld16(unsigned){std::abort();}
+std::uint32_t slow_ld32(unsigned){std::abort();}
+std::uint64_t slow_ld64(unsigned){std::abort();}
+void slow_ld128(unsigned,Reg128 &){std::abort();}
+void slow_st8(unsigned,std::uint8_t){std::abort();}
+void slow_st16(unsigned,std::uint16_t){std::abort();}
+void slow_st32(unsigned,std::uint32_t){std::abort();}
+void slow_st64(unsigned,std::uint64_t){std::abort();}
+void slow_st128(unsigned,const Reg128 &){std::abort();}
+}
+using namespace ps2;
+#include "retail_camera.inc"
+
+namespace {
+using scene_source::Basis;
+using scene_source::Camera;
+using scene_source::Matrix;
+using scene_source::Vector;
+constexpr unsigned source=0x1700000,context=0x1710000,stack=0x1f00000,world=stack-176+16;
+void check(bool condition,const char *why) {if(!condition)throw std::runtime_error(why);}
+template<class T> bool same_bits(const T &a,const T &b) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    return !std::memcmp(&a,&b,sizeof a);
+}
+template<class T> std::remove_cv_t<T> read(unsigned address) {
+    std::remove_cv_t<T> value;std::memcpy(&value,g_ram+address,sizeof value);return value;
+}
+template<class T> void write(unsigned address,const T &value) {
+    std::memcpy(g_ram+address,&value,sizeof value);
+}
+void load_elf(const char *path) {
+    std::ifstream file(path,std::ios::binary);
+    const std::vector<std::uint8_t> image{std::istreambuf_iterator<char>(file),{}};
+    const auto word=[&](std::size_t at,unsigned count) {
+        check(at<=image.size() && count<=image.size()-at,"ELF bounds");
+        unsigned value=0;for(unsigned i=0;i<count;++i)value|=unsigned(image[at+i])<<(i*8);return value;
+    };
+    check(word(0,4)==0x464c457f && word(4,1)==1,"ELF32 required");
+    const auto ph=word(28,4),width=word(42,2),count=word(44,2);
+    for(unsigned i=0;i<count;++i) {
+        const auto at=ph+i*width;
+        if(word(at,4)!=1)continue;
+        const auto offset=word(at+4,4),address=word(at+8,4),size=word(at+16,4);
+        check(offset<=image.size() && size<=image.size()-offset && address<=kRamSize && size<=kRamSize-address,
+              "ELF segment bounds");
+        std::memcpy(g_ram+address,image.data()+offset,size);
+    }
+}
+
+struct Produced {Camera camera;Cpu cpu;Matrix world_to_screen;};
+Produced produce(unsigned index) {
+    // Independent source eye, offset, forward/up (including roll), bias and
+    // zoom. The production source constructor performs all normalization.
+    const float yaw=float(int(index%73)-36)*0.071f;
+    const float pitch=float(int(index%31)-15)*0.043f;
+    const float roll=float(int(index%47)-23)*0.093f;
+    const Vector forward{std::sin(yaw)*std::cos(pitch),std::sin(pitch),std::cos(yaw)*std::cos(pitch),0};
+    const Vector right{std::cos(yaw),0,-std::sin(yaw),0};
+    const Vector upright{-std::sin(yaw)*std::sin(pitch),std::cos(pitch),-std::cos(yaw)*std::sin(pitch),0};
+    Vector up{};
+    for(unsigned k=0;k<3;++k)up[k]=std::cos(roll)*upright[k]+std::sin(roll)*right[k];
+    const Vector eye{float(int(index%61)-30)*2.25f,float(int(index%37)-18)*1.5f,
+                     float(int(index%97)-48)*3.f,1};
+    const Vector offset{float(index%7)*0.125f,-float(index%11)*0.0625f,float(index%13)*0.03125f,0};
+    write(source,eye);write(source+16,offset);write(source+32,forward);write(source+48,up);
+    write(source+128,float(int(index%17)-8)*0.25f);
+    write(source+132,float(int(index%19)-9)*0.125f);
+    write(source+232,0.5f+float(index%25)*0.125f);
+    // Controlled existing projection chart; the raw owner updates all three
+    // zoom coefficients from the authentic ELF constants. W stays camera Z.
+    const Matrix projection{{{0,0,0,0},{0,0,0,0},{2048,2048,0,1},{0,0,4096,0}}};
+    write(context+144,projection);
+    const Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    write(context+16,identity);
+    Cpu cpu{};cpu.vu0.vf[0].f[3]=1.f;cpu.budget=1000000;
+    set32(cpu.r[29],stack);set32(cpu.r[31],0x101234);
+    set32(cpu.r[4],source);set32(cpu.r[5],context);
+    retail_refresh(cpu);
+    check(cpu.pc==0x101234 && cpu.r[29].w[0]==stack,"raw camera continuation/stack drift");
+    const auto before=cpu;
+    const auto memory=read<std::array<std::uint8_t,1184>>(context);
+    const auto authored=read<std::array<std::uint8_t,264>>(source);
+    const auto temporary=read<Matrix>(world);
+    field_camera::publish(cpu,context,source,world);
+    check(!std::memcmp(&before,&cpu,sizeof cpu) && memory==read<decltype(memory)>(context) &&
+          authored==read<decltype(authored)>(source) && same_bits(temporary,read<Matrix>(world)),
+          "camera publication modified source memory or CPU state");
+    const auto *camera=field_camera::find(context);
+    check(camera,"genuine raw field camera was refused");
+    check(camera->identity==((std::uint64_t(context)<<32)|source),"camera context/source identity changed");
+    check(same_bits(camera->view,read<Matrix>(context+80)) && same_bits(camera->projection,read<Matrix>(context+144)) &&
+          same_bits(camera->axes,read<Basis>(world)) && same_bits(camera->eye,read<Vector>(world+48)),
+          "camera source pose or matrix was reconstructed instead of copied exactly");
+    check(camera->bias_zoom==Vector{read<float>(source+128),read<float>(source+132),read<float>(source+232),0},
+          "camera bias/zoom lanes changed");
+    check(field_camera::source_view(cpu,*camera),"source inverse differs from raw retail inverse");
+    auto corrupt=*camera;corrupt.view[3][0]+=1.f;
+    check(!field_camera::source_view(cpu,corrupt),"mismatched raw pose/view accepted");
+    return {*camera,cpu,read<Matrix>(context+960)};
+}
+
+void camera_math() {
+    Camera previous{};
+    for(unsigned i=0;i<2048;++i) {
+        const auto raw=produce(i);
+        const auto &actual=raw.camera;
+        if(previous.sample) {
+            check(actual.generation==previous.generation && actual.sample>previous.sample,
+                  "ordinary camera publication changed lifetime or reused a sample");
+            check(scene_camera::compatible(previous,actual),"normal raw camera pair was refused");
+            for(float alpha:{0.f,1.f}) {
+                const auto evaluated=scene_camera::evaluate(previous,actual,alpha);
+                const auto &endpoint=alpha==0 ? previous : actual;
+                check(evaluated && same_bits(evaluated->view,endpoint.view) && same_bits(evaluated->projection,endpoint.projection),
+                      "source endpoint did not retain exact EE/VU matrices");
+            }
+        }
+        const auto combined=scene_camera::multiply(actual.projection,actual.view);
+        for(unsigned column=0;column<4;++column)for(unsigned row=0;row<4;++row) {
+            // The raw refresh writes P*V into context+960 before its local
+            // object transform. Compare the independently authored composition
+            // with that real VU result, including off-axis and depth rows.
+            float scale=1;
+            for(unsigned k=0;k<4;++k)scale+=std::abs(actual.projection[k][row]*actual.view[column][k]);
+            check(std::abs(combined[column][row]-raw.world_to_screen[column][row])<=scale*0.000002f,
+                  "native world projection disagrees with the raw field matrix writer");
+        }
+        const auto rebuilt=scene_camera::view_from_pose(actual.axes,actual.eye,actual.bias_zoom);
+        for(unsigned column=0;column<4;++column)for(unsigned row=0;row<4;++row) {
+            const auto expected=actual.view[column][row];
+            // The intermediate evaluator uses ordinary float; endpoints above
+            // remain bit-exact. Bound its independent reconstruction error by
+            // the magnitudes entering the original translation dot product.
+            float scale=1;
+            if(column==3 && row<3)for(unsigned k=0;k<3;++k)scale+=std::abs(actual.axes[row][k]*actual.eye[k]);
+            check(std::abs(rebuilt[column][row]-expected)<=scale*0.000002f,
+                  "native camera view has the wrong source basis, sign or bias");
+        }
+        previous=actual;
+    }
+}
+
+void publication_lifetime() {
+    auto value=produce(17);
+    const auto generation=value.camera.generation;
+    check(!field_camera::world_matrix(context),"unpublished world matrix admitted");
+    field_camera::publish_world_projection(context);
+    const auto *clip=field_camera::world_matrix(context);
+    check(clip && !std::memcmp(clip->data(),value.world_to_screen.data(),sizeof value.world_to_screen),
+          "picker's world matrix differs from the original draw producer");
+    auto world_clip=value.world_to_screen;world_clip[3][0]+=1;
+    write(context+960,world_clip);
+    check(!field_camera::world_matrix(context),"unpublished world matrix write reused stale sample");
+    write(context+960,value.world_to_screen);
+    write(context+208,world_clip);
+    check(field_camera::world_matrix(context),"per-object draw basis invalidated the world matrix");
+    field_camera::publish(value.cpu,context,source,world);
+    check(!field_camera::world_matrix(context),"same-generation camera refresh reused the old world sample");
+    field_camera::publish_world_projection(context);
+    check(field_camera::world_matrix(context),"fresh world sample refused");
+    field_camera::cut(source);
+    check(!field_camera::find(context) && !field_camera::world_matrix(context),"authored cut kept a stale camera or world matrix");
+    field_camera::publish(value.cpu,context,source,world);
+    check(field_camera::find(context),"camera was not republished after a cut");
+    auto current=*field_camera::find(context);
+    check(current.generation!=generation && current.sample>value.camera.sample,"camera cut reused its generation");
+    check(!scene_camera::compatible(value.camera,current),"cut camera pair was admitted");
+    atlas_dma::reset_epoch();
+    check(!field_camera::find(context) && !field_camera::world_matrix(context),"reset retained a previous renderer camera");
+    field_camera::publish(value.cpu,context,source,world);
+    check(field_camera::find(context) && field_camera::find(context)->generation!=current.generation,
+          "reset did not assign a fresh camera generation");
+    current=*field_camera::find(context);
+    auto view=read<Matrix>(context+80);view[3][0]+=1;
+    write(context+80,view);
+    check(!field_camera::find(context),"unpublished view write reused stale pose");
+    field_camera::publish(value.cpu,context,source,world);
+    check(!field_camera::find(context),"new projection-only state invented a source pose");
+    write(context+80,current.view);
+    auto projection=current.projection;projection[0][0]+=1;
+    write(context+144,projection);
+    check(!field_camera::find(context),"unpublished projection write reused stale matrix");
+    write(context+144,current.projection);
+    g_watch_on=true;
+    check(!field_camera::find(context),"watched memory exposed a camera binding");
+    g_watch_on=false;
+    const auto before=field_camera::publication_serial;
+    field_camera::publish(value.cpu,context+1,source,world);
+    field_camera::publish(value.cpu,context,kRamSize-16,world);
+    field_camera::publish(value.cpu,context,source,context+80);
+    auto bad=read<Matrix>(world);bad[0][0]=std::numeric_limits<float>::quiet_NaN();
+    write(world,bad);
+    field_camera::publish(value.cpu,context,source,world);
+    check(field_camera::publication_serial==before,"invalid source camera spent a publication");
+}
+}
+
+int main(int argc,char **argv) {
+    try {
+        check(argc==2,"retail ELF argument required");load_elf(argv[1]);
+        camera_math();publication_lifetime();
+        std::puts("raw field camera: 2048 source poses, exact publication and lifetime guards PASS");
+        return 0;
+    } catch(const std::exception &error) {
+        std::fprintf(stderr,"raw field camera: FAIL: %s\n",error.what());return 1;
+    }
+}

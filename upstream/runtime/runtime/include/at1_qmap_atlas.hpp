@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_atlas_dma.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -11,6 +12,7 @@
 #include <optional>
 
 namespace ps2::at1_qmap_atlas {
+inline constexpr std::uint64_t sprite_namespace=0x51ull<<56;
 // The original type-50/51 descriptor owns the flattened quad's resource and
 // UV record. Resolve it once for both emitted cells and culled native quads;
 // a map address, a texture handle or one captured record is never an owner.
@@ -18,11 +20,12 @@ struct Source {
     const std::uint8_t *row;
     unsigned kind, handle;
 };
-inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=false) noexcept {
+inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=false, unsigned compact_kind=0) noexcept {
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
     const auto span=[](unsigned p,unsigned n){return p && p<=kRamSize-n;};
-    if (!span(slot,40) || !span(data,sprite?45u:80u) || ram[slot+32]!=(sprite?0:1) || word<unsigned>(ram+slot+36)!=data)
+    if (!span(slot,40) || !span(data,sprite?(compact_kind==4?52u:compact_kind==2?39u:45u):(compact_kind==3?59u:80u)) ||
+        ram[slot+32]!=(sprite?compact_kind:(compact_kind==3?3:1)) || word<unsigned>(ram+slot+36)!=data)
         return {};
     const auto descriptor=word<unsigned>(ram+slot);
     if (!span(descriptor,16)) return {};
@@ -34,7 +37,7 @@ inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=fa
     const auto record=records+unsigned(index)*20;
     if (!span(record,20)) return {};
     const auto *row=ram+record;
-    const auto handle=word<std::uint16_t>(ram+data+(sprite?32:64));
+    const auto handle=word<std::uint16_t>(ram+data+(sprite?(compact_kind?20:32):(compact_kind==3?40:64)));
     if (handle>0x7fffu || handle!=word<std::uint16_t>(row)) return {};
     return Source{row,kind,handle};
 }
@@ -54,14 +57,128 @@ inline std::optional<atlas_dma::Cell> source_cell(const Source &owner) noexcept 
     return cell;
 }
 
+// The native field placement author supplies the actual matrix factors.
+// A matching local-corner intake consumes this receipt once, before divide;
+// only its completed original packet writer may seal the resulting value.
+namespace quad_source {
+struct Placement {
+    unsigned context{},slot{};
+    scene_source::Qmap value{};
+    std::array<Reg128,4> prepared{};
+};
+struct Pending {
+    unsigned sp{},slot{},data{},context{};
+    atlas_dma::Motion identity{};
+    scene_source::Qmap value{};
+};
+inline Placement placement{};
+inline std::array<Pending,8> pending{};
+inline std::uint64_t producer_epoch{};
+inline unsigned next{};
+inline bool epoch() noexcept {
+    const auto id=atlas_dma::epoch.load(std::memory_order_relaxed);
+    if(!id || id>UINT32_MAX)return false;
+    if(producer_epoch!=id){producer_epoch=id;placement={};pending={};next=0;}
+    return true;
+}
+inline bool disjoint(unsigned a,unsigned n,unsigned b,unsigned m) noexcept {
+    return std::uint64_t(a)+n<=b || std::uint64_t(b)+m<=a;
+}
+inline bool motion_enabled() noexcept {
+    return atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed);
+}
+inline bool camera_enabled() noexcept {
+    return atlas_dma::quad_kick::camera_enabled.load(std::memory_order_relaxed);
+}
+inline void invalidate_placement() noexcept { placement.context=0; }
+inline void place(const Cpu &c,unsigned context,unsigned slot,bool layout,bool copied_anchor=true) noexcept {
+    invalidate_placement();
+    if(!layout || g_watch_on || !(motion_enabled() || camera_enabled()) ||
+       !epoch() || (context&15u) || (slot&15u) || !field_camera::span(context,1184) ||
+       !field_camera::span(slot,48) || !disjoint(context,1184,slot,48))return;
+    if(copied_anchor && std::memcmp(PS2_RAM+slot+16,PS2_RAM+context+64,16))return;
+    const auto *camera=field_camera::find(context);
+    if(!camera || std::memcmp(c.vu0.vf+20,PS2_RAM+context+208,64))return;
+    auto &value=placement.value;
+    value.version=scene_source::qmap_version;value.kind=scene_source::qmap_quad;value.camera=*camera;
+    std::memcpy(value.anchor.data(),PS2_RAM+slot+16,16);
+    std::memcpy(value.billboard.data(),PS2_RAM+context+336,48);
+    if(!scene_source::finite(value.anchor) || !scene_source::finite(value.billboard) ||
+       value.anchor[3]!=1.f || value.billboard[0][3]!=0.f ||
+       value.billboard[1][3]!=0.f || value.billboard[2][3]!=0.f)return;
+    placement.context=context;placement.slot=slot;
+    std::memcpy(placement.prepared.data(),c.vu0.vf+20,64);
+}
+template<unsigned Kind,std::size_t Count>
+inline void begin(const Cpu &c,const std::array<Reg128,Count> &local,bool retained) noexcept {
+    static_assert(Kind<=4);
+    constexpr bool rectangle=Kind==0 || Kind==2 || Kind==4;
+    static_assert(Count==(rectangle ? 2 : 4));
+    constexpr unsigned frame=rectangle ? 192 : 288;
+    constexpr unsigned data_bytes=std::array{45u,80u,39u,59u,52u}[Kind];
+    constexpr unsigned return_pc=std::array{0x15f79cu,0x15f7b0u,0x15f7c4u,0x15f7d8u,0x15f7ecu}[Kind];
+    if(!epoch()){invalidate_placement();return;}
+    const auto placed_context=std::exchange(placement.context,0u);
+    const auto &placed=placement;
+    const auto sp=c.r[29].w[0],data=c.r[16].w[0],context=c.r[rectangle ? 17 : 18].w[0];
+    for(auto &p:pending)if(p.sp==sp)p.sp=0;
+    if(!retained || !placed_context || placed_context!=context || g_watch_on ||
+       !(camera_enabled() || (!rectangle && motion_enabled())) ||
+       !field_camera::span(sp,frame) || !field_camera::span(data,data_bytes) ||
+       atlas_dma::word<unsigned>(PS2_RAM+sp+frame-8)!=return_pc ||
+       atlas_dma::word<unsigned>(PS2_RAM+sp+frame-32)!=placed.slot ||
+       !disjoint(sp,frame,data,data_bytes) || !disjoint(sp,frame,context,1184) ||
+       !disjoint(sp,frame,placed.slot,48) ||
+       std::memcmp(placed.prepared.data(),c.vu0.vf+20,64) ||
+       std::memcmp(placed.value.anchor.data(),PS2_RAM+placed.slot+16,16))return;
+    if constexpr(Kind==0) {
+        const auto unity=local[0].w[3];
+        if(fp::key(atlas_dma::word<unsigned>(PS2_RAM+0x56e288u))!=fp::key(unity) ||
+           fp::key(atlas_dma::word<unsigned>(PS2_RAM+0x56e28cu))!=fp::key(unity))return;
+    }
+    const auto owner=source(placed.slot,data,rectangle,Kind==1 ? 0 : Kind);
+    if(!owner)return;
+    // No re-entrant call occurs before the owned pending slot is filled.
+    // Reuse the unkeyed placement buffer instead of copying it to a temporary.
+    auto &value=placement.value;
+    value.kind=rectangle ? scene_source::qmap_rectangle : scene_source::qmap_quad;
+    std::memcpy(value.local.data(),local.data(),Count*16);
+    if constexpr(rectangle)value.local[2]=value.local[3]={};
+    if(!scene_source::valid(value))return;
+    for(unsigned i=0;i<Count;++i)if(value.local[i][3]!=1.f)return;
+    const auto row=unsigned(owner->row-PS2_RAM);
+    const atlas_dma::sprite_lifetimes::Owner binding{placed.slot,
+        atlas_dma::word<unsigned>(PS2_RAM+placed.slot),row,data,context};
+    const auto life=rectangle ? atlas_dma::sprite_lifetimes::bind(binding) : atlas_dma::quad_lifetimes::bind(binding);
+    if(!life)return;
+    const auto family=rectangle ? sprite_namespace : atlas_dma::quad_namespace|atlas_dma::quad_bit;
+    const atlas_dma::Motion motion{family|(std::uint64_t(row)<<25)|placed.slot,life};
+    Pending *out=nullptr;
+    for(auto &p:pending)if(!p.sp){out=&p;break;}
+    if(!out)out=&pending[next++%pending.size()];
+    *out={sp,placed.slot,data,context,motion,value};
+}
+inline const Pending *take(unsigned sp) noexcept {
+    if(!sp || !epoch())return nullptr;
+    for(auto &p:pending)if(p.sp==sp) {
+        // Physically immutable for this synchronous writer; clearing the
+        // key consumes it without copying or zeroing the camera payload.
+        p.sp=0;
+        return &p;
+    }
+    return nullptr;
+}
+} // namespace quad_source
+
 namespace quad_motion {
+template<unsigned Kind>
 inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned sp,unsigned slot,
         unsigned data,unsigned display,const std::uint8_t *packet) noexcept {
-    if(!atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed) || g_watch_on)return {};
+    if(g_watch_on)return {};
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
     const auto chart=c.r[18].w[0];
-    const auto ctx=ram[data+67];
+    const auto ctx=ram[data+(Kind==3 ? 43 : 67)];
     const auto table=0xadeae0u+owner.handle*320u;
     if((sp&15u) || !chart || chart>kRamSize-4 || word<unsigned>(ram+chart)!=display ||
        ctx>1 || table>kRamSize-320 || !atlas_dma::quad_header(packet,ctx) ||
@@ -78,9 +195,12 @@ inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned 
 }
 } // namespace quad_motion
 
-// Only invoked after the last original store of the authenticated 15c33c
-// PACKED writer, not on its common (also reachable by culling) epilogue label.
+// Only invoked after the last original store of an authenticated 11-QW
+// PACKED writer (full precision or compact), not on its common (also reachable by culling) epilogue label.
+template<unsigned Kind=1>
 inline void written_quad(const Cpu &c) noexcept {
+    static_assert(Kind==1 || Kind==3);
+    constexpr unsigned return_pc=Kind==3 ? 0x15f7d8u : 0x15f7b0u;
     constexpr auto family=motion_ingress::Family::qmap_quad;
     motion_ingress::ee.hit(family,motion_ingress::Step::writer);
     if(!atlas_dma::consumer)return;
@@ -88,11 +208,10 @@ inline void written_quad(const Cpu &c) noexcept {
     using atlas_dma::word;
     const auto span=[](std::uint32_t p,unsigned n){return p && p<=kRamSize-n;};
     const auto sp=c.r[29].w[0], display=c.r[17].w[0], data=c.r[16].w[0];
-    if(!span(sp,288)||!span(display,52)||word<std::uint32_t>(ram+sp+280)!=0x15f7b0u) return;
+    if(!span(sp,288)||!span(display,52)||word<std::uint32_t>(ram+sp+280)!=return_pc) return;
     const auto slot=word<unsigned>(ram+sp+256);
-    const auto owner=source(slot,data);
+    const auto owner=source(slot,data,false,Kind==3 ? 3 : 0);
     if(!owner)return;
-    const auto cell=source_cell(*owner);
     const auto end=word<std::uint32_t>(ram+display), begin=word<std::uint32_t>(ram+display+4);
     if((begin&15) || (end&15) || end<begin || end-begin<atlas_dma::quad_bytes ||
        end-begin>atlas_dma::bank_bytes)return;
@@ -106,8 +225,24 @@ inline void written_quad(const Cpu &c) noexcept {
     const auto *packet=scratch ? PS2_SPR+(at-kScratchpadBase) : ram+at;
     const std::span<const std::uint8_t,atlas_dma::quad_bytes> bytes(packet,atlas_dma::quad_bytes);
     atlas_dma::Proof proof;
-    if(cell && atlas_dma::quad(bytes,*cell)) {proof.cell=*cell;proof.apron=1;}
-    proof.motion=quad_motion::source_proof(c,*owner,sp,slot,data,display,packet);
+    if constexpr(Kind==1) {
+        const auto cell=source_cell(*owner);
+        if(cell && atlas_dma::quad(bytes,*cell)) {proof.cell=*cell;proof.apron=1;}
+    }
+    const auto *source=quad_source::take(sp);
+    const bool motion=quad_source::motion_enabled();
+    const bool camera=source && (motion || quad_source::camera_enabled()) &&
+        source->slot==slot && source->data==data && source->context==c.r[18].w[0] &&
+        !std::memcmp(source->value.local.data(),ram+sp+32,64);
+    if((Kind==1 && motion) || camera) {
+        const auto identity=quad_motion::source_proof<Kind>(c,*owner,sp,slot,data,display,packet);
+        if constexpr(Kind==1) { if(motion)proof.motion=identity; }
+        if(camera && identity.part && source->identity.part==identity.part &&
+           source->identity.lifetime==identity.lifetime) {
+            proof.motion=identity; // protects the camera from stale placement/epoch
+            proof.source=source->value;
+        }
+    }
     if(!proof.apron && !proof.motion.part)return;
     motion_ingress::ee.hit(family,motion_ingress::Step::owned);
     const bool staged=scratch ? atlas_dma::scratch_cells::stage(display,at-kScratchpadBase,bytes,proof) : atlas_dma::stage(at,bytes,proof);
@@ -129,35 +264,40 @@ inline void discard_pending() noexcept {
 // divide or screen clipping. Keep its observable EE frame and original
 // packet blocks, but feed the projector from these typed source corners
 // without rereading the transient guest copies on ordinary aligned RAM.
-template<unsigned Count>
+template<unsigned Count,unsigned Kind=Count==2 ? 0 : 1,bool Resume=false>
 inline void prepare_source_corners(Cpu &c) {
     static_assert(Count == 2 || Count == 4);
+    static_assert(Kind<5 && (Count==4)==(Kind==1 || Kind==3));
+    static_assert(!Resume || Kind==3);
     constexpr bool sprite=Count==2;
+    constexpr bool compact=Kind>=2, alpha=Kind==4;
     constexpr unsigned frame=sprite ? 192 : 288;
     constexpr unsigned saved=frame-32;
     constexpr unsigned xyz=32, st=xyz+16*Count, projected=st+16*Count;
     constexpr unsigned tint=projected+16*Count;
-    constexpr unsigned tag=sprite ? 0x992c58 : 0x992c78;
-    constexpr unsigned homogeneous_w=sprite ? 0xa77cec : 0xa77cf8;
+    constexpr unsigned tag=std::array{0x992c58u,0x992c78u,0x992c98u,0x992cd8u,0x992cb8u}[Kind];
+    constexpr unsigned homogeneous_w=std::array{0xa77cecu,0xa77cf8u,0xa77d04u,0xa77d1cu,0xa77d10u}[Kind];
     constexpr unsigned color=0xc265d0;
 
     auto &r=c.r;
-    set32(r[29],r[29].w[0]-frame);
+    if constexpr(!Resume) set32(r[29],r[29].w[0]-frame);
     const auto sp=r[29].w[0], data=r[5].w[0];
-    st64(sp+saved,r[16].d[0]);
-    st64(sp+saved+8,r[17].d[0]);
-    st64(sp+saved+16,r[18].d[0]);
-    st64(sp+saved+24,r[31].d[0]);
-    r[sprite ? 17 : 18].d[0]=r[4].d[0];
-    r[16].d[0]=r[5].d[0];
-    set32(r[14],tag);
-    for(unsigned i=0;i<4;++i) {
-        r[15].d[0]=ld64(tag+8*i);
-        st64(sp+8*i,r[15].d[0]);
+    if constexpr(!Resume) {
+        st64(sp+saved,r[16].d[0]);
+        st64(sp+saved+8,r[17].d[0]);
+        st64(sp+saved+16,r[18].d[0]);
+        st64(sp+saved+24,r[31].d[0]);
+        r[sprite ? 17 : 18].d[0]=r[4].d[0];
+        r[16].d[0]=r[5].d[0];
+        set32(r[14],tag);
+        for(unsigned i=0;i<4;++i) {
+            r[15].d[0]=ld64(tag+8*i);
+            st64(sp+8*i,r[15].d[0]);
+        }
     }
 
     std::array<Reg128,Count> corners{};
-    const bool retain=!(sp&15u) && sp<=kRamSize-frame && !g_watch_on;
+    const bool retain=!Resume && !(sp&15u) && sp<=kRamSize-frame && !g_watch_on;
     const auto forward=[&](unsigned from,unsigned to) {
         for(unsigned i=0;i<Count;++i) {
             if (retain) r[15]=corners[i];
@@ -165,11 +305,18 @@ inline void prepare_source_corners(Cpu &c) {
             st128((sp+to+16*i)&~15u,r[15]);
         }
     };
-    for(unsigned i=0;i<Count;++i) {
-        for(unsigned axis=0;axis<3;++axis) {
-            c.f[0]=ld32(data+12*i+4*axis);
+    for(unsigned i=Resume ? 2 : 0;i<Count;++i) {
+        for(unsigned axis=Resume && i==2 ? 1 : 0;axis<3;++axis) {
+            if constexpr(compact) {
+                r[15].sd[0]=std::int16_t(ld16(data+10*i+4+2*axis));
+                c.f[0]=fp::cvt_s_w(r[15].w[0]);
+            } else c.f[0]=ld32(data+12*i+4*axis);
             corners[i].w[axis]=c.f[0];
             st32(sp+st+16*i+4*axis,c.f[0]);
+            // Kind 3 has an independently dispatched continuation after its
+            // third X store. A direct resume preserves the already published
+            // corners, W and saved registers in the real guest frame.
+            if constexpr(Kind==3 && !Resume) if(i==2 && axis==0) c.budget-=50;
         }
         if (i==0) {
             set32(r[15],homogeneous_w);
@@ -179,10 +326,16 @@ inline void prepare_source_corners(Cpu &c) {
         st32(sp+st+16*i+12,c.f[1]);
     }
     forward(st,xyz);
+    if constexpr(!Resume) quad_source::begin<Kind>(c,corners,retain);
+    else {
+        quad_source::invalidate_placement();
+        if constexpr(Kind==3) (void)quad_source::take(sp);
+    }
 
     for(unsigned i=0;i<Count;++i) {
         for(unsigned axis=0;axis<2;++axis) {
-            r[15].sd[0]=std::int16_t(ld16(data+12*Count+4*i+2*axis));
+            const auto from=compact ? data+10*i+2*axis : data+12*Count+4*i+2*axis;
+            r[15].sd[0]=std::int16_t(ld16(from));
             corners[i].w[axis]=r[15].w[0];
             st32(sp+projected+16*i+4*axis,r[15].w[0]);
         }
@@ -193,28 +346,60 @@ inline void prepare_source_corners(Cpu &c) {
     forward(projected,st);
 
     set32(r[14],color);
-    for(unsigned i=0;i<4;++i) {
+    for(unsigned i=0;i<(alpha ? 3u : 4u);++i) {
         set32(r[15],ld32(color+4*i));
         st32(sp+tint+4*i,r[15].w[0]);
     }
-    set32(r[sprite ? 18 : 17],ld32(r[4].w[0]));
+    if constexpr(alpha) {
+        set32(r[14],ld32(color+12));
+        set32(r[15],128);
+        c.budget-=78;
+        st32(sp+tint+12,r[14].w[0]);
+        if(r[14].d[0]==r[15].d[0]) {
+            r[15].d[0]=ld8(data+25);
+            st32(sp+tint+12,r[15].w[0]);
+            c.budget-=2;
+        }
+    }
+    set32(r[sprite ? 18 : 17],ld32(r[alpha ? 17 : 4].w[0]));
     set32(r[11],sp+projected);
     set32(r[10],sp+xyz);
     set32(r[9],Count);
     r[12].d[0]=0;
     set32(r[15],0);
-    c.budget-=sprite ? 70 : 104;
+    c.budget-=alpha ? 6 : (compact ? (sprite ? 82 : 78) : (sprite ? 70 : 104));
 }
 
 // Qmap field traversals build the projection basis at context+208 from
 // the distinct input matrices at +144 and +336. These are the actual four
 // homogeneous columns, not the other camera matrix used by mouse picking.
 inline void compose_basis_column(Cpu &c) {
+    field_camera::project_column<4,9,true>(c.vu0,c.vu0.vf[8]);
+}
+
+// Ordinary field draw 0x199650. +960 is the world projection used
+// by picking; the first draw basis is +960 composed with +16. +208 is
+// reusable scratch later overwritten by per-object Qmap composition.
+inline void prepare_field_world_camera(Cpu &c) {
+    auto &r=c.r;
     auto &v=c.vu0;
-    vu::mulabc4<0>(v,15,4,v.vf[8].w[0]);
-    vu::maddabc4<0>(v,15,5,v.vf[8].w[1]);
-    vu::maddabc4<0>(v,15,6,v.vf[8].w[2]);
-    vu::maddbc4<1>(v,15,9,7,v.vf[8].w[3]);
+    set32(r[14],ld32(r[16].w[0]+1344u)); // field camera slot
+    const auto camera=r[14].w[0];
+    const auto compose=[&](unsigned out,unsigned left,unsigned right) {
+        set32(r[12],camera+out);set32(r[13],camera+left);set32(r[15],camera+right);
+        for(unsigned i=0;i<4;++i) ld128((r[13].w[0]+16*i)&~15u,v.vf[4+i]);
+        for(unsigned i=0;i<4;++i) {
+            ld128((r[15].w[0]+16*i)&~15u,v.vf[8]);
+            compose_basis_column(c);
+            st128((r[12].w[0]+16*i)&~15u,v.vf[9]);
+        }
+    };
+    compose(960,144,80);
+    field_camera::publish_world_projection(camera);
+    compose(208,960,16);
+    set32(r[15],camera+208);
+    ld128(r[15].w[0]&~15u,v.vf[20]);
+    c.budget-=65;
 }
 
 inline void publish_field_basis(Cpu &c,unsigned caller) {
@@ -246,6 +431,10 @@ template<bool Selected>
 inline void prepare_field_record_basis(Cpu &c) { // 0x15F428 and selected 0x161314 caller
     auto &r=c.r;
     auto &v=c.vu0;
+    const auto context=r[18].w[0],slot=r[16].w[0];
+    const bool layout=r[22].w[0]==context+80 && r[23].w[0]==context+384 &&
+        r[20].w[0]==context+144 && r[21].w[0]==context+208 &&
+        r[Selected ? 19 : 17].w[0]==context+64 && (Selected || r[15].w[0]==slot+16);
     if constexpr(Selected) set32(r[15],r[16].w[0]+16u);
     const auto position=r[Selected ? 19 : 17].w[0];
     ld128(r[15].w[0]&~15u,r[6]);
@@ -258,12 +447,17 @@ inline void prepare_field_record_basis(Cpu &c) { // 0x15F428 and selected 0x1613
     for(unsigned i=0;i<4;++i) ld128((r[20].w[0]+16*i)&~15u,v.vf[4+i]);
     compose_field_basis<false>(c,r[15].w[0],r[21].w[0],r[18].w[0]+208u);
     publish_field_basis(c,Selected ? 17 : 19);
+    quad_source::place(c,context,slot,layout);
     c.budget-=Selected ? 52 : 51;
 }
 
 inline void prepare_field_list_basis(Cpu &c) { // 0x161000, first right column in vf8
     compose_field_basis<true>(c,c.r[20].w[0],c.r[23].w[0],c.r[19].w[0]);
     publish_field_basis(c,22);
+    const auto context=c.r[18].w[0];
+    quad_source::place(c,context,c.r[16].w[0],
+        c.r[20].w[0]==context+336 && c.r[23].w[0]==context+208 && c.r[19].w[0]==context+208 &&
+        c.r[21].w[0]==context+144 && c.r[30].w[0]==context+80 && c.r[17].w[0]==context+64);
     c.budget-=16;
 }
 
@@ -276,7 +470,80 @@ inline void resume_field_list_basis(Cpu &c) { // independent 0x161040 entry, thi
     st128((output+48u)&~15u,v.vf[9]);
     for(unsigned i=0;i<4;++i) ld128((consumer+16*i)&~15u,v.vf[20+i]);
     publish_field_basis(c,22);
+    const auto context=c.r[18].w[0];
+    quad_source::place(c,context,c.r[16].w[0],
+        c.r[20].w[0]==context+336 && c.r[23].w[0]==context+208 && c.r[19].w[0]==context+208 &&
+        c.r[21].w[0]==context+144 && c.r[30].w[0]==context+80 && c.r[17].w[0]==context+64);
     c.budget-=16;
+}
+
+// The main field roster checks registry state before it projects an anchor.
+enum class RegistryMember { end, skip, candidate };
+template<bool Begin>
+inline RegistryMember select_field_registry_member(Cpu &c) { // 0x1B0090 / 0x1B0094
+    auto &r=c.r;
+    if constexpr(Begin){r[14].sd[0]=0xD10000;--c.budget;}
+    set32(r[14],r[14].w[0]+7712);
+    set32(r[15],r[15].w[0]+r[14].w[0]);
+    set32(r[16],ld32(r[15].w[0]+120));c.budget-=5;
+    if(!r[16].d[0]){r[16].d[0]=r[22].d[0];return RegistryMember::end;}
+    set32(r[14],ld32(r[16].w[0]+40));r[15].d[0]=r[14].d[0]&256u;c.budget-=4;
+    if(r[15].d[0]){
+        r[15].d[0]=r[14].d[0]&512u;c.budget-=3;
+        if(!r[15].d[0])return RegistryMember::candidate;
+    }
+    set32(r[17],r[17].w[0]+1);return RegistryMember::skip;
+}
+
+// The home-room residency gate consumes the projected anchor plus its
+// original per-layer offsets and signed extents. Its authored margin is
+// not a drawable aperture. A reject still calls the original room release.
+inline bool select_field_registry_bounds(Cpu &c) { // 0x1B0138
+    auto &r=c.r;
+    st32(r[29].w[0]+4,r[13].w[0]);
+    const auto compare=[&](unsigned offset,unsigned axis,bool upper) {
+        r[15].sd[0]=std::int16_t(ld16(r[16].w[0]+offset));
+        set32(r[15],r[15].w[0]+r[axis].w[0]);
+        r[15].d[0]=upper ? r[12].sd[0]<r[15].sd[0] : r[15].sd[0]<-350;
+        return r[15].d[0]!=0;
+    };
+    const bool left=compare(34,14,false);c.budget-=6;
+    set32(r[12],990);
+    if(left){
+        set32(r[5],r[16].w[0]+8);--c.budget;
+    } else {
+        const bool right=compare(32,14,true);c.budget-=5;
+        set32(r[5],r[16].w[0]+8);
+        if(!right){
+            const bool top=compare(38,13,false);c.budget-=5;
+            if(top){r[4].sd[0]=0xD00000;return false;}
+            const bool bottom=compare(36,13,true);c.budget-=5;
+            if(!bottom){set32(r[16],r[16].w[0]+8);return true;}
+            set32(r[5],r[16].w[0]+8);--c.budget;
+        }
+    }
+    r[4].sd[0]=0xD00000;--c.budget;return false;
+}
+
+// The main field-scene list has the same factors, but places its world
+// anchor directly into +384 rather than first publishing context +64.
+inline void prepare_field_scene_basis(Cpu &c) { // 0x1B0218
+    auto &r=c.r;auto &v=c.vu0;
+    const auto context=r[19].w[0],slot=r[16].w[0];
+    set32(r[14],ld32(r[29].w[0]+28u));
+    const bool layout=r[22].w[0]==context && r[30].w[0]==context+80 &&
+        r[21].w[0]==context+144 && r[20].w[0]==context+336 && r[23].w[0]==context+208 &&
+        r[18].w[0]==context+208 && r[14].w[0]==context+384 && r[15].w[0]==slot+16;
+    for(unsigned i=0;i<4;++i)ld128((r[30].w[0]+16*i)&~15u,v.vf[4+i]);
+    ld128(r[15].w[0]&~15u,v.vf[8]);
+    compose_basis_column(c);
+    st128(r[14].w[0]&~15u,v.vf[9]);
+    for(unsigned i=0;i<4;++i)ld128((r[21].w[0]+16*i)&~15u,v.vf[4+i]);
+    compose_field_basis<false>(c,r[20].w[0],r[23].w[0],r[18].w[0]);
+    set32(r[15],1);st32(context+1156u,r[15].w[0]);
+    r[4].d[0]=r[22].d[0];
+    c.budget-=48;
+    quad_source::place(c,context,slot,layout,false);
 }
 
 // Native owner of the authenticated Qmap homogeneous projection, shared
@@ -290,32 +557,38 @@ inline bool project_corners(Cpu &c, Observe observe) {
         set32(c.r[14],c.r[11].w[0]+c.r[15].w[0]);
         set32(c.r[15],c.r[10].w[0]+c.r[15].w[0]);
         ld128(c.r[15].w[0]&~15u,c.vu0.vf[4]);
-        vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);
-        vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
-        vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);
-        vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
+        field_camera::project_column<20,5,false>(c.vu0,c.vu0.vf[4]);
         observe(c); // stock Q38 observes homogeneous W immediately before divide
-        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
-        vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
-        vu::ftoi4(c.vu0,15,6,5,4);
-        vu::ftoi4(c.vu0,3,6,5,0);
-        st128(c.r[14].w[0]&~15u,c.vu0.vf[6]);
+        field_camera::finish_qmap_corner(c.vu0,c.vu0.vf[0].w[3]);
+        const auto stored=c.r[14].w[0]&~15u;
+        st128(stored,c.vu0.vf[6]);
         // Match the authenticated stores and reads, not just equivalent
         // floats. The writer sees rounded Z/W and the same early exits.
         set32(c.r[14],(c.r[12].w[0]<<4)+c.r[11].w[0]);
-        const auto w=ld32(c.r[14].w[0]+12);
+        // Only the full-precision quad owns this exact producer/consumer
+        // seam. A chained continuation may otherwise read a different word
+        // than the one just written; never bypass guest/MMIO or watched RAM.
+        const auto readback=c.r[14].w[0];
+        const auto sp=c.r[29].w[0];
+        const bool forwarded=Resume==0x15c4dc && stored==readback &&
+            sp && sp<=kRamSize-288 && !((sp|stored)&15u) &&
+            c.r[12].w[0]<4 && stored==sp+160+16*c.r[12].w[0] && !g_watch_on;
+        const auto result=[&](unsigned lane) {
+            return forwarded ? c.vu0.vf[6].w[lane] : ld32(readback+4*lane);
+        };
+        const auto w=result(3);
         c.budget-=18;
         set32(c.r[15],failure);
         if (std::int32_t(w)<0) return true;
 
-        const auto x=ld32(c.r[14].w[0]);
+        const auto x=result(0);
         c.r[13].d[0]=65535;
         c.budget-=3;
         if (std::int32_t(x)<0) { c.budget-=2;return true; }
         c.budget-=3;
         if (x>65535) return true;
 
-        const auto y=ld32(c.r[14].w[0]+4);
+        const auto y=result(1);
         c.budget-=3;
         if (std::int32_t(y)<0) return true;
         c.budget-=3;
@@ -383,6 +656,116 @@ inline bool accumulate_clip_flags(Cpu &c) {
             c.pc=Resume|kUnwind;
             return false;
         }
+    }
+}
+
+// Orthographic/local list candidate bounds, before any sprite/quad
+// projector or material dispatch. This chart belongs to its original
+// caller; do not interpret 320/224 as the perspective frame aperture.
+inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
+    auto &r=c.r;
+    auto &f=c.f;
+    const auto ret=[&] {c.budget-=2;c.pc=r[31].w[0];};
+    const auto compare=[&](unsigned offset,bool lower) {
+        f[1]=fp::cvt_s_w(r[15].w[0]);
+        f[0]=ld32(r[14].w[0]+offset);
+        fpu_compare(c,lower ? fp::key(f[1])<=fp::key(f[0]) : fp::key(f[0])<=fp::key(f[1]));
+        return (c.fcr31 & kFpuCondition)!=0;
+    };
+    set32(r[15],r[4].w[0]-320u);
+    f[1]=fp::cvt_s_w(r[15].w[0]);
+    set32(r[14],ld32(r[6].w[0]+36));
+    f[0]=ld32(r[14].w[0]+12);
+    fpu_compare(c,fp::key(f[1])<=fp::key(f[0]));
+    c.budget-=8;
+    r[2].d[0]=0;
+    if(!(c.fcr31 & kFpuCondition)){ret();return;}
+
+    set32(r[15],r[4].w[0]+320u);
+    const bool right=compare(0,false);c.budget-=7;
+    set32(r[15],r[5].w[0]-224u); // delay slot is not annulled
+    if(!right){ret();return;}
+
+    const bool top=compare(16,true);c.budget-=6;
+    set32(r[15],r[5].w[0]+224u);
+    if(!top){ret();return;}
+
+    const bool bottom=compare(4,false);c.budget-=6;
+    set32(r[2],1);
+    if(!bottom){r[2].d[0]=0;--c.budget;}
+    ret();
+}
+
+// Authenticated local Qmap roster, before any perspective projection. The
+// sentinel and slot reads occur after callbacks; the list is not immutable.
+template<UnitFn Unit>
+inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
+    auto &r=c.r;auto &f=c.f;auto &v=c.vu0;
+    const auto call=[&](unsigned entry,unsigned target,unsigned resume) {
+        r[31].sd[0]=static_cast<std::int32_t>(resume);
+        if(depth>=kMaxDepth){c.pc=target;return false;}
+        Unit(c,entry,depth+1);
+        return c.pc==resume;
+    };
+    const auto center=[&](unsigned direction) {
+        ld128(r[29].w[0]&~15u,v.vf[4]);
+        ld128(direction&~15u,v.vf[5]);
+        vu::mul4<0>(v,14,5,4,5);
+        vu::addbc4<0>(v,8,5,5,v.vf[5].w[1]);
+        vu::addbc4<1>(v,8,5,5,v.vf[5].w[2]);
+        r[2]=v.vf[5];f[0]=r[2].w[0];
+    };
+    switch(pc) {
+    case 0x15F63C: {
+        set32(r[29],r[29].w[0]-48);
+        const auto sp=r[29].w[0];
+        st64(sp+16,r[16].d[0]);st64(sp+24,r[17].d[0]);st64(sp+32,r[31].d[0]);
+        st32(sp+44,f[21]);st32(sp+40,f[20]);
+        r[17].d[0]=r[4].d[0];r[16].d[0]=r[5].d[0];
+        const auto source=r[6].w[0];
+        set32(r[15],source+22784);ld128(r[15].w[0]&~15u,r[8]);st128(sp&~15u,r[8]);
+        for(unsigned offset:{0u,8u}) {
+            f[1]=ld32(source+9376+offset/2);
+            f[0]=ld32(sp+offset);
+            f[0]=fp::ee::sub(c.fcr31,f[0],f[1]);st32(sp+offset,f[0]);
+        }
+        set32(r[15],source+22944);center(r[15].w[0]);f[21]=f[0]^fp::kSign;
+        set32(r[6],source+22960);center(r[6].w[0]);
+        set32(r[15],ld32(r[5].w[0]));
+        c.budget-=39;f[20]=f[0]^fp::kSign;
+        if(!r[15].d[0])goto done;
+        f[0]=fp::cvt_w_s(f[21]);--c.budget;
+        goto test;
+    }
+    case 0x15F6DC:test:
+        set32(r[4],f[0]);f[0]=fp::cvt_w_s(f[20]);set32(r[5],f[0]);
+        c.budget-=5;r[6].d[0]=r[16].d[0];
+        if(!call(126,0x15F5C4,0x15F6F0))return;
+        [[fallthrough]];
+    case 0x15F6F0:
+        c.budget-=2;
+        if(!r[2].d[0]){set32(r[16],r[16].w[0]+48);goto next;}
+        r[4].d[0]=r[17].d[0];c.budget-=3;
+        r[5].d[0]=r[16].d[0];
+        if(!call(132,0x15F730,0x15F704))return;
+        [[fallthrough]];
+    case 0x15F704:
+        set32(r[16],r[16].w[0]+48);--c.budget;
+    next:
+        set32(r[15],ld32(r[16].w[0]));c.budget-=3;
+        if(r[15].d[0]) {
+            f[0]=fp::cvt_w_s(f[21]);
+            if(c.budget<0 && preempt(c)){c.pc=0x15F6DC|kUnwind;return;}
+            goto test;
+        }
+        goto done;
+    case 0x15F710:
+        f[0]=fp::cvt_w_s(f[21]);--c.budget;
+    done:
+        const auto sp=r[29].w[0];
+        r[16].d[0]=ld64(sp+16);r[17].d[0]=ld64(sp+24);r[31].d[0]=ld64(sp+32);
+        f[21]=ld32(sp+44);f[20]=ld32(sp+40);
+        c.budget-=7;set32(r[29],sp+48);c.pc=r[31].w[0];return;
     }
 }
 
@@ -703,6 +1086,7 @@ inline bool writer_context(unsigned display) noexcept {
 // Authenticate the completed projection independently
 // of the *result* of the original horizontal tests. Vertical/W/Z and
 // source/packet ownership remain unchanged for this source family.
+template<bool Compact=false>
 inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c) noexcept {
     if (c.r[11].d[0]>1 || c.r[10].d[0]>1 ||
         c.r[9].d[0] != 1 || c.r[8].d[0] != 1) return {};
@@ -712,16 +1096,23 @@ inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c
     const auto get = [ram](std::uint32_t at) { return word<std::uint32_t>(ram + at); };
 
     const auto sp = c.r[29].w[0], display = c.r[17].w[0], data = c.r[16].w[0];
-    if ((sp & 15u) || !span(sp,288) || get(sp+280) != 0x15f7b0u ||
-        !span(display,104) || !span(data,80)) return {};
-    const auto owner=source(get(sp+256),data);
+    if ((sp & 15u) || !span(sp,288) || get(sp+280) != (Compact?0x15f7d8u:0x15f7b0u) ||
+        !span(display,104) || !span(data,Compact?59:80)) return {};
+    const auto owner=source(get(sp+256),data,false,Compact?3:0);
     if (!owner) return {};
     const auto table=0xadeae0u+owner->handle*320u;
     if (!span(table,320)) return {};
-    const auto context = ram[data+67];
-    if (context > 1 || get(0xa77cfc) != 0x44200000 || get(0xa77d00) != 0x43e00000)
+    const auto context = ram[data+(Compact?43:67)];
+    constexpr unsigned limits=Compact?0xa77d20:0xa77cfc;
+    if (context > 1 || get(limits) != 0x44200000 || get(limits+4) != 0x43e00000)
         return {};
 
+
+    if constexpr(Compact) {
+        const auto root=c.r[18].w[0];
+        if(!span(root,4) || get(root)!=display ||
+           !atlas_dma::quad_header(ram+sp+16*context,context))return {};
+    }
 
     struct Vertex { std::uint32_t x16,y16; };
     std::array<Vertex,4> vertices{};
@@ -733,8 +1124,13 @@ inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c
         // The writer packs Z by shifting left four, and the GS XYZF decoder
         // shifts it back. Keep the already clamped pre-rejection Z.
         if (point.x16 > 65535 || point.y16 > 65535 || get(at+8)>0xffffff ||
-            word<std::int32_t>(ram+at+12)<=0 || word<std::uint16_t>(ram+data+48+4*i)>0x3fffu ||
-            word<std::uint16_t>(ram+data+50+4*i)>0x3fffu) return {};
+            word<std::int32_t>(ram+at+12)<=0 || word<std::uint16_t>(ram+data+(Compact?10*i:48+4*i))>0x3fffu ||
+            word<std::uint16_t>(ram+data+(Compact?10*i+2:50+4*i))>0x3fffu) return {};
+        if constexpr(Compact) {
+            const auto uv=sp+96+16*i;
+            if(get(uv)!=word<std::uint16_t>(ram+data+10*i) ||
+               get(uv+4)!=word<std::uint16_t>(ram+data+10*i+2))return {};
+        }
         xmin = std::min(xmin,point.x16);
         xmax = std::max(xmax,point.x16);
         ymin = std::min(ymin,point.y16);
@@ -759,6 +1155,7 @@ inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c
 // authenticate is not a cull: preserve the original decision (including
 // state-bearing degenerate packets). No material residency, private
 // transport, or later GPU acknowledgement participates in this decision.
+template<bool Compact=false>
 inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool authored_source) noexcept {
     using at1_scene_visibility::Decision;
     const auto x_scale=::at1::camera::active_x_scale();
@@ -767,7 +1164,7 @@ inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool authored_so
     if(!authored_source || x_scale==::at1::camera::classic_x_scale || g_watch_on ||
        !gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire))
         return Decision::unavailable;
-    const auto bounds=field_visibility::projected_bounds(cpu);
+    const auto bounds=field_visibility::projected_bounds<Compact>(cpu);
     if(!bounds || !field_visibility::writer_context(cpu.r[17].w[0]))return Decision::unavailable;
     return bounds->visible(x_scale)?Decision::visible:Decision::outside;
 }
@@ -779,10 +1176,27 @@ inline bool reject_quad_horizontal(Cpu &c,bool authored_source) noexcept {
     return at1_scene_visibility::reject(decision,c.r[10].d[0]==0);
 }
 
+// Compact quad uses the same exact triangle strip and native off-scissor
+// consumer, but rescue only stock rejects. Never remove a stock state write.
+inline bool reject_compact_quad_horizontal(Cpu &c,bool authored_source) noexcept {
+    using at1_scene_visibility::Decision;
+    c.budget-=2;
+    const bool first=c.r[11].d[0]==0,second=c.r[10].d[0]==0;
+    const bool rescue=(first || second) && visibility<true>(c,authored_source)==Decision::visible;
+    if(first && !rescue)return true;
+    c.budget-=2;
+    return second && !rescue;
+}
+
 // 15bcb0's two-vertex writer continues at 15c000 with projected positions
 // already rounded. Rescue horizontal rejects only; the original UVs, Z,
 // vertical gates, material calls, packet reservation and rollover stay live.
+template<unsigned Kind=0>
 inline bool sprite_visible(const Cpu &c,bool authored_source) noexcept {
+    static_assert(Kind==0 || Kind==2 || Kind==4);
+    constexpr bool compact=Kind!=0;
+    constexpr unsigned resume=Kind==4?0x15f7ec:(compact?0x15f7c4:0x15f79c);
+    constexpr unsigned clip_limits=Kind==4?0xa77d14:(compact?0xa77d08:0xa77cfc);
     const auto x_scale=::at1::camera::active_x_scale();
     if(!authored_source || x_scale==::at1::camera::classic_x_scale || g_watch_on ||
        c.r[9].d[0]!=1 || c.r[8].d[0]!=1 ||
@@ -792,23 +1206,33 @@ inline bool sprite_visible(const Cpu &c,bool authored_source) noexcept {
     const auto get=[ram](unsigned address){return word<unsigned>(ram+address);};
     const auto sp=c.r[29].w[0], data=c.r[16].w[0], root=c.r[17].w[0], display=c.r[18].w[0];
     if(!sp || (sp&15u) || sp>kRamSize-192 || !root || root>kRamSize-4 || get(root)!=display ||
-       get(sp+184)!=0x15f79cu || get(0xa77cfc)!=0x44200000u || get(0xa77d00)!=0x43e00000u)
+       get(sp+184)!=resume || get(clip_limits)!=0x44200000u || get(clip_limits+4)!=0x43e00000u)
         return false;
-    const auto owner=source(get(sp+160),data,true);
-    if(!owner || ram[data+35]>1 || 0xadeae0u+owner->handle*320u>kRamSize-320 ||
+    const auto owner=source(get(sp+160),data,true,Kind);
+    if(!owner || ram[data+(compact?23:35)]>1 || 0xadeae0u+owner->handle*320u>kRamSize-320 ||
        !field_visibility::writer_context(display)) return false;
     const auto x0=get(sp+96),y0=get(sp+100),x1=get(sp+112),y1=get(sp+116);
     if(std::max({x0,y0,x1,y1})>65535u) return false;
+    if constexpr(compact) {
+        // The source is in its real compact layout, but its emitted tag is
+        // the same ordinary sprite tag used by the full-precision writer.
+        for(unsigned i=0;i<2;++i) {
+            const auto at=sp+96+16*i,uv=sp+64+16*i;
+            if(get(at+8)>0xffffffu || std::int32_t(get(at+12))<=0 ||
+               get(uv)>0x3fffu || get(uv+4)>0x3fffu)return false;
+        }
+    }
     return at1_scene_visibility::Bounds{int(std::min(x0,x1)),int(std::max(x0,x1)),
         int(std::min(y0,y1)),int(std::max(y0,y1))}.visible(x_scale);
 }
 
 // If either stock edge rejected, inspect the original sprite and aperture
 // only once. Both branch charges and their early-exit order remain exact.
+template<unsigned Kind=0>
 inline bool reject_sprite_horizontal(Cpu &c,bool authored_source) noexcept {
     c.budget-=2;
     const bool first=c.r[11].d[0]==0, second=c.r[10].d[0]==0;
-    const bool rescue=(first || second) && sprite_visible(c,authored_source);
+    const bool rescue=(first || second) && sprite_visible<Kind>(c,authored_source);
     if(first && !rescue) return true;
     c.budget-=2;
     return second && !rescue;

@@ -10,7 +10,6 @@ namespace ps2::at1_qmap_atlas {
 inline constexpr std::uint64_t sprite_tag=0x60bb400000008001ull;
 inline constexpr unsigned sprite_packet_bytes=7*16;
 inline constexpr std::uint32_t sprite_marker=0x51534d31; // Qmap sprite motion v1
-inline constexpr std::uint64_t sprite_namespace=0x51ull<<56;
 
 inline constexpr std::uint64_t sprite_registers(unsigned ctx) noexcept {
     return (0xffffffffff434361ull + 16u*ctx);
@@ -43,27 +42,38 @@ inline std::optional<at1_geometry::Draw> sprite_draw(const std::uint8_t *p,unsig
     return d;
 }
 
-// Emitting fallthrough only, after the last stock store at 15C324. The
-// writer's authenticated stack owns attributes and projected corners; the
-// texture load, palette, cursor, QWC charge and budget have already run.
-inline void written_sprite(const Cpu &c) noexcept {
+// The two authored endpoints must belong to this exact emitting stack and
+// packet. This hook runs after the ordinary material, palette and reservation
+// work. A receipt never removes or changes the actual draw registers.
+template<unsigned Kind=0>
+inline void written_rect(const Cpu &c) noexcept {
+    static_assert(Kind==0 || Kind==2 || Kind==4);
     constexpr auto family=motion_ingress::Family::qmap_sprite;
-    motion_ingress::ee.hit(family,motion_ingress::Step::writer);
-    if(!at1_geometry::consumer || g_watch_on)return;
+    constexpr auto return_pc=Kind==0 ? 0x15f79cu : Kind==2 ? 0x15f7c4u : 0x15f7ecu;
+    if constexpr(Kind==0) motion_ingress::ee.hit(family,motion_ingress::Step::writer);
+    const auto sp=c.r[29].w[0];
+    if(!field_camera::span(sp,192) || (sp&15u) || g_watch_on)return;
+    const auto *receipt=quad_source::camera_enabled() ? quad_source::take(sp) : nullptr;
+    if constexpr(Kind!=0) {
+        if(!receipt)return;
+        motion_ingress::ee.hit(family,motion_ingress::Step::writer);
+    } else if(!receipt && !at1_geometry::consumer)return;
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
-    const auto get=[ram](unsigned a){return word<std::uint32_t>(ram+a);};
-    const auto range=[](unsigned a,unsigned n){return a && a<=kRamSize-n;};
-    const auto sp=c.r[29].w[0], data=c.r[16].w[0], chart=c.r[17].w[0], display=c.r[18].w[0];
-    if(!range(sp,192) || (sp&15u) || !range(chart,4) || get(chart)!=display ||
-       word<std::uint64_t>(ram+sp+184)!=0x15f79cu || !field_visibility::writer_context(display))return;
+    const auto get=[ram](unsigned a){return word<unsigned>(ram+a);};
+    const auto data=c.r[16].w[0], chart=c.r[17].w[0], display=c.r[18].w[0];
+    if(word<std::uint64_t>(ram+sp+184)!=return_pc || !field_camera::span(chart,4) || get(chart)!=display ||
+       !field_visibility::writer_context(display))return;
     const auto slot=get(sp+160);
-    const auto owner=source(slot,data,true);
-    if(!owner || !source_cell(*owner))return;
-    motion_ingress::ee.hit(family,motion_ingress::Step::owned);
+    const auto owner=source(slot,data,true,Kind);
+    if(!owner)return;
+    const bool camera=receipt && receipt->value.kind==scene_source::qmap_rectangle &&
+        receipt->slot==slot && receipt->data==data && receipt->context==chart &&
+        !std::memcmp(receipt->value.local.data(),ram+sp+32,32);
+    if(!camera && (Kind!=0 || !at1_geometry::consumer || !source_cell(*owner)))return;
     const auto table=0xadeae0u+owner->handle*320u;
-    const auto ctx=ram[data+35];
-    if(ctx>1 || !range(table,320))return;
+    const auto ctx=ram[data+(Kind==0 ? 35 : 23)];
+    if(ctx>1 || !field_camera::span(table,320))return;
     const auto bank=get(display+4), end=get(display);
     if(end-bank<sprite_packet_bytes)return;
     const auto at=end-sprite_packet_bytes;
@@ -74,8 +84,9 @@ inline void written_sprite(const Cpu &c) noexcept {
     for(unsigned i=0;i<2;++i) {
         const auto uv=sp+64+16*i, xyz=sp+96+16*i;
         if(std::memcmp(packet+48+32*i,ram+uv,16) || std::memcmp(packet+64+32*i,ram+xyz,16) ||
-           word<std::uint64_t>(ram+uv+8) || get(xyz)>0xffff || get(xyz+4)>0xffff ||
-           get(xyz+8)>0xffffff0 || get(xyz+12)>0xff0)return;
+           word<std::uint64_t>(ram+uv+8) ||
+           (Kind!=0 && (get(uv)>0x3fffu || get(uv+4)>0x3fffu)) ||
+           get(xyz)>0xffffu || get(xyz+4)>0xffffu || get(xyz+8)>0xffffff0u || get(xyz+12)>0xff0u)return;
     }
     const auto scale=::at1::camera::active_x_scale();
     if(!std::isfinite(scale) || scale<=0 || scale>1)return;
@@ -83,17 +94,32 @@ inline void written_sprite(const Cpu &c) noexcept {
     const auto life=atlas_dma::sprite_lifetimes::bind({slot,get(slot),row,data,chart});
     if(!life)return;
     const auto part=sprite_namespace|(std::uint64_t(row)<<25)|slot;
-    st64(at+56,part);
-    st64(at+88,life);
-    st64(at+40,std::uint64_t(sprite_marker)|(std::uint64_t(std::bit_cast<std::uint32_t>(scale))<<32));
-    motion_ingress::ee.hit(family,motion_ingress::Step::stamped);
+    motion_ingress::ee.hit(family,motion_ingress::Step::owned);
+    if(camera && receipt->identity.lifetime==life && receipt->identity.part==part) {
+        atlas_dma::Proof proof{};
+        proof.motion={part,life};proof.source=receipt->value;proof.rectangle_scale=scale;
+        const auto bytes=std::span<const std::uint8_t,sprite_packet_bytes>(packet,sprite_packet_bytes);
+        if(atlas_dma::stage_rect(display,at,bytes,proof)) {
+            motion_ingress::ee.hit(family,motion_ingress::Step::stamped);
+            return;
+        }
+    }
+    if constexpr(Kind==0) {
+        // Preserve the existing motion-only path for an inset sprite or a
+        // frame without a camera receipt, never a second claim for this kick.
+        if(!at1_geometry::consumer || (camera && !source_cell(*owner)))return;
+        st64(at+56,part);
+        st64(at+88,life);
+        st64(at+40,std::uint64_t(sprite_marker)|(std::uint64_t(std::bit_cast<std::uint32_t>(scale))<<32));
+        motion_ingress::ee.hit(family,motion_ingress::Step::stamped);
+    }
 }
 
 // After material resolution and reservation, publish the original sprite or
 // quad PACKED tag. The existing ordered register/texture transport stays
 // authoritative. The ordinary isolated bank needs no cursor rereads between
 // stores, while debugger and aliased layouts retain exact guest write order.
-template<bool Quad>
+template<bool Quad,unsigned HandleOffset=Quad ? 64 : 32>
 inline void emit_qmap_packet(Cpu &c) {
     auto &r=c.r;
     const auto sp=r[29].w[0], display=r[Quad ? 17 : 18].w[0];
@@ -121,7 +147,7 @@ inline void emit_qmap_packet(Cpu &c) {
     st128((r[14].w[0]+16u)&~15u,r[15]);
     set32(r[13],read_cursor()); advance(r[13].w[0],16);
 
-    r[14].sd[0]=std::int16_t(ld16(r[16].w[0]+(Quad ? 64u : 32u)));
+    r[14].sd[0]=std::int16_t(ld16(r[16].w[0]+HandleOffset));
     set32(r[15],320);
     mmi::mult(c,0,r[14].w[0],r[15].w[0]);
     r[14].d[0]=c.lo.d[0];

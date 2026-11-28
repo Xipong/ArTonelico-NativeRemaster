@@ -20,8 +20,8 @@
   source descriptor, позу, clipping и read/write generations.
 - Battle-particle author `0x12F948 → 0x1622BC` и hook `0x1626E8`
   остаются отдельными от HSE wave binding. Qualification-only
-  synchronous receipt не доказывает production coverage.
-  [Material owner diagnostics](../scene/late-material-origin-census.md).
+  synchronous receipt не доказывает production coverage. Об оставшихся
+  потребителях и границах допуска см. [инвентарь эффектов](effect-mode-inventory.md#открытые-потребители).
 - `at1_hse_pose_binding.hpp` получает 2D poses из зарегистрированных
   HSE и исходной части. Точный owner/lifetime и ordered capture
   требуются до передачи motion candidate, не просто одинаковый address.
@@ -35,7 +35,7 @@
 
 **Два источника поз — не взаимозаменяемы.**
 
-- World sprite: `sprite_motion_candidate.hpp` связывает соседние source frame/transaction и однозначный completed receipt по actor/component/offset, registry epoch/revision и provenance serial. Одинаковые XY origin, локальная геометрия, transform, material, матрицы `+80/+144`, basis `+336..383` и projected Z/W обязательны; изменяется только экранный XY. `sprite_translation.hpp` отклоняет неподдержанный tile range атомарно. Запись в любой из 30 registry slots, даже тем же указателем, меняет revision, но не удостоверяет срок жизни произвольного allocation. Production motion tests use `tests/test_engine_scene_motion.py`.
+- World sprite: `sprite_motion_candidate.hpp` связывает соседние source frame/transaction и однозначный completed receipt по actor/component/offset, registry epoch/revision и provenance serial. Одинаковые XY origin, локальная геометрия, transform, material, матрицы `+80/+144`, basis `+336..383` и projected Z/W обязательны; изменяется только экранный XY. `sprite_translation.hpp` отклоняет неподдержанный tile range атомарно. Запись в любой из 30 registry slots, даже тем же указателем, меняет revision, но не удостоверяет срок жизни произвольного allocation. Prefix и два последних draw не равны целой сцене. Проверки двух полных источников, трёх внутренних слотов, точных fences и отказов передачи через GPU/host и `MotionPresenter` описаны в [компонентных проверках показа](../presentation/presentation-timing.md#компонентные-проверки); это отдельный контракт от изолированного повтора.
 - B01 cel 0: `native/at1_owned_hse_stream.hpp` ограничивает исходный GIF 1 MiB; допускает только 13 проверенных спрайтов и одинаковые transfer/palette/state вне них. Ошибка/смена identity отзывает историю, оставляет прежний output; новая совместимая пара может начать историю заново. Для 13 уже принятых scale-1 записей `at1_owned_gpu_sprite_translation.hpp` сохраняет поля вне координат, работает на сетке 1/16 px, общий сдвиг X не более 4 px, границы 640×448 без клипа. Ресурсы, время, камера и owner должны быть подтверждены вызывающей стороной. Через `tiles::build_now` перестроить bins, offsets и dispatch; не переносить старую сетку и не накладывать спрайт поверх оставленного оригинала. `tests/test_hse_gpu_midpoint.py` сверяет результат с независимо нарисованным X=321, `test_hse_gpu_occlusion.py` — непрозрачные передний/задний планы в известном порядке; это тестовая геометрия, не игровой фон.
 
 **Как воспроизвести исходный B01.** Взять `AT1_ELF`, `AT1_SYSTEM_MENU_GENERATED`, `AT1_ANIMATION_PAK`: `tests/test_native_hse_state.py` извлекает `fpack/B01.fp` (SHA-256 `8c302ac759073311d8482500670dbe7de5d2b523aa7bd8d9677a310e1b13e8a2`), `B01_01INI.hse` и пять TIM. Fixture задаёт image bases с шагом 256 GS blocks, palette `2048 + 32*i`, FRAME/scissor/XYOFFSET/TEST, TEXA (TA0/TA1=128, AEM=1) и ALPHA. Исходные actor init/draw и CLUT/TEXFLUSH сохраняют порядок; draw не меняет cel/timer. `tests/test_hse_sequence_replay.py::test_hse_cpu_compute_parity` дополнительно требует `AT1_WGPU_INCLUDE`, `AT1_WGPU_LIBRARY`; необязательный `AT1_TIM1_GPU_TEST_BACKEND=opengl` только для fixture. Сравнить каждый RGBA-байт CPU/compute при X=320/321/322; ошибка adapter/pipeline не заменяется CPU-pass.
@@ -45,7 +45,6 @@
 Replay проверяет заданную source-команду и GIF/GS state, а не живой
 темп игры, физический вывод или полноту сцены. Для активного
 presentation owner см. [presentation-timing.md](../presentation/presentation-timing.md).
-
 
 `tests/test_hse_pose_ingress.py` проверяет retail producer, а
 `tests/rendering/effects/test_battle_hse_raster.py` — исходные PACKED-вершины,

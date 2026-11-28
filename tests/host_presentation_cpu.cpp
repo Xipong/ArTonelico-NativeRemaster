@@ -97,6 +97,43 @@ void phase_stall_and_live_change() {
     assert(live.snapshot().deadline_samples == 0 && live.snapshot().deadline_resyncs == 0);
 }
 
+void cap_publication_without_completion() {
+    hp::Boundary b;
+    constexpr auto tick=4166667ns;
+    const auto time=zero+100ms;
+    b.configure(240);
+    assert(b.ready(time) && b.deadline()==zero && b.wait_timeout_ms(20,time)==0);
+    assert(b.begin(time) && b.deadline()==time+tick);
+    assert(!b.ready(time) && b.ready(time+tick) && b.wait_timeout_ms(20,time)==4);
+    assert(b.wait_timeout_ms(20,time+tick-1ns)==0 && b.work_budget_ms(7,time)>4.0);
+    assert(!b.begin(time+1ns) && b.deadline()==time+tick);
+    b.configure(240); // unchanged user settings may never reopen the cap
+    assert(!b.ready(time) && b.deadline()==time+tick);
+    // The async owner publishes physical completion separately, while
+    // the render planner keeps reading the same reservation.
+    std::thread complete([&] {
+        for(int i=0;i<4096;++i) b.completed(i%2==0,time+microseconds(i));
+    });
+    for(int i=0;i<4096;++i) {
+        assert(!b.ready(time) && b.deadline()==time+tick);
+        assert(b.wait_timeout_ms(2,time)==2 && b.work_budget_ms(7,time+tick-1ns)==0.25);
+    }
+    complete.join();
+    assert(b.snapshot().presents==2048 && b.snapshot().failed==2048);
+    b.configure(60);
+    assert(b.ready(time) && b.deadline()==zero && b.begin(time));
+    assert(b.deadline()==time+16666667ns && b.wait_timeout_ms(20,time)==16);
+    b.configure(0);
+    assert(b.ready(time-1s) && b.deadline()==zero && b.begin(time));
+    assert(b.wait_timeout_ms(20,time)==0 && b.work_budget_ms(7,time)==0.25);
+
+    // Zero is a valid armed deadline when the synthetic epoch starts less
+    // than one period earlier; readiness cannot treat it as unlimited.
+    b.configure(240);
+    assert(b.begin(zero-tick) && b.deadline()==zero);
+    assert(!b.ready(zero-1ns) && b.ready(zero));
+}
+
 void bounded_distribution_and_failure() {
     hp::Boundary timing;
     assert(timing.snapshot().recent_intervals == 0);
@@ -242,6 +279,7 @@ int main(int argc, char **argv) {
     }
     rates_and_clock_independence();
     phase_stall_and_live_change();
+    cap_publication_without_completion();
     bounded_distribution_and_failure();
     scheduled_ownership_and_deadlines();
     persisted_live_rate_changes(std::filesystem::absolute(argv[1]));

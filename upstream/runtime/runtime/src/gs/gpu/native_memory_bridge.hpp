@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -410,8 +411,10 @@ class Bridge {
     }
     WGPUDevice device_{};
     WGPUBindGroupLayout layout_{};
-    WGPUBindGroupLayout import_layout_{}, depth_sync_layout_{}, depth_import_layout_{};
-    WGPUComputePipeline pipeline_{}, import_pipeline_{}, depth_sync_pipeline_{};
+    WGPUBindGroupLayout import_layout_{}, depth_import_layout_{};
+    WGPUBindGroupLayout depth_sync_layout_[2]{}; // snapshot, in-place
+    WGPUComputePipeline pipeline_{}, import_pipeline_{};
+    WGPUComputePipeline depth_sync_pipeline_[2]{};
     WGPURenderPipeline depth_import_pipeline_{},complete_import_pipeline_{};
     WGPUBindGroupLayout complete_import_layout_{};
     WGPUBuffer empty_coverage_{};
@@ -434,7 +437,8 @@ public:
         params_.reset();
         if(pipeline_) wgpuComputePipelineRelease(pipeline_);
         if(import_pipeline_) wgpuComputePipelineRelease(import_pipeline_);
-        if(depth_sync_pipeline_) wgpuComputePipelineRelease(depth_sync_pipeline_);
+        discard_depth_sync(false);
+        discard_depth_sync(true);
         if(depth_import_pipeline_) wgpuRenderPipelineRelease(depth_import_pipeline_);
         if(complete_import_pipeline_) wgpuRenderPipelineRelease(complete_import_pipeline_);
         if(complete_import_layout_) wgpuBindGroupLayoutRelease(complete_import_layout_);
@@ -442,10 +446,9 @@ public:
         if(empty_coverage_) wgpuBufferRelease(empty_coverage_);
         if(layout_) wgpuBindGroupLayoutRelease(layout_);
         if(import_layout_) wgpuBindGroupLayoutRelease(import_layout_);
-        if(depth_sync_layout_) wgpuBindGroupLayoutRelease(depth_sync_layout_);
         if(depth_import_layout_) wgpuBindGroupLayoutRelease(depth_import_layout_);
-        pipeline_=nullptr;import_pipeline_=nullptr;depth_sync_pipeline_=nullptr;depth_import_pipeline_=nullptr;
-        layout_=nullptr;import_layout_=nullptr;depth_sync_layout_=nullptr;depth_import_layout_=nullptr;device_=nullptr;empty_coverage_=nullptr;
+        pipeline_=nullptr;import_pipeline_=nullptr;depth_import_pipeline_=nullptr;
+        layout_=nullptr;import_layout_=nullptr;depth_import_layout_=nullptr;device_=nullptr;empty_coverage_=nullptr;
     }
     bool initialize(WGPUDevice device) {
         if(device_==device && pipeline_ && import_pipeline_ && complete_import_layout_ && empty_coverage_) return true;
@@ -910,45 +913,78 @@ struct Params { a: array<vec4<u32>, 4>, }
         wgpuRenderPassEncoderDraw(pass,3,1,0,0);wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
         wgpuBindGroupRelease(group);
     }
-    // Authored HSE/model recipes use the existing 24-bit normalized depth
-    // contract. Restore their writes to the exact-Z owner before any later
-    // material or source-memory reader. Unchanged higher precision cells keep
-    // their original integer value instead of undergoing a float round trip.
-    void sync_authored_depth(WGPUCommandEncoder encoder,WGPUTextureView source,WGPUTextureView before,
-                             WGPUTextureView target,std::uint32_t width,std::uint32_t height) {
-        if(!depth_sync_pipeline_) {
-            constexpr char source_code[]=R"WGSL(
+    bool build_depth_sync(bool direct) {
+        if (depth_sync_pipeline_[direct]) return true;
+        std::string source=R"WGSL(
 @group(0) @binding(0) var source:texture_depth_2d;
+)WGSL";
+        source+=direct ? R"WGSL(
+@group(0) @binding(2) var output_depth:texture_storage_2d<r32uint,read_write>;
+fn old_depth(at:vec2<i32>)->u32 { return textureLoad(output_depth,at).x; }
+)WGSL" : R"WGSL(
 @group(0) @binding(1) var before:texture_2d<u32>;
 @group(0) @binding(2) var output_depth:texture_storage_2d<r32uint,write>;
+fn old_depth(at:vec2<i32>)->u32 { return textureLoad(before,at,0).x; }
+)WGSL";
+        source+=R"WGSL(
 @compute @workgroup_size(8,8)
 fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     if(any(id.xy>=textureDimensions(output_depth))) {return;}
-    let at=vec2<i32>(id.xy);let old=textureLoad(before,at,0).x;let value=textureLoad(source,at,0);
+    let at=vec2<i32>(id.xy);let old=old_depth(at);let value=textureLoad(source,at,0);
     let unchanged=f32(min(old,0xffffffu))/16777216.0;
     let next=select(u32(clamp(round(value*16777216.0),0.0,16777215.0)),old,value==unchanged);
     textureStore(output_depth,at,vec4<u32>(next,0u,0u,0u));
 }
 )WGSL";
-            WGPUBindGroupLayoutEntry e[3];for(unsigned i=0;i<3;++i){e[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;e[i].binding=i;e[i].visibility=WGPUShaderStage_Compute;}
-            e[0].texture.sampleType=WGPUTextureSampleType_Depth;e[0].texture.viewDimension=WGPUTextureViewDimension_2D;
-            e[1].texture.sampleType=WGPUTextureSampleType_Uint;e[1].texture.viewDimension=WGPUTextureViewDimension_2D;
-            e[2].storageTexture.access=WGPUStorageTextureAccess_WriteOnly;e[2].storageTexture.format=WGPUTextureFormat_R32Uint;e[2].storageTexture.viewDimension=WGPUTextureViewDimension_2D;
-            auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=3;ld.entries=e;
-            depth_sync_layout_=wgpuDeviceCreateBindGroupLayout(device_,&ld);
-            auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&depth_sync_layout_;
-            const auto layout=wgpuDeviceCreatePipelineLayout(device_,&pd);
-            auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code={source_code,sizeof(source_code)-1};
-            auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&code.chain;const auto module=wgpuDeviceCreateShaderModule(device_,&md);
+        WGPUBindGroupLayoutEntry e[3];for(unsigned i=0;i<3;++i){e[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;e[i].binding=i;e[i].visibility=WGPUShaderStage_Compute;}
+        e[0].texture.sampleType=WGPUTextureSampleType_Depth;e[0].texture.viewDimension=WGPUTextureViewDimension_2D;
+        e[1].texture.sampleType=WGPUTextureSampleType_Uint;e[1].texture.viewDimension=WGPUTextureViewDimension_2D;
+        e[2].storageTexture.access=direct?WGPUStorageTextureAccess_ReadWrite:WGPUStorageTextureAccess_WriteOnly;
+        e[2].storageTexture.format=WGPUTextureFormat_R32Uint;e[2].storageTexture.viewDimension=WGPUTextureViewDimension_2D;
+        if(direct) e[1]=e[2];
+        auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=direct?2:3;ld.entries=e;
+        auto &binding=depth_sync_layout_[direct];
+        binding=wgpuDeviceCreateBindGroupLayout(device_,&ld);
+        if(!binding) return false;
+        auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&binding;
+        const auto layout=wgpuDeviceCreatePipelineLayout(device_,&pd);
+        auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code={source.data(),source.size()};
+        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&code.chain;const auto module=wgpuDeviceCreateShaderModule(device_,&md);
+        if(layout && module) {
             auto cd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;cd.layout=layout;cd.compute.module=module;cd.compute.entryPoint={"main",4};
-            depth_sync_pipeline_=wgpuDeviceCreateComputePipeline(device_,&cd);
-            wgpuShaderModuleRelease(module);wgpuPipelineLayoutRelease(layout);
+            cd.label=direct?WGPUStringView{"native authored depth in-place",WGPU_STRLEN}:
+                            WGPUStringView{"native authored depth snapshot",WGPU_STRLEN};
+            depth_sync_pipeline_[direct]=wgpuDeviceCreateComputePipeline(device_,&cd);
         }
+        if(module) wgpuShaderModuleRelease(module);
+        if(layout) wgpuPipelineLayoutRelease(layout);
+        return depth_sync_pipeline_[direct]!=nullptr;
+    }
+    void discard_depth_sync(bool direct) {
+        if(depth_sync_pipeline_[direct]) wgpuComputePipelineRelease(depth_sync_pipeline_[direct]);
+        if(depth_sync_layout_[direct]) wgpuBindGroupLayoutRelease(depth_sync_layout_[direct]);
+        depth_sync_pipeline_[direct]=nullptr;
+        depth_sync_layout_[direct]=nullptr;
+    }
+    bool direct_depth_sync() const { return depth_sync_pipeline_[true]!=nullptr; }
+    // Authored HSE/model depth is separate from the exact-Z owner. Each
+    // invocation alone owns its exact destination cell; in-place loads never
+    // observe a second invocation's store. Unchanged saturated cells keep
+    // the full raw integer value, including bits outside the 24-bit grid.
+    void sync_authored_depth(WGPUCommandEncoder encoder,WGPUTextureView source,WGPUTextureView before,
+                             WGPUTextureView target,std::uint32_t width,std::uint32_t height) {
+        const bool direct=!before;
+        if(!depth_sync_pipeline_[direct]) throw std::runtime_error("Native authored depth sync unavailable");
         WGPUBindGroupEntry e[3];for(unsigned i=0;i<3;++i){e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;}
         e[0].textureView=source;e[1].textureView=before;e[2].textureView=target;
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_sync_layout_;gd.entryCount=3;gd.entries=e;
-        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
-        wgpuComputePassEncoderSetPipeline(pass,depth_sync_pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
+        if(direct) e[1]=e[2];
+        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_sync_layout_[direct];gd.entryCount=direct?2:3;gd.entries=e;
+        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
+        if(!group) throw std::runtime_error("Native authored depth bindings unavailable");
+        auto desc=WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;desc.label=direct?WGPUStringView{"native authored depth in-place",WGPU_STRLEN}:
+                                                                    WGPUStringView{"native authored depth snapshot",WGPU_STRLEN};
+        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,&desc);
+        wgpuComputePassEncoderSetPipeline(pass,depth_sync_pipeline_[direct]);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
         wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7)/8,(height+7)/8,1);
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
     }

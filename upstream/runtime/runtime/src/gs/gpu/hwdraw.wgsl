@@ -20,11 +20,12 @@ struct VOut {
     @location(3) @interpolate(flat) si: u32,
     @location(4) depth_delta: f32,
     @location(5) @interpolate(flat) field_index: u32,
+    @location(6) @interpolate(flat) cell_shift: vec2f,
 }
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
 @group(0) @binding(1) var<storage, read> scene_arena: array<u32>;
-@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, physical height, source image sample count
+@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, physical height, motion alpha (source ignores w)
 @group(0) @binding(3) var<storage, read> texture_pixels: array<u32>; // immutable decoded native RGBA
 @group(0) @binding(4) var<storage, read> texture_levels: array<vec4u>; // offset,width,height,source level
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // independent native source image or frozen source snapshot
@@ -84,31 +85,56 @@ fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
 @vertex
 fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
 
-// Only the paired vertex pipeline uses the instance index as a per-draw
-// scalar. There is no instance-rate buffer, and these draws have one instance.
+// Paired geometry is immutable. The visual tick changes only view.w; the
+// ordinary source shader and all material/depth formulas remain shared.
 fn motion_axis(a: f32, b: f32, t: f32) -> f32 {
     if (a==b) { return a; }
     if ((a<=0.0 && b>=0.0) || (a>=0.0 && b<=0.0)) { return (1.0-t)*a+t*b; }
     return a+t*(b-a);
 }
 
-fn motion_xy(a: vec2f, b: vec2f, instance: u32) -> vec2f {
-    let t=bitcast<f32>(instance);
-    return vec2f(motion_axis(a.x,b.x,t),motion_axis(a.y,b.y,t));
+fn motion_xy(a: vec2f, b: vec2f) -> vec2f {
+    return vec2f(motion_axis(a.x,b.x,view.w),motion_axis(a.y,b.y,view.w));
+}
+
+fn motion_vertex(v: VIn, endpoint: vec2f, vertex_index: u32, clip_z: f32) -> VOut {
+    var pose=v;
+    pose.pos=motion_xy(v.pos,endpoint);
+    var shift=vec2f(0.0);
+    // Replay bindings use their otherwise unused texture arena for one
+    // descriptor per retained draw. Setup and vertex indices are rebased
+    // independently after an actor checkpoint.
+    let b=1u+8u*((v.si & ~VERTEX_SETUP_FLAGS)-scene_arena[0]);
+    let projection=bitcast<f32>(scene_arena[b+7u]);
+    if (projection>0.0) {
+        let start_origin=vec2f(bitcast<f32>(scene_arena[b+1u]),bitcast<f32>(scene_arena[b+2u]));
+        let end_origin=vec2f(bitcast<f32>(scene_arena[b+3u]),bitcast<f32>(scene_arena[b+4u]));
+        let cell_extent=vec2f(bitcast<f32>(scene_arena[b+5u]),bitcast<f32>(scene_arena[b+6u]));
+        let corner_index=array<u32,6>(0u,1u,2u,1u,3u,2u)[vertex_index-scene_arena[b]];
+        let corner_offset=select(vec2f(0.0),cell_extent,(vec2u(corner_index) & vec2u(1u,2u))!=vec2u(0u));
+        let origin=motion_xy(start_origin,end_origin);
+        let corner=origin+corner_offset;
+        let center=0.5*view.x;
+        pose.pos=vec2f(select(fma(corner.x-center,projection,center),corner.x,projection==1.0),corner.y);
+        shift=origin-start_origin;
+        // Original projected endpoints are the source-pose oracle. Avoid a
+        // second projection rounding at exactly either retained endpoint.
+        if (view.w==0.0) { pose.pos=v.pos; }
+        if (view.w==1.0) { pose.pos=endpoint; }
+    }
+    var out=vertex(pose,clip_z);
+    out.cell_shift=shift;
+    return out;
 }
 
 @vertex
-fn vs_motion(v: VIn, @location(6) next_xy: vec2f, @builtin(instance_index) instance: u32) -> VOut {
-    var pose=v;
-    pose.pos=motion_xy(v.pos,next_xy,instance);
-    return vertex(pose, v.z);
+fn vs_motion(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32) -> VOut {
+    return motion_vertex(v,endpoint,vertex_index,v.z);
 }
 
 @vertex
-fn vs_motion_depth(v: VIn, @location(6) next_xy: vec2f, @builtin(instance_index) instance: u32) -> VOut {
-    var pose=v;
-    pose.pos=motion_xy(v.pos,next_xy,instance);
-    return vertex(pose, 0.5);
+fn vs_motion_depth(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32) -> VOut {
+    return motion_vertex(v,endpoint,vertex_index,0.5);
 }
 
 @vertex
@@ -144,7 +170,7 @@ fn shifted_axis_cell(n: i32, d: i32, delta: f32) -> i32 {
     return q - i32(base) - select(0, 1, carry);
 }
 
-fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
+fn indexed_composite_cell(pos: vec2<f32>, setup: u32, motion_shift: vec2f) -> vec2<i32> {
     // Recover the integer GS cell at the host sample centre, including the
     // inverse of scene_project_x. Integer arithmetic keeps exact boundaries
     // independent of interpolator rounding, including odd target extents.
@@ -152,9 +178,10 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     let width = i32(setups[setup + 46u]);
     let xform = setups[setup + 47u];
     let sampling = setups[setup + 41u];
-    let shifted = (sampling & 32768u) != 0u;
-    var displacement = vec2<f32>(0.0);
-    if (shifted) {
+    let stored_shift = (sampling & 32768u) != 0u;
+    let shifted = stored_shift || any(motion_shift!=vec2f(0.0));
+    var displacement = motion_shift;
+    if (stored_shift) {
         displacement = vec2<f32>(bitcast<f32>(setups[setup + 58u]), bitcast<f32>(setups[setup + 59u]));
     }
     var x: i32;
@@ -862,7 +889,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         } else if ((flags & F_BILINEAR) == 0u) {
             var xy = vec2<i32>(floor(vec2<f32>(u, vv)));
             if ((source & 64u) != 0u) {
-                xy = indexed_composite_cell(in.pos.xy, b);
+                xy = indexed_composite_cell(in.pos.xy, b, in.cell_shift);
             }
             if ((source & 4u) != 0u) {
                 let bounds = vec2<u32>(setups[b + 42u], setups[b + 43u]);
@@ -1144,10 +1171,9 @@ fn fs_depth(in: VOut) -> DepthOut {
 
 // Same source transform and coverage as the ordinary motion pipeline.
 @vertex
-fn vs_motion_field(v: VIn, @location(6) next_xy: vec2f, @builtin(instance_index) shape: u32) -> VOut {
-    var pose=v;
-    pose.pos=motion_xy(v.pos,next_xy,field_meta[0].y);
-    var o=vertex(pose,0.5);
+fn vs_motion_field(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32,
+        @builtin(instance_index) shape: u32) -> VOut {
+    var o=motion_vertex(v,endpoint,vertex_index,0.5);
     o.field_index=shape;
     return o;
 }

@@ -44,10 +44,11 @@ public:
 
 private:
     friend class TextureResourceManager;
+    bool reuse_texture(const MaterialPipeline &, WGPUDevice, const ImageMaterial &, bool linear);
     bool upload_reusing(const MaterialPipeline &, WGPUDevice, WGPUQueue,
                         std::uint32_t, std::uint32_t, std::span<const std::byte>,
                         bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch);
-    WGPUTexture texture_{};
+    WGPUTextureView view_{};
     WGPUBindGroup group_{};
     Encoding encoding_=Encoding::premultiply;
 };
@@ -126,8 +127,15 @@ private:
         std::shared_ptr<ImageMaterial> gpu;
         std::uint64_t bytes{};
     };
+    static constexpr unsigned linear_sampler_bit=1u<<2;
+    static ImageKey image_key(const effect_author::Image &, hse_source::Opacity) noexcept;
+    static ImageKey sampling_peer(ImageKey key) noexcept {
+        key.mode^=linear_sampler_bit;
+        return key;
+    }
+    std::shared_ptr<ImageMaterial> cached_material(const ImageKey &);
     std::shared_ptr<ImageMaterial> material(const effect_author::Image &, TextureExtent,
-                                           hse_source::Opacity);
+                                           hse_source::Opacity, const ImageKey &);
     std::optional<std::uint64_t> surface_bytes(std::span<const TextureExtent>,
                                                std::span<const TextureExtent>) const noexcept;
     std::unique_ptr<TextureSurface> make_surface(TextureExtent) const;

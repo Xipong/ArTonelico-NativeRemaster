@@ -3,6 +3,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_atlas_dma.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_q38_source.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
@@ -176,7 +177,7 @@ void acknowledge_present(std::uint64_t frame, bool success, WindowReceipts recei
         }
     }
     host_presentation::completed(success,frame);
-    for(const auto &ticket:receipts)at1::window_ui::record_presented(ticket,success);
+    at1::window_ui::commit_presented(receipts,success);
     if (source) native_pointer_presented(source, success, source_viewport_matches);
 }
 void fail_lost_presentation() {
@@ -979,11 +980,11 @@ struct Job {
     std::vector<std::array<std::uint32_t, kParamStride / 4>> records;
 };
 struct State {
-    std::mutex mutex;
-    std::condition_variable cv;
-    // The mutex/CV coordinate sleeping. The atomic publishes job ownership
-    // in both directions so an already-completed handoff need not lock it.
-    std::atomic<bool> busy{false};
+    // Single render producer, single submit worker. Only the render owner
+    // changes 0 to 1; only the worker changes 1 to 0. A waiter cannot miss
+    // an intervening cycle without itself making the opposite transition.
+    // A naturally aligned 32-bit word supports a native futex on Linux.
+    std::atomic<std::uint32_t> busy{0};
     Job job;
     std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for PS2_GPU_WGPU_TIME
 };
@@ -3278,6 +3279,29 @@ extern "C" __declspec(dllimport) void *__stdcall GetModuleHandleW(const wchar_t 
 extern "C" __declspec(dllimport) void *__stdcall GetCurrentThread();
 extern "C" __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
 #endif
+#ifdef _WIN32
+// Same synchronization import already used by the GS/VU queue.
+extern "C" __declspec(dllimport) int __stdcall WaitOnAddress(volatile void *, void *, std::size_t, unsigned long);
+extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void *);
+#endif
+void wait_for_owner(std::uint32_t old) {
+    auto &busy=g_state->busy;
+#ifdef _WIN32
+    static_assert(sizeof(busy)==sizeof(old) && std::atomic<std::uint32_t>::is_always_lock_free);
+    while (busy.load(std::memory_order_acquire)==old)
+        WaitOnAddress(&busy,&old,sizeof(old),0xfffffffful);
+#else
+    busy.wait(old,std::memory_order_acquire);
+#endif
+}
+void wake_owner() {
+#ifdef _WIN32
+    WakeByAddressSingle(&g_state->busy);
+#else
+    g_state->busy.notify_one();
+#endif
+}
+
 void loop() {
 #ifdef _WIN32  // the name shows in profilers and speedcheck (SetThreadDescription, Windows 10 1607 on, looked up so older systems still start)
     using SetDescription = long(__stdcall *)(void *, const wchar_t *);
@@ -3286,14 +3310,11 @@ void loop() {
 #elif defined(__linux__)
     pthread_setname_np(pthread_self(), "ps2 submit");
 #endif
-    std::unique_lock<std::mutex> lock(g_state->mutex);
     for (;;) {
-        g_state->cv.wait(lock, [] { return g_state->busy.load(std::memory_order_acquire); });
-        lock.unlock();
+        wait_for_owner(0);
         run(g_state->job);
-        lock.lock();
-        g_state->busy.store(false,std::memory_order_release);
-        g_state->cv.notify_all();
+        g_state->busy.store(0,std::memory_order_release);
+        wake_owner();
     }
 }
 
@@ -3306,14 +3327,12 @@ void drain() {
     // Acquire of the idle state covers the finished queue work, texture
     // releases and present receipts. It does not imply GPU completion.
     if (try_idle()) return;
-    std::unique_lock<std::mutex> lock(g_state->mutex);
-    if (try_idle()) return;
     wt::Scope s(wt::kDrain);
     const tail_trace::Scope tail("worker-drain", tail_trace::source_frame, g_state->job.trace_frame, g_state->job.trace_commands);
     // Trace metadata is immutable until completion; do not read mutable
     // submission counters or handles from the waiting thread.
     const LiveStep step{LiveStep::drain, g_state->job.trace_route, g_state->job.trace_frame, g_state->job.trace_commands, 0};
-    g_state->cv.wait(lock, [] { return try_idle(); });
+    wait_for_owner(1);
 }
 
 // Sole render owner only, after drain() or a successful try_idle(). Nothing
@@ -3328,9 +3347,8 @@ Job &slot() {
 }
 
 void go() {
-    std::lock_guard<std::mutex> lock(g_state->mutex);
-    g_state->busy.store(true,std::memory_order_release);
-    g_state->cv.notify_all();
+    g_state->busy.store(1,std::memory_order_release);
+    wake_owner();
 }
 }  // namespace post
 
@@ -4573,6 +4591,10 @@ void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint3
     out[4] = mask;
 }
 
+static std::uint32_t scissor_pair(std::uint64_t pair) {
+    return static_cast<std::uint32_t>(pair)&0x07ff07ffu;
+}
+
 std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) {
     const Context &c = st.ctx[(attr >> 9) & 1u];
     std::uint32_t flags = 0;
@@ -4612,8 +4634,8 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) 
     if (st.dthe & 1u)
         for (unsigned cell=0;cell<16;++cell)
             w[8+cell/8] |= std::uint32_t((st.dimx>>(cell*4))&7u) << (8+(cell%8)*3);
-    w[10] = (static_cast<std::uint32_t>(c.scissor) & 0x7FFu) | ((static_cast<std::uint32_t>(c.scissor >> 16) & 0x7FFu) << 16);
-    w[11] = (static_cast<std::uint32_t>(c.scissor >> 32) & 0x7FFu) | ((static_cast<std::uint32_t>(c.scissor >> 48) & 0x7FFu) << 16);
+    w[10] = scissor_pair(c.scissor);
+    w[11] = scissor_pair(c.scissor>>32);
     w[12] = static_cast<std::uint32_t>(c.tex0) & 0x3FFFu;
     w[13] = static_cast<std::uint32_t>(c.tex0 >> 14) & 0x3Fu;
     w[14] = static_cast<std::uint32_t>(c.tex0 >> 20) & 0x3Fu;
@@ -5211,6 +5233,7 @@ private:
 };
 
 static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell);
+static bool replace_native_geometry_kick(const State &, const at1_geometry::Draw &);
 
 static bool prepare_rgb24_band_pipelines(bool startup) {
     auto &painter=g_ordered_rgb24.painter;
@@ -5238,6 +5261,7 @@ static bool prepare_rgb24_band_pipelines(bool startup) {
 
 bool init(Mode m, const SurfaceTarget *target) {
     atlas_dma::consumer = nullptr;
+    atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
     at1_geometry::consumer = nullptr;
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
@@ -5581,9 +5605,10 @@ bool init(Mode m, const SurfaceTarget *target) {
         return true;
     };
     g_current_mode = m;
-    if(g_pc_scene)at1_geometry::consumer=draw_native_geometry;
+    if(g_pc_scene)at1_geometry::consumer=replace_native_geometry_kick;
     if (m == Mode::primary) {
         atlas_dma::consumer = draw_atlas_cell_u;
+        atlas_dma::quad_kick::camera_enabled.store(g_pc_scene,std::memory_order_relaxed);
         // Production geometry uses the ordinary source writer and scene_batch.
         // Never install the former private side painter as a second owner.
         authored_scene::wide_geometry_owner.store(g_pc_scene,std::memory_order_release);
@@ -6088,13 +6113,37 @@ static bool atlas_cell_sampling_enabled() {
     return !g_hd.source_keys() && (!g_hd.enabled() || g_hd.locale_only_palette_tracking());
 }
 
-static void draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
-                      const at1_geometry::Shape *native = nullptr, hw::SceneMotionShape motion = {}) {
+// Hot raster calls only carry a draw identity. The large, value-owned source
+// payload belongs to a retained batch entry, never to an unmarked draw.
+struct KickMotion {
+    std::uint32_t shape{};
+    std::uint64_t part{}, lifetime{};
+};
+struct PreparedNativeRaster {
+    std::uint32_t words[kPrimWords]{};
+    int box[4]{};
+};
+
+// A source kick must not change the ordered setup or flush an earlier image
+// when its canonical raster is refused. This also gives fan admission a
+// pure prerequisite: prepare every triangle before transferring ownership.
+static bool prepare_native_kick(const at1_geometry::Shape &shape,const Context &ctx,
+                                std::uint64_t attr,PreparedNativeRaster &raster) {
+    if(!at1_geometry::raster::make_record(shape,raster.words,raster.box,float(g_scale),
+                                         scissor_pair(ctx.scissor),scissor_pair(ctx.scissor>>32),
+                                         (attr&0x100u)!=0,(attr&8u)!=0)) return false;
+    return std::max(0,raster.box[0])<=std::min(2047,raster.box[2]) &&
+           std::max(0,raster.box[1])<=std::min(2047,raster.box[3]);
+}
+static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
+                      const at1_geometry::Shape *native = nullptr, const KickMotion *motion = nullptr,
+                      bool replacing_kick = false,
+                      PreparedNativeRaster *prepared = nullptr) {
     const auto *q38_neighbour=native?nullptr:q38_source::neighbour(st,v,count);
     auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
     const auto *const hse_key=!native && hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
     if (g_image.active && !g_image.pending.empty()) flush_image();
-    if (!native && draw_original_hud(st,v,count))return;
+    if (!native && draw_original_hud(st,v,count))return true;
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -6134,6 +6183,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         setup=cell_setup.data();
         return true;
     }();
+    if (replacing_kick && cell && !clamp_cell) return false;
     const std::uint32_t flags = cache.flags;
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -6143,20 +6193,25 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
     const float samples = static_cast<float>(g_scale);
 
-    std::uint32_t rec[kPrimWords] = {};
+    std::uint32_t raw[kPrimWords];
+    auto &rec=prepared ? prepared->words : raw;
+    if(!prepared) std::fill_n(raw,kPrimWords,0u);
     int minx, miny, maxx, maxy;
-    if(native) {
+    if(prepared) {
+        const auto &box=prepared->box;
+        minx=box[0];miny=box[1];maxx=box[2];maxy=box[3];
+    } else if(native) {
         int box[4];
-        if(!at1_geometry::raster::make_record(*native,rec,box,samples,setup[10],setup[11],fst,iip))return;
+        if(!at1_geometry::raster::make_record(*native,rec,box,samples,setup[10],setup[11],fst,iip))return false;
         minx=box[0];miny=box[1];maxx=box[2];maxy=box[3];
     } else switch (prim) {
     case 3: case 4: case 5: {
-        if (count < 3) return;
+        if (count < 3) return false;
         // the corners, the edge rule and the box as vectors (setup.hpp; tests/draw_setup.cpp checks it against the scalar arithmetic)
         int box[4];
         if (!prim_setup::triangle(rec, box, v, ofx, ofy, samples, setup[10], setup[11], fst, iip)) {
             hse::raster_decline(hse_key,hse::RasterStage::culled);
-            return;
+            return false;
         }
         minx = box[0];
         miny = box[1];
@@ -6203,7 +6258,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         const int x = static_cast<int>(sx(v[0])), y = static_cast<int>(sy(v[0]));
         minx = maxx = x;
         miny = maxy = y;
-        if (x < scax0 || x > scax1 || y < scay0 || y > scay1) return;
+        if (x < scax0 || x > scax1 || y < scay0 || y > scay1) return false;
         rec[1] = 3;
         rec[4] = static_cast<std::uint32_t>(x);
         rec[5] = static_cast<std::uint32_t>(y);
@@ -6212,7 +6267,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         break;
     }
     default:
-        return;
+        return false;
     }
 
     minx = std::max(minx, 0);
@@ -6220,9 +6275,11 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
     if (minx > maxx || miny > maxy) {
-        draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
+        // A source kick without an ordinary record is still owned by GS:
+        // its original material may also need the native wide-only path.
+        if (!replacing_kick) draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
         hse::raster_decline(hse_key,hse::RasterStage::culled);
-        return;
+        return false;
     }
     if (stat::g_on) stat::shape(st, attr, v, count, flags, minx, miny, maxx, maxy, cache.tex.lo, cache.tex.hi);
     if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
@@ -6280,7 +6337,10 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
                     Range reads;
                     return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && vram_overlaps(reads, b.z_range));
                 };
-                if (native || !texel_rect(setup, v, count, prim, fst, rect)) {
+                // An exact Qmap strip still supplies the original ordered texel
+                // footprint; unlike other typed draws its UV is verified.
+                const bool original_uv=!native || (replacing_kick && motion && prim==4);
+                if (!original_uv || !texel_rect(setup, v, count, prim, fst, rect)) {
                     if (!exact_ok || !exact_join()) {
                         g_why = kWhyTexel;
                         emit_all();
@@ -6444,13 +6504,14 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     }
     if (g_pc_scene && !cell && q38_neighbour) append_fringe_neighbour(b,rec,q38_neighbour,std::move(fringe_proof),st);
     else append_batch_shape(b,rec);
-    // The original Qmap quad still owns atlas sampling and ordinary raster.
-    // Attach its exact source witness only after the stock primitive is appended.
-    if (!native && atlas_dma::quad_kick::active && hw::scene_motion_capturing())
-        if (const auto q=atlas_dma::quad_kick::match(st,v,count)) motion={0,q->ordinal,q->part,q->lifetime};
-    if (motion.part && hw::scene_motion_capturing()) try {
-        motion.primitive=static_cast<std::uint32_t>(b.prims.size()/kPrimWords-1);
-        b.motion.push_back(motion);
+    // Match a stock Qmap endpoint only when motion is captured. A scoped
+    // claim is borrowed here; the immutable batch owns the resulting mark.
+    if ((motion || (!native && atlas_dma::quad_kick::active)) && hw::scene_motion_capturing()) try {
+        const auto *q=!native ? atlas_dma::quad_kick::check<true>(st,v,count) : nullptr;
+        const auto primitive=static_cast<std::uint32_t>(b.prims.size()/kPrimWords-1);
+        if (q) b.motion.push_back({primitive,q->ordinal,q->part,q->lifetime});
+        else if (motion && motion->part)
+            b.motion.push_back({primitive,motion->shape,motion->part,motion->lifetime});
     } catch (const std::bad_alloc &) { /* canonical draw has already been appended */ }
     static_assert(kPrimWords==28&&kSetupWords==40);
     if(!native && at1_scene_provenance::active.claim&&!g_hd.enabled())
@@ -6466,6 +6527,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         g_why = kWhySize;
         emit_all();
     }
+    return true; // the ordered batch owns this primitive
 }
 
 void draw(const State &st, const Vertex *v, int count) {
@@ -6476,9 +6538,9 @@ void draw(const State &st, const Vertex *v, int count) {
 // material planner and native scene recorder, not the GS vertex assembler.
 // Until source families are bound and validated, refuse modes for which the
 // native producer must provide additional material/target ownership.
-bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
+static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &d,bool replacing_kick) {
     using namespace at1_geometry;
-    if(!g_pc_scene || !valid(d) || (d.header.flags&(texture_write|atlas_cell)))return false;
+    if(!g_pc_scene || (d.header.flags&(texture_write|atlas_cell)))return false;
     const auto attr=d.header.prim;
     const auto &ctx=st.ctx[(attr>>9)&1u];
     if((attr&16u) && ctx.tex0!=d.header.tex0)return false; // actual CLUT/TEX0 write belongs to ordered caller
@@ -6495,10 +6557,18 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     auto bounds=viewport::aperture(width,display_chart?g_dense_logical_h:height,scale);
     if(!viewport::valid(bounds))return false;
     // Preflight the complete command before touching render state.
-    std::vector<Shape> ready;
+    // Keep the normal sprite/short strip transaction on the stack. Large
+    // batches still preflight before any draw and spill without reordering.
+    std::array<Shape,4> inline_shapes;
+    std::size_t inline_count=0;
+    std::vector<Shape> extra_shapes;
+    const auto keep=[&](const Shape &s) {
+        if(inline_count<inline_shapes.size()) inline_shapes[inline_count++]=s;
+        else extra_shapes.push_back(s);
+    };
     bool supported=true;
     bool motion_topology=true;
-    shapes(d,[&](Shape s){
+    if(!shapes(d,[&](Shape s){
         if(d.header.flags&source_plane)for(unsigned i=0;i<s.count;++i){
             s.vertices[i].x-=float(ctx.xyoffset&65535u)/16.f;
             s.vertices[i].y-=float((ctx.xyoffset>>32)&65535u)/16.f;
@@ -6506,7 +6576,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
         bool large=false;
         for(unsigned i=0;i<s.count;++i)
             large|=std::abs(s.vertices[i].x)>65536||std::abs(s.vertices[i].y)>65536;
-        if(!large){ready.push_back(s);return;}
+        if(!large){keep(s);return;}
         motion_topology=false; // clipped fan has no source-proven vertex correspondence
         if((s.prim&7)!=3){supported=false;return;}
         const auto clipped=viewport::triangle(s,bounds);
@@ -6516,9 +6586,14 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
                 byte(p.r)|(byte(p.g)<<8)|(byte(p.b)<<16)|(byte(p.a)<<24),float(p.u),float(p.v),float(p.q),byte(p.fog)};
         };
         for(unsigned i=2;i<clipped.count;++i)
-            ready.push_back({s.prim,3,{pack(clipped.vertices[0]),pack(clipped.vertices[i-1]),pack(clipped.vertices[i])}});
-    });
-    if(!supported)return false;
+            keep({s.prim,3,{pack(clipped.vertices[0]),pack(clipped.vertices[i-1]),pack(clipped.vertices[i])}});
+    })) return false; // shapes validates the entire draw before visiting any shape
+    // A stock kick is an all-or-nothing transaction. Never begin replacing
+    // a split, clipped or empty command and then ask GS to replay all of it.
+    if(!supported || (replacing_kick && (!(d.header.flags&source_plane) ||
+       !motion_topology || inline_count!=1 || !extra_shapes.empty()))) return false;
+    PreparedNativeRaster prepared;
+    if(replacing_kick && !prepare_native_kick(inline_shapes[0],ctx,attr,prepared))return false;
     State effective=st;
     effective.prmodecont=1;
     // Setup cache uses the ordered state generation, and all emitted shapes
@@ -6526,7 +6601,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     // footprint/diagnostic data; native XY/STQ/depth go into the record above.
     ++g_setup_generation;
     std::uint32_t shape=0;
-    for(const auto &s:ready){
+    const auto record=[&](const Shape &s){
         effective.prim=s.prim;
         Vertex aux[3]{};
         const auto safe=[](double v){return std::uint32_t(std::clamp(v,0.,4294967295.));};
@@ -6536,13 +6611,77 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
             v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
             v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
         }
-        draw_impl(effective,aux,int(s.count),nullptr,&s,
-            {0,shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime});
+        const KickMotion marks{shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime};
+        return draw_impl(effective,aux,int(s.count),nullptr,&s,marks.part?&marks:nullptr,replacing_kick,
+                         replacing_kick ? &prepared : nullptr);
+    };
+    if (replacing_kick) {
+        const bool recorded=record(inline_shapes[0]);
+        ++g_setup_generation;
+        return recorded;
     }
+    for(const auto &s:std::span(inline_shapes).first(inline_count)) record(s);
+    for(const auto &s:extra_shapes) record(s);
     ++g_setup_generation;
     return true;
 }
 
+bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
+    return draw_native_geometry_impl(st,d,false);
+}
+
+static bool replace_native_geometry_kick(const State &st,const at1_geometry::Draw &d) {
+    return draw_native_geometry_impl(st,d,true);
+}
+
+
+bool draw_native_qmap_kick(const State &st,const Vertex *stock,int count,const atlas_dma::Kick *binding,
+                           const atlas_dma::quad_kick::Endpoint &endpoint) {
+    using atlas_dma::quad_kick::CameraResult;
+    auto *proof=atlas_dma::quad_kick::active;
+    const auto attr=(st.prmodecont&1u)?st.prim:((st.prim&7u)|(st.prmode&~7ull));
+    const auto ctx=unsigned(attr>>9)&1u;
+    if (!g_pc_scene || atlas_dma::active!=binding || !proof || proof->consumed || &proof->endpoint!=&endpoint ||
+        !atlas_dma::current(endpoint.lifetime>>32) || endpoint.ordinal>1 || !endpoint.part ||
+        endpoint.source.version!=scene_source::qmap_version || endpoint.source.kind!=scene_source::qmap_quad ||
+        !stock || count!=3 || attr!=(0x174u|(ctx<<9)) ||
+        (binding && (binding->attr!=attr || st.ctx[ctx].tex0!=binding->tex0))) return false;
+
+    if (proof->camera_result==CameraResult::pending) {
+        std::array<Reg128,4> corners;
+        proof->camera_result=CameraResult::refused;
+        if (field_camera::qmap_corners(endpoint.source,corners)) {
+            for (unsigned i=0;i<4;++i) {
+                const auto &p=corners[i];
+                if (p.w[0]>65535u || p.w[1]>65535u || std::int32_t(p.w[3])<=0) return false;
+                // Before PACKED, the original writer clamps negative Z and
+                // the GS XYZF lane stores a 24-bit depth.
+                proof->camera_xyz[i]={p.w[0],p.w[1],std::int32_t(p.w[2])<0?0u:p.w[2]&0xffffffu};
+            }
+            proof->camera_result=CameraResult::ready;
+        }
+    }
+    if (proof->camera_result!=CameraResult::ready) return false;
+
+    const auto &target=st.ctx[ctx];
+    const auto x0=float(target.xyoffset&65535u)/16.f, y0=float((target.xyoffset>>32)&65535u)/16.f;
+    at1_geometry::Shape shape{unsigned(attr&~7ull)|3u,3,{}};
+    for (unsigned i=0;i<3;++i) {
+        const auto &v=stock[i];
+        const auto &p=proof->camera_xyz[endpoint.ordinal+i];
+        // This first source-camera owner only substitutes exact stock
+        // endpoints. Unsupported rounding or a changed camera leaves GS in
+        // charge of the original draw, including its existing wide route.
+        if (p[0]!=v.x || p[1]!=v.y || p[2]!=v.z) return false;
+        const auto rgba=unsigned(v.r)|(unsigned(v.g)<<8)|(unsigned(v.b)<<16)|(unsigned(v.a)<<24);
+        shape.vertices[i]={float(p[0])/16.f-x0,float(p[1])/16.f-y0,p[2],rgba,
+                           float(v.u),float(v.v),1.f,v.f};
+    }
+    // Keep the strip PRIM, actual TEX0 and live CLUT slot in the ordinary
+    // material planner. Only the triangle projection comes from the camera.
+    const KickMotion marks{endpoint.ordinal,endpoint.part,endpoint.lifetime};
+    return draw_impl(st,stock,count,binding?&binding->cell:nullptr,&shape,&marks,true);
+}
 
 static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas_dma::Cell cell) {
     draw_impl(st,v,count,&cell);
@@ -8539,6 +8678,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 
 void suspend_presentation() {
     post::drain(); // completion must retire its own immutable token first
+    at1::window_ui::reset_presented();
     g_raster_seal = {};
     g_retained_presented.store(false, std::memory_order_relaxed); // restore needs a redraw
     g_present_capture.discard(g_picture.capture_frame, "presentation suspended");
@@ -8560,7 +8700,6 @@ void reset_presentation() {
     retire_scene_texture();
     g_window_pictures.reset();
     g_hud_builder.reset();
-    at1::window_ui::reset_presented();
     if (g_pc_scene) hw::scene_reset();
     g_field = g_last_width = g_last_height = 0;
     g_have_previous = false;
@@ -8896,6 +9035,10 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
                 requested.hz,(unsigned long long)pair.before,(unsigned long long)pair.after,requested.ordinal,
                 (long long)motion::ns(requested.deadline),(long long)motion::ns(PresentationClock::now()));
     } else ++motion::expired_acquire;
+    // Deliver exact draw/consumer completions after releasing the acquired
+    // image, as on the source and retained-present paths. Leave those polls
+    // outside the next acquire/deadline decision and retire no source ACK.
+    poll_finished_present<true>();
     return PictureAdmission::completed;
 }
 } // namespace

@@ -29,6 +29,24 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
         assert body.endswith(f'    c.budget -= {charge};\n')
         assert not re.search(r'\b(?:goto|return)\b|prepare_source_corners', body)
         (tmp_path / f'retail_{name}_corner_source.inc').write_text(body)
+    raw = (Path(units) / 'unit_0017.cpp').read_text()
+    for name, lo, hi, charge in (
+        ('compact_pair', '0015CAD0', '0015CC18', 82),
+        ('compact_quad', '0015D848', '0015DA48', 78),
+        ('compact_quad_resume', '0015D910', '0015DA48', 78),
+        ('alpha_pair', '0015D184', '0015D2DC', 6),
+    ):
+        start, end = f'L_{lo}:\n', f'L_{hi}:\n'
+        assert raw.count(start) == raw.count(end) == 1
+        body = raw.split(start, 1)[1].split(end, 1)[0]
+        assert body.endswith(f'    c.budget -= {charge};\n')
+        body = body.replace('L_0015D910:\n', '')
+        (tmp_path / f'retail_{name}_corner_source.inc').write_text(body)
+    pair = raw.split('L_0015D0AC:\n',1)[1].split('L_0015D16C:\n',1)[0]
+    assert pair == raw.split('L_0015D770:\n',1)[1].split('L_0015D830:\n',1)[0]
+    (tmp_path / 'retail_compact_pair_packet.inc').write_text(pair)
+    quad = raw.split('L_0015DF0C:\n',1)[1].split('L_0015E01C:\n',1)[0]
+    (tmp_path / 'retail_compact_quad_packet.inc').write_text(quad)
     for unit, lo, ret, kind in (
         ('0017', '0015F428', '0015F4F4', 'record'),
         ('0018', '00161000', '00161080', 'list'),
@@ -50,6 +68,11 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
         body = body.replace('L_00161040:\n', '')
         assert not re.search(r'\b(?:goto|return)\b|field_.*_basis', body)
         (tmp_path / f'retail_qmap_{kind}_basis.inc').write_text(body)
+    scene = (Path(units) / 'unit_002C.cpp').read_text()
+    scene = scene.split('L_001B0218:\n',1)[1].split('L_001B02D8:\n',1)[0]
+    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x001B02D8u);'
+    assert scene.count(call)==1 and scene[:scene.index(call)].endswith('    c.budget -= 48;\n')
+    (tmp_path/'retail_qmap_scene_basis.inc').write_text(scene[:scene.index(call)])
     retail = (Path(units) / 'unit_0017.cpp').read_text()
     start, end = 'L_0015C264:\n', 'L_0015C324:\n'
     assert retail.count(start) == retail.count(end) == 1
@@ -94,6 +117,40 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert prefix.endswith('    c.budget -= 16;\n') and suffix.count(delay) == 1
     (tmp_path / 'retail_asset_sprite.inc').write_text(prefix)
     (tmp_path / 'retail_asset_sprite_finish.inc').write_text(suffix.replace(delay, 'if (t) return;'))
+    field = (Path(units) / 'unit_0026.cpp').read_text()
+    start, end = 'L_00199650:\n', 'L_00199754:\n'
+    assert field.count(start) == field.count(end) == 1
+    camera = field.split(start, 1)[1].split(end, 1)[0]
+    assert camera.endswith('    c.budget -= 65;\n')
+    (tmp_path / 'retail_field_world_camera.inc').write_text(camera)
+    start, end = 'L_0015F5C4:\n', 'L_0015F63C:\n'
+    assert retail.count(start) == retail.count(end) == 1
+    bounds = retail.split(start, 1)[1].split(end, 1)[0]
+    assert bounds.count('L_0015F634:\n') == 1
+    (tmp_path / 'retail_qmap_local_bounds.inc').write_text(bounds)
+    start, end = 'L_0015F63C:\n', 'L_0015F730:\n'
+    assert retail.count(start) == retail.count(end) == 1
+    body = start + retail.split(start, 1)[1].split(end, 1)[0]
+    assert body.count('unit_0017(c,') == 2
+    (tmp_path / 'retail_qmap_local_list.inc').write_text(body.replace('unit_0017(c,', 'local_list_callback(c,'))
+    registry = (Path(units) / 'unit_002C.cpp').read_text()
+    for name, first, last, epilogue in (
+        ('member', '001B0090', '001B00C4',
+         'return RegistryMember::candidate;\n'
+         'L_001B02EC:return RegistryMember::skip;\n'
+         'L_001B02FC:return RegistryMember::end;\n'),
+        ('bounds', '001B0138', '001B0194', 'L_001B0194:return false;\nL_001B01A4:return true;\n'),
+    ):
+        lo, hi = f'L_{first}:\n', f'L_{last}:\n'
+        assert registry.count(lo) == registry.count(hi) == 1
+        body = registry.split(lo, 1)[1].split(hi, 1)[0]
+        (tmp_path / f'retail_field_registry_{name}.inc').write_text(body+epilogue)
+    start, end = 'L_0015C4DC:\n', 'L_0015C56C:\n'
+    assert retail.count(start) == retail.count(end) == 1
+    projection = start + retail.split(start, 1)[1].split(end, 1)[0]
+    assert projection.count('return;') == 1
+    projection = projection.replace('return;', 'return false;')
+    (tmp_path / 'retail_qmap_quad_projection.inc').write_text(projection+'L_0015C56C: return true;\n')
     compiler = shlex.split(os.environ.get('CXX') or 'clang++')
     include = ROOT / 'upstream/runtime/runtime/include'
     exe = tmp_path / 'qmap-corner-source'
@@ -103,8 +160,15 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
                    check=True, timeout=90)
     result = subprocess.run([exe], text=True, capture_output=True, timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert '8192 exact' in result.stdout
+    assert '8192 exact quad projector' in result.stdout
+    assert '8192 exact field registry' in result.stdout
+    assert '8192 exact local roster' in result.stdout
+    assert '8192 exact local list bounds' in result.stdout
+    assert '8192 exact CPU, guest frame and watched store traces' in result.stdout
+    assert '4096 exact camera' in result.stdout
     assert '16384 exact' in result.stdout
+    assert 'compact corner intake: 16384 exact' in result.stdout
+    assert 'compact emitters: 8192 exact' in result.stdout
     assert 'sprite emitter: 4096 exact packet' in result.stdout
     assert 'quad emitter: 4096 exact packet' in result.stdout
     assert 'kind0 author: 8192 exact asset' in result.stdout
@@ -112,3 +176,37 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert 'kind2 author: 8192 exact asset' in result.stdout
     assert 'kind3 author: 8192 exact asset' in result.stdout
     assert 'kind4 author: 8192 exact asset' in result.stdout
+
+
+def test_qmap_compact_projectors_match_retail(tmp_path):
+    elf,units=os.environ.get('AT1_ELF'),os.environ.get('AT1_GENERATED')
+    if not elf or not units:
+        pytest.skip('requires exact retail AT1_ELF and raw AT1_GENERATED')
+    assert hashlib.sha256(Path(elf).read_bytes()).hexdigest() == (
+        '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
+    raw=(Path(units)/'unit_0017.cpp').read_text()
+    assert hashlib.sha256(raw.encode()).hexdigest() == (
+        'a45c3b39d4a3aef0d102bc0c763441f6d98a65f914a0147b7521bb05b469c599')
+    for kind,begin,end,clip in ((2,0x15cc18,0x15cca8,0x15cdd4),
+                              (3,0x15da48,0x15dad8,0x15dc14),
+                              (4,0x15d2dc,0x15d36c,0x15d498)):
+        a,b=f'L_{begin:08X}:\n',f'L_{end:08X}:\n'
+        projection=raw[raw.index(a):raw.index(b)]+b+'    return;\n'
+        (tmp_path/f'retail_qmap_kind{kind}_project.inc').write_text(projection)
+        a=f'L_{clip:08X}:\n'
+        start=raw.index(a)
+        if kind==4:
+            body=raw[start:raw.index('L_0015D510:\n',start)]+'L_0015D514:\n'
+        else:
+            gate='    c.budget -= 2;\n    if (c.r[11].d[0] == 0ull)'
+            body=raw[start:raw.index(gate,start)]
+        (tmp_path/f'retail_qmap_kind{kind}_clip.inc').write_text(body+'    return;\n')
+    compiler=shlex.split(os.environ.get('CXX') or 'clang++')
+    include=ROOT/'upstream/runtime/runtime/include'
+    exe=tmp_path/'qmap-compact-projection'
+    subprocess.run([*compiler,'-std=c++20','-O2','-mavx2','-ffp-contract=off',
+                    '-Wall','-Wextra','-Werror',f'-I{include}',f'-I{tmp_path}',
+                    ROOT/'tests/qmap_compact_projection_cpu.cpp','-o',exe],check=True,timeout=90)
+    result=subprocess.run([exe],capture_output=True,text=True,timeout=25)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert '24576 exact projection/clip states' in result.stdout

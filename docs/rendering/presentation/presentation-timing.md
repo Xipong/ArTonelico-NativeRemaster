@@ -14,7 +14,7 @@
 | `window.cpp::service_gpu_presentation` → `gpu.cpp::present_again` | Обычный threaded SDL2/WGPU: `set_scheduled_presentation(true)`. `gpu::present` принимает источник с токеном, фиксирует DAR, deinterlace, поля и восемь слов blit; `present_again` меняет размер назначения и host look, не читает изменившиеся GS-регистры. При `PS2_ONE_THREAD`, `PS2_TIME` или `--frames-dir` сохраняется source-bound режим. | `tests/test_host_presentation.py`, `tests/test_gpu_present_ack.py`. |
 | `gpu.cpp::present_again`: `post::drain()` → проверка `host_presentation::Boundary` (`host/presentation.hpp`) → допуск fence до acquire | Просроченный слот не отрабатывается серией presents. Меню, hide/restore, reset/load и shutdown не воскрешают ACK. Первую попытку подтверждают только для удержанного источника, по результату native call; вытесненный невидимый источник уходит с `false`, повтор — без нового ACK. Очередь не равна успеху. Прямой и worker submit вместе: максимум два живых, один при вооружённом exact capture. CPU drain сам по себе не освобождает GPU fence. | `tests/test_gpu_upload_batch.py`, `tests/test_gpu_present_ack.py`, `tests/test_present_capture.py`. |
 
-История чересстрочных полей не определяется одним размером. В живом показе предыдущий буфер годится только после actual field scanout: равный по размеру progressive GS fallback или диагностический вывод не является полем. Повтор того же source ID и пропуск/перемотка ID тоже не продолжают историю. Два соседних поля прежнего размера по-прежнему смешиваются. Контроль host receipt и source boundary — `tests/test_gpu_present_ack.py`; отдельный interlace fixture ниже отмечен как blocked.
+История чересстрочных полей не определяется одним размером. В живом показе предыдущий буфер годится только после actual field scanout: равный по размеру progressive GS fallback или диагностический вывод не является полем. Повтор того же source ID и пропуск/перемотка ID тоже не продолжают историю. Два соседних поля прежнего размера по-прежнему смешиваются. Host receipt, field adjacency и границу источника проверяет `tests/test_gpu_present_ack.py`.
 
 <a id="ordered-model-motion-admission"></a>
 ### Допуск упорядоченной нативной сцены
@@ -31,29 +31,52 @@
   source token, layout и порядок записей, а не номер VBlank по арифметике.
   Для полного рецепта требуются clear цвета и глубины, известные авторы
   всех слоёв, стабильные identity/lifetime, topology/material и
-  неизменяемые endpoints. Partial suffix/model witness не является
+  неизменяемые endpoints (`HeldSceneTarget`: color + depth, не текущие
+  изменяемые views и не один sealed color). Частичный suffix/model witness не является
   разрешением на показ полного кадра; FMV, неподдержанная запись, разрыв
   поколения, reset/load, изменение layout или неизвестная геометрия
   оставляют штатный источник без синтетической позы.
 - `LiveSubmissions::submit` связывает точный seal с индексом отправки;
   `MotionPresenter` и `ScenePlayback` используют отдельные output color/depth
-  и completion fence. CPU drain не означает GPU completion. Нельзя
-  переиспользовать удержанный банк до окончания его потребителей.
+  и точный индексированный fence с эпохой очереди. `try_record` делает
+  не более одной попытки на каждый из трёх внутренних слотов пары, с
+  отдельным encoder и банком. `take_ready` выдаёт результат только после
+  наблюдённого completion этой попытки; `post::drain()` отдаёт владение
+  рабочим потоком, но не доказывает completion GPU. Отмена не разрешает
+  переиспользовать банк до окончания его потребителей.
   GPU интерполирует соответствующие вершины; near/far clip выполняется
   для целого треугольника, недействительные координаты и W отказывают паре.
 - Дедлайн использует общий steady clock, идентичность последнего
-  успешного источника и удержанный следующий; истёкшие окна не догоняются.
-  `MotionLookahead` берёт времена точных source submit, не повторы или ACK.
-  Приоритет нового источника, retry, меню, resize/reset и exact capture
-  сохраняется. Первый успешный source ACK делается только один раз;
-  midpoint и повтор не создают новый source ACK. Отказ/retirement
-  непоказанного источника не объявляется успехом.
+  успешного источника и удержанный следующий. `MotionLookahead` использует
+  времена точных source submit, не повторы или ACK. Внутренний слот живёт
+  в `[deadline, expires)` до дедлайна следующего источника. Он не ждёт
+  worker/GPU, не забирает токен и не вытесняет исходный кадр, retry,
+  меню или точный захват. После acquire допуск проверяется повторно: если
+  слот уже истёк, drawable закрывают последним показанным оригиналом, а
+  не устаревшей позой и не досрочным показом следующего источника. Первый
+  успешный source ACK выдаётся один раз; midpoint и повтор его не создают.
 - Повтор — host-only blit удержанных пикселей и параметров. Он не
   потребляет следующий GS batch, CLUT/texture upload или историю
-  interlaced fields. `post::drain` и indexed fence — разные границы;
-  повторы уступают render worker и сохраняют источник в приоритете.
-  Терминальный device loss не создаёт ACK; остановка Rust C API при
-  acquire может не вернуть управление обработчику C++.
+  interlaced fields. Уже показанный источник уступает занятому submit
+  worker и оставляет резерв GPU-бюджета для следующего источника. После
+  передачи владения проверяется, не завершился ли первый показ за это время.
+  Видимый источник без midpoint откладывает idle repeat на 34 мс, в том
+  числе на Vulkan/Metal и DX12 с отдельным submit. Новая картинка, retry
+  и явный redraw обходят только эту задержку.
+- `SurfacePresent → release → completion poll`: после освобождения
+  drawable наблюдается completion именно этой отправки blit, даже при
+  непустой очереди. Это освобождает кредит, не создавая source ACK.
+  Возвращённый device loss завершает исходный запрос с `false`, не с
+  успехом; abort внутри Rust C API может не вернуть управление C++.
+
+**Подготовка до дедлайна.** При штатном многопоточном Windows-пути с
+игровым таймером передача источника на рендер может начаться до `pace()`,
+но acquire для этого токена ждёт `SourceEdge`; ранняя отправка не
+подтверждает ввод. Открытие границы будит окно с учётом ревизии wake.
+Без интерполяции окно проверяет готовый новый источник и до следующего
+GS-задания; это не обходит cap, игровой таймер, меню или захват, и не
+резервирует слот повтора. `ee-source-edge` измеряет от возврата
+`post_present()` до открытия границы, без последующего wake окна.
 
 Незакрытая граница: частичное покрытие сцены (например, world/decoration
 или отдельный Encounter HUD) не доказывает полноту всей кампании;
@@ -67,14 +90,21 @@ PLAYER и отдельные замеры бюджета. Не обещайте 
 
 1. Одинаковая сборка/настройки, изолированная карта, сценарий ввода и frame IDs. Эталон — `tools/probe_portable.py --frame-timing` без readback. `tools/compare_frame_timing.py` сопоставляет одинаковые ID: по умолчанию весь замер, `--range` — совпадающее окно. При `--source-acks` столбец `app_budget` проверяет точный P99 ≤20 мс, медиану ≤25 мс и полноту ожидаемых исходных токенов в выбранном активном окне; неполный ряд, даже с низким P99, не проходит. Добавьте `--require-source-budget` вместе с явными `--range`: отчёт сохраняется, а код возврата 1 означает, что кандидат (не контроль) не прошёл хотя бы одно окно. Сохраняйте число источников, CPU и workload, а не одно среднее FPS.
    Для цели «ни одного пика» используйте `--strict-20ms` с этими же `--source-acks` и `--range`. Даже при хорошем P99 один интервал выше 20 мс делает приёмку красной; отсутствующие исходные ACK по-прежнему не проходят.
-   Для порога **строго ниже 18 мс** включите `AT1_SOURCE_ACK_ROUTE=1` при обычном игровом запуске, затем сравните через `--source-acks --strict-18ms --route-range FIRST:LAST`. Журнал записывает только успешный показ нового источника, хранит до 36 000 записей и выгружается после завершения оконного владельца. Ожидаемый диапазон задаётся заранее; пропуск, повтор токена, неполный журнал и интервал ровно 18,000 мс — отказ. Захваты изображения и детальные фазовые трассы запускайте отдельно.
+   Для строгого порога (например, **<19 мс**) при обычном запуске включите `AT1_SOURCE_ACK_ROUTE=1`, затем сравните:
+
+   ```sh
+   python tools/compare_frame_timing.py --source-acks --strict-route-ms 19 --route-range 8:34924 \
+     --before A.zip --after B.zip --output result.json
+   ```
+
+   Для **<18 мс** есть `--strict-18ms`. Журнал хранит до 36 000 успешных показов новых исходников и выгружается при завершении оконного владельца. Диапазон задаётся заранее; пропуск, повтор токена, неполный журнал или интервал, равный порогу, — отказ. Захваты и детальные фазовые трассы запускайте отдельно. `AT1_SOURCE_ACK_WINDOW=30320:30570,34820:34920` выбирает до восьми непересекающихся возрастающих окон, суммарно до 4096 исходных токенов; не смешивайте интервалы из этого журнала с полным маршрутом.
 2. `[window-stats]`: lifetime EE, success/failure, cap; `median_ms`, `p95_ms`, `p99_ms`, `max_ms` — последние ≤240 интервалов **успешных** вызовов, объём `recent_intervals`. Median усредняет центральную пару, процентили — nearest rank. `[present-deadline]` / `presentation_deadline` — опоздание владельца *до* acquire/submit (до 240 принятых ограниченных слотов, кроме первого на новом cap); `resyncs` — опоздания ≥ периода с последней смены cap. Нет строки — нет выборки, а не нулевое опоздание.
 3. Отдельный диагностический запуск `--frame-timing --hitch-ms 50` меняет режим подачи; не используйте его для async/sync A/B. Для рассмотрения locale CLUT добавьте `--qa-clut-observe`: `[hitch-gif]` различает prepare/write, encode, finish, submit, release, poll; `[hitch-clut]` — пригодность повторного использования и запроса, вызвавшего submit. `AT1_GPU_LIVE_TRACE_MS=10` в процессе Windows launcher (при необходимости явно через WSL interop) с `--frame-timing` **без `--hitch-ms`** не принуждает sync. `[gpu-live]` разделяет handoff drain, oldest-fence, finish, queue submit, acquire и present; первые 20 длинных вызовов и каждый сотый по фазе. `indexed_before` — учтённые submissions, не residency; `context_frame` — контекст, не доставленный кадр. Снимайте старое окно открытия и отдельно закреплённый более поздний тяжёлый song/scan или бой.
 4. VRR требует независимого наблюдения: тот же выход, фиксированный desktop control, игра без readback, точный PID/flip chain. Сопоставляйте `D3DKMTGetScanLine`, `DxgKrnl/VSyncInterrupt` и PresentMon, а не счётчик окна. Для атрибуции: `TimeInQPC + MsUntilDisplayed` к IRQ 181, пары 1:1 в пределах 0.2 мс, отбросить первую/последнюю 1/3 с, только соседние IRQ с обоими совпадениями; полоса ±0.45 мс. Проверить равномерность отдельно от совпадения частоты;
    неподтверждённый результат помечать `inconclusive`. Это наблюдение выхода
    GPU, не оптика панели и не гарантия VRR для другой конфигурации.
 
-Для привязки новых игровых источников используйте [`tools/compare_source_scanout.py`](../../../tools/compare_source_scanout.py) с PresentMon `--qpc_time` и точными QPC-связями вызовов на одном PID и swap chain. `CPUStartQPC` — начало CPU-работы, а не `Present_Start`; нельзя подбирать ближайший ACK. При отсутствии Display событий (например, в старом private desktop ETW `at1-p99-split-etw`, 0 из 1617) результат — `no_display_events`, а не соблюдение или нарушение порога. Без независимой атрибуции физическому выходу метрика остаётся `presentmon_display_only`.
+Для привязки новых игровых источников используйте [`tools/compare_source_scanout.py`](../../../tools/compare_source_scanout.py) с PresentMon `--qpc_time` и точными QPC-связями вызовов на одном PID и swap chain. `CPUStartQPC` — начало CPU-работы, а не `Present_Start`; нельзя подбирать ближайший ACK. При отсутствии событий Display результат — `no_display_events`, а не соблюдение или нарушение порога. Без независимой атрибуции физическому выходу метрика остаётся `presentmon_display_only`.
 
 Дополнительная диагностика только в отдельных прогонах:
 
@@ -83,7 +113,11 @@ PLAYER и отдельные замеры бюджета. Не обещайте 
   acquire и Present. Сопоставляются общие монотонные метки; вложенные
   ожидания не складываются. `AT1_GPU_LIVE_TRACE_MS=5` с
   `AT1_SOURCE_ACK_ROUTE=1` и `AT1_HOST_PRESENT_TAIL=1` буферизуют медленные
-  фазы до выхода. Для источника движения `AT1_MOTION_INGRESS_TRACE=FIRST:LAST`
+  фазы до выхода. Добавьте `--route-phases` к строгому сравнению, чтобы
+  сопоставить CPU-фазы с худшими интервалами ACK. Объединение пересечений
+  не считает вложенные интервалы дважды. Отсутствующая запись означает
+  отсутствие данных, не нулевую стоимость; это не GPU timestamp и не
+  автоматическое определение причины. Для источника движения `AT1_MOTION_INGRESS_TRACE=FIRST:LAST`
   (до 64 VBlank, запуск до следующего VBlank) различает writer/owned/stamped,
   decoded/tag, kick/matched/admitted и seal. Число принятых записей само
   по себе не подтверждает полное покрытие.
@@ -103,7 +137,6 @@ PLAYER и отдельные замеры бюджета. Не обещайте 
 
 <a id="native-density-125-timing"></a>
 ### Кампания и плотность
-
 
 **Тяжёлая сцена волн (Windows, QHD/125%).** Из корня репозитория в `agent-work-main`, с абсолютными `PLAYER` и `GAME_DATA`, каждый прогон на отдельной карте:
 
@@ -154,7 +187,12 @@ wgpu-native 29.0.1.1: `tests/run_qhd_motion_windows.ps1 -Compiler <clang++.exe>
 Изолированный сравнительный запуск и дополнительные phase counters:
 [native-player-baseline.md](../../testing/native-player-baseline.md).
 
-Проверки capture deadline и отмены, field adjacency, suspend/reset и
-точного source ACK находятся в `tests/test_gpu_present_ack.py` и
-`tests/test_present_capture.py`. Изолированный WGPU midpoint проверяется
-через текущие typed scene/motion owners, а не через прежний packed replay.
+`test_gpu_present_ack.py` исполняет GPU/host admission и `MotionPresenter`
+с подменой только границы raster/WGPU. Проверяет два полных источника,
+три слота 240 Гц, точные source/draw fences, отказ и просрочку acquire,
+resize/reset, смену lifetime, видимый idle grace и возврат кредита после
+`SurfacePresent → release → completion poll`. Сохраняет отрицательные
+контроли потери токена, viewport, window receipt и обхода cap. Capture
+deadline и отмена также проверяются в `tests/test_present_capture.py`.
+CPU fixture не заменяет Windows PLAYER; `test_shader_startup.py` отдельно
+компилирует полный `gpu.cpp`.

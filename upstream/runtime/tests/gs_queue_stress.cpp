@@ -6,6 +6,7 @@
 // on a lost wake-up: the producer never pauses for more than 2 ms, so a consumer sleep (2 s limit) of over 100 ms means the producer
 // published without waking it (the third thread's wake() every 250 ms only shortens such a sleep).
 #include "gs/queue.hpp"
+#include "ps2/at1_tail_trace.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -123,10 +124,40 @@ int check_split() {
     return 0;
 }
 
+int check_pressure_journal() {
+    if (!ps2::tail_trace::defer_slow_steps()) return 0;
+    auto &ring=vu();
+    ring.start(1024);
+    ring.hold();
+    std::uint8_t bytes[128]{};
+    while (ring.try_post(kVif1,0,0,bytes,sizeof bytes)) {}
+    std::thread consumer([&] {
+        Header h;
+        const std::uint8_t *payload;
+        // The batch cannot be seen until waiting for space forces publication.
+        while (!ring.peek(h,payload)) ring.wait_for_work(1000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        ring.pop(h);
+    });
+    ring.post(kVif1,0,0,bytes,sizeof bytes);
+    consumer.join();
+    ring.flush();
+    auto *file=std::tmpfile();
+    if (!file) return 1;
+    ps2::tail_trace::slow_journal().finish(file);
+    std::rewind(file);
+    char line[256]{};
+    bool found=false;
+    while (std::fgets(line,sizeof line,file))
+        found |= std::strstr(line,"phase=producer-backpressure route=ee-to-vu frame=0")!=nullptr;
+    std::fclose(file);
+    return found?0:1;
+}
+
 }  // namespace
 
 int main() {
-    int failed = check_split();
+    int failed = check_split() | check_pressure_journal();
     failed |= run(64u << 10, 2000000, 1);
     failed |= run(256u << 10, 2000000, 2);
     failed |= run(1u << 20, 1000000, 3);

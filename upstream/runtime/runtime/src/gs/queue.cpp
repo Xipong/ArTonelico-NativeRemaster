@@ -1,4 +1,5 @@
 #include "queue.hpp"
+#include "ps2/at1_tail_trace.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -140,7 +141,7 @@ bool Ring::post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
     if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]]
         post_spilled(type, arg0, arg1, first, first_bytes, second, second_bytes);
     else
-        put<true>(Header{type, bytes, arg0, arg1}, first, first_bytes, second, second_bytes);
+        put<2>(Header{type, bytes, arg0, arg1}, first, first_bytes, second, second_bytes);
     note_post(type, bytes);
     return true;
 }
@@ -149,20 +150,24 @@ bool Ring::try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
                     const void *data, std::uint32_t bytes) noexcept {
     if (type == kWrap || (type & kSpilled) || (bytes && !data) ||
         sizeof(Header) + align16(bytes) > spill_above_) return false;
-    if (!put<false, false>(Header{type, bytes, arg0, arg1}, data, bytes)) return false;
+    if (!put<1, false>(Header{type, bytes, arg0, arg1}, data, bytes)) return false;
     note_post(type, bytes);
     return true;
 }
 
 void Ring::post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
-                             const void *trailer, std::uint32_t trailer_bytes) {
-    const auto total=std::uint64_t(bytes)+trailer_bytes;
-    if (!trailer_bytes || total>UINT32_MAX || sizeof(Header)+align16(total)>spill_above_) {
+                             const void *trailer, std::uint32_t trailer_bytes,
+                             const void *records, std::uint32_t records_bytes) {
+    const auto total=std::uint64_t(bytes)+trailer_bytes+records_bytes;
+    if (!trailer || !trailer_bytes || (records_bytes && !records) ||
+        total>UINT32_MAX || sizeof(Header)+align16(total)>spill_above_) {
         post(type,arg0,arg1,data,bytes);
         return;
     }
-    put<true>(Header{type,static_cast<std::uint32_t>(total),arg0,arg1},data,bytes,trailer,trailer_bytes);
-    note_post(type,static_cast<std::uint32_t>(total));
+    const Header h{type,static_cast<std::uint32_t>(total),arg0,arg1};
+    if (records_bytes) put<3>(h,data,bytes,trailer,trailer_bytes,records,records_bytes);
+    else put<2>(h,data,bytes,trailer,trailer_bytes);
+    note_post(type,h.bytes);
 }
 
 void Ring::note_post(Type type, std::uint32_t bytes) {
@@ -172,10 +177,12 @@ void Ring::note_post(Type type, std::uint32_t bytes) {
 
 // Writes and publishes one message. The payload and optional trailer are
 // copied before advancing the head; the existing one-quarter limit still holds.
-template<bool WithTrailer, bool WaitForSpace>
+template<unsigned Segments, bool WaitForSpace>
 bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
-               const void *trailer, std::uint32_t trailer_bytes) {
-    const std::uint64_t need = sizeof(Header) + align16(WithTrailer?header.bytes:ring_bytes);
+               const void *trailer, std::uint32_t trailer_bytes,
+               const void *records, std::uint32_t records_bytes) {
+    static_assert(Segments>=1 && Segments<=3);
+    const std::uint64_t need = sizeof(Header) + align16(Segments>1 ? header.bytes : ring_bytes);
     std::uint64_t head = write_;
     const std::uint64_t pos = head & mask_;
     const std::uint64_t pad = pos + need > capacity_ ? capacity_ - pos : 0;
@@ -196,7 +203,8 @@ bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
     std::uint8_t *at = buffer_.get() + (head & mask_);
     std::memcpy(at, &header, sizeof header);
     if (ring_bytes) std::memcpy(at + sizeof header, data, ring_bytes);
-    if constexpr (WithTrailer) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
+    if constexpr (Segments>1) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
+    if constexpr (Segments>2) std::memcpy(at + sizeof header + ring_bytes + trailer_bytes, records, records_bytes);
     write_ = head + need;
     if (!holding_ || write_ - published_ >= kBatchBytes) publish();
     return true;
@@ -239,8 +247,10 @@ void Ring::publish() {
 // ring empty or goes to sleep; a wake missed between the two costs at most the 1 ms the sleep is bounded by, and needs the whole ring
 // unread.
 void Ring::wait_for_space(std::uint64_t until_tail) {
+    const bool stats = qs_on();
+    const bool trace = tail_trace::defer_slow_steps();
+    const auto begin = stats || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (write_ != published_) publish();
-    const std::uint64_t t0 = qs_on() ? now_us() : 0;
     for (;;) {
         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
         producer_waiting_.store(1, std::memory_order_seq_cst);
@@ -254,7 +264,22 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
 #endif
     }
     producer_waiting_.store(0, std::memory_order_relaxed);
-    if (qs_on()) { QStats &q = g_qs[this == &g_render ? 0 : 1]; q.full_waits.fetch_add(1); q.full_us.fetch_add(now_us() - t0); }
+    if (!stats && !trace) return;
+    const auto end = tail_trace::Clock::now();
+    if (stats) {
+        auto &q = g_qs[this == &g_render ? 0 : 1];
+        q.full_waits.fetch_add(1);
+        q.full_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(end-begin).count());
+    }
+    if (trace && end-begin >= std::chrono::milliseconds(1)) {
+        const char *route = this == &g_vu ? (g_role == Role::Emulation ? "ee-to-vu" : "other-to-vu") :
+            this != &g_render ? "private-ring" :
+            g_role == Role::Emulation ? "ee-to-render" :
+            g_role == Role::Vu ? "vu-to-render" : "render-loopback";
+        // Producer pressure is not a source frame or GPU execution interval.
+        // Correlate its monotonic interval with frame ACKs after capture.
+        tail_trace::slow_journal().add("producer-backpressure",route,0,0,0,begin,end);
+    }
 }
 
 void Ring::wake_producer() {

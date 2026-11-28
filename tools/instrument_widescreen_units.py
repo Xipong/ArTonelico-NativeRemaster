@@ -217,6 +217,8 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'upstream/runtime/runtime/include/at1_encounter_hud_qa.hpp',
                    'upstream/runtime/runtime/include/at1_q38_source.hpp',
                    'upstream/runtime/runtime/include/at1_qmap_atlas.hpp',
+                   'upstream/runtime/runtime/include/at1_field_camera.hpp',
+                   'upstream/runtime/runtime/include/at1_scene_source.hpp',
                    'upstream/runtime/runtime/include/at1_backdrop.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
@@ -293,6 +295,26 @@ def elf_binding(elf):
             'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(WORDS.items())}}
 
 
+FLOOR_CAMERA_SITES = {
+    'unit_000C.cpp': (0x1300b4, '    c.budget -= 9;\n'),
+    'unit_0037.cpp': (0x1ddc88, '    c.r[5].sd[0] = static_cast<std::int32_t>(0x00060000u);\n'),
+}
+FLOOR_CAMERA_LOADS = '08dd311c59faa1370b20324a9ddae632616c226f97103cd2b9e9b1870a56447c'
+
+
+def floor_camera_transform(source, owner):
+    pc, tail = FLOOR_CAMERA_SITES[owner]
+    label = f'L_{pc:08X}:\n'
+    if source.count(label) != 1:
+        raise ValueError('floor camera entry drift: ' + owner)
+    a = source.index(label) + len(label)
+    b = source.index(tail, a)
+    if sha(source[a:b].encode()) != FLOOR_CAMERA_LOADS:
+        raise ValueError('floor camera register loads drift: ' + owner)
+    return ('#include "at1_field_camera.hpp"\n' + source[:a] +
+            '    ps2::field_camera::load_floor_basis(c);\n' + source[b:])
+
+
 def sites(files):
     texts = {n: b.decode('utf-8', errors='strict') for n, b in files.items() if n.endswith(('.cpp', '.hpp'))}
     if RECEIPT_NAME in files or any('at1_widescreen' in text for text in texts.values()):
@@ -351,6 +373,10 @@ def sites(files):
              'original_instructions_preserved': True} for pc, method in BATTLE_BURST_SITES}
     _, scene_clip = scene_clip_transform(files)
     _, q38 = q38_transform(files)
+    for owner, (pc, _) in FLOOR_CAMERA_SITES.items():
+        floor_camera_transform(texts[owner], owner)
+        hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'authored field floor camera basis',
+                             'statement_sha256': FLOOR_CAMERA_LOADS}
     return dict(hooks, **composition, **visibility, **portrait, **scene_clip, **q38, **burst)
 
 
@@ -1100,6 +1126,8 @@ def instrument(folder, output, elf, binding):
     transformed[SCENE_CLIP_OWNER], _ = scene_clip_transform(files)
     q38, _ = q38_transform(files)
     transformed.update(q38)
+    for owner in FLOOR_CAMERA_SITES:
+        transformed[owner] = floor_camera_transform(transformed[owner].decode(), owner).encode()
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
