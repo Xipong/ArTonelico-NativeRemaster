@@ -593,7 +593,22 @@ int main(int argc,char **argv) {
     check(charged_grow.count==5 && charged_grow.qwc==18 && charged_grow.flushed_qwc==492 &&
           charged_grow.final_bank==kScratchpadBase && charged_grow.flush_steps==4,
           "expanded fan uses the original rollover when its actual charge reaches the bank boundary");
+    // An allocated direct-color floor needs no CLUT. The original writer
+    // already accepts kind=0, so that material must not select classic X.
+    for(float native_scale:{.75f,6.f/7.f}) { // 16:9 and 14:9
+        ::at1::camera::publish_x_scale(native_scale);
+        for(const auto &p:{quad(-379,-350),quad(350,379)}) {
+            const auto classic=draw(p,true,0,0,0,0);
+            const auto direct=draw(p,false,0,0,0,0);
+            const auto resident=draw(p,false,0,0,0,1);
+            check(!classic.size && !direct.material_calls && direct.count==4 &&
+                  direct.draws.size()==2 && direct.scratch==resident.scratch,
+                  "palette-free side floor uses the same native aperture and original fan writer");
+        }
+    }
+    ::at1::camera::publish_x_scale(1.f);
     same(draw(grows,true,0,0,0,0),draw(grows,false,0,0,0,0));
+    ::at1::camera::publish_x_scale(.75f);
     // Twisted/nonconvex inputs can exceed the convex growth bound. The first
     // fills ten slots on the wide path; an eleventh must stop before emission.
     const Quad ten{vec(-305,196,219,1),vec(313,18,372,1),vec(-490,147,122,1),vec(149,-60,252,1)};

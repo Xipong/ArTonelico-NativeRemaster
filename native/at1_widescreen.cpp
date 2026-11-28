@@ -183,7 +183,7 @@ bool scene_projection_ok(const Vu0Regs &vu0, const Reg128 &p, bool output) noexc
 // are deliberately not admission tiers. The retained writer alone owns
 // reservation, material resolution and SDK bank rotation.
 bool scene_writer_context(const Cpu &c, std::uint64_t owner, unsigned slot,
-                          unsigned context) noexcept {
+                          unsigned context, bool clipped_floor = false) noexcept {
     constexpr unsigned display = 0xade9c0, bank_table = 0xa76bd8;
     if (owner != display || c.r[28].d[0] != bank_table + 32408u ||
         ld32(bank_table) != kScratchpadBase || ld32(bank_table+4) != kScratchpadBase+8192u ||
@@ -200,13 +200,24 @@ bool scene_writer_context(const Cpu &c, std::uint64_t owner, unsigned slot,
     if (used > prior || prior >= 512u) return false; // malformed writer state
     const unsigned page = ld32(texture);
     const unsigned slots = (ld16(texture+26) + 31u) >> 5;
-    return ld16(texture+16) && slots <= 512u &&
+    const auto palette_count=ld16(texture+16);
+    // 157AFC/157B74 use a zero palette count to skip CLUT preparation.
+    // A bound direct-color floor still executes the ordinary TEX0 and fan
+    // writer, so its visibility must not fall back to the classic planes.
+    if (!palette_count) {
+        if (!clipped_floor || (page&0x80000000u)) return false;
+        const auto tex0=ld64(texture+32);
+        const auto psm=unsigned(tex0>>20)&63u;
+        const bool direct_color=psm==0 || psm==1 || psm==2 || psm==10;
+        if (!direct_color || !((tex0>>14)&63u)) return false;
+    }
+    return slots <= 512u &&
            ((page & 0x80000000u) || ((page & 0xffffu) >> 5) + slots <= 512u);
 }
 
 bool scene_writer_context(const Cpu &c) noexcept {
     const auto poly = c.r[22].w[0];
-    return scene_writer_context(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338));
+    return scene_writer_context(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338), true);
 }
 } // namespace
 

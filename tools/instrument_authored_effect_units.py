@@ -18,6 +18,12 @@ from instrument_effect_asset_units import SITES, authenticate_elf, body, instrum
 from instrument_hse_dma_units import shadow_flush
 from instrument_widescreen_units import VISIBILITY_SITES, sprite_visibility_rejection
 
+HIP_PREPARE_UNIT = 'unit_008D.cpp'
+HIP_PREPARE_RANGE = (
+    (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
+     ((0x337d08,'begin'),(0x337d30,'allocated'),(0x337d40,'allocation_error'),
+      (0x337d60,'part'),(0x337d68,'part_done'))),
+)
 HIP_SHAPE_UNIT = 'unit_008E.cpp'
 HIP_SHAPE_RANGES = (
     (0x33b7d0,0x33b800,'3b6b07b99fae8e497a8b68746b2cb12869238dd7fe4531c7dd3e7248e297754a',
@@ -30,6 +36,7 @@ HIP_SHAPE_RANGES = (
 
 SCOPES = {
     HIP_SHAPE_UNIT: (),
+    HIP_PREPARE_UNIT: (),
     'unit_0001.cpp': (), # terminal ordinary HSE writer DMA (see shadow_flush)
     'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
     'unit_001F.cpp': (
@@ -139,7 +146,7 @@ FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
 QUALIFICATION = 'qualification'
 # Shadow and battle particles have independent (unqualified) consumers.
-EFFECT_UNITS = {'unit_001F.cpp', 'unit_001D.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp', HIP_SHAPE_UNIT}
+EFFECT_UNITS = {'unit_001F.cpp', 'unit_001D.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp', HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
 MODE5_READ_ONLY = 'unit_001E.cpp'
 
 
@@ -266,9 +273,9 @@ def replace_actor_projector(text):
     return '#include "at1_scene_lists.hpp"\n'+prefix+target+suffix
 
 
-def replace_hip_shape_walkers(text):
+def replace_hip_shape_owner(text,ranges,method,state,extra):
     namespace = 'ps2::at1_scene_lists::hip_shape'
-    for lo,hi,pin,entries in HIP_SHAPE_RANGES:
+    for lo,hi,pin,entries in ranges:
         source = body(text,lo,hi)
         if digest(source.encode('ascii')) != pin:
             raise ValueError(f'HiP Shape walker AOT body drift: {lo:08x}')
@@ -277,7 +284,7 @@ def replace_hip_shape_walkers(text):
         prefix,suffix = text.split(source)
         if any(label in prefix or label in suffix for label in labels-entry_labels):
             raise ValueError(f'new external HiP Shape continuation: {lo:08x}')
-        target = ''.join(f'\nL_{pc:08X}:\n    {namespace}::locate(c, {namespace}::Entry::{entry});\n    return;'
+        target = ''.join(f'\nL_{pc:08X}:\n    {namespace}::{method}(c, {namespace}::{state}::{entry}{extra});\n    return;'
                          for pc,entry in entries)
         text = prefix+target+suffix
     return '#include "at1_scene_lists.hpp"\n'+text
@@ -285,7 +292,10 @@ def replace_hip_shape_walkers(text):
 
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_SHAPE_UNIT:
-        return replace_hip_shape_walkers(text)
+        return replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')
+    if name == HIP_PREPARE_UNIT:
+        return replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
+            'prepare<unit_008B,unit_008D>','Prepare',', depth')
     if name in SOURCE_HELPERS:
         for lo,hi,pin in SOURCE_HELPERS[name]:
             if digest(body(text,lo,hi).encode('ascii'))!=pin:

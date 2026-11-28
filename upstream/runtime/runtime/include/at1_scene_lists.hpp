@@ -1572,5 +1572,101 @@ inline void locate(Cpu &c,Entry entry) {
         if(yielded(0x33b810)) return;
     }
 }
+
+// Shape instance preparation owns the cache-table allocation and per-part
+// construction order before VIF, not the later mesh raster. The SDK callbacks
+// are the very same direct AOT functions and keep their original return PCs.
+enum class Prepare { begin, allocated, allocation_error, part, part_done };
+
+template<UnitFn sdk,UnitFn shape>
+inline void prepare(Cpu &c,Prepare state,std::uint32_t depth) {
+    auto &r=c.r;
+    const auto callback=[&](UnitFn fn,unsigned slot,unsigned target,unsigned next) {
+        if(depth>=kMaxDepth) { c.pc=target;return false; }
+        fn(c,slot,depth+1);
+        return c.pc==next;
+    };
+    const auto finish=[&] {
+        r[17].d[0]=ld64(r[29].w[0]+16);
+        r[16].d[0]=ld64(r[29].w[0]);
+        c.budget-=4;
+        set32(r[29],r[29].w[0]+48);
+        c.pc=r[31].w[0];
+    };
+    if(state==Prepare::begin) {
+        set32(r[29],r[29].w[0]-48);
+        st64(r[29].w[0]+16,r[17].d[0]);
+        st64(r[29].w[0]+32,r[31].d[0]);
+        r[17].d[0]=r[4].d[0];
+        st64(r[29].w[0],r[16].d[0]);
+        set32(r[4],16);
+        set32(r[2],ld32(r[17].w[0]));
+        set32(r[5],ld32(r[2].w[0]+12));
+        c.budget-=10;
+        set32(r[31],0x337d30);
+        set32(r[5],r[5].w[0]<<2);
+        if(!callback(sdk,77,0x32ce60,0x337d30)) return;
+        state=Prepare::allocated;
+    }
+    if(state==Prepare::allocated) {
+        c.budget-=2;
+        const bool allocated=r[2].d[0]!=0;
+        st32(r[17].w[0]+56,r[2].w[0]);
+        if(!allocated) {
+            c.budget-=2;
+            set32(r[31],0x337d40);
+            r[4].d[0]=0;
+            if(!callback(shape,167,0x337098,0x337d40)) return;
+            state=Prepare::allocation_error;
+        }
+    }
+    if(state==Prepare::allocation_error) {
+        c.budget-=2;
+        r[31].d[0]=ld64(r[29].w[0]+32);
+        return finish();
+    }
+    const auto part_count=[&] {
+        set32(r[3],ld32(r[17].w[0]));
+        set32(r[2],ld32(r[3].w[0]+12));
+    };
+    bool has_part=true;
+    if(state==Prepare::allocated) {
+        part_count();
+        c.budget-=4;
+        has_part=r[2].sd[0]>0;
+        r[16].d[0]=0;
+        if(has_part) { r[4].d[0]=r[17].d[0];c.budget-=2; }
+    }
+    while(has_part) {
+        if(state!=Prepare::part_done) {
+            c.budget-=2;
+            set32(r[31],0x337d68);
+            r[5].d[0]=r[16].d[0];
+            if(!callback(shape,258,0x337bf8,0x337d68)) return;
+        }
+        state=Prepare::part;
+        c.budget-=2;
+        const bool failed=r[2].d[0]!=0;
+        set32(r[16],r[16].w[0]+1);
+        if(failed) {
+            r[31].d[0]=ld64(r[29].w[0]+32);
+            --c.budget;
+            return finish();
+        }
+        part_count();
+        r[2].d[0]=r[16].sd[0]<r[2].sd[0];
+        c.budget-=5;
+        r[4].d[0]=r[17].d[0];
+        has_part=r[2].d[0]!=0;
+        if(has_part && c.budget<0 && preempt(c)) {
+            c.pc=0x337d60|kUnwind;
+            return;
+        }
+    }
+    r[2].d[0]=0;
+    r[31].d[0]=ld64(r[29].w[0]+32);
+    c.budget-=2;
+    finish();
+}
 } // namespace hip_shape
 } // namespace ps2::at1_scene_lists
