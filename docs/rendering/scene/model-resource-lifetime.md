@@ -12,6 +12,8 @@
 
 Receiver отказывает при повторном/устаревшем token, carryover strip/fan, незавершённом GIF, чужом PATH (включая PATH2), held/masked PATH3, лишних вершинах, сбросе и пересечении границы state-service/vblank/present. Полный поток Shop не разрешён одной этой цепочкой. Для использования в игре отдельно нужны доказанные callback graph, эксклюзивная работа, потребление VIF/VU/GIF, clipping/occlusion и ACK показанного кадра.
 
+Обычный автор HiP на `0032EE44` формирует VIF REF матрицы через [`write_matrix_ref`](../../../upstream/runtime/runtime/include/at1_hip_matrix_ref.hpp). [`instrument_authored_effect_units.py`](../../../tools/instrument_authored_effect_units.py) заменяет только подтверждённый отрезок между возвратом исходного выделителя и общим эпилогом; ошибки выделителя, адрес чтения и порядок записей остаются исходными. Это удаляет AOT-подготовку тега, а не сам DMA: живую матрицу по-прежнему читает channel 1/VIF1 в порядке исходной передачи. [Дифференциальный fixture](../../../tests/test_hip_matrix_ref.py) использует закреплённые `AT1_ELF` и сырой `AT1_GENERATED`.
+
 ```sh
 python -m pytest -q tests/test_model_resource.py tests/test_model_resource_hooks.py tests/test_model_resource_instrumentation.py tests/test_model_aux_lifetime.py tests/test_model_transport.py
 ```

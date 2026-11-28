@@ -18,6 +18,8 @@ from instrument_effect_asset_units import SITES, authenticate_elf, body, instrum
 from instrument_hse_dma_units import shadow_flush
 from instrument_widescreen_units import VISIBILITY_SITES, sprite_visibility_rejection
 
+HIP_MATRIX_UNIT = 'unit_008B.cpp'
+HIP_MATRIX_REF = (0x32ee44,0x32ef64,'0bd4c72c5ee5a978049c951dea0215dc40044f9ea4ef01f701243cbfdf588da7')
 HIP_PREPARE_UNIT = 'unit_008D.cpp'
 HIP_PREPARE_RANGE = (
     (0x337d08,0x337da0,'84a8e0da91cdfea07c43bd42f9a94679926b9bb231d9252b1c8c58e2e277b297',
@@ -35,6 +37,7 @@ HIP_SHAPE_RANGES = (
 )
 
 SCOPES = {
+    HIP_MATRIX_UNIT: (),
     HIP_SHAPE_UNIT: (),
     HIP_PREPARE_UNIT: (),
     'unit_0001.cpp': (), # terminal ordinary HSE writer DMA (see shadow_flush)
@@ -146,7 +149,7 @@ FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
 QUALIFICATION = 'qualification'
 # Shadow and battle particles have independent (unqualified) consumers.
-EFFECT_UNITS = {'unit_001F.cpp', 'unit_001D.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp', HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
+EFFECT_UNITS = {'unit_001F.cpp', 'unit_001D.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp', HIP_MATRIX_UNIT, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT}
 MODE5_READ_ONLY = 'unit_001E.cpp'
 
 
@@ -290,6 +293,25 @@ def replace_hip_shape_owner(text,ranges,method,state,extra):
     return '#include "at1_scene_lists.hpp"\n'+text
 
 
+def replace_hip_matrix_ref(text):
+    lo, hi, pin = HIP_MATRIX_REF
+    source = body(text,lo,hi)
+    if digest(source.encode('ascii')) != pin:
+        raise ValueError('HiP VIF REF writer AOT body drift')
+    prefix, suffix = text.split(source)
+    for pc in (0x32eed0,0x32ef40):
+        label = f'L_{pc:08X}'
+        if label in prefix or label in suffix:
+            raise ValueError('new external HiP VIF REF writer continuation: '+label)
+    # Both the original SDK call's return and the central AOT dispatcher
+    # enter this label. The SDK error routes still use the shared epilogue.
+    if prefix.count('case 263u: goto L_0032EE44;') != 1:
+        raise ValueError('HiP VIF REF writer AOT entry drift')
+    return ('#include "at1_hip_matrix_ref.hpp"\n'+prefix+'\nL_0032EE44:\n'
+            '    ps2::at1_scene_lists::hip_shape::write_matrix_ref(c);\n'
+            '    goto L_0032EF64;'+suffix)
+
+
 def replace_hip_draw_scheduler(text):
     namespace = 'ps2::at1_scene_lists::hip_shape'
     segments = (
@@ -349,6 +371,8 @@ def replace_hip_draw_submission(text):
 
 
 def graph_unit(name, text, profile=PRODUCTION):
+    if name == HIP_MATRIX_UNIT:
+        return replace_hip_matrix_ref(text)
     if name == HIP_SHAPE_UNIT:
         return replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')
     if name == HIP_PREPARE_UNIT:
