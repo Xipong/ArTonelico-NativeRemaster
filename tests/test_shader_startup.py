@@ -66,6 +66,7 @@ void reset() { throw std::runtime_error("startup must register, not execute, the
 namespace ps2 {
 Options g_options;
 std::uint64_t frame_count() { return 77; }
+std::uint64_t frames_run() { return frame_count(); }
 }
 namespace ps2::at1_scene_capture {
 void configure(bool, decltype(&ps2::frames_run)) {}
@@ -177,6 +178,8 @@ int main(int argc, char **argv) {
               "native canvas callback registration does not follow successful startup");
         check(::at1::window_ui::submitter.load() == (native_ink ? ps2::gs::submit_window_ui : nullptr),
               "native window canvas callback registration does not follow successful startup");
+        check(::at1::battle_numbers::submitter.load() == (native_ink ? ps2::gs::submit_battle_numbers : nullptr),
+              "battle numbers callback registration does not follow successful startup");
         check(::at1::native_ui::rasterizer.load() == (native_ink ? ps2::at1_system_menu::rasterize_pc_glyph : nullptr),
               "native font callback registration does not follow successful startup");
         check(::at1::native_ui::packet_consumer::consume.load() == (native_ink ? ps2::gs::consume_native_packet : nullptr),
@@ -210,14 +213,16 @@ class ShaderStartupCPU(unittest.TestCase):
         from run_isolated_replay_linux import scope
         gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
         production = gpu.read_text()
-        # Registered draw callbacks keep the frame renderer linked even in a
-        # startup-only test. Preserve registration; startup must not draw.
-        for name, parameters in (
-            ('draw_atlas_cell_u', 'const State &, const Vertex *, int, atlas_dma::Cell'),
-            ('draw_qmap_apron', 'const State &, std::span<const atlas_dma::SideQuad>'),
+        # Keep production registration of atlas draws and native geometry
+        # admission, but never link or execute their gameplay bodies here.
+        for signature, stub in (
+            ('static void draw_atlas_cell_u(const State &st,',
+             'static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell)'),
+            ('static bool replace_native_geometry_kick(const State &st,',
+             'static bool replace_native_geometry_kick(const State &, const at1_geometry::Draw &)'),
         ):
-            body = scope(production, f'static void {name}(const State &st,')
-            production = production.replace(body, f'static void {name}({parameters}) {{ std::abort(); }}', 1)
+            body = scope(production, signature)
+            production = production.replace(body, f'{stub} {{ std::abort(); }}', 1)
         # The registered scratch upload callback likewise retains IMAGE and
         # submit code. Stub only its gameplay body; keep registration and the
         # RGB24 compute/render pipeline startup under test.
@@ -237,7 +242,7 @@ class ShaderStartupCPU(unittest.TestCase):
             + '\nnamespace at1::hd {\n' + resolver + '\n}\n')
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
-               '-I' + str(Path(out)), '-I' + str(gpu.parent),
+               '-I' + str(RUNTIME / 'engine/include'), '-I' + str(Path(out)), '-I' + str(gpu.parent),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/shader_startup_cpu.cpp'),
                '-o', str(cls.binary)]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
@@ -264,9 +269,8 @@ class ShaderStartupCPU(unittest.TestCase):
                 print(proc.stdout.strip())
 
     def test_synchronous_production_init_returns_to_launcher_and_joins_failed_shader_work(self):
-        for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module', 'pipeline',
-                        'mip-null', 'mip-validation', 'mip-oom', 'native-null', 'native-validation', 'two-scoped-errors',
-                        'success', 'success-no-mip', 'dxc-default', 'dxc-no-fma',
+        for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module',
+                        'source-validation', 'source-oom', 'two-scoped-errors', 'success', 'dxc-default',
                         'authored-material', 'pair-validation', 'blocked-scene-boundary', 'allowed-scene-boundary'):
             with self.subTest(failure=failure):
                 proc = self.run_case('init-' + failure)
@@ -274,7 +278,7 @@ class ShaderStartupCPU(unittest.TestCase):
                 self.assertIn('production initialization returned to launcher: PASS', proc.stdout)
                 if failure == 'two-scoped-errors':
                     self.assertEqual(proc.stderr.count('scoped compilation failure with non-null handle'), 2)
-                if failure == 'pair-validation':
+                if failure in ('pair-validation', 'source-validation', 'source-oom'):
                     self.assertEqual(proc.stderr.count('scoped compilation failure with non-null handle'), 1)
                 if failure == 'blocked-scene-boundary':
                     self.assertIn('initial drawable 4096x2304 at 200% exceeds native scene GPU limits', proc.stderr)
@@ -287,16 +291,17 @@ class ShaderStartupCPU(unittest.TestCase):
                 if not mode.startswith('headless-'):
                     self.assertIn('[video] GS compatibility grid 1x (canonical)', proc.stderr)
                     self.assertIn('[video] native PC scene: render ', proc.stderr)
-                    self.assertIn('GS fallback raster: 640x448 distinct samples -> 1918x1439 fitted output', proc.stderr)
-                    self.assertIn('GS fallback raster: 640x224 distinct samples/field -> 1918x1439 fitted output', proc.stderr)
+                    self.assertIn('source-memory scanout import: 640x448 distinct samples -> 1918x1439 fitted output', proc.stderr)
+                    self.assertIn('source-memory scanout import: 640x224 distinct samples/field -> 1918x1439 fitted output', proc.stderr)
                 else:
-                    self.assertNotIn('[video] native PC scene: render ', proc.stderr)
+                    if mode != 'headless-invalid':
+                        self.assertIn('[video] native PC scene: render 125%, fitted 640x360, raster target 800x450', proc.stderr)
                     if mode == 'headless-4':
                         self.assertIn('GS compatibility grid 4x (headless PS2_SCALE)', proc.stderr)
                     if mode == 'headless-invalid':
                         self.assertIn('headless PS2_SCALE must be an integer in 1..6', proc.stderr)
 
-    def test_production_selection_cleanup_features_and_mip_routes(self):
+    def test_production_selection_cleanup_and_features(self):
         proc = self.run_case()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('shader startup CPU: PASS', proc.stdout)
@@ -341,11 +346,16 @@ class ShaderStartupCPU(unittest.TestCase):
     def test_explicit_backend_does_not_silently_accept_software_adapter(self):
         self.assert_refusal('software-only', 'refusing another API or software GS')
 
-    def test_missing_mipmap_is_not_plain_pipeline_fallback(self):
-        self.assert_refusal('mip-missing', 'refusing to ignore requested levels')
+    def test_missing_required_source_conversion_refuses_renderer(self):
+        proc = self.run_case('init-source-null')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('production initialization returned to launcher: PASS', proc.stdout)
+        self.assertIn('required source conversion upload failed', proc.stderr)
 
     def test_uncaptured_validation_error_is_fatal(self):
-        self.assert_refusal('uncaptured-error', 'injected validation error')
+        proc = self.assert_refusal('uncaptured-error', 'injected validation error')
+        self.assertNotIn('shader startup CPU: FAIL', proc.stderr)
+        self.assertNotIn('startup refusal returned to caller', proc.stderr)
 
 
 if __name__ == '__main__':
