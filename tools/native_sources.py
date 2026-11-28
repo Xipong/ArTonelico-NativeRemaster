@@ -165,7 +165,7 @@ def native_profile_sources() -> dict:
 RETAINED_COMPONENT_MIRRORS = {
     # Authored HUD producer/consumer and encounter/battle packet fixtures.
     **native_mirrors('at1_authored_hud.hpp', 'at1_battle_hud.hpp',
-                     'at1_caption_geometry.hpp', 'at1_encounter_gauge.cpp',
+                     'at1_caption_geometry.hpp',
                      'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp',
                      'at1_encounter_hud_assets.hpp', 'at1_encounter_hud_qa.hpp'),
     # Source setters and inventory helpers used by the runtime.

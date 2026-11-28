@@ -96,5 +96,5 @@ def test_retail_encounter_gauge_packets(tmp_path):
     subprocess.run([*cxx, '-std=c++20', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-Wno-attributes', '-no-pie', '-I' + str(ROOT / 'native'), '-I' + str(include),
                     str(source), str(ROOT / 'native/at1_widescreen.cpp'),
-                    str(ROOT / 'native/at1_encounter_gauge.cpp'), '-o', str(binary)], check=True, timeout=120)
+                    str(ROOT / 'upstream/runtime/runtime/src/at1_encounter_gauge.cpp'), '-o', str(binary)], check=True, timeout=120)
     subprocess.run([str(binary), str(elf)], check=True, timeout=30)

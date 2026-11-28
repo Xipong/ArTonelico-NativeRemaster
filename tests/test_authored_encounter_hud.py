@@ -125,8 +125,8 @@ def test_retail_authored_type0_hud(tmp_path):
     cxx=shlex.split(os.environ.get('CXX','g++'))
     subprocess.run([*cxx,'-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
                     '-Wno-attributes','-I'+str(ROOT/'native'),'-I'+str(include),str(cpp),
-                    *(str(ROOT/'native'/n) for n in ('at1_widescreen.cpp','at1_encounter_gauge.cpp',
-                                                      'at1_game_data_layout.cpp')),'-o',str(exe)],check=True,timeout=120)
+                    str(ROOT/'native/at1_widescreen.cpp'), str(ROOT/'upstream/runtime/runtime/src/at1_encounter_gauge.cpp'),
+                    str(ROOT/'native/at1_game_data_layout.cpp'),'-o',str(exe)],check=True,timeout=120)
     # The bytes reaching the real Path3/GIF/GS code below come from the
     # transformed/retail author executions, not a synthesized sprite packet.
     consumer=transport_source().rsplit('\nint main(',1)[0]
