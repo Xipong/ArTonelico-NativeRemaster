@@ -1,73 +1,65 @@
 # Editable menu headings: source-bound native captions
 
-## Текущий результат — Rodin outline A
+## Current contract
 
-Принятый пользователем вариант **A** исполняется самим `at1_texture_labels`:
-существующие recipes → production compiler `--font` → `.at1labels` v2 с
-поглифным alpha8-ресурсом → original AOT seam → настоящий dense `Canvas`.
-Это не DDS с целой строкой, не отдельный specimen и не наследование временного
-M PLUS/GDI provider страницы System. Семейство оригинального японского шрифта
-**не установлено**; Rodin здесь — принятый художественный выбор для RU.
+`tools/build_native_labels.py` compiles the existing
+`at1-texture-authoring-recipes-v1` records into `.at1labels`.
+`native/at1_texture_labels.cpp` authenticates the original widget draw,
+prepares a bounded glyph canvas and submits it through the shared native UI
+consumer. A successful synchronous receipt retires only that original sprite;
+refusal resumes `0x114a28 → 0x1147e8` with its original arguments.
 
-Оба исходных seam сохранены: kind0 `118b58`, kind1 `116690`; original frame
-`116588`, animation/tint/fade, `10694c` flush/resume, original `118b90` continuation
-и `118fe4` epilogue остаются владельцами выполнения. На отказе выполняется
-`114a28 → 1147e8` с исходным sprite. Нет host pending draw или guest pointer,
-живущего через yield. Navigation, input, save, GS/CLUT/texture bytes не меняются.
+The two admitted seams are kind 0 `0x118b58` and kind 1 `0x116690`.
+The original `0x116588` frame, animation/tint/fade, `0x10694c` flush and
+resumption, `0x118b90` continuation and `0x118fe4` epilogue keep their
+existing owners. There is no host pending draw or guest pointer surviving a
+yield. Navigation, input, save data and GS/CLUT/texture bytes are unchanged.
 
-### Самодостаточный provider
+### Glyph provider and preset
 
-- Файл выбора — точный private `Ro-B.otf`, SHA-256
-  `0987c57944b505e7bc62b51efc2102942aacb9ec735a4276e86572a8c8be5ac7`.
-  Другой файл, отсутствующий cmap или `.notdef` отвергается компилятором.
-- Каждый используемый **реальный** em в диапазоне minimum…preferred получает
-  161 поглифный raster: printable ASCII32…126 и все66 русских букв, включая Ё/ё.
-  Em24 — FreeType96px, а не увеличение готового24px tile. В package сохраняются
-  точные FT bearings/advance26.6, ascent/descent и cropped alpha8 masks.
-- Runtime имеет свой bounded glyph provider. `install_font()` для v2 **не нужен**;
-  тесты устанавливают `native_ui::install(sink,nullptr)` и получают native pixels.
-  При v1 этот API по-прежнему обязателен: 24×24 alpha4 callback и actual source_em,
-  явный install до первого hook. Существующий System raster не подхватывается.
-- Runtime один раз готовит разрешённые layout/effect canvases при load. Catalog,
-  glyphs и эти CPU canvases неизменны; draw копирует готовый canvas, применяет
-  текущий source tint/alpha и повторяет admission после реального flush.
-  Gaussian/dilation/font layout **не пересчитываются каждый кадр**.
-- Canvas `x/y/width/height` остаются source logical pixels;
-  `raster_scale=4`, RGBA `(width*4)*(height*4)`. Renderer/shared UI принадлежит
-  отдельному owner; модуль его не переписывает и не upsample'ит low-res glyphs.
+V2 owns its raster glyphs and needs no runtime `install_font()` callback.
+The compiler requires the exact private `Ro-B.otf`, SHA-256
+`0987c57944b505e7bc62b51efc2102942aacb9ec735a4276e86572a8c8be5ac7`;
+a missing cmap, `.notdef` or different file is rejected. Rodin is the selected
+Russian art direction, not an identification of the original Japanese font.
+The OTF itself is not distributed by this documentation or the runtime.
 
-У em24 поглифный font section имеет593496 bytes; в проверенном full-RU каталоге
-из11 строк подготовлено5 canvases. Это измерения данного candidate, не лимиты API.
+Each admitted em from minimum through preferred has 161 glyphs: printable
+ASCII 32–126 and the 66 Russian letters, including Ё/ё. The compiler records
+FreeType bearings, 26.6 advances, ascent/descent and cropped alpha8 masks at
+4× coverage; em 24 uses a 96px outline. V1 retains its explicit 24×24 alpha4
+callback and `source_em` contract; install that provider before the first hook.
 
-### Исполняемый preset A
+At load, the runtime prepares immutable glyph/layout/effect canvases. Each
+draw copies the prepared canvas, applies source tint/fade and authenticates
+again after the original flush. Font layout, dilation and Gaussian filtering
+are not per-frame operations. Canvas coordinates remain logical source pixels;
+`raster_scale=4` supplies RGBA at four samples per axis to the shared compositor.
 
-`native_preset: "rodin-outline-a"` — явный opt-in в **том же** регионе/asset
-существующего `at1-texture-authoring-recipes-v1`. Без `--font` остаётся прежний
-v1 pipeline; новый preset не меняет его стиль молча.
+The explicit `native_preset: "rodin-outline-a"` has these parameters:
 
-- em24, +0.20 **run-global** shear, исходные glyph contours;
-- proportional ink +1 source px с каждой стороны; пробел0.28em;
-- fill RGB `(106,119,145)` → `(48,62,102)`;
-- одна light rim `(212,219,242)`, disk radius1;
-- outer dark `(33,46,89)`, disk outer radius1.25, alpha64/255;
-- shadow `(2,6,14)`, offset `(0,+0.5)`, Gaussian sigma0.25, alpha64/255;
-- порядок shadow → dark → rim → fill. Straight RGB; переход к native alpha0…128
-  выполняется **один раз после** композиции слоёв. Затем source tint RGB/128 и fade.
+| Property | Value |
+| --- | --- |
+| Outline geometry | Original contours, run-global shear +0.20 |
+| Ink spacing | Proportional ink plus 1 source pixel on each side; space 0.28 em |
+| Fill | RGB `(106,119,145)` → `(48,62,102)` |
+| Light rim | RGB `(212,219,242)`, disk radius 1 |
+| Outer dark | RGB `(33,46,89)`, radius 1.25, alpha 64/255 |
+| Shadow | RGB `(2,6,14)`, offset `(0,+0.5)`, Gaussian sigma 0.25, alpha 64/255 |
+| Composition | Shadow → dark → rim → fill; straight RGB |
 
-SHA масок всех глифов, участвовавших в принятом исследовании, побайтно совпал с
-его evidence. C++ использует dense bicubic shear и bounded Gaussian kernel;
-финальный post-effect raster не объявляется побайтной копией Pillow specimen.
-Неизменность контуров и заданные геометрия/цвета не означают, что исходный
-японский алгоритм эффектов восстановлен.
+Convert alpha to the native 0–128 domain once after composition, then apply
+source RGB/128 tint and fade. The C++ painter uses dense bicubic shear and a
+bounded Gaussian kernel; it does not claim pixel identity with an offline
+Pillow specimen or reconstruction of the original Japanese effects algorithm.
 
-## Editing / public compiler
+## Editing and compilation
 
-Единственный источник перевода — существующие `ru` и explicit `render`:
-identity `(asset.id, region.ja, region.rect)` остаётся неизменной. Чтобы вернуть
-полный `ru`, удалить старую сокращённую `render` вручную; компилятор сам её не
-удаляет, не сокращает текст, не переносит слова и не меняет canonical `ru`.
-Существующий HTML editor сохраняет неизвестные native metadata; initial preset
-задаётся в JSON, отдельная native translation table не создаётся.
+The existing `ru` and explicit `render` fields remain the only translation
+source. Identity `(asset.id, region.ja, region.rect)` is immutable. To restore
+a full `ru` string, remove an authored abbreviated `render` explicitly. The
+compiler does not shorten, wrap or rewrite canonical translation. The HTML
+editor preserves native metadata; the initial preset is authored in JSON.
 
 ```json
 {
@@ -79,207 +71,140 @@ identity `(asset.id, region.ja, region.rect)` остаётся неизменн�
 }
 ```
 
-A допускает font_size/minimum8…32, padding0…16, align left/center/right,
-одну непустую строку из bounded ASCII/RU. Default —24/24, padding0.
-Изменение размера ниже24 требует явного authored minimum; ниже него fit не идёт.
-Legacy `stroke_width`, `fill_rgba`, `outline_rgba`, `letter_spacing` конфликтуют
-с выбранным фиксированным A и отвергаются, а не игнорируются. Asset scale/font
-bitmap-пути не выбирают runtime font. Unknown style/preset/layout/glyph → refusal.
+The preset accepts em/minimum 8–32, padding 0–16, alignment left/center/right
+and one nonempty bounded ASCII/Russian line. Defaults are em 24/minimum 24
+and padding 0. A smaller fit requires an explicit smaller minimum. Legacy
+`stroke_width`, `fill_rgba`, `outline_rgba` and `letter_spacing` conflict with
+this preset and are rejected. Asset scale and bitmap-font paths do not select
+the runtime font. Unknown style, preset, layout or glyph refuses admission.
 
-```bash
-# OUT — свежий agent-storage output. Existing required CLI flags не изменены.
-"$W/scripts/agent-python" "$P/tools/build_native_labels.py" \
-  --recipes "$RECIPES" --source-dir "$Q" \
-  --elf "$P/game-data/boot.elf" --rpk "$B/retail-files/RPK.BIN" \
-  --font "$W/research/ar-tonelico-font-identification/web-candidates/Ro-B.otf" \
-  --output "$OUT/menu.at1labels" --report "$OUT/menu-labels.json"
+From the repository root, with explicit private inputs and a fresh output:
+
+```sh
+python tools/build_native_labels.py \
+  --recipes /path/to/recipes.json --source-dir /path/to/source-textures \
+  --elf /path/to/SLPS_256.04 --rpk /path/to/RPK.BIN \
+  --font /path/to/Ro-B.otf \
+  --output /path/to/new-output/menu.at1labels \
+  --report /path/to/new-output/menu-labels.json
 ```
 
-Позиционные аргументы `compile_labels(recipes,source_dir,elf,rpk,output,binding)`
-сохранены; добавлен только keyword-only `font=None`. Report v2 содержит реальные
-font SHA/versions/metrics, admitted extent, chosen fit либо minimum overflow для
-каждой строки. Переполнение — скомпилированная source-bound строка с **original
-fallback**, а не ложный native success. Нет shrink ниже minimum, clipping,
-растяжения outlines/bitmap, ellipsis или скрытой abbreviation.
+Without `--font`, compilation uses V1. The Python API keeps positional
+`compile_labels(recipes, source_dir, elf, rpk, output, binding)` and optional
+keyword-only `font=None`. V2 reports actual font identity/metrics, extent and
+chosen fit or minimum overflow. Overflow is a bound row with original-sprite
+fallback, never clipped text, squeezed outlines or silent abbreviation.
 
-## Layout: ширина не выводится из texture ID
+## Layout admission
 
-`native_layout` по умолчанию `original`: точный sprite box. Единственное
-расширение v2 — **`shared-title-left`, 154×32, X53/Y19**, и только при доказанном
-оригинальном parent route. Это не глобальное расширение всех eleven sprites.
+`native_layout: "original"` uses the exact sprite box. The sole expanded V2
+layout is `shared-title-left`: **154×32 at X=53, Y=19**, admitted only for the
+original parent route:
 
-Source proof в binding охватывает:
+1. `0x2bfa50` installs background `0x418170`, title `0x419760` at owner+100
+   and secondary `0x426c90` at owner+200 with origin `(209,20)`.
+2. `0x2bfb44` draws those owners. The title's centered anchor is `(130,19)`;
+   the canvas ends at X=207 and stays above the next background region at Y=71.
+3. Runtime requires widget `0x419760`, kind 1, unchanged template/terminator,
+   zero parent origin, exact owner pointers/state/secondary origin and saved
+   returns `0x1163f4 → 0x11907c → 0x11e4e8 → 0x11e430 → 0x2bfb88`.
+   The update wrapper includes its 32-byte frame: relative to decoder SP,
+   `0x11e430` is at +2304 and `0x2bfb88` at +2336; owner fields at
+   +2224/+2288/+2320 must agree.
+4. Exact ELF/AOT bodies and source spans generate `Binding.shared_title_layout`.
+   A copy widget, another caller, kind 0, changed parent/secondary or source
+   drift leaves the original draw responsible.
 
-1. `2bfa50` устанавливает background `418170`, title `419760` в owner+100,
-   secondary `426c90` в owner+200 с origin209/20.
-2. `2bfb44` рисует эти три owner; selected title — единственный centered record,
-   anchor130/19. Canvas заканчивается на X207, сохраняя2px перед secondary;
-   Y19…51 остаётся выше следующего background region с Y71.
-3. Runtime требует **сам widget419760**, kind1, неизменный template/terminator,
-   нулевой parent origin, exact owner pointers/state/secondary origin и цепь
-   original saved returns `1163f4 →11907c →11e4e8 →11e430 →2bfb88`.
-   Update wrapper `11e3d4` сохраняет дополнительный 32-byte frame: от decoder SP
-   `11e430` лежит по +2304, `2bfb88` — по +2336; owner совпадает в +2224/+2288/+2320.
-   ELF и AOT body этого wrapper закреплены отдельно. Прежняя fixture пропускала
-   этот кадр и давала ложный положительный CPU-результат; live trace выявил отказ.
-4. Original ELF/AOT bodies, list/wrapper/parent bytes и background descriptors
-   закреплены source spans; `Binding.shared_title_layout` включается только
-   соответствующим generated prefix. Copy widget, другой caller, kind0,
-   перемещённый parent/secondary или изменённые source bytes → original.
+Long text alone grants no extra space. The compiler report and actual C++
+consumer decide which authored rows fit; a result for one recipe set is not
+a permanent list of supported translations or proof of every live parent.
 
-Это source-certified parent layout, **не** проверка каждого экрана в игре;
-parent frame в CPU fixture построен из этих исходных контрактов. Все реальные
-parents/размещения за пределами этой цепи остаются original. Никакой колонки
-шире154 или высоты больше32 не разрешено только потому, что русский текст длинный.
+## Catalog and source identity
 
-При полном `ru`, фиксированном em24/min24 и этом parent contract:
+`PS2_AT1_NATIVE_LABELS` is the optional UTF-8 catalog path, read through
+`ps2::os::env/os::path` including the Windows wide environment. Empty/unset
+keeps original Japanese sprites. A loaded catalog automatically admits its
+valid `shared-title-left` rows; no second heading flag is required. Loading is
+process-once/cold-boot, without hot reload. A nonempty opt-in gates the parent
+before its first hook; successful loading sets `state_requires_cold_boot()`,
+even when an individual row overflows. Japanese launch removes inherited opt-in.
 
-| Перевод | Требуется, px | Результат |
-|---|---:|---|
-| Главное меню |183×28|original fallback|
-| Установка |143×28|native eligible|
-| Предметы |136×32|native eligible|
-| Перекристаллизация |276×32|original fallback|
-| Сохранить |144×32|native eligible|
-| Коллекция карточек |271×32|original fallback|
-| Построение |159×32|original fallback|
-| Система |116×28|native eligible|
-| Снаряжение |165×32|original fallback|
-| Песенная магия |203×28|original fallback|
-| Справка |116×32|native eligible|
+| Wire version | Bounds and provider |
+| --- | --- |
+| `AT1LBL1\0` | At most 64 KiB; explicit external `install_font()` |
+| `AT1LBL2\0` | At most 16 MiB; exact font SHA; scale 4; 1–25 sorted faces at em 8–32; 161 ordered glyphs per face; masks at most 192×192 |
 
-Пять положительных исходов и шесть overflow подтверждены actual C++ consumer,
-не только Python fit report. Старые bitmap abbreviations в тестовом candidate
-были удалены **в owned temporary copy** existing recipes. Production recipes
-остаётся выбирать/stage'ить parent; originals не перезаписаны.
+V2 includes source/profile-bound header/count, metrics/alpha8, executable
+preset/layout IDs, sprite/style/geometry, UTF-8 and footer CRC32. It has no
+unused V1 colour/stroke slots. CRC detects corruption; it does not authorize
+a file. Bounds, source/profile hashes, scalar order, nonempty glyphs, duplicate
+rows, geometry, grammar, face presence, CRC and trailing bytes are checked.
+Missing/corrupt/foreign catalogs, source/style drift, watch, invalid frame,
+negative budget, renderer refusal and overflow retain the original sprite.
 
-## Catalog, opt-in, fallback
+The binding is `config/game-bindings/slps-25604-texture-labels.json`, with ELF
+SHA-256 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`.
+The compiler reconstructs the FP index, authenticates root/member/name/extent,
+reads only the three required RPK extents and checks packed/decoded/private-TM2
+hashes. The AOT prefix independently derives guards from the ELF. Runtime
+checks the decoder, kind, packet/wrapper/flush/epilogue, type table and selected
+sprite. Equal palette, DDS key or dimensions are insufficient.
 
-Только `PS2_AT1_NATIVE_LABELS=<UTF-8 path>`; отсутствие/empty — original Japanese.
-Env/path читаются через **существующие** `ps2::os::env/os::path`, включая Windows
-wide environment. Нет собственного ACP→UTF8 reinterpret_cast или второго env owner.
-Отдельный флаг заголовков не нужен: после загрузки подходящего каталога
-нативные заголовки применяются автоматически к строкам `shared-title-left`
-с подтверждённым исходным виджетом. Без таких строк заголовки не меняются.
-Каталог process-once/cold-boot; hot reload нет. Parent до первого hook учитывает
-сам непустой opt-in; после успешной загрузки `state_requires_cold_boot()` true,
-включая каталог, у которого конкретная строка не помещается.
+Registry rows `0x40f434/0x40f440/0x40f44c` (stride 12: ID/flags/path) bind
+IDs 60/61/62 to root 2269 `fpack/status.fp`, members 6/7/8,
+MENU_MOJI/MOJI2/MOJI3. The sprite table is `0x411c18`, stride 20. A recipe
+rectangle may include transparent margins; it is not automatically sprite width.
 
-V1 `AT1LBL1\0` до64KiB и его explicit `install_font()` семантика сохранены.
-V2 `AT1LBL2\0` до16MiB: тот же ELF/profile-bound header и count; exact font SHA,
-scale4,1…25 sorted faces8…32; каждый face имеет ровно161 ordered glyphs;
-поглифные metrics/alpha8 с максимумом192×192; строки с executable
-preset/layout IDs, sprite, preferred/minimum/align/padding/width/height, UTF8;
-footer CRC32 всех предыдущих bytes. В v2 нет неиспользуемых legacy colour/stroke
-slots. CRC — защита от порчи, не криптографическая авторизация авторского файла.
+| Index | Sprite VA | Member | Original | Sprite box |
+| ---: | --- | ---: | --- | --- |
+| 0 | 0x411c18 | 6 | メインメニュー | 140×24 |
+| 1 | 0x411c2c | 6 | インストール | 120×24 |
+| 2 | 0x411c40 | 6 | アイテム | 83×24 |
+| 4 | 0x411c68 | 6 | 再結晶化 | 91×25 |
+| 6 | 0x411c90 | 7 | セーブ | 66×25 |
+| 8 | 0x411cb8 | 7 | カードコレクション | 154×24 |
+| 9 | 0x411ccc | 7 | 隊列 | 50×25 |
+| 10 | 0x411ce0 | 7 | システム | 84×25 |
+| 11 | 0x411cf4 | 8 | 装備 | 46×25 |
+| 12 | 0x411d08 | 8 | 詩魔法 | 68×25 |
+| 19 | 0x411d94 | 8 | ヘルプ | 68×25 |
 
-Проверяются границы файла/чисел/памяти, source/profile hash, exact scalar order,
-nonempty glyphs, duplicate rows, geometry, UTF8/control grammar, face presence,
-CRC и отсутствие trailing bytes. Нет silent fallback font или glyph substitution.
-Missing/corrupt/foreign catalog, font/style/geometry drift, watch, invalid frame,
-negative budget, renderer refusal и layout overflow оставляют original sprite.
+## Build boundary and verification
 
-## Source recovery / покрытие
+The canonical module is `native/at1_texture_labels.{hpp,cpp}`; use the shared
+[mirror mapping](../../SOURCE-BUILD.md#канонические-исходники-и-зеркала).
+`tools/instrument_texture_label_units.py snapshot/apply` follows the audio
+stage in `NATIVE_TRANSFORMS` and changes units 0005/0006. Source input is
+read-only; output must be fresh and disjoint. Inventory, reapply, overlap and
+drift guards remain mandatory.
 
-Binding: `config/game-bindings/slps-25604-texture-labels.json`.
-Exact ELF SHA-256:
-`2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`.
+For unit 0005, instrumentation inverts the exact current name/UI insertions,
+checks the complete reviewed predecessor and requires an exact forward round
+trip. Do not approve a new unit hash to bypass that composition. Unit 0006
+retains its pinned pristine predecessor. Foreign body/suffix changes refuse.
 
-Compiler повторно восстанавливает ELF FP index, сверяет root/member/name/extent,
-читает только три нужных RPK extents, сверяет packed/decoded SHA и private TM2
-copy. В profile нет RU списка: только оригинальная identity, sprite/registry,
-UV, bytes, размеры и source/AOT pins. AOT prefix независимо генерирует
-ожидаемые guards из actual ELF; runtime проверяет resident decoder, kind0/1,
-packet/wrapper/flush/epilogue, type table и registry/path плюс selected sprite.
-Ни palette-only match, ни DDS key, ни одинаковый размер не дают admission.
+Set `AT1_LABEL_GENERATED` to current pre-label AOT, `AT1_LABEL_SOURCE_DIR`,
+`AT1_LABEL_RECIPES`, `AT1_LABEL_RPK` and `AT1_LABEL_FONT` to private inputs;
+`AT1_ELF` may override the checkout ELF. Then run:
 
-Original registry (stride12 `id,flags,pathptr`): `40f434/40f440/40f44c`, IDs60/61/62.
-Source: root2269 `fpack/status.fp`, members6/7/8, MENU_MOJI/MOJI2/MOJI3.
-Actual sprite table **411c18**, stride20; ширина source rectangle рецепта может
-включать transparent margins и не является автоматически sprite width.
+```sh
+python tests/run_portable.py --suite test_native_texture_labels.py \
+  --suite test_native_caption_font.py
+```
 
-| Index | Sprite VA | Recipe source | Оригинал | Sprite box |
-|---:|---|---|---|---|
-|0|411c18|r2269-m6|メインメニュー|140×24|
-|1|411c2c|r2269-m6|インストール|120×24|
-|2|411c40|r2269-m6|アイテム|83×24|
-|4|411c68|r2269-m6|再結晶化|91×25|
-|6|411c90|r2269-m7|セーブ|66×25|
-|8|411cb8|r2269-m7|カードコレクション|154×24|
-|9|411ccc|r2269-m7|隊列|50×25|
-|10|411ce0|r2269-m7|システム|84×25|
-|11|411cf4|r2269-m8|装備|46×25|
-|12|411d08|r2269-m8|詩魔法|68×25|
-|19|411d94|r2269-m8|ヘルプ|68×25|
+These tests cover source decoder/kind/flush/continuations, V1 and V2 providers,
+source tint/fade, original overflow, RAM/scratch packets, copied widget and
+foreign caller refusal, Unicode paths, catalog bounds/CRC/grammar, cold boot
+and exact predecessor composition. The font fixture can compare glyph-mask
+identity to `AT1_LABEL_ART_EVIDENCE`; CPU images are not game screenshots.
+Inspect `loaded/matched/submitted/refused/layout_refused/font_glyphs/prepared`
+to distinguish loading, fit and actual accepted draw.
 
-**11 complete source-bound heading sprites**, а не39/80 captions и не доказанные
-показы всех11 в игре. Разрезанные ダイブロード, partial synth, English/omake
-siblings и names/status/config вне table остаются original. Help illustration
-не содержит этой надписи и не заменяется. Known T4HH key
-`1e6d24d79cd382b7-cea47bcbadaadddd-00001dec` — prior draw evidence, не universal ID.
+## Open limitation
 
-## Integration handoff
-
-Canonical module mirrors синхронизированы:
-
-- `native/at1_texture_labels.hpp` → `runtime/include/at1_texture_labels.hpp`;
-- `native/at1_texture_labels.cpp` → `runtime/src/at1_texture_labels.cpp`.
-
-Существующие `loaded/matched/submitted/refused/layout_refused` counters сохранены;
-добавлены `font_glyphs/prepared` для bounded provider/cache evidence. Shared UI/GPU,
-launcher/build/installer/package семейство этим изменением не редактировались.
-
-Stage `tools/instrument_texture_label_units.py snapshot/apply` ставится **после
-текущего audio stage**. Меняются только0005/0006; источник read-only, fresh disjoint
-output, полная inventory binding, reapply/overlap/drift refusal. Prefix генерируется
-из actual ELF, не package. Полные spans и dispatch entries проверяются отдельно.
-
-**Не whitelist нового полного unit hash.** Для0005 instrumenter инвертирует exact
-current canonical name insertions и current `instrument_ui_text_units` prefix/
-`native_list_insertion()`, проверяет reviewed complete predecessor из name owner,
-затем проверяет точный forward round-trip. Поэтому обновлённый UI/A0 repair owner
-требует актуального producer output, а старый r3 может честно отказать.0006 пока
-присутствует в predecessor как целиком pristine original и закреплён полным hash.
-Новая чужая suffix/body правка отказывается даже вне собственных caption spans.
-
-Parent stages выбранные recipes и self-contained `menu.at1labels`; runtime больше
-не нуждается ни во внешнем OTF, ни в `install_font` для v2. Japanese mode удаляет
-inherited opt-in. Build sibling владеет module registration/source inventory,
-последним composition и финальным PLAYER. Source-bound heading получает приоритет
-над DDS только при принятом конкретном draw, а не над illustration/artwork.
-
-## Focused evidence
-
-Финальный run — **4 tests passed**, без skips: v1 пять subprocess cases и v2
-двадцать, strict GCC C++20 ASan/UBSan; actual public CLI/real read-only ELF/RPK/TM2,
-source-extracted decoder/kind0/kind1/flush/wrapper/epilogue.
-
-- Полные161 glyphs; SHA масок совпадает с accepted study. Em16 edit `Ёж AV fi!?`
-  проходит тем же provider; no external font callback, no regenerated label bitmap.
-- Unicode package path с пробелом, original tiny-box overflow, original frame,
-  scratchpad/RAM packet pointers, source tint/fade, unknown sibling, source guard,
-  copied widget/foreign caller/secondary position и renderer refusal.
-- Header/font/scalar/count/bounds/geometry/preset/layout/CRC/trailing/empty glyph
-  negatives, cold boot и late install refusal.
-- Current canonical predecessor inverse/forward проверен; stale canonical
-  insertion и посторонняя правка полного unit отвергаются.
-- Production CPU sink сохранён как4x RGBA input, native1x/nearest2x previews;
-  все пять eligible строк целиком, без clipping. Это **не screenshot игры** и
-  не утверждение о финальном shader/device/live menu. Shared renderer evidence
-  принадлежит отдельному owner.
-
-Receipt/evidence:
-`logs/agent-runs/at-caption-final-7e83b67040264ac6b3571f1e2d5802ac/kept/out/`
-— `native-texture-label-checks.json`, `native-caption-font-checks.json`,
-`native-caption-runtime-proof.png`.
-
-Воспроизведение: через agent-storage задать `AT1_LABEL_GENERATED` текущему output
-перед label stage, `AT1_LABEL_SOURCE_DIR`, `AT1_LABEL_RECIPES`, `AT1_LABEL_RPK`,
-`AT1_LABEL_FONT` exact OTF; затем `agent-python -m unittest discover -s tests -p
- test_native_texture_labels.py -v` и аналогично `test_native_caption_font.py`.
-Использовались shared Python/Pillow12.3.0/FreeType2.14.3, без установки зависимостей.
-
-Не выполнялись full suite, full Windows/runtime build, game/input/live GPU,
-package/export, FPS или90-minute coverage. Финальные composition/build и проверка
-реального parent route остаются у parent; шесть длинных полных заголовков требуют
-отдельного source-proved layout, а не автоматического уменьшения/сокращения.
+The binding contains eleven complete heading sprites. Split ダイブロード,
+partial synthesis, English/omake siblings, names/status/config outside this
+table and the Help illustration keep their original owners. Long full headings
+need an independently proven parent layout or an explicit authored alternative;
+there is no automatic shrink below minimum or truncation. Validate the actual
+menu parent, fade, continued navigation and pixels in a Windows PLAYER.
