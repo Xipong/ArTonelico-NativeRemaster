@@ -18,7 +18,7 @@
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["record_scene_input"]}],
       "contracts": ["docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/test_native_render_ownership.py", "tests/test_native_snapshot_planes.py", "tests/test_engine_scene_material_wgpu.py", "tests/test_surface_compositor_wgpu.py"]
+      "tests": ["tests/test_native_render_ownership.py", "tests/test_native_snapshot_planes.py", "tests/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py"]
     },
     {
       "id": "textures",
@@ -78,7 +78,7 @@
       "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}],
       "consumers": [{"path": "upstream/runtime/engine/scene_renderer.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/rendering/hse/effect-mode-inventory.md", "docs/rendering/hse/native-plain-layers.md"],
-      "tests": ["tests/test_effect_recipe.py", "tests/test_effect_hse_geometry.py", "tests/test_effect_plain_family_wgpu.py", "tests/test_surface_compositor_wgpu.py"]
+      "tests": ["tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py"]
     },
     {
       "id": "ui",

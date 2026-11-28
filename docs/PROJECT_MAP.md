@@ -32,7 +32,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`upstream/runtime/runtime/src/gs/gif.cpp`](../upstream/runtime/runtime/src/gs/gif.cpp).
 - **Потребители:** [`upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp`](../upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp) :: `append_authored_scene`; [`upstream/runtime/runtime/src/gs/gpu/gpu.cpp`](../upstream/runtime/runtime/src/gs/gpu/gpu.cpp) :: `record_scene_input`.
 - **Контракт:** [`docs/rendering/native-render-ownership.md`](rendering/native-render-ownership.md).
-- **Проверки:** [`tests/test_native_render_ownership.py`](../tests/test_native_render_ownership.py); [`tests/test_native_snapshot_planes.py`](../tests/test_native_snapshot_planes.py); [`tests/test_engine_scene_material_wgpu.py`](../tests/test_engine_scene_material_wgpu.py); [`tests/test_surface_compositor_wgpu.py`](../tests/test_surface_compositor_wgpu.py).
+- **Проверки:** [`tests/test_native_render_ownership.py`](../tests/test_native_render_ownership.py); [`tests/test_native_snapshot_planes.py`](../tests/test_native_snapshot_planes.py); [`tests/test_engine_scene_material_wgpu.py`](../tests/test_engine_scene_material_wgpu.py); [`tests/rendering/effects/test_surface_compositor_wgpu.py`](../tests/rendering/effects/test_surface_compositor_wgpu.py).
 
 ### textures — Текстуры, CLUT, UV, атласы и версии
 
@@ -78,7 +78,7 @@ Windows CI вызывает штатный build driver; workflow в `.github/wo
 - **Адаптеры:** [`tools/hse_effect_inventory.py`](../tools/hse_effect_inventory.py); [`upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp`](../upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp); [`native/at1_hse_source_adapter.hpp`](../native/at1_hse_source_adapter.hpp).
 - **Потребители:** [`upstream/runtime/engine/scene_renderer.cpp`](../upstream/runtime/engine/scene_renderer.cpp); [`upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp`](../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp).
 - **Контракт:** [`docs/rendering/hse/effect-mode-inventory.md`](rendering/hse/effect-mode-inventory.md); [`docs/rendering/hse/native-plain-layers.md`](rendering/hse/native-plain-layers.md).
-- **Проверки:** [`tests/test_effect_recipe.py`](../tests/test_effect_recipe.py); [`tests/test_effect_hse_geometry.py`](../tests/test_effect_hse_geometry.py); [`tests/test_effect_plain_family_wgpu.py`](../tests/test_effect_plain_family_wgpu.py); [`tests/test_surface_compositor_wgpu.py`](../tests/test_surface_compositor_wgpu.py).
+- **Проверки:** [`tests/rendering/effects/test_effect_recipe.py`](../tests/rendering/effects/test_effect_recipe.py); [`tests/rendering/effects/test_effect_hse_geometry.py`](../tests/rendering/effects/test_effect_hse_geometry.py); [`tests/rendering/effects/test_effect_plain_family_wgpu.py`](../tests/rendering/effects/test_effect_plain_family_wgpu.py); [`tests/rendering/effects/test_surface_compositor_wgpu.py`](../tests/rendering/effects/test_surface_compositor_wgpu.py).
 
 ### ui — HUD, диалог, шрифты, кириллица и UI layout
 
