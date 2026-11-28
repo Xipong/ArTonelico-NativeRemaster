@@ -3,6 +3,76 @@
 #include <array>
 #include <random>
 #include <iostream>
+
+namespace baseline {
+struct Glyph {int y=-16;unsigned width=16,height=16;std::vector<std::uint8_t> alpha=std::vector<std::uint8_t>(256,255);};
+void run(){
+ Glyph normal,descender;descender.height=32;descender.alpha.assign(16*32,255);
+ auto lookup=[&](char32_t c)->const Glyph*{return c==U'р'?&descender:&normal;};
+ int common_top=-1;
+ for(unsigned index=0;index<8;++index){
+  at1::native_ui::Canvas c;assert(at1::battle_names::render(index,lookup,c));
+  assert(c.width==64&&c.height==18&&c.raster_scale==4&&at1::native_ui::valid(c));
+  int top=72,bottom=-1;
+  for(int y=0;y<72;++y)for(int x=0;x<256;++x)if(c.rgba[y*256+x]>>24){
+   top=std::min(top,y);bottom=std::max(bottom,y);assert(x>=4&&x<252&&y>=2&&y<70);
+  }
+  assert(bottom>=top);
+  if(common_top<0)common_top=top;
+  assert(top==common_top); // identical font ascenders must not move with descenders elsewhere in the name
+ }
+ at1::native_ui::Canvas out;out.width=42;out.rgba={123};
+ auto missing=[&](char32_t c)->const Glyph*{return c==U'ф'?nullptr:&normal;};
+ assert(!at1::battle_names::render(2,missing,out));assert(out.width==42&&out.rgba[0]==123);
+ descender.y=-384; // individually bounded glyph, unusable common family envelope
+ assert(!at1::battle_names::render(2,lookup,out));assert(out.width==42&&out.rgba[0]==123);
+ descender.y=-16;descender.alpha.clear();
+ assert(!at1::battle_names::render(0,lookup,out));assert(out.width==42&&out.rgba[0]==123);
+ assert(!at1::battle_names::render(8,lookup,out));
+ std::cout<<"PASS eight battle names share baseline; bounds, missing family glyph, oversized envelope, atomic fallback\n";
+}
+} // namespace baseline
+
+namespace scale {
+struct Glyph {int y=-24; unsigned width=16,height=28; std::vector<std::uint8_t> alpha=std::vector<std::uint8_t>(16*28,255);};
+void run() {
+    std::mt19937 rng(6324); unsigned cases=0;
+    for(int bw : {1,2,12,13,14,23,24,25,47,48,49,115,127})
+    for(int bh : {1,2,12,13,14,23,24,25,47,48,49,63}) {
+        const int cols=(bw*7+23)/24,rows=(bh*7+23)/24;
+        std::vector<std::uint8_t> src(bw*bh),transpose(bw*bh);
+        std::vector<unsigned> sums(cols*rows);
+        for(int y=0;y<bh;++y)for(int x=0;x<bw;++x) {
+            const auto a=std::uint8_t(rng());src[y*bw+x]=a;transpose[x*bh+y]=a;
+            // Independent source-driven exact area oracle: splat each source
+            // pixel's 7x7 microcells onto fixed 24x24 half-logical-pixel cells.
+            for(int iy=y*7;iy<(y+1)*7;++iy)
+            for(int ix=x*7;ix<(x+1)*7;++ix)sums[(iy/24)*cols+ix/24]+=a;
+        }
+        for(int y=0;y<2*rows;++y)for(int x=0;x<2*cols;++x) {
+            const auto a=at1::battle_names::detail::sample(src,bw,bh,x,y);
+            assert(a==(sums[(y/2)*cols+x/2]+288)/576);
+            assert(a==at1::battle_names::detail::sample(transpose,bh,bw,y,x));
+        }
+        ++cases;
+    }
+    Glyph g; auto lookup=[&](char32_t)->const Glyph*{return &g;};
+    for(unsigned i=0;i<8;++i) {
+        at1::native_ui::Canvas c;assert(at1::battle_names::render(i,lookup,c));
+        assert(at1::native_ui::valid(c)); bool ink=false;
+        for(int y=0;y<72;++y)for(int x=0;x<256;++x)if(c.rgba[y*256+x]>>24) {
+            ink=true;assert((c.rgba[y*256+x]>>24)<=128);assert(x>=4&&x<252&&y>=2&&y<70);
+        }
+        assert(ink);
+    }
+    at1::native_ui::Canvas out;out.width=42;out.rgba={123};
+    assert(!at1::battle_names::render(8,lookup,out));assert(out.width==42&&out.rgba[0]==123);
+    g.alpha.clear();assert(!at1::battle_names::render(0,lookup,out));assert(out.width==42&&out.rgba[0]==123);
+    std::cout<<cases<<" exact isotropic half-pixel area/transpose cases;8 names/GS alpha/bounds/fallback PASS\n";
+}
+} // namespace scale
+
+namespace style {
 struct PaletteGlyph {int y=-16;unsigned width=16,height=16;std::vector<std::uint8_t> alpha=std::vector<std::uint8_t>(256,255);};
 void palette_tests(){
  PaletteGlyph glyph;auto lookup=[&](char32_t)->const PaletteGlyph*{return &glyph;};
@@ -36,7 +106,7 @@ void palette_tests(){
 
 
 struct Glyph { int y=-42; unsigned width=20,height=42;std::vector<std::uint8_t> alpha=std::vector<std::uint8_t>(840,255); };
-int main(){
+void run(){
  palette_tests();
  using namespace at1::battle_names;
  // Independently integrate source coverage at 2x logical density, including
@@ -64,4 +134,11 @@ int main(){
  g.alpha.pop_back();assert(!render(0,captions,lookup,out));assert(out.rgba==previous);
  g.alpha.push_back(255);captions[0]=U"";assert(!render(0,captions,lookup,out));assert(out.rgba==previous);
  captions[0]=U"Очень очень очень очень очень длинное имя";assert(!render(0,captions,lookup,out));assert(out.rgba==previous);
+}
+} // namespace style
+
+int main() {
+    baseline::run();
+    scale::run();
+    style::run();
 }
