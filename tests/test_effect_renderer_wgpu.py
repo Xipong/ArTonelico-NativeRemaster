@@ -24,7 +24,7 @@ def test_effect_renderer_warmup(tmp_path):
         *(f'-Wl,--wrap=wgpu{name}' for name in ('DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'QueueWriteTexture',
                                                'CommandEncoderBeginRenderPass', 'DeviceCreateBuffer',
                                                'QueueWriteBuffer', 'RenderPassEncoderSetVertexBuffer',
-                                               'DeviceCreateBindGroup', 'DeviceGetLimits')),
+                                               'DeviceCreateBindGroup', 'DeviceGetLimits', 'BufferGetSize')),
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=90)
     runtime = tmp_path / 'runtime'

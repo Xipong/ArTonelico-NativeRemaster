@@ -198,12 +198,14 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         }
         out->passes_.push_back({batch.target,batch.draws,batch.samples_surface});
     }
+    if (!s.painter.valid_passes({.vertices=out->vertices_,.vertex_offset=out->vertex_offset_},
+                               out->vertex_count_,out->passes_)) return {};
     return out;
 }
 
 bool EffectRenderer::record(WGPUCommandEncoder encoder,const Recording &recording) const {
     if (!storage_ || !encoder || recording.owner_.lock().get()!=storage_.get()) return false;
-    return storage_->painter.encode_passes(encoder,
+    return storage_->painter.encode_validated_passes(encoder,
         {.vertices=recording.vertices_,.vertex_offset=recording.vertex_offset_},recording.vertex_count_,recording.passes_);
 }
 

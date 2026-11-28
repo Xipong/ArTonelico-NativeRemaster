@@ -14,7 +14,7 @@ namespace author = at1::effect_author;
 namespace gpu = at1::wgpu_scene;
 namespace {
 using Clock = std::chrono::steady_clock;
-unsigned pipelines{}, textures{}, uploads{}, render_passes{}, bind_groups{}, device_limits{};
+unsigned pipelines{}, textures{}, uploads{}, render_passes{}, bind_groups{}, device_limits{}, buffer_sizes{};
 double pipeline_ms{};
 struct VertexRange {
     WGPUBuffer buffer;
@@ -67,6 +67,11 @@ WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice d, const WGPUBufferDescripto
         }
     }
     return __real_wgpuDeviceCreateBuffer(d,desc);
+}
+std::uint64_t __real_wgpuBufferGetSize(WGPUBuffer);
+std::uint64_t __wrap_wgpuBufferGetSize(WGPUBuffer b) {
+    ++buffer_sizes;
+    return __real_wgpuBufferGetSize(b);
 }
 void __real_wgpuQueueWriteBuffer(WGPUQueue,WGPUBuffer,std::uint64_t,const void *,std::size_t);
 void __wrap_wgpuQueueWriteBuffer(WGPUQueue q,WGPUBuffer b,std::uint64_t offset,const void *data,std::size_t size) {
@@ -607,10 +612,11 @@ void exercise_recording_batch(WGPUDevice device,WGPUQueue queue) {
         g.passes={q};
         return g;
     };
+    const auto sizes_before=buffer_sizes;
     const auto first=renderer.prepare(make_draw(side/2,128,{1,0,0,1},true),target,{});
     const auto second=renderer.prepare(make_draw(side,64,{0,1,0,1},true),target,{});
     const auto third=renderer.prepare(make_draw(side,192,{0,0,1,1},false,author::Scissor{side/2,0,side-1,side-1}),target,{});
-    assert(first && second && third);
+    assert(first && second && third && buffer_sizes==sizes_before+3);
     const std::array sequence{first.get(),second.get(),third.get()};
     for (bool batched:{false,true}) {
         const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
@@ -625,6 +631,7 @@ void exercise_recording_batch(WGPUDevice device,WGPUQueue queue) {
         wgpuCommandEncoderRelease(encoder);
     }
 
+    assert(buffer_sizes==sizes_before+3); // neither single nor batch recording revalidates
     // Consecutive draw recordings sharing a pass and exact immutable
     // range need one binding. A different offset on the same page, and
     // reopening a render pass, each require another binding.
@@ -648,6 +655,8 @@ void exercise_recording_batch(WGPUDevice device,WGPUQueue queue) {
         read_pixels(device,queue,color,batch_encoder,want_left,{0,255,0,255},&depth,{repeated?.25f:.5f,.25f});
         wgpuCommandEncoderRelease(batch_encoder);
     }
+
+    assert(buffer_sizes==sizes_before+3); // including exact-range reuse and offset changes
 
     const auto main_image=renderer.prepare(make_draw(side,224,{0,1,0,1},false),target,{});
     const auto composite=renderer.prepare(group(),target,{});
