@@ -6,6 +6,7 @@
 #include <cassert>
 #include <deque>
 #include <iostream>
+#include <utility>
 
 namespace hp = host_presentation;
 using namespace std::chrono;
@@ -48,6 +49,8 @@ std::uint64_t native_pointer_source_frame(std::uint64_t token){return token;}
 struct { bool available; std::uint64_t frame; } g_picture{};
 bool scheduled_picture_needs_present(){return g_pending_present_frame.load()!=0;}
 bool scheduled_repeat_due(){return false;}
+bool midpoint_drawable=false;
+bool pending_midpoint_turn(){return std::exchange(midpoint_drawable,false);}
 void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
 hp::Clock::time_point scheduled_source_deadline(){return {};}
@@ -88,7 +91,7 @@ struct Fixture {
         hp::boundary.configure(0);hp::boundary.configure(cap);
         gpu::g_scheduled_presentation=gpu::g_scheduled_window_visible=gpu::g_surface=gpu::allow_submit=true;
         gpu::g_device_lost=gpu::g_present_inflight=false;
-        gpu::g_picture={};gpu::g_pending_present_frame=0;
+        gpu::g_picture={};gpu::g_pending_present_frame=0;gpu::midpoint_drawable=false;
         shown.clear();retired.clear();q::ring={};gs::g_presented=0;
         assert(hp::boundary.begin(now)); // f9 uses the slot before f10 is sealed
         now+=3ms;
@@ -126,6 +129,22 @@ int main(){
         service_gpu_presentation(false);
         service_gpu_presentation(true);
         assert((shown==Frames{10,11}) && retired.empty());
+    }
+    {
+        Fixture f;
+        now-=2ms;  // No ordinary source turn is due.
+        q::ring.pending.push_front({q::kGif,0});
+        gpu::midpoint_drawable=true; // the owner has a finished, drawable midpoint
+        assert(f.render()==Rendered::busy && q::ring.pending.front().type==q::kGif);
+        assert(q::ring.pops==1 && gs::g_presented==1);
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+    }
+    {
+        Fixture f;
+        now-=2ms;
+        gpu::midpoint_drawable=true;
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+        assert(gpu::midpoint_drawable); // markers never consume an optional turn
     }
     for (int cap : {30,60,240}) {
         Fixture f(cap);

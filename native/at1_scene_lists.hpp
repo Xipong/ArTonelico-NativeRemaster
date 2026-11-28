@@ -1454,4 +1454,123 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
     default: bad_entry(c,pc);return;
     }
 }
+
+// HiP Shape owners used by stock (non-shadow) model assembly before VIF.
+// These selectors traverse live variable-length section/mesh descriptors,
+// not captured projected vertices. They preserve the SDK's wrapping pointer
+// and continuation ABI; validation of material/packet contents is elsewhere.
+namespace hip_shape {
+struct Record {
+    std::uint32_t address;
+    auto count_word() const { return ld32(address+4); }
+    static auto sized_record_bytes(std::uint32_t count) { return (count<<2)+16u; }
+    std::uint32_t next(std::uint32_t count) const { return address+sized_record_bytes(count); }
+};
+
+enum class Entry { block, next_block, section, next_section, section_mesh, mesh, next_mesh };
+
+inline void locate(Cpu &c,Entry entry) {
+    auto &r=c.r;
+    const auto returned=[&](unsigned cursor) {
+        c.budget-=2;
+        r[2].d[0]=r[cursor].d[0];
+        c.pc=r[31].w[0];
+    };
+    const auto yielded=[&](std::uint32_t resume) {
+        if(c.budget>=0 || !preempt(c)) return false;
+        c.pc=resume|kUnwind;
+        return true;
+    };
+    if(entry==Entry::block || entry==Entry::next_block) {
+        if(entry==Entry::block) {
+            set32(r[4],r[4].w[0]+16);
+            c.budget-=2;
+            if(r[5].sd[0]<=0) return returned(4);
+        }
+        do {
+            const Record record{r[4].w[0]};
+            const auto count=record.count_word();
+            set32(r[5],r[5].w[0]-1);
+            set32(r[2],Record::sized_record_bytes(count));
+            set32(r[4],record.next(count));
+            c.budget-=7;
+            if(!r[5].d[0]) break;
+            if(yielded(0x33b7d8)) return;
+        } while(true);
+        return returned(4);
+    }
+    const auto mesh_begin=[&] {
+        // A section header carries two quadword spans. The second contains
+        // VIF flag bits, not length; those bits must not move the cursor.
+        set32(r[2],ld32(r[6].w[0]+16));
+        set32(r[4],ld32(r[6].w[0]+12));
+        r[2].d[0]&=32767u;
+        set32(r[2],r[4].w[0]+r[2].w[0]);
+        set32(r[3],(r[2].w[0]+2u)<<4);
+        set32(r[6],r[6].w[0]+r[3].w[0]);
+    };
+    if(entry==Entry::mesh || entry==Entry::next_mesh) {
+        if(entry==Entry::mesh) {
+            set32(r[6],r[4].w[0]+16);
+            mesh_begin();
+            c.budget-=9;
+            if(r[5].sd[0]<=0) return returned(6);
+            --c.budget;
+        }
+        do {
+            const Record record{r[6].w[0]};
+            const auto count=record.count_word();
+            set32(r[5],r[5].w[0]-1);
+            set32(r[2],Record::sized_record_bytes(count));
+            set32(r[6],record.next(count));
+            c.budget-=7;
+            if(!r[5].d[0]) break;
+            if(yielded(0x33b8b0)) return;
+        } while(true);
+        return returned(6);
+    }
+    if(entry==Entry::section) {
+        set32(r[6],r[4].w[0]+16);
+        r[8].d[0]=0;
+        c.budget-=3;
+        if(r[5].sd[0]<=0) return returned(6);
+        set32(r[9],Record{r[6].w[0]}.count_word());
+        --c.budget;
+    }
+    bool resume_mesh=entry==Entry::section_mesh;
+    for(;;) {
+        bool walk_meshes=true;
+        if(!resume_mesh) {
+            r[7].d[0]=0;
+            set32(r[6],r[6].w[0]+16);
+            mesh_begin();
+            c.budget-=10;
+            walk_meshes=r[9].sd[0]>0;
+            set32(r[4],r[8].w[0]+1);
+            if(walk_meshes) c.budget-=2;
+        }
+        resume_mesh=false;
+        if(walk_meshes) {
+            do {
+                const Record record{r[6].w[0]};
+                const auto count=record.count_word();
+                set32(r[7],r[7].w[0]+1);
+                r[3].d[0]=r[7].sd[0]<r[9].sd[0];
+                set32(r[2],Record::sized_record_bytes(count));
+                set32(r[6],record.next(count));
+                c.budget-=8;
+                if(!r[3].d[0]) break;
+                if(yielded(0x33b840)) return;
+            } while(true);
+            c.budget-=2;
+        } else c.budget-=2;
+        r[8].d[0]=r[4].d[0];
+        r[2].d[0]=r[8].sd[0]<r[5].sd[0];
+        c.budget-=3;
+        if(!r[2].d[0]) return returned(6);
+        set32(r[9],Record{r[6].w[0]}.count_word());
+        if(yielded(0x33b810)) return;
+    }
+}
+} // namespace hip_shape
 } // namespace ps2::at1_scene_lists
