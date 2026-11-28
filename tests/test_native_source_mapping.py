@@ -24,7 +24,8 @@ class NativeSourceMapping(unittest.TestCase):
             put(runtime, staged, data)
         for public, staged in MAPPING['embedded_sources']().items():
             put(root, public, b'fn example() {}\n')
-            put(runtime, staged, b'// assembly\nfn example() {}\n// tail\n')
+            begin, end = MAPPING['embedded_markers'](public)
+            put(runtime, staged, b'// assembly\n' + begin + b'fn example() {}\n' + end + b'// tail\n')
         return runtime
 
     def test_current_checkout_has_correct_complete_mirrors_and_special_paths(self):
@@ -69,8 +70,25 @@ class NativeSourceMapping(unittest.TestCase):
             self.assertEqual((runtime / d).read_bytes(), (root / c).read_bytes())
             self.assertEqual(shader.read_bytes(), shader_bytes)
 
+    def test_sync_assembles_edited_fragment_without_touching_shader_owner(self):
+        with tempfile.TemporaryDirectory(prefix='at1-mirrors-') as temp:
+            root = Path(temp)
+            runtime = self.mirror_tree(root)
+            source, target = next(iter(MAPPING['embedded_sources']().items()))
+            canonical = root / source
+            shader = runtime / target
+            before = shader.read_bytes()
+            canonical.write_bytes(b'fn example() { let edited = 1u; }\n')
+            self.assertTrue(MAPPING['check'](root))
+            self.assertEqual(MAPPING['sync'](root), 1)
+            self.assertEqual(shader.read_bytes(), before.replace(
+                b'fn example() {}\n', canonical.read_bytes()))
+            self.assertEqual(MAPPING['check'](root), [])
+            self.assertEqual(MAPPING['sync'](root), 0)
+
     def test_preflight_refuses_unsafe_or_ambiguous_sync_without_writes(self):
-        for kind in ('canonical', 'mirror', 'ancestor', 'composed-shader', 'duplicate-fragment'):
+        for kind in ('canonical', 'mirror', 'ancestor', 'composed-shader',
+                     'duplicate-fragment', 'duplicate-boundary', 'reversed-boundaries'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory(prefix='at1-mirrors-') as temp:
                 root = Path(temp)
                 runtime = self.mirror_tree(root)
@@ -93,7 +111,16 @@ class NativeSourceMapping(unittest.TestCase):
                 else:
                     source, composed = next(iter(MAPPING['embedded_sources']().items()))
                     data = (root / source).read_bytes()
-                    (runtime / composed).write_bytes(data * 2 if kind == 'duplicate-fragment' else b'other shader')
+                    shader = runtime / composed
+                    begin, end = MAPPING['embedded_markers'](source)
+                    if kind == 'duplicate-fragment':
+                        shader.write_bytes(shader.read_bytes() + data)
+                    elif kind == 'duplicate-boundary':
+                        shader.write_bytes(shader.read_bytes() + begin)
+                    elif kind == 'reversed-boundaries':
+                        shader.write_bytes(end + data + begin)
+                    else:
+                        shader.write_bytes(b'other shader')
                 self.assertTrue(MAPPING['check'](root))
                 with self.assertRaises(ValueError):
                     MAPPING['sync'](root)
