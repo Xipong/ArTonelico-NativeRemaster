@@ -55,6 +55,7 @@ static void test_wrapped_copy_to_retained_scene() {
             assert(import.kind == LOp::MemoryImport && import.g == retained && import.after == write.after);
             assert(import.memory_coverage == write.memory_coverage);
             assert(import.memory_layout.partial && import.memory_layout.color && !import.memory_layout.depth);
+            assert(!import.motion_host_import); // local feedback cannot prove replayable host bytes
         }
     };
     // Adjacent to the wrap, the destination misses the retained bank. One

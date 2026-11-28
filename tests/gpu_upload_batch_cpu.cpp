@@ -64,6 +64,7 @@ std::vector<Pipeline> executed;
 // the test observer only when the command buffer reaches QueueSubmit.
 std::function<void(const hw::SceneBatch &)> scene_input_observer;
 std::function<void()> scene_draw_observer;
+std::function<void(bool)> scene_reset_observer;
 struct SceneOp { unsigned at, slot; std::function<void()> observe; };
 std::vector<SceneOp> scene_ops;
 std::size_t scene_cursor = 0;
@@ -1414,7 +1415,10 @@ std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t,std::uint64_t) n
 ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { fake::unexpected_motion(); }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 SceneTexture scene_seal_texture() { fake::forbidden(); return {}; }
-void scene_reset(bool) { fake::forbidden(); }
+void scene_reset(bool source_replaced) {
+    if (!fake::scene_reset_observer) fake::forbidden();
+    fake::scene_reset_observer(source_replaced);
+}
 void scene_position(std::uint32_t at) { fake::scene_at = at; }
 bool scene_replace_rgb24_pair(SceneColorTarget,std::span<const SceneRGB24Kick>,void *,PrepareSceneWork,RecordSceneWork) {
     fake::forbidden();
