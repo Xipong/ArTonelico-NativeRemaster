@@ -1,4 +1,4 @@
-"""Production font preparation with synthetic bearings and optional private assets."""
+"""Production command bearings and palette with synthetic glyphs and optional private assets."""
 from pathlib import Path
 import hashlib,os,struct,subprocess,tempfile,zlib
 ROOT=Path(__file__).resolve().parents[1]
