@@ -30,7 +30,7 @@ inline constexpr bool matches_component(std::string_view path, std::uint64_t off
 
 // Byte backing for archive 0, not a new CRI playback owner. File handles are
 // supplied by the installed mount's existing no-follow file capability. This
-// class is used under the mount lock (also serializes Windows seek + read).
+// class is used under the shared mount lifetime lock with positioned I/O.
 // read() is exact or throws; the guest-facing caller still stages publication.
 template<class Handle>
 class Bank {

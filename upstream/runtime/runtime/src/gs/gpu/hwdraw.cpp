@@ -6339,6 +6339,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     std::uint64_t field_direct_groups=0,field_direct_bytes=0;
     SceneBindings bindings;
     FieldBatch field;
+    // Texture lookup happens per run even on cache hits. Reuse the ordered
+    // overlay list's storage for this encoding, never its prior contents.
+    std::vector<native_memory::NativePlane> planes;
     const auto decode_source=[&](const std::uint32_t *setup,const Pg *known=nullptr) {
         // Reuse the same full import footprint used to select native
         // overlays; a UV/sprite bound would miss decoded mip or palette data.
@@ -6349,7 +6352,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         }
         const auto &reads=known ? *known : measured;
         const auto psm=setup[14];
-        const auto planes=native_memory_bridge.sources(&reads,
+        native_memory_bridge.collect_sources(planes,&reads,
             native_memory::Bridge::high_lane_only(psm,(setup[41]&128u)!=0));
         const bool latched=!(setup[41]&128u) &&
             (psm==0x13u || psm==0x14u || psm==0x1bu || psm==0x24u || psm==0x2cu);

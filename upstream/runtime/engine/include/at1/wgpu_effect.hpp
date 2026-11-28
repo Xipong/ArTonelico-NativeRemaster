@@ -67,6 +67,7 @@ private:
     std::optional<DirectPlan> prepare_direct(const effect_author::Group &, EffectTarget,
                                              hse_source::Opacity) const;
     const Painter *painter_on(WGPUDevice) const noexcept;
+    WGPUBuffer upload_geometry(std::vector<Vertex> &,std::uint64_t &offset) const;
     struct Storage;
     std::shared_ptr<Storage> storage_;
 };

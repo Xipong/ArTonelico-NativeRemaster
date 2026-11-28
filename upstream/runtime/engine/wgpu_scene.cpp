@@ -53,10 +53,10 @@ bool Painter::encode_ordered(WGPUCommandEncoder encoder, WGPUBuffer vertices,
     return encode_passes(encoder, {vertices}, vertex_count, passes);
 }
 
-bool Painter::encode_interpolated(WGPUCommandEncoder encoder, const Pass &pass, WGPUBuffer previous,
-                                  WGPUBuffer current, std::uint32_t vertex_count, double fraction,
+bool Painter::encode_interpolated(WGPUCommandEncoder encoder, const Pass &pass, Streams streams,
+                                  std::uint32_t vertex_count, double fraction,
                                   std::span<const Draw> draws, std::span<const Clip> clips) const {
-    if (!previous || !current || !(fraction > 0 && fraction < 1)) return false;
+    if (!streams.previous || !streams.vertices || !(fraction > 0 && fraction < 1)) return false;
     // Twelve bits of unsigned Q0.12: ordinary roundoff <= 1/8192. Clamp
     // near the endpoints to strictly interior fractions; error < 1/4096.
     // Real endpoints always go through the unquantized single-stream path.
@@ -69,8 +69,8 @@ bool Painter::encode_interpolated(WGPUCommandEncoder encoder, const Pass &pass, 
     const auto render=begin_pass(encoder,pass);
     if (!render) return false;
     DrawState state;
-    record_draws(render,{current,previous,step << fraction_shift},
-                 std::uint64_t{vertex_count}*sizeof(Vertex),draws,state,clips);
+    streams.fraction_bits=step << fraction_shift;
+    record_draws(render,streams,std::uint64_t{vertex_count}*sizeof(Vertex),draws,state,clips);
     wgpuRenderPassEncoderEnd(render);
     wgpuRenderPassEncoderRelease(render);
     return true;
@@ -119,7 +119,7 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
         return offset<=available && size<=available-offset &&
             (wgpuBufferGetUsage(buffer)&WGPUBufferUsage_Vertex);
     };
-    if (streams.previous && !has_vertex_range(streams.previous,0)) return false;
+    if (streams.previous && !has_vertex_range(streams.previous,streams.previous_offset)) return false;
     bool has_draws=false;
     for (const auto &entry:passes) {
         const auto &target=entry.target;
@@ -196,7 +196,7 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
                            std::span<const Draw> ordered_draws, DrawState &state,
                            std::span<const Clip> clips) const {
     if (!ordered_draws.empty()) wgpuRenderPassEncoderSetVertexBuffer(render, 0, streams.vertices, streams.vertex_offset, size);
-    if (streams.previous) wgpuRenderPassEncoderSetVertexBuffer(render, 1, streams.previous, 0, size);
+    if (streams.previous) wgpuRenderPassEncoderSetVertexBuffer(render,1,streams.previous,streams.previous_offset,size);
     Clip active{};
     for (std::size_t i=0;i<ordered_draws.size();++i) {
         const auto &draw=ordered_draws[i];

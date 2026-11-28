@@ -99,7 +99,7 @@ def witness(binary, mode, layout, raw, part=None):
                   env=run_win_env(layout.parent.parent) if WIN_CXX else None)
 
 
-@pytest.mark.parametrize('mode', ['bytes', 'held', 'truncate'])
+@pytest.mark.parametrize('mode', ['bytes', 'held', 'truncate', 'positioned'])
 def test_full_disc_reads(executable, package, mode):
     layout, raw, _ = package
     witness(executable, mode, layout, raw)

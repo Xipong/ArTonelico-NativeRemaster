@@ -734,6 +734,13 @@ int main(int argc, char **argv) {
         post::drain();
         check(present_overlay_change() && fake::presents==legacy_presents_before+1,
               "legacy menu submitted the same overlay again after completion");
+        if (post::g_state) {
+            // An already completed job hands ownership back independently
+            // of the sleep mutex, even with that mutex held.
+            std::unique_lock parked(post::g_state->mutex);
+            check(post::try_idle(), "settled post handoff still requires sleep mutex");
+            post::drain(); // must use the same idle fast path, not lock again
+        }
         check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
         std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks, expected);
         return 0;

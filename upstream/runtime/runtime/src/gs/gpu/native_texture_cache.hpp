@@ -56,7 +56,9 @@ class TextureDecoder {
     WGPUQueue queue_{};
     WGPUBuffer memory_{},tables_{},clut_{},unused_palette_{},palette_scratch_{};
     NativeParameterArena<64,WGPUBufferUsage_Storage> setups_;
-    std::map<std::array<std::uint32_t,32>,WGPUBuffer> level_buffers_;
+    struct LevelEntry { WGPUBuffer buffer{}; std::uint64_t used{}; };
+    std::map<std::array<std::uint32_t,32>,LevelEntry> level_buffers_;
+    std::uint64_t level_clock_{};
     WGPUBindGroupLayout layout_{};
     WGPUPipelineLayout pipeline_layout_{};
     WGPUComputePipeline pipeline_{},palette_pipeline_{},finish_pipeline_{};
@@ -97,22 +99,29 @@ class TextureDecoder {
     // (and recorded bindings) retain their own immutable references.
     WGPUBuffer retain_levels(const std::array<std::uint32_t,32> &levels) {
         if(auto found=level_buffers_.find(levels);found!=level_buffers_.end()) {
-            wgpuBufferAddRef(found->second);
-            return found->second;
+            found->second.used=++level_clock_;
+            wgpuBufferAddRef(found->second.buffer);
+            return found->second.buffer;
         }
-        if(level_buffers_.size()>=64)clear_levels();
+        constexpr std::size_t level_budget=64; // same maximum interned buffers
+        if(level_buffers_.size()>=level_budget) {
+            const auto oldest=std::min_element(level_buffers_.begin(),level_buffers_.end(),
+                [](const auto &a,const auto &b) {return a.second.used<b.second.used;});
+            wgpuBufferRelease(oldest->second.buffer);
+            level_buffers_.erase(oldest);
+        }
         auto &group=level_buffers_[levels];
         try {
-            group=buffer(sizeof(levels),WGPUBufferUsage_Storage,levels.data());
+            group={buffer(sizeof(levels),WGPUBufferUsage_Storage,levels.data()),++level_clock_};
         } catch(...) {
             level_buffers_.erase(levels);
             throw;
         }
-        wgpuBufferAddRef(group);return group;
+        wgpuBufferAddRef(group.buffer);return group.buffer;
     }
     void clear_levels() {
-        for(const auto &entry:level_buffers_)wgpuBufferRelease(entry.second);
-        level_buffers_.clear();
+        for(const auto &entry:level_buffers_)wgpuBufferRelease(entry.second.buffer);
+        level_buffers_.clear();level_clock_=0;
     }
 
 public:

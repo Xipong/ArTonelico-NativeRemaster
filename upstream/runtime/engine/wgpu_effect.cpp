@@ -18,6 +18,7 @@ struct EffectRenderer::Storage {
     Interpolation interpolation{};
     std::unique_ptr<TextureResourceManager> textures;
     SceneRenderer geometry;
+    WGPULimits limits=WGPU_LIMITS_INIT;
 
     bool own_images(std::span<const Image> images, hse_source::Opacity opacity,
                     std::span<EffectImage> bindings, std::span<std::shared_ptr<ImageMaterial>> owned) {
@@ -49,6 +50,7 @@ bool EffectRenderer::init(WGPUDevice device,WGPUQueue queue,NearDepth depth,Inte
     if (storage_ && storage_->device==device && storage_->queue==queue && storage_->depth==depth &&
         storage_->interpolation==interpolation) return true;
     auto next=std::make_shared<Storage>(device,queue);
+    if (wgpuDeviceGetLimits(device,&next->limits)!=WGPUStatus_Success) return false;
     if (!next->painter.init(device,depth,interpolation)) return false;
     next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device,queue);
     if (!next->textures->ready()) return false;
@@ -66,15 +68,17 @@ const Painter *EffectRenderer::painter_on(WGPUDevice device) const noexcept {
     return storage_ && storage_->device==device ? &storage_->painter : nullptr;
 }
 
+WGPUBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::uint64_t &offset) const {
+    return storage_ ? storage_->geometry.upload(vertices,storage_->limits.maxBufferSize,offset) : nullptr;
+}
+
 std::optional<EffectRenderer::DirectPlan> EffectRenderer::prepare_direct(const Group &source,
         EffectTarget scene, hse_source::Opacity opacity) const {
     if (!storage_ || source.surfaces.size()!=1 || source.passes.size()>128 || !SceneRenderer::accepts_direct(source)) return {};
     // The direct compiler checks the clear and every author before exposing
     // its exact position. No material matching is used to infer identities.
     auto &s=*storage_;
-    auto limits=WGPU_LIMITS_INIT;
-    if (wgpuDeviceGetLimits(s.device,&limits)!=WGPUStatus_Success ||
-        scene.width>limits.maxTextureDimension2D || scene.height>limits.maxTextureDimension2D) return {};
+    if (scene.width>s.limits.maxTextureDimension2D || scene.height>s.limits.maxTextureDimension2D) return {};
     std::array<EffectImage,64> bindings;
     std::array<std::shared_ptr<ImageMaterial>,64> owned;
     if (!s.own_images(source.images,opacity,bindings,owned)) return {};
@@ -125,9 +129,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     // Scene geometry chooses physical extents. The texture owner validates
     // allocation limits, accounts for the full working set and reuses targets.
     std::array<TextureExtent,TextureResourceManager::max_surfaces> sizes{};
-    auto limits=WGPU_LIMITS_INIT;
-    if (wgpuDeviceGetLimits(s.device,&limits)!=WGPUStatus_Success ||
-        scene.width>limits.maxTextureDimension2D || scene.height>limits.maxTextureDimension2D ||
+    if (scene.width>s.limits.maxTextureDimension2D || scene.height>s.limits.maxTextureDimension2D ||
         !(scene.x_scale>0.f && scene.x_scale<=1.f)) return {};
     for (unsigned i=1;i<source.surfaces.size();++i) {
         const auto &clip=source.surfaces[i].clip;
@@ -179,7 +181,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
     out->batches_=std::move(plan->batches);
     out->passes_.reserve(out->batches_.size());
-    out->vertices_=s.geometry.upload(plan->vertices,limits.maxBufferSize,out->vertex_offset_);
+    out->vertices_=upload_geometry(plan->vertices,out->vertex_offset_);
     if (!out->vertices_) return {};
     for (const auto &batch:out->batches_) {
         const bool scene_depth=batch.target.depth==scene.depth;

@@ -977,7 +977,9 @@ struct Job {
 struct State {
     std::mutex mutex;
     std::condition_variable cv;
-    bool busy = false;
+    // The mutex/CV coordinate sleeping. The atomic publishes job ownership
+    // in both directions so an already-completed handoff need not lock it.
+    std::atomic<bool> busy{false};
     Job job;
     std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for PS2_GPU_WGPU_TIME
 };
@@ -3265,31 +3267,32 @@ void loop() {
 #endif
     std::unique_lock<std::mutex> lock(g_state->mutex);
     for (;;) {
-        g_state->cv.wait(lock, [] { return g_state->busy; });
+        g_state->cv.wait(lock, [] { return g_state->busy.load(std::memory_order_acquire); });
         lock.unlock();
         run(g_state->job);
         lock.lock();
-        g_state->busy = false;
+        g_state->busy.store(false,std::memory_order_release);
         g_state->cv.notify_all();
     }
 }
 
 bool try_idle() {
-    if (!g_state) return true;
-    std::unique_lock lock(g_state->mutex,std::try_to_lock);
-    return lock.owns_lock() && !g_state->busy;
+    return !g_state || !g_state->busy.load(std::memory_order_acquire);
 }
 
 void drain() {
-    if (!g_state) return;
+    // The render owner is the only caller that can hand off another job.
+    // Acquire of the idle state covers the finished queue work, texture
+    // releases and present receipts. It does not imply GPU completion.
+    if (try_idle()) return;
     std::unique_lock<std::mutex> lock(g_state->mutex);
-    if (!g_state->busy) return;
+    if (try_idle()) return;
     wt::Scope s(wt::kDrain);
     const tail_trace::Scope tail("worker-drain", tail_trace::source_frame, g_state->job.trace_frame, g_state->job.trace_commands);
     // Trace metadata is immutable until completion; do not read mutable
     // submission counters or handles from the waiting thread.
     const LiveStep step{LiveStep::drain, g_state->job.trace_route, g_state->job.trace_frame, g_state->job.trace_commands, 0};
-    g_state->cv.wait(lock, [] { return !g_state->busy; });
+    g_state->cv.wait(lock, [] { return try_idle(); });
 }
 
 // Sole render owner only, after drain() or a successful try_idle(). Nothing
@@ -3305,7 +3308,7 @@ Job &slot() {
 
 void go() {
     std::lock_guard<std::mutex> lock(g_state->mutex);
-    g_state->busy = true;
+    g_state->busy.store(true,std::memory_order_release);
     g_state->cv.notify_all();
 }
 }  // namespace post
@@ -8443,8 +8446,8 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) 
         g_picture.repeat_after=host_presentation::Clock::now()+std::chrono::milliseconds(1);
         return PictureAdmission::deferred;
     }
-    // try_idle() acquired the worker mutex and observed completion. No other
-    // render producer can replace that handoff before the next submission.
+    // The idle acquire observed the worker's release. No other render
+    // producer can replace that handoff before the next submission.
     return present_retained(true);
 }
 

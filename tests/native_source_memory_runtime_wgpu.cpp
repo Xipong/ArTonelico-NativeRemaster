@@ -38,6 +38,27 @@ extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder
 namespace ps2::gs::gpu {
 void fixture_bridge_plane_order(bool custom_chart=false) {
     using namespace hw::native_memory;
+    // Redundant exclusions retain the immutable GPU upload. A wider mask
+    // must replace it while command groups may still hold the old buffer.
+    Coverage excluded,narrow;
+    std::bitset<512> shared;shared.set(1);
+    constexpr unsigned word=2048u+77u;
+    excluded.range(8192,16384,PSMCT24);
+    narrow.mark(word,0x42);
+    const auto first_exclusion=excluded.buffer(g_device,g_queue);
+    wgpuBufferAddRef(first_exclusion);
+    excluded.merge(narrow,shared);
+    if(excluded.bytes()!=512*4 || excluded.buffer(g_device,g_queue)!=first_exclusion)
+        throw std::runtime_error("narrow repeat invalidated its uniform exclusion");
+    narrow.mark(word,0x80000000u);
+    excluded.merge(narrow,shared);
+    const auto wide_exclusion=excluded.buffer(g_device,g_queue);
+    if(excluded.bytes()!=2560*4 || wide_exclusion==first_exclusion)
+        throw std::runtime_error("wider exclusion did not replace its GPU snapshot");
+    excluded.merge(narrow,shared);
+    if(excluded.buffer(g_device,g_queue)!=wide_exclusion)
+        throw std::runtime_error("sparse repeat invalidated its immutable exclusion");
+    wgpuBufferRelease(first_exclusion);
     constexpr std::uint32_t bp=44u*32u, zbp=350u*32u;
     constexpr std::uint32_t old_rgb=0x4576a389, new_rgba=0xad2136a9, exact_z=0xba6530f1;
     auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
