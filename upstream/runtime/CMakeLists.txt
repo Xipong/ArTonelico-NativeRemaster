@@ -139,6 +139,18 @@ else()
         runtime/src/iop/native_lossless_music.cpp
         runtime/src/iop/native_lossless_game.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_items_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_items_confirmation.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer_runtime.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_crafting_pointer.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"

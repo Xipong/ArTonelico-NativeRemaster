@@ -51,9 +51,9 @@ def test_no_recipe_real_desktop_shop_dependency(tmp_path):
             target.write_bytes(original)
 
 
-def test_real_shop_bridge_link_uses_only_desktop_staged_sources(tmp_path):
+def test_real_shop_bridge_link_uses_canonical_desktop_sources(tmp_path):
     stage(tmp_path)
-    coordinator = (tmp_path / 'runtime/include/at1_desktop_pointer.hpp').read_text()
+    coordinator = (tmp_path / 'native/at1_desktop_pointer.hpp').read_text()
     assert '#include "at1_shop_pointer.hpp"' in coordinator
     probe = tmp_path / 'shop-link.cpp'
     probe.write_text('''#include "at1_shop_pointer.hpp"
