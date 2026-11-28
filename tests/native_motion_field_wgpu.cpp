@@ -7,7 +7,7 @@
 
 namespace {
 bool measure_replay{};
-unsigned replay_bindings{}, color_copies{}, depth_copies{}, direct_passes{};
+unsigned replay_bindings{}, field_metadata_bindings{}, color_copies{}, depth_copies{}, direct_passes{};
 WGPUTexture replay_z{};
 }
 
@@ -28,6 +28,11 @@ extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(WGPU
 extern "C" WGPUBindGroup __real_wgpuDeviceCreateBindGroup(WGPUDevice,const WGPUBindGroupDescriptor *);
 extern "C" WGPUBindGroup __wrap_wgpuDeviceCreateBindGroup(WGPUDevice d,const WGPUBindGroupDescriptor *desc) {
     replay_bindings+=measure_replay;
+    if (measure_replay && desc->label.data) {
+        const auto name=desc->label.length==WGPU_STRLEN?std::string_view(desc->label.data):
+            std::string_view(desc->label.data,desc->label.length);
+        field_metadata_bindings+=name=="native field metadata";
+    }
     return __real_wgpuDeviceCreateBindGroup(d,desc);
 }
 
@@ -147,7 +152,14 @@ void replay_fixture(const char *path,bool serial) {
     wgpuRenderPassEncoderEnd(seed_pass);wgpuRenderPassEncoderRelease(seed_pass);
     for (const auto v:{c[0].view,c[1].view,z.view}) wgpuTextureViewRelease(v);
 
-    render_passes=draw_calls=direct_passes=replay_bindings=color_copies=depth_copies=0;
+    // Force the 32 admitted batches to straddle two pages before submit.
+    // Exact readback catches aliasing/offset mistakes around that rollover.
+    for (unsigned i=0;!serial && i<120;++i) {
+        FieldMetadata pad{};
+        pad.back()=i;
+        field_params.upload(g_device,g_queue,pad);
+    }
+    render_passes=draw_calls=direct_passes=replay_bindings=field_metadata_bindings=color_copies=depth_copies=0;
     planes[0]=rgba;
     measure_replay=true;
     const auto before=std::chrono::steady_clock::now();
@@ -157,13 +169,16 @@ void replay_fixture(const char *path,bool serial) {
     need(replay_z,"exact replay attachment retained by observer");
     std::cout<<"2560 midpoint: RGBA copies="<<color_copies<<" exact Z copies="<<depth_copies
         <<" render passes="<<render_passes<<" draws="<<draw_calls<<" direct="<<direct_passes
-        <<" bindings="<<replay_bindings<<" record_ms="
+        <<" bindings="<<replay_bindings<<" metadata bindings="<<field_metadata_bindings<<" record_ms="
         <<std::chrono::duration<double,std::milli>(encoded-before).count()<<'\n';
     need(serial ? direct_passes==0 && draw_calls==1152 && render_passes==576 && replay_bindings==2 &&
                   color_copies==577 && depth_copies==576 :
                   direct_passes==32 && draw_calls<900 && render_passes<=100 && replay_bindings<=37 &&
                   color_copies<=225 && depth_copies+1==color_copies,
         "expected measured direct, disjoint and binding savings");
+    need(serial ? field_metadata_bindings==0 :
+        field_metadata_bindings==(g_gpu.field_dynamic_meta ? 2u : direct_passes),
+        "field metadata groups must be one per arena page, or one per batch on static fallback");
     constexpr std::size_t bytes=std::size_t(pw)*ph*4;
     const auto read=gpu::make_buffer(bytes*3,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
     const WGPUExtent3D size{pw,ph,1};

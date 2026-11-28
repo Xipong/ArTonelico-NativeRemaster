@@ -593,7 +593,7 @@ struct Gpu {
     WGPUPipelineLayout field_pl{};
     WGPUBuffer field_samples{};
     std::array<WGPURenderPipeline,3> field_pipelines{};
-    bool field_pipeline_attempted{},field_motion_attempted{};
+    bool field_pipeline_attempted{},field_motion_attempted{},field_dynamic_meta{};
     WGPURenderPipeline field_motion_pipeline{};
     WGPUBindGroupLayout field_read_layout{};
     WGPUPipelineLayout field_write_pl{};
@@ -892,16 +892,53 @@ constexpr std::uint64_t field_sample_bytes=32u<<20;
 using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
 NativeParameterArena<std::tuple_size_v<FieldMetadata>,WGPUBufferUsage_Storage> field_params;
 
-WGPUBindGroup field_group(const FieldMetadata &words) {
-    auto &c=*g_gpu.ctx;
-    const auto meta=field_params.upload(c.device,c.queue,words);
-    WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
-    meta.bind(entries[0]);
-    entries[1].binding=1; entries[1].buffer=g_gpu.field_samples; entries[1].size=field_sample_bytes;
-    auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    gd.layout=g_gpu.field_layout; gd.entryCount=std::size(entries); gd.entries=entries;
-    return memlog::new_group(c.device,&gd);
-}
+struct FieldMetadataBinding {
+    WGPUBindGroup group{};
+    std::uint32_t offset{};
+    bool pinned{};
+    explicit operator bool() const {return group!=nullptr;}
+    void reset() {
+        if (group) {
+            if (pinned) wgpuBindGroupRelease(group);
+            else memlog::del_group(group);
+        }
+        *this={};
+    }
+};
+
+class FieldMetadataGroups {
+    WGPUBuffer page_{};
+    WGPUBindGroup page_group_{};
+public:
+    FieldMetadataGroups()=default;
+    FieldMetadataGroups(const FieldMetadataGroups &)=delete;
+    ~FieldMetadataGroups() {if (page_group_) memlog::del_group(page_group_);}
+
+    FieldMetadataBinding bind(const FieldMetadata &words) {
+        auto &c=*g_gpu.ctx;
+        const auto meta=field_params.upload(c.device,c.queue,words);
+        const bool use_page=g_gpu.field_dynamic_meta && meta.offset<=UINT32_MAX;
+        if (use_page && page_group_ && page_==meta.buffer) {
+            wgpuBindGroupAddRef(page_group_);
+            return {page_group_,static_cast<std::uint32_t>(meta.offset),true};
+        }
+        WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+        meta.bind(entries[0]);
+        if (use_page) entries[0].offset=0; // actual slice selected at bind time
+        entries[1].binding=1; entries[1].buffer=g_gpu.field_samples; entries[1].size=field_sample_bytes;
+        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        gd.label=sv("native field metadata");
+        gd.layout=g_gpu.field_layout; gd.entryCount=std::size(entries); gd.entries=entries;
+        const auto group=memlog::new_group(c.device,&gd);
+        if (!group || !use_page) return {group};
+        // Cache holds the page's exact buffer reference. An older group is
+        // still pinned by an admitted or encoded batch across rollover.
+        if (page_group_) memlog::del_group(page_group_);
+        page_=meta.buffer; page_group_=group;
+        wgpuBindGroupAddRef(group);
+        return {group,static_cast<std::uint32_t>(meta.offset),true};
+    }
+};
 
 bool field_pipelines_ok() {
     auto &g=g_gpu;
@@ -916,7 +953,15 @@ bool field_pipelines_ok() {
     auto meta=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, samples=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
     samples.visibility=WGPUShaderStage_Fragment|WGPUShaderStage_Compute;
     meta.visibility=samples.visibility|WGPUShaderStage_Vertex;
+    static const bool static_meta=[] {
+        const auto *v=std::getenv("AT1_FIELD_STATIC_BINDINGS_QA");
+        return v && std::string_view(v)=="1";
+    }();
+    g.field_dynamic_meta=!static_meta && l.maxDynamicStorageBuffersPerPipelineLayout!=WGPU_LIMIT_U32_UNDEFINED &&
+        l.maxDynamicStorageBuffersPerPipelineLayout>=1;
     meta.buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
+    meta.buffer.hasDynamicOffset=g.field_dynamic_meta;
+    meta.buffer.minBindingSize=sizeof(FieldMetadata);
     samples.binding=1; samples.buffer.type=WGPUBufferBindingType_Storage;
     g.field_layout=make_layout(c,{meta,samples});
     const WGPUBindGroupLayout groups[]{g.render_layout,g.field_layout};
@@ -5303,7 +5348,8 @@ bool field_capture_enabled() {
 struct FieldBatch {
     scene_snapshot_batch::Rect bounds{};
     std::uint64_t sample_count{};
-    WGPUBindGroup group{};
+    FieldMetadataGroups groups;
+    FieldMetadataBinding metadata;
     const live::LOp *first{};
     WGPUBindGroup live_inputs{};
     WGPUTextureView input_color{},input_depth{};
@@ -5323,8 +5369,7 @@ struct FieldBatch {
         return live_inputs!=nullptr;
     }
     void reset() {
-        if (group) memlog::del_group(group);
-        group=nullptr; first=nullptr; direct=false;
+        metadata.reset(); first=nullptr; direct=false;
     }
     ~FieldBatch() { reset(); if (live_inputs) memlog::del_group(live_inputs); }
 };
@@ -5345,6 +5390,8 @@ template<class At>
 void record_ordered_field(WGPUCommandEncoder enc,WGPURenderPassDescriptor rd,const FieldBatch &field,
                           WGPUBuffer vertices,WGPUBuffer endpoints,WGPURenderPipeline gather_pipeline,
                           unsigned count,At at) {
+    const unsigned offsets=g_gpu.field_dynamic_meta ? 1u : 0u;
+    const auto *offset=offsets ? &field.metadata.offset : nullptr;
     auto gather=rd;
     gather.label=sv("native field gather");
     gather.colorAttachmentCount=1;
@@ -5353,7 +5400,7 @@ void record_ordered_field(WGPUCommandEncoder enc,WGPURenderPassDescriptor rd,con
     wgpuRenderPassEncoderSetPipeline(pass,gather_pipeline);
     wgpuRenderPassEncoderSetVertexBuffer(pass,0,vertices,0,WGPU_WHOLE_SIZE);
     if (endpoints) wgpuRenderPassEncoderSetVertexBuffer(pass,1,endpoints,0,WGPU_WHOLE_SIZE);
-    wgpuRenderPassEncoderSetBindGroup(pass,1,field.group,0,nullptr);
+    wgpuRenderPassEncoderSetBindGroup(pass,1,field.metadata.group,offsets,offset);
     WGPUBindGroup bound{};
     auto input=vertices;
     auto pipeline=gather_pipeline;
@@ -5390,7 +5437,7 @@ void record_ordered_field(WGPUCommandEncoder enc,WGPURenderPassDescriptor rd,con
         auto resolver=memlog::begin_compute(enc,&compute);
         wgpuComputePassEncoderSetPipeline(resolver,g_gpu.field_resolve);
         wgpuComputePassEncoderSetBindGroup(resolver,0,field.live_inputs,0,nullptr);
-        wgpuComputePassEncoderSetBindGroup(resolver,1,field.group,0,nullptr);
+        wgpuComputePassEncoderSetBindGroup(resolver,1,field.metadata.group,offsets,offset);
         wgpuComputePassEncoderDispatchWorkgroups(resolver,(box.w+7)/8,(box.h+7)/8,1);
         wgpuComputePassEncoderEnd(resolver);
         wgpuComputePassEncoderRelease(resolver);
@@ -5400,7 +5447,7 @@ void record_ordered_field(WGPUCommandEncoder enc,WGPURenderPassDescriptor rd,con
     pass=memlog::begin_render(enc,&rd);
     wgpuRenderPassEncoderSetScissorRect(pass,box.x,box.y,box.w,box.h);
     wgpuRenderPassEncoderSetBindGroup(pass,0,field.direct ? g_gpu.field_write_group : at(0).material,0,nullptr);
-    wgpuRenderPassEncoderSetBindGroup(pass,1,field.group,0,nullptr);
+    wgpuRenderPassEncoderSetBindGroup(pass,1,field.metadata.group,offsets,offset);
     for (unsigned i=0;i<g_gpu.field_write.size();++i) {
         wgpuRenderPassEncoderSetPipeline(pass,field.direct ? g_gpu.field_write[i] : g_gpu.field_pipelines[i+1]);
         wgpuRenderPassEncoderDraw(pass,3,1,0,0);
@@ -6048,7 +6095,7 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
                         meta[0]=admitted;
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
-                        if (auto group=field_group(meta)) {
+                        if (auto group=motion_field.groups.bind(meta)) {
                             end_pass(rp);
                             // The first phase replaces only serial snapshots;
                             // it must load the replay target from its prefix.
@@ -6063,7 +6110,7 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
                             auto rd=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
                             rd.colorAttachmentCount=std::size(planes); rd.colorAttachments=planes; rd.depthStencilAttachment=&depth;
                             motion_field.bounds=admitted_bounds;
-                            motion_field.group=group; motion_field.direct=true;
+                            motion_field.metadata=group; motion_field.direct=true;
                             wgpuCommandEncoderClearBuffer(encoder,g_gpu.field_samples,0,admitted_pixels*8);
                             record_ordered_field(encoder,rd,motion_field,pair.vertices.get(),pair.endpoint.get(),gather,admitted,
                                 [&](unsigned i) {
@@ -6816,9 +6863,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
                         const bool direct=field.bind_live(g.color_view,g.depth_owner->integer_view);
-                        auto group=field_group(meta);
+                        auto group=field.groups.bind(meta);
                         if (group) {
-                            field.group=group; field.first=&LV.ops[begin+1];
+                            field.metadata=group; field.first=&LV.ops[begin+1];
                             field.bounds=admitted_bounds; field.sample_count=admitted_pixels;
                             field.direct=direct;
                             count=admitted;
@@ -6828,7 +6875,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             }
             compare_group=nullptr;
             z_compare.fill(ZCompare::snapshot);
-            if (!field.group && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
+            if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
                 !force_snapshot_z()) {
                 bool z16_range=op.g->depth_owner->z16_range;
                 for (unsigned i=0;i<count && begin+2*i+1<LV.ops.size();++i) {
@@ -6882,7 +6929,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     [&](const auto &v) { return v.z==vertices.front().z; });
                 snapshot_census->add(copy,draw,run,s,flat,planes,unsigned(z_compare[i]));
             }
-            if (field.group) {
+            if (field.metadata) {
                 snapshot_group_end=begin+2*count;
                 charge(field.direct ? 1u : 3u);
                 if (!field.direct) {

@@ -41,14 +41,18 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
-    for route in ('serial', 'direct'):
-        settings = {'AT1_MOTION_REPLAY_SERIAL_QA': '1'} if route == 'serial' else {}
+    for route, settings in (
+        ('serial', {'AT1_MOTION_REPLAY_SERIAL_QA': '1'}),
+        ('direct-static', {'AT1_FIELD_STATIC_BINDINGS_QA': '1'}),
+        ('direct', {}),
+    ):
         run = subprocess.run([binary, out / route, route], env=env | settings,
                              capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
             raise RuntimeError(f'{route} exit {run.returncode}\n{run.stdout}{run.stderr}')
         print(run.stdout, end='', flush=True)
-    assert filecmp.cmp(out / 'serial', out / 'direct', shallow=False), 'RGBA8/R32Uint/Depth32Float must match bitwise'
+    for route in ('direct-static', 'direct'):
+        assert filecmp.cmp(out / 'serial', out / route, shallow=False), 'RGBA8/R32Uint/Depth32Float must match bitwise'
 
 
 if __name__ == '__main__':
