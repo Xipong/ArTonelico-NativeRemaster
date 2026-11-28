@@ -1,5 +1,6 @@
 #include "crash.hpp"
 #include "ps2/crash.hpp"
+#include "ps2/terminal_log.hpp"
 #include "ps2/disc.hpp"
 #include "game_data_boot.hpp"
 #include "ps2/os.hpp"
@@ -660,6 +661,7 @@ static int run_game(int argc, char **argv) {
         ps2::g_options.game_dir = ps2::os::utf8(find_game_dir(program, early_disc, early_game_dir).lexically_normal());
         // PS2_NO_LOG_COPY=1 leaves the log alone (no memory copy, no file): the way back if the pipe is ever in the way
         if (window_run && ps2::os::env("PS2_NO_LOG_COPY").empty() && g_log.start(ps2::os::path(ps2::quick_folder("logs")))) {
+            ps2::terminal_log::preserve = [](const char *line, std::size_t n) { g_log.flush_or_write(300,line,n); };
             ps2::g_options.recent_log = [](std::size_t lines) { return g_log.tail(lines); };
             ps2::g_options.first_log = [](std::size_t lines) { return g_log.head(lines); };
             ps2::g_options.on_exit = [] { g_log.stop(); };

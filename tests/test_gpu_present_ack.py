@@ -161,6 +161,13 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('source operations: submits=1 acquired=1 presents=1 acks=1', proc.stdout)
 
+    def test_optional_dx12_finish_does_not_block_canonical_sources(self):
+        for mode in (0, 2):
+            with self.subTest(submit_thread=mode):
+                proc = self.run_case(self.binary, mode, 'optional-finish')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('late disposal, canonical progress, exact in-window queue and ACK PASS', proc.stdout)
+
     def test_returned_device_loss_retires_exact_source_negatively(self):
         for mode in (0, 1, 2):
             for where in ('lose-on-submit', 'lose-on-present', 'lose-on-acquire', 'lose-on-retained-acquire',
@@ -196,6 +203,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(self.binary, 0, 'fatal-callback')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('[gpu] fatal error', proc.stderr)
+        self.assertIn('host retained complete terminal line', proc.stdout)
         self.assertNotIn('ran live-thread shutdown handlers', proc.stderr)
 
     def test_lost_queued_source_viewport_is_detected(self):
