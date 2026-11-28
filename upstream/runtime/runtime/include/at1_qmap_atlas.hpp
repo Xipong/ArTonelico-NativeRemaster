@@ -108,7 +108,11 @@ inline void place(const Cpu &c,unsigned context,unsigned slot,bool layout,bool c
     placement.context=context;placement.slot=slot;
     std::memcpy(placement.prepared.data(),c.vu0.vf+20,64);
 }
+template<unsigned Kind>
 inline void begin(const Cpu &c,const std::array<Reg128,4> &local,bool retained) noexcept {
+    static_assert(Kind==1 || Kind==3);
+    constexpr unsigned data_bytes=Kind==3 ? 59 : 80;
+    constexpr unsigned return_pc=Kind==3 ? 0x15f7d8u : 0x15f7b0u;
     if(!epoch()){invalidate_placement();return;}
     const auto placed_context=std::exchange(placement.context,0u);
     const auto &placed=placement;
@@ -116,14 +120,14 @@ inline void begin(const Cpu &c,const std::array<Reg128,4> &local,bool retained) 
     for(auto &p:pending)if(p.sp==sp)p.sp=0;
     if(!retained || !placed_context || placed_context!=context || g_watch_on ||
        !(motion_enabled() || camera_enabled()) ||
-       !field_camera::span(sp,288) || !field_camera::span(data,80) ||
-       atlas_dma::word<unsigned>(PS2_RAM+sp+280)!=0x15f7b0u ||
+       !field_camera::span(sp,288) || !field_camera::span(data,data_bytes) ||
+       atlas_dma::word<unsigned>(PS2_RAM+sp+280)!=return_pc ||
        atlas_dma::word<unsigned>(PS2_RAM+sp+256)!=placed.slot ||
-       !disjoint(sp,288,data,80) || !disjoint(sp,288,context,1184) ||
+       !disjoint(sp,288,data,data_bytes) || !disjoint(sp,288,context,1184) ||
        !disjoint(sp,288,placed.slot,48) ||
        std::memcmp(placed.prepared.data(),c.vu0.vf+20,64) ||
        std::memcmp(placed.value.anchor.data(),PS2_RAM+placed.slot+16,16))return;
-    const auto owner=source(placed.slot,data);
+    const auto owner=source(placed.slot,data,false,Kind==3 ? 3 : 0);
     if(!owner)return;
     // No re-entrant call occurs before the owned pending slot is filled.
     // Reuse the unkeyed placement buffer instead of copying it to a temporary.
@@ -155,13 +159,14 @@ inline const Pending *take(unsigned sp) noexcept {
 } // namespace quad_source
 
 namespace quad_motion {
+template<unsigned Kind>
 inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned sp,unsigned slot,
         unsigned data,unsigned display,const std::uint8_t *packet) noexcept {
     if(g_watch_on)return {};
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
     const auto chart=c.r[18].w[0];
-    const auto ctx=ram[data+67];
+    const auto ctx=ram[data+(Kind==3 ? 43 : 67)];
     const auto table=0xadeae0u+owner.handle*320u;
     if((sp&15u) || !chart || chart>kRamSize-4 || word<unsigned>(ram+chart)!=display ||
        ctx>1 || table>kRamSize-320 || !atlas_dma::quad_header(packet,ctx) ||
@@ -178,9 +183,12 @@ inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned 
 }
 } // namespace quad_motion
 
-// Only invoked after the last original store of the authenticated 15c33c
-// PACKED writer, not on its common (also reachable by culling) epilogue label.
+// Only invoked after the last original store of an authenticated 11-QW
+// PACKED writer (full precision or compact), not on its common (also reachable by culling) epilogue label.
+template<unsigned Kind=1>
 inline void written_quad(const Cpu &c) noexcept {
+    static_assert(Kind==1 || Kind==3);
+    constexpr unsigned return_pc=Kind==3 ? 0x15f7d8u : 0x15f7b0u;
     constexpr auto family=motion_ingress::Family::qmap_quad;
     motion_ingress::ee.hit(family,motion_ingress::Step::writer);
     if(!atlas_dma::consumer)return;
@@ -188,11 +196,10 @@ inline void written_quad(const Cpu &c) noexcept {
     using atlas_dma::word;
     const auto span=[](std::uint32_t p,unsigned n){return p && p<=kRamSize-n;};
     const auto sp=c.r[29].w[0], display=c.r[17].w[0], data=c.r[16].w[0];
-    if(!span(sp,288)||!span(display,52)||word<std::uint32_t>(ram+sp+280)!=0x15f7b0u) return;
+    if(!span(sp,288)||!span(display,52)||word<std::uint32_t>(ram+sp+280)!=return_pc) return;
     const auto slot=word<unsigned>(ram+sp+256);
-    const auto owner=source(slot,data);
+    const auto owner=source(slot,data,false,Kind==3 ? 3 : 0);
     if(!owner)return;
-    const auto cell=source_cell(*owner);
     const auto end=word<std::uint32_t>(ram+display), begin=word<std::uint32_t>(ram+display+4);
     if((begin&15) || (end&15) || end<begin || end-begin<atlas_dma::quad_bytes ||
        end-begin>atlas_dma::bank_bytes)return;
@@ -206,15 +213,18 @@ inline void written_quad(const Cpu &c) noexcept {
     const auto *packet=scratch ? PS2_SPR+(at-kScratchpadBase) : ram+at;
     const std::span<const std::uint8_t,atlas_dma::quad_bytes> bytes(packet,atlas_dma::quad_bytes);
     atlas_dma::Proof proof;
-    if(cell && atlas_dma::quad(bytes,*cell)) {proof.cell=*cell;proof.apron=1;}
+    if constexpr(Kind==1) {
+        const auto cell=source_cell(*owner);
+        if(cell && atlas_dma::quad(bytes,*cell)) {proof.cell=*cell;proof.apron=1;}
+    }
     const auto *source=quad_source::take(sp);
     const bool motion=quad_source::motion_enabled();
     const bool camera=source && (motion || quad_source::camera_enabled()) &&
         source->slot==slot && source->data==data && source->context==c.r[18].w[0] &&
         !std::memcmp(source->value.local.data(),ram+sp+32,64);
-    if(motion || camera) {
-        const auto identity=quad_motion::source_proof(c,*owner,sp,slot,data,display,packet);
-        if(motion)proof.motion=identity;
+    if((Kind==1 && motion) || camera) {
+        const auto identity=quad_motion::source_proof<Kind>(c,*owner,sp,slot,data,display,packet);
+        if constexpr(Kind==1) { if(motion)proof.motion=identity; }
         if(camera && identity.part && source->identity.part==identity.part &&
            source->identity.lifetime==identity.lifetime) {
             proof.motion=identity; // protects the camera from stale placement/epoch
@@ -304,8 +314,11 @@ inline void prepare_source_corners(Cpu &c) {
         st32(sp+st+16*i+12,c.f[1]);
     }
     forward(st,xyz);
-    if constexpr(Kind==1) quad_source::begin(c,corners,retain);
-    else quad_source::invalidate_placement();
+    if constexpr((Kind==1 || Kind==3) && !Resume) quad_source::begin<Kind>(c,corners,retain);
+    else {
+        quad_source::invalidate_placement();
+        if constexpr(Kind==3) (void)quad_source::take(sp);
+    }
 
     for(unsigned i=0;i<Count;++i) {
         for(unsigned axis=0;axis<2;++axis) {

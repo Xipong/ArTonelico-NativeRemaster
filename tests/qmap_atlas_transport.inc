@@ -42,6 +42,8 @@ using namespace ps2;
 // compact_sprite_2_wide
 // compact_sprite_4_original
 // compact_sprite_4_wide
+// compact_camera_original
+// compact_camera_native
 // compact_quad_original
 // compact_quad_wide
 // ACTUAL WIDE CONSUMER
@@ -56,6 +58,7 @@ int main(int argc,char **argv){try{
  file.read(reinterpret_cast<char*>(g_ram+0x4f4ffc),20);
  file.read(reinterpret_cast<char*>(g_ram+0x992a80),48);check(bool(file));
  std::array<std::uint8_t,32> sprite_headers;
+ file.read(reinterpret_cast<char*>(g_ram+0x992cd8),32);
  file.read(reinterpret_cast<char*>(sprite_headers.data()),sprite_headers.size());
  file.read(reinterpret_cast<char*>(g_ram+0x562740),16);
  file.read(reinterpret_cast<char*>(g_ram+0x561ac0),20);check(bool(file));
@@ -392,18 +395,23 @@ int main(int argc,char **argv){try{
  std::cout<<"PASS Qmap quad motion proof uses the two original kicks with or without cell apron\n";
  // Source camera -> native world placement -> local intake -> original
  // writer -> actual ordered DMA/GS kicks. The queue owns all source values.
+ for(const bool compact:{false,true})
  for(const unsigned owners:{0u,1u,2u,3u})
  for(unsigned mode=0;mode<3;++mode)for(bool scratch:{false,true})for(bool apron:{false,true})
- for(unsigned accepted:{0u,1u,2u,3u,4u,5u}) {
+ for(unsigned accepted:{0u,1u,2u,3u,4u,5u,6u}) {
+    // Compact records must retain their stock sampler; do not infer an apron.
+    if(compact && apron)continue;
     const bool motion_enabled=owners&1, camera_enabled=owners&2;
     if(!owners && accepted)continue;
     const bool reset_before_writer=accepted==5;
     if(reset_before_writer && !camera_enabled)continue;
-    const bool has_source=owners && !reset_before_writer;
+    const bool direct_resume=accepted==6;
+    if(direct_resume && (!compact || !camera_enabled))continue;
+    const bool has_source=owners && !reset_before_writer && !direct_resume;
     fresh(mode);atlas_dma::reset_epoch();admitted.clear();gs::gpu::triangles.clear();
     auto &seen=gs::gpu::quad_endpoints;seen.clear();gs::g_state.prmodecont=1;
     const bool cut=accepted==4;
-    gs::gpu::native_atlas_attempts.clear();gs::gpu::native_atlas_accept_mask=cut?1u:reset_before_writer?0u:accepted;
+    gs::gpu::native_atlas_attempts.clear();gs::gpu::native_atlas_accept_mask=cut?1u:(reset_before_writer || direct_resume)?0u:accepted;
     gs::gpu::native_atlas_epoch_cut=cut;
     atlas_dma::quad_lifetimes::enabled.store(motion_enabled,std::memory_order_relaxed);
     atlas_dma::quad_kick::camera_enabled.store(camera_enabled,std::memory_order_relaxed);
@@ -411,7 +419,17 @@ int main(int argc,char **argv){try{
     const auto destination=scratch?kScratchpadBase:bank;
     const auto prepare=[&] {
         auto c=seed();
-        if(!apron)st16(data+48,96*16+8); // source UV starts halfway through a texel
+        for(unsigned i=0;i<4 && compact;++i) {
+            st16(data+10*i,(i&1?137:96)*16+8);
+            st16(data+10*i+2,(i&2?64:0)*16);
+        }
+        if(compact) {
+            st8(slot+32,3);c.r[31].w[0]=0x15f7d8;
+            st16(data+40,2025);st8(data+43,0);st16(data+50,0);st8(data+54,255);
+            st32(0x58eba8,0);st32(0xa77d1c,0x3f800000);
+            st32(0xa77d20,0x44200000);st32(0xa77d24,0x43e00000);
+        }
+        if(!apron && !compact)st16(data+48,96*16+8); // source UV starts halfway through a texel
         st32(display,destination);st32(display+4,destination);st32(display+64,0);
         std::memset(g_ram+context+16,0,1168);
         std::memset(g_ram+camera,0,264);std::memset(g_ram+world,0,64);
@@ -426,8 +444,13 @@ int main(int argc,char **argv){try{
         putf(camera+232,1);
         putf(slot+16,12);putf(slot+20,8);putf(slot+24,1024);putf(slot+28,1);
         for(unsigned i=0;i<4;++i) {
-            putf(data+12*i,(i&1)?32.f:-32.f);putf(data+12*i+4,(i&2)?32.f:-32.f);
-            putf(data+12*i+8,0);
+            if(compact) {
+                st16(data+10*i+4,(i&1)?32:-32);st16(data+10*i+6,(i&2)?32:-32);
+                st16(data+10*i+8,0);
+            } else {
+                putf(data+12*i,(i&1)?32.f:-32.f);putf(data+12*i+4,(i&2)?32.f:-32.f);
+                putf(data+12*i+8,0);
+            }
         }
         field_camera::publish(c,context,camera,world);
         check(field_camera::find(context));
@@ -439,17 +462,38 @@ int main(int argc,char **argv){try{
         check(at1_qmap_atlas::quad_source::placement.context==(owners ? context : 0u));
         return c;
     };
-    auto c=prepare();writer_original(c,15,0);
+    auto c=prepare();
+    const auto resume_stack=[](Cpu &state) {
+        at1_qmap_atlas::prepare_source_corners<4,3>(state);
+        // Restore the original half-written XYZ staging at the real resume.
+        // The full intake above is only used to seed stale receipt ownership.
+        const auto stack=state.r[29].w[0];
+        std::memcpy(PS2_RAM+stack+96,PS2_RAM+stack+32,64);
+    };
+    if(direct_resume)resume_stack(c);
+    if(compact)compact_camera_original(c,direct_resume?57u:0u,0);else writer_original(c,15,0);
+    check(ld32(display)==destination+176);
     auto *packet=scratch?g_spr:g_ram+bank;
     std::array<std::uint8_t,176> original_packet;std::memcpy(original_packet.data(),packet,176);
     auto authored=prepare();
     auto source=owners ? at1_qmap_atlas::quad_source::placement.value : scene_source::Qmap{};
     for(unsigned i=0;i<4;++i) {
-        std::memcpy(source.local[i].data(),g_ram+data+12*i,12);source.local[i][3]=1;
+        if(compact) {
+            for(unsigned j=0;j<3;++j)source.local[i][j]=float(std::int16_t(ld16(data+10*i+4+2*j)));
+        } else std::memcpy(source.local[i].data(),g_ram+data+12*i,12);
+        source.local[i][3]=1;
     }
     // The same stack, matrices and packet cannot resurrect an old publication.
     if(reset_before_writer)atlas_dma::reset_epoch();
-    writer(authored,15,0);
+    if(direct_resume) {
+        resume_stack(authored);
+        // This stack was independently re-entered: an older normal intake
+        // left a matching (but no longer authoritative) camera pending here.
+        check(std::any_of(at1_qmap_atlas::quad_source::pending.begin(),
+                          at1_qmap_atlas::quad_source::pending.end(),
+                          [&](const auto &p){return p.sp==authored.r[29].w[0];}));
+    }
+    if(compact)compact_camera_native(authored,direct_resume?57u:0u,0);else writer(authored,15,0);
     check(!std::memcmp(&authored,&c,sizeof c) && !std::memcmp(packet,original_packet.data(),176));
     std::array<Reg128,4> projected;
     check(field_camera::qmap_corners(source,projected)==bool(owners));
@@ -472,7 +516,7 @@ int main(int argc,char **argv){try{
     const std::vector<unsigned> attempts=!has_source ? std::vector<unsigned>{} : cut ? std::vector<unsigned>{0} : std::vector<unsigned>{0,1};
     check(gs::gpu::native_atlas_attempts==attempts);
     const unsigned fallback_count=cut ? 1u : !has_source ? 2u : 2-unsigned(std::popcount(accepted));
-    const auto expected_seen=cut || (!has_source && !motion_enabled) ? 0u : fallback_count;
+    const auto expected_seen=cut || (!has_source && (!motion_enabled || compact)) ? 0u : fallback_count;
     check(seen.size()==expected_seen && gs::gpu::triangles.size()==fallback_count &&
           admitted.size()==(apron ? fallback_count : 0u) && gs::g_state.count==2);
     for(const auto &e:seen)check(reset_before_writer || !(accepted&(1u<<e.ordinal)));
@@ -485,7 +529,7 @@ int main(int argc,char **argv){try{
     atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
     atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
  }
- std::cout<<"PASS preprojection Qmap source values survive all ordered queue and bank modes with arbitrary UV, edges, and motion on/off\n";
+ std::cout<<"PASS full and compact preprojection Qmap source values survive all ordered queue and bank modes with arbitrary UV, edges, and motion on/off\n";
  // Every authenticated wide-only quad emits its original ordered packet.
  // resident/pending textures and CLUT, RAM/scratch packets and live half-texel
  // UVs, including a legitimate charge surplus.

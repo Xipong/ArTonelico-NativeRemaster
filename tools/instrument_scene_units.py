@@ -454,4 +454,11 @@ def instrument_qmap_atlas(source, image=None):
         '    ps2::at1_qmap_atlas::emit_quad_packet(c);\n'
         '    ps2::at1_qmap_atlas::written_quad(c);\n'
         '    c.budget -= 68;\n', 1)
+    emitter = block(source, 0x15df0c, 0x15e01c)
+    if not emitter.endswith('    c.budget -= 68;\n'):
+        raise ValueError('Qmap compact quad packet writer drift')
+    source = source.replace(emitter, 'L_0015DF0C:\n'
+        '    ps2::at1_qmap_atlas::emit_qmap_packet<true,40>(c);\n'
+        '    ps2::at1_qmap_atlas::written_quad<3>(c);\n'
+        '    c.budget -= 68;\n', 1)
     return '#include "at1_qmap_motion.hpp"\n#include "ps2/system.hpp"\n' + source
