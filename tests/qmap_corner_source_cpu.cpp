@@ -362,10 +362,52 @@ static bool exercise_field_world_camera(std::mt19937 &rng) {
     return true;
 }
 
+static void retail_local_bounds(Cpu &c) {
+#include "retail_qmap_local_bounds.inc"
+}
+
+static bool exercise_local_bounds(std::mt19937 &rng) {
+    constexpr unsigned slot=0x170000,list_geometry=0x180000;
+    store(PS2_RAM+slot+36,list_geometry);
+    for(unsigned i=0;i<8192;++i) {
+        Cpu seed{};
+        for(auto &r:seed.r) for(auto &w:r.w) w=rng();
+        for(auto &f:seed.f) f=rng();
+        seed.fcr31=rng();
+        seed.budget=int(rng()%1600)-800;
+        set32(seed.r[6],slot);
+        const auto x=int(rng()%2048)-1024, y=int(rng()%2048)-1024;
+        set32(seed.r[4],i%8 ? std::uint32_t(x) : rng());
+        set32(seed.r[5],i%8 ? std::uint32_t(y) : rng());
+        for(unsigned z:{0,4,12,16})
+            store(PS2_RAM+list_geometry+z,std::uint32_t(rng()));
+        // Exercise every branch and equality at both ends of both axes.
+        if(i%8) {
+            const auto offset=[](unsigned mode,unsigned reject) {
+                return mode==reject ? 1 : 0;
+            };
+            store(PS2_RAM+list_geometry,float(x+320+offset(i%8,2)));
+            store(PS2_RAM+list_geometry+12,float(x-320-offset(i%8,3)));
+            store(PS2_RAM+list_geometry+4,float(y+224+offset(i%8,4)));
+            store(PS2_RAM+list_geometry+16,float(y-224-offset(i%8,5)));
+        }
+        auto a=seed,b=seed;
+        retail_local_bounds(a);
+        at1_qmap_atlas::test_local_list_bounds(b);
+        if(std::memcmp(&a,&b,sizeof a)) {
+            std::fprintf(stderr,"Qmap local candidate bounds: case %u differs\n",i);
+            return false;
+        }
+    }
+    return true;
+}
+
 int main() {
     std::mt19937 rng(0x3375d003u);
     if(!exercise_field_world_camera(rng)) return 1;
     std::puts("Field projection: 4096 exact camera and draw basis, CPU and watched store traces");
+    if(!exercise_local_bounds(rng)) return 1;
+    std::puts("Qmap: 8192 exact local list bounds with retail FPU, CPU and return state");
     if(!exercise<2>(rng) || !exercise<4>(rng)) return 1;
     std::puts("Qmap local corner intake: 8192 exact CPU, guest frame and watched store traces");
     if(!exercise<2,2>(rng) || !exercise<4,3>(rng) || !exercise<4,3,true>(rng) ||

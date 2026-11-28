@@ -564,6 +564,43 @@ inline bool accumulate_clip_flags(Cpu &c) {
     }
 }
 
+// Orthographic/local list candidate bounds, before any sprite/quad
+// projector or material dispatch. This chart belongs to its original
+// caller; do not interpret 320/224 as the perspective frame aperture.
+inline void test_local_list_bounds(Cpu &c) { // 0x15F5C4
+    auto &r=c.r;
+    auto &f=c.f;
+    const auto ret=[&] {c.budget-=2;c.pc=r[31].w[0];};
+    const auto compare=[&](unsigned offset,bool lower) {
+        f[1]=fp::cvt_s_w(r[15].w[0]);
+        f[0]=ld32(r[14].w[0]+offset);
+        fpu_compare(c,lower ? fp::key(f[1])<=fp::key(f[0]) : fp::key(f[0])<=fp::key(f[1]));
+        return (c.fcr31 & kFpuCondition)!=0;
+    };
+    set32(r[15],r[4].w[0]-320u);
+    f[1]=fp::cvt_s_w(r[15].w[0]);
+    set32(r[14],ld32(r[6].w[0]+36));
+    f[0]=ld32(r[14].w[0]+12);
+    fpu_compare(c,fp::key(f[1])<=fp::key(f[0]));
+    c.budget-=8;
+    r[2].d[0]=0;
+    if(!(c.fcr31 & kFpuCondition)){ret();return;}
+
+    set32(r[15],r[4].w[0]+320u);
+    const bool right=compare(0,false);c.budget-=7;
+    set32(r[15],r[5].w[0]-224u); // delay slot is not annulled
+    if(!right){ret();return;}
+
+    const bool top=compare(16,true);c.budget-=6;
+    set32(r[15],r[5].w[0]+224u);
+    if(!top){ret();return;}
+
+    const bool bottom=compare(4,false);c.budget-=6;
+    set32(r[2],1);
+    if(!bottom){r[2].d[0]=0;--c.budget;}
+    ret();
+}
+
 // Regular Qmap per-item owner (15F730). The dynamic kind jump retains its
 // live guest table and is delivered by the original unit's dispatch veneer,
 // without adding a host stack frame. All called source owners preserve their

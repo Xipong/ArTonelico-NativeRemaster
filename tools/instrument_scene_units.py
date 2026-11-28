@@ -238,6 +238,8 @@ QMAP_SPANS = (
      '95d36fd1cb710a8c4039e2ce0cb7bdaf55754905e69005559106b290b1ea903e'),
     (0x15d848, 0x15e034, 56, '79d1092d5f6f3ecd3cf00938106abb4e484dd6d2f99854a91dc1b65e3ebf623d',
      'b644e2f1856fe811d62788d2641b60424d14889335eec2366f6c74e0a609da9a'),
+    (0x15f5c4, 0x15f63c, 126, 'dd276c7ec3ee767a2cec25854660a863639919f834c6f3cb0b4139b22c770a4b',
+     '184752b2bd152e96848935fc12919cdc4146326823785ac3f40132856711bf2b'),
     (0x15f730, 0x15f840, 132, '664288cb1b57fcfc274a48c4f86ac051078c928fd4f45c7e6adcecb037aa8837',
      'c905d67b4196273169b3568fe1aa4d6c6fbd3148b673afb368ff7ce5f4680e26'),
 )
@@ -255,6 +257,12 @@ def instrument_qmap_atlas(source, image=None):
                 (image is not None and sha(image.read(lo, hi-lo)) != elf) or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
+    # This is the live local-list (non-perspective) candidate rectangle.
+    # Its callers, depth handling and their resume points remain unchanged.
+    local_bounds = block(source, 0x15f5c4, 0x15f63c)
+    source = source.replace(local_bounds, 'L_0015F5C4:\n'
+        '    ps2::at1_qmap_atlas::test_local_list_bounds(c);\n'
+        '    return;\n', 1)
     # Keep the original Qmap dispatch and return PC after replacing its actual matrix producer.
     basis = block(source, 0x15f428, 0x15f4f4)
     if sha(basis.encode()) != '3f3bf3aac0d4a14b9b2cd5afaf4cb54c2e46ca5cc6e82a3b365bf4a2e6739b67':
