@@ -10,6 +10,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -34,6 +38,15 @@ std::size_t last_size = 0;
 unsigned checks = 0, reads = 0, callbacks = 0, completions = 0, wakes = 0, switches = 0, blocks = 0;
 bool fail = false, short_read = false, have_thread = false;
 k::Thread waiter{};
+struct AsyncRead {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool enabled{}, entered{}, proceed{}, finished{}, fail{};
+    unsigned calls{};
+    std::uint64_t mount=1;
+    std::thread::id owner;
+} async_read;
+
 void check(bool value, const char *why) { ++checks; if (!value) throw std::runtime_error(why); }
 std::uint8_t pattern(std::uint64_t at) { return static_cast<std::uint8_t>(at * 13 + at / 257); }
 void stage(std::uint64_t at, void *out, std::size_t n) {
@@ -95,6 +108,29 @@ void read_native_bytes(std::uint64_t offset, std::size_t n, const ByteSink &sink
     fixture::stage(offset, bytes.data(), n);
     sink(0, bytes.data(), n);
 }
+NativeRead prepare_native_read(std::uint64_t offset, std::size_t n) {
+    auto &a=fixture::async_read;
+    if (!a.enabled) return {};
+    return {a.mount, [offset,n](void *out) {
+        auto &a=fixture::async_read;
+        std::unique_lock lock(a.mutex);
+        ++a.calls;
+        a.entered=true;
+        a.cv.notify_all();
+        if (std::this_thread::get_id()==a.owner ||
+            !a.cv.wait_for(lock,std::chrono::seconds(2),[&] { return a.proceed; })) {
+            a.finished=true;
+            a.cv.notify_all();
+            throw std::runtime_error("async fixture did not enter the controlled worker");
+        }
+        auto *dst=static_cast<std::uint8_t *>(out);
+        for (std::size_t i=0; i<n; ++i) dst[i]=fixture::pattern(offset+i);
+        a.finished=true;
+        a.cv.notify_all();
+        if (a.fail) throw std::runtime_error("installed source failed after staging");
+    }};
+}
+bool native_read_current(std::uint64_t mount) { return mount==fixture::async_read.mount; }
 bool read_native_movie(std::uint32_t, std::uint32_t, const ByteSink &) { return false; }
 std::optional<Entry> find(const std::string &path) {
     return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false}} : std::nullopt;
@@ -234,6 +270,68 @@ void asynchronous(bool fsv) {
         check(reads == prior_reads + 1, "routed destination reads installed bytes exactly once per attempt");
     }
 }
+void host_overlap(bool remount) {
+    auto &a=async_read;
+    a.owner=std::this_thread::get_id();
+    constexpr std::uint32_t dst=0x801ffff1, offset=31u*ps2::disc::kSector;
+    for (unsigned mode=0; mode<3; ++mode) {
+        clear(); k::install_cdvd();
+        {
+            std::lock_guard lock(a.mutex);
+            a.enabled=true;
+            a.entered=a.proceed=a.finished=false;
+            a.fail=mode==1;
+        }
+        iop::g_watch_hi=1; // preserve scheduled-owner wrapped/watched writes
+        want(dst,offset,ps2::disc::kSector);
+        const auto calls=a.calls;
+        start(false,dst,1);
+        check(scheduled.size()==1 && scheduled.front().at==clock+650 && !reads && !stores,
+              "worker must leave exact guest due job and untouched RAM");
+        const auto edge=scheduled.front();
+        {
+            std::unique_lock lock(a.mutex);
+            check(a.cv.wait_for(lock,std::chrono::seconds(2),[&] { return a.entered; }),
+                  "host read did not start before the guest ran its due job");
+            check(a.calls==calls+1 && !a.finished && std::equal(before_read.begin(),before_read.end(),iop::g_ram),
+                  "worker published or altered guest memory");
+        }
+        if (mode==2 && remount) ++a.mount;
+        if (mode==2 && !remount) {
+            const auto bytes=saved(false);
+            ps2::state::Reader reader(bytes.data(),bytes.size());
+            reader.set_version(12);
+            k::cdvd_state(reader); // guest queue separately restores the exact old job
+        }
+        // Prove stale ownership doesn't wait on the still-blocked worker.
+        if (mode>=2) {
+            clock=edge.at;
+            jobs.at(edge.job.kind)(edge.job);
+            check(reads==1 && !k::cd_busy(), "stale or restored job did not use original due reader");
+        }
+        {
+            std::unique_lock lock(a.mutex);
+            a.proceed=true;
+            a.cv.notify_all();
+            check(a.cv.wait_for(lock,std::chrono::seconds(2),[&] { return a.finished; }), "controlled host read stalled");
+        }
+        if (mode<2) {
+            clock=edge.at;
+            bool failed=false;
+            try { jobs.at(edge.job.kind)(edge.job); } catch (const std::runtime_error &) { failed=true; }
+            if (mode==1)
+                check(failed && k::cd_busy() && !reads && !stores &&
+                      std::equal(before_read.begin(),before_read.end(),iop::g_ram),
+                      "failed worker read must reach original job with no RAM/callback side effects");
+            else check(!failed && !reads && !k::cd_busy(), "ready worker bytes did not avoid due I/O");
+        }
+        if (mode!=1) published(dst,offset,ps2::disc::kSector);
+        // Put restore/remount last; the canceled worker may briefly retain
+        // its one credit after delivery. Let it dispose before the next test.
+        a.enabled=false;
+    }
+}
+
 void stream() {
     clear(); k::install_cdvd();
     check(call("cdvdman", 57, {1, 0x40001, 0, 0}).r[2] == 0 && reads == 0, "inactive stream unchanged");
@@ -251,9 +349,9 @@ void stream() {
     published(dst, offset + 2 * ps2::disc::kSector, ps2::disc::kSector);
 }
 }
-int main() {
+int main(int argc, char **) {
     try {
-        fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream();
+        fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream(); fixture::host_overlap(argc>1);
         std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":4,\"checks\":" << fixture::checks << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

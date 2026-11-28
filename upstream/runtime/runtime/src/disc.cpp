@@ -194,6 +194,17 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
     if (got != size) throw std::runtime_error("[disc] short exact byte read");
 }
 
+NativeRead prepare_native_read(std::uint64_t offset, std::size_t size) {
+    if (!size || !g_native_layout || offset > g_size || size > g_size - offset) return {};
+    return {g_mount, [layout=g_native_layout, offset, size](void *out) {
+        if (layout->read(offset, out, size) != size)
+            throw std::runtime_error("[disc] short staged byte read");
+    }};
+}
+bool native_read_current(std::uint64_t mount) {
+    return g_native_layout && mount == g_mount;
+}
+
 std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) {
     if (!g_native_layout) return 0;
     if (!output) return g_native_layout->named_resource(name, limit, nullptr);

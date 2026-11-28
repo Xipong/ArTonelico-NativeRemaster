@@ -1,5 +1,7 @@
 #include "kernel.hpp"
 #include "read_publication.hpp"
+#include "at1_io_tail.hpp"
+#include "load_stats.hpp"
 
 #include "ps2/disc.hpp"
 
@@ -8,6 +10,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <condition_variable>
+#include <future>
+#include <mutex>
+#include <thread>
 #include <cstdlib>
 #include <ctime>
 #include <map>
@@ -56,6 +62,104 @@ struct CdState {
     std::int32_t spin_control = 0;
     std::int32_t ee_call = 0;             // the EE's N command that runs (cdvdfsv tells it with code 0xFFFFFFF6)
 } g_cd;
+
+// One host-only read lane. Neither the guest's scheduler/RAM nor any drive
+// status is accessible to its worker. A canceled in-flight buffer still
+// counts against the single credit until the worker finishes releasing it.
+class ReadAhead {
+    using Bytes = std::unique_ptr<std::uint8_t[]>;
+    struct Request {
+        disc::NativeRead source;
+        std::size_t bytes{};
+        std::promise<Bytes> result;
+    };
+public:
+    ~ReadAhead() {
+        if (!worker_.joinable()) return;
+        {
+            std::lock_guard lock(mutex_);
+            stop_=true;
+        }
+        wake_.notify_one();
+        worker_.join();
+    }
+
+    void begin(std::uint32_t lsn, std::uint32_t sectors) {
+        reset();
+        if (!sectors) return;
+        try {
+            const auto bytes=std::size_t(sectors)*disc::kSector;
+            auto source=disc::prepare_native_read(std::uint64_t(lsn)*disc::kSector,bytes);
+            if (!source.read) return;
+            std::lock_guard lock(mutex_);
+            if (busy_) return; // canceled prior work never delays admission
+            if (!worker_.joinable()) worker_=std::thread([this] { run(); });
+            Request request{std::move(source),bytes,{}};
+            result_=request.result.get_future();
+            mount_=request.source.mount;
+            lsn_=lsn;
+            sectors_=sectors;
+            request_.emplace(std::move(request));
+            busy_=true;
+            wake_.notify_one();
+        } catch (const std::exception &) { reset(); } // original scheduled read still owns delivery
+    }
+
+    bool publish(const Job &job) {
+        if (!result_.valid()) return false;
+        if (lsn_!=job.a || sectors_!=job.b || !disc::native_read_current(mount_)) {
+            reset();
+            return false;
+        }
+        const auto size=std::size_t(job.b)*disc::kSector;
+        const cost::Timer time_it(cost::kDisc);
+        if (cost::g_on) cost::g_disc_bytes+=size;
+        auto bytes=[&] {
+            const at1_io_tail::ReadScope trace("disc-cdvd-await",std::uint64_t(job.a)*disc::kSector,size);
+            return result_.get(); // if late, wait only at the original due job
+        }();
+        publish_read(job.c,bytes.get(),size);
+        return true;
+    }
+
+    void reset() noexcept {
+        // A promise future never joins the worker when its consumer is gone.
+        result_={};
+    }
+
+private:
+    void run() {
+        std::unique_lock lock(mutex_);
+        while (true) {
+            wake_.wait(lock,[this] { return stop_ || request_; });
+            if (stop_) return;
+            auto request=std::move(*request_);
+            request_.reset();
+            lock.unlock();
+            Bytes bytes;
+            std::exception_ptr error;
+            try {
+                bytes=std::make_unique_for_overwrite<std::uint8_t[]>(request.bytes);
+                request.source.read(bytes.get());
+            } catch (...) { error=std::current_exception(); bytes.reset(); }
+            request.source={};
+            lock.lock();
+            // The next owner acquiring mutex_ after result publication sees
+            // the released staging slot, even if it immediately starts I/O.
+            busy_=false;
+            if (error) request.result.set_exception(std::move(error));
+            else request.result.set_value(std::move(bytes));
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool busy_{}, stop_{};
+    std::optional<Request> request_;
+    std::thread worker_;
+    std::future<Bytes> result_;
+    std::uint64_t mount_{};
+    std::uint32_t lsn_{}, sectors_{};
+} g_read_ahead;
 
 // The disc stream of the IOP library (sceCdSt*). A game's own IOP module (Robotech: Battlecry's vcIOPFile) streams music and
 // files with it: sceCdStInit, sceCdStStart at a sector, then sceCdStRead into its own buffer. Here the stream is virtual: a
@@ -128,16 +232,18 @@ bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) 
     g_cd.read_start = now();
     g_cd.read_sectors = sectors;
     schedule(now() + read_cycles(sectors), Job{kJobCdRead, lsn, sectors, buffer});
+    g_read_ahead.begin(lsn,sectors);
     return true;
 }
 
 }
 
 void install_cdvd() {
+    g_read_ahead.reset();
     g_cd = CdState{};
     g_st = StreamState{};
     register_job(kJobCdRead, [](const Job &j) {
-        read_disc_to_iop(j.a, j.b, j.c);
+        if (!g_read_ahead.publish(j)) read_disc_to_iop(j.a, j.b, j.c);
         finish_read();
     });
     register_hle_library("cdvdman", 0x0101);
@@ -330,6 +436,7 @@ std::int32_t load_module(const std::string &path, const std::string &args, std::
 namespace ps2::iop::kernel {
 
 void cdvd_state(ps2::state::Stream &s) {
+    if (s.loading()) g_read_ahead.reset();
     s.tag("cdvd");
     s.pod(g_cd.busy);
     s.pod(g_cd.callback);

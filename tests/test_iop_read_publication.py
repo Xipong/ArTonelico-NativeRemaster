@@ -19,13 +19,15 @@ def test_production_iop_read_publication_boundaries(tmp_path):
                '-I' + str(R / 'include'), '-I' + str(R / 'src'),
                str(P / 'tests/iop_read_publication_cpu.cpp'),
                *[str(R / 'src/iop' / name) for name in ('io.cpp', 'cdvd.cpp', 'cdvdfsv.cpp')],
-               '-o', str(binary)]
+               '-pthread', '-o', str(binary)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
-    report = json.loads(result.stdout)
-    assert report['case'] == 'iop-read-publication' and report['consumers'] == 4
-    assert report['checks'] > 100
-    print(result.stdout.strip())
+    for operation in ('restore', 'remount'):
+        args = [str(binary)] + ([operation] if operation == 'remount' else [])
+        result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
+        report = json.loads(result.stdout)
+        assert report['case'] == 'iop-read-publication' and report['consumers'] == 4
+        assert report['checks'] > 100
+        print(operation, result.stdout.strip())
