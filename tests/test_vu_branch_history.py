@@ -13,7 +13,10 @@ def test_compact_vu_branch_delay(tmp_path):
     start = implementation.index('struct BranchView {')
     end = implementation.index('\nvoid lower(', start)
     assert implementation.count('BranchView::capture(r,lo,hi)') == 2
-    branch_operand = next(line for line in implementation.splitlines() if 'const auto bvi =' in line)
+    assert implementation.count('lower(u, lo, current, target, branch, view);') == 2
+    branch = implementation.index('    case 0x28: case 0x29:', end)
+    branch_end = implementation.index('    default:', branch)
+    assert implementation.count('view.resolve()') == 1
     source = tmp_path / 'vu_branch.cpp'
     source.write_text(r'''
 #include "ps2/vu_ops.hpp"
@@ -22,13 +25,17 @@ def test_compact_vu_branch_delay(tmp_path):
 #include <random>
 using namespace ps2;
 using namespace ps2::vu;
-struct Unit {
-    std::uint16_t delayed_vi{};
-    std::uint8_t delayed_vi_reg=0xff;
-};
-''' + implementation[start:end] + '\nstd::uint16_t operand(const Unit &u,const Vu0Regs &r,unsigned reg) {\n'
-        + branch_operand + r'''
-    return bvi(reg);
+''' + implementation[start:end] + r'''
+bool take_conditional(const BranchView &view, const Vu0Regs &r, unsigned w) {
+    const auto is = (w >> 11) & 15u, it = (w >> 16) & 15u;
+    constexpr std::uint32_t target = 128;
+    bool taken = false;
+    const auto branch_to = [&](unsigned t) { assert(t == target); taken = true; };
+    switch (w >> 25) {
+''' + implementation[branch:branch_end] + r'''
+    default: assert(false);
+    }
+    return taken;
 }
 int main() {
     std::mt19937 rng(9373);
@@ -57,15 +64,16 @@ int main() {
                 while(oldest+1<4 && history[oldest+1].reg==prior) ++oldest;
                 ++delayed;
             }
-            Unit branch;
-            compact.arm(branch);
-            for(unsigned operand=0;operand<16;++operand) {
-                // Includes branches whose operands are distinct, or both name
-                // the delayed register, and VI0 while another operand delays.
-                const auto expected=prior && prior==operand ? history[oldest].vi[operand] : state.vi[operand];
-                const auto observed=::operand(branch,state,operand);
-                assert(expected==observed);
-            }
+            const auto expected = [&](unsigned operand) {
+                return prior && prior==operand ? history[oldest].vi[operand] : state.vi[operand];
+            };
+            const unsigned left = n%16, right = trial%16;
+            const auto sl = static_cast<std::int16_t>(expected(left));
+            const std::array<unsigned,6> op{0x28,0x29,0x2c,0x2d,0x2e,0x2f};
+            const std::array<bool,6> take{expected(left)==expected(right),
+                expected(left)!=expected(right),sl<0,sl>0,sl<=0,sl>=0};
+            for (unsigned i=0;i<op.size();++i)
+                assert(take_conditional(compact,state,op[i]<<25 | left<<11 | right<<16)==take[i]);
             const auto step=compact.capture(state,lo,hi);
             const auto written=vi_written_reg(lo,hi);
             const bool immediate=branch_delay_exempt(lo);

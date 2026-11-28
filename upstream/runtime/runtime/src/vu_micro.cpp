@@ -47,10 +47,6 @@ struct Unit {
     std::uint32_t data_qwords;
     std::uint32_t tpc;
     vuops::FlagPipe *pipe = nullptr;
-    // What a branch reads of the integer registers: the values from before the
-    // previous instruction when that one wrote them (see BranchView).
-    std::uint16_t delayed_vi{};
-    std::uint8_t delayed_vi_reg=0xff; // no override (including VI0)
     // FSSET waits for the upper instruction of its pair: the sticky flags it
     // sets replace those of the status that instruction writes (Metal Gear
     // Solid 3 clears them next to an OPMSUB before testing its collision
@@ -624,14 +620,13 @@ struct BranchView {
     // The newest contiguous writes to the same non-exempt register
     // hide that one register from a conditional branch. Other VI
     // operands read the live state (the branch reads before it writes).
-    void arm(Unit &u) const {
+    Step resolve() const {
         const auto reg=hist[0].reg;
-        u.delayed_vi_reg=reg ? reg : 0xff;
-        if(!reg) return;
+        if(!reg) return {};
         auto value=hist[0].before;
         for(unsigned i=1;i<hist.size() && hist[i].reg==reg;++i)
             value=hist[i].before;
-        u.delayed_vi=value;
+        return {value,reg};
     }
     static Step capture(const Vu0Regs &r,std::uint32_t lo,std::uint32_t hi) {
         const auto reg=vi_written_reg(lo,hi);
@@ -645,7 +640,7 @@ struct BranchView {
     }
 };
 
-void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool &branch) {
+void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool &branch, const BranchView &view) {
     Vu0Regs &r = *u.regs;
     const unsigned dest = (w >> 21) & 15u, it = (w >> 16) & 15u, is = (w >> 11) & 15u, id = (w >> 6) & 15u;
     const std::uint32_t ft = (w >> 16) & 31u, fs = (w >> 11) & 31u;
@@ -657,7 +652,6 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         npc = target & u.code_mask;
         branch = true;
     };
-    const auto bvi = [&](unsigned k) -> std::uint16_t { return u.delayed_vi_reg==k ? u.delayed_vi : r.vi[k]; };
     if ((w >> 25) == 0x40u) {
         const unsigned funct = w & 63u;
         if (funct < 0x3C) {
@@ -819,12 +813,22 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
     case 0x21: store_vi(r, it, (pc + 16u) / 8u); branch_to(target); break;
     case 0x24: branch_to(static_cast<std::uint32_t>(r.vi[is]) * 8u); break;
     case 0x25: { const std::uint32_t t = static_cast<std::uint32_t>(r.vi[is]) * 8u; store_vi(r, it, (pc + 16u) / 8u); branch_to(t); break; }
-    case 0x28: if (bvi(is) == bvi(it)) branch_to(target); break;
-    case 0x29: if (bvi(is) != bvi(it)) branch_to(target); break;
-    case 0x2C: if (static_cast<std::int16_t>(bvi(is)) < 0) branch_to(target); break;
-    case 0x2D: if (static_cast<std::int16_t>(bvi(is)) > 0) branch_to(target); break;
-    case 0x2E: if (static_cast<std::int16_t>(bvi(is)) <= 0) branch_to(target); break;
-    case 0x2F: if (static_cast<std::int16_t>(bvi(is)) >= 0) branch_to(target); break;
+    case 0x28: case 0x29: case 0x2C: case 0x2D: case 0x2E: case 0x2F: {
+        const auto delayed = view.resolve();
+        const auto bvi = [&](unsigned k) -> std::uint16_t {
+            return delayed.reg && delayed.reg == k ? delayed.before : r.vi[k];
+        };
+        const auto value = bvi(is);
+        switch (w >> 25) {
+        case 0x28: if (value == bvi(it)) branch_to(target); break;
+        case 0x29: if (value != bvi(it)) branch_to(target); break;
+        case 0x2C: if (static_cast<std::int16_t>(value) < 0) branch_to(target); break;
+        case 0x2D: if (static_cast<std::int16_t>(value) > 0) branch_to(target); break;
+        case 0x2E: if (static_cast<std::int16_t>(value) <= 0) branch_to(target); break;
+        case 0x2F: if (static_cast<std::int16_t>(value) >= 0) branch_to(target); break;
+        }
+        break;
+    }
     default:
         if (g_reported++ < 32) std::fprintf(stderr, "[vu] lower 0x%08X at 0x%04X\n", w, pc);
         break;
@@ -1461,13 +1465,12 @@ void run_fast(int n, std::uint32_t address) {
         read_q(u, pipe, r, current, hi);
         fast_upper(r, d, out);
         const auto was=BranchView::capture(r,lo,hi);
-        view.arm(u);
         if (hi & 0x80000000u) {
             r.i = lo;
         } else {
             bool branch = false;
             std::uint32_t target = npc;
-            lower(u, lo, current, target, branch);
+            lower(u, lo, current, target, branch, view);
             if (branch) npc = target;
             if (branch && record_jumps && n == 1 && ((lo >> 25) == 0x24u || (lo >> 25) == 0x25u)) lookup(target);
         }
@@ -1586,12 +1589,11 @@ void run_reference(int n, std::uint32_t address) {
         UpperOut out = upper(r, hi);
         bool branch = false;
         const auto was=BranchView::capture(r,lo,hi);
-        view.arm(u);
         if (hi & 0x80000000u) {
             r.i = lo;
         } else {
             std::uint32_t target = npc;
-            lower(u, lo, current, target, branch);
+            lower(u, lo, current, target, branch, view);
             if (branch) npc = target;
             if (branch && n == 0 && (lo >> 25) == 0x25u) note_vu0_call(target);
         }
