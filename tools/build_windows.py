@@ -274,8 +274,10 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                         for name in GAME_DATA_NATIVE_SOURCES.values()))
     settings = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
                    for name in ('host/at1_player_settings.hpp', 'host/settings.hpp'))
-    slices = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
-                 for name in SLICE_NATIVE_SOURCES.values())
+    slices = complete or any(
+        _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source if public == path
+        else (runtime / path).exists() or (runtime / path).is_symlink()
+        for public, path in SLICE_NATIVE_SOURCES.items())
     host_support = host_support_sources(runtime)
     if not (ru or system or hd or battle or game_data or settings or slices or host_support):
         return {}
@@ -312,7 +314,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         raise ValueError('native texture-label source absent from runtime CMake consumer')
     if slices:
         resource_profile(project).validate_manifest(project)
-        for name in (*SLICE_NATIVE_SOURCES.values(), *ADX_SOURCES):
+        for name in (*(path for public, path in SLICE_NATIVE_SOURCES.items() if public != path), *ADX_SOURCES):
             path = runtime / name
             if not path.is_file() or path.is_symlink():
                 raise ValueError('native slice runtime source missing: ' + name)
@@ -551,8 +553,10 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
                 raise ValueError('native slice canonical source drift: '+name)
             if name in SLICE_NATIVE_SOURCES and canonical.get(name) != value:
                 raise ValueError('native slice canonical receipt drift: '+name)
-            if name in SLICE_NATIVE_SOURCES and digest(runtime/SLICE_NATIVE_SOURCES[name]) != value:
-                raise ValueError('native slice staged source drift: '+name)
+            if name in SLICE_NATIVE_SOURCES:
+                staged = SLICE_NATIVE_SOURCES[name]
+                if staged != name and digest(runtime/staged) != value:
+                    raise ValueError('native slice staged source drift: '+name)
         inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
         if not inputs or set(inputs)!=set(outputs):
             raise ValueError('native slice generated inventory drift: '+mode)

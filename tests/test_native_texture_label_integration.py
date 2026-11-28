@@ -60,7 +60,9 @@ def test_actual_label_producer_refusals(composed, failure, tmp_path):
     runtime = tmp_path/'runtime'
     mappings = {**build.SLICE_NATIVE_SOURCES, **build.TEXTURE_LABEL_NATIVE_SOURCES,
                 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
-    for public, mirror in mappings.items(): ep.put(runtime, mirror, (ROOT/public).read_bytes())
+    for public, mirror in mappings.items():
+        if public != mirror:
+            ep.put(runtime, mirror, (ROOT/public).read_bytes())
     for name in build.ADX_SOURCES: ep.put(runtime, name, (R/name).read_bytes())
     native = native_record(stages, labels=True, runtime=runtime)
     final = stages['texture_label']

@@ -85,18 +85,30 @@ SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_resource_identity.hp
 def test_atomic_canonical_slice_source_maps(fixture_repo,failure,member):
     bw.stage_complete_native_runtime(fixture_repo)
     profile=dict(ui_text_hooks=True,name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
-    expected={n:build.digest(ROOT/n) for n in (*build.native_profile_sources(),build.HD_SAMPLING_SOURCE)}
+    expected={n:build.digest(ROOT/n) for n in (*build.native_profile_sources(),
+        *build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, build.HD_SAMPLING_SOURCE)}
     assert build.validate_native_sources(fixture_repo,**profile)==expected
     if failure=='cmake':
         (fixture_repo/'CMakeLists.txt').write_text('')
     elif failure=='decoder':
         (fixture_repo/build.ADX_SOURCES[0]).unlink()
+    elif build.SLICE_NATIVE_SOURCES[member] == member:
+        # A direct TU must be compiled from native/, never from a restored mirror.
+        if failure == 'missing':
+            cmake = fixture_repo/'CMakeLists.txt'
+            cmake.write_text(cmake.read_text().replace(build._NATIVE_SOURCES.direct_cmake_source(member), ''))
+        else:
+            retired = fixture_repo/'runtime/src'/Path(member).name
+            if failure == 'tampered':
+                retired.write_bytes((ROOT/member).read_bytes()+b'// drift')
+            else:
+                retired.symlink_to(ROOT/member)
     else:
         path=fixture_repo/build.SLICE_NATIVE_SOURCES[member]
         if failure=='missing':path.unlink()
         elif failure=='tampered':path.write_bytes(path.read_bytes()+b'// drift')
         elif failure=='symlink':path.unlink();path.symlink_to(ROOT/member)
-    with pytest.raises(ValueError,match='canonical|CMake|runtime source missing'):
+    with pytest.raises(ValueError,match='canonical|CMake|runtime source missing|retired native runtime mirror'):
         build.validate_native_sources(fixture_repo,**profile)
 
 
@@ -220,7 +232,9 @@ def export_baseline(composed):
                       *port.COMPONENT_NATIVE_FILES,port.STREAM_NATIVE)
         for n in native_files:
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
-            ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
+            staged = port.runtime_native_path(n)
+            if staged != 'native/' + n:
+                ep.put(test.runtime, staged, (ROOT/'native'/n).read_bytes())
         slice_tools = port.SLICE_TOOLS
         for n in (*slice_tools, *build.texture_label_source_files(ROOT), *port.COMPONENT_TOOLS,
                   'tools/input_source_profiles.py'): ep.put(test.project,n,(ROOT/n).read_bytes())

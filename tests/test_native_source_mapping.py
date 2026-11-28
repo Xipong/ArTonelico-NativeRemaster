@@ -37,7 +37,7 @@ class NativeSourceMapping(unittest.TestCase):
         self.assertEqual(pairs['native/at1_player_settings.hpp'], 'host/at1_player_settings.hpp')
         self.assertEqual(pairs['src/pcsx2_replacement_key.hpp'], 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp')
         for public in (*MAPPING['DIRECT_NATIVE_SOURCES'],
-                       *(p for p, path in MAPPING['DESKTOP_NATIVE_SOURCES'].items() if p == path),
+                       *(p for p, path in MAPPING['package_native_sources']().items() if p == path),
                        'native/at1_battle_pointer.cpp'):
             self.assertNotIn(public, pairs)
             self.assertFalse((ROOT / 'upstream/runtime/runtime/src' / Path(public).name).exists())

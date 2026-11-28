@@ -111,12 +111,12 @@ int main(int argc,char**argv) {
     assert run.returncode==0,run.stdout+run.stderr
 
 
-def test_implementation_mirror_and_owner_boundary():
+def test_implementation_single_owner_boundary():
     owner=(ROOT/'native/at1_native_resources.cpp').read_text()
     parser=(ROOT/'native/at1_resource_package.cpp').read_text()
     assert 'Package::load' not in owner
     assert 'Session::' not in parser and 'ps2/' not in parser
-    assert (ROOT/'native/at1_resource_package.cpp').read_bytes()==(ROOT/'upstream/runtime/runtime/src/at1_resource_package.cpp').read_bytes()
+    assert not (ROOT/'upstream/runtime/runtime/src/at1_resource_package.cpp').exists()
 
 
 def test_production_translation_unit_delivery():
@@ -125,7 +125,8 @@ def test_production_translation_unit_delivery():
     builder=package_port.build_helper()
     public='native/at1_resource_package.cpp'
     staged='runtime/src/at1_resource_package.cpp'
-    assert builder.SLICE_NATIVE_SOURCES[public]==staged
+    assert builder.SLICE_NATIVE_SOURCES[public] == public
+    assert not (ROOT/'upstream/runtime'/staged).exists()
     assert public in resource_profile.build_inputs(ROOT)
     assert 'at1_resource_package.cpp' in package_port.SLICE_NATIVE_FILES
-    assert staged in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()
+    assert '${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp' in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()

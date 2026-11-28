@@ -159,9 +159,10 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     original = files['unit_0000.cpp'].decode()
     diagnostic = original[original.index('L_0010396C:\n'):original.index('L_0010397C:\n')]
     assert diagnostic in text  # exact error callback and its post-call resume
-    for suffix, mirror in (('.hpp', 'include'), ('.cpp', 'src')):
-        assert (ROOT / ('native/at1_native_lzr' + suffix)).read_bytes() == (
-            ROOT / 'upstream/runtime/runtime' / mirror / ('at1_native_lzr' + suffix)).read_bytes()
+    assert (ROOT / 'native/at1_native_lzr.hpp').read_bytes() == (
+        ROOT / 'upstream/runtime/runtime/include/at1_native_lzr.hpp').read_bytes()
+    assert not (ROOT / 'upstream/runtime/runtime/src/at1_native_lzr.cpp').exists()
+    assert '${AT1_NATIVE_SOURCE_DIR}/at1_native_lzr.cpp' in (ROOT / 'upstream/runtime/CMakeLists.txt').read_text()
     # The differential must reject replaying the fill's delay-slot store on
     # resume, and a wrong charge in the native phase dispatcher. A synthetic
     # output-only decoder would miss both of these campaign scheduling errors.

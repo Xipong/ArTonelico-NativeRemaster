@@ -73,7 +73,9 @@ audio.instrument(w/'resource',w/'audio',elf,audio.snapshot(w/'resource',elf))
         for name in native_files:
             data=(producer/'native'/name).read_bytes()
             ep.put(case.project,'native/'+name,data)
-            ep.put(case.runtime,port.runtime_native_path(name),data)
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                ep.put(case.runtime, staged, data)
         # Full source closure is obtained from the actual current producer.
         slice_tools=port.SLICE_TOOLS
         for name in (*slice_tools,*build.texture_label_source_files(producer),*EDIT_TOOLS,

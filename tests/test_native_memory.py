@@ -42,11 +42,16 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
     for ext in ('.cpp', '.hpp'):
         name = 'at1_native_memory' + ext
         canonical = ROOT / 'native' / name
-        mirror = ROOT / 'upstream/runtime' / build.SLICE_NATIVE_SOURCES['native/' + name]
-        assert canonical.read_bytes() == mirror.read_bytes()
+        public = 'native/' + name
+        staged = build.SLICE_NATIVE_SOURCES[public]
+        if ext == '.cpp':
+            assert staged == public
+            assert not (ROOT / 'upstream/runtime/runtime/src' / name).exists()
+        else:
+            assert canonical.read_bytes() == (ROOT / 'upstream/runtime' / staged).read_bytes()
         assert name in package.SLICE_NATIVE_FILES
         assert receipt['adapter_sources']['native/' + name] == hashlib.sha256(canonical.read_bytes()).hexdigest()
-    assert 'runtime/src/at1_native_memory.cpp' in (ROOT / 'upstream/runtime/CMakeLists.txt').read_text()
+    assert '${AT1_NATIVE_SOURCE_DIR}/at1_native_memory.cpp' in (ROOT / 'upstream/runtime/CMakeLists.txt').read_text()
     # Changed original body/cost and repeated installation are refused.
     files = hooks.read_inputs(raw)
     bad = dict(files)

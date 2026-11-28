@@ -83,8 +83,8 @@ def test_existing_host_path_and_runtime_delivery_remain_reachable():
     assert 'program_file.parent_path() / "game-data" / "fonts.at1res"' not in host
     assert 'session().configure(resource_path, verified_loaded_elf_sha256, text_error)' in host
     assert '[at1-resource] original fallback:' in host
-    assert (root/'native/at1_native_resources.cpp').read_bytes()==(
-        root/'upstream/runtime/runtime/src/at1_native_resources.cpp').read_bytes()
+    assert not (root/'upstream/runtime/runtime/src/at1_native_resources.cpp').exists()
+    assert '${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp' in (root/'upstream/runtime/CMakeLists.txt').read_text()
 
 
 def test_source_packaging_includes_directory_tool_and_secure_writer(tmp_path):

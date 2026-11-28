@@ -76,15 +76,15 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_widescreen.cpp"
         runtime/src/at1_encounter_gauge.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
-        runtime/src/at1_native_resources.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp"
         runtime/src/at1_native_effect_assets.cpp
-        runtime/src/at1_event_script.cpp
-        runtime/src/at1_resource_package.cpp
-        runtime/src/at1_resource_file.cpp
-        runtime/src/at1_native_lzr.cpp
-        runtime/src/at1_native_strings.cpp
-        runtime/src/at1_native_memory.cpp
-        runtime/src/at1_native_music.cpp
+        "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_resource_file.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_lzr.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_strings.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_memory.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.cpp"
         runtime/src/iop/native_lossless_music.cpp
         runtime/src/iop/native_lossless_game.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"

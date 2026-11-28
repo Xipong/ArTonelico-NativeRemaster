@@ -76,7 +76,9 @@ HD_NATIVE_SOURCES = {
     'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
 }
 HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
-SLICE_NATIVE_SOURCES = native_mirrors(
+SLICE_NATIVE_SOURCES = {
+    public: public if public.endswith('.cpp') else staged
+    for public, staged in native_mirrors(
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
     'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp',
@@ -93,7 +95,7 @@ SLICE_NATIVE_SOURCES = native_mirrors(
     'at1_hse_owner_observation.hpp', 'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
     'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
     'at1_scene_provenance.hpp',
-)
+).items()}
 
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
@@ -109,7 +111,7 @@ GAME_DATA_NATIVE_SOURCES = native_mirrors(
 )
 
 HOST_SUPPORT_HEADERS = {
-    'at1_sha256.hpp': ('runtime/include/at1_model_sha256.hpp', 'runtime/src/at1_resource_package.cpp',
+    'at1_sha256.hpp': ('runtime/include/at1_model_sha256.hpp',
                        'runtime/src/at1_text_overlay.cpp'),
     'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'runtime/include/at1_widescreen.hpp',
                                   'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
@@ -140,7 +142,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_pc_settings_text.hpp': ('runtime/include/at1_pc_settings_model.hpp',
                                  'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_battle_glyphs.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
-    'at1_battle_materials.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_native_resources.cpp',
+    'at1_battle_materials.hpp': ('runtime/src/at1_texture_labels.cpp',
                                  'runtime/src/gs/gpu/gpu.cpp'),
 }
 

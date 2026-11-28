@@ -95,7 +95,9 @@ def source_export(tmp_path, monkeypatch):
         for name in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES):
             data = (ROOT / 'native' / name).read_bytes()
             ep.put(test.project, 'native/' + name, data)
-            ep.put(test.runtime, port.runtime_native_path(name), data)
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                ep.put(test.runtime, staged, data)
         slice_tools = port.SLICE_TOOLS
         for name in (*slice_tools, *build.texture_label_source_files(ROOT)):
             ep.put(test.project, name, (ROOT / name).read_bytes())

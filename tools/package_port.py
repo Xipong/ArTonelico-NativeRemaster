@@ -2388,18 +2388,8 @@ def verify_archive(path: Path) -> dict:
             for name in ('tools/resource_profile.py','config/native-resource-profile.json',*selected):
                 if tools[name]['sha256']!=pins[name]:
                     fail('native resource profile/tool inventory mismatch: '+name)
-            # Runtime-only hook owners are bound by the complete runtime identity;
-            # only actual project mirrors have a second hash under native/.
-            for name in SLICE_NATIVE_FILES:
-                public, staged = 'native/'+name, runtime_native_path(name)
-                value = canonical.get(public)
-                if not isinstance(value,str) or not SHA.fullmatch(value) or bound.get(staged)!=value:
-                    fail('native slice canonical/runtime binding mismatch: '+name)
-                if manifest['kind']=='source':
-                    required.update((public,'upstream/runtime/'+staged))
-                    for member in (public,'upstream/runtime/'+staged):
-                        if member in names and manifest['files'][member]['sha256']!=value:
-                            fail('native slice SOURCE binding mismatch: '+member)
+            # The complete native profile above authenticates every slice owner,
+            # including direct project TUs and retained header mirrors.
             if any(not isinstance(bound.get(n),str) or not SHA.fullmatch(bound[n]) for n in ADX_SOURCES):
                 fail('native ADX decoder source inventory missing')
             if manifest['kind']=='source':
@@ -2417,12 +2407,7 @@ def verify_archive(path: Path) -> dict:
                     if member in names and manifest['files'][member]['sha256']!=bound[name]:
                         fail('native ADX SOURCE binding mismatch')
                 cmake = 'upstream/runtime/CMakeLists.txt'
-                if cmake in names and any(n.encode() not in archive.read(cmake) for n in
-                    ('runtime/src/at1_native_resources.cpp',
-                     'runtime/src/at1_resource_package.cpp', 'runtime/src/at1_resource_file.cpp',
-                     'runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
-                     'runtime/src/at1_native_music.cpp','runtime/src/iop/native_adx.cpp',
-                     'runtime/src/iop/native_lossless_music.cpp','runtime/src/iop/native_lossless_game.cpp')):
+                if cmake in names and any(n.encode() not in archive.read(cmake) for n in ADX_SOURCES if n.endswith('.cpp')):
                     fail('native slice CMake consumer missing')
             else:
                 record = provenance.get('native_slices')
