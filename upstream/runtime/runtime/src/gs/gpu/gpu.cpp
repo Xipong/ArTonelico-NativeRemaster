@@ -8896,6 +8896,10 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
                 requested.hz,(unsigned long long)pair.before,(unsigned long long)pair.after,requested.ordinal,
                 (long long)motion::ns(requested.deadline),(long long)motion::ns(PresentationClock::now()));
     } else ++motion::expired_acquire;
+    // Deliver exact draw/consumer completions after releasing the acquired
+    // image, as on the source and retained-present paths. Leave those polls
+    // outside the next acquire/deadline decision and retire no source ACK.
+    poll_finished_present<true>();
     return PictureAdmission::completed;
 }
 } // namespace
