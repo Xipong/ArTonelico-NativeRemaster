@@ -31,10 +31,24 @@ struct LinearBranches {
                 edges.emplace_back(branch_target(lo,at,mask),(at+8)&mask);
         }
     }
-    template<class Visitor>
-    void for_each(unsigned at,unsigned mask,Visitor visit) const {
-        for(const auto &[target,slot]:edges)
-            if(target==(at&mask))visit(slot);
+    struct Cursor {
+        const LinearBranches *owner{};
+        unsigned target{};
+        std::size_t n{};
+        explicit operator bool() const {return n!=0;}
+        unsigned pop() {
+            const auto result=owner->edges[--n].second;
+            seek();
+            return result;
+        }
+        void seek() {
+            while(n && owner->edges[n-1].first!=target)--n;
+        }
+    };
+    Cursor reverse(unsigned at,unsigned mask) const {
+        Cursor c{this,at&mask,edges.size()};
+        c.seek();
+        return c;
     }
 };
 alignas(16) std::uint8_t g_vu0_code[4096]{},g_vu1_code[16384]{};
@@ -75,8 +89,8 @@ int main() {
             index.rebuild(code,mask); // reuse the same index even when shrinking
             for(unsigned i=0;i<count;++i) {
                 std::vector<unsigned> a,b;
-                index.for_each(i*8,mask,[&](unsigned slot){a.push_back(slot);});
-                prev.for_each(i*8,mask,[&](unsigned slot){b.push_back(slot);});
+                for(auto c=index.reverse(i*8,mask);c;)a.push_back(c.pop());
+                for(auto c=prev.reverse(i*8,mask);c;)b.push_back(c.pop());
                 assert(a==b);
             }
             for(unsigned i=0;i<80;++i) {
@@ -90,6 +104,12 @@ int main() {
         }
     }
     assert(classes[kQOld] && classes[kQNew] && classes[kQDynamic]);
+
+    std::array<Word,512> cycle{};
+    for(unsigned i=0;i<cycle.size();++i)
+        cycle[i]={(0x28u<<25)|((2048u-i-1u)&2047u),0u};
+    const auto *bytes=reinterpret_cast<const std::uint8_t*>(cycle.data());
+    assert(q_read_kind(bytes,4095,0)==kQDynamic);
 
     // The actual runtime read entry avoids rebuilding for WAITQ, shares the
     // built index across new PCs and invalidates only the mutated unit.
@@ -108,16 +128,15 @@ int main() {
     read(units[0],8);
     read(units[0],16);
     assert(g_q_branches[0].generation==1 && g_q_branches[1].generation==0);
-    unsigned seen=0;
-    g_q_branches[0].index.for_each(0,4095,[&](unsigned slot){assert(slot==0);++seen;});
-    assert(seen==1);
+    auto zero=g_q_branches[0].index.reverse(0,4095);
+    assert(zero && zero.pop()==0 && !zero);
     read(units[1],8);
     assert(g_q_branches[1].generation==1);
     put(units[0],4088,0);
     ++g_generation[0];
     read(units[0],8); // an already-classified PC must still refresh
     assert(g_q_branches[0].generation==2 && g_q_branches[1].generation==1);
-    g_q_branches[0].index.for_each(0,4095,[&](unsigned){assert(false);});
+    assert(!g_q_branches[0].index.reverse(0,4095));
 }
 ''')
     obj = tmp_path / 'q_branch_index'
