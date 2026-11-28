@@ -202,7 +202,11 @@ static void retail_asset_quad(Cpu &c) {
 #include "retail_asset_quad.inc"
 }
 
-static bool exercise_asset_quad(std::mt19937 &rng) {
+static void retail_asset_compact_quad(Cpu &c) {
+#include "retail_asset_compact_quad.inc"
+}
+
+template<bool Compact> static bool exercise_asset_quad(std::mt19937 &rng) {
     constexpr unsigned slot=0x140200, data=0x140300;
     std::array<std::uint8_t,128> input{},expected{};
     for(unsigned i=0;i<8192;++i) {
@@ -219,15 +223,16 @@ static bool exercise_asset_quad(std::mt19937 &rng) {
         auto a=seed,b=seed;
         std::memcpy(PS2_RAM+data,input.data(),input.size());
         watched_stores.clear();
-        retail_asset_quad(a);
+        if constexpr(Compact) retail_asset_compact_quad(a); else retail_asset_quad(a);
         const auto stores=watched_stores;
         std::memcpy(expected.data(),PS2_RAM+data,input.size());
         std::memcpy(PS2_RAM+data,input.data(),input.size());
         watched_stores.clear();
-        at1_qmap_atlas::author_local_quad(b);
+        if constexpr(Compact) at1_qmap_atlas::author_local_compact_quad(b);
+        else at1_qmap_atlas::author_local_quad(b);
         if(std::memcmp(&a,&b,sizeof a) || std::memcmp(expected.data(),PS2_RAM+data,input.size()) ||
            stores!=watched_stores) {
-            std::fprintf(stderr,"Qmap asset quad source: case %u differs\n",i);
+            std::fprintf(stderr,"Qmap asset quad source (compact=%d): case %u differs\n",Compact,i);
             return false;
         }
     }
@@ -242,6 +247,8 @@ int main() {
     std::puts("Qmap actual matrix producers: 16384 exact CPU/VU states, result columns and watched store traces");
     if(!exercise_sprite_packet(rng)) return 1;
     std::puts("Qmap native emitter: 4096 exact packet layouts and writer states");
-    if(!exercise_asset_quad(rng)) return 1;
+    if(!exercise_asset_quad<false>(rng)) return 1;
     std::puts("Qmap native kind1 author: 8192 exact asset, local XYZ/UV and writer states");
+    if(!exercise_asset_quad<true>(rng)) return 1;
+    std::puts("Qmap native kind3 author: 8192 exact asset, compact XYZ/UV and writer states");
 }

@@ -540,6 +540,47 @@ inline void author_local_quad(Cpu &c) { // 0x161470
     st8(record+75,255); // original branch delay slot
 }
 
+// Kind 3 shares the same local shape and atlas coordinates as the full
+// precision quad, but publishes signed 16-bit positions in an interleaved slot.
+inline void author_local_compact_quad(Cpu &c) { // 0x161708
+    auto &r=c.r;
+    const auto &f=c.f;
+    set32(r[14],ld32(r[4].w[0]+36));
+    const auto record=r[14].w[0];
+    const auto convert=[&](unsigned reg,unsigned scalar) {
+        c.f[0]=fp::cvt_w_s(scalar);
+        set32(r[reg],c.f[0]);
+        return std::uint16_t(r[reg].w[0]);
+    };
+    const auto x0=convert(11,f[12]);st16(record+4,x0);
+    const auto y0=convert(13,f[13]);st16(record+6,y0);
+    const auto z=convert(15,f[14]);st16(record+8,z);
+    const auto x1=convert(12,f[15]);st16(record+14,x1);
+    st16(record+16,y0);st16(record+18,z);st16(record+24,x0);
+    const auto y1=convert(13,f[16]);st16(record+26,y1);
+    st16(record+28,z);st16(record+34,x1);st16(record+36,y1);st16(record+38,z);
+    const auto uv=[&](unsigned reg,unsigned scalar,bool last) {
+        convert(reg,scalar);
+        set32(r[reg],(r[reg].w[0]<<4)+(last?16u:0u));
+        return std::uint16_t(r[reg].w[0]);
+    };
+    const auto u0=uv(12,f[17],false);st16(record,u0);
+    const auto v0=uv(15,f[18],false);st16(record+2,v0);
+    const auto u1=uv(13,f[19],true);st16(record+10,u1);
+    st16(record+12,v0);st16(record+20,u0);
+    const auto v1=uv(15,f[1],true);st16(record+22,v1);
+    st16(record+30,u1);st16(record+32,v1);
+    r[15].d[0]=ld16(r[6].w[0]);st16(record+40,std::uint16_t(r[15].w[0]));
+    r[15].d[0]=ld8(r[6].w[0]+14);st8(record+42,std::uint8_t(r[15].w[0]));
+    st8(record+43,std::uint8_t(r[5].w[0]));
+    st16(record+46,0);st16(record+44,0);st8(record+48,0);
+    set32(r[13],0u-1);
+    for(unsigned at:{54u,51u,52u,53u}) st8(record+at,255);
+    r[15].d[0]=ld16(record+50)&65534ull;st16(record+50,std::uint16_t(r[15].w[0]));
+    for(unsigned at:{58u,55u,56u,57u}) st8(record+at,255);
+    c.budget-=65;
+}
+
 namespace field_visibility {
 // A valid writer context is an ABI/safety witness, not a room or residency
 // check. Reservation and material work remain in the one ordinary writer.

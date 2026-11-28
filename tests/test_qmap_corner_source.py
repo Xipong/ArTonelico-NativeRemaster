@@ -64,6 +64,12 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert quad.count(delay) == 1
     quad = quad.replace(delay, 'if (t) return;')
     (tmp_path / 'retail_asset_quad.inc').write_text(quad)
+    start, end = 'L_00161708:\n', 'L_0016180C:\n'
+    assert raw.count(start) == raw.count(end) == 1
+    compact = raw.split(start, 1)[1].split(end, 1)[0]
+    assert compact.endswith('    c.budget -= 65;\n')
+    assert not re.search(r'\b(?:goto|return)\b|author_local_', compact)
+    (tmp_path / 'retail_asset_compact_quad.inc').write_text(compact)
     compiler = shlex.split(os.environ.get('CXX') or 'clang++')
     include = ROOT / 'upstream/runtime/runtime/include'
     exe = tmp_path / 'qmap-corner-source'
@@ -76,4 +82,5 @@ def test_qmap_local_corner_intake_matches_retail(tmp_path):
     assert '8192 exact' in result.stdout
     assert '16384 exact' in result.stdout
     assert '4096 exact packet' in result.stdout
-    assert '8192 exact asset' in result.stdout
+    assert 'kind1 author: 8192 exact asset' in result.stdout
+    assert 'kind3 author: 8192 exact asset' in result.stdout

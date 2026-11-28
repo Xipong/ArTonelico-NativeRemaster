@@ -458,6 +458,16 @@ def q38_transform(files):
                       '    goto L_0016180C;\n' + source[end:])
             hooks['00161470'] = {'unit': owner, 'kind': 'native Qmap asset local corners and atlas UV',
                                   'end': '00161548', 'legacy_body_executable': False}
+            compact = 'L_00161708:\n'
+            if (source.count(compact) != 1 or source.count('case 79u: goto L_00161708;') != 1):
+                raise ValueError('Qmap compact quad author drift')
+            begin, end = source.index(compact)+len(compact), source.index(finish)
+            if end <= begin:
+                raise ValueError('Qmap compact quad author order drift')
+            source = (source[:begin] + '    ps2::at1_qmap_atlas::author_local_compact_quad(c);\n' +
+                      source[end:])
+            hooks['00161708'] = {'unit': owner, 'kind': 'native Qmap asset compact local corners and atlas UV',
+                                  'end': '0016180C', 'legacy_body_executable': False}
         for pc, step in steps:
             label = f'L_{pc:08X}:\n'
             if source.count(label) != 1:

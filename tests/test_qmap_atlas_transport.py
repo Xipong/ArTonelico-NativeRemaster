@@ -111,3 +111,11 @@ def test_qmap_atlas_writer(tmp_path, unused):
                     '-I'+str(RT/'include'),'-I'+str(RT/'src'),'-I'+str(RT/'src/gs'),'-I'+str(ROOT/'native'),
                     str(unit),'-o',str(exe)],check=True,timeout=120)
     subprocess.run([str(exe),str(payload)],check=True,timeout=45)
+
+
+def test_qmap_lifetime_lease_hints(tmp_path):
+    exe = tmp_path/'qmap-lease-hints'
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror',
+                    '-I'+str(RT/'include'),str(Path(__file__).with_name('qmap_lease_hints_cpu.cpp')),
+                    '-o',str(exe)],check=True,timeout=45)
+    subprocess.run([str(exe)],check=True,timeout=15)

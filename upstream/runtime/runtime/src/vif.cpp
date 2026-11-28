@@ -522,10 +522,26 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
         const auto *src = reinterpret_cast<const std::uint8_t *>(data);
         // A MPG upload spans at most one wrap. Compare and copy whole
         // contiguous runs, avoiding a branch per instruction pair.
-        const auto upload = [](std::uint8_t *dst, const std::uint8_t *in, std::uint32_t n) {
-            if (std::memcmp(dst, in, n) == 0) return false;
-            std::memcpy(dst, in, n);
-            return true;
+        const auto upload = [code](std::uint32_t offset, const std::uint8_t *in, std::uint32_t n) {
+            std::uint32_t dirty=0;
+            auto *dst=code+offset;
+            if (std::memcmp(dst,in,n)==0) return dirty;
+            // Changed uploads often include unchanged neighbouring
+            // programs. Compare by page only on the mixed-page miss;
+            // the common identical bulk upload already returned above.
+            if((offset&511u)+n<=512u) {
+                std::memcpy(dst,in,n);
+                return vu::code_page_mask(offset,n);
+            }
+            while(n) {
+                const auto take=std::min(n,512u-(offset&511u));
+                if(std::memcmp(dst,in,take)!=0) {
+                    std::memcpy(dst,in,take);
+                    dirty|=vu::code_page_mask(offset,take);
+                }
+                dst+=take;in+=take;offset+=take;n-=take;
+            }
+            return dirty;
         };
         std::uint32_t pages = 0;
         const auto src_address = reinterpret_cast<std::uintptr_t>(src);
@@ -539,9 +555,8 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
                 pages |= vu::code_page_mask(dst, 8);
             }
         } else {
-            if (upload(code + at, src, head)) pages |= vu::code_page_mask(at, head);
-            if (bytes != head && upload(code, src + head, bytes - head))
-                pages |= vu::code_page_mask(0, bytes - head);
+            pages|=upload(at,src,head);
+            if(bytes!=head) pages|=upload(0,src+head,bytes-head);
         }
         if (pages) vu::code_changed(unit, pages);
         break;
