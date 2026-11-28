@@ -73,14 +73,13 @@ def test_battle_aot_notifications(monkeypatch):
             assert battle.WORDS[pc] == word
 
 def test_all_enum_indexed_producer_contracts():
-    for tree, include in [('native', 'native'),
-                          ('upstream/runtime/runtime/src', 'upstream/runtime/runtime/include')]:
-        source=(ROOT/tree/'at1_desktop_pointer.cpp').read_text()
-        for owner, rows in CONTRACT.items():
-            header=(ROOT/include/('at1_'+owner+'_pointer.hpp')).read_text()
-            names=[v.strip() for v in re.search(r'enum class Seam\s*\{([^}]+)',header).group(1).split(',')]
-            assert names == [row[0] for row in rows]
-            assert source_pairs(source, owner) == pointer_pairs(rows)
+    native = ROOT / 'native'
+    source = (native / 'at1_desktop_pointer.cpp').read_text()
+    for owner, rows in CONTRACT.items():
+        header = (native / ('at1_' + owner + '_pointer.hpp')).read_text()
+        names = [v.strip() for v in re.search(r'enum class Seam\s*\{([^}]+)', header).group(1).split(',')]
+        assert names == [row[0] for row in rows]
+        assert source_pairs(source, owner) == pointer_pairs(rows)
 
 def test_unrelated_menu_hook_cannot_shift_producers():
     source=(ROOT/'native/at1_desktop_pointer.cpp').read_text()

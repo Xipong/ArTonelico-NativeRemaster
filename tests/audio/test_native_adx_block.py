@@ -33,8 +33,9 @@ def test_native_adx_block_production_binding_and_cpu(tmp_path):
     assert native.count(line) == 1
     restored=native.replace(line,'').replace('AT1_ADX_MONO_BLOCK_DONE:\n','').replace('    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n','')
     assert restored.removeprefix('#include "at1_native_music.hpp"\n') == original
-    for ext,folder in [('cpp','src'),('hpp','include')]:
-        assert (ROOT/f'native/at1_native_music.{ext}').read_bytes() == (ROOT/f'upstream/runtime/runtime/{folder}/at1_native_music.{ext}').read_bytes()
+    for ext in ('cpp', 'hpp'):
+        owner = f'native/at1_native_music.{ext}'
+        assert receipt['adapter_sources'][owner] == hashlib.sha256((ROOT / owner).read_bytes()).hexdigest()
     start = 'L_003BFE58:\n'
     end = '    set32(c.r[10], c.r[10].w[0] + 1u);'
     inc = ''

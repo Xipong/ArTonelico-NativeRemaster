@@ -41,8 +41,9 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
     assert native.count(line) == 1
     restored=native.replace('    if (ps2::at1_native_music::decode_adx_mono_block(c)) goto AT1_ADX_MONO_BLOCK_DONE;\n','').replace('AT1_ADX_MONO_BLOCK_DONE:\n','')
     assert restored.removeprefix('#include "at1_native_music.hpp"\n').replace(line, '') == original
-    for ext,folder in [('cpp','src'),('hpp','include')]:
-        assert (ROOT/f'native/at1_native_music.{ext}').read_bytes() == (ROOT/f'upstream/runtime/runtime/{folder}/at1_native_music.{ext}').read_bytes()
+    for ext in ('cpp', 'hpp'):
+        owner = f'native/at1_native_music.{ext}'
+        assert receipt['adapter_sources'][owner] == hashlib.sha256((ROOT / owner).read_bytes()).hexdigest()
     a, b = original.index('L_003BFEB8:\n'), original.index('L_003BFF68:\n')
     end = original.index('    set32(c.r[10], c.r[10].w[0] + 1u);', b)
     # Extract only actual generated code; do not hand-author a reference decoder.
