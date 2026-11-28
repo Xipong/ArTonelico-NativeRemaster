@@ -3947,7 +3947,7 @@ static bool original_rgb24_pair_requested() {
     return mode=="1" || mode=="unclamped";
 }
 
-std::uint64_t g_clut_export_deferred{}, g_upload_export_deferred{}, g_copy_export_deferred{};
+std::uint64_t g_clut_export_deferred{}, g_upload_export_deferred{}, g_copy_export_deferred{}, g_copy_source_native{};
 
 static hw::texture_import::Pages transfer_rectangle_pages(const std::uint32_t *p) {
     hw::texture_import::Pages pages;
@@ -4349,6 +4349,12 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             else ++g_copy_export_deferred;
             return false;
         }();
+        if (needs_export && required && c.pipeline==kCopyRead &&
+            hw::copy_native_attachment(enc,pass,g_scratch,g_param_records[c.param].data(),g_scale,*required)) {
+            ++g_copy_source_native;
+            current=kPipelines; // restore packed bindings for the following write
+            continue;
+        }
         if (needs_export) {
             const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::export_planes);
             if (trace) ++trace->exports[c.pipeline];

@@ -1280,6 +1280,65 @@ void copy_export_scope() {
     std::printf("copy export deferred=%u\n",dispatches);
 }
 
+void copy_native_color_source() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, second=0x904aaf21;
+    write_state(state_words(sentinel),1,palette(0x9fbc7031));
+    sprite(ink);
+    sprite(second,PSMCT32,0,false,0,0,2);
+    wait_idle();
+    need(hw::has_dirty_surfaces(),"source framebuffer is not authoritative");
+    const auto before=g_copy_source_native;
+    const auto packed_reads=g_dispatches[kCopyRead];
+    State s{};
+    s.bitbltbuf=target/256|(1ull<<16)|(std::uint64_t(output/256)<<32)|(1ull<<48);
+    s.trxpos=1|(1ull<<59); // nonzero source origin, then flip the two distinct cells
+    s.trxreg=2|(1ull<<32);
+    local_copy(s);
+    wait_idle();
+    equal(g_copy_source_native-before,!eager,"fully-owned copy did not select the direct source");
+    equal(g_dispatches[kCopyRead]-packed_reads,eager,"direct source ran the old packed read");
+    need(hw::has_dirty_surfaces()==!eager,"copy needlessly published the native source");
+    // A subsequent renderer consumer must see the same destination, then a
+    // packed CPU read must see both destination order and unmodified source.
+    sprite(0,PSMCT32,0,false,0,0,4,output/page);
+    Mirror mirror;
+    download(mirror.bytes.data(),output,8);
+    equal(mirror.word(output),second,"flipped first copy cell");
+    equal(mirror.word(output+4),ink,"flipped second copy cell");
+    download(mirror.bytes.data(),target,32);
+    equal(mirror.word(target+4),ink,"copy changed its live source");
+    equal(mirror.word(target+16),second,"native renderer sampled the wrong destination");
+}
+
+void copy_native_low_lanes() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, exact_depth=0x00432507u;
+    for (bool depth : {false,true}) {
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        upload(output,first,2);
+        sprite(ink,PSMCT24,0,depth,0,0,0,0,PSMCT32,exact_depth);
+        wait_idle();
+        const auto before=g_copy_source_native, packed_reads=g_dispatches[kCopyRead];
+        const U source=depth ? 350*page : target;
+        State s{};
+        s.bitbltbuf=source/256|(1ull<<16)|(std::uint64_t(depth?PSMZ24:PSMCT24)<<24)
+                    |(std::uint64_t(output/256)<<32)|(1ull<<48)|(std::uint64_t(PSMCT24)<<56);
+        s.trxreg=2|(1ull<<32);
+        local_copy(s);
+        wait_idle();
+        equal(g_copy_source_native-before,!eager,"native low-lane source did not replace packed read");
+        equal(g_dispatches[kCopyRead]-packed_reads,eager,"native low-lane source still used packed read");
+        need(hw::has_dirty_surfaces()==!eager,"copy needlessly published its source");
+        Mirror mirror;
+        download(mirror.bytes.data(),output,8);
+        mirror.check(output,(first&0xff000000u)|((depth?exact_depth:ink)&0xffffffu),
+                     "native low-lane value or destination alpha changed");
+        download(mirror.bytes.data(),target,8);
+        mirror.check(target,(sentinel&0xff000000u)|(ink&0xffffffu),"native color high lane changed");
+    }
+}
+
 void binding_reuse() {
     // Consecutive native draws share the bind group, but still observe
     // their own setup and retain the last ordered color write.
@@ -1489,6 +1548,8 @@ int main(int argc, char **argv) {
         else if (name == "upload-copy") upload_copy();
         else if (name == "native-copy-upload") native_copy_upload();
         else if (name == "copy-export-scope") copy_export_scope();
+        else if (name == "copy-native-source") copy_native_color_source();
+        else if (name == "copy-native-low-lanes") copy_native_low_lanes();
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
         else if (name == "render-pass-materials") render_pass_materials();

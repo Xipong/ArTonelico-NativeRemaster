@@ -346,23 +346,33 @@ fn store(a:Address,sample:u32,value:u32) {
         old=result.old_value;
     }
 }
-@compute @workgroup_size(8,8)
-fn export_surface(@builtin(global_invocation_id) id:vec3<u32>) {
+fn export_pixel(sample_xy:vec2<u32>)->vec2<i32> {
     let scale=p(9u); let logical=vec2<u32>(p(5u),p(6u));
-    if(any(id.xy>=logical*scale)) { return; }
-    let cell=id.xy/scale;
-    let sample=(id.y%scale)*scale+(id.x%scale);
-    var position=(vec2<f32>(id.xy)+vec2<f32>(0.5))/f32(scale);
+    var position=(vec2<f32>(sample_xy)+vec2<f32>(0.5))/f32(scale);
     let projection=p(10u);
     if(projection!=0u) {
         let xs=select(bitcast<f32>(projection),0.75,projection==1u);
         position.x=xs*position.x+0.5*(1.0-xs)*f32(logical.x);
     }
     let size=vec2<u32>(p(7u),p(8u));
-    let pixel=vec2<i32>(min(vec2<u32>(position*vec2<f32>(size)/vec2<f32>(logical)),size-vec2<u32>(1u)));
+    return vec2<i32>(min(vec2<u32>(position*vec2<f32>(size)/vec2<f32>(logical)),size-vec2<u32>(1u)));
+}
+fn color_bytes(pixel:vec2<i32>)->vec4<u32> {
+    return vec4<u32>(round(textureLoad(color,pixel,0)*255.0));
+}
+fn color_word(rgba:vec4<u32>)->u32 {
+    return rgba.x|(rgba.y<<8u)|(rgba.z<<16u)|(rgba.w<<24u);
+}
+@compute @workgroup_size(8,8)
+fn export_surface(@builtin(global_invocation_id) id:vec3<u32>) {
+    let scale=p(9u); let logical=vec2<u32>(p(5u),p(6u));
+    if(any(id.xy>=logical*scale)) { return; }
+    let cell=id.xy/scale;
+    let sample=(id.y%scale)*scale+(id.x%scale);
+    let pixel=export_pixel(id.xy);
     if(p(11u)!=0u) {
-        let rgba=vec4<u32>(round(textureLoad(color,pixel,0)*255.0));
-        var value=rgba.x|(rgba.y<<8u)|(rgba.z<<16u)|(rgba.w<<24u);
+        let rgba=color_bytes(pixel);
+        var value=color_word(rgba);
         if((p(2u)&15u)==2u || (p(2u)&15u)==10u) {
             value=(rgba.x>>3u)|((rgba.y>>3u)<<5u)|((rgba.z>>3u)<<10u)|((rgba.w>>7u)<<15u);
         }
@@ -371,6 +381,27 @@ fn export_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     if(p(12u)!=0u) {
         store(address(p(4u),p(3u),p(1u),cell.x,cell.y),sample,textureLoad(depth,pixel,0).x);
     }
+}
+// Entry point binds the transfer's linear scratch at memory (binding 0).
+@compute @workgroup_size(8,8)
+fn copy_native_plane(@builtin(global_invocation_id) id:vec3<u32>) {
+    let scale=p(9u);
+    let extent=vec2<u32>(p(2u),p(3u));
+    if(any(id.xy>=extent*scale)) { return; }
+    let cell=id.xy/scale;
+    let sample=(id.y%scale)*scale+id.x%scale;
+    let offset=(cell.y*extent.x+cell.x)*scale*scale+sample;
+    if(offset>=arrayLength(&memory)) { return; }
+    let xy=id.xy+vec2<u32>(p(0u),p(1u))*scale;
+    let pixel=export_pixel(xy);
+    let psm=p(11u);
+    var word=0u;
+    if(psm==49u) {
+        word=textureLoad(depth,pixel,0).x;
+    } else {
+        word=color_word(color_bytes(pixel));
+    }
+    atomicStore(&memory[offset],word & select(0xffffffu,0xffffffffu,psm==0u));
 }
 )WGSL";
 
@@ -412,7 +443,7 @@ class Bridge {
     WGPUBindGroupLayout layout_{};
     WGPUBindGroupLayout import_layout_{}, depth_import_layout_{};
     WGPUBindGroupLayout depth_sync_layout_[2]{}; // snapshot, in-place
-    WGPUComputePipeline pipeline_{}, import_pipeline_{};
+    WGPUComputePipeline pipeline_{}, import_pipeline_{}, copy_plane_pipeline_{};
     WGPUComputePipeline depth_sync_pipeline_[2]{};
     WGPURenderPipeline depth_import_pipeline_{},complete_import_pipeline_{};
     WGPUBindGroupLayout complete_import_layout_{};
@@ -435,6 +466,7 @@ public:
         forget_sources();
         params_.reset();
         if(pipeline_) wgpuComputePipelineRelease(pipeline_);
+        if(copy_plane_pipeline_) wgpuComputePipelineRelease(copy_plane_pipeline_);
         if(import_pipeline_) wgpuComputePipelineRelease(import_pipeline_);
         discard_depth_sync(false);
         discard_depth_sync(true);
@@ -446,7 +478,7 @@ public:
         if(layout_) wgpuBindGroupLayoutRelease(layout_);
         if(import_layout_) wgpuBindGroupLayoutRelease(import_layout_);
         if(depth_import_layout_) wgpuBindGroupLayoutRelease(depth_import_layout_);
-        pipeline_=nullptr;import_pipeline_=nullptr;depth_import_pipeline_=nullptr;
+        pipeline_=nullptr;copy_plane_pipeline_=nullptr;import_pipeline_=nullptr;depth_import_pipeline_=nullptr;
         layout_=nullptr;import_layout_=nullptr;depth_import_layout_=nullptr;device_=nullptr;empty_coverage_=nullptr;
     }
     bool initialize(WGPUDevice device) {
@@ -478,6 +510,8 @@ public:
         cd.layout=pl;cd.compute.module=module;
         cd.compute.entryPoint={"export_surface",14};
         pipeline_=wgpuDeviceCreateComputePipeline(device,&cd);
+        cd.compute.entryPoint={"copy_native_plane",17};
+        copy_plane_pipeline_=wgpuDeviceCreateComputePipeline(device,&cd);
         wgpuShaderModuleRelease(module);wgpuPipelineLayoutRelease(pl);
         std::string import_code=shader;
         import_code.erase(import_code.find("fn store("));
@@ -732,6 +766,55 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         std::vector<NativePlane> result;
         collect_sources(result,reads,high_lane);
         return result;
+    }
+    // Translate a fully covered 32-bit storage cell straight into the
+    // existing copy scratch. CT24/Z24 read only their own lower 24 bits.
+    // Aliased producers and packed exclusions still use ordered export.
+    bool copy_plane_to_scratch(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
+                               WGPUQueue queue,WGPUBuffer scratch,WGPUBuffer tables,
+                               const unsigned *read,unsigned samples,
+                               const std::bitset<512> &pages) {
+        const auto psm=read[2];
+        const bool depth=psm==0x31u;
+        if(!copy_plane_pipeline_ || (psm!=0 && psm!=1 && !depth) || !read[5] || !read[6]) return false;
+        const auto x=read[3], y=read[4], w=read[5], h=read[6];
+        const Surface *source=nullptr;
+        for(const auto &[key,s]:surfaces_) {
+            const bool color_hit=s.color_dirty && (s.color_pages&pages).any();
+            const bool depth_hit=s.depth_dirty && (s.depth_pages&pages).any();
+            if(depth ? color_hit : depth_hit) return false;
+            if(!(depth?depth_hit:color_hit)) continue;
+            if(source) return false;
+            const auto &l=s.layout;
+            const auto bp=depth ? l.zbp : l.fbp;
+            if((depth ? s.depth_excluded : s.color_excluded) ||
+               bp!=read[0] || l.fbw!=read[1] || (depth ? l.zpsm : l.fpsm)!=psm ||
+               l.scale!=samples || !l.fbw || l.logical_w>l.fbw*64 ||
+               x+w>std::min(l.logical_w,2048u) || y+h>std::min(l.logical_h,2048u) ||
+               bp/32+(l.logical_h-1)/32*l.fbw+(l.logical_w-1)/64+unsigned(bp%32!=0)>=512)
+                return false;
+            source=&s;
+        }
+        if(!source) return false;
+        const auto &l=source->layout;
+        const std::array<std::uint32_t,16> values{x,y,w,h,0,l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,psm};
+        WGPUBindGroupEntry e[5];
+        for(unsigned i=0;i<5;++i) {e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
+        e[0].buffer=scratch;e[1].buffer=tables;e[2].textureView=source->color_view;
+        e[3].textureView=source->depth_view;params_.upload(device_,queue,values).bind(e[4]);
+        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entryCount=5;gd.entries=e;
+        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
+        if(!group) return false;
+        if(!pass) {
+            auto desc=WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+            desc.label={"copy native attachment to transfer scratch",42};
+            pass=wgpuCommandEncoderBeginComputePass(encoder,&desc);
+        }
+        wgpuComputePassEncoderSetPipeline(pass,copy_plane_pipeline_);
+        wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
+        wgpuComputePassEncoderDispatchWorkgroups(pass,(w*samples+7)/8,(h*samples+7)/8,1);
+        wgpuBindGroupRelease(group);
+        return true;
     }
     bool export_dirty(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
                       const std::bitset<512> *required_pages = nullptr,

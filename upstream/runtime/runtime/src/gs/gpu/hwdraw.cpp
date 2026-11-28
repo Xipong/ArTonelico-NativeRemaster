@@ -6798,6 +6798,10 @@ WGPUBindGroup src_group_of(Gen &g, Gen &src, bool frozen = false, const DecodedT
 } // namespace live
 
 bool has_dirty_surfaces() { return live::native_memory_bridge.has_dirty_planes(); }
+bool copy_native_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUBuffer scratch,
+                       const unsigned *read,unsigned scale,const std::bitset<512> &pages) {
+    return live::native_memory_bridge.copy_plane_to_scratch(encoder,pass,live::LV.ctx.queue,scratch,live::LV.ctx.tables,read,scale,pages);
+}
 bool dirty_surfaces_touch(const std::bitset<512> &pages) { return live::native_memory_bridge.dirty_planes_touch(pages); }
 
 void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required_pages) {

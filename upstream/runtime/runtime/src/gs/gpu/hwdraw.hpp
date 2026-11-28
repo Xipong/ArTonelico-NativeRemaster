@@ -337,6 +337,8 @@ inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
 }
 // Query after encoding preceding native work, even while a pass is open.
 bool has_dirty_surfaces();
+bool copy_native_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUBuffer scratch,
+                       const unsigned *read,unsigned scale,const std::bitset<512> &pages);
 bool dirty_surfaces_touch(const std::bitset<512> &pages);
 // Close any open pass, encode the preceding native work, then call at a
 // source-memory read/write boundary. Packed bytes are an export of native

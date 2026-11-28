@@ -154,6 +154,12 @@ def test_local_copy_exports_only_for_intersecting_packed_pages(native_runtime, t
         log = result.stdout + result.stderr
         assert result.returncode == 0 and 'Validation Error' not in log, log
         assert f'copy export deferred={0 if eager else 4}' in log, log
+        for case in ('copy-native-source', 'copy-native-low-lanes'):
+            result = subprocess.run([native_runtime, case],
+                                    env=env | {'AT1_PACKED_EXPORT_EAGER_QA': str(eager)},
+                                    capture_output=True, text=True, timeout=120)
+            log = result.stdout + result.stderr
+            assert result.returncode == 0 and 'Validation Error' not in log, log
 
 
 @pytest.mark.parametrize('scale', (1, 2))
