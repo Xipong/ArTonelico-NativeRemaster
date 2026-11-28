@@ -221,9 +221,8 @@ void complete(Cpu &c) {
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     if(!submit || !submit(c,writer,draw))throw std::runtime_error("Persistent particle publication failed");
     scene_source::MaterialTail tail;
-    tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|
-              scene_source::material_uv|scene_source::material_fog;
-    tail.prim=draw.prim;tail.tex0=draw.tex0;tail.rgbaq=draw.tint|(std::uint64_t{fp::kOne}<<32);
+    tail.mask=scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_uv|scene_source::material_fog;
+    tail.prim=draw.prim;tail.rgbaq=draw.tint|(std::uint64_t{fp::kOne}<<32);
     tail.uv=(ld32(record+104)&0x3fffu)|(std::uint64_t(ld32(record+108)&0x3fffu)<<16);
     tail.fog=static_cast<unsigned>(draw.fog);
     const auto material=at1_geometry::world_material.load(std::memory_order_acquire);

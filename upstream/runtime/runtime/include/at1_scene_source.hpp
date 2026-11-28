@@ -9,6 +9,7 @@
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include <type_traits>
 
@@ -216,7 +217,9 @@ struct WorldDraw {
     bool material_only{};
     Qmap source{}; // authored camera and billboard pose; never a projected quad
     Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    std::uint64_t tex0{};
+    // Explicit source write before sampling. Models with a material record
+    // inherit its TEX0/CLUT instead of supplying a separate write.
+    std::optional<std::uint64_t> tex0;
     std::uint32_t prim{};
     WorldSpace space{WorldSpace::billboard};
     WorldParticleState particle{};
@@ -253,7 +256,7 @@ inline bool valid(const WorldGeometry &geometry) noexcept {
 }
 inline bool valid(const WorldDraw &draw) noexcept {
     if(draw.material_only)
-        return draw.resource && draw.instance && draw.lifetime && draw.material && !draw.geometry && !draw.program;
+        return draw.resource && draw.instance && draw.lifetime && draw.material && !draw.geometry && !draw.program && !draw.tex0;
     return draw.resource && draw.instance && draw.lifetime && draw.geometry && valid_lease(*draw.geometry) &&
         draw.source.version && valid(draw.source) && finite(draw.model) && finite(draw.uv_transform) &&
         std::isfinite(draw.fog) && draw.fog>=0 && draw.fog<=255 &&

@@ -1237,9 +1237,8 @@ submit: {
             throw std::runtime_error("Environment native scene submission failed");
         if(flow.fixed) {
             scene_source::MaterialTail tail;
-            tail.mask=scene_source::material_prim|scene_source::material_tex0|
-                      scene_source::material_rgbaq|scene_source::material_uv;
-            tail.prim=draw.prim;tail.tex0=draw.tex0;
+            tail.mask=scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_uv;
+            tail.prim=draw.prim;
             tail.rgbaq=std::uint64_t(draw.tint)|(std::uint64_t(0x3f800000u)<<32);
             tail.uv=std::uint64_t(ld32(record+64)&0x3fffu)|
                     (std::uint64_t(ld32(record+68)&0x3fffu)<<16);

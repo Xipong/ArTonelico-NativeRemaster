@@ -6776,8 +6776,7 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
     hw::SceneWorldDraw draw;
     draw.object=source;
     const std::uint64_t attr=source.prim;
-    auto material=state.ctx[(attr>>9)&1u];
-    if (!source.program) material.tex0=source.tex0;
+    const auto &material=state.ctx[(attr>>9)&1u];
     make_setup(state,attr,draw.setup.data(),&material);
     make_mip(state,attr,draw.mipmaps.data(),&material);
     draw.xy_offset={std::uint32_t(material.xyoffset)&65535u,

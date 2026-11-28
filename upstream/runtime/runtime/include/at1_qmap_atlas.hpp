@@ -100,7 +100,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigne
 struct WorldWriter {
     unsigned entry,light_return,callback_alternate,callback_base;
     unsigned fog_callback,fog_alternate,fog_base;
-    unsigned clut,texture,untextured,palette,flush,epilogue,restore;
+    unsigned clut,resident,upload,palette,flush,epilogue,restore;
 };
 inline constexpr std::array<WorldWriter,5> world_writers{{
     {0x15bcb0,0x15c044,0x15c08c,0x15c0c4,0x15c0f0,0x15c134,0x15c168,0x15c1ac,0x15c1dc,0x15c1ec,0x15c238,0x15c258,0x15c324,0x15c328},
@@ -161,7 +161,7 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
     if(pc==flow.callback_alternate || pc==flow.callback_base)goto apply_fog;
     if(pc==flow.fog_callback || pc==flow.fog_alternate || pc==flow.fog_base)goto material;
     if(pc==flow.clut)goto texture;
-    if(pc==flow.texture || pc==flow.untextured)goto palette;
+    if(pc==flow.resident || pc==flow.upload)goto palette;
     if(pc==flow.palette)goto flush;
     if(pc==flow.flush)goto submit;
     if(pc==flow.epilogue)goto epilogue;
@@ -199,10 +199,13 @@ texture: {
         const auto texture=table();
         if(std::int32_t(ld32(texture))>=0) {
             r[4].d[0]=ld16(texture);r[5].d[0]=ld16(texture+26);
-            if(!invoke(0x10d954,flow.texture))return;
+            if(!invoke(0x10d954,flow.resident))return;
         } else {
+            // The retail uploader indexes the texture table by a1, not by
+            // the preceding fog channel or CLUT selector left in that register.
             r[4].d[0]=r[display_reg].d[0];
-            if(!invoke(0x10cbd4,flow.untextured))return;
+            r[5].sd[0]=std::int16_t(ld16(r[16].w[0]+handle_at));
+            if(!invoke(0x10cbd4,flow.upload))return;
         }
     }
 palette: {
@@ -251,9 +254,8 @@ submit: {
         constexpr unsigned count=rectangle ? 2 : 4;
         constexpr unsigned final_uv=Kind<2 ? 12*count+4*(count-1) : 10*(count-1);
         scene_source::MaterialTail tail;
-        tail.mask=scene_source::material_prim|scene_source::material_tex0|
-                  scene_source::material_rgbaq|scene_source::material_uv;
-        tail.prim=draw.prim;tail.tex0=draw.tex0;
+        tail.mask=scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_uv;
+        tail.prim=draw.prim;
         tail.rgbaq=std::uint64_t(draw.tint)|(std::uint64_t(0x3f800000u)<<32);
         tail.uv=std::uint64_t(ld16(data+final_uv)&0x3fffu)|
                 (std::uint64_t(ld16(data+final_uv+2)&0x3fffu)<<16);

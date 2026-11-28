@@ -48,9 +48,8 @@ void material(Cpu &c,unsigned target) {
         st8(c.r[4].w[0]+3,197);break;
     case 0x10e02c:
         observed[1]=c.r[5].w[0];observed[2]=c.r[6].w[0];observed[3]=c.r[7].w[0];break;
-    case 0x10e194: case 0x10d954: case 0x10cd80:
+    case 0x10e194: case 0x10d954: case 0x10cd80: case 0x10cbd4:
         observed[1]=c.r[4].w[0];observed[2]=c.r[5].w[0];break;
-    case 0x10cbd4: observed[1]=c.r[4].w[0];break;
     case 0x10694c:
         // The resident owner flushes pending material bytes before the typed
         // queue boundary; it never reserves or appends a vertex packet.
@@ -59,6 +58,9 @@ void material(Cpu &c,unsigned target) {
     default:throw std::runtime_error("unexpected material target "+std::to_string(target));
     }
     calls.push_back(observed);++callback_count;
+    // Both callbacks are allowed to clobber a1. In particular the CLUT
+    // routine leaves its selector there, not the next texture-table index.
+    if(target==0x10e02c || target==0x10e194) set32(c.r[5],0x00c265d0);
     c.pc=(!oracle && callback_count==yield_at) ? 0xfeed0000u : c.r[31].w[0];
 }
 bool submitted(Cpu&,unsigned owner,const scene_source::WorldDraw &draw) {
@@ -171,9 +173,9 @@ template<unsigned Kind> static void exercise() {
     const auto &tail=tails.front();
     const auto final_uv=std::uint64_t(std::int32_t(expected_uv.back()[0]*16.f)&0x3fff)|
                        (std::uint64_t(std::int32_t(expected_uv.back()[1]*16.f)&0x3fff)<<16);
-    check(tail.prim==first.prim && tail.tex0==first.tex0 && tail.uv==final_uv &&
+    check(first.tex0==ld64(0xadeae0+320*7+32) && tail.prim==first.prim && tail.uv==final_uv &&
           tail.rgbaq==(std::uint64_t(expected_tint)|(std::uint64_t(0x3f800000u)<<32)) &&
-          !(tail.mask&scene_source::material_fog),"original inherited material attributes");
+          !(tail.mask&(scene_source::material_fog|scene_source::material_tex0)),"TEX0 belongs to the draw, not its inherited tail");
     for(unsigned i=0;i<count;++i) {
         check(first.geometry->vertices[i].local==local[i],"retail local geometry");
         check(first.geometry->vertices[i].uv==expected_uv[i],"retail source UV");
@@ -182,6 +184,25 @@ template<unsigned Kind> static void exercise() {
         cpu=seed(Kind);yield_at=point;native<Kind>(cpu);
         check(calls==expected_calls,"yielding callbacks run once in source order");
         check(draws.front().geometry==first.geometry,"unchanged source keeps immutable mesh through callbacks");
+    }
+    // Fresh texture allocation: the uploader indexes the retail table by
+    // a1. Exercise both clobbering predecessors with each writer's ABI.
+    for(unsigned clut_count:{0u,2u}) {
+        constexpr unsigned texture=0xadeae0+320*7;
+        auto setup=[&] {
+            auto value=seed(Kind);
+            st32(texture,0xffffffffu);st16(texture+16,clut_count);
+            return value;
+        };
+        auto retail=setup();oracle=true;retail_qmap<Kind>(retail);
+        const auto upload_calls=calls;
+        const auto upload=std::ranges::find(upload_calls,std::array{0x10cbd4u,display,7u,0u});
+        check(upload!=upload_calls.end(),
+              "retail uploader takes the texture-table handle");
+        cpu=setup();oracle=false;native<Kind>(cpu);
+        check(calls==upload_calls,"nonresident upload gets the source handle after fog or CLUT");
+        cpu=setup();yield_at=unsigned(upload-upload_calls.begin()+1);native<Kind>(cpu);
+        check(calls==upload_calls,"resuming the uploader does not submit it twice");
     }
     // Camera, instance color and lighting changes cannot rebuild geometry.
     cpu=seed(Kind);st32(context+80+48,std::bit_cast<unsigned>(6.f));

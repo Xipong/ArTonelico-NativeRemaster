@@ -38,6 +38,7 @@ static_assert(std::is_trivially_copyable_v<Ticket>);
 
 enum class Publish { queued, invalid_stamp, full, bus_refused, exhausted };
 enum class Delivery { delivered, stale, unknown_ticket };
+enum class StampScope { target, source };
 
 // SPSC storage, not a FIFO or a scheduler: only consumption of a marker from
 // the owning bus can deliver work. One slot is charged per authored Group
@@ -96,16 +97,19 @@ public:
 
     // Render owner only, in actual bus order. Do not retain a Work reference
     // or reenter consumption. Empty current (or mismatched generation) retires
-    // the group without calling visit. A relay refusal must still forward the
-    // ticket marked for this discard; dropping its marker would pin the slot.
+    // the group without calling visit. Source-only visits can commit ordered
+    // state across layout changes; they must still compare layout to rasterize.
+    // A relay refusal must forward the ticket marked for discard.
     template<class Visit>
-    [[nodiscard]] Delivery consume(Ticket ticket, Stamp current, Visit &&visit)
+    [[nodiscard]] Delivery consume(Ticket ticket, Stamp current, Visit &&visit,
+                                   StampScope scope=StampScope::target)
         noexcept(std::is_nothrow_invocable_v<Visit, const Item &>) {
         if (!ticket.serial || ticket.slot >= slots_.size()) return Delivery::unknown_ticket;
         auto &slot = slots_[ticket.slot];
         if (slot.serial.load(std::memory_order_acquire) != ticket.serial) return Delivery::unknown_ticket;
         Release release{slot};
-        if (slot.work->stamp != current) return Delivery::stale;
+        if (!current || slot.work->stamp.scene != current.scene ||
+            (scope==StampScope::target && slot.work->stamp.layout != current.layout)) return Delivery::stale;
         std::invoke(std::forward<Visit>(visit), std::as_const(*slot.work));
         return Delivery::delivered;
     }

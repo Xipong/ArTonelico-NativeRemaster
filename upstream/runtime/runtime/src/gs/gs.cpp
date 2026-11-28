@@ -97,13 +97,19 @@ authored_scene::transport::WorkPool<256,WorldWork> g_world_work;
 std::atomic<std::uint32_t> g_world_consumed{};
 void apply_world_material(const scene_source::WorldMaterial &);
 void apply_world_tail(const scene_source::MaterialTail &);
+void draw_world(const scene_source::WorldDraw &, bool raster=true);
+
+authored_scene::transport::Stamp world_stamp(unsigned kind) {
+    return kind ? authored_scene::transport::Stamp{1,1} :
+        authored_scene::source_stamp(scene_source::world_epoch.load(std::memory_order_acquire));
+}
 
 bool submit_world_work(WorldWork &&owned) {
     const auto kind=static_cast<unsigned>(owned.index());
     if (queue::role()!=queue::Role::Emulation || (!kind && !gif::authored_path3_boundary())) return false;
     // Resource preparation and source UV values own no render target and
     // consume no GS state; an unfinished compatibility packet cannot block them.
-    const auto stamp=kind ? authored_scene::transport::Stamp{1,1} : authored_scene::source_stamp(1);
+    const auto stamp=world_stamp(kind);
     for (;;) {
         const auto seen=g_world_consumed.load(std::memory_order_acquire);
         const auto status=g_world_work.try_publish(stamp,std::move(owned),[kind](const auto &ticket) noexcept {
@@ -126,8 +132,7 @@ bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source)
 #ifdef PS2_GPU
     if (!gpu_on() || !scene_source::valid(source)) return false;
     if (!queue::active()) {
-        if (source.material) apply_world_material(*source.material);
-        if (!source.material_only) gpu::draw_world_geometry(g_state,source);
+        draw_world(source);
         return true;
     }
     return submit_world_work(WorldWork{source});
@@ -171,23 +176,22 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             queue::notify(g_world_consumed);
         }
     } retired;
-    // A stale layout still retires its strong geometry lease. It cannot be
-    // reinterpreted as an object in a new location or device lifetime.
-    const auto stamp=header.arg1 ? Stamp{1,1} : authored_scene::source_stamp(1);
+    // A resize can revoke the raster target without undoing ordered GS
+    // material writes. A different world epoch revokes both.
+    const auto stamp=world_stamp(header.arg1);
     const auto status=g_world_work.consume(ticket,header.arg0 ? Stamp{} : stamp,
         [&](const auto &work) {
             if (work.group.index()!=header.arg1) throw std::logic_error("world scene marker type mismatch");
 #ifdef PS2_GPU
             if (const auto *source=std::get_if<scene_source::WorldDraw>(&work.group)) {
-                if (source->material) apply_world_material(*source->material);
-                if (!source->material_only) gpu::draw_world_geometry(g_state,*source);
+                draw_world(*source,work.stamp.layout==stamp.layout);
             } else if (const auto *value=std::get_if<std::shared_ptr<scene_source::WorldUvValue>>(&work.group))
                 gpu::prepare_world_uv(*value);
             else gpu::prepare_world_geometry(std::get<scene_source::WorldMeshResource>(work.group));
 #else
             (void)work;
 #endif
-        });
+        },StampScope::source);
     if (status==Delivery::unknown_ticket)
         throw std::logic_error("expired world scene marker");
     if (header.arg0)
@@ -1241,6 +1245,21 @@ void load_clut(std::uint64_t tex0) {
     if (gpu_on()) gpu::load_clut(tex0, g_state.texclut);
 #endif
 }
+
+#ifdef PS2_GPU
+void draw_world(const scene_source::WorldDraw &draw, bool raster) {
+    if (raster && draw.material) apply_world_material(*draw.material);
+    if (draw.material_only) return;
+    // A TEX0 register write can load the palette. The native raster and HD
+    // lookup must take the new slot, not the previous object's live slot.
+    if (draw.tex0) {
+        g_state.ctx[(draw.prim>>9)&1u].tex0=*draw.tex0;
+        ++g_setup_generation;
+        load_clut(*draw.tex0);
+    }
+    if (raster) gpu::draw_world_geometry(g_state,draw);
+}
+#endif
 
 // Compatibility state at a completed source primitive. No vertex is
 // assembled, transformed or kicked here: the persistent object owns it.

@@ -370,8 +370,8 @@ inline void submit(Cpu &c) {
         const auto u=static_cast<unsigned>((draw.uv_transform[2]+draw.uv_transform[0])*16.f)+(flip_x ? 4096u : 0u);
         const auto v=static_cast<unsigned>((draw.uv_transform[3]+draw.uv_transform[1])*16.f)+(flip_y ? 4096u : 0u);
         scene_source::MaterialTail tail;
-        tail.mask=scene_source::material_prim|scene_source::material_tex0|scene_source::material_rgbaq|scene_source::material_uv;
-        tail.prim=draw.prim;tail.tex0=draw.tex0;tail.rgbaq=draw.tint|(std::uint64_t{0x3f800000}<<32);
+        tail.mask=scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_uv;
+        tail.prim=draw.prim;tail.rgbaq=draw.tint|(std::uint64_t{0x3f800000}<<32);
         tail.uv=(u&0x3fffu)|(std::uint64_t(v&0x3fffu)<<16);
         if(!retire(c,c.r[16].w[0],tail))throw std::runtime_error("World actor material retirement failed");
     }

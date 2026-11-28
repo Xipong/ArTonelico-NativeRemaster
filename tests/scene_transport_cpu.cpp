@@ -96,6 +96,38 @@ void admission_and_lifetime() {
     assert(pool.consume(tn, first, unexpected) == Delivery::unknown_ticket);
 }
 
+void source_material_survives_resize() {
+    struct Draw { unsigned palette; };
+    WorkPool<2,Draw> pool;
+    auto post=[&](Stamp stamp,unsigned palette) {
+        Ticket ticket;
+        assert(pool.try_publish(stamp,Draw{palette},[&](Ticket t) noexcept {
+            ticket=t;return true;
+        })==Publish::queued);
+        return ticket;
+    };
+    const Stamp resized{first.scene,first.layout+1};
+    const auto previous=post(first,17);
+    const auto inheriting=post(resized,0);
+    unsigned active_palette=0,rasters=0;
+    const auto visit=[&](const auto &work) {
+        if (work.group.palette) active_palette=work.group.palette;
+        if (work.stamp.layout==resized.layout) {
+            assert(active_palette==17);
+            ++rasters;
+        }
+    };
+    constexpr auto source=transport::StampScope::source;
+    assert(pool.consume(previous,resized,visit,source)==Delivery::delivered);
+    assert(active_palette==17 && rasters==0);
+    assert(pool.consume(inheriting,resized,visit,source)==Delivery::delivered);
+    assert(rasters==1);
+    // A blocked PATH3 relay or replaced game state cannot write a palette.
+    assert(pool.consume(post(resized,99),{},visit,source)==Delivery::stale);
+    assert(pool.consume(post(resized,99),{resized.scene+1,resized.layout},visit,source)==Delivery::stale);
+    assert(active_palette==17 && rasters==1);
+}
+
 void reset_and_exception() {
     WorkPool<1> pool;
     Ticket before, after;
@@ -299,6 +331,7 @@ void wake_between_poll_and_wait() {
 
 int main() {
     admission_and_lifetime();
+    source_material_survives_resize();
     reset_and_exception();
     bus_capacity();
     bus_order(false);

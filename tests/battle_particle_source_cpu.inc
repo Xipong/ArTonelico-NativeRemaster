@@ -128,7 +128,7 @@ int main(int argc,char **argv){try {
         check(c.pc==0x12f950 && c.r[29].w[0]==stack && c.r[16].w[0]==actor && c.r[17].w[0]==context);
         check(submissions==1 && material_calls==1 && texture_calls==1 && palette_calls==1 && flushes>=1);
         check(std::all_of(g_spr+48,g_spr+kScratchpadSize,[](auto b){return b==0xcd;}));
-        check(submitted.tex0==texture && inherited.tex0==texture && inherited.prim==submitted.prim);
+        check(submitted.tex0==texture && !(inherited.mask&world::material_tex0) && inherited.prim==submitted.prim);
         check(inherited.rgbaq==(std::uint64_t{fp::kOne}<<32|submitted.tint));
         check(inherited.uv==((ld32(actor+104)&0x3fffu)|(std::uint64_t(ld32(actor+108)&0x3fffu)<<16)));
         return submitted;
