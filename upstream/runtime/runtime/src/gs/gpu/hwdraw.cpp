@@ -1127,6 +1127,17 @@ inline constexpr unsigned kMotionCellShiftX=58, kMotionCellShiftY=59; // reserve
 struct Gen;
 class SceneBindings;
 
+struct NativeImportPlan {
+    native_memory::ImportRect color,depth,extent;
+    bool copy_color{},copy_depth{};
+
+    static constexpr std::uint64_t area(native_memory::ImportRect r) { return std::uint64_t(r.width)*r.height; }
+    unsigned snapshot_count() const { return unsigned(copy_color)+unsigned(copy_depth); }
+    std::uint64_t snapshot_bytes() const {
+        return 4*((copy_color ? area(color) : 0)+(copy_depth ? area(depth) : 0));
+    }
+};
+
 struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     struct Draw {
         Run run;
@@ -1169,10 +1180,9 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     bool prepare_pair(const NativeMotionReplay &) const;
     struct Import {
         native_memory::Layout layout;
-        native_memory::ImportRect color,depth,extent;
+        NativeImportPlan plan;
         std::shared_ptr<const native_memory::Coverage> coverage;
         Buffer packed;
-        bool copy_color{},copy_depth{};
     };
     using Action=std::variant<Draw,Copy,Authored,Import>;
     WGPUDevice device{}; // render owner's device; reset retires this tape first
@@ -2310,6 +2320,58 @@ void make_shadow(Gen &g) {
         g_scene_shadow_bytes += bytes;
         g.scene_shadow_bytes += bytes;
     }
+}
+
+NativeImportPlan plan_native_import(const native_memory::Layout &layout,const native_memory::Coverage *coverage) {
+    using native_memory::ImportRect;
+    const ImportRect full{0,0,layout.width,layout.height};
+    auto color_layout=layout,z_layout=layout;
+    color_layout.depth=false; z_layout.color=false;
+    const auto color=layout.color ? (coverage ? coverage->import_rect(color_layout) : full) : ImportRect{};
+    const auto depth=layout.depth ? (coverage ? coverage->import_rect(z_layout) : full) : ImportRect{};
+    const auto area=NativeImportPlan::area;
+    auto extent=area(color) ? color : depth;
+    if(area(color) && area(depth)) {
+        const auto right=std::max(color.x+color.width,depth.x+depth.width);
+        const auto bottom=std::max(color.y+color.height,depth.y+depth.height);
+        extent.x=std::min(color.x,depth.x); extent.y=std::min(color.y,depth.y);
+        extent.width=right-extent.x; extent.height=bottom-extent.y;
+    }
+    // Full packed words supply every color lane. Sub-word Z formats
+    // still preserve the upper bits of the exact native depth plane.
+    return {color,depth,extent,coverage && area(color) && coverage->partial_words(),
+        coverage && area(depth) && (coverage->partial_words() || layout.zpsm!=0x30u)};
+}
+
+// One ordered hardware encoding of a sparse native import. Only the caller
+// owns the surrounding pass, publication, and the packed-memory generation:
+// a real source supplies current VRAM, a replay its exact retained snapshot.
+bool record_native_import(WGPUCommandEncoder enc,Gen &g,WGPUTexture color,WGPUTextureView color_view,
+                          WGPUTextureView depth_view,WGPUBuffer packed,const native_memory::Layout &layout,
+                          const native_memory::Coverage *coverage,const NativeImportPlan &plan) {
+    using native_memory::ImportRect;
+    auto &z=*g.depth_owner;
+    if(plan.copy_color) {
+        make_shadow(g);
+        if(!g.shadow_view)return false;
+    }
+    const auto copy=[&](WGPUTexture src,WGPUTexture dst,ImportRect box) {
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture=src;to.texture=dst;from.origin=to.origin={box.x,box.y,0};
+        const WGPUExtent3D size{box.width,box.height,1};
+        wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
+    };
+    if(plan.copy_color)copy(color,g.shadow,plan.color);
+    if(plan.copy_depth)copy(z.integer,z.snapshot,plan.depth);
+    native_memory_bridge.import_surface(enc,LV.ctx.queue,packed,LV.ctx.tables,layout,color_view,z.integer_view,
+        plan.copy_color ? g.shadow_view : LV.dummy_view,z.snapshot_view,coverage,plan.extent);
+    if(NativeImportPlan::area(plan.depth)) {
+        auto depth_layout=layout;
+        depth_layout.color=false;
+        native_memory_bridge.import_float_depth(enc,LV.ctx.queue,LV.ctx.tables,
+            depth_layout,z.integer_view,depth_view,coverage,plan.depth);
+    }
+    return true;
 }
 
 void make_source_snapshot(Gen &g) {
@@ -5894,24 +5956,8 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
         const auto &action=actions[action_index];
         if (const auto i=std::get_if<Import>(&action)) {
             end_pass(rp);
-            using native_memory::ImportRect;
-            const auto box=[](ImportRect r) { return Box{r.x,r.y,r.width,r.height}; };
-            auto &z=*target.depth_owner;
-            if (i->copy_color) {
-                make_shadow(target);
-                if (!target.shadow_view) return false;
-                copy_box(output.color(),target.shadow,box(i->color),WGPUTextureAspect_All);
-            }
-            if (i->copy_depth) copy_box(z.integer,z.snapshot,box(i->depth),WGPUTextureAspect_All);
-            native_memory_bridge.import_surface(encoder,LV.ctx.queue,i->packed.get(),LV.ctx.tables,
-                i->layout,actual.color,z.integer_view,i->copy_color ? target.shadow_view : LV.dummy_view,
-                z.snapshot_view,i->coverage.get(),i->extent);
-            if (i->depth.width && i->depth.height) {
-                auto depth_layout=i->layout;
-                depth_layout.color=false;
-                native_memory_bridge.import_float_depth(encoder,LV.ctx.queue,LV.ctx.tables,
-                    depth_layout,z.integer_view,actual.depth,i->coverage.get(),i->depth);
-            }
+            if(!record_native_import(encoder,target,output.color(),actual.color,actual.depth,
+                    i->packed.get(),i->layout,i->coverage.get(),i->plan)) return false;
             continue;
         }
         if (const auto c=std::get_if<Copy>(&action)) {
@@ -6251,16 +6297,15 @@ static bool account_motion_import(const live::LOp &op,native_memory::ImportRect 
 }
 
 static void retain_motion_import(WGPUCommandEncoder encoder,const live::LOp &op,
-        bool spare,native_memory::ImportRect color,native_memory::ImportRect depth,native_memory::ImportRect extent,
-        bool copy_color,bool copy_depth) noexcept try {
+        bool spare,const live::NativeImportPlan &plan) noexcept try {
     using namespace live;
-    if (!LV.motion_capture || !account_motion_import(op,depth)) return;
+    if (!LV.motion_capture || !account_motion_import(op,plan.depth)) return;
     auto &g=*op.g;
     const bool host=op.motion_host_import && bool(op.memory_coverage);
     if (LV.motion_audit) ++(host ? g.motion_prefix_audit.host_import : g.motion_prefix_audit.other_import);
     if (!host) {
-        if (color.width && color.height) g.motion_clean_color={};
-        if (depth.width && depth.height && g.depth_owner) g.depth_owner->motion_clean_z={};
+        if (NativeImportPlan::area(plan.color)) g.motion_clean_color={};
+        if (NativeImportPlan::area(plan.depth) && g.depth_owner) g.depth_owner->motion_clean_z={};
     }
     if (!g.motion) return;
     // An existing-target load or local feedback can contain pixels from an
@@ -6297,8 +6342,8 @@ static void retain_motion_import(WGPUCommandEncoder encoder,const live::LOp &op,
     }
     g.motion->parts.clear(); // the typed-only group cannot reproduce a transfer
     replay.import_bytes+=count;
-    replay.actions.emplace_back(NativeMotionReplay::Import{op.memory_layout,color,depth,extent,
-        op.memory_coverage,std::move(packed),copy_color,copy_depth});
+    replay.actions.emplace_back(NativeMotionReplay::Import{op.memory_layout,plan,
+        op.memory_coverage,std::move(packed)});
 } catch (const std::bad_alloc &) {
     op.g->motion_refusal="memory-import-allocation";
     op.g->motion.reset();
@@ -6567,57 +6612,34 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 z.exact_float_view=true;
                 z.z16_range=layout.zpsm==0x32u || layout.zpsm==0x3au;
                 native_memory_bridge.record(layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
-                retain_motion_import(enc,op,false,full,full,full,false,false);
+                retain_motion_import(enc,op,false,{full,full,full});
                 break;
             }
-            auto color_layout=layout,z_layout=layout;
-            color_layout.depth=false;z_layout.color=false;
-            const auto color_rect=layout.color?(coverage?coverage->import_rect(color_layout):full):ImportRect{};
-            const auto depth_rect=layout.depth?(coverage?coverage->import_rect(z_layout):full):ImportRect{};
-            const auto area=[](ImportRect r) {return std::uint64_t(r.width)*r.height;};
-            if(!area(color_rect) && !area(depth_rect)) break;
-            auto rect=area(color_rect)?color_rect:depth_rect;
-            if(area(color_rect) && area(depth_rect)) {
-                const auto right=std::max(color_rect.x+color_rect.width,depth_rect.x+depth_rect.width);
-                const auto bottom=std::max(color_rect.y+color_rect.height,depth_rect.y+depth_rect.height);
-                rect.x=std::min(color_rect.x,depth_rect.x);rect.y=std::min(color_rect.y,depth_rect.y);
-                rect.width=right-rect.x;rect.height=bottom-rect.y;
-            }
-            // Full packed words supply every color lane. Sub-word Z formats
-            // still preserve the upper bits of the exact native depth plane.
-            const bool copy_color=coverage && area(color_rect) && coverage->partial_words();
-            const bool copy_depth=coverage && area(depth_rect) && (coverage->partial_words() || layout.zpsm!=0x30u);
-            charge(2+unsigned(area(depth_rect)!=0)+unsigned(copy_color)+unsigned(copy_depth));
+            const auto plan=plan_native_import(layout,coverage);
+            if(!NativeImportPlan::area(plan.extent)) break;
+            const auto depth_pixels=NativeImportPlan::area(plan.depth);
+            charge(2+unsigned(depth_pixels!=0)+plan.snapshot_count());
             export_dirty_surfaces(enc);
-            if (area(depth_rect)) motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
-            auto &z=*op.g->depth_owner;
-            const auto copy=[&](WGPUTexture src,WGPUTexture dst,ImportRect box) {
-                auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                from.texture=src;to.texture=dst;from.origin=to.origin={box.x,box.y,0};
-                const WGPUExtent3D size{box.width,box.height,1};
-                wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
-                if(trace_copies) {++copy_count[3];copy_bytes[3]+=4*area(box);}
-            };
-            if(copy_color) {
-                make_shadow(*op.g);
-                copy(op.g->color,op.g->shadow,color_rect);
+            if (depth_pixels) motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
+            auto &g=*op.g;
+            auto &z=*g.depth_owner;
+            if(!record_native_import(enc,g,g.color,g.color_view,g.depth_view,LV.ctx.vram,layout,coverage,plan))
+                throw std::runtime_error("Native DMA color snapshot unavailable");
+            if(trace_copies) {
+                copy_count[3]+=plan.snapshot_count();
+                copy_bytes[3]+=plan.snapshot_bytes();
             }
-            if(copy_depth)copy(z.integer,z.snapshot,depth_rect);
-            native_memory_bridge.import_surface(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,
-                op.memory_layout,op.g->color_view,z.integer_view,copy_color ? op.g->shadow_view : LV.dummy_view,z.snapshot_view,coverage,rect);
-            if(area(depth_rect)) {
-                native_memory_bridge.import_float_depth(enc,LV.ctx.queue,LV.ctx.tables,
-                    z_layout,z.integer_view,op.g->depth_view,coverage,depth_rect);
+            if(depth_pixels) {
                 const bool full_import=!coverage && !layout.partial;
                 if (full_import) z.exact_float_view=true;
                 z.z16_range=(full_import || z.z16_range) && (layout.zpsm==0x32u || layout.zpsm==0x3au);
                 if (trace_copies && coverage) {
                     ++partial_z_passes;
-                    partial_z_pixels+=area(depth_rect);
+                    partial_z_pixels+=depth_pixels;
                 }
             }
             native_memory_bridge.record(op.memory_layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
-            retain_motion_import(enc,op,!chunks || !chunks->split || chunks->work<512,color_rect,depth_rect,rect,copy_color,copy_depth);
+            retain_motion_import(enc,op,!chunks || !chunks->split || chunks->work<512,plan);
             break;
         }
         case LOp::Authored: {
