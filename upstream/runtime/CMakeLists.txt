@@ -96,6 +96,8 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_model_resource.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_model_resource_hooks.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.hpp"
         runtime/src/at1_native_effect_assets.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.cpp"

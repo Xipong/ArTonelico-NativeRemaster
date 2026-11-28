@@ -98,6 +98,8 @@ SLICE_NATIVE_SOURCES = {
         'native/at1_event_vm.hpp',
         'native/at1_item_effects.hpp',
         'native/at1_scene_registry.hpp',
+        'native/at1_model_resource.hpp',
+        'native/at1_model_resource_hooks.hpp',
         'native/at1_native_resources.hpp',
         'native/at1_resource_file.hpp',
         'native/at1_resource_package.hpp',
