@@ -158,6 +158,7 @@ struct QmapEnvelope {
     // XYOFFSET and the native drawable correction. Not a visibility test.
     std::array<double,2> lo{}, hi{};
     bool flat_depth{};
+    double affine_depth_hi{}; // raw XYZF depth upper bound, absent on perspective path
 };
 
 namespace detail {
@@ -258,6 +259,7 @@ inline std::optional<QmapEnvelope> field_affine_qmap_envelope(const scene_source
             const auto high=(*std::max_element(products.begin(),products.end())+translation)/w+pad;
             if (axis==2) {
                 if (high>16777214.0 || low<-double(INT32_MAX)) return {};
+                result.affine_depth_hi=std::max(result.affine_depth_hi,high);
             } else {
                 if (low<-16777216.0 || high>16777216.0) return {};
                 result.lo[axis]=std::min(result.lo[axis],low);

@@ -5885,7 +5885,14 @@ bool NativeMotionReplay::moves_to(const MotionReplay &other) const noexcept try 
                 match->mark.source!=end_tail->mark.source) continue;
             const auto envelope=scene_camera::qmap_envelope(draw.mark.source,match->mark.source);
             if (!envelope) { example="qmap-unsafe-sweep"; continue; }
-            if (!envelope->flat_depth && (!draw.run.look.sloped_depth || !tail.run.look.sloped_depth)) {
+            const auto exact_depth=[&](const Draw &kick) {
+                const auto &look=kick.run.look;
+                // Flat draws may write vertex Z and integer fragment Z. The
+                // affine sweep must not make these disagree across the mask.
+                return look.sloped_depth || (envelope->flat_depth &&
+                    (!(look.ztest || look.zwrite) || envelope->affine_depth_hi<=kick.setup[23]));
+            };
+            if (!exact_depth(draw) || !exact_depth(tail)) {
                 example="qmap-depth-raster"; continue;
             }
             const CameraPair cameras{draw.mark.source.camera,match->mark.source.camera};
