@@ -1164,24 +1164,55 @@ void owner_cell_motion_regression() {
     };
     struct Pose { int x,y; };
     const Pose left_pos{12,13},right_pos{27,8};
-    const auto frame=[&](std::uint64_t token,Pose pos,unsigned phase=0) {
+    constexpr unsigned other_bank=0x1180, prefix_left=0x80c07030, prefix_right=0x803070c0;
+    enum class Reset { split, opaque_abe, translucent_abe, none };
+    const auto frame=[&](std::uint64_t token,Pose pos,unsigned bank,unsigned phase=0,Reset reset=Reset::split) {
+        auto source=gs,material=sprite;
+        source.ctx[0].frame|=bank/32;
+        material.ctx[0].frame=source.ctx[0].frame;
         auto clear=make_sprite({0,0,lw,lh},bg);
         clear[0].z=clear[1].z=z_seed;
-        queue_state(gs,clear,0); submit();
+        hw::scene_motion_audit(token);
+        auto rgb_writer=source;
+        rgb_writer.ctx[0].zbuf|=1ull<<32;
+        if (reset==Reset::split) {
+            auto z=source;
+            z.ctx[0].frame|=0xffffffffull<<32;
+            // No single draw can supply an eager complete seed. RGB and
+            // exact Z16S are separate source ops; Z is shared across banks.
+            queue_state(rgb_writer,clear,0); submit();
+            queue_state(z,clear,0); submit();
+        } else if (reset!=Reset::none) {
+            // Viola's full rectangle: setup flags 0xaa08, modes 0x44100,
+            // FBMSK=0, ALWAYS. ABE does not make its depth conditional.
+            auto solid=source;
+            solid.prim|=0x40u;
+            solid.texa=1ull<<15;
+            solid.ctx[0].tex0=1ull<<34;
+            solid.ctx[0].alpha=0x8000000044ull;
+            clear[0].a=clear[1].a=reset==Reset::opaque_abe ? 128 : 64;
+            queue_state(solid,clear,0); submit();
+        }
+        if (reset==Reset::split || reset==Reset::opaque_abe) {
+            // A source-specific static prefix flushes separately, so baking
+            // the wrong bank or the later pose cannot pass the oracle.
+            queue_state(rgb_writer,make_sprite({6,3,8,3},bank ? prefix_right : prefix_left),0);
+            submit();
+        }
         for (unsigned mirror=0;mirror<2;++mirror) {
             const float x=pos.x+mirror*12,y=pos.y+mirror*15;
             g::Draw draw;
-            draw.header={unsigned(sprite.prim),sprite.ctx[0].tex0,1,g::world,2,unsigned(g::Family::qmap)};
+            draw.header={unsigned(material.prim),material.ctx[0].tex0,1,g::world,2,unsigned(g::Family::qmap)};
             draw.vertices[0]={x,y,z_sprite,0x80808080,float((mirror ? 56 : 24)+phase),24};
             draw.vertices[1]={x+3,y+3,z_sprite,0x80808080,float((mirror ? 8 : 72)+phase),72};
             draw.motion_part=0x5100000000000080ull+mirror; draw.motion_lifetime=7;
-            need(draw_native_geometry(sprite,draw),"owner-cell typed Qmap sprite");
+            need(draw_native_geometry(material,draw),"owner-cell typed Qmap sprite");
         }
         flush_all(); submit();
         // A masked later writer consults the integer depth snapshot, not
         // the float attachment. Distinguish 899 from the exact seed 900,
         // including under the sprite whose own 3456 must stay masked.
-        auto masked=gs;
+        auto masked=source;
         masked.ctx[0].test=0x50000;
         masked.ctx[0].frame|=0x0full<<32;
         for (unsigned y:{8u,23u}) for (unsigned i=0;i<2;++i) {
@@ -1192,14 +1223,14 @@ void owner_cell_motion_regression() {
         flush_all(); submit();
         const auto depth_view=hw::scene_attachment().depth;
         need(depth_view,"owner-cell depth view before scanout");
-        hw::scene_motion_audit(token);
-        const auto pic=hw::scene_picture({0,1,PSMCT24,0,0,lw,lh,0,false,false,token,false,true,true},true,true);
+        const auto pic=hw::scene_picture({bank,1,PSMCT24,0,0,lw,lh,0,false,false,token,false,true,true},true,true);
         need(pic.width==w && pic.height==h,"owner-cell native viewport");
         const auto seal=hw::scene_seal_texture();
-        need(bool(seal) && seal.motion_candidate==token,"owner-cell candidate preflight");
+        const bool expect_motion=reset==Reset::split || reset==Reset::opaque_abe;
+        need(bool(seal) && seal.motion_candidate==(expect_motion ? token : 0),"owner-cell candidate preflight");
         submit();
         auto motion=hw::take_scene_motion(token,layout);
-        need(motion && motion->replay,"owner-cell marked draws not retained in the ordered native tape");
+        need(expect_motion ? motion && motion->replay : !motion,"owner-cell prefix missing or mixed with a previously sealed pose");
         auto rgb=read_color(seal.color);
         auto depth=probe.read(depth_view,w,h);
         hw::scene_extent(w,h,lw,lh,true);
@@ -1207,10 +1238,11 @@ void owner_cell_motion_regression() {
     };
     // Independent oracle in logical GS cells: 16:9 chart is x -> 8+3*x/4,
     // and the 2x target's sample centre in projected coordinates is (2x+1)/4.
-    const auto expect=[&](const auto &rgb,const auto &depth,double x0,double y0) {
+    const auto expect=[&](const auto &rgb,const auto &depth,double x0,double y0,unsigned prefix) {
         for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
             const double gx=(2.0*x+1.0-32.0)/3.0, gy=(2.0*y+1.0)/4.0;
             unsigned c=bg&0xffffffu,z=z_seed;
+            if (gx>=6 && gx<14 && gy>=3 && gy<6) c=prefix&0xffffffu;
             for (unsigned mirror=0;mirror<2;++mirror) {
                 const double u=gx-x0-mirror*12, v=gy-y0-mirror*15;
                 if (u<0 || v<0 || u>=3 || v>=3) continue;
@@ -1229,10 +1261,10 @@ void owner_cell_motion_regression() {
             }
         }
     };
-    const auto [left,left_rgb,left_z]=frame(52501,left_pos);
-    const auto [right,right_rgb,right_z]=frame(52502,right_pos);
-    expect(left_rgb,left_z,left_pos.x,left_pos.y);
-    expect(right_rgb,right_z,right_pos.x,right_pos.y);
+    const auto [left,left_rgb,left_z]=frame(52501,left_pos,0);
+    const auto [right,right_rgb,right_z]=frame(52502,right_pos,other_bank,0,Reset::opaque_abe);
+    expect(left_rgb,left_z,left_pos.x,left_pos.y,prefix_left);
+    expect(right_rgb,right_z,right_pos.x,right_pos.y,prefix_right);
     need(left->replay->moves_to(*right->replay),"proved pure translation refused (normal or mirrored Qmap)");
     auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension=WGPUTextureDimension_2D; td.size={w,h,1}; td.format=s::Painter::color_format;
@@ -1249,13 +1281,15 @@ void owner_cell_motion_regression() {
         const auto cmd=wgpuCommandEncoderFinish(encoder,nullptr);
         wgpuQueueSubmit(g_queue,1,&cmd);
         wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(encoder);
-        expect(read_color(out),probe.read(target->views().depth,w,h),19.5,10.5);
+        expect(read_color(out),probe.read(target->views().depth,w,h),19.5,10.5,from->picture==left->picture ? prefix_left : prefix_right);
     }
-    const auto [rephased,phase_rgb,phase_z]=frame(52503,right_pos,16);
-    need(!left->replay->moves_to(*rephased->replay),"changed UV phase was mistaken for a translation");
+    const auto [rephased,phase_rgb,phase_z]=frame(52503,left_pos,0,16);
+    need(!right->replay->moves_to(*rephased->replay),"changed UV phase was mistaken for a translation");
+    frame(52504,right_pos,0,0,Reset::none); // previous pose is not a source prefix
+    frame(52505,right_pos,0,0,Reset::translucent_abe); // exact Z reset does not erase stale RGB
     wgpuTextureRelease(depth); wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
-    std::cout<<"Owner-cell Qmap motion: normal/mirrored native source RGB and exact Z16S at both endpoints and signed fractional midpoints\n";
+    std::cout<<"Owner-cell Qmap motion: split CT24/Z16S prefix, distinct color banks, exact Z and signed fractional midpoints\n";
 }
 
 int field_regression(std::string_view test) {

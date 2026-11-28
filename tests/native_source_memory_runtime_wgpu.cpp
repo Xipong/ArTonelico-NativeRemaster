@@ -877,6 +877,60 @@ void latched_palette_reuse() {
         equal(mirror.word(address32(target/256,1,x,0))&0xffffffu,expected[x]&0xffffffu,"latched indexed texel");
 }
 
+void paired_scene_epochs(bool include_upload) {
+    constexpr U groups=12, marks_per_group=5, draws_per_mark=10, indices=320u*32u;
+    auto packed=state_words(sentinel);
+    packed[address32(indices,1,0,0)/4]=0u;
+    const auto cbp=[](U group) { return (325u+group)*32u; };
+    const auto color=[](U group) { return 0x80429d20u+group*0x101u; };
+    for (U i=0;i<groups;++i) packed[address32(cbp(i),1,0,0)/4]=color(i);
+    write_state(packed,1,palette(0xad25bc0fu));
+    ps2::tail_trace::source_frame=1;
+    const auto before=g_submits;
+    const auto cluts=g_dispatches[kLoadClut];
+    for (U i=0;i<groups;++i) {
+        const auto tex=std::uint64_t(indices)|(1ull<<14)|(std::uint64_t(PSMT8H)<<20)|(1ull<<34)|(1ull<<35)|
+            (std::uint64_t(cbp(i))<<37);
+        load_clut(tex,0);
+        for (U mark=0;mark<marks_per_group;++mark) {
+            for (U j=0;j<draws_per_mark;++j)
+                sprite(0x80120201u+j,PSMCT32,0,true,0x68,64,2*i,0,PSMCT32,300u+i,1);
+            emit_all();
+        }
+        State s{};s.prim=0x116;s.prmodecont=s.colclamp=1;
+        auto &c=s.ctx[0];c.frame=(target/page)|(1ull<<16);c.zbuf=0x01000000u|350u;
+        c.test=0x10000u|(2u<<17);c.scissor=(63ull<<16)|(31ull<<48);c.tex0=tex;
+        Vertex v[2]{};
+        for (auto &p:v) { p.r=p.g=p.b=p.a=128;p.q=1.f;p.u=p.v=8;p.z=301u+i; }
+        v[0].x=2*i*16;v[1].x=(2*i+2)*16;v[1].y=16;
+        ++g_setup_generation;
+        draw(s,v,2);
+        // An older Z must not replace the final palette color across a cut.
+        sprite(0x804c77ddu,PSMCT32,0,true,0,0,2*i,0,PSMCT32,300u+i,2);
+        emit_all();
+        if (include_upload && i==0) upload(410u*page,0x92705112u,1);
+    }
+    wait_idle();
+    const auto submits=g_submits-before;
+    ps2::tail_trace::source_frame=0;
+    need(g_dispatches[kLoadClut]-cluts==groups,"mixed dense source lost actual CLUT dispatches");
+    Mirror mirror;
+    download(mirror.bytes.data(),target,page);
+    constexpr U zbase=350u*page;
+    download(mirror.bytes.data(),zbase,page);
+    std::vector<U> tables;
+    swizzle_tables(tables);
+    for (U i=0;i<groups;++i) for (U x=2*i;x<2*i+2;++x) {
+        equal(mirror.word(address32(target/256,1,x,0)),color(i),"coalesced palette/color ordering");
+        equal(mirror.word(zbase+tables[2048+x])&0xffffffu,301u+i,"coalesced exact depth ordering");
+    }
+    if (include_upload) {
+        download(mirror.bytes.data(),410u*page,4);
+        equal(mirror.word(410u*page),0x92705112u,"refused mixed upload was lost");
+    }
+    std::printf("scene epoch submits=%llu\n",static_cast<unsigned long long>(submits));
+}
+
 void scoped_texture_reuse() {
     constexpr U tex = 320 * page, mip = 323 * page;
     upload(tex,first);upload(mip,second);wait_idle();
@@ -1220,6 +1274,8 @@ int main(int argc, char **argv) {
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "scoped-texture-reuse") scoped_texture_reuse();
         else if (name == "latched-palette-reuse") latched_palette_reuse();
+        else if (name == "paired-scene-epochs") paired_scene_epochs(false);
+        else if (name == "paired-scene-epochs-upload") paired_scene_epochs(true);
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
         else if (name == "bridge-custom-chart") fixture_bridge_plane_order(true);
         else if (name == "bounded-dma-import") fixture_bounded_dma_import();
