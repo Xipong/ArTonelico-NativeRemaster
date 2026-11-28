@@ -149,8 +149,8 @@ def test_actual_hud_source_and_store_callbacks(tmp_path, transformed):
 def test_source_adapter_ownership():
     runtime = ROOT / "upstream/runtime"
     cmake = (runtime / "CMakeLists.txt").read_text()
-    for name, folder in (("at1_widescreen.cpp", "src"), ("at1_widescreen.hpp", "include")):
+    for name, folder in (("at1_widescreen.cpp", "src"), ("at1_widescreen.hpp", "include"), ("at1_hud_packets.hpp", "include")):
         assert (ROOT / "native" / name).is_file()
         assert not (runtime / "runtime" / folder / name).exists()
         assert "${AT1_NATIVE_SOURCE_DIR}/" + name in cmake
-    assert (ROOT / "native/at1_hud_packets.hpp").read_bytes() == (runtime / "runtime/include/at1_hud_packets.hpp").read_bytes()
+

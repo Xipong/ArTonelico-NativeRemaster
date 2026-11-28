@@ -75,7 +75,8 @@ NAME_NATIVE_SOURCES = {
 TEXTURE_LABEL_NATIVE_SOURCES = {
     public: public if public.endswith(('.cpp', 'at1_battle_names.hpp', 'at1_battle_commands.hpp',
                                       'at1_rodin_pc_font.hpp', 'at1_texture_labels.hpp',
-                                      'at1_native_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp')) else staged
+                                      'at1_native_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
+                                      'at1_hud_packets.hpp')) else staged
     for public, staged in native_mirrors(
         'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
         'at1_ui_layout_data.hpp',
@@ -172,20 +173,20 @@ HOST_SUPPORT_HEADERS = {
     'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'native/at1_widescreen.hpp',
                                   'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
                                   'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
-    'at1_ui_layout_data.hpp': ('runtime/include/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
+    'at1_ui_layout_data.hpp': ('native/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
                               'native/at1_battle_commands.hpp', 'native/at1_battle_names.hpp',
                               'native/at1_texture_labels.cpp'),
-    'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_hud_canvas.hpp',
+    'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'native/at1_hud_canvas.hpp',
                           'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
-                          'runtime/include/at1_hud_canvas.hpp'),
+                          'native/at1_hud_canvas.hpp'),
     'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_native_ui.hpp',
-                               'runtime/include/at1_hud_packets.hpp'),
+                               'native/at1_hud_packets.hpp'),
     'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_text_renderer.hpp'),
     'at1_text_renderer.hpp': ('native/at1_ui_text.cpp', 'native/at1_system_menu.cpp'),
-    'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp',),
+    'at1_hud_packets.hpp': ('native/at1_native_packets.hpp',),
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
-    'at1_ui_canvas.hpp': ('runtime/include/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
+    'at1_ui_canvas.hpp': ('native/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_resource_selection.hpp': ('native/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
     'at1_font_profiles.hpp': ('native/at1_text_bootstrap.cpp', 'native/at1_system_menu.cpp', 'host/window.cpp'),
@@ -217,7 +218,9 @@ def native_profile_sources() -> dict:
         'native/at1_geometry.hpp': 'native/at1_geometry.hpp',
         'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',
         **{'native/' + name: ('native/' if name in ('at1_input_events.hpp', 'at1_input_lifecycle.hpp', 'at1_utf8.hpp',
-                            'at1_sha256.hpp', 'at1_resource_selection.hpp', 'at1_font_profiles.hpp')
+                            'at1_sha256.hpp', 'at1_resource_selection.hpp', 'at1_font_profiles.hpp',
+                            'at1_camera_projection.hpp', 'at1_hud_layout.hpp', 'at1_hud_canvas.hpp',
+                            'at1_hud_bridge.hpp', 'at1_ui_canvas.hpp', 'at1_hud_packets.hpp')
                             else 'runtime/include/') + name for name in HOST_SUPPORT_HEADERS},
         **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
             'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',

@@ -82,7 +82,7 @@ def test_real_decor_quad_packets(composed, tmp_path):
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
                     '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                     *['-I'+str(x) for x in (tmp_path,RT/'include',RT/'src',ROOT/'native')],
-                    str(ROOT/'tests/native_decor_quad.cpp'),str(RT/'src/at1_widescreen.cpp'),
+                    str(ROOT/'tests/native_decor_quad.cpp'),str(ROOT/'native/at1_widescreen.cpp'),
                     str(RT/'src/gs/gif.cpp'),str(RT/'src/gs/gs.cpp'),'-o',str(bin)],check=True,timeout=120)
     subprocess.run([str(bin),report['elf']],check=True,timeout=30,
                    env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

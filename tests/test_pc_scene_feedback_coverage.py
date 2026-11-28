@@ -103,7 +103,7 @@ int main(){
     cpp.write_text(code)
     subprocess.run(['g++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     str(cpp), '-o', str(exe)], check=True, timeout=90)
     subprocess.run([str(exe)], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

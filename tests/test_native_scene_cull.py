@@ -213,6 +213,6 @@ int main(){
     source.write_text(code)
     binary = tmp_path / 'floor-aperture'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-Wall', '-Wextra',
-                    '-Werror', '-I'+str(root/'upstream/runtime/runtime/include'), str(source), '-o', str(binary)],
+                    '-Werror', '-I'+str(root/'native'), '-I'+str(root/'upstream/runtime/runtime/include'), str(source), '-o', str(binary)],
                    check=True, timeout=45)
     subprocess.run([str(binary)], check=True, timeout=10)

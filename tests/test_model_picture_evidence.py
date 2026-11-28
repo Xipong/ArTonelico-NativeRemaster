@@ -152,7 +152,7 @@ int main() {
     dispatch = gs[gs.index('        case queue::kVblank:'):gs.index('        case queue::kState:')]
     source.write_text(cpp.replace('RUNTIME_DISPATCH', dispatch))
     subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
-                    '-Werror', '-DPS2_GPU', '-DAT1_NATIVE_MODEL_SHADOW', '-I', RT / 'include', '-I', RT / 'src' / 'gs' / 'gpu',
+                    '-Werror', '-DPS2_GPU', '-DAT1_NATIVE_MODEL_SHADOW', '-I', ROOT / 'native', '-I', RT / 'include', '-I', RT / 'src' / 'gs' / 'gpu',
                     '-I', RUNTIME / 'engine' / 'include', source, '-o', target],
                    check=True, timeout=30)
     subprocess.run([target], check=True, timeout=10)

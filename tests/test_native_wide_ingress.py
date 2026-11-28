@@ -97,7 +97,7 @@ int main() { ps2::gs::gpu::hw::witness(); }
     binary = tmp_path / "wide-ingress"
     subprocess.run([
         *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20",
-        "-Wall", "-Wextra", "-Werror", "-I" + str(runtime / "include"),
+        "-Wall", "-Wextra", "-Werror", "-I" + str(runtime / "include"), "-I" + str(runtime.parents[2] / "native"),
         str(source), "-o", str(binary),
     ], check=True, timeout=45)
     subprocess.run([str(binary)], check=True, timeout=5)

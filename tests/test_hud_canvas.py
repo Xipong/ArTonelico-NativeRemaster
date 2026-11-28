@@ -25,6 +25,7 @@ def test_hud_unchanged_source_integration(tmp_path):
     subprocess.run([str(binary),'source-integration'],check=True,timeout=30,
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
-def test_hud_canvas_mirror():
+def test_hud_canvas_source_ownership():
     for name in ('at1_hud_canvas.hpp','at1_ui_canvas.hpp'):
-        assert (ROOT/'native'/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include'/name).read_bytes()
+        assert (ROOT/'native'/name).is_file()
+        assert not (ROOT/'upstream/runtime/runtime/include'/name).exists()
