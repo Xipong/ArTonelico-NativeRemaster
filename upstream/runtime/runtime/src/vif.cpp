@@ -387,6 +387,18 @@ constexpr FastUnpack kFastMode[4][4][2] = {
 
 constexpr const FastUnpack (*kFastUnpack[4])[4][2] = {kFastMode<0>, kFastMode<1>, kFastMode<2>, kFastMode<3>};
 
+// Unmasked V4-32 with no gaps and STMOD=0 does not transform the
+// incoming quadwords. VIF input is owned by EE DMA, the VU queue, or
+// the pending stream, never by VU data memory. NUM is at most 256,
+// no larger than either unit's data memory, so there is at most one wrap.
+void unpack_linear_qwords(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr,
+                          const std::uint8_t *bytes, std::uint32_t num) {
+    const std::uint32_t start = addr & (wrap - 1);
+    const std::uint32_t head = std::min(num, wrap - start);
+    std::memcpy(mem + start * 16, bytes, head * 16);
+    if (head != num) std::memcpy(mem, bytes + head * 16, (num - head) * 16);
+}
+
 void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
     const bool dry = c.dry;
@@ -418,7 +430,11 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
     std::uint8_t *mem = dry ? g_dry_run : vu_data(unit);
     const std::uint32_t wrap = vu_qwords(unit);
     if (!masked && !(wl > cl) && !(vn == 3 && vl == 3)) {
-        kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
+        const auto *bytes = reinterpret_cast<const std::uint8_t *>(data);
+        if (vn == 3 && vl == 0 && u.mode == 0 && cl == wl)
+            unpack_linear_qwords(mem, wrap, addr, bytes, num);
+        else
+            kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, bytes, num, u.row);
         u.num = 0;
         return;
     }
