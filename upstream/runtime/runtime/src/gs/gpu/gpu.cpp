@@ -899,9 +899,9 @@ void native_scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t sw, std
 
 using native_storage::Words;
 
-// The shape records of the frame, in the order the batches were flushed, followed by the records of the open batch. draw() writes a record here once
-// and the chip reads it from here: at submit this array goes into the data buffer right after the arena (place_shapes), so the records are not copied
-// into the arena at flush any more. The open batch sees only its own records (`data()`, `size()` count from `begin`).
+// Projected shape records are CPU inputs. The native scene consumes each
+// open batch before commit. The diagnostics can inspect committed records
+// in order until submit; the GPU consumes only native vertices and materials.
 struct Shapes {
     Words words;
     std::size_t begin = 0;  // the first word of the open batch
@@ -926,13 +926,8 @@ struct Shapes {
     std::uint32_t &operator[](std::size_t i) { return words[begin + i]; }
     const std::uint32_t &operator[](std::size_t i) const { return words[begin + i]; }
     void clear() { words.used = begin; }  // drops the open batch's records (a batch the card took, a test)
-    // flush: the open batch's records stay for the chip; returns their first word
-    std::uint32_t commit() {
-        const std::size_t at = begin;
-        begin = words.used;
-        return static_cast<std::uint32_t>(at);
-    }
-    // Submitted records have been uploaded; any open batch moves to the front.
+    void commit() { begin = words.used; }
+    // The submitted records are no longer needed; retain any open batch.
     void restart() {
         const std::size_t open = size();
         if (open && begin) std::memmove(words.data(), words.data() + begin, open * 4);
@@ -940,14 +935,12 @@ struct Shapes {
         begin = 0;
     }
 } g_shapes;
-std::vector<std::uint32_t> g_shape_params;  // the parameter records of this submit's raster commands: word 1 (the records' offset) gets the arena's size added at submit
+std::vector<std::uint32_t> g_shape_params;  // diagnostic shape offsets in the logical combined arena
 static const char *g_shader_backend = "webgpu";
 
-// The submit thread. wgpu's part of a submit is the same work every frame: copying the frame's data into its staging memory
-// (wgpuQueueWriteBuffer, 5 to 8 MB a frame in the fights), turning the recorded commands into the backend's command list
-// (wgpuCommandEncoderFinish), the submit, and the present. On Direct3D 12 that is 1.5 to 2.5 ms of the drawing thread a frame. This
-// thread does it instead, while the drawing thread goes on with the next frame: submit() records the commands and hands the encoder over,
-// with the frame's arena, shape records and parameter records (swapped, not copied), and the surface texture to present.
+// The submit thread can stage source data, finish the encoder, submit, and
+// present while the render owner begins the next frame. The handoff carries
+// the GPU arena, parameter records, and the surface texture to present.
 // Exactness: the queue sees the same operations in the same order. Only one hand-over is in flight, and every other queue or surface
 // operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
 // PS2_GPU_SUBMIT_THREAD=1 turns it on (see platform defaults in mode()).
@@ -967,13 +960,11 @@ struct Job {
     bool source_viewport_matches = true; // exact retained source geometry for this encoder
     rb::Token readback_profile;  // diagnostic identity only; no guest/scheduling state
     WGPUBuffer data = nullptr, params = nullptr;
-    bool measure = false, writes = false;  // writes: the job writes the arena, shape and parameter records first
+    bool measure = false, writes = false;  // writes: the job writes the arena and parameter records first
     bool blit = false;                     // and before them present()'s picture parameters
     std::uint32_t blit_words[8] = {};
     Arena arena;
     std::vector<ResidentTransfer> resident_transfers;
-    Words shapes;
-    std::size_t shape_words = 0;
     std::vector<std::array<std::uint32_t, kParamStride / 4>> records;
 };
 struct State {
@@ -3252,7 +3243,6 @@ void run(Job &j) {
         upload_arena(j.arena,j.resident_transfers,[&](auto offset,auto *bytes,auto size){
             wgpuQueueWriteBuffer(g_queue,j.data,offset,bytes,size);
         });
-        if (j.shape_words) wgpuQueueWriteBuffer(g_queue, j.data, j.arena.size() * 4, j.shapes.data(), j.shape_words * 4);
         wgpuQueueWriteBuffer(g_queue, j.params, 0, j.records.data(), j.records.size() * kParamStride);
     }
     rb::elapsed(profile, rb::post_writes_ns, writes_from);
@@ -3310,8 +3300,6 @@ void run(Job &j) {
     j.texture = nullptr;
     j.arena.clear();
     j.resident_transfers.clear();
-    j.shapes.used = 0;
-    j.shape_words = 0;
     j.records.clear();
     if (j.frontier_frame) {
         const auto ns=[](auto d) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
@@ -3449,25 +3437,24 @@ void rebuild_group() {
     g_group = make_group(g_params, g_data);
 }
 
-// The data buffer holds the arena and then the frame's shape records (g_shapes): the raster commands' parameter word 1 (where their records start)
-// gets the arena's size added. Called once per submit, after the tile jobs are placed (they add to the arena).
+// The CPU provenance readers use a logical address space of arena words
+// followed by shape records. Keep their exact offsets after the arena stops growing.
 void place_shapes() {
     const std::uint32_t base = static_cast<std::uint32_t>(g_arena.size());
     for (const std::uint32_t p : g_shape_params) g_param_records[p][1] += base;
     g_shape_params.clear();
 }
 
-// One write each: the arena, and the shape records right after it, from where draw() put them.
+// Stage shader-readable source and material data. Native shape inputs are CPU-only.
 void upload_data() {
     upload_arena(g_arena,g_texture_resident.transfers,[](auto offset,auto *bytes,auto size){
         wt::write(g_queue,g_data,offset,bytes,size);
     });
-    if (g_shapes.begin) wt::write(g_queue, g_data, g_arena.size() * 4, g_shapes.words.data(), g_shapes.begin * 4);
 }
 
 void ensure_capacity() {
     bool changed = false;
-    const std::uint64_t data_bytes = std::max<std::uint64_t>((g_arena.size() + g_shapes.begin) * 4, 16);
+    const std::uint64_t data_bytes = std::max<std::uint64_t>(g_arena.size() * 4, 16);
     if (data_bytes > g_data_size) {
         if (g_data) wgpuBufferRelease(g_data);
         g_data_size = std::max<std::uint64_t>(g_data_size * 2, (data_bytes + (4u << 20) - 1) & ~((4ull << 20) - 1));
@@ -4219,10 +4206,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             g_hitch_now.groups[c.pipeline] += static_cast<std::uint64_t>(c.x) * c.y;
             if (gif_work) gif_work->clut_dispatches += c.pipeline == kLoadClut;
         }
-        g_hitch_now.arena_bytes += (g_arena.size() + g_shapes.begin) * 4;
+        g_hitch_now.arena_bytes += g_arena.size() * 4;
         ++g_hitch_now.submits;
         if (gif_work) {
-            gif_work->arena_bytes += (g_arena.size()+g_shapes.begin)*4;
+            gif_work->arena_bytes += g_arena.size()*4;
             gif_work->commands += g_commands.size() - covered_cluts;
         }
     }
@@ -4558,20 +4545,12 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         j.blit = post_blit;
         if (post_blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
         if (chunk_state.deferred_upload) {
-        if (wt::g_on) wt::g_bytes += (g_arena.size() + g_shapes.begin) * 4 - resident_skipped +
+        if (wt::g_on) wt::g_bytes += g_arena.size() * 4 - resident_skipped +
             g_param_records.size() * kParamStride;
         // the frame's words go with the job and the drawing thread goes on with the job's emptied ones from last time
         std::swap(j.arena, g_arena);
         j.resident_transfers.swap(g_texture_resident.transfers);
         std::swap(j.records, g_param_records);
-        j.shape_words = g_shapes.begin;
-        if (g_shapes.begin) {
-            const std::size_t open = g_shapes.size();  // the open batch's records stay here, at the front (as Shapes::restart)
-            std::swap(j.shapes, g_shapes.words);
-            g_shapes.words.used = 0;
-            if (open) g_shapes.words.append(j.shapes.data() + j.shape_words, open);
-            g_shapes.begin = 0;
-        }
         }
         if (measure) g_query_pending = true;
         post::go();

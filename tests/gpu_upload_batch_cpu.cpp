@@ -1335,8 +1335,8 @@ void scene_post(bool chunk = false, bool trace = false) {
     feed(image, {0x10, 0x32, 0x54, 0x76});
     flush_all();
     const auto staged_before = arena_upload_bytes;
-    const auto staging_bytes = (g_arena.size() + g_shapes.begin) * sizeof(std::uint32_t);
-    check(staging_bytes > 0, "mix must stage the shared arena");
+    const auto staging_bytes = g_arena.size() * sizeof(std::uint32_t);
+    check(staging_bytes > 0 && g_shapes.begin == kPrimWords, "mix must retain a CPU shape and stage source data");
     const auto owner = std::this_thread::get_id();
     const bool posting = post::enabled();
     force_scene_chunk = chunk;
@@ -1349,7 +1349,7 @@ void scene_post(bool chunk = false, bool trace = false) {
     submit(); post::drain();
     check(scene_closed && scene_draws == 1 && uploads == 2 && submits == (chunk ? 2 : 1),
           "mixed source work was lost or replayed");
-    check(arena_upload_bytes == staged_before + staging_bytes, "mixed submit staged the shared arena twice");
+    check(arena_upload_bytes == staged_before + staging_bytes, "mixed submit must stage the arena once without its CPU shape records");
     check(executed == std::vector<Pipeline>{kUpload,kSceneDraw,kUpload} &&
           read_pixel(PSMCT32,128,1,0,0) == after_pixel,
           "mixed source submission order or final bytes changed");
