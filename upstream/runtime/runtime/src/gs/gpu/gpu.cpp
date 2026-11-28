@@ -5240,6 +5240,7 @@ static bool prepare_rgb24_band_pipelines(bool startup) {
 
 bool init(Mode m, const SurfaceTarget *target) {
     atlas_dma::consumer = nullptr;
+    atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
     at1_geometry::consumer = nullptr;
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
@@ -5586,6 +5587,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     if(g_pc_scene)at1_geometry::consumer=replace_native_geometry_kick;
     if (m == Mode::primary) {
         atlas_dma::consumer = draw_atlas_cell_u;
+        atlas_dma::quad_kick::camera_enabled.store(g_pc_scene,std::memory_order_relaxed);
         // Production geometry uses the ordinary source writer and scene_batch.
         // Never install the former private side painter as a second owner.
         authored_scene::wide_geometry_owner.store(g_pc_scene,std::memory_order_release);

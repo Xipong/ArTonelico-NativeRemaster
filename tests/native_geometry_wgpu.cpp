@@ -165,6 +165,9 @@ void indexed_atlas_kicks() {
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
+    need(atlas_dma::quad_kick::camera_enabled.load(std::memory_order_relaxed) &&
+         !atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed),
+         "native camera should be active before motion capture is enabled");
     auto info=WGPU_ADAPTER_INFO_INIT;need(wgpuAdapterGetInfo(g_adapter,&info)==WGPUStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" backend="<<int(info.backendType)<<'\n';wgpuAdapterInfoFreeMembers(info);
     hw::Context context{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kSourceMemoryShader};

@@ -468,6 +468,8 @@ struct Scope {
 };
 
 namespace quad_kick {
+// The primary native scene keeps its camera even when no motion layer is captured.
+inline std::atomic<bool> camera_enabled{false};
 enum class CameraResult : std::uint8_t { pending, refused, ready };
 struct Endpoint {
     std::uint32_t ordinal;

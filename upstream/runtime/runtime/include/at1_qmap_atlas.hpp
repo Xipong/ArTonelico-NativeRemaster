@@ -67,7 +67,7 @@ struct Placement {
 };
 struct Pending {
     unsigned sp{},slot{},data{},context{};
-    atlas_dma::Motion motion{};
+    atlas_dma::Motion identity{};
     scene_source::Qmap value{};
 };
 inline Placement placement{};
@@ -83,31 +83,39 @@ inline bool epoch() noexcept {
 inline bool disjoint(unsigned a,unsigned n,unsigned b,unsigned m) noexcept {
     return std::uint64_t(a)+n<=b || std::uint64_t(b)+m<=a;
 }
+inline bool motion_enabled() noexcept {
+    return atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed);
+}
+inline bool camera_enabled() noexcept {
+    return atlas_dma::quad_kick::camera_enabled.load(std::memory_order_relaxed);
+}
+inline void invalidate_placement() noexcept { placement.context=0; }
 inline void place(const Cpu &c,unsigned context,unsigned slot,bool layout,bool copied_anchor=true) noexcept {
-    placement={};
-    if(!layout || g_watch_on || !atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed) ||
+    invalidate_placement();
+    if(!layout || g_watch_on || !(motion_enabled() || camera_enabled()) ||
        !epoch() || (context&15u) || (slot&15u) || !field_camera::span(context,1184) ||
        !field_camera::span(slot,48) || !disjoint(context,1184,slot,48))return;
     if(copied_anchor && std::memcmp(PS2_RAM+slot+16,PS2_RAM+context+64,16))return;
     const auto *camera=field_camera::find(context);
     if(!camera || std::memcmp(c.vu0.vf+20,PS2_RAM+context+208,64))return;
     auto &value=placement.value;
-    value.version=scene_source::qmap_version;value.kind=1;value.camera=*camera;
+    value.version=scene_source::qmap_version;value.kind=scene_source::qmap_quad;value.camera=*camera;
     std::memcpy(value.anchor.data(),PS2_RAM+slot+16,16);
     std::memcpy(value.billboard.data(),PS2_RAM+context+336,48);
     if(!scene_source::finite(value.anchor) || !scene_source::finite(value.billboard) ||
        value.anchor[3]!=1.f || value.billboard[0][3]!=0.f ||
-       value.billboard[1][3]!=0.f || value.billboard[2][3]!=0.f){placement={};return;}
+       value.billboard[1][3]!=0.f || value.billboard[2][3]!=0.f)return;
     placement.context=context;placement.slot=slot;
     std::memcpy(placement.prepared.data(),c.vu0.vf+20,64);
 }
 inline void begin(const Cpu &c,const std::array<Reg128,4> &local,bool retained) noexcept {
-    const auto placed=std::exchange(placement,{});
-    if(!epoch())return;
+    if(!epoch()){invalidate_placement();return;}
+    const auto placed_context=std::exchange(placement.context,0u);
+    const auto &placed=placement;
     const auto sp=c.r[29].w[0],data=c.r[16].w[0],context=c.r[18].w[0];
-    for(auto &p:pending)if(p.sp==sp)p={};
-    if(!retained || !placed.context || placed.context!=context || g_watch_on ||
-       !atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed) ||
+    for(auto &p:pending)if(p.sp==sp)p.sp=0;
+    if(!retained || !placed_context || placed_context!=context || g_watch_on ||
+       !(motion_enabled() || camera_enabled()) ||
        !field_camera::span(sp,288) || !field_camera::span(data,80) ||
        atlas_dma::word<unsigned>(PS2_RAM+sp+280)!=0x15f7b0u ||
        atlas_dma::word<unsigned>(PS2_RAM+sp+256)!=placed.slot ||
@@ -116,8 +124,10 @@ inline void begin(const Cpu &c,const std::array<Reg128,4> &local,bool retained) 
        std::memcmp(placed.prepared.data(),c.vu0.vf+20,64) ||
        std::memcmp(placed.value.anchor.data(),PS2_RAM+placed.slot+16,16))return;
     const auto owner=source(placed.slot,data);
-    if(!owner)return;
-    auto value=placed.value;
+    if(!owner || (!motion_enabled() && !source_cell(*owner)))return;
+    // No re-entrant call occurs before the owned pending slot is filled.
+    // Reuse the unkeyed placement buffer instead of copying it to a temporary.
+    auto &value=placement.value;
     std::memcpy(value.local.data(),local.data(),64);
     if(!scene_source::valid(value))return;
     for(const auto &v:value.local)if(v[3]!=1.f)return;
@@ -132,25 +142,22 @@ inline void begin(const Cpu &c,const std::array<Reg128,4> &local,bool retained) 
     if(!out)out=&pending[next++%pending.size()];
     *out={sp,placed.slot,data,context,motion,value};
 }
-inline scene_source::Qmap seal(const Cpu &c,atlas_dma::Motion motion) noexcept {
-    if(!epoch())return {};
-    const auto sp=c.r[29].w[0];
+inline const Pending *take(unsigned sp) noexcept {
+    if(!sp || !epoch())return nullptr;
     for(auto &p:pending)if(p.sp==sp) {
-        const auto saved=std::exchange(p,{});
-        if(!g_watch_on && motion.part && saved.motion.part==motion.part &&
-           saved.motion.lifetime==motion.lifetime && saved.data==c.r[16].w[0] &&
-           saved.context==c.r[18].w[0] &&
-           !std::memcmp(saved.value.local.data(),PS2_RAM+sp+32,64))return saved.value;
-        break;
+        // Physically immutable for this synchronous writer; clearing the
+        // key consumes it without copying or zeroing the camera payload.
+        p.sp=0;
+        return &p;
     }
-    return {};
+    return nullptr;
 }
 } // namespace quad_source
 
 namespace quad_motion {
 inline atlas_dma::Motion source_proof(const Cpu &c,const Source &owner,unsigned sp,unsigned slot,
         unsigned data,unsigned display,const std::uint8_t *packet) noexcept {
-    if(!atlas_dma::quad_lifetimes::enabled.load(std::memory_order_relaxed) || g_watch_on)return {};
+    if(g_watch_on)return {};
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
     const auto chart=c.r[18].w[0];
@@ -200,8 +207,20 @@ inline void written_quad(const Cpu &c) noexcept {
     const std::span<const std::uint8_t,atlas_dma::quad_bytes> bytes(packet,atlas_dma::quad_bytes);
     atlas_dma::Proof proof;
     if(cell && atlas_dma::quad(bytes,*cell)) {proof.cell=*cell;proof.apron=1;}
-    proof.motion=quad_motion::source_proof(c,*owner,sp,slot,data,display,packet);
-    proof.source=quad_source::seal(c,proof.motion);
+    const auto *source=quad_source::take(sp);
+    const bool motion=quad_source::motion_enabled();
+    const bool camera=source && (motion || (proof.apron && quad_source::camera_enabled())) &&
+        source->slot==slot && source->data==data && source->context==c.r[18].w[0] &&
+        !std::memcmp(source->value.local.data(),ram+sp+32,64);
+    if(motion || camera) {
+        const auto identity=quad_motion::source_proof(c,*owner,sp,slot,data,display,packet);
+        if(motion)proof.motion=identity;
+        if(camera && identity.part && source->identity.part==identity.part &&
+           source->identity.lifetime==identity.lifetime) {
+            proof.motion=identity; // protects the camera from stale placement/epoch
+            proof.source=source->value;
+        }
+    }
     if(!proof.apron && !proof.motion.part)return;
     motion_ingress::ee.hit(family,motion_ingress::Step::owned);
     const bool staged=scratch ? atlas_dma::scratch_cells::stage(display,at-kScratchpadBase,bytes,proof) : atlas_dma::stage(at,bytes,proof);
@@ -286,7 +305,7 @@ inline void prepare_source_corners(Cpu &c) {
     }
     forward(st,xyz);
     if constexpr(Kind==1) quad_source::begin(c,corners,retain);
-    else quad_source::placement={};
+    else quad_source::invalidate_placement();
 
     for(unsigned i=0;i<Count;++i) {
         for(unsigned axis=0;axis<2;++axis) {
