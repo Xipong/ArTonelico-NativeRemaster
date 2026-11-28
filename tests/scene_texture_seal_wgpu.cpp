@@ -5,8 +5,12 @@
 
 namespace {
 bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{};
-unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{};
+unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{}, seal_depth_allocations{};
 unsigned packed_export_passes{};
+constexpr unsigned preview_base_w=320, preview_base_h=180;
+std::vector<WGPUTexture> preview_old_planes;
+std::array<bool,4> preview_released{};
+bool observe_preview_allocations{};
 std::uint64_t seal_buffer_bytes{}, seal_texture_copy_bytes{};
 std::array<unsigned,2> seal_copy_planes{}; // RGBA8, exact R32Uint Z
 std::array<std::uint64_t,2> seal_copy_plane_bytes{};
@@ -42,6 +46,8 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTex
     const bool rgba=desc->format==WGPUTextureFormat_RGBA8Unorm;
     const bool color=rgba && (desc->usage&WGPUTextureUsage_RenderAttachment);
 
+    if (count_seal_work && (desc->format==WGPUTextureFormat_Depth32Float || desc->format==WGPUTextureFormat_R32Uint))
+        ++seal_depth_allocations;
     if (count_seal_work && color) {
         ++seal_color_allocations;
         if (std::exchange(fail_color_allocation,false)) return nullptr;
@@ -51,7 +57,17 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTex
         invalid.size.width=0; // the actual SDK reports a scoped error and returns an error handle
         return __real_wgpuDeviceCreateTexture(d,&invalid);
     }
-    return __real_wgpuDeviceCreateTexture(d,desc);
+    const auto texture=__real_wgpuDeviceCreateTexture(d,desc);
+    if (observe_preview_allocations && texture &&
+        desc->size.width==preview_base_w && desc->size.height==preview_base_h)
+        preview_old_planes.push_back(texture);
+    return texture;
+}
+extern "C" void __real_wgpuTextureRelease(WGPUTexture);
+extern "C" void __wrap_wgpuTextureRelease(WGPUTexture t) {
+    for (std::size_t i=0;i<std::min(preview_old_planes.size(),preview_released.size());++i)
+        if (t==preview_old_planes[i]) preview_released[i]=true;
+    __real_wgpuTextureRelease(t);
 }
 
 namespace ps2::gs::gpu {
@@ -114,6 +130,55 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
 #include "native_packed_export_wgpu.inc"
 namespace ps2::gs::gpu {
 namespace {
+void shared_depth_allocations() {
+    hw::scene_reset();
+    // Choose a fresh extent so a prior standalone depth allocation cannot
+    // enter from the recycling pool and hide a redundant allocation.
+    hw::scene_extent(pw+43,ph+47,width,height);
+    seal_solid(0,0,width,height,0,red,true);
+
+    seal_color_allocations=seal_depth_allocations=0;
+    count_seal_work=true;
+    seal_solid(0,0,width,height,0,blue,true,0x80);
+    count_seal_work=false;
+    need(seal_color_allocations==1 && !seal_depth_allocations,
+         "a second color bank allocated new textures for shared depth");
+    seal_submit();
+    const auto selected=hw::scene_picture({0x80,1,PSMCT24,0,0,width,height,0,false,false,300},true);
+    need(selected.width==pw+43 && selected.height==ph+47,"shared-depth bank did not seal");
+    const auto image=hw::scene_seal_texture();
+    need(bool(image),"shared-depth bank produced no image");
+    seal_submit();
+    seal_expect(image,blue);
+    std::cout<<"PASS distinct color banks reuse one physical depth owner before GPU allocation\n";
+}
+void scale_preview_retires_attachments() {
+    hw::scene_reset(true);
+    hw::scene_extent(preview_base_w,preview_base_h,width,height);
+    observe_preview_allocations=true;
+    seal_solid(0,0,width,height,0,red,true);
+    observe_preview_allocations=false;
+    need(preview_old_planes.size()==4,"preview fixture could not identify the old color and depth planes");
+    need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,301},true).width==preview_base_w,
+         "preview did not select the old picture");
+    const auto held=hw::scene_seal_texture();
+    need(bool(held),"preview could not seal the old picture");
+    // The source seal is still on the tape when the preview changes size.
+    hw::scene_extent(preview_base_w*5/4,preview_base_h*5/4,width,height);
+    need(std::ranges::none_of(preview_released,std::identity{}),"preview dropped a queued texture before encoding");
+    seal_submit();
+    need(std::ranges::all_of(preview_released,std::identity{}),"obsolete attachments survived in the recycle pool");
+    preview_old_planes.clear();
+    seal_expect(held,red);
+    seal_solid(0,0,width,height,0,blue,true);
+    const auto next=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,302},true);
+    need(next.width==preview_base_w*5/4 && next.height==preview_base_h*5/4,"preview did not render the new extent");
+    const auto image=hw::scene_seal_texture();
+    need(bool(image),"preview did not seal the new picture");
+    seal_submit();
+    seal_expect(image,blue);
+    std::cout<<"PASS scale preview releases four obsolete attachment owners after encoding and preserves the held source\n";
+}
 void chunked_scene_order() {
     constexpr unsigned draws=583;
     const auto run=[&](bool split) {
@@ -398,6 +463,8 @@ int seal_run() {
     chunked_scene_order();
     cached_texture_uses_no_import_budget();
     native_draw_join_order();
+    shared_depth_allocations();
+    scale_preview_retires_attachments();
     native_backdrop_no_copies();
     native_z_only_snapshot_order();
     native_compose_without_snapshot_order();

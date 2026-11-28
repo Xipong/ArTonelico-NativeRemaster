@@ -41,7 +41,7 @@ unsigned input_resets{};
 void reset_native_input() { ++input_resets; }
 // Capture and packet lifetimes need no renderer here. The dispatch invalidation
 // is observable: a load must discard any matched code window before replacing RAM.
-namespace at1_scene_capture { void retire_for_guest_reset() {} }
+namespace at1_scene_capture { void retire_for_guest_reset(bool) {} }
 namespace at1::native_packets { void reset() {} }
 unsigned window_invalidations = 0;
 void invalidate_window_instances() { ++window_invalidations; }
@@ -68,7 +68,16 @@ std::uint32_t palette{};
 void state(state::Stream &s) { s.pod(palette); comparators.state(s); }
 }
 #define BOUNDARY(N) namespace N { void state(state::Stream &) {} }
-BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vif) BOUNDARY(vu)
+BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vu)
+namespace vif {
+void state(state::Stream &) {}
+unsigned read(unsigned,unsigned) { return 0; }
+}
+std::uint8_t g_vu1_mem[sizeof(std::array<std::array<std::uint32_t,4>,1024>)]{};
+namespace hip_scene {
+void restore_legacy_parameters(const std::array<std::array<std::uint32_t,4>,1024> &,bool) {}
+void source_state(state::Stream &) {}
+}
 BOUNDARY(ipu) BOUNDARY(gif) BOUNDARY(iop) BOUNDARY(sif)
 void sync_vu_thread() {}
 struct Event { int id; std::uint64_t at; std::function<void()> action; };
@@ -219,10 +228,18 @@ int main(int argc,char **argv) { try {
         const auto invalidations = window_invalidations;
         machine_state(w);
         check(window_invalidations == invalidations, "writer invalidated compiled window matches");
-        const auto name="v13-"+std::to_string(count==65?0:count)+(count==65?"-inactive":"")+".state";
+        const auto name="v"+std::to_string(kStateVersion)+"-"+std::to_string(count==65?0:count)+(count==65?"-inactive":"")+".state";
         write(out/name,w.out);
         std::cout<<(count?",":"")<<"{\"file\":\""<<name<<"\",\"cpu_offset\":"<<w.cpu<<",\"ram_offset\":"<<w.ram<<",\"frame_offset\":"<<w.frame<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":"<<(count==65?0:count)<<",\"active\":"<<(count!=65)<<"}";
         if(count==65) {
+            // The preflight fixture stubs later GIF and HiP sections. The
+            // three versions have the same inspected prefix and CLUT data.
+            for(const std::uint32_t version:{13u,14u}) {
+                auto earlier=w.out;std::memcpy(earlier.data()+8,&version,4);
+                const auto name="v"+std::to_string(version)+".state";
+                write(out/name,earlier);
+                std::cout<<",{\"file\":\""<<name<<"\",\"cpu_offset\":"<<w.cpu<<",\"ram_offset\":"<<w.ram<<",\"frame_offset\":"<<w.frame<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":0,\"active\":0}";
+            }
             // v12 lacks the comparators; v11 additionally lacks the resource prefix.
             const auto prefix=w.cpu-20;
             auto legacy=w.out;legacy.erase(legacy.end()-16,legacy.end()-8);

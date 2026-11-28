@@ -211,7 +211,7 @@ int run(const std::string &dir,unsigned scale) {
         Cpu guest{};
         guest.r[30].w[0]=loop; guest.r[19].w[0]=object; guest.r[16].w[0]=descriptor;
         auto picture=whole ? capture_before_submit(ram,guest) : std::nullopt;
-        std::optional<FrameReplay> replay;
+        std::optional<PreparedFrame> prepared;
         if (whole) {
             require(bool(picture) && can_draw_fmv(),"retail producer/backend refused");
             std::vector<Reg128> stream;
@@ -232,8 +232,8 @@ int run(const std::string &dir,unsigned scale) {
                 q(s.ctx[0].tex0,0); q(xy(d[4],d[5]),0); q(xy(d[8],d[9]),0);
                 q(xy(d[12],d[13]),0); q(xy(d[16],d[17]),0);
             }
-            replay=prepare(stream,*picture,s,materials);
-            require(replay && replay->image,"immutable packet/whole-frame material refused");
+            prepared=prepare(stream,*picture,s,materials);
+            require(prepared && prepared->image,"immutable packet/whole-frame material refused");
         }
         solid(s,0,0,width,height,background,4096);
         for (U i=0;i<g.strips();++i) {
@@ -243,9 +243,12 @@ int run(const std::string &dir,unsigned scale) {
             const Vertex pair[]{vertex(d[8]-ox,d[9]-oy,rgba,d[4],d[5]),
                                 vertex(d[16]-ox,d[17]-oy,rgba,d[12],d[13])};
             if (!whole) { ++g_setup_generation;draw(s,pair,2); }
-            else replay->kick(s,pair,draw_fmv);
+            else if (!i) {
+                const auto vertices = prepared->strip_vertices(i);
+                const auto whole_frame = whole_draw(s,vertices.data(),prepared->geometry);
+                draw_fmv(whole_frame.state,whole_frame.vertices,prepared->image);
+            }
         }
-        if (whole) require(replay && replay->consumed==g.strips(),"whole-frame replay did not consume the strip draws");
         if (rgba!=tint) {
             s.ctx[0].test=0x50000; // GEQUAL can draw only if the movie published its Z16S first
             s.ctx[0].zbuf|=1ull<<32;

@@ -23,13 +23,14 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 - Сохраняй `summary.json` **и при ненулевом коде**. Он обновляется после AOT и каждого модуля. `started` — выборка не закончена. Ошибка, тайм-аут, пустая коллекция или отсутствующий JUnit — не пропуск. `skipped` означает, что собранные тесты явно отказались от запуска; причины приведены отдельно. Самостоятельный процесс не создаёт фиктивных pytest-кейсов.
 - Для ошибки смотри `failure_reason`, `returncode`, `case_diagnostics` и `output_excerpt`; для тайм-аута — также `timeout_seconds`. `log` и `junit` отсчитываются от каталога результата. При передаче наружу проверь выдержки: полные JUnit, пути частных данных и сгенерированный retail-код не публикуются. Старый результат не пересчитывается после исправления: сохраняй результат нового прогона рядом.
 
-## Геометрия: исходный wire ABI и постоянные ресурсы
+## Постоянная геометрия и совместимость сохранений
 
-CPU-проверка wire ABI, ресурсов и границ color/depth:
+CPU-проверки ресурсов, границ color/depth и загрузки GIF-состояния v14/v15:
 
 ```sh
 python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geometry_contract.py \
-  --suite tests/rendering/geometry/test_native_scene_side_clip.py
+  --suite tests/rendering/geometry/test_native_scene_side_clip.py \
+  --suite tests/test_native_packet_transport.py
 ```
 
 Реальный offscreen WGPU/HW readback управляемых фигур и переходов aspect (без игры и swapchain):

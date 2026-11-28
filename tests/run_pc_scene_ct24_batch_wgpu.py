@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Check ordered CT24 upload batching through the production offscreen renderer.
 
-Runs complete gs.wgsl upload/canvas shaders and hwdraw.cpp, using synthetic RGB
+Runs complete source-memory upload/canvas shaders and hwdraw.cpp, using synthetic RGB
 and an independently patterned native attachment. No retail assets or window.
 Missing Vulkan/WGPU or mismatched SDK versions are failures, never skipped.
 With --dialogue-canvases, consume actual edited-dialogue AOT captures instead,
-preserving source positions and checking full 4:3/16:9 scene pixels.
+preserving source positions and checking current and retained native scene pixels.
 """
 import argparse
 import ctypes
@@ -54,9 +54,16 @@ def main():
     actual = '.'.join(str((encoded >> shift) & 255) for shift in (24, 16, 8, 0))
     if actual != pin:
         raise RuntimeError(f'WGPU SDK mismatch: {actual} != {pin}')
-    inputs = [gpu / name for name in ('hwdraw.cpp', 'hwdraw.hpp', 'hwdraw.wgsl', 'gs.wgsl')]
+    inputs = [gpu / name for name in ('hwdraw.cpp', 'hwdraw.hpp', 'hwdraw.wgsl', 'source_memory.wgsl')]
     inputs += [runtime / 'src/gs/gs.cpp', ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp', Path(__file__)]
     inputs += [ROOT / 'tests/native_dialogue_canvas_wgpu.inc']
+    engine = source / 'upstream/runtime/engine'
+    dependencies = [gpu / 'authored_painter.cpp',
+                    *(engine / name for name in ('wgpu_effect.cpp', 'wgpu_scene.cpp', 'wgpu_scene_playback.cpp',
+                                                 'material_pipeline.cpp', 'texture_resource_manager.cpp',
+                                                 'scene_renderer.cpp', 'hse_geometry.cpp', 'scene_motion.cpp',
+                                                 'motion_presenter.cpp'))]
+    inputs += dependencies
     captures = args.dialogue_canvases.resolve(strict=True) if args.dialogue_canvases else None
     if captures:
         inputs.append(captures)
@@ -65,7 +72,7 @@ def main():
     tables = gs[gs.index('std::uint32_t g_off32['):gs.index('void raise(std::uint32_t bit)')]
     (work / 'ct24_batch_inputs.inc').write_text(
         f'extern const char kHwShader[] = R"GS({(gpu / "hwdraw.wgsl").read_text()})GS";\n'
-        f'const char kFixtureGsShader[] = R"GS({(gpu / "gs.wgsl").read_text()})GS";\n'
+        f'const char kFixtureGsShader[] = R"GS({(gpu / "source_memory.wgsl").read_text()})GS";\n'
         'namespace ps2::gs {\nstd::uint8_t g_memory[kMemorySize]{};\n'
         + tables + scope(gs, 'void swizzle_tables(') + '\n}\n')
     binary = work / 'ct24-batch'
@@ -74,7 +81,7 @@ def main():
                *['-I' + str(p) for p in (work, gpu, runtime / 'src', runtime / 'include',
                                          source / 'upstream/runtime/engine/include',
                                          source / 'native', source / 'tests/vendor/wgpu-native/include')],
-               str(ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp'), str(library),
+               str(ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp'), *map(str, dependencies), str(library),
                '-Wl,-rpath,' + str(library.parent), '-o', str(binary)]
     report = {'scope': 'Synthetic offscreen production CT24 upload, exact dirty-region batching and native canvas readback; no game/window acceptance.',
               'wgpu_native': pin, 'sha256': hashes, 'cases': [], 'status': 'building', 'command': command}
@@ -86,7 +93,8 @@ def main():
         subprocess.run(command, check=True, timeout=180)
         env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
         env.setdefault('XDG_RUNTIME_DIR', str(work))
-        cases = ((1, 1280, 960, False), (1, 1920, 1080, True), (1, 1365, 767, True)) if captures else CASES
+        cases = ((1, 1280, 960, False), (1, 1280, 720, True),
+                 (1, 1680, 720, True), (1, 1280, 800, True)) if captures else CASES
         for scale, width, height, wide in cases:
             command = [str(binary), str(scale), str(width), str(height), str(int(wide))]
             if captures:
@@ -96,7 +104,7 @@ def main():
             print(proc.stdout + proc.stderr, end='', flush=True)
             report['cases'].append({'scale': scale, 'width': width, 'height': height, 'wide': wide,
                                     'exit': proc.returncode, 'stdout': proc.stdout, 'stderr': proc.stderr})
-            marker, count = ('PASS editable dialogue ', 3) if captures else ('PASS CT24 batch ', 10)
+            marker, count = ('PASS editable dialogue ', 6) if captures else ('PASS CT24 batch ', 10)
             if proc.returncode or proc.stdout.count(marker) != count or 'Validation Error' in proc.stderr:
                 raise RuntimeError('Native canvas pixel/operation-count regression; see receipt')
         if any(hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest for path, digest in hashes.items()):

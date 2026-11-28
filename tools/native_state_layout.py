@@ -101,8 +101,10 @@ def read_layout(stream: BinaryIO) -> Layout:
     if header[:8] != b'PS2STATE':
         raise ValueError('not production PS2STATE')
     version = struct.unpack_from('<I', header, 8)[0]
-    if version not in (11, 12, 13):
-        raise ValueError('only production state versions 11 through 13 supported')
+    # Versions 14 and 15 change later graphics sections. The inspected
+    # header, resource prefix, EE offsets and end tag use the same layout.
+    if not 11 <= version <= 15:
+        raise ValueError('only production state versions 11 through 15 supported')
     active, pending = _resource_prefix(stream) if version >= 12 else (False, 0)
     if _exact(stream, 8) != b'ee\0\0\0\0\0\0':
         raise ValueError('production state section mismatch at ee')

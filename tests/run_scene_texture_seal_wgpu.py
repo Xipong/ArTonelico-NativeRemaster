@@ -30,7 +30,7 @@ def main():
     binary = obj / 'scene-texture-seal'
     wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit', 'wgpuQueueSubmitForIndex',
              'wgpuCommandEncoderCopyTextureToTexture', 'wgpuCommandEncoderCopyTextureToBuffer', 'wgpuDeviceCreateTexture',
-             'wgpuCommandEncoderBeginComputePass')
+             'wgpuCommandEncoderBeginComputePass', 'wgpuTextureRelease')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap='+name for name in wraps],
                     '-pthread', str(library), '-Wl,-rpath,'+str(library.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
@@ -39,7 +39,7 @@ def main():
     result = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=120)
     expected = '[hw] optional scene allocation refused: Validation Error'
     if result.returncode or result.stderr.count(expected) != 1 or 'Validation Error' in result.stderr.replace(expected, ''):
-        raise RuntimeError(f'WGPU native source exit {result.returncode}\n{result.stderr}')
+        raise RuntimeError(f'WGPU native source exit {result.returncode}\n{result.stdout}{result.stderr}')
     print(result.stdout, end='', flush=True)
     for eager in ('0', '1'):
         result = subprocess.run([binary, '--packed-export'], env=env | {'AT1_PACKED_EXPORT_EAGER_QA': eager},

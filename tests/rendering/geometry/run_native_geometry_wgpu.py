@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real native-command WGPU/HW pixel gate; controlled shapes, no gameplay/present/perf claim."""
+"""Read back resident world geometry across viewport ratios and indexed materials."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib,json,os,shlex,subprocess,sys
@@ -47,6 +47,6 @@ def main():
         'gpu_source_sha256':hashlib.sha256(source.encode()).hexdigest(),
         'native_adapter_only_override':a.backend=='opengl'}
     (obj/'result.json').write_text(json.dumps(result,indent=2)+'\n')
-    if run.returncode or 'Validation Error' in run.stderr:raise RuntimeError('native command WGPU pixel gate failed')
+    if run.returncode or 'Validation Error' in run.stderr:raise RuntimeError('resident world WGPU pixel gate failed')
 
 if __name__=='__main__':main()

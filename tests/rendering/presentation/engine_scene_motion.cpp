@@ -23,7 +23,7 @@ int main() {
     std::array<Point,3> scratch{};
     Cadence clock;
     assert(clock.configure(0) && !clock.next(*pair, 25'000'000, end));
-    for (const int hz : {120,144,165,200,240}) {
+    for (const int hz : {120,144,165,200,240,480}) {
         assert(clock.configure(hz));
         assert(!clock.configure(241));
         // A globally anchored clock may contain unequal numbers of samples in
@@ -44,7 +44,7 @@ int main() {
             assert(std::abs(scratch.front().depth - (0.3 + sample->alpha()*0.4)) < 0.000001);
             ++unique;
         }
-        assert(unique == (hz == 120 ? 1u : hz <= 165 ? 2u : 3u));
+        assert(unique == (hz == 120 ? 1u : hz <= 165 ? 2u : hz == 480 ? 7u : 3u));
         assert(!clock.next(*pair,end*2,end)); // no extrapolation following a missed source
     }
     assert(clock.configure(240));

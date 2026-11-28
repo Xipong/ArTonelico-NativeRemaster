@@ -1,6 +1,6 @@
 // Original pinned AOT authors both IMAGE and sprite streams. Control, DMA
-// delivery timing and selected inherited GS state are supplied by this fixture;
-// original and staged replay both execute the production GIF and GS consumers.
+// delivery timing and selected inherited GS state are supplied by this fixture.
+// The admitted native draw and compatibility transfers execute through production owners.
 #include "gs/gs.cpp"
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
@@ -65,7 +65,7 @@ void stub_vm_draw_setup(Cpu &c,unsigned expected) {
 }
 
 void ad(const std::initializer_list<std::pair<std::uint64_t,std::uint64_t>> &regs, unsigned path=3) {
-    std::array<Reg128,12> q{};
+    std::array<Reg128,16> q{};
     assert(regs.size()<q.size());
     q[0].d[0]=(1ull<<60)|0x8000|regs.size(); q[0].d[1]=0xe;
     unsigned i=1;
@@ -188,7 +188,7 @@ namespace ps2::os { FILE *open(const char *path,const char *mode){return std::fo
 namespace ps2::hw { void intc_raise(unsigned){std::abort();} }
 namespace ps2::vu { unsigned g_trace_vu1_pc; void trace_dump(const char*){std::abort();} }
 namespace ps2::gs::queue {
-void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t) {
+void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t) {
     std::abort(); // HSE observation is not armed in this fixture
 }
 bool active(){return true;}
@@ -208,7 +208,15 @@ void post(Type type,std::uint32_t arg0,std::uint32_t arg1,const void *data,std::
         assert(req.movie_op==FmvOp::finish && syncs==1 && sent==shape.strips() && submitted==sent);
         const auto expected_picture=trial==loop_restart ? 0u : 31u;
         assert(req.movie_frame && req.movie_frame->object==object && req.movie_frame->picture==expected_picture && req.movie_frame->tbp==tbp);
-        if (g_fmv_capture.id) assert(!kicks && !uploads && !texflushes);
+        if (g_fmv_capture.id) {
+            assert(!kicks && !uploads && !texflushes);
+            if (trial==repeat) {
+                // Different transport chunks, identical authenticated source:
+                // the normal fixture splits each strip draw after every qword.
+                g_fmv_capture.messages = 1;
+                g_fmv_capture.lengths[0] = g_fmv_capture.used;
+            }
+        }
     }
     req.accepted=render_fmv(req,false);
     if (req.movie_op==FmvOp::finish) commits+=req.accepted;
@@ -405,11 +413,15 @@ int main(int argc,char **argv) {
         st32(object+212,subtitle_batch && (options&0x100u) ? 1u : 0u);
         if (trial==loop_wrong_options) st32(options_slot,options|0x100u);
         st32(loop_base+192,vm && trial!=vm_wrong_poll ? source::vm_poll_return : source::poll_return);
+        const auto predecessor_q = (std::uint64_t{0x40000000} << 32) | 0x11223344;
+        const auto predecessor_st = (std::uint64_t{0x40000000} << 32) | 0x3fc00000;
+        const auto predecessor_fog = std::uint64_t{91} << 56;
         gif::render_reset();
         g_state=State{};
         ad({{1,0x1a},{(std::uint64_t(oy)<<32)|ox,0x18},{(447ull<<48)|(639ull<<16),0x40},
             {(10ull<<16),0x4c},{trial==depth ? 0ull : (1ull<<32),0x4e},
-            {0x44,0x42},{0x30000,0x47},{5,8},{1,0x46},{trial==roll_linear?0x60u:0u,0x14}});
+            {0x44,0x42},{0x30000,0x47},{5,8},{1,0x46},{trial==roll_linear?0x60u:0u,0x14},
+            {predecessor_q,0x01},{predecessor_st,0x02},{predecessor_fog,0x0a}});
         Cpu c{}; c.budget=300000; set32(c.r[28],gp);
         // Exercise the actual VM caller and poll for the real owner, with
         // the direct-leaf entry retained for mutated stack/object controls.
@@ -431,6 +443,26 @@ int main(int argc,char **argv) {
         const unsigned expected=shape.strips()-unsigned(trial==missing);
         assert(uploads==shape.strips() && texflushes==expected-unsigned(trial==late_ad) && kicks==(accepted ? 0 : expected));
         assert(commits==unsigned(accepted) && whole_draws==unsigned(accepted) && strips==(accepted?0:expected));
+        if (valid) {
+            // Shared end-state contract for default and original playback,
+            // including values inherited by a following primitive or save.
+            assert(g_state.count==0 && !gif::busy(3));
+            assert(g_state.prim==0x156 && g_state.rgbaq==0x3f80000080808080ull);
+            assert(g_state.q==1.0f && g_state.st==predecessor_st && g_state.fog==predecessor_fog);
+            assert(g_state.ctx[0].tex0==scratch_tex0());
+            const auto phase=shape.phase();
+            const auto &first=g_state.queue[0], &last=g_state.queue[1];
+            assert(first.x==ox+(shape.strips()-1)*shape.strip_dx() && first.y==oy);
+            assert(last.x==ox+width*16 && last.y==oy+height*16);
+            assert(first.u==phase && first.v==phase);
+            assert(last.u==strip_width*16+phase && last.v==shape.decoded_height()*16+phase);
+            assert(g_state.uv==(last.u|(std::uint64_t(last.v)<<16)));
+            for (unsigned i=0;i<2;++i) {
+                const auto &vertex=g_state.queue[i];
+                assert(vertex.z==0 && vertex.f==91 && vertex.q==1.0f && vertex.s==1.5f && vertex.t==2.f);
+                assert(vertex.r==128 && vertex.g==128 && vertex.b==128 && vertex.a==128);
+            }
+        }
         assert(overlays==unsigned(trial==path1 || trial==path2) && presents==unsigned(trial==external_present));
         std::fprintf(stderr,"record=%u trial=%u images=%u texflush=%u strips=%u whole=%u\n",record,unsigned(trial),uploads,texflushes,strips,whole_draws);
     };

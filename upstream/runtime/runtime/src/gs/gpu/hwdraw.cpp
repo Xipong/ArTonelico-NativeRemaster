@@ -1385,6 +1385,7 @@ struct Gen {
     int w = 0, h = 0;
     std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     bool widescreen = false;
+    bool obsolete_extent = false;
     float x_scale = ::at1::camera::classic_x_scale;
     native_memory::Layout memory_layout{};
     std::uint64_t scene_shadow_bytes = 0;
@@ -1521,8 +1522,8 @@ struct SceneWork {
     WGPUBuffer vbuf = nullptr, sbuf = nullptr, dummy_buf = nullptr;
     WGPUBuffer scene_arena = nullptr;
     std::uint64_t vcap = 0, scap = 0;
-    WGPUTexture dummy_tex = nullptr;
-    WGPUTextureView dummy_view = nullptr;
+    WGPUTexture dummy_tex = nullptr, dummy_depth = nullptr;
+    WGPUTextureView dummy_view = nullptr, dummy_depth_view = nullptr;
     std::uint64_t cap_bytes = 768ull << 20;
 } LV;
 
@@ -3359,8 +3360,12 @@ static bool init_scene(Context &ctx) {
     td.format = WGPUTextureFormat_RGBA8Unorm;
     td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_StorageBinding;
     LV.dummy_tex = memlog::new_texture(ctx.device, &td);
-    LV.dummy_view = wgpuTextureCreateView(LV.dummy_tex, nullptr);
-    if (!(LV.dummy_buf && LV.dummy_tex && LV.dummy_view)) return SC.on = false;
+    if (LV.dummy_tex) LV.dummy_view = wgpuTextureCreateView(LV.dummy_tex, nullptr);
+    td.format = WGPUTextureFormat_R32Uint;
+    td.usage = WGPUTextureUsage_TextureBinding;
+    LV.dummy_depth = memlog::new_texture(ctx.device, &td);
+    if (LV.dummy_depth) LV.dummy_depth_view = wgpuTextureCreateView(LV.dummy_depth, nullptr);
+    if (!(LV.dummy_buf && LV.dummy_view && LV.dummy_depth_view)) return SC.on = false;
 
     return SC.on = true;
 }
@@ -3561,6 +3566,16 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         bank->invalidate();
     }
     native_targets.clear();
+    if (scene_output.width!=width || scene_output.height!=height) {
+        // Pending work still names these attachments until scene_submitted.
+        // A past drawable extent cannot warm the new bank, and a held
+        // picture or alias has its own WGPU references for later readers.
+        for (auto &old:LV.retired) old->obsolete_extent=true;
+        for (auto &old:LV.recycled) old.reset();
+        if (SC.canvas_view) wgpuTextureViewRelease(std::exchange(SC.canvas_view,nullptr));
+        if (SC.canvas_scratch) memlog::del_texture(std::exchange(SC.canvas_scratch,nullptr));
+        SC.canvas_w=SC.canvas_h=0;
+    }
     scene_output=next;
     SC.width=width;SC.height=height;SC.logical_w=logical_w;SC.logical_h=logical_h;SC.widescreen=widescreen;
     SC.x_scale=x_scale;
@@ -3871,19 +3886,21 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
         std::optional<PartyPiece> piece;
         ~Observe() { if (part) scene_party_record(*part,piece ? &*piece : nullptr); }
     } observe{party,{}};
-    // The canonical writer can reach a retained bank through a physical
-    // alias, but only where its scissored write actually reaches GS pages.
-    if (any_retained_scene()) {
-        Pg writes;
-        native_ui_bridge::for_each_write_page_run(target,native_ui_bridge::write_rect(target,canvas),
-            [&](auto lo,auto hi) { writes |= pages_bytes(lo,hi); });
-        for (auto *scene : retained_scenes())
-            if (scene->owned() && (writes & scene->color_pages).any()) scene->invalidate();
-    }
+    if (!g_gpu.scene_canvas) return {};
+    const SceneColorTarget color{target.bp,target.bw,target.psm};
+    const bool current=SC.valid && SC.gen && color==SceneColorTarget{SC.fbp,SC.fbw,SC.fpsm};
+    // The canvas has no Z dependency. An intervening offscreen draw can
+    // leave its exact color bank resident without making that bank current.
+    // Party geometry still binds to the current ordered group.
+    auto *retained=!current && !party ? scene_retained_target(color,0,0,false,false) : nullptr;
+    auto *gen=current ? SC.gen.get() : retained ? retained->gen.get() : nullptr;
+    if (!gen) return {};
+    const auto logical_w=gen->logical_w,logical_h=gen->logical_h;
+    const auto physical_w=std::uint32_t(gen->w),physical_h=std::uint32_t(gen->h);
+    const bool wide=current ? SC.widescreen : gen->widescreen;
+    const float scale=current ? SC.x_scale : gen->x_scale;
     // Pages below the owned color extent can alias depth or another target.
-    if (!SC.valid || !SC.gen || !g_gpu.scene_canvas ||
-        std::uint32_t(canvas.y) + canvas.height > SC.logical_h ||
-        target.bp != SC.fbp || target.bw != SC.fbw || target.psm != SC.fpsm) return {};
+    if (std::uint32_t(canvas.y)+canvas.height>logical_h) return {};
 
     // Include partially covered edge samples, and apply the original scissor
     // using the same center test as the surrounding scene draws.
@@ -3896,10 +3913,9 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     };
     auto x = std::uint32_t(canvas.x);
     auto y = std::uint32_t(canvas.y);
-    // The native producer owns the whole row before formatter/GS dispatch.
     // Relocation affects only this independent wide scene, never its source
     // framebuffer coordinates or a later primitive inferred from UVs.
-    if (canvas.wide_origin && SC.widescreen && SC.logical_w==640 && SC.logical_h==448 &&
+    if (canvas.wide_origin && wide && logical_w==640 && logical_h==448 &&
         target.left==0 && target.right>=639 && (*canvas.wide_origin)[1]>=int(target.top) &&
         (*canvas.wide_origin)[1]+int(canvas.height)<=int(target.bottom)+1) {
         x=std::uint32_t((*canvas.wide_origin)[0]);
@@ -3907,32 +3923,54 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     }
     const auto source_width = canvas.width;
     const auto xbounds = [&] {
-        if (SC.x_scale == ::at1::camera::classic_x_scale) return axis(x,x+source_width,target.left,target.right,SC.logical_w,SC.width);
+        if (scale == ::at1::camera::classic_x_scale) return axis(x,x+source_width,target.left,target.right,logical_w,physical_w);
         const auto left = std::max(x,target.left), right = std::min(x+source_width,target.right+1);
         if (left>=right) return std::pair{0u,0u};
-        const auto floor_sample = std::uint32_t(std::max(0.0,std::floor(double(scene_project_x(float(x)))*SC.width/SC.logical_w)));
-        const auto ceil_sample = std::uint32_t(std::min(double(SC.width),std::ceil(double(scene_project_x(float(x+source_width)))*SC.width/SC.logical_w)));
-        return std::pair{std::max(floor_sample,scene_x_edge(float(target.left))),
-                         std::min(ceil_sample,scene_x_edge(float(target.right+1)))};
+        const auto project = [&](std::uint32_t at) { return scene_project_x(float(at),logical_w,scale); };
+        const auto edge = [&](std::uint32_t at) { return scene_projected_edge(project(at),physical_w,logical_w); };
+        const auto floor_sample = std::uint32_t(std::max(0.0,std::floor(double(project(x))*physical_w/logical_w)));
+        const auto ceil_sample = std::uint32_t(std::min(double(physical_w),std::ceil(double(project(x+source_width))*physical_w/logical_w)));
+        return std::pair{std::max(floor_sample,edge(target.left)),std::min(ceil_sample,edge(target.right+1))};
     }();
     const auto [x0,x1] = xbounds;
-    const auto [y0, y1] = axis(y, y + canvas.height, target.top, target.bottom, SC.logical_h, SC.height);
-    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h, SC.widescreen,x,y,SC.x_scale};
-    const auto width = x1 - x0, height = y1 - y0;
-    auto *op = scene_canvas_op(*SC.gen, x0, y0, width, height);
+    const auto [y0,y1] = axis(y,y+canvas.height,target.top,target.bottom,logical_h,physical_h);
+    const auto invalidate_aliases = [&] {
+        // The accepted canvas also writes canonical GS pages. Only other
+        // color views and aliased Z planes lose their native ownership.
+        if (!SC.depth && !any_retained_scene()) return;
+        Pg writes;
+        native_ui_bridge::for_each_write_page_run(target,native_ui_bridge::write_rect(target,canvas),
+            [&](auto lo,auto hi) { writes |= pages_bytes(lo,hi); });
+        if ((writes & SC.depth_pages).any()) SC.depth=false;
+        for (auto *bank:retained_scenes()) {
+            if (!bank->owned()) continue;
+            if (bank!=retained && (writes & bank->color_pages).any()) bank->invalidate();
+            else if ((writes & bank->depth_pages).any()) bank->depth=false;
+        }
+    };
+    if (x1<=x0 || y1<=y0) {
+        invalidate_aliases();
+        return {0,0,0,0,logical_w,logical_h,wide,x,y,scale};
+    }
+    const auto width=x1-x0, height=y1-y0;
+    auto *op=scene_canvas_op(*gen,x0,y0,width,height);
     if (!op) return {};
-    op->param = param_offset;
+    op->param=param_offset;
+    invalidate_aliases();
     if (party && canvas.textured_state && !canvas.glyph_mode && !canvas.sprite_state &&
-        target.left==0 && target.right>=SC.logical_w-1 && y>=target.top && y+canvas.height<=target.bottom+1 &&
-        x+source_width<=SC.logical_w) {
+        target.left==0 && target.right>=logical_w-1 && y>=target.top && y+canvas.height<=target.bottom+1 &&
+        x+source_width<=logical_w) {
         // The baseline row may already have its own above-party placement.
         // Use that same origin, never the canonical GS write coordinates.
         constexpr auto u=party_coords::gs_units;
         observe.piece=PartyPiece{{int(x)*u,int(y)*u,int(x+source_width)*u,int(y+canvas.height)*u},LV.ops.size()-1};
         observe.piece->canvas=true;
     }
-    ++SC.canvases; // only a successfully owned, nonempty native draw qualifies
-    return {x0, y0, width, height, SC.logical_w, SC.logical_h, SC.widescreen,x,y,SC.x_scale};
+    if (retained) {
+        ++retained->canvases;
+        retained->prepared_color=false;
+    } else ++SC.canvases;
+    return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale};
 }
 
 // Tests that reject every fragment, or mask both attachments, do not
@@ -4074,23 +4112,31 @@ static void scene_bind_target(const SceneBatch &b) {
         SC.logical_w=logical_w;SC.logical_h=logical_h;SC.widescreen=wide;
         SC.x_scale=x_scale;
         SC.width=width;SC.height=height;
-        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h);
+        // Resolve depth authority before allocating the color bank. A bank
+        // sharing physical Z needs none of the three new depth textures.
+        std::shared_ptr<SceneDepth> shared_depth;
+        for(const auto *bank:retained_scenes()) {
+            if(!bank->owned() || !bank->depth || !bank->gen || !bank->gen->depth_owner ||
+               !same_depth_layout(*bank,b.fbw,b.zbp,b.zpsm) ||
+               bank->gen->w!=int(SC.width) || bank->gen->h!=int(SC.height) ||
+               bank->gen->logical_w!=SC.logical_w || bank->gen->logical_h!=SC.logical_h ||
+               bank->gen->widescreen!=wide || bank->gen->x_scale!=x_scale) continue;
+            shared_depth=bank->gen->depth_owner;
+            break;
+        }
+        SC.valid=SC.depth=false;
+        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth);
+        if(SC.gen && shared_depth) {
+            SC.gen->depth_owner=shared_depth;
+            SC.gen->depth=shared_depth->texture;
+            SC.gen->depth_view=shared_depth->view;
+        }
         if(!SC.gen || !SC.gen->color_view || !SC.gen->depth_view || !SC.gen->depth_owner ||
            !SC.gen->depth_owner->integer_view || !SC.gen->depth_owner->snapshot_view) {refuse("native target allocation");return;}
         SC.gen->widescreen=wide;
         SC.gen->x_scale=x_scale;
         SC.gen->memory_layout={b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,SC.logical_w,SC.logical_h,
             SC.width,SC.height,LV.ctx.scale,scene_x_projection(x_scale),true,true};
-        bool shared_depth=false;
-        for(const auto *bank:retained_scenes()) {
-            if(!bank->owned() || !bank->depth || !bank->gen || !same_depth_layout(*bank,b.fbw,b.zbp,b.zpsm) ||
-               bank->gen->w!=int(SC.width) || bank->gen->h!=int(SC.height) ||
-               bank->gen->logical_w!=SC.logical_w || bank->gen->logical_h!=SC.logical_h ||
-               bank->gen->widescreen!=wide || bank->gen->x_scale!=x_scale) continue;
-            SC.gen->depth_owner=bank->gen->depth_owner;
-            SC.gen->depth=SC.gen->depth_owner->texture;SC.gen->depth_view=SC.gen->depth_owner->view;
-            shared_depth=true;break;
-        }
         // Partial first writes read the actual source-memory version at this
         // ordered boundary. A clear is an ordinary native draw, never a gate
         // deciding whether the native renderer is allowed to own the target.
@@ -4506,8 +4552,8 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     if (look.native_compose && setup[3]==0 && !setup[4] && !(setup[0]&dependencies)) words[51]=1;
     words[50]=scene_x_projection(SC.x_scale);
     std::ranges::copy(draw.mipmaps,words.begin()+52);
-    if(object.geometry->clamp_cell && !draw.mipmaps[0]) {
-        const auto &cell=object.geometry->sample_bounds;
+    if(object.atlas_cell && !draw.mipmaps[0]) {
+        const auto &cell=*object.atlas_cell;
         const auto tw=words[15]&255u,th=words[15]>>8;
         const auto wrap=(words[7]>>24)&3u;
         // The original type-50 atlas contract bounds horizontal bilinear
@@ -6430,7 +6476,7 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
     return {values[0],values[1],values[2],values[3]};
 }
 
-bool record_world_instance(WGPUCommandEncoder encoder,const WorldInstance &node,
+bool record_world_instance(WGPUCommandEncoder encoder,SceneBindings &transient_bindings,const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,WGPUTexture color,WGPUTextureView color_view,
         WGPUTextureView depth_view,const WorldModelUniform *sampled_program=nullptr,
         const std::shared_ptr<const WorldUvResident> &sampled_uv={}) {
@@ -6476,11 +6522,18 @@ bool record_world_instance(WGPUCommandEncoder encoder,const WorldInstance &node,
     SceneBindingKey key{node.material->buffer.get(),node.mesh->local.get(),uniform.slice.buffer,
         node.material->replacement ? node.material->replacement->storage.get() : node.texture ? node.texture->pixels : LV.dummy_buf,
         node.texture ? node.texture->levels : LV.dummy_buf,LV.dummy_view,
-        destination ? target.shadow_view : LV.dummy_view,target.depth_owner->snapshot_view,true,program_uniform.slice.buffer,
+        destination ? target.shadow_view : LV.dummy_view,
+        exact ? target.depth_owner->snapshot_view : LV.dummy_depth_view,true,program_uniform.slice.buffer,
         uv ? uv->value.slice.buffer : LV.dummy_buf,uv ? uv->value.slice.buffer : LV.dummy_buf};
-    if(!node.material->bindings)node.material->bindings=std::make_shared<SceneBindings>();
+    // World materials can live across many scene generations. Keep banks and
+    // older endpoint texture revisions in the current recording's cache.
+    auto *bindings=&transient_bindings;
+    if (!destination && !exact && node.texture==node.material->texture) {
+        if (!node.material->bindings) node.material->bindings=std::make_shared<SceneBindings>();
+        bindings=node.material->bindings.get();
+    }
     bool binding_hit=false;
-    const auto binding=node.material->bindings->get(key,[&]{return create_scene_material_group(key);},binding_hit);
+    const auto binding=bindings->get(key,[&]{return create_scene_material_group(key);},binding_hit);
     if (!binding) return false;
     const std::array offsets{static_cast<std::uint32_t>(uniform.slice.offset),static_cast<std::uint32_t>(program_uniform.slice.offset)};
     const auto copy=[&](WGPUTexture from,WGPUTexture to) {
@@ -6976,7 +7029,7 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                     if(end.program)sampled_uv=sample_world_uv_value(encoder,node.source.object.program->uv,end.program->uv,alpha);
                 }
             }
-            if (!record_world_instance(encoder,node,pose,target,output.color(),actual.color,actual.depth,&program,sampled_uv)) return false;
+            if (!record_world_instance(encoder,*geometry->bindings,node,pose,target,output.color(),actual.color,actual.depth,&program,sampled_uv)) return false;
             continue;
         }
         const auto &draw=std::get<Draw>(action);
@@ -7991,8 +8044,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         [](const auto &plane,std::uint64_t revision){return plane.revision==revision;});
                 if (!material.texture || material.texture_epoch!=texture_import::epoch ||
                     material.packed_revision!=revision || material.palette!=palette || !overlay_same) {
-                    material.texture=native_texture_decoder.decode(enc,setup.data(),texture_import::epoch,planes,
+                    auto texture=native_texture_decoder.decode(enc,setup.data(),texture_import::epoch,planes,
                         [&](std::uint64_t steps){charge(steps);},revision,palette);
+                    if (material.texture!=texture) material.bindings.reset();
+                    material.texture=std::move(texture);
                     material.texture_epoch=texture_import::epoch;material.packed_revision=revision;material.palette=palette;
                     material.overlay_revisions.clear();
                     for(const auto &plane:planes) material.overlay_revisions.push_back(plane.revision);
@@ -8004,7 +8059,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 if (op.memory_layout.depth) motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
                 motion_prefix_before_draw(enc,op,!chunks || !chunks->split || chunks->work<512);
             }
-            if (!record_world_instance(enc,node,node.source,g,g.color,g.color_view,g.depth_view))
+            if (!record_world_instance(enc,bindings,node,node.source,g,g.color,g.color_view,g.depth_view))
                 throw std::runtime_error("Resident world draw failed");
             if (LV.motion_capture && motion_write(op,op.memory_layout.depth)) {
                 motion_mark_written(op);
@@ -8494,7 +8549,7 @@ void scene_submitted() {
         return std::uint64_t(g.w)*g.h*(4u+(g.depth_owner?12u:0u))+g.scene_shadow_bytes;
     };
     for (auto &retired : LV.retired) {
-        if (!retired || bytes(*retired)>pool_limit) continue;
+        if (!retired || retired->obsolete_extent || bytes(*retired)>pool_limit) continue;
         auto *slot = &LV.recycled.front();
         for (auto &spare : LV.recycled)
             if (!spare) { slot=&spare; break; }

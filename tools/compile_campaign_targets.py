@@ -243,16 +243,32 @@ def ui_catalog(elf, authored, *, observed_report=None):
             'records': records}
 
 
+def verify_package(path, payload):
+    if not path.is_file():
+        raise ValueError(f'campaign package missing: {path}')
+    expected = sha(payload)
+    installed = resources.file_digest(path)
+    if installed != expected:
+        raise ValueError(f'stale campaign package: {path} (installed {installed}, expected {expected})')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sources = p.add_mutually_exclusive_group(required=True)
     sources.add_argument('--source', type=Path, help='Read-only extracted Japanese retail root (ELF and RPK.BIN)')
     sources.add_argument('--installed-game-data', type=Path, help='Compatible installed layout with assets/rpk')
     p.add_argument('--targets', type=Path, required=True, help='Directory with story.targets.json and ui.targets.json')
-    p.add_argument('--out', type=Path, required=True, help='Existing scratch directory; refuses existing packages')
+    destination = p.add_mutually_exclusive_group(required=True)
+    destination.add_argument('--out', type=Path, help='Existing scratch directory; refuses existing packages')
+    destination.add_argument('--check', type=Path, metavar='DIR',
+                             help='Verify existing story.at1ru and ui.at1ui against authored targets without writing')
     a = p.parse_args()
-    story_path, ui_path = (a.out / name for name in ('story.at1ru', 'ui.at1ui'))
-    if not a.out.is_dir() or any(path.exists() or path.is_symlink() for path in (story_path, ui_path)):
+    directory = a.check or a.out
+    story_path, ui_path = (directory / name for name in ('story.at1ru', 'ui.at1ui'))
+    if a.check and not directory.is_dir():
+        p.error('campaign package directory must exist')
+    if a.out and (not directory.is_dir() or any(
+            path.exists() or path.is_symlink() for path in (story_path, ui_path))):
         p.error('output directory must exist and contain neither output package')
     try:
         story_doc = story.load_json(a.targets / 'story.targets.json')
@@ -268,8 +284,11 @@ def main():
         story_payload = story.compile_package(source, catalog, overlay, 4)
         ui_payload, report = ui.compile_package(elf, ui_input)
         for path, payload in ((story_path, story_payload), (ui_path, ui_payload)):
-            with path.open('xb') as stream:
-                stream.write(payload)
+            if a.check:
+                verify_package(path, payload)
+            else:
+                with path.open('xb') as stream:
+                    stream.write(payload)
     except (OSError, ValueError, UnicodeError, KeyError) as exc:
         p.error(str(exc))
     print(json.dumps({'story_records': len(overlay['targets']), 'story_sha256': sha(story_payload),

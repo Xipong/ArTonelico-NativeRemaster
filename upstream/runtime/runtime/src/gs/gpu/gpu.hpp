@@ -7,7 +7,7 @@
 #include <memory>
 #include <optional>
 #include "at1_camera_projection.hpp"
-#include "at1_geometry.hpp"
+#include "at1_scene_source.hpp"
 #include <span>
 #include <vector>
 #include "at1_native_ui.hpp"
@@ -42,7 +42,6 @@ extern Mode g_current_mode;  // set by init(); read through mode() on every shap
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
-bool draw_native_geometry(const State &,const at1_geometry::Draw &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
 void draw_world_geometry(const State &,const scene_source::WorldDraw &);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes);
@@ -50,8 +49,6 @@ void prepare_world_geometry(const scene_source::WorldMeshResource &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>);
-// False is a complete refusal before any renderer mutation. The caller
-// keeps its original field fan and the associated guest assembler state.
 // Caller proves the authored RGB bytes and exact position of this sprite in
 // the original stream. False means the caller must draw the original sprite.
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t> rgb);

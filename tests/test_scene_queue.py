@@ -10,7 +10,7 @@ def test_scene_queue_actual_owners(tmp_path):
     gif=(runtime/'src/gs/gif.cpp').read_text()
     gs=(runtime/'src/gs/gs.cpp').read_text()
     source=(ROOT/'tests/scene_queue_cpu.cpp').read_text()
-    source=source.replace('/* ACTUAL_GS */','\n'.join(scope(gs,sig) for sig in ('static bool try_source_geometry(', 'void kick(bool draw)','void vertex(', 'void packed_one(', 'void write_packed_run(')))
+    source=source.replace('/* ACTUAL_GS */','\n'.join(scope(gs,sig) for sig in ('void kick(bool draw)','void vertex(', 'void packed_one(', 'void write_packed_run(')))
     source=source.replace('/* ACTUAL_WALK */',scope(gif,'struct Path {')+';\ntemplate<typename Sink>\n'+scope(gif,'void walk(Path &p,'))
     source=source.replace('/* ACTUAL_TAG */',scope(gif,'void scene_tag('))
     source=source.replace('/* ACTUAL_NATIVE_PACKET */',scope(gif,'unsigned native_packet(const std::uint8_t *data,'))

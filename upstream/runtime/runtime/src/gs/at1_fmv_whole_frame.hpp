@@ -10,7 +10,7 @@ struct WholeDraw {
     Vertex vertices[2];
 };
 
-// Construction is shared by preflight and the authenticated GIF replay.
+// Construction is shared by preflight and ordered native publication.
 inline WholeDraw whole_draw(const State &s, const Vertex *v, Geometry g) {
     WholeDraw out{s,{v[0],v[1]}};
     out.state.ctx[0].tex0 = (s.ctx[0].tex0 & ~(15ull<<26)) | (std::uint64_t(g.scale==2 ? 9 : 10)<<26);
@@ -19,11 +19,10 @@ inline WholeDraw whole_draw(const State &s, const Vertex *v, Geometry g) {
     return out;
 }
 
-// Render-side admission AT the first real GS primitive, never from guessed
-// TEX1/ALPHA/XYOFFSET or from a host display callback. The shared owned image
-// material consumes Frame::pixels (decoded CT32) with an image-edge clamp.
-// Caller must preserve movie tagging and admissions/ACK of the source picture.
-// No canonical GS register is mutated. Refusal leaves all strips untouched.
+// Admission combines the inherited state with the authenticated material and
+// first source rectangle. The owned image samples decoded CT32 with an edge
+// clamp. The caller preserves movie tagging and publishes at the original
+// draw boundary. No canonical register is mutated during admission.
 inline std::optional<WholeDraw> expand(const Frame &frame, const State &s,
                                       std::span<const Vertex> v) {
     const auto g = geometry(frame.record);

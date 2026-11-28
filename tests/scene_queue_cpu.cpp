@@ -12,18 +12,16 @@
 namespace p=ps2::at1_scene_provenance;
 using ps2::Reg128;
 using ps2::load;
-namespace at1_geometry=ps2::at1_geometry;
 namespace at1_scene_capture=ps2::at1_scene_capture;
 namespace motion_ingress=ps2::motion_ingress;
 namespace gs=ps2::gs;
-at1_geometry::Pending g_native_geometry[4];
 std::uint64_t g_last_tag[4][2]{};
 namespace ps2::gs {
 State g_state{};unsigned g_writes[128]{};unsigned g_primitives{};const char *g_gsseq=nullptr;
 std::vector<std::array<Vertex,2>> draws;
 bool gpu_on(){return true;}
 void (*title_replay)(const State &,const Vertex *)=nullptr;
-void (*fmv_kick)(const State &,const Vertex *)=nullptr;
+void (*title_strip_kick)(const State &,const Vertex *)=nullptr;
 namespace trace {
 bool g_any=false;
 void observe_draw(const State &,int){std::abort();}

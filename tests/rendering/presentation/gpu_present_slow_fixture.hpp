@@ -603,7 +603,8 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
     constexpr std::uint64_t left_frame=1001, right_frame=1002;
     const auto origin=time(10s), first=origin+3ms;
     const auto grid=hp::motion_grid(hz);
-    const auto last=first+(scheduled_rate ? 16'700us : grid*4);
+    const auto scheduled_interval = hz==480 ? 16'666'667ns : 16'700us;
+    const auto last=first+(scheduled_rate ? scheduled_interval : grid*4);
     constexpr std::int64_t ee_a=923'814'650, ee_span=16'000'000;
     const unsigned right_epoch=scenario=="epoch-cut" ? 8 : 7;
     const auto submit=[&](std::uint64_t frame,PresentationClock::time_point produced,
@@ -643,18 +644,22 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
         check(attempt()==PictureAdmission::no_work && !fake::midpoint_draws,"cut generated an interior pose");
     } else if (scheduled_rate) {
         // Exercise the real window owner, lead, GPU receipt and surface admission.
-        const auto due=first+grid;
         const auto shown=fake::presents;
-        advance(due-hp::motion_record_lead);
-        service_gpu_presentation(false); post::drain();
-        check(fake::midpoint_draws==1 && fake::presents==shown,"scheduled lead did not record without presenting");
-        advance(due+100ns); // poll jitter must not select a different visual time
-        service_gpu_presentation(false); post::drain();
-        check(fake::presents==shown+1 && motion::shown==1,"scheduled rate did not display its unique interior");
-        const auto sample=fake::sampled_times.back();
-        const auto expected=std::llround(double(ee_span)*duration<double>(grid)/duration<double>(last-first));
-        check(sample.span_ns==ee_span && sample.offset_ns==expected,"scheduled sampling used transport rather than authored time");
-        untouched();
+        const unsigned count=hz==480 ? 7 : 1;
+        for (unsigned i=1;i<=count;++i) {
+            const auto offset=hp::motion_grid(hz,i);
+            const auto due=first+offset;
+            advance(due-hp::motion_record_lead);
+            service_gpu_presentation(false); post::drain();
+            check(fake::midpoint_draws==i && fake::presents==shown+int(i)-1,"scheduled lead did not record without presenting");
+            advance(due+100ns); // poll jitter must not select a different visual time
+            service_gpu_presentation(false); post::drain();
+            check(fake::presents==shown+int(i) && motion::shown==i,"scheduled rate did not display its unique interior");
+            const auto sample=fake::sampled_times.back();
+            const auto expected=std::llround(double(ee_span)*duration<double>(offset)/duration<double>(last-first));
+            check(sample.span_ns==ee_span && sample.offset_ns==expected,"scheduled sampling used transport rather than authored time");
+            untouched();
+        }
     } else {
         check(pair && pair.before==left_frame && pair.after==right_frame &&
               pair.midpoint==PresentationClock::time_point{} && pair.after_deadline==last,

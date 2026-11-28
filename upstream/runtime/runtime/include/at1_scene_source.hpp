@@ -124,8 +124,6 @@ struct WorldGeometry {
     std::uint64_t revision{};
     std::uint32_t count{};
     WorldTopology topology{};
-    std::array<std::int32_t,4> sample_bounds{};
-    bool clamp_cell{};
     std::vector<WorldVertex> vertices=std::vector<WorldVertex>(world_vertex_capacity);
     std::array<Vector,2> guard_previous{}; // most recent first, across authored descriptor boundaries
     std::uint32_t guard_count{};
@@ -220,6 +218,8 @@ struct WorldDraw {
     // Explicit source write before sampling. Models with a material record
     // inherit its TEX0/CLUT instead of supplying a separate write.
     std::optional<std::uint64_t> tex0;
+    // Atlas ownership follows the source material selected by this placement.
+    std::optional<std::array<std::int32_t,4>> atlas_cell;
     std::uint32_t prim{};
     WorldSpace space{WorldSpace::billboard};
     WorldParticleState particle{};

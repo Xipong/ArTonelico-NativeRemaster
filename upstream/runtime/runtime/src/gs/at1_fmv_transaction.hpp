@@ -3,7 +3,9 @@
 #include "at1_fmv_whole_frame.hpp"
 #include "gpu/at1_hd_textures.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <memory>
 #include <utility>
@@ -12,6 +14,9 @@ namespace ps2::gs::at1_fmv {
 
 inline constexpr unsigned image_qwc = strip_bytes / 16;
 inline constexpr unsigned draw_qwc = 9;
+inline constexpr unsigned packed_draw_qwc = draw_qwc - 2; // TEXFLUSH precedes the draw
+inline constexpr std::uint64_t draw_graphics_tag = 0x60ab400000008001ull;
+inline constexpr std::uint64_t draw_graphics_regs = 0xffffffffff535361ull;
 inline constexpr unsigned upload_header_qwc = 7;
 inline constexpr unsigned transaction_qwc = strip_count * (upload_header_qwc + image_qwc + draw_qwc);
 inline constexpr char material_key[] = "at1/fmv/whole-ct32";
@@ -63,7 +68,7 @@ inline std::optional<PacketWitness> qualify(std::span<const Reg128> stream, cons
             }
         q += upload_header_qwc + payload;
         const auto x = frame.x+i*g.strip_dx(), phase=g.phase();
-        if (!same(q[0],ad|0x8001u,0xe) || !same(q[1],0,0x3f) || !same(q[2],0x60ab400000008001ull,0xffffffffff535361ull) ||
+        if (!same(q[0],ad|0x8001u,0xe) || !same(q[1],0,0x3f) || !same(q[2],draw_graphics_tag,draw_graphics_regs) ||
             !same(q[3],colors0,colors1) || !same(q[4],tex0,0) || !same(q[5],phase|(std::uint64_t(phase)<<32),0) ||
             !same(q[6],x|(std::uint64_t(frame.y)<<32),0) || !same(q[7],(strip_width*16+phase)|(std::uint64_t(h*16+phase)<<32),0) ||
             !same(q[8],(x+g.strip_dx())|(std::uint64_t(frame.y+height*16)<<32),0)) return {};
@@ -102,34 +107,35 @@ struct FrameMaterial {
     } catch (const std::bad_alloc &) { return {}; }
 };
 
-struct FrameReplay {
+struct PreparedFrame {
     std::shared_ptr<const at1::hd::Image> image;
-    Geometry geometry{1};
-    unsigned consumed{};
+    Geometry geometry;
+    std::uint64_t tex0, rgbaq;
+    std::array<Vertex, 2> first;
 
-    // Only callable inside an already validated immutable replay. The actual
-    // production GIF/GS state and first vertices supply all draw attributes;
-    // only the authenticated strip kicks are consumed, not the transfers or writes.
-    template<class Emit>
-    void kick(const State &state, const Vertex *v, Emit &&emit) {
-        if (consumed++ != 0) return;
-        const auto whole = whole_draw(state,v,geometry);
-        std::forward<Emit>(emit)(whole.state,whole.vertices,image);
+    std::array<Vertex, 2> strip_vertices(unsigned strip) const {
+        auto vertices = first;
+        for (auto &vertex : vertices) vertex.x += strip * geometry.strip_dx();
+        return vertices;
     }
 };
 
-inline std::optional<FrameReplay> prepare(std::span<const Reg128> stream, Frame &frame, const State &inherited,
-                                          FrameMaterial &materials, Refusal *why = nullptr) {
-    const auto packet = qualify(stream, frame, why);
+inline std::optional<PreparedFrame> prepare(std::span<const Reg128> stream, Frame &frame, const State &inherited,
+                                            FrameMaterial &materials, Refusal *why = nullptr) {
+    auto packet = qualify(stream, frame, why);
     if (!packet) return {};
     State state = inherited;
     state.prim = 0x156;
     state.ctx[0].tex0 = packet->tex0;
-    // CLD's VRAM read region and the optional Z writes are part of expand's
-    // alias proof. Actual TEX0/CLD remain in the original replay.
+    // CLD and Z writes remain ordered against the compatible scratch uploads.
     if (!expand(frame,state,packet->first)) {
         if (why) *why = {"draw-state",0,{packet->tex0,0},{}};
         return {};
+    }
+    for (auto &vertex : packet->first) {
+        vertex.s = std::bit_cast<float>(std::uint32_t(inherited.st));
+        vertex.t = std::bit_cast<float>(std::uint32_t(inherited.st >> 32));
+        vertex.f = std::uint8_t(inherited.fog >> 56);
     }
     if (frame.subtitle_track) {
         const auto g = geometry(frame.record);
@@ -137,22 +143,43 @@ inline std::optional<FrameReplay> prepare(std::span<const Reg128> stream, Frame 
                          g.decoded_width(),g.decoded_height(),frame.pixels,retail_movie(frame.record)->card_outline);
     }
     if (why) why->stage = "material";
-    if (auto image = materials.take(frame)) return FrameReplay{std::move(image),geometry(frame.record)};
+    if (auto image = materials.take(frame)) {
+        const auto rgbaq = frame.rgba | (std::uint64_t{0x3f800000} << 32);
+        return PreparedFrame{std::move(image),geometry(frame.record),packet->tex0,rgbaq,packet->first};
+    }
     return {};
 }
 
-// KickScope installs a draw-only replacement while drain() runs. It cannot
-// edit or skip GIF messages, transfer side effects, or presentation. A stale
-// token does not consume a newer transaction; a matching refusal drains the
-// original prefix with no hook installed.
-template<class Capture, class Render, class KickScope>
+// The caller proved the complete transaction. Preserve every original
+// fragment of the transfer/TEXFLUSH prefix, but retire each complete sprite
+// at its original ordered boundary without submitting its payload to GIF.
+template<class Capture, class Render, class Draw>
+void deliver(Capture &capture, const PreparedFrame &frame, Render &&render, Draw &&draw) {
+    const auto stride = upload_header_qwc + frame.geometry.strip_size()/16 + draw_qwc;
+    const auto draw_start = stride - packed_draw_qwc;
+    unsigned absolute = 0;
+    capture.replay([&](int path, const std::uint8_t *data, unsigned qwc) {
+        while (qwc) {
+            const auto local = absolute % stride;
+            const bool transfer = local < draw_start;
+            const auto run = std::min(qwc, (transfer ? draw_start : stride) - local);
+            if (transfer) render(path, data, run);
+            else if (local == draw_start) draw(frame, absolute / stride);
+            absolute += run;
+            data += std::size_t(run) * 16;
+            qwc -= run;
+        }
+    });
+    assert(absolute == frame.geometry.strips() * stride);
+}
+
+template<class Capture, class Render, class Draw>
 bool commit(Capture &capture, std::uint64_t id, Frame *frame, const State &inherited, FrameMaterial &materials,
-            bool ready, Render &&render, KickScope &&with_kicks, Refusal *why = nullptr) {
+            bool ready, Render &&render, Draw &&draw, Refusal *why = nullptr) {
     if (!id || capture.id != id) return false;
     if (why && (!ready || !frame)) why->stage = !ready ? "owner" : "frame";
-    if (ready && frame) if (auto replacement=prepare(capture.stream(),*frame,inherited,materials,why)) {
-        with_kicks(*replacement,[&]{ capture.replay(render); });
-        assert(replacement->consumed==replacement->geometry.strips());
+    if (ready && frame) if (auto replacement = prepare(capture.stream(), *frame, inherited, materials, why)) {
+        deliver(capture, *replacement, render, draw);
         return true;
     }
     capture.replay(render);

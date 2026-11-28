@@ -45,7 +45,7 @@ inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=fa
     return Source{row,kind,handle};
 }
 
-// The original writer's cell receipt follows the same emitted packet.
+// The source descriptor supplies the cell for this placement's material.
 // Type 51 arbitrary UV and mirrored/non-rectangular records do not get
 // inferred atlas limits.
 inline std::optional<Cell> source_cell(const Source &owner) noexcept {
@@ -63,25 +63,19 @@ inline std::optional<Cell> source_cell(const Source &owner) noexcept {
 // covers positions and UVs only; per-frame lighting and material state never
 // make an otherwise unchanged vertex resource dirty.
 template<unsigned Kind>
-inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigned record,unsigned slot=0) {
+inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigned record) {
     static_assert(Kind<5);
     constexpr bool rectangle=Kind==0 || Kind==2 || Kind==4;
     constexpr unsigned count=rectangle ? 2 : 4;
     constexpr unsigned bytes=Kind<2 ? 16*count : 10*count;
     if(!field_camera::span(record,bytes))return {};
     at1_geometry::observe_world_resources();
-    const auto owner=source(slot,record,rectangle,Kind==1 ? 0 : Kind);
-    const auto cell=owner ? source_cell(*owner) : std::optional<Cell>{};
     return at1_geometry::world_resources.get(record,bytes,
         [&]{return std::span<const std::uint8_t>(PS2_RAM+record,bytes);},
-        [cell](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> data) {
+        [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> data) {
             const auto read=[&]<class T>(unsigned at) {
                 T value;std::memcpy(&value,data.data()+at,sizeof value);return value;
             };
-            if(cell) {
-                mesh.clamp_cell=true;
-                mesh.sample_bounds={cell->left,cell->top,cell->right,cell->bottom};
-            }
             mesh.count=count;
             mesh.topology=rectangle ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip;
             for(unsigned i=0;i<count;++i) {
@@ -147,7 +141,7 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
         st32(sp,field_camera::span(slot,40) && ld32(slot+36)==r[16].w[0] ? slot : 0u);
         for(unsigned i=0;i<4;++i)st32(sp+tint+4*i,ld32(0xc265d0+4*i));
         if constexpr(Kind==4)if(ld32(sp+tint+12)==128)st32(sp+tint+12,ld8(r[16].w[0]+25));
-        if(!world_geometry<Kind>(r[16].w[0],slot))throw std::runtime_error("Invalid authored Qmap mesh");
+        if(!world_geometry<Kind>(r[16].w[0]))throw std::runtime_error("Invalid authored Qmap mesh");
         c.budget-=12;
         if constexpr(Kind<2) {
             // These callbacks own game lighting changes in the source
@@ -231,7 +225,10 @@ submit: {
         draw.resource=(0x51ull<<56)|(std::uint64_t(Kind)<<48)|data;
         const auto slot=ld32(sp);
         draw.instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|(slot ? slot : data);
-        draw.geometry=world_geometry<Kind>(data,slot);
+        draw.geometry=world_geometry<Kind>(data);
+        if(const auto owner=source(slot,data,rectangle,Kind==1 ? 0 : Kind))
+            if(const auto cell=source_cell(*owner))
+                draw.atlas_cell=std::array{cell->left,cell->top,cell->right,cell->bottom};
         draw.lifetime=at1_geometry::world_resources.lifetime(data);draw.frame=camera->sample;
         draw.source.version=scene_source::qmap_version;
         draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::qmap_quad;
@@ -645,7 +642,7 @@ inline void finish_local_sprite(Cpu &c) { // 0x161400
     for(unsigned at:{44u,41u,42u}) st8(record+at,255);
     c.budget-=28;
     st8(record+43,255); // original branch delay slot
-    (void)world_geometry<0>(record,c.r[4].w[0]);
+    (void)world_geometry<0>(record);
 }
 
 // Own the kind-1 asset's pre-projection local quad. Geometry and atlas
@@ -686,7 +683,7 @@ inline void author_local_quad(Cpu &c) { // 0x161470
     for(unsigned at:{76u,73u,74u}) st8(record+at,255);
     c.budget-=54;
     st8(record+75,255); // original branch delay slot
-    (void)world_geometry<1>(record,c.r[4].w[0]);
+    (void)world_geometry<1>(record);
 }
 
 // Kind 3 shares the same local shape and atlas coordinates as the full
@@ -728,7 +725,7 @@ inline void author_local_compact_quad(Cpu &c) { // 0x161708
     r[15].d[0]=ld16(record+50)&65534ull;st16(record+50,std::uint16_t(r[15].w[0]));
     for(unsigned at:{58u,55u,56u,57u}) st8(record+at,255);
     c.budget-=65;
-    (void)world_geometry<3>(record,c.r[4].w[0]);
+    (void)world_geometry<3>(record);
 }
 
 // Kinds 2 and 4 share their two local corners, atlas bounds and material
@@ -769,7 +766,7 @@ inline void author_local_compact_plain_pair(Cpu &c) { // 0x161548
     for(unsigned at:{38u,35u,36u}) st8(record+at,255);
     c.budget-=56;
     st8(record+37,255); // original branch delay slot
-    (void)world_geometry<2>(record,c.r[4].w[0]);
+    (void)world_geometry<2>(record);
 }
 
 // Kind 4's original initializer call and its resume edge stay in AOT.
@@ -787,7 +784,7 @@ inline void finish_local_compact_pair(Cpu &c) { // 0x1616D0
     for(unsigned at:{51u,48u,49u}) st8(record+at,255);
     c.budget-=14;
     st8(record+50,255); // original branch delay slot
-    (void)world_geometry<4>(record,c.r[4].w[0]);
+    (void)world_geometry<4>(record);
 }
 
 } // namespace ps2::at1_qmap_atlas

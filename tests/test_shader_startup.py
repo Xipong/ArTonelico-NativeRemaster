@@ -43,6 +43,7 @@ def integration_source() -> str:
                          if line.startswith(('bool attach_window(const WindowTarget &', 'void init_graphics()')))
     return r'''
 #include "gs/gpu/gpu.hpp"
+#include "at1_geometry.hpp"
 #include "ps2/native_video.hpp"
 #include "ps2/os.hpp"
 #include "at1_native_ui.hpp"
@@ -90,6 +91,13 @@ bool submit_window_ui(const ::at1::window_ui::Canvas &) {
 bool submit_battle_numbers(const ::at1::battle_numbers::Draw &) {
     throw std::runtime_error("startup must register, not execute, the battle numbers callback");
 }
+bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &) { std::abort(); }
+bool submit_world_material(Cpu &,unsigned,const scene_source::MaterialTail &) { std::abort(); }
+void retire_world_geometry(std::uint32_t,unsigned) { std::abort(); }
+bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &) { std::abort(); }
+bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
+                      std::span<std::array<std::uint32_t,2>>) { std::abort(); }
+bool prepare_world_geometry(const scene_source::WorldMeshResource &) { std::abort(); }
 
 namespace gpu {
 Mode g_current_mode = Mode::off;
@@ -174,6 +182,14 @@ int main(int argc, char **argv) {
             check(fake::inits == int(mode == "gpu-failure"), "unusable native window initialized a renderer");
         }
         const bool native_ink = !refused;
+        namespace world = ps2::at1_geometry;
+        check(world::world_submit.load() == (native_ink ? ps2::gs::submit_world_geometry : nullptr) &&
+              world::world_material.load() == (native_ink ? ps2::gs::submit_world_material : nullptr) &&
+              world::world_retire.load() == (native_ink ? ps2::gs::retire_world_geometry : nullptr) &&
+              world::world_uv_prepare.load() == (native_ink ? ps2::gs::prepare_world_uv : nullptr) &&
+              world::world_uv_resolve.load() == (native_ink ? ps2::gs::resolve_world_uv : nullptr) &&
+              world::world_mesh_prepare.load() == (native_ink ? ps2::gs::prepare_world_geometry : nullptr),
+              "persistent world callback registration does not follow successful startup");
         check(::at1::native_ui::submitter.load() == (native_ink ? ps2::gs::submit_native_ui : nullptr),
               "native canvas callback registration does not follow successful startup");
         check(::at1::window_ui::submitter.load() == (native_ink ? ps2::gs::submit_window_ui : nullptr),
@@ -213,14 +229,6 @@ class ShaderStartupCPU(unittest.TestCase):
         from cpp_source import scope
         gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
         production = gpu.read_text()
-        # Keep production registration of native geometry
-        # admission, but never link or execute their gameplay bodies here.
-        for signature, stub in (
-            ('static bool replace_native_geometry_kick(const State &st,',
-             'static bool replace_native_geometry_kick(const State &, const at1_geometry::Draw &)'),
-        ):
-            body = scope(production, signature)
-            production = production.replace(body, f'{stub} {{ std::abort(); }}', 1)
         # The registered scratch upload callback likewise retains IMAGE and
         # submit code. Stub only its gameplay body; keep registration and the
         # RGB24 compute/render pipeline startup under test.

@@ -20,7 +20,7 @@ WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'
 RUNTIME_MOTION_CASES = (
     'slots', 'source-fence', 'draw-fence', 'expired', 'acquire-failure',
     'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut', 'epoch-cut',
-    'hz120', 'hz144', 'hz165', 'hz200', 'hz240',
+    'hz120', 'hz144', 'hz165', 'hz200', 'hz240', 'hz480',
 )
 OLDER_SOURCE_CASES = ('older-acquire-failure', 'older-superseded', 'older-cap', 'older-successor-gate')
 RETAINED_VISIBILITY_ROUTES = ((2, 'vulkan'), (2, 'metal'), (0, 'dx12'), (1, 'dx12'))

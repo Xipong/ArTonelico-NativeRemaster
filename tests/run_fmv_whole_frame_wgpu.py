@@ -111,7 +111,8 @@ def build(args):
     shaders=(('kHwShader','hwdraw.wgsl'),('kSourceMemoryShader','source_memory.wgsl'),('kBlitShader','blit.wgsl'),('kWindowUiShader','window_ui.wgsl'))
     headers=[G/name for name in ('gpu.hpp','hwdraw.hpp','sprite_texture_bounds.hpp','native_memory_bridge.hpp',
                                 'native_texture_cache.hpp','native_texture_overlay.hpp')]
-    headers += [R/'include/at1_title_backdrop.hpp',R/'include/ps2/fpu.hpp']
+    headers += [R/'include/at1_title_backdrop.hpp', R/'include/at1_scene_camera.hpp', R/'include/ps2/fpu.hpp']
+    headers += sorted((engine/'include/at1').glob('*.hpp'))
     paths=[*own_sources,*native_sources,*headers,G/'gpu.cpp',G.parent/'gs.cpp',R/'src/ipu/ipu.cpp',
            *(G/name for _,name in shaders)]
     bound={p:p.read_bytes() for p in paths}
@@ -121,8 +122,16 @@ def build(args):
         return shadow/p.relative_to(ROOT)
 
     for p,b in bound.items():
-        local(p).parent.mkdir(parents=True,exist_ok=True)
-        local(p).write_bytes(b)
+        target=local(p)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        if p.suffix=='.hpp':
+            # Relative includes and normal include paths must reach the same
+            # header identity, including headers guarded by #pragma once.
+            if target.is_symlink():
+                target.unlink()
+            target.symlink_to(p)
+        else:
+            target.write_bytes(b)
     scale=getattr(args,'internal_scale',1)
     if scale!=1:
         # The public headless initializer deliberately has no scale knob.
@@ -148,7 +157,8 @@ def build(args):
     shader_text={name:bound[G/name].decode() for _,name in shaders}
     (obj/'shaders.cpp').write_text('\n'.join(f'extern const char {sym}[]=R"FMV({shader_text[name]})FMV";' for sym,name in shaders))
     sources=[local(own_sources[0]),obj/'boundaries.cpp',obj/'memory.cpp',obj/'shaders.cpp',*map(local,native_sources)]
-    includes=(obj,local(R/'src'),local(R/'include'),local(ROOT/'native'),G,G.parent,R/'src',R/'include',engine/'include',ROOT/'native',TEST/'vendor/wgpu-native/include')
+    includes=(obj,local(R/'src'),local(R/'include'),local(ROOT/'native'),local(engine/'include'),
+              G,G.parent,R/'src',R/'include',engine/'include',ROOT/'native',TEST/'vendor/wgpu-native/include')
     flags=[os.environ.get('CXX','c++'),'-std=c++20','-DPS2_GPU','-O0','-ffp-contract=off',
         '-ffunction-sections','-fdata-sections',*['-I'+str(p) for p in includes]]
     def compile_one(src):
@@ -157,6 +167,7 @@ def build(args):
         return str(target)
     with ThreadPoolExecutor(max_workers=4) as pool:
         objects=list(pool.map(compile_one,sources))
+    assert all(p.read_bytes()==b for p,b in bound.items()), 'renderer changed while compiling fixture'
     exe=obj/'fmv-wgpu'
     lib=args.wgpu_library
     subprocess.run([flags[0],*objects,str(lib),'-pthread','-Wl,--gc-sections','-Wl,-rpath,'+str(lib.parent),'-o',str(exe)],

@@ -448,3 +448,11 @@ def test_public_probe_uses_configured_language_and_checks_explicit_override(
     code, report = public_probe(*args, translated=translated)
     assert code == expected_code
     assert report['language'] == expected_language
+
+
+def test_presentation_settings_keep_request_grid_and_desktop_separate():
+    settings = '[present-settings] requested_cap=480 requested_motion_hz=480 motion_grid_hz=480 desktop_mode_hz=240'
+    assert module.presentation_settings('other log lines\r\n' + settings + '\r\n') == {
+        'requested_cap': 480, 'requested_motion_hz': 480, 'motion_grid_hz': 480, 'desktop_mode_hz': 240}
+    assert module.presentation_settings(settings.replace('motion_grid_hz=480', 'motion_grid_hz=60'))['motion_grid_hz'] == 60
+    assert module.presentation_settings(settings.replace('desktop_mode_hz=240', '')) == {}

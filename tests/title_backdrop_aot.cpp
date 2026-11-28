@@ -113,7 +113,7 @@ namespace ps2::os { FILE *open(const char *path,const char *mode){return std::fo
 namespace ps2::hw { void intc_raise(unsigned){std::abort();} }
 namespace ps2::vu { unsigned g_trace_vu1_pc; void trace_dump(const char*){std::abort();} }
 namespace ps2::gs::queue {
-void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t) {
+void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t) {
     std::abort(); // HSE observation is not armed in this fixture
 }
 bool active(){return true;}
@@ -279,7 +279,7 @@ int main(int argc,char **argv) {
         Cpu c{}; c.budget=1000000; set32(c.r[29],sp); set32(c.r[31],returned);
         set32(c.r[28],gp); set32(c.r[4],packet);
         gen::unit_000D(c,47,0);
-        assert(!g_title_capture.id && !accepted_id && !fmv_kick);
+        assert(!g_title_capture.id && !accepted_id && !title_strip_kick);
         const unsigned posted=trial==5 ? 7 : 14;
         const unsigned kicked=posted-unsigned(trial==7);
         assert((trial==5 ? (c.pc==(0x134838|kUnwind)) : (c.pc==returned && c.r[29].w[0]==sp)));

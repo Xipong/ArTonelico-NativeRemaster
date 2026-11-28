@@ -920,6 +920,28 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         assert(!live.can_record(next)); // reset didn't retire the previously submitted reader
         next.completed=done;
         assert(live.can_record(next));
+
+        constexpr unsigned final_ordinal=at1::scene_motion::max_interior_slots;
+        constexpr auto offset_480=14'583'334; // seventh intermediate on the 480 Hz grid
+        const auto due=t0+offset_480;
+        gpu::MotionSlot fast{&live.right(),done,1,t0,due,due,b.deadline_ns,true,final_ordinal};
+        live.warm_banks(1u<<(final_ordinal-1),done,make_group);
+        assert(groups==4 && live.can_record(fast));
+        gpu::MotionFence drawing;
+        assert(live.record(fast,renderer,[&](WGPUCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
+        assert(!live.claim(fast));
+        wgpuDevicePoll(device,true,&drawing.index);
+        fast.completed=drawing;
+        const auto output=live.claim(fast);
+        const auto sample=live.claimed_sample(fast);
+        assert(output && sample && sample->offset_ns==offset_480 && sample->span_ns==span);
+        const auto rendered=readback(device,queue,ca,[&](WGPUCommandEncoder encoder) {
+            auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            from.texture=output->color(); to.texture=ca.image;
+            const WGPUExtent3D extent{width,height,1};
+            wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
+        });
+        assert(rendered[30*width+71]==blue && rendered[30*width+72]==red && rendered[30*width+52]==green);
         wgpuBindGroupLayoutRelease(bindings);
     }
 #if defined(AT1_MOTION_TEST_WRAP_NEW)
@@ -936,7 +958,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         assert(motion.can_prepare(pending) && !motion.ready(pending));
         bad=pending; ++bad.completed.epoch;
         assert(!motion.try_record(bad,renderer,enc,banks[i]));
-        bad=slot; bad.ordinal=4;
+        bad=slot; bad.ordinal=at1::scene_motion::max_interior_slots+1;
         assert(!motion.try_record(bad,renderer,enc,banks[i]));
         assert(!motion.try_record(slot,renderer,enc,right));
         if(i) {

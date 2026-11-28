@@ -1,6 +1,5 @@
 #include "at1_native_packets.hpp"
 #include "at1_scene_capture.hpp"
-#include "at1_geometry.hpp"
 #include "ps2/cpu.hpp"
 #include <array>
 #include <cstring>
@@ -9,7 +8,6 @@
 #include <stdexcept>
 using ps2::Reg128;
 using ps2::load;
-namespace at1_geometry=ps2::at1_geometry;
 namespace at1_scene_capture=ps2::at1_scene_capture;
 namespace motion_ingress=ps2::motion_ingress;
 namespace gs {

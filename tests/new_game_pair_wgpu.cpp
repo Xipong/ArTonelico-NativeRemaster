@@ -345,7 +345,7 @@ void production_scene_band(const RawWords &seed, const RawWords &clut, bool wide
         set32(c.r[31],0x2cdd34); set32(c.r[4],ng::packet_owner);
         const auto submissions=g_submits, rasters=g_dispatches[kRaster], native_pairs=g_native_rgb24_pairs;
         use_authored_scratch=compare_whole_pc && mode>=kWholePcCandidate && mode!=kWholePcMixedReference;
-        fmv_kick=kick_pair; gen::unit_000D(c,91,0); fmv_kick=nullptr;
+        title_strip_kick=kick_pair; gen::unit_000D(c,91,0); title_strip_kick=nullptr;
         use_authored_scratch=false;
         require(c.pc==0x2cdd34 && kicks==28 && deliveries==28 && band_prepared==(mode==4 || mode==7),"one old kick candidate only");
         if (mode>=kWholePcMixedReference) {
@@ -521,7 +521,7 @@ int run(const char *template_filename) {
             set32(c.r[31],0x2cdd34); set32(c.r[4],ng::packet_owner);
             const auto counter=g_dispatches[kRaster];
             const auto submits=g_submits;
-            fmv_kick=kick_pair; gen::unit_000D(c,91,0); fmv_kick=nullptr;
+            title_strip_kick=kick_pair; gen::unit_000D(c,91,0); title_strip_kick=nullptr;
             require(c.pc==0x2cdd34 && kicks==28 && deliveries==28,"full ordered AOT producer and GIF stream");
             if(mode) paint(mode==2?32:0,mode==2?h-32:h,3);
             require(source_uploads==bool(mode) && coat_jobs==(mode==2?3u:mode),"one source upload for all ordered coats");

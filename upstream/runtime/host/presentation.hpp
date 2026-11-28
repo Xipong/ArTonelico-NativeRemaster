@@ -16,6 +16,10 @@
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
+
+inline Clock::duration motion_grid(int hz,unsigned step=1) {
+    return std::chrono::ceil<Clock::duration>(std::chrono::nanoseconds((step * 1'000'000'000ll + hz - 1) / hz));
+}
 // The launcher/settings transaction publishes a validated request, not an
 // achieved frame rate. Native motion decides whether each draw can use it.
 inline std::atomic<int> requested_interpolation_hz{0};
@@ -65,11 +69,12 @@ class Boundary {
 public:
     void configure(int fps) {
         std::lock_guard lock(mutex_);
-        const auto period = fps > 0 ? std::chrono::nanoseconds(std::int64_t(std::ceil(1e9 / fps))) : std::chrono::nanoseconds::zero();
+        const auto rate = std::clamp(fps, 0, 1'000'000'000); // no finer than one nanosecond
         // PC settings are reapplied for audio/input/video edits too. An
         // unchanged limit must not grant an extra frame or shift cadence.
-        if (period == period_) return;
-        period_ = period;
+        if (rate == rate_) return;
+        rate_ = rate;
+        phase_ = 0;
         deadline_write_ = deadline_used_ = 0;
         deadline_resyncs_ = 0;
         next_.store(unarmed,std::memory_order_release);
@@ -83,8 +88,9 @@ public:
         std::lock_guard lock(mutex_);
         const auto next=next_.load(std::memory_order_relaxed);
         if(now>=original || now<next) return false;
-        const auto phase=next!=unarmed && now-next<period_ ? next : now;
-        return !period_.count() || period_<=original-phase;
+        if (!rate_) return true;
+        const auto following=phase_successor(next);
+        return (now<following ? following : now+cap_offset(1))<=original;
     }
     // Optional trace of the existing cap; does not reserve a slot.
     Clock::time_point deadline() const {
@@ -92,27 +98,23 @@ public:
         return next!=unarmed ? next : Clock::time_point{};
     }
     int effective_motion_rate(int requested) const {
-        if (requested != 120 && requested != 144 && requested != 165 && requested != 200 && requested != 240) return 0;
+        if (!requested || !::at1::scene_motion::supported_rate(requested)) return 0;
         std::lock_guard lock(mutex_);
-        if (!period_.count()) return requested;
-        // A lower output cap limits the grid, not the user's motion setting.
-        // The inverse rounding recovers the integral cap for all rates below
-        // the request. No interior can fit a <=20Hz grid inside the 50ms guard.
-        const auto hz=std::min<std::int64_t>(requested,(1'000'000'000ll+period_.count()-1)/period_.count());
-        return hz>20 ? int(hz) : 0;
+        const auto hz = rate_ ? std::min(requested, rate_) : requested;
+        // No interior can fit a <=20 Hz grid inside the 50 ms guard.
+        return hz>20 ? hz : 0;
     }
     // Only a faster presenter can spend a recovery slot without competing
     // with the next nominal simulation picture. This does not reserve it.
     Clock::time_point nearby_source_slot(unsigned source_hz, Clock::time_point now) const {
         std::lock_guard lock(mutex_);
-        constexpr auto second = std::chrono::nanoseconds(std::chrono::seconds(1)).count();
-        if (!source_hz || period_.count() >= (second + source_hz - 1) / source_hz) return {};
+        if (!source_hz || (rate_ && unsigned(rate_)<=source_hz)) return {};
         const auto slot = std::max(next_.load(std::memory_order_relaxed), now);
         return slot - now <= std::chrono::milliseconds(2) ? slot : Clock::time_point{};
     }
     // Render-owner waits must wake for the next presentation deadline even if
     // the EE/VU queues are empty. Round DOWN: the final sub-ms tail is yielded,
-    // never a fixed sleep that quantizes 165/200/240 Hz to the source cadence.
+    // never a fixed sleep that quantizes output to the source cadence.
     int wait_timeout_ms(int maximum, Clock::time_point now = Clock::now()) const {
         const auto next=observed_deadline();
         if (now >= next) return 0;
@@ -128,19 +130,20 @@ public:
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {
         std::lock_guard lock(mutex_);
-        if (!period_.count()) return true;
+        if (!rate_) return true;
         const auto next=next_.load(std::memory_order_relaxed);
-        Clock::time_point following;
+        if (now < next) { ++capped_; return false; }
+        const auto following=phase_successor(next);
+        const bool resync=now>=following;
         if (next!=unarmed) {
-            if (now < next) { ++capped_; return false; }
             const auto late = now - next;
             deadline_late_[deadline_write_++ % deadline_late_.size()] = std::chrono::duration<double, std::milli>(late).count();
             deadline_used_ = std::min(deadline_used_ + 1, deadline_late_.size());
-            if (late < period_) following=next+period_;
-            else { ++deadline_resyncs_; following=now+period_; }
+            if (resync) ++deadline_resyncs_;
         }
-        else following=now+period_;
-        next_.store(following,std::memory_order_release);
+        if (resync) phase_=0;
+        if (++phase_==unsigned(rate_)) phase_=0;
+        next_.store(resync ? now+cap_offset(1) : following,std::memory_order_release);
         return true;
     }
     // Call only AFTER the native presentation result is known; acquire failure
@@ -185,7 +188,18 @@ public:
 private:
     mutable std::mutex mutex_;
     std::atomic<std::uint64_t> ee_{0};
-    std::chrono::nanoseconds period_{};
+    int rate_{};
+    unsigned phase_{}; // index of next_ on the one-second rational grid
+    Clock::duration cap_offset(unsigned slot) const {
+        // Quantize down like the observed source clock. Rounding each cap
+        // deadline up can miss a whole turn when a synchronized source is
+        // sampled a fraction of one nanosecond before that exact deadline.
+        return std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(slot * 1'000'000'000ll / rate_));
+    }
+    Clock::time_point phase_successor(Clock::time_point next) const {
+        if (next==unarmed) return unarmed;
+        return next+(cap_offset(phase_+1)-cap_offset(phase_));
+    }
     // The planner sees one whole deadline without contending with the
     // submit worker's native completion counters. Only begin/configure
     // change it; period+deadline admission still remains under the mutex.
@@ -293,21 +307,24 @@ inline constexpr auto motion_record_lead = std::chrono::milliseconds(1);
 inline constexpr auto slow_motion_record_lead = std::chrono::milliseconds(8);
 inline constexpr auto slow_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::measured_pair_limit_ns);
 inline constexpr auto nominal_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::nominal_pair_limit_ns);
-inline Clock::duration motion_grid(int hz,unsigned step=1) {
-    return std::chrono::ceil<Clock::duration>(std::chrono::nanoseconds((step * 1'000'000'000ll + hz - 1) / hz));
+inline unsigned motion_ordinals(int hz) {
+    // Preserve the existing three-slot budget up to 240 Hz. Higher capped
+    // grids can use additional ordinals within one nominal 60 Hz interval.
+    return std::max(3u, unsigned(hz-1)/60);
 }
 
 // Could the ordinary, unextended interval still fund a nominal interior?
 // Keep one grid turn for the exact successor and one nominal lead for encode
-// and completion. As in motion_window(), there are only three ordinals.
+// and completion. As in motion_window(), the slot budget is bounded.
 inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready, Clock::time_point shown) {
-    if (hz<=0 || hz>240 || first<=Clock::time_point{} || next<=first || next-first>nominal_motion_limit) return false;
-    const auto grid=motion_grid(hz), span=next-first;
-    for (unsigned i=1;i<=3;++i) {
-        const auto offset=motion_grid(hz,i);
-        if (offset>span-grid) break;
+    if (hz<=0 || hz>::at1::scene_motion::max_rate_hz || first<=Clock::time_point{} ||
+        next<=first || next-first>nominal_motion_limit) return false;
+    const auto span=next-first;
+    for (unsigned i=1;i<=motion_ordinals(hz);++i) {
+        const auto offset=motion_grid(hz,i), following=motion_grid(hz,i+1);
+        if (following>span) break;
         if (first+offset<=shown) continue;
-        const auto latest=first+std::min(motion_grid(hz,i+1),span-grid);
+        const auto latest=first+std::min(following,span-(following-offset));
         if (ready<latest-motion_record_lead) return true;
     }
     return false;
@@ -324,7 +341,7 @@ inline PairMidpoint pair_midpoint(int hz, Clock::duration nominal, Clock::time_p
         Clock::time_point right_produced, Clock::time_point shown, Clock::time_point now,
         Clock::time_point natural, Clock::time_point cap_deadline) {
     using namespace std::chrono;
-    if (hz<=0 || hz>240 || nominal<=Clock::duration{} || left_produced<=Clock::time_point{} ||
+    if (hz<=0 || hz>::at1::scene_motion::max_rate_hz || nominal<=Clock::duration{} || left_produced<=Clock::time_point{} ||
         right_produced<=left_produced || now<right_produced || now-right_produced>slow_motion_limit ||
         shown<left_produced || shown>now || now-shown>slow_motion_limit) return {};
     const auto grid=motion_grid(hz), gap=right_produced-left_produced;
@@ -355,13 +372,14 @@ struct MotionWindow {
 inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
                                   Clock::time_point shown, Clock::time_point now,
                                   unsigned consumed = 0) {
-    if (hz <= 0 || hz > 240) return {};
+    if (hz <= 0 || hz > ::at1::scene_motion::max_rate_hz) return {};
+    const auto ordinals=motion_ordinals(hz);
     if (first <= Clock::time_point{} || next <= first ||
-        shown < first || shown > now || now >= next || consumed >= 3) return {};
+        shown < first || shown > now || now >= next || consumed >= ordinals) return {};
 
     if (next - first > nominal_motion_limit) return {};
     const auto offset = [hz](unsigned step) { return motion_grid(hz,step); };
-    for (unsigned ordinal = consumed + 1; ordinal <= 3; ++ordinal) {
+    for (unsigned ordinal = consumed + 1; ordinal <= ordinals; ++ordinal) {
         if (offset(ordinal) >= next - first) break;
         const auto due = first + offset(ordinal);
         const auto expires = first + std::min(offset(ordinal + 1), next - first);

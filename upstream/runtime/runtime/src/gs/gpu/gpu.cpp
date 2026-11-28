@@ -14,8 +14,6 @@
 #include "native_texture_versions.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
-#include "native_shape_record.hpp"
-#include "native_viewport_clip.hpp"
 #include "native_shape_buffer.hpp"
 #include "at1_hd_textures.hpp"
 #include "at1_fmv_frame.hpp"
@@ -3684,7 +3682,7 @@ struct ReceiptTotals {
     }
 private:
     std::uint64_t last_{};
-    std::array<unsigned,3> seen_{};
+    std::array<unsigned,::at1::scene_motion::max_interior_slots> seen_{};
 } totals;
 
 bool trace(std::uint64_t before) {
@@ -5374,7 +5372,6 @@ private:
     bool failed = false;
 };
 
-static bool replace_native_geometry_kick(const State &, const at1_geometry::Draw &);
 
 static bool prepare_rgb24_band_pipelines(bool startup) {
     auto &painter=g_ordered_rgb24.painter;
@@ -5401,7 +5398,6 @@ static bool prepare_rgb24_band_pipelines(bool startup) {
 }
 
 bool init(Mode m, const SurfaceTarget *target) {
-    at1_geometry::consumer = nullptr;
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
     scene_rgb_reset();
@@ -5753,7 +5749,6 @@ bool init(Mode m, const SurfaceTarget *target) {
         return true;
     };
     g_current_mode = m;
-    if(g_pc_scene)at1_geometry::consumer=replace_native_geometry_kick;
     if (m == Mode::primary) {
         // Production geometry uses the ordinary source writer and scene_batch.
         // Never install the former private side painter as a second owner.
@@ -6256,36 +6251,12 @@ static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,un
         source.reserved,packets::scene_party_card(source.family)}};
 }
 
-struct PreparedNativeRaster {
-    std::uint32_t words[kPrimWords]{};
-    int box[4]{};
-};
-
-// A source kick must not change the ordered setup or flush an earlier image
-// when its canonical raster is refused. This also gives fan admission a
-// pure prerequisite: prepare every triangle before transferring ownership.
-static bool build_native_raster(const at1_geometry::Shape &shape,const Context &ctx,
-                                std::uint64_t attr,PreparedNativeRaster &raster) {
-    return at1_geometry::raster::make_record(shape,raster.words,raster.box,float(g_scale),
-                                             scissor_pair(ctx.scissor),scissor_pair(ctx.scissor>>32),
-                                             (attr&0x100u)!=0,(attr&8u)!=0);
-}
-static bool canonical_coverage(const PreparedNativeRaster &raster) {
-    return raster.box[0]<=raster.box[2] && raster.box[1]<=raster.box[3];
-}
-static bool prepare_native_kick(const at1_geometry::Shape &shape,const Context &ctx,
-                                std::uint64_t attr,PreparedNativeRaster &raster) {
-    return build_native_raster(shape,ctx,attr,raster) && canonical_coverage(raster);
-}
-static bool draw_impl(const State &st, const Vertex *v, int count,
-                      const at1_geometry::Shape *native = nullptr,
-                      bool replacing_kick = false,
-                      PreparedNativeRaster *prepared = nullptr) {
-    const auto *q38_neighbour=native?nullptr:q38_source::neighbour(st,v,count);
+static bool draw_impl(const State &st, const Vertex *v, int count) {
+    const auto *q38_neighbour=q38_source::neighbour(st,v,count);
     auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
-    const auto *const hse_key=!native && hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
+    const auto *const hse_key=hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
     if (g_image.active && !g_image.pending.empty()) flush_image();
-    if (!native && draw_original_hud(st,v,count))return true;
+    if (draw_original_hud(st,v,count))return true;
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -6322,18 +6293,9 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
     const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
     const float samples = static_cast<float>(g_scale);
 
-    std::uint32_t raw[kPrimWords];
-    auto &rec=prepared ? prepared->words : raw;
-    if(!prepared) std::fill_n(raw,kPrimWords,0u);
+    std::uint32_t rec[kPrimWords]{};
     int minx, miny, maxx, maxy;
-    if(prepared) {
-        const auto &box=prepared->box;
-        minx=box[0];miny=box[1];maxx=box[2];maxy=box[3];
-    } else if(native) {
-        int box[4];
-        if(!at1_geometry::raster::make_record(*native,rec,box,samples,setup[10],setup[11],fst,iip))return false;
-        minx=box[0];miny=box[1];maxx=box[2];maxy=box[3];
-    } else switch (prim) {
+    switch (prim) {
     case 3: case 4: case 5: {
         if (count < 3) return false;
         // the corners, the edge rule and the box as vectors (setup.hpp; tests/draw_setup.cpp checks it against the scalar arithmetic)
@@ -6404,9 +6366,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
     if (minx > maxx || miny > maxy) {
-        // A source kick without an ordinary record is still owned by GS:
-        // its original material may also need the native wide-only path.
-        const bool admitted=!replacing_kick && draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
+        const bool admitted=draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
         hse::raster_decline(hse_key,hse::RasterStage::culled);
         return admitted;
     }
@@ -6461,13 +6421,12 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
             } else if (written(tex)) {
                 // The tests below are page and box tests. A sprite that reads the memory of the frame in another layout (indices of 8 bits read as the pixels of 32 bits, a
                 // texture window with wrap mode 3) is cut off by them although it often touches no word that an earlier shape wrote: exact_clear looks at the words.
-                const bool exact_ok = !native && prim == 6 && !shares_frame(setup, b);
+                const bool exact_ok = prim == 6 && !shares_frame(setup, b);
                 const auto exact_join = [&]() {
                     Range reads;
                     return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && vram_overlaps(reads, b.z_range));
                 };
-                const bool original_uv=!native;
-                if (!original_uv || !texel_rect(setup, v, count, prim, fst, rect)) {
+                if (!texel_rect(setup, v, count, prim, fst, rect)) {
                     if (!exact_ok || !exact_join()) {
                         g_why = kWhyTexel;
                         emit_all();
@@ -6560,7 +6519,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
     static rt_trace::Window rt_window(std::getenv("PS2_GPU_RT_TRACE"));
     // This is deliberately not a general nearest-texture replacement. The
     // experimental sprite must reuse the original tracked read footprint.
-    const bool exact_candidate = !native && g_mode==Mode::primary &&
+    const bool exact_candidate = g_mode==Mode::primary &&
         !g_hd.enabled() &&
         prim==6 && count==2 && fst && g_scale>1 && (flags&2u) && !(flags&16384u) &&
         cache.mip[0]==0 && (setup[15]&255u)<=11 && (setup[15]>>8)<=11 && setup[14]==PSMCT32 && setup[3]==PSMCT32 && !(setup[12]&31u);
@@ -6568,7 +6527,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
         rt_window.scan(frame_count());
     const bool native_rendered = g_scale == 1 && g_pc_scene && prim == 6 && count == 2 && fst &&
         (flags & 16384u) && setup[3] <= PSMCT24 && (setup[14] <= PSMCT16 || setup[14] == PSMCT16S);
-    if (!native && !g_title_backdrop.batch && (flags & 2u) &&
+    if (!g_title_backdrop.batch && (flags & 2u) &&
         ((g_scale > 1 && ((flags & 16384u) || nearest_probe || exact_candidate)) || native_rendered)) {
         int rect[4];
         if (texel_rect(setup, v, count, prim, fst, rect)) {
@@ -6611,7 +6570,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
-    if (!native && g_pc_scene && prim==6 && count==2) {
+    if (g_pc_scene && prim==6 && count==2) {
         if (const auto *p=at1::hud_packets::active_portrait; p && p->first.portrait.invocation &&
             at1::hud_packets::current(*p)) {
             const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
@@ -6621,7 +6580,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
             }
         }
     }
-    if (!native && at1::hud_packets::active_scene_party && g_pc_scene && prim==6 && count==2 &&  !q38_neighbour) {
+    if (at1::hud_packets::active_scene_party && g_pc_scene && prim==6 && count==2 &&  !q38_neighbour) {
         if (const auto part=scene_party_sprite(v,unsigned(b.prims.size()/kPrimWords))) {
             // One stock member, not a complete-party finish. Draw unchanged.
             if (b.party_count==b.party.size()) b.party_overflow=true;
@@ -6631,7 +6590,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
     if (g_pc_scene &&  q38_neighbour) append_fringe_neighbour(b,rec,q38_neighbour,std::move(fringe_proof),st);
     else append_batch_shape(b,rec);
     static_assert(kPrimWords==28&&kSetupWords==40);
-    if(!native && at1_scene_provenance::active.claim&&!g_hd.enabled())
+    if(at1_scene_provenance::active.claim&&!g_hd.enabled())
         at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
     if(hse_key)
         hse::raster_append(*hse_key,g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
@@ -6649,120 +6608,6 @@ static bool draw_impl(const State &st, const Vertex *v, int count,
 
 void draw(const State &st, const Vertex *v, int count) {
     draw_impl(st,v,count);
-}
-
-static bool native_geometry_chart(const State &st,const at1_geometry::Draw &d,
-                                  at1_geometry::viewport::Rect &bounds,bool ordered_scale=false) {
-    using namespace at1_geometry;
-    if(!g_pc_scene || (d.header.flags&(texture_write|atlas_cell)))return false;
-    const auto attr=d.header.prim;
-    const auto &ctx=st.ctx[(attr>>9)&1u];
-    if((attr&16u) && ctx.tex0!=d.header.tex0)return false; // actual CLUT/TEX0 belongs to the ordered caller
-    const auto width=std::min(2048u,unsigned((ctx.frame>>16)&63u)*64u);
-    const auto height=std::min(2048u,unsigned((ctx.scissor>>48)&65535u)+1u);
-    if(!width||!height)return false;
-    const bool display_chart=width==g_dense_logical_w && height<=g_dense_logical_h &&
-        ((ctx.frame>>24)&63u)<=1;
-    const float scale=display_chart?::at1::camera::x_scale(g_hardware_scene_aspect):1.f;
-    if((d.header.flags&world) && !ordered_scale && scale!=d.header.x_scale)return false;
-    const bool full_clear=(attr&7u)==6 && !(attr&16u) && d.header.count==2 &&
-        d.vertices[0].x<=0 && d.vertices[0].y<=0 && d.vertices[1].x>=width && d.vertices[1].y>=height;
-    if(display_chart && scale!=1 && !(d.header.flags&world) && !full_clear)return false;
-    bounds=viewport::aperture(width,display_chart?g_dense_logical_h:height,scale);
-    return viewport::valid(bounds);
-}
-
-static void subtract_source_origin(at1_geometry::Shape &s,const Context &ctx) {
-    for(unsigned i=0;i<s.count;++i) {
-        s.vertices[i].x-=float(ctx.xyoffset&65535u)/16.f;
-        s.vertices[i].y-=float((ctx.xyoffset>>32)&65535u)/16.f;
-    }
-}
-
-static bool record_native_raster(State &effective,const at1_geometry::Shape &s,const Context &ctx,
-                                 bool replacing_kick,
-                                 PreparedNativeRaster *prepared=nullptr) {
-    effective.prim=s.prim;
-    Vertex aux[3]{};
-    const auto safe=[](double v){return std::uint32_t(std::clamp(v,0.,4294967295.));};
-    for(unsigned i=0;i<s.count;++i){
-        const auto &p=s.vertices[i];auto &v=aux[i];
-        v.x=safe(double(p.x)*16+(ctx.xyoffset&65535u));v.y=safe(double(p.y)*16+((ctx.xyoffset>>32)&65535u));
-        v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
-        v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
-    }
-    return draw_impl(effective,aux,int(s.count),&s,replacing_kick,prepared);
-}
-
-// Standalone authored batches and single-kick replacements have different
-// receipts. The first may contain culled geometry; the second cannot.
-static bool draw_native_geometry_impl(const State &st,const at1_geometry::Draw &d,bool replacing_kick) {
-    using namespace at1_geometry;
-    viewport::Rect bounds{};
-    if(!native_geometry_chart(st,d,bounds))return false;
-    const auto attr=d.header.prim;
-    const auto &ctx=st.ctx[(attr>>9)&1u];
-    // Preflight the complete command before touching render state.
-    // Keep the normal sprite/short strip transaction on the stack. Large
-    // batches still preflight before any draw and spill without reordering.
-    std::array<Shape,4> inline_shapes;
-    std::size_t inline_count=0;
-    std::vector<Shape> extra_shapes;
-    const auto keep=[&](const Shape &s) {
-        if(inline_count<inline_shapes.size()) inline_shapes[inline_count++]=s;
-        else extra_shapes.push_back(s);
-    };
-    bool supported=true;
-    bool unchanged_topology=true;
-    if(!shapes(d,[&](Shape s){
-        if(d.header.flags&source_plane)subtract_source_origin(s,ctx);
-        bool large=false;
-        for(unsigned i=0;i<s.count;++i)
-            large|=std::abs(s.vertices[i].x)>65536||std::abs(s.vertices[i].y)>65536;
-        if(!large){keep(s);return;}
-        unchanged_topology=false; // a split fan cannot replace a single kick
-        if((s.prim&7)!=3){supported=false;return;}
-        const auto clipped=viewport::triangle(s,bounds);
-        const auto pack=[](const viewport::Point &p)->at1_geometry::Vertex{
-            const auto byte=[](double v){return unsigned(std::clamp(std::round(v),0.,255.));};
-            return {float(p.x),float(p.y),std::uint32_t(std::clamp(std::round(p.z),0.,4294967295.)),
-                byte(p.r)|(byte(p.g)<<8)|(byte(p.b)<<16)|(byte(p.a)<<24),float(p.u),float(p.v),float(p.q),byte(p.fog)};
-        };
-        for(unsigned i=2;i<clipped.count;++i)
-            keep({s.prim,3,{pack(clipped.vertices[0]),pack(clipped.vertices[i-1]),pack(clipped.vertices[i])}});
-    })) return false; // shapes validates the entire draw before visiting any shape
-    // A stock kick is an all-or-nothing transaction. Never begin replacing
-    // a split, clipped or empty command and then ask GS to replay all of it.
-    if(!supported || (replacing_kick && (!(d.header.flags&source_plane) ||
-       !unchanged_topology || inline_count!=1 || !extra_shapes.empty()))) return false;
-    PreparedNativeRaster prepared;
-    if(replacing_kick && !prepare_native_kick(inline_shapes[0],ctx,attr,prepared))return false;
-    State effective=st;
-    effective.prmodecont=1;
-    // Setup cache uses the ordered state generation, and all emitted shapes
-    // use the actual material. Auxiliary Vertex values are only texture
-    // footprint/diagnostic data; native XY/STQ/depth go into the record above.
-    ++g_setup_generation;
-    const auto record=[&](const Shape &s){
-        return record_native_raster(effective,s,ctx,replacing_kick,replacing_kick?&prepared:nullptr);
-    };
-    if (replacing_kick) {
-        const bool recorded=record(inline_shapes[0]);
-        ++g_setup_generation;
-        return recorded;
-    }
-    for(const auto &s:std::span(inline_shapes).first(inline_count)) record(s);
-    for(const auto &s:extra_shapes) record(s);
-    ++g_setup_generation;
-    return true;
-}
-
-bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
-    return draw_native_geometry_impl(st,d,false);
-}
-
-static bool replace_native_geometry_kick(const State &st,const at1_geometry::Draw &d) {
-    return draw_native_geometry_impl(st,d,true);
 }
 
 
@@ -6898,9 +6743,8 @@ void emit_title(const State &s, const Vertex (&v)[2], std::shared_ptr<const at1:
 
 FmvPicture certify_fmv_picture(const State &s, const Vertex (&v)[2],
                                const std::shared_ptr<const at1::hd::Image> &image, const char *&stage) {
-    // draw_fmv is reached only by FrameReplay::kick, after the entire IMAGE
-    // stream, sampled bytes and strip kicks were authenticated. Its whole
-    // draw can still depend on old color: accept only a complete overwrite.
+    // The FMV transaction authenticates every source strip before its decoded
+    // frame is submitted. Scanout eligibility also requires a complete overwrite.
     using at1_fmv::width;
     using at1_fmv::height;
     stage="producer/primitive";
@@ -9094,7 +8938,7 @@ SceneMotionWitness &motion_witness() {
 }
 
 PictureAdmission present_motion(const ScheduledMotionSlot &requested,bool prepare_only=false) {
-    if (!motion::enabled() || !requested.ordinal || requested.ordinal>3 ||
+    if (!motion::enabled() || !requested.ordinal || requested.ordinal>::at1::scene_motion::max_interior_slots ||
         requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) || !post::try_idle() ||
         (prepare_only && !motion::async_finish))
         return PictureAdmission::no_work;

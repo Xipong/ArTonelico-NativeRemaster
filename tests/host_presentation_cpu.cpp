@@ -13,7 +13,7 @@ const hp::Clock::time_point zero{};
 
 void rates_and_clock_independence() {
     const auto &rates = settings::presentation_rates;
-    for (int requested : {60, 120, 165, 200, 240})
+    for (int requested : {60, 120, 165, 200, 240, 480})
         assert(std::count(rates.begin(), rates.end(), requested) == 1);
     assert(host_settings::cycle(165, 1, rates) == 200);
     assert(host_settings::cycle(240, -1, rates) == 200);
@@ -49,7 +49,7 @@ void rates_and_clock_independence() {
         const auto actual = source.snapshot();
         assert(actual.ee == 60 && actual.presents <= 60);
         if (!rate || rate > 60) assert(actual.presents == 60);
-        if (rate == 60) assert(actual.presents >= 59);
+        if (rate == 60) assert(actual.presents == 60);
         if (rate == 30) assert(actual.presents == 30);
     }
 
@@ -99,7 +99,7 @@ void phase_stall_and_live_change() {
 
 void cap_publication_without_completion() {
     hp::Boundary b;
-    constexpr auto tick=4166667ns;
+    constexpr auto tick=4166666ns;
     const auto time=zero+100ms;
     b.configure(240);
     assert(b.ready(time) && b.deadline()==zero && b.wait_timeout_ms(20,time)==0);
@@ -122,7 +122,7 @@ void cap_publication_without_completion() {
     assert(b.snapshot().presents==2048 && b.snapshot().failed==2048);
     b.configure(60);
     assert(b.ready(time) && b.deadline()==zero && b.begin(time));
-    assert(b.deadline()==time+16666667ns && b.wait_timeout_ms(20,time)==16);
+    assert(b.deadline()==time+16666666ns && b.wait_timeout_ms(20,time)==16);
     b.configure(0);
     assert(b.ready(time-1s) && b.deadline()==zero && b.begin(time));
     assert(b.wait_timeout_ms(20,time)==0 && b.work_budget_ms(7,time)==0.25);
@@ -202,7 +202,7 @@ void scheduled_ownership_and_deadlines() {
     picture.completed(true, ack);
     assert(picture.available() && acks.size() == 3);
 
-    for (int rate : {60, 120, 165, 200, 240}) {
+    for (int rate : {60, 120, 165, 200, 240, 480}) {
         hp::Boundary scheduler;
         scheduler.configure(rate);
         assert(scheduler.wait_timeout_ms(4, zero) == 0);

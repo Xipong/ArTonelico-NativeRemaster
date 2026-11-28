@@ -294,8 +294,8 @@ bool native_sprite_ready();
 // Only the synchronous, prevalidated replay sets this. No queued work can
 // run while it is set; retail transfers and draws outside replay are untouched.
 void (*title_replay)(const State &, const Vertex *) = nullptr;
-// FMV and complete CT24 strips retain IMAGE and share this draw-only slot.
-void (*fmv_kick)(const State &, const Vertex *) = nullptr;
+// Complete CT24 strip backdrops still retain their original draw packets.
+void (*title_strip_kick)(const State &, const Vertex *) = nullptr;
 #endif
 struct TitleCapture : OrderedGifCapture<std::max(at1_title_backdrop::max_capture_qwc, at1_title_backdrop::strip_stream_qwc)> {
     at1_title_backdrop::Plan plan{};
@@ -409,11 +409,11 @@ bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
         struct Scope {
             Scope() {
                 kicks = 0;
-                fmv_kick = [](const State &s, const Vertex *v) {
+                title_strip_kick = [](const State &s, const Vertex *v) {
                     if (kicks++ == 0) gpu::consume_title_sprite(s, v);
                 };
             }
-            ~Scope() { fmv_kick = nullptr; }
+            ~Scope() { title_strip_kick = nullptr; }
         } scope;
         capture.replay();
         assert(kicks == at1_title_backdrop::strips);
@@ -585,7 +585,7 @@ std::optional<at1_new_game_transition::OldBand> observe_new_game_band_message(co
         h.arg1 <= ng::image_qwc) {
         const std::span<const Reg128> gif(reinterpret_cast<const Reg128 *>(payload), h.arg1);
         if (band.packet) {
-            if (gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() && !title_replay && !fmv_kick &&
+            if (gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() && !title_replay && !title_strip_kick &&
                 ng::qualify_old_band_packet(gif, *band.packet, band.source, g_state)) {
                 auto source = std::move(band.source);
                 band = {};
@@ -760,7 +760,7 @@ bool render_new_game(const NativeUiRequest &request, bool transfer_blocked) {
 }
 
 at1_fmv::FrameMaterial g_fmv_material;
-at1_fmv::FrameReplay *g_fmv_replay{};
+void retire_fmv_strip(const at1_fmv::PreparedFrame &, unsigned strip);
 struct MovieCounters { unsigned accepted{}, refused{}, opening{}, ending{}, roll{}, roll_refused{}; };
 MovieCounters g_fmv_counts;
 
@@ -795,16 +795,7 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
     const auto before = g_state.ctx[0];
     const unsigned prmodecont = g_state.prmodecont, scanmsk = g_state.scanmsk;
     const bool committed = at1_fmv::commit(g_fmv_capture, request.movie_id, request.movie_frame,
-        g_state, g_fmv_material, ready, gif::render, [](at1_fmv::FrameReplay &prepared, auto &&drain) {
-            struct Scope {
-                Scope(at1_fmv::FrameReplay &replay) {
-                    g_fmv_replay = &replay;
-                    fmv_kick = [](const State &s, const Vertex *v) { g_fmv_replay->kick(s,v,gpu::draw_fmv); };
-                }
-                ~Scope() { fmv_kick = nullptr; g_fmv_replay = nullptr; }
-            } scope(prepared);
-            drain();
-        }, log_refusal ? &why : nullptr);
+        g_state, g_fmv_material, ready, gif::render, retire_fmv_strip, log_refusal ? &why : nullptr);
     if (committed) {
         ++counts.accepted;
         if (movie && movie->family == at1_fmv::MovieFamily::opening) ++counts.opening;
@@ -815,8 +806,9 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
         if (roll) ++counts.roll_refused;
     }
     if (committed ? (roll ? counts.roll : counts.accepted) <= 4 : log_refusal)
-        std::fprintf(stderr,"[native-fmv] record=%u picture=%u qwc=%u result=%s\n",record,picture,staged,
-                     committed ? "one-whole-draw" : "original-path");
+        std::fprintf(stderr,"[native-fmv] record=%u picture=%u qwc=%u result=%s retired_strip_draws=%u\n",
+                     record,picture,staged,committed ? "one-whole-draw" : "original-path",
+                     committed ? at1_fmv::geometry(record).strips() : 0u);
     if (!committed && log_refusal) {
         const auto u64=[](auto n){return static_cast<unsigned long long>(n);};
         std::fprintf(stderr,"[native-fmv-refusal] stage=%s qword=%zu actual=%016llx/%016llx expected=%016llx/%016llx\n",
@@ -2118,33 +2110,6 @@ void finish(const Cpu &c) {
 }
 }
 
-#ifdef PS2_GPU
-// A source draw may replace exactly one authenticated stock kick. Still
-// execute every PACKED write, including the assembler's rollover below.
-static bool try_source_geometry(const State &s,const Vertex *v,int count) {
-    auto *claim=at1_geometry::active_kick;
-    if(!claim || std::exchange(claim->consumed,true))return false;
-    const auto &d=claim->draw;
-    const auto &h=d.header;
-    if(!at1_geometry::consumer)return false;
-    const auto kind=unsigned(s.prim)&7u;
-    const auto prim=(s.prmodecont&1u)?s.prim:(kind|(s.prmode&~7ull));
-    if(kind!=claim->assembled_kind || (prim&~7ull)!=(h.prim&~7u) ||
-       h.count!=unsigned(count) || !(h.flags&at1_geometry::source_plane) ||
-       (h.flags&at1_geometry::texture_write) || !at1_geometry::valid(d) ||
-       ((prim&16u) && s.ctx[(prim>>9)&1u].tex0!=h.tex0))return false;
-    for(int i=0;i<count;++i) {
-        const auto &p=d.vertices[i];
-        const auto rgba=unsigned(v[i].r)|(unsigned(v[i].g)<<8)|(unsigned(v[i].b)<<16)|(unsigned(v[i].a)<<24);
-        if(p.x!=float(v[i].x)/16 || p.y!=float(v[i].y)/16 || p.z!=v[i].z || p.fog!=v[i].f || p.rgba!=rgba)
-            return false;
-        if((prim&0x100u) ? (p.u!=float(v[i].u) || p.v!=float(v[i].v)) :
-                           (p.u!=v[i].s || p.v!=v[i].t || p.q!=v[i].q))return false;
-    }
-    return at1_geometry::consumer(s,d);
-}
-#endif
-
 // Inlined into the PACKED run (write_packed_run): as a call of its own it cost the ship about 0.15 ms of the drawing thread a frame.
 [[gnu::always_inline]] static inline void kick(bool draw) {
     State &s = g_state;
@@ -2164,14 +2129,12 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
         at1_scene_provenance::primitive(prim,s.queue,needed);
 #ifdef PS2_GPU
         if (title_replay) title_replay(s, s.queue);
-        else if (fmv_kick) fmv_kick(s, s.queue);
+        else if (title_strip_kick) title_strip_kick(s, s.queue);
         else if (gpu_on()) {
             if (const auto *band = std::exchange(g_new_game_band_kick, nullptr); band) [[unlikely]] {
                 const bool accepted = prim == 6 && needed == 2 && gpu::draw_authored_rgb24_band(s, s.queue, band->rgb);
                 report_new_game_band(accepted ? "draw-replaced" : "renderer-refused", at1_new_game_transition::pair_image_messages);
                 if (!accepted) gpu::draw(s, s.queue, needed);
-            } else if(at1_geometry::active_kick && try_source_geometry(s,s.queue,needed)) [[unlikely]] {
-                // The typed renderer owns this ordered raster, not the GS GPU path.
             } else if(endpoint) [[unlikely]] {
                 const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
                 gpu::draw(s, s.queue, needed);
@@ -2410,6 +2373,29 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
 // a fatal renderer/CLUT allocation failure must not replay the original draw.
 namespace {
 bool native_sprite_ready() { return !g_gsseq && !trace::g_any; }
+
+#ifdef PS2_GPU
+void retire_fmv_strip(const at1_fmv::PreparedFrame &frame, unsigned strip) {
+    gif::complete_fmv_sprite(at1_fmv::draw_graphics_tag, at1_fmv::draw_graphics_regs);
+    auto &s = g_state;
+    s.q = 1.0f;
+    write(0x00, 0x156); // PRE resets the original assembler count.
+    s.rgbaq = frame.rgbaq;
+    write(0x06, frame.tex0); // CLD stays before the corresponding draw.
+    const auto vertices = frame.strip_vertices(strip);
+    s.queue[0] = vertices[0];
+    s.queue[1] = vertices[1];
+    s.uv = vertices[1].u | (std::uint64_t(vertices[1].v) << 16);
+    g_writes[0x05] += 2;
+    if (!strip) {
+        s.count = 2;
+        const auto whole = at1_fmv::whole_draw(s, vertices.data(), frame.geometry);
+        gpu::draw_fmv(whole.state, whole.vertices, frame.image);
+    }
+    s.count = 0;
+    ++g_primitives;
+}
+#endif
 void retire_native_sprite(const at1::native_ui::Canvas &canvas) {
     const auto &t=canvas.sprite_tail;
     const auto xyz=[&](unsigned x,unsigned y) {

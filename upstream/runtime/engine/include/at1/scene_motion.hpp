@@ -46,7 +46,11 @@ struct SourceTime {
     bool operator==(const SourceTime &) const = default;
 };
 
-bool supported_rate(int hz) noexcept;
+inline constexpr int max_rate_hz = 480;
+inline constexpr unsigned max_interior_slots = max_rate_hz / 60 - 1;
+inline constexpr bool supported_rate(int hz) noexcept {
+    return hz == 0 || hz == 120 || hz == 144 || hz == 165 || hz == 200 || hz == 240 || hz == max_rate_hz;
+}
 inline constexpr std::int64_t nominal_pair_limit_ns = 50'000'000;
 // Only the production presenter may use this bound, with measured adjacent
 // seals and explicit adaptive playout. Ordinary scene cadence still cuts at 50 ms.

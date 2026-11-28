@@ -1235,27 +1235,24 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             if(discrete==1)for(unsigned i=model_program==4 ? 2 : 0;i<4;++i)draw(field,v.data()+i,1);
             else for(unsigned i=0;i<3;i+=discrete==2 ? 2 : 1)draw(field,v.data()+i,2);
         } else if(panorama) {
-            ::ps2::at1_geometry::Draw fan{};
-            fan.header={unsigned(field.prim),c.tex0,x_scale,::ps2::at1_geometry::world|::ps2::at1_geometry::source_plane,
-                4,unsigned(::ps2::at1_geometry::Family::backdrop),{}};
-            for(unsigned i=0;i<4;++i) {
-                const auto &p=v[std::array{0u,1u,3u,2u}[i]];
-                fan.vertices[i]={float(p.x)/16.f,float(p.y)/16.f,p.z,
-                    118u|(111u<<8)|(126u<<16)|(87u<<24),p.s,p.t,p.q,p.f};
-            }
+            std::array fan{v[0],v[1],v[3],v[2]};
+            for(auto &corner:fan){corner.r=118;corner.g=111;corner.b=126;corner.a=87;}
             const auto render_fan=[&] {
                 emit_all();
                 std::array<unsigned,kSetupWords> setup{};
                 std::array<unsigned,kMipWords> mips{};
                 make_setup(field,field.prim,setup.data());make_mip(field,field.prim,mips.data());
                 std::vector<unsigned> triangles;
-                need(::ps2::at1_geometry::shapes(fan,[&](::ps2::at1_geometry::Shape shape) {
-                    subtract_source_origin(shape,c);
-                    PreparedNativeRaster raster;
-                    need(build_native_raster(shape,c,field.prim,raster),"independent panorama projection chart");
-                    raster.words[0]=0;
-                    triangles.insert(triangles.end(),std::begin(raster.words),std::end(raster.words));
-                }),"independent panorama triangles");
+                for(unsigned i=1;i<3;++i) {
+                    const std::array corners{fan[0],fan[i],fan[i+1]};
+                    std::array<unsigned,kPrimWords> record{};
+                    int box[4]{};
+                    need(prim_setup::triangle_scalar(record.data(),box,corners.data(),
+                        int(c.xyoffset&65535u),int((c.xyoffset>>32)&65535u),float(g_scale),
+                        setup[10],setup[11],(field.prim&0x100u)!=0,(field.prim&8u)!=0),
+                        "independent panorama triangle");
+                    triangles.insert(triangles.end(),record.begin(),record.end());
+                }
                 hw::SceneBatch batch{};
                 batch.prims=triangles.data();batch.prim_count=triangles.size()/kPrimWords;
                 batch.setups=setup.data();batch.setup_count=1;
@@ -1270,7 +1267,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             const bool reflected=edge<origin && origin-edge<(640u*16+5)/6 && right>origin && 2u*edge>=right &&
                 v[2].x==edge && v[3].x==right && v[0].y==v[1].y && v[2].y==v[3].y && v[0].y<v[2].y;
             need(reflected,"panorama control must expose the authored side");
-            for(auto &p:std::span(fan.vertices).first(4))p.x=float(edge)/8.f-p.x;
+            for(auto &corner:fan)corner.x=2u*edge-corner.x;
             render_fan();
         } else if(world_fan) {
             for(const auto indices:{std::array{0u,1u,3u},std::array{0u,3u,2u}}) {
@@ -1445,7 +1442,6 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
 }
 
 void actor_cel_motion_regression(bool ordinary) {
-    namespace g=::ps2::at1_geometry;
     namespace s=::at1::wgpu_scene;
     namespace a=::ps2::at1_scene_capture::actor_scene;
     constexpr unsigned w=64,h=48,tbp=0x3000,cbp=0x2d00;
@@ -1525,11 +1521,16 @@ void actor_cel_motion_regression(bool ordinary) {
         } else {
             // Independent ordinary raster control at the requested sampled
             // pose, with no persistent resource or interpolation identity.
-            g::Draw draw{};
-            draw.header={0x156,material.ctx[0].tex0,1,g::world|g::source_plane,2,unsigned(g::Family::actor),{}};
-            draw.vertices[0]={x,12,900,0x80808080u,float(uv),8,1};
-            draw.vertices[1]={x+span,18,900,0x80808080u,float(uv+64),72,1};
-            need(draw_native_geometry(material,draw),"independent indexed actor cel");
+            std::array<Vertex,2> stock{};
+            const auto origin=material.ctx[0].xyoffset;
+            for(unsigned i=0;i<stock.size();++i) {
+                auto &corner=stock[i];
+                corner.x=unsigned(origin&65535u)+unsigned((x+i*span)*16.f);
+                corner.y=unsigned((origin>>32)&65535u)+(12+i*6)*16;
+                corner.z=900;corner.r=corner.g=corner.b=corner.a=128;
+                corner.u=uv+i*64;corner.v=8+i*64;corner.q=1;corner.f=255;
+            }
+            draw(material,stock.data(),int(stock.size()));
         }
         flush_all();submit();
         hw::scene_picture({0,1,fpsm,0,0,w,h,0,false,false,token,false,true,true},true,true);

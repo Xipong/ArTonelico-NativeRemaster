@@ -8,6 +8,7 @@
 #include "at1_hse_dma_hooks.hpp"
 #pragma GCC diagnostic pop
 #include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include "gs/gif.hpp"
 #include <deque>
 #include <iostream>
@@ -181,7 +182,43 @@ std::vector<std::pair<unsigned,std::uint64_t>> expected(const std::array<std::ui
 }
 }
 #ifndef AT1_PACKET_TRANSPORT_HELPERS_ONLY
+static void retired_geometry_state() {
+ using namespace ps2;
+ using namespace ps2::gif;
+ constexpr std::uint64_t old_geometry_regs=0x41543147454f4d0full;
+ g_paths[3]={true,5,2,1,0,0,old_geometry_regs,true,false};
+ state::Writer original;original.set_version(13);
+ gif::state(original);
+ for(unsigned version:{14u,15u}) {
+  state::Reader initial(original.out.data(),original.out.size());initial.set_version(13);
+  gif::state(initial);
+  state::Writer current;current.set_version(version);
+  gif::state(current);
+  const auto prefix=original.out.size();
+  check(current.out.size()==prefix+8*sizeof(std::uint32_t));
+  check(std::equal(original.out.begin(),original.out.end(),current.out.begin()));
+  check(std::all_of(current.out.begin()+prefix,current.out.end(),[](auto n){return n==0;}));
+  store<std::uint32_t>(current.out.data()+prefix+24,5);
+  store<std::uint32_t>(current.out.data()+prefix+28,2);
+  current.out.resize(current.out.size()+32,0x7f); // already received payload
+  current.tag("following");
+  state::Reader loaded(current.out.data(),current.out.size());loaded.set_version(version);
+  gif::state(loaded);
+  loaded.tag("following");
+  check(g_paths[3].active && g_paths[3].loop==2);
+  // Finish the old NOP and then process the next original PACKED tag.
+  const std::array<std::uint64_t,10> path_tail{0,0,0,0,0,0,0x1000000000008001ull,10,0x80,0};
+  gs::writes.clear();
+  render(3,reinterpret_cast<const std::uint8_t *>(path_tail.data()),5);
+  check(!g_paths[3].active);
+  check(gs::writes==std::vector<std::pair<unsigned,std::uint64_t>>{{15,0},{15,0},{15,0},{10,0x80}});
+ }
+ render_reset();
+ gs::writes.clear();
+ gs::hud_writes.clear();
+}
 int main(){try{
+ retired_geometry_state();
  at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
  at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
  for(unsigned mode=0;mode<3;++mode)for(unsigned offset:{0u,8192u})for(unsigned seed=0;seed<16;++seed){

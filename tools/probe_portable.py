@@ -171,6 +171,15 @@ def presentation_statistics(text: str) -> dict:
             for key, value in re.findall(r'\b([a-z][a-z0-9_]*)=([0-9]+(?:\.[0-9]+)?)(?= |$)', lines[-1])}
 
 
+def presentation_settings(text: str) -> dict:
+    row = re.search(r'^\[present-settings\] requested_cap=(\d+) requested_motion_hz=(\d+) '
+                    r'motion_grid_hz=(\d+) desktop_mode_hz=(\d+)\r?$', text, re.M)
+    if not row:
+        return {}
+    return dict(zip(('requested_cap', 'requested_motion_hz', 'motion_grid_hz', 'desktop_mode_hz'),
+                    map(int, row.groups())))
+
+
 def presentation_deadline(text: str) -> dict | None:
     rows = [line for line in text.splitlines() if line.startswith('[present-deadline] ')]
     if not rows:
@@ -225,7 +234,7 @@ def retain_motion_witness(data: Path, out: Path, interval: tuple[int, int]) -> d
             any(type(value.get(k)) is not int for k in fields)):
         raise ValueError('invalid motion witness receipt')
     left, right, slot, n, d, w, h = (value[k] for k in fields)
-    if (not interval[0] <= left < right <= interval[1] or right-left != 1 or not 1 <= slot <= 3 or
+    if (not interval[0] <= left < right <= interval[1] or right-left != 1 or not 1 <= slot <= 7 or
             not 0 < n < d or not 1 <= w <= 8192 or not 1 <= h <= 8192 or ((4*w+255)&~255)*h > 32<<20):
         raise ValueError('motion witness tokens, fraction, slot or texture extent refused')
     header = f'P6\n# native-wgpu-scene-before-window-hud\n{w} {h}\n255\n'.encode('ascii')
@@ -327,7 +336,7 @@ def parse_args():
     p.add_argument('--no-hd', action='store_true', help='exercise launcher HD disable override against configured INI')
     p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
-    p.add_argument('--interpolation-hz', type=int, choices=(0,120,144,165,200,240),
+    p.add_argument('--interpolation-hz', type=int, choices=(0,120,144,165,200,240,480),
                    help='one-run source-motion rate; 0 explicitly disables interpolation')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
     p.add_argument('--gpu-backend', choices=('vulkan','dx12'), help='request an exact native backend for this run')
@@ -336,6 +345,7 @@ def parse_args():
     p.add_argument('--width', type=int, default=1280, help='actual QA client width, not a performance fallback')
     p.add_argument('--height', type=int, default=800, help='actual QA client height')
     p.add_argument('--render-percent', type=int, choices=(50,75,100,125,150,200), default=100, help='public output-relative raster setting')
+    p.add_argument('--fullscreen', choices=('0','1'), help='public borderless-fullscreen override')
     p.add_argument('--widescreen', choices=('0','1'), help='public projection override')
     p.add_argument('--skip-opening', choices=('0','1'), help='use the original title-opening skip')
     p.add_argument('--qa-card-evidence', type=Path, help='copy a verified archived QA card to the isolated run; never a live save')
@@ -432,6 +442,8 @@ def main() -> int:
         native += ['--no-hd']
     if a.fps_limit is not None:
         native += ['--fps-limit', str(a.fps_limit)]
+    if a.fullscreen is not None:
+        native += ['--fullscreen', a.fullscreen]
     if a.interpolation_hz is not None:
         native += ['--interpolation-hz', str(a.interpolation_hz)]
     if a.present_mode is not None:
@@ -621,6 +633,7 @@ def main() -> int:
               'first_save_ready': fresh_save,
               'qa_card_seed_sha256': card_seed,
               'hd_disabled': a.no_hd,
+              'presentation_settings': presentation_settings(text),
               'presentation_statistics': presentation_statistics(text),
               'presentation_deadline': presentation_deadline(text),
               'interpolation_hz': {'requested': a.interpolation_hz, 'planned': plan.get('interpolation_hz')},

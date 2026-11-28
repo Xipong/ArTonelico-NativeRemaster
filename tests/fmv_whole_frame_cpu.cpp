@@ -137,16 +137,17 @@ int main() {
         ++emitted;
     };
     ++verts[0].a; assert(!expand(*frame,state,verts));
-    --verts[0].a; assert(expand(*frame,state,verts));
+    --verts[0].a;
+    const auto expanded = expand(*frame,state,verts);
+    assert(expanded);
     auto duplicate = *frame;
     duplicate.picture++;
     FrameMaterial materials;
     auto image = materials.take(*frame);
     assert(image && materials.take(duplicate)==image);
     assert(!expand(*frame,state,verts) && duplicate.pixels.empty());
-    FrameReplay replay{image};
-    for (unsigned i=0;i<strip_count;++i) replay.kick(state,verts,sink);
-    assert(replay.consumed==strip_count && emitted==1);
+    sink(expanded->state,expanded->vertices,image);
+    assert(emitted==1);
     std::puts("PASS FMV: retail source gate, 286720 CT32 texels, immutable ownership, authenticated packet expansion and refusals");
 
     std::vector<std::uint8_t> wire{'A','T','1','F','M','V','0','1'};

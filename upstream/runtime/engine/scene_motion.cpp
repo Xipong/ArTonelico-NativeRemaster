@@ -10,7 +10,7 @@ namespace {
 constexpr std::int64_t second = 1'000'000'000;
 
 // Decompose both products instead of multiplying an absolute monotonic time
-// by Hz. Quantize each slot once, so neither 144 nor 240 drifts over a run.
+// by Hz. Quantize each slot once, so fractional periods do not accumulate rounding error.
 std::int64_t slot_at(std::int64_t elapsed, int hz) noexcept {
     return (elapsed / second) * hz + (elapsed % second) * hz / second;
 }
@@ -45,10 +45,6 @@ bool valid_layout(const ScenePose &pose) noexcept {
     return end == pose.points.size();
 }
 } // namespace
-
-bool supported_rate(int hz) noexcept {
-    return hz == 0 || hz == 120 || hz == 144 || hz == 165 || hz == 200 || hz == 240;
-}
 
 std::optional<Sample> sample_at(SourceTime left, SourceTime right, std::int64_t a,
                                std::int64_t b, std::int64_t due) noexcept {

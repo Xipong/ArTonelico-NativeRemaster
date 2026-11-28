@@ -11,7 +11,6 @@ def production_transport_source():
     from rendering.presentation.test_gpu_present_ack import scope
     gif=(RT/'src/gs/gif.cpp').read_text()
     pieces=[scope(gif,'struct Path {')+';',
-        next(line for line in gif.splitlines() if line.startswith('at1_geometry::Pending g_native_geometry[')),
         'Path g_paths[4],g_scan[4]; std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{},g_runaway[4]{};',
         'constexpr int kEndPacket=0x100; unsigned g_stat=0; void note(int&,int,unsigned,char,unsigned){} bool exists(unsigned){return true;}',
         'template<typename Sink>\n'+scope(gif,'void walk(Path &p,'),
@@ -32,12 +31,11 @@ def production_transport_source():
         scope(gif,'void transfer(int path,'),scope(gif,'void transfer_hse('),
         scope(gif,'void transfer_q38('),scope(gif,'static bool q38_trailer('),scope(gif,'static unsigned trailer_count('),scope(gif,'std::uint32_t stream_bytes('),
         scope(gif,'[[gnu::noinline]] static void handle_trailer('),scope(gif,'void transfer_queued('),scope(gif,'void render_queued('),
-        scope(gif,'void set_path3_masked(')]
+        scope(gif,'void set_path3_masked('),scope(gif,'void state(ps2::state::Stream &s) {')]
     gs=(RT/'src/gs/gs.cpp').read_text()
     system=(RT/'src/system.cpp').read_text()
     source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
     source=('#include "at1_encounter_hud_qa.hpp"\n'
-            '#include "at1_geometry.hpp"\n'
             '#include "at1_new_game_transition.hpp"\n'
             'namespace ps2::gs::at1_new_game_transition {\n'
             'void render_capture_setup(const std::uint8_t*,std::uint32_t,const ReadbackSlice&){std::abort();}\n}\n'

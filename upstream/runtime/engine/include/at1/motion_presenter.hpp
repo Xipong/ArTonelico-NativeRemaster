@@ -96,7 +96,7 @@ struct MotionSlot {
     // capture, menu or transition. CPU preparation needs no queue credit;
     // submission/presentation still require a spare GPU/surface slot.
     bool spare{};
-    unsigned ordinal{1}; // owner-assigned interior slot, 1..3 within a source pair
+    unsigned ordinal{1}; // owner-assigned interior slot within a source pair
     // Optional recording lead only. It never advances the presentation window.
     std::int64_t lead_ns{};
 };
@@ -185,7 +185,7 @@ private:
     MotionScene::Lease left_scene_, right_scene_; // left exists only for a qualified scene pair
     // Preparation of the next slot may overlap presentation of the previous
     // one. Pin their independent receipts and both attachments until retirement.
-    std::array<PendingSlot,3> slots_{};
+    std::array<PendingSlot,scene_motion::max_interior_slots> slots_{};
     std::uint64_t next_serial_{}; // not reset; a late worker receipt cannot tag a newer recording
     unsigned last_recorded_{}, last_claimed_{};
 };

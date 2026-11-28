@@ -114,7 +114,7 @@ def test_fmv_aot_to_gif(tmp_path):
     exe = tmp_path / 'fmv-aot-gif'
     subprocess.run([os.environ.get('AT1_FMV_CXX', 'clang++'), '-std=c++20', '-O1', '-g', '-DPS2_GPU',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    *['-I'+str(p) for p in (tmp_path, RT/'include', RT/'src', ROOT/'native')],
+                    *['-I'+str(p) for p in (tmp_path, RT/'include', RT/'src', ROOT/'native', RT.parent/'engine/include')],
                     str(ROOT/'tests/runtime/fmv_aot_gif.cpp'),
                     str(RT/'src/gs/gif.cpp'), '-o', str(exe)], check=True, timeout=120)
     for mode in ('player', 'original'):

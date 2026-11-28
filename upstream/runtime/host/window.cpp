@@ -3279,6 +3279,16 @@ static void report_presentation_statistics() {
                      static_cast<unsigned long long>(s.deadline_resyncs));
 }
 
+static void report_presentation_settings(bool motion_session) {
+    const int display=g_window ? SDL_GetWindowDisplayIndex(g_window) : -1;
+    SDL_DisplayMode display_mode{};
+    const int display_hz=display>=0 && SDL_GetCurrentDisplayMode(display,&display_mode)==0 ? display_mode.refresh_rate : 0;
+    const int requested_motion=host_presentation::interpolation_hz();
+    std::fprintf(stderr,"[present-settings] requested_cap=%d requested_motion_hz=%d motion_grid_hz=%d desktop_mode_hz=%d\n",
+        g_live_video.fps,requested_motion,motion_session ? host_presentation::boundary.effective_motion_rate(requested_motion) : 0,
+        display_hz);
+}
+
 int run_window(const std::function<int()> &emulate) {
 #if defined(_WIN32) && defined(PS2_PROFILE)
     register_at1_render_trace_target();
@@ -3311,6 +3321,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fprintf(stderr, "[present] scheduling=%s; repeats are native presents, not new game pictures\n",
                  g_scheduled_gpu ? "independent WebGPU deadline" : "source-bound capture");
     if (!threads) {
+        report_presentation_settings(false);
         ps2::g_options.on_vblank = on_vblank;
         int result = emulate();
         if (!write_closing_native_snapshot() && result == 0) result = 1;
@@ -3327,7 +3338,7 @@ int run_window(const std::function<int()> &emulate) {
     // can prepare that source while the simulation waits for the same edge.
     // Unpaced, device-clock and exact diagnostic paths never defer a source.
     const bool align_source_clock = g_scheduled_gpu && !drain_diagnostic_sources && !no_limit() && !audio_paced();
-    [[maybe_unused]] const bool motion_session = align_source_clock && ps2::os::env("PS2_SCENE_CAPTURE").empty();
+    const bool motion_session = align_source_clock && ps2::os::env("PS2_SCENE_CAPTURE").empty();
 #ifdef _WIN32
     const bool prepare_source_early = align_source_clock;
 #else
@@ -3381,6 +3392,7 @@ int run_window(const std::function<int()> &emulate) {
             g_waits.emulation_frame();
         }
     };
+    report_presentation_settings(motion_session);
     const bool trace_slow = g_scheduled_gpu && ps2::os::env("AT1_HOST_PRESENT_TAIL") == "1";
     const bool trace_window = g_scheduled_gpu && (trace_slow || ps2::tail_trace::range().first);
     std::unique_ptr<ps2::tail_trace::WindowPresentTrace> present_trace;
@@ -3455,8 +3467,8 @@ int run_window(const std::function<int()> &emulate) {
             const auto source = ps2::gs::gpu::scheduled_source_deadline();
             if (source != host_presentation::Clock::time_point{})
                 budget = std::clamp(std::chrono::duration<double,std::milli>(source-now).count(),0.25,budget);
-            // Don't spend an 8-ms queue slice across two 240 Hz slots. Yield
-            // only for an actual sealed pose; ordinary frames keep the budget.
+            // Bound the queue slice by the next sealed pose. Ordinary frames
+            // keep their budget when no optional slot is available.
             if (work.slot.ordinal) {
                 budget = std::clamp(std::chrono::duration<double,std::milli>(work.wake-now).count(),0.25,budget);
             }

@@ -1,12 +1,20 @@
 // Optional consumer for canvases captured by the real editable-dialogue AOT
 // fixture. Reuses only the Vulkan device/context above; the scene projection,
 // operation ordering, compute shader and readback are the production path.
-void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned index) {
+void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned index,
+                     bool use_retained_target) {
     using namespace live;
     scene_reset();
+    const auto aspect=::at1::camera::drawable_aspect(int(f.width),int(f.height),f.wide);
+    const auto scale=::at1::camera::x_scale(aspect);
+    scene_extent(f.width,f.height,640,448,f.wide,scale);
     SC.gen=make_gen(f.width,f.height,640,448);
     check(bool(SC.gen),"dialogue native attachment");
+    SC.gen->widescreen=f.wide;
+    SC.gen->x_scale=scale;
     SC.valid=true;SC.fbp=0;SC.fbw=10;SC.fpsm=1;
+    SC.logical_w=640;SC.logical_h=448;
+    SC.width=f.width;SC.height=f.height;SC.widescreen=f.wide;SC.x_scale=scale;
     Rect view;view.add(0,0,639,447);
     SC.color_pages=scene_pages(0,10,1,view);SC.depth_pages.reset();
     constexpr unsigned background=0x5d9f4c1e;
@@ -25,14 +33,34 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
     native_ui_bridge::Target admitted;
     check(native_ui_bridge::admit(state,canvas,admitted),"captured dialogue bridge admission");
     scene_position(1);
+    const auto destination_id=SC.gen->id;
+    std::uint64_t offscreen_id=0;
+    if(use_retained_target) {
+        scene_retain_work(true,true);
+        SC.gen=make_gen(320,224,320,224);
+        check(bool(SC.gen),"unrelated offscreen attachment");
+        offscreen_id=SC.gen->id;
+        SC.fbp=0x2800;SC.fbw=5;SC.logical_w=320;SC.logical_h=224;
+        SC.width=320;SC.height=224;SC.widescreen=false;SC.x_scale=1.f;
+        Rect offscreen;offscreen.add(0,0,319,223);
+        SC.color_pages=scene_pages(SC.fbp,SC.fbw,SC.fpsm,offscreen);
+    }
     const auto clip=scene_canvas(admitted,canvas,0);
-    check(clip.width && clip.height && LV.ops.size()==1 && LV.ops[0].after==1,
-          "captured dialogue lost scene extent or ordering");
+    check(clip.width && clip.height && LV.ops.size()==1 && LV.ops[0].after==1 &&
+          LV.ops[0].g->id==destination_id,
+          "captured dialogue lost its native target or ordering");
+    if(use_retained_target) {
+        check(SC.gen->id==offscreen_id,"dialogue displaced the unrelated offscreen writer");
+        const auto selected=scene_picture({0,10,1,0,0,640,448,0,false,false,7},true,true);
+        check(selected.width==f.width && selected.height==f.height && selected.audit_bank==destination_id &&
+              selected.canvases==1 && SC.selection && SC.selection->widescreen==f.wide,
+              "dialogue fell back from the retained native target");
+    }
     std::array<unsigned,64> parameters{};
     const unsigned words[]{admitted.bp,admitted.bw,unsigned(canvas.x),unsigned(canvas.y),canvas.width,canvas.height,
         0,admitted.left,admitted.right,admitted.top,admitted.bottom,admitted.psm,canvas.raster_scale,
         0,canvas.width*canvas.height,canvas.width,unsigned(canvas.x),clip.logical_w,clip.logical_h,
-        clip.x,clip.y,clip.width,clip.height,unsigned(clip.widescreen),0,clip.source_x,clip.source_y,
+        clip.x,clip.y,clip.width,clip.height,scene_x_projection(clip.x_scale),0,clip.source_x,clip.source_y,
         unsigned(clip.logical_w!=0)};
     std::copy(std::begin(words),std::end(words),parameters.begin());
     const auto param=f.gpu.buffer(256,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst,parameters.data());
@@ -58,14 +86,18 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
     wgpuQueueSubmit(f.gpu.queue,1,&commands);
     const auto actual=f.gpu.read(readback,std::size_t(f.pitch)*f.height*4);
 
-    // Independent rational-area oracle: invert the authored 4:3/16:9 map at
+    // Independent rational-area oracle: invert the fitted scene chart at
     // every physical pixel edge, apply the original scissor at sample centers,
     // integrate captured four-density ink and apply signed GS /128 source-over.
     // No production clip/projection helper is
     // used here. A <=2 RGB LSB allowance covers f32 integration at half ties;
     // truly uncovered pixels and CT24 alpha must remain bit-identical.
-    const std::int64_t d=canvas.raster_scale,denx=f.width*(f.wide?3:1),deny=f.height;
-    const std::int64_t xstep=f.wide?2560:640,xoffset=f.wide?320LL*f.width:0;
+    const std::int64_t d=canvas.raster_scale,deny=f.height;
+    const std::int64_t chart_w=f.wide ? 3LL*f.width : 4;
+    const std::int64_t chart_h=f.wide ? 4LL*f.height : 4;
+    const auto denx=chart_h*f.width;
+    const auto xstep=640*chart_w;
+    const auto xoffset=320*(chart_w-chart_h)*f.width;
     const auto area=std::uint64_t(d*d*xstep*448);
     unsigned changed=0,untouched=0,max_error=0;
     for(unsigned y=0;y<f.height;++y)for(unsigned x=0;x<f.width;++x) {
@@ -104,7 +136,8 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
         changed+=value!=background;
     }
     check(changed && untouched && !f.gpu.errors,"dialogue pixels missing or WGPU validation failed");
-    std::cout<<"PASS editable dialogue canvas="<<index<<" source="<<canvas.x<<','<<canvas.y<<' '
+    std::cout<<"PASS editable dialogue canvas="<<index<<" retained="<<use_retained_target
+             <<" source="<<canvas.x<<','<<canvas.y<<' '
              <<canvas.width<<'x'<<canvas.height<<" physical="<<f.width<<'x'<<f.height<<" wide="<<f.wide
              <<" checked="<<f.width*f.height<<" changed="<<changed<<" untouched="<<untouched
              <<" max_rgb_lsb="<<max_error<<'\n';
@@ -127,7 +160,8 @@ void dialogue_canvases(Fixture &fixture,const char *path) {
         canvas.rgba.resize(std::size_t(canvas.width)*canvas.height*16);
         input.read(reinterpret_cast<char *>(canvas.rgba.data()),canvas.rgba.size()*4);
         check(bool(input) && at1::native_ui::valid(canvas),"incomplete dense dialogue capture");
-        dialogue_canvas(fixture,canvas,i);
+        dialogue_canvas(fixture,canvas,i,false);
+        dialogue_canvas(fixture,canvas,i,true);
     }
     check(input.peek()==std::ifstream::traits_type::eof(),"trailing dialogue capture data");
 }

@@ -11,11 +11,11 @@ spec = importlib.util.spec_from_file_location('probe_resume', TOOL)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 def frame_offset(version):
-    return (12 + (m.RESOURCE_PREFIX_SIZE if version == 12 else 0) + 8 +
+    return (12 + (m.RESOURCE_PREFIX_SIZE if version >= 12 else 0) + 8 +
             m.CPU_SIZE + m.RAM_SIZE + m.SCRATCHPAD_SIZE + 16)
 
 
-@pytest.fixture(params=[11, 12])
+@pytest.fixture(params=[11, 12, 13, 14, 15])
 def state_version(request):
     return request.param
 
@@ -25,7 +25,7 @@ def sources(tmp_path, frame=41999, version=11):
     # Sparse preflight fixture: the native machine reader owns full validation.
     with state.open('wb') as f:
         f.write(b'PS2STATE'+struct.pack('<I',version))
-        if version == 12:
+        if version >= 12:
             f.write(b'at1res\0\0'+bytes(m.RESOURCE_PREFIX_SIZE-8))
         f.write(b'ee\0\0\0\0\0\0')
         f.seek(frame_offset(version)); f.write(struct.pack('<Q',frame))
@@ -53,7 +53,7 @@ def test_resume_copies_sources_and_counts_absolute_frames(tmp_path, state_versio
 @pytest.mark.parametrize('damage',['magic','version','tag','end','short'])
 def test_resume_refuses_bad_preflight_without_copies(tmp_path,damage,state_version):
     state,card,run=sources(tmp_path,version=state_version)
-    ee_offset = 12 + (m.RESOURCE_PREFIX_SIZE if state_version == 12 else 0)
+    ee_offset = 12 + (m.RESOURCE_PREFIX_SIZE if state_version >= 12 else 0)
     with state.open('r+b') as f:
         if damage=='short': f.truncate(12)
         else:

@@ -104,8 +104,20 @@ The [AOT CPU witness](../../../tests/test_native_ui_text.py) checks the original
 A dialogue body uses the same synchronous **render receipt** contract as a
 field/System/Items label. The render owner must admit the target before the
 guest glyphs are suppressed. This adds no GPU-idle wait and does not change
-the batch budget. Measure synchronization cost in a separate Windows run
-with identical source-ACK conditions and readback disabled.
+the batch budget. The canvas can write the exact retained color attachment
+after another target becomes current. It uses that attachment's fitted
+projection and keeps the source glyph positions, coverage and clipping.
+Measure synchronization cost in a separate Windows run with identical
+source-ACK conditions and readback disabled.
+
+The [offscreen dialogue check](../../../tests/run_pc_scene_ct24_batch_wgpu.py)
+reads the real AOT test canvases and compares the current and retained WGPU
+attachments pixel by pixel at 4:3, 16:9, 21:9 and 16:10. Set
+`AT1_DIALOGUE_CANVASES` to a scratch file when running the AOT recovery test,
+then pass that file as `--dialogue-canvases`. In Windows, collect
+`--scene-audit FIRST,LAST` and `--present-frame` across the displayed dialogue
+and its neighboring source frames. Check the actual `fitted=` aperture and
+`canvases=` on the selected bank alongside the lossless captures.
 
 #### Визуальная регрессия: кристалл и люк после первого боя
 

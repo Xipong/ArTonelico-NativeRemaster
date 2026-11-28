@@ -24,6 +24,20 @@ def targets():
              'targets': {UI_ID: {'source_sha256': HASH, 'parts': ['', ' — ', '']}}})
 
 
+def test_verify_package_refuses_stale_bytes_without_overwriting(tmp_path):
+    package = tmp_path / 'ui.at1ui'
+    with pytest.raises(ValueError, match='campaign package missing'):
+        kit.verify_package(package, b'current')
+    assert not package.exists()
+
+    package.write_bytes(b'outdate')
+    with pytest.raises(ValueError, match='stale campaign package: .*ui.at1ui'):
+        kit.verify_package(package, b'current')
+    assert package.read_bytes() == b'outdate'
+
+    kit.verify_package(package, b'outdate')
+
+
 def test_story_overlay_rehydrates_only_authored_text():
     stock = [{'kind': 'text', 'text': '日'}, {'kind': 'opaque_ascii', 'hex': '4352'},
              {'kind': 'text', 'text': '月'}]

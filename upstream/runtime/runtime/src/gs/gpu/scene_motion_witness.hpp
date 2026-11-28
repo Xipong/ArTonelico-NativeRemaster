@@ -1,6 +1,7 @@
 #pragma once
 
 #include "present_capture.hpp"
+#include "at1/scene_motion.hpp"
 
 namespace ps2::gs::gpu {
 // Optional one-shot readback of the exact three native targets. The caller
@@ -24,7 +25,7 @@ public:
     bool encode(WGPUDevice device,WGPUCommandEncoder encoder,const std::array<WGPUTexture,3> &textures,
                 std::uint64_t max_buffer,std::uint64_t before,std::uint64_t after,unsigned ordinal,
                 std::int64_t numerator,std::int64_t denominator,bool hud) noexcept try {
-        if (!requested(before,after) || !device || !encoder || !ordinal || ordinal>3 ||
+        if (!requested(before,after) || !device || !encoder || !ordinal || ordinal>::at1::scene_motion::max_interior_slots ||
             numerator<=0 || numerator>=denominator) return false;
         attempted_=true;
         if (!textures[0] || !textures[1] || !textures[2] || textures[0]==textures[1] ||

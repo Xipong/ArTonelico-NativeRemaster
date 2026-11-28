@@ -25,8 +25,8 @@ def source():
     cpu = production_transport_source()
     gs = (RT/'src/gs/gs.cpp').read_text()
     system = (RT/'src/system.cpp').read_text()
-    gs_slice = gs[gs.index('static bool try_source_geometry('):]
-    signatures = ('static bool try_source_geometry(', 'static inline void kick(', 'static inline void vertex(',
+    gs_slice = gs[gs.index('static inline void kick('):]
+    signatures = ('static inline void kick(', 'static inline void vertex(',
                   'void write(std::uint32_t reg,',
                   'static inline void packed_one(', 'void write_packed(std::uint32_t reg,',
                   'void write_packed_run(const std::uint8_t *data,',

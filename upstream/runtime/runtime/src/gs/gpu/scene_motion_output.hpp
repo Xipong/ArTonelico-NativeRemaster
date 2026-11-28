@@ -149,8 +149,8 @@ private:
     WGPUDevice device_;
     ::at1::wgpu_scene::MotionPresenter presenter_;
     Source left_,right_;
-    std::array<Bank,3> banks_{};
-    std::array<bool,3> attempted_{};
+    std::array<Bank,::at1::scene_motion::max_interior_slots> banks_{};
+    std::array<bool,::at1::scene_motion::max_interior_slots> attempted_{};
     std::uint64_t next_generation_=std::numeric_limits<std::uint64_t>::max();
 };
 } // namespace ps2::gs::gpu
