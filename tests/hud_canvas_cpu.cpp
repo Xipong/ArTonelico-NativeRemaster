@@ -388,6 +388,26 @@ int main(int argc,char **argv) {
         auto other=p;other.first.owner=other.second.owner=0x9999;other.first.family=other.second.family=packets::Family::encounter;
         check(hud::append(builder,other,s,two,submit) && admitted.images.size()==2 && same(admitted.images[0],one) && same(admitted.images[1],two),"different HUD owners keep original source order in one frame");
         check(builder.pending().images[0].pixels.data()==first_pixels,"accepted append does not deep-copy the earlier image");
+        at1::ui_canvas::Hud transfer;
+        auto first_owned=one;
+        const auto *first_owned_pixels=first_owned.pixels.data();
+        check(hud::append(transfer,p,s,std::move(first_owned),submit) &&
+              transfer.pending().images[0].pixels.data()==first_owned_pixels &&
+              same(transfer.pending().images[0],one),"new owned HUD frame adopts producer pixels");
+        auto second_owned=two;
+        const auto *second_owned_pixels=second_owned.pixels.data();
+        check(hud::append(transfer,p,s,std::move(second_owned),submit) &&
+              transfer.pending().images[0].pixels.data()==first_owned_pixels &&
+              transfer.pending().images[1].pixels.data()==second_owned_pixels &&
+              same(transfer.pending().images[1],two),"same-frame owned append does not recopy either image");
+        allow=false;
+        auto declined=one;
+        check(!hud::append(transfer,p,s,std::move(declined),submit) &&
+              transfer.pending().images.size()==2 &&
+              transfer.pending().images[0].pixels.data()==first_owned_pixels &&
+              transfer.pending().images[1].pixels.data()==second_owned_pixels,
+              "refused owned append keeps both accepted images");
+        allow=true;admitted=builder.pending();
         const auto retained=builder.pending();const auto previous_submit=submits;
         allow=false;check(!hud::append(builder,p,s,one,submit) && same(builder.pending(),retained) && same(admitted,retained) && submits==previous_submit+1,"rejected same-frame GPU candidate is atomic");
         const auto no_storage=[](const ui::Canvas &)->bool {throw std::bad_alloc{};};

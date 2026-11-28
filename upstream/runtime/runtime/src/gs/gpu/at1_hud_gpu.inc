@@ -82,7 +82,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
         }
         // Allocation/admission succeeds before the caller suppresses its GS
         // primitive. A failed append preserves every earlier accepted image.
-        if(!at1::hud_canvas::append(g_hud_builder,pair,draw.space,image,stage_hud_canvas))return refused();
+        if(!at1::hud_canvas::append(g_hud_builder,pair,draw.space,std::move(image),stage_hud_canvas))return refused();
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &) {return refused();}
 }
@@ -119,7 +119,7 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
         image.sampling=at1::window_ui::ImageSampling::area;
         image.hud_anchor=at1::hud_canvas::placement(proof->first.family).anchor;
         image.aperture_clip=geometry.aperture_clip;
-        if(!at1::hud_canvas::append(g_hud_builder,*proof,space,image,stage_hud_canvas))return fail("window-hud-caption-admission");
+        if(!at1::hud_canvas::append(g_hud_builder,*proof,space,std::move(image),stage_hud_canvas))return fail("window-hud-caption-admission");
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &){return fail("window-hud-caption-allocation");}
 }
