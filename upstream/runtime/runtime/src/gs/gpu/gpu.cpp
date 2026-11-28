@@ -6053,17 +6053,17 @@ static unsigned scene_battle_caption(const at1::hd::Request &request,
 // Preserve real source geometry before the fixed GS scissor discards it.
 // It shares the existing material resolver and immutable command ordering,
 // but never dispatches a GS raster or marks canonical VRAM as written.
-void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
+static bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
                            std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key,
                            const std::uint32_t *s,const Vertex *vertices,int vertex_count) {
-    if (!g_pc_scene) return;
+    if (!g_pc_scene) return false;
     const char *refusal = nullptr;
     if (!hw::scene_unclipped_visible(s,record,0,&refusal)) {
         const auto frame = frame_count();
         if (scene_audit_includes(frame))
             hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,
                 static_cast<std::uint32_t>(g_commands.size()),{s[1],s[2],s[3],s[5],s[6]});
-        return;
+        return false;
     }
     hse::raster_decline(hse_key,hse::RasterStage::hw_only);
     auto &b=g_batch;
@@ -6084,7 +6084,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
             entry.shape[3]=((native_video::kAt1RasterHeight-1u)<<16)|(b.fbw*64u-1u);
             b.across_clut = true;
             ++g_wave_native_only_joined;
-            return;
+            return true;
         }
     }
     emit_all();
@@ -6112,6 +6112,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     batch.wide_only=true;
     record_scene_input(b,batch,material);
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
+    return true;
 }
 
 static void append_fringe_neighbour(Batch &b, const std::uint32_t (&shape)[kPrimWords],
@@ -6177,13 +6178,18 @@ struct PreparedNativeRaster {
 // A source kick must not change the ordered setup or flush an earlier image
 // when its canonical raster is refused. This also gives fan admission a
 // pure prerequisite: prepare every triangle before transferring ownership.
+static bool build_native_raster(const at1_geometry::Shape &shape,const Context &ctx,
+                                std::uint64_t attr,PreparedNativeRaster &raster) {
+    return at1_geometry::raster::make_record(shape,raster.words,raster.box,float(g_scale),
+                                             scissor_pair(ctx.scissor),scissor_pair(ctx.scissor>>32),
+                                             (attr&0x100u)!=0,(attr&8u)!=0);
+}
+static bool canonical_coverage(const PreparedNativeRaster &raster) {
+    return raster.box[0]<=raster.box[2] && raster.box[1]<=raster.box[3];
+}
 static bool prepare_native_kick(const at1_geometry::Shape &shape,const Context &ctx,
                                 std::uint64_t attr,PreparedNativeRaster &raster) {
-    if(!at1_geometry::raster::make_record(shape,raster.words,raster.box,float(g_scale),
-                                         scissor_pair(ctx.scissor),scissor_pair(ctx.scissor>>32),
-                                         (attr&0x100u)!=0,(attr&8u)!=0)) return false;
-    return std::max(0,raster.box[0])<=std::min(2047,raster.box[2]) &&
-           std::max(0,raster.box[1])<=std::min(2047,raster.box[3]);
+    return build_native_raster(shape,ctx,attr,raster) && canonical_coverage(raster);
 }
 static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
                       const at1_geometry::Shape *native = nullptr, const KickMotion *motion = nullptr,
@@ -6327,9 +6333,9 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     if (minx > maxx || miny > maxy) {
         // A source kick without an ordinary record is still owned by GS:
         // its original material may also need the native wide-only path.
-        if (!replacing_kick) draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
+        const bool admitted=!replacing_kick && draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
         hse::raster_decline(hse_key,hse::RasterStage::culled);
-        return false;
+        return admitted;
     }
     if (stat::g_on) stat::shape(st, attr, v, count, flags, minx, miny, maxx, maxy, cache.tex.lo, cache.tex.hi);
     if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
@@ -6718,8 +6724,8 @@ bool replace_native_floor_fan(const State &st,const at1_geometry::Draw &d) {
     const auto &ctx=st.ctx[(attr>>9)&1u];
 
     // Initially transfer only the independent, ordinary target/material
-    // case. The old reader still owns late wide-only triangles and any
-    // feedback or physical color/depth alias, including wrapped layouts.
+    // case. The old reader still owns feedback and physical color/depth
+    // aliases, including wrapped layouts.
     std::uint32_t setup[kSetupWords],mip[kMipWords];
     const auto flags=make_setup(st,attr,setup);
     make_mip(st,attr,mip);
@@ -6748,20 +6754,25 @@ bool replace_native_floor_fan(const State &st,const at1_geometry::Draw &d) {
             }
         }
         subtract_source_origin(shape,ctx);
-        if(!prepare_native_kick(shape,ctx,attr,rasters[count])){good=false;return;}
+        const auto &r=rasters[count];
+        if(!build_native_raster(shape,ctx,attr,rasters[count]) ||
+           (!canonical_coverage(r) && !hw::scene_unclipped_visible(setup,r.words,0,nullptr))) {
+            good=false;return;
+        }
         triangles[count++]=shape;
     }) || !good || !count) return false;
 
-    // Only now does the renderer own this fan. The prepared canonical records
-    // cannot decline shape coverage or cell sampling; normal upload/material
-    // cuts still run in exactly the original draw order. Use the original
-    // per-triangle motion keys, not the standalone fan's shape numbering.
+    // Only now does the renderer own this fan, including triangles visible
+    // only in the PC aperture. Destination ordering is the same as for
+    // individual kicks; a wide-only draw never writes canonical VRAM.
+    // Preserve the old tie to each canonical kick's motion key.
     State effective=st;
     effective.prmodecont=1;
     ++g_setup_generation;
     for(unsigned i=0;i<count;++i) {
-        const KickMotion marks{0,d.motion_part|i,d.motion_lifetime};
-        if(!record_native_raster(effective,triangles[i],ctx,marks,true,&rasters[i]))
+        const bool canonical=canonical_coverage(rasters[i]);
+        const KickMotion marks{0,canonical ? d.motion_part|i : 0,d.motion_lifetime};
+        if(!record_native_raster(effective,triangles[i],ctx,marks,canonical,&rasters[i]))
             throw std::logic_error("prepared floor raster refused after ownership transfer");
     }
     ++g_setup_generation;

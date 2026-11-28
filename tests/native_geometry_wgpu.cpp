@@ -218,7 +218,7 @@ void indexed_atlas_kicks() {
 void floor_fan_transactions() {
     constexpr unsigned width=640,height=448,depth=0x1200,tex=0x3100;
     const auto set_chart=[&](::at1::camera::AspectRatio aspect) {
-        native_scene_extent(width,height,width,height,false,{},false,aspect);
+        native_scene_extent(width,height,width,height,aspect!=::at1::camera::classic_aspect,{},false,aspect);
         ::at1::camera::publish_x_scale(::at1::camera::x_scale(aspect));
     };
     set_chart({4,3});
@@ -277,13 +277,37 @@ void floor_fan_transactions() {
     need(!replace_native_floor_fan(s,partial) && unchanged(),"late invalid floor corner changed frontier");
     need(!replace_native_floor_fan(s,wide_only) && unchanged(),"late outside floor triangle changed frontier");
     set_chart({16,9});wide_only.header.x_scale=.75f;
-    need(!replace_native_floor_fan(s,wide_only) && unchanged(),"wide-only final triangle claimed as a no-op");
-    set_chart({4,3});
+    auto last=at1_geometry::Shape{unsigned(s.prim&~7u)|3u,3,
+        {wide_only.vertices[0],wide_only.vertices[3],wide_only.vertices[4]}};
+    subtract_source_origin(last,ctx);
+    PreparedNativeRaster probe;
+    std::uint32_t setup[kSetupWords];
+    make_setup(s,s.prim,setup);
+    need(!prepare_native_kick(last,ctx,s.prim,probe) && hw::scene_unclipped_visible(setup,probe.words,0,nullptr),
+         "final triangle is supposed to have only widescreen coverage");
+    auto invisible=wide_only;
+    invisible.vertices[0].x=1728-180;
+    invisible.vertices[3].x=1728-170;
+    invisible.vertices[4].x=1728-172;
+    need(!replace_native_floor_fan(s,invisible) && unchanged(),"beyond-aperture final triangle partly claimed");
+    set_chart({4,3});wide_only.header.x_scale=1.f;
 
     auto alias=s;
     alias.ctx[0].tex0=ctx.tex0&~0x3fffull; // texture overlaps color
     auto aliased=valid;aliased.header.tex0=alias.ctx[0].tex0;
     need(!replace_native_floor_fan(alias,aliased) && unchanged(),"feedback floor fan changed frontier");
+
+    // Late refusal must not advance an unrelated earlier fragmented image.
+    State pending{};
+    pending.bitbltbuf=(0x3500ull<<32)|(1ull<<48);
+    pending.trxreg=4ull|(1ull<<32);
+    std::array<std::uint8_t,16> bytes{};
+    image_begin(pending);image_data(bytes.data(),1);image_data(bytes.data()+1,bytes.size()-1);
+    need(g_image.active && g_image.pending.size()==bytes.size(),"missing fan IMAGE fixture");
+    need(!replace_native_floor_fan(s,wide_only) && unchanged() && !g_image.done &&
+         g_image.pending.size()==bytes.size(),"late refusal changed the earlier IMAGE frontier");
+    // Clear this isolated fixture before the subsequent order comparison.
+    g_image={};
 
     hw::scene_motion_capture(true);
     need(replace_native_floor_fan(s,valid),"ordinary floor fan refused");
@@ -324,7 +348,40 @@ void floor_fan_transactions() {
     for(unsigned y=72;y<91;++y)for(unsigned x=0;x<20;++x)
         need(z(44+x,y)==z(96+x,y),"floor fan changed packed depth");
     need(z(47,76)!=0,"floor fan depth is absent");
-    std::cout<<"PASS whole floor fan: exact order, projected color, depth, per-triangle keys and complete refusal\n";
+    set_chart({16,9});wide_only.header.x_scale=.75f;
+    auto reference=wide_only;
+    for(unsigned i=0;i<5;++i)reference.vertices[i].y+=60;
+    need(replace_native_floor_fan(s,wide_only),"mixed-aperture floor fan did not transfer");
+    for(unsigned i=2;i<reference.header.count;++i) {
+        auto tri=reference;
+        tri.header.prim=(tri.header.prim&~7u)|3u;
+        tri.header.count=3;
+        tri.vertices[1]=reference.vertices[i-1];tri.vertices[2]=reference.vertices[i];
+        tri.motion_part|=i-2;
+        if(replace_native_geometry_kick(s,tri)) continue;
+        Vertex old[3]{};
+        for(unsigned k=0;k<3;++k) {
+            auto &v=old[k]; const auto &p=tri.vertices[k];
+            v.x=unsigned(p.x*16.f);v.y=unsigned(p.y*16.f);v.z=p.z;
+            v.r=p.rgba&255;v.g=(p.rgba>>8)&255;v.b=(p.rgba>>16)&255;v.a=p.rgba>>24;
+            v.s=p.u;v.t=p.v;v.q=p.q;v.f=p.fog;
+        }
+        draw(s,old,3); // one stock fallback for the fully wide-only triangle
+    }
+    flush_all();
+    const auto wide_picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
+    need(wide_picture.width==width && wide_picture.height==height,"floor fan wide screen");
+    auto transfer=make_buffer(std::uint64_t(pitch)*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(transfer,pitch);submit();
+    const auto wide_pixels=read_pixels(transfer,std::uint64_t(pitch)*height);wgpuBufferRelease(transfer);
+    unsigned side=0;
+    for(unsigned y=103;y<132;++y)for(unsigned x=41;x<108;++x) {
+        const auto a=wide_pixels[y*width+x],b=wide_pixels[(y+60)*width+x];
+        need(a==b,"whole fan changed ordinary or wide-only triangle pixels");
+        if(x<79)side+=(a&0x00ffffffu)!=0;
+    }
+    need(side>100,"wide-only fan lacked visible pixels to compare");
+    std::cout<<"PASS whole floor fan: material order, canonical+wide color, packed depth, motion keys and complete refusal\n";
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");

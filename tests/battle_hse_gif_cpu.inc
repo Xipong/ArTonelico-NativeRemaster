@@ -202,12 +202,13 @@ static void field_fan_assembly() {
  };
  for(const unsigned count:{3u,4u,7u,10u})for(unsigned ctx:{0u,1u})
  for(bool override_prim:{false,true})for(bool adc:{false,true}) {
-    constexpr unsigned prefix=32;
+    constexpr unsigned prefix=48;
     std::array<std::uint8_t,prefix+16+48*field::max_corners> packet{};
     const auto w64=[&](unsigned at,std::uint64_t word){std::memcpy(packet.data()+at,&word,8);};
     const auto w32=[&](unsigned at,std::uint32_t word){std::memcpy(packet.data()+at,&word,4);};
     const auto wfloat=[&](unsigned at,float f){w32(at,std::bit_cast<std::uint32_t>(f));};
-    w64(0,0x1000000000008001ull);w64(8,0xe);w64(16,alpha);w64(24,0x42+ctx);
+    w64(0,0x1000000000008002ull);w64(8,0xe);w64(16,alpha);w64(24,0x42+ctx);
+    w64(32,tex0);w64(40,0x06+ctx);
     const auto tag=(at1_backdrop::fan_tag&~0x7fffull)|count;
     w64(prefix,tag);w64(prefix+8,at1_backdrop::fan_regs);
     for(unsigned i=0;i<count;++i) {
@@ -221,7 +222,7 @@ static void field_fan_assembly() {
         fresh(0);
         gs::g_state={};gs::g_state.prim=override_prim?5u:0x15u|(ctx<<9);
         gs::g_state.prmodecont=!override_prim;gs::g_state.prmode=0x10u|(ctx<<9);
-        gs::g_state.ctx[ctx].tex0=tex0;gs::g_state.uv=0x02340103;gs::g_state.fog=0x6700000000000000ull;
+        gs::g_state.uv=0x02340103;gs::g_state.fog=0x6700000000000000ull;
         gs::gpu::triangles.clear();gs::gpu::floor_shapes.clear();gs::gpu::floor_offers=0;individual=0;
     };
     const auto qwc=prefix/16+1+3*count;

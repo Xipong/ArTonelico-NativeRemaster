@@ -2371,8 +2371,9 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
         all_non_adc &= !(xyz.w[3]&0x8000u);
         if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=false;break;}
     }
-    at1_geometry::Draw draw{};
+    std::optional<at1_geometry::Draw> field_draw;
     if(typed) {
+        auto &draw=field_draw.emplace();
         const auto layer=id->layer==field::Layer::floor ? at1_geometry::Family::floor :
                          id->layer==field::Layer::decor ? at1_geometry::Family::decor : at1_geometry::Family::backdrop;
         draw.header={unsigned((attr&~7ull)|3u),id->tex0,id->scale,at1_geometry::world|at1_geometry::source_plane,
@@ -2395,6 +2396,7 @@ void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect
     }
     const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
                             const at1_geometry::Vertex &c) -> const at1_geometry::Draw & {
+        auto &draw=*field_draw;
         draw.motion_part=field::part(*id,ordinal);
         draw.vertices[0]=a;draw.vertices[1]=b;draw.vertices[2]=c;
         return draw;
