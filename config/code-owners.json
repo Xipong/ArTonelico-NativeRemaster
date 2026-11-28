@@ -55,10 +55,10 @@
       "label": "Интерполяция движения, камера, replay и 240 Гц",
       "aliases": ["camera", "interpolation", "motion", "motion replay", "240 hz", "240 гц", "animation cadence", "камера", "интерполяция", "движение", "плавность"],
       "owners": [{"path": "upstream/runtime/engine/motion_presenter.cpp", "symbols": ["MotionPresenter::try_record"]}, {"path": "upstream/runtime/engine/scene_motion.cpp", "symbols": ["Pair::evaluate"]}, {"path": "upstream/runtime/engine/wgpu_scene_playback.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp", "symbols": ["SceneMotionOutput"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["NativeMotionReplay", "NativeMotionReplay::record_to"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["present_motion"]}, {"path": "upstream/runtime/host/presentation.hpp", "symbols": ["SourceEdge", "motion_window", "SourceTurn"]}],
-      "adapters": [{"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["field_camera::world_matrix", "field_camera::publish"]}, {"path": "upstream/runtime/runtime/include/at1_scene_camera.hpp"}, {"path": "native/at1_scene_lists.hpp", "symbols": ["project_model"]}],
+      "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp", "symbols": ["post_present"]}, {"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["field_camera::world_matrix", "field_camera::publish"]}, {"path": "upstream/runtime/runtime/include/at1_scene_camera.hpp"}, {"path": "native/at1_scene_lists.hpp", "symbols": ["project_model"]}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp", "symbols": ["service_gpu_presentation"]}],
       "contracts": ["docs/rendering/presentation/presentation-timing.md"],
-      "tests": ["tests/rendering/presentation/test_engine_scene_motion.py", "tests/rendering/presentation/run_native_motion_field_wgpu.py", "tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_scene_camera_math.py", "tests/test_host_presentation.py"]
+      "tests": ["tests/rendering/presentation/test_engine_scene_motion.py", "tests/rendering/presentation/run_native_motion_field_wgpu.py", "tests/run_qmap_apron_wgpu.py", "tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_scene_camera_math.py", "tests/test_host_presentation.py"]
     },
     {
       "id": "models",

@@ -44,9 +44,9 @@ void check_receipts() {
     stale.fence = 1;
     stale.verdict.store(Verdict::waiting);
     state.bind_queue();
-    state.last = LiveSubmissions::limit;
-    state.next = 0;
-    state.size = LiveSubmissions::limit;
+    state.last = LiveSubmissions::limit();
+    state.size = LiveSubmissions::limit();
+    state.next = state.size % state.fences.size();
     for (unsigned i=0; i<state.size; ++i) state.fences[i] = i+1;
     auto &now = state.receipts[1];
     now.epoch = state.epoch;
@@ -109,17 +109,12 @@ int main() {
 
     constexpr unsigned frames = 48, bytes = 128*1024;
     auto bd = WGPU_BUFFER_DESCRIPTOR_INIT;
-    bd.size = frames*bytes;
-    bd.usage = WGPUBufferUsage_CopySrc;
-    bd.mappedAtCreation = true;
+    bd.size = bytes;
+    bd.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
     auto src = wgpuDeviceCreateBuffer(g_device, &bd);
     auto pattern = [](unsigned frame, unsigned word) { return (frame*65537u) ^ (word*2246822519u); };
-    auto data = static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(src, 0, bd.size));
-    require(data, "input buffer mapping");
-    for (unsigned frame=0; frame<frames; ++frame)
-        for (unsigned word=0; word<bytes/4; ++word) *data++ = pattern(frame, word);
-    wgpuBufferUnmap(src);
-    bd.mappedAtCreation = false;
+    std::array<std::uint32_t, bytes/4> data;
+    bd.size = frames*bytes;
     bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
     auto dst = wgpuDeviceCreateBuffer(g_device, &bd);
     auto submit = [&](unsigned frame, unsigned copies) {
@@ -127,7 +122,7 @@ int main() {
         // A fixed transfer burst, repeated identically at each depth, gives
         // the backend a chance to keep multiple submissions outstanding.
         for (unsigned copy=0; copy<copies; ++copy)
-            wgpuCommandEncoderCopyBufferToBuffer(enc, src, frame*bytes, dst, frame*bytes, bytes);
+            wgpuCommandEncoderCopyBufferToBuffer(enc, src, 0, dst, frame*bytes, bytes);
         auto cmd = wgpuCommandEncoderFinish(enc, nullptr);
         g_live_submissions.submit(cmd);
         wgpuCommandBufferRelease(cmd);
@@ -137,18 +132,21 @@ int main() {
     for (unsigned frame=0; frame<frames; ++frame) {
         const bool capture = frame % 8 == 7;
         g_present_capture.active = capture;
+        // Reuse the same range while older submissions may still read it.
+        for (unsigned word=0; word<bytes/4; ++word) data[word]=pattern(frame, word);
+        wgpuQueueWriteBuffer(g_queue, src, 0, data.data(), bytes);
         if (frame % 8 == 0) {
             // Fixed optional workload, after the prior capture retired.
             // Optional submit must itself leave room for the canonical one.
             require(g_live_submissions.try_spare(), "idle optional credit unavailable");
             submit(frame, 1);
-            require(g_live_submissions.size < LiveSubmissions::limit, "optional work consumed canonical reserve");
+            require(g_live_submissions.size < LiveSubmissions::limit(), "optional work consumed canonical reserve");
             ++spare;
         }
         g_live_submissions.admit();
         submit(frame, 64);
         const auto pending = g_live_submissions.size;
-        require(pending <= (capture ? LiveSubmissions::capture_limit : LiveSubmissions::limit),
+        require(pending <= (capture ? LiveSubmissions::capture_limit : LiveSubmissions::limit()),
                 "capacity or exact-capture admission exceeded budget");
         peak = std::max(peak, pending);
         if (capture) {
@@ -193,7 +191,7 @@ int main() {
     wgpuInstanceRelease(instance);
     require_live_device();
     std::printf("PASS depth=%u digest=%llx peak=%u waits=%llu partial=%llu optional=%u\n",
-                LiveSubmissions::limit, static_cast<unsigned long long>(digest), peak,
+                LiveSubmissions::limit(), static_cast<unsigned long long>(digest), peak,
                 static_cast<unsigned long long>(g_live_submissions.waits.load()),
                 static_cast<unsigned long long>(g_live_submissions.partial_retirements.load()), spare);
 }

@@ -99,4 +99,30 @@ int main() {
     reject([](Camera &c){c.view[0][0]=std::numeric_limits<float>::quiet_NaN();});
     for(float alpha:{-.01f,1.01f,std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN()})
         assert(!camera::evaluate(a,b,alpha));
+
+    Qmap q{};
+    q.version=qmap_version; q.kind=qmap_quad;
+    q.anchor={0,0,40,1};
+    q.billboard=rotation(1,0);
+    q.local={Vector{-2,-2,0,1},Vector{2,-2,0,1},Vector{-2,2,0,1},Vector{2,2,0,1}};
+    q.camera=make();
+    auto next=q;next.camera=make(1,8,2);
+    const auto envelope=camera::qmap_envelope(q,next);
+    assert(envelope && envelope->flat_depth);
+    auto deformed=next;deformed.local[2][2]=1;
+    assert(!camera::qmap_envelope(q,deformed));
+    auto cut=next;++cut.camera.generation;
+    assert(!camera::qmap_envelope(q,cut));
+
+    // Both endpoints have positive representable W, but with rotating view
+    // and moving eye the midpoint is behind the original projector plane.
+    q.camera=make(1,60,1);next.camera=make(1,-60,2);
+    q.camera.eye={-100,0,50,1};next.camera.eye={100,0,50,1};
+    for (auto *c:{&q.camera,&next.camera}) {
+        c->view=camera::view_from_pose(c->axes,c->eye,c->bias_zoom);
+        assert(transform(c->view,q.anchor)[2]>1);
+    }
+    const auto halfway=camera::evaluate(q.camera,next.camera,.5f);
+    assert(halfway && transform(halfway->view,q.anchor)[2]<0);
+    assert(!camera::qmap_envelope(q,next));
 }

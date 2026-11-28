@@ -420,26 +420,28 @@ def main(argv=None):
             return 0
         query = args.symbol or args.tests or " ".join(args.query)
         matched = routes(domains, query, symbols_only=bool(args.symbol))
+        hits = []
+        if not args.tests and SYMBOL.fullmatch(query) and (
+            args.symbol or not matched or routes(domains, query, symbols_only=True)
+        ):
+            hits = symbol_hits(ROOT, domains, query)
+            if not hits and args.symbol:
+                print(f"No exact production/test symbol found: {query}", file=sys.stderr)
+                return 1
+            if hits:
+                print("Symbol candidates (definition heuristic; tracked source, vendor excluded):")
+                for definition, role, path, line, content in hits:
+                    kind = "definition candidate" if definition else "reference"
+                    print(f"  {kind} [{role}] {path}:{line}: {content[:140]}")
+                if matched:
+                    print()
         for i, domain in enumerate(matched[:3]):
             if i:
                 print()
             show_route(domain, tests_only=bool(args.tests), query=query)
         if len(matched) > 3:
             print("Other matching domains: " + ", ".join(d["id"] for d in matched[3:]))
-        if args.symbol or (not args.tests and (not matched or "::" in query) and SYMBOL.fullmatch(query)):
-            hits = symbol_hits(ROOT, domains, query)
-            if hits:
-                if matched:
-                    print()
-                print("Symbol candidates (definition heuristic; tracked source, vendor excluded):")
-                for definition, role, path, line, content in hits:
-                    kind = "definition candidate" if definition else "reference"
-                    print(f"  {kind} [{role}] {path}:{line}: {content[:140]}")
-                return 0
-            if args.symbol:
-                print(f"No exact production/test symbol found: {query}", file=sys.stderr)
-                return 1
-        if not matched:
+        if not matched and not hits:
             print("No matching route; try a listed domain, RU/EN alias or --symbol.", file=sys.stderr)
             print("Domains: " + ", ".join(d["id"] for d in domains), file=sys.stderr)
             return 1

@@ -123,6 +123,17 @@ class NavigatorTests(unittest.TestCase):
         self.assertIn("Tests: tests/rendering/presentation/test_gpu_present_ack.py", capture.getvalue())
         self.assertNotIn("Owner:", capture.getvalue())
 
+    def test_symbol_definition_precedes_general_owner_routes(self):
+        for command in (["--symbol", "NativeMotionReplay"], ["NativeMotionReplay"]):
+            with self.subTest(command=command):
+                capture = io.StringIO()
+                with redirect_stdout(capture):
+                    self.assertEqual(locate.main(command), 0)
+                lines = capture.getvalue().splitlines()
+                self.assertIn("definition candidate [production]", lines[1])
+                self.assertIn("/gpu/hwdraw.cpp:", lines[1])
+                self.assertIn("Tests:", capture.getvalue())
+
 
 
 if __name__ == "__main__":

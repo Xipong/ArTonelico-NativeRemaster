@@ -18,7 +18,7 @@ try {
         'wgpu_scene_playback', 'motion_presenter', 'wgpu_effect', 'scene_renderer', 'effect_wave', 'hse_geometry') |
         ForEach-Object { Join-Path $engine ($_.ToString() + '.cpp') }
     $flags = @('-std=c++20', '-O2', '-ffp-contract=off', '-static', "-I$engine/include", "-I$sdk/include")
-    & $compilerExe @flags (Join-Path $tests 'engine_scene_motion_wgpu.cpp') @sources (Join-Path $sdk 'lib/libwgpu_native.dll.a') '-o' $binary
+    & $compilerExe @flags (Join-Path $tests 'rendering/presentation/engine_scene_motion_wgpu.cpp') @sources (Join-Path $sdk 'lib/libwgpu_native.dll.a') '-o' $binary
     if ($LASTEXITCODE -ne 0) { throw "motion fixture compile/link: $LASTEXITCODE" }
     Copy-Item -LiteralPath (Join-Path $sdk 'lib/wgpu_native.dll') -Destination $work
     $mode = if ($GpuTimestamps) { '--bench-qhd-gpu' } else { '--bench-qhd' }

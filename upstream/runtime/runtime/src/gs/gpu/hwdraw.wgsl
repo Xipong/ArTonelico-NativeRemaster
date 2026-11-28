@@ -21,11 +21,20 @@ struct VOut {
     @location(4) depth_delta: f32,
     @location(5) @interpolate(flat) field_index: u32,
     @location(6) @interpolate(flat) cell_shift: vec2f,
+    @location(7) @interpolate(flat) qmap_depth_origin_plus_one: u32,
 }
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
 @group(0) @binding(1) var<storage, read> scene_arena: array<u32>;
 @group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, physical height, motion alpha (source ignores w)
+struct MotionView {
+    rect: vec4f,
+    camera_view: mat4x4f,
+    projection: mat4x4f,
+}
+// Motion vertex entry points read an extended uniform at the same binding.
+// The source vertices and all fragment entry points require only its prefix.
+@group(0) @binding(2) var<uniform> motion_view: MotionView;
 @group(0) @binding(3) var<storage, read> texture_pixels: array<u32>; // immutable decoded native RGBA
 @group(0) @binding(4) var<storage, read> texture_levels: array<vec4u>; // offset,width,height,source level
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // independent native source image or frozen source snapshot
@@ -67,9 +76,9 @@ const TRUNCATE_TEST_ALPHA: u32 = 0x40000000u;
 const VERTEX_SETUP_FLAGS: u32 = MATERIAL_AF | TRUNCATE_TEST_ALPHA;
 const AF_MAX_TAPS: u32 = 8u;
 
-fn vertex(v: VIn, clip_z: f32) -> VOut {
+fn vertex_in_rect(v: VIn, clip_z: f32, size: vec2f) -> VOut {
     var o: VOut;
-    let p = v.pos / view.xy;
+    let p = v.pos / size;
     o.pos = vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, clip_z, 1.0);
     o.col = v.col;
     o.st = v.st;
@@ -78,6 +87,8 @@ fn vertex(v: VIn, clip_z: f32) -> VOut {
     o.depth_delta = v.z;
     return o;
 }
+
+fn vertex(v: VIn, clip_z: f32) -> VOut { return vertex_in_rect(v,clip_z,view.xy); }
 
 @vertex
 fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
@@ -94,18 +105,59 @@ fn motion_axis(a: f32, b: f32, t: f32) -> f32 {
 }
 
 fn motion_xy(a: vec2f, b: vec2f) -> vec2f {
-    return vec2f(motion_axis(a.x,b.x,view.w),motion_axis(a.y,b.y,view.w));
+    let t=motion_view.rect.w;
+    return vec2f(motion_axis(a.x,b.x,t),motion_axis(a.y,b.y,t));
 }
 
-fn motion_vertex(v: VIn, endpoint: vec2f, vertex_index: u32, clip_z: f32) -> VOut {
+fn motion_arena_vec4(i: u32) -> vec4f {
+    return bitcast<vec4f>(vec4u(scene_arena[i],scene_arena[i+1u],scene_arena[i+2u],scene_arena[i+3u]));
+}
+
+fn qmap_vertex(v: VIn, endpoint: vec2f, desc: u32, vertex_index: u32, ordinal: u32, vertex_depth: bool) -> VOut {
+    let rect=motion_view.rect;
+    if (rect.w==0.0) { return vertex_in_rect(v,select(0.5,v.z,vertex_depth),rect.xy); }
+    let corner=vertex_index-scene_arena[desc];
+    var pose=v;
+    var z=scene_arena[desc+4u+corner];
+    var z_origin=scene_arena[desc+4u];
+    pose.pos=endpoint;
+    if (rect.w!=1.0) {
+        let geom=scene_arena[desc+1u];
+        let anchor=motion_view.camera_view*motion_arena_vec4(geom);
+        let basis=mat4x4f(motion_arena_vec4(geom+4u),motion_arena_vec4(geom+8u),motion_arena_vec4(geom+12u),anchor);
+        let local=motion_arena_vec4(geom+16u+4u*(ordinal+corner));
+        // The authored basis is camera-local, not world axes. Only the
+        // anchor takes the view transform. Keep GS affine FST interpolation
+        // by feeding divided/signed positions to the usual raster chart.
+        let chart=motion_view.projection*basis;
+        let clip=chart*local;
+        let gs=clip.xyz*(1.0/clip.w);
+        let xy_offset=scene_arena[desc+2u];
+        pose.pos=(trunc(gs.xy*16.0)-vec2f(f32(xy_offset&65535u),f32(xy_offset>>16u)))/16.0;
+        let scale=bitcast<f32>(scene_arena[geom+32u]);
+        let center=rect.x*0.5;
+        if (scale!=1.0) { pose.pos.x=fma(pose.pos.x-center,scale,center); }
+        z=u32(clamp(gs.z,0.0,16777215.0));
+        let first=chart*motion_arena_vec4(geom+16u+4u*ordinal);
+        z_origin=u32(clamp(first.z*(1.0/first.w),0.0,16777215.0));
+    }
+    pose.z=f32(i32(z)-i32(z_origin));
+    var out=vertex_in_rect(pose,select(0.5,sample_depth(z),vertex_depth),rect.xy);
+    out.qmap_depth_origin_plus_one=z_origin+1u;
+    return out;
+}
+
+fn motion_vertex(v: VIn, endpoint: vec2f, vertex_index: u32, vertex_depth: bool) -> VOut {
     var pose=v;
     pose.pos=motion_xy(v.pos,endpoint);
+    let rect=motion_view.rect;
     var shift=vec2f(0.0);
     // Replay bindings use their otherwise unused texture arena for one
     // descriptor per retained draw. Setup and vertex indices are rebased
     // independently after an actor checkpoint.
     let b=1u+8u*((v.si & ~VERTEX_SETUP_FLAGS)-scene_arena[0]);
     let projection=bitcast<f32>(scene_arena[b+7u]);
+    if (projection<0.0) { return qmap_vertex(v,endpoint,b,vertex_index,u32(-projection-1.0),vertex_depth); }
     if (projection>0.0) {
         let start_origin=vec2f(bitcast<f32>(scene_arena[b+1u]),bitcast<f32>(scene_arena[b+2u]));
         let end_origin=vec2f(bitcast<f32>(scene_arena[b+3u]),bitcast<f32>(scene_arena[b+4u]));
@@ -114,27 +166,27 @@ fn motion_vertex(v: VIn, endpoint: vec2f, vertex_index: u32, clip_z: f32) -> VOu
         let corner_offset=select(vec2f(0.0),cell_extent,(vec2u(corner_index) & vec2u(1u,2u))!=vec2u(0u));
         let origin=motion_xy(start_origin,end_origin);
         let corner=origin+corner_offset;
-        let center=0.5*view.x;
+        let center=0.5*rect.x;
         pose.pos=vec2f(select(fma(corner.x-center,projection,center),corner.x,projection==1.0),corner.y);
         shift=origin-start_origin;
         // Original projected endpoints are the source-pose oracle. Avoid a
         // second projection rounding at exactly either retained endpoint.
-        if (view.w==0.0) { pose.pos=v.pos; }
-        if (view.w==1.0) { pose.pos=endpoint; }
+        if (rect.w==0.0) { pose.pos=v.pos; }
+        if (rect.w==1.0) { pose.pos=endpoint; }
     }
-    var out=vertex(pose,clip_z);
+    var out=vertex_in_rect(pose,select(0.5,v.z,vertex_depth),rect.xy);
     out.cell_shift=shift;
     return out;
 }
 
 @vertex
 fn vs_motion(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32) -> VOut {
-    return motion_vertex(v,endpoint,vertex_index,v.z);
+    return motion_vertex(v,endpoint,vertex_index,true);
 }
 
 @vertex
 fn vs_motion_depth(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32) -> VOut {
-    return motion_vertex(v,endpoint,vertex_index,0.5);
+    return motion_vertex(v,endpoint,vertex_index,false);
 }
 
 @vertex
@@ -636,9 +688,10 @@ fn pc_owned_sample(tex: Tex, at: u32, size: vec2<u32>, uv: vec2<f32>, linear: bo
 // float conversion of the 32-bit origin is permitted before the comparison.
 fn source_depth(in: VOut) -> u32 {
     let setup=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
-    let origin=setups[setup+48u];
+    let sampled_qmap=in.qmap_depth_origin_plus_one!=0u;
+    let origin=select(setups[setup+48u],in.qmap_depth_origin_plus_one-1u,sampled_qmap);
     var z=origin;
-    if (setups[setup+49u]!=0u) {
+    if (setups[setup+49u]!=0u || sampled_qmap) {
         let step=floor(in.depth_delta);
         if (step>=0.0) {
             if (step>=4294967296.0) { z=0xffffffffu; }
@@ -1173,7 +1226,7 @@ fn fs_depth(in: VOut) -> DepthOut {
 @vertex
 fn vs_motion_field(v: VIn, @location(6) endpoint: vec2f, @builtin(vertex_index) vertex_index: u32,
         @builtin(instance_index) shape: u32) -> VOut {
-    var o=motion_vertex(v,endpoint,vertex_index,0.5);
+    var o=motion_vertex(v,endpoint,vertex_index,false);
     o.field_index=shape;
     return o;
 }

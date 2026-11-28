@@ -19,7 +19,9 @@ std::vector<PointerSubmission> pointer_submissions;
 void native_pointer_submitted(std::uint64_t frame,bool matches) {
     pointer_submissions.push_back({frame,matches});
 }
-std::uint64_t current_frame=0;
+std::uint64_t current_frame=0, current_cycles=0;
+inline constexpr std::uint64_t kEeClock=294'912'000;
+std::uint64_t now(){return current_cycles;}
 std::uint64_t frame_count(){return current_frame;}
 namespace kernel {
 unsigned pictures{};
@@ -56,6 +58,7 @@ DisplayRegs display_regs(){return {0x123456789abcdef0ull};}
 std::uint32_t g_posted_presents=0;
 /*PRODUCTION_SOURCE_STATE*/
 bool g_present_movie=false;
+std::int64_t g_present_ee_time_ns=-1;
 at1::camera::AspectRatio g_next_scene_aspect=at1::camera::classic_aspect;
 std::atomic<std::uint32_t> g_presented{0};
 std::uint64_t g_pmode{},g_smode1{},g_smode2{},g_srfsh{},g_synch1{},g_synch2{},g_syncv{},
@@ -70,11 +73,11 @@ namespace queue {
 constexpr unsigned kPresent=7, kSoftReset=8;
 bool active() { return false; }
 bool vu_active() { return false; }  // controlled immediate publish; tracing must not change ownership
-struct Message {unsigned kind,frame,aspect;DisplayRegs regs;std::uint32_t timeline;::at1::camera::AspectRatio next_scene_aspect;};
+struct Message {unsigned kind,frame,aspect;DisplayRegs regs;std::uint32_t timeline;::at1::camera::AspectRatio next_scene_aspect;std::int64_t ee_time_ns;};
 std::vector<Message> messages;
 void post(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {
     assert(size==sizeof(QueuedPicture));QueuedPicture picture;std::memcpy(&picture,bytes,size);
-    messages.push_back({kind,frame,aspect,picture.regs,picture.timeline,picture.next_scene_aspect});g_presented.store(g_posted_presents+1);
+    messages.push_back({kind,frame,aspect,picture.regs,picture.timeline,picture.next_scene_aspect,picture.ee_time_ns});g_presented.store(g_posted_presents+1);
 }
 void wait(std::atomic<std::uint32_t> &,std::uint32_t){assert(false);}
 }
@@ -150,6 +153,7 @@ int main(int argc,char **argv) {
         stamp(50,DisplayAspect::native_4_3,0,4);
         constexpr ::at1::camera::AspectRatio deck{1280,800}, odd{1601,991};
         ::at1::camera::request_aspect(deck);
+        ps2::current_cycles=ps2::kEeClock*5+ps2::kEeClock/60;
         ps2::current_frame=50;ps2::gs::post_present();
         assert(ps2::gs::queue::messages.size()==1);
         auto message=ps2::gs::queue::messages.back();
@@ -158,10 +162,14 @@ int main(int argc,char **argv) {
         assert(message.next_scene_aspect==deck && ::at1::camera::active_x_scale()==::at1::camera::x_scale(deck));
         ::at1::camera::request_aspect(odd);
         stamp(51,DisplayAspect::hor_plus_16_9,0,0,1);
+        ps2::current_cycles+=ps2::kEeClock/60+1; // exact EE timing, not the frame ordinal
         ps2::current_frame=51;ps2::gs::post_present();
         message=ps2::gs::queue::messages.back();
         assert(message.frame==51 && message.aspect==2 && message.next_scene_aspect==odd);
         assert(ps2::gs::queue::messages.front().next_scene_aspect==deck);
+        assert(message.timeline==0 && message.ee_time_ns==5'033'333'336);
+        assert(ps2::gs::queue::messages.front().ee_time_ns==5'016'666'666);
+        assert(ps2::gs::source_time_ns(0)==0 && ps2::gs::source_time_ns(UINT64_MAX)==-1);
         assert(ps2::gs::g_posted_presents==2 && source::seals==2 && source::begins==2);
     } else if(scenario=="direct-present") {
         bind();

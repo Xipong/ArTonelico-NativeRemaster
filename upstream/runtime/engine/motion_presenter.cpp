@@ -85,23 +85,22 @@ void MotionPresenter::reset() noexcept {
 
 bool MotionPresenter::admit_source(const MotionSource &source, bool replay) noexcept {
     if (!owner_ || !source.target || !source.token || !source.sealed.epoch || !source.sealed.index ||
-        source.deadline_ns<0 || source.produced_ns<0) {
+        source.deadline_ns<0 || source.produced_ns<0 || source.timeline.time_ns<0) {
         reset();
         return false;
     }
-    const auto stamp=source.produced_ns ? source.produced_ns : source.deadline_ns;
-    const auto prior=right_.produced_ns ? right_.produced_ns : right_.deadline_ns;
-    const bool measured=source.produced_ns && right_.produced_ns;
-    const bool same_clock=bool(source.produced_ns)==bool(right_.produced_ns);
-    if (right_.target && (source.token<=right_.token || (same_clock && stamp<=prior))) {
-        // A duplicate/rewound receipt cannot arm even one side of a pair.
+    if (!right_.target) return true;
+    const bool same_epoch=source.timeline.epoch==right_.timeline.epoch;
+    if (source.timeline.epoch<right_.timeline.epoch ||
+        (same_epoch && (source.token<=right_.token || source.timeline.time_ns<=right_.timeline.time_ns))) {
+        // A duplicate/rewound receipt within the same timeline cannot seed a pair.
         reset();
         return false;
     }
-    if (right_.target && (source.token-right_.token!=1 || !same_clock ||
-        stamp-prior>(measured ? scene_motion::measured_pair_limit_ns : scene_motion::nominal_pair_limit_ns) ||
+    if (!same_epoch || source.token-right_.token!=1 || source.deadline_ns<=right_.deadline_ns ||
+        source.timeline.time_ns-right_.timeline.time_ns>scene_motion::nominal_pair_limit_ns ||
         source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
-        !source.target->disjoint(*right_.target) || bool(right_replay_)!=replay)) reset();
+        !source.target->disjoint(*right_.target) || bool(right_replay_)!=replay) reset();
     return true;
 }
 
@@ -115,13 +114,11 @@ void MotionPresenter::advance_source(const MotionSource &source) noexcept {
 ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source, const EffectRenderer &renderer,
         const AuthoredPose &pose, const effect_author::Group &group, hse_source::Opacity opacity) {
     if (!admit_source(source,false)) return {};
-    if (source.token!=pose.tick || source.target->layout()!=pose.target) {
+    if (source.token!=pose.tick || source.timeline.time_ns!=pose.time_ns || source.target->layout()!=pose.target) {
         reset();
         return {};
     }
-    auto timed_pose=pose;
-    if (source.produced_ns) timed_pose.time_ns=source.produced_ns;
-    const auto ticket=playback_.publish_authored(renderer,timed_pose,group,source.target->views(),opacity,source.produced_ns!=0);
+    const auto ticket=playback_.publish_authored(renderer,pose,group,source.target->views(),opacity);
     if (!ticket) {
         reset();
         return {};
@@ -148,19 +145,16 @@ bool MotionPresenter::paired() const noexcept {
 }
 
 bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
-    if (!paired() || !left_.produced_ns || !right_.produced_ns || last_recorded_ ||
+    if (!paired() || !left_.produced_ns || right_.produced_ns<=left_.produced_ns ||
+        right_.produced_ns-left_.produced_ns>scene_motion::measured_pair_limit_ns || last_recorded_ ||
         midpoint_due_ || ready<right_.produced_ns || ready-right_.produced_ns>scene_motion::measured_pair_limit_ns ||
-        due<=ready || expires<=due || expires>right_.deadline_ns || expires-ready>right_.produced_ns-left_.produced_ns) return false;
+        due<=ready || due<=left_.deadline_ns || expires<=due || expires>right_.deadline_ns ||
+        expires-ready>right_.produced_ns-left_.produced_ns) return false;
     midpoint_due_=due;
     midpoint_expires_=expires;
     return true;
 }
 
-scene_motion::DeadlinePlan MotionPresenter::plan_deadlines(int hz, std::int64_t phase_ns) const noexcept {
-    if (!paired()) return {};
-    if (midpoint_due_) return {{{midpoint_due_,midpoint_expires_,1}}};
-    return scene_motion::plan_deadlines(hz,phase_ns,left_.deadline_ns,right_.deadline_ns);
-}
 
 bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const noexcept {
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.spare ||
@@ -207,18 +201,17 @@ MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const Effect
         !output->disjoint(*right_.target) || std::ranges::any_of(slots_,[&](const auto &old) {
             return old.bank && !output->disjoint(*old.bank);
         })) return {};
-    const auto start=left_.deadline_ns;
-    const auto sample=midpoint_due_ ? scene_motion::Sample{1,2} :
-        scene_motion::Sample{slot.deadline_ns-start,right_.deadline_ns-start};
-    if (sample.offset_ns<=0 || sample.offset_ns>=sample.span_ns) return {};
+    const auto sample=scene_motion::sample_at(left_.timeline,right_.timeline,
+                                            left_.deadline_ns,right_.deadline_ns,slot.deadline_ns);
+    if (!sample || sample->offset_ns<=0 || sample->offset_ns>=sample->span_ns) return {};
     if (left_replay_) {
-        if (!left_replay_->record_to(*right_replay_,sample,encoder,*output)) return {};
+        if (!left_replay_->record_to(*right_replay_,*sample,encoder,*output)) return {};
     } else if (!renderer || !playback_.record_authored_sample(*renderer,encoder,output->layout(),output->views(),
-                                                             sample)) return {};
+                                                             *sample)) return {};
     last_recorded_=slot.ordinal;
     const MotionRecording recording{++next_serial_,owner_};
-    slots_[last_recorded_-1]={std::move(output),recording,{},slot.deadline_ns,slot.expires_ns,false,{}};
-    if (left_replay_) slots_[last_recorded_-1].camera=left_replay_->camera_at(*right_replay_,sample);
+    slots_[last_recorded_-1]={std::move(output),recording,{},slot.deadline_ns,slot.expires_ns,false,{},*sample};
+    if (left_replay_) slots_[last_recorded_-1].camera=left_replay_->camera_at(*right_replay_,*sample);
     return recording;
 }
 
@@ -262,6 +255,14 @@ std::optional<MotionCamera> MotionPresenter::claimed_camera(const MotionSlot &sl
     const auto &entry=slots_[slot.ordinal-1];
     if (!entry.matches(slot) || entry.expired || !entry.submitted.reached_by(slot.completed)) return {};
     return entry.camera;
+}
+
+std::optional<scene_motion::Sample> MotionPresenter::claimed_sample(const MotionSlot &slot) const noexcept {
+    if (!slot.ordinal || slot.ordinal!=last_claimed_ || slot.ordinal>slots_.size() ||
+        !slot.held || *slot.held!=right_) return {};
+    const auto &entry=slots_[slot.ordinal-1];
+    if (!entry.matches(slot) || entry.expired || !entry.submitted.reached_by(slot.completed)) return {};
+    return entry.sample;
 }
 
 } // namespace at1::wgpu_scene

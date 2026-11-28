@@ -278,19 +278,18 @@ def test_actual_text_fastboot_widescreen_composition_preserves_all_prior_bytes(t
     output = tmp_path / 'text-fast-wide'
     wide.instrument(fast_output, output, elf, wide.snapshot(fast_output, elf))
     wide_units = {*wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, wide.SCENE_CLIP_OWNER, 'unit_0028.cpp', 'unit_0090.cpp'}
+    # Qmap now replaces authenticated blocks as well as inserting observers.
+    # Compare the full isolated transformation of the pre-fastboot units to
+    # the composed output; fastboot must not alter these bytes.
+    expected_qmap, _ = wide.q38_transform({name: (source / name).read_bytes() for name in wide.Q38_STEPS})
     for name in receipt['files']:
         before = (fast_output / name).read_bytes()
         after = (output / name).read_bytes()
-        if name in wide.Q38_STEPS:
-            # The Q38 observer adds a header and individual read-only calls.
-            # Strip only those insertions and compare every original byte.
-            restored = after.removeprefix(wide.INCLUDE.encode())
-            assert restored != after, name
-            for _, step in wide.Q38_STEPS[name]:
-                call = wide.q38_step_call(step).encode()
-                assert restored.count(call) == 1, (name, step)
-                restored = restored.replace(call, b'', 1)
-            assert restored == before, name
+        if name in wide.FLOOR_CAMERA_SITES:
+            after = wide.floor_camera_original(after.decode(), name).encode()
+        if name in expected_qmap:
+            assert before == (source / name).read_bytes(), name
+            assert after == expected_qmap[name], name
         elif name == wide.BATTLE_BURST_OWNER:
             # Only the Burst include and four label-bound invocation calls may differ.
             prefix = wide.BATTLE_HUD_INCLUDE.encode()

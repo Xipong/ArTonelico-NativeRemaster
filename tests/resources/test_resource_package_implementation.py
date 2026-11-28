@@ -132,5 +132,5 @@ def test_production_translation_unit_delivery():
     assert builder._NATIVE_SOURCES.package_native_sources()[public] == public
     assert not (ROOT/'upstream/runtime'/staged).exists()
     assert public in resource_profile.build_inputs(ROOT)
-    assert 'at1_resource_package.cpp' in package_port.COMPONENT_NATIVE_FILES
+    assert 'at1_resource_package.cpp' in package_port.SLICE_NATIVE_FILES
     assert '${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp' in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()

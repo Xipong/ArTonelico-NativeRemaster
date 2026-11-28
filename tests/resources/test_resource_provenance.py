@@ -71,8 +71,8 @@ class ResourceProvenance(unittest.TestCase):
         flags = ['-std=c++20', '-O1', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
-        includes = [out, gpu, runtime / 'src', runtime / 'include', ROOT / 'native', ROOT / 'src',
-                    ROOT / 'tests', ROOT / 'tests/vendor/wgpu-native/include']
+        includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
+                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'tests/vendor/wgpu-native/include']
         binary = out / 'direct-color-source'
         built = subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                                 *('-I' + str(p) for p in includes),

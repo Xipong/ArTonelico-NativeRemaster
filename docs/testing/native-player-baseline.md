@@ -107,6 +107,12 @@ indexed-fence wait, encode, submit, acquire and present.
 - `scene-bind-groups` and `scene-texture-import`: creations/misses in `a`,
   reuse/hits in `b`. An import cache hit does not consume a physical
   submit-budget charge; no CPU duration here is a GPU timing.
+- `scene-texture-residency`: bytes currently owned by `TextureDecoder` in
+  `a` (take the maximum, not a sum), budget evictions in `b`; `scene-texture-revised`
+  counts changes to an existing cache key's source revision in `a`. Neither
+  number includes textures pinned outside the cache by active GPU consumers.
+  Sweep residency budgets only when capacity evictions, not source revisions,
+  account for repeated imports on the live route.
 
 Correlate these spans on the monotonic timestamp, not by assuming that an EE
 tick, marker and displayed frame are equivalent. Report source intervals and

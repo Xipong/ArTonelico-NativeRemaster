@@ -3,6 +3,7 @@
 #include "at1/wgpu_hse.hpp"
 #include "at1/motion_presenter.hpp"
 #include "at1/wgpu_wave.hpp"
+#include "../../../upstream/runtime/host/presentation.hpp"
 #include "../../../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp"
 #ifdef AT1_MOTION_WITNESS_TEST
 #include "../../../upstream/runtime/runtime/src/gs/gpu/scene_motion_witness.hpp"
@@ -575,6 +576,22 @@ private:
     std::array<Op,4> ops_;
 };
 
+// Exercise the same pair-local scheduler the PLAYER calls from its window.
+struct ScheduledFixtureSlot { std::int64_t deadline, expires; unsigned ordinal; };
+std::array<ScheduledFixtureSlot,3> scheduled_fixture_slots(std::int64_t a,std::int64_t b) {
+    using namespace std::chrono;
+    namespace hp=host_presentation;
+    const hp::Clock::time_point left{nanoseconds(a)},right{nanoseconds(b)};
+    std::array<ScheduledFixtureSlot,3> slots{};
+    for (unsigned i=0;i<slots.size();++i) {
+        const auto window=hp::motion_window(240,left,right,left,left,i);
+        assert(window.ordinal==i+1);
+        slots[i]={duration_cast<nanoseconds>(window.deadline.time_since_epoch()).count(),
+                  duration_cast<nanoseconds>(window.expires.time_since_epoch()).count(),window.ordinal};
+    }
+    return slots;
+}
+
 void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     constexpr gpu::PoseTarget layout{7,width,height};
     constexpr std::int64_t t0=20'000'000, span=16'666'667;
@@ -607,13 +624,13 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     };
     const auto seal=[&](const auto &recipe,const auto &target,unsigned token) {
         const auto enc=encoder(); assert(recipe.record(enc,*target));
-        return gpu::MotionSource{token,t0+(token-1)*span,submit(enc),target};
+        return gpu::MotionSource{token,t0+(token-1)*span,submit(enc),target,0,{0,(token-1)*span}};
     };
     auto first=make(1,16,49), second=make(2,80,100);
     const auto a=seal(*first,l,1), b=seal(*second,r,2);
     wgpuDevicePoll(device,true,&b.sealed.index);
     gpu::MotionPresenter motion(device);
-    const auto paired=[&] { return bool(motion.plan_deadlines(240,t0).front().ordinal); };
+    const auto paired=[&] { return motion.paired(); };
     assert(motion.publish(a,first) && !paired());
     auto bad=b; bad.target=wrong_source;
     assert(motion.publish(bad,second) && !paired());
@@ -628,7 +645,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     const std::weak_ptr<const gpu::MotionReplay> pinned_left=first, pinned_right=second;
     first.reset(); second.reset();
     assert(!pinned_left.expired() && !pinned_right.expired());
-    const auto plan=motion.plan_deadlines(240,t0);
+    const auto plan=scheduled_fixture_slots(a.deadline_ns,b.deadline_ns);
     auto done=b.sealed;
     gpu::MotionRecording last;
     for (unsigned i=0;i<2;++i) {
@@ -682,9 +699,9 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     motion.reset();
     assert(!motion.publish(a,gpu::MotionReplay::Lease{}) && !paired());
 
-    // A bounded measured span can be longer than the nominal 50 ms rule.
-    // The same real WGPU replay must render one strict midpoint, not either
-    // original. All endpoint and optional receipts use the actual queue.
+    // Transport can be slower than the authored source interval. A late
+    // spare slot still samples its scheduled visual time, not a fixed half.
+    // All endpoint and optional receipts use the actual queue.
     constexpr std::int64_t produced=1'000'000'000, slow=80'000'000, delay=8'000'000;
     const auto warm=make(1,8,49), from=make(2,16,49), to=make(3,80,100);
     auto seed=seal(*warm,spare,1);
@@ -716,7 +733,9 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     late.completed=fence;
     assert(motion.take_ready(late)==out && !motion.take_ready(late));
     const auto rendered=readback(device,queue,oc,[](auto){});
-    assert(rendered[22*width+47]==blue && rendered[22*width+48]==red && rendered[22*width+52]==green);
+    const auto sample=motion.claimed_sample(late);
+    assert(sample && sample->span_ns==span && sample->offset_ns==15'972'223);
+    assert(rendered[22*width+76]==blue && rendered[22*width+78]==red && rendered[22*width+52]==green);
 }
 
 void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
@@ -776,17 +795,18 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         return submit(enc);
     };
     const auto l=make(16),r=make(80);
-    const gpu::MotionSource a{1,t0,record_source(left,l),left};
-    const gpu::MotionSource b{2,t0+span,record_source(right,r),right};
+    const gpu::MotionSource a{1,t0,record_source(left,l),left,t0-3'000'000,{0,t0}};
+    const gpu::MotionSource b{2,t0+span,record_source(right,r),right,t0-1'000'000,{0,t0+span}};
     gpu::MotionPresenter motion(device);
-    assert(!motion.plan_deadlines(240,t0).front().ordinal);
-    assert(motion.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
-    assert(!motion.plan_deadlines(240,t0).front().ordinal);
-    assert(motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
+    assert(!motion.paired());
+    const auto ticket_a=motion.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity);
+    assert(ticket_a && ticket_a->time_ns()==t0 && !motion.paired());
+    const auto ticket_b=motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity);
+    assert(ticket_b && ticket_b->time_ns()==t0+span && motion.paired());
     wgpuDevicePoll(device,true,&b.sealed.index);
     auto completed=b.sealed;
     gpu::MotionRecording previous;
-    const auto plan=motion.plan_deadlines(240,t0);
+    const auto plan=scheduled_fixture_slots(a.deadline_ns,b.deadline_ns);
     // Run the actual PLAYER output bank owner, not a second MotionPresenter
     // wrapper in the fixture. Every submission below goes to real WebGPU.
     {
@@ -841,8 +861,10 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
 #ifdef AT1_MOTION_WITNESS_TEST
             ps2::gs::gpu::SceneMotionWitness witness(i==0 && std::getenv("AT1_TEST_MOTION_WITNESS") ? "1,2" : "");
             const bool sampled=witness.requested(a.token,b.token);
+            const auto sample=live.claimed_sample(slot);
+            assert(sample && sample->offset_ns==offsets[i] && sample->span_ns==span);
             if (sampled) assert(witness.encode(device,consumer,{a.target->color(),output->color(),b.target->color()},
-                1u<<20,a.token,b.token,ordinal,deadline-a.deadline_ns,b.deadline_ns-a.deadline_ns,true));
+                1u<<20,a.token,b.token,ordinal,sample->offset_ns,sample->span_ns,true));
 #endif
             last_reader=submit(consumer);
             live.consumed(ordinal,last_reader);
@@ -1006,7 +1028,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     assert(!motion.try_record(retired,renderer,late_enc,{})); // no spare bank; leave source available
     const auto late=motion.try_record(retired,renderer,late_enc,banks[0]);assert(late);
     const auto late_fence=submit(late_enc);
-    const gpu::MotionSource c{3,t0+2*span,record_source(left,l),left};
+    const gpu::MotionSource c{3,t0+2*span,record_source(left,l),left,0,{0,t0+2*span}};
     assert(motion.publish(c,renderer,{3,1,t0+2*span,layout,ids,gpu::TargetCoverage::complete},l,opacity));
     wgpuDevicePoll(device,true,&c.sealed.index);
     retired.completed=c.sealed;

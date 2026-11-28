@@ -55,8 +55,10 @@ def main():
     selected = presentation_scopes(gpu.read_text())
     inputs = [gpu, RUNTIME / 'host/window.cpp', RUNTIME / 'host/presentation.hpp',
               RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp', RUNTIME / 'runtime/src/os.cpp',
-              RUNTIME / 'engine/motion_presenter.cpp', Path(__file__).resolve(), PROJECT / 'tests/rendering/presentation/test_gpu_present_ack.py',
-              PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp', PROJECT / 'tests/rendering/presentation/gpu_present_slow_fixture.hpp']
+              RUNTIME / 'engine/motion_presenter.cpp', RUNTIME / 'engine/scene_motion.cpp',
+              Path(__file__).resolve(), PROJECT / 'tests/rendering/presentation/test_gpu_present_ack.py',
+              PROJECT / 'tests/rendering/presentation/gpu_present_ack_cpu.cpp',
+              PROJECT / 'tests/rendering/presentation/gpu_present_slow_fixture.hpp']
     for directory in (RUNTIME / 'runtime/include', RUNTIME / 'runtime/src/gs/gpu',
                       RUNTIME / 'engine/include', PROJECT / 'native'):
         inputs.extend(directory.rglob('*.hpp'))

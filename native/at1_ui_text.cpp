@@ -1474,7 +1474,11 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
             return &found->canvas;
         }
     }
-    if(!::at1::text_renderer::paint_label(text,role,x,y,clip,color,opacity,label_font,scratch,cell) ||
+    const bool speaker=role==ui::LabelRole::speaker_name;
+    // The name outline applies authored fade to the completed halo and fill.
+    // Ordinary labels put opacity into their undilated ink instead.
+    if(!::at1::text_renderer::paint_label(text,role,x,y,clip,color,speaker?128:opacity,label_font,scratch,cell) ||
+       (speaker && !::at1::text_renderer::outline_name(scratch,clip,opacity)) ||
        std::none_of(scratch.rgba.begin(),scratch.rgba.end(),[](std::uint32_t pixel){return pixel>>24;}))
         return nullptr;
     constexpr std::size_t byte_budget=4*1024*1024, entry_limit=32;
@@ -1608,24 +1612,20 @@ bool label_font_ready() {
     return label_font && (label_font!=bundled_label_glyph || label_renderer.ready());
 }
 
-bool paint_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
-                        std::uint32_t rgb,unsigned opacity,ui::Canvas &out) {
+const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
+                                       std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch) {
     constexpr int width=ui::speaker_box_width;
     if(!label_font_ready() || x16<0 || x16>(coordinates::width-width)*16 ||
-       y16<0 || y16>(coordinates::height-31)*16 || !opacity || opacity>128) return false;
+       y16<0 || y16>(coordinates::height-31)*16 || !opacity || opacity>128) return nullptr;
     const auto left=int(coordinates::floor_div(x16,16));
     const auto top=int(coordinates::floor_div(y16,16));
     const coordinates::Rect clip{left,top+7,left+width,top+31};
     const auto paint=[&](std::u32string_view value) {
-        ui::Canvas next;
-        if(!::at1::text_renderer::paint_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,128,label_font,next) ||
-           !::at1::text_renderer::outline_name(next,clip,opacity) ||
-           std::none_of(next.rgba.begin(),next.rgba.end(),[](auto pixel){return pixel>>24;})) return false;
-        out=std::move(next);
-        return true;
+        return prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,scratch);
     };
     const auto at=speaker_edit_index(id);
-    if(at<label_edits.speaker.size() && !label_edits.speaker[at].empty() && paint(label_edits.speaker[at])) return true;
+    if(at<label_edits.speaker.size() && !label_edits.speaker[at].empty())
+        if(const auto *prepared=paint(label_edits.speaker[at])) return prepared;
     return paint(translated);
 }
 

@@ -2,6 +2,7 @@
 #include "at1_scene_source.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace ps2::scene_camera {
@@ -149,6 +150,94 @@ inline std::optional<Evaluation> evaluate(const Camera &a, const Camera &b, floa
     result.world_to_screen=multiply(result.projection,result.view);
     for (const auto *matrix:{&result.view,&result.projection,&result.world_to_screen})
         if (!std::all_of(matrix->begin(),matrix->end(),[](const Vector &v){return detail::finite(v);})) return {};
+    return result;
+}
+
+struct QmapEnvelope {
+    // Conservative swept bounds in the original GS pixel chart, before
+    // XYOFFSET and the native drawable correction. Not a visibility test.
+    std::array<double,2> lo{}, hi{};
+    bool flat_depth{};
+};
+
+inline std::optional<QmapEnvelope> qmap_envelope(const scene_source::Qmap &a,
+                                                  const scene_source::Qmap &b) noexcept {
+    using namespace scene_source;
+    if (a.version!=qmap_version || b.version!=qmap_version || a.kind!=qmap_quad || b.kind!=qmap_quad ||
+        !valid(a) || !valid(b) || a.local!=b.local || a.anchor!=b.anchor || a.billboard!=b.billboard ||
+        a.anchor[3]!=1 || !compatible(a.camera,b.camera)) return {};
+    for (const auto &col:a.billboard) if (col[3]!=0) return {};
+    const auto &p=a.camera.projection, &q=b.camera.projection;
+    // The authored field chart has homogeneous W = camera Z. No guessed
+    // near plane for foreign projection models. Stock camera-backed kicks
+    // require VU ftoi0(W)>0 for every corner; exclude crossings over the
+    // *whole* trajectory, not merely at the two source pictures.
+    if (p[0][3]!=0 || p[1][3]!=0 || p[2][3]!=1 || p[3][3]!=0) return {};
+    using Range=std::array<double,2>;
+    const auto product=[](Range lhs,Range rhs) -> Range {
+        const auto products={lhs[0]*rhs[0],lhs[0]*rhs[1],lhs[1]*rhs[0],lhs[1]*rhs[1]};
+        return {*std::min_element(products.begin(),products.end()),*std::max_element(products.begin(),products.end())};
+    };
+    const auto range=[](double x,double y) -> Range { return {std::min(x,y),std::max(x,y)}; };
+    Vector start{}, move{};
+    double scale=1;
+    for (unsigned i=0;i<3;++i) {
+        start[i]=a.anchor[i]-a.camera.eye[i];
+        move[i]=b.camera.eye[i]-a.camera.eye[i];
+        scale+=std::abs(double(a.anchor[i]))+std::max(std::abs(double(a.camera.eye[i])),std::abs(double(b.camera.eye[i])));
+    }
+    const auto qa=detail::quaternion(a.camera.axes), qb=detail::quaternion(b.camera.axes);
+    const auto cos_half=std::min(1.0,std::abs(detail::dot(qa,qb,4)));
+    // Shortest-path NLERP stays on the endpoint arc. The largest rotation
+    // operator distance from A is 2*sin(angle/2); eye and bias are linear.
+    const double swing=2*std::sqrt(std::max(0.0,1-cos_half*cos_half))*std::sqrt(detail::dot(start,start))
+        +std::sqrt(detail::dot(move,move));
+    const auto basis=detail::basis(qa);
+    QmapEnvelope result{{INFINITY,INFINITY},{-INFINITY,-INFINITY},true};
+    std::array<double,4> local_z{};
+    for (unsigned corner=0;corner!=4;++corner) {
+        const auto &local=a.local[corner];
+        if (local[3]!=1) return {};
+        std::array<Range,3> coordinates{};
+        for (unsigned axis=0;axis!=3;++axis) {
+            double position=detail::dot(basis[axis],start), offset=0, magnitude=0;
+            for (unsigned i=0;i<3;++i) {
+                const auto term=double(a.billboard[i][axis])*local[i];
+                offset+=term; magnitude+=std::abs(term);
+            }
+            if (axis==2) local_z[corner]=offset;
+            const auto bias=axis==2 ? Range{} : range(a.camera.bias_zoom[axis],b.camera.bias_zoom[axis]);
+            const double error=64*std::numeric_limits<float>::epsilon()*(scale+magnitude+std::max(std::abs(bias[0]),std::abs(bias[1])));
+            coordinates[axis]={position+offset+bias[0]-swing-error,position+offset+bias[1]+swing+error};
+        }
+        const auto &w=coordinates[2];
+        if (!(w[0]>1.0 && w[1]<double(INT32_MAX))) return {};
+        for (unsigned row=0;row!=3;++row) {
+            // Factor the coefficient of Z out of the homogeneous divide
+            // before interval arithmetic (e.g. the 2048 GS chart center).
+            const auto x=product(range(p[0][row],q[0][row]),coordinates[0]);
+            const auto y=product(range(p[1][row],q[1][row]),coordinates[1]);
+            const auto d=product({x[0]+y[0]+p[3][row],x[1]+y[1]+p[3][row]}, {1/w[1],1/w[0]});
+            const auto z=range(p[2][row],q[2][row]);
+            const auto lo=d[0]+z[0], hi=d[1]+z[1];
+            if (!std::isfinite(lo) || !std::isfinite(hi)) return {};
+            if (row==2) {
+                // Stock XYZF clamps negative Z and stores 24 bits. No
+                // wrap, saturation, or nonrepresentable delta in this lane.
+                if (hi>16777214.0 || lo<-double(INT32_MAX)) return {};
+            } else {
+                // Native XY can be signed. Keep it in a representable ftoi4
+                // range rather than wrapping through an unsigned GS word.
+                if (lo<-16777216.0 || hi>16777216.0) return {};
+                result.lo[row]=std::min(result.lo[row],lo);
+                result.hi[row]=std::max(result.hi[row],hi);
+            }
+        }
+    }
+    // If the source and replay use direct hardware vertex Z, this lane
+    // only admits structurally constant Z under the entire sampled pose.
+    result.flat_depth=p[0][2]==0 && p[1][2]==0 &&
+        std::ranges::all_of(local_z,[&](double z){return z==local_z.front();});
     return result;
 }
 } // namespace ps2::scene_camera

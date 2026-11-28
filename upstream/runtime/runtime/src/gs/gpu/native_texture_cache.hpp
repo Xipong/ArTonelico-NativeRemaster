@@ -64,7 +64,7 @@ class TextureDecoder {
     WGPUComputePipeline pipeline_{},palette_pipeline_{},finish_pipeline_{};
     NativeTextureOverlay overlay_;
     std::uint32_t samples_=1;
-    std::uint64_t epoch_{},bytes_{};
+    std::uint64_t epoch_{},bytes_{},budget_evictions_{},revision_replacements_{};
     struct Entry {
         std::shared_ptr<DecodedTexture> texture;
         std::list<Key>::iterator recent;
@@ -125,6 +125,13 @@ class TextureDecoder {
     }
 
 public:
+    // This is cache ownership, not total GPU residency: in-flight draws can
+    // still hold an evicted texture through their immutable references.
+    struct CacheUsage {
+        std::uint64_t bytes, budget_evictions, revision_replacements;
+    };
+    CacheUsage cache_usage() const noexcept { return {bytes_,budget_evictions_,revision_replacements_}; }
+
     TextureDecoder()=default;
     TextureDecoder(const TextureDecoder &)=delete;
     TextureDecoder &operator=(const TextureDecoder &)=delete;
@@ -233,6 +240,7 @@ public:
             bytes_-=found->second.texture->bytes;
             recent_.erase(found->second.recent);
             cache_.erase(found);
+            ++revision_replacements_;
         }
         // Charge only new dispatches. The caller may submit a closed prefix
         // and replace the encoder before this miss records any new work.
@@ -263,6 +271,7 @@ public:
         while(!cache_.empty() && bytes_+bytes>budget_) {
             const auto victim=cache_.find(recent_.back());
             bytes_-=victim->second.texture->bytes;cache_.erase(victim);recent_.pop_back();
+            ++budget_evictions_;
         }
         auto value=std::make_shared<DecodedTexture>();value->bytes=bytes;
         value->width=width;value->height=height;value->level_count=state[61];

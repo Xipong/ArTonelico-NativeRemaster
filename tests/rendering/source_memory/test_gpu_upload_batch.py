@@ -56,12 +56,15 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for name in ('0000000000000001-0000000000000000-00001dd3.dds', 'asset-' + 'a' * 64 + '.dds'):
             (cls.locale / name).write_bytes(header + b'\x03\x05\x07\x80')
 
-    def run_case(self, case, mode=0, *, clut_budget=None):
+    def run_case(self, case, mode=0, *, clut_budget=None, depth=None):
         env = os.environ.copy()
         for key in list(env):
-            if key.startswith('PS2_') or key in ('AT1_GPU_LIVE_TRACE_MS', 'AT1_CLUT_SUBMIT_LOADS_QA'):
+            if key.startswith('PS2_') or key in ('AT1_GPU_LIVE_TRACE_MS', 'AT1_CLUT_SUBMIT_LOADS_QA',
+                                                'AT1_GPU_SUBMISSION_DEPTH_QA'):
                 del env[key]
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
+        if depth is not None:
+            env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
         if clut_budget is not None:
             env['AT1_CLUT_SUBMIT_LOADS_QA'] = clut_budget
         if case == 'submission-pressure':
@@ -206,8 +209,9 @@ class GPUUploadBatchCPU(unittest.TestCase):
 
     def test_live_submission_bound_before_acquire_and_across_handoff(self):
         for mode in (0, 1, 2):
-            with self.subTest(submit_thread=mode):
-                self.run_case('submission-pressure', mode)
+            for depth in (None, 3, 4):
+                with self.subTest(submit_thread=mode, depth=depth):
+                    self.run_case('submission-pressure', mode, depth=depth)
 
     def test_repeat_does_not_submit_pending_guest_work(self):
         for mode in (0, 1, 2):

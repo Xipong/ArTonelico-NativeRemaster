@@ -24,14 +24,16 @@ std::uint32_t mask = 0, fail_mask = 0;
 int fail_stage = 0, instances_released = 0, adapters_released = 0, devices_released = 0, infos_freed = 0;
 bool software_vulkan = false, software_all = false, timestamp = true, dual = true;
 std::string init_failure;
-std::atomic<int> module_releases{0}, mip_started{0}, mip_finished{0};
+std::atomic<int> module_releases{0};
 int buffers_created = 0;
 std::mutex shader_mutex;
 std::condition_variable shader_ready;
-int shader_in_flight = 0;
-unsigned raster_arrivals = 0;
+int shader_in_flight = 0, shader_peak = 0;
 std::thread::id startup_thread;
-std::array<int, ps2::gs::gpu::kPipelines + 2> shader_calls{}, shader_releases{};
+std::array<int, ps2::gs::gpu::kPipelines> shader_calls{}, shader_releases{};
+constexpr std::array<std::string_view, 6> source_entries{
+    "upload", "copy_read", "copy_write", "load_clut", "display", "resolve",
+};
 int texture_configs = 0, locale_prepares = 0;
 std::atomic<bool> compiling{false};
 int authored_starts = 0, authored_resets = 0;
@@ -74,7 +76,7 @@ void reset() {
     attempts.clear(); fail_mask = 0; fail_stage = 0;
     software_vulkan = software_all = false; timestamp = dual = true;
     init_failure.clear(); buffers_created = 0;
-    shader_in_flight = 0; raster_arrivals = 0;
+    shader_in_flight = shader_peak = 0;
     startup_thread = std::this_thread::get_id();
     shader_calls.fill(0); shader_releases.fill(0); shader_errors.fill(false);
     texture_configs = locale_prepares = 0;
@@ -84,12 +86,12 @@ void reset() {
     rgb24_builds = rgb24_module_releases = rgb24_releases = 0;
     buffer_sizes.clear(); scene_grid = 0; scene_target = {};
     shader_scopes.clear();
-    module_releases = mip_started = mip_finished = 0;
+    module_releases = 0;
     instances_released = adapters_released = devices_released = infos_freed = 0;
     unsetenv("PS2_GPU_BACKEND"); unsetenv("PS2_GPU_FALLBACK"); unsetenv("PS2_GPU_LOW_POWER");
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
-    unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_SCALE"); unsetenv("PS2_MIPMAP");
-    unsetenv("AT1_FAKE_DXC"); unsetenv("PS2_EXPLICIT_FMA");
+    unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_SCALE");
+    unsetenv("AT1_FAKE_DXC");
     unsetenv("PS2_AT1_TITLE_ORIGINAL"); unsetenv("AT1_NEW_GAME_BAND_QA");
 }
 }
@@ -99,19 +101,19 @@ void native_pointer_presented(std::uint64_t, bool) { fake::check(false, "startup
 void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_pointer_presented(frame,success); }
 }
 const char kBlitShader[] = "fake blit WGSL";
-const char kGsShader[] = "fake GS WGSL";
+const char kSourceMemoryShader[] = "fake source-memory WGSL";
 const char kWindowUiShader[] = "fake window UI WGSL";
 namespace ps2::gs {
 void swizzle_tables(std::vector<std::uint32_t> &out) { out.assign(8, 0); }
 std::uint32_t address32(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { std::abort(); }
 }
-namespace ps2::gs::gpu::tiles {
-void configure(int, int) {}
-void cancel(Job *) { std::abort(); }
-std::size_t backlog() { std::abort(); }
-}
+
 namespace ps2::gs::gpu::stat {
 void init() {}
+}
+namespace at1::wgpu_scene {
+ScenePlayback::~ScenePlayback() = default;
+void MotionPresenter::reset() noexcept { std::abort(); } // no presenter can be live during this test
 }
 namespace ps2::gs::gpu::hw {
 bool scene_init(Context &ctx) {
@@ -121,7 +123,10 @@ bool scene_init(Context &ctx) {
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
     fake::check(device==fake::device && queue && g_initializing && !post::g_state &&
                 fake::shader_scopes.size()==2 && fake::scene_grid,
-                "native material setup did not run at scoped window startup");
+                "native material setup did not run at scoped startup");
+    fake::check(!ps2::atlas_dma::consumer && !ps2::at1_geometry::consumer &&
+                !ps2::gs::authored_scene::wide_geometry_owner.load(),
+                "renderer admission published before required material setup completed");
     ++fake::authored_starts;
     return fake::init_failure!="authored-material";
 }
@@ -136,7 +141,11 @@ bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, 
 }
 void scene_audit_wide_refusal(WideRefusal, const char *, std::uint64_t, std::uint32_t,
                               const std::array<std::uint32_t,5> &) { fake::check(false,"unexpected wide audit in shader startup"); }
-void scene_reset() {}
+void source_memory_written() {
+    fake::check(g_initializing && g_vram && g_clut && !fake::compiling, "source banks not initialized before invalidating old proofs");
+}
+void scene_reset(bool) { std::abort(); }
+void scene_motion_capture(bool enabled) noexcept { if (enabled) std::abort(); }
 }
 namespace at1::hd {
 // No decoder or worker is started by this startup fixture.
@@ -171,6 +180,9 @@ WGPUInstance wgpuCreateInstance(const WGPUInstanceDescriptor *d) {
     const auto *extras = reinterpret_cast<const WGPUInstanceExtras *>(d->nextInChain);
     check(extras->chain.sType == static_cast<WGPUSType>(WGPUSType_InstanceExtras), "wrong extras ABI");
     mask = extras->backends; attempts.push_back(mask);
+    if (init_failure == "dxc-default")
+        check(mask == WGPUInstanceBackend_DX12 && extras->dx12ShaderCompiler == WGPUDx12Compiler_Dxc &&
+              text(extras->dxcPath) == "fake-dxcompiler.dll", "DX12 startup did not request the discovered DXC");
     check(!live_surface, "next instance created before failed surface release");
     caps_validated = false;
     backend = mask == WGPUInstanceBackend_DX12 ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan;
@@ -243,7 +255,11 @@ WGPUFuture wgpuAdapterRequestDevice(WGPUAdapter, const WGPUDeviceDescriptor *d, 
     check(d->requiredFeatureCount == std::size_t(timestamp) + std::size_t(dual), "feature count changed");
     for (std::size_t n = 0; n < d->requiredFeatureCount; ++n)
         check(d->requiredFeatures[n] == (timestamp && n == 0 ? WGPUFeatureName_TimestampQuery : WGPUFeatureName_DualSourceBlending), "feature request changed");
-    check(d->uncapturedErrorCallbackInfo.callback == ps2::gs::gpu::on_error, "fatal error callback lost");
+    const auto &uncaptured = d->uncapturedErrorCallbackInfo;
+    check(uncaptured.callback == ps2::gs::gpu::on_error, "fatal error callback lost");
+    if (init_failure == "uncaptured-error")
+        uncaptured.callback(&device, WGPUErrorType_Validation, {"injected validation error", WGPU_STRLEN},
+                            uncaptured.userdata1, uncaptured.userdata2);
     cb.callback(fail_stage == 5 ? WGPURequestDeviceStatus_Error : WGPURequestDeviceStatus_Success,
                 fail_stage == 5 ? nullptr : device, {"fake device response", 20}, cb.userdata1, cb.userdata2);
     return {};
@@ -325,6 +341,10 @@ void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) {}
 void wgpuBindGroupRelease(WGPUBindGroup) {}
 void wgpuPipelineLayoutRelease(WGPUPipelineLayout) {}
 void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
+// Sanitizer metadata can retain the optional render worker, but startup must never encode.
+WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder, const WGPUCommandBufferDescriptor *) { std::abort(); }
+void wgpuCommandEncoderRelease(WGPUCommandEncoder) { std::abort(); }
+void wgpuCommandBufferRelease(WGPUCommandBuffer) { std::abort(); }
 // GCC's sanitizer build retains DenseEffectTarget's destructor via shared_ptr
 // metadata even though this startup fixture never allocates one.
 void wgpuTextureViewRelease(WGPUTextureView view) { fake::check(view == fake::blit_dummy_view,"unexpected startup view release"); }
@@ -371,57 +391,37 @@ WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice device, const WGP
               "unexpected RGB24 packed compute pipeline descriptor");
         return rgb24_compute;
     }
-    bool mip = false, fma = false, exact = false;
-    unsigned hd_entries = 0;
-    double hd = 0;
-    for (std::size_t i = 0; i < d->compute.constantCount; ++i) {
-        const auto key = text(d->compute.constants[i].key);
-        if (key == "HAS_MIP") mip = d->compute.constants[i].value != 0;
-        if (key == "EXPLICIT_FMA") fma = d->compute.constants[i].value != 0;
-        if (key == "HAS_EXACT_RT") exact = d->compute.constants[i].value != 0;
-        if (key == "HAS_HD") { ++hd_entries; hd = d->compute.constants[i].value; }
-    }
-    // The fixture has no replacement catalog or legacy battle texture.
-    // Native battle ink is submitted as canvas, not a GS HD shader variant.
-    check(hd_entries == 1 && hd == 0.0, "startup should not enable HD sampling without a source");
     const bool dxc = std::getenv("AT1_FAKE_DXC") != nullptr;
     check(!dxc || std::this_thread::get_id() == startup_thread, "shared DXC object used outside its owner thread");
-    const int index = mip ? kPipelines + 1 : entry == "raster_native" ? kPipelines :
-        static_cast<int>(std::find(kEntryPoints, kEntryPoints + kPipelines, entry) - kEntryPoints);
-    check((mip ? entry == "raster" : (entry == "raster_native" || index < kPipelines)) &&
-          d->compute.constantCount == 7 && exact != mip && fma == (dxc && !std::getenv("PS2_EXPLICIT_FMA")) &&
-          d->compute.module == reinterpret_cast<WGPUShaderModule>(10) && d->layout == g_pipeline_layout,
-          "shipping compute descriptor (entry, overrides or handles) changed");
+    const int index = static_cast<int>(std::find(kEntryPoints, kEntryPoints + kPipelines, entry) - kEntryPoints);
+    const double scale = !expect_surface && std::getenv("PS2_SCALE") ? 4.0 : 1.0;
+    check(index < kPipelines && std::find(source_entries.begin(), source_entries.end(), entry) != source_entries.end() &&
+          text(d->label) == entry && d->compute.constantCount == 1 &&
+          text(d->compute.constants[0].key) == "SCALE" && d->compute.constants[0].value == scale &&
+          d->compute.module == reinterpret_cast<WGPUShaderModule>(10) && d->layout == g_pipeline_layout &&
+          device == fake::device, "shipping source-memory descriptor (entry, overrides or handles) changed");
     std::unique_lock lock(shader_mutex);
     check(module_releases == 0 && shader_scopes == std::vector{WGPUErrorFilter_OutOfMemory, WGPUErrorFilter_Validation},
           "compile began without a live module and shared scopes");
     check(++shader_calls[index] == 1, "compiled the same descriptor twice");
     ++shader_in_flight;
+    shader_peak = std::max(shader_peak, shader_in_flight);
     compiling = true;
-    if (mip) mip_started = 1;
-    const unsigned bit = index == kRaster ? 1 : index == kPipelines ? 2 : mip ? 4 : 0;
-    if (bit) {
-        raster_arrivals |= bit;
-        shader_ready.notify_all();
-        // Force actual overlap in the synchronous C calls, without using duration as a speed measurement.
-        if (init_failure == "success" || init_failure == "success-no-mip" || init_failure == "pipeline" ||
-            init_failure == "two-scoped-errors") {
-            const unsigned expected = init_failure == "success-no-mip" ? 3 : 7;
-            if (!shader_ready.wait_for(lock, std::chrono::seconds(3), [&] { return raster_arrivals == expected; })) {
-                --shader_in_flight;
-                std::fprintf(stderr, "shader startup fixture: expensive Vulkan raster calls did not overlap\n");
-                return nullptr;
-            }
+    shader_ready.notify_all();
+    // Force real overlap on both the success and failure paths, not a timer comparison.
+    if (init_failure == "success" || init_failure == "source-null" || init_failure == "two-scoped-errors") {
+        if (!shader_ready.wait_for(lock, std::chrono::seconds(3), [&] { return shader_peak == 3; })) {
+            --shader_in_flight;
+            std::fprintf(stderr, "shader startup fixture: Vulkan source conversion calls did not overlap\n");
+            return nullptr;
         }
     }
     --shader_in_flight;
-    if (mip) mip_finished = 1;
-    if ((mip && init_failure == "mip-null") || (index == kRaster && init_failure == "pipeline") ||
-        (index == kPipelines && init_failure == "native-null")) return nullptr;
-    if ((mip && (init_failure == "mip-validation" || init_failure == "mip-oom" || init_failure == "two-scoped-errors")) ||
-        (index == kPipelines && (init_failure == "native-validation" || init_failure == "two-scoped-errors"))) {
-        shader_errors[mip && init_failure != "mip-validation"] = true;
-    }
+    if (entry == "upload" && init_failure == "source-null") return nullptr;
+    if (entry == "copy_read" && (init_failure == "source-validation" || init_failure == "two-scoped-errors"))
+        shader_errors[0] = true;
+    if (entry == "resolve" && (init_failure == "source-oom" || init_failure == "two-scoped-errors"))
+        shader_errors[1] = true;
     return reinterpret_cast<WGPUComputePipeline>(16 + index);
 }
 void wgpuShaderModuleRelease(WGPUShaderModule module) {
@@ -466,10 +466,11 @@ int main(int argc, char **argv) {
                 }
                 check(ready, "failed to initialize renderer for density control");
                 check(fake::locale_prepares == int(windowed), "locale working set did not follow the windowed init boundary");
-                check(fake::authored_starts == int(windowed) && fake::authored_resets == 0,
-                      "only the windowed device owns the warmed authored renderer");
-                check(fake::rgb24_builds == 2 * int(windowed) && g_ordered_rgb24.painter.pair_pipelines_ready(g_device) == windowed,
-                      "RGB24 pipeline warming did not follow windowed startup");
+                check(fake::authored_starts == 1 && fake::authored_resets == 0,
+                      "the native material owner must initialize on both windowed and offscreen devices");
+                const bool rgb24 = grid == 1;
+                check(fake::rgb24_builds == 2 * int(rgb24) && g_ordered_rgb24.painter.pair_pipelines_ready(g_device) == rgb24,
+                      "RGB24 pipeline warming did not follow the canonical grid");
                 const auto bytes = [](WGPUBuffer buffer) {
                     return fake::buffer_sizes.at(reinterpret_cast<std::uintptr_t>(buffer) - 1);
                 };
@@ -478,7 +479,7 @@ int main(int argc, char **argv) {
                       bytes(g_readback) == (4u << 20) * square, "GS buffer allocations changed with native density");
                 if (windowed) {
                     const auto expected = !wide ? std::array{2398u, 1799u} :
-                                          hi ? std::array{3197u, 1798u} : std::array{2557u, 1438u};
+                                          hi ? std::array{3197u, 1799u} : std::array{2557u, 1439u};
                     check(fake::scene_target == expected && fake::scene_grid == grid,
                           "native draw target did not receive fitted density on the canonical GS grid");
                     DisplaySource src{};
@@ -489,8 +490,8 @@ int main(int argc, char **argv) {
                     src.halved = true;
                     report_raster(src, fallback);
                 } else {
-                    check(fake::scene_grid == 0 && fake::scene_target == std::array{0u, 0u},
-                          "headless diagnostic initialized a native scene");
+                    check(fake::scene_grid == grid && fake::scene_target == std::array{800u, 450u},
+                          "headless native scene extent changed with the compatibility grid");
                 }
                 return 0;
             }
@@ -507,12 +508,10 @@ int main(int argc, char **argv) {
                     fake::target.height = oversized ? 2304 : 2160;
                     setenv("PS2_RENDER_PERCENT", "200", 1);
                 }
-                const bool no_mip = fake::init_failure == "success-no-mip";
-                if (no_mip) setenv("PS2_MIPMAP", "0", 1);
-                if (fake::init_failure.starts_with("dxc-")) {
+                const bool dxc = fake::init_failure == "dxc-default";
+                if (dxc) {
                     setenv("PS2_GPU_BACKEND", "dx12", 1);
                     setenv("AT1_FAKE_DXC", "1", 1);
-                    if (fake::init_failure == "dxc-no-fma") setenv("PS2_EXPLICIT_FMA", "0", 1);
                 }
                 bool ready = false;
                 std::string failure;
@@ -520,13 +519,16 @@ int main(int argc, char **argv) {
                 catch (const std::runtime_error &e) { failure = e.what(); }
                 const bool caught = !failure.empty();
                 const bool pair_refused = fake::init_failure == "pair-validation";
-                const bool expected_ready = fake::init_failure == "success" || no_mip ||
-                                            fake::init_failure.starts_with("dxc-") ||
+                const bool expected_ready = fake::init_failure == "success" || dxc ||
                                             fake::init_failure == "allowed-scene-boundary" || pair_refused;
                 check(ready == expected_ready, "production initialization failure did not reach its caller");
                 check(!g_initializing, "startup owner flag survived return/unwind");
                 check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,
                       "partial renderer was published as ready");
+                check(ps2::atlas_dma::consumer == (ready ? draw_atlas_cell_u : nullptr) &&
+                      ps2::at1_geometry::consumer == (ready ? replace_native_geometry_kick : nullptr) &&
+                      ps2::gs::authored_scene::wide_geometry_owner.load() == ready,
+                      "renderer admission callbacks did not follow startup readiness");
                 check(!post::g_state, "initialization started the renderer submit worker");
                 check(fake::shader_scopes.empty(), "shader startup left active error scopes");
                 check(fake::shader_errors == std::array{false, false}, "shader startup lost a scoped error");
@@ -535,15 +537,16 @@ int main(int argc, char **argv) {
                 if (expected_ready) {
                     check(fake::locale_prepares == 1, "renderer returned before locale preload completed");
                     check(!caught && fake::module_releases == 1, "renderer did not finish shader startup cleanly");
-                    if (fake::init_failure.starts_with("dxc-"))
+                    if (dxc)
                         check(g_dx12_compiler && std::string_view(g_dx12_compiler) == "DXC", "fixture did not select DXC");
-                    for (int i = 0; i < kPipelines + 2; ++i) {
-                        const auto pipeline = i < kPipelines ? g_pipelines[i] : i == kPipelines ? g_raster_native : g_raster_mip;
-                        const bool required = i != kPipelines + 1 || !no_mip;
+                    for (int i = 0; i < kPipelines; ++i) {
+                        const bool required = std::ranges::find(fake::source_entries, kEntryPoints[i]) != fake::source_entries.end();
                         check(fake::shader_calls[i] == int(required) && fake::shader_releases[i] == 0 &&
-                              pipeline == (required ? reinterpret_cast<WGPUComputePipeline>(16 + i) : nullptr),
-                              "ready renderer missed, swapped or released a required compute pipeline");
+                              g_pipelines[i] == (required ? reinterpret_cast<WGPUComputePipeline>(16 + i) : nullptr),
+                              "ready renderer missed, swapped or released a required source conversion");
                     }
+                    check(std::ranges::count(fake::shader_calls, 1) == std::ssize(fake::source_entries),
+                          "ready renderer did not compile every source conversion");
                     check(fake::authored_starts == 1 && !fake::authored_resets,"ready renderer published without warmed materials");
                     check(upload_authored_rgb24_scratch && fake::rgb24_builds == 2 && fake::rgb24_module_releases == 2 &&
                           fake::rgb24_releases == 2 * int(pair_refused) &&
@@ -554,27 +557,26 @@ int main(int argc, char **argv) {
                           fake::authored_starts==1 && fake::authored_resets==1 &&
                           fake::scene_target==std::array{0u,0u}, "failed authored pipeline escaped startup cleanup");
                 } else {
-                    check(!g_raster_mip && !g_raster_native && std::none_of(std::begin(g_pipelines), std::end(g_pipelines),
-                          [](auto pipeline) { return pipeline != nullptr; }), "failed shader startup published a compute pipeline");
-                    if (fake::init_failure == "pipeline" || fake::init_failure.starts_with("mip-") ||
-                        fake::init_failure.starts_with("native-") || fake::init_failure == "two-scoped-errors") {
-                        check(caught && failure.find("shader compilation failed") != std::string::npos &&
-                              fake::mip_started == 1 && fake::mip_finished == 1 && fake::module_releases == 1 &&
-                              fake::shader_calls[kPipelines] == 1 && fake::shader_calls[kRaster] == 1,
-                              "shader failure bypassed startup caller or failed to join raster variants");
-                        for (int i = 0; i < kPipelines + 2; ++i) {
-                            const bool null_handle = (i == kRaster && fake::init_failure == "pipeline") ||
-                                (i == kPipelines && fake::init_failure == "native-null") ||
-                                (i == kPipelines + 1 && fake::init_failure == "mip-null");
+                    check(std::ranges::none_of(g_pipelines, [](auto pipeline) { return pipeline != nullptr; }),
+                          "failed shader startup published a compute pipeline");
+                    if (fake::init_failure.starts_with("source-") || fake::init_failure == "two-scoped-errors") {
+                        check(caught && failure == "Required source conversion shader compilation failed" &&
+                              fake::module_releases == 1 && fake::shader_in_flight == 0 && !fake::authored_starts &&
+                              std::ranges::count(fake::shader_calls, 1) == std::ssize(fake::source_entries),
+                              "shader failure bypassed startup caller or failed to join source conversions");
+                        for (int i = 0; i < kPipelines; ++i) {
+                            const bool null_handle = i == kUpload && fake::init_failure == "source-null";
                             check(fake::shader_releases[i] == (null_handle ? 0 : fake::shader_calls[i]),
                                   "failed shader compilation retained a partial or error pipeline");
                         }
                     }
                     else if (fake::init_failure == "module" || fake::init_failure == "buffer" || fake::init_failure == "hd")
-                        check(caught && fake::module_releases == 0 && !fake::mip_started, "early exception started shader work");
+                        check(caught && fake::module_releases == 0 && !fake::compiling, "early exception started shader work");
                     else
                         check(!caught && fake::buffers_created == 0, "early refusal allocated renderer resources");
                 }
+                if (fake::init_failure == "success" || fake::init_failure == "source-null" || fake::init_failure == "two-scoped-errors")
+                    check(fake::shader_peak == 3, "Vulkan startup did not overlap its three compiler lanes");
                 std::printf("production initialization returned to launcher: PASS (%s)\n", which.c_str());
                 return 0;
             }
@@ -607,11 +609,9 @@ int main(int argc, char **argv) {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
                 fake::software_all = true;
                 returned = !select_backend(true);
-            } else if (which == "mip-missing") {
-                g_raster_mip = nullptr;
-                pipeline_of({kRaster, 1, 1, 0, true});
             } else if (which == "uncaptured-error") {
-                on_error(nullptr, WGPUErrorType_Validation, {"injected validation error", WGPU_STRLEN}, nullptr, nullptr);
+                fake::init_failure = which;
+                (void)select_backend(true);
             } else return 3;
             if (returned) {
                 std::fprintf(stderr, "startup refusal returned to caller\n");
@@ -694,10 +694,7 @@ int main(int argc, char **argv) {
             fake::reset(); fake::timestamp = timestamp; fake::dual = dual;
             check(open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", false, {}), "feature combination failed");
         }
-        g_pipelines[kRaster] = reinterpret_cast<WGPUComputePipeline>(4);
-        g_raster_mip = reinterpret_cast<WGPUComputePipeline>(5);
-        check(pipeline_of({kRaster, 1, 1, 0, false}) == g_pipelines[kRaster], "plain draw changed");
-        check(pipeline_of({kRaster, 1, 1, 0, true}) == g_raster_mip, "mip draw lost quality");
+
         std::printf("shader startup CPU: PASS (%d assertions; fake C API only)\n", fake::checks.load());
         return 0;
     } catch (const std::exception &e) {

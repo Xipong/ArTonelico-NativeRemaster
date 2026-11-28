@@ -16,10 +16,10 @@ class NativeDialogueInk(unittest.TestCase):
         cls.addClassCleanup(cls.directory.cleanup)
         cls.executable = Path(cls.directory.name) / "dialogue-ink"
         runtime = ROOT / "upstream/runtime/runtime"
-        assert not (runtime / "src/at1_ui_text.cpp").exists()
-        for name in ("at1_native_ui.hpp", "at1_text_renderer.hpp"):
-            assert (ROOT / "native" / name).is_file()
-            assert not (runtime / "include" / name).exists()
+        for name in ("at1_ui_text.cpp", "at1_ui_text.hpp", "at1_name_text.cpp", "at1_native_ui.hpp", "at1_text_renderer.hpp"):
+            target = runtime / ("src" if name.endswith(".cpp") else "include") / name
+            assert (ROOT / "native" / name).is_file(), f"missing canonical source: {name}"
+            assert not target.exists(), f"unexpected runtime mirror: {target}"
         subprocess.run([
             *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
             "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
@@ -40,6 +40,10 @@ class NativeDialogueInk(unittest.TestCase):
 
     def test_identical_opaque_ink_still_needs_a_live_receipt(self):
         subprocess.run([str(self.executable), "stable-ink"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
+    def test_speaker_ink_reuses_exact_opaque_pixels_without_reusing_changed_inputs(self):
+        subprocess.run([str(self.executable), "speaker-ink"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
     def test_saved_dialogue_continuation(self):
