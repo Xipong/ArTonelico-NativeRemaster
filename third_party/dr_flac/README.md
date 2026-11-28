@@ -16,7 +16,7 @@ FLAC only (`DR_FLAC_NO_OGG`), with default CRC verification enabled. The catalog
 accepts only stereo 16-bit 48000-Hz source, making s16 decoding bit-exact rather
 than truncating a higher-bit-depth source. Other formats fail explicitly.
 
-The runtime-local `runtime/src/iop/vendor/dr_flac.h` mirror is byte-identical and
-is included in the native audio source/provenance inventory. The source consumer
-uses this local mirror so standalone imported runtime builds do not depend on a
-repository-relative directory outside their staging root. Tests pin both copies.
+The sole decoder header is [runtime/src/iop/vendor/dr_flac.h](../../upstream/runtime/runtime/src/iop/vendor/dr_flac.h)
+in the runtime tree. The native audio source/provenance inventory and tests pin
+that same header, including in standalone runtime builds. This directory retains
+the upstream provenance and license, not a second copy of the decoder.

@@ -49,18 +49,20 @@ class LosslessMusicTest(unittest.TestCase):
 
 
 class LosslessVendorPin(unittest.TestCase):
-    def test_decoder_mirror_and_standalone_binding(self):
+    def test_decoder_pin_and_standalone_binding(self):
         import hashlib
-        vendor=(ROOT/'third_party/dr_flac/dr_flac.h').read_bytes()
-        mirror=(ROOT/'upstream/runtime/runtime/src/iop/vendor/dr_flac.h').read_bytes()
-        self.assertEqual(vendor,mirror)
+        vendor=(ROOT/'upstream/runtime/runtime/src/iop/vendor/dr_flac.h').read_bytes()
+        self.assertFalse((ROOT/'third_party/dr_flac/dr_flac.h').exists())
         self.assertEqual(hashlib.sha256(vendor).hexdigest(),'bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546')
         source=(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_music.cpp').read_text()
         self.assertIn('#include "vendor/dr_flac.h"',source)
         self.assertNotIn('#define DR_FLAC_NO_CRC',source)
+        from importlib.util import spec_from_file_location, module_from_spec
+        spec=spec_from_file_location('lossless_native_sources',ROOT/'tools/native_sources.py')
+        sources=module_from_spec(spec);spec.loader.exec_module(sources)
+        self.assertIn('runtime/src/iop/vendor/dr_flac.h',sources.ADX_SOURCES)
+        self.assertIn('runtime/include/ps2/native_lossless_game.hpp',sources.ADX_SOURCES)
         for name in ('build_windows.py','package_port.py'):
-            text=(ROOT/'tools'/name).read_text()
-            self.assertIn("'runtime/src/iop/vendor/dr_flac.h'",text)
-            self.assertIn("'runtime/include/ps2/native_lossless_game.hpp'",text)
+            self.assertIn('ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES',(ROOT/'tools'/name).read_text())
 
 if __name__=='__main__': unittest.main()
