@@ -128,15 +128,41 @@ def retained_rows():
     return rows
 
 
+def vertices(packet):
+    assert len(packet) == 176 and struct.unpack_from('<QQ', packet) == (0xa0aa400000008001, 0xffffff5353535316)
+    assert struct.unpack_from('<Q8x4I', packet, 16) == (0x20158a4621313540, 128, 128, 128, 128)
+    result = []
+    for i in range(4):
+        u, v = struct.unpack_from('<II', packet, 48+32*i)
+        x, y, z, control = struct.unpack_from('<IIII', packet, 64+32*i)
+        assert u < 0x4000 and v < 0x4000 and x < 0x10000 and y < 0x10000 and not control & 0x8000
+        result.append((x, y, z, u, v))
+    return result
+
+
+
+def rows_for_pair(rows):
+    # The two consecutive observations are the same part of cel 10 with
+    # identical material/UV. The cel-11 row is not a compatible endpoint.
+    left, right = rows[1:]
+    assert right['source_frame'] == left['source_frame'] + 1
+    for key in ('scratch_epoch','battle','actor','actor_id','side','resource','cel','ordinal','part_count','part','writer_pc'):
+        assert left[key] == right[key], key
+    return left, right
+
+
+
 def check_retained_rows(exe, rows, tmp_path):
     for i, row in enumerate(rows):
         dma = row['dma']
         data = bytes.fromhex(row['packet'])
-        assert len(data)==176 and struct.unpack_from('<QQ',data)==(0xa0aa400000008001,0xffffff5353535316)
+        expected = vertices(data)
         packet = tmp_path/f'{i}.bin'
         packet.write_bytes(struct.pack('<4I', row['source_frame'],dma['address'],dma['qwc'],dma['offset'])+data)
         (_, end), _ = run(exe, 'retail', post=i, packet=packet)
         assert [k['xyz2_ordinal'] for k in end['kicks']] == [3,4]
+        for kick, triangle in zip(end['kicks'], (expected[:3], expected[1:]), strict=True):
+            assert [tuple(v[:6]) for v in kick['vertices']] == [(*v, 0x80808080) for v in triangle]
         assert all(k['raster']['status']=='completed' for k in end['kicks'])
         for j, kick in enumerate(end['kicks']):
             assert kick['raster']['queue_completion_proven'] and not kick['raster']['present_proven']
@@ -147,3 +173,14 @@ def check_retained_rows(exe, rows, tmp_path):
 
 def test_private_retained_hse_rows(raster_exe, retained_rows, tmp_path):
     check_retained_rows(raster_exe, retained_rows, tmp_path)
+
+
+def test_retained_hse_witness_cannot_authorize_a_full_scene(retained_rows):
+    # The retained archive contains an exact packet/DMA observation, no owned
+    # surrounding submissions or presented fields for the pair.
+    assert len(rows_for_pair(retained_rows)) == 2
+    with ZipFile(os.environ['HSE_WITNESS_ZIP']) as archive:
+        scene=json.loads(archive.read('scene.json'))
+    assert not scene['replay_enabled'] and not scene['available']
+    assert {'background-draw','slot0-draw','camera-replay','resource-lifetimes','complete-GS-state','actor-generations'} <= set(scene['missing'])
+    assert all(not row.get('gif_cpu') for row in rows_for_pair(retained_rows))

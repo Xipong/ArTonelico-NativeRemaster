@@ -47,13 +47,9 @@ Replay проверяет заданную source-команду и GIF/GS state
 presentation owner см. [presentation-timing.md](../presentation/presentation-timing.md).
 
 
-`tests/test_hse_pose_ingress.py` проверяет фактический retail producer,
-а не сцены на presentation output. Старые HSE parity fixtures
-`tests/rendering/effects/test_battle_hse_midpoint.py`, `tests/rendering/effects/test_battle_hse_raster.py`
-сохраняют уникальные исходные сравнения. Для retained private rows
-нужен `HSE_WITNESS_ZIP` с authenticated `scene.json` и DMA source;
-`tests/test_hse_midpoint_native_present.py` также хранит проверку
-отказа неполной сцены. Эти три старых fixtures блокированы удалённым
-packed replay runtime/header, не являются рабочими baseline routes;
-сохранены для переноса уникальных oracle/checks. Runtime
-midpoint/replay launcher больше не является способом их запуска.
+`tests/test_hse_pose_ingress.py` проверяет retail producer, а
+`tests/rendering/effects/test_battle_hse_raster.py` — исходные PACKED-вершины,
+привязку к нативной очереди и отказ неполного `HSE_WITNESS_ZIP`.
+В `tests/test_engine_scene_motion.py` нативные WGPU-проверки сравнивают
+позы, порядок, восстановление фона и отказы с независимыми исходными
+отрисовками; они не являются пиксельной эквивалентностью удалённого packed GS.
