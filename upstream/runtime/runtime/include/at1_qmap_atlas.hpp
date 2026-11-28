@@ -4,6 +4,7 @@
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/at1_motion_ingress.hpp"
+#include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
@@ -122,6 +123,62 @@ inline void arm(std::uint32_t display,std::uint32_t dma_qwc) noexcept {
 
 inline void discard_pending() noexcept {
     atlas_dma::scratch_cells::discard();
+}
+
+// Native owner of the authenticated quad's homogeneous pre-projection at
+// 15C4DC. The same stack spans hold its live local corners and projected
+// result, and the existing source writer owns clip, material and packet
+// order afterward. This must also be entered on an original EE yield resume.
+inline bool project_quad_corners(Cpu &c) {
+    constexpr auto failure=0u-1u;
+    for (;;) {
+        set32(c.r[14],c.r[11].w[0]+c.r[15].w[0]);
+        set32(c.r[15],c.r[10].w[0]+c.r[15].w[0]);
+        ld128(c.r[15].w[0]&~15u,c.vu0.vf[4]);
+        vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);
+        vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
+        vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);
+        vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
+        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);
+        vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
+        vu::ftoi4(c.vu0,15,6,5,4);
+        vu::ftoi4(c.vu0,3,6,5,0);
+        st128(c.r[14].w[0]&~15u,c.vu0.vf[6]);
+        // Match the authenticated stores and reads, not just equivalent
+        // floats. The writer sees rounded Z/W and the same early exits.
+        set32(c.r[14],(c.r[12].w[0]<<4)+c.r[11].w[0]);
+        const auto w=ld32(c.r[14].w[0]+12);
+        c.budget-=18;
+        set32(c.r[15],failure);
+        if (std::int32_t(w)<0) return true;
+
+        const auto x=ld32(c.r[14].w[0]);
+        c.r[13].d[0]=65535;
+        c.budget-=3;
+        if (std::int32_t(x)<0) { c.budget-=2;return true; }
+        c.budget-=3;
+        if (x>65535) return true;
+
+        const auto y=ld32(c.r[14].w[0]+4);
+        c.budget-=3;
+        if (std::int32_t(y)<0) return true;
+        c.budget-=3;
+        if (y>65535) { c.budget-=2;return true; }
+        // The original branch-likely annulled this delay slot on overflow.
+        set32(c.r[12],c.r[12].w[0]+1);
+
+        c.budget-=3;
+        set32(c.r[15],c.r[12].w[0]<<4);
+        if(c.r[12].sd[0]>=c.r[9].sd[0]) {
+            c.r[15].d[0]=0;
+            --c.budget;
+            return true;
+        }
+        if(c.budget<0 && preempt(c)) {
+            c.pc=0x15c4dcu|kUnwind;
+            return false;
+        }
+    }
 }
 
 namespace field_visibility {

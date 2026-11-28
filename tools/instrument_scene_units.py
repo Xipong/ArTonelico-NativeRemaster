@@ -161,6 +161,13 @@ def instrument_qmap_atlas(source, image=None):
                 (image is not None and sha(image.read(lo, hi-lo)) != elf) or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
+    # Retire the authenticated 4-corner homogeneous projector, but retain
+    # the original dispatch target for a budget-preempted invocation.
+    projector = block(source, 0x15c4dc, 0x15c56c)
+    if source.count('case 16u: goto L_0015C4DC;') != 1:
+        raise ValueError('Qmap quad projector continuation drift')
+    source = source.replace(projector, 'L_0015C4DC:\n'
+                            '    if (!ps2::at1_qmap_atlas::project_quad_corners(c)) return;\n', 1)
     writer = block(source, 0x15c33c, 0x15cad0)
     for reg, gate in QMAP_SIDE_GATES.items():
         if writer.count(gate) != 1 or source.count(gate) != 1:
