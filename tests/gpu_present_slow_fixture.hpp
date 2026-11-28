@@ -428,13 +428,14 @@ void verify_optional_finish(const ps2::gs::gpu::DisplaySource &src) {
     check(fake::submissions==source_submissions+1 && gate.queued==2,
           "completed source did not admit its already prepared optional command");
     const auto drawing=g_live_submissions.last;
-    pump(overlap.midpoint);
-    check(fake::acquisitions==source_acquisitions && fake::events().size()==4,
-          "unfinished optional draw became a present or source ACK");
-    fake::complete_work(drawing);
-    pump(overlap.midpoint+250us);
+    set_time(overlap.midpoint);
+    check(present_scheduled_picture(false,false,&overlap_slot)==PictureAdmission::completed &&
+          g_live_submissions.completed==source_fence && g_live_submissions.last>drawing,
+          "exact optional draw did not order its blit without advancing physical completion");
     check(fake::acquisitions==source_acquisitions+1 && fake::events().size()==4,
-          "completed overlapped pose was not shown exactly once without source ACK");
+          "ordered overlapped pose was not presented exactly once without source ACK");
+    fake::complete_work(g_live_submissions.last);
+    g_live_submissions.collect();
     check(scheduled_source_deadline()==origin+180ms,"overlapped preparation moved the source deadline");
     fake::queue_empty=true;
     pump(origin+180ms);ack(5);
@@ -640,11 +641,11 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
             check(fake::acquisitions==initial_acquires,"motion recording acquired a drawable before its deadline");
             const auto draw_fence=g_live_submissions.last;
             advance(request.deadline);
-            if (scenario=="source-fence" || scenario=="draw-fence") {
+            if (scenario=="source-fence") fake::poll_completed_index=draw_fence;
+            if (scenario=="draw-fence") {
                 fake::complete_work(source_fence);
-                check(attempt()==PictureAdmission::deferred && fake::acquisitions==initial_acquires,
-                      "partial completion exposed unfinished motion output");
-                fake::poll_completed_index=draw_fence;
+                check(g_live_submissions.last==draw_fence && draw_fence>source_fence,
+                      "fixture did not retain the exact unfinished motion draw");
             }
             if (scenario=="reset") {
                 const auto shown=fake::presents;
@@ -677,6 +678,12 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
                 fake::trace_present_completion=true;
             }
             const auto result=attempt();
+            if (scenario=="draw-fence") {
+                check(g_live_submissions.completed==source_fence && g_live_submissions.last>draw_fence,
+                      "same-queue blit did not follow the exact draw without pretending completion");
+                fake::complete_work(g_live_submissions.last);
+                g_live_submissions.collect();
+            }
             if (scenario=="completion-poll") {
                 fake::trace_present_completion=false;
                 check(fake::present_completion_steps==std::vector<std::string_view>{"present","release","poll"},

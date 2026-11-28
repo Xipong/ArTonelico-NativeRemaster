@@ -111,6 +111,9 @@ public:
         return submitted(slot.ordinal,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
+    Target::Lease claim_ordered(const Slot &slot, Fence exact_tail) noexcept {
+        return presenter_.take_ordered(slot,exact_tail);
+    }
     std::optional<::at1::wgpu_scene::MotionCamera> claimed_camera(const Slot &slot) const noexcept {
         return presenter_.claimed_camera(slot);
     }

@@ -9155,7 +9155,12 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count()};
     const bool sources_ready=motion::output->left().sealed.reached_by(slot.completed) &&
         motion::output->right().sealed.reached_by(slot.completed);
-    if (!spare) count(motion::ReceiptTotals::queue_blocked);
+    const auto draw=motion::output->queued_draw(slot);
+    const MotionFence tail{g_live_submissions.epoch,g_live_submissions.last};
+    // Only the blit of the sole outstanding motion draw may use the
+    // otherwise reserved credit. Its bank stays owned through that reader.
+    const bool ordered=g_live_submissions.size==1 && draw.index && draw==tail && !draw.reached_by(slot.completed);
+    if (!spare && !ordered) count(motion::ReceiptTotals::queue_blocked);
     if (!sources_ready) count(motion::ReceiptTotals::source_fence);
     now=PresentationClock::now();
     slot.now_ns=motion::ns(now);
@@ -9194,15 +9199,15 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         }
         return PictureAdmission::deferred;
     }
-    if (!spare || !sources_ready) return PictureAdmission::deferred;
-    if (early && motion::output->can_record(slot)) {
+    if ((!spare && !ordered) || !sources_ready) return PictureAdmission::deferred;
+    if (spare && early && motion::output->can_record(slot)) {
         ++motion::totals.record_attempted;
         if (motion::output->record(slot,hw::scene_motion_renderer(),queue_draw))
             return PictureAdmission::deferred;
     }
     if (now<requested.deadline || !host_presentation::boundary.spare_before(now,pair.after_deadline))
         return PictureAdmission::deferred;
-    auto bank=motion::output->claim(slot);
+    auto bank=ordered ? motion::output->claim_ordered(slot,tail) : motion::output->claim(slot);
     if (!bank) {
         count(motion::ReceiptTotals::draw_fence);
         return PictureAdmission::deferred;

@@ -140,6 +140,8 @@ public:
     // transferring a worker receipt back to the render owner if needed.
     [[nodiscard]] bool submitted(MotionRecording, MotionFence) noexcept;
     [[nodiscard]] HeldSceneTarget::Lease take_ready(const MotionSlot &) noexcept;
+    // The caller owns the queue and appends the blit behind this exact tail.
+    [[nodiscard]] HeldSceneTarget::Lease take_ordered(const MotionSlot &, MotionFence tail) noexcept;
     // Only a claimed, completed recording exposes its camera. The caller
     // publishes it to input after a successful surface present, never on draw
     // submission, acquire failure, expiry fallback or a source ACK.
@@ -168,6 +170,7 @@ private:
         }
     };
     bool admit_source(const MotionSource &, bool replay) noexcept;
+    [[nodiscard]] HeldSceneTarget::Lease take(const MotionSlot &, MotionFence exact_tail) noexcept;
     void advance_source(const MotionSource &) noexcept;
     bool window_valid(const MotionSlot &, bool prepare) const noexcept;
     MotionRecording try_record(const MotionSlot &, const EffectRenderer *, WGPUCommandEncoder,
