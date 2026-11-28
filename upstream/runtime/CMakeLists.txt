@@ -92,6 +92,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_scene_provenance.hpp"
         runtime/src/at1_encounter_gauge.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.cpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_fastboot.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp"
         runtime/src/at1_native_effect_assets.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_event_script.cpp"

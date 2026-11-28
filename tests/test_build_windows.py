@@ -639,7 +639,7 @@ def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
     assert str(exc.value).endswith(staged)
 
 
-@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_widescreen.cpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp',
+@pytest.mark.parametrize('name', ['at1_fastboot.cpp', 'at1_fastboot.hpp', 'at1_widescreen.cpp', 'at1_desktop_pointer.cpp', 'at1_battle_pointer.cpp',
                                   'at1_text_bootstrap.cpp', 'at1_text_overlay.cpp',
                                   'at1_font_raster.cpp', 'at1_story_controls.cpp', 'at1_scene_lists.hpp'])
 def test_windows_profile_refuses_retired_source_mirror(fixture_repo, name):
@@ -1495,7 +1495,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
                 names = sorted(set(names) | set(ast.literal_eval(node.value)))
     for name in names:
         shutil.copy2(generated / name, cache['old'] / name)
-    extras = ({'native/'+n: 'runtime/include/'+n for n in
+    extras = ({'native/'+n: module.native_profile_sources()['native/'+n] for n in
                ['at1_fastboot.hpp', 'at1_widescreen.hpp']} if desktop else {})
     if desktop:
         extras.update(module.BATTLE_NATIVE_SOURCES)
