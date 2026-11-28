@@ -65,9 +65,11 @@ class HelpTextureNative(unittest.TestCase):
         gpu.mkdir(parents=True)
         for p in (R/'runtime/src/gs/gpu').iterdir():
             if p.is_file(): (gpu/p.name).symlink_to(p)
-        for name in ('at1_hd_textures.cpp','at1_hd_textures.hpp','at1_hd_gpu.inc','at1_hd_xxhash.h'):
+        for name in ('at1_hd_textures.cpp','at1_hd_textures.hpp','at1_hd_gpu.inc'):
             (gpu/name).unlink(missing_ok=True)
             (gpu/name).symlink_to(P/'native'/name)
+        (gpu/'at1_hd_xxhash.h').unlink(missing_ok=True)
+        (gpu/'at1_hd_xxhash.h').symlink_to(P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h')
         (gpu/'replacement_stream.hpp').unlink(missing_ok=True)
         (gpu/'replacement_stream.hpp').symlink_to(P/'native/at1_hd_replacement_stream.hpp')
         for p in (R/'runtime/src/gs').iterdir():

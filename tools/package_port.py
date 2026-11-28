@@ -2496,7 +2496,7 @@ def verify_archive(path: Path) -> dict:
                 cmake = 'upstream/runtime/CMakeLists.txt'
                 if cmake in names and b'runtime/src/gs/gpu/at1_hd_textures.cpp' not in archive.read(cmake):
                     fail('archive native HD CMake consumer missing')
-                header = 'native/at1_hd_xxhash.h'
+                header = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'
                 if notice in names and header in names:
                     data = archive.read(header)
                     end = data.find(b'*/')

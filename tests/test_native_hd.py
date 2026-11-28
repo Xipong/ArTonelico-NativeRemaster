@@ -34,8 +34,9 @@ class NativeHD(unittest.TestCase):
             shutil.copyfile(R/'host/presentation.hpp', isolated/'host/presentation.hpp')
             R = isolated
             G = R/'runtime/src/gs/gpu'
-            for name in ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp'):
+            for name in ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc', 'at1_dds.hpp', 'at1_dds_file.hpp'):
                 shutil.copyfile(P/'native'/name, G/name)
+            shutil.copyfile(P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h', G/'at1_hd_xxhash.h')
             shutil.copyfile(P/'native/at1_hd_replacement_stream.hpp', G/'replacement_stream.hpp')
             shutil.copyfile(P/'src/pcsx2_replacement_key.hpp', G/'pcsx2_replacement_key.hpp')
         cls.flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
@@ -150,8 +151,9 @@ class NativeHD(unittest.TestCase):
         self.assertIn('NATIVE_HD_READONLY_PACK PASS indexed=4807',p.stdout)
 
     def test_canonical_staging_and_shader_contract(self):
-        for name in ('at1_hd_textures.cpp','at1_hd_textures.hpp','at1_hd_gpu.inc','at1_hd_xxhash.h','at1_dds.hpp','at1_dds_file.hpp'):
+        for name in ('at1_hd_textures.cpp','at1_hd_textures.hpp','at1_hd_gpu.inc','at1_dds.hpp','at1_dds_file.hpp'):
             self.assertEqual((P/'native'/name).read_bytes(), (G/name).read_bytes(), name)
+        self.assertEqual((P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h').read_bytes(), (G/'at1_hd_xxhash.h').read_bytes())
         self.assertEqual((P/'src/pcsx2_replacement_key.hpp').read_bytes(), (G/'pcsx2_replacement_key.hpp').read_bytes())
         shader = (G/'hwdraw.wgsl').read_text()
         self.assertEqual(shader.count((P/'native/at1_hd_sampling.wgsl').read_text().strip()), 1)

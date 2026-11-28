@@ -37,6 +37,10 @@ class NativeSourceMapping(unittest.TestCase):
         self.assertEqual(pairs['native/at1_player_settings.hpp'], 'host/at1_player_settings.hpp')
         self.assertEqual(pairs['src/pcsx2_replacement_key.hpp'], 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp')
         self.assertNotIn('native/at1_hd_sampling.wgsl', pairs)
+        self.assertNotIn('native/at1_hd_xxhash.h', pairs)
+        self.assertNotIn('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h', pairs)
+        self.assertEqual(MAPPING['HD_NATIVE_SOURCES']['upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'],
+                         'runtime/src/gs/gpu/at1_hd_xxhash.h')
         self.assertEqual(MAPPING['check'](ROOT), [])
 
     def test_build_and_package_use_shared_receipt_inventory(self):

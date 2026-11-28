@@ -39,7 +39,7 @@ HD_SOURCES = {
     'native/at1_hd_textures.hpp': 'runtime/src/gs/gpu/at1_hd_textures.hpp',
     'native/at1_hd_textures.cpp': 'runtime/src/gs/gpu/at1_hd_textures.cpp',
     'native/at1_hd_gpu.inc': 'runtime/src/gs/gpu/at1_hd_gpu.inc',
-    'native/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
     'native/at1_dds.hpp': 'runtime/src/gs/gpu/at1_dds.hpp',
     'native/at1_dds_file.hpp': 'runtime/src/gs/gpu/at1_dds_file.hpp',
     'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
@@ -743,7 +743,7 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(canonical[HD_SAMPLING], hashlib.sha256(fragment).hexdigest())
             self.assertEqual(archive.read('upstream/runtime/' + HD_SHADER).count(fragment.strip()), 1)
             self.assertIn(b'runtime/src/gs/gpu/at1_hd_textures.cpp', archive.read('upstream/runtime/CMakeLists.txt'))
-            header = archive.read('native/at1_hd_xxhash.h')
+            header = archive.read('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h')
             notice = archive.read(HD_NOTICE)
             self.assertEqual(notice, header[:header.index(b'*/') + 2] + b'\n')
             for required in (b'Copyright (C)', b'Yann Collet', b'BSD 2-Clause License',
@@ -928,7 +928,7 @@ class ExportTests(unittest.TestCase):
     def test_native_hd_missing_xxhash_notice_refused_even_with_matching_mirrors_and_stamp(self):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
-        public = 'native/at1_hd_xxhash.h'
+        public = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'
         data = b'/* xxHash copyright, but missing the BSD license */\n'
         put(self.project, public, data)
         put(self.runtime, HD_SOURCES[public], data)

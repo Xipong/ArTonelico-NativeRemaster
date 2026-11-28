@@ -71,7 +71,8 @@ BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
 
 HD_NATIVE_SOURCES = {
     **{'native/' + name: 'runtime/src/gs/gpu/' + name for name in
-       ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp')},
+       ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_dds_file.hpp', 'at1_dds.hpp')},
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
     'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
     'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
 }
@@ -180,7 +181,8 @@ def package_native_sources() -> dict[str, str]:
 
 def tracked_mirrors() -> dict[str, str]:
     """All retained tracked byte-identical copies, including receipt groups."""
-    return {**package_native_sources(), **RETAINED_COMPONENT_MIRRORS}
+    return {public: staged for public, staged in {**package_native_sources(), **RETAINED_COMPONENT_MIRRORS}.items()
+            if public != 'upstream/runtime/' + staged}
 
 
 def embedded_sources() -> dict[str, str]:
