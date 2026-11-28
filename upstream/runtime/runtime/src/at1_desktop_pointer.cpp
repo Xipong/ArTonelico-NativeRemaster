@@ -237,6 +237,7 @@ void Coordinator::cancel() {
 }
 void Coordinator::reset_timeline(std::uint32_t timeline) {
     reset_lifetimes();
+    transport_.reset_scene_timeline(timeline);
     presentation_.reset_timeline(timeline);
     choice_.reset_timeline(timeline);
     dialogue_.bind_boot(enabled_ ? at1_pointer::retail_sha256 : std::string_view{});
@@ -1370,7 +1371,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 continue;
             }
             field_.remember(s.field);
-            transport_.publish({desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true});
+            desktop_input::Surface field_surface{desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true};
+            field_surface.world_pick=true;
+            transport_.publish(field_surface);
             continue;
         }
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) {

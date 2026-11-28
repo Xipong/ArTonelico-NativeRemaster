@@ -835,7 +835,20 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             ++groups;
             return wgpuDeviceCreateBindGroup(device,&desc);
         };
-        assert(live.spare_banks(completed,make_group) && groups==3);
+        live.warm_banks(1,completed,make_group);
+        assert(live.paired() && groups==1);
+        // A different output bank can fail without revoking the pair or the
+        // already admitted first ordinal. An unused bank is never allocated.
+        unsigned refused=0;
+        live.warm_banks(2,completed,[&](WGPUTextureView) -> WGPUBindGroup { ++refused; return nullptr; });
+        assert(refused==1 && groups==1 && live.paired());
+        for (const auto &window:plan) {
+            const auto [deadline,expires,ordinal]=window;
+            const gpu::MotionSlot slot{&live.right(),completed,1,t0,deadline,deadline,expires,true,ordinal};
+            assert(live.can_record(slot)==(ordinal==1));
+        }
+        live.warm_banks(0b110,completed,make_group);
+        assert(groups==3);
         auto queue_exact=[&](WGPUCommandBuffer command) {
             return gpu::MotionFence{b.sealed.epoch,wgpuQueueSubmitForIndex(queue,1,&command)};
         };
@@ -889,7 +902,8 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         }
         live.reset();
         publish();
-        assert(live.spare_banks(done,make_group) && groups==3);
+        live.warm_banks(0b111,done,make_group);
+        assert(groups==3);
         const auto [deadline,expires,ordinal]=plan.back();
         gpu::MotionSlot next{&live.right(),{done.epoch,last_reader.index-1},1,t0,deadline,deadline,expires,true,ordinal};
         assert(!live.can_record(next)); // reset didn't retire the previously submitted reader

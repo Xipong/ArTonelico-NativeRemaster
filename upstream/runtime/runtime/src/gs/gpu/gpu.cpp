@@ -39,6 +39,7 @@
 #include "ps2/video.hpp"
 #include "ps2/native_video.hpp"
 #include "ps2/native_pointer.hpp"
+#include "../../../../host/desktop_pointer.hpp"
 #include "../../../../host/presentation.hpp"
 #include "../../../../engine/include/at1/wgpu_rgb24_compositor.hpp"
 
@@ -171,6 +172,8 @@ void acknowledge_present(std::uint64_t frame, bool success, WindowReceipts recei
         if (success && prior != g_inflight_retained_revision) ++g_retained_unique;
     }
     if (success) {
+        if (source) desktop_input::pointer_bridge().shown_scene(
+            native_pointer_source_timeline(source),native_pointer_source_frame(source),false);
         g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
         if (frame && source && host_presentation::interpolation_hz()) {
             g_last_native_source = frame;
@@ -3669,7 +3672,7 @@ PresentationClock::time_point time(std::int64_t n) {
 }
 MotionFence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void clear() noexcept {
-    if (async_finish) optional_finish.cancel();
+    optional_finish.cancel();
     async_finish=false;
     right_cost=record_cost={};
     if (output) output->reset();
@@ -3708,7 +3711,7 @@ void publish() try {
         output=std::make_unique<SceneMotionOutput>(g_device);
         owner=g_device;
     }
-    if (async_finish) optional_finish.cancel();
+    optional_finish.cancel();
     async_finish=sealed->replay && std::strcmp(g_shader_backend,"dx12")==0;
     const auto extent=sealed->target->layout();
     record_cost=right_cost;
@@ -3728,10 +3731,6 @@ void publish() try {
     // It cannot allocate an optional output or delay its own source turn.
     const bool reserve=paired && observed<deadline && PresentationClock::now()<deadline && (!async_finish ||
         (optional_finish.can_prepare(g_live_submissions.epoch,record_cost,PresentationClock::now()) && optional_finish.start()));
-    if (reserve && !output->spare_banks(completed(),[](WGPUTextureView view) { return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view); })) {
-        refuse();
-        return;
-    }
     const auto timeline=native_pointer_source_timeline(g_picture.pointer_source);
     const auto published=PresentationClock::now();
     const auto hz=hp::source_edge.motion_hz();
@@ -3751,6 +3750,28 @@ void publish() try {
             midpoint={plan,sealed->picture};
             ++totals.spare_midpoints;
         }
+    }
+    if (reserve) {
+        unsigned ordinals=0;
+        if (midpoint.plan) {
+            ordinals=1; // an adaptive turn only ever uses the first bank
+        } else {
+            // Use the earliest possible successful A presentation when A is
+            // still pending. A later ACK can only remove these windows.
+            const auto first=right.picture.motion_deadline;
+            const auto show=shown ? g_last_native_shown : first;
+            const auto ready=std::max(PresentationClock::now(),show);
+            unsigned ordinal=0;
+            for (;;) {
+                const auto window=hp::motion_window(hz,first,deadline,show,ready,ordinal);
+                if (!window.ordinal) break;
+                ordinal=window.ordinal;
+                ordinals|=1u<<(ordinal-1);
+            }
+        }
+        output->warm_banks(ordinals,completed(),[](WGPUTextureView view) {
+            return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view);
+        });
     }
     left=std::move(right);
     g_picture.motion_deadline=deadline;
@@ -8990,7 +9011,7 @@ bool older_first() {
 }
 const RetainedPicture &scheduled_picture() { return older_first() ? g_older_picture : g_picture; }
 void refresh_motion_receipt() {
-    if (motion::async_finish && !motion::optional_finish.idle())
+    if (!motion::optional_finish.idle())
         motion::optional_finish.cancel(PresentationClock::now());
     if ((!motion::recipe && !g_older_picture.available) || !post::try_idle()) return;
     motion::publish();
@@ -9255,7 +9276,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
         count(motion::ReceiptTotals::draw_fence);
         return PictureAdmission::deferred;
     }
-    // No source reservation, pointer token, upload or guest render work here.
+    // No source reservation, source pointer ACK, upload or guest render work here.
     WGPUSurfaceTexture drawable=WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(g_surface,&drawable);
     require_live_device();
@@ -9297,6 +9318,12 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     wgpuCommandEncoderRelease(enc);
     const auto result=wgpuSurfacePresent(g_surface);
     require_presented(result,"motion-blit",pair.after);
+    // The mixed replay does not attest a scene-wide camera. Only a genuinely
+    // shown interior suppresses new world picks; an expired-acquire fallback
+    // actually shows the last original again and restores its exact camera.
+    if (left.pointer_source) desktop_input::pointer_bridge().shown_scene(
+        native_pointer_source_timeline(left.pointer_source),
+        native_pointer_source_frame(left.pointer_source),fresh);
     host_presentation::completed(true,0); // host present count only, never a source receipt
     if (sampled) motion_witness().presented(result);
     wgpuTextureViewRelease(view);

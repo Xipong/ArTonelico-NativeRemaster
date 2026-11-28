@@ -124,5 +124,37 @@ int main() {
     env.drawable_height=0;bridge.publish_environment(env);bridge.publish(surface);
     pending.clear();bridge.set_event_sink([&](const PointerDispatch &value){pending.push_back(value);});
     bridge.click_window(21,100,100,scene,32,false);check(pending.empty());
-    std::printf("pointer spaces PASS: %u checks, source/canvas, DPI, epochs and delayed drag\n",checks);
+    // An interior without a scene-wide camera is visible but grants no input
+    // image. A legitimate click taken on A can still be consumed after it.
+    PointerBridge field;
+    field.publish_environment({true,true,true,33,1920,1080,1920,1080});
+    field.reset_scene_timeline(2);
+    Surface ground{SurfaceKind::menu,91,20,false,true}; ground.world_pick=true;
+    field.shown_scene(2,20,false);
+    field.publish(ground);
+    check(field.click(20,100,100,false).owned);
+    field.shown_scene(2,20,true);
+    check(field.click(20,200,200,false).owned);
+    check(field.take(20,91,command) && command.presented_frame==20 && command.x==100);
+    check(!field.take(20,91,command));
+    check(field.click(20,200,200,true).owned && field.take(20,91,command) && command.action==PointerAction::cancel);
+    field.shown_scene(1,20,false); // stale callback cannot vouch for the camera
+    field.click(20,200,200,false); check(!field.take(20,91,command));
+    field.shown_scene(2,20,false); // expired acquisition actually re-shows A
+    field.click(20,200,200,false); check(field.take(20,91,command) && command.presented_frame==20);
+    field.shown_scene(2,21,false); // B visible before EE publishes its image
+    field.shown_scene(2,20,true);  // late A must not change B's receipt
+    field.click(21,300,300,false); check(!field.take(21,91,command));
+    ground.frame=21;field.publish(ground);
+    field.click(21,300,300,false); check(field.take(21,91,command) && command.presented_frame==21);
+    field.shown_scene(2,21,true);
+    ground.world_pick=false;field.publish(ground); // does not gate HUD/modal actions
+    field.click(21,300,300,false); check(field.take(21,91,command));
+    field.clear();field.reset_scene_timeline(3);
+    ground.frame=20;ground.world_pick=true;field.publish(ground);
+    field.shown_scene(2,21,true);
+    field.shown_scene(3,20,false);
+    field.click(20,400,400,false); check(field.take(20,91,command) && command.x==400);
+
+    std::printf("pointer spaces PASS: %u checks, source/canvas, DPI, epochs, drag and shown field camera\n",checks);
 }
