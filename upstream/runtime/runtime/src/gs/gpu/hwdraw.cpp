@@ -1038,9 +1038,14 @@ Rect unite(Rect a, const Rect &b) {
 
 std::uint64_t g_scene_shadow_bytes = 0;
 
+struct MotionPrefixStamp {
+    std::uint64_t epoch{},layout{};
+    bool operator==(const MotionPrefixStamp &) const = default;
+};
 struct SceneDepth {
     // The same physical Z plane can be shared by several color banks.
     std::uint64_t motion_revision{};
+    MotionPrefixStamp motion_clean_z; // proved overwrite, before any marked writer
     struct MotionImport {
         std::weak_ptr<const native_memory::Coverage> coverage;
         std::array<std::uint32_t,13> chart{};
@@ -1120,6 +1125,7 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     std::map<PartKey,std::size_t> moving;
     std::unordered_set<const DecodedTexture *> texture_keys;
     std::size_t bytes{}, texture_bytes{},import_bytes{};
+    bool has_source_copy{};
     const Draw *corresponding(const Draw &,const char *&,bool &) const noexcept;
     bool moves_to(const MotionReplay &) const noexcept override;
     bool record_to(const MotionReplay &,::at1::scene_motion::Sample,WGPUCommandEncoder,
@@ -1136,9 +1142,17 @@ struct Gen {
     };
     std::optional<MotionHistory> motion;
     std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
+    MotionPrefixStamp motion_clean_color; // follows the actual native color bank, including COW
+    bool motion_alpha_from_mover{};
     const char *motion_refusal="no-complete-clear";
     std::array<unsigned,3> motion_seen{}; // independent of complete tape retention
-    unsigned motion_held_cells{}, motion_reseeded{};
+    unsigned motion_held_cells{}, motion_reseeded{}, motion_no_history{};
+    struct PrefixAudit {
+        const char *frontier{}, *previous_refusal{};
+        unsigned command{}, fbp{}, fpsm{}, zbp{}, zpsm{}, flags{};
+        unsigned color_reset{}, depth_reset{}, host_import{}, other_import{};
+        unsigned full_solid{}, solid_alpha{}, solid_flags{}, solid_modes{};
+    } motion_prefix_audit;
 #ifdef AT1_NATIVE_MODEL_SHADOW
     SceneAuthoredHistory authors;
 #endif
@@ -1193,8 +1207,10 @@ struct LOp {
     NativeEffect native_effect{}; // independent of feedback/retained-bank source
     std::uint64_t native_effect_frame = 0;
     std::uint32_t param = 0, x = 0, run_first = 0, run_count = 0;
-    bool motion_marked = false;
+    bool motion_marked = false, motion_owner_written = false;
     bool motion_seed = false;
+    bool motion_reset_color = false, motion_reset_z = false; // complete original solid coverage
+    bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
     bool motion_host_import = false; // source DMA, not local feedback or address-only coverage
     std::uint32_t rect[4] = {};
     bool clear = false;
@@ -1729,6 +1745,63 @@ bool motion_snapshot_seed(WGPUCommandEncoder enc,Gen &g) {
     return true;
 }
 
+// This is an optimization of a source-owned prefix, not a fall back to
+// blending endpoints. Only a complete native overwrite can authorize a
+// plane, and a written mover permanently consumes that authorization until
+// the particular plane is overwritten again. Z authority follows shared Z.
+void motion_mark_written(const LOp &op) noexcept {
+    if (!op.motion_owner_written || op.motion_epoch!=LV.motion_epoch) return;
+    auto &g=*op.g;
+    if (op.memory_layout.color) {
+        g.motion_clean_color={};
+        g.motion_alpha_from_mover |= op.memory_layout.fpsm!=1;
+    }
+    if (op.memory_layout.depth && g.depth_owner) g.depth_owner->motion_clean_z={};
+}
+
+void motion_prefix_before_draw(WGPUCommandEncoder enc,const LOp &op,bool spare) noexcept try {
+    auto &g=*op.g;
+    const MotionPrefixStamp prefix{op.motion_epoch,op.picture_layout};
+    const bool clean_color=g.motion_clean_color==prefix;
+    const bool clean_z=g.depth_owner && g.depth_owner->motion_clean_z==prefix;
+    auto &audit=g.motion_prefix_audit;
+    const bool trace=LV.motion_audit && !audit.frontier;
+    const auto note=[&](const char *why) { if (trace) audit.frontier=why; };
+    if (trace) {
+        audit.previous_refusal=g.motion_refusal;
+        audit.command=op.after;
+        const auto &l=op.memory_layout;
+        audit.fbp=l.fbp; audit.fpsm=l.fpsm; audit.zbp=l.zbp; audit.zpsm=l.zpsm;
+        audit.flags=unsigned(clean_color)|(unsigned(clean_z)<<1)|(unsigned(g.motion_alpha_from_mover)<<2)|
+            (unsigned(bool(g.motion))<<3)|(unsigned(spare)<<4);
+    }
+    if (!LV.motion_capture || op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
+        op.clear || op.clear_color || op.motion_seed || op.motion_clear) return note("unowned-or-clear-draw");
+    if (g.motion && g.motion->native && g.motion->epoch==op.motion_epoch &&
+        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout==op.picture_layout) return note("existing-tape");
+    // An unsupported suffix must stay a refusal; never hide it or an
+    // already-drawn mover in a newly seeded raster prefix.
+    if (!clean_color || !clean_z) {
+        const char *reason=!clean_color ? "missing-clean-color-prefix" : "missing-clean-depth-prefix";
+        if (g.motion_refusal==std::string_view("no-trackable-draw") ||
+            g.motion_refusal==std::string_view("no-complete-clear")) g.motion_refusal=reason;
+        return note(reason);
+    }
+    if (!spare || !op.picture_layout || !g.color || !g.depth || !g.depth_owner->integer ||
+        g.depth_owner->motion_revision==UINT64_MAX) {
+        g.motion_refusal="ordered-prefix-unavailable";
+        return note(g.motion_refusal);
+    }
+    motion_begin_native(g,op);
+    if (!motion_snapshot_seed(enc,g)) { g.motion.reset(); g.motion_refusal="ordered-prefix-resource-budget"; }
+    note(g.motion ? "copied-before-first-owner" : g.motion_refusal);
+} catch (const std::bad_alloc &) {
+    op.g->motion.reset();
+    op.g->motion_refusal="ordered-prefix-allocation";
+    if (LV.motion_audit && !op.g->motion_prefix_audit.frontier)
+        op.g->motion_prefix_audit.frontier=op.g->motion_refusal;
+}
+
 bool motion_draw_identity(const auto &draw) noexcept {
     return draw.motion_part && draw.motion_lifetime;
 }
@@ -1757,6 +1830,8 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
     const auto seen=std::exchange(g.motion_seen,{});
     const auto held_cells=std::exchange(g.motion_held_cells,0u);
     const auto reseeded=std::exchange(g.motion_reseeded,0u);
+    const auto no_history=std::exchange(g.motion_no_history,0u);
+    const auto prefix=std::exchange(g.motion_prefix_audit,{});
     const auto previous=std::exchange(LV.motion_picture,0);
     const auto audit=[&](const char *result) {
         if (op.picture && LV.motion_audit==op.picture) {
@@ -1767,10 +1842,17 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
                 else if (part>>56==0x51) ++qmap;
                 else ++ground;
             }
-            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s qmap=%u actor=%u ground_or_other=%u actions=%zu seen_qmap=%u seen_actor=%u seen_other=%u held_cells=%u overwritten=%u seed=%u\n",
+            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s qmap=%u actor=%u ground_or_other=%u actions=%zu seen_qmap=%u seen_actor=%u seen_other=%u held_cells=%u overwritten=%u seed=%u skipped_without_tape=%u\n",
                 static_cast<unsigned long long>(op.picture),result,qmap,actor,ground,
                 history && history->native ? history->native->actions.size() : 0,seen[0],seen[1],seen[2],held_cells,reseeded,
-                unsigned(history && history->native && bool(history->native->seed)));
+                unsigned(history && history->native && bool(history->native->seed)),no_history);
+            if (prefix.frontier || prefix.full_solid || prefix.host_import || prefix.other_import)
+                std::fprintf(stderr,"[motion-prefix] frame=%llu first=%u fb=%x/%x z=%x/%x clean_color=%u clean_z=%u prior_alpha_from_mover=%u prior_tape=%u spare=%u reset_color=%u reset_z=%u import_h2l=%u import_other=%u full_solid=%u solid_alpha=%02x solid_flags=%x solid_modes=%x frontier=%s prior=%s seal=%s\n",
+                    static_cast<unsigned long long>(op.picture),prefix.command,prefix.fbp,prefix.fpsm,prefix.zbp,prefix.zpsm,
+                    prefix.flags&1u,(prefix.flags>>1)&1u,(prefix.flags>>2)&1u,(prefix.flags>>3)&1u,(prefix.flags>>4)&1u,
+                    prefix.color_reset,prefix.depth_reset,prefix.host_import,prefix.other_import,prefix.full_solid,
+                    prefix.solid_alpha,prefix.solid_flags,prefix.solid_modes,prefix.frontier ? prefix.frontier : "no-marked-draw",
+                    prefix.previous_refusal ? prefix.previous_refusal : "none",result);
         }
     };
     if (!op.texture_seal || !op.picture || !op.picture_layout || !spare_copy ||
@@ -1833,9 +1915,13 @@ void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) n
     namespace author=::at1::effect_author;
     if (!motion_write(op,op.memory_layout.depth)) return;
     auto &g=*op.g;
-    const auto fail=[&] { g.motion.reset(); };
+    const auto fail=[&](const char *reason="unretained-authored-recipe") {
+        if (g.motion) g.motion_refusal=reason;
+        g.motion.reset();
+    };
     const auto &in=work.motion;
-    if (!in || !work.motion_layout || in->surfaces.empty() || in->passes.empty()) return fail();
+    motion_mark_written(op);
+    if (!in || !work.motion_layout || in->surfaces.empty() || in->passes.empty()) return fail("unretained-authored-writer");
     const auto &clip=in->surfaces.front().clip;
     if (clip.width!=g.logical_w || clip.height!=g.logical_h) return fail();
     const auto *clear=std::get_if<author::Clear>(&in->passes.front());
@@ -3641,6 +3727,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         refuse(why);
     };
     std::size_t pending = r0;
+    bool pending_motion_owner=false;
     bool pending_native_effect = false;
     bool pending_backdrop = false;
     std::size_t backdrop_at=~std::size_t(0);
@@ -3680,10 +3767,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         o.run_first = static_cast<std::uint32_t>(pending);
         o.run_count = static_cast<std::uint32_t>(LV.runs.size() - pending);
+        o.motion_owner_written=std::exchange(pending_motion_owner,false);
         if (!b.motion_shapes.empty()) {
             for (auto i=pending;i<LV.runs.size();++i)
                 if (LV.motion_runs.contains(LV.runs[i].first_vertex)) { o.motion_marked=true; break; }
-            if (o.motion_marked) o.g->last_motion_op=LV.ops.size();
+            if (o.motion_marked) {
+                o.g->last_motion_op=LV.ops.size();
+                o.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+            }
         }
         if (b.title_coat && b.prim_count==1 && (b.title_layer==TitleLayer::begin || b.title_layer==TitleLayer::end) &&
             !snapshot && !bank && o.destination_snapshot && !o.clear && !o.strip_mirror && !o.native_effect.view &&
@@ -4138,6 +4229,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (LV.motion_capture && !b.motion_shapes.empty()) {
             const auto mark=std::ranges::lower_bound(b.motion_shapes,i,{},&SceneMotionShape::primitive);
+            if (mark!=b.motion_shapes.end() && mark->primitive==i && mark->part && mark->lifetime)
+                pending_motion_owner=true; // a held owner cannot be baked into a fresh seed
             if (mark!=b.motion_shapes.end() && mark->primitive==i && mark->part && mark->lifetime &&
                 LV.vertices.size()-vertex_begin==count && run.first_vertex==vertex_begin &&
                 !full_surface && !disjoint_effect && !feedback && !bank_copy && !fringe_added) try {
@@ -4232,12 +4325,29 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             (s[3]==0u || s[3]==1u) && !s[4] && s[6]==SC.zpsm && s[5]==SC.zbp && SC.depth &&
             s[0]==(512u|2048u) && (s[7]&((3u<<28)|(3u<<8)))==(1u<<8) && l.zwrite && !l.ztest &&
             (SC.color_pages&SC.depth_pages).none();
+        // A solid rect has one constant GS RGBA, irrespective of IIP. ABE
+        // does not gate depth. It replaces RGB iff its actual equation is
+        // (Cs-Cd)*As/128+Cd and this sprite has As==128 (TME/fog/tests off).
+        const bool motion_solid=LV.motion_capture && ordinary && full_surface && primitive_kind==1 &&
+            !feedback && !bank_copy && !disjoint_effect && !l.storage_depth && !l.ztest &&
+            (s[3]==0u || s[3]==1u) && !(s[0]&(2u|4u|64u|128u|1024u|4096u|65536u)) &&
+            !(s[7]&(3u<<28)) && (SC.color_pages&SC.depth_pages).none();
+        const unsigned color_mask=s[3]==1u ? 7u : 15u, bits=s[3]==1u ? 0xffffffu : ~0u;
+        const bool replaces_rgb=!(s[0]&8u) ||
+            (((s[7]>>12)&255u)==0x44u && (r[13]>>24)==128u && (s[0]&2048u));
+        const bool motion_reset_color=motion_solid && replaces_rgb && (l.mask&color_mask)==color_mask && !(s[4]&bits);
+        const bool motion_reset_z=motion_solid && l.zwrite && SC.depth && s[5]==SC.zbp && s[6]==SC.zpsm &&
+            (s[7]&(3u<<8))==(1u<<8);
         if (snapshot) emit(feedback,bank_copy); // source and destination bindings have independent ownership
         else if (bank_copy) emit(false,bank_copy);
         else emit(false); // each immutable texture descriptor owns its draw binding
-        if (motion_seed && !LV.ops.empty() && LV.ops.back().kind==LOp::Draw && LV.ops.back().run_count==1) {
+        if ((motion_solid || motion_seed || backdrop_draw) && !LV.ops.empty() &&
+            LV.ops.back().kind==LOp::Draw && LV.ops.back().run_count==1) {
             auto &seed=LV.ops.back();
-            seed.motion_seed=true;
+            seed.motion_seed=motion_seed;
+            seed.motion_full_solid=motion_solid;
+            seed.motion_reset_color=motion_reset_color || motion_seed || bool(seed.motion_clear);
+            seed.motion_reset_z=motion_reset_z || motion_seed || bool(seed.motion_clear);
             seed.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
         }
         if (apron_batch) {
@@ -4619,7 +4729,15 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
         op.param=static_cast<std::uint32_t>(index);
         op.memory_layout.depth=depth==SceneDepthAccess::may_write;
         op.motion_marked=motion_draw && bool(LV.authored.back().motion);
-        if (op.motion_marked) op.g->last_motion_op=LV.ops.size();
+        op.motion_owner_written=LV.motion_capture && recipe && std::ranges::any_of(recipe->passes,[](const auto &pass) {
+            if (const auto *m=std::get_if<::at1::effect_author::MeshDraw>(&pass)) return motion_draw_identity(*m);
+            if (const auto *q=std::get_if<::at1::effect_author::ImageQuad>(&pass)) return motion_draw_identity(*q);
+            return false;
+        });
+        if (op.motion_marked) {
+            op.g->last_motion_op=LV.ops.size();
+            op.picture_layout=LV.authored.back().motion_layout;
+        }
     } catch (const std::bad_alloc &) {
         if (LV.authored.size()!=index) LV.authored.pop_back();
         return false;
@@ -5039,9 +5157,11 @@ const NativeMotionReplay::Draw *NativeMotionReplay::corresponding(const Draw &le
         }
     }
     for (unsigned j=0;j<kHwSetup;++j) {
-        // Frame addresses and the CLUT slot are not shader inputs. Both
-        // draws already proved the exact same immutable decoded material.
-        if (j!=1 && j!=5 && j!=22 && !(left.cell_quad && (j==44 || j==45)) && left.setup[j]!=right.setup[j]) {
+        // Packed FB/Z addresses also appear in the GS swizzle descriptors
+        // (30/35). Native replay writes its own dense planes; none of those
+        // offsets or the CLUT slot reach the shader. The decoded lease is
+        // still compared above, as are all effective formats and masks.
+        if (j!=1 && j!=5 && j!=22 && j!=30 && j!=35 && !(left.cell_quad && (j==44 || j==45)) && left.setup[j]!=right.setup[j]) {
             refused="effective-setup"; return nullptr;
         }
     }
@@ -5485,6 +5605,12 @@ static void retain_motion_import(WGPUCommandEncoder encoder,const live::LOp &op,
     using namespace live;
     if (!LV.motion_capture || !account_motion_import(op,depth)) return;
     auto &g=*op.g;
+    const bool host=op.motion_host_import && bool(op.memory_coverage);
+    if (LV.motion_audit) ++(host ? g.motion_prefix_audit.host_import : g.motion_prefix_audit.other_import);
+    if (!host) {
+        if (color.width && color.height) g.motion_clean_color={};
+        if (depth.width && depth.height && g.depth_owner) g.depth_owner->motion_clean_z={};
+    }
     if (!g.motion) return;
     // An existing-target load or local feedback can contain pixels from an
     // earlier mover. Only bytes owned by the actual H2L producer may replace
@@ -5763,13 +5889,21 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         case LOp::TitleWhole:
             if (op.g->motion) op.g->motion_refusal="unretained-canvas-or-title";
             op.g->motion.reset();
+            if (op.kind==LOp::TitleWhole) {
+                op.g->motion_clean_color={};
+                if (op.g->depth_owner) op.g->depth_owner->motion_clean_z={};
+            }
             break;
         case LOp::SceneFork:
             op.g->motion=std::move(op.src->motion); // color cloned; this is the same physical Z owner
+            op.g->motion_clean_color=op.src->motion_clean_color;
+            op.g->motion_alpha_from_mover=op.src->motion_alpha_from_mover;
             op.g->motion_refusal=op.src->motion_refusal;
             op.g->motion_seen=std::exchange(op.src->motion_seen,{});
             op.g->motion_held_cells=std::exchange(op.src->motion_held_cells,0u);
             op.g->motion_reseeded=std::exchange(op.src->motion_reseeded,0u);
+            op.g->motion_no_history=std::exchange(op.src->motion_no_history,0u);
+            op.g->motion_prefix_audit=std::exchange(op.src->motion_prefix_audit,{});
             op.src->motion.reset();
             break;
         default: break;
@@ -5926,7 +6060,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             if (LV.motion_capture && op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) try {
                 auto &t=*op.g->motion->native;
                 if (t.actions.size()>=2048) op.g->motion.reset();
-                else t.actions.emplace_back(NativeMotionReplay::Copy::source);
+                else {
+                    t.actions.emplace_back(NativeMotionReplay::Copy::source);
+                    t.has_source_copy=true;
+                }
             } catch (const std::bad_alloc &) { op.g->motion.reset(); }
             namespace batch = scene_snapshot_batch;
             const auto rect=[](const LOp &copy) {
@@ -5955,7 +6092,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     if (copy.kind!=LOp::Copy || (disjoint_only && !copy.snapshot_triangle) || copy.g!=op.g || copy.after!=op.after ||
                         draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after || draw.run_count!=1 ||
                         !draw.destination_snapshot || draw.clear || draw.clear_color || draw.storage_depth || draw.strip_mirror ||
-                        draw.motion_seed || draw.src || draw.native_effect.view || !same_planes(draw.memory_layout,op.memory_layout)) return nullptr;
+                        draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z || draw.src || draw.native_effect.view ||
+                        !same_planes(draw.memory_layout,op.memory_layout)) return nullptr;
+                    if (LV.motion_capture && at!=begin && draw.motion_marked && !LV.ops[begin+1].motion_marked &&
+                        (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) return nullptr;
                     const auto &run=LV.runs[draw.run_first];
                     return run.look.native_compose && !run.look.gs_source_over && run.shapes==1 && run.vertices==3 ? &run : nullptr;
                 };
@@ -6252,16 +6392,20 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 for (;LV.cursor<snapshot_group_end;LV.cursor+=2)
                     ordered[op_count++]=&LV.ops[LV.cursor+1];
                 run_count=op_count; // one run per admitted pair
-            } else if (!op.motion_seed && ordinary(op) && op.memory_layout.valid() && !op.memory_layout.partial) {
+            } else if (!op.motion_seed && !op.motion_reset_color && !op.motion_reset_z && ordinary(op) &&
+                       op.memory_layout.valid() && !op.memory_layout.partial) {
                 // Compute target pages lazily; untextured/replacement runs do
                 // not need a page walk at all.
                 std::optional<Pg> written;
                 while (op_count<ordered.size() && LV.cursor<LV.ops.size()) {
                     const auto &next=LV.ops[LV.cursor];
                     if (next.kind!=LOp::Draw || next.after!=op.after || next.g!=op.g ||
-                        next.clear || next.clear_color || next.motion_seed || !ordinary(next) || next.storage_depth!=op.storage_depth ||
+                        next.clear || next.clear_color || next.motion_seed || next.motion_reset_color || next.motion_reset_z ||
+                        !ordinary(next) || next.storage_depth!=op.storage_depth ||
                         !same_planes(next.memory_layout,op.memory_layout) || run_count>=max_group_ops || next.run_count>max_group_ops-run_count)
                         break;
+                    if (LV.motion_capture && next.motion_marked && !op.motion_marked &&
+                        (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) break;
                     bool independent=true;
                     for (unsigned n=0;n<next.run_count && independent;++n) {
                         const auto &r=LV.runs[next.run_first+n];
@@ -6350,6 +6494,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             }
             const bool direct_field=field.first==&op && field.direct;
             charge(3+std::uint64_t(run_count)+unsigned(direct_field)); // attachments and per-run material groups
+            if (op.motion_marked) motion_prefix_before_draw(enc,op,!chunks || !chunks->split || chunks->work<512);
             WGPURenderPassColorAttachment colors[2] = {
                 WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             colors[0].view = g.color_view;
@@ -6528,6 +6673,30 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         }
                     }
                     if (!motion_write(draw,draw.memory_layout.depth || draw.clear)) continue;
+                    const MotionPrefixStamp prefix{draw.motion_epoch,draw.picture_layout};
+                    if (LV.motion_audit) {
+                        auto &a=g.motion_prefix_audit;
+                        a.color_reset+=unsigned(draw.motion_reset_color);
+                        a.depth_reset+=unsigned(draw.motion_reset_z);
+                        if (draw.motion_full_solid && !a.frontier && draw.run_count) {
+                            ++a.full_solid;
+                            const auto *s=texture_setup(*items[start].run).second;
+                            a.solid_flags=s[0]; a.solid_modes=s[7];
+                            a.solid_alpha=unsigned(LV.vertices[items[start].run->first_vertex].a);
+                        }
+                    }
+                    if (draw.motion_reset_color) {
+                        if (draw.memory_layout.fpsm==0) g.motion_alpha_from_mover=false;
+                        g.motion_clean_color=g.motion_alpha_from_mover ? MotionPrefixStamp{} : prefix;
+                    }
+                    if (draw.motion_reset_z) g.depth_owner->motion_clean_z=prefix;
+                    if (draw.src && draw.src!=&g && draw.src->motion_clean_color.epoch!=draw.motion_epoch) {
+                        // A foreign frozen bank may still contain an earlier
+                        // pose. Its pixels cannot certify the next prefix.
+                        if (draw.memory_layout.color) g.motion_clean_color={};
+                        if (draw.memory_layout.depth) g.depth_owner->motion_clean_z={};
+                    }
+                    motion_mark_written(draw);
                     try {
                         if (draw.motion_clear) { motion_begin_native(g,draw); continue; }
                         if (draw.motion_seed && op_count==1 && (!chunks || !chunks->split || chunks->work<512)) {
@@ -6537,10 +6706,14 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         }
                         if (!g.motion || !g.motion->native || draw.clear || draw.clear_color ||
                             (draw.src && (draw.src!=draw.g || !draw.src_frozen)) || draw.native_effect.view) {
+                            if (draw.motion_marked && !g.motion && g.motion_no_history!=UINT32_MAX) ++g.motion_no_history;
                             if (g.motion) g.motion_refusal="unretained-draw-source-or-load";
                             g.motion.reset(); continue;
                         }
                         auto &t=*g.motion->native;
+                        if (draw.src && !t.has_source_copy) {
+                            g.motion.reset(); g.motion_refusal="feedback-before-ordered-prefix"; continue;
+                        }
                         g.motion->parts.clear(); // the typed-only recipe no longer covers this source
                         for (auto j=start;j<slot;++j) {
                             const auto &item=items[j];
