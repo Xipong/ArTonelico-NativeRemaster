@@ -37,6 +37,13 @@ void unit_0090(Cpu&c,unsigned e,unsigned){assert(e==314&&c.r[4].w[0]==0);c.pc=c.
     source+='namespace gen {\n'
     for name,a,b,digest in spans:source+=source_unit(Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_0003.cpp','0003',a,b,digest).replace('void unit_0003(',f'void {name}(')
     source+='''void unit_0003(Cpu&c,unsigned e,unsigned d){switch(e){case61:touch(c,e,d);break;case108:palette_bind(c,e,d);break;case173:case175:mark(c,e,d);break;case199:texflush(c,e,d);break;case209:texclut(c,e,d);break;case229:blend(c,e,d);break;case249:blend_wrapper(c,e,d);break;default:throw std::runtime_error("unsupported resource allocation/service");}}\n}\n'''.replace('case','case ')
-    source+=(ROOT/'tests/native_hse_state.cpp').read_text();cpp=tmp_path/'state.cpp';cpp.write_text(source);exe=tmp_path/'state'
+    compile_source_fixture(tmp_path, source, 'state')
+
+
+def compile_source_fixture(tmp_path, source, name):
+    if name == 'sequence':
+        source += '#define AT1_HSE_SEQUENCE\n'
+    source += (ROOT/'tests/native_hse_state.cpp').read_text()
+    cpp=tmp_path/(name+'.cpp');cpp.write_text(source);exe=tmp_path/name
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe),str(tmp_path/'B01_01INI.hse'),os.environ['AT1_ELF'],str(tmp_path),str(tmp_path)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
