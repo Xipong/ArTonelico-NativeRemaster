@@ -2267,6 +2267,47 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
     }
 }
 
+// The bound RECT already contains exact XY, UV, Z and color.
+// Apply the live material once at the actual tag boundary, then give its
+// native draw to the same ordered planner. Only the final guest FIFO and
+// registers remain on success; refusal executes the original XYZF2 once.
+void write_atlas_rectangle(const std::uint8_t *data,unsigned ctx,const at1_geometry::Draw &source) {
+    const auto regs=atlas_dma::rect_regs(ctx);
+#ifdef PS2_GPU
+    auto &s=g_state;
+    const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
+    if(gpu_on() && !s.count && s.q==1.f && attr==source.header.prim && at1_geometry::consumer &&
+       !g_gsseq && !trace::g_any && !title_replay && !fmv_kick && !g_new_game_band_kick &&
+       !at1_geometry::active_kick && !at1_scene_capture::hse_gif::active &&
+       !at1::model_transport::receiver.active() && !at1_scene_provenance::active.claim &&
+       !motion_ingress::gs.active()) {
+        s.rgbaq=source.vertices[0].rgba|(std::uint64_t{0x3f800000}<<32);
+        write(0x06u+ctx,source.header.tex0); // this also owns the ordered CLD
+        if(at1_geometry::consumer(s,source)) {
+            for(unsigned i=0;i<2;++i) {
+                const auto &p=source.vertices[i];
+                auto &v=s.queue[i];
+                v.x=unsigned(p.x*16.f);v.y=unsigned(p.y*16.f);v.z=p.z;v.f=p.fog;
+                v.r=p.rgba&255u;v.g=(p.rgba>>8)&255u;v.b=(p.rgba>>16)&255u;v.a=p.rgba>>24;
+                v.q=1.f;v.s=std::bit_cast<float>(std::uint32_t(s.st));
+                v.t=std::bit_cast<float>(std::uint32_t(s.st>>32));
+                v.u=unsigned(p.u);v.v=unsigned(p.v);
+            }
+            s.uv=s.queue[1].u|(s.queue[1].v<<16);
+            g_writes[0x04]+=2;
+            ++g_primitives;
+            return;
+        }
+        // Material and CLUT are already final. The vertex-only tail is the
+        // original fallback; it must not call the same rejected owner again.
+        write_packed_run(data+32,4,regs,6,2);
+        return;
+    }
+#endif
+    const at1_geometry::KickScope scope(source);
+    write_packed_run(data,6,regs,6,0);
+}
+
 // Only the authenticated complete Qmap quad reaches here. Keep the normal
 // GS material/CLUT and vertex owners, but dispatch its fixed packet layout
 // directly rather than walking the same PACKED register descriptors again.

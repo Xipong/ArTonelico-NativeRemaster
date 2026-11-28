@@ -70,7 +70,7 @@ def test_native_packet_transport():
         tmp=Path(tmp);(tmp/'test.cpp').write_text(source)
         p=subprocess.run(['g++','-std=c++20','-DPS2_GPU','-O1','-g','-Wall','-Wextra','-Werror',
             '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-            '-I'+str(ROOT/'native'),'-I'+str(RT/'include'),'-I'+str(RT/'src'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],
+            '-I'+str(RT/'include'),'-I'+str(ROOT/'native'),'-I'+str(RT/'src'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],
             capture_output=True,text=True,timeout=90)
         assert p.returncode==0,p.stdout+p.stderr
         p=subprocess.run([str(tmp/'test')],capture_output=True,text=True,timeout=60,

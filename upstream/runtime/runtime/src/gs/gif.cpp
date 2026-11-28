@@ -346,8 +346,7 @@ struct GsSink {
             if(tag==qmap::sprite_header(ctx) && regs==qmap::sprite_registers(ctx)) {
                 if(const auto d=qmap::sprite_draw(data,ctx)) {
                     motion_ingress::gs.hit(motion_ingress::Family::qmap_sprite,motion_ingress::Step::decoded);
-                    const at1_geometry::KickScope scope(*d);
-                    gs::write_packed_run(data,count,regs,nreg,reg);
+                    gs::write_atlas_rectangle(data,ctx,*d);
                     return;
                 }
             }
@@ -510,8 +509,7 @@ struct AtlasSink : GsSink {
                 motion_ingress::gs.hit(family,motion_ingress::Step::marked);
                 motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
                 hud.clear();
-                const at1_geometry::KickScope scope(*draw);
-                gs::write_packed_run(at+16,6,tag.d[1],6,0);
+                gs::write_atlas_rectangle(at+16,ctx,*draw);
                 return atlas_dma::rect_words;
             }
             return GsSink::native_packet(at,qwc,tag);

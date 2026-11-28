@@ -781,20 +781,32 @@ int main(int argc,char **argv){try{
               (std::int32_t(q.w[2])<0?0u:q.w[2]&0xffffffu)==
                   ((atlas_dma::word<std::uint32_t>(xy+8)>>4)&0xffffffu));
     }
-    const auto reset_gs=[] {gs::g_state={};gs::g_state.prmodecont=1;gs::gpu::triangles.clear();};
-    reset_gs();gif::render(3,stock.data(),qwc);
+    const auto reset_gs=[] {
+        gs::g_state={};gs::g_state.prmodecont=1;gs::gpu::triangles.clear();
+        gs::g_state.st=0x800000003fa00000ull;
+        gs::g_state.uv=0x01230456u;
+        gs::g_state.queue[2].x=778;
+    };
+    reset_gs();
+    const auto geometry_writes=gs::g_writes[4], material_writes=gs::g_writes[6+ctx], drawn=gs::g_primitives;
+    gif::render(3,stock.data(),qwc);
     const auto stock_draw=gs::gpu::triangles;
     const auto stock_state=gs::g_state;
-    check(stock_draw.size()==1 && (!prefix || stock_state.ctx[ctx].alpha==alpha));
+    const auto xyz_writes=gs::g_writes[4]-geometry_writes, tex_writes=gs::g_writes[6+ctx]-material_writes;
+    check(stock_draw.size()==1 && gs::g_primitives==drawn+1 && xyz_writes==2 && tex_writes==1 &&
+          (!prefix || stock_state.ctx[ctx].alpha==alpha));
     static std::vector<at1_geometry::Draw> rect_draws;
     static std::uint64_t active_alpha;
+    static int fifo_at_offer;
     static bool accept;
     at1_geometry::consumer=[](const gs::State &state,const at1_geometry::Draw &draw) {
         rect_draws.push_back(draw);active_alpha=state.ctx[(draw.header.prim>>9)&1].alpha;
+        fifo_at_offer=state.count;
         return accept;
     };
     for(bool take:{false,true}) {
         reset_gs();rect_draws.clear();accept=take;
+        const auto xyz_before=gs::g_writes[4], material_before=gs::g_writes[6+ctx], draws_before=gs::g_primitives;
         native();
         if(location)at1_qmap_atlas::arm(display,qwc);
         ps2::dma_fixture::g_ch[2].chcr=1;
@@ -803,9 +815,10 @@ int main(int argc,char **argv){try{
         flush();
         check(rect_draws.size()==1 && gs::gpu::triangles.size()==!take &&
               (take || gs::gpu::triangles==stock_draw));
-        check(active_alpha==stock_state.ctx[ctx].alpha && gs::g_state.ctx[ctx].tex0==stock_state.ctx[ctx].tex0 &&
-              gs::g_state.rgbaq==stock_state.rgbaq && gs::g_state.prim==stock_state.prim &&
-              gs::g_state.count==stock_state.count);
+        check(!fifo_at_offer && active_alpha==stock_state.ctx[ctx].alpha &&
+              !std::memcmp(&gs::g_state,&stock_state,sizeof stock_state) &&
+              gs::g_writes[4]-xyz_before==xyz_writes && gs::g_writes[6+ctx]-material_before==tex_writes &&
+              gs::g_primitives-draws_before==1);
         const auto &draw=rect_draws.front();
         check(draw.header.count==2 && draw.vertices[0].z!=draw.vertices[1].z &&
               draw.vertices[0].fog==(kind==4?77u:255u) && draw.vertices[1].fog==draw.vertices[0].fog);
@@ -821,7 +834,7 @@ int main(int argc,char **argv){try{
  }
  atlas_dma::quad_kick::camera_enabled.store(false,std::memory_order_relaxed);
  ::at1::camera::publish_x_scale(.75f);
- std::cout<<"PASS full and compact RECT sources keep exact retail camera, wide edges, insets, alpha and original packets across ordered queues\n";
+ std::cout<<"PASS full and compact RECT sources transfer directly with exact retail camera, wide edges, insets, alpha, material and original FIFO across ordered queues\n";
  // Every authenticated wide-only quad emits its original ordered packet.
  // resident/pending textures and CLUT, RAM/scratch packets and live half-texel
  // UVs, including a legitimate charge surplus.

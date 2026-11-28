@@ -55,6 +55,11 @@ void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
 void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsigned nreg,unsigned reg){
  for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
 }
+#ifndef AT1_PACKET_TRANSPORT_HELPERS_ONLY
+void write_atlas_rectangle(const std::uint8_t*,unsigned,const at1_geometry::Draw&) {
+    throw std::runtime_error("unexpected authenticated Qmap rectangle");
+}
+#endif
 void write_atlas_quad(const std::uint8_t*,unsigned,const atlas_dma::Proof&){
     throw std::runtime_error("unexpected authenticated Qmap quad");
 }
