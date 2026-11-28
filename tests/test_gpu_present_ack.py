@@ -17,6 +17,11 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
+RUNTIME_MOTION_CASES = (
+    'slots', 'source-fence', 'draw-fence', 'expired', 'acquire-failure',
+    'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut',
+)
+RETAINED_VISIBILITY_ROUTES = ((2, 'vulkan'), (2, 'metal'), (0, 'dx12'), (1, 'dx12'))
 
 
 def scope(source: str, marker: str) -> str:
@@ -94,6 +99,42 @@ def presentation_scopes(source: str) -> str:
     return source
 
 
+def compile_presentation_fixture(source: str, out: Path, name: str) -> Path:
+    generated = out / 'gpu_present_scopes.cpp'
+    generated.write_text(source)
+    host = (RUNTIME / 'host/window.cpp').read_text()
+    motion = 'struct WindowMotion' + host.split('struct WindowMotion',1)[1].split('\n#endif',1)[0]
+    (out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation(')+
+        '\n'+scope(host,'void service_midpoint_before_native('))
+    binary = out / name
+    flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
+             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv',
+             '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+             '-Wno-missing-field-initializers', '-pthread']
+    if os.environ.get('AT1_GPU_ACK_SANITIZE') == '1':
+        flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+    cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
+           '-I' + str(out), '-I' + str(RUNTIME / 'runtime/src/gs/gpu'),
+           '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
+           '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
+           '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_present_ack_cpu.cpp'),
+           str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
+           str(RUNTIME / 'runtime/src/os.cpp'), str(RUNTIME / 'engine/motion_presenter.cpp'),
+           '-o', str(binary)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if proc.returncode:
+        raise RuntimeError('CPU scope harness compilation failed:\n' + proc.stdout + proc.stderr)
+    return binary
+
+
+def run_presentation_case(binary: Path, mode: int, *args):
+    env = os.environ.copy()
+    for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG', 'AT1_FUSE_DX12_SOURCE'):
+        env.pop(key, None)
+    env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
+    return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
+
+
 class GPUPresentAcknowledgementCPU(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -107,38 +148,10 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
 
     @classmethod
     def compile(cls, source: str, name: str) -> Path:
-        generated = cls.out / 'gpu_present_scopes.cpp'
-        generated.write_text(source)
-        host = (RUNTIME / 'host/window.cpp').read_text()
-        motion = 'struct WindowMotion' + host.split('struct WindowMotion',1)[1].split('\n#endif',1)[0]
-        (cls.out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation(')+
-            '\n'+scope(host,'void service_midpoint_before_native('))
-        binary = cls.out / name
-        flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
-                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv',
-                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                 '-Wno-missing-field-initializers', '-pthread']
-        if os.environ.get('AT1_GPU_ACK_SANITIZE') == '1':
-            flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-        cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
-               '-I' + str(cls.out), '-I' + str(RUNTIME / 'runtime/src/gs/gpu'),
-               '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
-               '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
-               '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_present_ack_cpu.cpp'),
-               str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
-               str(RUNTIME / 'runtime/src/os.cpp'), str(RUNTIME / 'engine/motion_presenter.cpp'),
-               '-o', str(binary)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        if proc.returncode:
-            raise RuntimeError('CPU scope harness compilation failed:\n' + proc.stdout + proc.stderr)
-        return binary
+        return compile_presentation_fixture(source, cls.out, name)
 
     def run_case(self, binary, mode, *args):
-        env = os.environ.copy()
-        for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG', 'AT1_FUSE_DX12_SOURCE'):
-            env.pop(key, None)
-        env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
-        return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
+        return run_presentation_case(binary, mode, *args)
 
     def test_sync_and_both_async_write_modes(self):
         for mode in (0, 1, 2):
@@ -161,6 +174,20 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('source operations: submits=1 acquired=1 presents=1 acks=1', proc.stdout)
+
+    def test_visible_unfused_sources_keep_idle_grace_and_retry_ownership(self):
+        for mode, backend in RETAINED_VISIBILITY_ROUTES:
+            with self.subTest(submit_thread=mode, backend=backend):
+                proc = self.run_case(self.binary, mode, 'retained-visibility', backend)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('retained visibility: source, retry, redraw and idle grace PASS', proc.stdout)
+
+    def test_field_history_requires_adjacent_actual_fields(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                proc = self.run_case(self.binary, mode, 'field-history')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('field history: duplicate, skipped, rewind, progressive and reset PASS', proc.stdout)
 
     def test_optional_dx12_finish_does_not_block_canonical_sources(self):
         for mode in (0, 2):
