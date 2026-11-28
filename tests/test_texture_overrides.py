@@ -118,10 +118,8 @@ class TextureOverrides(unittest.TestCase):
     def test_cache_allocation_failures_preserve_residents_and_retry(self):
         self.run_case('allocation')
 
-    def test_runtime_mirrors_and_fixes_root_consumer(self):
-        gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
-        self.assertEqual((ROOT/'native/at1_dds_file.hpp').read_bytes(), (gpu/'at1_dds_file.hpp').read_bytes())
-        self.assertIn('os::env("PS2_AT1_TEXTURE_FIXES_ROOT")', (gpu/'gpu.cpp').read_text())
+    def test_fixes_root_consumer(self):
+        self.assertIn('os::env("PS2_AT1_TEXTURE_FIXES_ROOT")', (GPU/'gpu.cpp').read_text())
 
 
 if __name__ == '__main__':

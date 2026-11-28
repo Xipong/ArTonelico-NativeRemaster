@@ -22,7 +22,7 @@
 #include "../upstream/runtime/host/presentation.hpp"
 #include "at1_battle_text.hpp"
 #include "at1_font_profiles.hpp"
-#include "at1_dds_file.hpp"
+#include "../upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
 
 namespace port {

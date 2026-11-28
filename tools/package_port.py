@@ -48,6 +48,7 @@ EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonel
 EMBEDDED_ENTRY_SOURCES = {
     'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
     'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp',
 }
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
 COMPONENT_LAYOUT = 'disc.at1layout'
@@ -2086,6 +2087,8 @@ def verify_archive(path: Path) -> dict:
                     or provenance.get('accepted_elf_sha256') != RESOURCE_ELF_SHA
                     or not isinstance(startup_sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(startup_sources)
                     or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in startup_sources.values())
+                    or any(startup_sources.get('upstream/runtime/' + name) != bound.get(name)
+                           for name in ('runtime/src/gs/gpu/at1_dds.hpp', 'runtime/src/gs/gpu/at1_dds_file.hpp'))
                     or {name for name in names if Path(name).suffix.casefold() == '.exe'} != {'ArTonelico.exe'}):
                 fail('embedded Windows startup archive inventory mismatch')
         component_extents, source_sha, split_components = {}, None, {}

@@ -1316,6 +1316,7 @@ def main() -> int:
     entrypoint_files = (
         'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
         'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
+        'upstream/runtime/runtime/src/gs/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp',
     )
     receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}

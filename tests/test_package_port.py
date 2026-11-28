@@ -40,9 +40,9 @@ HD_SOURCES = {
     'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp': 'runtime/src/gs/gpu/at1_hd_textures.cpp',
     'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc': 'runtime/src/gs/gpu/at1_hd_gpu.inc',
     'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
-    'native/at1_dds.hpp': 'runtime/src/gs/gpu/at1_dds.hpp',
-    'native/at1_dds_file.hpp': 'runtime/src/gs/gpu/at1_dds_file.hpp',
-    'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_dds.hpp': 'runtime/src/gs/gpu/at1_dds.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp': 'runtime/src/gs/gpu/at1_dds_file.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
     'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
 }
 HD_SAMPLING = 'native/at1_hd_sampling.wgsl'
@@ -792,7 +792,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(port.verify_archive(self.destination)['provenance']['native_hd'], self.hd_stamp())
         mutations = (
             ('missing', lambda p: p.pop('native_hd')),
-            ('incomplete inventory', lambda p: p['native_hd']['source_files'].pop('src/pcsx2_replacement_key.hpp')),
+            ('incomplete inventory', lambda p: p['native_hd']['source_files'].pop('upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp')),
             ('wrong backend', lambda p: p['native_hd'].update(backend='pcsx2')),
             ('wrong environment', lambda p: p['native_hd'].update(environment='PS2_TEXTURES')),
             ('stale hash', lambda p: p['native_hd']['source_files'].update({HD_SAMPLING: '0' * 64})),
@@ -843,7 +843,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(self.call('--check')['status'], 'checked-only')
         cases = (
             (self.project, 'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', None, 'missing regular input'),
-            (self.project, 'src/pcsx2_replacement_key.hpp', b'// changed key\n', 'canonical native/runtime source mismatch'),
+            (self.project, 'upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp', b'// changed key\n', 'canonical native/runtime source mismatch'),
             (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc'], None, 'missing regular input'),
             (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'], b'// changed staged module\n', 'canonical native/runtime source mismatch'),
             (self.project, HD_SAMPLING, None, 'missing regular input'),
@@ -886,7 +886,7 @@ class ExportTests(unittest.TestCase):
         stamp = self.hd_stamp()
         mutations = (
             ('missing', lambda r: r.pop('native_hd')),
-            ('incomplete inventory', lambda r: r['native_hd']['source_files'].pop('src/pcsx2_replacement_key.hpp')),
+            ('incomplete inventory', lambda r: r['native_hd']['source_files'].pop('upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp')),
             ('wrong backend', lambda r: r['native_hd'].update(backend='pcsx2')),
             ('wrong environment', lambda r: r['native_hd'].update(environment='PS2_TEXTURES')),
         )

@@ -15,7 +15,7 @@ class NativeDDSCodec(unittest.TestCase):
             binary = Path(tmp)/'dds-view'
             command = [*shlex.split(os.environ.get('CXX', 'g++')),
                        '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                       '-I'+str(ROOT/'native'),
+                       '-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),
                        str(ROOT/'tests/native_dds_view_test.cpp'), '-o', str(binary)]
             if os.environ.get('AT1_HD_SANITIZE') == '1':
                 command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
