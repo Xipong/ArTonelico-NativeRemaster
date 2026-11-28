@@ -6,7 +6,7 @@
 
 JP retail `SLPS_256.04`: SHA-256 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`. При вечном ожидании DMA3 STR в `0x001341D0` проследите [IPU](../../upstream/runtime/runtime/src/ipu/ipu.cpp) → `hw::kEventIpuDecode` → FROM_IPU. Нельзя выполнять весь IDEC внутри записи регистра или принудительно снимать STR: EE ещё перенастраивает QWC. Контроль `native/ipu_decode_test.cpp`: `ipu_decode_test PRIVATE_640x448_IPU_BITSTREAM [PRIVATE_STATE_PATH]`; сначала 16-битный QWC=6144, затем 1023+97 macroblocks. Проверять картинку, завершение команды и сохранение/восстановление pending callback. Отрицательный event ID не сдвигает ID прочих устройств; сохранение IDEC появилось в формате runtime v11, не в формате PS2 memory card.
 
-В [сериализации runtime](../../upstream/runtime/runtime/src/system.cpp) при hot load `invalidate_window_instances()` вызывается после preflight/tag EE и **до** изменения CPU/RAM. Компилированные модули остаются; save или ранний отказ до EE не инвалидируют их. Поздно обрезанный файл не даёт гарантии атомарного восстановления всей машины. `AT1_EE_SANITIZE=1 python -m pytest -q tests/test_ee_hotload.py` проверяет A→B с одинаковым началом кода, переключение между старым и новым образами, плохую magic и обрыв после записи RAM. Это не приёмка версии пользовательской карты.
+В [сериализации runtime](../../upstream/runtime/runtime/src/system.cpp) при hot load `invalidate_window_instances()` вызывается после preflight/tag EE и **до** изменения CPU/RAM. Компилированные модули остаются; save или ранний отказ до EE не инвалидируют их. Поздно обрезанный файл не даёт гарантии атомарного восстановления всей машины. `AT1_EE_SANITIZE=1 python -m pytest -q tests/runtime/test_ee_hotload.py` проверяет A→B с одинаковым началом кода, переключение между старым и новым образами, плохую magic и обрыв после записи RAM. Это не приёмка версии пользовательской карты.
 
 ## Что именно разрешает `--skip-opening 1`
 
@@ -43,12 +43,11 @@ JP retail `SLPS_256.04`: SHA-256 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9
   из сценарного `--press`, replay или контроллера. Enter и остальные Circle
   остаются подтверждением вне специально связанного title-opening.
 
-### Сценовый декодер: где Space терялся
+### Сценовый декодер и физический Space
 
 Исходный Start проходит `0x305cac → 0x14ce04 → 0x305cb4`: сценарный кадр
-передаёт **`0xd17710`**, а не `SP+32` блокирующего плеера. Прежняя проверка
-ожидала только возврат `0x14d034`, поэтому при том же снимке игровой машины
-P давал `v0=2`, а Space оставлял `v0=0`. Теперь допускается и этот caller,
+передаёт **`0xd17710`**, а не `SP+32` блокирующего плеера. Помимо возврата
+блокирующего плеера `0x14d034`, допускается этот сценарный caller,
 если совпали его исходные слова в RAM, сохранённые регистры poll и активный
 режим декодера `0/1`. Меняется только операнд проверенного Start-ответвления.
 Сам сценарий по-прежнему вызывает `0x305cd4 → 0x14cf30`, снимает режим и
@@ -65,14 +64,12 @@ P давал `v0=2`, а Space оставлял `v0=0`. Теперь допуск
   свежего нажатия, запрет (`0xa77a6c != 0`) и 30-я картинка не прерывают
   сцену; штатный EOF (`v0=1`) по-прежнему закрывает декодер без нажатия.
   Стенд заменяет внешние codec/render leaves; кадры/сохранения не запускает.
-- **Контроль титров пролога в PLAYER (ещё не A/B):** взять `argv` из
-  `request.json` в `at1-decor-release-postbattle-75a59b38a49a4a17be4a3b3ce9d11a33/kept/out/opening-qa.zip`
-  по [холодному маршруту](../testing/qa-ru-nemo-route.md#штатный-холодный-старт-бой--ролик--диалог),
-  воспроизвести ввод до появления `OP_ROLL3.SFD` (#87) на отдельной карте.
-  В исходном прогоне фильм виден на EE 43 200, за ним `OP_ROLL4.SFD` (#88)
-  на EE 45 600; EE 47 940 уже показывает следующий диалог. Оба идут через
-  `Event/1.evd` (`0x7ffff06d`) и ранее поддержанный блокирующий caller, не
-  новый путь. Сравнить три отдельных запуска: без нажатия, физический P и
+- **Контроль титров пролога в PLAYER:** пройти
+  [холодный маршрут](../testing/qa-ru-nemo-route.md#штатный-холодный-старт-бой--ролик--диалог)
+  на отдельной карте до `OP_ROLL3.SFD` (#87) и `OP_ROLL4.SFD` (#88).
+  Оба идут через `Event/1.evd` (`0x7ffff06d`) и блокирующий caller;
+  они не проверяют сценарный caller выше. Сравнить три отдельных запуска:
+  без нажатия, физический P и
   физический Space в одном месте после 31-й картинки. Не записывать тестовый
   Space как `--press=…:circle:…`; не использовать replay или state другой
   сборки. Зафиксировать ID ролика, фактический выход и продолжение диалога.
@@ -82,6 +79,6 @@ P давал `v0=2`, а Space оставлял `v0=0`. Теперь допуск
   разблокирован. Название «титры» само по себе не доказывает, что сцена
   принимает Start.
 
-**Проверка.** `tests/test_fastboot_instrumentation.py::test_actual_retail_cli_and_production_hooks_with_real_module` читает из `AT1_PRIVATE_ROOT` только `retail-files/SLPS_256.04` и `generated/retail-2f0a3fe2-text-ascii`. Тест компилирует преобразованные AOT-юниты и адаптеры с исходниками и заголовками из [канонического runtime](../../upstream/runtime/runtime). Сравнивает Circle с настоящим Start по CPU/PC/SP, budget, delay slot, неизменным pad/RAM и cleanup. Проверяет отсутствие ввода, Cross, pictures 30/31, skip-lock, 1799/1800 title ticks, повтор после первого auto-skip, чужой caller/context, drift и cancel. Codec/free leaves заменены стендом; Card/Save/Load I/O, клавиатура и воспроизведение в окне требуют PLAYER на изолированном профиле.
+**Проверка.** `tests/resources/test_fastboot_instrumentation.py::test_actual_retail_cli_and_production_hooks_with_real_module` читает из `AT1_PRIVATE_ROOT` только `retail-files/SLPS_256.04` и `generated/retail-2f0a3fe2-text-ascii`. Тест компилирует преобразованные AOT-юниты и адаптеры с исходниками и заголовками из [канонического runtime](../../upstream/runtime/runtime). Сравнивает Circle с настоящим Start по CPU/PC/SP, budget, delay slot, неизменным pad/RAM и cleanup. Проверяет отсутствие ввода, Cross, pictures 30/31, skip-lock, 1799/1800 title ticks, повтор после первого auto-skip, чужой caller/context, drift и cancel. Codec/free leaves заменены стендом; Card/Save/Load I/O, клавиатура и воспроизведение в окне требуют PLAYER на изолированном профиле.
 
-**Как измерять загрузку.** Одна монотонная шкала с EE frame и stage identity: process entry → disc index/ELF → SDL/audio/GS init → первая показанная картинка/первый звук → logo/opening → skip или natural end → cleanup → первый *принятый* выбор меню. Отдельно New Game → первая управляемая сцена. Построение меню `L_002D3A00` не является принятым вводом. Для cold/warm A/B зафиксировать pack, тестовую карту, scale/backend, pacing, keymap и состояние cache. Итог `refresh / интервал звука` не покрывает время до первого звука, а `wait_sound_ms` включает pacing и menu hold. Исторические логи: [performance-and-fastboot.md в `981e2b3`](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/performance-and-fastboot.md); это не замеры текущего PLAYER.
+**Как измерять загрузку.** Одна монотонная шкала с EE frame и stage identity: process entry → disc index/ELF → SDL/audio/GS init → первая показанная картинка/первый звук → logo/opening → skip или natural end → cleanup → первый *принятый* выбор меню. Отдельно New Game → первая управляемая сцена. Построение меню `L_002D3A00` не является принятым вводом. Для cold/warm A/B зафиксировать pack, тестовую карту, scale/backend, pacing, keymap и состояние cache. Итог `refresh / интервал звука` не покрывает время до первого звука, а `wait_sound_ms` включает pacing и menu hold.

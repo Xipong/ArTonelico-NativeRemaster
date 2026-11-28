@@ -103,7 +103,7 @@ void handoff(){ Batch &b = ::b;
    (p / 'handoff.cpp').write_text(code)
    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                   '-I' + str(RUNTIME_INCLUDE), str(p / 'handoff.cpp'), '-o', str(p / 'handoff')], check=True, timeout=90)
+                   '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME_INCLUDE), str(p / 'handoff.cpp'), '-o', str(p / 'handoff')], check=True, timeout=90)
    subprocess.run([str(p / 'handoff')], check=True, timeout=30,
                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
 

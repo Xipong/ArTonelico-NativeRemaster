@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/rendering-components.yml'
+      - 'AGENTS.md'
+      - 'docs/**'
+      - '*.md'
       - 'native/**'
       - 'src/**'
       - 'config/**'
@@ -28,6 +31,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Check canonical project navigation
+        run: |
+          python3 -B tools/locate.py --check
+          python3 -B tests/test_locate.py
+          python3 -B tools/check_docs.py
+          python3 -B tests/test_doc_links.py
       - name: Resolve skill-cost source cross-references (read only)
         run: python3 -B tools/inspect_ui_consumer.py --offset 0084e7a8
   components:
@@ -45,21 +54,21 @@ jobs:
       - name: Check texture evidence and native text
         run: |
           python -B tests/run_portable.py --compiler g++ \
-            --suite test_gpu_upload_batch.py --suite test_native_ui.py --suite test_native_ui_owners.py \
-            --suite test_native_render_ownership.py \
-            --suite test_engine_scene_motion.py --suite test_gpu_idle_present.py \
-            --suite test_effect_hse_geometry.py --suite test_effect_hse_source.py \
-            --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
-            --suite test_native_text_flow.py --suite test_native_utf8.py \
-            --suite test_text_font_validation.py --suite test_visible_campaign_ui.py \
-            --suite test_native_battle_numbers_renderer.py \
-            --suite test_native_scene_cull.py --suite test_pc_scene_feedback.py \
-            --suite test_native_wide_ingress.py --suite test_native_snapshot_planes.py \
-            --suite test_pc_scene_sprite_owner.py \
-            --suite test_pc_scene_ct24_batch.py --suite test_moe_encounter_atlas.py \
-            --suite test_native_prompt_canvas.py --suite test_native_prompt_icons.py \
-            --suite test_texture_overrides.py \
-            --suite test_native_dds_codec.py --suite test_lossless_dds.py \
+            --suite tests/rendering/source_memory/test_gpu_upload_batch.py --suite tests/ui/test_native_ui.py --suite tests/ui/test_native_ui_owners.py \
+            --suite tests/rendering/materials/test_native_render_ownership.py \
+            --suite tests/rendering/presentation/test_engine_scene_motion.py --suite tests/rendering/presentation/test_gpu_idle_present.py \
+            --suite tests/rendering/effects/test_effect_hse_geometry.py --suite tests/rendering/effects/test_effect_hse_source.py \
+            --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
+            --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
+            --suite tests/ui/test_text_font_validation.py --suite tests/ui/test_visible_campaign_ui.py \
+            --suite tests/ui/test_native_battle_numbers_renderer.py \
+            --suite tests/rendering/geometry/test_native_scene_cull.py --suite tests/test_pc_scene_feedback.py \
+            --suite tests/rendering/geometry/test_native_wide_ingress.py --suite tests/rendering/source_memory/test_native_snapshot_planes.py \
+            --suite tests/test_pc_scene_sprite_owner.py \
+            --suite tests/rendering/source_memory/test_pc_scene_ct24_batch.py --suite tests/test_moe_encounter_atlas.py \
+            --suite tests/ui/test_native_prompt_canvas.py --suite tests/ui/test_native_prompt_icons.py \
+            --suite tests/rendering/textures/test_texture_overrides.py \
+            --suite tests/rendering/textures/test_native_dds_codec.py --suite tests/rendering/textures/test_lossless_dds.py \
             --output "$RUNNER_TEMP/at1-rendering-components"
       - name: Preserve component results
         if: always()
@@ -85,23 +94,25 @@ jobs:
       - name: Check native execution, clocks and settings ownership
         run: |
           python -B tests/run_portable.py --compiler clang++ \
-            --suite test_static_dispatch.py --suite test_native_packet_transport.py \
-            --suite test_native_hud_transport.py --suite test_window_ui.py \
-            --suite test_build_optimization.py \
-            --suite test_qmap_field_scratch_capture.py \
-            --suite test_component_disc_reader.py --suite test_native_file_io.py \
-            --suite test_native_disc_transfer.py --suite test_native_text_bootstrap.py \
-            --suite test_state_stream.py \
-            --suite test_native_clock_compat.py --suite test_simulation_clock.py \
-            --suite test_native_source_presentation.py --suite test_video_options.py \
-            --suite test_gpu_present_ack.py \
-            --suite test_native_action_queue.py --suite test_native_action_state_receipts.py \
-            --suite test_system_settings_host.py \
-            --suite test_system_advanced_settings.py --suite test_system_audio_settings.py \
-            --suite test_content_pack_settings.py --suite test_settings_recovery.py \
-            --suite test_native_pc_settings_model.py --suite test_pc_settings_text.py \
-            --suite test_audio_trace_modules.py --suite test_native_music_loop_capture.py \
-            --suite test_menu_registry_components.py \
+            --suite tests/runtime/test_static_dispatch.py --suite tests/test_native_packet_transport.py \
+            --suite tests/rendering/geometry/test_native_geometry_contract.py \
+            --suite tests/test_native_source_mapping.py --suite tests/test_run_portable.py \
+            --suite tests/ui/test_native_hud_transport.py --suite tests/ui/test_window_ui.py \
+            --suite tests/build_tools/test_build_optimization.py \
+            --suite tests/test_component_disc_reader.py --suite tests/test_native_file_io.py \
+            --suite tests/resources/test_native_disc_transfer.py --suite tests/ui/test_native_text_bootstrap.py \
+            --suite tests/runtime/test_state_stream.py \
+            --suite tests/rendering/presentation/test_native_clock_compat.py --suite tests/rendering/presentation/test_simulation_clock.py \
+            --suite tests/rendering/presentation/test_native_source_presentation.py --suite tests/rendering/presentation/test_video_options.py \
+            --suite tests/rendering/presentation/test_gpu_present_ack.py \
+            --suite tests/rendering/presentation/test_runtime_scene_motion.py \
+            --suite tests/input/test_native_action_queue.py --suite tests/input/test_native_action_state_receipts.py \
+            --suite tests/ui/test_system_settings_host.py \
+            --suite tests/ui/test_system_advanced_settings.py --suite tests/ui/test_system_audio_settings.py \
+            --suite tests/ui/test_content_pack_settings.py --suite tests/ui/test_settings_recovery.py \
+            --suite tests/ui/test_native_pc_settings_model.py --suite tests/ui/test_pc_settings_text.py \
+            --suite tests/audio/test_audio_trace_modules.py --suite tests/audio/test_native_music_loop_capture.py \
+            --suite tests/test_menu_registry_components.py \
             --output "$RUNNER_TEMP/at1-native-boundaries"
       - name: Exercise native save publication and offline disc import
         run: |
@@ -163,18 +174,18 @@ jobs:
           PY
       - name: Verify retained color, motion and Qmap with real GPU pixels
         run: |
-          python -m pytest -q tests/test_scene_texture_seal.py tests/test_engine_vertex_reuse.py tests/test_resident_texture_alias.py \
-            tests/test_engine_scene_material_wgpu.py \
-            tests/test_native_source_memory_runtime.py \
-            tests/test_native_film_holds_wgpu.py \
-            tests/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
+          python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py \
+            tests/rendering/materials/test_engine_scene_material_wgpu.py \
+            tests/rendering/source_memory/test_native_source_memory_runtime.py \
+            tests/rendering/presentation/test_native_film_holds_wgpu.py \
+            tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
           mkdir -p "$RUNNER_TEMP/at1-capture-cache"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-capture-cache" python -m pytest -q \
-            tests/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_replaces_physical_maps \
+            tests/rendering/source_memory/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_replaces_physical_maps \
             --junitxml="$RUNNER_TEMP/native-capture-cache.xml"
           mkdir -p "$RUNNER_TEMP/at1-qmap"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py --authored-suffix
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-hd-alias" python -m pytest -q \
             tests/test_native_hd.py::NativeHD::test_resident_dds_reuse_across_submits \
@@ -198,9 +209,9 @@ jobs:
           PY
       - name: Compare native effects and coverage with source and pixel oracles
         run: |
-          python -m pytest -q tests/test_effect_renderer_wgpu.py \
-            tests/test_surface_compositor_wgpu.py \
-            tests/test_effect_wave_family_wgpu.py tests/test_effect_plain_family_wgpu.py \
+          python -m pytest -q tests/rendering/effects/test_effect_renderer_wgpu.py \
+            tests/rendering/effects/test_surface_compositor_wgpu.py \
+            tests/rendering/effects/test_effect_wave_family_wgpu.py tests/rendering/effects/test_effect_plain_family_wgpu.py \
             --junitxml="$RUNNER_TEMP/native-effect-gpu.xml"
       - name: Preserve native GPU results
         if: always()
@@ -231,25 +242,26 @@ jobs:
       - name: Compare native owners with fresh source-bound AOT
         run: |
           python -B tests/run_portable.py --compiler clang++-18 --aot --jobs 2 \
-            --suite test_game_source_bindings.py --suite test_instrumentation_composition.py \
-            --suite test_pr2_resource_composition.py \
-            --suite test_alternate_caption_flush.py \
-            --suite test_native_lzr.py --suite test_hse_native_bulk_revisions.py \
-            --suite test_native_memory.py --suite test_native_strings.py \
-            --suite test_native_battle_numbers_source.py --suite test_native_system_page.py \
-            --suite test_native_system_menu.py --suite test_native_item_effects.py \
-            --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
-            --suite test_native_geometry_contract.py --suite test_native_scene_side_clip.py \
-            --suite test_native_model_visibility.py --suite test_native_actor_visibility.py \
-            --suite test_new_game_readback_source.py --suite test_qmap_atlas_transport.py \
-            --suite test_native_help_layout.py \
-            --suite test_native_fog_callbacks.py \
-            --suite test_native_items_pointer.py --suite test_native_recipe_pointer.py \
-            --suite test_native_dialogue_recovery.py --suite test_effect_recipe.py --suite test_effect_projection.py \
-            --suite test_effect_plain_plan.py --suite test_effect_projected_hse.py \
-            --suite test_hse_effect_inventory.py \
-            --suite test_menu_keyboard_instrumentation.py --suite test_desktop_pointer_coordinator.py \
-            --suite test_instrument_authored_effect.py --suite test_effect_source_trace.py \
+            --suite tests/build_tools/test_game_source_bindings.py --suite tests/test_instrumentation_composition.py \
+            --suite tests/resources/test_pr2_resource_composition.py \
+            --suite tests/ui/test_alternate_caption_flush.py \
+            --suite tests/runtime/test_native_lzr.py --suite tests/rendering/effects/test_hse_native_bulk_revisions.py \
+            --suite tests/runtime/test_native_memory.py --suite tests/runtime/test_native_strings.py \
+            --suite tests/ui/test_native_battle_numbers_source.py --suite tests/test_native_system_page.py \
+            --suite tests/ui/test_native_system_menu.py --suite tests/test_native_item_effects.py \
+            --suite tests/test_native_slice_pipeline.py --suite tests/resources/test_resource_archive_hook_count.py \
+            --suite tests/rendering/geometry/test_native_geometry_contract.py --suite tests/rendering/geometry/test_native_scene_side_clip.py \
+            --suite tests/rendering/geometry/test_native_model_visibility.py --suite tests/rendering/geometry/test_native_actor_visibility.py \
+            --suite tests/test_hip_matrix_ref.py \
+            --suite tests/test_new_game_readback_source.py --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
+            --suite tests/ui/test_native_help_layout.py \
+            --suite tests/rendering/geometry/test_native_fog_callbacks.py \
+            --suite tests/test_native_items_pointer.py --suite tests/input/test_native_recipe_pointer.py \
+            --suite tests/ui/test_native_dialogue_recovery.py --suite tests/rendering/effects/test_effect_recipe.py --suite tests/rendering/effects/test_effect_projection.py \
+            --suite tests/rendering/effects/test_effect_plain_plan.py --suite tests/rendering/effects/test_effect_projected_hse.py \
+            --suite tests/rendering/effects/test_hse_effect_inventory.py \
+            --suite tests/test_menu_keyboard_instrumentation.py --suite tests/input/test_desktop_pointer_coordinator.py \
+            --suite tests/rendering/effects/test_instrument_authored_effect.py --suite tests/rendering/effects/test_effect_source_trace.py \
             --output "$RUNNER_TEMP/at1-native-aot"
       - name: Preserve source-bound results
         if: always()

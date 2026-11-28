@@ -30,7 +30,7 @@ def integration_source() -> str:
     def between(source, start, end):
         return start + source.split(start, 1)[1].split(end, 1)[0]
 
-    from run_isolated_replay_linux import scope
+    from cpp_source import scope
 
     # Include the two startup entries, not unrelated Qmap readiness helpers
     # between init and render_reset in the full GS translation unit.
@@ -210,7 +210,7 @@ class ShaderStartupCPU(unittest.TestCase):
                  '-Wno-missing-field-initializers', '-pthread']
         if os.environ.get('AT1_SHADER_STARTUP_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
         production = gpu.read_text()
         # Keep production registration of native geometry
@@ -240,7 +240,8 @@ class ShaderStartupCPU(unittest.TestCase):
             + '\nnamespace at1::hd {\n' + resolver + '\n}\n')
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
-               '-I' + str(RUNTIME / 'engine/include'), '-I' + str(Path(out)), '-I' + str(gpu.parent),
+               '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'engine/include'),
+               '-I' + str(Path(out)), '-I' + str(gpu.parent),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/shader_startup_cpu.cpp'),
                '-o', str(cls.binary)]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)

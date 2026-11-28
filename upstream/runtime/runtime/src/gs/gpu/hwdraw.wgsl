@@ -813,6 +813,7 @@ struct Shaded {
     keep_depth: bool,
 }
 
+// BEGIN HD SAMPLING
 // Native DDS sampling owns RGBA8/BGRA8 and BC1/2/3 through one immutable
 // eight-word image descriptor. The host validates all payload ranges before
 // the image reaches this material stage.
@@ -1022,6 +1023,7 @@ fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f
     }
     return pc_round_sample(sum / f32(footprint.count));
 }
+// END HD SAMPLING
 
 fn native_decoded_tap(level: u32, xy: vec2i) -> vec4f {
     let desc=texture_levels[min(level,7u)];

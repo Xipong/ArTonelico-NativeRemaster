@@ -104,7 +104,7 @@ Node нужен только тестам чистой JS-логики. Реал
   env -u PYTHONPATH \
   AT1_TEXTURE_EDITOR_RECIPE="$BASE/recipes.json" \
   "$W/scripts/agent-python" -m unittest discover \
-  -s "$P/tests" -p test_texture_label_editor.py -v
+  -s "$P/tests/ui" -p test_texture_label_editor.py -v
 
 # Полный узкий handoff: File API → edit → download → reload → реальный builder.
 # Требуются уже установленный Playwright и его Chromium; новые пакеты не нужны.
@@ -116,7 +116,7 @@ Node нужен только тестам чистой JS-логики. Реал
   AT1_TEXTURE_EDITOR_RECIPE="$BASE/recipes.json" \
   AT1_TEXTURE_EDITOR_SOURCE="$Q" \
   "$W/scripts/agent-python" -m unittest discover \
-  -s "$P/tests" -p test_texture_label_editor.py -v
+  -s "$P/tests/ui" -p test_texture_label_editor.py -v
 ```
 
 Проверяются отсутствие неявных defaults, rollback ошибочных правок, неизменность bindings/unknown tokens, explicit optional removal, все typography-поля, опасные числовые/текстовые значения, Native/Rodin ограничения, масштаб атласа, полузакрытые границы выбора и сохранение source rect. Browser smoke проверяет File API, выбор области кликом/клавиатурой, загрузку изображения, сетку, скачивание и буквальный вывод HTML-подобного текста. Опциональная сборка использует скачанный браузером recipe и удаляет DDS/masters вместе с owned test run; сохраняются только выбранные компактные доказательства. Это CPU/file authoring evidence, не game/GPU acceptance.

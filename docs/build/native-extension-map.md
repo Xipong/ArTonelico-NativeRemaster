@@ -21,11 +21,11 @@ authentication, guest-state continuation and publication receipts.
 | `source_ui::item_list` | `native/at1_items_pointer.cpp` and `native/at1_recipe_pointer.cpp` decode the same source list format. | One bounded decoder, highlight/subframe witness and row geometry for both menus. Each adapter retains its own source binding, item-ID checks, action setter and lifecycle. A changed highlight subframe revokes stale clickable rows. |
 | `at1::text_flow::plan` | `plan_layout` in `native/at1_text_overlay.cpp` supplies decoded, measured tokens. | Owned result, atomic refusal, complete source bytes plus inserted `CR`. Limits: 20 lines, 255 ordinary operations, 254 columns/line, 4096 bytes. Adapter retains heap, typewriter, geometry and publication ownership. |
 | `at1::utf8::next`, `decode`, `sanitize` | `native/at1_texture_labels.cpp` and `upstream/runtime/host/quickmenu.cpp`. | Scalar boundaries; `next` consumes one byte on malformed input. `decode` has an explicit scalar limit and atomic output. Captions retain their 120-scalar/font-domain admission; decoding a scalar does not supply a glyph. |
-| `at1::dds::Layout`, `View`, `File` | `at1::hd::parse_dds`, CPU `decode_texel` and `Consumer::lookup` in `native/at1_hd_textures.cpp`. | `View` borrows base-level words; `File` reads into caller-owned storage after budget admission. DDS admission checks BC1/2/3 or RGBA8/BGRA8 UNORM, header dimensions at most 8192 and declared mip extent; file intake is at most 128 MiB. Cache leases, LRU and publication remain in the HD consumer. |
-| `at1::hd::Consumer` payload ownership | Localization preparation, synchronous intake and background completion in `native/at1_hd_textures.cpp`. | Equal immutable base bytes share one CPU budget charge across selected layers. Hash lookup is followed by full byte equality; image key/source/format/geometry/style remain independent. All aliases must release their leases before the shared payload can be evicted; GPU residency does not pin it. |
+| `at1::dds::Layout`, `View`, `File` | `at1::hd::parse_dds`, CPU `decode_texel` and `Consumer::lookup` in `upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp`. | `View` borrows base-level words; `File` reads into caller-owned storage after budget admission. DDS admission checks BC1/2/3 or RGBA8/BGRA8 UNORM, header dimensions at most 8192 and declared mip extent; file intake is at most 128 MiB. Cache leases, LRU and publication remain in the HD consumer. |
+| `at1::hd::Consumer` payload ownership | Localization preparation, synchronous intake and background completion in `upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp`. | Equal immutable base bytes share one CPU budget charge across selected layers. Hash lookup is followed by full byte equality; image key/source/format/geometry/style remain independent. All aliases must release their leases before the shared payload can be evicted; GPU residency does not pin it. |
 | `at1::pc_settings::View`, `Page`, `build`, `russian_line` | `decorate_page` and `pc_line` in `native/at1_system_menu.cpp`. | CPU-free strings from the unchanged `HostView` transport. Seven rows and 30 source glyphs; host errors/countdown override help. The host settings session owns preview, save and restore; font/fallback and input owners remain in the adapter. |
 | `tools/instrument_scene_units.py` transforms/inverses | `tools/instrument_resource_units.py` composes scene registry, actor capture and sprite hooks. | Exact original AOT bodies/entries are pinned; the resource stage also validates ELF bindings. Original fallthrough/resume code remains. Native runtime guards own acceptance, CPU/cycle retirement and source lifetime. |
-| `at1_qmap_atlas::source`, `source_shading`; `at1_native_fog::shade` | `field_side::capture` in runtime `at1_qmap_atlas.hpp` serves both sides and Qmap types 50/51. | Resolve the actual descriptor/record owner and evaluate authenticated light/color policy read-only. Preserve source light order and EE arithmetic. Eight RGB callbacks are native; unsupported callbacks refuse capture. The authenticated ninth gamma callback is admissible only at fog 255, where its RGB cannot contribute. No map-specific descriptor, handle or fixed-color fallback. |
+| `at1_qmap_atlas::render_world`, `WorldDraw` | Qmap source authors send local vertices, material and camera to `gs.cpp`; `gpu.cpp::draw_world_geometry` and `hwdraw.cpp::scene_world_draw` consume them. | Resolve the real descriptor and material, preserve source light order and authored UV/domain. Use `WorldResources` for geometry lifetime. No map-specific descriptor, handle or fixed-color fallback. |
 
 ## Subsystem dispatch tables
 
@@ -40,7 +40,7 @@ rendering admission or permission to bypass a source-instruction check.
 | PC settings | `command_dispatch`, `page_command_dispatch` in `native/at1_system_menu.hpp`; `adjustments` in host `window.cpp` | Stable transport IDs select command category, input policy and navigation target; seven pages select rows; six numeric edits select a `Video` member and its choices. ID 34 stays retired. Preview, rollback, persistence and page availability retain their existing owners. |
 | Audio observations | `trace_points` and `loop_capture_points` in the corresponding `native/at1_audio_*.inc` fragments | 24 trace points own call/result ABI and poll policy; eight capture points own the handle/register and boundary flags. The ordered loop mapper and PCM replacement lifecycle are unchanged. |
 | HSE wave author | `wave_dispatch` in engine `effect_modes.hpp` | Nine source modes select horizontal/vertical bands and unsigned subtype admission through one bounded lookup. Mode 10 admits subtypes 0/1; mode 5 retains its separate composite author and continuation ABI. Recipe planning and graph-cut admission use the same route. |
-| DDS intake | `format_dispatch` in `native/at1_dds.hpp` | The five existing format IDs own FourCC/DXGI/mask admission, mip block sizes and diagnostic names. Scalar texel decoding retains the existing raw alpha and channel arithmetic. |
+| DDS intake | `format_dispatch` in `upstream/runtime/runtime/src/gs/gpu/at1_dds.hpp` | The five existing format IDs own FourCC/DXGI/mask admission, mip block sizes and diagnostic names. Scalar texel decoding retains the existing raw alpha and channel arithmetic. |
 
 Dense IDs use checked array indexing; sparse PC inventories use sorted lookup
 with compile-time uniqueness checks. Source hook inventories in the Python
@@ -54,41 +54,23 @@ CI runs DDS checks in `components`, settings/audio/registry checks in
 `native-aot`. These establish CPU/source behavior; Windows PLAYER gameplay
 acceptance remains the separate project gate.
 
-## Source locations and mirrors
+## Source and delivery boundary
 
-Most project adapters are canonical under `native/`; their byte-identical
-runtime mirrors are selected by the maps in `tools/build_windows.py` and
-`tools/package_port.py`. Follow the mapped destination for the subsystem:
+Source adapters under `native/` are consumed directly, including by the
+SOURCE closure. Host consumers and runtime-only implementations (including
+PCM under `runtime/src/iop/`) remain with their existing source owners.
+See the [canonical source check](native-only-pipeline.md#от-исходников-до-исполняемого-файла)
+before changing a build or package boundary; do not recreate retired copies.
 
-- Text, input, media-row and settings headers go to runtime `include/`.
-- Adapter `.cpp` files normally go to runtime `src/`.
-- DDS/HD headers are staged into runtime `src/gs/gpu/`, beside their consumer.
-- The PCM source, replacement and stream implementation already live under
-  `upstream/runtime/runtime/src/iop/`; keep that existing runtime source owner.
-
-Host-only consumers remain under `upstream/runtime/host/`. A header extracted
-from an adapter needs a real include/call and delivery inventory entry, even
-when it introduces no new compiled translation unit.
-
-## Small implementation sequence
-
-1. Identify the real consumer and its success/refusal behavior. Define which
-   inputs are borrowed, which output is owned, and what invalidates it.
-   Keep original state unchanged until the existing owner accepts publication.
-2. Implement one bounded change at the value/source boundary and connect that
-   consumer. Preserve its original fallback, commands and lifetime identities.
-   Add the canonical/runtime mirror using the subsystem's existing source map.
-3. Update the affected build and source-export inventories. Resource hooks use
-   `tools/resource_profile.py::adapter_sources`; input uses
-   `tools/input_source_profiles.py`; UI text records its adapter dependencies in
-   `tools/instrument_ui_text_units.py`. Include private headers/fragments too.
-4. Regenerate the affected transform receipt from its actual validated inputs.
-   Resource instrumentation records adapter hashes, input/output hashes and
-   hook sites in `at1-resource-instrumentation.json`. Keep this chain connected
-   to build/package provenance; a changed source needs a newly produced receipt.
-5. Run the affected consumer and delivery checks below, inspect the diff, and
-   commit that complete change. Describe what ran and what still needs actual
-   asset, GPU, device or gameplay acceptance.
+Source-bound hook changes must update the affected real consumer,
+build/package/source-export inventory and transform receipts.
+Resource instrumentation uses `tools/resource_profile.py::adapter_sources`;
+input uses `tools/input_source_profiles.py`; text uses
+`tools/instrument_ui_text_units.py`. Retain every required private
+header/fragment and the exact source instruction/asset binding. Do not
+reuse a prior receipt for changed inputs. The shared resource receipt
+`at1-resource-instrumentation.json` identifies adapter, input/output
+hashes and hook sites.
 
 ## Targeted verification
 
@@ -97,18 +79,18 @@ These tests exercise boundaries and consumers with explicitly bounded inputs.
 
 | Changed area | Existing tests under `tests/` |
 | --- | --- |
-| PCM source/game adapter | `test_native_music_source.py`, `test_native_music_source_block.py` |
-| CRI stream scheduling | `test_native_lossless_stream.py` |
-| Input and source media rows | `test_input_lifecycle_cpu.py`, `test_host_input_lifecycle.py`, `test_source_media_rows.py` |
-| Shared Items/Recipe rows | `test_native_items_pointer.py`, `test_native_recipe_pointer.py`, `test_items_desktop_pointer.py`, `test_recipe_desktop_pointer.py`, `test_input_source_profiles.py` |
-| Text layout/Unicode consumers | `test_native_text_flow.py`, `test_native_utf8.py` |
-| DDS parsing and real intake | `test_native_dds_codec.py`, `test_lossless_dds.py`, `test_texture_overrides.py` |
-| PC settings model/host session | `test_native_pc_settings_model.py`, `test_system_settings_host.py`, `test_system_advanced_settings.py`, `test_system_audio_settings.py`, `test_content_pack_settings.py`, `test_settings_recovery.py` |
-| Menu hook dispatch and draw contracts | `test_menu_registry_components.py`, `test_menu_keyboard_instrumentation.py`, `test_desktop_pointer_coordinator.py` |
-| Audio observation dispatch | `test_audio_trace_modules.py`, `test_native_music_loop_capture.py` |
-| HSE wave mode dispatch | `test_hse_effect_inventory.py`, `test_effect_recipe.py` |
-| Scene hooks and source delivery | `test_native_scene_registry.py`, `test_scene_capture.py`, `test_scene_delivery.py` |
-| Qmap source ownership and shading | `test_native_fog_callbacks.py`, `test_qmap_native_shading.py`, `test_qmap_atlas_transport.py`, `test_qmap_field_scratch_capture.py`; `run_qmap_apron_wgpu.py` for actual GPU pixels |
+| PCM source/game adapter | `tests/audio/test_native_music_source.py`, `tests/audio/test_native_music_source_block.py` |
+| CRI stream scheduling | `tests/audio/test_native_lossless_stream.py` |
+| Input and source media rows | `tests/input/test_input_lifecycle_cpu.py`, `tests/input/test_host_input_lifecycle.py`, `test_source_media_rows.py` |
+| Shared Items/Recipe rows | `test_native_items_pointer.py`, `tests/input/test_native_recipe_pointer.py`, `tests/input/test_items_desktop_pointer.py`, `tests/input/test_recipe_desktop_pointer.py`, `tests/input/test_input_source_profiles.py` |
+| Text layout/Unicode consumers | `tests/ui/test_native_text_flow.py`, `tests/ui/test_native_utf8.py` |
+| DDS parsing and real intake | `tests/rendering/textures/test_native_dds_codec.py`, `tests/rendering/textures/test_lossless_dds.py`, `tests/rendering/textures/test_texture_overrides.py` |
+| PC settings model/host session | `tests/ui/test_native_pc_settings_model.py`, `tests/ui/test_system_settings_host.py`, `tests/ui/test_system_advanced_settings.py`, `tests/ui/test_system_audio_settings.py`, `tests/ui/test_content_pack_settings.py`, `tests/ui/test_settings_recovery.py` |
+| Menu hook dispatch and draw contracts | `test_menu_registry_components.py`, `test_menu_keyboard_instrumentation.py`, `tests/input/test_desktop_pointer_coordinator.py` |
+| Audio observation dispatch | `tests/audio/test_audio_trace_modules.py`, `tests/audio/test_native_music_loop_capture.py` |
+| HSE wave mode dispatch | `tests/rendering/effects/test_hse_effect_inventory.py`, `test_effect_recipe.py` |
+| Scene hooks and source delivery | `tests/rendering/geometry/test_native_scene_registry.py`, `test_scene_capture.py`, `test_scene_delivery.py` |
+| Qmap source ownership and shading | `tests/rendering/geometry/test_native_fog_callbacks.py`, `tests/rendering/geometry/test_qmap_atlas_transport.py`, `tests/rendering/geometry/test_field_camera_source.py`; `tests/run_qmap_apron_wgpu.py --world-motion-only` for actual GPU pixels |
 
 For scene AOT differential tests, supply `AT1_GENERATED` with the original units
 and `AT1_ELF` with the accepted ELF. A skipped source/device-dependent test is
@@ -134,4 +116,4 @@ observations; a registry query preserves its original allocation/lifecycle owner
 - [Native DDS codec and intake](../content/textures/hd-textures.md)
 - [Native PC settings view model](../ui/settings/native-pc-settings-model.md)
 - [Native live scene actor queries](../rendering/scene/native-scene-capture.md)
-- [Native Qmap side geometry and shading](../rendering/widescreen/native-scene-side-clip.md#панорама-d007-и-люк-после-боя)
+- [Native Qmap side geometry and shading](../rendering/widescreen/native-scene-side-clip.md)

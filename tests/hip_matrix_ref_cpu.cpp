@@ -1,5 +1,4 @@
 #include "at1_hip_matrix_ref.hpp"
-#include "at1_battle_particle_ingress.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -56,13 +55,8 @@ void transfer(int,const std::uint8_t *,unsigned) { std::abort(); }
 void transfer_native(const at1::native_packets::Message &) { std::abort(); }
 void transfer_scene(const at1_scene_provenance::Message &) { std::abort(); }
 void transfer_hse(const std::uint8_t *,unsigned,std::span<const at1_scene_capture::hse_gif::Claim>) { std::abort(); }
-void transfer_atlas(const atlas_dma::Message &) { std::abort(); }
 void transfer_q38(const std::uint8_t *,unsigned,const q38_source::Receipt &) { std::abort(); }
 void transfer_native_capture(const std::uint8_t *,unsigned,const gs::at1_new_game_transition::ReadbackSlice &) { std::abort(); }
-}
-namespace at1_battle_particle_ingress {
-bool deliver_ordered(std::uint32_t,std::span<const std::uint8_t>,DeliverLegacy) { std::abort(); }
-void retire_transfer(std::uint32_t,std::size_t) noexcept { std::abort(); }
 }
 
 void original(Cpu &c) {

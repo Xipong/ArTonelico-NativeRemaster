@@ -105,56 +105,36 @@ def apply_api_transform(script: Path, source: Path, destination: Path, elf: Path
     return result
 
 
-def input_source_profiles():
-    # This driver is also imported by absolute path with no tools sys.path entry.
-    script = Path(__file__).with_name('input_source_profiles.py')
+def native_source_tools():
+    """Use the same source inventory for direct and absolute-path imports."""
+    script = Path(__file__).with_name('native_sources.py')
     if not script.is_file() or script.is_symlink():
-        raise ValueError('input source profile helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_input_source_profiles', script)
+        raise ValueError('native source mapping helper missing/symlink')
+    spec = importlib.util.spec_from_file_location('_at1_native_sources', script)
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     return helper
 
 
-_INPUT_SOURCE_PROFILES = input_source_profiles()
-POINTER_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('evd')
-DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('desktop')
-RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_desktop')
-
-
-def native_mirrors(*filenames: str) -> dict[str, str]:
-    """Default layout of named adapter files; GPU/host exceptions stay explicit."""
-    return {'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-            for name in filenames}
-
-
-TEXT_NATIVE_SOURCES = native_mirrors(
-    'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
-    'at1_text_overlay.cpp', 'at1_text_flow.hpp',
-)
-
-RU_NATIVE_SOURCES = native_mirrors(
-    'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
-    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
-)
-
-SYSTEM_NATIVE_SOURCES = native_mirrors(
-    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
-    'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
-)
-SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
-
-NAME_NATIVE_SOURCES = native_mirrors(
-    'at1_name_text.hpp', 'at1_name_text.cpp',
-)
-
-TEXTURE_LABEL_NATIVE_SOURCES = native_mirrors(
-    'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
-    'at1_ui_layout_data.hpp',
-    'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
-    'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
-)
+_NATIVE_SOURCES = native_source_tools()
+input_source_profiles = _NATIVE_SOURCES.input_source_profiles
+native_mirrors = _NATIVE_SOURCES.native_mirrors
+POINTER_NATIVE_SOURCES = _NATIVE_SOURCES.POINTER_NATIVE_SOURCES
+DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.DESKTOP_NATIVE_SOURCES
+RECIPE_DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.RECIPE_DESKTOP_NATIVE_SOURCES
+TEXT_NATIVE_SOURCES = _NATIVE_SOURCES.TEXT_NATIVE_SOURCES
+RU_NATIVE_SOURCES = _NATIVE_SOURCES.RU_NATIVE_SOURCES
+SYSTEM_NATIVE_SOURCES = _NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES
+NAME_NATIVE_SOURCES = _NATIVE_SOURCES.NAME_NATIVE_SOURCES
+TEXTURE_LABEL_NATIVE_SOURCES = _NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES
+BATTLE_NATIVE_SOURCES = _NATIVE_SOURCES.BATTLE_NATIVE_SOURCES
+HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
+HD_SAMPLING_SOURCE = _NATIVE_SOURCES.HD_SAMPLING_SOURCE
+SLICE_NATIVE_SOURCES = _NATIVE_SOURCES.SLICE_NATIVE_SOURCES
+GAME_DATA_NATIVE_SOURCES = _NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES
+HOST_SUPPORT_HEADERS = _NATIVE_SOURCES.HOST_SUPPORT_HEADERS
+ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
+native_profile_sources = _NATIVE_SOURCES.native_profile_sources
 
 TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
@@ -234,89 +214,10 @@ def composition_source_tools(roots, read):
                 pending.append(dependency)
     return tuple(result)
 
-BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
-
-
-HD_NATIVE_SOURCES = {
-    **{'native/' + name: 'runtime/src/gs/gpu/' + name for name in
-       ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp')},
-    'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
-    'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
-}
-HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
-SLICE_NATIVE_SOURCES = native_mirrors(
-    'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
-    'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
-    'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp',
-    'at1_audio_codec.hpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp',
-    'at1_audio_loop_contract.hpp', 'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
-    'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
-    'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp',
-    'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
-    'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
-    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_source.hpp', 'at1_hip_scene.hpp',
-    'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp',
-    'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp',
-    'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp',
-    'at1_hse_owner_observation.hpp', 'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
-    'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-    'at1_scene_provenance.hpp',
-)
-
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v8'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
-ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
-               'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
-               'runtime/src/iop/native_lossless_reader.inc',
-               'runtime/src/iop/native_lossless_manifest.inc',
-               'runtime/src/iop/native_music_source.hpp',
-               'runtime/src/iop/native_music_source_block.hpp',
-               'runtime/src/iop/native_music_replacement.hpp',
-               'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
-GAME_DATA_NATIVE_SOURCES = native_mirrors(
-    'at1_installed_rpk.hpp', 'at1_installed_stream.hpp', 'at1_game_data_layout.hpp',
-    'at1_game_data_layout.cpp',
-)
-
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
-
-
-HOST_SUPPORT_HEADERS = {
-    'at1_sha256.hpp': ('runtime/include/at1_model_sha256.hpp', 'runtime/src/at1_resource_package.cpp',
-                       'runtime/src/at1_text_overlay.cpp', 'runtime/src/at1_widescreen.cpp'),
-    'at1_camera_projection.hpp': ('runtime/include/ps2/native_video.hpp', 'runtime/include/at1_widescreen.hpp',
-                                  'runtime/include/at1_ui_coordinates.hpp', 'runtime/include/at1_scene_visibility.hpp',
-                                  'runtime/src/gs/gpu/gpu.hpp', 'runtime/src/gs/gpu/hwdraw.hpp'),
-    'at1_ui_layout_data.hpp': ('runtime/include/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
-                              'runtime/include/at1_battle_commands.hpp', 'runtime/include/at1_battle_names.hpp',
-                              'runtime/src/at1_texture_labels.cpp'),
-    'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_hud_canvas.hpp',
-                          'runtime/src/gs/gpu/at1_hud_gpu.inc'),
-    'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
-                          'runtime/include/at1_hud_canvas.hpp'),
-    'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_native_ui.hpp',
-                               'runtime/include/at1_hud_packets.hpp'),
-    'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_text_renderer.hpp'),
-    'at1_text_renderer.hpp': ('runtime/src/at1_ui_text.cpp', 'runtime/src/at1_system_menu.cpp'),
-    'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp', 'runtime/src/at1_widescreen.cpp'),
-    'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
-    'at1_ui_canvas.hpp': ('runtime/include/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
-    'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
-    'at1_resource_selection.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
-    'at1_font_profiles.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
-    'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'runtime/include/ps2/system.hpp'),
-    'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
-    'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
-    'at1_battle_text.hpp': ('runtime/src/at1_texture_labels.cpp',),
-    'at1_battle_numbers.hpp': ('runtime/src/at1_widescreen.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
-    'at1_named_text.hpp': ('runtime/include/at1_battle_text.hpp', 'runtime/include/at1_pc_settings_text.hpp'),
-    'at1_pc_settings_text.hpp': ('runtime/include/at1_pc_settings_model.hpp',
-                                 'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
-    'at1_battle_glyphs.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
-    'at1_battle_materials.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_native_resources.cpp',
-                                 'runtime/src/gs/gpu/gpu.cpp'),
-}
 
 
 def includes_native_header(source: bytes, name: str) -> bool:
@@ -328,27 +229,27 @@ def includes_native_header(source: bytes, name: str) -> bool:
 def host_support_sources(runtime: Path, bound: dict | None = None, canonical: dict | None = None) -> dict:
     """Shared host headers do not activate optional game UI or desktop hooks."""
     selected = {}
+    cmake = runtime / 'CMakeLists.txt'
+    cmake_source = cmake.read_text() if cmake.is_file() else ''
+    project = Path(__file__).resolve().parents[1]
+
+    def consumer_path(consumer):
+        if consumer.startswith('native/'):
+            if _NATIVE_SOURCES.direct_cmake_source(consumer) not in cmake_source:
+                return None
+            return project / consumer
+        return runtime / consumer
+
     for name, consumers in HOST_SUPPORT_HEADERS.items():
-        public, staged = 'native/' + name, 'runtime/include/' + name
-        path = runtime / staged
-        if (path.exists() or path.is_symlink() or staged in (bound or {}) or public in (canonical or {})
-                or any((runtime / consumer).is_file() and
-                       includes_native_header((runtime / consumer).read_bytes(), name) for consumer in consumers)):
-            selected[public] = staged
+        public, former = 'native/' + name, 'runtime/include/' + name
+        path = runtime / former
+        if (path.exists() or path.is_symlink() or former in (bound or {}) or public in (canonical or {})
+                or _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
+                or any(source is not None and source.is_file() and
+                       includes_native_header(source.read_bytes(), name)
+                       for source in map(consumer_path, consumers))):
+            selected[public] = public
     return selected
-
-
-def native_profile_sources() -> dict:
-    """Canonical modules required by the supported native PC build profile."""
-    return {
-        **TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES,
-        **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
-        **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
-        **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
-        **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp', 'at1_scene_lists.hpp', 'at1_geometry.hpp'),
-        **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
-        'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp',
-    }
 
 
 def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
@@ -356,36 +257,49 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                             texture_label_hooks: bool = False) -> dict:
     """Validate selected unit-test groups or the complete production profile."""
     complete = ui_text_hooks and name_text_hooks and battle_pointer_hooks and texture_label_hooks
-    names = name_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                   for name in NAME_NATIVE_SOURCES.values())
-    ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                      for name in RU_NATIVE_SOURCES.values()
-                                      if Path(name).name not in HOST_SUPPORT_HEADERS)
-    labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                        for name in TEXTURE_LABEL_NATIVE_SOURCES.values()
-                                        if Path(name).name not in HOST_SUPPORT_HEADERS)
     cmake = runtime / 'CMakeLists.txt'
     cmake_source = cmake.read_text() if cmake.is_file() else ''
+    names = name_text_hooks or any(
+        _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source if public == path
+        else (runtime / path).exists() or (runtime / path).is_symlink()
+        for public, path in NAME_NATIVE_SOURCES.items())
+    ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
+                                      for name in native_mirrors(*(Path(p).name for p in RU_NATIVE_SOURCES)).values()
+                                      if Path(name).name not in HOST_SUPPORT_HEADERS)
+    labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
+                                        for name in native_mirrors(*(Path(p).name for p in TEXTURE_LABEL_NATIVE_SOURCES)).values()
+                                        if Path(name).name not in HOST_SUPPORT_HEADERS)
+    ru = ru or any(_NATIVE_SOURCES.direct_cmake_source(public) in cmake_source
+                   for public in (*TEXT_NATIVE_SOURCES, *RU_NATIVE_SOURCES)
+                   if Path(public).name not in HOST_SUPPORT_HEADERS)
     if 'runtime/src/at1_game_data_pak.cpp' in cmake_source:
         raise ValueError('retired AT1PAK runtime consumer; use component game-data sources')
-    component_cmake = 'runtime/src/at1_game_data_layout.cpp' in cmake_source
-    labels = labels or 'runtime/src/at1_texture_labels.cpp' in cmake_source
+    component_cmake = _NATIVE_SOURCES.direct_cmake_source('native/at1_game_data_layout.cpp') in cmake_source
+    labels = labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_texture_labels.cpp') in cmake_source
     system_source = runtime / 'runtime/src/system.cpp'
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
-    system = (ui_text_hooks or labels or 'runtime/src/at1_system_menu.cpp' in cmake_source
+    bridge_consumer = runtime / 'runtime/src/gs/gpu/hwdraw.cpp'
+    system = (ui_text_hooks or labels or _NATIVE_SOURCES.direct_cmake_source('native/at1_system_menu.cpp') in cmake_source
+              or (bridge_consumer.is_file() and includes_native_header(bridge_consumer.read_bytes(), 'at1_native_ui_bridge.hpp'))
               or any((runtime / name).exists() or (runtime / name).is_symlink()
-                     for name in SYSTEM_NATIVE_SOURCES.values() if Path(name).name not in HOST_SUPPORT_HEADERS))
+                     for name in native_mirrors(*(Path(p).name for p in SYSTEM_NATIVE_SOURCES)).values()
+                     if Path(name).name not in HOST_SUPPORT_HEADERS))
     hd = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
-    battle = battle_pointer_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                         for name in BATTLE_NATIVE_SOURCES.values())
+    battle = battle_pointer_hooks or any(
+        _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source if public == path
+        else (runtime / path).exists() or (runtime / path).is_symlink()
+        for public, path in BATTLE_NATIVE_SOURCES.items())
     game_data = (complete or component_cmake or (runtime / 'host/game_data_boot.hpp').is_file()
                  or any((runtime / name).exists() or (runtime / name).is_symlink()
                         for name in GAME_DATA_NATIVE_SOURCES.values()))
-    settings = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
-                   for name in ('host/at1_player_settings.hpp', 'host/settings.hpp'))
-    slices = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
-                 for name in SLICE_NATIVE_SOURCES.values())
+    settings = (complete or _NATIVE_SOURCES.direct_cmake_source('native/at1_player_settings.hpp') in cmake_source
+                or any((runtime / name).exists() or (runtime / name).is_symlink()
+                       for name in ('host/at1_player_settings.hpp', 'host/settings.hpp')))
+    slices = complete or any(
+        _NATIVE_SOURCES.direct_cmake_source(public) in cmake_source if public == path
+        else (runtime / path).exists() or (runtime / path).is_symlink()
+        for public, path in SLICE_NATIVE_SOURCES.items())
     host_support = host_support_sources(runtime)
     if not (ru or system or hd or battle or game_data or settings or slices or host_support):
         return {}
@@ -398,12 +312,20 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **(BATTLE_NATIVE_SOURCES if battle else {}),
                **(GAME_DATA_NATIVE_SOURCES if game_data else {}),
                **(SLICE_NATIVE_SOURCES if slices else {}),
-               **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
+               **({'native/at1_player_settings.hpp': 'native/at1_player_settings.hpp'} if settings else {})}
     if complete:
+        _NATIVE_SOURCES.check_project_mirrors(project)
         sources = native_profile_sources()
+        for name in _NATIVE_SOURCES.SCENE_CAMERA_HEADERS:
+            _NATIVE_SOURCES._file(runtime, name)
+        for public in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES:
+            result[public] = digest(_NATIVE_SOURCES.direct_native_source(project, runtime, cmake_source, public))
     if 'native/at1_ui_layout_data.hpp' in sources:
         ui_layout_tools().check_generated(project, runtime)
     for public, staged in sources.items():
+        if public == staged:
+            result[public] = digest(_NATIVE_SOURCES.direct_native_source(project, runtime, cmake_source, public))
+            continue
         canonical, path = project / public, runtime / staged
         for candidate in (canonical, path):
             if not candidate.is_file() or any(p.is_symlink() for p in (candidate, *candidate.parents)):
@@ -411,13 +333,9 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         result[public] = digest(canonical)
         if digest(path) != result[public]:
             raise ValueError('canonical native/runtime source mismatch: ' + staged)
-    if system and 'runtime/src/at1_system_menu.cpp' not in cmake_source:
-        raise ValueError('native System source absent from runtime CMake consumer')
-    if labels and 'runtime/src/at1_texture_labels.cpp' not in cmake_source:
-        raise ValueError('native texture-label source absent from runtime CMake consumer')
     if slices:
         resource_profile(project).validate_manifest(project)
-        for name in (*SLICE_NATIVE_SOURCES.values(), *ADX_SOURCES):
+        for name in (*(path for public, path in SLICE_NATIVE_SOURCES.items() if public != path), *ADX_SOURCES):
             path = runtime / name
             if not path.is_file() or path.is_symlink():
                 raise ValueError('native slice runtime source missing: ' + name)
@@ -430,22 +348,16 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
             if not (runtime / name).is_file() or (runtime / name).is_symlink():
                 raise ValueError('native game-data consumer missing: ' + name)
 
-    if hd:
-        fragment = project / HD_SAMPLING_SOURCE
-        if not fragment.is_file() or any(p.is_symlink() for p in (fragment, *fragment.parents)):
-            raise ValueError('canonical native HD sampling source missing or symlink')
-        code = fragment.read_bytes().strip()
-        shader = runtime / 'runtime/src/gs/gpu/hwdraw.wgsl'
-        if not code or not shader.is_file() or shader.is_symlink() or shader.read_bytes().count(code) != 1:
-            raise ValueError('canonical native HD sampling/runtime shader mismatch')
-        if 'runtime/src/gs/gpu/at1_hd_textures.cpp' not in cmake_source:
-            raise ValueError('native HD source absent from runtime CMake consumer')
-        result[HD_SAMPLING_SOURCE] = digest(fragment)
+    if hd and any(name not in cmake_source for name in
+                  ('runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/gs/gpu/hwdraw.wgsl')):
+        raise ValueError('native HD source absent from runtime CMake consumer')
     return result
 
 
-def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'pointer') -> dict:
-    """Do not bind current project helpers while compiling stale staged copies."""
+def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'pointer',
+                             project: Path | None = None) -> dict:
+    """Authenticate the actual direct C++ and runtime header inputs."""
+    project = project or Path(__file__).resolve().parents[1]
     sources = transformed.get('adapter_sources', {})
     if mode not in ('pointer', 'recipe_pointer', 'menu_keyboard'):
         raise ValueError('unknown pointer adapter profile: ' + mode)
@@ -457,8 +369,10 @@ def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'p
         expected = DESKTOP_NATIVE_SOURCES if transformed.get('desktop_modal') else POINTER_NATIVE_SOURCES
     if set(sources) != set(expected):
         raise ValueError('pointer adapter source binding set drift')
+    cmake = (runtime / 'CMakeLists.txt').read_text() if (runtime / 'CMakeLists.txt').is_file() else ''
     for public, staged in expected.items():
-        path = runtime / staged
+        path = (_NATIVE_SOURCES.direct_native_source(project, runtime, cmake, public)
+                if public == staged else runtime / staged)
         if not path.is_file() or path.is_symlink() or digest(path) != sources[public]:
             raise ValueError('pointer staged adapter source binding drift: ' + staged)
     return {staged: sources[public] for public, staged in expected.items()}
@@ -643,16 +557,23 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
                          'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
                 adapters['native/'+name] = canonical.get('native/'+name)
         if mode=='resource':
-            adapters = resource_profile(project).adapter_sources(project)
+            adapters = resource_profile(project).adapter_sources(project, runtime)
         if record.get('adapter_sources') != adapters or None in adapters.values():
             raise ValueError('native slice adapter source drift: '+mode)
         for name, value in adapters.items():
+            if name.startswith('upstream/runtime/'):
+                staged = name.removeprefix('upstream/runtime/')
+                if digest(_NATIVE_SOURCES._file(runtime, staged)) != value:
+                    raise ValueError('native slice runtime source drift: '+name)
+                continue
             if digest(project/name) != value:
                 raise ValueError('native slice canonical source drift: '+name)
             if name in SLICE_NATIVE_SOURCES and canonical.get(name) != value:
                 raise ValueError('native slice canonical receipt drift: '+name)
-            if name in SLICE_NATIVE_SOURCES and digest(runtime/SLICE_NATIVE_SOURCES[name]) != value:
-                raise ValueError('native slice staged source drift: '+name)
+            if name in SLICE_NATIVE_SOURCES:
+                staged = SLICE_NATIVE_SOURCES[name]
+                if staged != name and digest(runtime/staged) != value:
+                    raise ValueError('native slice staged source drift: '+name)
         inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
         if not inputs or set(inputs)!=set(outputs):
             raise ValueError('native slice generated inventory drift: '+mode)
@@ -755,14 +676,14 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
             or record.get('input', {}).get('elf_sha256') != native.get('elf_sha256')
             or native.get('elf_sha256') != profile.get('elf_sha256')):
         raise ValueError('texture-label producer format/profile/ELF/hooks drift')
-    mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+    mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
     canonical = native.get('canonical_native_sources', {})
     expected = {name: canonical.get(name) for name in mappings}
     staged = {mirror: expected[name] for name, mirror in mappings.items()}
     if None in expected.values() or record.get('module_sources') != expected or hooks.get('staged_module_sources') != staged:
         raise ValueError('texture-label producer module inventory drift')
     for name, mirror in mappings.items():
-        for source in (project / name, runtime / mirror):
+        for source in ((project / name,) if name == mirror else (project / name, runtime / mirror)):
             if not source.is_file() or source.is_symlink() or digest(source) != expected[name]:
                 raise ValueError('texture-label canonical/runtime source drift: ' + name)
     inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
@@ -924,7 +845,8 @@ def _include_directives(data: bytes, sha256: str) -> tuple[str, ...]:
     return found
 
 
-def game_inputs(generated: Path, runtime: Path, original_source: dict | None = None) -> dict:
+def game_inputs(generated: Path, runtime: Path, original_source: dict | None = None, *,
+                native_root: Path | None = None, original_native_headers: dict | None = None) -> dict:
     """Bind generated files and only their local transitive include closure.
 
     Historical unmodified headers come from Git, NEVER from today's worktree.
@@ -959,6 +881,23 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
         except subprocess.CalledProcessError as error:
             raise ValueError('missing original runtime Git base: ' + revision) from error
     contents = {}
+    native_root = native_root or Path(__file__).resolve().parents[1] / 'native'
+    original_native_headers = original_native_headers or {}
+
+    def read_native(name):
+        if name not in contents:
+            path = native_root / name.removeprefix('native/')
+            if revision is not None and name not in original_native_headers:
+                contents[name] = None
+            else:
+                if path.is_symlink() or not path.resolve().is_relative_to(native_root.resolve()):
+                    raise ValueError('native header escapes its directory: ' + name)
+                data = path.read_bytes() if path.is_file() else None
+                if revision is not None and (data is None or
+                        {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != original_native_headers[name]):
+                    raise ValueError('original native header unavailable/content drift: ' + name)
+                contents[name] = data
+        return contents[name]
 
     def read_runtime(name):
         if name not in contents:
@@ -976,6 +915,12 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
                 contents[name] = result.stdout if result.returncode == 0 else None
         return contents[name]
 
+    # A legacy runtime with no native include directory cannot resolve a
+    # missing header from today's checkout. Authenticate the historical CMake
+    # graph too when its receipt actually binds canonical project headers.
+    cmake = (read_runtime('CMakeLists.txt') or b'') if (
+        revision is None or any(name.startswith('native/') for name in original_native_headers)) else b''
+    native_include = bool(re.search(rb'target_include_directories\s*\(\s*ps2runtime\s+[^)]*"\$\{AT1_NATIVE_SOURCE_DIR\}"', cmake))
     pending = [('generated', name) for name in files]
     visited, headers = set(), {}
     while pending:
@@ -983,10 +928,11 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
         if (kind, name) in visited:
             continue
         visited.add((kind, name))
-        data = files[name].read_bytes() if kind == 'generated' else read_runtime(name)
+        data = (files[name].read_bytes() if kind == 'generated' else
+                read_native(name) if kind == 'native' else read_runtime(name))
         sha256 = hashlib.sha256(data).hexdigest()
         binding = {'size': len(data), 'sha256': sha256}
-        (headers if kind == 'runtime' else generated_binding)[name] = binding
+        (generated_binding if kind == 'generated' else headers)[name] = binding
         # Conservative across #if branches. Macro includes cannot be proven by
         # this quoted-include binding, so fail closed rather than guess.
         for directive in _include_directives(data, sha256):
@@ -1000,11 +946,13 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
                 raise ValueError('unsupported quoted include in ' + name + ': ' + quoted)
             candidates = [(kind, posixpath.join(posixpath.dirname(name), quoted)),
                           ('generated', quoted), ('runtime', 'runtime/include/' + quoted),
-                          ('runtime', 'engine/include/' + quoted)]
+                          ('runtime', 'engine/include/' + quoted), ('native', 'native/' + quoted)]
             for location, candidate in candidates:
                 candidate = posixpath.normpath(candidate)
                 if location == 'generated':
                     exists = candidate in files
+                elif location == 'native':
+                    exists = native_include and candidate.startswith('native/') and read_native(candidate) is not None
                 else:
                     exists = candidate.startswith(('runtime/include/', 'engine/include/')) and read_runtime(candidate) is not None
                 if exists:
@@ -1017,10 +965,14 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
 
 
 def game_compile_commands(build: Path, generated_windows: str, include_windows: str,
-                          compiler_windows: str, target: str, profile_windows: str | None = None) -> dict:
+                          compiler_windows: str, target: str, profile_windows: str | None = None,
+                          native_windows: str | None = None) -> dict:
     """Capture actual flags, normalizing bound source/profile staging paths."""
     units = {}
-    prefix = generated_windows.replace('\\', '/').rstrip('/') + '/'
+    generated_windows = generated_windows.replace('\\', '/').rstrip('/')
+    include_windows = include_windows.replace('\\', '/').rstrip('/')
+    engine_include = posixpath.dirname(posixpath.dirname(include_windows)) + '/engine/include'
+    prefix = generated_windows + '/'
     for entry in json.loads((build / 'compile_commands.json').read_text()):
         source = entry['file'].replace('\\', '/')
         if not source.casefold().startswith(prefix.casefold()):
@@ -1043,9 +995,10 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
             if item == '-c' and index + 1 < len(command) and command[index + 1].casefold() == source.casefold():
                 index += 2
                 continue
-            engine_include = posixpath.dirname(posixpath.dirname(include_windows.replace('\\', '/'))) + '/engine/include'
             item = item.replace(generated_windows, '$GENERATED').replace(include_windows, '$RUNTIME_INCLUDE')
             item = item.replace(engine_include, '$ENGINE_INCLUDE')
+            if native_windows:
+                item = item.replace(native_windows.replace('\\', '/'), '$NATIVE_INCLUDE')
             if profile_windows:
                 profile = profile_windows.replace('\\', '/')
                 if item.casefold() == ('-fprofile-use=' + profile).casefold():
@@ -1101,7 +1054,8 @@ def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
         old_generated = Path(prior_receipt.get('generated', ''))
         if not old_generated.is_absolute():
             raise ValueError('missing absolute prior generated input path')
-        original = game_inputs(old_generated, runtime, source)
+        original = game_inputs(old_generated, runtime, source,
+                               original_native_headers=prior_receipt.get('game_inputs', {}).get('runtime_headers', {}))
         current = game_inputs(generated, runtime)
         rebuilt, reused = [], []
         if allow_cpp_delta:
@@ -1284,8 +1238,7 @@ def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path,
 
 # Stable composition order for the supported native PC executable. The last
 # stage owns generated/, so no partially instrumented executable is produced.
-FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp',
-                        'runtime/include/at1_fmv_subtitles.hpp')
+FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
 NATIVE_API_TRANSFORMS = frozenset(('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer',
                                    'menu_keyboard', 'battle_pointer', 'save_backgrounds'))
 NATIVE_TRANSFORMS = (
@@ -1392,6 +1345,7 @@ def main() -> int:
     entrypoint_files = (
         'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
         'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
+        'upstream/runtime/runtime/src/gs/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp',
     )
     receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
@@ -1408,7 +1362,7 @@ def main() -> int:
         receipt['native_hd'] = {
             'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
             'source_files': {name: canonical_sources[name]
-                             for name in (*HD_NATIVE_SOURCES, HD_SAMPLING_SOURCE)}}
+                             for name in HD_NATIVE_SOURCES}}
     translator = args.translator.resolve(strict=True)
     receipt['translator'] = {'path': str(translator), **file_binding(translator)}
     driver = Path(__file__).resolve()
@@ -1506,7 +1460,7 @@ def main() -> int:
                     same_binding(transformed.get('module_sources', {}), {save_header: canonical_sources[save_header]},
                                  'Save Backgrounds module source binding')
                     receipt['save_backgrounds_hooks']['staged_module_sources'] = {
-                        native_mirrors('at1_save_phase_art.hpp')[save_header]: canonical_sources[save_header]}
+                        save_header: canonical_sources[save_header]}
                 if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds'):
                     if json.loads((result / result_name).read_text()) != transformed:
                         raise ValueError(mode + ' instrumenter receipt/return mismatch')
@@ -1518,10 +1472,11 @@ def main() -> int:
                                                          if options else 'instrument(source, destination, elf)')
             else:
                 binding = out / (mode + '-hooks-binding.json')
+                adapter_args = ['--runtime', str(runtime)] if mode == 'resource' else []
                 run([sys.executable, str(script), 'snapshot', '--input', str(stage), '--elf', str(elf),
                      '--binding', str(binding)])
                 run([sys.executable, str(script), 'apply', '--input', str(stage), '--elf', str(elf),
-                     '--binding', str(binding), '--output', str(result)])
+                     '--binding', str(binding), '--output', str(result), *adapter_args])
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
                 if mode in ('ui_text', 'name_text', 'texture_label'):
                     transformed = json.loads((result / result_name).read_text())
@@ -1609,6 +1564,7 @@ def main() -> int:
                      '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(compile_generated),
                      '-DPS2_WGPU_DIR=' + winpath(deps / 'wgpu-native'),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
+        configure.append('-DAT1_NATIVE_SOURCE_DIR=' + winpath(compile_project / 'native'))
         configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(compile_project / entrypoint_files[0]))
         configure.extend(optimization.cmake_options(profile_snapshot, winpath))
         if optimization.lto == 'thin':
@@ -1618,7 +1574,7 @@ def main() -> int:
         plan = Path(os.environ['AGENT_OBJ_DIR']) / ('delta' if args.game_cache_patch is not None else 'plan')
         plan.mkdir()
         compile_inputs = (winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
-                          winpath(compiler), target, profile_windows)
+                          winpath(compiler), target, profile_windows, winpath(compile_project / 'native'))
         expected_units = {name for name in receipt['game_inputs']['generated_files']
                           if '/' not in name and name.endswith('.cpp')}
         plan_files = ('compile_commands.json', 'build.ninja')
@@ -1660,8 +1616,7 @@ def main() -> int:
                     windows_run([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'],
                                 configure, [winpath(cmake), '--build', '.', '--parallel', str(args.jobs),
                                             '--target', *changed_targets], workdir=delta)
-                    if (game_compile_commands(delta, winpath(generated), winpath(runtime / 'runtime/include'),
-                                              winpath(compiler), target, profile_windows) != compile_binding
+                    if (game_compile_commands(delta, *compile_inputs) != compile_binding
                             or game_object_targets(delta, winpath(generated), compile_binding['units']) != objects):
                         raise RuntimeError('delta generated compile contract changed during native compilation')
                     actual_objects = {p.relative_to(delta).as_posix() for p in (delta / 'CMakeFiles/ps2game.dir').rglob('*')
@@ -1680,8 +1635,7 @@ def main() -> int:
             imported_plan = Path(os.environ['AGENT_OBJ_DIR']) / 'import-plan'
             imported_plan.mkdir()
             windows_run(imported, workdir=imported_plan)
-            if game_compile_commands(imported_plan, winpath(generated), winpath(runtime / 'runtime/include'),
-                                     winpath(compiler), target, profile_windows)['units']:
+            if game_compile_commands(imported_plan, *compile_inputs)['units']:
                 raise ValueError('CMake did not consume PS2_GAME_LIB; generated game would be recompiled')
             verify_game_import(imported_plan, winpath(game_archive))
             configure = imported
@@ -1723,8 +1677,13 @@ def main() -> int:
             raise RuntimeError('UI source profile changed during native compilation')
         if game_inputs(generated, runtime) != receipt['game_inputs']:
             raise RuntimeError('generated game/header inputs changed during native compilation')
-        if persistent and game_inputs(compile_generated, compile_runtime) != receipt['game_inputs']:
+        if persistent and game_inputs(compile_generated, compile_runtime,
+                                      native_root=compile_project / 'native') != receipt['game_inputs']:
             raise RuntimeError('staged game/header inputs changed during native compilation')
+        if persistent:
+            for name, expected in canonical_sources.items():
+                if name.startswith('native/') and digest(compile_project / name) != expected:
+                    raise RuntimeError('compiled native source changed during compilation: ' + name)
         if validate_slice_receipts(generated, runtime, receipt) != receipt.get('native_slices', {}):
             raise RuntimeError('native slice receipts changed during native compilation')
         if source_identity(runtime, args.source_binding) != source:

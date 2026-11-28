@@ -15,15 +15,9 @@ def test_prepared_encounter_source(tmp_path):
         '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(ROOT / 'native'), '-I' + str(include),
-        str(ROOT / 'tests/encounter_source_cpu.cpp'), str(ROOT / 'native/at1_encounter_gauge.cpp'),
+        str(ROOT / 'tests/encounter_source_cpu.cpp'), str(ROOT / 'upstream/runtime/runtime/src/at1_encounter_gauge.cpp'),
         '-o', str(program),
     ], check=True, timeout=120)
     result = subprocess.run([str(program)], check=True, capture_output=True, text=True, timeout=60,
                             env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
     assert '101 prepared encounter inputs + 14 atomic refusal cases' in result.stdout
-
-
-def test_encounter_source_mirrors():
-    for path, name in [('include', 'at1_encounter_gauge.hpp'), ('src', 'at1_encounter_gauge.cpp')]:
-        assert (ROOT / 'native' / name).read_bytes() == (
-            ROOT / 'upstream/runtime/runtime' / path / name).read_bytes()

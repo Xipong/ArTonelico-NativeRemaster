@@ -142,7 +142,7 @@ D=/home/xipong/agent-work-main/builds/ArTonelicoNative/private
 ## Проверки и границы
 
 ```bash
-"$STORE" run --task at1-workbook-test -- "$PY" -B "$P/tests/test_translation_workbook.py"
+"$STORE" run --task at1-workbook-test -- "$PY" -B "$P/tests/ui/test_translation_workbook.py"
 ```
 
 **21 тест прошёл**: настоящие XLSX export → edit → import → compile, сортировка целых строк, частичный/пустой перевод, длинный русский Unicode, CRLF/CR/LF → U+2028, сохранение opaque-сегментов и исходных файлов; формулоподобные строки против настоящих формул, нестроковые значения, source/build/catalog drift, пропавшие/повторные/лишние строки и листы, защищённый контекст/metadata, внешний hyperlink, устаревшие sheet dimensions, предел ячейки, отказ overwrite и CLI без обязательного каталога.

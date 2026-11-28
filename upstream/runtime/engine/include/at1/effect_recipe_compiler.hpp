@@ -44,7 +44,7 @@ inline std::optional<model::SurfaceDraw> projected_wave(const LayerWave &wave, b
     const auto step=fp::ee::div(fcr,word(pi),integer(half_period));
     draw.wave=model::SurfaceDraw::Wave{wave.axis,wave.phase,wave.half_period,
         wave.amplitude,a.x,a.y,a.z,a.sx,a.sy,true};
-    draw.resident.emplace();
+    draw.resident.emplace(model::SurfaceDraw::Source{});
     draw.resident->transform=*transform;
     draw.resident->transform.x[3]=float(a.z);
     draw.resident->box={float(x0),float(y0),float(width),float(height)};
@@ -85,7 +85,8 @@ inline std::optional<model::SurfaceDraw> mode5_draw(const Actor &a, const Vertic
     draw.source=surface;
     draw.scissor=source.scissor;
     draw.material=*material;
-    draw.resident.emplace();draw.resident->transform=*transform;
+    draw.resident.emplace(model::SurfaceDraw::Source{});
+    draw.resident->transform=*transform;
     auto &instance=draw.resident->transform;
     instance.x={x0+width/2.f,width/2.f,0,float(a.z)};
     instance.y={y0+height/2.f,0,height/2.f,0};

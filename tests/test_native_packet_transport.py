@@ -8,7 +8,7 @@ RT=ROOT/'upstream/runtime/runtime'
 
 def production_transport_source():
     """Keep the actual DMA/GIF owners shared by caption and HUD regressions."""
-    from test_gpu_present_ack import scope
+    from rendering.presentation.test_gpu_present_ack import scope
     gif=(RT/'src/gs/gif.cpp').read_text()
     pieces=[scope(gif,'struct Path {')+';',
         next(line for line in gif.splitlines() if line.startswith('at1_geometry::Pending g_native_geometry[')),
@@ -55,8 +55,10 @@ def production_transport_source():
     return source
 
 def test_native_packet_transport():
-    for name in ('at1_native_packets.hpp','at1_hud_packets.hpp','at1_caption_transport.hpp'):
-        assert (ROOT/'native'/name).read_bytes()==(RT/'include'/name).read_bytes()
+    for name in ('at1_native_packets.hpp','at1_caption_transport.hpp','at1_hud_packets.hpp'):
+        assert (ROOT/'native'/name).is_file()
+        assert not (RT/'include'/name).exists()
+        assert '${AT1_NATIVE_SOURCE_DIR}/'+name in (RT.parent/'CMakeLists.txt').read_text()
     source=production_transport_source()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp);(tmp/'test.cpp').write_text(source)

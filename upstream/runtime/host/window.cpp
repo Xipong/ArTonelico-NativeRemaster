@@ -1,6 +1,5 @@
 #include "window.hpp"
 #include <ostream>
-#include <sstream>
 #include "at1_audio_trace.hpp"
 #include "big_stack_thread.hpp"
 #include "audio_output_device.hpp"
@@ -72,7 +71,6 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "simulation_wait.hpp"
 #include "at1_scene_capture.hpp"
 #include "ps2/native_pointer.hpp"
-#include "ps2/native_lossless_game.hpp"
 #include "native_snapshot.hpp"
 #include "quickmenu.hpp"
 #include "keymap_file.hpp"
@@ -86,8 +84,10 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "ps2/video.hpp"
 #include "ps2/native_video.hpp"
 #include "stretch.hpp"
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#include "content_pack_selection.hpp"
+#endif
 #ifdef PS2_GPU
-#include "../runtime/src/gs/gpu/at1_hd_textures.hpp"
 #include "../runtime/src/gs/gpu/gpu.hpp"  // retained presentation/deadline owner
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #endif
@@ -1164,40 +1164,6 @@ std::optional<std::filesystem::path> choose_pack(bool texture) {
         throw std::runtime_error("no filesystem path selected");
     return std::filesystem::path(result.value);
 }
-bool pack_contains(const std::filesystem::path &root,const std::filesystem::path &child) {
-    auto r=root.begin(),c=child.begin();
-    for(;r!=root.end();++r,++c) {
-        if(c==child.end() || CompareStringOrdinal(r->c_str(),-1,c->c_str(),-1,TRUE)!=CSTR_EQUAL)return false;
-    }
-    return true;
-}
-std::string validate_pack_path(std::filesystem::path selected,bool texture) {
-    namespace fs=std::filesystem;
-    selected=selected.lexically_normal();
-    while(!selected.has_filename() && selected!=selected.root_path())selected=selected.parent_path();
-    at1_player_settings::require(selected.is_absolute()&&selected!=selected.root_path(),"pack must be a distinct absolute location");
-    at1_player_settings::no_reparse(selected);
-    // Resolve alternative drive/share representations before comparing ownership.
-    const auto path=fs::canonical(selected);
-    const auto root=fs::canonical(g_settings.path.parent_path());
-    const auto pack=texture?path:path.parent_path();
-    at1_player_settings::require(!pack_contains(root,pack)&&!pack_contains(pack,root),"pack and user-data must be separate");
-    const auto bytes=path.u8string();
-    std::string value(bytes.begin(),bytes.end());
-    at1_player_settings::require(!value.empty()&&value.size()<=4096&&value==at1_player_settings::trim(value)&&
-        std::none_of(value.begin(),value.end(),[](unsigned char c){return c<32||c==127;}),"path cannot be saved in player settings");
-    if(texture) {
-        at1_player_settings::require(value.find(';')==std::string::npos,"texture path contains a reserved delimiter");
-        ::at1::hd::OverrideResolver check;
-        check.configure(value); // exact runtime layout and key checks, no GPU or DDS decoding
-        at1_player_settings::require(check.indexed()!=0,"no supported replacement textures");
-    } else {
-        std::ostringstream report;
-        at1_player_settings::require(fs::is_regular_file(path)&&ps2::iop::native_music::inspect_game_lossless_pack(path,report)==0,
-                                    "no supported V3 music cues");
-    }
-    return value;
-}
 #endif
 bool edit_content_pack(ps2::at1_system_menu::Command command) {
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
@@ -1211,7 +1177,7 @@ bool edit_content_pack(ps2::at1_system_menu::Command command) {
         if(!selected)return false; // cancel leaves draft and status untouched
     }
     std::string value;
-    try { if(selected)value=validate_pack_path(*selected,texture); }
+    try { if(selected)value=host_content_pack::validate_pack_path(*selected,texture,g_settings.path); }
     catch(const std::exception &e) {std::fprintf(stderr,"[settings] rejected pack: %s\n",e.what());g_settings.note="Invalid or unsupported pack";return false;}
     auto &draft=g_settings.draft;
     if(texture) { draft.texture_pack=std::move(value); if(clear)draft.wall_textures=at1_player_settings::WallTextures::original; }

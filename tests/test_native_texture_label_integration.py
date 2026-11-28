@@ -19,32 +19,40 @@ build, port = bw.module, ep.port
 def test_label_module_is_bound_even_with_aot_disabled(bw_fixture, failure):
     runtime = bw_fixture
     bw.stage_system_sources(runtime)
-    ep.put(runtime, 'runtime/include/at1_battle_text.hpp', (ROOT/'native/at1_battle_text.hpp').read_bytes())
     for public, mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items():
+        if public == mirror:
+            continue
         target = runtime/mirror
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT/public, target)
     cmake = runtime/'CMakeLists.txt'
-    cmake.write_text(cmake.read_text()+'\nruntime/src/at1_texture_labels.cpp\n')
+    system_cmake = cmake.read_text()
+    cmake.write_text(system_cmake+'\n'+'\n'.join(
+        '${AT1_NATIVE_SOURCE_DIR}/'+public.split('/')[-1]
+        for public,mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items() if public==mirror)+'\n')
     accepted = build.validate_native_sources(runtime)
     assert set(build.TEXTURE_LABEL_NATIVE_SOURCES) <= accepted.keys()
     target = runtime/'runtime/src/at1_texture_labels.cpp'
-    if failure == 'bytes': target.write_bytes(target.read_bytes()+b'// drift\n')
-    elif failure == 'cmake': cmake.write_text('runtime/src/at1_system_menu.cpp\n')
+    if failure == 'bytes':
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT/'native/at1_texture_labels.cpp').read_bytes()+b'// drift\n')
+    elif failure == 'cmake': cmake.write_text('${AT1_NATIVE_SOURCE_DIR}/at1_system_menu.cpp\n')
     elif failure == 'system-reference':
         # Shared headers still belong to the System consumer. Keep its valid UI
         # layout so only the added reference activates the missing label module.
-        for mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.values():
+        for public, mirror in build.TEXTURE_LABEL_NATIVE_SOURCES.items():
             path = runtime / mirror
-            if path.name not in build.HOST_SUPPORT_HEADERS:
+            if public != mirror and path.name not in build.HOST_SUPPORT_HEADERS:
                 path.unlink()
-        cmake.write_text('runtime/src/at1_system_menu.cpp\n')
+        cmake.write_text(system_cmake)
         assert 'native/at1_texture_labels.cpp' not in build.validate_native_sources(runtime)
         ep.put(runtime, 'runtime/src/system.cpp', '#include "at1_texture_labels.hpp"\n')
+    elif failure == 'symlink':
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(ROOT/'native/at1_texture_labels.cpp')
     else:
-        target.unlink()
-        if failure == 'symlink': target.symlink_to(ROOT/'native/at1_texture_labels.cpp')
-    with pytest.raises(ValueError, match='canonical|CMake'):
+        cmake.write_text(cmake.read_text().replace('${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.hpp', ''))
+    with pytest.raises(ValueError, match='canonical|CMake|retired native runtime mirror'):
         build.validate_native_sources(runtime)
 
 
@@ -59,8 +67,10 @@ def test_actual_label_producer_refusals(composed, failure, tmp_path):
     _, _, stages, _ = composed
     runtime = tmp_path/'runtime'
     mappings = {**build.SLICE_NATIVE_SOURCES, **build.TEXTURE_LABEL_NATIVE_SOURCES,
-                'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
-    for public, mirror in mappings.items(): ep.put(runtime, mirror, (ROOT/public).read_bytes())
+                'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
+    for public, mirror in mappings.items():
+        if public != mirror:
+            ep.put(runtime, mirror, (ROOT/public).read_bytes())
     for name in build.ADX_SOURCES: ep.put(runtime, name, (R/name).read_bytes())
     native = native_record(stages, labels=True, runtime=runtime)
     final = stages['texture_label']
@@ -69,7 +79,7 @@ def test_actual_label_producer_refusals(composed, failure, tmp_path):
     if failure == 'missing-producer': del native['texture_label_hooks']
     elif failure == 'predecessor': del native['name_text_hooks']
     elif failure == 'script': native['texture_label_hooks']['script']['sha256'] = '0'*64
-    elif failure == 'module': native['texture_label_hooks']['staged_module_sources'].pop('runtime/include/at1_native_ui.hpp')
+    elif failure == 'module': native['texture_label_hooks']['staged_module_sources'].pop('native/at1_native_ui.hpp')
     elif failure == 'source': native['texture_label_hooks']['source_files']['tools/build_native_labels.py']['sha256'] = '0'*64
     elif failure == 'raw': native['texture_label_hooks']['raw_inputs']['generated_files'].pop('unit_0005.cpp')
     else: native['texture_label_hooks']['receipt']['sha256'] = '0'*64
@@ -79,14 +89,20 @@ def test_actual_label_producer_refusals(composed, failure, tmp_path):
 
 @pytest.mark.parametrize('member', [
     'native/at1_texture_labels.hpp', 'native/at1_texture_labels.cpp',
-    'upstream/runtime/runtime/include/at1_texture_labels.hpp',
-    'upstream/runtime/runtime/src/at1_texture_labels.cpp', *build.TEXTURE_LABEL_TOOLS,
+    'native/at1_battle_names.hpp', 'native/at1_battle_commands.hpp', 'native/at1_rodin_pc_font.hpp',
+    'native/at1_caption_transport.hpp', 'native/at1_native_packets.hpp',
+    *build.TEXTURE_LABEL_TOOLS,
 ])
 def test_source_roster_and_rehashed_missing_member_refused(source_export, member):
     test = source_export
     port.export(source_args(test))
     with zipfile.ZipFile(test.destination) as archive:
         assert port.TEXTURE_LABEL_PACKAGE not in archive.namelist()
+        assert 'upstream/runtime/runtime/src/at1_texture_labels.cpp' not in archive.namelist()
+        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
+                       'at1_texture_labels.hpp','at1_caption_transport.hpp','at1_native_packets.hpp'):
+            assert 'native/'+header in archive.namelist()
+            assert 'upstream/runtime/runtime/include/'+header not in archive.namelist()
         manifest = json.loads(archive.read('package-manifest.json'))
         assert 'texture_label_hooks' not in manifest['provenance']  # staging is not enabled AOT
         assert manifest['provenance']['texture_label_source_files'] == build.texture_label_source_files(test.project)

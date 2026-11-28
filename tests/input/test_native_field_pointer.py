@@ -1,0 +1,109 @@
+"""Field click-to-walk admission, projection, and original sweep hand-off."""
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+INCLUDE = ROOT / 'upstream/runtime/runtime/include'
+
+def cpp_consumer(src, tmp_path, *args, avx=False, name=None):
+    compiler = shlex.split(os.environ['CXX']) if os.environ.get('CXX') else [shutil.which('g++') or shutil.which('clang++')]
+    assert compiler[0], 'C++20 compiler required'
+    if avx:
+        # The original production VU helper uses GCC AVX2 intrinsics when
+        # building with GCC rather than Clang; avoid unhandled generic builtin.
+        cpuinfo = Path('/proc/cpuinfo')
+        if 'clang' not in Path(compiler[0]).name:
+            if not cpuinfo.is_file() or not re.search(r'\bavx2\b',cpuinfo.read_text()):
+                pytest.skip('retail VU AOT oracle requires Clang or a GCC AVX2 host')
+            compiler += ['-mavx2']
+    out = tmp_path / (name or src.stem)
+    subprocess.run([*compiler, '-std=c++20','-O1','-g','-Wno-attributes',
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
+                    '-I'+str(ROOT/'native'),'-I'+str(INCLUDE),str(src),'-o',str(out)],
+                   check=True,timeout=120)
+    subprocess.run([str(out),*map(str,args)],check=True,timeout=30,
+                   env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+@pytest.mark.parametrize('name',('native_field_grid_cpu','native_field_floor_picker_cpu','native_field_pointer_cpu'))
+def test_field_portable(tmp_path,name):
+    cpp_consumer(ROOT / 'tests' / f'{name}.cpp',tmp_path)
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+def part(source, lo, hi):
+    return source[source.index(f'L_{lo:08X}:\n'):source.index(f'L_{hi:08X}:\n')]
+
+def private_inputs():
+    elf = os.environ.get('AT1_ELF') or os.environ.get('AT1_RETAIL_ELF')
+    raw = os.environ.get('AT1_GENERATED')
+    if not elf or not raw: pytest.skip('provide pinned AT1_ELF and AT1_GENERATED')
+    elf, raw = Path(elf), Path(raw)
+    assert sha(elf.read_bytes()) == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+    return elf,raw
+
+def test_field_retail_decoder(tmp_path):
+    elf,raw=private_inputs()
+    data=(raw/'unit_0029.cpp').read_bytes()
+    assert sha(data)=='9ba2558116a4200343620d1ae5c80fe4cf4f5d6681d496c8540a87353eb147bc'
+    s=data.decode()
+    shape=part(s,0x1a69a8,0x1a6f50)
+    edge,=[line for line in shape.splitlines() if 'entries_0029' in line]
+    cases=''.join(f'case 0x{l}:goto L_{l};' for l in re.findall(r'^L_([A-F0-9]+):',shape,re.M))
+    # The same original jump-table RAM load precedes bounded local dispatch.
+    shape=shape.replace(edge,'switch(c.r[15].w[0]){'+cases+'default:throw std::runtime_error("out of shape closure");}')
+    template=(ROOT/'tests/native_field_grid_oracle.cpp.in').read_text()
+    src=tmp_path/'field-grid-retail.cpp'
+    src.write_text(template.replace('@HEIGHT@',part(s,0x1a6320,0x1a64f4)).replace('@SHAPE@',shape))
+    cpp_consumer(src,tmp_path,elf)
+
+def test_field_retail_projection(tmp_path):
+    _,raw=private_inputs()
+    data=(raw/'unit_0016.cpp').read_bytes()
+    assert sha(data)=='6eee63d10c1166845049a93a5105f2ebc3b9572163a8fded4add17bebfe8e9af'
+    template=(ROOT/'tests/native_field_projection_oracle.cpp.in').read_text()
+    src=tmp_path/'field-projection-retail.cpp'
+    src.write_text(template.replace('@PROJECTION@',part(data.decode(),0x15873c,0x15884c)))
+    cpp_consumer(src,tmp_path,avx=True)
+
+def test_field_retail_binding():
+    elf,raw=private_inputs()
+    sp=importlib.util.spec_from_file_location('field_binding_under_test',ROOT/'tools/instrument_pointer_units.py')
+    i=importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(i)
+    files={name:(raw/name).read_bytes() for name in i.FIELD_UNITS}
+    changed,hooks=i.instrument_field(files,elf.read_bytes())
+    assert len(changed)==2 and len(hooks)==6
+    for name,(_,sites) in i.FIELD_UNITS.items():
+        inverse=changed[name].decode().removeprefix(i.DESKTOP_INCLUDE)
+        for pc in sites:
+            assert hooks[f'{pc:08X}']['unit']==name
+            call=f'    {i.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {i.MUTABLE_RAM});\n'
+            assert inverse.count(call)==1
+            inverse=inverse.replace(call,'',1)
+        if name == i.FIELD_CAMERA_UNIT:
+            original=files[name].decode().split(i.FIELD_CAMERA_BEGIN,1)[1].split(i.FIELD_CAMERA_END,1)[0]
+            assert inverse.count(i.FIELD_CAMERA_CALL)==1
+            inverse=inverse.removeprefix(i.FIELD_CAMERA_INCLUDE).replace(i.FIELD_CAMERA_CALL,original,1)
+        assert inverse.encode()==files[name]
+    bad=dict(files)
+    bad['unit_0030.cpp']+=b'\n'
+    with pytest.raises(ValueError,match='pinned field AOT source drift'):
+        i.instrument_field(bad,elf.read_bytes())
+
+def test_field_retail_motion_call(tmp_path):
+    _,raw=private_inputs()
+    data=(raw/'unit_0030.cpp').read_bytes()
+    assert sha(data)=='d909a16d6d746e0607a147eafe6e500b26e5c39a72938d0ff12cd48b44f81441'
+    template=(ROOT/'tests/native_field_move_oracle.cpp.in').read_text()
+    src=tmp_path/'field-move-retail.cpp'
+    src.write_text(template.replace('@STEP@',part(data.decode(),0x1c1548,0x1c15a4)))
+    cpp_consumer(src,tmp_path,avx=True)

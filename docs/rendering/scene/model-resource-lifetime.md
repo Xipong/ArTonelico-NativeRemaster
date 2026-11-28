@@ -1,6 +1,6 @@
 # HiP: постоянная геометрия и состояние экземпляра
 
-Общий HiP Shape использует `native/at1_hip_scene.hpp`, `at1_scene_lists.hpp` и `WorldResources`. Этот путь обслуживает исходные части и секции во всей игре, включая поле, бой и модели меню; имена ресурсов или конкретная локация не выбирают renderer.
+Общий HiP Shape использует `upstream/runtime/runtime/include/at1_hip_scene.hpp`, `at1_scene_lists.hpp` и `WorldResources`. Этот путь обслуживает исходные части и секции во всей игре, включая поле, бой и модели меню; имена ресурсов или конкретная локация не выбирают renderer.
 
 ## Загрузка и изменение
 
@@ -36,8 +36,6 @@ AOT сохраняет hierarchy visibility, animation, resource lookup, allocat
 
 ## Проверки
 
-Существующий model visibility/source fixture проверяет настоящий AOT и source boundaries. Сценарий с strip на 4200 вершин и ещё 1030 смешанными секциями проходит полный оборот UV-параметров и независимо проверяет последнего автора каждого прочитанного значения: исходные слова, STQ, RGBA и XYZ. Он также проверяет перенос вершин между блоками, сохранность исходных Shape bytes, однократную публикацию сеток при загрузке и замену только реально изменившихся сеток. Эти проверки проходят под ASan/UBSan.
+[Model visibility/source fixture](../../../tests/rendering/geometry/test_native_model_visibility.py) проверяет настоящий AOT и исходные границы; нужны точный `AT1_ELF` и raw `AT1_GENERATED`. [Matrix REF fixture](../../../tests/test_hip_matrix_ref.py) проверяет сохранённый writer матриц на тех же входах. Сценарий с strip на 4200 вершин и ещё 1030 смешанными секциями проходит полный оборот UV-параметров и независимо проверяет последнего автора каждого прочитанного значения: исходные слова, STQ, RGBA и XYZ. Он также проверяет перенос вершин между блоками, сохранность исходных Shape bytes, однократную публикацию сеток при загрузке и замену только реально изменившихся сеток. Эти проверки проходят под ASan/UBSan.
 
-World WGPU fixture сравнивает цвет и глубину с независимым исходным расчётом, в том числе nonidentity blend matrices, ненормированные веса и промежуточные положения камеры. Счётчики geometry/parameter uploads отделяют холодную подготовку от выборок и dirty replacement. Source/AOT и offscreen-проверки не являются прохождением кампании или измерением 60/240 FPS на аппаратном GPU.
-
-Прежний Shop-only shadow renderer, `ModelShadowMotion`, DMA ownership snapshot и `--qualify-native-models` удалены. Их исторические реализации доступны в Git. Производственная сцена не использует private preview как второй графический путь.
+[`tests/run_qmap_apron_wgpu.py --world-motion-only`](../../../tests/run_qmap_apron_wgpu.py) сравнивает цвет и глубину с независимым исходным расчётом, в том числе nonidentity blend matrices, ненормированные веса и промежуточные положения камеры. `--world-uv-only` отдельно проверяет resident UV dependencies и выборку сохранённого состояния. Счётчики geometry/parameter uploads отделяют холодную подготовку от выборок и dirty replacement. Source/AOT и offscreen-проверки не являются прохождением кампании или измерением 60/240 FPS на аппаратном GPU.

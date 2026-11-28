@@ -86,7 +86,15 @@ def source_export(tmp_path, monkeypatch):
             shutil.rmtree(old / '.git')
             target = test.project / 'upstream' / label
             target.parent.mkdir(parents=True, exist_ok=True)
-            old.rename(target)
+            # The complete fixture may already place repo-relative canonical
+            # runtime sources in the new subtree. Join both inventories without
+            # replacing a different byte at an overlapping path.
+            for source in old.rglob('*'):
+                staged = target / source.relative_to(old)
+                if source.is_file() and staged.exists():
+                    assert source.read_bytes() == staged.read_bytes(), staged
+            shutil.copytree(old, target, dirs_exist_ok=True)
+            shutil.rmtree(old)
             setattr(test, label, target)
         for name in ('tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
                      'tools/source_tree_binding.py', 'tools/input_source_profiles.py',
@@ -95,7 +103,9 @@ def source_export(tmp_path, monkeypatch):
         for name in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES):
             data = (ROOT / 'native' / name).read_bytes()
             ep.put(test.project, 'native/' + name, data)
-            ep.put(test.runtime, port.runtime_native_path(name), data)
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                ep.put(test.runtime, staged, data)
         slice_tools = port.SLICE_TOOLS
         for name in (*slice_tools, *build.texture_label_source_files(ROOT)):
             ep.put(test.project, name, (ROOT / name).read_bytes())
@@ -105,6 +115,7 @@ def source_export(tmp_path, monkeypatch):
         ep.put(test.runtime, 'host/main.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// ordinary committed source\n')
+        ep.put(test.runtime, 'runtime/include/inventory_probe.hpp', '#pragma once\n')
         git(test.project, 'init', '-q')
         git(test.project, 'config', 'user.name', 'Build input test')
         git(test.project, 'config', 'user.email', 'build-inputs@example.invalid')
@@ -122,11 +133,11 @@ def test_historical_game_headers_resolve_committed_subtree(source_export, tmp_pa
     test = source_export
     generated = tmp_path / 'generated'
     generated.mkdir()
-    (generated / 'unit.cpp').write_text('#include "at1_resource_identity.hpp"\n')
+    (generated / 'unit.cpp').write_text('#include "inventory_probe.hpp"\n')
     identity = build.source_identity(test.runtime, test.runtime_binding)
     expected = build.game_inputs(generated, test.runtime)
     assert build.game_inputs(generated, test.runtime, identity) == expected
-    header = test.runtime / 'runtime/include/at1_resource_identity.hpp'
+    header = test.runtime / 'runtime/include/inventory_probe.hpp'
     header.write_text('// current worktree must not replace historical bytes\n')
     assert build.game_inputs(generated, test.runtime, identity) == expected
     assert build.game_inputs(generated, test.runtime) != expected
@@ -142,14 +153,15 @@ def test_builder_exporter_share_clean_scoped_identity_and_ignore_parent_dirt(sou
     assert port.source_identity(test.runtime, test.runtime_binding, test.project) == explicit
     assert explicit['modified_files'] == {}
     assert explicit['root_prefix'] == 'upstream/runtime'
-    assert 'runtime/include/at1_resource_manifest.hpp' in explicit['source_files']
-    assert 'runtime/include/at1_resource_identity.hpp' in explicit['source_files']
-    assert 'runtime/include/at1_native_ui.hpp' in explicit['source_files']
-    assert 'runtime/include/at1_text_renderer.hpp' in explicit['source_files']
-    assert 'runtime/include/at1_ui_canvas.hpp' in explicit['source_files']
-    assert 'runtime/include/at1_texture_labels.hpp' in explicit['source_files']
-    assert 'runtime/src/at1_texture_labels.cpp' in explicit['source_files']
-    assert 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp' in explicit['source_files']
+    assert 'runtime/include/at1_resource_manifest.hpp' not in explicit['source_files']
+    assert 'runtime/include/at1_resource_identity.hpp' not in explicit['source_files']
+    assert 'runtime/include/inventory_probe.hpp' in explicit['source_files']
+    assert 'runtime/include/at1_native_ui.hpp' not in explicit['source_files']
+    assert 'runtime/include/at1_text_renderer.hpp' not in explicit['source_files']
+    assert 'runtime/include/at1_ui_canvas.hpp' not in explicit['source_files']
+    assert 'runtime/include/at1_texture_labels.hpp' not in explicit['source_files']
+    assert 'runtime/src/at1_texture_labels.cpp' not in explicit['source_files']
+    assert 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp' not in explicit['source_files']
     ep.put(test.project, 'README.md', 'unrelated tracked parent change\n')
     ep.put(test.project, 'untracked-parent.md', 'unrelated untracked parent change\n')
     git(test.project, 'add', 'README.md')
@@ -171,7 +183,8 @@ def test_builder_exporter_require_explicit_snapshot_for_actual_changes(source_ex
     assert identity == port.source_identity(test.runtime, test.runtime_binding, test.project)
     assert set(identity['modified_files']) == {'runtime/src/inventory_probe.cpp', 'runtime/include/added.hpp'}
     assert len(identity['source_files']) > len(identity['modified_files'])
-    assert 'runtime/include/at1_resource_manifest.hpp' in port.verified_source_files(identity)
+    assert 'runtime/include/inventory_probe.hpp' in port.verified_source_files(identity)
+    assert 'runtime/include/at1_resource_manifest.hpp' not in port.verified_source_files(identity)
 
 
 def test_source_export_handles_existing_generated_docs_and_committed_modules(source_export):
@@ -187,8 +200,14 @@ def test_source_export_handles_existing_generated_docs_and_committed_modules(sou
         manifest = json.loads(archive.read('package-manifest.json'))
         runtime = manifest['provenance']['runtime_source']
         assert runtime['modified_files'] == {}
-        assert runtime['source_files']['runtime/include/at1_resource_manifest.hpp'] == port.digest(
-            test.runtime / 'runtime/include/at1_resource_manifest.hpp')
+        assert runtime['source_files']['runtime/include/inventory_probe.hpp'] == port.digest(
+            test.runtime / 'runtime/include/inventory_probe.hpp')
+        for name in ('at1_resource_manifest.hpp', 'at1_resource_identity.hpp'):
+            public = 'native/' + name
+            assert manifest['provenance']['canonical_native_sources'][public] == port.digest(test.project / public)
+            assert archive.read(public) == (test.project / public).read_bytes()
+            assert 'runtime/include/' + name not in runtime['source_files']
+            assert 'upstream/runtime/runtime/include/' + name not in archive.namelist()
         assert b'stale previously generated' not in archive.read('SOURCE-BUILD.md')
         assert b'stale previously generated' not in archive.read('NOTICES.md')
 

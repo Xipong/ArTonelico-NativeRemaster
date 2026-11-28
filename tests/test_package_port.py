@@ -36,16 +36,17 @@ GS_RESOURCES = (
 # Independent public/export inventory: do not let an omitted production map
 # entry silently shrink the positive SOURCE or producer-stamp expectations.
 HD_SOURCES = {
-    'native/at1_hd_textures.hpp': 'runtime/src/gs/gpu/at1_hd_textures.hpp',
-    'native/at1_hd_textures.cpp': 'runtime/src/gs/gpu/at1_hd_textures.cpp',
-    'native/at1_hd_gpu.inc': 'runtime/src/gs/gpu/at1_hd_gpu.inc',
-    'native/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
-    'native/at1_dds.hpp': 'runtime/src/gs/gpu/at1_dds.hpp',
-    'native/at1_dds_file.hpp': 'runtime/src/gs/gpu/at1_dds_file.hpp',
-    'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
-    'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.hpp': 'runtime/src/gs/gpu/at1_hd_textures.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp': 'runtime/src/gs/gpu/at1_hd_textures.cpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc': 'runtime/src/gs/gpu/at1_hd_gpu.inc',
+    'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
+    'upstream/runtime/runtime/src/gs/gpu/at1_dds.hpp': 'runtime/src/gs/gpu/at1_dds.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/at1_dds_file.hpp': 'runtime/src/gs/gpu/at1_dds_file.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
+    'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl': 'runtime/src/gs/gpu/hwdraw.wgsl',
 }
-HD_SAMPLING = 'native/at1_hd_sampling.wgsl'
+HD_SAMPLING = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 HD_SHADER = 'runtime/src/gs/gpu/hwdraw.wgsl'
 HD_NOTICE = 'licenses/runtime/xxhash-LICENSE.txt'
 
@@ -195,12 +196,14 @@ class ExportTests(unittest.TestCase):
         put(self.runtime, 'CMakeLists.txt', '# patched runtime\n')
         for name in port.EMBEDDED_ENTRY_SOURCES:
             put(self.project, name, '// disc.at1layout' if name == 'native/port_launcher.cpp' else '// fixture')
-        put(self.runtime, 'host/at1_player_settings.hpp', '// fixture')
         put(self.runtime, 'host/settings.hpp', '// fixture')
         put(self.runtime, 'host/quickmenu.hpp', '// fixture')
         for name in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES):
-            put(self.project, 'native/' + name, 'invented native ' + name)
-            put(self.runtime, port.runtime_native_path(name), 'invented native ' + name)
+            public = 'native/' + name
+            put(self.project, public, 'invented native ' + name)
+            staged = port.runtime_native_path(name)
+            if public != staged:
+                put(self.runtime, staged, 'invented native ' + name)
         with (self.gs / (GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp')).open('a') as stream:
             stream.write('// patched portable\n')
         self.runtime_identity = self.bind_source(self.runtime, 'runtime-text-binding')
@@ -264,7 +267,7 @@ class ExportTests(unittest.TestCase):
     def hd_stamp(self):
         return {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
                 'source_files': {name: port.digest(self.project / name)
-                                 for name in (*HD_SOURCES, HD_SAMPLING)}}
+                                 for name in HD_SOURCES}}
 
     def hd_sources(self):
         """The shared fixture already stages the complete current profile."""
@@ -426,9 +429,45 @@ class ExportTests(unittest.TestCase):
         put(self.project, 'native/port_launcher.cpp', '// source changed after launcher build')
         self.refused('launcher source binding drift')
 
-    def test_project_native_and_runtime_mirror_drift_refused(self):
-        put(self.project, 'native/at1_text_bootstrap.cpp', '// canonical copy changed')
-        self.refused('canonical native/runtime source mismatch')
+    def test_project_direct_text_source_drift_refused(self):
+        for name in ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp',
+                     'at1_font_raster.hpp', 'at1_story_controls.hpp', 'at1_text_overlay.hpp',
+                     'at1_text_heap.hpp', 'at1_ui_text.hpp', 'at1_input_prompts.hpp', 'at1_text_renderer.hpp'):
+            path = self.project / 'native' / name
+            original = path.read_bytes()
+            with self.subTest(name=name):
+                path.write_bytes(original + b'// stale native producer')
+                self.refused('complete native producer/source inventory mismatch')
+                path.write_bytes(original)
+
+    def test_single_owner_component_drift_refused(self):
+        put(self.runtime, 'runtime/include/at1_battle_hud.hpp', '// runtime owner changed')
+        self.refused('source content drift', source=True)
+
+    def test_source_requires_mapping_helper_and_single_owner_sources(self):
+        self.call(source=True)
+        public = 'native/at1_fastboot.cpp'
+        staged = 'upstream/runtime/runtime/include/at1_battle_hud.hpp'
+        with zipfile.ZipFile(self.destination) as archive:
+            self.assertTrue({'tools/native_sources.py', public, staged} <= set(archive.namelist()))
+            self.assertNotIn('native/at1_battle_hud.hpp', archive.namelist())
+            self.assertNotIn('upstream/runtime/runtime/src/at1_fastboot.cpp', archive.namelist())
+            self.assertIn('native/at1_widescreen.cpp', archive.namelist())
+            self.assertNotIn('upstream/runtime/runtime/src/at1_widescreen.cpp', archive.namelist())
+            self.assertIn('native/at1_scene_lists.hpp', archive.namelist())
+            self.assertNotIn('upstream/runtime/runtime/include/at1_scene_lists.hpp', archive.namelist())
+            for name in ('at1_fmv_subtitles.hpp', 'at1_geometry.hpp'):
+                self.assertIn('native/' + name, archive.namelist())
+                self.assertNotIn('upstream/runtime/runtime/include/' + name, archive.namelist())
+        for member in (public, staged, 'native/at1_widescreen.cpp', 'native/at1_scene_lists.hpp',
+                       'native/at1_fmv_subtitles.hpp', 'native/at1_geometry.hpp',
+                       'native/at1_text_bootstrap.cpp', 'native/at1_text_overlay.cpp'):
+            replacement = self.rewrite_archive({member: b'changed but rehashed'})
+            with self.assertRaisesRegex(ValueError, 'archive (direct native|canonical native) source binding mismatch'):
+                port.verify_archive(replacement)
+        replacement = self.rewrite_archive({'tools/native_sources.py': None})
+        with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
+            port.verify_archive(replacement)
 
     def test_stale_receipt_with_new_valid_source_binding_refused(self):
         with (self.runtime / 'CMakeLists.txt').open('a') as stream:
@@ -510,6 +549,44 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(result['dependencies']['libc++.dll']['imports'], ['libunwind.dll'])
         self.assertEqual({p.relative_to(self.root).as_posix() for p in self.root.rglob('*')}, before)
 
+    def test_complete_slice_profile_refuses_source_or_receipt_downgrade(self):
+        # The former dependency selector was test-only. Exercise the actual
+        # SOURCE/PLAYER admission, including self-consistently removed hints.
+        owners = {'at1_audio_codec.hpp': 'audio', 'at1_hse_source_adapter.hpp': 'resource',
+                  'at1_resource_package.cpp': 'resource', 'at1_resource_file.hpp': 'resource',
+                  'at1_resource_file.cpp': 'resource', 'at1_resource_provider.hpp': 'resource'}
+        for source in (False, True):
+            self.call(source=source)
+            for name, mode in owners.items():
+                public, staged = 'native/' + name, port.runtime_native_path(name)
+                changes = {public: None} if source else {}
+                if source and public != staged:
+                    changes['upstream/runtime/' + staged] = None
+                with self.subTest(source=source, member=public):
+                    if source:
+                        # Honest membership omission with the canonical pin retained.
+                        replacement = self.rewrite_archive({public: None})
+                        with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
+                            port.verify_archive(replacement)
+
+                    def erase_evidence(manifest):
+                        p = manifest['provenance']
+                        p['canonical_native_sources'].pop(public)
+                        if public != staged:
+                            p['runtime_source']['source_files'].pop(staged)
+                            rebind_archive_runtime(manifest)
+                        if not source:
+                            p['native_slices'][mode]['adapter_sources'].pop(public, None)
+
+                    replacement = self.rewrite_archive(changes, erase_evidence)
+                    with self.assertRaisesRegex(ValueError, 'archive complete native source inventory mismatch'):
+                        port.verify_archive(replacement)
+            replacement = self.rewrite_archive({}, lambda m: m['provenance'].update(
+                runtime_source={'modified_files': m['provenance']['runtime_source']['modified_files']}))
+            with self.assertRaisesRegex(ValueError, '^complete current source-tree inventory required$'):
+                port.verify_archive(replacement)
+            self.destination.unlink()
+
     def test_source_only_excludes_original_game_code_workbook_overlay_and_sdk(self):
         for name in ['private/game.iso', 'generated/unit_0000.cpp', 'native/smoke.at1ovl',
                      'localization/workbook.json', 'localization/translation-workbook.xlsx', 'tools/libps2game.a',
@@ -527,10 +604,17 @@ class ExportTests(unittest.TestCase):
             names = set(archive.namelist())
             self.assertIn('tools/package_port.py', names)
             self.assertIn('tools/probe_portable.py', names)
-            self.assertIn('upstream/runtime/runtime/src/at1_text_bootstrap.cpp', names)
-            for name in port.RU_NATIVE_FILES:
+            for name in ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp'):
                 self.assertIn('native/' + name, names)
-                self.assertIn('upstream/runtime/' + port.runtime_native_path(name), names)
+                self.assertNotIn('upstream/runtime/runtime/src/' + name, names)
+            for name in port.RU_NATIVE_FILES:
+                public, staged = 'native/' + name, port.runtime_native_path(name)
+                self.assertIn(public, names)
+                if public != staged:
+                    self.assertIn('upstream/runtime/' + staged, names)
+                else:
+                    retired = port._NATIVE_SOURCES.native_mirrors(name)[public]
+                    self.assertNotIn('upstream/runtime/' + retired, names)
             self.assertIn('localization/RU_OPENING.md', names)
             self.assertIn(b'separately supplied translation kit', archive.read('SOURCE-BUILD.md'))
             self.assertFalse(any(n.startswith('upstream/gs/') for n in names))
@@ -729,9 +813,9 @@ class ExportTests(unittest.TestCase):
             fragment = archive.read(HD_SAMPLING)
             self.assertEqual(fragment, (PROJECT / HD_SAMPLING).read_bytes())
             self.assertEqual(canonical[HD_SAMPLING], hashlib.sha256(fragment).hexdigest())
-            self.assertEqual(archive.read('upstream/runtime/' + HD_SHADER).count(fragment.strip()), 1)
+            self.assertNotIn('native/at1_hd_sampling.wgsl', archive.namelist())
             self.assertIn(b'runtime/src/gs/gpu/at1_hd_textures.cpp', archive.read('upstream/runtime/CMakeLists.txt'))
-            header = archive.read('native/at1_hd_xxhash.h')
+            header = archive.read('upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h')
             notice = archive.read(HD_NOTICE)
             self.assertEqual(notice, header[:header.index(b'*/') + 2] + b'\n')
             for required in (b'Copyright (C)', b'Yann Collet', b'BSD 2-Clause License',
@@ -749,7 +833,7 @@ class ExportTests(unittest.TestCase):
         members = (*HD_SOURCES, HD_SAMPLING,
                    *('upstream/runtime/' + staged for staged in HD_SOURCES.values()),
                    'upstream/runtime/' + HD_SHADER)
-        for member in members:
+        for member in dict.fromkeys(members):
             with self.subTest(member=member):
                 # Includes the former accepted omissions: canonical replacement
                 # stream and staged textures.cpp, with honest ZIP membership.
@@ -776,7 +860,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(port.verify_archive(self.destination)['provenance']['native_hd'], self.hd_stamp())
         mutations = (
             ('missing', lambda p: p.pop('native_hd')),
-            ('incomplete inventory', lambda p: p['native_hd']['source_files'].pop('src/pcsx2_replacement_key.hpp')),
+            ('incomplete inventory', lambda p: p['native_hd']['source_files'].pop('upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp')),
             ('wrong backend', lambda p: p['native_hd'].update(backend='pcsx2')),
             ('wrong environment', lambda p: p['native_hd'].update(environment='PS2_TEXTURES')),
             ('stale hash', lambda p: p['native_hd']['source_files'].update({HD_SAMPLING: '0' * 64})),
@@ -793,12 +877,12 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
         fragment = (self.project / HD_SAMPLING).read_bytes()
         cases = (
-            ('native/at1_hd_replacement_stream.hpp', b'// rehashed changed canonical stream\n',
-             'archive canonical native source binding mismatch'),
-            ('upstream/runtime/' + HD_SOURCES['native/at1_hd_textures.cpp'], b'// rehashed changed staged textures\n',
+            ('upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', b'// rehashed changed canonical stream\n',
+             'archive complete runtime source binding mismatch'),
+            ('upstream/runtime/' + HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'], b'// rehashed changed staged textures\n',
              'archive complete runtime source binding mismatch'),
             (HD_SAMPLING, fragment + b'\n// rehashed changed canonical sampler\n',
-             'archive native HD sampling binding mismatch'),
+             'archive complete runtime source binding mismatch'),
             ('upstream/runtime/' + HD_SHADER, b'// no embedded HD sampler\n',
              'archive complete runtime source binding mismatch'),
             ('upstream/runtime/' + HD_SHADER, fragment + b'\n' + fragment,
@@ -826,10 +910,10 @@ class ExportTests(unittest.TestCase):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
         cases = (
-            (self.project, 'native/at1_hd_replacement_stream.hpp', None, 'missing regular input'),
-            (self.project, 'src/pcsx2_replacement_key.hpp', b'// changed key\n', 'canonical native/runtime source mismatch'),
-            (self.runtime, HD_SOURCES['native/at1_hd_gpu.inc'], None, 'missing regular input'),
-            (self.runtime, HD_SOURCES['native/at1_hd_textures.cpp'], b'// changed staged module\n', 'canonical native/runtime source mismatch'),
+            (self.project, 'upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp', None, 'missing regular input'),
+            (self.project, 'upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp', b'// changed key\n', 'canonical native/runtime source mismatch'),
+            (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_gpu.inc'], None, 'missing regular input'),
+            (self.runtime, HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'], b'// changed staged module\n', 'canonical native/runtime source mismatch'),
             (self.project, HD_SAMPLING, None, 'missing regular input'),
         )
         for root, name, replacement, error in cases:
@@ -850,7 +934,7 @@ class ExportTests(unittest.TestCase):
     def test_native_hd_binding_omission_refused_and_committed_source_retained(self):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
-        staged = HD_SOURCES['native/at1_hd_replacement_stream.hpp']
+        staged = HD_SOURCES['upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp']
         cfg_path = self.project / 'config/runtime-text-binding.json'
         original = cfg_path.read_bytes()
         cfg = json.loads(original)
@@ -870,7 +954,7 @@ class ExportTests(unittest.TestCase):
         stamp = self.hd_stamp()
         mutations = (
             ('missing', lambda r: r.pop('native_hd')),
-            ('incomplete inventory', lambda r: r['native_hd']['source_files'].pop('src/pcsx2_replacement_key.hpp')),
+            ('incomplete inventory', lambda r: r['native_hd']['source_files'].pop('upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp')),
             ('wrong backend', lambda r: r['native_hd'].update(backend='pcsx2')),
             ('wrong environment', lambda r: r['native_hd'].update(environment='PS2_TEXTURES')),
         )
@@ -883,7 +967,7 @@ class ExportTests(unittest.TestCase):
         # An honest new matching source pair + refreshed runtime identity does
         # not bless an old HD stamp. Refreshing that stamp is the passing control.
         self.native_receipt['native_hd'] = stamp
-        public = 'native/at1_hd_textures.cpp'
+        public = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp'
         data = (self.project / public).read_bytes() + b'\n// new reviewed HD source\n'
         put(self.project, public, data)
         put(self.runtime, HD_SOURCES[public], data)
@@ -899,8 +983,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(self.call('--check')['status'], 'checked-only')
         fragment = (self.project / HD_SAMPLING).read_bytes()
         cases = (
-            (HD_SHADER, b'// no embedded HD sampler\n', 'canonical native HD sampling/runtime shader mismatch'),
-            (HD_SHADER, fragment + b'\n' + fragment, 'canonical native HD sampling/runtime shader mismatch'),
+            (HD_SHADER, b'// no embedded HD sampler\n', 'canonical native/runtime source mismatch'),
+            (HD_SHADER, fragment + b'\n' + fragment, 'canonical native/runtime source mismatch'),
             ('CMakeLists.txt', b'# HD module not consumed\n', 'native source absent from runtime CMake consumer'),
         )
         for name, data, error in cases:
@@ -916,7 +1000,7 @@ class ExportTests(unittest.TestCase):
     def test_native_hd_missing_xxhash_notice_refused_even_with_matching_mirrors_and_stamp(self):
         self.hd_sources()
         self.assertEqual(self.call('--check')['status'], 'checked-only')
-        public = 'native/at1_hd_xxhash.h'
+        public = 'upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h'
         data = b'/* xxHash copyright, but missing the BSD license */\n'
         put(self.project, public, data)
         put(self.runtime, HD_SOURCES[public], data)
@@ -1064,20 +1148,36 @@ class ExportTests(unittest.TestCase):
             original = path.read_bytes()
             with self.subTest(name=name):
                 path.write_bytes(original + b'changed canonical')
-                self.refused('canonical native/runtime source mismatch', source=True)
+                direct = port.runtime_native_path(name) == 'native/' + name
+                if direct:
+                    self.refused('complete native producer/source inventory mismatch')
+                else:
+                    self.refused('canonical native/runtime source mismatch', source=True)
                 path.unlink()
-                self.refused('missing regular input', source=True)
+                self.refused('canonical native/runtime source missing' if direct else 'missing regular input', source=True)
                 path.write_bytes(original)
 
     def test_ru_missing_staged_module_even_after_source_rebinding_refused(self):
         for name in port.RU_NATIVE_FILES:
-            path = self.runtime / port.runtime_native_path(name)
-            original = path.read_bytes()
-            with self.subTest(name=name):
-                path.unlink()
-                self.bind_source(self.runtime, 'runtime-text-binding')
-                self.refused('missing regular input', source=True)
-                path.write_bytes(original)
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            if public == staged:
+                path = self.runtime / 'CMakeLists.txt'
+                original = path.read_bytes()
+                marker = port._NATIVE_SOURCES.direct_cmake_source(public).encode()
+                self.assertIn(marker, original)
+                with self.subTest(name=name):
+                    path.write_bytes(original.replace(marker, b''))
+                    self.bind_source(self.runtime, 'runtime-text-binding')
+                    self.refused('native source absent from runtime CMake consumer', source=True)
+                    path.write_bytes(original)
+            else:
+                path = self.runtime / staged
+                original = path.read_bytes()
+                with self.subTest(name=name):
+                    path.unlink()
+                    self.bind_source(self.runtime, 'runtime-text-binding')
+                    self.refused('missing regular input', source=True)
+                    path.write_bytes(original)
         self.bind_source(self.runtime, 'runtime-text-binding')
 
     def test_ru_source_binding_omission_and_staged_tamper_refused(self):
@@ -1085,6 +1185,14 @@ class ExportTests(unittest.TestCase):
         original_cfg = cfg_path.read_bytes()
         for name in port.RU_NATIVE_FILES:
             staged = port.runtime_native_path(name)
+            if staged == 'native/' + name:
+                with self.subTest(name=name):
+                    retired = put(self.runtime, port._NATIVE_SOURCES.native_mirrors(name)['native/' + name], 'retired source')
+                    self.bind_source(self.runtime, 'runtime-text-binding')
+                    self.refused('retired native runtime mirror in source binding', source=True)
+                    retired.unlink()
+                    cfg_path.write_bytes(original_cfg)
+                continue
             path = self.runtime / staged
             original = path.read_bytes()
             with self.subTest(name=name):
@@ -1098,12 +1206,12 @@ class ExportTests(unittest.TestCase):
                 path.write_bytes(original)
 
     def test_partial_runtime_without_ui_modules_is_refused_for_both_package_kinds(self):
-        for name in port.RU_NATIVE_FILES:
-            (self.runtime / port.runtime_native_path(name)).unlink()
+        cmake = self.runtime / 'CMakeLists.txt'
+        cmake.write_text(cmake.read_text().replace(port._NATIVE_SOURCES.direct_cmake_source('native/at1_ui_text.hpp'), ''))
         self.rebind_runtime_receipt()
         for source in (False, True):
             with self.subTest(source=source):
-                self.refused('missing regular input', source=source)
+                self.refused('native source absent from runtime CMake consumer', source=source)
 
     def test_ru_archive_missing_pair_member_even_if_manifest_rewritten_refused(self):
         self.call(*self.ru_flags())
@@ -1126,13 +1234,15 @@ class ExportTests(unittest.TestCase):
     def test_source_archive_requires_full_ru_module_inventory_and_binding(self):
         self.call(source=True)
         for name in port.RU_NATIVE_FILES:
-            for member in ('native/' + name, 'upstream/runtime/' + port.runtime_native_path(name)):
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            members = (public,) if public == staged else (public, 'upstream/runtime/' + staged)
+            for member in members:
                 with self.subTest(member=member):
                     replacement = self.rewrite_archive({member: None})
                     with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
                         port.verify_archive(replacement)
                     replacement = self.rewrite_archive({member: b'tampered but rehashed'})
-                    with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+                    with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                         port.verify_archive(replacement)
 
     def test_source_export_refuses_ru_or_generated_members_in_upstream_roster(self):
@@ -1155,7 +1265,7 @@ class ExportTests(unittest.TestCase):
     def test_system_modules_are_required_without_bundling_russian_payload(self):
         self.assertEqual(port.SYSTEM_UI_FILES, ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp',
                          'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp'))
-        self.assertEqual(port.runtime_native_path('at1_native_ui_bridge.hpp'), 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp')
+        self.assertEqual(port.runtime_native_path('at1_native_ui_bridge.hpp'), 'native/at1_native_ui_bridge.hpp')
         for source in (False, True):
             with self.subTest(source=source):
                 result = self.call(source=source)
@@ -1165,12 +1275,10 @@ class ExportTests(unittest.TestCase):
                 self.destination.unlink()
 
     def test_system_runtime_cannot_omit_shared_ui_modules(self):
-        for name in port.RU_NATIVE_FILES:
-            (self.runtime / port.runtime_native_path(name)).unlink()
-        self.rebind_runtime_receipt()
+        (self.project / 'native/at1_native_ui.hpp').unlink()
         for source in (False, True):
             with self.subTest(source=source):
-                self.refused('missing regular input', source=source)
+                self.refused('canonical native/runtime source missing', source=source)
 
     def test_system_source_and_player_export_bind_the_pair_and_ui_ownership(self):
         self.system_sources(hooks=True)
@@ -1178,13 +1286,18 @@ class ExportTests(unittest.TestCase):
         with zipfile.ZipFile(self.destination) as archive:
             for name in port.SYSTEM_NATIVE_FILES:
                 public, staged = 'native/' + name, port.runtime_native_path(name)
-                self.assertEqual(archive.read(public), archive.read('upstream/runtime/' + staged))
                 self.assertEqual(source['provenance']['canonical_native_sources'][public],
-                                 source['provenance']['runtime_source']['source_files'][staged])
+                                 port.digest(self.project / public))
+                if public == staged:
+                    self.assertNotIn('upstream/runtime/' + port._NATIVE_SOURCES.native_mirrors(name)[public], archive.namelist())
+                else:
+                    self.assertEqual(archive.read(public), archive.read('upstream/runtime/' + staged))
+                    self.assertEqual(source['provenance']['canonical_native_sources'][public],
+                                     source['provenance']['runtime_source']['source_files'][staged])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
         self.destination.unlink()
         player = self.call()
-        expected = {port.runtime_native_path(n): port.digest(self.runtime / port.runtime_native_path(n))
+        expected = {port.runtime_native_path(n): player['provenance']['canonical_native_sources']['native/' + n]
                     for n in port.SYSTEM_UI_FILES}
         self.assertEqual(player['provenance']['system_menu_hooks'], {'staged_module_sources': expected})
         with zipfile.ZipFile(self.destination) as archive:
@@ -1201,7 +1314,17 @@ class ExportTests(unittest.TestCase):
     def test_system_missing_or_changed_public_and_staged_modules_refuse_export(self):
         self.system_sources(hooks=True)
         for name in port.SYSTEM_NATIVE_FILES:
-            for root, relative in ((self.project, 'native/' + name), (self.runtime, port.runtime_native_path(name))):
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            if public == staged:
+                path = self.project / public
+                original = path.read_bytes()
+                path.write_bytes(original + b'changed')
+                self.refused('complete native producer/source inventory mismatch')
+                path.unlink()
+                self.refused('canonical native/runtime source missing', source=True)
+                path.write_bytes(original)
+                continue
+            for root, relative in ((self.project, public), (self.runtime, staged)):
                 path = root / relative
                 original = path.read_bytes()
                 for source in (False, True):
@@ -1218,13 +1341,21 @@ class ExportTests(unittest.TestCase):
     def test_system_partial_staging_still_requires_pair_after_rebinding(self):
         self.system_sources()
         for name in port.SYSTEM_NATIVE_FILES:
-            path = self.runtime / port.runtime_native_path(name)
-            original = path.read_bytes()
-            path.unlink()
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            if public == staged:
+                path = self.runtime / 'CMakeLists.txt'
+                original = path.read_bytes()
+                path.write_bytes(original.replace(port._NATIVE_SOURCES.direct_cmake_source(public).encode(), b''))
+                error = 'native source absent from runtime CMake consumer'
+            else:
+                path = self.runtime / staged
+                original = path.read_bytes()
+                path.unlink()
+                error = 'missing regular input'
             self.rebind_runtime_receipt()
             for source in (False, True):
                 with self.subTest(name=name, source=source):
-                    self.refused('missing regular input', source=source)
+                    self.refused(error, source=source)
             path.write_bytes(original)
         self.rebind_runtime_receipt()
 
@@ -1236,28 +1367,21 @@ class ExportTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.refused('native source absent from runtime CMake consumer', source=source)
 
-    def test_system_cmake_reference_requires_whole_absent_pair_after_rebinding(self):
+    def test_system_cmake_reference_requires_canonical_sources(self):
         self.system_sources()
         for name in port.SYSTEM_NATIVE_FILES:
-            (self.runtime / port.runtime_native_path(name)).unlink()
-        self.rebind_runtime_receipt()
-        for remove_public in (False, True):
-            if remove_public:
-                for name in port.SYSTEM_NATIVE_FILES:
-                    (self.project / 'native' / name).unlink()
-            for source in (False, True):
-                with self.subTest(remove_public=remove_public, source=source):
-                    self.refused('missing regular input', source=source)
+            (self.project / 'native' / name).unlink()
+        for source in (False, True):
+            with self.subTest(source=source):
+                self.refused('canonical native/runtime source missing', source=source)
 
     def test_system_ui_receipt_requires_modules_even_when_staged_claims_are_removed(self):
         self.system_sources(hooks=True)
-        for name in port.SYSTEM_NATIVE_FILES:
-            (self.runtime / port.runtime_native_path(name)).unlink()
         for name in port.SYSTEM_UI_FILES:
             self.native_receipt['ui_text_hooks']['staged_module_sources'].pop(port.runtime_native_path(name))
-        put(self.runtime, 'CMakeLists.txt', '# System staging and CMake reference both removed\n')
+        put(self.runtime, 'CMakeLists.txt', '# System source references removed\n')
         self.rebind_runtime_receipt()
-        self.refused('missing regular input')
+        self.refused('native source absent from runtime CMake consumer')
 
     def test_system_ui_producer_requires_matching_module_hashes_and_ownership(self):
         self.system_sources(hooks=True)
@@ -1295,18 +1419,20 @@ class ExportTests(unittest.TestCase):
         self.call(source=True)
         for name in port.SYSTEM_NATIVE_FILES:
             public, staged = 'native/' + name, port.runtime_native_path(name)
-            for member in (public, 'upstream/runtime/' + staged):
+            for member in ((public,) if public == staged else (public, 'upstream/runtime/' + staged)):
                 with self.subTest(member=member):
                     replacement = self.rewrite_archive({member: None})
                     with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
                         port.verify_archive(replacement)
                     replacement = self.rewrite_archive({member: b'changed but rehashed'})
-                    with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+                    with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                         port.verify_archive(replacement)
-            for mutate in (lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s),
-                           lambda m, p=public: m['provenance']['canonical_native_sources'].pop(p)):
+            mutations = [lambda m, p=public: m['provenance']['canonical_native_sources'].pop(p)]
+            if public != staged:
+                mutations.append(lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s))
+            for mutate in mutations:
                 replacement = self.rewrite_archive({}, mutate)
-                with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+                with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                     port.verify_archive(replacement)
         cmake = b'# complete sources do not compile the System consumer\n'
         def rebind_cmake(manifest):
@@ -1322,11 +1448,15 @@ class ExportTests(unittest.TestCase):
         removed = {}
         for name in port.SYSTEM_NATIVE_FILES:
             removed['native/' + name] = None
-            removed['upstream/runtime/' + port.runtime_native_path(name)] = None
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                removed['upstream/runtime/' + staged] = None
         def erase_module_evidence(manifest):
             for name in port.SYSTEM_NATIVE_FILES:
                 manifest['provenance']['canonical_native_sources'].pop('native/' + name)
-                manifest['provenance']['runtime_source']['source_files'].pop(port.runtime_native_path(name))
+                staged = port.runtime_native_path(name)
+                if staged != 'native/' + name:
+                    manifest['provenance']['runtime_source']['source_files'].pop(staged)
             rebind_archive_runtime(manifest)
         replacement = self.rewrite_archive(removed, erase_module_evidence)
         with self.assertRaisesRegex(ValueError, 'archive complete native source inventory mismatch'):
@@ -1338,10 +1468,11 @@ class ExportTests(unittest.TestCase):
         for name in port.SYSTEM_NATIVE_FILES:
             staged = port.runtime_native_path(name)
             mutations = [
-                (lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s),
-                 'complete source-tree/modified-file disagreement'),
                 (lambda m, p='native/' + name: m['provenance']['canonical_native_sources'].pop(p),
                  'archive complete native source inventory mismatch')]
+            if staged != 'native/' + name:
+                mutations.append((lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s),
+                                  'complete source-tree/modified-file disagreement'))
             if name in port.SYSTEM_UI_FILES:
                 mutations.append(
                     (lambda m, s=staged: m['provenance']['system_menu_hooks']['staged_module_sources'].pop(s),
@@ -1371,9 +1502,12 @@ class ExportTests(unittest.TestCase):
             self.assertTrue(set(port.NAME_SOURCE_TOOLS) <= names)
             for name in port.NAME_NATIVE_FILES:
                 public, staged = 'native/' + name, port.runtime_native_path(name)
-                self.assertEqual(archive.read(public), archive.read('upstream/runtime/' + staged))
                 self.assertEqual(source['provenance']['canonical_native_sources'][public],
-                                 source['provenance']['runtime_source']['source_files'][staged])
+                                 port.digest(self.project / public))
+                self.assertEqual(public, staged)
+                retired = port._NATIVE_SOURCES.native_mirrors(name)[public]
+                self.assertNotIn('upstream/runtime/' + retired, names)
+                self.assertNotIn(retired, source['provenance']['runtime_source']['source_files'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
         self.destination.unlink()
         player = self.call()
@@ -1386,66 +1520,52 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn('/historical/', archive.read('package-manifest.json').decode())
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
-    def test_name_missing_and_tampered_public_or_staged_sources_refuse_both_exports(self):
+    def test_name_missing_and_tampered_canonical_sources_refuse_both_exports(self):
         self.name_sources(hooks=True)
         self.assertEqual(self.call('--check')['status'], 'checked-only')
         for name in port.NAME_NATIVE_FILES:
-            for root, relative in ((self.project, 'native/' + name), (self.runtime, port.runtime_native_path(name))):
-                path = root / relative
-                original = path.read_bytes()
+            path = self.project / 'native' / name
+            original = path.read_bytes()
+            try:
+                path.write_bytes(original + b'tampered')
+                self.refused('complete native producer/source inventory mismatch')
+                path.unlink()
                 for source in (False, True):
-                    with self.subTest(name=name, root=root.name, source=source):
-                        try:
-                            path.unlink()
-                            self.refused('missing regular input' if root == self.project else 'source file inventory drift', source=source)
-                            path.write_bytes(original + b'tampered')
-                            self.refused('canonical native/runtime source mismatch' if root == self.project
-                                         else 'source content drift', source=source)
-                        finally:
-                            path.write_bytes(original)
+                    self.refused('canonical native/runtime source missing', source=source)
+            finally:
+                path.write_bytes(original)
 
-    def test_name_one_sided_sources_refuse_even_with_fresh_source_binding(self):
+    def test_name_missing_canonical_pair_refused_even_with_fresh_source_binding(self):
         self.name_sources()
-        for root, names in ((self.project, ['native/' + n for n in port.NAME_NATIVE_FILES]),
-                            (self.runtime, [port.runtime_native_path(n) for n in port.NAME_NATIVE_FILES])):
-            originals = {n: (root / n).read_bytes() for n in names}
-            for missing in ([n] for n in names):
-                with self.subTest(root=root.name, missing=missing):
-                    for n in missing:
-                        (root / n).unlink()
-                    self.bind_source(self.runtime, 'runtime-text-binding')
-                    self.refused('missing regular input', source=True)
-                    for n in missing:
-                        put(root, n, originals[n])
-            # Removing the whole side must not turn the optional feature off.
-            for n in names:
-                (root / n).unlink()
+        paths = [self.project / 'native' / n for n in port.NAME_NATIVE_FILES]
+        originals = {path: path.read_bytes() for path in paths}
+        try:
+            for path in paths:
+                path.unlink()
             self.bind_source(self.runtime, 'runtime-text-binding')
-            self.refused('missing regular input', source=True)
-            for n in names:
-                put(root, n, originals[n])
-        self.bind_source(self.runtime, 'runtime-text-binding')
+            self.refused('canonical native/runtime source missing', source=True)
+        finally:
+            for path, data in originals.items():
+                path.write_bytes(data)
 
-    def test_name_binding_omission_refused_and_committed_source_retained(self):
+    def test_name_retired_runtime_copies_refused_even_with_fresh_source_binding(self):
         self.name_sources()
-        cfg_path = self.project / 'config/runtime-text-binding.json'
-        original_cfg = cfg_path.read_bytes()
         for name in port.NAME_NATIVE_FILES:
-            staged = port.runtime_native_path(name)
-            cfg = json.loads(original_cfg)
-            del cfg['files'][staged]
-            json_put(self.project, 'config/runtime-text-binding.json', cfg)
-            with self.subTest(staged=staged):
-                self.refused('source file inventory drift', source=True)
-            cfg_path.write_bytes(original_cfg)
-        # The complete current snapshot binds committed and modified files alike.
-        self.git(self.runtime, 'add', *(port.runtime_native_path(n) for n in port.NAME_NATIVE_FILES))
-        self.git(self.runtime, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'tracked names')
+            public = 'native/' + name
+            retired = port._NATIVE_SOURCES.native_mirrors(name)[public]
+            with self.subTest(retired=retired):
+                path = put(self.runtime, retired, (self.project / public).read_bytes())
+                try:
+                    self.bind_source(self.runtime, 'runtime-text-binding')
+                    self.refused('retired native runtime mirror in source binding', source=True)
+                finally:
+                    path.unlink()
         self.bind_source(self.runtime, 'runtime-text-binding')
         result = self.call('--check', source=True)
         for name in port.NAME_NATIVE_FILES:
-            self.assertEqual(result['provenance']['runtime_source']['source_files'][port.runtime_native_path(name)],
-                             port.digest(self.runtime / port.runtime_native_path(name)))
+            public = 'native/' + name
+            self.assertEqual(result['provenance']['canonical_native_sources'][public],
+                             port.digest(self.project / public))
 
     def test_every_native_producer_is_required_for_player_export(self):
         original = json.loads(json.dumps(self.native_receipt))
@@ -1481,7 +1601,8 @@ class ExportTests(unittest.TestCase):
             mutations.extend([
                 (lambda h, s=staged: h['staged_module_sources'].pop(s), 'staged_module_sources inventory mismatch'),
                 (lambda h, s=staged: h['staged_module_sources'].update({s: '0' * 64}), 'canonical/runtime source binding mismatch'),
-                (lambda h, s=staged: h['staged_module_sources'].update({s: port.binding(self.runtime / s)}), 'canonical/runtime source binding mismatch')])
+                (lambda h, s=staged: h['staged_module_sources'].update({s: port.binding(
+                    (self.project if s.startswith('native/') else self.runtime) / s)}), 'canonical/runtime source binding mismatch')])
         for mutate, error in mutations:
             hooks = json.loads(json.dumps(original))
             mutate(hooks)
@@ -1501,10 +1622,12 @@ class ExportTests(unittest.TestCase):
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
         for name in port.NAME_NATIVE_FILES:
             (self.project / 'native' / name).unlink()
-            (self.runtime / port.runtime_native_path(name)).unlink()
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                (self.runtime / staged).unlink()
         self.native_receipt['runtime_source'] = self.bind_source(self.runtime, 'runtime-text-binding')
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
-        self.refused('missing regular input')
+        self.refused('canonical native/runtime source missing')
 
     def test_name_source_export_and_verify_require_instrumenter_dependency_closure(self):
         self.name_sources()
@@ -1536,7 +1659,9 @@ class ExportTests(unittest.TestCase):
         for name in port.NAME_NATIVE_FILES:
             data = (PROJECT / 'native' / name).read_bytes()
             put(self.project, 'native/' + name, data)
-            put(self.runtime, port.runtime_native_path(name), data)
+            staged = port.runtime_native_path(name)
+            if staged != 'native/' + name:
+                put(self.runtime, staged, data)
         self.bind_source(self.runtime, 'runtime-text-binding')
         self.call(source=True)
         port.verify_archive(self.destination)
@@ -1566,32 +1691,34 @@ module.main()
         self.name_sources()
         self.call(source=True)
         for name in port.NAME_NATIVE_FILES:
-            for member in ('native/' + name, 'upstream/runtime/' + port.runtime_native_path(name)):
+            public, staged = 'native/' + name, port.runtime_native_path(name)
+            for member in ((public,) if public == staged else (public, 'upstream/runtime/' + staged)):
                 with self.subTest(member=member):
                     replacement = self.rewrite_archive({member: None})
                     with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
                         port.verify_archive(replacement)
                     replacement = self.rewrite_archive({member: b'tampered but rehashed'})
-                    with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+                    with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                         port.verify_archive(replacement)
-        for side in ('native/', 'upstream/runtime/'):
-            members = {side + (n if side == 'native/' else port.runtime_native_path(n)): None
-                       for n in port.NAME_NATIVE_FILES}
-            with self.subTest(missing_side=side):
-                replacement = self.rewrite_archive(members)
-                with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
-                    port.verify_archive(replacement)
+        members = {'native/' + name: None for name in port.NAME_NATIVE_FILES}
+        replacement = self.rewrite_archive(members)
+        with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
+            port.verify_archive(replacement)
         for name in port.NAME_NATIVE_FILES:
             staged = port.runtime_native_path(name)
             public = 'native/' + name
-            for mutate in (lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s),
-                           lambda m, p=public: m['provenance']['canonical_native_sources'].pop(p)):
+            mutations = [lambda m, p=public: m['provenance']['canonical_native_sources'].pop(p)]
+            if public != staged:
+                mutations.append(lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s))
+            for mutate in mutations:
                 replacement = self.rewrite_archive({}, mutate)
-                with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+                with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                     port.verify_archive(replacement)
-            replacement = self.rewrite_archive({public: b'both mirrors tampered',
-                                               'upstream/runtime/' + staged: b'both mirrors tampered'})
-            with self.assertRaisesRegex(ValueError, 'canonical native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
+            changes = {public: b'canonical source tampered'}
+            if public != staged:
+                changes['upstream/runtime/' + staged] = b'both mirrors tampered'
+            replacement = self.rewrite_archive(changes)
+            with self.assertRaisesRegex(ValueError, '(?:canonical|direct) native source binding mismatch|archive complete runtime source (?:inventory|binding) mismatch|archive complete native source inventory mismatch|complete source-tree'):
                 port.verify_archive(replacement)
 
     def test_name_player_archive_verifies_normalized_hook_evidence(self):
@@ -1599,11 +1726,14 @@ module.main()
         self.call()
         for name in port.NAME_NATIVE_FILES:
             staged = port.runtime_native_path(name)
-            for mutate, error in (
+            mutations = [
                 (lambda m, s=staged: m['provenance']['name_text_hooks']['staged_module_sources'].pop(s), 'staged_module_sources inventory mismatch'),
                 (lambda m, s=staged: m['provenance']['name_text_hooks']['staged_module_sources'].update({s: '0' * 64}), 'canonical/runtime source binding mismatch'),
-                (lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s), 'complete source-tree/modified-file disagreement'),
-                (lambda m, p='native/' + name: m['provenance']['canonical_native_sources'].pop(p), 'archive complete native source inventory mismatch')):
+                (lambda m, p='native/' + name: m['provenance']['canonical_native_sources'].pop(p), 'archive complete native source inventory mismatch')]
+            if staged != 'native/' + name:
+                mutations.append((lambda m, s=staged: m['provenance']['runtime_source']['source_files'].pop(s),
+                                  'complete source-tree/modified-file disagreement'))
+            for mutate, error in mutations:
                 with self.subTest(name=name, error=error):
                     replacement = self.rewrite_archive({}, mutate)
                     with self.assertRaisesRegex(ValueError, error):

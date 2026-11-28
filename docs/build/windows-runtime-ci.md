@@ -41,15 +41,15 @@ ArTonelico.exe --language ru-opening --native-battle-names 1 --native-battle-com
 ```
 
 CI checks the embedded player `--help` through an actual Windows process, compiles/runs the
-caption preparation and source-function fixtures, and validates source
-mirrors. The retail caption consumer test is explicitly skipped without its
+caption preparation and source-function fixtures, and validates canonical
+source ownership. The retail caption consumer test is explicitly skipped without its
 private catalog. CI does **not** run the game, GPU rendering, sound or a complete
 Windows installed-data/input test suite. A green build is not visual acceptance.
 
 Offline workflow/packaging checks:
 
 ```text
-python -m unittest discover -s tests -p test_ci_windows_runtime.py
+python -m unittest discover -s tests/build_tools -p test_ci_windows_runtime.py
 ```
 
 The direct CMake recipe is based on `docs/build/portable-package.md`; the workstation

@@ -1,5 +1,5 @@
 #pragma once
-#include "../gs.hpp"
+#include "gs/gs.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_materials.hpp"

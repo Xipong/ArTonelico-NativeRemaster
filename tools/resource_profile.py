@@ -36,6 +36,8 @@ DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
 
 
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
+RESOURCE_WORLD_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
+                           'upstream/runtime/runtime/include/at1_hip_scene.hpp')
 
 
 def build_inputs(project):
@@ -154,10 +156,6 @@ def validate_profile(profile):
     if default['root_table_offset'] % 4 or default['root_table_offset'] + 12 > profile['elf_size']:
         raise ValueError('default root table bounds/alignment')
     package_binding(default, profile)
-
-
-def virtual_offset(data, address, count=1):
-    return ElfImage(data).offset(address, count)
 
 
 def validate_elf(data, profile):
@@ -389,9 +387,10 @@ def validate_manifest(project):
     return {name: ar.digest((project / name).read_bytes()) for name in paths}
 
 
-def adapter_sources(project):
+def adapter_sources(project, runtime=None):
     """Single build/instrument/export dependency inventory for the real loader."""
     project = Path(project)
+    runtime = project / 'upstream/runtime' if runtime is None else Path(runtime)
     sources = validate_manifest(project)
     for name in (*build_inputs(project), 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
                  'native/at1_event_script.hpp', 'native/at1_event_script.cpp',
@@ -399,11 +398,13 @@ def adapter_sources(project):
                  'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
                  'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
                  'native/at1_item_effects.hpp', 'native/at1_event_vm.hpp',
-                 'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_scene_provenance.hpp', 'native/at1_scene_source.hpp', 'native/at1_hip_scene.hpp',
+                 'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_scene_provenance.hpp',
                  'native/at1_hse_owner_epoch.hpp', 'native/at1_hse_actor_session.hpp', 'native/at1_hse_owner_layout.hpp', 'native/at1_hse_source_signatures.hpp', 'native/at1_hse_hook_contexts.hpp', 'native/at1_hse_register_bridge.hpp', 'native/at1_hse_source_calls.hpp', 'native/at1_hse_owner_hooks.hpp', 'native/at1_hse_source_adapter.hpp', 'native/at1_hse_owner_observation.hpp',
                  'native/at1_hse_provisional_ranges.hpp', 'native/at1_hse_dma_hooks.hpp',
                  'native/at1_model_resource.hpp', 'native/at1_model_sha256.hpp', 'native/at1_model_resource_hooks.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())
+    for name in RESOURCE_WORLD_ADAPTERS:
+        sources[name] = ar.digest((runtime / name.removeprefix('upstream/runtime/')).read_bytes())
     return sources
 
 

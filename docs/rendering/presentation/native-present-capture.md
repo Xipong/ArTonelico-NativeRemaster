@@ -12,12 +12,25 @@
 
 **Время измеряйте отдельно:** тот же ввод с `--frame-timing` вместо `--present-frame` (интервалы начиная с refresh 2 и summary завершённых presents). Для атрибуции, не для эталона, ещё один запуск `--frame-timing --hitch-ms 50`. Удержание источника и readback нарушают тайминг.
 
-**Проверки:** `tests/test_present_capture.py` (lifecycle), `tests/test_gpu_present_ack.py` (ACK), `tests/test_probe_portable.py` (архив). Историческая синтетическая проверка на Windows с production blit:
+## Как проверить
+
+`tests/rendering/presentation/test_present_capture.py` проверяет lifecycle, `tests/rendering/presentation/test_gpu_present_ack.py`
+— ACK, `tests/test_probe_portable.py` — упаковку захвата. Отдельный
+`tests/rendering/presentation/run_present_capture_wgpu.py` использует настоящий blit и WGPU swapchain
+на изолированном Win32 desktop. Ему нужны Windows/WSL interop и SDK,
+объявленные в `tests/gs_date24_native.py`, а также свежие `AGENT_OBJ_DIR` и
+`AGENT_OUT_DIR` от storage runner:
 
 ```sh
-/home/xipong/agent-work-main/scripts/agent-storage run --task at-present-dx12 \
+agent-storage run --task at-present-dx12 \
   --keep out/present-capture.json --keep out/present-capture-dx12-qhd.png -- \
-  /home/xipong/agent-work-main/scripts/agent-python -B tests/run_present_capture_wgpu.py --backend dx12
+  agent-python -B tests/rendering/presentation/run_present_capture_wgpu.py --backend dx12
 ```
 
-Оракул сравнивает все пиксели при 2560×1440 и 641×360: 4:3, чёрные поля и метка overlay в поле; проверяет отказ, дедупликацию и запрет перезаписи. Исторический DX12-запуск предшествовал изменениям удержания/отмены/shutdown: это не повторное испытание этих изменений, Vulkan/Proton или игры. [Владение кадром и метрики](presentation-timing.md).
+Для второго API используйте `--backend vulkan` в отдельном запуске.
+Оракул сравнивает все пиксели при 2560×1440 и 641×360: 4:3, чёрные поля,
+overlay в поле, отказ present/CopySrc, дедупликацию и запрет перезаписи.
+Эта синтетическая fixture не покрывает ожидание игрового источника,
+отмену/shutdown, Proton, пользовательский ввод или физическую развёртку;
+их проверяют соответствующие lifecycle suites и PLAYER.
+[Владение кадром и метрики](presentation-timing.md).

@@ -17,25 +17,69 @@ def test_scene_gpu_provenance(tmp_path):
 
 
 def test_production_queue_completion(tmp_path):
+    # Completion now belongs to the exact submitted HSE serial, not to an
+    # isolated-replay fence. Execute the actual callback with controlled queue
+    # statuses, including failures and out-of-order completions.
     source=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
-    function=source[source.index('bool wait_gpu() {'):source.index('void bench_start() {')]
+    function=source[source.index('void hse_submitted(std::uint64_t serial) {'):source.index('\nnamespace post {',source.index('void hse_submitted(std::uint64_t serial) {'))]
     stub=r'''
+#include <array>
+#include <atomic>
 #include <cassert>
+#include <cstdint>
+#include <map>
+#include <vector>
 using WGPUQueueWorkDoneStatus=int; using WGPUStringView=int;
 constexpr int WGPUQueueWorkDoneStatus_Success=1,WGPUCallbackMode_AllowProcessEvents=2;
 struct WGPUQueueWorkDoneCallbackInfo {int mode{};void (*callback)(int,int,void*,void*){};void *userdata1{};};
 #define WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT {}
-int g_queue=1,status=0,sequence=0;WGPUQueueWorkDoneCallbackInfo pending;
-namespace post {void drain(){assert(sequence==0);sequence=1;}}
-void wgpuQueueOnSubmittedWorkDone(int q,WGPUQueueWorkDoneCallbackInfo c){assert(q==1&&sequence==1);sequence=2;pending=c;}
-void wait_until(const bool &done){assert(sequence==2&&!done);pending.callback(status,0,pending.userdata1,nullptr);assert(done);sequence=3;}
+int g_queue=1;
+namespace hse {
+enum class RasterStage {prepared,submitted,completed,failed,unobserved};
+std::map<std::uint64_t,RasterStage> stages;
+bool raster_submit_status(std::uint64_t serial,RasterStage from,RasterStage to) {
+ auto pos=stages.find(serial);
+ if (pos==stages.end() || pos->second!=from) return false;
+ pos->second=to;
+ return true;
+}
+}
+std::vector<WGPUQueueWorkDoneCallbackInfo> pending;
+void wgpuQueueOnSubmittedWorkDone(int q,WGPUQueueWorkDoneCallbackInfo c){
+ assert(q==1 && c.mode==WGPUCallbackMode_AllowProcessEvents && c.callback && c.userdata1);
+ pending.push_back(c);
+}
+void finish(unsigned i,int status) {
+ auto c=pending.at(i);pending.at(i)={};
+ assert(c.callback);c.callback(status,0,c.userdata1,nullptr);
+}
 '''
     text=stub+function+r'''
-int main(){for(int code=0;code<5;++code){status=code;sequence=0;assert(wait_gpu()==(code==1));assert(sequence==3);}}
+int main(){
+ using Stage=hse::RasterStage;
+ using hse::stages;
+ hse_submitted(0);hse_submitted(999);assert(pending.empty());
+ for(int code=0;code<5;++code){
+  const auto serial=std::uint64_t(code+1);
+  stages[serial]=Stage::prepared;
+  hse_submitted(serial);
+  assert(stages.at(serial)==Stage::submitted && pending.size()==1);
+  hse_submitted(serial);assert(pending.size()==1); // no duplicate observer
+  finish(0,code);pending.clear();
+  assert(stages.at(serial)==(code==1?Stage::completed:Stage::failed));
+ }
+ // Each successful or failed callback belongs to its own submission.
+ for(unsigned i=10;i<26;++i){stages[i]=Stage::prepared;hse_submitted(i);}
+ assert(pending.size()==16);
+ stages[26]=Stage::prepared;hse_submitted(26);
+ assert(stages.at(26)==Stage::unobserved && pending.size()==16);
+ for(unsigned i=16;i>0;--i)finish(i-1,(i%2)?1:0);
+ for(unsigned i=10;i<26;++i)assert(stages.at(i)==(i%2?Stage::failed:Stage::completed));
+ // Pool entry returns only after its earlier callback has actually run.
+ pending.clear();stages[27]=Stage::prepared;hse_submitted(27);
+ assert(pending.size()==1);finish(0,1);assert(stages.at(27)==Stage::completed);
+}
 '''
     cpp=tmp_path/'completion.cpp';cpp.write_text(text);binary=tmp_path/'completion'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-no-pie',str(cpp),'-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-    verifier=source[source.index('void verify_isolated_replay_impl()'):source.index('void verify_isolated_replay()')]
-    assert verifier.index('if(!wait_gpu())')<verifier.index('gpu_completed(sub.scene_submission)')<verifier.index('g_replay->run(')
-    assert 'if(ok)ok=wait_gpu();' in verifier

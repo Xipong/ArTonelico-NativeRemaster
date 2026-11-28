@@ -216,18 +216,14 @@ class NativeResourceManifest(unittest.TestCase):
     def test_cpp_directory_session_updated_binding_and_partial_fallback(self):
         self.native('directories')
 
-    def test_default_manifest_and_runtime_mirrors(self):
+    def test_default_manifest_and_source_binding(self):
         self.assertEqual(ar.digest((ROOT / 'game-data/fonts.at1res').read_bytes()), producer.BLOB_SHA256)
         profile.validate_manifest(ROOT)
-        for canonical, staged in (
-            ('at1_native_resources.cpp', 'src/at1_native_resources.cpp'),
-            ('at1_native_resources.hpp', 'include/at1_native_resources.hpp'),
-            ('at1_resource_provider.hpp', 'include/at1_resource_provider.hpp'),
-            ('at1_resource_package.hpp', 'include/at1_resource_package.hpp'),
-            ('at1_resource_manifest.hpp', 'include/at1_resource_manifest.hpp'),
-        ):
-            self.assertEqual((ROOT / 'native' / canonical).read_bytes(),
-                             (ROOT / 'upstream/runtime/runtime' / staged).read_bytes())
+        from native_header_delivery import check_resource_header
+        check_resource_header('at1_resource_manifest.hpp')
+        self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_native_resources.cpp').exists())
+        self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp',
+                      (ROOT/'upstream/runtime/CMakeLists.txt').read_text())
 
     def test_independent_literal_source_and_selected_original_ordinals(self):
         blob, receipt, members, pack, source, references, expected = self.many

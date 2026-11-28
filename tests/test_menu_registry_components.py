@@ -18,8 +18,8 @@ class MenuRegistryComponents(unittest.TestCase):
     def test_component_mirror_and_staging_contract(self):
         build=module('menu_registry_build',ROOT/'tools/build_windows.py');pointer=module('menu_registry_pointer',ROOT/'tools/instrument_pointer_units.py')
         for name in ('at1_ui_owner.hpp','at1_source_menu_registry.hpp'):
-            self.assertEqual((ROOT/'native'/name).read_bytes(),(ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
-            self.assertEqual(build.DESKTOP_NATIVE_SOURCES['native/'+name],'runtime/include/'+name)
+            self.assertFalse((ROOT/'upstream/runtime/runtime/include'/name).exists())
+            self.assertEqual(build.DESKTOP_NATIVE_SOURCES['native/'+name],'native/'+name)
             self.assertIn('native/'+name,pointer.DESKTOP_SOURCES)
         identity=(ROOT/'native/at1_ui_owner.hpp').read_text()
         self.assertNotIn('#include',identity);self.assertNotIn('0x',identity)

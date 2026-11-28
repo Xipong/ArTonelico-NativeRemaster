@@ -24,8 +24,8 @@ For high tiles with disjoint ink, direct source-cell integration can avoid an in
 
 | Question | Narrowest check |
 | --- | --- |
-| Are advances, tile conversion and fit correct? | [Fixed-point pen](../../../tests/test_native_text_pen.py), [complete Rodin provider](../../../tests/test_rodin_pc_font.py), [ink bounds and dedup collisions](../../../tests/test_native_ui_ink_bounds.py). |
-| Did a real page produce/submit the right geometry and preserve fallback? | [Page producer and submission](../../../tests/test_native_ui.py), [retail page lifecycle](../../../tests/test_native_system_page.py). A typed layer or recording sink is not a gameplay screenshot. |
-| Does the production shader sample correctly? | [Offscreen runner](../../../tests/run_native_ui_linux.py): use `--work-dir` with an owned output directory, `--direct-high --red-control` for direct coverage, or the ordinary run for dense/sparse/low glyphs. Captured-caption/prompt inputs are separate from the synthetic negative controls. |
+| Are advances, tile conversion and fit correct? | [Fixed-point pen](../../../tests/ui/test_native_text_pen.py), [complete Rodin provider](../../../tests/ui/test_rodin_pc_font.py), [ink bounds and dedup collisions](../../../tests/ui/test_native_ui_ink_bounds.py). |
+| Did a real page produce/submit the right geometry and preserve fallback? | [Page producer and submission](../../../tests/ui/test_native_ui.py), [retail page lifecycle](../../../tests/test_native_system_page.py). A typed layer or recording sink is not a gameplay screenshot. |
+| Does the window shader sample correctly? | [Offscreen runner](../../../tests/run_window_ui_wgpu.py): use `--work-dir` with an owned output directory and `--backend vulkan`. The current window shader and real packet encoder are compared against a source-cell oracle at several window sizes, including high DPI. It does not replay the former GS compute ABI or retail captions. |
 
 Check the actual PLAYER at the intended aspect/physical output and compare unresized crops before accepting a visual change. Offline readback does not establish frame pacing, physical scanout or full-game font coverage.

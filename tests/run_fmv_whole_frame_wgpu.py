@@ -103,7 +103,7 @@ def build(args):
     # Freeze the exact concurrently edited renderer/producer inputs for this
     # executable, not a copy of the tree or a claim about later title edits.
     shadow=obj/'bound'
-    own_sources=[TEST/'fmv_whole_frame_wgpu.cpp',R/'include/at1_fmv_frame.hpp',
+    own_sources=[TEST/'fmv_whole_frame_wgpu.cpp',R/'include/at1_fmv_frame.hpp', ROOT/'native/at1_fmv_subtitles.hpp',
                  G.parent/'at1_fmv_whole_frame.hpp',G.parent/'at1_fmv_transaction.hpp']
     native_sources=[G/(name+'.cpp') for name in ('hwdraw','hwstat','at1_hd_textures','authored_painter')]
     engine=R.parent/'engine'
@@ -148,7 +148,7 @@ def build(args):
     shader_text={name:bound[G/name].decode() for _,name in shaders}
     (obj/'shaders.cpp').write_text('\n'.join(f'extern const char {sym}[]=R"FMV({shader_text[name]})FMV";' for sym,name in shaders))
     sources=[local(own_sources[0]),obj/'boundaries.cpp',obj/'memory.cpp',obj/'shaders.cpp',*map(local,native_sources)]
-    includes=(obj,local(R/'src'),local(R/'include'),G,G.parent,R/'src',R/'include',engine/'include',ROOT/'native',TEST/'vendor/wgpu-native/include')
+    includes=(obj,local(R/'src'),local(R/'include'),local(ROOT/'native'),G,G.parent,R/'src',R/'include',engine/'include',ROOT/'native',TEST/'vendor/wgpu-native/include')
     flags=[os.environ.get('CXX','c++'),'-std=c++20','-DPS2_GPU','-O0','-ffp-contract=off',
         '-ffunction-sections','-fdata-sections',*['-I'+str(p) for p in includes]]
     def compile_one(src):

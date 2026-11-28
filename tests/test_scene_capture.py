@@ -105,7 +105,7 @@ def test_scene_capture_delivery():
     import package_port as package
     import resource_profile as profiles
     name='native/at1_scene_capture.hpp'
-    assert build.SLICE_NATIVE_SOURCES[name]=='runtime/include/at1_scene_capture.hpp'
+    assert build.SLICE_NATIVE_SOURCES[name]==name
     assert 'at1_scene_capture.hpp' in package.SLICE_NATIVE_FILES
     import instrument_model_resource_units as model
     base = {'00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
@@ -121,7 +121,8 @@ def test_scene_capture_delivery():
     assert not package.resource_hook_roster(dict.fromkeys(removed, 'recorded hook'))
     assert not package.resource_hook_roster(dict.fromkeys(removed | {'0010229C'}, 'wrong PC, same count'))
     assert not package.resource_hook_roster(list(current))
-    assert (ROOT/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_scene_capture.hpp').read_bytes()
+    assert build._NATIVE_SOURCES.direct_native_source(ROOT, ROOT/'upstream/runtime',
+        (ROOT/'upstream/runtime/CMakeLists.txt').read_text(), name) == ROOT/name
     assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     module='tools/instrument_scene_units.py'
     assert module in package.SLICE_TOOLS

@@ -74,6 +74,7 @@ def main():
     command = [str(COMPILER), '-std=c++20', '-O1', '-ffp-contract=off', '-ffunction-sections',
                '-fdata-sections', '-Wl,--gc-sections', '-static-libgcc', '-static-libstdc++',
                '-I'+winpath(RUNTIME / 'runtime/src'), '-I'+winpath(RUNTIME / 'runtime/include'),
+               '-I'+winpath(PROJECT / 'native'),
                '-I'+winpath(WGPU / 'include'), '-I'+winpath(obj),
                winpath(PROJECT / 'tests/gs_date24_wgpu.cpp'),
                winpath(WGPU / 'lib/libwgpu_native.dll.a'), '-o', winpath(binary)]

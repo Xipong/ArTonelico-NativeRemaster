@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from test_native_packet_transport import production_transport_source
-from test_gpu_present_ack import scope
+from rendering.presentation.test_gpu_present_ack import scope
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = ROOT.parents[1] / 'builds/ArTonelicoNative/private'
@@ -88,7 +88,7 @@ def test_retail_burst_type5_producer_to_gif(tmp_path):
     build = subprocess.run([
         'g++', '-std=c++20', '-DPS2_GPU', '-O1', '-g', '-mavx2', '-ffunction-sections', '-Wl,--gc-sections',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-        '-I' + str(tmp_path), '-I' + str(RT / 'include'), '-I' + str(RT / 'src'),
+        '-I' + str(tmp_path), '-I' + str(RT / 'include'), '-I' + str(ROOT/'native'), '-I' + str(RT / 'src'),
         str(ROOT / 'tests/battle_burst_transport.cpp'), '-o', str(binary)
     ], capture_output=True, text=True, timeout=90)
     assert build.returncode == 0, build.stdout + build.stderr

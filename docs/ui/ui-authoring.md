@@ -16,8 +16,7 @@
 | Диалоги | `localization/ru-opening/opening.at1text` | [Редактирование диалогов](../../localization/EDITABLE_DIALOGUE.md) |
 | Какой участок исходного атласа принадлежит спрайту | `native/at1_battle_materials.hpp`, source bindings и записи исходного ресурса | Меняется вместе с доказательством источника; для просмотра используйте сетку редактора |
 
-`config/ui-layout.json` — канонический профиль. `native/at1_ui_layout_data.hpp`
-и `upstream/runtime/runtime/include/at1_ui_layout_data.hpp` генерируются из него.
+`config/ui-layout.json` — канонический профиль. Единственный заголовок `native/at1_ui_layout_data.hpp` генерируется из него и подключается напрямую при сборке.
 Редактирование профиля не требует знаний GS, адресов ELF или поиска чисел
 по нескольким C++-файлам.
 
@@ -27,12 +26,12 @@
 # Найти владельца, текущие значения, пределы и связанные строки.
 python tools/ui_layout.py show battle.commands
 
-# Одна операция обновляет JSON и оба заголовка.
+# Одна операция обновляет JSON и канонический заголовок.
 python tools/ui_layout.py set battle.commands font_px=16 baseline_px=17.5
 python tools/ui_layout.py set field.encounter anchor=right offset_x=-24 offset_y=12
 python tools/ui_layout.py set battle.party anchor=right extra_inset_px=6 burst_gap_px=3
 
-# После ручной правки JSON: обновить оба заголовка.
+# После ручной правки JSON: обновить канонический заголовок.
 python tools/ui_layout.py generate
 python tools/ui_layout.py validate
 

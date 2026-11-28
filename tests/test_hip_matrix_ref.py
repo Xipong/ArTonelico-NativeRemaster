@@ -45,7 +45,8 @@ def test_hip_matrix_ref_writer(tmp_path, monkeypatch):
     full_unit = tmp_path / name
     full_unit.write_text(changed)
     cxx = shlex.split(os.environ.get('CXX', 'clang++'))
-    common = cxx + ['-std=c++20', '-I' + str(RUNTIME / 'include')]
+    common = cxx + ['-std=c++20', '-I' + str(RUNTIME / 'include'),
+                    '-I' + str(RUNTIME.parent / 'engine/include'), '-I' + str(ROOT / 'native')]
     subprocess.run(common + ['-fsyntax-only', '-I' + str(generated), str(full_unit)], check=True, timeout=60)
     exe = tmp_path / ('hip-matrix-ref.exe' if sys.platform == 'win32' else 'hip-matrix-ref')
     subprocess.run(common + ['-O2', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',

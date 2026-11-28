@@ -58,7 +58,7 @@ def native_record(stages, labels=False, runtime=R):
         native['canonical_native_sources'].update({n: build.digest(ROOT/n) for n in
             (*build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')})
         native.update({key+'_hooks': {} for key in ('text', 'ui_text', 'name_text')})
-        mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+        mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
         native['texture_label_hooks'] = {
             'script': build.file_binding(ROOT/'tools/instrument_texture_label_units.py'),
             'receipt': build.file_binding(stages['texture_label']/build.TEXTURE_LABEL_RECEIPT),
@@ -69,11 +69,15 @@ def native_record(stages, labels=False, runtime=R):
     return native
 
 
-SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_resource_identity.hpp',
+SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_audio_contract.hpp',
+                 'native/at1_audio_trace.hpp', 'native/at1_audio_loop_contract.hpp', 'native/at1_resource_identity.hpp',
                  'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
                  'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
                  'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
-                 'native/at1_scene_registry.hpp')
+                 'native/at1_native_resources.hpp', 'native/at1_resource_file.hpp',
+                 'native/at1_resource_package.hpp', 'native/at1_resource_provider.hpp',
+                 'native/at1_scene_registry.hpp', 'native/at1_hse_actor_session.hpp',
+                 'native/at1_hse_provisional_ranges.hpp', 'native/at1_hse_source_adapter.hpp')
 
 
 @pytest.mark.parametrize('failure,member', [
@@ -85,18 +89,31 @@ SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_resource_identity.hp
 def test_atomic_canonical_slice_source_maps(fixture_repo,failure,member):
     bw.stage_complete_native_runtime(fixture_repo)
     profile=dict(ui_text_hooks=True,name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
-    expected={n:build.digest(ROOT/n) for n in (*build.native_profile_sources(),build.HD_SAMPLING_SOURCE)}
+    expected={n:build.digest(ROOT/n) for n in (*build.native_profile_sources(),
+        *build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, build.HD_SAMPLING_SOURCE)}
     assert build.validate_native_sources(fixture_repo,**profile)==expected
     if failure=='cmake':
         (fixture_repo/'CMakeLists.txt').write_text('')
     elif failure=='decoder':
         (fixture_repo/build.ADX_SOURCES[0]).unlink()
+    elif build.SLICE_NATIVE_SOURCES[member] == member:
+        # A direct source must be consumed from native/, never a restored mirror.
+        if failure == 'missing':
+            cmake = fixture_repo/'CMakeLists.txt'
+            cmake.write_text(cmake.read_text().replace(build._NATIVE_SOURCES.direct_cmake_source(member), ''))
+        else:
+            retired = fixture_repo/build._NATIVE_SOURCES.native_mirrors(Path(member).name)[member]
+            retired.parent.mkdir(parents=True, exist_ok=True)
+            if failure == 'tampered':
+                retired.write_bytes((ROOT/member).read_bytes()+b'// drift')
+            else:
+                retired.symlink_to(ROOT/member)
     else:
         path=fixture_repo/build.SLICE_NATIVE_SOURCES[member]
         if failure=='missing':path.unlink()
         elif failure=='tampered':path.write_bytes(path.read_bytes()+b'// drift')
         elif failure=='symlink':path.unlink();path.symlink_to(ROOT/member)
-    with pytest.raises(ValueError,match='canonical|CMake|runtime source missing'):
+    with pytest.raises(ValueError,match='canonical|CMake|runtime source missing|retired native runtime mirror'):
         build.validate_native_sources(fixture_repo,**profile)
 
 
@@ -175,7 +192,7 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
     shutil.copytree(R/'engine/include',runtime/'engine/include',dirs_exist_ok=True)
     bw.stage_complete_native_runtime(runtime)
     # The checkout's real CMake file above must already own the System source.
-    assert build.SYSTEM_NATIVE_SOURCES['native/at1_system_menu.cpp'] in (runtime/'CMakeLists.txt').read_text()
+    assert build._NATIVE_SOURCES.direct_cmake_source('native/at1_system_menu.cpp') in (runtime/'CMakeLists.txt').read_text()
     source=build.source_identity(runtime,None)
     cache['receipt'].update(runtime_revision=source['revision'],runtime_source=source)
     # The fixture archive models only Windows compilation/linking. Its inputs
@@ -194,12 +211,14 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
     assert receipt['build_profile']=='at1-native-pc-v1'
     assert [k for k in receipt if k.endswith('_hooks')] == [mode+'_hooks' for mode,_ in build.NATIVE_TRANSFORMS]
     assert 'native/at1_texture_labels.cpp' in receipt['canonical_native_sources']
-    assert 'runtime/include/at1_texture_labels.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'native/at1_texture_labels.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'runtime/include/at1_texture_labels.hpp' not in receipt['game_inputs']['runtime_headers']
     assert build.validate_texture_label_receipt(Path(receipt['generated']), runtime, receipt)
     assert receipt['native_slices']==build.validate_slice_receipts(Path(receipt['generated']),runtime,receipt)
     assert receipt['game_compile']==cache['compile']
     assert 'native/at1_native_resources.hpp' in receipt['canonical_native_sources']
-    assert 'runtime/include/at1_native_music.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'native/at1_native_music.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'runtime/include/at1_native_music.hpp' not in receipt['game_inputs']['runtime_headers']
     assert ('delta-build' in events) is patch_cache
     if patch_cache:
         assert receipt['game_cache']['mode']=='patched'
@@ -220,7 +239,9 @@ def export_baseline(composed):
                       *port.COMPONENT_NATIVE_FILES,port.STREAM_NATIVE)
         for n in native_files:
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
-            ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
+            staged = port.runtime_native_path(n)
+            if staged != 'native/' + n:
+                ep.put(test.runtime, staged, (ROOT/'native'/n).read_bytes())
         slice_tools = port.SLICE_TOOLS
         for n in (*slice_tools, *build.texture_label_source_files(ROOT), *port.COMPONENT_TOOLS,
                   'tools/input_source_profiles.py'): ep.put(test.project,n,(ROOT/n).read_bytes())
@@ -336,7 +357,8 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
             # the actual resource transform contract, not ZIP content hashing.
             member='diagnostics/build/'+port.SLICE_RECEIPTS['resource']
             receipt=json.loads(contents[member])
-            owners = port.slice_hook_owners(port.verified_source_files(m['provenance']['runtime_source']))
+            owners = port.slice_hook_owners(port.verified_source_files(m['provenance']['runtime_source']),
+                                            m['provenance']['canonical_native_sources'])
             assert port.resource_hook_roster(receipt['hooks'], owners)
             del receipt['hooks']['00102298']
             contents[member]=json.dumps(receipt).encode()

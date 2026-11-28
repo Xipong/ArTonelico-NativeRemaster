@@ -58,9 +58,9 @@ def executable(tmp_path_factory):
     elif os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
     sources = [ROOT / 'tests/component_disc_reader.cpp', RUNTIME / 'src/disc.cpp',
-               RUNTIME / 'src/at1_game_data_layout.cpp']
+               ROOT / 'native/at1_game_data_layout.cpp']
     invoke([*compiler, *flags, '-I' + native(RUNTIME / 'include'),
-            '-I' + native(RUNTIME.parent / 'host'),
+            '-I' + native(RUNTIME.parent / 'host'), '-I' + native(ROOT / 'native'),
             *map(native, sources), '-o', native(binary)], env=run_win_env(out) if win else None)
     if WIN_CXX and os.name != 'nt':
         binary.chmod(0o700)
@@ -358,6 +358,9 @@ def test_sparse_component_across_4_gib(executable, tmp_path):
     witness(executable, 'large', layout, part)
 
 
-def test_runtime_mirrors_match():
-    for name, folder in [('at1_game_data_layout.hpp', 'include'), ('at1_game_data_layout.cpp', 'src')]:
-        assert (ROOT / 'native' / name).read_bytes() == (RUNTIME / folder / name).read_bytes()
+def test_runtime_uses_canonical_layout():
+    assert (ROOT / 'native/at1_game_data_layout.hpp').is_file()
+    assert not (RUNTIME / 'include/at1_game_data_layout.hpp').exists()
+    assert '${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.hpp' in (RUNTIME.parent / 'CMakeLists.txt').read_text()
+    assert not (RUNTIME / 'src/at1_game_data_layout.cpp').exists()
+    assert '${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp' in (RUNTIME.parent / 'CMakeLists.txt').read_text()

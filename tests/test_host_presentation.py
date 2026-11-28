@@ -15,6 +15,15 @@ def motion_slice(host):
     return 'struct WindowMotion' + host.split('struct WindowMotion', 1)[1].split('\n#endif', 1)[0]
 
 
+def test_source_tick_publication_order():
+    # Preserve the live EE/host boundary check from the retired packed replay
+    # fixture. Increment the source before announcing it to the host, then
+    # retire the VBlank through the hardware path.
+    system = (ROOT / 'upstream/runtime/runtime/src/system.cpp').read_text()
+    mark = system.index('g_options.on_vblank()')
+    assert system.rindex('++g_frames', 0, mark) < mark < system.index('hw::vblank_start();', mark)
+
+
 class HostPresentation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -137,7 +146,7 @@ int main(){
         subprocess.run([str(binary)], check=True, timeout=10)
 
     def test_window_tail_observes_real_service_order_without_owning_the_slot(self):
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()
         service = motion_slice(host) + '\n' + scope(host, 'void service_gpu_presentation(')
         service += '\n' + scope(host, 'int presentation_wait_timeout(')
@@ -252,7 +261,7 @@ int main(){
         unit.write_text(cpp)
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
-                                 '-I'+str(ROOT/'upstream/runtime/host'),
+                                 '-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'native'),
                                  '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/runtime/src'),
                                  str(unit),'-o',str(binary)],
                        check=True,timeout=90)
@@ -272,7 +281,7 @@ int main(){
         self.assertEqual(lines[-1],'[at1-window-tail] records=4096 omitted=2')
 
     def test_future_marker_gives_unseen_predecessor_one_legal_turn(self):
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         runtime = ROOT/'upstream/runtime'
         gs = (runtime/'runtime/src/gs/gs.cpp').read_text()
         gpu = (runtime/'runtime/src/gs/gpu/gpu.cpp').read_text()
@@ -308,7 +317,7 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                 slice_file.write_text(gpu_owner + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
-                                         '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),
+                                         '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),'-I'+str(ROOT/'native'),
                                          '-I'+str(runtime/'runtime/src'),
                                          '-I'+str(self.out),str(ROOT/'tests/source_turn_cpu.cpp'),'-o',str(binary)],
                                check=True,timeout=90)
@@ -434,7 +443,7 @@ int main(){
         self.assertLess(owner.index('gpu::capture_source_pending()'),owner.index('queue::render().peek'))
 
     def test_final_capture_drain_executes_real_host_loop(self):
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
         final_loop=scope(host,'if (drain_diagnostic_sources) {')
         source=r'''
@@ -489,7 +498,7 @@ int main(){
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
     def test_exact_capture_fences_an_empty_vu_input(self):
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         system=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
         drain=scope(system,'void drain_vu_thread() {')
         source=r'''
@@ -543,7 +552,7 @@ int main(int argc,char **argv){
         self.assertLess(worker.index('require_presented(status, j.trace_route, j.present_frame);'),
                         worker.index('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);'))
         self.assertIn('fail_lost_presentation();', source)
-        from run_isolated_replay_linux import scope
+        from cpp_source import scope
         viewport = scope(source, 'WindowReceipts encode_picture(')
         self.assertIn('picture_viewport(words)', viewport)
         self.assertIn('words[5]', scope(source, 'FittedViewport picture_viewport('))  # immutable picture words
@@ -551,7 +560,8 @@ int main(int argc,char **argv){
 
     def test_native_settings_share_refresh_aware_preset_owner(self):
         owner = ROOT / 'native/at1_player_settings.hpp'
-        self.assertEqual(owner.read_bytes(), (ROOT / 'upstream/runtime/host/at1_player_settings.hpp').read_bytes())
+        self.assertTrue(owner.is_file())
+        self.assertFalse((ROOT / 'upstream/runtime/host/at1_player_settings.hpp').exists())
         host = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
         self.assertIn('host_presentation::rates_for_display(at1_player_settings::presentation_rates,hz,g_settings.draft.fps)', host)
         self.assertIn('host_settings::cycle(g_settings.draft.fps,step,rates)', host)

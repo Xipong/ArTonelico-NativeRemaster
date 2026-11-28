@@ -20,7 +20,7 @@
 <a id="панорама-d007-и-люк-после-боя"></a>
 ## Qmap, panorama и billboard
 
-Пять исходных Qmap writer families публикуют локальные вершины непосредственно через `at1_qmap_atlas.hpp`. Типы 50 и 51, пол, decor, backdrop и billboard используют постоянные resource leases. Прежняя атрибуция через `at1_atlas_dma`, PACKED и GS kick удалена.
+Пять исходных Qmap writer families публикуют локальные вершины непосредственно через `at1_qmap_atlas.hpp`. Типы 50 и 51, пол, decor, backdrop и billboard используют постоянные resource leases. Геометрия больше не зависит от атрибуции PACKED или GS kick.
 
 `WorldResources` проверяет реальные записи исходной памяти и освобождение блока. Неизменённая сетка сохраняется между исходными и промежуточными кадрами. UV phase, зеркальность, фильтр, палитра, STQ и глубина принадлежат ресурсу/материалу; положение billboard и камера принадлежат экземпляру.
 
@@ -30,7 +30,7 @@
 
 ## Проверка
 
-- Source/AOT: `test_field_camera_source.py`, `test_qmap_corner_source.py`, `test_instrumentation_composition.py` с оригинальным ELF. Проверяются локальные координаты, материалы, callbacks, budget и continuation.
-- Resource/transport: `test_native_geometry_contract.py`, `test_qmap_atlas_transport.py` и существующие scene transport fixtures проверяют dirty/free/reuse и удержание старого кадра.
-- WGPU: `run_qmap_apron_wgpu.py --world-motion-only` сравнивает RGBA и depth для Qmap, STQ fan, panorama, affine camera, resident DDS, HiP, point/line и широких апертур. Камера не должна загружать геометрию; неизменная выборка не должна записывать uniforms.
+- Source/AOT: [`test_field_camera_source.py`](../../../tests/rendering/geometry/test_field_camera_source.py), [`test_qmap_atlas_transport.py`](../../../tests/rendering/geometry/test_qmap_atlas_transport.py) и [`test_instrumentation_composition.py`](../../../tests/test_instrumentation_composition.py) с оригинальным ELF и raw AOT. Проверяются локальные координаты, материалы, callbacks, budget и continuation.
+- Ресурсы и raster: [`test_native_geometry_contract.py`](../../../tests/rendering/geometry/test_native_geometry_contract.py) проверяет lifetime и wire-границу; [`test_native_scene_side_clip.py`](../../../tests/rendering/geometry/test_native_scene_side_clip.py) — записи color/depth и авторитет удержанного depth bank.
+- WGPU: [`tests/run_qmap_apron_wgpu.py --world-motion-only`](../../../tests/run_qmap_apron_wgpu.py) сравнивает RGBA и depth для Qmap, STQ fan, panorama, affine camera, resident DDS, HiP, point/line и широких апертур. Камера не должна загружать геометрию; неизменная выборка не должна записывать uniforms.
 - Обычный PLAYER: прогулка, бои, панорама и переходы с lossless сравнением исходных и промежуточных кадров. Компонентные проверки не устанавливают темп всей кампании.

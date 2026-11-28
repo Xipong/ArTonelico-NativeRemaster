@@ -11,7 +11,7 @@ def test_scene_provenance_cpu(tmp_path):
 
 
 def test_scene_provenance_wiring():
-    assert (ROOT/'native/at1_scene_provenance.hpp').read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_scene_provenance.hpp').read_bytes()
+    assert not (ROOT/'upstream/runtime/runtime/include/at1_scene_provenance.hpp').exists()
     source=(ROOT/'upstream/runtime/runtime/src/dmac.cpp').read_text()
     start=source.index('    case 2: {\n')
     stop=source.index('    case 9:',start)
@@ -22,5 +22,5 @@ def test_scene_provenance_wiring():
     header=(ROOT/'native/at1_scene_provenance.hpp').read_text()
     assert 'at1_native_packets' not in header and 'gif::' not in header and 'gs::' not in header
 
-    for path in ("tools/build_windows.py","tools/package_port.py","tools/resource_profile.py"):
-        assert "at1_scene_provenance.hpp" in (ROOT/path).read_text()
+    from native_header_delivery import check_resource_header
+    check_resource_header('at1_scene_provenance.hpp')

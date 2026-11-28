@@ -11,6 +11,9 @@ import pytest
 import run_portable
 
 
+STANDALONE_SUITE = 'input/test_pointer_aspect_gate.py'
+
+
 @pytest.fixture
 def portable(tmp_path):
     repo = tmp_path / 'private checkout'
@@ -25,7 +28,9 @@ def portable(tmp_path):
 
     def run(files, *args, extra_env=None):
         for name, source in files.items():
-            (tests / name).write_text(source)
+            path = tests / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source)
         result = subprocess.run([sys.executable, '-B', str(runner), '--compiler', 'true',
                                  '--output', str(output), *args], cwd=tmp_path, env=env | (extra_env or {}),
                                 text=True, capture_output=True, timeout=20)
@@ -75,7 +80,7 @@ def test_real_failure():
 
 
 def test_only_registered_standalone_uses_its_entrypoint(portable):
-    driver = 'test_pointer_aspect_gate.py'
+    driver = STANDALONE_SUITE
     ordinary = 'test_has_main_but_no_tests.py'
     result, output = portable({
         driver: '''import os
@@ -93,14 +98,14 @@ if __name__ == '__main__':
 ''',
         'test_asset_portable_names.py': 'raise AssertionError("not selected")',
         'test_port_launcher.py': 'raise AssertionError("excluded")',
-    }, '--suite', ordinary, '--suite', driver)
+    }, '--suite', ordinary, '--suite', 'tests/' + driver)
     assert result.returncode == 1, result.stderr
     data = json.loads((output / 'summary.json').read_text())
     assert data['status'] == 'failed'
-    assert data['selected'] == [ordinary, driver]
-    assert data['drivers'] == {ordinary: 'pytest', driver: 'standalone'}
-    assert 'test_port_launcher.py' in data['excluded_suites']
-    zero, standalone = data['suites']
+    assert data['selected'] == ['tests/' + driver, 'tests/' + ordinary]
+    assert data['drivers'] == {'tests/' + ordinary: 'pytest', 'tests/' + driver: 'standalone'}
+    assert 'tests/test_port_launcher.py' in data['excluded_suites']
+    standalone, zero = data['suites']
     assert (zero['status'], zero['returncode'], zero['failure_reason']) == ('failed', 5, 'no_tests_collected')
     assert zero['tests'] == 0
     assert 'DO NOT RUN THIS' not in (output / zero['log']).read_text()
@@ -113,7 +118,7 @@ if __name__ == '__main__':
 
 def test_failed_pytest_and_standalone_preserve_bounded_reasons(portable):
     result, output = portable({
-        'test_pointer_aspect_gate.py': r'''import sys
+        STANDALONE_SUITE: r'''import sys
 
 def main():
     sys.stderr.write('error: cannot read C:\\Users\\private-user\\private.dat\n')
@@ -142,7 +147,7 @@ def broken():
 def test_setup(broken):
     pass
 ''',
-    }, '--suite', 'test_pointer_aspect_gate.py', '--suite', 'test_sample.py')
+    }, '--suite', 'tests/' + STANDALONE_SUITE, '--suite', 'test_sample.py')
     assert result.returncode == 1, result.stderr
     raw = (output / 'summary.json').read_text()
     data = json.loads(raw)
@@ -159,7 +164,7 @@ def test_setup(broken):
         assert 'private-user' not in log.read_text()
     assert (module['status'], module['returncode']) == ('failed', 1)
     assert module['skip_reasons'] == ['fixture not provided']
-    assert module['junit'] == 'test_sample/results.xml'
+    assert module['junit'] == 'tests/test_sample.py/results.xml'
     assert data['totals'] == {'tests': 4, 'failures': 1, 'errors': 1, 'skipped': 1, 'passed': 1}
     failure, error = module['case_diagnostics']
     assert failure['name'] == 'test_failure' and 'broken invariant' in failure['snippet']
@@ -180,9 +185,9 @@ def test_missing_junit_is_never_a_pass(portable, code):
 
 
 def test_missing_standalone_entrypoint_and_failed_aot_are_not_skips(portable):
-    filename = 'test_pointer_aspect_gate.py'
+    filename = STANDALONE_SUITE
     result, output = portable({filename: '"""Missing registered callable."""\n'},
-                              '--suite', filename, '--aot', '--elf', '/private/not-supplied/boot.elf')
+                              '--suite', 'tests/' + filename, '--aot', '--elf', '/private/not-supplied/boot.elf')
     assert result.returncode == 1, result.stderr
     raw = (output / 'summary.json').read_text()
     data = json.loads(raw)
@@ -216,7 +221,8 @@ def test_existing_pytest_skip_stays_a_skip(portable):
 def test_timeout_keeps_output_without_inventing_exit_code(tmp_path, monkeypatch):
     tests = tmp_path / 'tests'
     tests.mkdir()
-    path = tests / 'test_pointer_aspect_gate.py'
+    path = tests / STANDALONE_SUITE
+    path.parent.mkdir()
     path.write_text('import time\ndef main():\n    print("reached fixture", flush=True)\n    time.sleep(20)\n')
     monkeypatch.setattr(run_portable, 'ROOT', tmp_path)
     monkeypatch.setattr(run_portable, 'SUITE_TIMEOUT', 1)
@@ -228,3 +234,72 @@ def test_timeout_keeps_output_without_inventing_exit_code(tmp_path, monkeypatch)
     assert entry['timeout_seconds'] == 1 and 'tests' not in entry
     assert 'reached fixture' in entry['output_excerpt']
     assert 'reached fixture' in (output / entry['log']).read_text()
+
+
+
+def test_recursive_discovery_runs_same_named_suites_in_isolation(portable):
+    case = """def test_suite():
+    from pathlib import Path
+    import os
+    scratch = Path(os.environ['AGENT_RUN_DIR'])
+    assert not list(scratch.iterdir())
+    (scratch / 'ran').write_text(__file__)
+"""
+    result, output = portable({
+        'test_shared.py': case,
+        'rendering/geometry/test_shared.py': case,
+        'rendering/geometry/test_unique.py': case,
+        'fixtures/test_not_a_suite.py': 'raise AssertionError("fixture collected")',
+        'rendering/vendor/test_not_a_suite.py': 'raise AssertionError("vendor collected")',
+        'test_port_launcher.py': 'raise AssertionError("excluded collected")',
+    }, '--jobs', '3')
+    assert result.returncode == 0, result.stderr
+    data = json.loads((output / 'summary.json').read_text())
+    expected = ['tests/rendering/geometry/test_shared.py',
+                'tests/rendering/geometry/test_unique.py', 'tests/test_shared.py']
+    assert data['selected'] == expected
+    assert set(data['excluded_suites']) == {'tests/test_port_launcher.py'}
+    assert data['totals'] == {'tests': 3, 'passed': 3, 'failures': 0, 'errors': 0, 'skipped': 0}
+    assert [entry['suite'] for entry in data['suites']] == expected
+    for suite, entry in zip(expected, data['suites']):
+        assert entry['junit'] == f'{suite}/results.xml'
+        assert (output / entry['log']).is_file()
+        assert (output / suite / 'run/ran').read_text().endswith(suite)
+
+
+def test_list_and_unique_basename_select_nested_suite(portable):
+    case = 'def test_visible(): assert True'
+    result, _ = portable({
+        'rendering/geometry/test_nested.py': case,
+        'test_unrequested.py': case,
+        STANDALONE_SUITE: 'def main(): return 0',
+        'rendering/geometry/test_pointer_aspect_gate.py': case,
+    }, '--list', '--suite', 'test_nested.py',
+       '--suite', 'tests/rendering/geometry/test_pointer_aspect_gate.py')
+    assert result.returncode == 0, result.stderr
+    selection = json.loads(result.stdout)
+    expected = ['tests/rendering/geometry/test_nested.py',
+                'tests/rendering/geometry/test_pointer_aspect_gate.py']
+    assert selection['selected'] == expected
+    assert selection['drivers'] == dict.fromkeys(expected, 'pytest')
+
+
+@pytest.mark.parametrize('name, reason', [
+    ('test_same.py', 'ambiguous suite'),
+    ('test_port_launcher.py', 'ambiguous suite'),  # exclusion must not hide ambiguity
+    ('tests/test_port_launcher.py', 'unknown or nonportable suite'),
+    ('not_the_owner/test_same.py', 'unknown or nonportable suite'),
+])
+def test_suite_selection_rejects_ambiguous_and_incorrect_paths(portable, name, reason):
+    case = 'def test_visible(): assert True'
+    result, _ = portable({
+        'test_same.py': case,
+        'rendering/geometry/test_same.py': case,
+        'test_port_launcher.py': case,
+        'rendering/geometry/test_port_launcher.py': case,
+    }, '--list', '--suite', name)
+    assert result.returncode == 2, result.stderr
+    assert reason in result.stderr
+    if reason == 'ambiguous suite':
+        assert f'tests/{name}' in result.stderr
+        assert f'tests/rendering/geometry/{name}' in result.stderr

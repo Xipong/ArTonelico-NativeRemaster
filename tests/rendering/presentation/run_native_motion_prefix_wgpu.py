@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Run native prefix retention and QHD allocation A/B on headless Vulkan."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from run_pc_scene_wgpu import G, R, ROOT, painter_sources
+
+
+def main():
+    obj = Path(os.environ['AGENT_OBJ_DIR'])
+    sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
+    library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    engine = R.parent / 'engine'
+    sources = [Path(__file__).with_name('native_motion_prefix_wgpu.cpp'), G / 'authored_painter.cpp',
+               *(p for p in painter_sources(obj)[1:] if p != G / 'hwdraw.cpp'),
+               *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
+                                                    'wgpu_effect', 'scene_renderer', 'hse_geometry'))]
+    cxx = os.environ.get('CXX', 'clang++')
+    flags = ['-std=c++20', '-O0', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections',
+             '-fdata-sections', '-pthread', *['-I' + str(p) for p in
+             (obj, G, R / 'src', R / 'include', ROOT / 'native', ROOT / 'tests', engine / 'include', sdk / 'include')]]
+
+    def compile_one(source):
+        target = obj / f'{source.stem}.o'
+        subprocess.run([cxx, *flags, '-c', source, '-o', target], check=True, timeout=150)
+        return target
+
+    with ThreadPoolExecutor(3) as pool:
+        objects = list(pool.map(compile_one, sources))
+    binary = obj / 'native-motion-prefix'
+    wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit',
+             'wgpuQueueSubmitForIndex', 'wgpuDeviceCreateTexture', 'wgpuCommandEncoderCopyTextureToTexture')
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
+                    '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
+               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
+    run = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=120)
+    if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
+        raise RuntimeError(f'prefix exit {run.returncode}\n{run.stdout}{run.stderr}')
+    print(run.stdout, end='', flush=True)
+
+
+if __name__ == '__main__':
+    main()

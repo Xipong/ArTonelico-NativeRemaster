@@ -194,7 +194,8 @@ inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,
     draw.material=*material;
     // The source adds 360 in a 32-bit register before signed remainder.
     const auto phase=std::bit_cast<std::int32_t>(std::bit_cast<std::uint32_t>(entry.phase)+360u)%360;
-    draw.resident.emplace();draw.resident->transform=*transform;
+    draw.resident.emplace(model::SurfaceDraw::Source{});
+    draw.resident->transform=*transform;
     auto &instance=draw.resident->transform;
     instance.x={x+width/2.f,width/2.f,0,float(a.z)};
     instance.y={y+height/2.f,0,height/2.f,0};

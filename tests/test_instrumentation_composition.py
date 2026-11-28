@@ -231,12 +231,12 @@ def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path
     runtime = upstream/'runtime'
     binary = tmp_path/'event-readiness'
     sources = [ROOT/'tests/composed_event_readiness.cpp', runtime/'src/dispatch.cpp',
-               runtime/'src/at1_event_script.cpp', upstream/'engine/event.cpp']
+               ROOT/'native/at1_event_script.cpp', upstream/'engine/event.cpp']
     sanitize = ('-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie') \
         if os.environ.get('AT1_EVENT_SANITIZE') == '1' else ()
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-mavx2', '-std=c++20', '-O1',
                     *sanitize,
-                    *('-I'+str(path) for path in (tmp_path, runtime/'include', upstream/'engine/include')),
+                    *('-I'+str(path) for path in (tmp_path, runtime/'include', ROOT/'native', upstream/'engine/include')),
                     *map(str, sources), '-o', str(binary)], check=True, timeout=120)
     result = subprocess.run([str(binary), report['elf']], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -422,6 +422,7 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
     headers = importlib.import_module('build_windows').game_inputs(stages['texture_label'], runtime)['runtime_headers']
     for name in ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp'):
         assert headers[name]['sha256'] == sha(runtime/name)
+    assert headers['native/at1_fmv_subtitles.hpp']['sha256'] == sha(ROOT/'native/at1_fmv_subtitles.hpp')
     report['fmv_exact_composition'] = 'PASS'
 
 

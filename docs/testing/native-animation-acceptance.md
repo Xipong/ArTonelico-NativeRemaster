@@ -35,7 +35,7 @@ by real presentation/resource ownership checks; these are not claimed here.
 
 ## Original viewer wait boundary
 
-`test_native_viewer_wait.py` separately executes pinned original `106aa8..106b50`
+`tests/runtime/test_native_viewer_wait.py` separately executes pinned original `106aa8..106b50`
 wait-accounting statements and `343570..343600` polling statements. The viewer
 calls `106b50 -> 106a0c`; this computes `ceil(timer0 / 262)`, pads to display
 state `+72` through sync calls, records accounted fields, and requests one final
@@ -50,11 +50,11 @@ then only a supplied event allows return with the stack restored. Interrupt
 control and MMIO are explicit fixture boundaries, not actual host scheduling.
 The movie-active alternative through `3a02f8` and the full viewer loop remain
 outside this fixture. Presentation cannot replace these source synchronization
-conditions; this checkpoint adds no live interpolation or timing modification.
+conditions; the fixture does not change live interpolation or timing.
 
-## Owned same-cel packet experiment
+## Independent same-cel packet reference
 
-`test_native_animation_packets.py` adds one deliberately narrow experiment:
+`test_native_animation_packets.py` checks one deliberately narrow reference:
 B01_01INI cel 0, original `126328..126f18` draw statements, 13 original 112-byte
 sprite packets. It validates subject0 slots 2662–2666 at ELF VA `574c88` against
 the corresponding image-name rows before using those IDs. File/texture state
@@ -66,20 +66,13 @@ changes. Its output equals, byte for byte, a third original draw at X=321.
 The test checks that original cel/timer remain zero, clearing scratch RAM does
 not alter the owned result, and changed UV/state/count/teleport is refused
 without replacing the last result. This demonstrates a same-cel translation
-case, not a generally safe interpolator. The initial witness used a test-local helper; the reusable helper below also
-remains unconnected to production presentation. Cel identity, actor generation, camera continuity,
+case, not a generally safe interpolator. The reusable helper below remains unconnected to production presentation. Cel identity, actor generation, camera continuity,
 texture residency and frame ACK ownership still need separate live proofs.
 
-A private CPU visual probe assembled this cel from the real TIM atlases. These
-assets are indexed TIM (magic 0x10, flags 9), not TIM2. The diagnostic used a
-provisional RGB555/transparency interpretation: upload alpha/STP semantics are
-not verified, and it is not a GPU screenshot or exact visual acceptance.
-No image, palette, HSE, packet capture or original instruction body is published.
+## Reference sampler (not enabled in game)
 
-## Reusable experimental owned pair (not enabled in game)
-
-`native/at1_owned_hse_translation.hpp` promotes the arithmetic to a bounded,
-standalone source-time sampler. It accepts only the witnessed source producer,
+`native/at1_owned_hse_translation.hpp` implements the bounded standalone
+source-time sampler used by these independent fixture comparisons. It accepts only the witnessed source producer,
 subject/animation/cel 0 and 13 original sprite records, including exact GIF
 layout tags. It owns at most two 1456-byte packet sets. Identity requires explicit
 actor, resource and camera generations; source ticks must be consecutive,
@@ -104,7 +97,7 @@ the normal game presentation remains solely responsible for the visible frame.
 
 ## Original actor reset and binding boundary
 
-The packet fixture now runs original `125c00..125e80` initialization and binding
+The packet fixture runs original `125c00..125e80` initialization and binding
 statements instead of manually setting alpha, scales and texture slots. The
 architectural VU VF0 constant is initialized explicitly. Descriptor lookup is
 an isolated boundary returning the already parsed real HSE descriptor; slot IDs

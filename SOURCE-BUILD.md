@@ -4,6 +4,19 @@
 
 `eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, а для неподготовленных VU-программ остаётся интерпретатор. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
+## Канонические исходники
+
+Native-адаптеры компилируются напрямую из `native/`; runtime-only код
+редактируется на месте в `upstream/runtime`. Не восстанавливайте старые копии
+и не создавайте symlinks. Проверка владения исходниками:
+
+```sh
+python tools/native_sources.py --check
+```
+
+Для UI layouts и resource manifest сначала выполните их штатную регенерацию.
+Build/package используют общий mapping канонических исходников и сохраняют область binding.
+
 ## Windows CI
 
 Workflow `.github/workflows/windows-runtime.yml` запускается вручную в приватном репозитории для точного 40-символьного commit SHA. Он использует `tools/ci_windows_runtime.py`: подготавливает закреплённые SDK, проверяет retail ELF, собирает translator, применяет полный граф преобразований, компилирует и линкует встроенный player, проверяет PE-зависимости и `--help`, затем сохраняет runtime artifact.
@@ -33,9 +46,10 @@ python3 tools/build_windows.py \
 ## Быстрые повторные сборки
 
 Для правок HUD и боевой типографики используйте `python tools/ui_layout.py set <ID> <поле>=<значение>`:
-команда обновляет `config/ui-layout.json` и оба runtime-заголовка. После ручной
-правки JSON выполните `python tools/ui_layout.py generate`. Сборка проверяет их
-соответствие и отклоняет устаревшую генерацию до компиляции.
+команда обновляет `config/ui-layout.json` и единственный заголовок
+`native/at1_ui_layout_data.hpp`. После ручной правки JSON выполните
+`python tools/ui_layout.py generate`. Сборка отклоняет устаревший заголовок
+и возвращённое runtime-зеркало до компиляции.
 [Каталог параметров, сетки и предпросмотр](docs/ui/ui-authoring.md).
 
 Собрать или переиспользовать Linux-версию `eerecomp` отдельно от Windows-графа:

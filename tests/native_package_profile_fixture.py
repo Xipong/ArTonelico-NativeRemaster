@@ -41,13 +41,15 @@ def install(test, port, project, put, json_put):
     runtime = project / 'upstream/runtime'
     mappings = {**build.native_profile_sources(), **build.POINTER_NATIVE_SOURCES,
                 **build.DESKTOP_NATIVE_SOURCES, **build.RECIPE_DESKTOP_NATIVE_SOURCES}
-    for stem in ('at1_widescreen', 'at1_fastboot'):
-        for suffix, folder in (('hpp', 'include'), ('cpp', 'src')):
-            mappings[f'native/{stem}.{suffix}'] = f'runtime/{folder}/{stem}.{suffix}'
+    direct = (*build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES,
+              *(p for p, path in mappings.items() if p == path))
+    for public in direct:
+        put(test.project, public, (project / public).read_bytes())
     for public, staged in mappings.items():
         data = (project / public).read_bytes()
         put(test.project, public, data)
-        put(test.runtime, staged, data)
+        if public != staged:
+            put(test.runtime, staged, data)
     # These are public source dependencies, never an imported game or binary.
     for source in (project / 'tools').glob('*.py'):
         put(test.project, 'tools/' + source.name, source.read_bytes())
@@ -77,20 +79,17 @@ def install(test, port, project, put, json_put):
                  'runtime/include/ps2/battle_pointer_setter.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
                  'runtime/include/ps2/items_target_setter.hpp',
-                 'runtime/include/at1_qmap_atlas.hpp',
-                 'runtime/include/at1_field_camera.hpp', 'runtime/include/at1_scene_source.hpp',
+                 *build._NATIVE_SOURCES.SCENE_CAMERA_HEADERS,
                  'host/main.cpp', 'host/music_capture_file.hpp'):
         if name != 'CMakeLists.txt':
             put(test.runtime, name, (runtime / name).read_bytes())
     put(test.runtime, 'runtime/src/kernel.cpp', '// invented setter boundary; not executed\n')
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
-        '\n'.join(sorted({n for n in (*mappings.values(), *build.ADX_SOURCES) if n.endswith('.cpp')})) + '\n')
-    shader = (project / port.HD_SAMPLING_SOURCE).read_bytes()
-    put(test.project, port.HD_SAMPLING_SOURCE, shader)
-    put(test.runtime, 'runtime/src/gs/gpu/hwdraw.wgsl', b'// invented shader consumer\n' + shader + b'\n')
-    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in mappings}
-    test.native_receipt['canonical_native_sources'][port.HD_SAMPLING_SOURCE] = port.digest(test.project / port.HD_SAMPLING_SOURCE)
+        '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES)
+                          if n.endswith('.cpp') or n == 'runtime/src/gs/gpu/hwdraw.wgsl'}
+                         | {build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct})) + '\n')
+    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()
     test.native_receipt['font_assets'] = fonts.admit(test.project)
@@ -142,7 +141,7 @@ def install(test, port, project, put, json_put):
             hooks['setter_sources'] = {n: port.binding(test.runtime / n) for n in
                                       ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
         elif mode in ('resource', 'audio'):
-            adapters = (build.resource_profile(test.project).adapter_sources(test.project) if mode == 'resource' else
+            adapters = (build.resource_profile(test.project).adapter_sources(test.project, test.runtime) if mode == 'resource' else
                         {'native/' + n: canonical['native/' + n] for n in
                          ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
                           'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',
@@ -163,7 +162,7 @@ def install(test, port, project, put, json_put):
             hooks['binding'] = {'path': authored_binding, **port.binding(json_put(test.root, authored_binding, record))}
         elif mode == 'texture_label':
             modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
-                       'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+                       'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
             record.update(format='at1-texture-label-unit-output-v2',
                           profile_sha256=label_sources[build.TEXTURE_LABEL_PROFILE]['sha256'],
                           module_sources={n: canonical[n] for n in modules},

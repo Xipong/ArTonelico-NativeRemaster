@@ -7,9 +7,9 @@
 | Этап | Владелец | Контракт |
 |---|---|---|
 | Ресурсы мира | `native/at1_geometry.hpp::WorldResources` | Неизменяемые geometry/material/part leases; отслеживание реальных записей в исходную память, освобождения и смены мира |
-| Типизированная сцена | `native/at1_scene_source.hpp` | `WorldGeometry`, `WorldMaterial`, `WorldModelState`, `WorldDraw`; никаких адресов VU-памяти, спроецированных пакетов или командного процессора |
+| Типизированная сцена | `upstream/runtime/runtime/include/at1_scene_source.hpp` | `WorldGeometry`, `WorldMaterial`, `WorldModelState`, `WorldDraw`; никаких адресов VU-памяти, спроецированных пакетов или командного процессора |
 | Qmap и окружение | `at1_qmap_atlas.hpp`, `at1_scene_lists.hpp` | Исходные локальные XYZ/UV, полы, decor, backdrop, panorama и billboard records |
-| HiP | `native/at1_hip_scene.hpp`, `at1_scene_lists.hpp` | Подготовка Shape при загрузке, исходные части/секции/материалы, pose/light/blend state; обычная и cached ветки используют одну сцену |
+| HiP | `upstream/runtime/runtime/include/at1_hip_scene.hpp`, `at1_scene_lists.hpp` | Подготовка Shape при загрузке, исходные части/секции/материалы, pose/light/blend state; обычная и cached ветки используют одну сцену |
 | Камеры | `at1_field_camera.hpp`, `at1_scene_camera.hpp` | Исходные P/V и поза полевой и боевой камеры; отдельное сохранение игровых матриц picking |
 | Очередь | `gs.cpp`, `queue.hpp` | Сильные ссылки на ресурсы и отдельные значения состояния; обязательная работа ждёт свободный слот, а не теряется |
 | GPU-геометрия | `hwdraw.cpp`, `hwdraw.wgsl` | Постоянные локальные атрибуты и индексы, GPU-трансформация, проекция, source clipping, integer depth и материалы |
@@ -17,7 +17,7 @@
 | Промежуточные кадры | `OrderedSceneFrame`, `MotionScene`, `MotionPresenter` | Удерживаемая упорядоченная сцена, выборка камеры и динамического состояния, отдельные color/depth targets и сроки показа |
 | Текстуры | `native_texture_cache.hpp`, `native_texture_overlay.hpp`, `TextureResourceManager` | Исходные texel/CLUT/TEXA, resident stock/HD images, ревизии реальных записей и leases записанных кадров |
 
-Пути без префикса `engine/` относятся к `upstream/runtime/runtime/`; файлы `native/` имеют предусмотренные runtime-зеркала. Сборка и экспорт проверяют их соответствие.
+Графические файлы `gs` находятся в `upstream/runtime/runtime/src/gs/`; `engine/` отсчитывается от `upstream/runtime/`. Адаптеры из `native/` подключаются напрямую в runtime и SOURCE, без копий в `runtime/include/`. [Точные маршруты по файлам](../PROJECT_MAP.md).
 
 ## Геометрия и время жизни
 
@@ -43,20 +43,26 @@ Point и line рисуются на GPU через исходные логиче
 
 ## Динамика и промежуточные кадры
 
-Актёры и HSE передают параметры локальной позы, billboard basis, текстуры и материала. Волны и mode5 передают фазу, амплитуду, размеры, порядок полос и камеру. Постоянный quad/strip mesh используется и для исходного, и для промежуточного изображения. Производственные `ProjectionBatch`, повторное VU-состояние и no-kick packet writers удалены.
+Актёры и HSE передают параметры локальной позы, billboard basis, текстуры и материала. Волны и mode5 передают фазу, амплитуду, размеры, порядок полос и камеру. Постоянный quad/strip mesh используется и для исходного, и для промежуточного изображения. CPU-проекция и запись геометрических пакетов этих авторов больше не исполняются.
 
 `OrderedSceneFrame` удерживает исходный порядок world objects, эффектов, clears и необходимых операций поверхности. Узлы соответствуют друг другу по идентичности экземпляра, ресурса и эпохи. Выборка меняет камеру и динамическое состояние этих узлов; геометрия не восстанавливается из двух последовательностей draw-команд. Неизменившиеся uniforms также не отправляются повторно.
 
-`NativeMotionReplay`, private model shadow transport и прежние пары экранных вершин удалены. UI, видео и операции совместимости сохраняют свои места в общем порядке. Разрыв, замена ресурса и переход между сценами не интерполируются как движение старого объекта. [Показ и дедлайны](presentation/presentation-timing.md#ordered-model-motion-admission) остаются отдельными от владения геометрией.
+UI, видео и операции совместимости сохраняют свои места в общем порядке. Разрыв, замена ресурса и переход между сценами не интерполируются как движение старого объекта. [Показ и дедлайны](presentation/presentation-timing.md#ordered-model-motion-admission) остаются отдельными от владения геометрией.
+
+## Color/depth, feedback и потребители памяти
+
+Графические draw используют нативные attachments. `native_memory_bridge.hpp` синхронизирует их с исходными layouts на границах реальных читателей: texture feedback, alias, transfer и readback. Маскированный импорт после DMA обновляет только записанные биты; вне маски сохраняется порядок нативных плоскостей. Иначе частичный импорт CT24 мог вернуть старый RGB поверх более свежего CT32. Проверка `partial-alias-import` в [`test_native_source_memory_runtime.py`](../../tests/rendering/source_memory/test_native_source_memory_runtime.py) различает обе ячейки и старший байт при 1×/2×.
 
 ## Что остаётся исходным ABI
 
 Игровой AOT продолжает обновлять объекты, анимации, сортировку, видимость, память и callbacks. Матрицы и bounds, которые читает игровая логика, сохраняются. Serialized continuation state не повторяет уже выполненный callback после yield или восстановления состояния.
 
-Оставшиеся GIF/GS/VRAM-форматы обслуживают реальные загрузки ресурсов, UI, видео, transfers/readback и совместимость состояния. Перед непосредственной публикацией мировой сцены завершается предшествующая реальная загрузка материала. Геометрия перенесённых компонентов не проходит VU/VIF/DMA/GIF/GS assembler. WGPU выполняет их единственный raster pass.
+Оставшиеся GIF/GS/VRAM-форматы обслуживают реальные загрузки ресурсов, UI, видео, transfers/readback и совместимость состояния. `source_memory.wgsl` выполняет переносы, преобразования, CLUT и resolve/display, а не raster команд игры. Перед непосредственной публикацией мировой сцены завершается предшествующая реальная загрузка материала. Геометрия перенесённых компонентов не проходит VU/VIF/DMA/GIF/GS assembler; её единственный raster pass выполняет WGPU.
 
 ## Проверка
 
-Используются существующие source/AOT, transport и WGPU fixtures: Qmap/floor camera, actor/HSE continuation, HiP visibility/source, `run_qmap_apron_wgpu.py`, effect recipes и upload batching. Проверяются исходные цвета и глубина, widescreen, dirty/free/reuse, старые удерживаемые кадры, нулевые geometry uploads при движении камеры и нулевые записи для неизменной выборки. HiP source fixture отдельно проходит strip на 4200 вершин, 1030 последующих смешанных секций и полный оборот UV-параметров; ASan/UBSan проверяют этот путь вместе с настоящим AOT-разбиением.
+- [Qmap и пол](widescreen/native-scene-side-clip.md), [HiP](scene/model-resource-lifetime.md) и [HSE/частицы](hse/ordered-pose-handoff.md): исходные авторы, продолжения, dirty/free/reuse и сравнение RGBA/depth с независимой арифметикой.
+- [`test_scene_transport.py`](../../tests/test_scene_transport.py) и [`test_gpu_upload_batch.py`](../../tests/rendering/source_memory/test_gpu_upload_batch.py): порядок доставки и работа очереди. [`test_native_render_ownership.py`](../../tests/rendering/materials/test_native_render_ownership.py) проверяет состав renderer, [`test_pc_scene_pabe.py`](../../tests/rendering/materials/test_pc_scene_pabe.py) — PABE.
+- `--scene-audit`: `native` обозначает выбор готовой нативной цели, `source-import` — выбор изображения из исходного layout. Эти метки не считают draw, completion или аппаратный scanout.
 
-Эти проверки устанавливают корректность компонентов и объём повторной работы. Стабильные 60 исходных и до 240 уникальных показов требуют отдельного обычного игрового прогона на целевом GPU с полными GAME_DATA; offscreen или software Vulkan не являются измерением FPS кампании.
+Стабильные 60 исходных и до 240 уникальных показов требуют отдельного [игрового прогона](../testing/native-player-baseline.md) на целевом GPU с полными GAME_DATA. Offscreen Vulkan не измеряет темп кампании.

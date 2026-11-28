@@ -5591,64 +5591,6 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     return true;
 }
 
-bool scene_replace_rgb24_pair(SceneColorTarget target,std::span<const SceneRGB24Kick> kicks,
-        void *context,PrepareSceneWork prepare,RecordSceneWork record) try {
-    using namespace live;
-    if ((kicks.size()!=28 && kicks.size()!=26) || !prepare || !record || !SC.valid || !SC.gen || !SC.depth || LV.cursor || LV.fringe_prepared ||
-        !scene_authored_room() || (SC.selection && SC.selection!=SC.gen.get()) ||
-        target!=SceneColorTarget{SC.fbp,SC.fbw,SC.fpsm} || SC.logical_w!=640 || SC.logical_h!=448) return false;
-    if ((SC.color_pages&SC.depth_pages).any()) return false;
-    for (const auto *scene:retained_scenes())
-        if (scene->owned() && (scene->color_pages&SC.color_pages).any()) return false;
-
-    const auto first=std::lower_bound(LV.ops.begin(),LV.ops.end(),kicks.front().command,
-        [](const LOp &op,unsigned at) { return op.after<at; });
-    if (std::size_t(LV.ops.end()-first)<kicks.size()) return false;
-    const auto end=first+kicks.size();
-    if (end!=LV.ops.end() && end->after<=kicks.back().command) return false;
-    for (unsigned i=0;i<kicks.size();++i) {
-        const auto &kick=kicks[i];
-        const auto &op=first[i];
-        if (op.after!=kick.command || op.kind!=LOp::Draw || op.g!=SC.gen.get() || op.src || op.clear ||
-            op.strip_mirror || op.storage_depth || op.destination_snapshot || op.native_effect.view || op.run_count!=1) return false;
-        const auto &run=LV.runs[op.run_first];
-        const auto expected=classify(kick.setup,true);
-        if (!expected.ok || run.vertices!=6 || run.shapes!=1 || run.native_effect || !(run.look==expected) ||
-            run.scissor[0] || run.scissor[1] || run.scissor[2]!=SC.width || run.scissor[3]!=SC.height) return false;
-        const auto *vertices=LV.vertices.data()+run.first_vertex;
-        for (unsigned j=0;j<6;++j) {
-            const auto &v=vertices[j];
-            if (v.si!=vertices[0].si || v.si>=LV.setups.size()/kHwSetup) return false;
-            const bool right=j==1 || j==3 || j==4, bottom=j==2 || j==4 || j==5;
-            if (v.x!=scene_project_x(right ? 640.f : 0.f) || v.y!=float(32*(i/2+unsigned(bottom))) ||
-                v.s!=(right ? 10248.f : 8.f) || v.t!=(bottom ? 520.f : 8.f) ||
-                v.r!=float(kick.rgba&255u) || v.g!=float(kick.rgba>>8&255u) ||
-                v.b!=float(kick.rgba>>16&255u) || v.a!=float(kick.rgba>>24)) return false;
-        }
-        const auto *setup=LV.setups.data()+vertices[0].si*kHwSetup;
-        if (!std::equal(setup,setup+kSetupWords,kick.setup) || setup[40]!=1 || setup[41]!=32 ||
-            setup[42]!=(639u<<16) || setup[43]!=(31u<<16)) return false;
-    }
-    const auto attachment=SceneAttachment{SC.gen->color_view,SC.gen->depth_view,SC.gen->id,
-        SC.width,SC.height,SC.logical_w,SC.logical_h,SC.x_scale};
-    auto work=prepare(context,attachment);
-    if (!work) return false;
-    const auto index=static_cast<unsigned>(LV.authored.size());
-    LV.authored.push_back({std::move(work),record,{},0,{}}); // last potentially fallible step
-    const auto terminal=kicks.back().command+1;
-    // Preserve indices already retained by unrelated scene receipts; an
-    // absorbed entry opens no pass. Move only through the verified mirrors.
-    for (auto at=first;at!=end;++at) {
-        at->after=terminal;
-        at->kind=LOp::Absorbed;
-    }
-    auto &last=*(end-1);
-    last.kind=LOp::Authored;
-    last.memory_layout.depth=true; // opaque recording callback
-    last.param=index;
-    return true;
-} catch (const std::bad_alloc &) { return false; }
-
 bool scene_pending() { return live::SC.on && live::LV.cursor < live::LV.ops.size(); }
 
 bool scene_before(std::uint32_t command) { return live::LV.cursor < live::LV.ops.size() && live::LV.ops[live::LV.cursor].after <= command; }

@@ -1,5 +1,5 @@
 // CPU-only executable contract probe; no SDL, GPU, game assets or runtime build.
-#include "video_options.hpp"
+#include "ps2/native_video.hpp"
 #include <cassert>
 #include <climits>
 #include <cmath>

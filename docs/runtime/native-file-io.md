@@ -13,7 +13,7 @@
 
 **Сохранение `iopio`.** При загрузке собрать временную таблицу: максимум 61 дескриптор 3..63, без дублей; проверить позиции, backing, флаги и размер memory-backed до allocation (64 KiB; ROMVER — 15 байт с `\n`). Только затем swap: неверная секция не меняет открытые fd. `state::Reader/Writer::bytes` с нулевой длиной возвращает сразу; порядок и ширина полей и формат обычной карты не меняются. Raw/ISO пути в PLAYER нет: сохранённый fd повторно привязывается к точным sector + size установленного файла. Это атомарность секции, не всей машины; каталог без совпадающих sector + size отказывается восстанавливать fd. Старый формат не хранит хеш содержимого файла.
 
-**Чтение и публикация — разные владельцы.** [`native/at1_game_data_layout.cpp`](../../native/at1_game_data_layout.cpp) читает Windows-компоненты с явным смещением, не с общей позицией дескриптора. `disc.cpp` наращивает переиспользуемый staging до проверенного размера. Существующий ограниченный worker готовит байты CDVD заранее, но [`cdvd.cpp`](../../upstream/runtime/runtime/src/iop/cdvd.cpp) и [`cdvdfsv.cpp`](../../upstream/runtime/runtime/src/iop/cdvdfsv.cpp) сохраняют исходный момент публикации. Байты, callback, RPC и wakeup не появляются при short read; более ранним публикациям не нужно ждать другой незавершённый запрос. [Проверка порядка и восстановления](../../tests/test_iop_read_publication.py).
+**Чтение и публикация — разные владельцы.** [`native/at1_game_data_layout.cpp`](../../native/at1_game_data_layout.cpp) читает Windows-компоненты с явным смещением, не с общей позицией дескриптора. `disc.cpp` наращивает переиспользуемый staging до проверенного размера. Существующий ограниченный worker готовит байты CDVD заранее, но [`cdvd.cpp`](../../upstream/runtime/runtime/src/iop/cdvd.cpp) и [`cdvdfsv.cpp`](../../upstream/runtime/runtime/src/iop/cdvdfsv.cpp) сохраняют исходный момент публикации. Байты, callback, RPC и wakeup не появляются при short read; более ранним публикациям не нужно ждать другой незавершённый запрос. [Проверка порядка и восстановления](../../tests/runtime/test_iop_read_publication.py).
 
 **Контроль без retail-данных** (из корня):
 
@@ -21,8 +21,8 @@
 AT1_FILE_IO_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
   UBSAN_OPTIONS=halt_on_error=1 python -m pytest -q \
   tests/test_native_file_io.py tests/test_component_disc_reader.py \
-  tests/test_native_disc_transfer.py tests/test_native_fileio_spans.py \
-  tests/test_iop_file_state.py tests/test_iop_read_bound.py
+  tests/resources/test_native_disc_transfer.py tests/resources/test_native_fileio_spans.py \
+  tests/runtime/test_iop_file_state.py tests/runtime/test_iop_read_bound.py
 ```
 
-Сравнивать полный guest RAM/соседние байты, position, уведомление и ответы при truncation/allocation failure, пустом/просроченном fd, alias и перекрытии. Используются настоящие именованные Layout с синтетическими файлами: границы 2 MiB/64 KiB, старое fd ABI, обрыв каждой позиции state section и повтор чтения из того же открытого файла после устранения truncation. Профили выделений и скорости копирования: [native-file-io.md в `981e2b3`](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-file-io.md), не оценка текущего PLAYER.
+Сравнивать полный guest RAM/соседние байты, position, уведомление и ответы при truncation/allocation failure, пустом/просроченном fd, alias и перекрытии. Используются настоящие именованные Layout с синтетическими файлами: границы 2 MiB/64 KiB, старое fd ABI, обрыв каждой позиции state section и повтор чтения из того же открытого файла после устранения truncation.

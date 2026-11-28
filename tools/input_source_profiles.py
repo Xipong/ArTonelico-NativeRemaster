@@ -15,7 +15,7 @@ DESKTOP_ADAPTER_SOURCES = tuple('native/'+name+ext for name in
 DESKTOP_SUPPORT_HEADERS = (
     'native/at1_presentation_exchange.hpp', 'native/at1_presented_history.hpp',
     'native/at1_source_ui.hpp', 'native/at1_ui_owner.hpp', 'native/at1_source_menu_registry.hpp',
-    'native/at1_bounded_jsonl_sink.hpp', 'native/at1_source_title_session.hpp', 'native/at1_title_source.hpp',
+    'native/at1_bounded_jsonl_sink.hpp', 'native/at1_art_trace.hpp', 'native/at1_source_title_session.hpp', 'native/at1_title_source.hpp',
     'native/at1_interaction_environment.hpp', 'native/at1_draw_evidence_buffer.hpp',
     'native/at1_source_ram_view.hpp', 'native/at1_source_item_list.hpp', 'native/at1_extra_source.hpp',
     'native/at1_source_media.hpp', 'native/at1_field_pointer.hpp',
@@ -46,5 +46,4 @@ def staged_sources(profile: str) -> dict[str, str]:
         sources = DESKTOP_STAGED_ORDER
     elif profile == 'recipe_desktop':
         sources = DESKTOP_STAGED_ORDER + RECIPE_DESKTOP_SOURCES[len(DESKTOP_SOURCES):]
-    return {name: 'runtime/'+('include/' if name.endswith('.hpp') else 'src/')+name.removeprefix('native/')
-            for name in sources}
+    return {name: name for name in sources}

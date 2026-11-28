@@ -1462,10 +1462,6 @@ void scene_reset(bool source_replaced) {
     fake::scene_reset_observer(source_replaced);
 }
 void scene_position(std::uint32_t at) { fake::scene_at = at; }
-bool scene_replace_rgb24_pair(SceneColorTarget,std::span<const SceneRGB24Kick>,void *,PrepareSceneWork,RecordSceneWork) {
-    fake::forbidden();
-    return false;
-}
 void scene_prepare(WGPUBuffer) {
     fake::check(scene_pending() && !fake::scene_prepared, "unexpected native scene prepare");
     for (const auto &op : fake::scene_ops) {

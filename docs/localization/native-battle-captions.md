@@ -50,7 +50,7 @@ sprite rather than dropping the caption.
 
 ## Validation scope
 
-`python -m unittest discover -s tests -p test_native_battle_captions.py` runs
+`python -m unittest discover -s tests/ui -p test_native_battle_captions.py` runs
 asset-free preparation/fallback checks. Optional `AT1_ELF` and
 `AT1_LABEL_CATALOG` inputs exercise the **actual production draw function** with
 source-bound retail bytes, a simulated CPU/stack and a submit boundary. These
@@ -83,7 +83,7 @@ component-data PLAYER. It uses the bundled Unicode caption face and the
 existing `battle.at1text` file. It needs no replacement image files or optional
 HD pack. Japanese uses the regular original sprite path.
 
-The asset-backed test in `tests/test_native_battle_captions.py` exercises the
+The asset-backed test in `tests/ui/test_native_battle_captions.py` exercises the
 material dimensions and alpha, the original-language path, and the effect of
 editing two UTF-8 rows. For a rendering acceptance run, capture the actual
 displayed first ring and party HUD. A `prepared` line from the renderer means
@@ -142,7 +142,7 @@ atlas artwork out of the number coverage. In widescreen, the Burst percentage
 uses the verified live party aperture when the team is visible; its canonical
 source geometry and register retirement remain unchanged.
 
-`tests/test_native_battle_numbers_source.py` executes the pinned retail list,
+`tests/ui/test_native_battle_numbers_source.py` executes the pinned retail list,
 widget, font, LRU, ALPHA, sign, numeric writer, and flush bodies against the native
 producer. It compares typed runs with actual original packets, all live RAM
 outside the bypassed child scratch frames and the intentionally replaced packet

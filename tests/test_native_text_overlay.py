@@ -792,7 +792,7 @@ class NativeOverlayTests(unittest.TestCase):
         env['TEMP'] = env['TMP'] = winpath(self.out)
         env['WSLENV'] = ':'.join(filter(None,[env.get('WSLENV',''),'TEMP','TMP']))
         command([WCXX,'-std=c++20','-O1','-g0','-static','-Wall','-Wextra',
-                 '-I'+winpath(PRIVATE/'runtime-port/runtime/include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
+                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(PRIVATE/'runtime-port/runtime/include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
         exe.chmod(0o700)
         profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())['profiles']
         def font_args(profile):
@@ -855,7 +855,7 @@ class NativeOverlayTests(unittest.TestCase):
         env['TEMP'] = env['TMP'] = winpath(self.out)
         env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV',''), 'TEMP', 'TMP']))
         command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra',
-                 '-I'+winpath(PRIVATE/'runtime-port/runtime/include'),
+                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(PRIVATE/'runtime-port/runtime/include'),
                  winpath(PROJECT/'tests/native_text_overlay_test.cpp'), winpath(PROJECT/'native/at1_font_raster.cpp'), winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'), winpath(PROJECT/'native/at1_story_controls.cpp'), '-lgdi32','-lbcrypt', '-o', winpath(exe)], env=env)
         exe.chmod(0o700)  # native Windows producer creates a non-executable WSL inode
         profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())

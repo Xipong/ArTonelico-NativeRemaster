@@ -711,7 +711,7 @@ int simulation_main() {
 }
 
 
-// stretch_test replay <push.txt>: the real producer. The log is made by the host with PS2_AUDIO_PUSHLOG (scripts/soundcheck.py): the time of
+// stretch_test replay <push.txt>: the real producer. The log is made by the host with PS2_AUDIO_PUSHLOG: the time of
 // every push of the sound chip and of every video frame of a real run. The pipe is fed the same times with a test tone and run against a
 // pretend device, so the controller can be tuned on how the game really delivers its sound.
 int replay_main(const char *path) {

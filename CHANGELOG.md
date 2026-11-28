@@ -22,4 +22,4 @@
 - SOURCE и PLAYER проверяют заголовки нативных адаптеров у настоящего владельца. Заголовку карты атласа, который живёт только в runtime, больше не нужна фиктивная копия для экспорта.
 - Сравнение кадров отклоняет повторяющиеся номера и PNG с неверным размером. Игровая QA сохраняет причину отказа и отличает штатное закрытие устройства от фатального сбоя GPU.
 
-[Карта кода и проверок](docs/PROJECT_MAP.md) · [Испытанные сборки](MODLOG.md) · [Полный журнал до `981e2b3`](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/CHANGELOG.md).
+[Карта кода и проверок](docs/PROJECT_MAP.md) · [Полный журнал до `981e2b3`](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/CHANGELOG.md).

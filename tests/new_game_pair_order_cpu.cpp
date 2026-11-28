@@ -2,7 +2,6 @@
 // below drives real DMAC; no synthetic concatenation grants authorization.
 #include "gs/gs.cpp"
 #include "dmac.hpp"
-#include "at1_battle_particle_ingress.hpp"
 #include "ps2/generated.hpp"
 #include <fstream>
 #include <stdexcept>
@@ -369,10 +368,6 @@ namespace ipu { void dma_started(int) { require(false,"IPU"); } }
 namespace vif { void transfer_words(int,const unsigned *,unsigned) { require(false,"VIF words"); }
 void transfer(int,const std::uint8_t *,unsigned) { require(false,"VIF transfer"); } bool stalled(int) { return false; } void flush(int) {}
 void transfer_capture_setup(const std::uint8_t *,const ng::ReadbackSlice &) { require(false,"foreign VIF capture"); } }
-namespace at1_battle_particle_ingress {
-bool deliver_ordered(unsigned,std::span<const std::uint8_t>,DeliverLegacy) { return false; }
-void retire_transfer(unsigned,std::size_t) noexcept {}
-}
 }
 
 namespace {

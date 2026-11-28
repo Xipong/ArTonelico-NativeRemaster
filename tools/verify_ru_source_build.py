@@ -218,6 +218,8 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
                                '--elf', str(elf), '--binding', str(binding)]
                     if operation == 'apply':
                         command += ['--output', str(destination)]
+                        if mode == 'resource':
+                            command += ['--runtime', str(runtime)]
                     subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
             sidecars[mode] = binding
             hooks['binding'] = {'path': str(binding), **bound(binding)}
@@ -232,7 +234,7 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
             hooks['source_profile'] = build.ui_source_profile(source)
         if mode == 'texture_label':
             mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
-                        'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+                        'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
             hooks['source_files'] = build.texture_label_source_files(source)
             hooks['staged_module_sources'] = {
                 mirror: native['canonical_native_sources'][name] for name, mirror in mappings.items()}
@@ -330,7 +332,7 @@ def main():
         report['verification_tool_snapshot_sha256'] = frozen
         sys.path.insert(0, str(source / 'tools'))
         package = module(source / 'tools/package_port.py', '_at1_source_check_package')
-        # Compile only the admitted archive's tools and native mirrors.
+        # Compile only the admitted archive's tools and canonical native sources.
         shutil.rmtree(source / 'tools')
         report['source'] = extract_source(args.source_archive, source, package)
         runtime = source / 'upstream/runtime'

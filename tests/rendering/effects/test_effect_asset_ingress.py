@@ -1,0 +1,79 @@
+"""Retail FP source -> authored AOT TIM loader -> native HSE atlas leases (CPU)."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import shlex
+import struct
+import subprocess
+
+import pytest
+from rendering.effects.test_effect_hse_source import ASSETS, ROOT, ar, fp_tables, load_profile
+from test_native_battle_pointer import wrap
+
+from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
+
+
+def test_retail_tim_loader_ingress(tmp_path):
+    private = Path(os.getenv('AT1_PRIVATE_ROOT') or ROOT.parents[1] / 'builds/ArTonelicoNative/private')
+    data = Path(os.getenv('AT1_EFFECT_DATA') or private/'game-data/retail-2f0a3fe2-components')
+    aot = Path(os.getenv('AT1_GENERATED') or private/'generated/retail-2f0a3fe2-text-ascii')
+    rpk = data/'assets/RPK.BIN'
+    if not all(path.is_file() for path in (data/'boot.elf',rpk,*(aot/name for name in (*SITES,'unit_0027.cpp')))):
+        pytest.skip('exact retail RPK/ELF and original generated AOT unavailable')
+    elf = (data/'boot.elf').read_bytes()
+    image = authenticate_elf(elf)
+    roots = ar.read_elf_index(elf,rpk.stat().st_size)
+    (_, root, _, _, members), = [row for row in fp_tables(elf,roots,load_profile()) if row[1].name=='fpack/M21B.fp']
+    inputs = []
+    with rpk.open('rb') as source:
+        for id_, name in ((3805,'m21b_09.tim'), (3808,'m21b_12.tim')):
+            ordinal, expected = ASSETS[name]
+            asset = members[ordinal]
+            assert asset.name == f'anm/M21B/{name}.lzr'
+            image_id, _, ptr = struct.unpack_from('<III', image.read(0x561698+id_*12,12))
+            assert image_id == id_ and image.cstring(ptr,64) == f'anm/M21B/{name}\0'.encode('ascii')
+            source.seek(root.offset+asset.offset)
+            tim = ar.decompress_lzr(source.read(asset.size), maximum_size=66080)
+            assert sha256(tim).hexdigest() == expected
+            inputs.append(tmp_path/name)
+            inputs[-1].write_bytes(tim)
+
+    original = {name:(aot/name).read_text() for name in (*SITES,'unit_0027.cpp')}
+    hooked = {name:instrument_unit(name, source) for name,source in original.items()}
+    with pytest.raises(ValueError, match='body drift'):
+        instrument_unit('unit_0002.cpp',original['unit_0002.cpp'].replace(
+            'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 96u);',
+            'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 80u);',1))
+    # Keep all producer instructions, including delay slots and original
+    # branches. Substitute only a callee dispatcher at direct calls.
+    slices = []
+    for name, unit, lo, hi, pin in (
+        ('load_named','unit_0003.cpp',0x10caa8,0x10cb58,'2200005ab1da78f0128746ede2b68b2bb3cf18882183888ca5d67d56b9442cdd'),
+        ('ensure_named','unit_0003.cpp',0x10cb58,0x10cb80,'12760de6c934e71e8dfb10d8a3a031dfb515b281a89316386e28b7ae9aa7d35b'),
+        ('load_pack','unit_0027.cpp',0x19ecfc,0x19ee9c,'01f3c7f46fe31ab2b18814ea1ec958f77e27cc5d87332679ebd64d2f1a47e86e'),
+        ('unload_image','unit_0003.cpp',0x10d0b0,0x10d148,None),
+        ('reset_images','unit_0003.cpp',0x10c5d8,0x10c638,None),
+    ):
+        if pin:
+            assert sha256(body(original[unit],lo,hi).encode('ascii')).hexdigest()==pin
+        code = body(hooked[unit],lo,hi)
+        code = re.sub(r'unit_[A-Z0-9]+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+)u;',
+                      r'callee(c, \1); else { c.pc = \1u;', code)
+        assert 'unit_' not in code
+        slices.append(wrap(name,code))
+    for name, unit, index in (('entry_tim','unit_0002.cpp',0),('entry_foreign','unit_0003.cpp',2)):
+        lo, hi, _, hook = SITES[unit][index]
+        line = body(hooked[unit],lo,hi).splitlines()[2]
+        assert line.strip()==f'ps2::at1_native_effect_assets::{hook};'
+        slices.append(f'void {name}(Cpu &c) {{ {line} }}\n')
+    (tmp_path/'effect_asset_slices.inc').write_text(''.join(slices))
+    rt = ROOT/'upstream/runtime'
+    exe = tmp_path/'atlas-ingress'
+    subprocess.run([*shlex.split(os.getenv('CXX','clang++')),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
+                    '-Wno-unused-label','-Wno-unused-parameter','-fsanitize=address,undefined',
+                    '-fno-sanitize-recover=all',*('-I'+str(path) for path in
+                    (rt/'runtime/include',ROOT/'native',rt/'engine/include',tmp_path)),
+                    str(ROOT/'tests/rendering/effects/effect_asset_ingress_cpu.cpp'),
+                    str(rt/'runtime/src/at1_native_effect_assets.cpp'),'-o',str(exe)],check=True,timeout=120)
+    subprocess.run([exe,*inputs],check=True,timeout=30)

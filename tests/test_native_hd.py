@@ -34,16 +34,16 @@ class NativeHD(unittest.TestCase):
             shutil.copyfile(R/'host/presentation.hpp', isolated/'host/presentation.hpp')
             R = isolated
             G = R/'runtime/src/gs/gpu'
-            for name in ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp'):
-                shutil.copyfile(P/'native'/name, G/name)
-            shutil.copyfile(P/'native/at1_hd_replacement_stream.hpp', G/'replacement_stream.hpp')
-            shutil.copyfile(P/'src/pcsx2_replacement_key.hpp', G/'pcsx2_replacement_key.hpp')
+            for name in ('at1_dds.hpp', 'at1_dds_file.hpp', 'at1_hd_xxhash.h',
+                         'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc',
+                         'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'hwdraw.wgsl'):
+                shutil.copyfile(P/'upstream/runtime/runtime/src/gs/gpu'/name, G/name)
         cls.flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
                      '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                      '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             cls.flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-        cls.includes = ['-I'+str(p) for p in (cls.out, G, R/'runtime/src', R/'runtime/include', P/'native', P/'src', P/'tests', WGPU/'include')]
+        cls.includes = ['-I'+str(p) for p in (cls.out, G, R/'runtime/src', R/'runtime/include', R/'engine/include', P/'native', P/'src', P/'tests', WGPU/'include')]
         cls.binary = cls.compile(P/'tests/native_hd_cpu.cpp', 'native-hd')
 
     @classmethod
@@ -150,11 +150,11 @@ class NativeHD(unittest.TestCase):
         self.assertIn('NATIVE_HD_READONLY_PACK PASS indexed=4807',p.stdout)
 
     def test_canonical_staging_and_shader_contract(self):
-        for name in ('at1_hd_textures.cpp','at1_hd_textures.hpp','at1_hd_gpu.inc','at1_hd_xxhash.h','at1_dds.hpp','at1_dds_file.hpp'):
-            self.assertEqual((P/'native'/name).read_bytes(), (G/name).read_bytes(), name)
-        self.assertEqual((P/'src/pcsx2_replacement_key.hpp').read_bytes(), (G/'pcsx2_replacement_key.hpp').read_bytes())
+        for name in ('at1_dds.hpp', 'at1_dds_file.hpp', 'at1_hd_xxhash.h',
+                     'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc',
+                     'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'hwdraw.wgsl'):
+            self.assertEqual((P/'upstream/runtime/runtime/src/gs/gpu'/name).read_bytes(), (G/name).read_bytes())
         shader = (G/'hwdraw.wgsl').read_text()
-        self.assertEqual(shader.count((P/'native/at1_hd_sampling.wgsl').read_text().strip()), 1)
         hwdraw = (G/'hwdraw.cpp').read_text()
         # The native draw owner now bounds the eight-word table and validates
         # the selected row before enabling the replacement pipeline constant.
@@ -182,7 +182,7 @@ class NativeHD(unittest.TestCase):
         self.assertIn('hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});', gpu)
         self.assertIn('rs.code = sv(kHwShader);', hwdraw)
         self.assertIn('g_hd.configure(os::env("PS2_NATIVE_TEXTURES"),', gpu)
-        self.assertNotIn('gs::memory()', (P/'native/at1_hd_textures.cpp').read_text())
+        self.assertNotIn('gs::memory()', (P/'upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp').read_text())
         # The slot-independent byte stream and hash library are source-pinned.
         cmake = (R/'CMakeLists.txt').read_text()
         self.assertIn('runtime/src/gs/gpu/at1_hd_textures.cpp', cmake)

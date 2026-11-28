@@ -14,7 +14,7 @@ import shlex
 import shutil
 import subprocess
 
-from test_gpu_present_ack import scope
+from rendering.presentation.test_gpu_present_ack import scope
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
@@ -75,7 +75,7 @@ def main():
                    RUNTIME / 'include/ps2/cpu.hpp', RUNTIME / 'include/ps2/system.hpp',
                    ROOT / 'native/at1_native_ui.hpp', ROOT / 'native/at1_text_renderer.hpp',
                    ROOT / 'tests/native_ui_samples.hpp',
-                   ROOT / 'tests/native_ui_wgpu.cpp', ROOT / 'tests/test_gpu_present_ack.py', Path(__file__),
+                   ROOT / 'tests/native_ui_wgpu.cpp', ROOT / 'tests/rendering/presentation/test_gpu_present_ack.py', Path(__file__),
                    headers / 'webgpu.h', headers / 'wgpu.h', library]
         sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
         if args.prompt_canvases or args.caption_canvases:

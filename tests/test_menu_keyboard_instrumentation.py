@@ -74,8 +74,11 @@ def test_exact_desktop_chain(tmp_path,with_recipe,desktop_text_inputs):
         assert before[before.index(begin):before.index(end)]==after[after.index(begin):after.index(end)]
     spec=importlib.util.spec_from_file_location('menu_build_binding',ROOT/'tools/build_windows.py')
     build=importlib.util.module_from_spec(spec);spec.loader.exec_module(build)
-    runtime=tmp_path/'runtime'
+    runtime=tmp_path/'runtime';runtime.mkdir()
+    (runtime/'CMakeLists.txt').write_text('\n'.join(build._NATIVE_SOURCES.direct_cmake_source(p)
+        for p,path in build.DESKTOP_NATIVE_SOURCES.items() if p==path))
     for public,staged in build.DESKTOP_NATIVE_SOURCES.items():
+        if public==staged:continue
         path=runtime/staged;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes((ROOT/public).read_bytes())
     assert build.validate_pointer_sources(runtime,result,mode='menu_keyboard')
     stages = [name for name, _ in build.NATIVE_TRANSFORMS]

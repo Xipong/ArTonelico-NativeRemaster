@@ -326,13 +326,13 @@ def validate(files, elf):
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
-def instrument(folder, output, elf, binding=None):
+def instrument(folder, output, elf, binding=None, *, runtime=None):
     folder, output = plain_path(folder), plain_path(output)
     if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
         raise ValueError('fresh non-overlapping OWNED output required')
     files = read_inputs(folder)
     project=Path(__file__).resolve().parents[1]
-    adapter_sources = profiles.adapter_sources(project)
+    adapter_sources = profiles.adapter_sources(project, runtime)
     actual = validate(files,elf)
     if binding is not None and binding!=actual:
         raise ValueError('resource source snapshot drift')
@@ -451,7 +451,7 @@ def instrument(folder, output, elf, binding=None):
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
         scope='manifest-bound logical TIM2, complete native LZR token execution, live scene actor queries, item effect state, event stream preparation and native strlen/memset loops; original allocation, preemption checkpoints, GS and raw .lzr ownership retained')
-    if profiles.adapter_sources(project)!=adapter_sources:
+    if profiles.adapter_sources(project, runtime)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):
         raise ValueError('resource AOT input changed while binding')
@@ -471,7 +471,7 @@ def instrument(folder, output, elf, binding=None):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('operation',choices=('snapshot','apply'))
-    for name in ('input','elf','output','binding'):
+    for name in ('input','elf','output','binding','runtime'):
         p.add_argument('--'+name,type=Path,required=name in ('input','elf'))
     a=p.parse_args()
     if a.operation=='snapshot':
@@ -482,7 +482,7 @@ def main():
         with path.open('x',encoding='utf-8') as f: json.dump(result,f,indent=2);f.write('\n')
     else:
         if not a.output: p.error('apply needs --output')
-        result=instrument(a.input,a.output,a.elf,load_binding(a.binding) if a.binding else None)
+        result=instrument(a.input,a.output,a.elf,load_binding(a.binding) if a.binding else None, runtime=a.runtime)
     print(json.dumps({'format':result['format'],'files':len(result['files'])}))
 
 
