@@ -32,11 +32,10 @@ def test_qmap_atlas_writer(tmp_path, unused):
     assert 'before_material_upload' not in new
     assert new.count('ps2::at1_qmap_atlas::written_quad(c);') == 1
     assert new.count('ps2::at1_qmap_atlas::written_sprite(c);') == 1
-    for reg, gate in QMAP_SIDE_GATES.items():
-        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
-            f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u))')
-        assert new.count(routed) == 1
-        assert 'route_side(c,' not in new
+    assert new.count(QMAP_SIDE_GATES[11].replace('c.r[11].d[0] == 0ull)',
+        'ps2::at1_qmap_atlas::reject_quad_horizontal(c, ps2::g_options.widescreen))')) == 1
+    assert new.count('reject_sprite_horizontal(c, ps2::g_options.widescreen)') == 1
+    assert 'route_side(c,' not in new
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift'):
         instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:', 'c.budget -= 69;\nL_0015CAB8:', 1),image)
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift at 0015C000'):

@@ -161,6 +161,9 @@ def instrument_qmap_atlas(source, image=None):
                 (image is not None and sha(image.read(lo, hi-lo)) != elf) or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
+    prep = block(source, 0x15c33c, 0x15c4dc)
+    source = source.replace(prep, 'L_0015C33C:\n'
+                            '    ps2::at1_qmap_atlas::prepare_source_corners<4>(c);\n', 1)
     # Retire the authenticated 4-corner homogeneous projector, but retain
     # the original dispatch target for a budget-preempted invocation.
     projector = block(source, 0x15c4dc, 0x15c56c)
@@ -168,22 +171,31 @@ def instrument_qmap_atlas(source, image=None):
         raise ValueError('Qmap quad projector continuation drift')
     source = source.replace(projector, 'L_0015C4DC:\n'
                             '    if (!ps2::at1_qmap_atlas::project_quad_corners(c)) return;\n', 1)
-    writer = block(source, 0x15c33c, 0x15cad0)
-    for reg, gate in QMAP_SIDE_GATES.items():
-        if writer.count(gate) != 1 or source.count(gate) != 1:
-            raise ValueError('Qmap atlas side gate drift')
-        # Replace the horizontal decision, not just its rejected arm.
-        # The delay-slot restore still executes on every actual rejection.
-        predicate = f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u)'
-        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)', predicate + ')')
-        source = source.replace(gate, routed, 1)
+    # Keep the four horizontal/vertical decisions and writer continuation
+    # after retiring their pinned per-corner flag/depth loop.
+    clip_label = 'L_0015C6A8:\n'
+    first_gate = '    c.budget -= 2;\n' + QMAP_SIDE_GATES[11]
+    if source.count(clip_label) != 1 or source.count(first_gate) != 1 or \
+            source.count('case 17u: goto L_0015C6A8;') != 1:
+        raise ValueError('Qmap quad clip accumulator drift')
+    clip_start = source.index(clip_label) + len(clip_label)
+    clip_end = source.index(first_gate, clip_start)
+    source = (source[:clip_start] +
+              '    if (!ps2::at1_qmap_atlas::accumulate_clip_flags<160,4,0x15C6A8u>(c)) return;\n' +
+              source[clip_end:])
+    for lo, hi, gates, method in (
+        (0x15c33c, 0x15cad0, QMAP_SIDE_GATES, 'quad'),
+        (0x15c000, 0x15c33c, QMAP_SPRITE_GATES, 'sprite'),
+    ):
+        # These two horizontal branches are adjacent; there are no labels,
+        # writes, callbacks or preemption points between their tests.
+        gate_pair = ''.join('    c.budget -= 2;\n' + gates[r] for r in (11, 10))
+        if block(source, lo, hi).count(gate_pair) != 1 or source.count(gate_pair) != 1:
+            raise ValueError(f'Qmap {method} horizontal gates drift')
+        routed = gates[11].replace('c.r[11].d[0] == 0ull)',
+            f'ps2::at1_qmap_atlas::reject_{method}_horizontal(c, ps2::g_options.widescreen))')
+        source = source.replace(gate_pair, routed, 1)
     sprite = block(source, 0x15c000, 0x15c33c)
-    for reg, gate in QMAP_SPRITE_GATES.items():
-        if sprite.count(gate) != 1 or source.count(gate) != 1:
-            raise ValueError('Qmap sprite side gate drift')
-        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
-                              f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::sprite_visible(c, ps2::g_options.widescreen))')
-        source = source.replace(gate, routed, 1)
     tail = '    c.budget -= 48;\nL_0015C324:\n'
     if sprite.count(tail)!=1 or source.count(tail)!=1:
         raise ValueError('Qmap sprite emission seam drift')

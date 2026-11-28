@@ -290,12 +290,44 @@ def replace_hip_shape_owner(text,ranges,method,state,extra):
     return '#include "at1_scene_lists.hpp"\n'+text
 
 
+def replace_hip_draw_scheduler(text):
+    namespace = 'ps2::at1_scene_lists::hip_shape'
+    segments = (
+        (0x337e08,0x337e84,'c70be79f0c7bf9df8fdaac08017a6e23df509f39439a04f3c60f4fafcdef0733',
+         ((0x337e08,'initial'),(0x337e30,'select'),(0x337e38,'selected'),(0x337e74,'material'))),
+        (0x337e98,0x337ee0,'fa6c1c0580d64dcee799215cee9c16420c4c006629bc2d362060c7c72057ce99',
+         ((0x337e98,'matrix'),(0x337ebc,'committed'),(0x337ec8,'next'),(0x337ecc,'increment'))),
+    )
+    for lo,hi,pin,entries in segments:
+        original = body(text,lo,hi)
+        if digest(original.encode('ascii')) != pin:
+            raise ValueError(f'HiP draw scheduler AOT body drift: {lo:08x}')
+        prefix,suffix = text.split(original)
+        labels = {row[:-1] for row in original.splitlines() if row.startswith('L_') and row.endswith(':')}
+        entry_labels = {f'L_{pc:08X}' for pc,_ in entries}
+        if any(label in prefix or label in suffix for label in labels-entry_labels):
+            raise ValueError(f'new external HiP draw continuation: {lo:08x}')
+        target = ''.join(
+            f'\nL_{pc:08X}:\n    {{\n'
+            f'        using namespace {namespace};\n'
+            f'        switch(draw_part<unit_008B,unit_008E>(c,DrawPart::{state},depth)) {{\n'
+            '        case DrawEdge::setup_matrix: goto L_00337E84;\n'
+            '        case DrawEdge::finish: goto L_00337EE0;\n'
+            '        case DrawEdge::fail: goto L_00337F40;\n'
+            '        case DrawEdge::restore: goto L_00337F44;\n'
+            '        case DrawEdge::stop: return;\n'
+            '        }\n        return;\n    }' for pc,state in entries)
+        text=prefix+target+suffix
+    return text
+
+
 def graph_unit(name, text, profile=PRODUCTION):
     if name == HIP_SHAPE_UNIT:
         return replace_hip_shape_owner(text,HIP_SHAPE_RANGES,'locate','Entry','')
     if name == HIP_PREPARE_UNIT:
-        return replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
+        prepared = replace_hip_shape_owner(text,HIP_PREPARE_RANGE,
             'prepare<unit_008B,unit_008D>','Prepare',', depth')
+        return replace_hip_draw_scheduler(prepared)
     if name in SOURCE_HELPERS:
         for lo,hi,pin in SOURCE_HELPERS[name]:
             if digest(body(text,lo,hi).encode('ascii'))!=pin:

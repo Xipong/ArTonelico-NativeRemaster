@@ -125,6 +125,87 @@ inline void discard_pending() noexcept {
     atlas_dma::scratch_cells::discard();
 }
 
+// The real Qmap object writer supplies local XYZ and signed UV before any
+// divide or screen clipping. Keep its observable EE frame and original
+// packet blocks, but feed the projector from these typed source corners
+// without rereading the transient guest copies on ordinary aligned RAM.
+template<unsigned Count>
+inline void prepare_source_corners(Cpu &c) {
+    static_assert(Count == 2 || Count == 4);
+    constexpr bool sprite=Count==2;
+    constexpr unsigned frame=sprite ? 192 : 288;
+    constexpr unsigned saved=frame-32;
+    constexpr unsigned xyz=32, st=xyz+16*Count, projected=st+16*Count;
+    constexpr unsigned tint=projected+16*Count;
+    constexpr unsigned tag=sprite ? 0x992c58 : 0x992c78;
+    constexpr unsigned homogeneous_w=sprite ? 0xa77cec : 0xa77cf8;
+    constexpr unsigned color=0xc265d0;
+
+    auto &r=c.r;
+    set32(r[29],r[29].w[0]-frame);
+    const auto sp=r[29].w[0], data=r[5].w[0];
+    st64(sp+saved,r[16].d[0]);
+    st64(sp+saved+8,r[17].d[0]);
+    st64(sp+saved+16,r[18].d[0]);
+    st64(sp+saved+24,r[31].d[0]);
+    r[sprite ? 17 : 18].d[0]=r[4].d[0];
+    r[16].d[0]=r[5].d[0];
+    set32(r[14],tag);
+    for(unsigned i=0;i<4;++i) {
+        r[15].d[0]=ld64(tag+8*i);
+        st64(sp+8*i,r[15].d[0]);
+    }
+
+    std::array<Reg128,Count> corners{};
+    const bool retain=!(sp&15u) && sp<=kRamSize-frame && !g_watch_on;
+    const auto forward=[&](unsigned from,unsigned to) {
+        for(unsigned i=0;i<Count;++i) {
+            if (retain) r[15]=corners[i];
+            else ld128((sp+from+16*i)&~15u,r[15]);
+            st128((sp+to+16*i)&~15u,r[15]);
+        }
+    };
+    for(unsigned i=0;i<Count;++i) {
+        for(unsigned axis=0;axis<3;++axis) {
+            c.f[0]=ld32(data+12*i+4*axis);
+            corners[i].w[axis]=c.f[0];
+            st32(sp+st+16*i+4*axis,c.f[0]);
+        }
+        if (i==0) {
+            set32(r[15],homogeneous_w);
+            c.f[1]=ld32(homogeneous_w);
+        }
+        corners[i].w[3]=c.f[1];
+        st32(sp+st+16*i+12,c.f[1]);
+    }
+    forward(st,xyz);
+
+    for(unsigned i=0;i<Count;++i) {
+        for(unsigned axis=0;axis<2;++axis) {
+            r[15].sd[0]=std::int16_t(ld16(data+12*Count+4*i+2*axis));
+            corners[i].w[axis]=r[15].w[0];
+            st32(sp+projected+16*i+4*axis,r[15].w[0]);
+        }
+        corners[i].w[2]=corners[i].w[3]=0;
+        st32(sp+projected+16*i+8,0u);
+        st32(sp+projected+16*i+12,0u);
+    }
+    forward(projected,st);
+
+    set32(r[14],color);
+    for(unsigned i=0;i<4;++i) {
+        set32(r[15],ld32(color+4*i));
+        st32(sp+tint+4*i,r[15].w[0]);
+    }
+    set32(r[sprite ? 18 : 17],ld32(r[4].w[0]));
+    set32(r[11],sp+projected);
+    set32(r[10],sp+xyz);
+    set32(r[9],Count);
+    r[12].d[0]=0;
+    set32(r[15],0);
+    c.budget-=sprite ? 70 : 104;
+}
+
 // Native owner of the authenticated Qmap homogeneous projection, shared
 // by the two-corner sprite and four-corner quad. The same stack spans hold local corners and projected
 // result, and the existing source writer owns clip, material and packet
@@ -185,6 +266,51 @@ inline bool project_corners(Cpu &c, Observe observe) {
 
 inline bool project_quad_corners(Cpu &c) {
     return project_corners<0x15c4dc>(c,[](const Cpu &) noexcept {});
+}
+
+// Continue in the original source projection domain. This stage preserves
+// the historical fixed16 -> whole-pixel comparisons, negative Z clamp and
+// all four accumulator flags; the frame aperture is selected by the caller
+// after all corners have completed. The legacy no-wide case stays identical.
+template<unsigned Projected, unsigned Count, unsigned Resume>
+inline bool accumulate_clip_flags(Cpu &c) {
+    static_assert((Projected==96 && Count==2) || (Projected==160 && Count==4));
+    for (;;) {
+        set32(c.r[13],c.r[13].w[0]+c.r[29].w[0]);
+        const auto xyzw=c.r[13].w[0]+Projected;
+        set32(c.r[15],ld32(xyzw+8));
+        c.r[14].d[0]=c.r[15].sd[0]<0;
+        if(c.r[14].d[0]) c.r[15].d[0]=0;
+        st32(xyzw+8,c.r[15].w[0]);
+        const auto whole=[](unsigned fixed) { return unsigned(std::int32_t(fixed)>>4); };
+        set32(c.r[15],whole(ld32(xyzw))-1728u);
+        c.f[0]=fp::cvt_s_w(c.r[15].w[0]);
+        set32(c.r[15],whole(ld32(xyzw+4))-1824u);
+        c.f[1]=c.r[15].w[0];
+        fpu_compare(c,fp::key(c.f[5])<=fp::key(c.f[0]));
+        c.budget-=17;
+        c.f[1]=fp::cvt_s_w(c.f[1]); // executes in the original delay slot
+        if(c.fcr31&kFpuCondition) {set32(c.r[11],1);--c.budget;}
+        fpu_compare(c,fp::key(c.f[0])<fp::key(c.f[4]));
+        c.budget-=3;
+        if(c.fcr31&kFpuCondition) set32(c.r[10],1);
+        fpu_compare(c,fp::key(c.f[3])<=fp::key(c.f[1]));
+        c.budget-=3;
+        if(c.fcr31&kFpuCondition) set32(c.r[9],1);
+        fpu_compare(c,fp::key(c.f[1])<fp::key(c.f[2]));
+        c.budget-=3;
+        if(c.fcr31&kFpuCondition) set32(c.r[8],1);
+        set32(c.r[12],c.r[12].w[0]+1);
+        const bool more=c.r[12].sd[0]<Count;
+        c.r[15].d[0]=more;
+        c.budget-=4;
+        set32(c.r[13],c.r[12].w[0]<<4);
+        if(!more) return true;
+        if(c.budget<0 && preempt(c)) {
+            c.pc=Resume|kUnwind;
+            return false;
+        }
+    }
 }
 
 namespace field_visibility {
@@ -280,8 +406,12 @@ inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool authored_so
     if(!bounds || !field_visibility::writer_context(cpu.r[17].w[0]))return Decision::unavailable;
     return bounds->visible(x_scale)?Decision::visible:Decision::outside;
 }
-inline bool reject_visibility(const Cpu &cpu,bool authored_source,unsigned reg) noexcept {
-    return at1_scene_visibility::reject(visibility(cpu,authored_source),cpu.r[reg].d[0]==0);
+inline bool reject_quad_horizontal(Cpu &c,bool authored_source) noexcept {
+    c.budget-=2;
+    const auto decision=visibility(c,authored_source);
+    if(at1_scene_visibility::reject(decision,c.r[11].d[0]==0)) return true;
+    c.budget-=2;
+    return at1_scene_visibility::reject(decision,c.r[10].d[0]==0);
 }
 
 // 15bcb0's two-vertex writer continues at 15c000 with projected positions
@@ -306,6 +436,17 @@ inline bool sprite_visible(const Cpu &c,bool authored_source) noexcept {
     if(std::max({x0,y0,x1,y1})>65535u) return false;
     return at1_scene_visibility::Bounds{int(std::min(x0,x1)),int(std::max(x0,x1)),
         int(std::min(y0,y1)),int(std::max(y0,y1))}.visible(x_scale);
+}
+
+// If either stock edge rejected, inspect the original sprite and aperture
+// only once. Both branch charges and their early-exit order remain exact.
+inline bool reject_sprite_horizontal(Cpu &c,bool authored_source) noexcept {
+    c.budget-=2;
+    const bool first=c.r[11].d[0]==0, second=c.r[10].d[0]==0;
+    const bool rescue=(first || second) && sprite_visible(c,authored_source);
+    if(first && !rescue) return true;
+    c.budget-=2;
+    return second && !rescue;
 }
 
 }

@@ -1668,5 +1668,122 @@ inline void prepare(Cpu &c,Prepare state,std::uint32_t depth) {
     c.budget-=2;
     finish();
 }
+
+// Standard HiP Shape draw's live per-part scheduling. The exact VIF setup
+// seam and post-loop command finalizer still own their original side effects.
+// A native decision returns to the existing frontier, never issues a second
+// mesh or treats a state-bearing packet as geometry-only.
+enum class DrawPart { initial, select, selected, material, matrix, committed, next, increment };
+enum class DrawEdge { stop, setup_matrix, finish, fail, restore };
+
+template<UnitFn sdk,UnitFn shape>
+inline DrawEdge draw_part(Cpu &c,DrawPart state,std::uint32_t depth) {
+    auto &r=c.r;
+    const auto callback=[&](UnitFn fn,unsigned slot,unsigned target,unsigned next) {
+        if(depth>=kMaxDepth) { c.pc=target;return false; }
+        fn(c,slot,depth+1);
+        return c.pc==next;
+    };
+    if(state==DrawPart::initial) {
+        r[3].d[0]=r[2].d[0];
+        c.budget-=3;
+        const bool failed=r[3].d[0]!=0;
+        r[31].d[0]=ld64(r[29].w[0]+80);
+        if(failed) return DrawEdge::restore;
+        set32(r[4],ld32(r[17].w[0]+12));
+        set32(r[2],ld32(r[4].w[0]+12));
+        r[2].d[0]=r[3].sd[0]<r[2].sd[0];
+        c.budget-=5;
+        r[18].d[0]=0;
+        if(!r[2].d[0]) return DrawEdge::finish;
+        set32(r[19],UINT32_MAX);
+        c.budget-=2;
+        state=DrawPart::select;
+    }
+    for(;;) {
+        switch(state) {
+        case DrawPart::select:
+            c.budget-=2;
+            set32(r[31],0x337e38);
+            r[5].d[0]=r[18].d[0];
+            if(!callback(shape,342,0x33b998,0x337e38)) return DrawEdge::stop;
+            [[fallthrough]];
+        case DrawPart::selected: {
+            r[16].d[0]=r[2].d[0];
+            c.budget-=3;
+            if(r[16].d[0]) {
+                set32(r[2],ld32(r[16].w[0]+8));
+                r[2].d[0]&=1;
+                c.budget-=4;
+                if(r[2].d[0]) {
+                    set32(r[4],ld32(r[17].w[0]+12));
+                    state=DrawPart::increment;
+                    continue;
+                }
+                set32(r[3],ld32(r[17].w[0]+52));
+                --c.budget;
+            } else {
+                set32(r[3],ld32(r[17].w[0]+52));
+            }
+            set32(r[2],r[3].w[0]+(r[18].w[0]<<2));
+            set32(r[4],ld32(r[2].w[0]));
+            c.budget-=5;
+            if(r[4].d[0]==r[19].d[0]) {
+                set32(r[2],ld32(r[16].w[0]+12));
+                return DrawEdge::setup_matrix;
+            }
+            c.budget-=2;
+            set32(r[31],0x337e74);
+            if(!callback(sdk,264,0x32ef80,0x337e74)) return DrawEdge::stop;
+            [[fallthrough]];
+        }
+        case DrawPart::material:
+            r[3].d[0]=r[2].d[0];
+            c.budget-=3;
+            r[2].d[0]=r[3].d[0];
+            if(r[3].d[0]) return DrawEdge::fail;
+            set32(r[2],ld32(r[16].w[0]+12));
+            --c.budget;
+            return DrawEdge::setup_matrix;
+        case DrawPart::matrix:
+            r[3].d[0]=r[2].d[0];
+            c.budget-=3;
+            r[2].d[0]=r[3].d[0];
+            if(r[3].d[0]) return DrawEdge::fail;
+            set32(r[2],ld32(r[16].w[0]+12));
+            set32(r[3],ld32(r[17].w[0]+56));
+            set32(r[2],r[3].w[0]+(r[2].w[0]<<2));
+            c.budget-=6;
+            set32(r[31],0x337ebc);
+            set32(r[4],ld32(r[2].w[0]));
+            if(!callback(sdk,264,0x32ef80,0x337ebc)) return DrawEdge::stop;
+            [[fallthrough]];
+        case DrawPart::committed:
+            r[3].d[0]=r[2].d[0];
+            c.budget-=3;
+            r[2].d[0]=r[3].d[0];
+            if(r[3].d[0]) return DrawEdge::fail;
+            [[fallthrough]];
+        case DrawPart::next:
+            set32(r[4],ld32(r[17].w[0]+12));
+            --c.budget;
+            [[fallthrough]];
+        case DrawPart::increment:
+            set32(r[18],r[18].w[0]+1);
+            set32(r[2],ld32(r[4].w[0]+12));
+            r[2].d[0]=r[18].sd[0]<r[2].sd[0];
+            c.budget-=5;
+            if(!r[2].d[0]) return DrawEdge::finish;
+            if(c.budget<0 && preempt(c)) {
+                c.pc=0x337e30|kUnwind;
+                return DrawEdge::stop;
+            }
+            state=DrawPart::select;
+            break;
+        default:
+            return DrawEdge::stop;
+        }
+    }
+}
 } // namespace hip_shape
 } // namespace ps2::at1_scene_lists

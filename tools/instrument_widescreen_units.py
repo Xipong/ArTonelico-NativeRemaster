@@ -408,6 +408,17 @@ def q38_transform(files):
         if owner not in files or sha(files[owner]) != Q38_UNIT_PINS[owner]:
             raise ValueError('pinned Q38 AOT unit drift: ' + owner)
         source = files[owner].decode()
+        if owner == 'unit_0016.cpp':
+            enter, projector = 'L_0015BCB0:\n', 'L_0015BDC8:\n'
+            if (source.count(enter) != 1 or source.count(projector) != 1 or
+                    source.count('case 183u: goto L_0015BCB0;') != 1):
+                raise ValueError('Qmap sprite corner source drift')
+            begin, end = source.index(enter) + len(enter), source.index(projector)
+            if end <= begin:
+                raise ValueError('Qmap sprite corner order drift')
+            source = source[:begin] + '    ps2::at1_qmap_atlas::prepare_source_corners<2>(c);\n' + source[end:]
+            hooks['0015BCB0'] = {'unit': owner, 'kind': 'native Qmap local corner source',
+                                  'end': '0015BDC8', 'legacy_body_executable': False}
         for pc, step in steps:
             label = f'L_{pc:08X}:\n'
             if source.count(label) != 1:
@@ -426,6 +437,18 @@ def q38_transform(files):
                 source = source[:at] + replacement + source[end:]
                 hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'native Qmap sprite projection and read-only W observer',
                                       'end': '0015BE58', 'legacy_body_executable': False}
+                clip_label = 'L_0015BF84:\n'
+                transfer = '    [[clang::musttail]] return unit_0017(c, 1u, depth);\n'
+                if source.count(clip_label) != 1 or source.count(transfer) != 1 or \
+                        source.count('case 185u: goto L_0015BF84;') != 1:
+                    raise ValueError('Qmap sprite clip accumulator drift')
+                clip_start = source.index(clip_label) + len(clip_label)
+                clip_end = source.index(transfer, clip_start)
+                source = (source[:clip_start] +
+                          '    if (!ps2::at1_qmap_atlas::accumulate_clip_flags<96,2,0x15BF84u>(c)) return;\n' +
+                          source[clip_end:])
+                hooks['0015BF84'] = {'unit': owner, 'kind': 'native Qmap sprite clip flags and depth',
+                                     'end': '0015C000', 'legacy_body_executable': False}
                 continue
             emit = q38_step_call(step)
             source = source[:at] + emit + source[at:]
