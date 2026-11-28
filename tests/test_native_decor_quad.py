@@ -37,7 +37,8 @@ def test_real_decor_quad_packets(composed, tmp_path):
     retail, player = src(raw,'0015'), src(final,'0015')
     old = body(retail, 0x157394, 0x157614)
     assert body(player, 0x157394, 0x157614).replace(
-        wide.DECOR_QUAD_ADMISSION, 'c.r[2].d[0] != 0ull').replace(wide.BACKDROP_TAG_SOURCE, 'c.r[15]') == old
+        wide.DECOR_QUAD_ADMISSION, 'c.r[2].d[0] != 0ull').replace(wide.BACKDROP_TAG_SOURCE, 'c.r[15]').replace(
+        wide.field_fan_call(0x157394), '') == old
     assert body(player, 0x157394, 0x157614).count(wide.DECOR_QUAD_ADMISSION) == 1
     # Test-only override at the real completed projector seam, never part of PLAYER.
     probe = 'L_001573E8:\n'
@@ -59,13 +60,16 @@ def test_real_decor_quad_packets(composed, tmp_path):
         'struct View { bool on=true; unsigned logical_w=64; float x_scale=1.f; }; View SC;\n'
         +scope(hwdraw,'struct SceneOutput {')+' scene_output;\n'
         +'\n'.join(helpers[1:3])+'\n}\n'+helpers[3]+'\n}\n')
+    selector = selector.replace('unit_0015(c, 208u, depth + 1u)', 'unit_0015(c, use_original?0x10000u:208u, depth + 1u)')
+    selector = selector.replace('unit_0015(c, 216u, depth + 1u)', 'unit_0015(c, use_original?0x10001u:216u, depth + 1u)')
     (tmp_path/'native_decor_aot.inc').write_text(
         entries[0]+f'\nconstexpr unsigned decor_callback_entry={callback[1]};\n'+''.join([
-        compile_slice(player, '0015', [(0x157394, 0x157614)], cases='case 0x10000: return original_unit_0015(c,208u,depth);'),
-        compile_slice(retail, '0015', [(0x157394, 0x157614)], name='original_unit_0015'),
-        compile_slice(selector.replace('unit_0015(c, 208u, depth + 1u)', 'unit_0015(c, use_original?0x10000u:208u, depth + 1u)'), '0016', [
+        compile_slice(player, '0015', [(0x157394, 0x157960)], cases=('case 0x10000: return original_unit_0015(c,208u,depth);'
+                                                                   'case 0x10001: return original_unit_0015(c,216u,depth);')),
+        compile_slice(retail, '0015', [(0x157394, 0x157960)], name='original_unit_0015'),
+        compile_slice(selector, '0016', [
             (0x15873c,0x15884c), (0x159e0c,0x159fb4), (0x15aaa8,0x15ac68),
-            (0x15b480,0x15b550), (0x15b550,0x15b640), (0x15bb44,0x15bb90)]),
+            (0x15b480,0x15b550), (0x15b550,0x15b730), (0x15bb44,0x15bb90)]),
         compile_slice(src(final, '0037'), '0037', [(0x1dd750,0x1ddb68),(0x1ddcd4,0x1ddd04)], stop=0x1ddb68),
         compile_slice(src(raw,'0003'), '0003', [(0x10d908,0x10d980),(0x10e194,0x10e264)],
                       cases=('case 227u: case 229u: case 231u: case 233u: return stage_state_setup(c);'

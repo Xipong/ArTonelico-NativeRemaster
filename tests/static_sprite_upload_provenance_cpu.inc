@@ -7,6 +7,7 @@ std::array<std::uint32_t,40> setup(std::uint32_t bp,std::uint32_t psm=PSMCT24,
     std::array<std::uint32_t,40> s{};
     s[0]=2|16; s[12]=bp; s[13]=width/64; s[14]=psm;
     s[15]=(width==640 ? 10 : 6)|(5u<<8);
+    fmt_words(s[14], s[12], s[13], s.data()+25);
     return s;
 }
 std::array<std::uint32_t,28> sprite(std::uint32_t width=640) {
@@ -31,7 +32,6 @@ void tiled(std::uint32_t bp,std::uint32_t psm=PSMCT24,bool split=false) {
     }
 }
 void queued_point(std::uint32_t bp) {
-    palette_consumer=true; g_decode=false;
     auto &b=g_batch;
     check(b.prims.empty(),"point fixture overwrote an open batch");
     std::uint32_t shape[kPrimWords]{}; shape[1]=3;
@@ -59,10 +59,11 @@ void run() {
     check(rendered(range),"CT24 proof cleared the high-lane rendered history");
     check(admits(bp),"real producer refused fully overwritten CT24 RGB");
     check(!admits(bp,PSMCT32),"RGB certificate authorized CT32 alpha reads");
-    // An emitted real raster batch must invalidate the positive certificate.
+    // A real native raster batch must invalidate the positive certificate.
     queued_point(bp); flush_all();
-    check(!admits(bp),"queued shader draw left a stale RGB certificate");
-    check(rendered(range),"shader draw lost the original rendered history");
+    check(hw::scene_pending(),"queued draw was not delivered to the native scene boundary");
+    check(!admits(bp),"queued raster draw left a stale RGB certificate");
+    check(rendered(range),"raster draw lost the original rendered history");
 
     // The legacy heuristic clears the whole page after a one-pixel CT32 upload.
     // This is intentionally NOT sufficient proof for the new sprite sampler.
@@ -127,7 +128,12 @@ void run() {
     fake::finish();
     std::vector<std::uint32_t> saved(kMemorySize/4),palette(kClutEntries);
     std::memcpy(saved.data(),ps2::gs::memory(),kMemorySize);
+    std::vector<bool> scene_resets;
+    scene_reset_observer=[&](bool source_replaced) { scene_resets.push_back(source_replaced); };
     write_state(saved,1,palette);
+    scene_reset_observer={};
+    check(scene_resets==std::vector<bool>{false,true},
+          "state restore did not reset presentation before replacing native scene memory");
     check(!admits(bp),"state restore retained an upload certificate");
     check(std::all_of(g_scene_rgb_uploads.blocks.begin(),g_scene_rgb_uploads.blocks.end(),
                       [](auto bits){return bits==0;}),"restore left RGB block marks");

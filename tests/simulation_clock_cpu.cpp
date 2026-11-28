@@ -66,9 +66,23 @@ static void verify_causal_motion_clock() {
     };
     hp::Boundary cap;
     cap.configure(60);
-    assert(!cap.allows_motion_rate(240));
+    assert(cap.effective_motion_rate(240)==60);
+    assert(!cap.effective_motion_rate(0));
+    const auto first=hp::Clock::time_point{seconds(1)};
+    assert(!hp::motion_window(60,first,first+16ms,first,first).ordinal);
+    const auto budget=hp::motion_window(60,first,first+33ms,first,first);
+    assert(budget.ordinal==1 && budget.deadline==first+16'666'667ns && budget.expires==first+33ms);
+    assert(!cap.spare_before(first,first+16ms) && cap.spare_before(first,first+17ms));
+    assert(cap.begin(first));
+    assert(!cap.spare_before(first+16ms,first+40ms)); // cap not open yet
+    assert(cap.spare_before(first+19ms,first+34ms)); // late, but phase preserved
+    assert(!cap.spare_before(first+34ms,first+50ms)); // a full missed period resyncs
+    cap.configure(90);
+    assert(cap.effective_motion_rate(120)==90 && !cap.effective_motion_rate(90));
+    cap.configure(0);
+    assert(cap.effective_motion_rate(165)==165);
     cap.configure(240);
-    assert(cap.allows_motion_rate(240));
+    assert(cap.effective_motion_rate(240)==240);
     hp::SourceEdge edge;
     for (const unsigned source_hz : {50, 60}) {
         edge.configure_motion(0);

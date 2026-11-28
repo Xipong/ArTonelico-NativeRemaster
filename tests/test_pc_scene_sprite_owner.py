@@ -6,8 +6,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME_INCLUDE = ROOT / 'upstream/runtime/runtime/include'
-GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
+RUNTIME = ROOT / 'upstream/runtime'
+RUNTIME_INCLUDE = RUNTIME / 'runtime/include'
+GPU = RUNTIME / 'runtime/src/gs/gpu'
 
 
 def scope(s,signature):
@@ -35,6 +36,7 @@ def source():
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <unordered_map>
 #include "hwdraw.hpp"
 #include "at1_camera_projection.hpp"
 #include "scene_feedback_apron.hpp"
@@ -85,6 +87,8 @@ struct LOp {
     WGPUBindGroup canvas_group;
     WGPUTexture canvas_scratch;
     native_memory::Layout memory_layout;
+    std::uint64_t motion_epoch{};
+    bool motion_host_import{};
     std::shared_ptr<const native_memory::Coverage> memory_coverage;
 };
 struct {
@@ -92,10 +96,13 @@ struct {
     std::array<std::unique_ptr<Gen>, 4> recycled;
     std::vector<LOp> ops;
     std::vector<std::shared_ptr<const void>> authored, sealed_colors;
-    std::vector<unsigned> vertices, setups, runs;
+    std::vector<unsigned> vertices, setups, runs, title_coats, title_recordings;
+    std::unordered_map<std::uint32_t, SceneMotionShape> motion_runs;
     unsigned cursor = 0, at = 0;
     std::uint64_t fringe_lifetime = 1;
     bool fringe_prepared = false;
+    bool motion_capture = false;
+    std::uint64_t motion_epoch = 1;
 } LV;
 ''',
         *(scope(cpp, sig) for sig in ('LOp &push_op(', 'void scene_refuse(', 'void scene_import_transfer(')),
@@ -148,7 +155,8 @@ class Owner(unittest.TestCase):
             subprocess.run([
                 os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                '-I' + str(RUNTIME_INCLUDE), '-I' + str(GPU), '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'),
+                '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME / 'engine/include'),
+                '-I' + str(GPU), '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'),
                 str(p / 'test.cpp'), '-o', str(p / 'test'),
             ], check=True)
             subprocess.run([str(p / 'test')], check=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

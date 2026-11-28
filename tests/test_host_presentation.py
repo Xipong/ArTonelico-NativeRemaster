@@ -80,7 +80,7 @@ class HostPresentation(unittest.TestCase):
         self.assertLess(loop.index('service_gpu_presentation(false,'), loop.index('ps2::render_pending(true,'))
         self.assertIn('const int timeout = presentation_wait_timeout();', loop)
         self.assertIn('const bool capture_held = capture_holds_source();', loop)
-        self.assertIn('const auto rendered = capture_held ? ps2::Rendered::idle : ps2::render_pending', loop)
+        self.assertIn('const auto rendered = capture_held || midpoint_turn ? ps2::Rendered::idle : ps2::render_pending', loop)
         self.assertIn('if (capture_holds_source()) std::this_thread::sleep_for', loop)
         self.assertNotIn('continue;', loop)  # instrumentation must not bypass pump
         callback = source.split('void on_vblank() {', 1)[1].split('void hold_for_menu()', 1)[0]
@@ -226,8 +226,9 @@ int main(){
     service_gpu_presentation(true);
     assert(calls==4 && interior_attempts==0 && !g_menu_redraw);
     needs_present=false;
-    service_gpu_presentation(false); // source queue busy, no optional GPU work
+    service_gpu_presentation(false); // busy queue, already available source: never redraw it
     assert(calls==4 && interior_attempts==0);
+    available=false; // the original right endpoint exists, but is still held for its edge
     // Run one live-clock attempt. If preempted long enough for the 60-Hz pair
     // to expire, construct a fresh pair; no assertion depends on a sleep.
     for (int retry=0; retry<8 && !interior_attempts; ++retry) {
@@ -235,7 +236,7 @@ int main(){
         hp::source_edge.time_motion_source(epoch,left,anchor-16ms,16ms);
         hp::source_edge.time_motion_source(epoch,right,anchor,16ms);
         gpu::pair={left,right,anchor,anchor+16ms,anchor+100us};
-        service_gpu_presentation(true);
+        service_gpu_presentation(false); // continuous source work, never an idle/repeat turn
     }
     assert(calls==4 && interior_attempts==1);
     service_gpu_presentation(true);
@@ -536,8 +537,9 @@ int main(int argc,char **argv){
                         worker.index('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);'))
         self.assertIn('fail_lost_presentation();', source)
         from run_isolated_replay_linux import scope
-        viewport = scope(source, 'void encode_picture(')
-        self.assertIn('words[5]', viewport)  # viewport follows the selected immutable words
+        viewport = scope(source, 'WindowReceipts encode_picture(')
+        self.assertIn('picture_viewport(words)', viewport)
+        self.assertIn('words[5]', scope(source, 'FittedViewport picture_viewport('))  # immutable picture words
         self.assertIn('g_picture.widescreen', source)
 
     def test_native_settings_share_refresh_aware_preset_owner(self):

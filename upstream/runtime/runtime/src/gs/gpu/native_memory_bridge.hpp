@@ -651,6 +651,12 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
     }
     bool empty() const noexcept {return surfaces_.empty();}
     bool has_dirty_planes() const noexcept {return dirty_planes_!=0;}
+    bool dirty_planes_touch(const std::bitset<512> &pages) const noexcept {
+        for (const auto &[key,s] : surfaces_)
+            if ((s.color_dirty && (s.color_pages & pages).any()) ||
+                (s.depth_dirty && (s.depth_pages & pages).any())) return true;
+        return false;
+    }
     std::size_t dirty_plane_count() const noexcept { return dirty_planes_; }
     void forget_sources() {surfaces_.clear();dirty_planes_=0;}
     std::uint64_t retained_bytes() const {
@@ -678,13 +684,19 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
             }
         }
     }
-    std::vector<NativePlane> sources(const std::bitset<512> *reads=nullptr) const {
+    // replace_native() cannot contribute CT24/Z24 bits to T8H/T4HL/T4HH.
+    // An unlatched palette reads full words as well, so never filter it here.
+    static constexpr bool high_lane_only(unsigned psm,bool direct_palette) {
+        return !direct_palette && (psm==0x1bu || psm==0x24u || psm==0x2cu);
+    }
+    std::vector<NativePlane> sources(const std::bitset<512> *reads=nullptr,bool high_lane=false) const {
         std::vector<NativePlane> result;
         for(const auto &[key,s]:surfaces_) {
             for(unsigned depth=0;depth<2;++depth) {
                 if(!(depth?s.layout.depth:s.layout.color)) continue;
                 auto layout=s.layout;layout.color=!depth;layout.depth=depth;
                 if(reads && (*reads & (depth?s.depth_pages:s.color_pages)).none()) continue;
+                if(high_lane && ((depth ? layout.zpsm : layout.fpsm)&15u)==1u) continue;
                 result.push_back({layout,s.color_view,s.depth_view,bool(depth),
                     depth?s.depth_revision:s.color_revision,depth?s.depth_excluded:s.color_excluded,
                     depth?s.depth_order:s.color_order});
@@ -713,7 +725,9 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         // member after intervening writers; each plane has its own frontier.
         std::sort(ordered.begin(),ordered.end(),[](const Export &a,const Export &b){return a.order<b.order;});
         if(ordered.empty())return false;
-        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
+        auto dispatch=WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+        dispatch.label={"native packed memory export",27};
+        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,&dispatch);
         wgpuComputePassEncoderSetPipeline(pass,pipeline_);
         for(std::size_t i=0;i<ordered.size();++i) {
             const auto &item=ordered[i];

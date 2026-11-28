@@ -83,6 +83,45 @@ def native_runtime(tmp_path_factory):
     return binary
 
 
+@pytest.mark.parametrize('mode', (1, 2))
+def test_paired_scene_epochs(native_runtime, tmp_path, mode):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE='1', PS2_TILE_THREAD='0',
+               XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path / 'cache'), AT1_GPU_FRONTIER_TRACE='1:1')
+
+    def run(pair, selected_mode=mode, upload=False):
+        case = 'paired-scene-epochs' + ('-upload' if upload else '')
+        result = subprocess.run([native_runtime, case], env=env | {
+            'AT1_SCENE_ENCODER_COALESCE_QA': str(pair), 'PS2_GPU_SUBMIT_THREAD': str(selected_mode),
+        }, capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
+        (row,) = (line for line in log.splitlines() if line.startswith('[at1-gpu-frontier]'))
+        counts = {k: int(v) for k, v in re.findall(r'\b(frame|serial|prefixes|coalesced_cuts)=(\d+)', row)}
+        worker = [line for line in log.splitlines() if line.startswith('[at1-gpu-frontier-post]')]
+        if selected_mode:
+            (post,) = worker
+            final = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', post)}
+            assert (final['frame'], final['serial']) == (counts['frame'], counts['serial']), log
+            assert final['finish_ns'] > 0 and final['end']-final['begin'] == final['finish_ns']+final['queue_ns'], log
+        else:
+            assert not worker, log
+        submits = re.search(r'scene epoch submits=(\d+)', log)
+        assert submits and int(submits[1]) == counts['prefixes'] + 1, log
+        return counts['prefixes'], counts['coalesced_cuts']
+
+    reference, kept = run(0)
+    assert reference >= 3 and kept == 0
+    physical, kept = run(1)
+    assert (physical, kept) == (reference // 2, (reference + 1) // 2)
+    assert run(1, selected_mode=0) == (reference, 0)
+    unrelated = run(1, upload=True)
+    assert unrelated == run(0, upload=True) and unrelated[1] == 0
+    print(f'worker mode={mode}: physical finish {reference+1} -> {physical+1}; {kept} logical cuts stayed ordered')
+
+
 @pytest.mark.parametrize('scale', (1, 2))
 @pytest.mark.parametrize('case', ('sync', 'async', 'authored-sync', 'authored-async',
                                  'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order',
@@ -90,7 +129,7 @@ def native_runtime(tmp_path_factory):
                                  'wide-after-offscreen', 'classic-after-offscreen',
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
-                                 'packed-texture-import', 'mip-chain', 'complete-import', 'scoped-texture-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
+                                 'packed-texture-import', 'mip-chain', 'complete-import', 'scoped-texture-reuse', 'latched-palette-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
                                  'render-pass-materials', 'render-pass-alias', 'exact-blend',
                                  'exact-blend-clipped', 'exact-blend-depth'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
@@ -111,8 +150,13 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
     if case == 'binding-reuse':
         assert events('scene-render-passes', 1) == [(1, 32)], log
         assert events('scene-bind-groups', 1) == [(1, 31)], log
+    if case == 'latched-palette-reuse':
+        imports = events('scene-texture-import', 1)
+        assert (sum(m for m, _ in imports), sum(h for _, h in imports)) == (4, 1), log
     if case == 'render-pass-materials':
         assert events('scene-render-passes', 1) == [(1, 8)], log
+        # The two alternating real texture handles need only two descriptors.
+        assert events('scene-bind-groups', 1) == [(2, 6)], log
     if case == 'render-pass-alias':
         assert sum(passes for passes, _ in events('scene-render-passes', 1)) == 2, log
     if case == 'exact-blend':

@@ -6,40 +6,23 @@ separate title WGPU regression covers rendering. No game assets are needed.
 from pathlib import Path
 import os
 import subprocess
-from test_pc_scene_sprite_owner import scope
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_real_static_sprite_upload_provenance(tmp_path):
-    fixture = (ROOT / 'tests/gpu_upload_batch_cpu.cpp').read_text()
-    # Keep production gpu.cpp intact. This ownership test observes native scene
-    # notifications but does not create/encode an additional native framebuffer.
-    notifications = [
-        'void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>)',
-        'void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams)',
-        'void scene_begin_uploads()', 'void scene_end_uploads()',
-        'void scene_seal(WGPUBuffer, std::uint32_t)', 'void scene_reset()',
-        'void scene_position(std::uint32_t)',
-        # The shared fake also uses these callbacks to encode native work in
-        # other cases. The provenance fixture records no native scene op.
-        'void scene_prepare(WGPUBuffer)', 'void scene_submitted()',
-    ]
-    for signature in notifications:
-        assert fixture.count(signature) == 1, signature
-        fixture = fixture.replace(scope(fixture, signature), signature + ' {}', 1)
-    code = ('#define main upload_fixture_main\n' + fixture + '\n#undef main\n' +
-            (ROOT / 'tests/static_sprite_upload_provenance_cpu.inc').read_text())
     cpp, exe = tmp_path / 'sprite-upload-provenance.cpp', tmp_path / 'sprite-upload-provenance'
-    cpp.write_text(code)
+    cpp.write_text('#define main upload_fixture_main\n#include "gpu_upload_batch_cpu.cpp"\n'
+                   '#undef main\n#include "static_sprite_upload_provenance_cpu.inc"\n')
     runtime = ROOT / 'upstream/runtime'
     subprocess.run([
-        'g++', '-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
+        os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
         '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-Wno-missing-field-initializers', '-pthread',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(runtime / 'runtime/src'), '-I' + str(runtime / 'runtime/include'),
+        '-I' + str(runtime / 'engine/include'), '-I' + str(ROOT / 'native'),
         '-I' + str(ROOT / 'tests'), '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'), str(cpp),
         str(runtime / 'runtime/src/gs/gpu/at1_hd_textures.cpp'), '-o', str(exe),
     ], check=True, timeout=180)

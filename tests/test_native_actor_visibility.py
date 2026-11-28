@@ -20,10 +20,12 @@ def test_original_actor_visibility_and_packets(tmp_path):
     import instrument_widescreen_units as wide
     import instrument_battle_pointer_units as battle
     import instrument_scene_units as scene
+    import instrument_authored_effect_units as effects
     data = elf.read_bytes()
     assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
     raw = {n: (Path(generated) / n).read_text() for n in wide.VISIBILITY_UNITS}
     modified = {n: wide.visibility_transform(s, n) for n, s in raw.items()}
+    motion = {n: scene.instrument_sprite_capture(s, n) for n, s in modified.items()}
     for owner, source in raw.items():
         assert wide.visibility_original(modified[owner], owner) == source
         with pytest.raises(ValueError):
@@ -37,6 +39,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         if owner in battle.SITES:
             assert battle.observer_original(owner, prior) == modified[owner]
         assert scene.inverse_sprite_capture(scene.instrument_sprite_capture(prior, owner)) == prior
+        effects.authenticate_projected_hse(owner, scene.instrument_sprite_capture(prior, owner))
     entries = {}
     for owner, source in raw.items():
         unit = owner[5:9]
@@ -44,14 +47,18 @@ def test_original_actor_visibility_and_packets(tmp_path):
                         re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source)})
     projector = raw['unit_000A.cpp'].split('L_00128F2C:\n', 1)[1].split('L_0012903C:\n', 1)[0]
     output = 'namespace original_projector { using namespace ps2; void run(Cpu &c) {\n' + projector + '} }\n'
-    for name, texts in (('original_actor', raw), ('native_actor', modified)):
+    for name, texts in (('original_actor', raw), ('native_actor', modified), ('motion_actor', motion)):
         first = texts['unit_0009.cpp'].split('L_00127E40:\n', 1)[1]
         tail = '    [[clang::musttail]] return unit_000A(c, 1u, depth);\n}\n\n}\n'
         assert first.endswith(tail)
         body = 'L_00127E40:\n' + first[:-len(tail)] + '    goto L_00128000;\n'
         rest = texts['unit_000A.cpp']
         body += rest[rest.index('L_00128000:\n'):rest.index('L_00128728:\n')]
-        body += 'L_00128728:\n    return;\n'
+        body += 'L_00128728:\n'
+        if name == 'motion_actor':
+            assert rest.count('L_00128728:\n    ps2::at1_scene_capture::sprite_end(c);\n') == 1
+            body += '    ps2::at1_scene_capture::sprite_end(c);\n'
+        body += '    return;\n'
         body = re.sub(r'\[\[clang::musttail\]\] return unit_(\w+)\(c, (\d+)u, depth\);',
                       lambda m: 'goto ' + entries[m[1], int(m[2])] + ';', body)
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',

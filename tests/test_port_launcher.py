@@ -275,6 +275,48 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(observation['environment']['PS2_GPU_MIDPOINT_PRESENT'], '')
         self.assertEqual(ini.read_text(encoding='utf-8'), good)
 
+    def test_interpolation_cli_dry_run_overrides_without_persisting(self):
+        data = self.root / 'A B interpolation данные'
+        data.mkdir()
+        ini = data / 'player-settings.ini'
+        original = b'[launcher]\ninterpolation_hz=240\nfps_limit=60\n'
+        ini.write_bytes(original)
+        args = ('--dry-run', '--frames', '10', '--user-data', builder.winpath(data))
+        for rate in (0, 144):
+            r, plan = self.call(*args, '--interpolation-hz', str(rate))
+            self.assertEqual(r.returncode, 0, plan)
+            self.assertFalse(plan['launched'])
+            self.assertEqual(plan['interpolation_hz'], rate)
+            self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], '60')
+        r, plan = self.call(*args, '--interpolation-hz', '60')
+        self.assertEqual(r.returncode, 2, plan)
+        self.assertIn('interpolation_hz', plan['error'])
+        self.assertEqual(ini.read_bytes(), original)
+        self.assertEqual(list(data.iterdir()), [ini])
+
+    def test_motion_witness_dry_run_is_private_and_bounded(self):
+        data = self.root / 'motion witness данные'
+        data.mkdir()
+        options = ('--dry-run', '--frames', '90', '--interpolation-hz', '240')
+        user = ('--user-data', builder.winpath(data))
+        witness = ('--qa-motion-witness', '70,90')
+        r, plan = self.call(*options, *user, *witness)
+        self.assertEqual(r.returncode, 0, plan)
+        self.assertFalse(plan['launched'])
+        self.assertEqual(plan['environment']['PS2_QA_MOTION_WITNESS'], '70,90')
+        self.assertNotIn('PS2_PRESENT_CAPTURE_FRAMES', plan['environment'])
+        for args in [witness, (*user, '--qa-motion-witness', '70,91'),
+                     (*user, '--qa-motion-witness', '70,70'),
+                     (*user, *witness, '--present-frame', '70', '--present-dir', builder.winpath(data))]:
+            r, refusal = self.call(*options, *args)
+            self.assertEqual(r.returncode, 2, refusal)
+        self.assertEqual(list(data.iterdir()), [])
+        existing = data / 'motion-middle.ppm'
+        existing.write_bytes(b'original')
+        r, refusal = self.call(*options, *user, *witness)
+        self.assertEqual(r.returncode, 2, refusal)
+        self.assertEqual(existing.read_bytes(), b'original')
+
     def test_atomic_player_settings_commit_failure_and_reparse(self):
         data = self.root / 'atomic-player'; data.mkdir()
         target = data / 'player-settings.ini'

@@ -13,6 +13,7 @@
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
 #include "scene_motion_output.hpp"
+#include "scene_motion_witness.hpp"
 #include "native_texture_versions.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
@@ -30,6 +31,7 @@
 #include "at1_native_ui_bridge.hpp"
 #include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
+#include "ps2/terminal_log.hpp"
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
@@ -91,6 +93,12 @@ namespace hse = ::ps2::at1_scene_capture::hse_gif;
 
 namespace {
 
+struct WindowLayer;
+struct WindowPicture {
+    at1::ui_coordinates::DisplayMetrics display{};
+    std::array<std::shared_ptr<const WindowLayer>,2> layers{}; // HUD, then modal
+};
+
 // Pixels live in the two display-field regions, disjoint from draw/readback
 // scratch. The render owner replaces this tuple after the previous submit and
 // native surface attempt have completed.
@@ -105,7 +113,9 @@ struct RetainedPicture {
     host_presentation::Clock::time_point capture_deadline{};
     host_presentation::Clock::time_point repeat_after{};
     PresentationClock::time_point motion_deadline{};
+
     std::uint32_t blit[8] = {};
+    WindowPicture window;
 #ifdef AT1_NATIVE_MODEL_SHADOW
     std::optional<hw::PictureModelPose> model_interval;
     std::uint64_t author_layout{};
@@ -240,7 +250,7 @@ void on_device_lost(WGPUDevice const *, WGPUDeviceLostReason reason, WGPUStringV
 }
 void require_live_device() {
     if (!g_device_lost.load(std::memory_order_acquire)) return;
-    std::fprintf(stderr, "[gpu] terminal device loss: refusing further native GPU work (no renderer fallback)\n");
+    ::ps2::terminal_log::report("%s", "[gpu] terminal device loss: refusing further native GPU work (no renderer fallback)\n");
     exit_failed_presentation();
 }
 
@@ -251,7 +261,7 @@ void require_presented(WGPUStatus status, const char *route, std::uint64_t frame
     // callback. It then treats a released image as unpresented and its discard
     // can abort across the C ABI on a lost device. This is not an acquisition
     // Timeout/Outdated: there is no usable image-lifetime result on this API.
-    std::fprintf(stderr, "[gpu] terminal surface present failure: route=%s frame=%llu status=%u; refusing further native GPU work\n",
+    ::ps2::terminal_log::report("[gpu] terminal surface present failure: route=%s frame=%llu status=%u; refusing further native GPU work\n",
         route, static_cast<unsigned long long>(frame), static_cast<unsigned>(status));
     exit_failed_presentation();
 }
@@ -322,13 +332,14 @@ struct WindowLayer {
             if(atlas)wgpuBufferRelease(atlas);
         }
     };
-    std::shared_ptr<Payload> gpu;
+    std::shared_ptr<const Payload> gpu;
 };
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WGPURenderPipeline g_window_pipeline=nullptr;
 WGPUTextureFormat g_window_format=WGPUTextureFormat_Undefined;
 WGPUBindGroupLayout g_window_layout=nullptr;
-WindowReceipts encode_window_ui(WGPURenderPassEncoder pass,at1::window_ui::FittedViewport fitted);
+WindowReceipts encode_window_ui(WGPURenderPassEncoder pass,const WindowPicture &window,
+                                at1::window_ui::FittedViewport fitted,bool canonical);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 bool g_have_previous = false;
@@ -950,6 +961,7 @@ struct Job {
     std::uint64_t hse_submission = 0; // only qualified raster commands, never a present acknowledgement
     std::uint64_t motion_seal = 0;   // exact SceneSeal in this encoder, not a worker or display receipt
     std::uint64_t trace_frame = 0, trace_commands = 0;
+    std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
     WindowReceipts window_receipts{};
     bool source_viewport_matches = true; // exact retained source geometry for this encoder
@@ -1026,6 +1038,7 @@ struct Batch {
         std::array<std::uint32_t,kPrimWords> shape;
     };
     std::vector<SceneOnlySprite> scene_only;
+    std::vector<hw::SceneMotionShape> motion;
     bool across_clut = false;
     std::vector<std::uint32_t> setups;
     std::vector<at1::hd::Request> hd; // raw source registers, not clamped setup fields
@@ -2046,6 +2059,7 @@ void reset_batch() {
     b.party_count = 0;
     b.party_overflow = false;
     b.scene_only.clear();
+    b.motion.clear();
     b.across_clut = false;
     b.portrait_overflow = false;
     b.fringe.present = b.fringe.refused = false;
@@ -2372,6 +2386,7 @@ void flush_batch() {
         auto lb=scene_input(b,scene_prims,scene_count);
         lb.frozen_snapshot=snapshot_hi>snapshot_lo;
         const bool same_ordinals=b.scene_only.empty() && prims==original_prims && b.setups.size()==original_setup_words;
+        if (same_ordinals) lb.motion_shapes=b.motion;
         lb.portraits={b.portraits.data(),b.portrait_count};
         lb.portrait_ordinals_valid=!b.portrait_overflow && same_ordinals;
         lb.fringe=same_ordinals ? planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset) : nullptr;
@@ -2531,7 +2546,8 @@ void emit_pre() {
                     fmv_written(pages(write.rec[0],write.rec[1],write.rec[2],write.x0,write.y0,write.x1,write.y1));
                 else fmv_written({0,kMemorySize});
                 hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec,
-                    [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; });
+                    [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; },
+                    hw::SceneUploadOrigin::host_bytes);
             }
             hw::scene_end_uploads();
         }
@@ -2915,7 +2931,7 @@ void page_cache_promote(const PageKey &key, const void *bytes, rb::Token profile
 
 void on_error(WGPUDevice const *, WGPUErrorType type, WGPUStringView message, void *, void *) {
     const auto bytes = message.data ? (message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : 0;
-    std::fprintf(stderr, "[gpu] fatal error %d: %.*s\n", static_cast<int>(type), static_cast<int>(std::min<std::size_t>(bytes, 2048)), message.data ? message.data : "");
+    ::ps2::terminal_log::report("[gpu] fatal error %d: %.*s\n", static_cast<int>(type), static_cast<int>(std::min<std::size_t>(bytes, 2048)), message.data ? message.data : "");
     // The native callback can run during a queue call while the game/submit
     // threads still own their data. Neither re-enter the renderer nor run
     // process-wide atexit/destructors on those live owners.
@@ -2989,6 +3005,7 @@ struct LiveSubmissions {
     std::array<WGPUSubmissionIndex, limit> fences{};
     WGPUSubmissionIndex last{}, completed{}, seal_index{};
     std::uint64_t epoch{}, seal_frame{};
+    host_presentation::Clock::time_point seal_produced{};
     unsigned size = 0, next = 0;
     std::atomic<std::uint64_t> waits{0};
 
@@ -2996,6 +3013,7 @@ struct LiveSubmissions {
         ++epoch;
         size=next=0;
         last=completed=seal_index=seal_frame=0;
+        seal_produced={};
     }
 
     void admit(const char *route = "gpu", std::uint64_t frame = 0) {
@@ -3011,7 +3029,7 @@ struct LiveSubmissions {
             // particular blocking wait failed.
             const bool empty = wgpuDevicePoll(g_device, true, &fences[oldest]);
             require_live_device();
-            if (empty) completed=last;
+            completed=empty ? last : fences[oldest];
             size = empty ? 0 : size - 1;
             waits.fetch_add(1, std::memory_order_relaxed);
         }
@@ -3032,7 +3050,7 @@ struct LiveSubmissions {
         const auto fence = wgpuQueueSubmitForIndex(g_queue, 1, &cmd);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
         last=fence;
-        if (motion_seal) { seal_frame=motion_seal; seal_index=fence; }
+        if (motion_seal) { seal_frame=motion_seal; seal_index=fence; seal_produced=host_presentation::Clock::now(); }
         fences[next] = fence;
         next = (next + 1) % limit;
         ++size;
@@ -3100,13 +3118,16 @@ void run(Job &j) {
     }
     rb::elapsed(profile, rb::post_writes_ns, writes_from);
     const auto finish_from = rb::clock_ns(profile);
+    const auto frontier_begin = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     WGPUCommandBuffer cmd;
     {
         const LiveStep step{LiveStep::finish, j.trace_route, j.trace_frame, j.trace_commands, g_live_submissions.size};
         cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
     }
     require_live_device();
+    const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands, j.motion_seal);
+    const auto frontier_end = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     j.motion_seal=0;
     hse_submitted(j.hse_submission);
     j.hse_submission=0;
@@ -3151,6 +3172,14 @@ void run(Job &j) {
     j.shapes.used = 0;
     j.shape_words = 0;
     j.records.clear();
+    if (j.frontier_frame) {
+        const auto ns=[](auto d) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
+        std::fprintf(stderr,"[at1-gpu-frontier-post] frame=%llu serial=%llu begin=%lld end=%lld finish_ns=%lld queue_ns=%lld\n",
+            static_cast<unsigned long long>(j.frontier_frame),static_cast<unsigned long long>(j.frontier_serial),
+            ns(frontier_begin.time_since_epoch()),ns(frontier_end.time_since_epoch()),
+            ns(frontier_queue-frontier_begin),ns(frontier_end-frontier_queue));
+        j.frontier_frame=j.frontier_serial=0;
+    }
     g_state->ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
     ++g_state->jobs;
 }
@@ -3309,12 +3338,170 @@ WGPUBindGroup make_blit_group(WGPUBuffer pixels, std::uint64_t offset = 0,
 }
 
 using MotionFence = ::at1::wgpu_scene::MotionFence;
+bool motion_window_pair(const RetainedPicture &,const RetainedPicture &,at1::ui_coordinates::DisplayMetrics);
 namespace motion {
 // The recipe stays with the render owner. Only the command buffer that
 // recorded its exact SceneSeal is allowed to return an indexed receipt.
 std::optional<hw::SceneMotionFrame> recipe;
 std::uint64_t request{}, layout{};
 std::unique_ptr<SceneMotionOutput> output;
+// DX12 may spend longer in Finish than the entire optional window. This
+// lane owns one closed recording (or one result), not the submit worker,
+// native renderer, canonical encoder, surface, or any pointer ACK.
+struct FinishKey {
+    std::uint64_t epoch{},before{},after{};
+    PresentationClock::time_point due{},expires{};
+    unsigned ordinal{};
+    bool operator==(const FinishKey &) const = default;
+};
+struct FinishCost {
+    std::uint64_t pixels{};
+    std::size_t work{};
+    bool cheaper_than(FinishCost other) const noexcept {
+        const auto materially_less=[](auto next,auto previous) {
+            return next && previous && next<previous && next<=previous-previous/4;
+        };
+        return materially_less(pixels,other.pixels) || materially_less(work,other.work);
+    }
+};
+class OptionalFinish {
+    using Encoder=SceneMotionOutput::Encoder;
+    using Commands=SceneMotionOutput::Commands;
+    using Receipt=SceneMotionOutput::Receipt;
+public:
+    struct Result {
+        Commands commands{nullptr,wgpuCommandBufferRelease};
+        Receipt receipt;
+    };
+    ~OptionalFinish() {
+        {
+            std::lock_guard lock(mutex_);
+            stop_=true;
+        }
+        wake_.notify_one();
+        if (worker_.joinable()) worker_.join();
+    }
+    bool start() {
+        if (!tried_) {
+            tried_=true;
+            try { worker_=std::thread([this] { run(); }); }
+            catch (const std::system_error &) { /* a missed optional pose must not stop play */ }
+        }
+        return worker_.joinable();
+    }
+    bool idle() {
+        std::lock_guard lock(mutex_);
+        return !key_.after;
+    }
+    bool can_prepare(std::uint64_t epoch,FinishCost cost,PresentationClock::time_point now) {
+        std::lock_guard lock(mutex_);
+        if (key_.after) return false;
+        if (epoch!=overrun_epoch_ || cost.cheaper_than(overrun_cost_)) { misses_=0; retry_={}; }
+        return now>=retry_;
+    }
+    bool active(const FinishKey &key) {
+        std::lock_guard lock(mutex_);
+        return !cancelled_ && key_==key;
+    }
+    void enqueue(const FinishKey &key,FinishCost cost,SceneMotionOutput::Recording recording) {
+        // The render owner is the sole producer; the worker can only clear
+        // the slot, so can_prepare() reserves it without a wait.
+        std::lock_guard lock(mutex_);
+        key_=key;
+        cost_=cost;
+        receipt_=recording.receipt;
+        encoder_=std::move(recording.encoder);
+        wake_.notify_one();
+    }
+    Result take(const FinishKey &key) {
+        std::lock_guard lock(mutex_);
+        if (cancelled_ || key_!=key || !commands_ || PresentationClock::now()>=key.expires) return {};
+        key_={};
+        return {std::move(commands_),std::exchange(receipt_,{})};
+    }
+    void submitted() {
+        std::lock_guard lock(mutex_);
+        misses_=0;
+        retry_={};
+    }
+    void cancel(PresentationClock::time_point now=PresentationClock::time_point::max()) {
+        std::lock_guard lock(mutex_);
+        if (!key_.after || cancelled_ || now<key_.expires) return;
+        cancelled_=true;
+        wake_.notify_one();
+    }
+private:
+    void run() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            wake_.wait(lock,[&] { return stop_ || encoder_ || (cancelled_ && commands_); });
+            if (!key_.after) return; // shutdown with no native handles
+            const auto key=key_;
+            const auto cost=cost_;
+            const bool discard=stop_ || cancelled_ || PresentationClock::now()>=key.expires;
+            auto encoder=std::move(encoder_);
+            auto commands=std::move(commands_);
+            lock.unlock();
+            PresentationClock::time_point start{};
+            if (encoder && !discard) {
+                start=PresentationClock::now();
+                const LiveStep step{LiveStep::finish,"motion-draw-worker",key.after,0,0};
+                commands.reset(wgpuCommandEncoderFinish(encoder.get(),nullptr));
+            }
+            encoder.reset();
+            const auto end=PresentationClock::now();
+            lock.lock();
+            if (start!=PresentationClock::time_point{} && end>=key.expires) {
+                using namespace std::chrono_literals;
+                if (overrun_epoch_!=key.epoch) { misses_=0; retry_={}; }
+                overrun_epoch_=key.epoch;
+                overrun_cost_=cost;
+                // Repeated overruns can crowd source work or churn backend
+                // memory even with one live encoder. One miss is not enough.
+                if (misses_<2) ++misses_;
+                if (misses_>=2)
+                    retry_=end+std::clamp<PresentationClock::duration>((end-start)*4,50ms,500ms);
+            }
+            if (commands && !stop_ && !cancelled_ && end<key.expires) {
+                commands_=std::move(commands);
+                continue;
+            }
+            lock.unlock();
+            commands.reset(); // keep credit occupied through actual native disposal
+            lock.lock();
+            key_={};
+            receipt_={};
+            cancelled_=false;
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    FinishKey key_;
+    FinishCost cost_,overrun_cost_;
+    std::uint64_t overrun_epoch_{};
+    unsigned misses_{};
+    PresentationClock::time_point retry_{};
+    Receipt receipt_;
+    Encoder encoder_{nullptr,wgpuCommandEncoderRelease};
+    Commands commands_{nullptr,wgpuCommandBufferRelease};
+    bool tried_{},stop_{},cancelled_{};
+    std::thread worker_;
+} optional_finish;
+// Only an immutable native replay may cross this finish-only boundary.
+// An authored effect recording retains its existing synchronous owner.
+bool async_finish{};
+FinishCost right_cost{},record_cost{};
+struct MidpointTurn {
+    host_presentation::PairMidpoint plan;
+    std::uint64_t after{};
+    bool presented{};
+    bool diagnostic{};
+    PresentationClock::time_point ready{},produced{};
+    PresentationClock::time_point original_turn{};
+    const char *waiting="unserviced";
+} midpoint;
+host_presentation::MotionHeadroom headroom;
+unsigned midpoint_traces{};
 WGPUDevice owner{};
 struct Blit {
     RetainedPicture picture{};
@@ -3323,6 +3510,26 @@ struct Blit {
 } left, right;
 std::uint64_t admitted{}, refused{}, shown{}, expired_acquire{};
 std::uint64_t offered{}, no_candidate{}, seal_refused{};
+struct ReceiptTotals {
+    std::uint64_t certified{}, paired{}, missed_natural{}, published_late{}, extended{};
+    enum Denial { finish_reserve, nonshown_older, nonshown, timeline, pending_frame,
+                  gap, unfunded, window_shape, plan, cap_reserve, arm, reasons };
+    std::array<std::uint64_t,reasons> denied{};
+    std::uint64_t bank_refused{}; // earlier than the adaptive eligibility classification
+    enum Turn { offered_turn, cap_blocked, queue_blocked, source_fence, draw_fence, count };
+    std::array<std::uint64_t,count> turns{};
+    std::uint64_t record_attempted{}, draw_submitted{}, blit_submitted{};
+    void turn(std::uint64_t after,unsigned ordinal,Turn reason) {
+        if (after!=last_) { last_=after; seen_={}; }
+        if (!(seen_[ordinal-1] & (1u<<reason))) {
+            seen_[ordinal-1] |= 1u<<reason;
+            ++turns[reason];
+        }
+    }
+private:
+    std::uint64_t last_{};
+    std::array<unsigned,3> seen_{};
+} totals;
 
 bool trace(std::uint64_t before) {
     // Observability only: never decides whether a pose may render/present.
@@ -3336,30 +3543,59 @@ bool trace(std::uint64_t before) {
 std::int64_t ns(PresentationClock::time_point t) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
 }
+PresentationClock::time_point time(std::int64_t n) {
+    return PresentationClock::time_point(std::chrono::duration_cast<PresentationClock::duration>(std::chrono::nanoseconds(n)));
+}
+void turn_trace(const char *stage,MotionFence fence={},bool final=false) {
+    if (!midpoint.diagnostic) return;
+    const auto now=PresentationClock::now();
+    const bool owner_idle=post::try_idle();
+    const auto us=[](auto d) {return static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());};
+    std::fprintf(stderr,"[motion-turn] after=%llu stage=%s reason=%s age_us=%lld publish_lag_us=%lld due_us=%lld expires_us=%lld index=%llu completed=%llu queue=%u\n",
+        static_cast<unsigned long long>(midpoint.after),stage,midpoint.waiting,us(now-midpoint.ready),
+        us(midpoint.ready-midpoint.produced),us(midpoint.plan.due-midpoint.ready),us(midpoint.plan.expires-midpoint.ready),
+        static_cast<unsigned long long>(fence.index),static_cast<unsigned long long>(owner_idle ? g_live_submissions.completed : 0),
+        owner_idle ? g_live_submissions.size : 0);
+    if (final) midpoint.diagnostic=false;
+}
 MotionFence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void clear() noexcept {
+    if (async_finish) optional_finish.cancel();
+    async_finish=false;
+    right_cost=record_cost={};
     if (output) output->reset();
+    turn_trace("retired",{},true);
+    midpoint={};
+    headroom={};
     recipe.reset();
     request=layout=0;
     left={}; right={};
     g_picture.motion_deadline={};
     g_older_picture.motion_deadline={};
+
 }
 bool enabled() {
     return g_scheduled_presentation && g_scheduled_window_visible && !g_overlay.on &&
            host_presentation::source_edge.motion_hz() && !g_present_capture.armed();
 }
+PresentationClock::time_point held_until(const RetainedPicture &picture) {
+    auto deadline=picture.motion_deadline;
+    if (midpoint.after==picture.frame && midpoint.plan)
+        deadline=std::max(deadline,midpoint.presented ? midpoint.original_turn : midpoint.plan.expires);
+    return deadline;
+}
 bool held(const RetainedPicture &picture, PresentationClock::time_point now) {
-    return picture.motion_deadline!=PresentationClock::time_point{} && now<picture.motion_deadline && enabled() &&
+    return picture.motion_deadline!=PresentationClock::time_point{} && now<held_until(picture) && enabled() &&
            host_presentation::source_edge.motion_deadline(picture.frame)==picture.motion_deadline;
 }
 // Caller has proven the worker isn't using the submission ledger, queue or
 // native renderer. Binding an endpoint does not wait for GPU execution.
 void publish() try {
+    namespace hp=host_presentation;
     if (!recipe) return;
     auto sealed=std::exchange(recipe,std::nullopt);
-    const auto deadline=host_presentation::source_edge.motion_deadline(sealed->picture);
-    const auto refuse=[] { ++refused; if (output) output->reset(); left={}; right={}; };
+    const auto deadline=hp::source_edge.motion_deadline(sealed->picture);
+    const auto refuse=[] { ++refused; clear(); };
     if (!enabled() || deadline==PresentationClock::time_point{} || !sealed->target || !sealed->continuity ||
         sealed->picture!=g_picture.frame || sealed->picture!=g_live_submissions.seal_frame ||
         !g_scene_texture.group || sealed->target->color()!=g_scene_texture.texture.color ||
@@ -3368,15 +3604,69 @@ void publish() try {
         output=std::make_unique<SceneMotionOutput>(g_device);
         owner=g_device;
     }
+    if (async_finish) optional_finish.cancel();
+    async_finish=sealed->replay && std::strcmp(g_shader_backend,"dx12")==0;
+    const auto extent=sealed->target->layout();
+    record_cost=right_cost;
+    right_cost={std::uint64_t(extent.width)*extent.height,sealed->replay ? sealed->replay->work_units() : 0};
     const auto stamp=ns(deadline);
     const ::at1::wgpu_scene::MotionSource source{sealed->picture,stamp,
-        {g_live_submissions.epoch,g_live_submissions.seal_index},sealed->target};
+        {g_live_submissions.epoch,g_live_submissions.seal_index},sealed->target,ns(g_live_submissions.seal_produced)};
     const ::at1::wgpu_scene::AuthoredPose pose{source.token,sealed->continuity,stamp,source.target->layout(),
         sealed->parts,::at1::wgpu_scene::TargetCoverage::complete};
-    if (!output->publish(source,hw::scene_motion_renderer(),pose,sealed->group,{0,255,255})) { refuse(); return; }
-    if (!output->spare_banks(completed(),[](WGPUTextureView view) { return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view); })) {
+    const bool certified=sealed->replay ? output->publish(source,std::move(sealed->replay)) :
+        output->publish(source,hw::scene_motion_renderer(),pose,sealed->group,{0,255,255});
+    if (!certified) { refuse(); return; }
+    ++totals.certified;
+    const bool paired=output->paired();
+    totals.paired+=paired;
+    // Do not allocate or resize optional pictures while the finish lane is
+    // occupied/backing off. A first endpoint is not an optional consumer.
+    const bool reserve=paired && (!async_finish ||
+        (optional_finish.can_prepare(g_live_submissions.epoch,record_cost,PresentationClock::now()) && optional_finish.start()));
+    if (reserve && !output->spare_banks(completed(),[](WGPUTextureView view) { return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view); })) {
+        ++totals.bank_refused;
         refuse();
         return;
+    }
+    const auto timeline=native_pointer_source_timeline(g_picture.pointer_source);
+    const auto published=PresentationClock::now();
+    const auto hz=hp::source_edge.motion_hz();
+    turn_trace("replaced",{},true);
+    midpoint={};
+    const auto &a=output->left();
+    const bool shown=paired && g_last_native_source==a.token && right.picture.frame==a.token;
+    const bool same_timeline=paired && native_pointer_source_timeline(right.picture.pointer_source)==timeline;
+    const auto gap=same_timeline ? g_live_submissions.seal_produced-time(a.produced_ns) : hp::Clock::duration{};
+    const bool funded=headroom.observe(hz,gap);
+    const bool missed=paired && !hp::nominal_motion_room(hz,right.picture.motion_deadline,deadline,published,
+        shown ? g_last_native_shown : right.picture.motion_deadline);
+    totals.missed_natural+=missed;
+    if (missed) {
+        // Count one denial per otherwise missed natural window; no logging on the frame path.
+        using T=ReceiptTotals;
+        auto &denied=totals.denied;
+        const bool invalid_gap=hz<=0 || gap<=hp::motion_grid(hz) || gap>hp::slow_motion_limit;
+        if (!reserve) ++denied[T::finish_reserve];
+        else if (!shown) ++denied[g_older_picture.available && g_older_picture.frame==a.token ? T::nonshown_older : T::nonshown];
+        else if (!same_timeline) ++denied[T::timeline];
+        else if (!funded) ++denied[invalid_gap ? T::gap : T::unfunded];
+        else if (native_pointer_source_frame(g_pending_present_source.load())!=sealed->picture) ++denied[T::pending_frame];
+        else if (!motion_window_pair(right.picture,g_picture,at1::window_ui::display())) ++denied[T::window_shape];
+        else {
+            const auto plan=hp::pair_midpoint(hz,time(a.produced_ns),g_live_submissions.seal_produced,
+                g_last_native_shown,published,deadline,hp::boundary.deadline());
+            if (!plan) ++denied[invalid_gap ? T::gap : T::plan];
+            else if (!hp::boundary.spare_before(plan.due,plan.successor)) ++denied[T::cap_reserve];
+            else if (!output->arm_midpoint(ns(published),ns(plan.due),ns(plan.expires))) ++denied[T::arm];
+            else {
+                midpoint={plan,sealed->picture,false,midpoint_traces<8,published,g_live_submissions.seal_produced};
+                midpoint_traces+=midpoint.diagnostic;
+                headroom.spend();
+                turn_trace("armed");
+                ++totals.extended;
+            }
+        }
     }
     left=std::move(right);
     g_picture.motion_deadline=deadline;
@@ -3384,11 +3674,42 @@ void publish() try {
     wgpuBindGroupAddRef(g_scene_texture.group);
     right.group.reset(g_scene_texture.group);
     ++admitted;
+    totals.published_late+=paired && published>=held_until(g_picture);
 } catch (const std::bad_alloc &) { ++refused; clear(); }
 } // namespace motion
 
-void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view, WGPUBindGroup retained_group = nullptr,
-                    bool scene_only = false, const std::uint32_t *words = post::g_blit) {
+at1::window_ui::FittedViewport picture_viewport(const std::uint32_t *words) {
+    return {static_cast<int>((g_surface_width - words[5]) / 2),
+            static_cast<int>((g_surface_height - words[6]) / 2),
+            static_cast<int>(words[5]), static_cast<int>(words[6])};
+}
+
+bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
+    return at1::ui_coordinates::valid(display) &&
+        display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
+}
+
+bool motion_window_endpoint(const RetainedPicture &picture,at1::ui_coordinates::DisplayMetrics display) {
+    if (!window_fits_drawable(display) || !at1::window_ui::same_display(picture.window.display,display) ||
+        picture.window.layers[1] || picture.blit[5]>g_surface_width || picture.blit[6]>g_surface_height ||
+        !picture.blit[5] || !picture.blit[6]) return false;
+    const auto &hud=picture.window.layers[0];
+    return !hud || (g_window_pipeline && hud->gpu && hud->gpu->group &&
+                    at1::window_ui::hud_fitted_instances(display,picture_viewport(picture.blit)));
+}
+
+bool motion_window_pair(const RetainedPicture &left,const RetainedPicture &right,
+                        at1::ui_coordinates::DisplayMetrics display) {
+    if (!motion_window_endpoint(left,display) || !motion_window_endpoint(right,display) ||
+        left.blit[5]!=right.blit[5] || left.blit[6]!=right.blit[6]) return false;
+    const auto &a=left.window.layers[0], &b=right.window.layers[0];
+    // Never match or blend payloads. A continuous HUD owner may change them
+    // each source; every interior uses the immutable left sample until B.
+    return a && b ? a->packet.owner_epoch==b->packet.owner_epoch : !a && !b;
+}
+
+WindowReceipts encode_picture(WGPUCommandEncoder enc,WGPUTextureView present_view,const RetainedPicture &picture,
+                              const std::uint32_t (&words)[8],WGPUBindGroup retained_group = nullptr,bool canonical = true) {
     wt::Scope s(wt::kRenderPass);
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = present_view;
@@ -3401,20 +3722,19 @@ void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view, WGPUBi
     WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
     // present() sealed these dimensions with this picture's blit parameters.
     // Never re-read a mutable display preference when encoding its viewport.
-    const native_video::Rect rect{static_cast<int>((g_surface_width - words[5]) / 2),
-                                  static_cast<int>((g_surface_height - words[6]) / 2),
-                                  static_cast<int>(words[5]), static_cast<int>(words[6])};
+    const auto rect=picture_viewport(words);
     wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                     static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
     wgpuRenderPassEncoderSetPipeline(rp, g_blit);
     wgpuRenderPassEncoderSetBindGroup(rp, 0, retained_group ? retained_group :
-        g_picture.texture_scene ? g_scene_texture.group : g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
+        picture.texture_scene ? g_scene_texture.group : picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
     wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
-    if (!scene_only) g_encoded_window_receipts = encode_window_ui(rp,{rect.x,rect.y,rect.width,rect.height});
-    if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
+    const auto receipts=encode_window_ui(rp,picture.window,rect,canonical);
+    if (canonical && g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
         const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
         const std::uint32_t ow = std::min(g_overlay.width, g_surface_width - ox), oh = std::min(g_overlay.height, g_surface_height - oy);
+        wgpuRenderPassEncoderSetScissorRect(rp, 0, 0, g_surface_width, g_surface_height); // independent of the HUD aperture
         wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
         wgpuRenderPassEncoderSetPipeline(rp, g_overlay.pipeline);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, g_overlay.group, 0, nullptr);
@@ -3422,8 +3742,19 @@ void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view, WGPUBi
     }
     wgpuRenderPassEncoderEnd(rp);
     wgpuRenderPassEncoderRelease(rp);
-    if (!scene_only && g_present_capture.armed())
-        g_present_capture.encode(g_device, enc, post::g_present_texture, g_picture.capture_frame, post::g_blit, g_video_limits.maxBufferSize);
+    if (canonical && &picture==&g_picture && g_present_capture.armed())
+        g_present_capture.encode(g_device,enc,post::g_present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
+    return receipts;
+}
+
+// Even if the display changed during acquire, finish that drawable with the
+// complete original left picture, without a second source/window receipt.
+bool encode_motion_picture(WGPUCommandEncoder enc,WGPUTextureView view,
+                           const RetainedPicture &left,const RetainedPicture &right,
+                           WGPUBindGroup left_group,WGPUBindGroup interior_group) {
+    const bool fresh=interior_group && motion_window_pair(left,right,at1::window_ui::display());
+    encode_picture(enc,view,left,left.blit,fresh ? interior_group : left_group,false);
+    return fresh;
 }
 
 bool can_post() {
@@ -3447,8 +3778,8 @@ void write_blit() {
 // precedes this submit on the same queue; pending GS/native recording belongs
 // to the next source. Do not stage it or make it share the swapchain command
 // buffer, or retire its arena, CLUT or decode epoch here.
-void submit_retained_picture(WGPUTextureView view, std::uint64_t frame, WGPUBindGroup older_group = nullptr,
-                             bool older_viewport_matches = true) {
+void submit_retained_picture(WGPUTextureView view,std::uint64_t frame,const RetainedPicture &picture,
+                             WGPUBindGroup retained_group) {
     // The caller owns the last handoff and admitted this slot before
     // acquire. Never wait on a GPU submission while holding its surface image.
     require_live_device();
@@ -3462,8 +3793,7 @@ void submit_retained_picture(WGPUTextureView view, std::uint64_t frame, WGPUBind
         wt::Scope s(wt::kEncoder);
         enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
     }
-    g_encoded_window_receipts={};
-    encode_picture(enc, view, older_group, older_group!=nullptr);
+    g_encoded_window_receipts=encode_picture(enc,view,picture,post::g_blit,retained_group);
     if (wt::g_on) ++wt::g_submits;
     ++g_submits;
     post::g_presented_async = async;
@@ -3474,25 +3804,25 @@ void submit_retained_picture(WGPUTextureView view, std::uint64_t frame, WGPUBind
         j.hse_submission = 0;
         j.motion_seal = 0;
         j.trace_route = "retained-post";
-        j.trace_frame = g_picture.frame;
+        j.trace_frame = picture.frame;
         j.trace_commands = 0;
         j.measure = j.writes = false;
         j.blit = post_blit && post::g_blit_pending;
         if (j.blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
         fill_post_picture(j, view, frame);
-        if (older_group) j.source_viewport_matches=older_viewport_matches;
+        if (&picture!=&g_picture) j.source_viewport_matches=picture.source_viewport_matches;
         post::go();
         return;
     }
     WGPUCommandBuffer cmd;
     {
-        const LiveStep step{LiveStep::finish, "retained", g_picture.frame, 0, g_live_submissions.size};
+        const LiveStep step{LiveStep::finish, "retained", picture.frame, 0, g_live_submissions.size};
         wt::Scope s(wt::kFinish);
         cmd = wgpuCommandEncoderFinish(enc, nullptr);
     }
     {
         wt::Scope s(wt::kSubmit);
-        g_live_submissions.submit(cmd, "retained", g_picture.frame);
+        g_live_submissions.submit(cmd, "retained", picture.frame);
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
     }
@@ -3536,6 +3866,139 @@ unsigned cover_direct_clut_loads() {
 static bool original_rgb24_pair_requested() {
     static const auto mode=os::env("PS2_AT1_TITLE_ORIGINAL");
     return mode=="1" || mode=="unclamped";
+}
+
+std::uint64_t g_clut_export_deferred{}, g_upload_export_deferred{};
+
+hw::texture_import::Pages transfer_write_pages(const Command &c) {
+    hw::texture_import::Pages writes;
+    const auto &p=g_param_records[c.param];
+    if (c.pipeline==kUpload) {
+        const auto *record=g_arena.data()+p[0];
+        for (unsigned i=0;i<p[1];++i,record+=12) {
+            unsigned pw,ph;
+            page_size(record[2],pw,ph);
+            hw::texture_import::write_upload(writes,record,pw,ph);
+        }
+    } else {
+        unsigned pw,ph;
+        page_size(p[2],pw,ph);
+        hw::texture_import::write_rectangle(writes,p[0],p[1],pw,ph,p[3],p[4],p[5],p[6]);
+    }
+    return writes;
+}
+
+// Match clut_read's CSM1 permutation (rectangular extent) and CSM2 row,
+// covering every physical page of every record, including unaligned CBP
+// and VRAM wrap. Unclassified CPSM uses the original export boundary.
+hw::texture_import::Pages palette_read_pages(const Command &c) {
+    hw::texture_import::Pages reads;
+    const auto &p=g_param_records[c.param];
+    const auto *r=g_arena.data()+p[0];
+    for (unsigned i=0;i<p[1];++i,r+=12) {
+        switch (r[3]) {
+        case PSMCT32: case PSMCT24: case PSMCT16: case PSMCT16S: break;
+        default: return reads.set();
+        }
+        unsigned pw,ph;
+        page_size(r[3],pw,ph);
+        if (r[4]) hw::texture_import::write_rectangle(reads,r[2],r[7],pw,ph,r[8]*16,r[9],r[6]?256:16,1);
+        else hw::texture_import::write_rectangle(reads,r[2],1,pw,ph,0,0,r[6]?16:8,r[6]?16:2);
+    }
+    return reads;
+}
+
+// Opt-in CPU wall-clock census for at most three adjacent GS source markers.
+// Keep AT1_RENDER_TAIL_TRACE off for an uncontaminated scene span: its
+// per-call stderr writes are outside the existing scene-render-passes timer.
+struct EncodeFrontierTrace {
+    using Clock = tail_trace::Clock;
+    enum Phase { scene, prefix, prefix_finish, prefix_queue, prefix_fence, rgb24,
+                 proof, export_planes, dispatch, publish, suffix, phase_count };
+    static bool admit(std::uint64_t frame) {
+        static const auto range = [] {
+            std::array<std::uint64_t,2> value{};
+            const char *env = std::getenv("AT1_GPU_FRONTIER_TRACE");
+            if (!env) return value;
+            const std::string_view text(env);
+            const auto colon = text.find(':');
+            if (colon == text.npos) return value;
+            const auto parse = [](std::string_view part, std::uint64_t &out) {
+                const auto [end, ec] = std::from_chars(part.data(),part.data()+part.size(),out);
+                return ec==std::errc{} && end==part.data()+part.size();
+            };
+            std::uint64_t first{}, last{};
+            if (parse(text.substr(0,colon),first) && parse(text.substr(colon+1),last) &&
+                first && last>=first && last-first<=2) return std::array{first,last};
+            return value;
+        }();
+        if (!range[0] || frame<range[0] || frame>range[1]) return false;
+        // The last source marker can remain current during idle or transfer
+        // flushes. Bound samples per marker, not just the marker range.
+        static std::array<unsigned,3> admitted{}; // render owner
+        auto &count = admitted[frame-range[0]];
+        if (count==8) return false;
+        ++count;
+        return true;
+    }
+    static long long ns(Clock::duration span) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(span).count();
+    }
+    struct Sample { Clock::duration wall{}; unsigned calls{}; };
+    struct Scope {
+        Sample *sample;
+        Clock::time_point begin;
+        Scope(EncodeFrontierTrace *trace, Phase phase)
+            : sample(trace ? &trace->phases[phase] : nullptr), begin(sample ? Clock::now() : Clock::time_point{}) {}
+        ~Scope() {
+            if (sample) { sample->wall+=Clock::now()-begin; ++sample->calls; }
+        }
+        Scope(const Scope &)=delete;
+    };
+    std::uint64_t frame, serial;
+    Clock::time_point begin{}, end{};
+    bool async{};
+    unsigned coalesced_cuts{};
+    std::array<Sample,phase_count> phases{};
+    std::array<unsigned,kPipelines> records{}, transfers{}, exports{};
+    EncodeFrontierTrace(std::uint64_t frame_, std::uint64_t serial_) : frame(frame_), serial(serial_) {}
+    ~EncodeFrontierTrace() {
+        // This runs after the final encoder was handed off/submitted. The
+        // measured phases never write diagnostic output themselves.
+        if (end==Clock::time_point{}) return;
+        const auto t = [&](Phase phase){ return ns(phases[phase].wall); };
+        const auto n = [&](Phase phase){ return phases[phase].calls; };
+        const auto wall = ns(end-begin);
+        std::fprintf(stderr,
+            "[at1-gpu-frontier] frame=%llu serial=%llu begin=%lld end=%lld async=%u "
+            "scene_ns=%lld scene_calls=%u prefix_ns=%lld prefixes=%u prefix_finish_ns=%lld prefix_queue_ns=%lld prefix_fence_ns=%lld coalesced_cuts=%u "
+            "rgb24_ns=%lld rgb24_calls=%u proof_ns=%lld export_ns=%lld dispatch_ns=%lld publish_ns=%lld suffix_ns=%lld other_ns=%lld "
+            "records=%u,%u,%u,%u,%u,%u,%u,%u xfers=%u,%u,%u,%u,%u,%u,%u,%u exports=%u,%u,%u,%u,%u,%u,%u,%u\n",
+            static_cast<unsigned long long>(frame),static_cast<unsigned long long>(serial),
+            ns(begin.time_since_epoch()),ns(end.time_since_epoch()),unsigned(async),
+            t(scene),n(scene),t(prefix),n(prefix),t(prefix_finish),t(prefix_queue),t(prefix_fence),coalesced_cuts,
+            t(rgb24),n(rgb24),t(proof),t(export_planes),t(dispatch),t(publish),t(suffix),
+            wall-t(scene)-t(rgb24)-t(proof)-t(export_planes)-t(dispatch)-t(publish)-t(suffix),
+            records[0],records[1],records[2],records[3],records[4],records[5],records[6],records[7],
+            transfers[0],transfers[1],transfers[2],transfers[3],transfers[4],transfers[5],transfers[6],transfers[7],
+            exports[0],exports[1],exports[2],exports[3],exports[4],exports[5],exports[6],exports[7]);
+    }
+};
+
+// A same-executable A/B for the dense native-draw/CLUT stream. Keep the
+// established physical bound by default until the target backend has proved
+// that fewer, larger command buffers are faster and remain within its budget.
+static bool coalesce_scene_encoder_cuts() {
+    static const bool test=os::env("AT1_SCENE_ENCODER_COALESCE_QA")=="1";
+    if (!test || g_commands.size()>96 || g_ordered_rgb24.size || g_fmv_seal.group || hse::raster_count) return false;
+    std::uint64_t primitives=0;
+    bool palette=false;
+    for (const auto &c:g_commands) {
+        if (c.pipeline==kLoadClut) { palette=true; continue; }
+        if (c.pipeline!=kSceneDraw || c.mip) return false;
+        primitives+=c.primitives;
+    }
+    return palette && primitives && primitives<=1024;
 }
 
 void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
@@ -3629,10 +4092,33 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     post::g_presented_async = false;
     const bool post_writes = async && post::mode() == 1;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
-    struct ChunkState { bool deferred_upload; std::uint64_t frame; unsigned submitted{}; };
-    ChunkState chunk_state{post_writes, trace_frame};
+    std::optional<EncodeFrontierTrace> frontier;
+    const auto source = tail_trace::source_frame;
+    if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
+    auto *const trace = frontier ? &*frontier : nullptr;
+    const bool pair_epochs=async && card_work && !readback.source && !g_present_capture.armed() && coalesce_scene_encoder_cuts();
+    struct ChunkState {
+        bool deferred_upload;
+        std::uint64_t frame;
+        EncodeFrontierTrace *trace;
+        bool pair_epochs, kept_cut{};
+        unsigned submitted{};
+    };
+    ChunkState chunk_state{post_writes, trace_frame, trace, pair_epochs};
     hw::SceneEncodeChunks chunks{&chunk_state, [](void *opaque, WGPUCommandEncoder &encoder) {
         auto &state = *static_cast<ChunkState *>(opaque);
+        // The renderer already ended the open pass at this cut and will
+        // reset its logical work counter. Only physical encoder retirement
+        // is deferred, at most once per encoder. CLUT work stays ordered in
+        // the encoder; native queued parameter writes use immutable slices.
+        if (state.pair_epochs) {
+            state.kept_cut = !state.kept_cut;
+            if (state.kept_cut) {
+                if (state.trace) ++state.trace->coalesced_cuts;
+                return;
+            }
+        }
+        const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix);
         const tail_trace::Scope prefix("native-scene-prefix",state.frame,state.submitted+1,g_live_submissions.size);
         // An early encoder consumes the same complete ordered arena as the
         // original final encoder. Upload it once on the active queue owner,
@@ -3643,11 +4129,15 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
         WGPUCommandBuffer command;
         {
+            const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix_finish);
             const LiveStep step{LiveStep::finish,"native-scene-chunk",state.frame,g_commands.size(),g_live_submissions.size};
             command = wgpuCommandEncoderFinish(encoder,nullptr);
         }
         require_live_device();
-        g_live_submissions.submit(command,"native-scene-chunk",state.frame,g_commands.size());
+        {
+            const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix_queue);
+            g_live_submissions.submit(command,"native-scene-chunk",state.frame,g_commands.size());
+        }
         wgpuCommandBufferRelease(command);
         wgpuCommandEncoderRelease(encoder);
         ++state.submitted;
@@ -3655,7 +4145,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         if (wt::g_on) ++wt::g_submits;
         // Queue order preserves dependencies; the ordinary indexed-fence
         // budget still applies to each physical submission.
-        g_live_submissions.admit("native-scene-chunk",state.frame);
+        {
+            const EncodeFrontierTrace::Scope frontier_span(state.trace,EncodeFrontierTrace::prefix_fence);
+            g_live_submissions.admit("native-scene-chunk",state.frame);
+        }
         encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     }};
     if (!post_blit) write_blit();  // first, as present() did before
@@ -3689,6 +4182,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     const auto resident_skipped=encode_resident_textures(enc);
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
+    if (trace) { trace->async=async; trace->begin=EncodeFrontierTrace::Clock::now(); }
     WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
     writes.querySet = g_queries;
     writes.beginningOfPassWriteIndex = 0;
@@ -3712,23 +4206,50 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     std::size_t next_rgb24 = 0;
     const auto record_rgb24 = [&] {
         if (next_rgb24 == g_ordered_rgb24.size || g_ordered_rgb24.items[next_rgb24].before != command_index) return;
+        const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::rgb24);
         if (!pass) open_transfer_pass();
         g_ordered_rgb24.encode(pass,command_index,next_rgb24);
         hw::source_memory_written();
         current=kPipelines; // the next original dispatch must restore its bindings
     };
+    const auto record_scene = [&](std::uint32_t upto) {
+        const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::scene);
+        pass = hw::scene_encode(enc,upto,pass,g_group,&chunks);
+    };
     for (const Command &c : g_commands) {
+        if (trace) ++trace->records[c.pipeline];
         if (card_work && hw::scene_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
-            pass = hw::scene_encode(enc, command_index, pass, g_group, &chunks);
+            record_scene(command_index);
             current = kPipelines;
         }
         record_rgb24();
         ++command_index;
         if (native_command(c.pipeline)) continue;
         if (c.covered_clut) continue; // still service native operations at this index
+        if (trace) ++trace->transfers[c.pipeline];
+        hw::texture_import::Pages writes;
         // Ordered dispatches in a compute pass preserve storage dependencies.
-        // Only an actual native-plane export requires leaving the transfer pass.
-        if (hw::has_dirty_surfaces()) {
+        // Disjoint uploads and palette reads don't consume native color/depth.
+        // Keep dirty planes live until an overlapping or unclassified command;
+        // export ALL planes then, preserving order among packed aliases.
+        const bool needs_export = [&] {
+            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::proof);
+            if (c.pipeline==kUpload || c.pipeline==kCopyWrite) writes=transfer_write_pages(c);
+            if (hw::has_dirty_surfaces()) {
+                static const bool eager_reference=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+                if (!eager_reference && c.pipeline==kLoadClut && !hw::dirty_surfaces_touch(palette_read_pages(c))) {
+                    ++g_clut_export_deferred;
+                } else if (!eager_reference && c.pipeline==kUpload && !hw::dirty_surfaces_touch(writes)) {
+                    ++g_upload_export_deferred;
+                } else {
+                    return true;
+                }
+            }
+            return false;
+        }();
+        if (needs_export) {
+            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::export_planes);
+            if (trace) ++trace->exports[c.pipeline];
             if (pass) {
                 wgpuComputePassEncoderEnd(pass);
                 wgpuComputePassEncoderRelease(pass);
@@ -3740,6 +4261,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++g_dispatches[c.pipeline];
         const std::uint32_t offset = c.param * kParamStride;
         {
+            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::dispatch);
             if (!pass) open_transfer_pass();
             if (c.pipeline != current || c.mip != current_mip) {
                 wt::Scope s(wt::kSetPipeline);
@@ -3753,30 +4275,21 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             }
             wt::Scope s(wt::kDispatch);
             wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+        }
+        {
+            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::publish);
             if (c.pipeline==kUpload || c.pipeline==kCopyWrite) {
-                hw::texture_import::Pages writes;
-                const auto &p=g_param_records[c.param];
-                if(c.pipeline==kUpload) {
-                    const auto *record=g_arena.data()+p[0];
-                    for(unsigned i=0;i<p[1];++i,record+=12) {
-                        unsigned pw,ph;
-                        page_size(record[2],pw,ph);
-                        hw::texture_import::write_upload(writes,record,pw,ph);
-                    }
-                } else {
-                    unsigned pw,ph;
-                    page_size(p[2],pw,ph);
-                    hw::texture_import::write_rectangle(writes,p[0],p[1],pw,ph,p[3],p[4],p[5],p[6]);
-                }
                 hw::source_memory_written(writes);
             } else if (c.pipeline==kLoadClut) {
                 const auto &p=g_param_records[c.param];
                 for(unsigned i=0;i<p[1];++i)
-                    hw::source_palette_written(g_arena.data()[p[0]+i*12+1]);
+                    hw::source_palette_written(g_arena.data()+p[0]+i*12);
             }
         }
     }
-    if (card_work) pass = hw::scene_encode(enc, ~0u, pass, g_group, &chunks);
+    if (card_work) record_scene(~0u);
+    const auto suffix_begin = trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
+    const auto rgb24_before_suffix = trace ? trace->phases[EncodeFrontierTrace::rgb24].wall : EncodeFrontierTrace::Clock::duration{};
     std::uint64_t motion_seal{};
     if (const auto requested=std::exchange(motion::request,0)) {
         if (card_work) motion::recipe=hw::take_scene_motion(requested,motion::layout);
@@ -3813,8 +4326,12 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
     }
-    g_encoded_window_receipts = {};
-    if (present_view) encode_picture(enc, present_view);
+    g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
+    if (trace) {
+        trace->end=EncodeFrontierTrace::Clock::now();
+        trace->phases[EncodeFrontierTrace::suffix].wall=trace->end-suffix_begin
+            -(trace->phases[EncodeFrontierTrace::rgb24].wall-rgb24_before_suffix);
+    }
     if (chunk_state.submitted && scene_audit_includes(frame_count()))
         std::fprintf(stderr,"[at1-native-submit] frame=%llu physical_submits=%u\n",
             static_cast<unsigned long long>(frame_count()),chunk_state.submitted+1);
@@ -3835,6 +4352,8 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         j.trace_route = card_work ? "source-scene-post" : "source-post";
         j.trace_frame = trace_frame;
         j.trace_commands = g_commands.size();
+        j.frontier_frame = trace ? trace->frame : 0;
+        j.frontier_serial = trace ? trace->serial : 0;
         j.hse_submission=hse_submission;
         j.motion_seal=motion_seal;
         j.readback_profile = rb::post_token(profile);
@@ -4808,6 +5327,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    hw::source_memory_written(); // new physical palette/packed allocation; old latch proofs are not transferable
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     reset_source_identities();
@@ -5249,15 +5769,20 @@ bool make_window_ui_pipeline() {
     if(!g_window_pipeline){wgpuBindGroupLayoutRelease(layout);return false;}
     g_window_layout=layout;return true;
 }
-WindowReceipts encode_window_ui(WGPURenderPassEncoder pass,at1::window_ui::FittedViewport fitted) {
+WindowReceipts encode_window_ui(WGPURenderPassEncoder pass,const WindowPicture &window,
+                                at1::window_ui::FittedViewport fitted,bool canonical) {
     WindowReceipts receipts{};
-    if(!g_window_pipeline || !g_surface_width || !g_surface_height)return receipts;
-    const auto current=at1::window_ui::display();
-    if(current.drawable_width!=int(g_surface_width) || current.drawable_height!=int(g_surface_height))return receipts;
-    const auto layers=g_window_pictures.shown(current);
-    for(unsigned i=0;i<layers.size();++i)if(const auto &layer=layers[i];layer && layer->gpu->group) {
+    if((!window.layers[0] && (!canonical || !window.layers[1])) ||
+       !g_window_pipeline || !window_fits_drawable(window.display) ||
+       (canonical && !at1::window_ui::same_display(window.display,at1::window_ui::display())))return receipts;
+    // A motion slot (including an acquire fallback) has no new UI receipt.
+    // Its already shown HUD was laid out for this exact acquired drawable.
+    const auto count=canonical ? window.layers.size() : 1u;
+    for(unsigned i=0;i<count;++i) {
+        const auto &layer=window.layers[i];
+        if(!layer || !layer->gpu || !layer->gpu->group)continue;
         const bool hud=layer->packet.layer==at1::window_ui::Layer::hud;
-        const auto instances=hud ? at1::window_ui::hud_fitted_instances(current,fitted)
+        const auto instances=hud ? at1::window_ui::hud_fitted_instances(window.display,fitted)
                                  : std::optional<std::uint32_t>{0};
         if(!instances)continue;
         wgpuRenderPassEncoderSetViewport(pass,0,0,float(g_surface_width),float(g_surface_height),0,1);
@@ -5267,7 +5792,7 @@ WindowReceipts encode_window_ui(WGPURenderPassEncoder pass,at1::window_ui::Fitte
         wgpuRenderPassEncoderSetPipeline(pass,g_window_pipeline);
         wgpuRenderPassEncoderSetBindGroup(pass,0,layer->gpu->group,0,nullptr);
         wgpuRenderPassEncoderDraw(pass,6,std::uint32_t(layer->packet.draws.size()),0,*instances);
-        receipts[i]={layer->packet.frame,layer->packet.space.display.revision,layer->packet.owner_epoch,layer->packet.layer};
+        if(canonical)receipts[i]={layer->packet.frame,layer->packet.space.display.revision,layer->packet.owner_epoch,layer->packet.layer};
     }
     return receipts;
 }
@@ -5309,8 +5834,8 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             pending->packet=std::move(packet);return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
-        layer->gpu=std::make_shared<WindowLayer::Payload>();
-        auto &gpu=*layer->gpu;
+        auto payload=std::make_shared<WindowLayer::Payload>();
+        auto &gpu=*payload;
         const auto capacity=[&](std::size_t bytes,std::size_t floor) {
             if(canvas.layer!=at1::window_ui::Layer::hud)return bytes;
             // Window UI validity bounds both requested sizes well below
@@ -5338,6 +5863,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         wgpuQueueWriteBuffer(g_queue,gpu.atlas,0,layer->packet.atlas.data(),atlas_bytes);
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
+        layer->gpu=std::move(payload);
         if(!g_window_pictures.stage(std::move(layer)))return refuse("window-source-retired");
         return true;
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
@@ -5528,7 +6054,7 @@ static bool atlas_cell_sampling_enabled() {
 }
 
 static void draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
-                      const at1_geometry::Shape *native = nullptr) {
+                      const at1_geometry::Shape *native = nullptr, hw::SceneMotionShape motion = {}) {
     const auto *q38_neighbour=native?nullptr:q38_source::neighbour(st,v,count);
     auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
     const auto *const hse_key=!native && hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
@@ -5883,6 +6409,14 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     }
     if (g_pc_scene && !cell && q38_neighbour) append_fringe_neighbour(b,rec,q38_neighbour,std::move(fringe_proof),st);
     else append_batch_shape(b,rec);
+    // The original Qmap quad still owns atlas sampling and ordinary raster.
+    // Attach its exact source witness only after the stock primitive is appended.
+    if (!native && atlas_dma::quad_kick::active && hw::scene_motion_capturing())
+        if (const auto q=atlas_dma::quad_kick::match(st,v,count)) motion={0,q->ordinal,q->part,q->lifetime};
+    if (motion.part && hw::scene_motion_capturing()) try {
+        motion.primitive=static_cast<std::uint32_t>(b.prims.size()/kPrimWords-1);
+        b.motion.push_back(motion);
+    } catch (const std::bad_alloc &) { /* canonical draw has already been appended */ }
     static_assert(kPrimWords==28&&kSetupWords==40);
     if(!native && at1_scene_provenance::active.claim&&!g_hd.enabled())
         at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
@@ -5928,6 +6462,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     // Preflight the complete command before touching render state.
     std::vector<Shape> ready;
     bool supported=true;
+    bool motion_topology=true;
     shapes(d,[&](Shape s){
         if(d.header.flags&source_plane)for(unsigned i=0;i<s.count;++i){
             s.vertices[i].x-=float(ctx.xyoffset&65535u)/16.f;
@@ -5937,6 +6472,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
         for(unsigned i=0;i<s.count;++i)
             large|=std::abs(s.vertices[i].x)>65536||std::abs(s.vertices[i].y)>65536;
         if(!large){ready.push_back(s);return;}
+        motion_topology=false; // clipped fan has no source-proven vertex correspondence
         if((s.prim&7)!=3){supported=false;return;}
         const auto clipped=viewport::triangle(s,bounds);
         const auto pack=[](const viewport::Point &p)->at1_geometry::Vertex{
@@ -5954,6 +6490,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     // use the actual material. Auxiliary Vertex values are only texture
     // footprint/diagnostic data; native XY/STQ/depth go into the record above.
     ++g_setup_generation;
+    std::uint32_t shape=0;
     for(const auto &s:ready){
         effective.prim=s.prim;
         Vertex aux[3]{};
@@ -5964,7 +6501,8 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
             v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
             v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
         }
-        draw_impl(effective,aux,int(s.count),nullptr,&s);
+        draw_impl(effective,aux,int(s.count),nullptr,&s,
+            {0,shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime});
     }
     ++g_setup_generation;
     return true;
@@ -6839,6 +7377,9 @@ void stats() {
                  static_cast<unsigned long long>(g_clut_dispatches_covered));
     std::fprintf(stderr,"[gpu] CLUT: %llu loads replaced by native latch reuse\n",
                  static_cast<unsigned long long>(g_clut_native_rebound));
+    if (g_clut_export_deferred || g_upload_export_deferred)
+        std::fprintf(stderr,"[gpu] native memory export deferred at %llu palette / %llu upload dispatches (disjoint physical pages)\n",
+                     static_cast<unsigned long long>(g_clut_export_deferred), static_cast<unsigned long long>(g_upload_export_deferred));
     if (g_wave_native_only_joined)
         std::fprintf(stderr,"[gpu] grouped %llu native-only surface strips without GS raster cuts\n",
                      static_cast<unsigned long long>(g_wave_native_only_joined));
@@ -7146,6 +7687,9 @@ bool attach_surface(const SurfaceTarget &target) {
     // Resolve the attachment format and prepare both window compositors here.
     if (g_window_format != g_surface_format) {
         g_window_pictures.reset();
+        g_picture.window={};
+        g_older_picture.window={};
+        motion::clear();
         if (g_window_pipeline) wgpuRenderPipelineRelease(g_window_pipeline);
         if (g_window_layout) wgpuBindGroupLayoutRelease(g_window_layout);
         g_window_pipeline = nullptr;
@@ -7562,6 +8106,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
     post::drain(); // complete the old blit and surface attempt before reusing its fields
     motion::publish();
+    hw::scene_motion_audit(motion::trace(frame) ? frame : 0);
     const bool same_picture = g_scheduled_presentation && g_picture.available && source && g_picture.pointer_source == source;
     if (!same_picture) {
         // The scheduled queue barrier normally completes a requested capture
@@ -7639,6 +8184,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     g_picture.pointer_source = source;
     g_picture.revision = g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
     g_picture.motion_deadline={};
+
     // The compositor already has these pixels after the first successful
     // present. Give the next two nominal 60 Hz sources room before spending
     // swapchain credit on an idle duplicate. Long idle periods still repeat.
@@ -7648,8 +8194,12 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     g_picture.repeat_after = delay_repeats && g_scheduled_window_visible
         ? host_presentation::Clock::now() + std::chrono::milliseconds(34) : host_presentation::Clock::time_point{};
     g_window_pictures.seal(frame);
+    if (!same_picture) {
+        const auto display=at1::window_ui::display();
+        g_picture.window={display,g_window_pictures.shown(display)};
+    }
     if (!same_picture && scene_audit_includes(frame)) {
-        const auto hud=g_window_pictures.shown(at1::window_ui::display())[0];
+        const auto &hud=g_picture.window.layers[0];
         std::fprintf(stderr,"[at1-native-hud-seal] frame=%llu scanout=%x/%u/%u scene=%u wide=%u hud_frame=%llu hud_epoch=%llu\n",
             static_cast<unsigned long long>(frame),src.fbp,src.fbw,src.psm,
             unsigned(g_picture.pc_scene),unsigned(widescreen),
@@ -7668,17 +8218,15 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     std::memcpy(g_picture.blit, blit, sizeof blit);
     if (!same_picture && frame && g_picture.texture_scene && !src.halved && !src.movie_observed &&
         g_picture.source_viewport_matches && motion::enabled() &&
-        host_presentation::source_edge.motion_deadline(frame)!=PresentationClock::time_point{}) {
-        // The full recipe must also account for HUD. Compositing an unknown
-        // separate window layer later would not be a complete scene proof.
-        const auto layers=g_window_pictures.shown(at1::window_ui::display());
-        if (!layers[0] && !layers[1]) {
-            ++motion::offered;
-            if (g_scene_texture.texture.motion_candidate==frame) {
-                motion::request=frame;
-                motion::layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
-            } else ++motion::no_candidate;
-        }
+        host_presentation::source_edge.motion_deadline(frame)!=PresentationClock::time_point{} &&
+        motion_window_endpoint(g_picture,at1::window_ui::display())) {
+        // The renderer proves only the scene below the window HUD. The
+        // window owner separately admits the sample-held layer per pair.
+        ++motion::offered;
+        if (g_scene_texture.texture.motion_candidate==frame) {
+            motion::request=frame;
+            motion::layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
+        } else ++motion::no_candidate;
     }
     if (!motion::request && motion::right.binding()) motion::clear();
     ++g_field;
@@ -7962,6 +8510,7 @@ void suspend_presentation() {
     retire_older_picture();
     motion::clear();
     hw::scene_motion_capture(false);
+    atlas_dma::quad_lifetimes::enabled.store(false,std::memory_order_relaxed);
     g_last_native_source=0;
 }
 
@@ -7991,15 +8540,21 @@ void set_scheduled_surface_visible(bool visible) {
     static const bool fuse = [] { const char *v=std::getenv("AT1_FUSE_DX12_SOURCE"); return !v || std::strcmp(v,"0")!=0; }();
     g_scheduled_window_visible = visible;
     g_scheduled_surface_visible = fuse && visible && post::mode()==2 && std::strcmp(g_shader_backend,"dx12")==0;
-    hw::scene_motion_capture(motion::enabled());
-    if (!motion::enabled() && (motion::recipe || g_picture.motion_deadline!=PresentationClock::time_point{})) motion::clear();
+    const bool capture_motion=motion::enabled();
+    hw::scene_motion_capture(capture_motion);
+    atlas_dma::quad_lifetimes::enabled.store(capture_motion,std::memory_order_relaxed);
+    if (!capture_motion && (motion::recipe || g_picture.motion_deadline!=PresentationClock::time_point{})) motion::clear();
 }
 
 bool pending_source_precedes(std::uint64_t next_source) {
     if (!g_scheduled_presentation || !g_scheduled_window_visible || next_source <= 1 ||
-        host_presentation::source_edge.eligible(next_source) ||
         g_present_inflight.load(std::memory_order_acquire)) return false;
     const auto pending = native_pointer_source_frame(g_pending_present_source.load(std::memory_order_acquire));
+    // An actual interior used this source's preceding slot. If the next EE
+    // edge is already open, still service the due original before replacing
+    // it: the next pair must observe this source's real native ACK.
+    const bool midpoint_successor=motion::midpoint.presented && motion::midpoint.after==pending;
+    if (!midpoint_successor && host_presentation::source_edge.eligible(next_source)) return false;
     return pending == next_source - 1 && g_picture.frame == pending && scheduled_picture_available();
 }
 
@@ -8009,6 +8564,12 @@ bool older_first() {
 }
 const RetainedPicture &scheduled_picture() { return older_first() ? g_older_picture : g_picture; }
 void refresh_motion_receipt() {
+    if (motion::midpoint.diagnostic || motion::async_finish) {
+        const auto now=PresentationClock::now();
+        if (motion::async_finish) motion::optional_finish.cancel(now);
+        if (motion::midpoint.diagnostic && now>=motion::midpoint.plan.expires)
+            motion::turn_trace("expired",{},true);
+    }
     if ((motion::recipe || (g_older_picture.available && !older_first())) && post::try_idle()) {
         if (g_older_picture.available && !older_first()) retire_older_picture();
         motion::publish();
@@ -8144,7 +8705,7 @@ PictureAdmission present_retained(bool handoff_idle) {
     // enqueue is not completion. drain() precedes replacement/reset/next acquire.
     post::g_blit_pending = true;
     post::g_present_texture = st.texture;
-    submit_retained_picture(target, frame,older ? g_older_texture.group : nullptr,picture.source_viewport_matches);
+    submit_retained_picture(target,frame,picture,older ? g_older_texture.group : nullptr);
     post::g_present_texture = nullptr;
     if (post::g_presented_async) return PictureAdmission::pending;
     WGPUStatus status;
@@ -8162,25 +8723,128 @@ PictureAdmission present_retained(bool handoff_idle) {
     return PictureAdmission::completed;
 }
 
+SceneMotionWitness &motion_witness() {
+    static SceneMotionWitness witness([] {
+        const auto *range=std::getenv("PS2_QA_MOTION_WITNESS");
+        return range ? std::string_view(range) : std::string_view{};
+    }());
+    return witness;
+}
+
 PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     if (!motion::enabled() || !requested.ordinal || requested.ordinal>3 ||
         requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) || !post::try_idle())
         return PictureAdmission::no_work;
     const auto pair=scheduled_motion_pair();
+    const bool adaptive=pair.midpoint!=PresentationClock::time_point{};
     if (!pair || pair.before!=requested.before || pair.after!=requested.after ||
-        requested.deadline<=pair.before_deadline || requested.expires>pair.after_deadline ||
+        (!adaptive && requested.deadline<=pair.before_deadline) || requested.expires>pair.after_deadline ||
         requested.expires<=requested.deadline || !motion::left.binding()) return PictureAdmission::no_work;
     auto now=PresentationClock::now();
     if (now>=requested.expires) return PictureAdmission::no_work;
-    if (!g_live_submissions.try_spare()) return PictureAdmission::deferred;
+    if (adaptive && (requested.ordinal!=1 || requested.deadline!=pair.midpoint || requested.expires!=pair.midpoint_expires))
+        return PictureAdmission::no_work;
+    namespace hp=host_presentation;
+    const auto lead=adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead;
+    const auto count=[&](motion::ReceiptTotals::Turn why) { motion::totals.turn(pair.after,requested.ordinal,why); };
+    const auto stage=[&](const char *reason) { if (adaptive) motion::midpoint.waiting=reason; };
+    count(motion::ReceiptTotals::offered_turn);
+    auto &cap=hp::boundary;
+    const auto possible=std::max({now,requested.deadline,cap.deadline()});
+    if (possible>=requested.expires || !cap.spare_before(possible,pair.after_deadline)) {
+        count(motion::ReceiptTotals::cap_blocked);
+        stage("cap-reservation");
+        return PictureAdmission::no_work;
+    }
     ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
-        motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,1'000'000};
-    if (motion::output->record(slot,hw::scene_motion_renderer(),[&](WGPUCommandBuffer cmd) {
-        return MotionFence{g_live_submissions.epoch,g_live_submissions.submit(cmd,"motion-draw",pair.after)};
-    })) return PictureAdmission::deferred; // no wait on the just-submitted slot
-    if (now<requested.deadline || !host_presentation::boundary.ready(now)) return PictureAdmission::deferred;
-    auto bank=motion::output->claim(slot);
-    if (!bank) return PictureAdmission::deferred;
+        motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,
+        std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count()};
+    auto draw=motion::output->queued_draw(slot);
+    if (!draw.index) {
+        if (!g_live_submissions.try_spare()) {
+            count(motion::ReceiptTotals::queue_blocked);
+            stage("record-credit");
+            return PictureAdmission::deferred;
+        }
+        slot.completed=motion::completed();
+    }
+    if (!motion::output->left().sealed.reached_by(slot.completed) || !motion::output->right().sealed.reached_by(slot.completed)) {
+        count(motion::ReceiptTotals::source_fence);
+        stage("source-fence");
+        return PictureAdmission::deferred;
+    }
+    now=PresentationClock::now();
+    slot.now_ns=motion::ns(now);
+    if (now>=requested.expires) { stage("record-admission-expired"); return PictureAdmission::no_work; }
+    const auto queue_draw=[&](WGPUCommandBuffer cmd) {
+        if (PresentationClock::now()>=requested.expires) {
+            stage("encoder-finish-missed-window");
+            return MotionFence{};
+        }
+        const auto index=g_live_submissions.submit(cmd,"motion-draw",pair.after);
+        motion::totals.draw_submitted+=index!=0;
+        if (adaptive) motion::turn_trace("draw-queued",{g_live_submissions.epoch,index});
+        return MotionFence{g_live_submissions.epoch,index};
+    };
+    const auto record_start=[&] {
+        ++motion::totals.record_attempted;
+        stage("recording");
+        if (adaptive) motion::turn_trace("record-start");
+    };
+    const bool early=!adaptive || now<requested.deadline;
+    if (!draw.index && motion::async_finish) {
+        auto &finish=motion::optional_finish;
+        const motion::FinishKey key{g_live_submissions.epoch,pair.before,pair.after,requested.deadline,
+                                    requested.expires,requested.ordinal};
+        if (auto result=finish.take(key); result.commands) {
+            if (!motion::output->submitted(requested.ordinal,result.receipt,queue_draw(result.commands.get())))
+                return PictureAdmission::deferred;
+            finish.submitted();
+            draw=motion::output->queued_draw(slot);
+        } else if (early && finish.can_prepare(key.epoch,motion::record_cost,now) && motion::output->can_record(slot) && finish.start()) {
+            record_start();
+            auto recording=motion::output->prepare(slot,hw::scene_motion_renderer());
+            if (recording && PresentationClock::now()<requested.expires) {
+                finish.enqueue(key,motion::record_cost,std::move(recording));
+                stage("encoder-finish-pending");
+            } else if (recording) {
+                motion::output->submitted(requested.ordinal,recording.receipt,{});
+                stage("recording-missed-window");
+            } else stage("no-record-receipt");
+            return PictureAdmission::deferred;
+        } else if (finish.active(key)) return PictureAdmission::deferred;
+    } else if (!draw.index && early && motion::output->can_record(slot)) {
+        record_start();
+        const bool recorded=motion::output->record(slot,hw::scene_motion_renderer(),queue_draw);
+        if (!recorded) {
+            if (PresentationClock::now()<requested.expires) stage("no-record-receipt");
+            return PictureAdmission::deferred;
+        }
+        draw=motion::output->queued_draw(slot);
+    }
+    now=PresentationClock::now();
+    slot.now_ns=motion::ns(now);
+    if (now>=requested.expires) { stage("queue-return-missed-window"); return PictureAdmission::no_work; }
+    if (now<requested.deadline) { if (draw.index) stage("queued-await-turn"); return PictureAdmission::deferred; }
+    if (!cap.spare_before(now,pair.after_deadline)) {
+        stage("cap-at-turn");
+        return PictureAdmission::deferred;
+    }
+    // The blit reads the exact draw bank on the same WGPUQueue. A fresh
+    // queue tail is ordering evidence, not a completed CPU fence. Only this
+    // exact predecessor may consume the second bounded ledger credit.
+    const bool empty=g_live_submissions.try_spare();
+    slot.completed=motion::completed();
+    const MotionFence tail{g_live_submissions.epoch,g_live_submissions.last};
+    const bool ordered=!empty && g_live_submissions.size==1 && draw.index && draw==tail;
+    auto bank=empty ? motion::output->claim(slot) : ordered ? motion::output->claim_ordered(slot,tail) : nullptr;
+    if (!bank) {
+        count(motion::ReceiptTotals::draw_fence);
+        stage(!draw.index ? "missing-draw-receipt" : !empty && !ordered ? "foreign-or-full-tail" : "slot-refused");
+        return PictureAdmission::deferred;
+    }
+    stage(ordered ? "same-queue-tail" : "completed-draw");
+    if (adaptive) motion::turn_trace("surface-acquire",draw);
     // No source reservation, pointer token, upload or guest render work here.
     WGPUSurfaceTexture drawable=WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(g_surface,&drawable);
@@ -8188,36 +8852,61 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     if (!drawable.texture || (drawable.status!=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
                               drawable.status!=WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
         if (drawable.texture) wgpuTextureRelease(drawable.texture);
+        stage("surface-unavailable");
+        if (adaptive) motion::turn_trace("rejected",draw,true);
         return PictureAdmission::rejected;
     }
     const auto view=wgpuTextureCreateView(drawable.texture,nullptr);
     require_live_device();
-    if (!view) { wgpuTextureRelease(drawable.texture); return PictureAdmission::rejected; }
+    if (!view) {
+        wgpuTextureRelease(drawable.texture);
+        stage("surface-view");
+        if (adaptive) motion::turn_trace("rejected",draw,true);
+        return PictureAdmission::rejected;
+    }
     now=PresentationClock::now();
     slot.now_ns=motion::ns(now);
-    slot.spare=motion::held(g_picture,now) && host_presentation::boundary.ready(now) && !scheduled_picture_available();
-    const bool fresh=motion::output->eligible(slot);
+    slot.spare=motion::held(g_picture,now) && host_presentation::boundary.spare_before(now,pair.after_deadline) && !scheduled_picture_available();
+    const auto &left=motion::left.picture;
     // A successful acquisition has to complete its swapchain lifecycle.
     // After expiry close it with the last shown original, not stale motion
     // and not an early first ACK of the held successor.
-    auto group=fresh ? motion::output->group(requested.ordinal) : motion::left.binding();
-    std::uint32_t words[8];
-    retained_blit_words(motion::left.picture,words);
-    post::write_picture_uniform(words,false);
+    const auto interior=motion::output->eligible(slot) &&
+        motion_window_pair(left,motion::right.picture,at1::window_ui::display()) &&
+        host_presentation::boundary.begin(now) ? motion::output->group(requested.ordinal) : nullptr;
+    post::write_picture_uniform(left.blit,false);
     const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    encode_picture(enc,view,group,true,words);
+    const bool fresh=encode_motion_picture(enc,view,left,motion::right.picture,motion::left.binding(),interior);
+    bool sampled=false;
+    if (fresh && motion_witness().requested(pair.before,pair.after)) [[unlikely]] {
+        const auto &a=motion::output->left(), &b=motion::output->right();
+        const auto half=(b.produced_ns-a.produced_ns)/2;
+        sampled=motion_witness().encode(g_device,enc,{a.target->color(),bank->color(),b.target->color()},
+            g_video_limits.maxBufferSize,a.token,b.token,requested.ordinal,
+            adaptive ? half : slot.deadline_ns-a.deadline_ns,
+            adaptive ? half*2 : b.deadline_ns-a.deadline_ns,bool(left.window.layers[0]));
+    }
     const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"motion-blit",pair.after);
+    motion::totals.blit_submitted+=fresh && index!=0;
     if (fresh) motion::output->consumed(requested.ordinal,{g_live_submissions.epoch,index});
+    else stage(now>=requested.expires ? "acquire-expired" : !slot.spare ? "held-or-cap-after-acquire" : "window-or-layout-after-acquire");
+    if (adaptive) motion::turn_trace(fresh ? "blit-queued" : "fallback-queued",{g_live_submissions.epoch,index});
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(enc);
     const auto result=wgpuSurfacePresent(g_surface);
     require_presented(result,"motion-blit",pair.after);
     host_presentation::completed(true,0); // host present count only, never a source receipt
+    if (sampled) motion_witness().presented(result);
+    if (adaptive) motion::turn_trace(fresh ? "presented" : "not-interior",{g_live_submissions.epoch,index},true);
     wgpuTextureViewRelease(view);
     wgpuTextureRelease(drawable.texture);
     if (fresh) {
+        if (adaptive) {
+            motion::midpoint.presented=true;
+            motion::midpoint.original_turn=cap.deadline();
+        } else motion::headroom.spend();
         if (++motion::shown<=8 || motion::trace(pair.before))
             std::fprintf(stderr,"[motion-output] hz=%u before=%llu after=%llu slot=%u deadline_ns=%lld shown_ns=%lld\n",
                 requested.hz,(unsigned long long)pair.before,(unsigned long long)pair.after,requested.ordinal,
@@ -8236,7 +8925,15 @@ ScheduledMotionPair scheduled_motion_pair() {
     const auto &a=motion::output->left(), &b=motion::output->right();
     if (g_last_native_source!=a.token || b.token!=g_picture.frame ||
         native_pointer_source_frame(g_pending_present_source.load())!=b.token ||
-        host_presentation::source_edge.motion_deadline(a.token)!=motion::left.picture.motion_deadline) return {};
+        host_presentation::source_edge.motion_deadline(a.token)!=motion::left.picture.motion_deadline ||
+        native_pointer_source_timeline(motion::left.picture.pointer_source)!=native_pointer_source_timeline(g_picture.pointer_source) ||
+        !motion_window_pair(motion::left.picture,motion::right.picture,at1::window_ui::display())) return {};
+    const auto &turn=motion::midpoint;
+    if (turn.after==b.token && turn.plan) {
+        if (turn.presented || PresentationClock::now()>=turn.plan.expires) return {};
+        return {a.token,b.token,motion::left.picture.motion_deadline,turn.plan.successor,g_last_native_shown,
+                turn.plan.due,turn.plan.expires};
+    }
     return {a.token,b.token,motion::left.picture.motion_deadline,g_picture.motion_deadline,g_last_native_shown};
 }
 
@@ -8245,8 +8942,16 @@ PresentationClock::time_point scheduled_source_deadline() {
     const auto &picture=scheduled_picture();
     if (!motion::enabled() || !scheduled_picture_needs_present()) return {};
     const auto deadline=host_presentation::source_edge.motion_deadline(picture.frame);
-    if (deadline==picture.motion_deadline || (motion::recipe && motion::recipe->picture==picture.frame)) return deadline;
+    if (deadline==picture.motion_deadline) return motion::held_until(picture);
+    if (motion::recipe && motion::recipe->picture==picture.frame) return deadline;
     return {};
+}
+
+bool pending_midpoint_turn() {
+    // The async source worker may finish between queue items. Return to the
+    // host before the next indivisible message once its exact pair is known.
+    if (!motion::recipe && !motion::midpoint.plan) return false;
+    return scheduled_motion_pair().midpoint!=PresentationClock::time_point{};
 }
 
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,const ScheduledMotionSlot *slot) {
@@ -8256,12 +8961,27 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,co
 }
 
 void finish_motion_output() {
+    motion_witness().finish(g_device);
     const auto originals=g_motion_native_shown.load(std::memory_order_relaxed);
-    if (originals || motion::offered || motion::admitted || motion::refused)
+    if (originals || motion::offered || motion::admitted || motion::refused) {
         std::fprintf(stderr,"[motion-output] source=%llu admitted=%llu refused=%llu interior=%llu acquire_fallback=%llu offered=%llu no_candidate=%llu seal_refused=%llu\n",
             (unsigned long long)originals,(unsigned long long)motion::admitted,(unsigned long long)motion::refused,
             (unsigned long long)motion::shown,(unsigned long long)motion::expired_acquire,
             (unsigned long long)motion::offered,(unsigned long long)motion::no_candidate,(unsigned long long)motion::seal_refused);
+        const auto &n=motion::totals;
+        using T=motion::ReceiptTotals;
+        const auto turn=[&](T::Turn reason) { return static_cast<unsigned long long>(n.turns[reason]); };
+        std::fprintf(stderr,"[motion-output] certified=%llu paired=%llu missed_natural=%llu published_late=%llu extended=%llu slots=%llu record_attempted=%llu draw_submitted=%llu blit_submitted=%llu cap_blocked=%llu queue_blocked=%llu source_fence=%llu draw_not_ready=%llu\n",
+            (unsigned long long)n.certified,(unsigned long long)n.paired,(unsigned long long)n.missed_natural,
+            (unsigned long long)n.published_late,(unsigned long long)n.extended,turn(T::offered_turn),
+            (unsigned long long)n.record_attempted,(unsigned long long)n.draw_submitted,(unsigned long long)n.blit_submitted,
+            turn(T::cap_blocked),turn(T::queue_blocked),turn(T::source_fence),turn(T::draw_fence));
+        const auto denied=[&](T::Denial why) { return static_cast<unsigned long long>(n.denied[why]); };
+        std::fprintf(stderr,"[motion-output] adaptive_denied finish_reserve=%llu nonshown_older=%llu nonshown=%llu timeline=%llu pending_frame=%llu gap=%llu unfunded=%llu window_shape=%llu plan=%llu cap_reserve=%llu arm=%llu bank_refused=%llu\n",
+            denied(T::finish_reserve),denied(T::nonshown_older),denied(T::nonshown),denied(T::timeline),denied(T::pending_frame),
+            denied(T::gap),denied(T::unfunded),denied(T::window_shape),denied(T::plan),denied(T::cap_reserve),denied(T::arm),
+            static_cast<unsigned long long>(n.bank_refused));
+    }
 }
 
 bool present_overlay_change() {

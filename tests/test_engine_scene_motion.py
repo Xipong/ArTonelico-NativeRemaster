@@ -31,22 +31,35 @@ def _run_scene_wgpu(tmp_path, assets=()):
     cache = tmp_path / 'cache'
     cache.mkdir()
     binary = tmp_path / 'motion-wgpu'
+    runtime_source = ENGINE.parent / 'runtime'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include',
+        '-I', runtime_source/'include', '-DAT1_MOTION_WITNESS_TEST',
         '-DAT1_MOTION_TEST_WRAP_NEW', '-Wl,--wrap=_Znwm',
         '-Wl,--wrap=wgpuBufferGetSize,--wrap=wgpuBufferGetUsage',
         ROOT / 'tests' / 'engine_scene_motion_wgpu.cpp', ENGINE / 'scene_motion.cpp',
         ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'motion_presenter.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'scene_renderer.cpp',
-        ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp', library,
+        ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp', runtime_source/'src/os.cpp', library,
         f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
     ], check=True, timeout=90)
-    subprocess.run([binary, *assets], check=True, timeout=60,
-                   env={**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(cache)})
+    subprocess.run([binary, *assets], check=True, timeout=60, cwd=tmp_path,
+                   env={**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(cache),
+                        **({'AT1_TEST_MOTION_WITNESS':'1'} if not assets else {})})
 
 
 def test_engine_scene_motion_wgpu(tmp_path):
     _run_scene_wgpu(tmp_path)
+    from test_probe_portable import module as probe
+    from PIL import Image
+    out=tmp_path/'private'; out.mkdir()
+    proof=probe.retain_motion_witness(tmp_path,out,(1,2))
+    assert (proof['slot'],proof['numerator'],proof['denominator'])==(1,4_166_667,16_666_667)
+    for label,x in (('left',16),('middle',32),('right',80)):
+        with Image.open(out/'motion-witness'/f'motion-{label}.ppm') as frame:
+            assert frame.getpixel((x,30))==(255,0,0)
+            assert frame.getpixel((x-1,30))==(0,0,255)
+            assert frame.getpixel((52,30))==(0,255,0) # ordered occluder
 
 
 @pytest.mark.skipif(os.environ.get('AT1_BENCH_QHD_MOTION') not in ('1', 'gpu'), reason='optional QHD/125% timing run')

@@ -3,6 +3,7 @@
 #include "at1_scene_lists.hpp"
 #include "at1_effect_graph_cut.hpp"
 #include "at1_backdrop.hpp"
+#include "at1_geometry.hpp"
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
 #include "gs/gpu/gpu.hpp"
@@ -61,8 +62,20 @@ constexpr unsigned camera=0x1900000, stage=0x1920000, list=stage+5*47216+160,
                    display=0xade9c0, texture_table=0xadeae0, sp=0x1e00000, gp=0xa7ea70;
 constexpr unsigned clip_x=639u<<16, clip_y=447u<<16;
 constexpr std::uint64_t tex0=0x7755;
+constexpr std::uint64_t indexed=0x7755ull|(0x13ull<<20)|(8ull<<26)|(8ull<<30)|(1ull<<34)|(0x1c00ull<<37)|(1ull<<61);
+std::uint64_t expected_tex0=tex0;
+std::vector<std::uint64_t> clut_loads;
 struct Triangle { std::array<gs::Vertex,3> v; bool classic, scene; };
 std::vector<Triangle> triangles;
+std::vector<at1_geometry::Draw> motion;
+bool accept_motion{};
+bool observe_motion(const gs::State &s,const at1_geometry::Draw &d) {
+    if(s.ctx[(d.header.prim>>9)&1u].tex0!=d.header.tex0) throw std::runtime_error("motion read another TEX0");
+    if((d.header.tex0>>61) && (clut_loads.empty() || clut_loads.back()!=d.header.tex0))
+        throw std::runtime_error("motion was offered before its palette load");
+    motion.push_back(d);
+    return accept_motion;
+}
 float output_x_scale=.75f;
 void check(bool result, const char *msg) { if (!result) throw std::runtime_error(msg); }
 unsigned bits(float v) { return std::bit_cast<unsigned>(v); }
@@ -77,7 +90,7 @@ Mode g_current_mode=Mode::primary;
 void draw(const State &s,const Vertex *v,int count) {
     check((s.prim&7u)==5 && count==3,"original GIF triangle fan");
     const auto &ctx=s.ctx[(s.prim>>9)&1u];
-    check(ctx.tex0==tex0 && ctx.scissor==(std::uint64_t(clip_y)<<32|clip_x), "original TEX0 and untouched SCISSOR");
+    check(ctx.tex0==expected_tex0 && ctx.scissor==(std::uint64_t(clip_y)<<32|clip_x), "original TEX0 and untouched SCISSOR");
     std::uint32_t rec[28]{};int box[4]{};
     check(prim_setup::triangle(rec,box,v,1728*16,1824*16,1,clip_x,clip_y,false,false), "nondegenerate projected triangle");
     std::uint32_t setup[12]{};setup[2]=10;setup[3]=1;setup[10]=clip_x;setup[11]=clip_y;
@@ -95,7 +108,7 @@ bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { unexpected(); }
 bool pull_native_capture_page(std::uint8_t *, unsigned, unsigned) { unexpected(); }
 void consume_title_sprite(const State &, const Vertex *) { unexpected(); }
-void load_clut(std::uint64_t,std::uint64_t) {}
+void load_clut(std::uint64_t material,std::uint64_t) { clut_loads.push_back(material); }
 void image_begin(const State &) { unexpected(); }
 void image_data(const std::uint8_t *,std::size_t) { unexpected(); }
 void local_copy(const State &) { unexpected(); }
@@ -167,12 +180,15 @@ void resolve_material(Cpu &c,unsigned entry) {
 }
 
 void ps2::dispatch(Cpu &c,std::uint32_t,std::uint32_t depth) {
+    if(c.pc==0x15b7f8) { at1_scene_lists::field_quad(c,c.pc,depth);return; }
+    if(c.pc==0x10cb58) { c.pc=c.r[31].w[0];return; } // resident resource service at authoring time
     // The native decor list dispatches to the same original per-item setup
     // in both legs. The fixture switches only the original vs. hooked writer.
     if (c.pc==at1_scene_lists::decor.callback) {
         gen::unit_0016(c,gen::decor_callback_entry,depth);
         return;
     }
+    if(c.pc==at1_scene_lists::backdrop.callback) { gen::unit_0016(c,157u,depth);return; }
     std::cerr<<"unexpected generated dispatch "<<std::hex<<c.pc<<'\n';unexpected();
 }
 
@@ -192,6 +208,8 @@ struct Options {
     bool rollover=false,refill=false;
     unsigned unresolved=0;
     int source_result=-2; // test-only override of the completed projection return
+    bool author=false,reuse=false,accept=false,split=false,direct=false;
+    std::uint64_t material=tex0;
 };
 void set_record(unsigned at,unsigned record) {
     const unsigned material=ld32(record), slot=ld16(material);
@@ -215,7 +233,8 @@ Result run(std::vector<unsigned> records,Options o={}) {
     c.r[4].w[0]=camera;c.r[5].w[0]=stage;c.r[29].w[0]=sp;c.r[28].w[0]=gp;c.r[31].w[0]=0x100000;
     c.budget=o.budget;c.vu0.vf[0]=vec(0,0,0,1);
     std::memset(g_spr,0x5a,kScratchpadSize);std::memset(g_ram+sp-1200,0x5a,1200);
-    std::memset(g_ram+camera,0,1200);std::memset(g_ram+stage,0,0x95000);
+    std::memset(g_ram+camera,0,1200);
+    if(!o.reuse) std::memset(g_ram+stage,0,0x95000);
     const unsigned bank=kScratchpadBase+8192u*o.bank,start=bank+16*o.used;
     const unsigned d=display+(o.foreign?0x400u:0u);
     st32(camera,d);st32(d,start);st32(d+4,o.wrong_bank?bank^8192:bank);
@@ -230,14 +249,30 @@ Result run(std::vector<unsigned> records,Options o={}) {
     st128(camera+336,vec(o.sx,0,0,0));st128(camera+352,vec(0,.60f,0,0));
     st128(camera+368,vec(0,0,1,0));st128(camera+112,vec(0,0,0,0));
     st128(camera+128,vec(1728-351+o.shift,1824+o.y,0,o.w));
-    unsigned at=stage+o.group*47216+160;
+    const unsigned list_address=stage+o.group*47216+160;
+    unsigned at=list_address;
     for (const auto record:records) {
-        set_record(at,record);at+=368;
+        if(!o.author && !o.reuse) set_record(at,record);
         const unsigned texture=texture_table+320u*ld16(ld32(record));
         st32(texture,o.unresolved==1 ? 0x80000000u : 32u);st32(texture+4,16);st16(texture+16,o.kind);st16(texture+26,64);
-        st64(texture+32,tex0);st16(texture+304,0);st16(texture+306,o.unresolved==2 ? 1 : 0);
+        st64(texture+32,o.material);st16(texture+304,0);st16(texture+306,o.unresolved==2 ? 1 : 0);
+        st16(texture+18,8);st16(texture+20,8);
+        at+=368;
     }
-    gen::unit_0037(c,51,0);
+    if(o.author) {
+        Cpu a=c;
+        a.r[4].w[0]=list_address;a.r[5].w[0]=1;a.r[6].w[0]=128;
+        a.r[7].w[0]=records.front();a.r[8].w[0]=0;a.r[9].w[0]=unsigned(records.size()-1);
+        a.budget=100000;
+        at1_scene_lists::author_fields(a,0x159fc4,0);
+        check(a.pc==c.r[31].w[0] && ld32(list_address)==records.front(), "native Viola field_quad author completed");
+    }
+    if(o.direct) {
+        c.r[5].w[0]=list_address;
+        c.vu0.vf[20]=vec(o.sx,0,0,0);c.vu0.vf[21]=vec(0,.60f,0,0);
+        c.vu0.vf[22]=vec(0,0,1,0);c.vu0.vf[23]=vec(1728+64+o.shift,1824+100,512,1);
+        gen::unit_0016(c,154u,0);
+    } else gen::unit_0037(c,51,0);
     check(c.pc==0x100000 && c.r[29].w[0]==sp,"real stage and item call chain unwinds");
     const unsigned final_bank=ld32(d+4), packet_start=o.rollover ? final_bank : start;
     const unsigned end=ld32(d),size=end-packet_start;
@@ -249,11 +284,15 @@ Result run(std::vector<unsigned> records,Options o={}) {
         if ((i<packet_start-kScratchpadBase || i>=end-kScratchpadBase) &&
             !(o.rollover && o.kind>=2 && i>=start-kScratchpadBase && i<start-kScratchpadBase+32))
             check(g_spr[i]==0x5a,"untouched bank/prefix/tail");
-    triangles.clear();gif::render_reset();gs::g_state={};gs::g_state.prmodecont=1;
+    triangles.clear();motion.clear();clut_loads.clear();accept_motion=o.accept;expected_tex0=o.material;
+    at1_geometry::consumer=o.author||o.reuse ? observe_motion : nullptr;
+    gif::render_reset();gs::g_state={};gs::g_state.prmodecont=1;
     gs::write(0x40,std::uint64_t(clip_y)<<32|clip_x);gs::write(0x18,1728ull*16|(1824ull*16<<32));
     gs::write(0x4c,10ull<<16);
     const auto *packet=g_spr+(packet_start-kScratchpadBase);
-    if(size)gif::render(3,packet,size/16);
+    if(size && o.split) { check(size>8*16,"split crosses a nonempty fan");gif::render(3,packet,8);gif::render(3,packet+8*16,size/16-8); }
+    else if(size)gif::render(3,packet,size/16);
+    at1_geometry::consumer=nullptr;
     return {{packet,packet+size},triangles,ld32(d+48),gen::flush_steps,gen::flushed_qwc,
             final_bank,gen::material_calls,refills};
 }
@@ -440,6 +479,60 @@ int main(int argc,char **argv) {
             }
         }
     }
+    const auto viola_decor=ld32(0x887bf0+13*352+0x40);
+    check(viola_decor==0x4ba3a0 && ld16(ld32(viola_decor))==0x399 && sky==0x4ba310,
+          "real Viola decor and panorama descriptors");
+    const auto left_pose=run({viola_decor},{.shift=320,.author=true,.accept=true,.material=indexed});
+    check(motion.size()==2 && left_pose.draws.empty() && clut_loads==std::vector<std::uint64_t>{indexed},
+          "two typed decor triangles, one ordered indexed material load, no stock raster");
+    const auto stable=motion;
+    check(stable[0].header.family==unsigned(at1_geometry::Family::decor) &&
+          stable[1].motion_part==stable[0].motion_part+1 && stable[0].motion_lifetime,
+          "actual source list identity and exact ordered triangle parts");
+    const auto right_pose=run({viola_decor},{.bank=1,.shift=321,.reuse=true,.accept=true,.material=indexed});
+    check(motion.size()==2 && right_pose.draws.empty() && motion[0].motion_part==stable[0].motion_part &&
+          motion[0].motion_lifetime==stable[0].motion_lifetime && motion[0].vertices[0].x!=stable[0].vertices[0].x,
+          "camera motion and scratch bank rotation preserve the source instance");
+    const auto original=run({viola_decor},{.stock=true,.bank=1,.shift=321,.reuse=true,.material=indexed});
+    check(motion.empty() && original.draws.size()==2 && clut_loads==std::vector<std::uint64_t>{indexed},
+          "unchanged original writer/GS control");
+    namespace field=at1_backdrop::field_motion;
+    auto unstamped=right_pose.packet;
+    check(unstamped.size()==original.packet.size() && unstamped.size()==15*16,
+          "decor uses the original packet length and fan position");
+    std::uint64_t tag;
+    std::memcpy(&tag,unstamped.data()+32,8);tag&=~field::flag;
+    std::memcpy(unstamped.data()+32,&tag,8);
+    for(unsigned i=0;i<field::words*4;++i) unstamped[32+field::rgba_lane(i)]=original.packet[32+field::rgba_lane(i)];
+    check(unstamped==original.packet,"typed hint changes only ignored lanes of the same stock packet");
+    const auto split=run({viola_decor},{.bank=1,.shift=321,.reuse=true,.accept=true,.split=true,.material=indexed});
+    check(motion.empty() && split.draws.size()==2 && split.qwc==original.qwc && split.packet.size()==original.packet.size(),
+          "incomplete PATH3 fan never transfers a partial motion identity");
+    const auto fallback=run({viola_decor},{.bank=1,.shift=321,.reuse=true,.material=indexed});
+    check(motion.size()==2 && fallback.draws.size()==2,"refused render owner falls back exactly once per kick");
+    for(unsigned t=0;t<2;++t)for(unsigned i=0;i<3;++i) {
+        const auto &a=motion[t].vertices[i];const auto &b=original.draws[t].v[i];
+        check(a.x==float(b.x)/16 && a.y==float(b.y)/16 && a.z==b.z && a.u==b.s && a.v==b.t && a.q==b.q && a.fog==b.f,
+              "stock triangle order, STQ, fog and exact depth match");
+    }
+    run({viola_decor},{.shift=320,.author=true,.accept=true,.material=indexed});
+    check(motion.size()==2 && motion[0].motion_part==stable[0].motion_part &&
+          motion[0].motion_lifetime!=stable[0].motion_lifetime,
+          "native author rebuilding an identical record revokes the old lifetime");
+    const auto side=run({sky,sky+48},{.shift=320,.group=0,.author=true,.accept=true});
+    check(motion.size()==6 && side.draws.empty() && motion[2].motion_part==motion[0].motion_part+8 &&
+          motion[0].header.family==unsigned(at1_geometry::Family::backdrop) &&
+          motion[4].motion_part!=motion[0].motion_part && motion[4].header.family==unsigned(at1_geometry::Family::backdrop),
+          "ordinary Viola panorama retains exact reflection, parts and list order without double raster");
+    scratch_revision::invalidate();
+    const auto reset=run({sky,sky+48},{.shift=320,.group=0,.reuse=true,.accept=true});
+    check(motion.empty() && reset.draws.size()==6,"reset revokes stale source lifetimes, not stock reflection");
+    const auto direct=run({sky},{.author=true,.accept=true,.direct=true});
+    check(motion.size()==2 && direct.draws.empty() && motion[0].header.family==unsigned(at1_geometry::Family::backdrop),
+          "ordinary 0x15b640 list and 0x157614 backdrop writer use the real stock fan boundary");
+    const auto raw_backdrop=run({sky},{.stock=true,.reuse=true,.direct=true});
+    check(motion.empty() && raw_backdrop.draws.size()==2 && raw_backdrop.qwc==direct.qwc,
+          "unchanged backdrop control has exactly the same two raster kicks and QWC");
     player.finish_frame(1);check(player.begin_frame(2),"movie frame");player.movie_packet();
     check(run({left,right}).packet.empty(),"movie fallback untouched");
     std::cout<<"retail decorative quad: original/PLAYER 15/45 QW; ordered center and both authored fringes, classic SCISSOR, UV, refusal controls PASS\n";

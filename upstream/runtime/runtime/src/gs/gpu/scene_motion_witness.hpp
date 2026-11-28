@@ -1,0 +1,89 @@
+#pragma once
+
+#include "present_capture.hpp"
+
+namespace ps2::gs::gpu {
+// Optional one-shot readback of the exact three native targets. The caller
+// puts the copies in the selected interior blit, then acknowledges only a
+// successful SurfacePresent. Mapping and file I/O wait until route shutdown.
+class SceneMotionWitness {
+public:
+    explicit SceneMotionWitness(std::string_view range) noexcept {
+        const auto sep=range.find(',');
+        if (sep==range.npos) return;
+        const auto parse=[](std::string_view s, std::uint64_t &n) {
+            const auto result=std::from_chars(s.data(),s.data()+s.size(),n);
+            return result.ec==std::errc{} && result.ptr==s.data()+s.size() && n;
+        };
+        if (!parse(range.substr(0,sep),first_) || !parse(range.substr(sep+1),last_) ||
+            last_<=first_ || last_-first_>=4096) first_=last_=0;
+    }
+    bool requested(std::uint64_t before,std::uint64_t after) const noexcept {
+        return first_ && !attempted_ && first_<=before && after<=last_ && after>before && after-before==1;
+    }
+    bool encode(WGPUDevice device,WGPUCommandEncoder encoder,const std::array<WGPUTexture,3> &textures,
+                std::uint64_t max_buffer,std::uint64_t before,std::uint64_t after,unsigned ordinal,
+                std::int64_t numerator,std::int64_t denominator,bool hud) noexcept try {
+        if (!requested(before,after) || !device || !encoder || !ordinal || ordinal>3 ||
+            numerator<=0 || numerator>=denominator) return false;
+        attempted_=true;
+        if (!textures[0] || !textures[1] || !textures[2] || textures[0]==textures[1] ||
+            textures[0]==textures[2] || textures[1]==textures[2]) return false;
+        width_=wgpuTextureGetWidth(textures[0]); height_=wgpuTextureGetHeight(textures[0]);
+        const auto format=wgpuTextureGetFormat(textures[0]);
+        // 32 MiB per texture, less than 96 MiB total; no scaled substitute.
+        const auto limit=std::min<std::uint64_t>(max_buffer,32ull<<20);
+        for (const auto tex:textures) if (wgpuTextureGetWidth(tex)!=width_ ||
+            wgpuTextureGetHeight(tex)!=height_ || wgpuTextureGetFormat(tex)!=format ||
+            wgpuTextureGetSampleCount(tex)!=1 || !(wgpuTextureGetUsage(tex)&WGPUTextureUsage_CopySrc)) return false;
+        const std::uint32_t identity[8]{width_,height_,0,0,0,width_,height_,0};
+        const std::uint64_t tokens[]{before,before,after};
+        // The launcher enters the explicit isolated user-data directory before
+        // invoking the renderer. No caller-supplied output path or name.
+        directory_=ps2::os::utf8(std::filesystem::current_path());
+        for (unsigned i=0;i<3;++i) capture_[i].select_scene_texture(directory_,tokens[i],names_[i]);
+        for (unsigned i=0;i<3;++i) {
+            capture_[i].encode(device,encoder,textures[i],tokens[i],identity,limit);
+            if (!capture_[i].pending()) { discard(); return false; }
+        }
+        device_=device; wgpuDeviceAddRef(device_);
+        before_=before; after_=after; ordinal_=ordinal; numerator_=numerator; denominator_=denominator; hud_=hud;
+        return true;
+    } catch (...) { discard(); return false; }
+    void presented(WGPUStatus status) noexcept { shown_=device_ && status==WGPUStatus_Success; }
+    void finish(WGPUDevice current) noexcept try {
+        if (!shown_ || !device_ || current!=device_) { discard(); return; }
+        const auto directory=ps2::os::path(directory_);
+        if (!ps2::os::path_without_links(directory)) { discard(); return; }
+        for (auto &image:capture_) if (!image.complete(device_,true)) { discard(); return; }
+        // Published last: absence of a complete receipt means no valid triple.
+        if (auto *file=ps2::os::open(ps2::os::utf8(directory / "motion-witness.json"),"wbx")) {
+            std::fprintf(file,"{\"format\":\"at1-motion-witness-v1\",\"left\":%llu,\"right\":%llu,"
+                "\"slot\":%u,\"numerator\":%lld,\"denominator\":%lld,\"width\":%u,\"height\":%u,"
+                "\"presented\":true,\"stage\":\"native-scene-before-window-hud\",\"window_hud\":\"%s\"}\n",
+                static_cast<unsigned long long>(before_),static_cast<unsigned long long>(after_),ordinal_,
+                static_cast<long long>(numerator_),static_cast<long long>(denominator_),width_,height_,
+                hud_ ? "frozen-left" : "absent");
+            std::fclose(file);
+        }
+        discard();
+    } catch (...) { discard(); }
+    ~SceneMotionWitness() { discard(); }
+    SceneMotionWitness(const SceneMotionWitness &)=delete;
+    SceneMotionWitness &operator=(const SceneMotionWitness &)=delete;
+private:
+    void discard() noexcept {
+        for (auto &image:capture_) image.complete(device_,false);
+        if (device_) wgpuDeviceRelease(device_);
+        device_=nullptr; shown_=false;
+    }
+    static constexpr const char *names_[3]{"motion-left.ppm","motion-middle.ppm","motion-right.ppm"};
+    std::string directory_;
+    std::array<present_capture::Capture,3> capture_;
+    WGPUDevice device_{};
+    std::uint64_t first_{},last_{},before_{},after_{};
+    std::int64_t numerator_{},denominator_{};
+    unsigned ordinal_{},width_{},height_{};
+    bool attempted_{},shown_{},hud_{};
+};
+} // namespace ps2::gs::gpu

@@ -8,8 +8,6 @@
 namespace at1::scene_motion {
 namespace {
 constexpr std::int64_t second = 1'000'000'000;
-// Do not draw a slow-motion tween across a hitch or suspended simulation.
-constexpr std::int64_t longest_source_interval = 50'000'000;
 
 // Decompose both products instead of multiplying an absolute monotonic time
 // by Hz. Quantize each slot once, so neither 144 nor 240 drifts over a run.
@@ -54,8 +52,10 @@ bool supported_rate(int hz) noexcept {
 
 DeadlinePlan plan_deadlines(int hz, std::int64_t phase, std::int64_t left, std::int64_t right) noexcept {
     DeadlinePlan plan{};
-    if (!supported_rate(hz) || !hz || phase < 0 || left < phase || right <= left ||
-        right - left > longest_source_interval) return plan;
+    // The saved setting has a fixed menu of rates; the host may present on
+    // a slower (including custom) output grid without disabling interpolation.
+    if (hz <= 0 || hz > 240 || phase < 0 || left < phase || right <= left ||
+        right - left > nominal_pair_limit_ns) return plan;
     auto index = slot_at(left - phase,hz) + 1;
     auto due = deadline_at(phase,index,hz);
     for (unsigned i = 0; i < plan.size() && due && *due < right; ++i) {
@@ -70,11 +70,11 @@ bool valid_pose(const ScenePose &pose) noexcept {
     return valid_layout(pose) && std::ranges::all_of(pose.points, finite);
 }
 
-std::optional<Pair> Pair::bind(const ScenePose &left, const ScenePose &right) noexcept {
+std::optional<Pair> Pair::bind(const ScenePose &left, const ScenePose &right, bool measured) noexcept {
     if (left.continuity != right.continuity ||
         left.tick >= right.tick || right.tick - left.tick != 1 ||
         !valid_layout(left) || left.time_ns >= right.time_ns ||
-        right.time_ns - left.time_ns > longest_source_interval ||
+        right.time_ns - left.time_ns > (measured ? measured_pair_limit_ns : nominal_pair_limit_ns) ||
         left.width != right.width || left.height != right.height ||
         left.draws.empty() || left.points.size() != right.points.size() ||
         !std::ranges::equal(left.draws, right.draws)) return {};

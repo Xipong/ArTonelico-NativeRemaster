@@ -1,6 +1,7 @@
 // Runs private original AOT. The texture binding call is an explicit controlled
 // boundary; projection, rejection and all three packet writers are original.
 #include "at1_widescreen.hpp"
+#include "at1_scene_capture.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <bit>
@@ -45,6 +46,8 @@ void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_err
 unsigned bits(float value) { return std::bit_cast<unsigned>(value); }
 std::vector<std::uint8_t> initial;
 std::uint64_t frame{};
+std::uint64_t motion_frame{};
+std::uint64_t motion_number() { return motion_frame; }
 
 Cpu projected(unsigned continuation, float x, float y, float width=32, float height=48,
               float w=1, unsigned mirror=0) {
@@ -53,11 +56,14 @@ Cpu projected(unsigned continuation, float x, float y, float width=32, float hei
     store(g_ram+table+4, actor);
     store(g_ram+sp+296, 0x1b5294u);
     store(g_ram+sp+192, 0u);
+    store(g_ram+sp+196, 1u);
     store(g_ram+sp+208, 0u);
     store(g_ram+context, command);
     store(g_ram+command, scratch);
     store(g_ram+command+48, 0u);
     store(g_ram+actor+64+144, std::uint64_t(mirror)<<33);
+    store(g_ram+actor+64+8, 0x1c00000u); // initialized animation owner for the retail projector fixture
+    std::memset(g_ram+component,0,28);
     store(g_ram+component, std::uint16_t(9));
     store(g_ram+component+2, std::uint16_t(17));
     store(g_ram+component+20, 0u);
@@ -98,6 +104,74 @@ bool decision(const Cpu &c, unsigned continuation) {
 std::vector<std::uint8_t> packet(unsigned continuation) {
     const unsigned size=continuation==0x127e40?112:176;
     return {g_spr+256,g_spr+256+size};
+}
+
+void verify_motion() {
+    namespace motion=at1_scene_capture::actor_motion;
+    auto &wide=at1_widescreen::session();
+    at1_scene_capture::configure(false,motion_number);
+    for(unsigned pc:{0x127e40u,0x128144u,0x1284f8u}) {
+        const auto sample=[&](float x,bool render=true,unsigned cel=0,std::span<const std::uint8_t> old={}) {
+            check(wide.begin_frame(++frame),"motion source frame");
+            auto c=projected(pc,x,96);
+            // This slice starts after both prologues. Motion authenticates
+            // the saved return of the 127a88 wrapper *and* its field caller;
+            // the earlier visibility-only fixture uses just its own seam.
+            store(g_ram+sp+296,std::uint64_t(0x127ab0));
+            store(g_ram+sp+352,std::uint64_t(0x1b5294));
+            if(!old.empty()) std::copy(old.begin(),old.end(),g_spr+256);
+            store(g_ram+actor+64+124,cel);
+            store(g_ram+0xadeae0+32,0x20157c85ddb09d00ull);
+            if(render)motion_actor::run(c);else original_actor::run(c);
+            check(material_calls==1,"motion retains one original material call");
+            const auto bytes=packet(pc);
+            check(ld32(command)==scratch+bytes.size(),"motion retains original scratch allocation");
+            for(unsigned i=0;i<(pc==0x127e40?2u:4u);++i)
+                check(load<unsigned>(bytes.data()+64+i*32)==ld32(sp+128+i*16),"motion retains projected endpoints");
+            wide.finish_frame(frame);
+            return bytes;
+        };
+        ++motion_frame;
+        const auto stock=sample(80,false), first=sample(80);
+        at1_geometry::Draw a,b;
+        check(!motion::decode(stock,b)&&motion::decode(first,a),"private writer supplies native tags, not the stock packet");
+        check(a.header.tex0==0x20157c85ddb09d00ull&&a.header.family==unsigned(at1_geometry::Family::actor),"source material and actor family");
+        check(a.motion_part==(motion::actor_namespace|(std::uint64_t{motion::max_parts}<<2)),"real actor registry slot and ordered part");
+        for(unsigned i=0;i<first.size();i+=4) {
+            unsigned mask=0xffffffffu;
+            if(i>=32&&i<=44) mask=255u;
+            if(i==48||i==52||i==80||i==84) mask=16383u;
+            check((load<unsigned>(stock.data()+i)&mask)==(load<unsigned>(first.data()+i)&mask),"modified a live GS operand");
+        }
+        if(a.header.count==4) {
+            const auto first_triangle=motion::triangle(a,0), second_triangle=motion::triangle(a,1);
+            check(first_triangle.motion_part!=second_triangle.motion_part&&second_triangle.header.prim==0x153&&
+                  first_triangle.vertices[1].x==second_triangle.vertices[0].x&&
+                  second_triangle.vertices[2].x==a.vertices[3].x,"strip provenance and actual queue order");
+        }
+        ++motion_frame;
+        check(motion::decode(sample(83),b)&&b.motion_part==a.motion_part&&b.motion_lifetime==a.motion_lifetime&&
+              b.vertices[0].x-a.vertices[0].x==3,"consecutive modified retail projections share a lifetime");
+        if (a.header.count==2) {
+            check(a.header.prim==0x156u && b.header.prim==a.header.prim && a.header.tex0==b.header.tex0,
+                "ordinary projector must preserve the authentic fixed-UV sprite and ordered texture binding");
+            for (unsigned i=0;i<2;++i)
+                check(b.vertices[i].x-a.vertices[i].x==3 && b.vertices[i].y==a.vertices[i].y &&
+                      b.vertices[i].u==a.vertices[i].u && b.vertices[i].v==a.vertices[i].v && b.vertices[i].z==a.vertices[i].z,
+                      "both real projected sprite corners translate without changing UV or depth");
+        }
+        ++motion_frame;
+        check(motion::decode(sample(84,true,1),b)&&b.motion_lifetime!=a.motion_lifetime,"cel replacement splits actor lifetime");
+        const auto cel=b.motion_lifetime;
+        ++motion_frame;
+        st32(table+4,actor); // even the same value is a registry rewrite, not continuity
+        check(motion::decode(sample(85,true,1),b)&&b.motion_lifetime!=cel,"same-address actor reuse splits lifetime");
+        const auto stale=sample(85,false,1,first); // stock writer overwrites the stamped words in the same slot
+        check(!motion::decode(stale,b),"unannotated scratch reuse must not acquire motion");
+        at1_scene_capture::retire_for_guest_reset();
+        check(!motion::decode(first,b),"retired render queue claim must not acquire motion");
+    }
+    at1_scene_capture::configure(false);
 }
 }
 
@@ -216,6 +290,7 @@ int main(int argc,char **argv) { try {
         wide.movie_packet();check(!decision(c,pc),"movie accepted");wide.finish_frame(frame);
         check(!decision(c,pc),"sealed source frame accepted");
     }
-    std::cout<<"PASS original actor projector/3 packet arms: "<<checks<<" checks; source coordinates retained\n";
+    verify_motion();
+    std::cout<<"PASS original actor projector/3 packet arms: "<<checks<<" checks; source coordinates and motion identity retained\n";
     return 0;
 } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }

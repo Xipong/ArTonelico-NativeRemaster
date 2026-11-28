@@ -1,6 +1,7 @@
 #include "at1_new_game_transition.hpp"
 #include "gif.hpp"
 #include "at1_geometry.hpp"
+#include "at1_qmap_motion.hpp"
 #include <stdexcept>
 #include "at1_q38_source.hpp"
 #include "at1_encounter_hud_qa.hpp"
@@ -13,6 +14,7 @@
 #include "../vu_micro.hpp"
 
 #include "ps2/state.hpp"
+#include "ps2/at1_motion_ingress.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_scene_capture.hpp"
 #ifdef AT1_SCENE_GEOMETRY_DIAG
@@ -186,18 +188,79 @@ struct GsSink {
     }
     unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
         hud.begin_tag(data,remaining,tag.d[0],tag.d[1]);
-        const unsigned fan = 1 + at1_backdrop::fan_payload;
-        if (path == 3 && remaining >= fan && tag.d[1] == at1_backdrop::fan_regs &&
-            tag.d[0] == (at1_backdrop::fan_tag | at1_backdrop::extend_left)) {
-            // Validate all four draw kicks before committing the side policy.
-            // A malformed or split fan goes through the stock parser.
-            for (unsigned i = 0; i < 4; ++i) {
-                std::uint32_t xyz_high;
-                std::memcpy(&xyz_high, data + (3u+i*3u)*16u+12u, sizeof(xyz_high));
-                if (xyz_high & 0x8000u) return 0;
+        const auto census=[&](motion_ingress::Family family,unsigned complete,bool marked) {
+            motion_ingress::gs.hit(family,motion_ingress::Step::stock);
+            if (remaining<complete) motion_ingress::gs.hit(family,motion_ingress::Step::split);
+            if (marked) motion_ingress::gs.hit(family,motion_ingress::Step::marked);
+        };
+        const bool trace=path==3 && motion_ingress::gs.active();
+        if (trace) [[unlikely]] {
+            namespace qmap=at1_qmap_atlas;
+            const auto ctx=unsigned((tag.d[0]>>56)&1u);
+            if (tag.d[0]==qmap::sprite_header(ctx) && tag.d[1]==qmap::sprite_registers(ctx))
+                census(motion_ingress::Family::qmap_sprite,7,remaining>=3 && load<unsigned>(data+40)==qmap::sprite_marker);
+            if (tag.d[0]==atlas_dma::quad_tag(ctx) && tag.d[1]==atlas_dma::quad_regs(ctx))
+                census(motion_ingress::Family::qmap_quad,atlas_dma::quad_words,false); // motion mark is out-of-band
+        }
+        // A field actor stamp can be read only at this real, complete PATH3
+        // tag. Split/unmarked packets remain stock; their stamped bits are
+        // already ignored by PACKED RGBAQ and UV. PRE has executed once in
+        // tag(); the ordinary run still owns TEX0/CLUT, UV and vertex queues.
+        namespace actor=at1_scene_capture::actor_motion;
+        const auto actor_qwc=tag.d[0]==actor::sprite_tag && tag.d[1]==actor::sprite_regs ? 7u :
+            tag.d[0]==actor::strip_tag && tag.d[1]==actor::strip_regs ? 11u : 0u;
+        const auto actor_family=actor_qwc==7 ? motion_ingress::Family::actor_sprite : motion_ingress::Family::actor_strip;
+        if (trace && actor_qwc)
+            census(actor_family,actor_qwc,remaining>=3 && (load<unsigned>(data+32)>>8)==actor::magic);
+        if(path==3 && !scene_claim && actor_qwc && remaining>=actor_qwc && (load<unsigned>(data+32)>>8)==actor::magic) {
+            at1_geometry::Draw draw;
+            if(actor::decode({data,actor_qwc*16u},draw)) {
+                motion_ingress::gs.hit(actor_family,motion_ingress::Step::decoded);
+                hud.clear();
+                const auto fog=static_cast<std::uint8_t>(gs::g_state.fog>>56);
+                for(unsigned i=0;i<draw.header.count;++i) draw.vertices[i].fog=fog;
+                const auto *payload=data+16;
+                if(actor_qwc==7) {
+                    const at1_geometry::KickScope scope(draw);
+                    gs::write_packed_run(payload,6,tag.d[1],6,0);
+                } else {
+                    // Exact triangle-strip queue order: no raster for the
+                    // first two vertices, then one owned draw at each kick.
+                    gs::write_packed_run(payload,6,tag.d[1],10,0);
+                    for(unsigned i=0;i<2;++i) {
+                        const auto triangle=actor::triangle(draw,i);
+                        const at1_geometry::KickScope scope(triangle,4u);
+                        gs::write_packed_run(payload+(6+i*2)*16,2,tag.d[1],10,6+i*2);
+                    }
+                }
+                return actor_qwc; // shared kick performs stock fallback if native admission fails
             }
-            gs::write_backdrop_fan(data+16u);
-            return fan;
+        }
+        namespace field=at1_backdrop::field_motion;
+        if (path==3 && tag.d[1]==at1_backdrop::fan_regs) {
+            const unsigned corners=unsigned(tag.d[0]&0x7fffu), qwc=1+3*corners;
+            const auto stock=(at1_backdrop::fan_tag&~0x7fffull)|corners;
+            const auto original=tag.d[0]&~field::flag;
+            const bool reflect=corners==4 && original==(stock|at1_backdrop::extend_left);
+            const bool motion=(tag.d[0]&field::flag)==field::flag && !scene_claim && (reflect || original==stock);
+            if (trace && (reflect || original==stock) && corners>=3 && corners<=field::max_corners)
+                census(motion_ingress::Family::field,qwc,(tag.d[0]&field::flag)==field::flag);
+            if ((reflect || motion) && corners>=3 && corners<=field::max_corners && remaining>=qwc) {
+                // Validate the entire fan before offering any triangle. Split
+                // packets and ADC changes keep their ordinary GS assembler.
+                for (unsigned i=0; i<corners; ++i)
+                    if (load<std::uint32_t>(data+(3u+i*3u)*16u+12u)&0x8000u) return 0;
+                if(motion) {
+                    const auto id=field::decode({data,qwc*16u});
+                    if(id.life && (id.layer==field::Layer::floor || corners==4) &&
+                       (!reflect || id.layer==field::Layer::backdrop)) {
+                        motion_ingress::gs.hit(motion_ingress::Family::field,motion_ingress::Step::decoded);
+                        gs::write_field_fan(data+16u,corners,reflect,id);
+                        return qwc;
+                    }
+                }
+                if(reflect) { gs::write_backdrop_fan(data+16u); return qwc; }
+            }
         }
         const auto qwc=at1::native_packets::packet_qwc(tag.d[0],tag.d[1]);
         if (!qwc) return 0;
@@ -274,6 +337,19 @@ struct GsSink {
                     throw std::runtime_error("invalid native geometry payload");
             }
             return;
+        }
+        if(path==3 && reg==0 && nreg==6 && count==6 && at1_geometry::consumer) [[unlikely]] {
+            namespace qmap=at1_qmap_atlas;
+            const auto tag=g_last_tag[3][0];
+            const auto ctx=unsigned((tag>>56)&1u);
+            if(tag==qmap::sprite_header(ctx) && regs==qmap::sprite_registers(ctx)) {
+                if(const auto d=qmap::sprite_draw(data,ctx)) {
+                    motion_ingress::gs.hit(motion_ingress::Family::qmap_sprite,motion_ingress::Step::decoded);
+                    const at1_geometry::KickScope scope(*d);
+                    gs::write_packed_run(data,count,regs,nreg,reg);
+                    return;
+                }
+            }
         }
         if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
         const auto *claim=scene_claim;
@@ -402,11 +478,27 @@ struct AtlasSink : GsSink {
             GsSink::packed_run(data,count,regs,nreg,reg);return;
         }
         const auto ctx=atlas_dma::context(data-16);
-        const atlas_dma::Kick kick{owned->cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+        const auto &proof=owned->proof;
+        auto motion=proof.motion;
+        if(motion.part) {
+            constexpr auto family=motion_ingress::Family::qmap_quad;
+            motion_ingress::gs.hit(family,motion_ingress::Step::marked);
+            if(atlas_dma::current(motion.lifetime>>32))motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
+            else motion={};
+        }
+        const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+        const auto endpoint=[&](unsigned ordinal) {
+            const auto i=7+2*ordinal;
+            const atlas_dma::quad_kick::Scope tracked(motion,data,ordinal);
+            if(proof.apron) {
+                const atlas_dma::Scope apron(cell);
+                gs::write_packed_run(data+i*16,1,regs,nreg,i);
+            } else gs::write_packed_run(data+i*16,1,regs,nreg,i);
+        };
         gs::write_packed_run(data,7,regs,nreg,0);
-        { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+7*16,1,regs,nreg,7); }
+        endpoint(0);
         gs::write_packed_run(data+8*16,1,regs,nreg,8);
-        { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+9*16,1,regs,nreg,9); }
+        endpoint(1);
     }
 };
 
@@ -735,7 +827,7 @@ void transfer_atlas(const atlas_dma::Message &m) {
 void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
     if(atlas_dma::original_bytes(qwc,wire).empty())return;
-    // The VU owns PATH3 hold accounting. Validate the bounded cell receipt
+    // The VU owns PATH3 hold accounting. Validate the bounded quad receipt
     // in place and forward it; render is the first typed consumer.
     if(gs::queue::active() && gs::queue::role()==gs::queue::Role::Vu) {
         const auto view=atlas_dma::view_wire(qwc,wire);
@@ -769,7 +861,7 @@ void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint
         return;
     }
     // The queue owns the original GIF prefix until walk ends. Only the
-    // small, potentially unaligned cell claims need an aligned copy.
+    // small, potentially unaligned claims need an aligned copy.
     std::array<atlas_dma::Claim,atlas_dma::capacity> claims;
     std::memcpy(claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
     AtlasSink sink{GsSink{3},payload,std::span(claims).first(view.header.count)};
@@ -1134,7 +1226,7 @@ void state(ps2::state::Stream &s) {
             if(path!=3 || !p.active || p.flg!=0 || p.nreg!=1 || p.reg || !p.eop ||
                p.regs!=at1_geometry::tag_regs || p.nloop!=geometry.total ||
                p.loop!=geometry.next || geometry.total>at1_geometry::max_payload ||
-               geometry.total<5 || !(geometry.total&1) || geometry.next>=geometry.total)
+               geometry.total<5 || geometry.next>=geometry.total)
                 throw std::runtime_error("invalid native geometry continuation in state");
             s.bytes(geometry.bytes.data(),geometry.next*16);
         } else if(geometry.next)throw std::runtime_error("invalid empty native geometry continuation");

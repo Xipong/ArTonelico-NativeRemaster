@@ -13,12 +13,13 @@ struct VIn {
 }
 
 struct VOut {
-    @builtin(position) pos: vec4<f32>,
+    @invariant @builtin(position) pos: vec4<f32>, // shared raster edges across material/Z pipelines
     @location(0) col: vec4<f32>,
     @location(1) st: vec3<f32>,
     @location(2) fog: f32,
     @location(3) @interpolate(flat) si: u32,
     @location(4) depth_delta: f32,
+    @location(5) @interpolate(flat) field_index: u32,
 }
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
@@ -39,6 +40,8 @@ override BINV: bool = false;  // BMODE 1: the card's factor for the colour is on
 override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
 override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
 override STORAGE_DEPTH: bool = false; // ordered read-only depth for authoritative sprite lists
+override FUSED_AFAIL: bool = false; // one native MRT draw, with previous planes at this primitive's frontier
+override HARDWARE_Z: bool = false; // use the ordered attachment compare instead of sampling a previous R32Uint snapshot
 
 const STRIDE: u32 = 60u;
 const F_TME: u32 = 2u;
@@ -81,6 +84,13 @@ fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
 @vertex
 fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
 
+@vertex
+fn vs_field(v: VIn, @builtin(instance_index) shape: u32) -> VOut {
+    var o=vertex(v,0.5);
+    o.field_index=shape;
+    return o;
+}
+
 fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     switch m {
         case 0u {
@@ -98,6 +108,15 @@ fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     }
 }
 
+fn shifted_axis_cell(n: i32, d: i32, delta: f32) -> i32 {
+    // Integer quotient/remainder preserves the exact host sample centre.
+    // Subtract the chart shift before flooring, including across zero.
+    let q = select(n, n - d + 1, n < 0) / d;
+    let base = floor(delta);
+    let carry = fma(-(delta - base), f32(d), f32(n - q * d)) < 0.0;
+    return q - i32(base) - select(0, 1, carry);
+}
+
 fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     // Recover the integer GS cell at the host sample centre, including the
     // inverse of scene_project_x. Integer arithmetic keeps exact boundaries
@@ -105,6 +124,12 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     let p = 2 * vec2<i32>(pos) + vec2<i32>(1);
     let width = i32(setups[setup + 46u]);
     let xform = setups[setup + 47u];
+    let sampling = setups[setup + 41u];
+    let shifted = (sampling & 32768u) != 0u;
+    var displacement = vec2<f32>(0.0);
+    if (shifted) {
+        displacement = vec2<f32>(bitcast<f32>(setups[setup + 58u]), bitcast<f32>(setups[setup + 59u]));
+    }
     var x: i32;
     let projection = setups[setup + 50u];
     if (projection > 1u) {
@@ -112,18 +137,21 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
         // historical 16:9 integer phase. 1u still denotes no relocation.
         let placement = select(bitcast<f32>(xform), 0.0, xform == 1u);
         let target_x = f32(p.x-width) * view.x / (2.0 * f32(width)) - placement;
-        x = i32(floor(target_x / bitcast<f32>(projection) + 0.5 * view.x));
+        x = i32(floor(target_x / bitcast<f32>(projection) + 0.5 * view.x - displacement.x));
     } else {
         let wide = (xform & 1u) != 0u;
         let shift = bitcast<i32>(xform) >> 1u;
         let n = select(p.x, 4 * p.x - width, wide) * i32(view.x) - 8 * shift * width;
         let d = select(2, 6, wide) * width;
         x = select(n, n - d + 1, n < 0) / d;
+        if (shifted) { x = shifted_axis_cell(n, d, displacement.x); }
     }
-    let y = p.y * i32(view.y) / (2 * i32(view.z));
+    let ny = p.y * i32(view.y);
+    let dy = 2 * i32(view.z);
+    var y = ny / dy;
+    if (shifted) { y = shifted_axis_cell(ny, dy, displacement.y); }
     // Reflect the integer source cell after undoing projection/placement.
     // Reflecting the continuous UV would still read the next V row too soon.
-    let sampling = setups[setup + 41u];
     let mirror_u = (sampling & 1024u) != 0u;
     let mirror_v = (sampling & 8192u) != 0u;
     let cell=vec2<i32>(select(x, -x, mirror_u), select(y,-y,mirror_v)) + vec2<i32>(bitcast<i32>(setups[setup + 44u]), bitcast<i32>(setups[setup + 45u]));
@@ -236,6 +264,7 @@ struct Shaded {
     alpha: f32,
     factor: f32,
     awrite: f32,
+    keep_depth: bool,
 }
 
 // Native DDS sampling owns RGBA8/BGRA8 and BC1/2/3 through one immutable
@@ -667,41 +696,9 @@ fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: v
     return pc_round_sample(top+(bottom-top)*f.y);
 }
 
-fn shade(in: VOut) -> Shaded {
-    // WGSL derivatives need uniform control flow, including on helper lanes.
-    // Take them before setup-dependent branches and all discard paths.
-    let dsx = dpdxFine(in.st);
-    let dsy = dpdyFine(in.st);
-    let b = (in.si & ~VERTEX_SETUP_FLAGS) * STRIDE;
+fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
     let flags = setups[b];
     let modes = setups[b + 7u];
-    var previous = vec4u(0u);
-    if (BMODE==5u) {
-        // Certified CT32 overwrites have no old color bound; their exact
-        // depth test (if enabled) still reads the separate Z snapshot.
-        if (setups[b+51u]==0u) { previous=native_destination(in); }
-        if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
-        if ((flags&F_ZTE)!=0u) {
-            let test=(modes>>8u)&3u;
-            if (test==0u) { discard; }
-            if (test>=2u) {
-                let z=source_depth(in);
-                let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r & setups[b+23u];
-                if ((test==2u && z<old) || (test==3u && z<=old)) { discard; }
-            }
-        }
-    }
-    if (STORAGE_DEPTH) {
-        let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
-        if(source_depth(in)<old) { discard; }
-    }
-    let scan_mask = (modes >> 28u) & 3u;
-    if (scan_mask >= 2u) {
-        // Use the logical GS row containing the physical pixel centre. An
-        // odd render height does not preserve parity of physical rows.
-        let row = ((2u * u32(in.pos.y) + 1u) * u32(view.y)) / (2u * u32(view.z));
-        if ((row & 1u) == (scan_mask & 1u)) { discard; }
-    }
     var r = i32(in.col.x + 0.001);
     var g = i32(in.col.y + 0.001);
     var bl = i32(in.col.z + 0.001);
@@ -910,12 +907,48 @@ fn shade(in: VOut) -> Shaded {
         g = (f * g + (255 - f) * i32((fc >> 8u) & 0xFFu)) >> 8u;
         bl = (f * bl + (255 - f) * i32((fc >> 16u) & 0xFFu)) >> 8u;
     }
+    return vec4i(r,g,bl,a);
+}
+
+fn shade(in: VOut) -> Shaded {
+    // Keep derivatives before all setup-dependent branches and discards.
+    let dsx=dpdxFine(in.st);
+    let dsy=dpdyFine(in.st);
+    let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
+    let flags=setups[b];
+    let modes=setups[b+7u];
+    var previous=vec4u(0u);
+    if (BMODE==5u) {
+        if (setups[b+51u]==0u) { previous=native_destination(in); }
+        if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
+        if (!HARDWARE_Z && (flags&F_ZTE)!=0u) {
+            let test=(modes>>8u)&3u;
+            if (test==0u) { discard; }
+            if (test>=2u) {
+                let z=source_depth(in);
+                let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r & setups[b+23u];
+                if ((test==2u && z<old) || (test==3u && z<=old)) { discard; }
+            }
+        }
+    }
+    if (STORAGE_DEPTH) {
+        let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
+        if (source_depth(in)<old) { discard; }
+    }
+    let scan_mask=(modes>>28u)&3u;
+    if (scan_mask>=2u) {
+        let row=((2u*u32(in.pos.y)+1u)*u32(view.y))/(2u*u32(view.z));
+        if ((row&1u)==(scan_mask&1u)) { discard; }
+    }
+    let rgba=shade_source(in,b,dsx,dsy);
+    let r=rgba.r; let g=rgba.g; let bl=rgba.b; let a=rgba.a;
     // Test the shaded alpha, AFTER texture function and BEFORE FBA writes
     // its forced bit. For split AFAIL draws, only the colour passes use
     // this gate; the depth pass must also see samples from the plain gate.
     if (!DEPTH_ONLY && ((PABE_PASS == 1u && (a & 128) == 0) ||
                         (PABE_PASS == 2u && (a & 128) != 0))) { discard; }
     var keep_alpha = false;
+    var keep_depth = false;
     if ((flags & F_ATE) != 0u) {
         let av = u32(a);
         let aref = setups[b + 8u]&255u;
@@ -953,7 +986,13 @@ fn shade(in: VOut) -> Shaded {
             keep_alpha = true;
         }
         if (!ok) {
-            if (DEPTH_ONLY) {
+            if (FUSED_AFAIL && fail == 2u) {
+                // Return the raw previous RGBA8; do not re-pack it under
+                // the current frame format, apply FBMSK, blend, dither or FBA.
+                return Shaded(vec3f(previous.rgb)/255.0,f32(previous.a)/255.0,0.0,1.0,false);
+            } else if (FUSED_AFAIL && (fail == 1u || fail == 3u)) {
+                keep_depth = true;
+            } else if (DEPTH_ONLY) {
                 if (fail != 2u) {
                     discard;
                 }
@@ -967,6 +1006,7 @@ fn shade(in: VOut) -> Shaded {
         }
     }
     var s: Shaded;
+    s.keep_depth = keep_depth;
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
     if (BMODE == 5u) {
@@ -1025,9 +1065,9 @@ fn shade(in: VOut) -> Shaded {
     return s;
 }
 
-fn color(in: VOut) -> vec4<f32> {
+fn color(in: VOut, s: Shaded) -> vec4<f32> {
     // the output alpha: the card's blend factor when the draw blends with the shape's alpha (the chip counts 0x80 as 1.0), else the alpha itself
-    let s = shade(in);
+
     var out_a = s.alpha;
     if ((setups[(in.si & ~VERTEX_SETUP_FLAGS) * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
         out_a = s.factor;
@@ -1041,13 +1081,13 @@ struct NativeOut {
 }
 
 @fragment
-fn fs(in: VOut) -> NativeOut { return NativeOut(color(in),source_depth(in)); }
+fn fs(in: VOut) -> NativeOut { return NativeOut(color(in,shade(in)),source_depth(in)); }
 
-fn sample_depth(in: VOut) -> f32 {
+fn sample_depth(z: u32) -> f32 {
     // Float depth is only the hardware specialization and authored-effect
     // interoperability view. Its 24-bit contract matches native memory
     // import and authored-depth reconciliation even when integer Z is Z32.
-    return f32(min(source_depth(in),0xffffffu))/16777216.0;
+    return f32(min(z,0xffffffu))/16777216.0;
 }
 
 struct DepthOut {
@@ -1057,4 +1097,157 @@ struct DepthOut {
 }
 
 @fragment
-fn fs_depth(in: VOut) -> DepthOut { return DepthOut(color(in), source_depth(in), sample_depth(in)); }
+fn fs_depth(in: VOut) -> DepthOut {
+    let s = shade(in);
+    var z = source_depth(in);
+    if (FUSED_AFAIL && !HARDWARE_Z && s.keep_depth) {
+        // Re-emit all 32 previous bits, not the mask used for comparison.
+        z = textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
+    }
+    return DepthOut(color(in,s),z,sample_depth(z));
+}
+
+// One disjoint segment per *primitive*, allowing its samples to be captured
+// with the normal raster coverage/interpolation without fragment ordering or
+// atomics. The host clears presence and publishes the primitive order here.
+@group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
+@group(1) @binding(1) var<storage,read_write> field_samples: array<vec2u>;
+
+fn field_address(shape: u32, at: vec2u) -> u32 {
+    let r=field_meta[2u+2u*shape];
+    let p=at-r.xy;
+    if (any(p>=r.zw)) { return 0xffffffffu; }
+    return field_meta[3u+2u*shape].x+p.y*r.z+p.x;
+}
+
+@fragment
+fn fs_field_capture(in: VOut) -> @location(0) vec4f {
+    let dsx=dpdxFine(in.st);
+    let dsy=dpdyFine(in.st);
+    let at=field_address(in.field_index,vec2u(in.pos.xy));
+    if (at!=0xffffffffu) {
+        // Admission restricts the source to byte MODULATE + GS fog and Z16S.
+        let c=vec4u(shade_source(in,(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE,dsx,dsy));
+        let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
+        field_samples[at]=vec2u(packed,0x10000u|source_depth(in));
+    }
+    return vec4f(0.0); // color write mask is zero
+}
+
+@vertex
+fn vs_field_resolve(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p=vec2f(vec2u(i & 1u,i >> 1u))*4.0-vec2f(1.0);
+    return vec4f(p,0.5,1.0);
+}
+
+struct FieldResolved {
+    rgb: vec3i,
+    z: u32,
+    color_written: bool,
+    depth_written: bool,
+}
+fn field_blend(dst: vec3i, packed: u32) -> vec3i {
+    let cs=vec3i(vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u));
+    return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
+}
+fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
+    let p=vec2i(pos.xy);
+    var out: FieldResolved;
+    out.z=textureLoad(dst_depth,p,0).r&0xffffu;
+    if (color_work) { out.rgb=vec3i(round(textureLoad(dst_tex,p,0).rgb*255.0)); }
+    for (var i=0u; i<field_meta[0].x; i++) {
+        let addr=field_address(i,vec2u(p));
+        if (addr==0xffffffffu) { continue; }
+        let s=field_samples[addr];
+        let z=s.y&0xffffu;
+        if (s.y==0u || z<out.z) { continue; }
+        let alpha=i32(s.x>>24u);
+        if (color_work) {
+            out.rgb=field_blend(out.rgb,s.x);
+            out.color_written=true;
+        }
+        // GEQUAL against the immediately preceding accepted depth. FB_ONLY
+        // failures still blend RGB, but must keep both physical Z planes.
+        if (alpha>=64) { out.z=z; out.depth_written=true; }
+    }
+    return out;
+}
+
+@fragment
+fn fs_field_color(@builtin(position) pos: vec4f) -> NativeOut {
+    let r=field_resolve(pos,true);
+    if (!r.color_written) { discard; }
+    return NativeOut(vec4f(vec3f(r.rgb)/255.0,0.0),0u);
+}
+
+@fragment
+fn fs_field_depth(@builtin(position) pos: vec4f) -> DepthOut {
+    let r=field_resolve(pos,false);
+    if (!r.depth_written) { discard; }
+    return DepthOut(vec4f(0.0),r.z,sample_depth(r.z));
+}
+
+// The compute pass reads the existing attachments directly. The following
+// render pass binds only this intermediate, never the live source views.
+@group(0) @binding(9) var field_live_color: texture_2d<f32>;
+@group(0) @binding(10) var field_live_depth: texture_2d<u32>;
+@group(0) @binding(11) var<storage,read_write> field_results: array<vec2u>;
+
+@compute @workgroup_size(8,8)
+fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
+    let bounds=field_meta[1];
+    if (any(id.xy>=bounds.zw)) { return; }
+    let at=bounds.xy+id.xy;
+    var rgb=vec3i(0);
+    var z=0u;
+    var loaded_z=false;
+    var color_written=false;
+    var depth_written=false;
+    for (var i=0u; i<field_meta[0].x; i++) {
+        let addr=field_address(i,at);
+        if (addr==0xffffffffu) { continue; }
+        let s=field_samples[addr];
+        let alpha=s.x>>24u;
+        // A zero-alpha FB_ONLY sample cannot change either plane. On empty
+        // or fully rejected samples, avoid fetching the old RGB entirely.
+        if (s.y==0u || alpha==0u) { continue; }
+        if (!loaded_z) {
+            loaded_z=true;
+            z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;
+        }
+        let source_z=s.y&0xffffu;
+        if (source_z<z) { continue; }
+        if (!color_written) {
+            color_written=true;
+            rgb=vec3i(round(textureLoad(field_live_color,vec2i(at),0).rgb*255.0));
+        }
+        rgb=field_blend(rgb,s.x);
+        if (alpha>=64u) { z=source_z; depth_written=true; }
+    }
+    let c=vec3u(rgb);
+    let packed=c.r|(c.g<<8u)|(c.b<<16u)|select(0u,0x1000000u,color_written);
+    field_results[id.y*bounds.z+id.x]=vec2u(packed,select(0u,z|0x10000u,depth_written));
+}
+
+fn field_result(p: vec4f) -> vec2u {
+    let bounds=field_meta[1];
+    let at=vec2u(p.xy)-bounds.xy;
+    if (any(at>=bounds.zw)) { return vec2u(0u); }
+    return field_results[at.y*bounds.z+at.x];
+}
+
+@fragment
+fn fs_field_write_color(@builtin(position) pos: vec4f) -> NativeOut {
+    let packed=field_result(pos).x;
+    if ((packed&0x1000000u)==0u) { discard; }
+    let rgb=vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u);
+    return NativeOut(vec4f(vec3f(rgb)/255.0,0.0),0u);
+}
+
+@fragment
+fn fs_field_write_depth(@builtin(position) pos: vec4f) -> DepthOut {
+    let packed=field_result(pos).y;
+    if (packed==0u) { discard; }
+    let z=packed&0xffffu;
+    return DepthOut(vec4f(0.0),z,sample_depth(z));
+}

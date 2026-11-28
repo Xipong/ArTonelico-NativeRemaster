@@ -1532,6 +1532,7 @@ struct MotionWork {
     ps2::gs::gpu::ScheduledMotionSlot slot{};
     host_presentation::Clock::time_point wake{};
     bool owns_interval{};
+    bool adaptive{};
 };
 
 MotionWork next_motion_work(host_presentation::Clock::time_point now) {
@@ -1539,15 +1540,19 @@ MotionWork next_motion_work(host_presentation::Clock::time_point now) {
     const int hz = hp::source_edge.motion_hz();
     if (!hz) { g_window_motion = {}; return {}; }
     const auto pair = ps2::gs::gpu::scheduled_motion_pair();
+    const bool adaptive=pair.midpoint!=hp::Clock::time_point{};
     if (!pair.before || !pair.after ||
         hp::source_edge.motion_deadline(pair.before) != pair.before_deadline ||
-        hp::source_edge.motion_deadline(pair.after) != pair.after_deadline || now >= pair.after_deadline) return {};
+        (!adaptive && hp::source_edge.motion_deadline(pair.after) != pair.after_deadline) || now >= pair.after_deadline) return {};
     auto &turn = g_window_motion;
     if (pair.before != turn.before || pair.after != turn.after) turn = {pair.before,pair.after};
-    const auto window = hp::motion_window(hz, pair.before_deadline, pair.after_deadline, pair.shown, now, turn.consumed);
+    const auto window = adaptive ? (!turn.consumed && now<pair.midpoint_expires ?
+        hp::MotionWindow{pair.midpoint,pair.midpoint_expires,1} : hp::MotionWindow{}) :
+        hp::motion_window(hz,pair.before_deadline,pair.after_deadline,pair.shown,now,turn.consumed);
     if (!window.ordinal) return {{},{},true};
+    const auto lead = adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead;
     return {{pair.before, pair.after, window.deadline, window.expires, static_cast<unsigned>(hz), window.ordinal},
-            std::max(window.deadline - hp::motion_record_lead, turn.retry), true};
+            std::max(window.deadline - lead, turn.retry), true, adaptive};
 }
 #endif
 
@@ -1591,7 +1596,10 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
             else observe(WindowDecision::capped);
             return;
         }
-        if (allow_repeat && !pre && !g_menu_redraw) {
+        // A busy source queue suppresses idle repeats, not an already sealed
+        // pose with a held successor. The GPU owner still checks both fences,
+        // spare capacity and the endpoint deadline before doing any work.
+        if (!g_menu_redraw && ((!pre && allow_repeat) || (!available && host_presentation::source_edge.motion_hz()))) {
             const auto now = host_presentation::Clock::now();
             const auto next_source = ps2::gs::gpu::scheduled_source_deadline();
             if (next_source != host_presentation::Clock::time_point{} && now >= next_source) {
@@ -1599,6 +1607,7 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
                 return; // source is due but still owns an unresolved gate / handoff
             }
             const auto work = next_motion_work(now);
+            if (pre && !work.adaptive) return; // pre-work turns are only for a sealed slow midpoint
             if (work.owns_interval) {
                 if (work.slot.ordinal && now >= work.wake) {
                     const auto outcome = attempt(false,&work.slot); // never turn an expired/refused pose into a repeat
@@ -1620,6 +1629,21 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
     }
 #endif
 }
+
+#ifdef PS2_GPU
+// Do not start an indivisible GS/driver job between the early submission and
+// its short presentation opportunity. The event pump still runs each pass;
+// neither a queued GS message nor an SDL event is required to poll the fence.
+bool service_midpoint_before_native(ps2::tail_trace::WindowPresentTrace *trace) {
+    namespace hp=host_presentation;
+    const auto now=hp::Clock::now();
+    const auto work=next_motion_work(now);
+    if (!work.adaptive || !work.slot.ordinal || now<work.slot.deadline-hp::slow_motion_record_lead) return false;
+    service_gpu_presentation(false,trace,true);
+    const auto next=next_motion_work(hp::Clock::now());
+    return next.adaptive && next.slot.ordinal && next.slot.after==work.slot.after;
+}
+#endif
 
 bool capture_holds_source() {
 #ifdef PS2_GPU
@@ -3437,13 +3461,13 @@ int run_window(const std::function<int()> &emulate) {
         // A short queue budget near the deadline prevents a continuous producer
         // from starving the native presenter. No EE/audio pacing moves here.
         double budget = 8.0;
+        bool midpoint_turn = false;
 #ifdef PS2_GPU
         if (g_scheduled_gpu) {
             const bool visible = g_window && !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN));
-            const auto hz = host_presentation::interpolation_hz();
+            const auto hz = host_presentation::boundary.effective_motion_rate(host_presentation::interpolation_hz());
             const bool timing = motion_session && visible && !g_menu.is_open() && !g_overlay_on &&
-                                !g_menu_redraw && ps2::gs::gpu::has_surface() &&
-                                host_presentation::boundary.allows_motion_rate(hz);
+                                !g_menu_redraw && ps2::gs::gpu::has_surface();
             host_presentation::source_edge.configure_motion(timing ? hz : 0);
             ps2::gs::gpu::set_scheduled_surface_visible(visible);
         }
@@ -3457,10 +3481,23 @@ int run_window(const std::function<int()> &emulate) {
         if (g_scheduled_gpu && (g_menu_redraw || (ps2::gs::gpu::scheduled_picture_available() &&
                                                   ps2::gs::gpu::scheduled_picture_needs_present())))
             budget = host_presentation::boundary.work_budget_ms(8.0);
+        else if (g_scheduled_gpu && host_presentation::source_edge.motion_hz()) {
+            midpoint_turn=service_midpoint_before_native(trace_slow || trace_prior ? present_trace.get() : nullptr);
+            const auto now = host_presentation::Clock::now();
+            const auto work = next_motion_work(now);
+            const auto source = ps2::gs::gpu::scheduled_source_deadline();
+            if (source != host_presentation::Clock::time_point{})
+                budget = std::clamp(std::chrono::duration<double,std::milli>(source-now).count(),0.25,budget);
+            // Don't spend an 8-ms queue slice across two 240 Hz slots. Yield
+            // only for an actual sealed pose; ordinary frames keep the budget.
+            if (work.slot.ordinal) {
+                budget = std::clamp(std::chrono::duration<double,std::milli>(work.wake-now).count(),0.25,budget);
+            }
+        }
 #endif
         const bool capture_held = capture_holds_source();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        const auto rendered = capture_held ? ps2::Rendered::idle : ps2::render_pending(true, no_readback, show_speed, budget);
+        const auto rendered = capture_held || midpoint_turn ? ps2::Rendered::idle : ps2::render_pending(true, no_readback, show_speed, budget);
         const bool idle = rendered == ps2::Rendered::idle;
         const auto marker = trace_window ? ps2::picture_frame() : 0;
         const bool trace_marker = trace_window && ps2::tail_trace::includes(marker);

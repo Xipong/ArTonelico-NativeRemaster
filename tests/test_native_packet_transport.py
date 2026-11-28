@@ -11,6 +11,7 @@ def production_transport_source():
     from test_gpu_present_ack import scope
     gif=(RT/'src/gs/gif.cpp').read_text()
     pieces=[scope(gif,'struct Path {')+';',
+        next(line for line in gif.splitlines() if line.startswith('at1_geometry::Pending g_native_geometry[')),
         'Path g_paths[4],g_scan[4]; std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{},g_runaway[4]{};',
         'constexpr int kEndPacket=0x100; unsigned g_stat=0; void note(int&,int,unsigned,char,unsigned){} bool exists(unsigned){return true;}',
         'template<typename Sink>\n'+scope(gif,'void walk(Path &p,'),
@@ -40,6 +41,7 @@ def production_transport_source():
     source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
     # No pending battle-author records in this generic transport fixture.
     source=('#include "at1_encounter_hud_qa.hpp"\n#include "at1_battle_particle_ingress.hpp"\n'
+            '#include "at1_qmap_motion.hpp"\n'
             '#include "gs/battle_particle_ordered.hpp"\n#include "at1_new_game_transition.hpp"\n'
             'namespace ps2::gs::at1_new_game_transition {\n'
             'void render_capture_setup(const std::uint8_t*,std::uint32_t,const ReadbackSlice&){std::abort();}\n}\n'

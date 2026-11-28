@@ -212,6 +212,42 @@ def present_capture_info(path: Path, frame: int) -> dict:
             'size': [width, height], 'blit_flags': f'0x{flags:08x}'}
 
 
+def retain_motion_witness(data: Path, out: Path, interval: tuple[int, int]) -> dict:
+    """Private RGB textures and a small receipt; never add these to the public ZIP."""
+    receipt = data / 'motion-witness.json'
+    if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 1024:
+        raise ValueError('missing or unbounded motion witness receipt')
+    value = json.loads(receipt.read_bytes())
+    fields = ('left', 'right', 'slot', 'numerator', 'denominator', 'width', 'height')
+    if (not isinstance(value, dict) or value.get('format') != 'at1-motion-witness-v1' or
+            value.get('presented') is not True or value.get('stage') != 'native-scene-before-window-hud' or
+            value.get('window_hud') not in ('absent', 'frozen-left') or
+            any(type(value.get(k)) is not int for k in fields)):
+        raise ValueError('invalid motion witness receipt')
+    left, right, slot, n, d, w, h = (value[k] for k in fields)
+    if (not interval[0] <= left < right <= interval[1] or right-left != 1 or not 1 <= slot <= 3 or
+            not 0 < n < d or not 1 <= w <= 8192 or not 1 <= h <= 8192 or ((4*w+255)&~255)*h > 32<<20):
+        raise ValueError('motion witness tokens, fraction, slot or texture extent refused')
+    header = f'P6\n# native-wgpu-scene-before-window-hud\n{w} {h}\n255\n'.encode('ascii')
+    images = [data / f'motion-{kind}.ppm' for kind in ('left', 'middle', 'right')]
+    digests = {}
+    for path in images:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != len(header)+w*h*3:
+            raise ValueError('missing or incomplete motion witness texture')
+        with path.open('rb') as source:
+            if source.read(len(header)) != header:
+                raise ValueError('invalid motion witness texture header')
+            digests[path.name] = hashlib.file_digest(source, 'sha256').hexdigest()
+    if len(set(digests.values())) != 3:
+        raise ValueError('motion witness did not produce three distinct RGB textures')
+    target = out / 'motion-witness'
+    target.mkdir()
+    for path in (*images, receipt):
+        with path.open('rb') as src, (target / path.name).open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+    return {k: value[k] for k in ('format', 'presented', 'stage', 'window_hud', *fields)} | {'rgb_sha256': digests}
+
+
 def native_failure_lines(text: str) -> list[str]:
     """Keep the C API fatal boundary in the receipt even if captures are missing."""
     messages = re.compile(r'^(?:\[crash\] |\[gpu\] (?:terminal device loss:|terminal surface present failure:|device lost reason=|fatal error \d+:)|'
@@ -291,6 +327,8 @@ def parse_args():
     p.add_argument('--no-hd', action='store_true', help='exercise launcher HD disable override against configured INI')
     p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
+    p.add_argument('--interpolation-hz', type=int, choices=(0,120,144,165,200,240),
+                   help='one-run source-motion rate; 0 explicitly disables interpolation')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
     p.add_argument('--gpu-backend', choices=('vulkan','dx12'), help='request an exact native backend for this run')
     p.add_argument('--frame-latency', type=int, choices=range(9), help='driver frame-latency hint; 0 is automatic')
@@ -309,6 +347,8 @@ def parse_args():
     diagnostics = p.add_mutually_exclusive_group()
     diagnostics.add_argument('--present-frame', action='append', type=int, default=[], help='capture the final drawable at this exact source frame (repeatable)')
     diagnostics.add_argument('--frame-timing', action='store_true', help='save per-refresh timing instead of GPU readbacks')
+    diagnostics.add_argument('--qa-motion-witness', type=scene_interval, metavar='FIRST,LAST',
+                             help='privately retain one actually shown interior and exact pre-window-HUD endpoints')
     p.add_argument('--scene-audit', type=scene_interval, metavar='FIRST,LAST',
                    help='audit the sealed PC/GS route, optionally with exact presented images')
     p.add_argument('--real-audio', action='store_true',
@@ -346,6 +386,9 @@ def parse_args():
         p.error('frame timing requires at least two refreshes')
     if a.scene_audit and (a.frame_timing or a.scene_audit[1] > a.frames):
         p.error('--scene-audit requires a range within --frames and no --frame-timing')
+    if a.qa_motion_witness and (a.qa_motion_witness[0] >= a.qa_motion_witness[1] or
+                               a.qa_motion_witness[1] > a.frames or a.interpolation_hz == 0):
+        p.error('--qa-motion-witness requires a 2..4096 frame range within --frames and enabled interpolation')
     if a.real_audio and not a.frame_timing:
         p.error('--real-audio requires --frame-timing')
     if a.hitch_ms is not None and (not a.frame_timing or not 40 <= a.hitch_ms <= 1000):
@@ -389,6 +432,8 @@ def main() -> int:
         native += ['--no-hd']
     if a.fps_limit is not None:
         native += ['--fps-limit', str(a.fps_limit)]
+    if a.interpolation_hz is not None:
+        native += ['--interpolation-hz', str(a.interpolation_hz)]
     if a.present_mode is not None:
         native += ['--present-mode', a.present_mode]
     if a.gpu_backend is not None:
@@ -399,6 +444,9 @@ def main() -> int:
         native += ['--cursor-scale', a.cursor_scale]
     if a.scene_audit:
         native += ['--scene-audit', ','.join(map(str, a.scene_audit))]
+    witness_range = None if not a.qa_motion_witness else ','.join(map(str,a.qa_motion_witness))
+    if witness_range:
+        native += ['--qa-motion-witness', witness_range]
     # Validate the real launcher grammar before starting a private game or
     # copying a QA save. In particular chords use '+', not a CSV separator.
     native += ['--frames', str(a.frames)]
@@ -419,6 +467,10 @@ def main() -> int:
         raise RuntimeError('public dry-run failed: ' + planned.stdout[-2000:])
     if not planned_files_match(plan, winpath(source)):
         raise RuntimeError('public dry-run chose a different boot source: ' + planned.stdout[-2000:])
+    if a.interpolation_hz is not None and plan.get('interpolation_hz') != a.interpolation_hz:
+        raise RuntimeError('public dry-run did not apply the requested interpolation rate')
+    if witness_range and plan.get('environment', {}).get('PS2_QA_MOTION_WITNESS') != witness_range:
+        raise RuntimeError('public dry-run did not arm the requested motion witness range')
     plan_text = plan.get('environment', {}).get('PS2_AT1_TEXT_PACKAGE')
     # The installed INI can select a translation without a CLI override or a
     # manifest. Infer that default from the actual plan; explicit requests still
@@ -454,7 +506,7 @@ def main() -> int:
         native += ['--present-dir', winpath(present_dir)]
         for frame in a.present_frame:
             native += ['--present-frame', str(frame)]
-    else:
+    elif not witness_range:
         native += ['--snapshot', winpath(snapshot)]
     config = {'executable': native[0], 'command_line': subprocess.list2cmdline(native),
               # Deliberately not the payload cwd: the launcher must resolve itself.
@@ -496,8 +548,18 @@ def main() -> int:
     halts = [line for line in text.splitlines() if '[ee] halted:' in line]
 
     pace = [line for line in text.splitlines() if '[pace]' in line]
-    timing, presents, capture, generated, evidence_error = collect_frame_evidence(
-        a, out, timing_path, present_dir, snapshot)
+    motion_witness = None
+    if a.qa_motion_witness:
+        timing, presents, capture, generated, evidence_error = None, [], None, [], None
+        try:
+            motion_witness = retain_motion_witness(data, out, a.qa_motion_witness)
+        except ValueError as error:
+            evidence_error = str(error)
+        except OSError:
+            evidence_error = 'cannot publish private motion witness textures'
+    else:
+        timing, presents, capture, generated, evidence_error = collect_frame_evidence(
+            a, out, timing_path, present_dir, snapshot)
     evidence_ok = evidence_error is None
     scene_audit = None
     if a.scene_audit:
@@ -561,6 +623,7 @@ def main() -> int:
               'hd_disabled': a.no_hd,
               'presentation_statistics': presentation_statistics(text),
               'presentation_deadline': presentation_deadline(text),
+              'interpolation_hz': {'requested': a.interpolation_hz, 'planned': plan.get('interpolation_hz')},
               'surface_presentation': {'requested_mode': a.present_mode, 'actual_mode': surface_mode,
                                        'requested_latency_hint': a.frame_latency, 'actual_latency_hint': surface_latency},
               'root': str(root), 'launcher_sha256': executable_sha,
@@ -568,6 +631,7 @@ def main() -> int:
               'requested_frames': a.frames, 'observed_frames': int(frames[-1]) if frames else None,
               'elapsed_seconds': round(time.monotonic() - start, 3), 'private_launch': private,
               'public_result': public, 'capture': capture, 'presented_frames': presents,
+              'motion_witness': motion_witness,
               'frame_timing': timing, 'evidence_error': evidence_error, 'picture_cadence': pace,
               'scene_audit': scene_audit,
               'native_failure_lines': native_failure_lines(text),

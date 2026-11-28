@@ -91,6 +91,16 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         fmt_words(psm,base,1,setup.data()+25);
         return decoder.decode(encoder,setup.data(),epoch,bridge.sources(),before_import);
     };
+    // T8H/T4HL/T4HH indices live exclusively above a CT24 owner's bits.
+    // CT32 and Z32 owners still matter; a direct palette can read CT24 RGB.
+    std::bitset<512> all_pages; all_pages.set();
+    for(auto psm:{PSMT8H,PSMT4HL,PSMT4HH}) {
+        auto planes=bridge.sources(&all_pages,Bridge::high_lane_only(psm,false));
+        if(planes.size()!=2 || planes[0].layout.fpsm!=PSMCT32 || !planes[1].depth)
+            throw std::runtime_error("indexed high lane included an irrelevant plane or lost a real alias");
+        if(bridge.sources(&all_pages,Bridge::high_lane_only(psm,true)).size()!=3)
+            throw std::runtime_error("unlatched palette lost its CT24 RGB producer");
+    }
     const auto aliases_begin=compute_passes, aliases_dispatch=dispatches;
     const auto color=decode(bp,PSMCT32), depth=decode(zbp,PSMZ32);
     if (admitted_imports != 2 || decode(bp,PSMCT32) != color || decode(zbp,PSMZ32) != depth ||
@@ -817,6 +827,110 @@ void copy(U source, U destination) {
     local_copy(s);
 }
 
+void latched_palette_reuse() {
+    // Start across the physical VRAM wrap. Texels select the first and last
+    // lower-half entries; side effects in the upper half must not be sampled.
+    constexpr U indices=320u*32u, a=0x3ffeu, b=323u*32u;
+    constexpr U a0=0x822e5411u,a255=0x81a75bc3u,b0=0x8471db23u,changed=0x878c0ae4u;
+    auto state=state_words(sentinel);
+    const auto word=[&](U bp,U x,U y)->U& {return state[(address32(bp,1,x,y)&0x3fffffu)/4];};
+    word(indices,0,0)=0;word(indices,1,0)=255u<<24;
+    word(a,0,0)=a0;word(a,15,15)=a255;word(b,0,0)=b0;
+    write_state(state,1,palette(0x99abcd12u));
+    const auto tex0=[&](U bp,U psm,U csm=0,U csa=0) {
+        return std::uint64_t(indices)|(1ull<<14)|(std::uint64_t(psm)<<20)|(1ull<<26)|(1ull<<34)|(1ull<<35)|
+            (std::uint64_t(bp)<<37)|(std::uint64_t(csm)<<55)|(std::uint64_t(csa)<<56);
+    };
+    const auto full=[&] {load_clut(tex0(a,PSMT8H),0);};
+    const auto draw_indices=[&](U x) {
+        State s{};s.prim=0x116;s.prmodecont=s.colclamp=1;
+        auto &c=s.ctx[0];c.frame=(target/page)|(1ull<<16);c.zbuf=1ull<<32;
+        c.scissor=(63ull<<16)|(31ull<<48);c.tex0=tex0(a,PSMT8H);
+        Vertex v[2]{};
+        for(auto &p:v) {p.r=p.g=p.b=p.a=128;p.q=1.f;}
+        v[0].x=x*16;v[1].x=(x+2)*16;v[1].y=16;v[1].u=32;v[1].v=16;
+        ++g_setup_generation;
+        draw(s,v,2);wait_idle();
+    };
+    const auto before=g_dispatches[kLoadClut];
+    ps2::tail_trace::source_frame=1;
+    full();const auto first_slot=g_clut_slot;
+    draw_indices(0);
+    // CSM2 writes the upper half only, between two otherwise equal latches.
+    load_clut(tex0(b,PSMT4HL,1,16),1);wait_idle();
+    full();need(g_clut_slot!=first_slot,"equal load did not reach a different physical slot");
+    draw_indices(2);
+    // Rewrite the last entry on the *other* physical page of the same CBP.
+    State writer{};writer.bitbltbuf=(std::uint64_t(a)<<32)|(1ull<<48);
+    writer.trxpos=(15ull<<32)|(15ull<<48);writer.trxreg=1|(1ull<<32);
+    image_begin(writer);image_data(reinterpret_cast<const std::uint8_t *>(&changed),4);
+    full();draw_indices(4);
+    load_clut(tex0(b,PSMT4HL),0);draw_indices(6);
+    need(g_dispatches[kLoadClut]==before+5,"all five physical CLUT loads must still execute in order");
+    // A packed texel write may be newer than every palette load; it must not
+    // hide the partial palette's identity or make aliases in the cache.
+    upload(indices*256u,255u<<24,1);draw_indices(8);
+    Mirror mirror;
+    download(mirror.bytes.data(),target,page);
+    constexpr U expected[]{a0,a255,a0,a255,a0,changed,b0,changed,changed,changed};
+    for(U x=0;x<std::size(expected);++x)
+        equal(mirror.word(address32(target/256,1,x,0))&0xffffffu,expected[x]&0xffffffu,"latched indexed texel");
+}
+
+void paired_scene_epochs(bool include_upload) {
+    constexpr U groups=12, marks_per_group=5, draws_per_mark=10, indices=320u*32u;
+    auto packed=state_words(sentinel);
+    packed[address32(indices,1,0,0)/4]=0u;
+    const auto cbp=[](U group) { return (325u+group)*32u; };
+    const auto color=[](U group) { return 0x80429d20u+group*0x101u; };
+    for (U i=0;i<groups;++i) packed[address32(cbp(i),1,0,0)/4]=color(i);
+    write_state(packed,1,palette(0xad25bc0fu));
+    ps2::tail_trace::source_frame=1;
+    const auto before=g_submits;
+    const auto cluts=g_dispatches[kLoadClut];
+    for (U i=0;i<groups;++i) {
+        const auto tex=std::uint64_t(indices)|(1ull<<14)|(std::uint64_t(PSMT8H)<<20)|(1ull<<34)|(1ull<<35)|
+            (std::uint64_t(cbp(i))<<37);
+        load_clut(tex,0);
+        for (U mark=0;mark<marks_per_group;++mark) {
+            for (U j=0;j<draws_per_mark;++j)
+                sprite(0x80120201u+j,PSMCT32,0,true,0x68,64,2*i,0,PSMCT32,300u+i,1);
+            emit_all();
+        }
+        State s{};s.prim=0x116;s.prmodecont=s.colclamp=1;
+        auto &c=s.ctx[0];c.frame=(target/page)|(1ull<<16);c.zbuf=0x01000000u|350u;
+        c.test=0x10000u|(2u<<17);c.scissor=(63ull<<16)|(31ull<<48);c.tex0=tex;
+        Vertex v[2]{};
+        for (auto &p:v) { p.r=p.g=p.b=p.a=128;p.q=1.f;p.u=p.v=8;p.z=301u+i; }
+        v[0].x=2*i*16;v[1].x=(2*i+2)*16;v[1].y=16;
+        ++g_setup_generation;
+        draw(s,v,2);
+        // An older Z must not replace the final palette color across a cut.
+        sprite(0x804c77ddu,PSMCT32,0,true,0,0,2*i,0,PSMCT32,300u+i,2);
+        emit_all();
+        if (include_upload && i==0) upload(410u*page,0x92705112u,1);
+    }
+    wait_idle();
+    const auto submits=g_submits-before;
+    ps2::tail_trace::source_frame=0;
+    need(g_dispatches[kLoadClut]-cluts==groups,"mixed dense source lost actual CLUT dispatches");
+    Mirror mirror;
+    download(mirror.bytes.data(),target,page);
+    constexpr U zbase=350u*page;
+    download(mirror.bytes.data(),zbase,page);
+    std::vector<U> tables;
+    swizzle_tables(tables);
+    for (U i=0;i<groups;++i) for (U x=2*i;x<2*i+2;++x) {
+        equal(mirror.word(address32(target/256,1,x,0)),color(i),"coalesced palette/color ordering");
+        equal(mirror.word(zbase+tables[2048+x])&0xffffffu,301u+i,"coalesced exact depth ordering");
+    }
+    if (include_upload) {
+        download(mirror.bytes.data(),410u*page,4);
+        equal(mirror.word(410u*page),0x92705112u,"refused mixed upload was lost");
+    }
+    std::printf("scene epoch submits=%llu\n",static_cast<unsigned long long>(submits));
+}
+
 void scoped_texture_reuse() {
     constexpr U tex = 320 * page, mip = 323 * page;
     upload(tex,first);upload(mip,second);wait_idle();
@@ -841,6 +955,18 @@ void scoped_texture_reuse() {
         return texture;
     };
     const auto a=decode();
+    // An atlas cell can change its clamp window, fog, sampler state and active
+    // palette without changing any of the imported CT32 texels or mip levels.
+    for(U i=1;i<=32;++i) {
+        setup[7]=2u<<24; setup[18]=(1u<<16)|(i&1u);
+        setup[16]=2;setup[17]=i&15;setup[20]=i*257;setup[21]=i;setup[22]=i;
+        setup[52]=3u|(i<<16);setup[54]=i;
+        need(decode()==a,"draw-only atlas/fog/palette/LOD state decoded identical texels again");
+    }
+    setup[18]=4u<<16;
+    const auto wider=decode();
+    need(wider!=a && wider->width==5,"extended region must decode its extra texels");
+    setup[18]=1u<<16;
     upload(dest,ink);wait_idle();
     need(decode()==a,"unrelated upload forced decoded texture eviction");
     copy(dest,mip);wait_idle();
@@ -851,7 +977,7 @@ void scoped_texture_reuse() {
     equal(got,ink,"decoded mip did not observe local copy");
     need(read_back(a->pixels,4,&got,4*4),"read previous decoded mip");
     equal(got,second,"a live draw's previous decoded mip changed");
-    need(imports==2,"unexpected scoped import count");
+    need(imports==3,"expected only original, expanded extent and changed mip imports");
 }
 
 void sync_download() {
@@ -1147,6 +1273,9 @@ int main(int argc, char **argv) {
         else if (name == "authored-mixed-depth") cache_after_native_author(false,true);
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "scoped-texture-reuse") scoped_texture_reuse();
+        else if (name == "latched-palette-reuse") latched_palette_reuse();
+        else if (name == "paired-scene-epochs") paired_scene_epochs(false);
+        else if (name == "paired-scene-epochs-upload") paired_scene_epochs(true);
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
         else if (name == "bridge-custom-chart") fixture_bridge_plane_order(true);
         else if (name == "bounded-dma-import") fixture_bounded_dma_import();

@@ -39,6 +39,12 @@ struct Sample {
 };
 
 bool supported_rate(int hz) noexcept;
+inline constexpr std::int64_t nominal_pair_limit_ns = 50'000'000;
+// Only the production presenter may use this bound, with measured adjacent
+// seals and explicit adaptive playout. Ordinary scene cadence still cuts at 50 ms.
+inline constexpr std::int64_t measured_pair_limit_ns = 90'000'000;
+inline constexpr std::int64_t adaptive_slack_ns = 8'000'000;
+inline constexpr std::int64_t adaptive_max_delay_ns = measured_pair_limit_ns / 2 + adaptive_slack_ns;
 struct DeadlineWindow {
     std::int64_t deadline_ns{}, expires_ns{};
     unsigned ordinal{}; // zero means the slot is unused; never a source endpoint
@@ -61,7 +67,8 @@ bool valid_pose(const ScenePose &pose) noexcept;
 // output is owned by the renderer. Scope: ordered triangle-list draws.
 class Pair {
 public:
-    static std::optional<Pair> bind(const ScenePose &left, const ScenePose &right) noexcept;
+    static std::optional<Pair> bind(const ScenePose &left, const ScenePose &right,
+                                    bool measured = false) noexcept;
     bool evaluate(Sample sample, std::span<Point> out) const noexcept;
     std::int64_t left_ns() const noexcept { return left_.time_ns; }
     std::int64_t right_ns() const noexcept { return right_.time_ns; }

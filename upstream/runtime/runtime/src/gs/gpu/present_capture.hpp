@@ -43,6 +43,7 @@ public:
     // Surface setup, after the prior presentation worker has drained.
     void configure(WGPUTextureUsage usages, WGPUTextureFormat format) {
         copy_src_ = false;
+        scene_name_ = nullptr;
         request_ = {};
         last_source_ = 0;
         const auto frames = os::env("PS2_PRESENT_CAPTURE_FRAMES");
@@ -59,6 +60,14 @@ public:
         }
         copy_src_ = true;
         std::fprintf(stderr, "[present-capture] armed for %zu exact source frame(s); not a raw GS dump\n", request_.frames.size());
+    }
+
+    // Separate retained-scene owners do not arm the swapchain capture.
+    void select_scene_texture(const std::string &directory, std::uint64_t token, const char *fixed_name) {
+        request_.directory=directory;
+        request_.frames.assign(1,token);
+        scene_name_=fixed_name;
+        copy_src_=true;
     }
 
     WGPUTextureUsage extra_usage() const { return copy_src_ ? WGPUTextureUsage_CopySrc : WGPUTextureUsage_None; }
@@ -101,7 +110,7 @@ public:
         const auto format = wgpuTextureGetFormat(texture);
         if (!width || !height || !rgba8(format) || !(wgpuTextureGetUsage(texture) & WGPUTextureUsage_CopySrc) ||
             blit[5] > width || blit[6] > height || stride > std::min(max_bytes, max_buffer_size) / height) {
-            std::fprintf(stderr, "[present-capture] frame %llu: unsupported acquired drawable extent, usage, format or buffer limit\n",
+            if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: unsupported acquired drawable extent, usage, format or buffer limit\n",
                          static_cast<unsigned long long>(source_frame));
             retire(source_frame);
             return;
@@ -117,7 +126,7 @@ public:
         bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
         buffer_ = wgpuDeviceCreateBuffer(device, &bd);
         if (!buffer_) {
-            std::fprintf(stderr, "[present-capture] frame %llu: cannot allocate readback buffer\n", static_cast<unsigned long long>(frame_));
+            if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: cannot allocate readback buffer\n", static_cast<unsigned long long>(frame_));
             retire(frame_);
             return;
         }
@@ -131,7 +140,9 @@ public:
         wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
     }
 
-    void complete(WGPUDevice device, bool presented) {
+    bool complete(WGPUDevice device, bool presented) {
+        if (!buffer_) return false;
+        bool saved = false;
         if (presented) {
             auto result = WGPUMapAsyncStatus_Force32;
             auto cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
@@ -144,21 +155,21 @@ public:
             // Poll until this map callback has run, so its stack state cannot
             // outlive the frame. This wait exists only on selected captures.
             while (result == WGPUMapAsyncStatus_Force32) wgpuDevicePoll(device, true, nullptr);
-            bool saved = false;
             if (result == WGPUMapAsyncStatus_Success) {
                 const auto *pixels = static_cast<const std::uint8_t *>(wgpuBufferGetConstMappedRange(buffer_, 0, size()));
                 if (pixels) saved = write(pixels);
                 wgpuBufferUnmap(buffer_);
             }
-            std::fprintf(stderr, "[present-capture] frame %llu: %s (%ux%u drawable, %ux%u GS)\n",
+            if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: %s (%ux%u drawable, %ux%u GS)\n",
                          static_cast<unsigned long long>(frame_), saved ? "saved" : "readback/write failed (check directory and existing file)",
                          width_, height_, blit_[0], blit_[1]);
             retire(frame_);
-        } else {
+        } else if (!scene_name_) {
             std::fprintf(stderr, "[present-capture] frame %llu: native present rejected; nothing saved\n", static_cast<unsigned long long>(frame_));
         }
         wgpuBufferRelease(buffer_);
         buffer_ = nullptr;
+        return saved;
     }
 
 private:
@@ -178,11 +189,12 @@ private:
         // or color arithmetic. The file's dimensions are the texture's own.
         char name[54];
         std::snprintf(name, sizeof name, "present_%05llu.ppm", static_cast<unsigned long long>(frame_));
-        const auto path = os::utf8(os::path(request_.directory) / name);
+        const auto path = os::utf8(os::path(request_.directory) / (scene_name_ ? scene_name_ : name));
         std::vector<std::uint8_t> row(static_cast<std::size_t>(width_) * 3);
         auto *file = os::open(path, "wbx");
         if (!file) return false;
-        bool ok = std::fprintf(file, "P6\n# native-wgpu-drawable source_frame=%llu gs=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
+        bool ok = scene_name_ ? std::fprintf(file, "P6\n# native-wgpu-scene-before-window-hud\n%u %u\n255\n",width_,height_) > 0 :
+            std::fprintf(file, "P6\n# native-wgpu-drawable source_frame=%llu gs=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
                                static_cast<unsigned long long>(frame_), blit_[0], blit_[1], (width_ - blit_[5]) / 2,
                                (height_ - blit_[6]) / 2, blit_[5], blit_[6], blit_[7], width_, height_) > 0;
         const auto red = bgra8(format_) ? 2 : 0, blue = 2 - red;
@@ -199,6 +211,7 @@ private:
     }
 
     Request request_;
+    const char *scene_name_{}; // fixed lifetime name for an exact retained texture
     bool copy_src_ = false;
     WGPUBuffer buffer_ = nullptr;
     std::uint64_t frame_ = 0;

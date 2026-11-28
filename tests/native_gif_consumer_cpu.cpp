@@ -1,4 +1,7 @@
 #include "at1_native_packets.hpp"
+#include "at1_backdrop.hpp"
+#include "at1_scene_capture.hpp"
+#include "at1_qmap_motion.hpp"
 #include "ps2/cpu.hpp"
 #include <array>
 #include <cstring>
@@ -6,6 +9,19 @@
 #include <tuple>
 #include <stdexcept>
 using ps2::Reg128;
+using ps2::load;
+namespace at1_geometry=ps2::at1_geometry;
+namespace at1_scene_capture=ps2::at1_scene_capture;
+namespace at1_backdrop=ps2::at1_backdrop;
+namespace at1_qmap_atlas=ps2::at1_qmap_atlas;
+namespace atlas_dma=ps2::atlas_dma;
+namespace motion_ingress=ps2::motion_ingress;
+namespace gs {
+struct {std::uint64_t fog{};} g_state;
+[[noreturn]] void write_packed_run(const std::uint8_t *,unsigned,std::uint64_t,unsigned,unsigned){std::abort();}
+[[noreturn]] void write_field_fan(const std::uint8_t *,unsigned,bool,const at1_backdrop::field_motion::Tag &){std::abort();}
+[[noreturn]] void write_backdrop_fan(const std::uint8_t *){std::abort();}
+}
 /* ACTUAL_WALK */
 struct Record {
     unsigned tags=0, images=0, packed_count=0;
@@ -22,7 +38,7 @@ struct Original {
     void packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){throw std::runtime_error("unexpected run");}
     void image(const std::uint8_t*,unsigned n){result.images+=n;}
 };
-struct Native:Original { const std::uint8_t *native_batch=nullptr; std::span<const at1::native_packets::Claim> native_claims{};at1::hud_packets::Walker hud{};/* ACTUAL_CLAIM */};
+struct Native:Original { const std::uint8_t *native_batch=nullptr; std::span<const at1::native_packets::Claim> native_claims{};const void *scene_claim=nullptr;at1::hud_packets::Walker hud{};/* ACTUAL_CLAIM */};
 Native* current=nullptr;
 unsigned accepted=0, attempts=0, invalidations=0;
 bool reject=false;

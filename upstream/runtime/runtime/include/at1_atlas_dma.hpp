@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -25,9 +26,17 @@ struct Cell { std::uint16_t left,top,right,bottom; };
 // the writer does not stage a claim and the original GS path remains intact.
 using Consumer = void (*)(const gs::State &,const gs::Vertex *,int,Cell);
 inline Consumer consumer;
-struct Claim { std::uint32_t offset; Cell cell; };
-// Only cells of actual emitted GIF quads cross this boundary. The reserved
-// word keeps the prefix layout stable and rejects obsolete mixed envelopes.
+inline constexpr std::uint64_t quad_namespace=0x51ull<<56;
+inline constexpr std::uint64_t quad_bit=1ull<<55; // disjoint from type-50 sprite parts
+struct Motion { std::uint64_t part{}, lifetime{}; };
+struct Proof {
+    Cell cell{};
+    std::uint32_t apron{};
+    Motion motion{};
+};
+struct Claim { std::uint32_t offset; Proof proof; };
+// Only claims for actual emitted GIF quads cross this boundary. The apron
+// and motion proofs share transport, but neither authorizes the other.
 struct Message {
     std::uint64_t epoch;
     std::uint32_t qwc, count;
@@ -47,17 +56,111 @@ inline void reset_epoch() noexcept {
     while(id && !epoch.compare_exchange_weak(id,id==UINT64_MAX?0:id+1,std::memory_order_relaxed)) {}
 }
 
+// EE-only revisions for the live type-50 Qmap slot, not the transient
+// packet/bank. A slot rebinding (even to identical values) starts a new
+// incarnation. Ordinary animation modifies the separately owned data record.
+namespace sprite_lifetimes {
+struct Owner {
+    std::uint32_t slot, descriptor, row, data, chart;
+    bool operator==(const Owner &) const = default;
+};
+struct Lease { Owner owner{}; std::uint32_t birth{}; };
+inline std::array<Lease,128> leases{};
+inline unsigned next{};
+inline std::uint32_t serial{}, low=ram_bytes, high{};
+inline std::uint64_t producer_epoch{};
+inline void written(std::uint32_t begin,std::uint64_t end) noexcept {
+    if(begin>=high || end<=low)return;
+    for(auto &lease:leases) if(lease.birth) {
+        const auto slot=lease.owner.slot;
+        if ((begin<slot+4u && end>slot) || (begin<slot+33u && end>slot+32u) ||
+            (begin<slot+40u && end>slot+36u)) lease.birth=0;
+    }
+}
+inline std::uint64_t bind(Owner owner) noexcept {
+    const auto id=epoch.load(std::memory_order_relaxed);
+    if (!id || id>UINT32_MAX) return 0;
+    if (producer_epoch!=id) {
+        producer_epoch=id; leases={}; next=serial=high=0; low=ram_bytes;
+    }
+    Lease *free=nullptr;
+    for(auto &lease:leases) {
+        if(lease.birth && lease.owner==owner) return (id<<32)|lease.birth;
+        if(lease.owner.slot==owner.slot) lease.birth=0;
+        if(!free && !lease.birth) free=&lease;
+    }
+    if(serial==UINT32_MAX)return 0;
+    auto &lease=free ? *free : leases[next++%leases.size()];
+    lease={owner,++serial}; low=std::min(low,owner.slot); high=std::max(high,owner.slot+40u);
+    return (id<<32)|lease.birth;
+}
+} // namespace sprite_lifetimes
+
+// The original Qmap list slot owns each placement. The descriptor and
+// resource row are authored bindings; the flattened data carries pose.
+namespace quad_lifetimes {
+using Owner=sprite_lifetimes::Owner;
+using Lease=sprite_lifetimes::Lease;
+inline std::atomic<bool> enabled{false};
+inline std::array<Lease,512> leases{};
+inline unsigned next{};
+inline std::uint32_t serial{};
+inline std::uint64_t producer_epoch{};
+struct Range {
+    std::uint32_t lo=ram_bytes, hi{};
+    bool intersects(std::uint32_t begin,std::uint64_t end) const noexcept {return begin<hi && end>lo;}
+    void add(unsigned start,unsigned size) noexcept {lo=std::min(lo,start);hi=std::max(hi,start+size);}
+};
+inline Range slots, descriptors, rows, charts;
+inline void written(std::uint32_t begin,std::uint64_t end) noexcept {
+    if(!producer_epoch || (!slots.intersects(begin,end) && !descriptors.intersects(begin,end) &&
+       !rows.intersects(begin,end) && !charts.intersects(begin,end)))return;
+    const auto overlaps=[&](unsigned at,unsigned size){return begin<at+size && end>at;};
+    for(auto &lease:leases) if(lease.birth) {
+        const auto &o=lease.owner;
+        if(overlaps(o.slot,4) || overlaps(o.slot+32,1) || overlaps(o.slot+36,4) ||
+           overlaps(o.descriptor,16) || overlaps(o.row,20) || overlaps(o.chart,4))lease.birth=0;
+    }
+}
+inline std::uint64_t bind(Owner owner) noexcept {
+    const auto id=epoch.load(std::memory_order_relaxed);
+    if(!id || id>UINT32_MAX)return 0;
+    if(producer_epoch!=id) {
+        producer_epoch=id;leases={};next=serial=0;slots=descriptors=rows=charts={};
+    }
+    Lease *free=nullptr;
+    for(auto &lease:leases) {
+        if(lease.birth && lease.owner.slot==owner.slot) {
+            if(lease.owner==owner)return (id<<32)|lease.birth;
+            free=&lease;
+            break;
+        }
+        if(!lease.birth && !free)free=&lease;
+    }
+    if(serial==UINT32_MAX)return 0;
+    auto &lease=free ? *free : leases[next++%leases.size()];
+    lease={owner,++serial};
+    slots.add(owner.slot,40);descriptors.add(owner.descriptor,16);
+    rows.add(owner.row,20);charts.add(owner.chart,4);
+    return (id<<32)|lease.birth;
+}
+} // namespace quad_lifetimes
+
 template<class T> inline T word(const std::uint8_t *p) noexcept {
     T result;
     std::memcpy(&result,p,sizeof result);
     return result;
 }
 inline unsigned context(const std::uint8_t *tag) noexcept { return (word<std::uint64_t>(tag)>>56)&1u; }
+inline std::uint64_t quad_tag(unsigned ctx) noexcept {return 0xa0ba400000008001ull|(std::uint64_t(ctx)<<56);}
+inline std::uint64_t quad_regs(unsigned ctx) noexcept {return 0xffffff4343434361ull+std::uint64_t(ctx)*16;}
+inline bool quad_header(const std::uint8_t *p,unsigned ctx) noexcept {
+    return word<std::uint64_t>(p)==quad_tag(ctx) && word<std::uint64_t>(p+8)==quad_regs(ctx);
+}
 inline bool quad(std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noexcept {
     const auto *p=packet.data();
     const unsigned ctx=context(p);
-    if(word<std::uint64_t>(p)!=(0xa0ba400000008001ull|(std::uint64_t(ctx)<<56)) ||
-       word<std::uint64_t>(p+8)!=0xffffff4343434361ull+std::uint64_t(ctx)*16 ||
+    if(!quad_header(p,ctx) ||
        cell.left>cell.right || cell.top>cell.bottom || cell.right>1022 || cell.bottom>1022) return false;
     const auto tex0=word<std::uint64_t>(p+32);
     const unsigned tw=(tex0>>26)&15u,th=(tex0>>30)&15u;
@@ -69,6 +172,14 @@ inline bool quad(std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noex
     }
     return true;
 }
+inline bool valid_proof(std::span<const std::uint8_t,quad_bytes> packet,const Proof &p) noexcept {
+    const auto id=p.motion.lifetime;
+    const auto part=p.motion.part;
+    if(p.apron>1 || (!p.apron && !part) || (p.apron && !quad(packet,p.cell)))return false;
+    if(!part)return !id;
+    return (part&0xffc0000000000000ull)==(quad_namespace|quad_bit) &&
+           (id>>32) && (id&UINT32_MAX) && quad_header(packet.data(),context(packet.data()));
+}
 template<class ReadClaim>
 inline bool valid_claim_records(std::span<const std::uint8_t> stream, unsigned count, ReadClaim read) noexcept {
     if(stream.size()<quad_bytes || !count || count>capacity) return false;
@@ -76,7 +187,7 @@ inline bool valid_claim_records(std::span<const std::uint8_t> stream, unsigned c
     for(unsigned i=0;i<count;++i) {
         const auto c=read(i);
         if((c.offset&15) || c.offset<end || c.offset>stream.size()-quad_bytes ||
-           !quad(std::span<const std::uint8_t,quad_bytes>(stream.data()+c.offset,quad_bytes),c.cell))return false;
+           !valid_proof(std::span<const std::uint8_t,quad_bytes>(stream.data()+c.offset,quad_bytes),c.proof))return false;
         end=c.offset+quad_bytes;
     }
     return true;
@@ -147,7 +258,7 @@ inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) n
 // EE thread only. Observe physical RAM writes after reservation, even if they
 // restore the same bytes. Two display banks may be alive before DMA. The cheap
 // union-envelope test avoids traversing pending records for ordinary stores.
-struct Pending { std::uint32_t at; Cell cell; std::array<std::uint8_t,quad_bytes> packet; };
+struct Pending { std::uint32_t at; Proof proof; std::array<std::uint8_t,quad_bytes> packet; };
 inline std::array<Pending,capacity*2> pending;
 inline unsigned used;
 inline std::uint32_t low=ram_bytes,high;
@@ -161,19 +272,23 @@ inline bool overlaps(std::uint64_t lo,std::uint64_t hi,const Pending &p) noexcep
 inline void written(std::uint32_t address,unsigned size) noexcept {
     const auto at=address&0x1fffffffu;
     const auto end=std::uint64_t(at)+size;
-    if(at>=high || end<=low || !size)return;
+    if(!size)return;
+    sprite_lifetimes::written(at,end);
+    quad_lifetimes::written(at,end);
+    if(at>=high || end<=low)return;
     unsigned keep=0;
     for(unsigned i=0;i<used;++i)if(!overlaps(at,end,pending[i]))pending[keep++]=pending[i];
     if(keep!=used){used=keep;rebind();}
 }
-inline void stage(std::uint32_t at,std::span<const std::uint8_t,quad_bytes> bytes,Cell cell) noexcept {
+inline bool stage(std::uint32_t at,std::span<const std::uint8_t,quad_bytes> bytes,Proof proof) noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
     if(id!=producer_epoch){clear();producer_epoch=id;}
-    if(!id || !at || (at&15) || at>ram_bytes-quad_bytes || used==pending.size() || !quad(bytes,cell))return;
-    auto &out=pending[used++];out.at=at;out.cell=cell;
+    if(!id || !at || (at&15) || at>ram_bytes-quad_bytes || used==pending.size() || !valid_proof(bytes,proof))return false;
+    auto &out=pending[used++];out.at=at;out.proof=proof;
     std::memcpy(out.packet.data(),bytes.data(),quad_bytes);
     if(at<low)low=at;
     if(at+quad_bytes>high)high=at+quad_bytes;
+    return true;
 }
 inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool normal,Message &out) noexcept {
     const auto at=address&0x1fffffffu;
@@ -189,7 +304,7 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
         if(!overlaps(at,std::uint64_t(at)+bytes.size(),p)){pending[keep++]=p;continue;}
         if(!admissible || p.at<at || p.at-at>bytes.size()-quad_bytes ||
            std::memcmp(p.packet.data(),bytes.data()+p.at-at,quad_bytes))continue;
-        if(count<capacity)out.claims[count++]={p.at-at,p.cell};
+        if(count<capacity)out.claims[count++]={p.at-at,p.proof};
     }
     used=keep;rebind();
     if(!count)return false;
@@ -209,7 +324,7 @@ namespace scratch_cells {
 inline constexpr unsigned scratch_base=0x70000000u, dma_base=0x80000000u;
 struct Pending {
     unsigned offset{};
-    Cell cell{};
+    Proof proof{};
     std::array<std::uint8_t,quad_bytes> packet{};
     std::array<scratch_revision::Snapshot,3> revisions{};
 };
@@ -223,10 +338,10 @@ inline void sync() noexcept {
     if(id!=producer_epoch){discard();producer_epoch=id;}
 }
 inline bool has_pending() noexcept {sync();return batches[0].count || batches[1].count;}
-inline void stage(unsigned display,unsigned offset,std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noexcept {
+inline bool stage(unsigned display,unsigned offset,std::span<const std::uint8_t,quad_bytes> packet,Proof proof) noexcept {
     sync();
     if(!producer_epoch || (offset&15u) || offset>=2*bank_bytes ||
-       offset%bank_bytes>bank_bytes-quad_bytes || !quad(packet,cell))return;
+       offset%bank_bytes>bank_bytes-quad_bytes || !valid_proof(packet,proof))return false;
     const auto bank=offset/bank_bytes;
     auto &list=banks[bank];auto &batch=batches[bank];
     if(batch.display!=display || batch.transfer_bytes)batch={display};
@@ -237,14 +352,15 @@ inline void stage(unsigned display,unsigned offset,std::span<const std::uint8_t,
     for(unsigned i=0;i<count;++i)
         if(list[i].offset+quad_bytes<=offset || offset+quad_bytes<=list[i].offset)list[keep++]=list[i];
     count=keep;
-    if(count==capacity)return;
+    if(count==capacity)return false;
     Pending claim;
-    claim.offset=offset;claim.cell=cell;
+    claim.offset=offset;claim.proof=proof;
     std::memcpy(claim.packet.data(),packet.data(),quad_bytes);
     claim.revisions={scratch_revision::snapshot80(offset),scratch_revision::snapshot80(offset+64),
                      scratch_revision::snapshot80(offset+96)};
-    if(std::any_of(claim.revisions.begin(),claim.revisions.end(),[](const auto &s){return !s.epoch;}))return;
+    if(std::any_of(claim.revisions.begin(),claim.revisions.end(),[](const auto &s){return !s.epoch;}))return false;
     list[count++]=std::move(claim);
+    return true;
 }
 inline void arm(unsigned display,unsigned bank,unsigned qwc) noexcept {
     sync();
@@ -279,7 +395,7 @@ inline bool append(unsigned address,std::span<const std::uint8_t> bytes,bool nor
         if(offset>bytes.size() || bytes.size()-offset<quad_bytes ||
            std::memcmp(bytes.data()+offset,p.packet.data(),quad_bytes) ||
            !std::all_of(p.revisions.begin(),p.revisions.end(),scratch_revision::matches))continue;
-        out.claims[accepted++]={offset,p.cell};
+        out.claims[accepted++]={offset,p.proof};
     }
     if(!accepted)return false;
     std::sort(out.claims.begin(),out.claims.begin()+accepted,[](const auto &x,const auto &y){return x.offset<y.offset;});
@@ -298,4 +414,50 @@ struct Scope {
     explicit Scope(const Kick &k) noexcept:prior(active){active=prior?nullptr:&k;}
     ~Scope(){active=prior;}
 };
+
+namespace quad_kick {
+struct Endpoint {
+    std::uint32_t ordinal;
+    std::uint64_t part, lifetime;
+};
+struct Kick {
+    Endpoint endpoint;
+    const std::uint8_t *payload;
+    bool consumed{};
+};
+inline thread_local Kick *active;
+class Scope {
+    Kick claim_;
+    Kick *prior_;
+public:
+    Scope(Motion m,const std::uint8_t *payload,unsigned ordinal) noexcept
+        :claim_{{ordinal,m.part,m.lifetime},payload},prior_(active) {active=prior_||!m.part||ordinal>1?nullptr:&claim_;}
+    ~Scope(){active=prior_;}
+    Scope(const Scope &)=delete;
+    Scope &operator=(const Scope &)=delete;
+};
+
+// Called from the ordinary raster intake, including the atlas cell path.
+// Match the actual assembler queue; retain the original stock shape, setup
+// and resource instead of submitting a second typed draw.
+template<class State,class Vertex>
+inline std::optional<Endpoint> match(const State &s,const Vertex *v,int count) noexcept {
+    auto *k=active;
+    if(!k || std::exchange(k->consumed,true) || count!=3 || !current(k->endpoint.lifetime>>32))return {};
+    const auto *p=k->payload;
+    const auto ctx=context(p-16);
+    const auto attr=(s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull));
+    if(attr!=(0x174u|(ctx<<9)) || s.ctx[ctx].tex0!=word<std::uint64_t>(p+16))return {};
+    for(unsigned i=0;i<3;++i) {
+        const auto *uv=p+32+32*(k->endpoint.ordinal+i);
+        const auto *xyz=uv+16;
+        const auto &a=v[i];
+        if(a.x!=word<std::uint16_t>(xyz) || a.y!=word<std::uint16_t>(xyz+4) ||
+           a.z!=((word<std::uint32_t>(xyz+8)>>4)&0xffffffu) || a.f!=((word<std::uint32_t>(xyz+12)>>4)&255u) ||
+           a.u!=(word<std::uint16_t>(uv)&0x3fffu) || a.v!=(word<std::uint16_t>(uv+4)&0x3fffu) ||
+           a.r!=p[0] || a.g!=p[4] || a.b!=p[8] || a.a!=p[12])return {};
+    }
+    return k->endpoint;
+}
+} // namespace quad_kick
 }

@@ -30,10 +30,9 @@ inline void written(std::uint32_t address,unsigned bytes) {
     at1_hse_shadow::bank_written(address,bytes);
 #endif
     atlas_dma::written(address,bytes);
-    if(!enabled.load(std::memory_order_relaxed)||!bytes)return;
     // EE cached/uncached kernel aliases address the same physical RAM.
     const std::uint64_t a=address&0x1fffffffu,end=a+bytes;
-    if(a>=base+slots*4||end<=base)return;
+    if(!bytes||a>=base+slots*4||end<=base||!enabled.load(std::memory_order_relaxed))return;
     for(unsigned i=0;i<slots;++i)if(a<base+(i+1)*4&&end>base+i*4){
         if(revisions[i]==std::numeric_limits<std::uint64_t>::max()){
             exhausted=true;enabled.store(false,std::memory_order_relaxed);return;

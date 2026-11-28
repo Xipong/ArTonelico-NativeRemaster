@@ -16,7 +16,22 @@ class SceneMotionOutput {
     using Layout = ::at1::wgpu_scene::PoseTarget;
     using Renderer = ::at1::wgpu_scene::EffectRenderer;
 public:
+    using Encoder = std::unique_ptr<std::remove_pointer_t<WGPUCommandEncoder>,decltype(&wgpuCommandEncoderRelease)>;
+    using Commands = std::unique_ptr<std::remove_pointer_t<WGPUCommandBuffer>,decltype(&wgpuCommandBufferRelease)>;
+    using Receipt = ::at1::wgpu_scene::MotionRecording;
+    struct Recording {
+        Encoder encoder{nullptr,wgpuCommandEncoderRelease};
+        Receipt receipt;
+        explicit operator bool() const noexcept { return bool(receipt); }
+    };
     explicit SceneMotionOutput(WGPUDevice device) : device_(device), presenter_(device) {}
+    bool publish(const Source &source, ::at1::wgpu_scene::MotionReplay::Lease replay) {
+        if (!presenter_.publish(source,std::move(replay))) { reset(); return false; }
+        left_=std::move(right_);
+        right_=source;
+        attempted_={};
+        return true;
+    }
     bool publish(const Source &source, const Renderer &renderer,
                  const ::at1::wgpu_scene::AuthoredPose &pose, const ::at1::effect_author::Group &group,
                  ::at1::hse_source::Opacity opacity) {
@@ -35,8 +50,9 @@ public:
     }
     const Source &left() const noexcept { return left_; }
     const Source &right() const noexcept { return right_; }
-    bool paired() const noexcept {
-        return left_.target && presenter_.plan_deadlines(240,left_.deadline_ns).front().ordinal;
+    bool paired() const noexcept { return presenter_.paired(); }
+    bool arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
+        return presenter_.arm_midpoint(ready,due,expires);
     }
     bool spare_banks(Fence completed, auto &&make_group) {
         if (!right_.target) return false;
@@ -52,10 +68,11 @@ public:
             desc.size={layout.width,layout.height,1};
             desc.mipLevelCount=desc.sampleCount=1;
             desc.format=::at1::wgpu_scene::Painter::color_format;
-            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc;
+            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|
+                WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
             const auto color=wgpuDeviceCreateTexture(device_,&desc);
             desc.format=::at1::wgpu_scene::Painter::depth_format;
-            desc.usage=WGPUTextureUsage_RenderAttachment;
+            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
             const auto depth=wgpuDeviceCreateTexture(device_,&desc);
             if (color && depth && next_generation_) {
                 bank.target=Target::retain(layout,next_generation_--,color,depth,views.depth_max,views.x_scale);
@@ -68,41 +85,34 @@ public:
         return ready;
     }
     bool can_record(const Slot &slot) const noexcept {
-        if (!slot.ordinal || slot.ordinal>banks_.size() || !slot.spare || !right_.target ||
-            !slot.held || *slot.held!=right_ || !paired() ||
-            !left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed) ||
-            slot.shown_token!=left_.token || slot.shown_ns<left_.deadline_ns || slot.shown_ns>=slot.deadline_ns ||
-            slot.now_ns<slot.shown_ns || slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns ||
-            slot.expires_ns>right_.deadline_ns || (slot.now_ns<slot.deadline_ns &&
-                slot.deadline_ns-slot.now_ns>std::min(slot.lead_ns,slot.expires_ns-slot.deadline_ns))) return false;
+        if (!presenter_.can_prepare(slot)) return false;
         const auto i=slot.ordinal-1;
         return !attempted_[i] && banks_[i].compatible(*right_.target) &&
             banks_[i].reusable(slot.completed);
     }
-    bool record(const Slot &slot, const Renderer &renderer, auto &&submit) {
-        if (!can_record(slot)) return false;
+    Recording prepare(const Slot &slot, const Renderer &renderer) {
+        if (!can_record(slot)) return {};
         const auto i=slot.ordinal-1;
         attempted_[i]=true;
-        auto &bank=banks_[i];
-        const auto encoder=wgpuDeviceCreateCommandEncoder(device_,nullptr);
-        if (!encoder) return false;
-        const auto recording=presenter_.try_record(slot,renderer,encoder,bank.target);
-        if (recording) {
-            const auto command=wgpuCommandEncoderFinish(encoder,nullptr);
-            Fence queued{};
-            if (command) {
-                queued=submit(command);
-                if (queued.index) bank.used=queued;
-                wgpuCommandBufferRelease(command);
-            }
-            const bool receipt=presenter_.submitted(recording,queued);
-            wgpuCommandEncoderRelease(encoder);
-            return receipt;
-        }
-        wgpuCommandEncoderRelease(encoder);
-        return false;
+        Recording recording;
+        recording.encoder.reset(wgpuDeviceCreateCommandEncoder(device_,nullptr));
+        if (recording.encoder)
+            recording.receipt=presenter_.try_record(slot,renderer,recording.encoder.get(),banks_[i].target);
+        return recording;
+    }
+    bool submitted(unsigned ordinal,Receipt receipt,Fence queued) {
+        if (queued.index) banks_[ordinal-1].used=queued;
+        return presenter_.submitted(receipt,queued);
+    }
+    bool record(const Slot &slot, const Renderer &renderer, auto &&submit) {
+        const auto recording=prepare(slot,renderer);
+        if (!recording) return false;
+        const Commands commands{wgpuCommandEncoderFinish(recording.encoder.get(),nullptr),wgpuCommandBufferRelease};
+        return submitted(slot.ordinal,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
+    Fence queued_draw(const Slot &slot) const noexcept { return presenter_.queued_draw(slot); }
+    Target::Lease claim_ordered(const Slot &slot,Fence tail) noexcept { return presenter_.take_ordered(slot,tail); }
     bool eligible(const Slot &slot) const noexcept { return presenter_.eligible(slot); }
     WGPUBindGroup group(unsigned ordinal) const noexcept { return banks_[ordinal-1].group; }
     void consumed(unsigned ordinal,Fence exact_reader) noexcept { banks_[ordinal-1].used=exact_reader; }

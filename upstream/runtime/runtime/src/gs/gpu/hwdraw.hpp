@@ -107,6 +107,10 @@ struct NativeEffect {
 };
 
 enum class TitleLayer { none, begin, end, whole };
+struct SceneMotionShape {
+    std::uint32_t primitive{}, shape{};
+    std::uint64_t part{}, lifetime{};
+};
 // Private scene-arena material tags. They are not DDS format codes.
 inline constexpr std::uint32_t kOwnedRgba = 0x204u;
 inline constexpr std::uint32_t kOwnedFmvRgba = 0x404u;
@@ -134,6 +138,7 @@ struct SceneBatch {
     bool audit_wide = false; // actual ingress frame is in the existing scene-audit window
     std::span<const std::uint32_t> mipmaps{}; // eight immutable TEX1/level words per setup
     std::optional<::at1::wgpu_scene::RGB24WholeLayer> title_coat;
+    std::span<const SceneMotionShape> motion_shapes;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -179,10 +184,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~
 // The first eight upload words describe the destination; formats preserve
 // physical halfword, byte and nibble lanes in every aliased native target.
 using SceneUploadParams = std::uint32_t (*)(const std::initializer_list<std::uint32_t> &);
+enum class SceneUploadOrigin { unproved, host_bytes };
 void scene_begin_uploads();
 void scene_end_uploads();
 void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u,
-                  const std::uint32_t *upload = nullptr, SceneUploadParams params = nullptr);
+                  const std::uint32_t *upload = nullptr, SceneUploadParams params = nullptr,
+                  SceneUploadOrigin origin = SceneUploadOrigin::unproved);
 // Output clip in physical samples and the logical viewport that maps to them.
 struct SceneCanvas {
     std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;
@@ -255,16 +262,19 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue);
 void authored_scene_device_reset();
 void scene_title_device_reset() noexcept;
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
-const ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept;
+::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept;
 struct SceneMotionFrame {
     std::uint64_t picture{}, layout{}, continuity{};
     ::at1::wgpu_scene::HeldSceneTarget::Lease target;
     ::at1::effect_author::Group group;
     std::vector<::at1::wgpu_scene::AuthoredPart> parts;
+    ::at1::wgpu_scene::MotionReplay::Lease replay;
 };
 // Render owner only. Capture never changes canonical draw admission, and
 // defaults to off. A seal is consumable once, after its command is recorded.
 void scene_motion_capture(bool enabled) noexcept;
+bool scene_motion_capturing() noexcept;
+void scene_motion_audit(std::uint64_t picture) noexcept;
 [[nodiscard]] std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t picture,std::uint64_t layout) noexcept;
 #ifdef AT1_HSE_SHADOW
 enum class ShadowDepth { gs, preview };
@@ -324,13 +334,14 @@ inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
 }
 // Query after encoding preceding native work, even while a pass is open.
 bool has_dirty_surfaces();
+bool dirty_surfaces_touch(const std::bitset<512> &pages);
 // Close any open pass, encode the preceding native work, then call at a
 // source-memory read/write boundary. Packed bytes are an export of native
 // attachments and never an independent raster result.
 void export_dirty_surfaces(WGPUCommandEncoder enc);
 void source_memory_written();
 void source_memory_written(const std::bitset<512> &pages);
-void source_palette_written(unsigned slot);
+void source_palette_written(const std::uint32_t *record);
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto,

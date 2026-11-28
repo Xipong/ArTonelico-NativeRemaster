@@ -1,4 +1,6 @@
 #include "at1_model_transport.hpp"
+#include "at1_backdrop.hpp"
+#include "at1_geometry.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_title_backdrop.hpp"
 #include "at1_new_game_transition.hpp"
@@ -7,6 +9,7 @@
 #include "gs.hpp"
 #include "clut_comparators.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_motion_ingress.hpp"
 #if defined(PS2_GPU) && defined(AT1_HSE_SHADOW)
 #include "gpu/hwdraw.hpp"
 #endif
@@ -1863,6 +1866,42 @@ void finish(const Cpu &c) {
 }
 }
 
+#ifdef PS2_GPU
+// A source draw may replace exactly one authenticated stock kick. Still
+// execute every PACKED write, including the assembler's rollover below.
+static bool try_source_geometry(const State &s,const Vertex *v,int count) {
+    auto *claim=at1_geometry::active_kick;
+    if(!claim || std::exchange(claim->consumed,true))return false;
+    const auto &d=claim->draw;
+    const auto &h=d.header;
+    namespace ingress=motion_ingress;
+    const auto family=static_cast<at1_geometry::Family>(h.family);
+    const auto observed=family==at1_geometry::Family::actor ? (claim->assembled_kind==6 ? ingress::Family::actor_sprite : ingress::Family::actor_strip) :
+        family==at1_geometry::Family::qmap ? ingress::Family::qmap_sprite : ingress::Family::field;
+    const bool observe=d.motion_part && ingress::gs.active();
+    if(observe) ingress::gs.hit(observed,ingress::Step::kick);
+    if(!at1_geometry::consumer)return false;
+    const auto kind=unsigned(s.prim)&7u;
+    const auto prim=(s.prmodecont&1u)?s.prim:(kind|(s.prmode&~7ull));
+    if(kind!=claim->assembled_kind || (prim&~7ull)!=(h.prim&~7u) ||
+       h.count!=unsigned(count) || !(h.flags&at1_geometry::source_plane) ||
+       (h.flags&at1_geometry::texture_write) || !at1_geometry::valid(d) ||
+       ((prim&16u) && s.ctx[(prim>>9)&1u].tex0!=h.tex0))return false;
+    for(int i=0;i<count;++i) {
+        const auto &p=d.vertices[i];
+        const auto rgba=unsigned(v[i].r)|(unsigned(v[i].g)<<8)|(unsigned(v[i].b)<<16)|(unsigned(v[i].a)<<24);
+        if(p.x!=float(v[i].x)/16 || p.y!=float(v[i].y)/16 || p.z!=v[i].z || p.fog!=v[i].f || p.rgba!=rgba)
+            return false;
+        if((prim&0x100u) ? (p.u!=float(v[i].u) || p.v!=float(v[i].v)) :
+                           (p.u!=v[i].s || p.v!=v[i].t || p.q!=v[i].q))return false;
+    }
+    if(observe) ingress::gs.hit(observed,ingress::Step::matched);
+    const bool accepted=at1_geometry::consumer(s,d);
+    if (observe && accepted) ingress::gs.hit(observed,ingress::Step::admitted);
+    return accepted;
+}
+#endif
+
 // Inlined into the PACKED run (write_packed_run): as a call of its own it cost the ship about 0.15 ms of the drawing thread a frame.
 [[gnu::always_inline]] static inline void kick(bool draw) {
     State &s = g_state;
@@ -1889,6 +1928,8 @@ void finish(const Cpu &c) {
                 const bool accepted = prim == 6 && needed == 2 && gpu::draw_authored_rgb24_band(s, s.queue, band->rgb);
                 report_new_game_band(accepted ? "draw-replaced" : "renderer-refused", at1_new_game_transition::pair_image_messages);
                 if (!accepted) gpu::draw(s, s.queue, needed);
+            } else if(at1_geometry::active_kick && try_source_geometry(s,s.queue,needed)) [[unlikely]] {
+                // The typed renderer owns this ordered raster, not the GS GPU path.
             } else if(endpoint) [[unlikely]] {
                 const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
                 gpu::draw(s, s.queue, needed);
@@ -2216,22 +2257,53 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
     }
 }
 
-// Called only for a complete, source-marked fan. Take the attributes from
-// the real GS vertex assembler (including STQ, tint and fog), not a second
-// material decoder. The compatibility raster gets the four original vertices.
-void write_backdrop_fan(const std::uint8_t *data) {
+namespace {
+namespace field=at1_backdrop::field_motion;
+void write_field_fan_impl(const std::uint8_t *data,unsigned corners,bool reflect,const field::Tag *id) {
 #ifdef PS2_GPU
     const auto &s = g_state;
     const auto attr = s.prmodecont & 1u ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull);
     const auto &ctx = s.ctx[(attr >> 9) & 1u];
+    const bool starting = gpu_on() && !s.count && (attr & 0x117u) == 0x15u;
+    bool typed=starting && id && at1_geometry::consumer && ctx.tex0==id->tex0;
+    std::array<at1_geometry::Vertex,field::max_corners> expected{};
+    if(typed) for(unsigned i=0;i<corners;++i) {
+        Reg128 st,rgba,xyz;
+        std::memcpy(&st,data+i*48,16);
+        std::memcpy(&rgba,data+i*48+16,16);
+        std::memcpy(&xyz,data+i*48+32,16);
+        auto &p=expected[i];
+        p={float(xyz.w[0]&65535u)/16.f,float(xyz.w[1]&65535u)/16.f,xyz.w[2],
+           (rgba.w[0]&255u)|((rgba.w[1]&255u)<<8)|((rgba.w[2]&255u)<<16)|((rgba.w[3]&255u)<<24),
+           std::bit_cast<float>(st.w[0]),std::bit_cast<float>(st.w[1]),std::bit_cast<float>(st.w[2]),
+           unsigned(s.fog>>56)};
+        if(!std::isfinite(p.u)||!std::isfinite(p.v)||!std::isfinite(p.q)||p.q<=0.f) {typed=false;break;}
+    }
+    const auto triangle=[&](unsigned ordinal,const at1_geometry::Vertex &a,const at1_geometry::Vertex &b,
+                            const at1_geometry::Vertex &c) {
+        at1_geometry::Draw d{};
+        const auto layer=id->layer==field::Layer::floor ? at1_geometry::Family::floor :
+                         id->layer==field::Layer::decor ? at1_geometry::Family::decor : at1_geometry::Family::backdrop;
+        d.header={unsigned((attr&~7ull)|3u),id->tex0,id->scale,at1_geometry::world|at1_geometry::source_plane,
+                  3,unsigned(layer),{}};
+        d.motion_part=field::part(*id,ordinal); d.motion_lifetime=id->life;
+        d.vertices[0]=a;d.vertices[1]=b;d.vertices[2]=c;
+        return d;
+    };
     const unsigned origin = ctx.xyoffset & 0xffffu;
-    if (gpu_on() && !s.count && (attr & 0x117u) == 0x15u &&
-        (ctx.scissor & 0xffffffffu) == (639u << 16) && ((ctx.frame >> 16) & 63u) == 10u) {
+    const bool extend=reflect && starting && (ctx.scissor & 0xffffffffu) == (639u << 16) &&
+                      ((ctx.frame >> 16) & 63u) == 10u;
+    if (typed || extend) {
         std::array<Vertex, 4> v;
-        for (unsigned i = 0; i < v.size(); ++i) {
-            write_packed_run(data + i*48, 3, 0x512, 3, 0);
-            v[i] = s.queue[i != 0];
+        for (unsigned i = 0; i < corners; ++i) {
+            if(typed && i>=2) {
+                const auto d=triangle(i-2,expected[0],expected[i-1],expected[i]);
+                const at1_geometry::KickScope scope(d,5u);
+                write_packed_run(data+i*48,3,0x512,3,0);
+            } else write_packed_run(data+i*48,3,0x512,3,0);
+            if(extend) v[i]=s.queue[i!=0];
         }
+        if(!extend) return;
         const auto edge = v[0].x, right = v[1].x;
         // Only a non-degenerate rectangle with a left edge in the added
         // aperture. The reflected triangles are strictly outside the fixed
@@ -2243,13 +2315,31 @@ void write_backdrop_fan(const std::uint8_t *data) {
             if (!std::isfinite(p.q) || p.q <= 0.f || !std::isfinite(p.s) || !std::isfinite(p.t)) return;
             p.x = 2u*edge - p.x;
         }
-        const Vertex first[]{v[0], v[1], v[2]}, second[]{v[0], v[2], v[3]};
-        gpu::draw(s, first, 3);
-        gpu::draw(s, second, 3);
+        const auto reflected=[&](unsigned i) {
+            const Vertex vertices[]{v[0],v[i-1],v[i]};
+            if(typed) {
+                auto a=expected[0],b=expected[i-1],c=expected[i];
+                a.x=float(vertices[0].x)/16.f;b.x=float(vertices[1].x)/16.f;c.x=float(vertices[2].x)/16.f;
+                const auto d=triangle(8+i-2,a,b,c);
+                const at1_geometry::KickScope scope(d,5u);
+                if(try_source_geometry(s,vertices,3)) return;
+            }
+            gpu::draw(s,vertices,3);
+        };
+        reflected(2);reflected(3);
         return;
     }
+#else
+    (void)reflect;(void)id;
 #endif
-    write_packed_run(data, 12, 0x512, 3, 0);
+    write_packed_run(data,3*corners,0x512,3,0);
+}
+} // namespace
+void write_backdrop_fan(const std::uint8_t *data) {
+    write_field_fan_impl(data,4,true,nullptr);
+}
+void write_field_fan(const std::uint8_t *data,unsigned corners,bool reflect,const field::Tag &id) {
+    write_field_fan_impl(data,corners,reflect,&id);
 }
 
 static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {
@@ -2485,8 +2575,11 @@ void vblank(bool start) {
     if (start) {
         g_odd_field = !g_odd_field;
         raise(8);
-        if (queue::active()) queue::post(queue::kVblank, static_cast<std::uint32_t>(frame_count()), 0, nullptr, 0);
+        const auto frame=frame_count();
+        motion_ingress::ee.turn(motion_ingress::range(),frame,"ee");
+        if (queue::active()) queue::post(queue::kVblank, static_cast<std::uint32_t>(frame), 0, nullptr, 0);
         else {
+            motion_ingress::gs.turn(motion_ingress::range(),frame,"gs");
             rb::render_boundary(frame_count());
             trace::frame_start(frame_count());
 #ifdef PS2_GPU
@@ -2825,6 +2918,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0) &&
             source_turn.yield(h.arg0, g_options.pal ? 50 : 60, std::chrono::steady_clock::now()))
             return Rendered::busy;
+        if (gpu::pending_midpoint_turn()) return Rendered::busy;
 #endif
         bool presented = false;
         hitch::Clock::time_point step_start{};
@@ -3024,6 +3118,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kSoftReset: soft_reset(); break;
         case queue::kVblank:
             tail_trace::source_frame = h.arg0;
+            motion_ingress::gs.turn(motion_ingress::range(),h.arg0,"gs");
 #if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
             // kPresent, if any, already chose the scanout. Never allow the
             // closing interval to supply evidence to the next picture.
@@ -3038,6 +3133,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
+            motion_ingress::gs.seal(h.arg0);
             const tail_trace::Scope seal("gs-seal", h.arg0, g_presented.load(std::memory_order_relaxed)+1);
             at1::model_transport::receiver.present(h.arg0);
             QueuedPicture picture;

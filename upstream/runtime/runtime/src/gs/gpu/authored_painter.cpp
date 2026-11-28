@@ -59,7 +59,7 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
     return authored_renderer.init(device,queue,::at1::wgpu_scene::NearDepth::large,
         ::at1::wgpu_scene::Interpolation::enabled);
 }
-const ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { return authored_renderer; }
+::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { return authored_renderer; }
 void authored_scene_device_reset() {
     scene_motion_capture(false);
     scene_title_device_reset();

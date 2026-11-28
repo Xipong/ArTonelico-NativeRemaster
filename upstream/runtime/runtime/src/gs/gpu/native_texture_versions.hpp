@@ -11,6 +11,13 @@ namespace ps2::gs::gpu::hw::texture_import {
 using Pages = std::bitset<512>;
 inline constexpr unsigned clut_slots = 2048;
 
+struct PaletteIdentity {
+    std::uint64_t revision{};
+    unsigned cbp{};
+    bool canonical{};
+    bool operator==(const PaletteIdentity &) const = default;
+};
+
 // Mark inclusive page coordinates in the 512-page physical address space.
 inline void add_page_rows(Pages &out,unsigned bp,unsigned stride,unsigned left,unsigned right,
                           unsigned top,unsigned bottom) {
@@ -97,7 +104,11 @@ void visit_set_bits(std::uint64_t bits,F visit) {
 class Versions {
     std::array<std::uint64_t, 512> packed_{};
     std::array<std::uint64_t, 8> block_latest_{};
-    std::array<std::uint64_t, clut_slots> latched_{};
+    struct Latch {
+        std::uint64_t serial{}, epoch{};
+        PaletteIdentity source{};
+    };
+    std::array<Latch, clut_slots> latched_{};
     std::uint64_t serial_{};
     std::uint64_t epoch_{1};
 
@@ -106,7 +117,7 @@ class Versions {
             clear();
             packed_.fill(0);
             block_latest_.fill(0);
-            latched_.fill(0);
+            latched_.fill({});
             serial_ = 0;
         }
         return ++serial_;
@@ -125,10 +136,34 @@ public:
             else visit_set_bits(bits,[&](unsigned p){first[p]=seq;});
         },std::make_index_sequence<8>{});
     }
-    void latch(unsigned slot) { latched_[slot % clut_slots] = next(); }
+    void latch(unsigned slot) { latched_[slot % clut_slots] = {next(),0,{}}; }
+
+    // The production CSM1 CT32 8-bit kernel permutes entries in a 16x16
+    // rectangle: swizzle blocks 0,1,2,3, each 256 bytes, at the actual CBP.
+    // The upper 256 slot entries are inherited but the gated consumer reads
+    // only the lower half. CSM2, partial and unknown writes are slot-local.
+    void latch(const std::uint32_t *record) {
+        const auto slot=record[1];
+        if(slot>=clut_slots) return;
+        latch(slot);
+        const auto cbp=record[2];
+        if(cbp>=0x4000u || record[3]!=0 || record[4]!=0 || record[6]!=1 || record[10]!=(256u<<16)) return;
+        const auto revision=std::max(packed_[cbp>>5],packed_[((cbp+3u)&0x3fffu)>>5]);
+        auto &entry=latched_[slot];
+        entry.epoch=epoch_;
+        entry.source={revision,cbp,true};
+    }
+
+    // Compare the frozen source as of the actual load, not the current CBP
+    // contents. A subsequent write to VRAM cannot change an old latch.
+    PaletteIdentity palette(unsigned slot,bool lower_ct32) const {
+        if(slot>=clut_slots) return {};
+        const auto &entry=latched_[slot];
+        return lower_ct32 && entry.epoch==epoch_ ? entry.source : PaletteIdentity{entry.serial,0,false};
+    }
 
     std::uint64_t revision(const Pages &pages, unsigned slot = clut_slots) const {
-        auto latest = slot < clut_slots ? latched_[slot] : std::uint64_t{};
+        auto latest = slot < clut_slots ? latched_[slot].serial : std::uint64_t{};
         visit_page_blocks(pages,[&](unsigned block,std::uint64_t bits) {
             if(block_latest_[block]<=latest) return;
             if(bits==~std::uint64_t{}) latest=block_latest_[block];

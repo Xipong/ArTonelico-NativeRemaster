@@ -117,6 +117,7 @@ using PresentationClock = std::chrono::steady_clock;
 struct ScheduledMotionPair {
     std::uint64_t before{}, after{};
     PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};
+    PresentationClock::time_point midpoint{}, midpoint_expires{}; // fixed pair-local host turn
     explicit operator bool() const noexcept { return before && after; }
 };
 struct ScheduledMotionSlot {
@@ -125,6 +126,7 @@ struct ScheduledMotionSlot {
     unsigned hz{}, ordinal{};
 };
 ScheduledMotionPair scheduled_motion_pair();
+bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
 PresentationClock::time_point scheduled_source_deadline();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw,

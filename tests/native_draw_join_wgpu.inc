@@ -5,9 +5,11 @@ struct DrawCallCensus {
     unsigned physical_calls{}, joined_calls{};
 };
 DrawCallCensus *draw_call_census{};
+unsigned native_draw_calls{};
 }
 extern "C" void __real_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
 extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder pass,std::uint32_t n,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
+    ++native_draw_calls;
     if (auto *c=draw_call_census) {
         ps2::gs::gpu::need(n && n%6==0 && instances==1,"join replay must contain only complete sprites");
         c->joined_calls+=n>6;

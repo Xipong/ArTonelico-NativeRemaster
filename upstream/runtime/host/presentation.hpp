@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string_view>
 #include <vector>
+#include "../engine/include/at1/scene_motion.hpp"
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
@@ -77,15 +78,28 @@ public:
         std::lock_guard lock(mutex_);
         return !period_.count() || !armed_ || now >= next_;
     }
+    // Predict begin() without spending the slot: an optional present must
+    // leave the exact succeeding original an open slot at its own deadline.
+    bool spare_before(Clock::time_point now,Clock::time_point original) const {
+        std::lock_guard lock(mutex_);
+        if(now>=original || (armed_ && period_.count() && now<next_)) return false;
+        const auto phase=armed_ && now-next_<period_ ? next_ : now;
+        return !period_.count() || period_<=original-phase;
+    }
     // Optional trace of the existing cap; does not reserve a slot.
     Clock::time_point deadline() const {
         std::lock_guard lock(mutex_);
         return period_.count() && armed_ ? next_ : Clock::time_point{};
     }
-    bool allows_motion_rate(int hz) const {
-        if (hz != 120 && hz != 144 && hz != 165 && hz != 200 && hz != 240) return false;
+    int effective_motion_rate(int requested) const {
+        if (requested != 120 && requested != 144 && requested != 165 && requested != 200 && requested != 240) return 0;
         std::lock_guard lock(mutex_);
-        return period_.count() <= (1'000'000'000ll + hz - 1) / hz;
+        if (!period_.count()) return requested;
+        // A lower output cap limits the grid, not the user's motion setting.
+        // The inverse rounding recovers the integral cap for all rates below
+        // the request. No interior can fit a <=20Hz grid inside the 50ms guard.
+        const auto hz=std::min<std::int64_t>(requested,(1'000'000'000ll+period_.count()-1)/period_.count());
+        return hz>20 ? int(hz) : 0;
     }
     // Only a faster presenter can spend a recovery slot without competing
     // with the next nominal simulation picture. This does not reserve it.
@@ -218,6 +232,7 @@ inline bool begin() { return boundary.begin(); }
 // remain owned by the render thread, and this never counts an ACK.
 class SourceEdge {
 public:
+
     void defer(std::uint64_t source) noexcept { held_.store(source,std::memory_order_release); }
     bool eligible(std::uint64_t source) const noexcept {
         return !source || held_.load(std::memory_order_acquire)!=source;
@@ -255,6 +270,7 @@ public:
         const auto &entry = timings_[source % timings_.size()];
         return entry.source == source ? entry.deadline : Clock::time_point{};
     }
+
 private:
     struct Timing { std::uint64_t source{}; Clock::time_point deadline{}; };
     std::atomic<std::uint64_t> held_{0};
@@ -266,6 +282,82 @@ private:
 inline SourceEdge source_edge;
 
 inline constexpr auto motion_record_lead = std::chrono::milliseconds(1);
+inline constexpr auto slow_motion_record_lead = std::chrono::milliseconds(8);
+inline constexpr auto slow_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::measured_pair_limit_ns);
+inline constexpr auto nominal_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::nominal_pair_limit_ns);
+inline Clock::duration motion_grid(int hz,unsigned step=1) {
+    return std::chrono::ceil<Clock::duration>(std::chrono::nanoseconds((step * 1'000'000'000ll + hz - 1) / hz));
+}
+
+// Could the ordinary, unextended interval still fund a nominal interior?
+// Keep one grid turn for the exact successor and one nominal lead for encode
+// and completion. As in motion_window(), there are only three ordinals.
+inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready, Clock::time_point shown) {
+    if (hz<=0 || hz>240 || first<=Clock::time_point{} || next<=first || next-first>nominal_motion_limit) return false;
+    const auto grid=motion_grid(hz), span=next-first;
+    for (unsigned i=1;i<=3;++i) {
+        const auto offset=motion_grid(hz,i);
+        if (offset>span-grid) break;
+        if (first+offset<=shown) continue;
+        const auto latest=first+std::min(motion_grid(hz,i+1),span-grid);
+        if (ready<latest-motion_record_lead) return true;
+    }
+    return false;
+}
+
+// The geometry midpoint need not occupy the midpoint of two already-passed
+// host deadlines. Only a certified exact pair with an actual A ACK may use
+// this short render-only triplet: prepare now, try one pose, reserve B's turn.
+struct PairMidpoint {
+    Clock::time_point due{}, expires{}, successor{};
+    explicit operator bool() const noexcept { return due!=Clock::time_point{}; }
+};
+// Reserve one canonical turn per measured adjacent source. Uneven or slower
+// production can contribute fractional spare cap time, never a burst. A cut
+// discards all accumulated credit; the live cap must still approve the turn.
+class MotionHeadroom {
+public:
+    bool observe(int hz,Clock::duration gap) noexcept {
+        if (hz!=hz_) { hz_=hz; credit_={}; }
+        if (hz<=0 || hz>240 || gap<=Clock::duration{} || gap>slow_motion_limit) { credit_={}; return false; }
+        const auto grid=motion_grid(hz);
+        credit_=std::clamp(credit_+gap-grid,Clock::duration{},grid+grid/2);
+        return credit_>=grid;
+    }
+    void spend() noexcept {
+        if (hz_>0) credit_=std::max(Clock::duration{},credit_-motion_grid(hz_));
+    }
+private:
+    int hz_{};
+    Clock::duration credit_{};
+};
+inline PairMidpoint pair_midpoint(int hz, Clock::time_point left_produced,
+        Clock::time_point right_produced, Clock::time_point shown, Clock::time_point now,
+        Clock::time_point natural, Clock::time_point cap_deadline) {
+    using namespace std::chrono;
+    if (hz<=0 || hz>240 || left_produced<=Clock::time_point{} ||
+        right_produced<=left_produced || now<right_produced || now-right_produced>slow_motion_limit ||
+        shown<left_produced || shown>now || now-shown>slow_motion_limit) return {};
+    const auto grid=motion_grid(hz), gap=right_produced-left_produced;
+    // Ordinary source cadence can still miss the natural window. The output
+    // grid and earned headroom, not the simulation period, fund this turn.
+    if (gap<=grid || gap>slow_motion_limit) return {};
+    const auto lead=std::clamp<Clock::duration>(gap/3,5ms,slow_motion_record_lead);
+    constexpr auto grace=2ms;
+    // Final submit/receipt publication is mandatory work, not optional
+    // display residency. Spend at most one measured source interval
+    // after the exact moving pair is available to the render owner.
+    const auto bound=std::min<Clock::duration>(gap,gap/2+nanoseconds(::at1::scene_motion::adaptive_slack_ns));
+    if (now>Clock::time_point::max()-bound-grid) return {};
+    const auto limit=now+bound;
+    const auto due=std::max(now+lead,cap_deadline);
+    if (due-now>slow_motion_record_lead || due>limit || limit-due<grace) return {};
+    // Expiry bounds optional waiting. The original uses its first lawful
+    // cap edge after a visible midpoint; its separate turn isn't time spent
+    // waiting for optional GPU work.
+    const auto expires=due+std::min<Clock::duration>(4ms,limit-due);
+    return {due,expires,std::max(natural,expires+grid)};
+}
 
 struct MotionWindow {
     Clock::time_point deadline{}, expires{};
@@ -276,12 +368,12 @@ struct MotionWindow {
 inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
                                   Clock::time_point shown, Clock::time_point now,
                                   unsigned consumed = 0) {
-    if (hz != 120 && hz != 144 && hz != 165 && hz != 200 && hz != 240) return {};
-    if (first <= Clock::time_point{} || next <= first || next - first > std::chrono::milliseconds(50) ||
+    if (hz <= 0 || hz > 240) return {};
+    if (first <= Clock::time_point{} || next <= first ||
         shown < first || shown > now || now >= next || consumed >= 3) return {};
-    const auto offset = [hz](unsigned step) {
-        return std::chrono::ceil<Clock::duration>(std::chrono::nanoseconds((step * 1'000'000'000ll + hz - 1) / hz));
-    };
+
+    if (next - first > nominal_motion_limit) return {};
+    const auto offset = [hz](unsigned step) { return motion_grid(hz,step); };
     for (unsigned ordinal = consumed + 1; ordinal <= 3; ++ordinal) {
         if (offset(ordinal) >= next - first) break;
         const auto due = first + offset(ordinal);

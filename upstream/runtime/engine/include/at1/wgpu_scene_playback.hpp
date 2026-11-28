@@ -137,9 +137,11 @@ public:
 
 private:
     friend class MotionPresenter;
+    SourceTicket publish_authored(const EffectRenderer &, const AuthoredPose &,
+        const effect_author::Group &, EffectTarget, hse_source::Opacity, bool measured);
     bool record_authored_sample(const EffectRenderer &, WGPUCommandEncoder, PoseTarget, EffectTarget,
                                 scene_motion::Sample) const;
-    SourceTicket publish(const NativePose &, std::optional<AuthoredState>);
+    SourceTicket publish(const NativePose &, std::optional<AuthoredState>, bool measured = false);
     bool record_pair(std::int64_t now_ns, const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &);
     bool record_sample(scene_motion::Sample, const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &) const;
     WGPUDevice device_{};

@@ -25,6 +25,15 @@ int main(){
     std::vector<Shape> list;assert(shapes(p.draw,[&](Shape s){list.push_back(s);}));
     assert(list.size()==2 && list[1].vertices[0].z==102 && list[1].vertices[1].z==101 && list[1].vertices[2].z==103);
     assert(!append(p,1,n-1,std::span(wire).subspan(32,16)) && !p.complete);
+    d.motion_part=0x514d000100000022ull;
+    assert(!encode(d,wire)); // do not admit a part without an owning lifetime
+    d.motion_lifetime=0x0000000300001234ull;
+    const auto with_motion=encode(d,wire);
+    assert(with_motion==n+1);
+    for(unsigned i=0;i<with_motion-1;++i)
+        assert(append(p,i,with_motion-1,std::span(wire).subspan((i+1)*16,16))==(i==with_motion-2));
+    assert(p.draw.motion_part==d.motion_part && p.draw.motion_lifetime==d.motion_lifetime);
+    assert(encode(Draw{d.header,d.vertices},wire)==n); // original wire remains accepted
     // Invalid count and non-finite attributes must not publish partial work.
     put(wire,4+5,max_vertices+1);
     for(unsigned i=0;i<n-1;++i)assert(!append(p,i,n-1,std::span(wire).subspan((i+1)*16,16)));

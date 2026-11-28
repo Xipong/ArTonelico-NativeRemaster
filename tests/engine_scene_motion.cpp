@@ -116,6 +116,9 @@ int main() {
     const auto missed = plan_deadlines(240,phase,phase,phase+40'000'000);
     assert(missed.back().ordinal==3 && missed.back().expires_ns==phase+period60);
     assert(!plan_deadlines(241,phase,phase,phase+period60).front().ordinal);
+    // A slower output cap limits the grid rather than switching interpolation off.
+    const auto capped=plan_deadlines(60,phase,phase,phase+33'000'000);
+    assert(capped[0].ordinal==1 && capped[0].deadline_ns==phase+16'666'667 && !capped[1].ordinal);
     assert(!plan_deadlines(0,phase,phase,phase+period60).front().ordinal);
     assert(!plan_deadlines(240,phase,phase-1,phase+period60).front().ordinal);
     assert(!plan_deadlines(240,phase,phase,phase+50'000'001).front().ordinal);

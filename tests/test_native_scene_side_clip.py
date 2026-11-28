@@ -81,7 +81,7 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     with pytest.raises(ValueError, match='native scene owner inverse body drift'):
         wide.scene_clip_original(authored[floor].replace('render_field_polygon(c,', 'foreign(c,', 1))
     out = [generate_slice('0015', authored[floor], [(0x154e90,0x155170), (0x157960,0x157d28)]),
-           generate_slice('0016', authored[plane], [(0x15884c,0x158b58), (0x15b730,0x15b7f8)],
+           generate_slice('0016', authored[plane], [(0x15884c,0x158b58), (0x15b730,0x15bb08)],
                           stubs=['case 67u: case 115u: case 151u: return finish_list_setup(c,entry);\n']),
            generate_slice('0015', base[floor].replace('unit_0016(c,', 'original_unit_0016(c,'),
                           [(0x157960,0x157d28)], name='original_unit_0015'),
@@ -93,7 +93,8 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     out += [generate_slice('0001', initial['unit_0001.cpp'].decode(), [(0x10694c,0x106a0c)])]
     assert wide.sha(initial['unit_0003.cpp']) == wide.COMPOSITION_UNITS['unit_0003.cpp']
     out += [generate_slice('0003', initial['unit_0003.cpp'].decode(), [(0x10d908,0x10d980), (0x10e194,0x10e264)],
-                           stubs=['case 92u: case 108u: return resolve_material(c,entry);\n'])]
+                           stubs=['case 86u: c.pc=c.r[31].w[0];return;\n',
+                                  'case 92u: case 108u: return resolve_material(c,entry);\n'])]
     # Use the actual dense slots and table registry for dispatch, not a second
     # handwritten map of resume PCs (which could hide missing AOT entries).
     table = (result / 'table.cpp').read_text()
@@ -246,6 +247,8 @@ namespace live {
 struct Gen {
     int w=1280,h=720;
     unsigned logical_w=640,logical_h=448,scale=1;
+    bool widescreen=true;
+    float x_scale=.75f;
     std::shared_ptr<int> depth_owner;
     void *depth_view=reinterpret_cast<void *>(1);
 };
@@ -262,6 +265,7 @@ struct Scene {
     Pg color_pages,depth_pages;
     bool valid=true,depth=true,widescreen=true;
     unsigned width=1280,height=720,logical_w=640,logical_h=448;
+    float x_scale=.75f;
     unsigned fbp=0x1180,fbw=10,fpsm=1,zbp=0x2300,zpsm=0x3a;
     Gen *selection=nullptr;
 } SC;
@@ -305,6 +309,8 @@ int main(){
     assert(!scene_retained_target({0,9,1},0x2300,0x3a,true));
     assert(!scene_retained_target({0,10,0},0x2300,0x3a,true));
     SD.gen->w=1281;assert(!scene_retained_target(a,0x2300,0x3a,true));SD.gen->w=1280;
+    SD.gen->logical_h=447;assert(!scene_retained_target(a,0x2300,0x3a,true));SD.gen->logical_h=448;
+    SD.gen->x_scale=.8f;assert(!scene_retained_target(a,0x2300,0x3a,true));SD.gen->x_scale=.75f;
     LV.ctx.scale=2;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.ctx.scale=1;
     SD.color_pages.set(100);assert(!scene_retained_target(a,0x2300,0x3a,true));SD.color_pages.reset(100);
     SC.color_pages.set(280);assert(!scene_retained_target(a,0x2300,0x3a,true));SC.color_pages.reset(280);
@@ -312,6 +318,11 @@ int main(){
     LV.cursor=1;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.cursor=0;
     LV.fringe_prepared=true;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.fringe_prepared=false;
     SC.widescreen=false;assert(!scene_retained_target(a,0x2300,0x3a,true));SC.widescreen=true;
+    // An ordinary draw qualifies the retained bank against its requested
+    // chart, even when its current bank is from a different render target.
+    SC.widescreen=false;SC.width=256;
+    assert(scene_retained_target(a,0x2300,0x3a,true,false)==&SD);
+    SC.widescreen=true;SC.width=1280;
     SD.awaiting_source=false;assert(!scene_retained_target(a,0x2300,0x3a,true));
     SD.boundary=7;assert(scene_retained_target(a,0x2300,0x3a,true)==&SD);
     write.reset();write.set(1);invalidate_retained_depth(write);assert(SD.depth);

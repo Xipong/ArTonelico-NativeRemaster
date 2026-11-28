@@ -31,6 +31,7 @@ def test_qmap_atlas_writer(tmp_path, unused):
     new = instrument_qmap_atlas(old,image)
     assert 'before_material_upload' not in new
     assert new.count('ps2::at1_qmap_atlas::written_quad(c);') == 1
+    assert new.count('ps2::at1_qmap_atlas::written_sprite(c);') == 1
     for reg, gate in QMAP_SIDE_GATES.items():
         routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
             f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u))')
@@ -44,7 +45,11 @@ def test_qmap_atlas_writer(tmp_path, unused):
     writer = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',writer)
     cpu = source().rsplit('\nint main(',1)[0]
     cpu = cpu.replace('if((s.prim&7u)!=4 || needed!=3)return;\n    Triangle t;',
-                      'if(!((s.prim&7u)==4 && needed==3) && !((s.prim&7u)==6 && needed==2))return;\n    Triangle t{};')
+                      '''if(!((s.prim&7u)==4 && needed==3) && !((s.prim&7u)==6 && needed==2))return;
+    if (const auto q=atlas_dma::quad_kick::match(s,vertices,needed)) quad_endpoints.push_back(*q);
+    Triangle t{};''')
+    cpu = cpu.replace('std::vector<Triangle> triangles;',
+                      'std::vector<Triangle> triangles;\nstd::vector<atlas_dma::quad_kick::Endpoint> quad_endpoints;')
     # Execute the production render/VU queue arms; queue pumping remains under
     # test control as in the existing actual GS assembly fixture.
     gs = (RT/'src/gs/gs.cpp').read_text()
@@ -57,7 +62,10 @@ def test_qmap_atlas_writer(tmp_path, unused):
                           'const ps2::gs::queue::Header h{item.type,unsigned(item.bytes.size()),item.arg0,item.arg1};'
                           'const auto *payload=item.bytes.data();if(vu){'+case_vu+'}else{'+case_render+'}}'
                           'else if(item.type==ps2::gs::queue::kGifScene)')
-    fixture = Path(__file__).with_name('qmap_atlas_transport.inc').read_text().replace('// ACTUAL WRITER',wrap('writer',writer))
+    fixture_path = Path(__file__).with_name('qmap_atlas_transport.inc')
+    original_fixture = fixture_path.read_text()
+    main_line = original_fixture[:original_fixture.index('int main(')].count('\n')+1
+    fixture = original_fixture.replace('// ACTUAL WRITER',wrap('writer',writer))
     fixture = fixture.replace('// ACTUAL ORIGINAL WRITER',wrap('writer_original',re.sub(
         r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'test_callee(c,0x\1,\2)',part(old,0x15c33c,0x15cad0))))
     for name, text in (('sprite_original', old), ('sprite_wide', new)):
@@ -96,7 +104,8 @@ def test_qmap_atlas_writer(tmp_path, unused):
     payload.write_bytes(image.read(0x992c78,32) + image.read(0x4f56e0,20) + image.read(0x4f4ffc,20) + image.read(0x992a80,48)
                         + image.read(0x992c58,32) + image.read(0x562740,16) + image.read(0x561ac0,20))
     unit = tmp_path/'qmap.cpp'
-    unit.write_text(cpu.replace('#include "gs/gs.hpp"','#include "gs/gs.hpp"\n#include "at1_qmap_atlas.hpp"')+'\n'+fixture)
+    fixture = fixture.replace('\nint main(', f'\n#line {main_line} "{fixture_path}"\nint main(', 1)
+    unit.write_text(cpu+'\n'+fixture)
     exe = tmp_path/'qmap'
     subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-DPS2_GPU','-O1','-g',
                     '-fsanitize=undefined','-fno-sanitize-recover=all',
