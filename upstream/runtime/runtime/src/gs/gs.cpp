@@ -2289,17 +2289,20 @@ void write_atlas_quad(const std::uint8_t *data, unsigned ctx, const atlas_dma::P
     if (ctx) put.template operator()<0x7>(1);
     else put.template operator()<0x6>(1);
     const atlas_dma::Kick cell{proof.cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
-    for (unsigned corner=0;corner<4;++corner) {
+    for (unsigned corner=0;corner<2;++corner) {
         const auto i=2+2*corner;
         put.template operator()<0x3>(i);
-        if (corner<2) put.template operator()<0x4>(i+1);
-        else {
-            const atlas_dma::quad_kick::Scope tracked(proof,data,corner-2);
-            if (proof.apron) {
-                const atlas_dma::Scope apron(cell);
-                put.template operator()<0x4>(i+1);
-            } else put.template operator()<0x4>(i+1);
-        }
+        put.template operator()<0x4>(i+1);
+    }
+    atlas_dma::quad_kick::Packet tracked(proof,data);
+    for (unsigned corner=2;corner<4;++corner) {
+        const auto i=2+2*corner;
+        put.template operator()<0x3>(i);
+        const atlas_dma::quad_kick::Armed armed(tracked,corner-2);
+        if (proof.apron) {
+            const atlas_dma::Scope apron(cell);
+            put.template operator()<0x4>(i+1);
+        } else put.template operator()<0x4>(i+1);
     }
 }
 

@@ -479,11 +479,10 @@ struct AtlasSink : GsSink {
         constexpr auto family=motion_ingress::Family::qmap_quad;
         motion_ingress::gs.hit(family,motion_ingress::Step::stock);
         const auto *data=at+16;
-        auto proof=owned->proof;
+        const auto &proof=owned->proof;
         if(proof.motion.part) {
             motion_ingress::gs.hit(family,motion_ingress::Step::marked);
             if(atlas_dma::current(proof.motion.lifetime>>32))motion_ingress::gs.hit(family,motion_ingress::Step::decoded);
-            else proof.motion={};
         }
         gs::write_atlas_quad(data,ctx,proof);
         return atlas_dma::quad_words;

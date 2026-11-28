@@ -222,7 +222,7 @@ inline bool valid_claim_records(std::span<const std::uint8_t> stream, unsigned c
     if(stream.size()<quad_bytes || !count || count>capacity) return false;
     unsigned end=0;
     for(unsigned i=0;i<count;++i) {
-        const auto c=read(i);
+        const auto &c=read(i);
         if((c.offset&15) || c.offset<end || c.offset>stream.size()-quad_bytes ||
            !valid_proof(std::span<const std::uint8_t,quad_bytes>(stream.data()+c.offset,quad_bytes),c.proof))return false;
         end=c.offset+quad_bytes;
@@ -235,7 +235,7 @@ inline bool valid_stream(const Message &m) noexcept {
 inline bool valid(const Message &m) noexcept {
     if(!valid_stream(m)) return false;
     return valid_claim_records(m.stream,m.count,
-        [&](unsigned i) { return m.claims[i]; });
+        [&](unsigned i) -> const Claim & { return m.claims[i]; });
 }
 
 // The original stream is the first bounded prefix of every queue item. Even
@@ -479,20 +479,27 @@ struct Kick {
     bool consumed{};
 };
 inline thread_local Kick *active;
-class Scope {
-    Kick claim_;
+// Both XYZF kicks of a complete tag share one validated endpoint. Its
+// active pointer exists only during each immediate vertex kick.
+struct Packet {
+    Kick claim;
+    bool eligible;
+    Packet(const Proof &p,const std::uint8_t *data) noexcept
+        :claim{{0,p.motion.part,p.motion.lifetime,p.source},data},
+         eligible(p.motion.part && current(p.motion.lifetime>>32) && scene_source::valid(p.source)) {}
+};
+class Armed {
     Kick *prior_;
 public:
-    Scope(Motion m,const std::uint8_t *payload,unsigned ordinal) noexcept
-        :claim_{{ordinal,m.part,m.lifetime},payload},prior_(active) {active=prior_||!m.part||ordinal>1?nullptr:&claim_;}
-    Scope(const Proof &p,const std::uint8_t *payload,unsigned ordinal) noexcept
-        :Scope(p.motion,payload,ordinal) {
-        claim_.endpoint.source=p.source;
-        if(!scene_source::valid(p.source))active=nullptr;
+    Armed(Packet &packet,unsigned ordinal) noexcept :prior_(active) {
+        auto &claim=packet.claim;
+        claim.endpoint.ordinal=ordinal;
+        claim.consumed=false;
+        active=prior_ || !packet.eligible || ordinal>1 ? nullptr : &claim;
     }
-    ~Scope(){active=prior_;}
-    Scope(const Scope &)=delete;
-    Scope &operator=(const Scope &)=delete;
+    ~Armed(){active=prior_;}
+    Armed(const Armed &)=delete;
+    Armed &operator=(const Armed &)=delete;
 };
 
 // Called from the ordinary raster intake, including the atlas cell path.

@@ -17,6 +17,7 @@ std::uint32_t read_pixel(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t
 /* ACTUAL_DRAW_TRACE */
 namespace gpu {
 unsigned native_atlas_accept_mask{};
+bool native_atlas_epoch_cut{};
 std::vector<unsigned> native_atlas_attempts;
 bool draw_native_atlas_kick(const State &state,const Vertex *v,int count,const atlas_dma::Kick &binding,
                             const at1_geometry::Shape &shape,const atlas_dma::quad_kick::Endpoint &endpoint) {
@@ -33,6 +34,7 @@ bool draw_native_atlas_kick(const State &state,const Vertex *v,int count,const a
         if(p.x!=float(v[i].x)/16 || p.y!=float(v[i].y)/16 || p.z!=v[i].z ||
            p.u!=float(v[i].u) || p.v!=float(v[i].v) || p.fog!=v[i].f || p.rgba!=rgba)std::abort();
     }
+    if(!ordinal && native_atlas_epoch_cut)atlas_dma::reset_epoch();
     return native_atlas_accept_mask&(1u<<ordinal);
 }
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { std::abort(); }

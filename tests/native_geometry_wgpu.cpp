@@ -86,7 +86,8 @@ void indexed_atlas_kicks() {
             source.source.version=scene_source::qmap_version;source.source.kind=scene_source::qmap_quad;
             source.source.camera.identity=source.source.camera.generation=source.source.camera.sample=1;
             const std::array<std::uint8_t,atlas_dma::quad_bytes> source_storage{};
-            const atlas_dma::quad_kick::Scope tracked(source,source_storage.data()+16,order);
+            atlas_dma::quad_kick::Packet tracked(source,source_storage.data()+16);
+            const atlas_dma::quad_kick::Armed armed(tracked,order);
             need(atlas_dma::quad_kick::active,"typed atlas scope setup");
             const auto &endpoint=atlas_dma::quad_kick::active->endpoint;
             auto unowned=witness;unowned.cell.right++;
