@@ -1366,6 +1366,50 @@ void copy_native_halfwords() {
     }
 }
 
+void copy_resident_halfwords() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U output=133*page, base=target/256, dst=output/256;
+    constexpr U rare=0xffbbea13, unchanged=0xae437bf7;
+    const auto rgba5551=[](U v) {
+        return ((v&255u)>>3)|(((v>>8&255u)>>3)<<5)|(((v>>16&255u)>>3)<<10)|((v>>31)<<15);
+    };
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    const auto address=[&](U bp,U psm,U x) {
+        return bp*256+tables[(psm==PSMCT16 ? 4096 : 8192)+x];
+    };
+    const auto blit=[](U sbp,U sf,U dbp,U df,U sx,U dx,U w) {
+        State s{};
+        s.bitbltbuf=sbp|(1ull<<16)|(std::uint64_t(sf)<<24)|
+            (std::uint64_t(dbp)<<32)|(1ull<<48)|(std::uint64_t(df)<<56);
+        s.trxreg=w|(1ull<<32);
+        s.trxpos=sx|(std::uint64_t(dx)<<32);
+        local_copy(s);
+    };
+    for (const U psm : {PSMCT16, PSMCT16S}) {
+        const U other=psm==PSMCT16 ? PSMCT16S : PSMCT16;
+        write_state(state_words(sentinel),1,palette(0x9fbc7031));
+        native_scene_extent(64*g_scale,32*g_scale,64,32,false,{});
+        sprite(unchanged,other,0,false,0,0,34,0,PSMCT32,0,1,output);
+        sprite(ink,psm);
+        sprite(rare,psm,0,false,0,0,2);
+        wait_idle();
+        const auto resident=g_copy_resident, reads=g_dispatches[kCopyRead], writes=g_dispatches[kCopyWrite];
+        blit(base,psm,base,psm,1,2,2);
+        blit(base,psm,dst,other,2,33,2);
+        wait_idle();
+        equal(g_copy_resident-resident,2u*!eager,"native RGB5551 transfer was not admitted");
+        equal(g_dispatches[kCopyRead]-reads,2u*eager,"RGB5551 transfer used packed read");
+        equal(g_dispatches[kCopyWrite]-writes,2u*eager,"RGB5551 transfer used packed write");
+        need(hw::has_dirty_surfaces()==!eager,"native RGB5551 transfer exported its attachments");
+        Mirror m;
+        download(m.bytes.data(),output,page);
+        equal(m.word(address(dst,other,33))&65535u,rgba5551(ink),"RGB5551 overlap lost the first pixel");
+        equal(m.word(address(dst,other,34))&65535u,rgba5551(rare),"RGB5551 overlap lost the second pixel or alpha");
+        equal(m.word(address(dst,other,35))&65535u,rgba5551(unchanged),"RGB5551 transfer wrote the neighboring halfword");
+    }
+}
+
 void copy_resident_attachments() {
     const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
     constexpr U output=133*page, untouched=0x904aaf21;
@@ -1635,6 +1679,7 @@ int main(int argc, char **argv) {
         else if (name == "copy-native-source") copy_native_color_source();
         else if (name == "copy-native-low-lanes") copy_native_low_lanes();
         else if (name == "copy-native-halfwords") copy_native_halfwords();
+        else if (name == "copy-resident-halfwords") copy_resident_halfwords();
         else if (name == "copy-resident") copy_resident_attachments();
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();

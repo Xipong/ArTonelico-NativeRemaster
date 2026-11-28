@@ -799,7 +799,10 @@ private:
         return source;
     }
 public:
-    // Exact RGBA transfers stay in native attachments. The same surface
+    // Exact RGBA transfers stay in native attachments. CT16 and CT16S
+    // have different packed layouts, but share canonical RGBA5551 expansion
+    // in native textures. CT24 is excluded: its upper byte is not copied.
+    // The same surface
     // uses linear GPU copy scratch to preserve snapshot semantics on overlap.
     // Non-identity charts can require a different sample at the destination.
     bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
@@ -807,8 +810,9 @@ public:
                              WGPUBuffer scratch,std::uint64_t scratch_bytes,
                              const unsigned *read,const unsigned *write,unsigned scale,
                              const std::bitset<512> &reads,const std::bitset<512> &writes) {
-        if(read[2] || write[2] || write[7] || !dst.valid() ||
-           dst.fpsm || !bounds_copy_plane(dst,dst.fbp,write,scale)) return false;
+        const auto rgb5=[](unsigned psm) { return psm==2u || psm==10u; };
+        if(((read[2] || write[2]) && !(rgb5(read[2]) && rgb5(write[2]))) ||
+           write[7] || !dst.valid() || dst.fpsm!=write[2] || !bounds_copy_plane(dst,dst.fbp,write,scale)) return false;
         const auto identity=[](const Layout &layout) {
             return (layout.x_projection==0 || layout.x_projection==0x3f800000u) &&
                    layout.width==layout.logical_w*layout.scale && layout.height==layout.logical_h*layout.scale;
