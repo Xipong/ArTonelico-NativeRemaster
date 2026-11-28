@@ -580,8 +580,8 @@ bool g_eager_flags = false;
 // key of the subroutine at its entry in the code memory as it is (vu::vu0_key, cached until the code changes) before it goes there.
 // A return goes back into the program (its code is the program's own, checked by the key at the start). Any other target (a subroutine
 // this build does not know, changed code) puts registers and data memory back as they were at the start and runs the whole program
-// in the interpreter (vu::vu0_restart): exact, only slower. That copy of the state is why every call of such a program saves the
-// registers and the 4 KiB of data memory first.
+// in the interpreter (vu::vu0_restart): exact, only slower. Before executing, each call saves the register state and the data
+// memory ranges that the emitted caller and callees could alter.
 struct Calls {
     std::vector<std::uint8_t> code;                              // the program's recording with the subroutines' code put in
     std::vector<std::uint32_t> pcs;                              // the pairs of the program and of every subroutine
@@ -982,8 +982,9 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     std::string o = head + std::string(late_flags ? "    FlagPipeV fl;\n" : "    FlagPipe fl;\n") + std::string("    fl.start(r);\n    bool pend = false, pendj = false, ending = false;\n    std::uint32_t jpc = 0;\n    (void)pend;\n    (void)pendj;\n    (void)ending;\n    (void)jpc;\n");
     if (p.unit == 0) o += "    std::uint32_t steps = 0;\n";
     std::string restore;
+    const auto reg_snapshot_at = o.size();
+    std::array<bool, 32> rollback_vf{};
     if (dyn) {
-        o += "    const Vu0Regs saved = r;\n";
         unsigned bytes = 0;
         std::string save;
         // Each store writes the selected 32-bit lanes only; adjacent
@@ -1038,6 +1039,11 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         const bool site_live = any_status || any_status_low || out_live;
         const Upper u = upper(hi, site_live, p.unit == 0, flag_mode);
         const Lower &l = lowers[pc];
+        if (dyn) {
+            if (u.target > 0 && u.target < kAcc && u.mask) rollback_vf[u.target] = true;
+            if (!(hi & 0x80000000u) && l.writes > 0 && ((lo >> 21) & 15u))
+                rollback_vf[l.writes] = true;
+        }
         std::string body;
         if (lazy) {
             Lanes lanes{};
@@ -1118,7 +1124,28 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         if (!in.count(next)) o += std::format("    {}vu::interpret(1, {}u);\n    return;\n", leave(pc), next);
         else if (const std::string e = meet(pc, next) + edge(next); !e.empty()) o += "    " + e + "\n";
     }
-    if (dyn) o += std::format("bail:\n    r = saved;\n{}    vu::vu0_restart({}u);\n    return;\n", restore, p.entry & kMask);
+    if (dyn) {
+        // AOT writes only the VF targets emitted above, including merged
+        // callees. Keep ACC, VI and scalar registers conservatively whole.
+        std::string save_vf, restore_vf;
+        for (unsigned first = 1; first < rollback_vf.size();) {
+            if (!rollback_vf[first]) { ++first; continue; }
+            auto end = first + 1;
+            while (end < rollback_vf.size() && rollback_vf[end]) ++end;
+            save_vf += std::format("    Reg128 saved_vf_{0}[{1}];\n"
+                                   "    std::memcpy(saved_vf_{0}, r.vf + {0}, sizeof saved_vf_{0});\n",
+                                   first, end - first);
+            restore_vf += std::format("    std::memcpy(r.vf + {0}, saved_vf_{0}, sizeof saved_vf_{0});\n", first);
+            first = end;
+        }
+        o.insert(reg_snapshot_at, "    constexpr auto tail_start = offsetof(Vu0Regs, acc);\n"
+                                  "    auto *tail = reinterpret_cast<std::uint8_t *>(&r) + tail_start;\n"
+                                  "    std::uint8_t saved_tail[sizeof(Vu0Regs) - tail_start];\n"
+                                  "    std::memcpy(saved_tail, tail, sizeof saved_tail);\n" + save_vf);
+        o += std::format("bail:\n    std::memcpy(tail, saved_tail, sizeof saved_tail);\n"
+                         "{}{}    vu::vu0_restart({}u);\n    return;\n",
+                         restore_vf, restore, p.entry & kMask);
+    }
     o += "dispatch:\n    vu::interpret(1, jpc);\n    return;\n}\n\n";
     // A FlagPipeV program with a flag site: its body becomes a template on kSticky (see above), the copy with kSticky true is called
     // through a cold function of its own (_c), so the copy that runs stays as small as the body was without the sticky work.
@@ -1271,7 +1298,9 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::s
     std::map<std::size_t, std::string> files;
     for (std::size_t i = 0; i < programs.size(); ++i) files[programs[i].group] += bodies[i];
     for (const auto &[group, bodies_text] : files) {
-        std::string text = "#include \"ps2/vu_ops.hpp\"\n#include <cstdio>\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
+        std::string text = "#include \"ps2/vu_ops.hpp\"\n";
+        if (bodies_text.find("offsetof(Vu0Regs, acc)") != std::string::npos) text += "#include <cstddef>\n";
+        text += "#include <cstdio>\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
         text += bodies_text;
         text += "}\n";
         put(std::format("vu1_{:03}.cpp", group), text);
