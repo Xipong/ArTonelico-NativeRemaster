@@ -4,7 +4,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import unittest
-from test_gpu_upload_batch import PROJECT, WORK, RUNTIME, WGPU
+from test_gpu_upload_batch import PROJECT, RUNTIME, WGPU
 
 
 class GPUPageCacheCPU(unittest.TestCase):
