@@ -59,7 +59,7 @@ acceptance remains the separate project gate.
 Source adapters under `native/` are consumed directly, including by the
 SOURCE closure. Host consumers and runtime-only implementations (including
 PCM under `runtime/src/iop/`) remain with their existing source owners.
-See the [canonical source check](../../SOURCE-BUILD.md#канонические-исходники)
+See the [canonical source check](native-only-pipeline.md#от-исходников-до-исполняемого-файла)
 before changing a build or package boundary; do not recreate retired copies.
 
 Source-bound hook changes must update the affected real consumer,

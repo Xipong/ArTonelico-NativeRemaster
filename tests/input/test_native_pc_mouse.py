@@ -39,12 +39,14 @@ class NativePcMouse(unittest.TestCase):
             subprocess.run([*command, "-o", binary], check=True, timeout=180)
             subprocess.run([binary], check=True, timeout=30)
 
-    def test_runtime_mirrors(self):
+    def test_runtime_uses_canonical_pointer_and_system_sources(self):
+        cmake = (ROOT / "upstream/runtime/CMakeLists.txt").read_text()
         for name in ("at1_system_menu", "at1_desktop_pointer"):
+            self.assertIn("${AT1_NATIVE_SOURCE_DIR}/" + name + ".cpp", cmake)
             for suffix, folder in (("cpp", "src"), ("hpp", "include")):
                 file = name + "." + suffix
-                self.assertEqual((ROOT / "native" / file).read_bytes(),
-                                 (ROOT / "upstream/runtime/runtime" / folder / file).read_bytes())
+                self.assertTrue((ROOT / "native" / file).is_file(), file)
+                self.assertFalse((ROOT / "upstream/runtime/runtime" / folder / file).exists(), file)
 
 
 if __name__ == "__main__":

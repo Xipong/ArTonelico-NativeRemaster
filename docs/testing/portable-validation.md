@@ -67,8 +67,9 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 
 ## Быстрая проверка текстур и нативного текста
 
-[`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
-запускает на pull request независимые от игровых данных модули, в том числе:
+В Git checkout `.github/workflows/rendering-components.yml` запускает на pull request
+независимые от игровых данных модули. В SOURCE workflow не поставляется; локально
+доступны те же модули, в том числе:
 согласованность CPU-копий VRAM и очереди GPU, общий UI canvas, диалоговый
 журнал и растеризацию, правки названий, перенос строк, UTF-8 и апертуру раннего отсечения 16:9. Для этой
 выборки достаточно Python 3.12, `pytest` и GCC с C++20. Повторить локально:

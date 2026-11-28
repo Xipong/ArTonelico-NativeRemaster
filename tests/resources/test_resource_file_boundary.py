@@ -121,7 +121,7 @@ def test_resource_producer_requires_split_transport_and_parser(tmp_path):
     (tmp_path/'native').mkdir()
     owner=tmp_path/'native/at1_native_resources.cpp'
     required={'native/at1_resource_file.hpp','native/at1_resource_file.cpp',
-              'native/at1_resource_package.cpp'}
+              'native/at1_resource_package.cpp','native/at1_resource_provider.hpp'}
     for body in ('bool Session::configure() {}',
                  'bool Package::load() {} // old self-contained IO',
                  'read_package_file(path,binding)'):

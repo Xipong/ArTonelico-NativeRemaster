@@ -35,6 +35,18 @@ class DocumentationLinks(unittest.TestCase):
             for diagnosis in ('missing link', 'missing anchor', 'missing command script', 'escapes repository'):
                 self.assertTrue(any(diagnosis in error for error in errors), errors)
 
+    def test_suite_path_on_command_continuation_is_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'tests').mkdir()
+            (root / 'tests/run_portable.py').touch()
+            (root / 'README.md').write_text(
+                '```sh\npython tests/run_portable.py \\\n'
+                '  --suite tests/rendering/test_stale.py\n```\n', encoding='utf-8')
+            errors, _, commands = docs.check(root)
+            self.assertEqual(commands, 2)
+            self.assertEqual(errors, ['README.md:3: missing command script: tests/rendering/test_stale.py'])
+
     def test_headings_ignore_code_fences_and_keep_explicit_anchors(self):
         text = '# Alpha\n# Alpha\n## Alpha-1\n<a id="explicit"></a>\n```text\n# Hidden\n```\n'
         self.assertEqual(docs.heading_anchors(text), {'alpha', 'alpha-1', 'alpha-1-1', 'explicit'})

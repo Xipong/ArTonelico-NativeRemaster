@@ -5,7 +5,8 @@ on:
     paths:
       - '.github/workflows/rendering-components.yml'
       - 'AGENTS.md'
-      - 'docs/PROJECT_MAP.md'
+      - 'docs/**'
+      - '*.md'
       - 'native/**'
       - 'src/**'
       - 'config/**'
@@ -34,6 +35,8 @@ jobs:
         run: |
           python3 -B tools/locate.py --check
           python3 -B tests/test_locate.py
+          python3 -B tools/check_docs.py
+          python3 -B tests/test_doc_links.py
       - name: Resolve skill-cost source cross-references (read only)
         run: python3 -B tools/inspect_ui_consumer.py --offset 0084e7a8
   components:
@@ -54,7 +57,7 @@ jobs:
             --suite tests/rendering/source_memory/test_gpu_upload_batch.py --suite tests/ui/test_native_ui.py --suite tests/ui/test_native_ui_owners.py \
             --suite tests/rendering/materials/test_native_render_ownership.py \
             --suite tests/rendering/presentation/test_engine_scene_motion.py --suite tests/rendering/presentation/test_gpu_idle_present.py \
-            --suite tests/test_effect_hse_geometry.py --suite tests/test_effect_hse_source.py \
+            --suite tests/rendering/effects/test_effect_hse_geometry.py --suite tests/rendering/effects/test_effect_hse_source.py \
             --suite tests/rendering/geometry/test_model_picture_evidence.py \
             --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
             --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
@@ -256,11 +259,11 @@ jobs:
             --suite tests/ui/test_native_help_layout.py \
             --suite tests/rendering/geometry/test_native_fog_callbacks.py \
             --suite tests/test_native_items_pointer.py --suite tests/input/test_native_recipe_pointer.py \
-            --suite tests/ui/test_native_dialogue_recovery.py --suite tests/test_effect_recipe.py --suite tests/test_effect_projection.py \
-            --suite tests/test_effect_plain_plan.py --suite tests/test_effect_projected_hse.py \
+            --suite tests/ui/test_native_dialogue_recovery.py --suite tests/rendering/effects/test_effect_recipe.py --suite tests/rendering/effects/test_effect_projection.py \
+            --suite tests/rendering/effects/test_effect_plain_plan.py --suite tests/rendering/effects/test_effect_projected_hse.py \
             --suite tests/rendering/effects/test_hse_effect_inventory.py \
             --suite tests/test_menu_keyboard_instrumentation.py --suite tests/input/test_desktop_pointer_coordinator.py \
-            --suite tests/rendering/effects/test_instrument_authored_effect.py --suite tests/test_effect_source_trace.py \
+            --suite tests/rendering/effects/test_instrument_authored_effect.py --suite tests/rendering/effects/test_effect_source_trace.py \
             --output "$RUNNER_TEMP/at1-native-aot"
       - name: Preserve source-bound results
         if: always()

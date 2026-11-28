@@ -172,7 +172,7 @@ rectangle may include transparent margins; it is not automatically sprite width.
 ## Build boundary and verification
 
 Edit `native/at1_texture_labels.{hpp,cpp}` directly; see the shared
-[canonical source check](../../SOURCE-BUILD.md#канонические-исходники).
+[canonical source check](../build/native-only-pipeline.md#от-исходников-до-исполняемого-файла).
 `tools/instrument_texture_label_units.py snapshot/apply` follows the audio
 stage in `NATIVE_TRANSFORMS` and changes units 0005/0006. Source input is
 read-only; output must be fresh and disjoint. Inventory, reapply, overlap and
