@@ -11,9 +11,15 @@ def check_resource_header(name):
     package = runpy.run_path(str(ROOT / 'tools/package_port.py'))
     public = 'native/' + name
     staged = build['SLICE_NATIVE_SOURCES'][public]
-    assert staged == 'runtime/include/' + name
     data = (ROOT / public).read_bytes()
-    assert (ROOT / 'upstream/runtime' / staged).read_bytes() == data
+    runtime = ROOT / 'upstream/runtime'
+    if staged == public:
+        assert not (runtime / 'runtime/include' / name).exists()
+        assert build['_NATIVE_SOURCES'].direct_native_source(ROOT, runtime,
+            (runtime / 'CMakeLists.txt').read_text(), public) == ROOT / public
+    else:
+        assert staged == 'runtime/include/' + name
+        assert (runtime / staged).read_bytes() == data
     sources = build['resource_profile'](ROOT).adapter_sources(ROOT)
     assert sources[public] == hashlib.sha256(data).hexdigest()
     assert name in package['SLICE_NATIVE_FILES']

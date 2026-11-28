@@ -92,6 +92,15 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_memory.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_native_music.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_audio_codec.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_epoch.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_actor_session.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_layout.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_source_signatures.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_hook_contexts.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_register_bridge.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_source_calls.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_owner_observation.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_hse_provisional_ranges.hpp"
         runtime/src/iop/native_lossless_music.cpp
         runtime/src/iop/native_lossless_game.cpp
         "${AT1_NATIVE_SOURCE_DIR}/at1_pointer.cpp"

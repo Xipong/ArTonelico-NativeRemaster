@@ -16,7 +16,7 @@ def run_geometry(tmp_path, *inputs):
     flags = []
     if inputs:
         flags = ['-DAT1_HSE_GEOMETRY_AOT', '-I'+str(tmp_path),
-                 '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/host')]
+                 '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/host')]
     subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(ENGINE/'include'),
                     *flags, str(ENGINE/'hse_geometry.cpp'), str(ROOT/'tests/rendering/effects/effect_hse_geometry_cpu.cpp'),

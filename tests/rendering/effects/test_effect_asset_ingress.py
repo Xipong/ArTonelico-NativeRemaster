@@ -73,7 +73,7 @@ def test_retail_tim_loader_ingress(tmp_path):
     subprocess.run([*shlex.split(os.getenv('CXX','clang++')),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                     '-Wno-unused-label','-Wno-unused-parameter','-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all',*('-I'+str(path) for path in
-                    (rt/'runtime/include',rt/'engine/include',tmp_path)),
+                    (rt/'runtime/include',ROOT/'native',rt/'engine/include',tmp_path)),
                     str(ROOT/'tests/rendering/effects/effect_asset_ingress_cpu.cpp'),
                     str(rt/'runtime/src/at1_native_effect_assets.cpp'),'-o',str(exe)],check=True,timeout=120)
     subprocess.run([exe,*inputs],check=True,timeout=30)

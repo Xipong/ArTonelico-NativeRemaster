@@ -19,7 +19,7 @@ def test_wave_family_retail_vulkan(tmp_path):
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1',
         '-ffp-contract=off', '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_WAVE_FAMILY', '-DAT1_WAVE_FAMILY_WGPU',
-        '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests/rendering/effects', '-I', tmp_path,
+        '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native', '-I', ROOT/'tests/rendering/effects', '-I', tmp_path,
         '-I', sdk/'include', ROOT/'tests/rendering/effects/effect_recipe_cpu.cpp',
         ROOT/'tests/rendering/effects/effect_wave_family_wgpu.cpp',
         *(ENGINE/name for name in ('effect_projection.cpp', 'effect_wave.cpp',

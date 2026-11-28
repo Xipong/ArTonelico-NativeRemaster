@@ -73,7 +73,8 @@ SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_resource_identity.hp
                  'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
                  'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
                  'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
-                 'native/at1_scene_registry.hpp')
+                 'native/at1_scene_registry.hpp', 'native/at1_hse_actor_session.hpp',
+                 'native/at1_hse_provisional_ranges.hpp')
 
 
 @pytest.mark.parametrize('failure,member', [
@@ -93,12 +94,13 @@ def test_atomic_canonical_slice_source_maps(fixture_repo,failure,member):
     elif failure=='decoder':
         (fixture_repo/build.ADX_SOURCES[0]).unlink()
     elif build.SLICE_NATIVE_SOURCES[member] == member:
-        # A direct TU must be compiled from native/, never from a restored mirror.
+        # A direct source must be consumed from native/, never a restored mirror.
         if failure == 'missing':
             cmake = fixture_repo/'CMakeLists.txt'
             cmake.write_text(cmake.read_text().replace(build._NATIVE_SOURCES.direct_cmake_source(member), ''))
         else:
-            retired = fixture_repo/'runtime/src'/Path(member).name
+            retired = fixture_repo/build._NATIVE_SOURCES.native_mirrors(Path(member).name)[member]
+            retired.parent.mkdir(parents=True, exist_ok=True)
             if failure == 'tampered':
                 retired.write_bytes((ROOT/member).read_bytes()+b'// drift')
             else:

@@ -21,7 +21,7 @@ def run(tmp_path, *flags, args=()):
         sources.append(ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
                     '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                    '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests/rendering/effects', '-I', tmp_path, *flags,
+                    '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native', '-I', ROOT/'tests/rendering/effects', '-I', tmp_path, *flags,
                     *sources, '-o', binary], check=True, timeout=90)
     subprocess.run([binary, *args], check=True, timeout=60 if '-DAT1_RECIPE_CONTINUATION' in flags else 20)
 
@@ -50,7 +50,7 @@ def test_mode5_projection_reuse_boundary(tmp_path):
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
                     '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                    '-I', RUNTIME, '-I', ENGINE/'include',
+                    '-I', RUNTIME, '-I', ROOT/'native', '-I', ENGINE/'include',
                     ROOT/'tests/rendering/effects/effect_projection_reuse_cpu.cpp', ENGINE/'effect_projection.cpp',
                     '-o', binary], check=True, timeout=90)
     subprocess.run([binary], check=True, timeout=20)
@@ -71,7 +71,7 @@ def test_plain_cut_ownership(tmp_path):
     subprocess.run([
         os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
         '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-        '-I', RUNTIME, '-I', ENGINE/'include', ROOT/'tests/rendering/effects/effect_plain_cut_cpu.cpp', '-o', binary,
+        '-I', RUNTIME, '-I', ROOT/'native', '-I', ENGINE/'include', ROOT/'tests/rendering/effects/effect_plain_cut_cpu.cpp', '-o', binary,
     ], check=True, timeout=90)
     subprocess.run([binary], check=True, timeout=20)
 
@@ -99,7 +99,7 @@ def test_pooled_hse_motion_retail(tmp_path):
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
         '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-ffp-contract=off', '-fsanitize=address,undefined',
-        '-fno-sanitize-recover=all', '-I', RUNTIME, '-I', ENGINE/'include', '-I', tmp_path,
+        '-fno-sanitize-recover=all', '-I', RUNTIME, '-I', ROOT/'native', '-I', ENGINE/'include', '-I', tmp_path,
         ROOT/'tests/rendering/effects/effect_hse_motion_cpu.cpp', ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
         ENGINE/'hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp', '-o', binary,
     ], check=True, timeout=90)

@@ -90,7 +90,18 @@ HD_NATIVE_SOURCES = {
 }
 HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 SLICE_NATIVE_SOURCES = {
-    public: public if public.endswith(('.cpp', '.inc')) or public == 'native/at1_audio_codec.hpp' else staged
+    public: public if public.endswith(('.cpp', '.inc')) or public in (
+        'native/at1_audio_codec.hpp',
+        'native/at1_hse_owner_epoch.hpp',
+        'native/at1_hse_actor_session.hpp',
+        'native/at1_hse_owner_layout.hpp',
+        'native/at1_hse_source_signatures.hpp',
+        'native/at1_hse_hook_contexts.hpp',
+        'native/at1_hse_register_bridge.hpp',
+        'native/at1_hse_source_calls.hpp',
+        'native/at1_hse_owner_observation.hpp',
+        'native/at1_hse_provisional_ranges.hpp',
+    ) else staged
     for public, staged in native_mirrors(
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
