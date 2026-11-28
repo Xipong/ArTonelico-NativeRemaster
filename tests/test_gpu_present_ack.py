@@ -57,6 +57,7 @@ def presentation_scopes(source: str) -> str:
     const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
 
     const std::uint64_t trace_frame = 0;
+    const EncodeFrontierTrace *trace = nullptr; // no CPU/GPU timing frontier in the controlled raster
     WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     ''' + handover + ''' else {
@@ -152,6 +153,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 proc = self.run_case(self.binary, mode, 'slow-motion')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('40/60/80 ms: idle, stationary, midpoint, recovery, cut and stall PASS', proc.stdout)
+                self.assertIn('240 Hz 20/24/28 ms: late, on-time, stationary, cut and saturated 60 cap PASS', proc.stdout)
 
     def test_motion_without_typed_author_keeps_fused_source(self):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')
