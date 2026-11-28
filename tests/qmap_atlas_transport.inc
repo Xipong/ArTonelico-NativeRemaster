@@ -128,12 +128,13 @@ int main(int argc,char **argv){try{
  {
     fresh(0);atlas_dma::reset_epoch();admitted.clear();gs::gpu::triangles.clear();
     gs::g_state.prmodecont=1;
+    std::array<std::uint8_t,34*16> stream{};
     atlas_dma::Message m{};
-    m.epoch=atlas_dma::epoch.load();m.qwc=34;m.count=2;
+    m.epoch=atlas_dma::epoch.load();m.qwc=34;m.count=2;m.stream=stream;
     constexpr std::uint64_t nop_tag[]={0x100000000000800bull,0xfull};
-    std::memcpy(m.stream.data(),nop_tag,16);
+    std::memcpy(stream.data(),nop_tag,16);
     for(unsigned i=0;i<3;++i)
-        std::memcpy(m.stream.data()+16+i*176,bytes.data(),bytes.size());
+        std::memcpy(stream.data()+16+i*176,bytes.data(),bytes.size());
     m.claims[0]={16,{{96,0,136,63},1,{}}};
     m.claims[1]={192,m.claims[0].proof};
     check(atlas_dma::valid(m));

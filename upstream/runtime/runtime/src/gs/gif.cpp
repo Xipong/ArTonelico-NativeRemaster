@@ -792,7 +792,7 @@ static void atlas_account_held(const std::uint8_t *data,std::uint32_t qwc) {
     while(done<qwc)done+=packet_length(data+std::size_t(done)*16,qwc-done);
 }
 void transfer_atlas(const atlas_dma::Message &m) {
-    if(m.qwc>atlas_dma::bank_bytes/16)return;
+    if(!atlas_dma::valid_stream(m))return;
     const auto *data=m.stream.data();
     const bool hold=hold_here();
     if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold&&!native_ui_transfer_ready())) {
@@ -838,7 +838,7 @@ void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::ui
     transfer(3,payload,qwc);
 }
 void render_atlas(const atlas_dma::Message &m) {
-    if(m.qwc>atlas_dma::bank_bytes/16)return;
+    if(!atlas_dma::valid_stream(m))return;
     if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || !native_ui_render_ready()) {
         render(3,m.stream.data(),m.qwc);return;
     }

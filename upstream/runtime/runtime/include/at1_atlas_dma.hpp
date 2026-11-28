@@ -35,13 +35,15 @@ struct Proof {
     Motion motion{};
 };
 struct Claim { std::uint32_t offset; Proof proof; };
-// Only claims for actual emitted GIF quads cross this boundary. The apron
-// and motion proofs share transport, but neither authorizes the other.
+// Claims describe actual emitted GIF quads. The source bytes are borrowed
+// only during the DMA/queue consumer call. Posting takes the first owned copy
+// and must complete before the guest DMA bank or previous queue item is reused.
+// Apron and motion proofs share transport, but neither authorizes the other.
 struct Message {
     std::uint64_t epoch;
     std::uint32_t qwc, count;
     std::array<Claim,capacity> claims;
-    std::array<std::uint8_t,bank_bytes> stream;
+    std::span<const std::uint8_t> stream;
 };
 struct WireHeader {
     std::uint64_t epoch;
@@ -218,9 +220,12 @@ inline bool valid_claim_records(std::span<const std::uint8_t> stream, unsigned c
     }
     return true;
 }
+inline bool valid_stream(const Message &m) noexcept {
+    return m.qwc && m.qwc<=bank_bytes/16 && m.stream.size()==std::size_t(m.qwc)*16;
+}
 inline bool valid(const Message &m) noexcept {
-    if(!m.qwc || m.qwc>bank_bytes/16) return false;
-    return valid_claim_records(std::span(m.stream).first(m.qwc*16),m.count,
+    if(!valid_stream(m)) return false;
+    return valid_claim_records(m.stream,m.count,
         [&](unsigned i) { return m.claims[i]; });
 }
 
@@ -276,7 +281,7 @@ inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) n
     if(!current(view.header.epoch) || !view.valid())return false;
     const auto &header=view.header;
     m.epoch=header.epoch;m.qwc=qwc;m.count=header.count;
-    std::memcpy(m.stream.data(),view.stream.data(),view.stream.size());
+    m.stream=view.stream;
     std::memcpy(m.claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
     return true;
 }
@@ -345,7 +350,7 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     // sort here rather than requiring chronological addresses across callers.
     for(unsigned i=1;i<count;++i){auto c=out.claims[i];unsigned j=i;while(j && out.claims[j-1].offset>c.offset){out.claims[j]=out.claims[j-1];--j;}out.claims[j]=c;}
     out.epoch=producer_epoch;out.count=count;out.qwc=static_cast<unsigned>(bytes.size()/16);
-    std::memcpy(out.stream.data(),bytes.data(),bytes.size());
+    out.stream=bytes;
     return valid(out);
 }
 
@@ -438,7 +443,7 @@ inline bool append(unsigned address,std::span<const std::uint8_t> bytes,bool nor
     if(!accepted)return false;
     std::sort(out.claims.begin(),out.claims.begin()+accepted,[](const auto &x,const auto &y){return x.offset<y.offset;});
     out.epoch=producer_epoch;out.qwc=unsigned(bytes.size()/16);out.count=accepted;
-    std::memcpy(out.stream.data(),bytes.data(),bytes.size());
+    out.stream=bytes;
     return valid(out);
 }
 } // namespace scratch_cells
