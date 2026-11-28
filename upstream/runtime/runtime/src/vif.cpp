@@ -696,16 +696,39 @@ static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint3
         else out.post(gs::queue::kVif1, count, 0, words, count * 4);
     }
     Unit &u = state(unit);
-    g_hist[hist_index(unit)].received += count;
-    if (u.pending.empty() && !u.stalled) {
-        const std::size_t pos = run(unit, words, count, g_hist[hist_index(unit)].received - count, capture);
-        if (pos < count) u.pending.assign(words + pos, words + count);
-        return;
+    History &h = g_hist[hist_index(unit)];
+    std::uint64_t base = h.received;
+    h.received += count;
+    if (!u.pending.empty() && !u.stalled) {
+        // An unstalled run keeps only its final, incomplete command.
+        // Finish that command in owned storage, not the rest of this DMA feed.
+        const std::size_t old = u.pending.size();
+        const std::size_t command_words = 1 + data_words(u.pending.front(), u);
+        if (old >= command_words) {
+            // A restored FIFO need not have been left by this parser.
+            if (count) u.pending.insert(u.pending.end(), words, words + count);
+            process(unit);
+            return;
+        }
+        const std::size_t missing = command_words - old;
+        const std::size_t take = std::min<std::size_t>(count, missing);
+        if (take) u.pending.insert(u.pending.end(), words, words + take);
+        if (take < missing) return;
+        run(unit, u.pending.data(), u.pending.size(), base - old);
+        u.pending.clear();
+        // A capture can qualify only on an originally self-contained feed.
+        capture = nullptr;
+        words += take;
+        count -= static_cast<std::uint32_t>(take);
+        base += take;
     }
-    const std::size_t old = u.pending.size();
-    u.pending.resize(old + static_cast<std::size_t>(count));
-    std::memcpy(u.pending.data() + old, words, static_cast<std::size_t>(count) * 4);
-    process(unit);
+    if (!count) return;
+    if (!u.stalled) {
+        const std::size_t pos = run(unit, words, count, base, capture);
+        if (pos < count) u.pending.assign(words + pos, words + count);
+    } else {
+        u.pending.insert(u.pending.end(), words, words + count);
+    }
 }
 
 void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
