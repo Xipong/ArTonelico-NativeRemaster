@@ -46,6 +46,9 @@ bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std
 // Not a GPU: record arguments at the actual CPU GS draw boundary.
 using Triangle=std::array<std::array<std::uint32_t,10>,3>;
 std::vector<Triangle> triangles;
+bool hip_recording{};
+unsigned hip_commits{};
+std::vector<std::array<std::uint64_t,6>> hip_state;
 bool floor_accept{};
 unsigned floor_offers{};
 std::vector<Triangle> floor_shapes;
@@ -76,7 +79,11 @@ bool replace_native_field_fan(const State &s,const at1_geometry::Draw &d,bool re
 }
 
 void draw(const State &s,const Vertex *vertices,int needed) {
-    if(((s.prim&7u)!=4 && (s.prim&7u)!=5) || needed!=3)return;
+    const auto kind=s.prim&7u;
+    if(kind==3 && hip_recording) {
+        if(needed!=3 || s.count!=3) std::abort();
+        hip_state.push_back({s.prmode,s.prmodecont,s.ctx[0].alpha,s.ctx[0].zbuf,s.st,s.rgbaq});
+    } else if((kind!=4 && kind!=5) || needed!=3) return;
     Triangle t;
     for(int i=0;i<needed;++i){
         const auto &v=vertices[i];

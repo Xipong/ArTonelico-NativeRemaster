@@ -275,6 +275,52 @@ static void field_fan_assembly() {
  std::cout<<"PASS production field fan native/stock transaction, material order and exact GS FIFO tail\n";
 }
 
+// HiP's complete list, including clipped vertices, enters the existing
+// ordered draw with exactly the same state and arguments as packed XYZF2.
+static void hip_path1_triangles() {
+ namespace gpu=gs::gpu;
+ for(unsigned corners:{3u,6u,48u}) for(unsigned prmode:{0u,64u,16u}) {
+    std::vector<Reg128> packet(4+3*corners);
+    packet[0].d[0]=0x2000000000000001ull;packet[0].d[1]=0xee;
+    packet[1].d[0]=3;packet[1].d[1]=0;
+    packet[2].d[0]=prmode;packet[2].d[1]=0x1b;
+    packet[3].d[0]=0x3000000000008000ull|corners;packet[3].d[1]=0x412;
+    for (unsigned i=0;i<corners;++i) {
+        auto *q=&packet[4+3*i];
+        for(unsigned c=0;c<4;++c) {
+            q[0].w[c]=0x80000000u+c*0x10000000u+(i+1)*0x123456u;
+            q[1].w[c]=0xdedaad2du+7*c+127*i;
+            q[2].w[c]=0xed17a721u+0x110u*c+0x030615u*i;
+        }
+        q[2].w[3]=(q[2].w[3]&~0x8000u)|((i&3u)!=2u ? 0 : 0x8000u);
+    }
+    const auto reset=[] {
+        fresh(0);
+        gs::g_state={};gs::g_state.prim=6;gs::g_state.uv=0x5567a343;
+        gs::g_state.ctx[0].alpha=0x4000000044ull;gs::g_state.ctx[0].zbuf=0x10000012aull;
+        gpu::triangles.clear();gpu::hip_state.clear();gpu::hip_recording=true;gpu::hip_commits=0;
+    };
+    reset();
+    const auto *data=reinterpret_cast<const std::uint8_t*>(packet.data());
+    gif::render(2,data,packet.size()); // same parser/GS renderer, no PATH1 specialization
+    const auto stock=gs::g_state;const auto tris=gpu::triangles;const auto mat=gpu::hip_state;
+    const auto compare=scan_state(gif::g_paths[2]);
+    for(unsigned split=0;split<=packet.size();++split) {
+        reset();
+        const auto prims=gs::g_primitives,x2=gs::g_writes[4],x3=gs::g_writes[0x0c];
+        gif::render(1,data,split);
+        gif::render(1,data+16*split,packet.size()-split);
+        check(scan_state(gif::g_paths[1])==compare &&
+              !std::memcmp(&stock,&gs::g_state,sizeof stock));
+        check(gpu::triangles==tris && gpu::hip_state==mat &&
+              gs::g_primitives-prims==tris.size() && gs::g_writes[4]-x2+gs::g_writes[0x0c]-x3==corners);
+        check(gpu::hip_commits==(prmode!=16u && (split<=4u || split==packet.size())));
+    }
+ }
+ gpu::hip_recording=false;
+ std::cout<<"PASS HiP PATH1 exact draw order, live material and final registers across all fragment boundaries\n";
+}
+
 static void committed_particle_state() {
  namespace cut=gs::battle_particle_ordered;
  static constexpr unsigned n=3*cut::primitive_qwc;
@@ -350,6 +396,7 @@ static void committed_particle_state() {
 int main(int argc,char **argv){try{
   csr_ordering();
   field_fan_assembly();
+  hip_path1_triangles();
   committed_particle_state();
  unsigned scenarios=0,sum_gif=0,sum_draw=0;
  for(unsigned k=plain;k<=two_owned;++k){

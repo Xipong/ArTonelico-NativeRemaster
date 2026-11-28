@@ -351,6 +351,14 @@ struct GsSink {
                 }
             }
         }
+        // HiP's standard untextured XGKICK: a complete triangle list, after
+        // its real PRIM/PRMODE writes and before any later PATH1 operation.
+        if(path==1 && regs==0x412u && nreg==3 && reg==0) {
+            const auto tag=g_last_tag[1][0];
+            const auto corners=unsigned(tag&0x7fffu);
+            if(tag==(0x3000000000008000ull|corners) && count==3*corners &&
+               gs::draw_path1_untextured_triangles(data,corners)) return;
+        }
         if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
         const auto *claim=scene_claim;
         const bool owned=scene&&claim&&data==scene->stream.data()+claim->offset+16&&

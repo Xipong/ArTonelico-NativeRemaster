@@ -52,6 +52,7 @@ void write(unsigned reg,std::uint64_t value){
  }
 }
 void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
+bool draw_path1_untextured_triangles(const std::uint8_t *,unsigned){return false;}
 void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsigned nreg,unsigned reg){
  for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
 }

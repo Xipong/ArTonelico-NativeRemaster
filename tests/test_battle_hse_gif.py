@@ -28,7 +28,7 @@ def source():
                   'void write(std::uint32_t reg,',
                   'static inline void packed_one(', 'void write_packed(std::uint32_t reg,',
                   'void write_packed_run(const std::uint8_t *data,', 'static bool native_geometry_slot_available(',
-                  'void write_atlas_rectangle(', 'void write_atlas_quad(',
+                  'bool draw_path1_untextured_triangles(', 'void write_atlas_rectangle(', 'void write_atlas_quad(',
                   'static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {')
     # Include the attributes on the three inline functions; the bodies are unmodified.
     sequence = next(line for line in gs_slice.splitlines() if line.startswith('static const char *const g_gsseq'))
@@ -38,6 +38,14 @@ def source():
         return gs_slice[start:gs_slice.index('\n}',start)+2]
     extracted = sequence+'\n'+'\n'.join(('[[gnu::always_inline]] ' if sig.startswith('static inline') else '')
                                         +top_level(sig) for sig in signatures)
+    extracted = extracted.replace('bool draw_path1_untextured_triangles(', 'static bool actual_path1_triangles(')
+    extracted += """
+bool draw_path1_untextured_triangles(const std::uint8_t *data,unsigned corners) {
+    if (!actual_path1_triangles(data,corners)) return false;
+    ++gpu::hip_commits;
+    return true;
+}
+"""
     cpu = re.sub(r'^struct State .*?\}g_state;$', 'State g_state{};', cpu, flags=re.M)
     cpu = re.sub(r'\btrace\b', 'fixture_trace', cpu)
     trace = gs[gs.index('namespace trace {\n\nconst char *spec()'):gs.index('\nnamespace at1_title_backdrop {\nnamespace {')]

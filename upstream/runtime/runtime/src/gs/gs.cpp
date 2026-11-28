@@ -2276,6 +2276,58 @@ static bool native_geometry_slot_available() {
 }
 #endif
 
+bool draw_path1_untextured_triangles(const std::uint8_t *data,unsigned corners) {
+#ifdef PS2_GPU
+    auto &s=g_state;
+    if(!corners || corners%3 || s.count || s.prim!=3u || (s.prmodecont&1u) ||
+       (s.prmode&~0x40ull) || !gpu_on() || !native_geometry_slot_available()) return false;
+
+    // The material has already been applied by A+D in GIF order. Feed
+    // complete typed triangles to the existing ordered raster recorder.
+    // ADC belongs to the last corner of each independent triangle; rejected
+    // triangles still leave the exact final FIFO/register tail and counters.
+    const auto uv=static_cast<std::uint32_t>(s.uv);
+    for(unsigned i=0;i<corners;i+=3,data+=144) {
+        std::array<std::uint32_t,3> fog;
+        for(unsigned j=0;j<3;++j) {
+            std::memcpy(&fog[j],data+48*j+44,4);
+            ++g_writes[(fog[j]&0x8000u) ? 0x0c : 0x04];
+        }
+        const bool draw=!(fog[2]&0x8000u);
+        if(!draw && i+3<corners) continue;
+        for(unsigned j=0;j<3;++j) {
+            Reg128 st,rgba,xyz;
+            std::memcpy(&st,data+48*j,16);
+            std::memcpy(&rgba,data+48*j+16,16);
+            std::memcpy(&xyz,data+48*j+32,16);
+            auto &v=s.queue[j];
+            v.x=xyz.w[0]&65535u;v.y=xyz.w[1]&65535u;v.z=(xyz.w[2]>>4)&0xffffffu;
+            v.r=rgba.w[0]&255u;v.g=rgba.w[1]&255u;v.b=rgba.w[2]&255u;v.a=rgba.w[3]&255u;
+            v.f=(fog[j]>>4)&255u;
+            v.s=std::bit_cast<float>(st.w[0]);v.t=std::bit_cast<float>(st.w[1]);v.q=std::bit_cast<float>(st.w[2]);
+            v.u=uv&0x3fffu;v.v=(uv>>16)&0x3fffu;
+            if(j==2) {
+                s.st=st.d[0];
+                s.q=v.q;
+                s.rgbaq=std::uint64_t(v.r)|(std::uint64_t(v.g)<<8)|(std::uint64_t(v.b)<<16)|
+                         (std::uint64_t(v.a)<<24)|(std::uint64_t(st.w[2])<<32);
+            }
+        }
+        if(draw) {
+            s.count=3;
+            gpu::draw(s,s.queue,3);
+            ++g_primitives;
+            s.count=0;
+        }
+    }
+    return true;
+#else
+    (void)data;
+    (void)corners;
+    return false;
+#endif
+}
+
 // The bound RECT already contains exact XY, UV, Z and color.
 // Apply the live material once at the actual tag boundary, then give its
 // native draw to the same ordered planner. Only the final guest FIFO and
