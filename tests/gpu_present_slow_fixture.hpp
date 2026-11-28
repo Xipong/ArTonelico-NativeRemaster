@@ -163,7 +163,7 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     // continuously ready native job and a draw fence still pending at due.
     // The same-queue blit may enqueue after the exact draw without claiming
     // CPU completion. No SDL event feeds the turn.
-    for (const auto gap:{20ms,24ms,28ms,40ms,60ms,80ms}) {
+    for (const auto gap:{16500us,20000us,24000us,28000us,40000us,60000us,80000us}) {
         const auto hz=gap<32ms ? 240 : 60;
         reset(hz);
         auto stamp=duration_cast<nanoseconds>(origin);
@@ -175,7 +175,7 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
         stamp+=gap;
         count=submit(stamp,50);
         const auto right=token;
-        const auto receipt=stamp+(gap==20ms ? 17ms : gap<=28ms ? 20ms : 0ms);
+        const auto receipt=stamp+(gap<=20ms ? 17ms : gap<=28ms ? 20ms : 0ms);
         advance(receipt);
         const auto pair=scheduled_motion_pair();
         check(pair.before==left && pair.after==right && pair.midpoint>time(stamp) &&
@@ -224,6 +224,19 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     check(fake::presents==shown_before+1,"missed midpoint hid the canonical successor");
     const auto stall=submit(t+150ms,30);pump(t+150ms,true);ack(stall+1,token);
     check(!motion::midpoint.plan,"long source stall stretched an adjacent pair");
+
+    // The same 16.5 ms production and 17 ms publication lag above cannot
+    // finance an extra frame when the output grid is also 60 Hz.
+    reset(60);
+    auto saturated=duration_cast<nanoseconds>(origin);
+    auto canonical=submit(saturated,10);pump(saturated,true);ack(canonical+1,token);
+    saturated+=16500us;
+    canonical=submit(saturated,50);
+    const auto saturated_submissions=fake::submissions;
+    advance(saturated+17ms);
+    check(!pending_midpoint_turn() && !motion::midpoint.plan,"16.5 ms source manufactured a 60 Hz midpoint");
+    pump(saturated+17ms,true);ack(canonical+1,token);
+    check(fake::submissions==saturated_submissions+1,"60 Hz saturation spent an optional submission");
     struct Unextended { int hz; nanoseconds gap,lead; bool moves; };
     for (const auto [hz,gap,lead,moves]:{Unextended{240,16'666'667ns,12ms,true},
           Unextended{240,20ms,12ms,true}, Unextended{240,24ms,-2ms,false},
@@ -285,8 +298,8 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src) {
     motion::output.reset();
     const auto &n=motion::totals;
     check(n.certified==motion::admitted && n.paired>6 && n.published_late && n.missed_natural>n.extended &&
-          n.record_attempted==7+funded_midpoints && n.draw_submitted==7+funded_midpoints &&
-          n.blit_submitted==6+funded_midpoints && motion::shown==6+funded_midpoints,
+          n.record_attempted==8+funded_midpoints && n.draw_submitted==8+funded_midpoints &&
+          n.blit_submitted==7+funded_midpoints && motion::shown==7+funded_midpoints,
           "bounded receipt totals did not distinguish late sources from actual motion work and presents");
     std::puts("40/60/80 ms: idle, stationary, midpoint, recovery, cut and stall PASS");
     std::puts("240 Hz 20/24/28 ms: late, on-time, stationary, cut and saturated 60 cap PASS");

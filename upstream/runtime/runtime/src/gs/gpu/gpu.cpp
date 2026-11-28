@@ -3440,8 +3440,7 @@ void publish() try {
     namespace hp=host_presentation;
     if (!recipe) return;
     auto sealed=std::exchange(recipe,std::nullopt);
-    const auto timing=hp::source_edge.motion_timing(sealed->picture);
-    const auto deadline=timing.deadline;
+    const auto deadline=hp::source_edge.motion_deadline(sealed->picture);
     const auto refuse=[] { ++refused; clear(); };
     if (!enabled() || deadline==PresentationClock::time_point{} || !sealed->target || !sealed->continuity ||
         sealed->picture!=g_picture.frame || sealed->picture!=g_live_submissions.seal_frame ||
@@ -3480,7 +3479,7 @@ void publish() try {
     totals.missed_natural+=missed;
     if (funded && missed && shown && same_timeline && native_pointer_source_frame(g_pending_present_source.load())==sealed->picture &&
         motion_window_pair(right.picture,g_picture,at1::window_ui::display())) {
-        const auto plan=hp::pair_midpoint(hz,timing.nominal_period,time(a.produced_ns),g_live_submissions.seal_produced,
+        const auto plan=hp::pair_midpoint(hz,time(a.produced_ns),g_live_submissions.seal_produced,
             g_last_native_shown,published,deadline,hp::boundary.deadline());
         if (plan && hp::boundary.spare_before(plan.due,plan.successor) &&
             output->arm_midpoint(ns(published),ns(plan.due),ns(plan.expires))) {

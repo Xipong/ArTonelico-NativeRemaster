@@ -232,7 +232,7 @@ inline bool begin() { return boundary.begin(); }
 // remain owned by the render thread, and this never counts an ACK.
 class SourceEdge {
 public:
-    struct MotionTiming { Clock::time_point deadline{}; Clock::duration nominal_period{}; };
+
     void defer(std::uint64_t source) noexcept { held_.store(source,std::memory_order_release); }
     bool eligible(std::uint64_t source) const noexcept {
         return !source || held_.load(std::memory_order_acquire)!=source;
@@ -262,18 +262,17 @@ public:
             natural > Clock::time_point::max() - nominal_source_period) return;
         std::lock_guard lock(motion_mutex_);
         if (motion_hz() && epoch == motion_epoch_)
-            timings_[source % timings_.size()] = {source, {natural + nominal_source_period,nominal_source_period}};
+            timings_[source % timings_.size()] = {source, natural + nominal_source_period};
     }
-    MotionTiming motion_timing(std::uint64_t source) const {
+    Clock::time_point motion_deadline(std::uint64_t source) const {
         if (!source || !motion_hz()) return {};
         std::lock_guard lock(motion_mutex_);
         const auto &entry = timings_[source % timings_.size()];
-        return entry.source == source ? entry.timing : MotionTiming{};
+        return entry.source == source ? entry.deadline : Clock::time_point{};
     }
-    Clock::time_point motion_deadline(std::uint64_t source) const { return motion_timing(source).deadline; }
 
 private:
-    struct Timing { std::uint64_t source{}; MotionTiming timing{}; };
+    struct Timing { std::uint64_t source{}; Clock::time_point deadline{}; };
     std::atomic<std::uint64_t> held_{0};
     std::atomic<int> motion_hz_{0};
     mutable std::mutex motion_mutex_;
@@ -332,15 +331,17 @@ private:
     int hz_{};
     Clock::duration credit_{};
 };
-inline PairMidpoint pair_midpoint(int hz, Clock::duration nominal, Clock::time_point left_produced,
+inline PairMidpoint pair_midpoint(int hz, Clock::time_point left_produced,
         Clock::time_point right_produced, Clock::time_point shown, Clock::time_point now,
         Clock::time_point natural, Clock::time_point cap_deadline) {
     using namespace std::chrono;
-    if (hz<=0 || hz>240 || nominal<=Clock::duration{} || left_produced<=Clock::time_point{} ||
+    if (hz<=0 || hz>240 || left_produced<=Clock::time_point{} ||
         right_produced<=left_produced || now<right_produced || now-right_produced>slow_motion_limit ||
         shown<left_produced || shown>now || now-shown>slow_motion_limit) return {};
     const auto grid=motion_grid(hz), gap=right_produced-left_produced;
-    if (gap<=nominal || gap<=grid || gap>slow_motion_limit) return {};
+    // Ordinary source cadence can still miss the natural window. The output
+    // grid and earned headroom, not the simulation period, fund this turn.
+    if (gap<=grid || gap>slow_motion_limit) return {};
     const auto lead=std::clamp<Clock::duration>(gap/3,5ms,slow_motion_record_lead);
     constexpr auto grace=2ms;
     // Final submit/receipt publication is mandatory work, not optional
