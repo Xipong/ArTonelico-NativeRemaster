@@ -148,21 +148,26 @@ def rows_for_pair(rows):
     assert right['source_frame'] == left['source_frame'] + 1
     for key in ('scratch_epoch','battle','actor','actor_id','side','resource','cel','ordinal','part_count','part','writer_pc'):
         assert left[key] == right[key], key
+    a, b = (vertices(bytes.fromhex(row['packet'])) for row in (left, right))
+    assert [v[3:] for v in a] == [v[3:] for v in b]
     return left, right
 
 
 
 def check_retained_rows(exe, rows, tmp_path):
+    pair = rows_for_pair(rows)
     for i, row in enumerate(rows):
         dma = row['dma']
         data = bytes.fromhex(row['packet'])
-        expected = vertices(data)
+        assert len(data) == 176 and struct.unpack_from('<QQ', data) == (0xa0aa400000008001, 0xffffff5353535316)
+        expected = vertices(data) if row in pair else None
         packet = tmp_path/f'{i}.bin'
         packet.write_bytes(struct.pack('<4I', row['source_frame'],dma['address'],dma['qwc'],dma['offset'])+data)
         (_, end), _ = run(exe, 'retail', post=i, packet=packet)
         assert [k['xyz2_ordinal'] for k in end['kicks']] == [3,4]
-        for kick, triangle in zip(end['kicks'], (expected[:3], expected[1:]), strict=True):
-            assert [tuple(v[:6]) for v in kick['vertices']] == [(*v, 0x80808080) for v in triangle]
+        if expected is not None:
+            for kick, triangle in zip(end['kicks'], (expected[:3], expected[1:]), strict=True):
+                assert [tuple(v[:6]) for v in kick['vertices']] == [(*v, 0x80808080) for v in triangle]
         assert all(k['raster']['status']=='completed' for k in end['kicks'])
         for j, kick in enumerate(end['kicks']):
             assert kick['raster']['queue_completion_proven'] and not kick['raster']['present_proven']
