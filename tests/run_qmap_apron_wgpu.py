@@ -66,17 +66,18 @@ def main():
     for case in cases:
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
         if case == 'world-qmap-motion':
-            settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69808', 'PS2_DECODE_CACHE': '1'}
+            settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69824', 'PS2_DECODE_CACHE': '1'}
         run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr:
             failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
         else:
             if case == 'world-qmap-motion':
                 assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
-                pairs = [line for line in run.stderr.splitlines()
-                         if line.startswith('[motion-pair] left=69801 right=69802 result=moving ')]
-                assert len(pairs) == 1 and pairs[0].endswith(' preprojection_qmap=1'), run.stderr
-                print(pairs[0], flush=True)
+                for left in (69801, 69809, 69817):
+                    pairs = [line for line in run.stderr.splitlines()
+                             if line.startswith(f'[motion-pair] left={left} right={left + 1} result=moving ')]
+                    assert len(pairs) == 1 and pairs[0].endswith(' preprojection_qmap=1'), run.stderr
+                    print(pairs[0], flush=True)
             elif settings:
                 assert ('left=52601 right=52602 part=000 result=moving indexed=13/13 mode=0/0 '
                         'linear=1/1 quad=1/1 distinct_lease=1') in run.stderr, run.stderr

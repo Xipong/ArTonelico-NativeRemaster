@@ -1462,12 +1462,11 @@ void ordered_field_motion_regression() {
     std::cout<<"Sampled ordered CT24 field: exact independent RGBA and depth with fewer passes than serial.\n";
 }
 
-void world_qmap_motion_regression() {
+void world_qmap_motion_regression(float x_scale, std::uint64_t first) {
     using namespace scene_source;
     namespace scene=::at1::wgpu_scene;
     constexpr unsigned w=128,h=80,tbp=0x2200;
-    constexpr float x_scale=5.f/6;
-    constexpr std::uint64_t first=69801;
+
     const auto source=[](double t) {
         Qmap q{};
         q.version=qmap_version;q.kind=qmap_quad;
@@ -1611,7 +1610,8 @@ void world_qmap_motion_regression() {
         control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
     wgpuTextureRelease(z);wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
-    std::cout<<"Qmap local strip: exact source controls and four intermediate poses (RGBA and depth)\n";
+    std::cout<<"Qmap local strip: exact source controls and four intermediate poses (RGBA and depth), projection "
+             <<x_scale<<'\n';
 }
 
 void actor_cel_motion_regression(bool ordinary) {
@@ -1754,7 +1754,12 @@ int field_regression(std::string_view test) {
     if (test=="target-pressure") { retained_target_pressure(); return 0; }
     if (test=="complete-motion") { complete_motion_regression(); return 0; }
     if (test=="ordered-field-motion") { ordered_field_motion_regression(); return 0; }
-    if (test=="world-qmap-motion") { world_qmap_motion_regression(); return 0; }
+    if (test=="world-qmap-motion") {
+        world_qmap_motion_regression(1.f,69801);       // 4:3
+        world_qmap_motion_regression(5.f/6,69809);     // 16:10
+        world_qmap_motion_regression(3.f/4,69817);     // 16:9
+        return 0;
+    }
     if (test=="owner-cell-motion") { owner_cell_motion_regression(); return 0; }
     if (test=="actor-cel-motion" || test=="ordinary-actor-cel-motion") { actor_cel_motion_regression(test=="ordinary-actor-cel-motion"); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
