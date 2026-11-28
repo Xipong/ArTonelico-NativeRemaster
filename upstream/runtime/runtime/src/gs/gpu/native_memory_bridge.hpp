@@ -799,14 +799,15 @@ private:
         return source;
     }
 public:
-    // A direct RGBA copy must name both exact, independently owned textures.
-    // Non-identity charts can require a different sample at the destination;
-    // do not translate them by merely scaling the rectangle.
+    // Exact RGBA transfers stay in native attachments. The same surface
+    // uses linear GPU copy scratch to preserve snapshot semantics on overlap.
+    // Non-identity charts can require a different sample at the destination.
     bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
                              WGPUTexture destination,const Layout &dst,
+                             WGPUBuffer scratch,std::uint64_t scratch_bytes,
                              const unsigned *read,const unsigned *write,unsigned scale,
                              const std::bitset<512> &reads,const std::bitset<512> &writes) {
-        if(read[2] || write[2] || write[7] || (reads&writes).any() || !dst.valid() ||
+        if(read[2] || write[2] || write[7] || !dst.valid() ||
            dst.fpsm || !bounds_copy_plane(dst,dst.fbp,write,scale)) return false;
         const auto identity=[](const Layout &layout) {
             return (layout.x_projection==0 || layout.x_projection==0x3f800000u) &&
@@ -814,15 +815,22 @@ public:
         };
         if(!identity(dst)) return false;
         const auto *source=exact_copy_source(read,scale,reads);
-        if(!source || !destination || source->color==destination || !identity(source->layout) ||
+        if(!source || !destination || !identity(source->layout) ||
            !(wgpuTextureGetUsage(source->color)&WGPUTextureUsage_CopySrc) ||
            !(wgpuTextureGetUsage(destination)&WGPUTextureUsage_CopyDst)) return false;
+        const bool in_place=source->color==destination;
+        if(!in_place && (reads&writes).any()) return false;
+        const WGPUExtent3D extent{read[5]*scale,read[6]*scale,1};
+        // WebGPU buffer rows must be 256-byte aligned. Bound the footprint
+        // to the copy region, never the scanout fields that follow it.
+        const auto row_bytes=(extent.width*4u+255u)&~255u;
+        if(in_place && (!scratch || std::uint64_t(row_bytes)*extent.height>scratch_bytes)) return false;
         const auto destination_pages=plane_pages(dst,false);
         bool owned_destination=false;
         for(const auto &[key,s]:surfaces_) {
             if(s.layout.depth && (s.depth_pages&destination_pages).any()) return false;
             if(!s.layout.color || (s.color_pages&destination_pages).none()) continue;
-            if(owned_destination || s.color!=destination || s.color_excluded ||
+            if(owned_destination || s.color!=destination || (in_place && &s!=source) || s.color_excluded ||
                s.layout.fbp!=dst.fbp || s.layout.fbw!=dst.fbw || s.layout.fpsm!=dst.fpsm ||
                s.layout.logical_w!=dst.logical_w || s.layout.logical_h!=dst.logical_h ||
                s.layout.width!=dst.width || s.layout.height!=dst.height || s.layout.scale!=dst.scale ||
@@ -841,8 +849,15 @@ public:
         from.origin={read[3]*scale,read[4]*scale,0};
         to.texture=destination;
         to.origin={write[3]*scale,write[4]*scale,0};
-        const WGPUExtent3D extent{read[5]*scale,read[6]*scale,1};
-        wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
+        if(in_place) {
+            auto buffer=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            buffer.buffer=scratch;
+            buffer.layout={0,row_bytes,extent.height};
+            wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&buffer,&extent);
+            wgpuCommandEncoderCopyBufferToTexture(encoder,&buffer,&to,&extent);
+        } else {
+            wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
+        }
         return true;
     }
     // Read one fully covered native cell into linear copy scratch. Only

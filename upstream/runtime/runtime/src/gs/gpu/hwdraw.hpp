@@ -338,7 +338,7 @@ inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
 // Query after encoding preceding native work, even while a pass is open.
 bool has_dirty_surfaces();
 bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,unsigned frontier,
-                         const unsigned *read,const unsigned *write,unsigned scale,
+                         WGPUBuffer scratch,std::uint64_t scratch_bytes,const unsigned *read,const unsigned *write,unsigned scale,
                          const std::bitset<512> &reads,const std::bitset<512> &writes);
 bool copy_native_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUBuffer scratch,
                        const unsigned *read,unsigned scale,const std::bitset<512> &pages);

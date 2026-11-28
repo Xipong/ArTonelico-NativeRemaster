@@ -1392,20 +1392,34 @@ void copy_resident_attachments() {
     download(mirror.bytes.data(),target,64);
     equal(mirror.word(target),ink,"resident copy changed the source");
     equal(mirror.word(address32(target/256,1,4,0)),ink,"native sampler did not see the resident copy");
-    // A same-texture copy cannot acquire two independent attachment owners.
-    // It must preserve the original snapshot semantics, including overlap.
+    // Copy on the same texture must snapshot the entire source before the
+    // first write. Distinct cells expose an accidental feedback copy.
     sprite(untouched,PSMCT32,0,false,0,0,2);
+    constexpr U second=0xf12cbb41;
+    sprite(second,PSMCT32,0,false,0,0,4);
     wait_idle();
-    const auto prior=g_copy_resident;
+    const auto prior=g_copy_resident, before_read=g_dispatches[kCopyRead], before_write=g_dispatches[kCopyWrite];
     s.bitbltbuf=target/256|(1ull<<16)|(std::uint64_t(target/256)<<32)|(1ull<<48);
-    s.trxpos=2|(1ull<<32); // copy cells 2,3 onto cells 1,2
+    s.trxpos=3|(4ull<<32); // copy cells 3,4 onto cells 4,5
     s.trxreg=2|(1ull<<32);
     local_copy(s);
+    // Immediately consume the overlapping copy in another transfer, across
+    // padded scratch rows. The second row was never touched by a draw.
+    s.trxpos=4|(6ull<<32)|(1ull<<48);
+    s.trxreg=2|(2ull<<32);
+    local_copy(s);
     wait_idle();
-    equal(g_copy_resident-prior,0,"same-texture copy ignored source/destination alias");
-    download(mirror.bytes.data(),target,32);
-    equal(mirror.word(target+4),untouched,"overlap lost the first transferred cell");
-    equal(mirror.word(target+16),untouched,"overlap lost the second transferred cell");
+    equal(g_copy_resident-prior,2u*!eager,"same-texture copy bypassed the native snapshot");
+    equal(g_dispatches[kCopyRead]-before_read,2u*eager,"same-texture copy ran packed read");
+    equal(g_dispatches[kCopyWrite]-before_write,2u*eager,"same-texture copy ran packed write");
+    need(hw::has_dirty_surfaces()==!eager,"same-texture copy prematurely exported its attachment");
+    download(mirror.bytes.data(),target,128);
+    equal(mirror.word(address32(target/256,1,6,1)),untouched,"chained copy did not observe its producer");
+    equal(mirror.word(address32(target/256,1,7,1)),second,"chained copy lost the second pixel");
+    equal(mirror.word(address32(target/256,1,6,2)),sentinel,"copy row padding leaked into the next row");
+    equal(mirror.word(address32(target/256,1,3,0)),untouched,"overlap changed its untouched source cell");
+    equal(mirror.word(address32(target/256,1,4,0)),untouched,"overlap lost the first transferred cell");
+    equal(mirror.word(address32(target/256,1,5,0)),second,"overlap did not snapshot the second transferred cell");
 
 }
 

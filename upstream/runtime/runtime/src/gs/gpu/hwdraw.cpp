@@ -6821,7 +6821,7 @@ WGPUBindGroup src_group_of(Gen &g, Gen &src, bool frozen = false, const DecodedT
 
 bool has_dirty_surfaces() { return live::native_memory_bridge.has_dirty_planes(); }
 bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,unsigned frontier,
-                         const unsigned *read,const unsigned *write,unsigned scale,
+                         WGPUBuffer scratch,std::uint64_t scratch_bytes,const unsigned *read,const unsigned *write,unsigned scale,
                          const std::bitset<512> &reads,const std::bitset<512> &writes) {
     using namespace live;
     // The packed writer scheduled this exact pair of publications. An extra
@@ -6838,7 +6838,7 @@ bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass
     for(auto next=cursor+2;next<LV.ops.size() && LV.ops[next].after==frontier;++next)
         if(LV.ops[next].memory_coverage==publish.memory_coverage) return false;
     if(!native_memory_bridge.copy_resident_color(encoder,pass,import.g->color,import.memory_layout,
-                                                 read,write,scale,reads,writes)) return false;
+                                                 scratch,scratch_bytes,read,write,scale,reads,writes)) return false;
     publish.kind=LOp::Absorbed;
     import.resident_copy=true;
     import.rect[0]=write[3]*scale; import.rect[1]=write[4]*scale;

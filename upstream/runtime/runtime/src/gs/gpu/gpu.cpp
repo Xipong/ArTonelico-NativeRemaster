@@ -4386,8 +4386,8 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             const auto &read=g_param_records[c.param];
             const auto &write=g_param_records[pair.param];
             if(read[5]==write[5] && read[6]==write[6] &&
-               hw::copy_resident_color(enc,pass,command_index+1,read.data(),write.data(),g_scale,
-                                       *required,transfer_write_pages(pair))) {
+               hw::copy_resident_color(enc,pass,command_index+1,g_scratch,std::uint64_t(g_copy_words)*4,
+                                       read.data(),write.data(),g_scale,*required,transfer_write_pages(pair))) {
                 resident_write_index=command_index+1;
                 ++g_copy_resident;
                 current=kPipelines;
@@ -5487,7 +5487,8 @@ bool init(Mode m, const SurfaceTarget *target) {
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     hw::source_memory_written(); // new physical palette/packed allocation; old latch proofs are not transferable
-    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4,
+                            WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     reset_source_identities();
     g_cache_copy.assign(kCacheWords, 0);
