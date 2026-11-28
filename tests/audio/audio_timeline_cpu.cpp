@@ -2,6 +2,7 @@
 #include "iop/spu2.cpp"
 #include "at1_native_effect_assets.hpp"
 #include "stretch.hpp"
+#include <atomic>
 #include <cassert>
 #include <iostream>
 #include <memory>
@@ -41,6 +42,13 @@ namespace ps2::at1_native_effect_assets {
 // The extracted load_state() also revokes renderer-only asset leases.
 Session &session() noexcept { static Session instance; return instance; }
 void Session::reset() noexcept {}
+}
+// The audio fixture has no renderer or resident geometry to retire.
+namespace ps2::scene_source { std::atomic<std::uint64_t> world_epoch{}; }
+namespace ps2::hip_scene { void reset_source(bool) {} }
+namespace ps2::at1_geometry {
+struct EmptyWorldResources { void clear() {} } world_resources;
+std::atomic<void (*)(std::uint32_t, std::uint32_t)> world_retire{};
 }
 namespace ps2 {
 void reset_native_input() {} // input lifecycle is exercised by its own public-runtime fixtures

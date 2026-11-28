@@ -12,7 +12,8 @@ def test_native_attachment_nonwriters_are_classified_before_material(tmp_path):
     """Compile the real admission functions without WGPU or retail data."""
     hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
     start = hw.index('struct SceneWrites {')
-    end = hw.index('\nvoid scene_batch(', start)
+    backdrop = hw.index('static bool scene_full_ct32_backdrop(', start)
+    end = hw.index('\n}', backdrop) + 2
     scissor_start = hw.index('bool scene_full_x_scissor(')
     scissor_end = hw.index('\n}', scissor_start) + 2
     code = r'''
@@ -38,7 +39,7 @@ struct Gen {
 };
 struct Geometry {
     unsigned fbp{},fbw{},fpsm{},zbp{},zpsm{},width{},height{},logical_w{},logical_h{};
-    DepthOwner *depth{};
+    bool depth{};
 } SC;
 }
 using live::SC;
@@ -93,7 +94,7 @@ int main() {
     // CT32/Z32 backdrop and additionally validates live attachment ownership.
     int color{},color_view{},depth{},depth_view{},integer{},integer_view{};
     live::DepthOwner owner{&depth,&depth_view,&integer,&integer_view};
-    SC={12,10,0,24,0x30,1920,1080,640,448,&owner};
+    SC={12,10,0,24,0x30,1920,1080,640,448,true};
     live::Gen gen{1,1920,1080,640,448,&color,&color_view,&depth,&depth_view,&owner};
     shapes={};s={};s[0]=zte|2048u;s[1]=12;s[2]=10;s[5]=24;s[6]=0x30;
     s[7]=0x100u;s[10]=639u<<16;s[11]=447u<<16;
@@ -124,8 +125,8 @@ int main() {
                     '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
     subprocess.run([str(binary)],check=True,timeout=5)
     body=hw[hw.index('void scene_batch('):hw.index('ScenePicture scene_picture(')]
-    assert body.index('!effects.any()') < body.index('bool same=SC.valid')
-    assert body.index('!source_access.valid') < body.index('bool same=SC.valid')
+    assert body.index('!effects.any()') < body.index('scene_bind_target(b)')
+    assert body.index('!source_access.valid') < body.index('scene_bind_target(b)')
     assert 'scene_batch_uses_depth' not in hw
     assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
 
