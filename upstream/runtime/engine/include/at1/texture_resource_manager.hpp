@@ -44,6 +44,7 @@ public:
 
 private:
     friend class TextureResourceManager;
+    bool reuse_texture(const MaterialPipeline &, WGPUDevice, const ImageMaterial &, bool linear);
     bool upload_reusing(const MaterialPipeline &, WGPUDevice, WGPUQueue,
                         std::uint32_t, std::uint32_t, std::span<const std::byte>,
                         bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch);

@@ -28,6 +28,23 @@ ImageMaterial::~ImageMaterial() {
     if (texture_) wgpuTextureRelease(texture_);
 }
 
+bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,WGPUDevice device,
+                                 const ImageMaterial &source,bool linear) {
+    if (texture_ || !device || !source.texture_) return false;
+    const auto view=wgpuTextureCreateView(source.texture_,nullptr);
+    if (!view) return false;
+    const auto group=materials.create_material(device,view,linear);
+    wgpuTextureViewRelease(view);
+    if (!group) return false;
+    // Sampling changes only the material binding. Both bindings independently
+    // retain the immutable image, including after either cache entry retires.
+    wgpuTextureAddRef(source.texture_);
+    texture_=source.texture_;
+    group_=group;
+    encoding_=source.encoding_;
+    return true;
+}
+
 bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device, WGPUQueue queue,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
@@ -202,21 +219,30 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &ima
     const auto key=image_key(image,alpha);
     if (auto cached=cached_material(key)) return cached;
     auto replacement = std::make_shared<ImageMaterial>();
-    auto &expanded=expanded_scratch_;
-    std::span<const hse_source::Pixel> rgba;
-    if (indexed) {
-        expanded.resize(std::size_t(size.width)*size.height);
-        // The palette has 256 colors; expanding straight pixels and then
-        // premultiplying in upload repeats that work for all 65536 pixels.
-        if (!hse_source::expand(**indexed, alpha, expanded,hse_source::AlphaEncoding::premultiplied)) return {};
-        rgba = expanded;
-    } else rgba = std::get<Image::Rgba>(image.pixels)->pixels;
-    const auto encoding = indexed ? ImageMaterial::Encoding::already_premultiplied :
-        image.sampling == Image::Sampling::straight_alpha128 ?
-        ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
-    if (!replacement->upload_reusing(materials_, device_, queue_, size.width, size.height,
-                             std::as_bytes(rgba), image.linear, encoding,max_extent_,premultiply_scratch_)) return {};
-    const auto bytes = rgba.size_bytes();
+    auto sampling=key;sampling.mode^=1u<<2; // only the nearest/linear sampler bit differs
+    if (const auto sibling=image_index_.find(sampling);sibling!=image_index_.end()) {
+        // Do not promote this unrequested binding over the admitted working
+        // set. It may be the next eviction victim once its texture is shared.
+        if (!replacement->reuse_texture(materials_,device_,*sibling->second->gpu,image.linear)) return {};
+    } else {
+        auto &expanded=expanded_scratch_;
+        std::span<const hse_source::Pixel> rgba;
+        if (indexed) {
+            expanded.resize(std::size_t(size.width)*size.height);
+            // The palette has 256 colors; expanding straight pixels and then
+            // premultiplying in upload repeats that work for all 65536 pixels.
+            if (!hse_source::expand(**indexed, alpha, expanded,hse_source::AlphaEncoding::premultiplied)) return {};
+            rgba = expanded;
+        } else rgba = std::get<Image::Rgba>(image.pixels)->pixels;
+        const auto encoding = indexed ? ImageMaterial::Encoding::already_premultiplied :
+            image.sampling == Image::Sampling::straight_alpha128 ?
+            ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
+        if (!replacement->upload_reusing(materials_, device_, queue_, size.width, size.height,
+                                 std::as_bytes(rgba), image.linear, encoding,max_extent_,premultiply_scratch_)) return {};
+    }
+    // Charge each resident binding conservatively as before. Sharing can only
+    // reduce physical memory; it cannot enlarge the established cache budget.
+    const auto bytes = std::uint64_t(size.width)*size.height*sizeof(hse_source::Pixel);
     while (cached_bytes_+bytes>image_budget || cache_.size()>=max_images) {
         const auto &oldest=cache_.back();
         image_index_.erase(oldest.key);
