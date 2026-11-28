@@ -15,6 +15,7 @@
 #include "at1/motion_presenter.hpp"
 #include "at1/rgb24_title_layer.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_scene_source.hpp"
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
@@ -110,6 +111,7 @@ enum class TitleLayer { none, begin, end, whole };
 struct SceneMotionShape {
     std::uint32_t primitive{}, shape{};
     std::uint64_t part{}, lifetime{};
+    scene_source::Qmap source{}; // value-owned proof from the original local-geometry author
 };
 // Private scene-arena material tags. They are not DDS format codes.
 inline constexpr std::uint32_t kOwnedRgba = 0x204u;
