@@ -1446,8 +1446,15 @@ void scene_submitted() {
     fake::scene_cursor = 0;
 }
 bool has_dirty_surfaces() { return false; } // This fixture doesn't produce native color/depth planes.
+bool copy_resident_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,unsigned,bool,
+                              WGPUBuffer,std::uint64_t,const unsigned *,const unsigned *,unsigned,
+                              const std::bitset<512> &,const std::bitset<512> &) { fake::forbidden(); return false; }
+bool copy_native_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuffer,
+                            const unsigned *,unsigned,const std::bitset<512> &) { fake::forbidden(); return false; }
+WGPUBuffer gather_native_palette(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuffer,
+                                unsigned,unsigned,unsigned,const std::bitset<512> &) { fake::forbidden(); return nullptr; }
 bool dirty_surfaces_touch(const std::bitset<512> &) { fake::forbidden(); return false; }
-void export_dirty_surfaces(WGPUCommandEncoder enc) {
+void export_dirty_surfaces(WGPUCommandEncoder enc,const std::bitset<512> *) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
 }
 void source_memory_written() { texture_import::invalidate(); }

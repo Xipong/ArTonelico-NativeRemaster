@@ -5677,7 +5677,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     for (int i = 0; i < kPipelines; ++i) g_pipelines[i] = std::exchange(pending.handles[i], nullptr);
     if(g_native_clut_pipeline)wgpuComputePipelineRelease(g_native_clut_pipeline);
     g_native_clut_pipeline=std::exchange(pending.native_clut,nullptr);
-    std::fprintf(stderr, "[gpu] %d source-memory pipelines compiled in %.0f ms\n", job_count, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
+    std::fprintf(stderr, "[gpu] %d source-memory pipelines compiled in %.0f ms\n", job_count+1, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     ensure_capacity();
 
     if (window_scene) {

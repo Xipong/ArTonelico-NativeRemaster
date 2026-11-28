@@ -955,6 +955,28 @@ void latched_palette_reuse() {
         equal(mirror.word(address32(target/256,1,x,0))&0xffffffu,expected[x]&0xffffffu,"latched indexed texel");
 }
 
+void disjoint_import_retains_native() {
+    const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    constexpr U other=326u*page;
+    write_state(state_words(sentinel),1,palette(0x9fbc7031u));
+    std::bitset<512> target_pages;target_pages.set(target/page);
+    sprite(ink);
+    wait_idle();
+    need(hw::dirty_surfaces_touch(target_pages),"first framebuffer did not retain its native producer");
+    sprite(next,PSMCT32,0,false,0,0,0,0,PSMCT32,0,1,other);
+    wait_idle();
+    need(hw::dirty_surfaces_touch(target_pages)==!eager,"disjoint framebuffer import exported the first native producer");
+    upload(other,second,1);
+    wait_idle();
+    need(hw::dirty_surfaces_touch(target_pages)==!eager,"disjoint DMA import exported the first native producer");
+    Mirror m;
+    download(m.bytes.data(),target,8);
+    m.check(target,ink,"retained first framebuffer changed");
+    download(m.bytes.data(),other,8);
+    equal(m.word(other),second,"partial transfer lost its new value");
+    equal(m.word(other+4),next,"partial transfer lost its untouched native neighbor");
+}
+
 void native_palette_latch() {
     const bool eager=ps2::os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
     constexpr U bp=target/256u, other=326u*32u;
@@ -1964,6 +1986,7 @@ int main(int argc, char **argv) {
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "scoped-texture-reuse") scoped_texture_reuse();
         else if (name == "latched-palette-reuse") latched_palette_reuse();
+        else if (name == "disjoint-import-native") disjoint_import_retains_native();
         else if (name == "native-palette-latch") native_palette_latch();
         else if (name == "wrapped-palette-epochs") wrapped_palette_epochs();
         else if (name == "paired-scene-epochs") paired_scene_epochs(false);

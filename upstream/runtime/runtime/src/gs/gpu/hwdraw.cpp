@@ -7250,9 +7250,23 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             const auto *coverage=op.memory_coverage.get();
             using native_memory::ImportRect;
             const ImportRect full{0,0,layout.width,layout.height};
+            // The import reads only this layout's physical addresses.
+            // Keep unrelated native producers resident, including when a
+            // different framebuffer or depth owner is first opened.
+            const auto publish_import_sources=[&] {
+                static const bool eager=[] {
+                    const auto *v=std::getenv("AT1_PACKED_EXPORT_EAGER_QA");
+                    return v && std::string_view(v)=="1";
+                }();
+                if(eager || !layout.valid()) export_dirty_surfaces(enc);
+                else {
+                    const auto pages=native_attachment_pages(layout);
+                    export_dirty_surfaces(enc,&pages);
+                }
+            };
             if(!coverage && !layout.partial && layout.valid() && layout.color && layout.depth) {
                 charge(2);
-                export_dirty_surfaces(enc);
+                publish_import_sources();
                 motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
                 auto &z=*op.g->depth_owner;
                 native_memory_bridge.import_complete(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,
@@ -7285,7 +7299,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             if(!NativeImportPlan::area(plan.extent)) break;
             const auto depth_pixels=NativeImportPlan::area(plan.depth);
             charge(2+unsigned(depth_pixels!=0)+plan.snapshot_count());
-            export_dirty_surfaces(enc);
+            publish_import_sources();
             if (depth_pixels) motion_before_z_write(enc,op,!chunks || !chunks->split || chunks->work<512);
             auto &g=*op.g;
             auto &z=*g.depth_owner;
