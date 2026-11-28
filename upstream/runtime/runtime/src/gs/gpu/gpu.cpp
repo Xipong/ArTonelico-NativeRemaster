@@ -6495,7 +6495,15 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     auto bounds=viewport::aperture(width,display_chart?g_dense_logical_h:height,scale);
     if(!viewport::valid(bounds))return false;
     // Preflight the complete command before touching render state.
-    std::vector<Shape> ready;
+    // Keep the normal sprite/short strip transaction on the stack. Large
+    // batches still preflight before any draw and spill without reordering.
+    std::array<Shape,4> inline_shapes;
+    std::size_t inline_count=0;
+    std::vector<Shape> extra_shapes;
+    const auto keep=[&](const Shape &s) {
+        if(inline_count<inline_shapes.size()) inline_shapes[inline_count++]=s;
+        else extra_shapes.push_back(s);
+    };
     bool supported=true;
     bool motion_topology=true;
     shapes(d,[&](Shape s){
@@ -6506,7 +6514,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
         bool large=false;
         for(unsigned i=0;i<s.count;++i)
             large|=std::abs(s.vertices[i].x)>65536||std::abs(s.vertices[i].y)>65536;
-        if(!large){ready.push_back(s);return;}
+        if(!large){keep(s);return;}
         motion_topology=false; // clipped fan has no source-proven vertex correspondence
         if((s.prim&7)!=3){supported=false;return;}
         const auto clipped=viewport::triangle(s,bounds);
@@ -6516,7 +6524,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
                 byte(p.r)|(byte(p.g)<<8)|(byte(p.b)<<16)|(byte(p.a)<<24),float(p.u),float(p.v),float(p.q),byte(p.fog)};
         };
         for(unsigned i=2;i<clipped.count;++i)
-            ready.push_back({s.prim,3,{pack(clipped.vertices[0]),pack(clipped.vertices[i-1]),pack(clipped.vertices[i])}});
+            keep({s.prim,3,{pack(clipped.vertices[0]),pack(clipped.vertices[i-1]),pack(clipped.vertices[i])}});
     });
     if(!supported)return false;
     State effective=st;
@@ -6526,7 +6534,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     // footprint/diagnostic data; native XY/STQ/depth go into the record above.
     ++g_setup_generation;
     std::uint32_t shape=0;
-    for(const auto &s:ready){
+    const auto record=[&](const Shape &s){
         effective.prim=s.prim;
         Vertex aux[3]{};
         const auto safe=[](double v){return std::uint32_t(std::clamp(v,0.,4294967295.));};
@@ -6538,7 +6546,9 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
         }
         draw_impl(effective,aux,int(s.count),nullptr,&s,
             {0,shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime});
-    }
+    };
+    for(const auto &s:std::span(inline_shapes).first(inline_count)) record(s);
+    for(const auto &s:extra_shapes) record(s);
     ++g_setup_generation;
     return true;
 }

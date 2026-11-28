@@ -50,6 +50,27 @@ int run(const char *folder) {
             const auto d=box(families[i],250.f,20.f+50*i,390.f,45.f+50*i,colors[i],scale,true);
             need(draw_native_geometry(s,d),"native family ingress");
         }
+        // One draw crosses the inline/spill boundary. Layout and command
+        // order both matter: five overlapping opaque sprites must end green.
+        auto sprites=box(unsigned(at1_geometry::Family::decor),295,12,345,16,0x800000ff,scale,true);
+        sprites.header.count=10;
+        for(unsigned i=1;i<5;++i) {
+            sprites.vertices[2*i]=sprites.vertices[0];
+            sprites.vertices[2*i+1]=sprites.vertices[1];
+        }
+        sprites.vertices[8].rgba=sprites.vertices[9].rgba=0x8000ff00;
+        need(draw_native_geometry(s,sprites),"native geometry spill ingress");
+        // Reject a mixed line transaction before submitting even its first
+        // ordinary shape. Check the live command and primitive frontier.
+        auto rejected=box(unsigned(at1_geometry::Family::decor),10,4,16,5,0x80ffffff,scale,true);
+        rejected.header.prim=1;
+        rejected.header.count=4;
+        rejected.vertices[2]=rejected.vertices[0];
+        rejected.vertices[3]=rejected.vertices[1];
+        rejected.vertices[3].x=200000.f;
+        const auto prims=g_batch.prims.size(), commands=g_commands.size();
+        need(!draw_native_geometry(s,rejected) && g_batch.prims.size()==prims && g_commands.size()==commands,
+            "unsupported late shape changed the ordered draw frontier");
         // Signed coordinates outside the old 16-bit raster still cross the
         // native viewport. Large near-plane output exercises double clipping.
         at1_geometry::Draw triangle{};triangle.header={3,0,scale,at1_geometry::world,3,unsigned(at1_geometry::Family::vfx)};
@@ -68,6 +89,8 @@ int run(const char *folder) {
             const U x=width/2,y=U((32.5+50*i)*height/448);
             need((pixels[std::size_t(y)*(pitch/4)+x]&0xffffff)==(colors[i]&0xffffff),"native family draw missing from pixels");
         }
+        const U spill_y=U(14.*height/448);
+        need((pixels[std::size_t(spill_y)*(pitch/4)+width/2]&0xffffff)==0xff00,"native spill geometry changed the draw order");
         const U x=width/2,y=U(435.*height/448);
         need((pixels[std::size_t(y)*(pitch/4)+x]&0xffffff)==0xff,"near-plane native triangle missing from pixels");
         const auto path=std::string(folder)+"/native-"+std::to_string(index++)+".rgba";
