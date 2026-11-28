@@ -10,8 +10,10 @@ ROOT=Path(__file__).resolve().parents[3]
 class Budget(unittest.TestCase):
  def test_retirement(self):
   s=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp').read_text()
-  c='''#include <cstdint>
+  c='''#include <array>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 #include <cassert>
 #include <cstdio>
@@ -32,7 +34,13 @@ void wgpuTextureViewRelease(void *v){if(v==&depth_view)++depth_views_released;}
 struct {int device=0;} context;
 struct {decltype(context)*ctx=&context;}g_gpu;
 std::uint64_t g_scene_shadow_bytes=0;
-'''+scope(s,'struct SceneDepth {')+';\n'+scope(s,'struct Gen {')+';\n'+scope(s,'void make_shadow(')+'''
+namespace native_memory { struct Coverage; struct Layout {}; }
+namespace at1::camera { constexpr float classic_x_scale = 1.f; }
+namespace at1::effect_author { struct Group {}; }
+namespace at1::wgpu_scene { struct AuthoredPart {}; }
+struct MotionDepthClaim;
+struct OrderedSceneFrame {};
+'''+scope(s,'struct MotionPrefixStamp {')+';\n'+scope(s,'struct SceneDepth {')+';\n'+scope(s,'struct Gen {')+';\n'+scope(s,'void make_shadow(')+'''
 int main(){
  for(unsigned n=0;n<10;++n){std::vector<std::unique_ptr<Gen>>retired;
   for(unsigned i=0;i<3;++i){auto g=std::make_unique<Gen>();g->w=2560;g->h=1440;make_shadow(*g);make_shadow(*g);retired.push_back(std::move(g));}

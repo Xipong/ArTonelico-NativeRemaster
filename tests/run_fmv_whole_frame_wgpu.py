@@ -127,8 +127,7 @@ def build(args):
         if p.suffix=='.hpp':
             # Relative includes and normal include paths must reach the same
             # header identity, including headers guarded by #pragma once.
-            if target.is_symlink():
-                target.unlink()
+            target.unlink(missing_ok=True)
             target.symlink_to(p)
         else:
             target.write_bytes(b)

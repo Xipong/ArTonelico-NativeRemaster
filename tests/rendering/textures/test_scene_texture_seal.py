@@ -28,8 +28,10 @@ def test_immutable_scene_texture(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'PASS immutable native color' in result.stdout
     assert 'PASS ordered QHD draw join: dense calls 32 -> 1' in result.stdout
-    assert 'PASS QHD backdrop: copies 2 -> 0, 29491200 bytes skipped' in result.stdout
-    assert 'PASS QHD exact-Z snapshots: RGB calls 99 -> 3, Z calls 99' in result.stdout
+    assert 'PASS distinct color banks reuse one physical depth owner before GPU allocation' in result.stdout
+    assert 'PASS scale preview releases four obsolete attachment owners' in result.stdout
+    assert 'PASS QHD backdrop: copies 1 -> 0, 14745600 bytes skipped' in result.stdout
+    assert 'PASS QHD exact-Z snapshots: RGB calls 101 -> 3, Z calls 101' in result.stdout
     assert 'PASS QHD exact snapshot batching:' in result.stdout
     assert 'PASS packed export frontier: disjoint' in result.stdout
     assert 'PASS packed export frontier: eager' in result.stdout

@@ -5,6 +5,7 @@
 #include "gs/clut_comparators.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>

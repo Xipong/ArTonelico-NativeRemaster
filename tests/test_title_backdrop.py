@@ -268,7 +268,7 @@ def test_title_aot_gif_commit_and_fallback(tmp_path, elf):
     compiler = shlex.split(os.environ.get('AT1_TITLE_CXX') or os.environ.get('CXX') or 'clang++')
     subprocess.run([*compiler, '-std=c++20', '-O1', '-DPS2_GPU',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    *['-I'+str(p) for p in (tmp_path, rt/'src', rt/'include', ROOT/'native')],
+                    *['-I'+str(p) for p in (tmp_path, rt/'src', rt/'include', ROOT/'native', rt.parent/'engine/include')],
                     str(ROOT / 'tests/title_backdrop_aot.cpp'), str(rt/'src/gs/gif.cpp'), '-o', str(exe)],
                    check=True, timeout=120)
     subprocess.run([str(exe), str(tpl)], check=True, timeout=30)

@@ -398,7 +398,7 @@ struct TimedSourcePost {
 };
 void pace(const TimedSourcePost *staged=nullptr){assert(!staged);steps+='c';elapsed+=5;}
 void frame(bool g_scheduled_gpu,bool drain_diagnostic_sources){
-    const bool align_source_clock = ''' + clock + '    const bool stage_on_edge=prepare_source_early;\n' + sample + r'''
+    const bool align_source_clock = ''' + clock + '    assert(motion_session==align_source_clock);\n    const bool stage_on_edge=prepare_source_early;\n' + sample + r'''
     assert(sound_ms==5 && WaitLog::ms(t1)==(stage_on_edge ? 8 : align_source_clock ? 0 : 5));
     assert(t1-t0==std::chrono::milliseconds(2));
 }

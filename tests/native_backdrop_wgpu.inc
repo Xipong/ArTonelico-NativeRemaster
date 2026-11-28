@@ -116,10 +116,13 @@ void native_backdrop_no_copies() {
         return out;
     };
     const auto optimized=run(proof), control=run(same_with_ignored_fst), partial=run(clipped), rollback=run(rejected);
-    need(!optimized.copies && !optimized.bytes && control.copies==2 && control.bytes==2*plane,
-         "expected to elide two full RGBA copies against the held-seal control");
-    need(partial.copies==2 && partial.bytes>plane && partial.bytes<2*plane,
-         "partial scissor must still retain the old target color");
+    // Both controls need the full held-color fork. A solid CT32 replace
+    // reads no destination color inside its scissor, so there is no second
+    // snapshot even when the scissor leaves some pixels untouched.
+    need(!optimized.copies && !optimized.bytes && control.copies==1 && control.bytes==plane,
+         "expected to elide the full RGBA fork against the held-seal control");
+    need(partial.copies==1 && partial.bytes==plane,
+         "partial scissor must retain the old target color with one full fork");
     need(rollback.copies==1 && rollback.bytes==plane && rollback.held==control.held,
          "rollback must retain the original color fork and pinned image");
     need(optimized.held==control.held && optimized.new_color==control.new_color && optimized.depth==control.depth,
