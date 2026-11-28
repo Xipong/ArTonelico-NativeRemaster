@@ -265,15 +265,44 @@ bool TextureResourceManager::acquire(std::span<const Image> images, hse_source::
     std::uint64_t bytes = 0;
     std::array<TextureExtent,max_images> sizes{};
     std::array<ImageKey,max_images> keys{};
+    // Admission is local to the request. The texture index ignores the
+    // sampler, while ordinals must stay unique even for shared texels.
+    // Slots store input index + 1; at most half can be occupied.
+    static_assert(max_images < UINT8_MAX && (max_images & (max_images-1))==0);
+    constexpr std::size_t mask=2*max_images-1;
+    const bool indexed=images.size()>24;
+    std::array<std::uint8_t,mask+1> ordinals, textures;
+    if (indexed) { ordinals.fill(0); textures.fill(0); }
+    const auto texels=[](ImageKey key) {
+        key.mode &= ~linear_sampler_bit;
+        return key;
+    };
     for (std::size_t i = 0; i < images.size(); ++i) {
         const auto size = texture_extent(images[i]);
         if (!size || size->width > max_extent_ || size->height > max_extent_) return false;
         keys[i]=image_key(images[i],opacity);
-        const auto peer=sampling_peer(keys[i]);
         bool repeated=false;
-        for (std::size_t j = 0; j < i; ++j) {
-            if (images[i].ordinal == images[j].ordinal) return false;
-            repeated |= keys[j]==keys[i] || keys[j]==peer;
+        if (indexed) {
+            const auto id=images[i].ordinal;
+            auto ordinal_slot=(id^(id>>7))&mask;
+            while (const auto o=ordinals[ordinal_slot]) {
+                if (images[o-1].ordinal==id) return false;
+                ordinal_slot=(ordinal_slot+1)&mask;
+            }
+            ordinals[ordinal_slot]=static_cast<std::uint8_t>(i+1);
+            const auto image=texels(keys[i]);
+            auto texture_slot=ImageHash{}(image)&mask;
+            while (const auto t=textures[texture_slot]) {
+                if (texels(keys[t-1])==image) { repeated=true; break; }
+                texture_slot=(texture_slot+1)&mask;
+            }
+            if (!repeated) textures[texture_slot]=static_cast<std::uint8_t>(i+1);
+        } else {
+            const auto peer=sampling_peer(keys[i]);
+            for (std::size_t j = 0; j < i; ++j) {
+                if (images[i].ordinal == images[j].ordinal) return false;
+                repeated |= keys[j]==keys[i] || keys[j]==peer;
+            }
         }
         if (!repeated) {
             const auto pixels=std::uint64_t(size->width)*size->height;

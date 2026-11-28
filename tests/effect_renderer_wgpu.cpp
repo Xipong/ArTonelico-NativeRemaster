@@ -453,7 +453,7 @@ void exercise_resident_working_set(WGPUDevice device,WGPUQueue queue) {
         const auto image=[&](unsigned i) {
             auto p=std::make_shared<author::RgbaImage>();p->width=p->height=extent;
             p->pixels.resize(std::size_t(extent)*extent,pixel(i));
-            return author::Image{static_cast<std::uint16_t>(i),author::Image::Rgba{p},1,false};
+            return author::Image{static_cast<std::uint16_t>(65535u-263u*i),author::Image::Rgba{p},1,false};
         };
         std::vector<author::Image> initial;
         for (unsigned i=0;i<count;++i) initial.push_back(image(i));
@@ -470,7 +470,7 @@ void exercise_resident_working_set(WGPUDevice device,WGPUQueue queue) {
         for (unsigned i=1;i<count;++i) retained&=current[i]==previous[i-1];
         // Malformed requests cannot publish a partial new result or churn the
         // cache, even when their first image would otherwise be a miss.
-        auto invalid=next;invalid[0]=image(count+1);invalid[1].ordinal=invalid[0].ordinal;
+        auto invalid=next;invalid[0]=image(count+1);invalid.back().ordinal=invalid[0].ordinal;
         const auto accepted=current;const auto valid_uploads=uploads;
         assert(!resources.acquire(invalid,{},current) && current==accepted && uploads==valid_uploads);
         resources.reset();
