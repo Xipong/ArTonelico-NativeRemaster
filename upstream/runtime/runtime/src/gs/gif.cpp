@@ -837,7 +837,7 @@ bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
             // bytes yet. Establish the source boundary before admission.
             if (!native_ui_transfer_ready()) return false;
         }
-        if (qwc!=6 || address!=owner->descriptor_packet || g_scan[3].active) return false;
+        if (qwc!=6 || ram_address::offset(address)!=owner->descriptor_packet || g_scan[3].active) return false;
         const auto expected=owner->setup.wire();
         if (std::memcmp(data,expected.data(),sizeof expected)) return false;
         scan(g_scan[3],data,qwc);
@@ -847,7 +847,7 @@ bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
         return true;
     }
     const auto &path=g_scan[3];
-    if (qwc!=owner->setup.qwc || address!=owner->pixels || !path.active ||
+    if (qwc!=owner->setup.qwc || ram_address::offset(address)!=owner->pixels || !path.active ||
         path.flg!=2 || path.loop || path.nloop!=qwc) return false;
     scan(g_scan[3],data,qwc);
     if (local_hold) hold_upload({{},qwc},data);

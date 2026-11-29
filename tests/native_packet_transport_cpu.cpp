@@ -27,7 +27,6 @@ std::uint64_t slow_ld64(std::uint32_t){std::abort();}
 void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
 void slow_st32(std::uint32_t,std::uint32_t){std::abort();}
 namespace gif {
-bool try_tim2_upload(unsigned,const std::uint8_t*,unsigned) { return false; }
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);
 void render_native(const at1::native_packets::Message&);void transfer_native(const at1::native_packets::Message&);
 void render_scene(const at1_scene_provenance::Message&);void transfer_scene(const at1_scene_provenance::Message&);
@@ -535,8 +534,79 @@ void mixed_deferred_ranges() {
  scratch_revision::before_overwrite(0,kScratchpadSize);
 }
 
+void generic_tim2_descriptors() {
+ using namespace ps2;
+ namespace tim=at1_tim2_transfer;
+ namespace q=gs::queue;
+ const auto packet=[](unsigned p,const tim::Setup &setup) {const auto wire=setup.wire();std::memcpy(g_ram+p,wire.data(),sizeof wire);};
+ struct Resource {unsigned id,format,width,height,pitch;};
+ // Both historical resources and independent CT32/CT24/T4/CT16S descriptors.
+ const std::array resources{Resource{63,0x24,256,128,4},Resource{785,0x13,256,128,4},
+     Resource{9,0,64,32,1},Resource{204,1,32,17,1},Resource{1201,0x14,128,64,2},Resource{27,0x0a,64,16,1}};
+ for (const auto &r:resources) for (unsigned mode:{1u,2u}) for (bool palette:{false,true}) for (unsigned selector:{0u,1u,3u}) {
+  fresh(mode);
+  const unsigned desc=0xadeae0+r.id*320,base=0x1400000,header=desc+(palette?208:112);
+  std::fill_n(g_ram+desc,320,0);
+  const auto format=palette?2u:r.format,width=palette?8u:r.width,height=palette?2u:r.height,pitch=palette?1u:r.pitch;
+  const unsigned qwc=(width*height*tim::transfer_bits(format)+127)/128;
+  const tim::Setup setup{(std::uint64_t(format)<<56)|(std::uint64_t(pitch)<<48)|(0x2000ull<<32),
+                         width|(std::uint64_t(height)<<32),qwc};
+  check(setup.valid());packet(header,setup);
+  st16(desc+8,r.format);st16(desc+10,2);st16(desc+22,r.width);st16(desc+24,r.height);st16(desc+82,1);
+  st16(desc+304,selector);st16(desc+306,7); // other cached selector is not the submitted bank
+  st32(desc+(palette?4:0),0x2000);st32(desc+(palette?100:96),base);
+  const auto pixels=base+(palette?selector*qwc*16:0);
+  for(unsigned i=0;i<qwc*16;++i)g_ram[pixels+i]=std::uint8_t(i*53+selector);
+  Cpu c{};c.r[16].w[0]=0x30000000u|desc;c.r[4].w[0]=0x20000000u|header;c.r[5].w[0]=0x30000000u|pixels;
+  c.r[palette?18:17].w[0]=r.id;c.r[31].w[0]=palette?0x10cf14:0x10cd58;c.r[14].w[0]=qwc*16;
+  {
+   tim::Scope scope(c,palette,tim::Source::texture_manager);check(tim::active && !tim::active->header_sent);
+   check(!gif::try_tim2_upload(header+16,g_ram+header,6) && q::vu_messages.empty() && q::render_messages.empty());
+   check(gif::try_tim2_upload(header,g_ram+header,6) && tim::active->header_sent);
+   check(!gif::try_tim2_upload(pixels+16,g_ram+pixels,qwc));
+   check(gif::try_tim2_upload(pixels,g_ram+pixels,qwc));
+  }
+  check(!tim::active);
+  const std::vector<std::uint8_t> expected(g_ram+pixels,g_ram+pixels+qwc*16);
+  std::fill_n(g_ram+pixels,qwc*16,0xff); // the queue owns the submitted palette/image
+  flush();check(gs::image_bytes==expected);
+  check(gs::image_qwords==qwc && !gif::g_paths[3].active && gif::g_paths[3].loop==qwc);
+  check(gs::writes.size()==4 && gs::writes[0]==std::pair<unsigned,std::uint64_t>{0x50,setup.buf} &&
+        gs::writes[2]==std::pair<unsigned,std::uint64_t>{0x52,setup.rect});
+  c.r[palette?18:17].w[0]=r.id+1;
+  {tim::Scope wrong_descriptor(c,palette,tim::Source::texture_manager);check(!tim::active);}
+ }
+ // Split IMAGE uses the same open transfer. Native admission can refuse the
+ // fragment without losing the admitted setup or repeating its GS writes.
+ for (bool masked:{false,true}) {
+  fresh(2);
+  constexpr unsigned desc=0xadeae0+42*320,header=desc+112,pixels=0x1400000;
+  const tim::Setup setup{0x0001200000000000ull,8ull|(4ull<<32),8};
+  packet(header,setup);st16(desc+8,0);st16(desc+22,8);st16(desc+24,4);st16(desc+82,1);st32(desc+96,pixels);
+  for(unsigned i=0;i<128;++i)g_ram[pixels+i]=std::uint8_t(i*37);
+  const std::vector<std::uint8_t> expected(g_ram+pixels,g_ram+pixels+128);
+  Cpu c{};c.r[16].w[0]=desc;c.r[4].w[0]=header;c.r[5].w[0]=pixels;
+  if(masked){q::who=q::Role::Vu;gif::set_path3_masked(true);q::who=q::Role::Emulation;}
+  {
+   tim::Scope scope(c,false);check(tim::active);
+   check(gif::try_tim2_upload(header,g_ram+header,6));
+   check(!gif::try_tim2_upload(pixels,g_ram+pixels,4));gif::transfer(3,g_ram+pixels,4);
+   check(!gif::try_tim2_upload(pixels+64,g_ram+pixels+64,4));gif::transfer(3,g_ram+pixels+64,4);
+  }
+  std::fill_n(g_ram+pixels,128,0xee);drain(true);
+  if(masked){check(gs::image_bytes.empty());gif::set_path3_masked(false);}
+  drain(false);check(gs::image_bytes==expected && !gif::g_paths[3].active && gs::writes.size()==4);
+ }
+ // Extent, format, pitch, payload size and unexpected setup operations refuse.
+ check(!tim::Setup{0x1304000000000000ull,256ull|(128ull<<32),2047}.valid());
+ check(!tim::Setup{0x1301000000000000ull,256ull|(128ull<<32),2048}.valid());
+ check(!tim::Setup{0x3f04000000000000ull,256ull|(128ull<<32),2048}.valid());
+ check(!tim::valid_payload(0) && !tim::valid_payload(17) && !tim::valid_payload(0x80000));
+}
+
 int main(){try{
  mixed_deferred_ranges();
+ generic_tim2_descriptors();
  mixed_enter_tim2();
  ordered_frame_fade();
  gif_state_continuation();
