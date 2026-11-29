@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <functional>
 #include <memory>
 #include <span>
 #include "at1/motion_presenter.hpp"
@@ -32,7 +33,9 @@ struct Context {
     bool localized_title_rgba8 = false;
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
+    bool (*motion_allocation_idle)() = nullptr; // no concurrent optional Finish during device-global scopes
 };
+bool try_motion_allocation(const std::function<bool()> &allocate);
 
 inline constexpr unsigned kScenePortraitLimit = at1::hud_packets::capacity / 2;
 struct ScenePortrait {

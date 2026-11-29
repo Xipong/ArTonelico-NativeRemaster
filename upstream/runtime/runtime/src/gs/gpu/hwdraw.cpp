@@ -1246,6 +1246,14 @@ bool build_layouts(Context &c) {
 
 } // namespace
 
+bool try_motion_allocation(const std::function<bool()> &allocate) {
+    if (!g_gpu.ctx || (g_gpu.ctx->motion_allocation_idle && !g_gpu.ctx->motion_allocation_idle())) return false;
+    SceneAllocationErrors errors(*g_gpu.ctx);
+    const bool created=allocate();
+    const bool valid=errors.finish();
+    return created && valid;
+}
+
 namespace live {
 using Pg = std::bitset<512>;
 std::uint64_t g_scene_shadow_bytes = 0;
@@ -1575,11 +1583,15 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
                 return Texture{missing ? wgpuDeviceCreateTexture(device,&desc) : nullptr,wgpuTextureRelease};
             };
             const bool copy_exact=!known,copy_depth=!known || !known->float_known;
-            auto next_color=allocate(!color,WGPUTextureFormat_RGBA8Unorm);
-            auto next_exact=allocate(copy_exact && !exact,WGPUTextureFormat_R32Uint);
-            auto next_depth=allocate(copy_depth && !depth,WGPUTextureFormat_Depth32Float);
-            if ((!color && !next_color) || (copy_exact && !exact && !next_exact) ||
-                (copy_depth && !depth && !next_depth)) return false;
+            Texture next_color(nullptr,wgpuTextureRelease),next_exact(nullptr,wgpuTextureRelease),next_depth(nullptr,wgpuTextureRelease);
+            if ((!color || (copy_exact && !exact) || (copy_depth && !depth)) &&
+                !try_motion_allocation([&] {
+                    next_color=allocate(!color,WGPUTextureFormat_RGBA8Unorm);
+                    next_exact=allocate(copy_exact && !exact,WGPUTextureFormat_R32Uint);
+                    next_depth=allocate(copy_depth && !depth,WGPUTextureFormat_Depth32Float);
+                    return (color || next_color) && (!copy_exact || exact || next_exact) &&
+                        (!copy_depth || depth || next_depth);
+                })) return false;
             if(next_color) color=next_color.release();
             if(next_exact) exact=next_exact.release();
             if(next_depth) depth=next_depth.release();
@@ -1794,13 +1806,24 @@ struct SceneWork {
         struct Slot {
             std::shared_ptr<OrderedSceneFrame::Seed> storage;
             bool handed_off{};
+            std::uint32_t width{},height{};
             bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
+            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*12 : 0; }
         };
-        std::array<Slot,3> slots; // room for the presenter pair and the next source
+        std::array<Slot,3> slots;
         WGPUDevice device{};
-        std::uint64_t epoch{},layout{};
-        std::uint32_t width{},height{};
     } motion_seeds;
+    struct MotionDepthPool {
+        struct Slot {
+            MotionDepthTexture storage;
+            bool handed_off{};
+            std::uint32_t width{},height{};
+            bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
+            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*4 : 0; }
+        };
+        std::array<Slot,6> slots;
+        WGPUDevice device{};
+    } motion_depths;
     struct MotionCanvases {
         struct Slot {
             std::shared_ptr<HeldCanvasInk> ink;
@@ -2252,7 +2275,7 @@ void reset_motion_proof() noexcept {
     LV.previous_native_motion.reset();
     LV.previous_motion_color.reset();
     LV.motion_held_source=0;
-    LV.motion_seeds={};
+    // Keep leased slots across cuts; a new epoch cannot allocate over the budget.
     LV.motion_picture=0;
     if (LV.motion_epoch!=UINT64_MAX) ++LV.motion_epoch;
     if (SC.gen) SC.gen->motion.reset();
@@ -2319,11 +2342,35 @@ MotionDepthTexture motion_copy_depth(WGPUCommandEncoder encoder,const Gen &g) {
     td.format=WGPUTextureFormat_Depth32Float;
     td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopyDst|WGPUTextureUsage_TextureBinding;
     td.size={static_cast<std::uint32_t>(g.w),static_cast<std::uint32_t>(g.h),1};
-    const auto texture=wgpuDeviceCreateTexture(LV.ctx.device,&td);
-    if (!texture) return {};
-    MotionDepthTexture result(texture,wgpuTextureRelease);
+    auto &pool=LV.motion_depths;
+    if (pool.device!=LV.ctx.device) { pool={}; pool.device=LV.ctx.device; }
+    SceneWork::MotionDepthPool::Slot *slot=nullptr;
+    for (auto &candidate:pool.slots) {
+        if (candidate.reusable() && candidate.width==td.size.width && candidate.height==td.size.height) {
+            slot=&candidate; break;
+        }
+    }
+    if (!slot) {
+        std::uint64_t live_bytes=0;
+        for (auto &candidate:pool.slots) {
+            if (candidate.reusable()) candidate={};
+            live_bytes+=candidate.bytes();
+            if (!slot && !candidate.storage) slot=&candidate;
+        }
+        constexpr std::uint64_t pool_limit=128ull<<20;
+        if (!slot || live_bytes+std::uint64_t(td.size.width)*td.size.height*4>pool_limit) return {};
+        MotionDepthTexture fresh;
+        if (!try_motion_allocation([&] {
+            const auto texture=wgpuDeviceCreateTexture(LV.ctx.device,&td);
+            if (texture) fresh=MotionDepthTexture(texture,wgpuTextureRelease);
+            return bool(fresh);
+        })) return {};
+        *slot={std::move(fresh),false,td.size.width,td.size.height};
+    }
+    slot->handed_off=false;
+    const auto result=slot->storage;
     auto source=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, destination=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-    source.texture=g.depth; destination.texture=texture;
+    source.texture=g.depth; destination.texture=result.get();
     source.aspect=destination.aspect=WGPUTextureAspect_DepthOnly;
     wgpuCommandEncoderCopyTextureToTexture(encoder,&source,&destination,&td.size);
     return result;
@@ -2389,26 +2436,29 @@ bool motion_snapshot_seed(WGPUCommandEncoder enc,Gen &g) {
     const auto pixels=std::uint64_t(replay.width)*replay.height;
     if (!pixels || pixels>seed_limit/12) return false;
     auto &pool=LV.motion_seeds;
-    if (pool.device!=replay.device || pool.epoch!=g.motion->epoch || pool.layout!=g.motion->layout ||
-        pool.width!=replay.width || pool.height!=replay.height) {
-        pool={};
-        pool.device=replay.device;
-        pool.epoch=g.motion->epoch; pool.layout=g.motion->layout;
-        pool.width=replay.width; pool.height=replay.height;
-    }
+    if (pool.device!=replay.device) { pool={}; pool.device=replay.device; }
     constexpr auto pool_limit=224ull<<20;
-    const auto capacity=std::min<std::uint64_t>(pool.slots.size(),pool_limit/(pixels*12));
     SceneWork::MotionSeeds::Slot *slot=nullptr;
-    for (auto &candidate:std::span(pool.slots).first(capacity)) {
-        if (candidate.reusable()) { slot=&candidate; break; }
-        if (!slot && !candidate.storage) slot=&candidate;
+    for (auto &candidate:pool.slots) {
+        if (candidate.reusable() && candidate.width==replay.width && candidate.height==replay.height) {
+            slot=&candidate; break;
+        }
     }
-    auto seed=slot && slot->storage ? slot->storage : std::make_shared<OrderedSceneFrame::Seed>();
+    if (!slot) {
+        std::uint64_t live_bytes=0;
+        for (auto &candidate:pool.slots) {
+            if (candidate.reusable()) candidate={};
+            live_bytes+=candidate.bytes();
+            if (!slot && !candidate.storage) slot=&candidate;
+        }
+        if (!slot || live_bytes+pixels*12>pool_limit) return false;
+    }
+    auto seed=slot->storage ? slot->storage : std::make_shared<OrderedSceneFrame::Seed>();
     const auto &z=*g.depth_owner;
     const auto known=z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
     const WGPUExtent3D extent{replay.width,replay.height,1};
     if(!seed->prepare(replay.device,extent,known)) return false;
-    if(slot) *slot={seed,false};
+    *slot={seed,false,replay.width,replay.height};
     copy_seed_plane(enc,g.color,seed->color,extent);
     if(seed->exact) copy_seed_plane(enc,z.integer,seed->exact,extent);
     if(seed->depth) copy_seed_plane(enc,g.depth,seed->depth,extent,WGPUTextureAspect_DepthOnly);
@@ -2563,8 +2613,12 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
     if (!target) { audit("target-retention"); return; }
     // Make the public target lease own the existing color COW token too.
     // Either canonical presentation or motion can outlive the other.
-    struct Owner { std::shared_ptr<const void> color; scene::HeldSceneTarget::Lease target; };
-    auto owned=std::make_shared<const Owner>(Owner{color,target});
+    struct Owner {
+        std::shared_ptr<const void> color;
+        MotionDepthTexture depth; // keep the pool slot leased as long as the view
+        scene::HeldSceneTarget::Lease target;
+    };
+    auto owned=std::make_shared<const Owner>(Owner{color,depth,target});
     const bool continuous=previous && op.picture>previous && same_chart &&
         (held ? op.picture-previous<=::at1::scene_motion::max_held_sources+1 && held==op.picture-1 &&
                 bool(previous_native) && bool(history->native)
@@ -3996,7 +4050,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     SC.selection=nullptr;
     if(scene_output==next) return;
     scene_dialogue_cancel();
-    LV.motion_seeds={};
+    // The optional pools retain outstanding leases even across extent changes.
     if (LV.replay_scratch.width!=width || LV.replay_scratch.height!=height) LV.replay_scratch={};
     authored_scene::invalidate_layout();
     scene_portrait_discard(PortraitDiscard::Unsealed);
@@ -9415,7 +9469,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         world_pass.trace_field_strips("sample",picture);
     }
     return true;
-} catch (const std::bad_alloc &) { return false; }
+} catch (const std::exception &error) {
+    std::fprintf(stderr,"[motion-replay] refused: %s\n",error.what());
+    return false;
+}
 
 WGPUBindGroup src_group_of(Gen &g, Gen &src, bool frozen = false, const DecodedTexture *texture = nullptr) {
     if(texture) return render_group_of(g,g.view_buf,
@@ -10898,6 +10955,7 @@ void scene_submitted() {
     // tape is still leased. Once the pool is sole owner, a later overwrite
     // is therefore ordered after all earlier GPU uses, without a GPU wait.
     for (auto &slot:LV.motion_seeds.slots) if (slot.storage) slot.handed_off=true;
+    for (auto &slot:LV.motion_depths.slots) if (slot.storage) slot.handed_off=true;
     for (auto &slot:LV.motion_canvases.slots) if (slot.ink) slot.handed_off=true;
     SC.feedback_apron = {};
     SC.completed_aprons.clear();
