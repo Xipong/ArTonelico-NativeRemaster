@@ -13,7 +13,7 @@ import subprocess
 import numpy as np
 from PIL import Image
 
-from gs_date24_native import COMPILER, POWERSHELL, WGPU, sha, winpath
+from wgpu_test_support import COMPILER, POWERSHELL, WGPU, sha, winpath
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime'

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import shutil
 from struct import unpack
@@ -190,6 +191,31 @@ def hse_motion_unit(name,text):
         call=f'    ps2::at1_authored_effect_ingress::hse_motion(c, ps2::at1_authored_effect_ingress::HseMotionEvent::{event});\n'
         text=exact(text,block,exact(block,anchor,anchor+call))
     return text
+
+
+def native_hse_stores(text):
+    """Route the authenticated simple sprite's source values without writing SPR."""
+    block=body(text,0x126790,0x1269f8)
+    changed=block
+    store64=re.compile(r'st64\(\(c\.r\[13\]\.w\[0\](?: \+ (8|16)u)?\), c\.r\[15\]\.d\[0\]\);')
+    changed,count=store64.subn(lambda m:'if (!ps2::at1_hse_dma_hooks::source_writer) '+m[0],changed)
+    if count!=3:
+        raise ValueError('HSE simple sprite header source drift')
+    lanes={32:'color[0]',36:'color[1]',40:'color[2]',44:'color[3]',
+           48:'u[0]',52:'v[0]',64:'x[0]',68:'y[0]',72:'depth',76:'fog',
+           80:'u[1]',84:'v[1]',96:'x[1]',100:'y[1]',104:'depth',108:'fog'}
+    store32=re.compile(r'st32\(\(c\.r\[(?:12|13)\]\.w\[0\] \+ (\d+)u\), ([^;]+)\);')
+    def lane_store(m):
+        lane=lanes[int(m[1])]
+        return f'if (auto *dst=ps2::at1_hse_dma_hooks::source_writer) dst->{lane}={m[2]}; else {m[0]}'
+    changed,count=store32.subn(lane_store,changed)
+    if count!=22:
+        raise ValueError(f'HSE simple sprite data source drift: {count}')
+    for i,at in enumerate((68,100)):
+        read=f'ld32((c.r[12].w[0] + {at}u))'
+        changed=exact(changed,read,
+            f'ps2::at1_hse_dma_hooks::source_writer ? ps2::at1_hse_dma_hooks::source_writer->y[{i}] : {read}')
+    return exact(text,block,changed)
 
 
 def original_hse(block):
@@ -538,6 +564,8 @@ def graph_unit(name, text, profile=PRODUCTION):
         text=exact(text,'\nL_0017F1A8:\n    c.budget -= 2;\n',
                    '\nL_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n    c.budget -= 2;\n')
     if name=='unit_0009.cpp':
+        if '#include "at1_hse_dma_hooks.hpp"\n' in text:
+            text=native_hse_stores(text)
         for pc,statement in (
             (0x126328,'ps2::at1_effect_graph_cut::hse_entry(c);'),
             (0x1264d8,'if (ps2::at1_effect_graph_cut::hse_prepare(c)) goto L_001266D0;'),

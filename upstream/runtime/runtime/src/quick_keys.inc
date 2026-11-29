@@ -559,17 +559,6 @@ std::string unique_name(const fs::path &dir, const std::string &name) {
     return candidate;
 }
 
-// A state file that machine_state can read: right magic and version at the start, the "end" tag at the end. Checked before a load
-// that replaces a running machine, since a file that fails half way would leave nothing to go on with.
-bool looks_like_state(const std::vector<std::uint8_t> &data) {
-    if (data.size() < 12 + 8 + kRamSize || std::memcmp(data.data(), kStateMagic, sizeof kStateMagic) != 0) return false;
-    std::uint32_t version = 0;
-    std::memcpy(&version, data.data() + sizeof kStateMagic, sizeof version);
-    static const char kEnd[8] = {'e', 'n', 'd', 0, 0, 0, 0, 0};
-    // 4: before the HLE replies; every version machine_state() can load is accepted, so quick saves made before an update still load
-    return version >= 4 && version <= kStateVersion && std::memcmp(data.data() + data.size() - 8, kEnd, 8) == 0;
-}
-
 // A state does not hold the memory card, so a quick save has a copy of the card beside it (<state>.ps2). Loading a state never
 // changes the card: a player who goes back to an older state must keep the saves made since. This says so in the log when the
 // card in use differs from the copy, and returns a short text for the window (empty when they are the same or there is no copy).
@@ -639,9 +628,11 @@ void load() {
     }
     const fs::path file = all.back();
     std::vector<std::uint8_t> data;
-    if (!read_whole(file, data) || !looks_like_state(data)) {
+    const char *error = read_whole(file, data)
+        ? state_envelope_error(data.data(), data.size()) : "cannot read the file";
+    if (error) {
         g_tries[1] = 0;
-        notice(4, "The newest quick save cannot be used: " + os::utf8(file.filename()));
+        notice(4, "Could not load " + os::utf8(file.filename()) + ": " + error);
         return;
     }
     // The header check cannot detect a failure after machine_state starts

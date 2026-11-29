@@ -43,7 +43,7 @@ void same_value_transfer(){disc::destination=0x1e00000;const std::vector<std::ui
  if(bulk_mode&&std::string(bulk_mode)=="epoch-change")at1_bulk_write_epoch::configure_at_quiescent_boundary(true);
  '''+marker)
     cpp=tmp_path/'bulk-linked.cpp';cpp.write_text(s);exe=tmp_path/'bulk-linked'
-    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests/rendering/effects'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
     for denied in (None,'bulk','epoch-off','epoch-change'):
         env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','AT1_PRIVATE_HSE_HOOKS':'1'};env.pop('AT1_PRIVATE_HSE_DENY',None)
         if denied:env['AT1_PRIVATE_HSE_DENY']=denied

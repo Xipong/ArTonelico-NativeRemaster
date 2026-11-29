@@ -374,8 +374,20 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
     return result;
 }
 
+// Unspecified for standalone callers. Production vertex pipelines specialize
+// on the same two flags already known when binding the pose.
+override WORLD_PATH: u32 = 4u;
+fn world_has_model() -> bool {
+    if(WORLD_PATH==4u) {return world_model.info.y!=0u;}
+    return (WORLD_PATH&1u)!=0u;
+}
+fn world_is_particle() -> bool {
+    if(WORLD_PATH==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
+    return (WORLD_PATH&2u)!=0u;
+}
+
 fn world_clip(local: vec4f) -> vec4f {
-    if((u32(world_view.xy_kind.z)&4u)!=0u) {return particle_clip(local);}
+    if(world_is_particle()) {return particle_clip(local);}
     if ((u32(world_view.xy_kind.z)&1u)==0u) {
         let anchor=world_camera.view*world_view.billboard[3];
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],anchor);
@@ -439,7 +451,7 @@ fn resolve_world_uv() {
 }
 
 fn world_clip_index(index: u32) -> vec4f {
-    if(world_model.info.y!=0u) {
+    if(world_has_model()) {
         if(world_model.info.x==5u) {return world_model_vertex(index).clip;}
         let local=world_local_vec4(index*4u);
         return model_product(model_compose(world_model.camera,world_view.model),vec4f(local.xyz,1.0));
@@ -456,7 +468,7 @@ struct WorldVertexResult {
 
 fn world_vertex(index: u32) -> WorldVertexResult {
     var result: WorldVertexResult;
-    if(world_model.info.y!=0u) {
+    if(world_has_model()) {
         let source=world_model_vertex(index);
         result=WorldVertexResult(source.clip,source.stq,source.color*255.0,source.fog*255.0);
         result.stq=vec3f(result.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*result.stq.z,result.stq.z);
@@ -481,7 +493,7 @@ fn world_vertex(index: u32) -> WorldVertexResult {
 
 fn world_depth(clip: vec4f) -> u32 {
     let z=clip.z*model_reciprocal(clip.w);
-    if(world_model.info.y!=0u || (u32(world_view.xy_kind.z)&4u)!=0u) {
+    if(world_has_model() || world_is_particle()) {
         // HiP writes PACKED XYZF2: FTOI4 is followed by the source
         // register's four-bit shift and unsigned 24-bit depth mask.
         return (model_fixed(z,4u)>>4u)&16777215u;
@@ -524,7 +536,7 @@ fn world_model_visible(primitive: u32) -> bool {
 fn world_logical_xy(clip: vec4f) -> vec2f {
     let gs=clip.xy*model_reciprocal(clip.w);
     var fixed=trunc(gs*16.0);
-    if(world_model.info.y!=0u || (u32(world_view.xy_kind.z)&4u)!=0u) {
+    if(world_has_model() || world_is_particle()) {
         let integer=vec2u(model_fixed(gs.x,4u),model_fixed(gs.y,4u));
         fixed=vec2f(integer&vec2u(65535u));
     }
@@ -585,7 +597,7 @@ fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     out.line_st0=vec4f(a.stq,a.fog);out.line_st1=vec4f(b.stq,b.fog);
     out.line_color0=a.color;out.line_color1=b.color;
     out.line_info=vec4f(steps+1.0,f32(i32(world_depth(b.clip))-i32(z)),world_view.parameters.y,world_view.rect.w);
-    if(world_model.info.y!=0u && !world_model_visible(primitive)) {
+    if(world_has_model() && !world_model_visible(primitive)) {
         out.pos=vec4f(-2.0,-2.0,-1.0,1.0);
     }
     return out;
@@ -600,7 +612,7 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     let third_index=scene_arena[primitive+2u];
     var source=world_vertex(select(v.source,second_index,rectangle));
     var first=source.clip;var second=source.clip;var third=source.clip;
-    if((u32(world_view.xy_kind.z)&4u)==0u) {
+    if(!world_is_particle()) {
         first=world_clip_index(first_index);second=world_clip_index(second_index);third=world_clip_index(third_index);
     }
     var xy=world_xy(source.clip);
@@ -611,12 +623,12 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
         first=a.clip;second=source.clip;
         let corner=vec2u(v.source)&vec2u(1u,2u);
         xy=select(world_xy(first),world_xy(second),corner!=vec2u(0u));
-        source.stq=vec3f(select(a.stq.xy,source.stq.xy,corner!=vec2u(0u)),source.stq.z);
         if((setups[0]&16u)!=0u) {
-            let ua=a.stq.xy/16.0;let ub=world_vertex(second_index).stq.xy/16.0;
+            let ua=a.stq.xy/16.0;let ub=source.stq.xy/16.0;
             let low=floor(min(ua,ub));
             uv_bounds=vec4f(low,max(low,ceil(max(ua,ub))-1.0));
         }
+        source.stq=vec3f(select(a.stq.xy,source.stq.xy,corner!=vec2u(0u)),source.stq.z);
         // Sprites keep the second corner's color, fog, Q and integer depth.
         z_origin=world_depth(second);
     } else if((setups[0]&1u)==0u) {
@@ -630,11 +642,11 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     var out=vertex_in_rect(pose,0.5,world_view.rect.xy);
     // Front-facing primitives retain the source's exact affine raster chart.
     // GPU homogeneous clipping owns field triangles crossing the camera plane.
-    let in_front=world_model.info.y!=0u || (first.w>0.0 && second.w>0.0 && third.w>0.0);
+    let in_front=world_has_model() || (first.w>0.0 && second.w>0.0 && third.w>0.0);
     out.pos*=select(source.clip.w,1.0,in_front);
     out.world_depth_origin_plus_one=z_origin+1u;
     out.world_uv_bounds=uv_bounds;
-    if(world_model.info.y!=0u && !world_model_visible(primitive)) {
+    if(world_has_model() && !world_model_visible(primitive)) {
         out.pos=vec4f(-2.0,-2.0,-1.0,1.0);
     }
     if(instance!=0u) {
@@ -1784,10 +1796,14 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
     return vec4f(0.0); // color write mask is zero
 }
 
-@vertex
-fn vs_field_resolve(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+fn field_fullscreen_vertex(i: u32) -> vec4f {
     let p=vec2f(vec2u(i & 1u,i >> 1u))*4.0-vec2f(1.0);
     return vec4f(p,0.5,1.0);
+}
+
+@vertex
+fn vs_field_resolve(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return field_fullscreen_vertex(i);
 }
 
 struct FieldResolved {
@@ -1844,18 +1860,58 @@ fn fs_field_depth(@builtin(position) pos: vec4f) -> DepthOut {
 @group(0) @binding(10) var field_live_depth: texture_2d<u32>;
 @group(0) @binding(11) var<storage,read_write> field_results: array<vec2u>;
 
+fn field_extra_bounds() -> vec4u {
+    return vec4u(field_meta[3].yzw,field_meta[0].z);
+}
+
+fn field_result_index(at: vec2u,zone: u32) -> u32 {
+    let first=field_meta[1];
+    if (zone==0u) {
+        let p=at-first.xy;
+        if (any(p>=first.zw)) { return 0xffffffffu; }
+        return p.y*first.z+p.x;
+    }
+    let extra=field_extra_bounds();
+    let p=at-extra.xy;
+    // An overlap is already folded by the first zone. Its invocation
+    // reads every slot, including geometry gathered for the second.
+    if (any(p>=extra.zw) || all(at-first.xy<first.zw)) { return 0xffffffffu; }
+    return first.z*first.w+p.y*extra.z+p.x;
+}
+
 @compute @workgroup_size(8,8)
 fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
-    let bounds=field_meta[1];
+    let first=field_meta[1];
+    var bounds=first;
+    var base=0u;
+    if (id.z!=0u) {
+        bounds=field_extra_bounds();
+        base=first.z*first.w;
+    }
     if (any(id.xy>=bounds.zw)) { return; }
     let at=bounds.xy+id.xy;
+    if (id.z!=0u && all(at-first.xy<first.zw)) { return; }
+    let result_index=base+id.y*bounds.z+id.x;
     var rgb=vec3i(0);
     var z=0u;
     var loaded_z=false;
     var color_written=false;
     var depth_written=false;
     let tag=field_tag();
-    for (var i=0u; i<field_meta[0].x; i++) {
+    let split=field_meta[0].w;
+    var first_shape=0u;
+    var last_shape=field_meta[0].x;
+    if (split!=0u) {
+        if (id.z!=0u) {
+            first_shape=split;
+        } else {
+            let second=field_extra_bounds();
+            // At a shared pixel fold every shape in original order. In
+            // the exclusive parts, the other wave has no source sample.
+            if (any(at-second.xy>=second.zw)) { last_shape=split; }
+        }
+    }
+    for (var i=first_shape; i<last_shape; i++) {
         let addr=field_address(i,at);
         if (addr==0xffffffffu) { continue; }
         let s=field_samples[addr];
@@ -1878,27 +1934,36 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
     }
     let c=vec3u(rgb);
     let packed=c.r|(c.g<<8u)|(c.b<<16u)|select(0u,0x1000000u,color_written);
-    field_results[id.y*bounds.z+id.x]=vec2u(packed,select(0u,z|0x10000u,depth_written));
+    field_results[result_index]=vec2u(packed,select(0u,z|0x10000u,depth_written));
 }
 
-fn field_result(p: vec4f) -> vec2u {
-    let bounds=field_meta[1];
-    let at=vec2u(p.xy)-bounds.xy;
-    if (any(at>=bounds.zw)) { return vec2u(0u); }
-    return field_results[at.y*bounds.z+at.x];
+struct FieldCommit {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) zone: u32,
+}
+
+@vertex
+fn vs_field_write(@builtin(vertex_index) i: u32,@builtin(instance_index) zone: u32) -> FieldCommit {
+    return FieldCommit(field_fullscreen_vertex(i),zone);
+}
+
+fn field_result(in: FieldCommit) -> vec2u {
+    let result_index=field_result_index(vec2u(in.position.xy),in.zone);
+    if (result_index==0xffffffffu) { return vec2u(0u); }
+    return field_results[result_index];
 }
 
 @fragment
-fn fs_field_write_color(@builtin(position) pos: vec4f) -> NativeOut {
-    let packed=field_result(pos).x;
+fn fs_field_write_color(in: FieldCommit) -> NativeOut {
+    let packed=field_result(in).x;
     if ((packed&0x1000000u)==0u) { discard; }
     let rgb=vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u);
     return NativeOut(vec4f(vec3f(rgb)/255.0,0.0),0u);
 }
 
 @fragment
-fn fs_field_write_depth(@builtin(position) pos: vec4f) -> DepthOut {
-    let packed=field_result(pos).y;
+fn fs_field_write_depth(in: FieldCommit) -> DepthOut {
+    let packed=field_result(in).y;
     if (packed==0u) { discard; }
     let z=packed&0xffffu;
     return DepthOut(vec4f(0.0),z,sample_depth(z));

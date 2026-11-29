@@ -625,7 +625,7 @@ inline void sprite_end(const Cpu &c) {
        !field_sprite_caller(owner.stack)||
        load<unsigned>(PS2_RAM+owner.stack+208)!=owner.index||
        (frame_number&&frame_number()!=pending.source_frame)||!source_matches()) {++pending.sprite_rejected;return;}
-    const auto *packet=PS2_SPR+(owner.packet-0x70000000u);
+    const auto *packet=scratch_bytes(owner.packet-kScratchpadBase,112);
     if(load<std::uint64_t>(packet)!=0x60ab400000008001ull||
        load<std::uint64_t>(packet+8)!=0xffffffffff535316ull) {++pending.sprite_rejected;return;}
     unsigned slot=0;for(;slot<kActors;++slot)if(pending.actors[slot].source_address==owner.actor)break;
@@ -823,7 +823,7 @@ public:
            word(sp+192)!=p.z_override || word(actor_+kSprite+8)!=p.resource ||
            load<std::uint16_t>(PS2_RAM+actor_+kSprite+126)!=p.cel || word(kWriter)!=p.packet+176)return false;
         const auto offset=p.packet-kScratchpadBase;
-        const auto *bytes=PS2_SPR+offset;
+        const auto *bytes=scratch_bytes(offset,176);
         const auto alpha=load<std::uint32_t>(bytes+44);
         if(load<std::uint64_t>(bytes)!=0xa0aa400000008001ull ||
            load<std::uint64_t>(bytes+8)!=0xffffff5353535316ull || !alpha || alpha>255)return false;

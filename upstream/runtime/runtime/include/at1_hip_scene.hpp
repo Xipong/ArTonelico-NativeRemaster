@@ -574,17 +574,7 @@ inline void reset_source(bool known_zero) {
     binding.blend_known=binding.lights_known=known_zero;
     binding.uv.reset(known_zero);
 }
-inline void restore_legacy_parameters(const std::array<std::array<std::uint32_t,4>,1024> &words,
-        bool input_side) {
-    std::memcpy(binding.blend_values.data(),words.data()+72,sizeof binding.blend_values);
-    std::memcpy(binding.transformed_lights.data(),words.data()+103,sizeof binding.transformed_lights);
-    binding.blend_known=binding.lights_known=true;
-    binding.input_side=input_side;
-    binding.headers={uv_word(words[8].data()),uv_word(words[9].data())};
-    binding.uv.reset(true);binding.uv.words(0,words.data(),1024);
-}
 inline void source_state(state::Stream &stream) {
-    if(stream.version()<15)return;
     stream.tag("hipscene");
     stream.pod(binding.common);stream.pod(binding.program);stream.pod(binding.blend);
     stream.pod(binding.coefficients);stream.pod(binding.blend_values);

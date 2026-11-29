@@ -353,10 +353,6 @@ def parse_args():
     p.add_argument('--skip-opening', choices=('0','1'), help='use the original title-opening skip')
     p.add_argument('--qa-card-evidence', type=Path, help='copy a verified archived QA card to the isolated run; never a live save')
     p.add_argument('--press', action='append', default=[], help='bounded original native input timeline')
-    title = p.add_mutually_exclusive_group()
-    title.add_argument('--qa-title-original', action='store_true', help='use original title strips for a same-player A/B')
-    title.add_argument('--qa-title-unclamped', action='store_true', help='reproduce old high-resolution title-strip sampling without the mitigation')
-    p.add_argument('--qa-fmv-original', action='store_true', help='use original strips for a same-player movie A/B (up to 36000 frames)')
     diagnostics = p.add_mutually_exclusive_group()
     diagnostics.add_argument('--present-frame', action='append', type=int, default=[], help='capture the final drawable at this exact source frame (repeatable)')
     diagnostics.add_argument('--frame-timing', action='store_true', help='save per-refresh timing instead of GPU readbacks')
@@ -391,8 +387,6 @@ def parse_args():
         p.error('width/height must be positive int32')
     if len(a.present_frame) > 64 or len(set(a.present_frame)) != len(a.present_frame) or any(not 1 <= f <= a.frames for f in a.present_frame):
         p.error('supply up to 64 distinct present-frame values within the run')
-    if a.qa_title_unclamped and not a.present_frame:
-        p.error('--qa-title-unclamped requires --present-frame')
     if a.qa_card_evidence and a.check_first_save:
         p.error('a QA card fixture is incompatible with first-save creation')
     if a.frame_timing and a.frames < 2:
@@ -465,8 +459,6 @@ def main() -> int:
     # Validate the real launcher grammar before starting a private game or
     # copying a QA save. In particular chords use '+', not a CSV separator.
     native += ['--frames', str(a.frames)]
-    if a.qa_fmv_original:
-        native += ['--qa-fmv-original']
     if a.real_audio:
         native += ['--master-volume', '0']
     for press in a.press:
@@ -506,10 +498,6 @@ def main() -> int:
     timing_path = data / 'frame-timing.txt'
     if not a.real_audio:
         native += ['--silent']
-    if a.qa_title_original:
-        native += ['--qa-title-original']
-    elif a.qa_title_unclamped:
-        native += ['--qa-title-unclamped']
     if a.frame_timing:
         native += ['--frame-timing', winpath(timing_path)]
         if a.hitch_ms is not None:

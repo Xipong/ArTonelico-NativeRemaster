@@ -9,6 +9,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "at1_caption_transport.hpp"
+#include "at1_deferred_enter.hpp"
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_new_game_transition.hpp"
@@ -40,6 +41,47 @@ struct Channel {
 };
 
 Channel g_ch[10];
+
+// Installed by the existing pinned 0x126790/0x126ea0 HSE source hooks.
+struct HseAppend { unsigned stack{}, cursor{}, part{}; };
+HseAppend hse_append;
+constexpr unsigned hse_display=0xade9c0, hse_actor=0xd0dbc0;
+at1::deferred_enter::HseSource *begin_hse_sprite(const Cpu &cpu) noexcept {
+    hse_append={};
+    const auto s=at1_hse_register_bridge::append(cpu);
+    if (s.actor!=hse_actor || s.display!=hse_display || !s.stack_pointer || (s.stack_pointer&15u) ||
+        s.stack_pointer>kRamSize-144 || at1::hse_sprite::word<std::uint64_t>(g_ram+s.stack_pointer+120)!=0x1c77ec ||
+        cpu.r[22].w[0]!=3128 || s.cursor<kScratchpadBase || s.cursor>kScratchpadBase+kScratchpadSize-at1::hse_sprite::bytes ||
+        (s.cursor&15u) || at1::hse_sprite::word<unsigned>(g_ram+hse_display)!=s.cursor) return nullptr;
+    hse_append={s.stack_pointer,s.cursor,cpu.r[19].w[0]};
+    const unsigned offset=s.cursor-kScratchpadBase;
+    const unsigned bank=offset/at1::deferred_enter::bank_bytes;
+    if (g_watch_on || at1_hse_dma_hooks::active ||
+        at1_scene_capture::enabled.load(std::memory_order_relaxed) ||
+        at1_scene_provenance::enabled.load(std::memory_order_relaxed) ||
+        at1::native_packets::overlaps_pending(offset,at1::hse_sprite::bytes) ||
+        (at1::native_packets::hse_banks.load(std::memory_order_acquire)&(1u<<bank)) ||
+        q38_source::pending.receipt.invocation || gs::scene_fade::pending[bank]) return nullptr;
+    using at1::hse_sprite::word;
+    const auto depth=word<unsigned>(g_ram+s.stack_pointer+32);
+    const auto fog=word<unsigned>(g_ram+s.stack_pointer+40);
+    constexpr unsigned tag_address=0x00a70000u+28144u;
+    constexpr unsigned tex_address=0x00ae0000u-5408u+3128u*320u+32u;
+    if (word<std::uint64_t>(g_ram+tag_address)!=at1::hse_sprite::tag ||
+        word<std::uint64_t>(g_ram+tex_address)!=at1::hse_sprite::tex0 ||
+        ((depth>>4)&0xffffffu)!=0xffffffu || ((fog>>4)&255u)!=255u || (fog&0x8000u)) return nullptr;
+    return at1::deferred_enter::reserve_hse(offset);
+}
+void complete_hse_sprite(const Cpu &cpu) noexcept {
+    if (!hse_append.stack) return;
+    const auto source=std::exchange(hse_append,{});
+    if (at1_hse_dma_hooks::source_writer) return;
+    if (cpu.r[29].w[0]!=source.stack || cpu.r[18].w[0]!=hse_actor || cpu.r[19].w[0]!=source.part ||
+        at1::hse_sprite::word<unsigned>(g_ram+hse_display)!=source.cursor+at1::hse_sprite::bytes) return;
+    const auto offset=source.cursor-kScratchpadBase;
+    at1::native_packets::stage_hse(offset,{scratch_bytes(offset,at1::hse_sprite::bytes),at1::hse_sprite::bytes});
+}
+constexpr at1_hse_dma_hooks::SpriteSource hse_sprite_source{begin_hse_sprite,complete_hse_sprite};
 std::uint32_t g_ctrl = 0, g_pcr = 0, g_sqwc = 0, g_rbsr = 0, g_rbor = 0, g_stadr = 0, g_enable = 0;
 
 constexpr std::uint32_t kBase[10] = {0x10008000u, 0x10009000u, 0x1000A000u, 0x1000B000u, 0x1000B400u,
@@ -82,8 +124,8 @@ std::uint8_t *vu_window(std::uint32_t address, bool write) {
     }
 }
 
-const std::uint8_t *source(std::uint32_t address) {
-    if (address & 0x80000000u) return g_spr + (address & (kScratchpadSize - 1));
+const std::uint8_t *source(std::uint32_t address,unsigned bytes=0) {
+    if (address & 0x80000000u) return scratch_bytes(address & (kScratchpadSize - 1),bytes);
     if (const std::uint8_t *vu = vu_window(address, false)) [[unlikely]] return vu;
     return g_ram + (address & (kRamSize - 16));
 }
@@ -103,6 +145,48 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     static std::vector<std::uint8_t> buffer;
     const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
     const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
+    if (ch==2 && (g_ch[2].chcr&0xffffu)==0x101u && !g_watch_on &&
+        !at1_scene_capture::enabled.load(std::memory_order_relaxed) &&
+        !at1_scene_provenance::enabled.load(std::memory_order_relaxed) && !at1_hse_dma_hooks::active) {
+        const auto offset=address&(kScratchpadSize-1);
+        using namespace at1::deferred_enter;
+        const auto batch=complete_bank(address,bytes);
+        if (batch && !(at1::native_packets::hse_banks.load(std::memory_order_acquire)&(1u<<(offset/bank_bytes))) &&
+            !q38_source::pending.receipt.invocation && !gs::scene_fade::pending[offset/bank_bytes]) {
+            const auto *first=batch.leases[0];
+            if (std::holds_alternative<EnterSource>(first->source)) {
+                if (!at1::native_packets::has_staged(offset)) {
+                    const auto head=first->offset-offset,tail=first->end()-offset;
+                    if (gif::transfer_deferred({g_spr+offset,head},first->draw(),{g_spr+offset+tail,bytes-tail})) {
+                        batch.leases[0]->detached=true;
+                        return;
+                    }
+                }
+            } else if (gif::sparse_hse_ready()) {
+                at1::native_packets::Message native;
+                native.hse_count=batch.count;
+                for (unsigned i=0;i<batch.count;++i) {
+                    const auto &lease=*batch.leases[i];
+                    native.hse[i]=at1::native_packets::compact_hse(lease.offset-offset,
+                        std::get<HseSource>(lease.source).sprite());
+                }
+                const auto holes=std::span(native.hse).first(native.hse_count);
+                const auto packet=std::span<const std::uint8_t>(g_spr+offset,bytes);
+                if (at1::native_packets::valid_hse_spans(qwc,holes) &&
+                    at1::native_packets::tag_boundaries(packet,holes) &&
+                    at1::native_packets::seal(offset,packet,native)) {
+                    for (unsigned i=0;i<native.claim_count;++i)
+                        if (load<std::uint64_t>(native.packet.data()+native.claims[i].offset+8)==at1::native_packets::caption_regs)
+                            at1::native_packets::sealed_count.fetch_add(1,std::memory_order_relaxed);
+                    for (auto *lease:batch.spans()) lease->detached=true;
+                    gif::transfer_sparse_hse(native);
+                    hse_published+=batch.count;
+                    return;
+                }
+            }
+        }
+    }
+    if (address & 0x80000000u) scratch_revision::before_access(address & (kScratchpadSize - 1),bytes);
     const std::uint8_t *data = source(address);
     if (bytes > room || ch == 9 || ((address & 0x80000000u) == 0 && (address & 0x7FFF0000u) == 0x11000000u)) {  // a VU memory is small: copy by quadword
         buffer.resize(bytes);
@@ -148,10 +232,12 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
                         for(unsigned i=0;i<message.claim_count;++i)
                             captions+=load<std::uint64_t>(message.packet.data()+message.claims[i].offset+8)==at1::native_packets::caption_regs;
                         if(captions)at1::native_packets::sealed_count.fetch_add(captions,std::memory_order_relaxed);
+                        at1::native_packets::finish_hse_bank(offset,normal ? &message : nullptr);
                         gif::transfer_native(message);
                         return;
                     }
                 }
+                at1::native_packets::finish_hse_bank(offset,nullptr);
             } else if (address & 0x80000000u) {
                 at1::native_packets::discard_dma_range(address & (kScratchpadSize - 1), bytes);
             }
@@ -222,7 +308,8 @@ void spr_to_ram(Channel &c, std::uint32_t qwc) {
     const bool wrap = mfifo_vif1();
     for (std::uint32_t i = 0; i < qwc; ++i) {
         const std::uint32_t at = wrap ? ring(c.madr + i * 16) : c.madr + i * 16;
-        std::memcpy(target(at), g_spr + ((c.sadr + i * 16) & (kScratchpadSize - 1)), 16);
+        const auto *data=scratch_bytes((c.sadr + i * 16) & (kScratchpadSize - 1),16);
+        std::memcpy(target(at),data,16);
         watch_span(at, 16, "dma:spr_to_ram");
     }
     c.sadr = (c.sadr + qwc * 16) & (kScratchpadSize - 1);
@@ -244,7 +331,7 @@ void run_from_spr_chain() {
     }
     for (int guard = 0; !end && guard < 1'000'000; ++guard) {
         std::uint64_t tag;
-        std::memcpy(&tag, g_spr + (c.sadr & (kScratchpadSize - 1)), 8);
+        std::memcpy(&tag,scratch_bytes(c.sadr & (kScratchpadSize - 1),8),8);
         c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
@@ -369,7 +456,8 @@ void run_chain(int ch) {
             g_mfifo_waiting = true;
             return;
         }
-        const std::uint8_t *tagp = source(c.tadr);
+        const auto tag_bytes=tte && (ch==0 || ch==1 || ch==9) ? 16u : 8u;
+        const std::uint8_t *tagp = source(c.tadr,tag_bytes);
         std::uint64_t tag;
         std::memcpy(&tag, tagp, 8);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
@@ -567,6 +655,9 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 }
 
 void reset() {
+    at1::deferred_enter::invalidate_splices();
+    at1_hse_dma_hooks::sprite_source=&hse_sprite_source;
+    hse_append={};
     scratch_revision::invalidate();
     at1_scene_capture::retire_for_guest_reset();
     at1::native_packets::discard_pending();
@@ -577,6 +668,13 @@ void reset() {
 }
 
 void stats() {
+    namespace deferred=at1::deferred_enter;
+    if (deferred::hse_authored) {
+        std::fprintf(stderr,"[native-hse-source] authored=%llu published=%llu materialized_spr_bytes=%llu\n",
+                     static_cast<unsigned long long>(deferred::hse_authored),
+                     static_cast<unsigned long long>(deferred::hse_published),
+                     static_cast<unsigned long long>(deferred::hse_materialized));
+    }
     std::fprintf(stderr, "[dma] starts:");
     for (int ch = 0; ch < 10; ++ch) std::fprintf(stderr, " ch%d=%llu", ch, static_cast<unsigned long long>(g_starts[ch]));
     std::fprintf(stderr, "\n");

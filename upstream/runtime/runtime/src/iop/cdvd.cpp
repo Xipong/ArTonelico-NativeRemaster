@@ -445,7 +445,7 @@ void cdvd_state(ps2::state::Stream &s) {
     s.pod(g_cd.callback);
     s.pod(g_cd.error);
     s.vec(g_cd.sync_waiters);
-    if (s.version() >= 6) s.pod(g_st);
+    s.pod(g_st);
 }
 
 }

@@ -84,7 +84,8 @@ class GPUPageCacheCPU(unittest.TestCase):
         self.run_case('sequence1')
         for mode in (0, 1, 2):
             with self.subTest(mode=mode):
-                self.run_case('capture-bank', mode)
+                self.run_case('capture-bank', mode, flag='0')
+        self.run_case('capture-headless', flag='0')
 
     def test_physical_metrics_reconcile_with_logical_requests(self):
         for enabled in (True, False):

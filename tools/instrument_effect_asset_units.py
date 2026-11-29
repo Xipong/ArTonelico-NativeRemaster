@@ -27,6 +27,13 @@ ELF_WORDS = {
     0x19EDA4: 0x0c040e71, 0x19EDEC: 0x0c043548, 0x19EE00: 0x0c0428ea,
     0x10A62C: 0x260400d0, 0x10A630: 0x0c0cf8d0, 0x10A634: 0x8e050064,
     0x10A6F4: 0x26040070, 0x10A6F8: 0x0c0cf8d0, 0x10A6FC: 0x8e050060,
+    0x10CD4C: 0x26040070, 0x10CD50: 0x0c0cf8d0, 0x10CD54: 0x8e050060,
+    0x10CEF4: 0x260400d0, 0x10CEF8: 0x96050130, 0x10CF08: 0x8e0f0064,
+    0x10CF0C: 0x0c0cf8d0, 0x10CF10: 0x00af2821,
+    0x114898: 0x0c0432f5, 0x1148e0: 0x0c043360,
+    0x115AE8: 0x0c0432f5, 0x115B30: 0x0c043360,
+    0x40f458: 63, 0x40f45c: 0x636301, 0x40f460: 0x94bc60,
+    0x49C370: 785, 0x49C374: 0x636301, 0x49C378: 0x951470,
 }
 
 
@@ -35,6 +42,10 @@ def authenticate_elf(elf):
     for pc, expected in ELF_WORDS.items():
         if unpack_from('<I', image.read(pc, 4))[0] != expected:
             raise ValueError(f'effect asset ELF instruction drift: 0x{pc:x}')
+    for address, name in ((0x94bc60, b'res/TIM/status/MOYOU.tim\0'),
+                          (0x951470, b'res/TIM/battle/AT_BATTLE.tm2\0')):
+        if image.read(address, len(name)) != name:
+            raise ValueError(f'effect asset ELF registry path drift: {name!r}')
     return image
 
 
@@ -49,21 +60,32 @@ def body(text, lo, hi):
     return text[start:end]
 
 
-def instrument_tim2_submit(text):
-    # The delay-slot source read precedes the scope, and the original SDK
-    # is still called at both pinned sites. An AOT unwind loses the scope.
-    for lo, hi, pin, palette in (
-        (0x10A62C,0x10A638,'1ffd4a39c756f901f7ae033898bc28dabdee35900792d4767b737a008051f02b',True),
-        (0x10A6F4,0x10A700,'94e2ee7c9d29f2581f94937a413383d70eaa8403d8a82cedd8961a6401e32697',False),
-    ):
-        old = body(text,lo,hi)
-        if sha256(old.encode('ascii')).hexdigest()!=pin:
+def instrument_tim2_sites(text, sites, source=''):
+    # The original delay-slot source read precedes the scope. A call through
+    # the AOT trampoline still follows the ordinary SDK route.
+    for lo, hi, pin, palette in sites:
+        old = body(text, lo, hi)
+        if sha256(old.encode('ascii')).hexdigest() != pin:
             raise ValueError(f'TIM2 AOT submit drift: {lo:#x}')
         call = 'unit_008F(c, 158u, depth + 1u);'
-        assert old.count(call)==1
-        scoped = '{ ps2::at1_tim2_transfer::Scope receipt(c, '+str(palette).lower()+'); '+call+' }'
-        text = text.replace(old,old.replace(call,scoped),1)
+        assert old.count(call) == 1
+        scoped = '{ ps2::at1_tim2_transfer::Scope receipt(c, '+str(palette).lower()+source+'); '+call+' }'
+        text = text.replace(old, old.replace(call, scoped), 1)
     return '#include "at1_tim2_transfer.hpp"\n'+text
+
+
+def instrument_tim2_submit(text):
+    return instrument_tim2_sites(text, (
+        (0x10A62C,0x10A638,'1ffd4a39c756f901f7ae033898bc28dabdee35900792d4767b737a008051f02b',True),
+        (0x10A6F4,0x10A700,'94e2ee7c9d29f2581f94937a413383d70eaa8403d8a82cedd8961a6401e32697',False),
+    ))
+
+
+def instrument_tim2_manager(text):
+    return instrument_tim2_sites(text, (
+        (0x10CD4C, 0x10CD58, '369e29c9ca5f4b77f7ae1b802725adf8cff894d77f723508d523afd1ad75f54b', False),
+        (0x10CEF4, 0x10CF14, 'c460e0b3d74bdd163db2462342d5f597a6c5103324fd7522f4aaea1b68e7389f', True),
+    ), ', ps2::at1_tim2_transfer::Source::texture_manager')
 
 
 def instrument_unit(name, text):
@@ -82,4 +104,6 @@ def instrument_unit(name, text):
             text = text.replace(finish, finish+'    ps2::at1_native_effect_assets::finish_tim2(c);\n', 1)
     if name=='unit_0002.cpp':
         text=instrument_tim2_submit(text)
+    if name=='unit_0003.cpp':
+        text=instrument_tim2_manager(text)
     return '#include "at1_native_effect_assets.hpp"\n' + text

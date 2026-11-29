@@ -71,7 +71,7 @@ texture residency and frame ACK ownership still need separate live proofs.
 
 ## Reference sampler (not enabled in game)
 
-`native/at1_owned_hse_translation.hpp` implements the bounded standalone
+`tests/rendering/effects/at1_owned_hse_translation.hpp` implements the bounded standalone
 source-time sampler used by these independent fixture comparisons. It accepts only the witnessed source producer,
 subject/animation/cel 0 and 13 original sprite records, including exact GIF
 layout tags. It owns at most two 1456-byte packet sets. Identity requires explicit

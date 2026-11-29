@@ -227,8 +227,13 @@ void scene_party_finish_source(std::uint64_t frame, bool wide);
 // Begin/end follow the complete authenticated AOT draw. Canonical commands
 // and attachment contents stay valid if collection cannot be moved as a unit.
 bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket);
-at1::dialogue_scene::Receipt scene_dialogue_end(
-    const at1::dialogue_scene::Ticket &ticket, std::span<ScenePartyParam> params);
+struct SceneDialogueNativeCommands {
+    // Original command indexes in a suffix containing only native draws and
+    // canvases. No packed writes, CLUT loads or other ordered resources.
+    std::uint32_t first{}, end{};
+};
+at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticket &ticket,
+    std::span<ScenePartyParam> params, SceneDialogueNativeCommands commands={});
 void scene_dialogue_cancel();
 void scene_dialogue_retire();
 at1::dialogue_scene::Receipt scene_dialogue_selected();
@@ -256,6 +261,7 @@ struct SceneTexture {
     // no candidate; nonzero is not coverage or permission to interpolate.
     std::uint64_t motion_candidate{};
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
+    at1::dialogue_scene::Receipt dialogue;
     explicit operator bool() const { return view && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.

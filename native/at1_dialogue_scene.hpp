@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_ui_coordinates.hpp"
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -40,6 +41,12 @@ struct Placement {
 
 // One source frame can own one proved settled dialogue. A serial identifies
 // the exact generated draw, not the text value or an atlas entry.
+struct PortraitLink {
+    std::uint64_t invocation{}, source{}, epoch{};
+    unsigned side{};
+    explicit operator bool() const {return invocation && source && epoch && (side==1 || side==2);}
+    bool operator==(const PortraitLink &) const = default;
+};
 struct Ticket {
     std::uint64_t source{}, serial{};
     std::uint32_t slot{};
@@ -47,6 +54,7 @@ struct Ticket {
     Placement placement;
     bool actor_tip{};
     int body_dx{}, tip_dx{};
+    PortraitLink portrait;
     std::optional<int> shift() const {
         if (!actor_tip)return placement.shift(x_scale);
         if (x_scale>0.f && x_scale<camera::classic_x_scale && body_dx &&
@@ -60,7 +68,11 @@ struct Receipt {
     std::uint32_t slot{};
     int dx{};
     float x_scale{};
+    std::uint64_t generation{}, scanout{};
     explicit operator bool() const {return source && serial && slot && dx;}
+    bool shown_at(std::uint64_t frame) const {
+        return bool(*this) && generation && scanout==frame && frame>=source && frame-source<=1;
+    }
 };
 enum class Edge : std::uint32_t { begin, finish, cancel };
 using Source = std::uint64_t (*)();
@@ -77,11 +89,16 @@ struct Scope {
 };
 inline thread_local Scope open;
 inline thread_local std::uint64_t serial{};
+struct PortraitWriter {
+    PortraitLink link;
+    unsigned art{};
+};
+inline thread_local std::array<PortraitWriter,2> portraits;
 }
 
 // EE thread. Both markers travel by value on the original GIF command lane.
 inline void begin(std::uint32_t slot, std::uint32_t stack, std::uint32_t context, Placement placement,
-                  bool actor_tip=false,int body_dx=0,int tip_dx=0) {
+                  bool actor_tip=false,int body_dx=0,int tip_dx=0,PortraitLink portrait={}) {
     const auto source=source_now.load(std::memory_order_acquire);
     const auto post=enqueue.load(std::memory_order_acquire);
     if (!source || !post)return;
@@ -90,7 +107,8 @@ inline void begin(std::uint32_t slot, std::uint32_t stack, std::uint32_t context
     const auto scale=camera::active_x_scale();
     const auto frame=source();
     if (!frame || producer::serial==UINT64_MAX)return;
-    const Ticket ticket{frame,producer::serial+1,slot,scale,placement,actor_tip,body_dx,tip_dx};
+    if (portrait && (portrait.source!=frame || actor_tip))return;
+    const Ticket ticket{frame,producer::serial+1,slot,scale,placement,actor_tip,body_dx,tip_dx,portrait};
     if (!ticket.shift().value_or(0))return;
     producer::serial=ticket.serial;
     if (post(Edge::begin,ticket))producer::open={ticket,stack,context,false};

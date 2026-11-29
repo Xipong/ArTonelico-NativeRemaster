@@ -170,11 +170,6 @@ def resource_hook_roster(hooks, archived_slice_files=()):
 RESOURCE_ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 RESOURCE_BLOB = {'size': 159008, 'sha256': 'b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071'}
 TEXTURE_LOCALE_MANIFEST = 'localization/ru-opening/texture-localization.json'
-BUNDLED_ART_DIR = 'HD-Art'
-BUNDLED_ART_MANIFEST = BUNDLED_ART_DIR + '/manifest.json'
-BUNDLED_ART_FORMAT = 'at1-optional-hd-art-v1'
-BUNDLED_ART_TOOL = 'tools/index_hd_pack.py'
-BUNDLED_ART_MANIFEST_LIMIT = 4 << 20
 HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
 HD_SAMPLING_SOURCE = _NATIVE_SOURCES.HD_SAMPLING_SOURCE
 NAME_SOURCE_TOOLS = ('tools/instrument_name_text_units.py', 'tools/instrument_text_units.py',
@@ -785,7 +780,7 @@ def native_pipeline(args, native, payload):
 
 
 def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict) -> dict:
-    """Bind System ownership to the UI producer without inferring it from staging."""
+    """Bind UI producer sources and return their System ownership."""
     if not isinstance(hooks, dict) or not isinstance(record, dict):
         fail('System UI producer metadata must be an object')
     modules, staged = record.get('module_sources', {}), hooks.get('staged_module_sources', {})
@@ -808,6 +803,10 @@ def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict)
                    or staged.get(runtime_native_path(n)) != expected[runtime_native_path(n)]
                    for n in SYSTEM_UI_FILES)):
         fail('System UI producer module inventory mismatch')
+    expected_modules = {name: canonical.get(name) for name in _NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES}
+    if (any(not isinstance(digest, str) or not SHA.fullmatch(digest) for digest in expected_modules.values())
+            or modules != expected_modules):
+        fail('UI instrumentation module source binding mismatch')
     return expected
 
 
@@ -1236,91 +1235,6 @@ def add_texture_localization(payload,provenance,args,native,canonical):
         'elf_sha256':RESOURCE_ELF_SHA,'files':files,'coverage_verified':False}
 
 
-def bundled_art_inventory(raw, dds_format):
-    if not 1 <= len(raw) <= BUNDLED_ART_MANIFEST_LIMIT:
-        fail('bundled HD art manifest size bound')
-    doc = decode_json(raw, BUNDLED_ART_MANIFEST)
-    rows = doc.get('entries')
-    if doc.get('format') != BUNDLED_ART_FORMAT or not isinstance(rows, list) or not 1 <= len(rows) <= 4096:
-        fail('bundled HD art format/inventory')
-    inventory = {}
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get('key'), str):
-            fail('bundled HD art key missing')
-        filename = row['key'] + '.dds'
-        if dds_format.parse_name(filename)['lookup_name'] != row['key']:
-            fail('bundled HD art alias: ' + filename)
-        relative = 'replacements/' + filename
-        size, digest_hex = row.get('size'), row.get('sha256')
-        if (row.get('path') != relative or relative in inventory or not isinstance(size, list) or len(size) != 2
-                or any(type(n) is not int or not 1 <= n <= 8192 for n in size)
-                or not isinstance(digest_hex, str) or not SHA.fullmatch(digest_hex)):
-            fail('bundled HD art path, digest or dimensions: ' + filename)
-        width, height = size
-        dds_bytes = 128 + ((width + 3) // 4) * ((height + 3) // 4) * 16
-        inventory[relative] = ({'size': dds_bytes, 'sha256': digest_hex}, (width, height))
-    if sum(binding['size'] for binding, _ in inventory.values()) > 512 << 20:
-        fail('bundled HD art total byte bound')
-    return inventory
-
-
-def validate_bundled_dds(header, size, dimensions, dds_format):
-    dds = dds_format.read_dds(header, size)
-    if dds['fourcc'] != 'DXT5' or (dds['width'], dds['height']) != dimensions or dds['mip_levels'] != 1:
-        fail('bundled HD art accepts single-level BC3 with manifest dimensions')
-
-
-def add_bundled_art(payload, provenance, root):
-    path = contained(root, 'manifest.json')
-    with path.open('rb') as stream:
-        raw = stream.read(BUNDLED_ART_MANIFEST_LIMIT + 1)
-    dds_format = _installed_format_helper(BUNDLED_ART_TOOL)
-    inventory = bundled_art_inventory(raw, dds_format)
-    replacements = root / 'replacements'
-    expected = {root / name for name in inventory}
-    if replacements.is_symlink() or not replacements.is_dir() or set(replacements.iterdir()) != expected:
-        fail('bundled HD art replacement inventory mismatch')
-    payload.add(BUNDLED_ART_MANIFEST, raw)
-    files = {BUNDLED_ART_MANIFEST: payload.inventory[BUNDLED_ART_MANIFEST]}
-    for relative, (expected_binding, dimensions) in inventory.items():
-        path = contained(root, relative)
-        with path.open('rb') as stream:
-            validate_bundled_dds(stream.read(128), path.stat().st_size, dimensions, dds_format)
-        member = BUNDLED_ART_DIR + '/' + relative
-        payload.file(root, relative, member)
-        if payload.inventory[member] != expected_binding:
-            fail('bundled HD art content/receipt drift: ' + relative)
-        files[member] = payload.inventory[member]
-    provenance['bundled_art'] = {'format': BUNDLED_ART_FORMAT, 'files': files}
-
-
-def verify_bundled_art(archive, manifest, names, launcher):
-    record = manifest['provenance'].get('bundled_art')
-    prefix = BUNDLED_ART_DIR + '/'
-    members = {name for name in names if name.casefold() == BUNDLED_ART_DIR.casefold()
-               or name.casefold().startswith(prefix.casefold())}
-    if record is None and not members:
-        return
-    if (manifest['kind'] != 'player' or launcher.get('textures') != BUNDLED_ART_DIR
-            or manifest['provenance'].get('accepted_elf_sha256') != RESOURCE_ELF_SHA
-            or 'native_hd' not in manifest['provenance'] or BUNDLED_ART_MANIFEST not in members):
-        fail('bundled HD art requires a native retail PLAYER with relative defaults')
-    dds_format = _installed_format_helper(BUNDLED_ART_TOOL)
-    with archive.open(BUNDLED_ART_MANIFEST) as stream:
-        inventory = bundled_art_inventory(stream.read(BUNDLED_ART_MANIFEST_LIMIT + 1), dds_format)
-    if members != {BUNDLED_ART_MANIFEST, *(prefix + path for path in inventory)}:
-        fail('bundled HD art archive inventory mismatch')
-    files = {name: manifest['files'][name] for name in members}
-    if record != {'format': BUNDLED_ART_FORMAT, 'files': files}:
-        fail('bundled HD art manifest/provenance mismatch')
-    for relative, (expected_binding, dimensions) in inventory.items():
-        member = prefix + relative
-        if files[member] != expected_binding:
-            fail('bundled HD art archive content/receipt drift: ' + relative)
-        with archive.open(member) as stream:
-            validate_bundled_dds(stream.read(128), archive.getinfo(member).file_size, dimensions, dds_format)
-
-
 def prepare(args):
     # The production archive has one native renderer and one embedded entry.
     if any(getattr(args, key, None) is not None for key in ('gs_source', 'gs_binding', 'gs_build', 'launcher_build')):
@@ -1328,14 +1242,7 @@ def prepare(args):
     if getattr(args, 'renderer', None) is not None:
         fail('retired renderer selection; the native PC renderer is always used')
     ru_requested = validate_ru_options(args)
-    bundled_art = getattr(args, 'bundled_art', None)
-    if bundled_art is not None:
-        if not args.player or args.textures is not None:
-            fail('--bundled-art requires native PLAYER without --textures override')
-        bundled_art = bundled_art.absolute()
-        if not bundled_art.is_dir() or any(p.is_symlink() for p in (bundled_art, *bundled_art.parents)):
-            fail('--bundled-art requires a real non-symlink directory')
-    textures = BUNDLED_ART_DIR if bundled_art is not None else args.textures
+    textures = args.textures
     native_resources = getattr(args, 'native_resources', None)
     resource_layout = getattr(args, 'native_resources_layout', 'blob')
     if resource_layout not in ('blob','directory') or (resource_layout=='directory' and (native_resources is None or not args.player)):
@@ -1475,10 +1382,6 @@ def prepare(args):
             if native.get('native_hd') != expected_hd:
                 fail('native HD producer receipt/source mismatch')
             provenance['native_hd'] = expected_hd
-        if bundled_art is not None:
-            if elf_hash != RESOURCE_ELF_SHA or 'native_hd' not in provenance:
-                fail('--bundled-art requires a native HD runtime and the exact retail ELF')
-            add_bundled_art(payload, provenance, bundled_art)
         if 'name_text_hooks' in native:
             provenance['name_text_hooks'] = validate_name_hooks(args, native, runtime, canonical_sources)
         if 'battle_pointer_hooks' in native:
@@ -2014,6 +1917,8 @@ def verify_archive(path: Path) -> dict:
         if manifest.get('format') != 'artonelico-port-package-v1' or manifest.get('kind') not in {'player', 'source'}:
             fail('invalid package manifest')
         provenance = manifest['provenance']
+        if 'bundled_art' in provenance or any(n == 'hd-art' or n.startswith('hd-art/') for n in folded):
+            fail('retired bundled HD-Art archive content')
         kind = manifest['kind']
         game_record = provenance.get('game_data')
         component_data = isinstance(game_record, dict) and game_record.get('format') == COMPONENT_FORMAT
@@ -2120,7 +2025,6 @@ def verify_archive(path: Path) -> dict:
             if game_record['files']['game-data/boot.elf']['sha256'] != manifest['provenance'].get('accepted_elf_sha256'):
                 fail('game-data archive boot ELF/runtime mismatch')
             component_extents, source_sha, split_components = verify_component_game_data(archive, manifest, game_record, data_names, launcher)
-        verify_bundled_art(archive, manifest, names, launcher)
         font_tools = build_helper().font_profile_tools()
         if (font_tools.CATALOG not in names or archive.getinfo(font_tools.CATALOG).file_size > font_tools.MAX_BYTES):
             fail('missing or oversized font profile catalog')
@@ -2141,6 +2045,8 @@ def verify_archive(path: Path) -> dict:
         verify_native_profile(archive, manifest, names, required)
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
+        if any(PurePosixPath(n).suffix.casefold() == '.dds' for n in names - locale_names):
+            fail('archive DDS must be in the verified Russian texture localization')
         if localized is not None or locale_names:
             if (manifest['kind']!='player' or not isinstance(localized,dict)
                     or set(localized)!={'format','locale','elf_sha256','files','coverage_verified'}
@@ -2256,8 +2162,6 @@ def verify_archive(path: Path) -> dict:
                 exporter = archive.read('tools/package_port.py')
                 if b'RESOURCE_DIRECTORY_FORMAT =' in exporter:
                     required.update(RESOURCE_DIRECTORY_TOOLS)
-                if b'BUNDLED_ART_FORMAT =' in exporter:
-                    required.add(BUNDLED_ART_TOOL)
                 if b"with_name('native_sources.py')" in exporter:
                     required.update(('tools/native_sources.py', 'tools/input_source_profiles.py'))
             canonical = manifest['provenance'].get('canonical_native_sources', {})
@@ -2408,8 +2312,8 @@ def verify_archive(path: Path) -> dict:
                 archived_slice_files = slice_hook_owners(bound, canonical)
                 resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
                                    *edited_resource_tools(resource_manifest['package']), *selected)
-                slice_source_pins = {**canonical, **{'upstream/runtime/' + name: bound[name]
-                                     for name in _NATIVE_SOURCES.SCENE_CAMERA_HEADERS}}
+                slice_source_pins = {**canonical, **{name: bound[name.removeprefix('upstream/runtime/')]
+                                     for name in resource_helper.RESOURCE_WORLD_ADAPTERS}}
                 previous = None
                 for mode,filename in SLICE_RECEIPTS.items():
                     member = 'diagnostics/build/'+filename
@@ -2566,7 +2470,7 @@ def export(args) -> dict:
     for root in (args.project, args.runtime_source, args.runtime_build,
                  getattr(args, 'game_data', None),
                  getattr(args, 'native_resources', None), getattr(args, 'texture_localization', None),
-                 getattr(args, 'loose_resources', None), getattr(args, 'bundled_art', None),
+                 getattr(args, 'loose_resources', None),
                  args.wgpu_notices, args.sdl_root, args.mingw_root):
         if root is not None and destination.resolve().is_relative_to(root.resolve()):
             fail('destination must be outside input trees')
@@ -2663,8 +2567,6 @@ def parser():
     p.add_argument('--native-resources-layout', choices=('blob','directory'), default='blob', help='PLAYER resource storage; compiled binding unchanged')
     p.add_argument('--native-resources', type=Path, help='optional imported fonts.at1res directory, separately bound native-resource asset; PLAYER only')
     p.add_argument('--texture-localization', type=Path, help='optional native RU texture-localization.json + textures/*.dds; PLAYER only, not coverage certification')
-    p.add_argument('--bundled-art', type=Path,
-                   help='native PLAYER: validated HD art manifest and DDS, selected by relative textures=HD-Art; conflicts with --textures')
     p.add_argument('--textures', help='PLAYER only: texture path in archived INI; NEVER reads/copies the pack')
     p.add_argument('--ru-opening-package', type=Path, help='PLAYER only: explicit AT1RU03 package; requires --ru-ui-package')
     p.add_argument('--ru-ui-package', type=Path, help='PLAYER only: explicit AT1UI01 package; requires --ru-opening-package')
@@ -2684,8 +2586,6 @@ def main(argv=None) -> int:
         if not args.player and (args.textures is not None or args.game_data is not None):
             fail('--textures/--game-data are PLAYER-only, never SOURCE customization')
         validate_ru_options(args)
-        if args.bundled_art is not None and not args.player:
-            fail('--bundled-art is PLAYER-only')
         if args.verify:
             result = verify_archive(args.verify)
         else:

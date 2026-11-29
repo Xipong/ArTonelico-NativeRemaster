@@ -1,79 +1,55 @@
-"""Bundled HD placeholders exercise portable defaults and manifest binding."""
-
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+"""Portable exports reject embedded texture packs while keeping explicit paths."""
 
 import configparser
-import hashlib
-import json
-import struct
+from pathlib import Path
+import sys
 import zipfile
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_package_port as fixtures
 
 
-port = fixtures.port
-
-
-@pytest.fixture
-def bundled_art():
+@pytest.fixture(scope='module')
+def distribution():
     case = fixtures.ExportTests()
     case.setUp()
     try:
-        art = case.root / 'custom art'
-        key = '1234-00000000'
-        member = f'replacements/{key}.dds'
-        dds = bytearray(144)
-        dds[:4] = b'DDS '
-        struct.pack_into('<7I', dds, 4, 124, 0x81007, 4, 4, 16, 0, 0)
-        struct.pack_into('<II4s', dds, 76, 32, 4, b'DXT5')
-        struct.pack_into('<I', dds, 108, 0x1000)
-        fixtures.put(art, member, dds)
-        fixtures.json_put(art, 'manifest.json', {'format': port.BUNDLED_ART_FORMAT, 'entries': [
-            {'key': key, 'path': member, 'size': [4, 4], 'sha256': hashlib.sha256(dds).hexdigest()},
-        ]})
-        fixtures.put(art, 'README.md', 'Sidecar-only notes')
-        yield case, art, member
+        result = case.call()
+        assert result['status'] == 'exported'
+        yield case
     finally:
         case.doCleanups()
 
 
-def test_bundle_uses_relative_texture_root_and_verifies_manifest(bundled_art):
-    case, art, member = bundled_art
-    result = case.call('--bundled-art', str(art))
-    assert result['status'] == 'exported'
-    target = port.BUNDLED_ART_DIR + '/' + member
-    with zipfile.ZipFile(case.destination) as archive:
+def test_default_keeps_original_textures_and_retires_publisher_option(distribution):
+    with zipfile.ZipFile(distribution.destination) as archive:
         cfg = configparser.ConfigParser()
         cfg.read_string(archive.read('config/launcher-defaults.ini').decode())
-        assert cfg['launcher']['textures'] == port.BUNDLED_ART_DIR
-        assert 'renderer' not in cfg['launcher']
-        assert {n for n in archive.namelist() if n.startswith('HD-Art/')} == {target, port.BUNDLED_ART_MANIFEST}
-        assert archive.read(target) == (art / member).read_bytes()
-        provenance = json.loads(archive.read('package-manifest.json'))['provenance']
-        assert provenance['bundled_art']['files'][target] == port.binding(art / member)
-    assert port.verify_archive(case.destination)['membership_crc_sha256_verified']
-
-    wrong = bytearray((art / member).read_bytes())
-    wrong[-1] = 1
-
-    def edit_manifest(manifest):
-        manifest['provenance']['bundled_art']['files'][target] = manifest['files'][target]
-
-    modified = case.rewrite_archive({target: wrong}, edit_manifest)
-    with pytest.raises(ValueError, match='bundled HD art archive content/receipt drift'):
-        port.verify_archive(modified)
+        assert cfg['launcher']['textures'] == ''
+        assert cfg['launcher']['language'] == 'japanese'
+    assert fixtures.port.verify_archive(distribution.destination)['membership_crc_sha256_verified']
+    with pytest.raises(SystemExit) as error:
+        fixtures.port.parser().parse_args(['--player', '--bundled-art', 'old-pack'])
+    assert error.value.code == 2
 
 
-def test_bundle_refuses_external_override_and_undeclared_dds(bundled_art):
-    case, art, member = bundled_art
-    refusal = case.call('--bundled-art', str(art), '--textures', 'another-pack', success=False)
-    assert 'without --textures override' in refusal['error']
-    refusal = case.call('--bundled-art', str(art), source=True, success=False)
-    assert 'PLAYER-only' in refusal['error']
-    fixtures.put(art, 'replacements/abab-00000000.dds', (art / member).read_bytes())
-    refusal = case.call('--bundled-art', str(art), success=False)
-    assert 'replacement inventory mismatch' in refusal['error']
-    assert not case.destination.exists()
+@pytest.mark.parametrize('member,error', [
+    ('hD-aRt/manifest.json', 'retired bundled HD-Art archive content'),
+    ('custom/replacements/1234-00000000.DDS', 'archive DDS must be in'),
+    ('localization/ru-opening/textures/1234-00000000.dds', 'texture localization archive provenance'),
+])
+def test_verify_rejects_embedded_replacements_even_if_rehashed(distribution, member, error):
+    archive = distribution.rewrite_archive({member: b'test content'})
+    with pytest.raises(ValueError, match=error):
+        fixtures.port.verify_archive(archive)
+
+
+def test_verify_rejects_old_bundle_provenance_without_payload(distribution):
+    def mark_bundled(manifest):
+        manifest['provenance']['bundled_art'] = {}
+
+    archive = distribution.rewrite_archive({}, mark_bundled)
+    with pytest.raises(ValueError, match='retired bundled HD-Art archive content'):
+        fixtures.port.verify_archive(archive)

@@ -64,6 +64,8 @@ struct Gen {
     WGPUTexture depth = nullptr, shadow = nullptr;
     bool depth_owner = false;
     std::uint64_t scene_shadow_bytes = 0;
+    ::at1::dialogue_scene::Receipt dialogue_paint{};
+    std::shared_ptr<const void> motion{};
     void release_color_scratch() { scene_shadow_bytes = 0; }
     std::weak_ptr<const void> sealed_color{};
     WGPUBindGroup render_group = nullptr;

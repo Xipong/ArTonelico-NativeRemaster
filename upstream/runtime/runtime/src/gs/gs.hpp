@@ -11,6 +11,7 @@ namespace ps2::state {
 class Stream;
 }
 namespace ps2::at1_geometry { struct Draw; }
+namespace at1::hse_sprite { struct Sprite; }
 
 namespace ps2::gs {
 
@@ -56,6 +57,8 @@ void write(std::uint32_t reg, std::uint64_t value);
 void signal(std::uint32_t reg, std::uint64_t value);
 void raise_finish();
 void note_transfer(std::uint32_t reg, std::uint64_t value);
+void render_hse_sprite(const ::at1::hse_sprite::Sprite &);
+bool consume_hse_sprite(const ::at1::hse_sprite::Sprite &);
 void write_packed(std::uint32_t reg, const Reg128 &q);
 void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg);
 void write_image(const std::uint8_t *data, std::uint32_t qwords);
@@ -92,8 +95,6 @@ DisplayRegs display_regs();
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool display(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 // Frame for hosts that draw it themselves, with interlaced fields blended like present(); may lag a frame.
-bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-bool copy_frame(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool attach_window(int kind, void *display, std::uint64_t window, void *surface, std::uint32_t width, std::uint32_t height);
 void resize_window(std::uint32_t width, std::uint32_t height);
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,

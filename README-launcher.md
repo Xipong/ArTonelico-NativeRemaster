@@ -16,7 +16,7 @@
 | `localization/` | Каталог PC Settings и установленные языковые пакеты |
 | `licenses/` | Лицензии поставленных компонентов |
 | `user-data/` | Создаваемые игрой настройки, сохранения и журналы |
-| `HD-Art/`, `music-pack/` | Необязательные паки; сторонний HD-апскейл не поставляется |
+| `music-pack/` | Необязательный музыкальный пак |
 
 Исходный Git-репозиторий содержит лишь часть игровых данных. Полный `game-data` можно подготовить [одноразовым импортом](docs/content/resources/component-data-format.md). ISO/PAK не являются вариантом запуска. Относительные пути в CLI и INI считаются от папки EXE.
 
@@ -59,6 +59,15 @@
 Для подписей полевого меню, имён на карточках и четырёх значений System в любом языке положите [`native-labels.at1text`](docs/ui/typography/native-ui-text-consumer.md#editing-field-labels-party-card-names-and-stock-system-values) рядом с `user-data/player-settings.ini`. Файл читается при следующем запуске; редактирование подписи не меняет сохранённое имя или выбор пункта.
 
 Свои файлы можно выбрать через `--text-edits FILE`, `--native-labels-package FILE` и `--battle-text FILE`. `--text-edits off` использует базовый текстовый пакет; `--battle-text off` оставляет исходные боевые подписи. Флаги `--native-battle-names 0|1` и `--native-battle-commands 0|1` переопределяют настройки таблицы подписей. Подробнее: [диалоги](localization/EDITABLE_DIALOGUE.md), [боевые подписи](docs/localization/native-battle-captions.md).
+
+## Выбор пакетов в игре
+
+Откройте **PC Settings → Game & display settings → Content packs**.
+**Choose textures** принимает корень DDS-пака или каталог `replacements`.
+**Choose soundtrack** принимает манифест музыкального пака. Пункты
+**Use original textures** и **Use original soundtrack** возвращают
+исходный ресурс соответствующей группы. Подтвердите **Save for restart**
+и перезапустите игру. Пути сохраняются на месте уже установленных файлов.
 
 ## HD-арты
 

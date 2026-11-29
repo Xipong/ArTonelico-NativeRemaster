@@ -95,7 +95,6 @@ void reset() {
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
     unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_SCALE");
     unsetenv("AT1_FAKE_DXC");
-    unsetenv("PS2_AT1_TITLE_ORIGINAL");
 }
 }
 namespace ps2 {
@@ -227,7 +226,7 @@ void wgpuSurfaceRelease(WGPUSurface s) {
 }
 WGPUFuture wgpuInstanceRequestAdapter(WGPUInstance, const WGPURequestAdapterOptions *o, WGPURequestAdapterCallbackInfo cb) {
     using namespace fake;
-    check(o->forceFallbackAdapter == (std::getenv("PS2_GPU_FALLBACK") != nullptr), "fallback selector changed");
+    check(o->forceFallbackAdapter == (!expect_surface && std::getenv("PS2_GPU_FALLBACK") != nullptr), "fallback selector changed");
     check(o->powerPreference == (std::getenv("PS2_GPU_LOW_POWER") ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance), "power selector changed");
     check(o->compatibleSurface == (expect_surface ? surface : nullptr), "adapter did not select against actual surface/headless changed");
     check(!expect_surface || live_surface, "adapter selection preceded surface creation");
@@ -623,11 +622,16 @@ int main(int argc, char **argv) {
                 check(select_backend(true, &fake::target), "forced compatible startup failed");
                 g_mode = Mode::primary;
                 fake::fail_stage = 10;
-                attach_surface(fake::target);
+                returned = !attach_surface(fake::target);
+                check(!g_surface && !g_blit && !fake::live_surface, "failed native attach left a presenter");
             } else if (which == "software-only") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
+                setenv("PS2_GPU_FALLBACK", "1", 1);
                 fake::software_all = true;
-                returned = !select_backend(true);
+                fake::expect_surface = true;
+                returned = !select_backend(true, &fake::target);
+                check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan} &&
+                      fake::device_attempts.empty() && !fake::live_surface, "forced Vulkan accepted CPU or tried another API");
             } else if (which == "uncaptured-error") {
                 fake::init_failure = which;
                 (void)select_backend(true);
@@ -655,20 +659,31 @@ int main(int argc, char **argv) {
         check(select_backend(true), "DX12 fallback unavailable");
         check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan, WGPUInstanceBackend_DX12} && std::strcmp(g_dx12_compiler, "FXC") == 0, "fallback routing/compiler");
         check(fake::instances_released == 1, "failed instance not released");
-        fake::reset(); fake::software_vulkan = true;
-        check(select_backend(true) && fake::attempts.size() == 2 && g_dx12_compiler, "software Vulkan beat real DX12");
-        fake::reset(); fake::software_all = true;
-        check(select_backend(true) && fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan, WGPUInstanceBackend_DX12, WGPUInstanceBackend_Vulkan}, "software second round changed");
+        fake::reset(); fake::software_vulkan = true; fake::expect_surface = true;
+        setenv("PS2_GPU_FALLBACK", "1", 1);
+        check(select_backend(true, &fake::target) && fake::attempts.size() == 2 && g_dx12_compiler &&
+              fake::device_attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_DX12},
+              "Auto must skip CPU Vulkan and select hardware DX12");
+        fake::reset(); fake::software_all = true; fake::expect_surface = true;
+        check(!select_backend(true, &fake::target) &&
+              fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan, WGPUInstanceBackend_DX12} &&
+              !g_instance && !g_device && !g_surface && fake::device_attempts.empty(),
+              "CPU-only desktop must stop after both hardware candidates");
         fake::reset(); fake::fail_mask = WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_DX12;
-        check(!select_backend(true) && fake::attempts.size() == 4, "default failure boundedness");
+        check(!select_backend(true) && fake::attempts.size() == 2, "default failure boundedness");
         fake::reset(); setenv("PS2_GPU_BACKEND", "D3D12", 1);
         check(select_backend(true) && fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_DX12}, "forced DX12 override");
         fake::reset(); fake::software_all = true;
-        setenv("PS2_GPU_BACKEND", "VULKAN", 1); setenv("PS2_GPU_LOW_POWER", "1", 1); setenv("PS2_GPU_FALLBACK", "1", 1);
-        check(select_backend(true) && fake::attempts.size() == 1, "forced Vulkan override");
+        setenv("PS2_GPU_BACKEND", "VULKAN", 1); setenv("PS2_GPU_LOW_POWER", "1", 1);
+        check(!select_backend(true) && !g_device, "headless CPU adapter was selected implicitly");
+        setenv("PS2_GPU_FALLBACK", "1", 1);
+        check(select_backend(true) && fake::attempts.size() == 2 && !g_surface, "headless Vulkan CPU opt-in");
+        g_mode = Mode::primary;
+        check(!attach_surface(fake::target) && !fake::surfaces_created && !g_blit,
+              "headless device was allowed to acquire a desktop surface");
         for (int stage : {1, 2, 3, 4, 5, 6, 7}) {
             fake::reset(); fake::fail_stage = stage;
-            check(!open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", false, {}), "injected failure ignored");
+            check(!open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", {}), "injected failure ignored");
             check(!g_instance && !g_device, "failed startup left live GPU state");
             check(fake::instances_released == (stage == 1 ? 0 : 1), "instance cleanup");
             check(fake::adapters_released == (stage <= 2 ? 0 : 1), "adapter cleanup");
@@ -701,7 +716,7 @@ int main(int argc, char **argv) {
         // Every failed stage releases its owned instance/surface/adapter/device.
         for (int stage = 1; stage <= 12; ++stage) {
             fake::reset(); fake::fail_stage = stage; fake::expect_surface = true;
-            check(!open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", false, {}, &fake::target), "surface startup failure ignored");
+            check(!open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", {}, &fake::target), "surface startup failure ignored");
             check(!g_instance && !g_adapter && !g_device && !g_surface && !fake::live_surface, "surface startup failure left live state");
             check(fake::instances_released == (stage == 1 ? 0 : 1), "surface-aware instance cleanup");
             check(fake::surfaces_released == (stage == 1 || stage == 8 ? 0 : 1), "surface-aware surface cleanup");
@@ -711,7 +726,7 @@ int main(int argc, char **argv) {
         }
         for (bool timestamp : {false, true}) for (bool dual : {false, true}) {
             fake::reset(); fake::timestamp = timestamp; fake::dual = dual;
-            check(open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", false, {}), "feature combination failed");
+            check(open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", {}), "feature combination failed");
         }
 
         std::printf("shader startup CPU: PASS (%d assertions; fake C API only)\n", fake::checks.load());

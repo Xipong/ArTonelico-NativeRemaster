@@ -25,6 +25,7 @@ State g_state{};unsigned g_writes[128]{};unsigned g_primitives{};const char *g_g
 std::vector<std::array<Vertex,2>> draws;
 bool gpu_on(){return true;}
 bool native_sprite_ready();
+bool consume_hse_sprite(const ::at1::hse_sprite::Sprite &) { std::abort(); }
 bool g_title_skip_uploads=false;
 namespace trace {
 bool g_any=false;

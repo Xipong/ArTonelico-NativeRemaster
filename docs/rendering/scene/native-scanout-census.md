@@ -63,7 +63,7 @@ draw bytes. CLUT load остаётся побочным эффектом и у �
   revisions, clear, layout, source и fitted; отдельное исчезновение
   слоя при wide frame ведёт к [geometry owner](../widescreen/native-scene-side-clip.md).
 - Проверки: `tests/test_pc_scene_sprite_owner.py`,
-  `tests/rendering/source_memory/test_pc_scene_ct24_batch.py`, `tests/test_pc_scene_portrait_atomic.py`,
+  `tests/rendering/source_memory/test_pc_scene_ct24_batch.py`, `tests/ui/test_native_portrait_aspect.py`,
   `tests/rendering/source_memory/test_native_source_memory_runtime.py`,
   `tests/run_fmv_whole_frame_wgpu.py --record 35` с локальными
   retail-входами. Проверяйте hold-A/build-B/flip, invalidating alias,

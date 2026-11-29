@@ -335,7 +335,7 @@ void shifted_dialogue_input() {
         side::admit_body(SLOT,SP,0);side::leave(SP,SLOT,0,true);
         submit(frame);
         check(ticket.source==frame && ticket.serial,"native draw lost relocation identity");
-        return side::Receipt{frame,ticket.serial,SLOT,ticket.placement.shift(scale).value(),scale};
+        return side::Receipt{frame,ticket.serial,SLOT,ticket.placement.shift(scale).value(),scale,100+frame,frame};
     };
     const auto complete=[&](unsigned frame,const side::Receipt &receipt,bool success=true) {
         bool acked=false;
@@ -356,10 +356,37 @@ void shifted_dialogue_input() {
     complete(14,receipt);
     check(session().presented() && session().presented()->rect.left==102+receipt.dx,
           "exact settled body did not move after native present");
+
+    receipt=draw(15);
+    complete(15,{});
+    const auto newer=draw(16);
+    wrong=receipt;wrong.scanout=16;wrong.serial=newer.serial;
+    complete(16,wrong);
+    check(!session().presented(),"new draw serial authenticated the retained author");
+
+    receipt=draw(17);
+    complete(17,{},false); // author 17 was painted but its scanout was superseded
+    auto current=draw(18);
+    check(current.serial!=receipt.serial && !session().presented(),
+          "retained snapshot was visible without its own scanout");
+    receipt.scanout=18;
+    complete(18,receipt);
+    check(session().presented() && session().presented()->frame==18 &&
+          session().presented()->side_serial==receipt.serial && session().presented()->rect.left==102+receipt.dx,
+          "scanout failed to publish the exact previous painted author");
     dclick(int(std::ceil(::at1::camera::project_x(110.,640,scale))),220);
     consumer();check(ram[SLOT+95]==2,"old baseline rect consumed shifted dialogue");
     dclick(int(std::ceil(::at1::camera::project_x(110.+receipt.dx,640,scale))),220);
     consumer();check(ram[SLOT+95]==8,"relocated point did not enter the native body consumer");
+
+    fixture();birth();
+    receipt=draw(19);
+    complete(19,{});
+    birth(); // same storage with a new native lifetime
+    current=draw(20);
+    receipt.scanout=20;
+    complete(20,receipt);
+    check(!session().presented(),"a new balloon lifetime adopted the old bank's author");
 }
 int main(int argc,char **argv){try{
  check(argc==2 || argc==3,"image argument");std::ifstream input(argv[1],std::ios::binary);

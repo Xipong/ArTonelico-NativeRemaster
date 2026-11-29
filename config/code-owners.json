@@ -74,7 +74,7 @@
       "id": "hse",
       "label": "HSE, VFX, боевые частицы, mode 5/17 и волны",
       "aliases": ["hse", "vfx", "effect", "effects", "mode 5", "mode 17", "wave", "эффект", "эффекты", "волна", "волны"],
-      "owners": [{"path": "native/at1_scene_capture.hpp", "symbols": ["battle_body::prepare", "battle_body::submit"]}, {"path": "upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp", "symbols": ["Compiler"]}, {"path": "upstream/runtime/engine/effect_wave.cpp", "symbols": ["compose"]}, {"path": "upstream/runtime/engine/hse_geometry.cpp"}, {"path": "upstream/runtime/runtime/src/gs/battle_particle_ingress.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}],
+      "owners": [{"path": "native/at1_scene_capture.hpp", "symbols": ["battle_body::prepare", "battle_body::submit"]}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve_hse", "complete_bank"]}, {"path": "upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp", "symbols": ["Compiler"]}, {"path": "upstream/runtime/engine/effect_wave.cpp", "symbols": ["compose"]}, {"path": "upstream/runtime/engine/hse_geometry.cpp"}, {"path": "upstream/runtime/runtime/src/gs/battle_particle_ingress.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}],
       "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "tools/instrument_authored_effect_units.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}],
       "consumers": [{"path": "upstream/runtime/engine/scene_renderer.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/rendering/hse/effect-mode-inventory.md", "docs/rendering/hse/ordered-pose-handoff.md", "docs/rendering/hse/native-plain-layers.md"],
@@ -83,12 +83,22 @@
     {
       "id": "ui",
       "label": "HUD, диалог, шрифты, кириллица и UI layout",
-      "aliases": ["hud", "ui", "dialogue", "dialog", "font", "translation", "typography", "layout", "панель", "диалог", "шрифт", "перевод", "кириллица", "локализация", "текст", "надпись"],
-      "owners": [{"path": "native/at1_ui_text.cpp", "symbols": ["begin_dialogue", "paint_dialogue"]}, {"path": "native/at1_text_overlay.cpp"}, {"path": "native/at1_text_renderer.hpp"}, {"path": "native/at1_hud_canvas.hpp"}, {"path": "native/at1_ui_canvas.hpp"}, {"path": "native/at1_font_raster.cpp"}, {"path": "config/ui-layout.json"}],
+      "aliases": ["hud", "худ", "ui", "dialogue", "dialog", "font", "translation", "typography", "layout", "панель", "диалог", "шрифт", "перевод", "кириллица", "локализация", "текст", "надпись"],
+      "owners": [{"path": "native/at1_ui_text.cpp", "symbols": ["begin_dialogue", "paint_dialogue"]}, {"path": "native/at1_text_overlay.cpp"}, {"path": "native/at1_text_renderer.hpp"}, {"path": "native/at1_hud_canvas.hpp"}, {"path": "native/at1_ui_canvas.hpp"}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve", "complete_bank"]}, {"path": "native/at1_font_raster.cpp"}, {"path": "config/ui-layout.json"}],
       "adapters": [{"path": "tools/ui_layout.py"}],
-      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/at1_hud_gpu.inc"}, {"path": "upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl"}],
-      "contracts": ["docs/ui/ui-authoring.md", "docs/ui/typography/native-ui-text-consumer.md", "docs/localization/native-russian-adapter.md"],
-      "tests": ["tests/ui/test_ui_layout.py", "tests/ui/test_hud_canvas.py", "tests/test_native_ui_text.py", "tests/ui/test_native_dialogue_ink.py"]
+      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_deferred", "render_enter"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/at1_hud_gpu.inc"}, {"path": "upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl"}],
+      "contracts": ["docs/rendering/widescreen/native-window-hud.md", "docs/ui/ui-authoring.md", "docs/ui/typography/native-ui-text-consumer.md", "docs/localization/native-russian-adapter.md"],
+      "tests": ["tests/ui/test_ui_layout.py", "tests/ui/test_hud_canvas.py", "tests/ui/test_native_caption_lifetime.py", "tests/test_native_ui_text.py", "tests/ui/test_native_dialogue_ink.py"]
+    },
+    {
+      "id": "portraits",
+      "label": "Портреты, рамки реплик и широкая апертура кат-сцен",
+      "aliases": ["portrait", "portraits", "dialogue balloon", "speech bubble", "dialogue 4:3", "portrait cutscene", "портрет", "портреты", "рамка", "рамка диалога", "рамка реплики", "шурелия", "лайнер", "арты и диалоги", "диалог 4х3"],
+      "owners": [{"path": "native/at1_widescreen.cpp", "symbols": ["Patch::finish_portrait"]}, {"path": "native/at1_text_overlay.cpp", "symbols": ["fit_dialogue_balloon", "linked_portrait"]}, {"path": "native/at1_dialogue_scene.hpp", "symbols": ["PortraitLink", "Ticket"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_portrait_for_dialogue", "scene_dialogue_end", "scene_dialogue_selected"]}],
+      "adapters": [{"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_dialogue_pointer_units.py"}, {"path": "native/at1_hud_packets.hpp"}],
+      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["dialogue_scope", "acknowledge_present"]}],
+      "contracts": ["docs/rendering/widescreen/native-portrait-panel.md", "docs/ui/typography/native-ui-text-consumer.md", "docs/testing/native-player-baseline.md"],
+      "tests": ["tests/ui/test_native_portrait_aspect.py", "tests/ui/test_native_portrait_panel_source.py", "tests/ui/test_native_dialogue_ink.py", "tests/ui/test_native_dialogue_recovery.py"]
     },
     {
       "id": "input",
@@ -97,7 +107,7 @@
       "owners": [{"path": "upstream/runtime/host/input_dispatcher.hpp", "symbols": ["InputDispatcher"]}, {"path": "native/at1_desktop_pointer.cpp", "symbols": ["Coordinator::battle_observe"]}, {"path": "native/at1_battle_pointer.cpp"}, {"path": "native/at1_battle_pointer.hpp"}, {"path": "upstream/runtime/host/keymap.cpp"}],
       "adapters": [{"path": "native/at1_scene_lists.hpp", "symbols": ["project_actor"]}, {"path": "tools/instrument_battle_pointer_units.py"}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp"}],
-      "contracts": ["docs/input/core/native-input-events.md", "docs/input/battle/native-battle-pointer.md"],
+      "contracts": ["docs/input/core/native-input-events.md", "docs/input/battle/native-battle-pointer.md", "docs/input/menus/README.md", "docs/input/inventory-and-shop/README.md"],
       "tests": ["tests/test_native_battle_target_pointer.py", "tests/input/test_native_input_events.py", "tests/input/test_battle_desktop_pointer.py", "tests/input/test_pointer_spaces.py"]
     },
     {
@@ -118,7 +128,7 @@
       "adapters": [{"path": "tools/instrument_fmv_units.py"}, {"path": "tools/instrument_menu_keyboard_units.py"}, {"path": "native/at1_title_source.hpp"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/rendering/presentation/native-movie-streaming.md", "docs/rendering/scene/native-title-backdrop.md", "docs/runtime/native-new-game-transition.md"],
-      "tests": ["tests/runtime/test_fmv_aot_gif.py", "tests/test_title_backdrop.py", "tests/test_new_game_pair_order.py"]
+      "tests": ["tests/runtime/test_fmv_aot_gif.py", "tests/rendering/presentation/test_native_film_holds_wgpu.py", "tests/test_title_backdrop.py", "tests/test_new_game_pair_order.py"]
     },
     {
       "id": "runtime",

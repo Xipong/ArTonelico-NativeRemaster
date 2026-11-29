@@ -54,4 +54,6 @@ python -m pytest -q \
 
 Для отдельной проверки исходного B01 добавьте `AT1_ANIMATION_PAK` и запустите `python -m pytest -q tests/rendering/effects/test_native_hse_state.py tests/rendering/effects/test_native_hse_sequence.py`. Они проверяют исходный HSE/GIF, последовательность из девяти cels и terminal clamp; поворот задают оригинальные trig-функции. Другая проверка, `python -m pytest -q tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_retail_hse_wgpu`, требует Vulkan SDK, установленные компоненты в `AT1_EFFECT_DATA` и точные приватные записи в `AT1_RETAINED_RUNS`. Она сравнивает offscreen-кадры с независимой отрисовкой авторской позы, в том числе перекрытие и восстановление фона; камера и материалы заданы стендом, а не сняты из живой сцены.
 
-**Границы.** Сравнения не доказывают темп игры, motion ACK, scanout или полноту живой сцены; см. [контракт показа](../presentation/presentation-timing.md). Шестибуферный повтор и побайтовая CPU/compute-проверка packed GS относились к удалённому raster backend. Не используйте исторический `test_hse_sequence_replay.py` как маршрут приёмки: он всё ещё требует удалённые `gs.wgsl` и tile backend. Native WGPU не заявляет побайтовый паритет с этим backend. Приватные readbacks и HTML из них не публикуются.
+**Границы.** Сравнения проверяют пиксели нативных проходов в изоляции.
+Темп игры, motion ACK и scanout проверяйте в PLAYER по
+[контракту показа](../presentation/presentation-timing.md).

@@ -25,8 +25,8 @@ constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Fa
 constexpr bool scene_dialogue_tip(Family f) {return f==Family::dialogue_actor_tip;}
 constexpr bool exact_scene_sprite(Family f) {return scene_party(f) || scene_dialogue_tip(f);}
 inline constexpr unsigned party_capacity=160;
-constexpr int portrait_dx(Family f) noexcept {
-    return f==Family::portrait_left ? -80 : f==Family::portrait_right ? 80 : 0;
+constexpr bool portrait_family(Family f) noexcept {
+    return f==Family::portrait_left || f==Family::portrait_right;
 }
 // Both endpoints of the same sprite carry the exact ordered source intent.
 // Presence is not permission to shift a primitive: only the scene recorder
@@ -119,9 +119,9 @@ inline std::array<std::uint64_t,128> issued{};
 inline std::array<std::vector<Pending>,2> pending;
 inline bool family_valid(Family f) {
     return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance ||
-        f==Family::encounter_retired || exact_scene_sprite(f) || portrait_dx(f);
+        f==Family::encounter_retired || exact_scene_sprite(f) || portrait_family(f);
 }
-constexpr bool whole_packet(Family f) {return portrait_dx(f) || f==Family::encounter_retired || exact_scene_sprite(f);}
+constexpr bool whole_packet(Family f) {return portrait_family(f) || f==Family::encounter_retired || exact_scene_sprite(f);}
 inline bool valid(const Vertex &v,unsigned bytes) {
     if ((v.offset&7u) || bytes<8 || v.offset>bytes-8 || !v.owner || !family_valid(v.family) ||
         !v.frame || !v.epoch || (!scene_dialogue_tip(v.family) && !ui_coordinates::valid(v.display))) return false;
@@ -130,7 +130,7 @@ inline bool valid(const Vertex &v,unsigned bytes) {
     if (scene_party(v.family))
         return v.scene_invocation && v.reserved<party_capacity && v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.scene_invocation) return false;
-    if (portrait_dx(v.family)) {
+    if (portrait_family(v.family)) {
         const unsigned count=v.reserved/2;
         return v.reserved<=capacity && !(v.reserved&1) && v.portrait.invocation &&
                v.portrait.portrait_count && v.portrait.portrait_count<count && v.portrait.ordinal<count &&
@@ -147,7 +147,7 @@ inline bool same_sprite(const Vertex &a,const Vertex &b) {
            (a.scene_invocation && a.scene_invocation==b.scene_invocation && a.reserved==b.reserved &&
             b.offset==a.offset+last_xyz(a.family)-first_xyz(a.family))) &&
            (a.family!=Family::encounter_retired || (a.reserved==b.reserved && b.offset==a.offset+16)) &&
-           (!portrait_dx(a.family) ||
+           (!portrait_family(a.family) ||
            (a.portrait.invocation && a.reserved==b.reserved && a.portrait==b.portrait && b.offset==a.offset+16));
 }
 inline bool valid(const Claims &c,unsigned bytes) {
@@ -172,10 +172,23 @@ inline void on_kernel_yield() {
     // a suspended writer stack. The DMA seal still verifies every lane.
     for (auto &bank : pending)
         std::erase_if(bank, [](const Pending &item) {
-            return !portrait_dx(item.vertex.family) && !exact_scene_sprite(item.vertex.family);
+            return !portrait_family(item.vertex.family) && !exact_scene_sprite(item.vertex.family);
         });
 }
 inline bool has_staged(unsigned bank) {std::lock_guard lock(mutex);return !pending[bank].empty();}
+inline bool overlaps_pending(unsigned offset,unsigned bytes) {
+    std::lock_guard lock(mutex);
+    if (!enabled.load(std::memory_order_acquire)) return false;
+    return std::ranges::any_of(pending[offset/bank_bytes],[&](const Pending &item) {
+        const auto &v=item.vertex;
+        if (v.epoch!=epoch.load(std::memory_order_acquire) ||
+            !ps2::scratch_revision::matches64(item.revision)) return false;
+        const bool whole=whole_packet(v.family);
+        const auto at=whole ? item.packet.offset : v.offset;
+        const auto size=whole ? packet_size(v.family) : 8u;
+        return at<offset+bytes && offset<at+size;
+    });
+}
 inline void reset() {
     std::lock_guard lock(mutex);
     for(auto &bank:pending)bank.clear();
@@ -296,7 +309,7 @@ class Scope {
 public:
     explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip){
         if(p&&!current(*p))p=nullptr;
-        active_portrait=p&&portrait_dx(p->first.family)?p:nullptr;
+        active_portrait=p&&portrait_family(p->first.family)?p:nullptr;
         active_scene_party=p&&scene_party(p->first.family)?p:nullptr;
         active_dialogue_tip=p&&scene_dialogue_tip(p->first.family)?p:nullptr;
         active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;

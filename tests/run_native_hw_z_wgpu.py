@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from run_pc_scene_wgpu import G, R, ROOT, painter_sources
+from wgpu_test_support import G, R, ROOT, painter_sources
 
 
 def main():
@@ -17,7 +17,7 @@ def main():
     library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     fixture = 'native_field_snapshot_wgpu.cpp' if field else 'native_hw_z_wgpu.cpp'
-    sources = [ROOT / 'tests' / fixture, *painter_sources(obj)[1:], G / 'authored_painter.cpp',
+    sources = [ROOT / 'tests' / fixture, *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry'))]
     cxx = os.environ.get('CXX', 'clang++')

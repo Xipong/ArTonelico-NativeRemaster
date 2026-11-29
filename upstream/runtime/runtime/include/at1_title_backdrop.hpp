@@ -311,12 +311,10 @@ inline Plan from_source(std::span<const std::uint8_t> ram, std::uint32_t sp,
     return p;
 }
 
-// Verified source operands for one bounded channel-2 upload. The stream
-// bytes are tile-major so the owner can replay exact PATH3 on refusal.
+// Verified source operands and tile-major bytes for one channel-2 upload.
 struct alignas(16) CompactBandDma {
     static constexpr unsigned tile=16, tiles=80, tile_bytes=tile*tile*3;
     static constexpr unsigned byte_count=tiles*tile_bytes;
-    static constexpr unsigned payload_messages=1+2*tiles;
     static constexpr std::uint64_t packed_pair=0x1000000000000002ull;
     static constexpr std::uint64_t tile_size=16ull|(16ull<<32);
     struct Source {
@@ -326,6 +324,7 @@ struct alignas(16) CompactBandDma {
     std::array<std::uint8_t,byte_count> tiled;
     Source source;
 
+    static constexpr bool valid_block(unsigned block) { return block && !(block&31u) && block<=16384u-320u; }
     static constexpr std::uint64_t transfer(std::uint32_t block) {
         return (1ull<<56)|(10ull<<48)|(std::uint64_t(block)<<32);
     }
@@ -338,7 +337,7 @@ struct alignas(16) CompactBandDma {
     static std::optional<CompactBandDma> inspect(std::span<const std::uint8_t> ram,std::uint32_t tadr,
             std::uint32_t expected_ref,std::uint32_t expected_block,std::span<const std::uint8_t> expected_bytes) {
         constexpr unsigned chain_size=(5+6*tiles)*16; // setup, tile CQ/RQ pairs and END
-        if (!expected_block || (expected_block&31u) || expected_block>16384u-320u ||
+        if (!valid_block(expected_block) ||
             (tadr&15u) || (expected_ref&15u) || expected_bytes.size()!=byte_count ||
             tadr>ram.size() || chain_size>ram.size()-tadr ||
             expected_ref>ram.size() || byte_count>ram.size()-expected_ref) return {};
@@ -369,18 +368,6 @@ struct alignas(16) CompactBandDma {
         return band;
     }
 
-    template<class Emit>
-    static void replay(unsigned block,std::span<const std::uint8_t> tiled,Emit emit) {
-        const auto q=[](std::uint64_t low,std::uint64_t high) {Reg128 r{};r.d[0]=low;r.d[1]=high;return r;};
-        const std::array setup{q(packed_pair,0xe),q(transfer(block),0x50),q(tile_size,0x52)};
-        emit(reinterpret_cast<const std::uint8_t *>(setup.data()),3u);
-        for (unsigned i=0;i<tiles;++i) {
-            const std::array regs{q(packed_pair,0xe),q(position(i),0x51),q(0,0x53),q(image_tag(i),0)};
-            emit(reinterpret_cast<const std::uint8_t *>(regs.data()),4u);
-            emit(tiled.data()+i*tile_bytes,tile_bytes/16u);
-        }
-    }
-    template<class Emit> void replay(Emit emit) const { replay(source.block,tiled,emit); }
 };
 
 // Calls from source-authenticated AOT, not a public guest register range.

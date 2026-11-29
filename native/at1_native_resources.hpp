@@ -29,7 +29,7 @@ public:
                    const PackageBinding &binding = kResourcePackage);
     // EE stopped, at machine reset only: abandon old heap/stack continuations.
     void reset();
-    // Version 12: bounded pending frames + package binding, before machine RAM.
+    // Checkpoint prefix: bounded pending frames and package binding before machine RAM.
     // Legacy states predate native allocations; disable until the next reset.
     void state(ps2::state::Stream &);
     // Generated source-bound seams, NOT a void observer setting c.pc.

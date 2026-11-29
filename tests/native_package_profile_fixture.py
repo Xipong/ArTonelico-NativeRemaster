@@ -75,7 +75,9 @@ def install(test, port, project, put, json_put):
                  build.TEXTURE_LABEL_PROFILE, port.PC_SETTINGS_TEXT_SAMPLE,
                  port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
         put(test.project, name, (project / name).read_bytes())
-    for name in (*build.ADX_SOURCES, *build.FMV_PRODUCER_HEADERS, *port.COMPONENT_CONSUMERS,
+    resource_tools = build.resource_profile(test.project)
+    resource_adapters = (name.removeprefix('upstream/runtime/') for name in resource_tools.RESOURCE_WORLD_ADAPTERS)
+    for name in (*build.ADX_SOURCES, *build.FMV_PRODUCER_HEADERS, *port.COMPONENT_CONSUMERS, *resource_adapters,
                  'runtime/include/ps2/battle_pointer_setter.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
                  'runtime/include/ps2/items_target_setter.hpp',
@@ -123,17 +125,17 @@ def install(test, port, project, put, json_put):
                                                     if Path(name).suffix in build.CPP_SUFFIXES}}}
         if mode == 'ui_text':
             by_group = lambda group: [f"{int(h['address'], 16):08X}" for h in ui_profile['hooks'] if h['group'] == group]
-            modules = ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp',
-                       'at1_input_prompts.hpp', 'at1_text_layout.hpp', 'at1_help_layout.hpp', *port.SYSTEM_UI_FILES)
+            modules = build.UI_INSTRUMENTATION_SOURCES
+            module_sources = {name: canonical[name] for name in modules}
             record.update(format='at1-ui-unit-output-v1', source_profile=profile,
-                          module_sources={'native/' + n: canonical['native/' + n] for n in modules},
+                          module_sources=module_sources,
                           hooks={pc: 'unit_0000.cpp' for pc in by_group('ui')},
                           prompt_hooks={pc: 'unit_0000.cpp' for pc in by_group('prompt')},
                           delegated_metrics=by_group('metric'), delegated_copies=by_group('copy'),
                           system_widgets={'unit': 'unit_0000.cpp', 'entry': '002CD860', 'fixture': True})
             record['input'].update(format='at1-ui-unit-input-v2', profile_id=profile['id'], profile_sha256=profile['sha256'])
             hooks.update(source_profile=profile,
-                         staged_module_sources={port.runtime_native_path(n): canonical['native/' + n] for n in modules})
+                         staged_module_sources={staged: module_sources[name] for name, staged in modules.items()})
         elif mode == 'name_text':
             hooks['staged_module_sources'] = {port.runtime_native_path(n): canonical['native/' + n] for n in port.NAME_NATIVE_FILES}
         elif mode == 'battle_pointer':
@@ -141,7 +143,7 @@ def install(test, port, project, put, json_put):
             hooks['setter_sources'] = {n: port.binding(test.runtime / n) for n in
                                       ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
         elif mode in ('resource', 'audio'):
-            adapters = (build.resource_profile(test.project).adapter_sources(test.project, test.runtime) if mode == 'resource' else
+            adapters = (resource_tools.adapter_sources(test.project, test.runtime) if mode == 'resource' else
                         {'native/' + n: canonical['native/' + n] for n in
                          ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
                           'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',

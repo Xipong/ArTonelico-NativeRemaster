@@ -37,7 +37,7 @@ inline ranges::Pending pending;''')
   if(write_mode&&std::string(write_mode)=="after")st32(last_address,ld32(last_address));
 ''')
     cpp=tmp_path/'ee-linked.cpp';cpp.write_text(s);exe=tmp_path/'ee-linked'
-    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests/rendering/effects'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
     for mode in (None,'before','after','raw-before'):
         env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','AT1_PRIVATE_HSE_HOOKS':'1'};env.pop('AT1_PRIVATE_HSE_DENY',None);env.pop('AT1_PRIVATE_HSE_WRITE',None)
         if mode:env['AT1_PRIVATE_HSE_WRITE']=mode

@@ -18,6 +18,12 @@ extern std::uint8_t g_spr[];
 #define PS2_RAM g_ram
 #define PS2_SPR g_spr
 
+// Raw SPR users must acquire the exact byte range before dereferencing it.
+inline std::uint8_t *scratch_bytes(unsigned offset,std::size_t bytes) noexcept {
+    scratch_revision::before_access(offset,bytes);
+    return g_spr+offset;
+}
+
 extern bool g_watch_on;
 extern std::uint32_t g_watch_base, g_watch_end;
 void watch_hit(std::uint32_t a, std::uint32_t v, const char *via);
@@ -42,9 +48,12 @@ void slow_st64(std::uint32_t a, std::uint64_t v);
 void slow_st128(std::uint32_t a, const Reg128 &v);
 
 template <typename T>
-inline T *fast(std::uint32_t a) {
+inline T *fast(std::uint32_t a,unsigned read_bytes=0) {
     if (a < kRamSize) [[likely]] return reinterpret_cast<T *>(PS2_RAM + a);
-    if ((a >> 14) == (kScratchpadBase >> 14)) return reinterpret_cast<T *>(PS2_SPR + (a & (kScratchpadSize - 1)));
+    if ((a >> 14) == (kScratchpadBase >> 14)) {
+        const auto offset=a & (kScratchpadSize - 1);
+        return reinterpret_cast<T *>(read_bytes ? scratch_bytes(offset,read_bytes) : g_spr+offset);
+    }
     return nullptr;
 }
 
@@ -66,27 +75,27 @@ inline void note_scratch_write(std::uint32_t a, unsigned bytes) {
 }
 
 inline std::uint8_t ld8(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a)) return *p;
+    if (auto *p = fast<std::uint8_t>(a,1)) return *p;
     return slow_ld8(a);
 }
 
 inline std::uint16_t ld16(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint16_t>(p);
+    if (auto *p = fast<std::uint8_t>(a,2)) return load<std::uint16_t>(p);
     return slow_ld16(a);
 }
 
 inline std::uint32_t ld32(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint32_t>(p);
+    if (auto *p = fast<std::uint8_t>(a,4)) return load<std::uint32_t>(p);
     return slow_ld32(a);
 }
 
 inline std::uint64_t ld64(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint64_t>(p);
+    if (auto *p = fast<std::uint8_t>(a,8)) return load<std::uint64_t>(p);
     return slow_ld64(a);
 }
 
 inline void ld128(std::uint32_t a, Reg128 &out) {
-    if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(&out, p, 16); return; }
+    if (auto *p = fast<std::uint8_t>(a,16)) { std::memcpy(&out, p, 16); return; }
     slow_ld128(a, out);
 }
 

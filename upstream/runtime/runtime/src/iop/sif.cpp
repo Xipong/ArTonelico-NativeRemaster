@@ -274,10 +274,6 @@ bool send_iop_bind(std::uint32_t client, std::uint32_t server) {
 }
 
 std::uint32_t g_loop_stub = 0, g_finish_stub = 0, g_exec_stub = 0;
-// Where this boot made the loop stub, and whether the three stubs (and the two ioman stubs) sit in the other arrangement now. A loaded
-// state does not boot again, so the stubs stay where the last state put them until the next load moves them.
-std::uint32_t g_boot_loop_stub = 0;
-bool g_stubs_shifted = false;
 // A server thread that runs its own loop (sceSifGetNextRequest, then sceSifExecRequest, then SleepThread) instead of sceSifRpcLoop: the
 // requests it has taken but not run yet (by handle), and where each thread goes on after the request it runs.
 std::map<std::uint32_t, Request> g_taken;
@@ -290,15 +286,15 @@ std::uint64_t g_ee_dma_done = 0;
 // names. A game may keep the transfer list of a sceSifSetDma, or the packet it sends, in the scratchpad (NASCAR 06, Need for Speed:
 // Most Wanted, issues 96 and 101); masking such an address into main RAM read zeros, took the call for the IOP reset transfer
 // (destination 0) and dropped the command.
-std::uint8_t *ee_ptr(std::uint32_t a) {
-    if ((a >> 14) == (kScratchpadBase >> 14)) return g_spr + (a & (kScratchpadSize - 1));
+std::uint8_t *ee_ptr(std::uint32_t a,std::size_t bytes) {
+    if ((a >> 14) == (kScratchpadBase >> 14)) return scratch_bytes(a & (kScratchpadSize - 1),bytes);
     return g_ram + (a & (kRamSize - 1));
 }
 
 template <typename T>
 T ee_read(std::uint32_t a) {
     T v;
-    std::memcpy(&v, ee_ptr(a), sizeof v);
+    std::memcpy(&v, ee_ptr(a,sizeof v), sizeof v);
     return v;
 }
 
@@ -505,7 +501,8 @@ void other_data(const std::uint8_t *packet) {
 }
 
 void command(std::uint32_t src, std::uint32_t size) {
-    const std::uint8_t *packet = ee_ptr(src);
+    const auto debug_words=g_options.trace_iop_modules ? 56u : 0u;
+    const std::uint8_t *packet = ee_ptr(src,std::max(size,debug_words));
     const auto *h = reinterpret_cast<const Header *>(packet);
     if (g_options.trace_iop_modules) {
         std::uint32_t words[14];
@@ -676,12 +673,13 @@ std::uint32_t smflag() {
 // that work today (docs/iop-reboot-empty.md).
 void reboot(std::uint32_t src) {
     constexpr std::uint32_t kCmdReset = 0x80000003u;
-    const std::uint8_t *packet = ee_ptr(src);
+    const std::uint8_t *packet = ee_ptr(src,24);
     std::uint32_t cid, args_size, mode;
     std::memcpy(&cid, packet + 8, 4);
     std::memcpy(&args_size, packet + 16, 4);
     std::memcpy(&mode, packet + 20, 4);
-    const std::string path(reinterpret_cast<const char *>(packet + 24), strnlen(reinterpret_cast<const char *>(packet + 24), std::min<std::uint32_t>(args_size, 80)));
+    const auto text=ee_ptr(src+24,std::min<std::uint32_t>(args_size,80));
+    const std::string path(reinterpret_cast<const char *>(text), strnlen(reinterpret_cast<const char *>(text),std::min<std::uint32_t>(args_size,80)));
     std::fprintf(stderr, "[sif] IOP reboot requested with \"%s\"\n", path.c_str());
     if (path.find("IOPRP") != std::string::npos) g_fileio_async = true;
     if (const auto space = path.find(' '); space != std::string::npos) read_reboot_image(path.substr(space + 1));
@@ -829,8 +827,6 @@ void install_iop_side() {
     g_loop_stub = iop::kernel::hle_stub(rpc_loop);
     g_finish_stub = iop::kernel::hle_stub(rpc_finish);
     g_exec_stub = iop::kernel::hle_stub(exec_finish);
-    g_boot_loop_stub = g_loop_stub;
-    g_stubs_shifted = false;
     // The EE sends completion DMA to the request packet's pkt_addr. It must
     // never alias the caller's SifRpcClientData_t, whose buf field lives at +20.
     g_iop_rpc_packets = iop::kernel::kernel_alloc(kIopRpcPacketCount * kIopRpcPacketSize);
@@ -1560,7 +1556,7 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
             }
             // A source in the scratchpad ends with its 16 KiB, not with main RAM
             if (src_in_spr) moved = std::min<std::uint32_t>(moved, kScratchpadSize - (src_address & (kScratchpadSize - 1)));
-            std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address), moved);
+            std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address,moved), moved);
             release_iop_rpc_packet(dst);
         }
     }
@@ -1720,18 +1716,15 @@ void state(ps2::state::Stream &s) {
         s.pod(server.func);
         s.pod(server.buf);
         s.pod(server.queue);
-        if (s.version() >= 7) {
-            s.pod(server.sid);
-            s.pod(server.cfunc);
-            s.pod(server.cbuf);
-        }
+        s.pod(server.sid);
+        s.pod(server.cfunc);
+        s.pod(server.cbuf);
     };
     std::map<std::uint32_t, Server> servers;
     if (s.saving()) servers = g_servers;
     s.map(servers, state_server);
     if (s.loading()) {
         for (auto &[id, server] : servers) {
-            if (s.version() < 7) server.sid = id;
             if (!server.hle) continue;
             const auto it = g_servers.find(id);
             if (it == g_servers.end() || !it->second.hle) throw std::runtime_error("an HLE RPC server is missing");
@@ -1739,24 +1732,11 @@ void state(ps2::state::Stream &s) {
         }
         g_servers = std::move(servers);
     }
-    if (s.version() >= 7) {
-        std::map<std::uint32_t, Server> guest_servers;
-        if (s.saving()) guest_servers = g_guest_servers;
-        s.map(guest_servers, state_server);
-        if (s.loading()) g_guest_servers = std::move(guest_servers);
-        s.map(g_server_order, [&s](std::vector<std::uint32_t> &order) { s.vec(order); });
-    } else if (s.loading()) {
-        // Older states stored only the most recently registered server for each
-        // SID. Recover that single endpoint as the binding selected in that state.
-        g_guest_servers.clear();
-        g_server_order.clear();
-        for (auto &[sid, server] : g_servers) {
-            if (server.hle || !server.sd) continue;
-            server.sid = sid;
-            g_guest_servers[server.sd] = server;
-            g_server_order[sid].push_back(server.sd);
-        }
-    }
+    std::map<std::uint32_t, Server> guest_servers;
+    if (s.saving()) guest_servers = g_guest_servers;
+    s.map(guest_servers, state_server);
+    if (s.loading()) g_guest_servers = std::move(guest_servers);
+    s.map(g_server_order, [&s](std::vector<std::uint32_t> &order) { s.vec(order); });
     s.map(g_binds);
     s.map(g_held_calls);
     s.map(g_requests, [&s](std::deque<Request> &queue) {
@@ -1771,40 +1751,11 @@ void state(ps2::state::Stream &s) {
     s.pod(g_sreg);
     s.map(g_iop_clients);
     s.pod(g_iop_rpc_id);
-    if (s.version() >= 7) {
-        s.pod(g_iop_rpc_packets);
-        s.pod(g_iop_rpc_next_packet);
-        s.pod(g_iop_rpc_packet_busy);
-        s.pod(g_iop_rpc_packet_reply);
-    } else if (s.loading()) {
-        g_iop_rpc_packets = iop::kernel::kernel_alloc(kIopRpcPacketCount * kIopRpcPacketSize);
-        g_iop_rpc_next_packet = 0;
-        g_iop_rpc_packet_busy.fill(0);
-        g_iop_rpc_packet_reply.fill(0);
-    }
-    // The IOP's stubs sit where the boot that made the state put them, and the state's memory and threads point at those places. The
-    // boot hands out the kernel area one stub after the other. Builds from the AddDrv change (public v0.0.3 to v0.0.5) made the two
-    // ioman return stubs first, so the three stubs here lay 32 bytes further on: a state with the loop stub exactly 32 bytes past this
-    // boot's (and the finish stub right after it, the exec stub after that) is one of those. Any other state has them where this boot
-    // does. The state is judged against this boot's place, not the current one: after a load of the first kind the stubs stay in the
-    // shifted places, and a state of the other kind moves them back. Nothing moves when the arrangement is the one the state needs.
-    const std::uint32_t booted = g_boot_loop_stub;
-    s.pod(g_loop_stub);
-    s.pod(g_finish_stub);
-    if (s.loading() && booted) {
-        const bool shifted = g_loop_stub == booted + 32 && g_finish_stub == g_loop_stub + 16;
-        if (shifted != g_stubs_shifted) {
-            // Boot: loop, finish, exec at booted + 0, 16, 32 and the ioman stubs behind them; shifted: the ioman stubs first, then the
-            // three at booted + 32, 48, 64. All the old places get the state's words back before the new ones get their stubs.
-            std::vector<std::pair<std::uint32_t, std::uint32_t>> moves;
-            const std::uint32_t from = shifted ? 0 : 32, to = shifted ? 32 : 0;
-            for (std::uint32_t i = 0; i < 3; ++i) moves.emplace_back(booted + from + 16 * i, booted + to + 16 * i);
-            iop::kernel::plan_io_stubs(moves, shifted ? booted : 0);
-            iop::kernel::move_hle_stubs(moves);
-            g_stubs_shifted = shifted;
-        }
-        g_exec_stub = g_finish_stub + 16;  // not in the state; right behind the finish stub in both arrangements
-    }
+    s.pod(g_iop_rpc_packets);
+    s.pod(g_iop_rpc_next_packet);
+    s.pod(g_iop_rpc_packet_busy);
+    s.pod(g_iop_rpc_packet_reply);
+    // RPC return stubs are installed by the current IOP boot.
     s.pod(g_iop_dma_id);
     s.pod(g_ee_dma_id);
     s.pod(g_fileio_async);
@@ -1812,10 +1763,7 @@ void state(ps2::state::Stream &s) {
     // Not part of a state: when the last DMA to the EE is over, in IOP time. A load sets the clock back, so a value from the program
     // that has run on would say "busy" for as long as the clock needs to catch up. A program started to load the state has 0.
     if (s.loading()) g_ee_dma_done = 0;
-    // HLE RPC replies that wait out an IOP call's latency: in the state since version 5 (upstream's 4). An older state had none
-    // waiting, and a load into a running program must not keep the replies of the time before the load.
-    if (s.version() >= 5) s.deque(g_hle_replies, [&s](Call &c) { s.pod(c); });
-    else if (s.loading()) g_hle_replies.clear();
+    s.deque(g_hle_replies, [&s](Call &c) { s.pod(c); });
 }
 
 }

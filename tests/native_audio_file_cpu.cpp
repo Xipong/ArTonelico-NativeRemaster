@@ -119,11 +119,11 @@ void ordinary(const char *image, const std::vector<std::uint8_t> &data) {
 
     // Existing state bytes/layout and file position survive publication changes.
     check(io::seek(fd, 123, 0) == 123, "state position");
-    ps2::state::Writer saved; saved.set_version(12); io::state(saved);
+    ps2::state::Writer saved; io::state(saved);
     check(saved.out.size() == 37, "unchanged single disc fd state representation");
     transfer(fd, 0x40001, 53, data);
-    ps2::state::Reader restore(saved.out.data(), saved.out.size()); restore.set_version(12); io::state(restore);
-    ps2::state::Writer restored; restored.set_version(12); io::state(restored);
+    ps2::state::Reader restore(saved.out.data(), saved.out.size()); io::state(restore);
+    ps2::state::Writer restored; io::state(restored);
     check(restored.out == saved.out && io::seek(fd, 0, 1) == 123, "state restores exact bytes and read position");
     transfer(fd, iop::kRamSize - 17, 53, data, 123);
 

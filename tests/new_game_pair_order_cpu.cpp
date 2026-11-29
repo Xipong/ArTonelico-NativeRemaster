@@ -18,7 +18,7 @@ Capture capture;
 ng::Snapshot snapshot;
 std::optional<ng::BackdropPair> pair;
 enum Mode { clean, last_image, last_cld, foreign, unwind, held, early_resume,
-            scratch_accept, scratch_refuse, scratch_last_image, scratch_interrupt, scratch_blocked, scratch_original,
+            scratch_accept, scratch_refuse, scratch_last_image, scratch_interrupt, scratch_blocked,
             scratch_clustered, scratch_undrained,
             scratch_to_band, scratch_cbp_frontier, scratch_unadmitted_band, scratch_renderer_refused,
             scratch_changed_packet, scratch_wrong_thread, scratch_foreign_path } mode;
@@ -31,11 +31,9 @@ unsigned scratch_replaced, scratch_attempts, interrupted_at, scratch_markers;
 gs::State pending_upload;
 std::array<unsigned, ng::width * ng::band_height> scratch_words;
 std::vector<std::uint8_t> first_transfer_gif_state;
-constexpr std::uint32_t state_version = 15;
 
 std::vector<std::uint8_t> save_gif_state() {
     ps2::state::Writer state;
-    state.set_version(state_version);
     gif::state(state);
     return std::move(state.out);
 }
@@ -440,7 +438,7 @@ void run(const char *file, std::string_view route) {
     std::vector<std::uint8_t> accepted_gif_state;
     const std::array carry_seed{std::uint8_t{0x51},std::uint8_t{0x52},std::uint8_t{0x53},std::uint8_t{0x54}};
     constexpr std::array cases{clean,last_image,last_cld,foreign,unwind,held,early_resume,
-         scratch_accept,scratch_refuse,scratch_last_image,scratch_interrupt,scratch_blocked,scratch_original,
+         scratch_accept,scratch_refuse,scratch_last_image,scratch_interrupt,scratch_blocked,
          scratch_clustered,scratch_undrained,
          scratch_to_band,scratch_cbp_frontier,scratch_unadmitted_band,scratch_renderer_refused,
          scratch_changed_packet,scratch_wrong_thread,scratch_foreign_path};
@@ -452,8 +450,7 @@ void run(const char *file, std::string_view route) {
         mode=scenario;
         const bool selected = route.empty() ? !band_case() :
             route == "clustered" ? clustered() :
-            route == "original" ? mode == scratch_original :
-            route == "linked-band" ? linked_band() : band_case() && !clustered() && !linked_band() && mode != scratch_original;
+            route == "linked-band" ? linked_band() : band_case() && !clustered() && !linked_band();
         if (!selected) continue;
         pair.reset(); transfers=sprites=completes=cancels=replayed=replayed_qwc=accepted=dma_finished=0;
         dma_waits=dma_reads=packet_proofs=0; pending_packet.reset();
@@ -464,7 +461,6 @@ void run(const char *file, std::string_view route) {
             // Start the accepted and ordinary routes with the same saved GIF
             // fields and counters. Seed the GS transfer latches they replace.
             ps2::state::Reader state(initial_gif_state.data(),initial_gif_state.size());
-            state.set_version(state_version);
             gif::state(state);
             gs::g_state.q = 0.5f;
             gs::g_transfer = gs::Transfer{true,15,27,4,0xbeef};
@@ -622,7 +618,7 @@ void run(const char *file, std::string_view route) {
             require(replayed==ng::pair_messages && replayed_qwc==ng::pair_stream_qwc,
                     "scratch cut changed original wire shape");
             if (mode==scratch_accept) original_hash=replay_hash;
-            if (!clustered() && mode!=scratch_last_image && mode!=scratch_original)
+            if (!clustered() && mode!=scratch_last_image)
                 require(replay_hash==original_hash,"scratch cut cloned or altered GIF bytes");
             require(gs::g_state.bitbltbuf==(ng::ct24 | std::uint64_t(scratch)<<32) &&
                     gs::g_state.trxpos==ng::tile_position(ng::band_tiles-1,0) &&

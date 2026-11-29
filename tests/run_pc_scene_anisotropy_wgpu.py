@@ -14,7 +14,7 @@ import sys
 
 import numpy as np
 
-from gs_date24_native import COMPILER, POWERSHELL, WGPU, sha, winpath
+from wgpu_test_support import COMPILER, POWERSHELL, WGPU, sha, winpath
 
 ROOT = Path(__file__).resolve().parents[1]
 SHADER = Path('upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl')

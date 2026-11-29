@@ -91,7 +91,7 @@ iop::Cpu call(const char *lib, std::uint32_t index, std::array<std::uint32_t, 4>
     hles.at({lib, index})(c); return c;
 }
 std::vector<std::uint8_t> saved(bool fsv) {
-    ps2::state::Writer s; s.set_version(12);
+    ps2::state::Writer s;
     if (fsv) k::cdvdfsv_state(s); else k::cdvd_state(s);
     return s.out;
 }
@@ -371,7 +371,6 @@ void host_overlap(bool remount, std::string_view route) {
         if (mode==2 && !remount) {
             const auto bytes=saved(false);
             ps2::state::Reader reader(bytes.data(),bytes.size());
-            reader.set_version(12);
             k::cdvd_state(reader); // guest queue separately restores the exact old job
         }
         // Prove stale ownership doesn't wait on the still-blocked worker.

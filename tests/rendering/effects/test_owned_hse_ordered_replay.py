@@ -19,4 +19,4 @@ int main(){hse_provisional_ranges::Batch b;b.identity={{0x13000,1},0x12ff0,1};b.
  fail_allocation=true;assert(!replace(b,b.identity,view,replacement,out));fail_allocation=false;assert(out==good);
  std::vector<Submission> changed;for(auto&v:good)changed.emplace_back(v);assert(!replace(b,b.identity,changed,replacement,out)&&out==good);
 }
-''');exe=tmp_path/'ordered';subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),str(cpp),'-o',str(exe)],check=True);subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
+''');exe=tmp_path/'ordered';subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests/rendering/effects'),str(cpp),'-o',str(exe)],check=True);subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

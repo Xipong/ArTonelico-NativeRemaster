@@ -32,5 +32,5 @@ int main(){Pair p;auto a=make(1000,1,100,1),b=make(1032,2,200,2);Bytes out{1,2,3
 }
 '''
     cpp=tmp_path/'test.cpp';cpp.write_text(source);exe=tmp_path/'test'
-    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests/rendering/effects'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

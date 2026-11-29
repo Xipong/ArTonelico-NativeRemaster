@@ -36,9 +36,7 @@ namespace ps2::kernel {
 namespace {
 
 enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
-// Value 3 is reserved for loading states made by the retired picture-hold
-// scheduler. No running thread enters that wait state.
-enum WaitType { kWaitNone, kWaitSleep, kWaitSema, kLegacyWaitPace };
+enum WaitType { kWaitNone, kWaitSleep, kWaitSema };
 
 constexpr std::uint32_t kKernelStackTop = 0x00080000u;
 constexpr std::uint32_t kSyscallTable = 0x00001800u;
@@ -1857,30 +1855,9 @@ void state(ps2::state::Stream &s) {
     s.pod(g_osd_config);
     s.pod(g_boot_argc);
     s.pod(g_boot_argv);
-    if (s.version() >= 10) {
-        // Preserve the v10 wire slots after removing the synthetic picture
-        // holds. Native AT1 states wrote these empty; old values are consumed
-        // without creating a second simulation clock.
-        bool legacy_have_last = false;
-        std::uint64_t legacy_last = 0, legacy_until = 0;
-        int legacy_thread = 0;
-        s.pod(legacy_have_last);
-        s.pod(legacy_last);
-        s.pod(legacy_until);
-        s.pod(legacy_thread);
-    }
     if (s.loading()) {
         g_display_decode_commands = ipu::decode_commands();
         for (auto &[id, t] : g_threads) {
-            // A legacy hold is not a game semaphore or sleep. Restore the
-            // ready/suspended state that the game already observed, retaining
-            // registers and ordinary waits exactly.
-            if (t.wait == kLegacyWaitPace) {
-                t.wait = kWaitNone;
-                t.wait_id = 0;
-                if (t.status == kWaitSuspend) t.status = kSuspend;
-                else if (t.status == kWait) make_ready(t);
-            }
             if (t.status!=kDormant) renew_thread_incarnation(id);
         }
     }

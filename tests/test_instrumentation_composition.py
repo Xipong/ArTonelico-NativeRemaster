@@ -80,7 +80,7 @@ def composed():
                for mode, _ in build.NATIVE_TRANSFORMS}
     stems = ('at1_text', 'at1_ui_text', 'at1_system_menu', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
              'at1_texture_labels', 'at1_font', 'at1_fastboot', 'at1_widescreen', 'at1_pointer', 'at1_crafting_pointer',
-             'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
+             'at1_dialogue_pointer', 'at1_deferred_enter', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
     bound = [Path(module.__file__) for module in modules.values()] + [
         p for p in (ROOT/'native').glob('*') if p.name.startswith(stems)]
     before = {str(p.relative_to(ROOT)): sha(p) for p in bound if p.is_file()}
@@ -283,7 +283,7 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         assert final[owner].count(f'L_{pc}:\n    if (ps2::at1_input_prompts::observe(c, 0x{pc}u)) return;\n') == 1
     assert set(receipts['ui_text']['module_sources']) == {
         'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
-        'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
+        'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp', 'native/at1_deferred_enter.hpp',
         'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
         'native/at1_text_renderer.hpp',
         'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp',

@@ -42,7 +42,7 @@ void init_watch() {
 }
 
 void watch_hit(std::uint32_t a, std::uint32_t v, const char *via) {
-    const std::uint8_t *at = (a < kRamSize) ? g_ram + a : ((a >> 14) == (kScratchpadBase >> 14) ? g_spr + (a & (kScratchpadSize - 1)) : nullptr);
+    const std::uint8_t *at = (a < kRamSize) ? g_ram + a : ((a >> 14) == (kScratchpadBase >> 14) ? scratch_bytes(a & (kScratchpadSize - 1),4) : nullptr);
     std::uint32_t was = 0;
     if (at) std::memcpy(&was, at, 4);
     std::fprintf(stderr, "[watch] frame %llu: write %08X = %08X (was %08X) via %s, pc 0x%08X ra 0x%08X\n",
@@ -144,6 +144,7 @@ template <typename T>
 T read_slow(std::uint32_t a) {
     const Target t = resolve(a);
     if (t.host) {
+        if (t.region==Region::Scratchpad) scratch_revision::before_access(t.address & (kScratchpadSize-1),sizeof(T));
         T v;
         std::memcpy(&v, t.host, sizeof v);
         return v;
@@ -284,7 +285,10 @@ void slow_ld128(std::uint32_t a, Reg128 &out) {
         return;
     }
     const Target t = resolve(a);
-    if (t.host) std::memcpy(&out, t.host, 16);
+    if (t.host) {
+        if (t.region==Region::Scratchpad) scratch_revision::before_access(t.address & (kScratchpadSize-1),16);
+        std::memcpy(&out, t.host, 16);
+    }
     else if (t.region == Region::Io) hw::read128(t.address, out);
     else std::memset(&out, 0, 16);
 }

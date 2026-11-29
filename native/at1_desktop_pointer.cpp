@@ -135,6 +135,7 @@ void Coordinator::revoke() {
     choice_.set_modal_owner(false);
     at1_system_menu::pointer_revoke();pc_presented_generation_=0;
     dialogue_.deactivate();
+    dialogue_author_={};
     if (owner_!=Owner::none) transport_.clear();
     main_cancel_pending_=false; main_cancel_image_={};
     menu_.cancel(); collected_valid_=presented_valid_=false;
@@ -1503,16 +1504,18 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::dialogue) {
             auto draw=s.dialogue;
-            if (draw.side_serial) {
-                const auto &moved=s.side;
-                if (!moved || moved.source!=draw.frame || moved.slot!=draw.context.slot ||
-                    moved.serial!=draw.side_serial || moved.x_scale!=draw.context.x_scale) {
+            if (const auto &moved=s.side) {
+                const auto &author=moved.source==s.frame ? s.dialogue : s.previous_dialogue;
+                if (!moved.shown_at(s.frame) || moved.source!=author.frame || moved.serial!=author.side_serial ||
+                    moved.slot!=author.context.slot || moved.x_scale!=author.context.x_scale) {
                     dialogue_.revoke_presented();
                     continue;
                 }
+                draw=author;
+                draw.frame=s.frame;
                 draw.rect.left+=moved.dx;
                 draw.rect.right+=moved.dx;
-            } else if (s.side) {
+            } else if (!draw.frame || draw.side_serial || s.previous_dialogue.side_serial) {
                 dialogue_.revoke_presented();
                 continue;
             }
@@ -2583,7 +2586,13 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         if (s.valid) s.choice=choice_collected_;
     }
     else if (owner_==Owner::dialogue) {
-        if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
+        auto author=std::exchange(dialogue_author_,{});
+        if (author.frame && frame-author.frame==1) s.previous_dialogue=author;
+        if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) {
+            s.dialogue=*draw;
+            if (viewport_matches && draw->side_serial) dialogue_author_=*draw;
+        }
+        s.valid=s.dialogue.frame || s.previous_dialogue.frame;
     }
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;

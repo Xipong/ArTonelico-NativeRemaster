@@ -49,6 +49,9 @@ class CompareFrameTiming(unittest.TestCase):
             b, c = records['before'], records['after']
             self.assertEqual((b['source_hz'], b['distinct_hz'], c['distinct_hz']), (62.5, 62.5, 125.0))
             self.assertEqual((c['motion_presents'], c['p95_ms'], c['one_percent_low_hz']), (2, 12., 1000./12.))
+            self.assertEqual(c['p999_ms'], 12)
+            cadence = c['source_cadence']
+            self.assertEqual((cadence['observed_sources'], cadence['p999_ms']), (3, 16))
             self.assertEqual(c['status'], 'complete')
             self.assertEqual(compare('--require-motion-budget', '125', '12')['motion_budget']['status'], 'passed')
             self.assertEqual(compare('--require-motion-budget', '125', '4', returncode=1)['motion_budget']['status'],
@@ -141,6 +144,11 @@ class CompareFrameTiming(unittest.TestCase):
             self.assertFalse(timing.summarize_source_acks(parsed, 1, 7)['both_endpoints_covered'])
             with self.assertRaisesRegex(ValueError, 'nonmonotonic novel'):
                 timing.summarize_source_acks([(5, 1), (3, 2)], 1, 6)
+
+    def test_long_pause_thresholds_distinguish_exact_boundaries(self):
+        report = timing.summarize_source_acks(
+            [(1, 1_000_000), (2, 26_000_000), (3, 59_000_000), (4, 93_000_000)], 1, 4)
+        self.assertEqual((report['over_25_ms'], report['at_least_33_ms'], report['p999_ms']), (2, 2, 34))
 
     def test_app_budget_is_strict_and_rejects_partial_evidence(self):
         cases = [

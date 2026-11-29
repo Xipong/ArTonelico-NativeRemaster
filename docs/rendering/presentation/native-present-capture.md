@@ -18,7 +18,7 @@
 — ACK, `tests/test_probe_portable.py` — упаковку захвата. Отдельный
 `tests/rendering/presentation/run_present_capture_wgpu.py` использует настоящий blit и WGPU swapchain
 на изолированном Win32 desktop. Ему нужны Windows/WSL interop и SDK,
-объявленные в `tests/gs_date24_native.py`, а также свежие `AGENT_OBJ_DIR` и
+объявленные в `tests/wgpu_test_support.py`, а также свежие `AGENT_OBJ_DIR` и
 `AGENT_OUT_DIR` от storage runner:
 
 ```sh

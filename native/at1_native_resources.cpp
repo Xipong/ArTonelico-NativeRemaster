@@ -115,10 +115,6 @@ std::array<char,64> Session::state_binding(std::uint32_t mask) const {
     return result;
 }
 void Session::state(ps2::state::Stream &s) {
-    if(s.version()<12) {
-        if(s.loading()) { pending_={}; active_=false; }
-        return;
-    }
     s.tag("at1res");
     std::uint32_t active=active_;
     s.pod(active);

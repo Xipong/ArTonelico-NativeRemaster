@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from run_pc_scene_wgpu import G, R, ROOT, painter_sources
+from wgpu_test_support import G, R, ROOT, painter_sources
 
 
 def test_title_whole_fusion(tmp_path):
@@ -16,7 +16,7 @@ def test_title_whole_fusion(tmp_path):
     sdk = Path(sdk_root)
     lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
     engine = R.parent / 'engine'
-    sources = painter_sources(tmp_path)[1:]
+    sources = painter_sources(tmp_path)
     bounds = sources[0]
     original = bounds.read_text()
     frame = 'std::uint64_t frame_count(){return 0;}'

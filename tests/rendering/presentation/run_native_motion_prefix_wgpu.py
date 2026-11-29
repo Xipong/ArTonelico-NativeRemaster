@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from run_pc_scene_wgpu import G, R, ROOT, painter_sources
+from wgpu_test_support import G, R, ROOT, painter_sources
 
 
 def main():
@@ -17,7 +17,7 @@ def main():
     library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
     engine = R.parent / 'engine'
     sources = [Path(__file__).with_name('native_motion_prefix_wgpu.cpp'), G / 'authored_painter.cpp',
-               *(p for p in painter_sources(obj)[1:] if p != G / 'hwdraw.cpp'),
+               *(p for p in painter_sources(obj) if p != G / 'hwdraw.cpp'),
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry'))]
     cxx = os.environ.get('CXX', 'clang++')

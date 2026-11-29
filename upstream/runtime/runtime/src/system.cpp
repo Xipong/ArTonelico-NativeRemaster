@@ -4,6 +4,7 @@
 #include "at1_hip_scene.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
+#include "at1_native_packets.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
 #include "gs/gs.hpp"
@@ -592,7 +593,26 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 15;
+constexpr std::uint32_t kStateVersion = 16;
+
+const char *state_header_error(const char *magic, std::uint32_t version) {
+    if (std::memcmp(magic, kStateMagic, sizeof kStateMagic) != 0) return "not a state file";
+    if (version != kStateVersion) return "checkpoint version is unsupported by this player";
+    return nullptr;
+}
+
+const char *state_envelope_error(const std::uint8_t *data, std::size_t size) {
+    constexpr std::size_t header_size = sizeof kStateMagic + sizeof kStateVersion;
+    constexpr char end_tag[8] = "end";
+    if (!data || size < header_size) return "state file is truncated";
+    std::uint32_t version;
+    std::memcpy(&version, data + sizeof kStateMagic, sizeof version);
+    if (const auto *error = state_header_error(reinterpret_cast<const char *>(data), version)) return error;
+    if (size < header_size + 8 + kRamSize + sizeof end_tag) return "state file is truncated";
+    if (std::memcmp(data + size - sizeof end_tag, end_tag, sizeof end_tag) != 0)
+        return "state file is missing its end tag";
+    return nullptr;
+}
 
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == hw::kEventVblank) return vblank;
@@ -624,20 +644,7 @@ void machine_state(state::Stream &s) {
     s.bytes(magic, sizeof magic);
     std::uint32_t version = kStateVersion;
     s.pod(version);
-    if (std::memcmp(magic, kStateMagic, sizeof magic) != 0) throw std::runtime_error("not a state file");
-    // Our version 4 differs from upstream's 4 (Cpu and thread layouts); 5 adds upstream's waiting HLE RPC replies; 6 adds the disc stream
-    // of the IOP (sceCdSt*, where it is and whether it runs), so a state saved while a film or a music stream plays goes on streaming;
-    // 7 adds the SIF RPC endpoints kept per server (guest servers, their order) and the IOP-to-EE request packet ring (SIF RPC rework, PR #27);
-    // 8 adds the IOP's low-level hardware timers (AllocHardTimer, SetTimerCompare, SetTimerMode) that raise an interrupt;
-    // 9 adds the count of GS FINISH events that wait until the game has cleared CSR.FINISH;
-    // 10 adds the retired picture-hold wire slots (kernel.cpp still consumes them).
-    // 11 adds a resumable asynchronous IPU IDEC event; older readers must reject it.
-    // 12 adds source-bound native resource activity and pending guest allocator frames.
-    // 13 saves the GS CLUT's two load-comparison registers.
-    // 14 saves the bounded in-flight native geometry payload on its GIF path.
-    // 15 saves source-owned HiP material, blend, light and wrapped UV history.
-    if (version != kStateVersion && !(s.loading() && (version >= 4 && version < kStateVersion))) throw std::runtime_error("state file from another version");
-    s.set_version(version);
+    if (const auto *error = state_header_error(magic, version)) throw std::runtime_error(error);
     // Authenticate the optional package / pending allocator continuations BEFORE
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s);
@@ -660,6 +667,8 @@ void machine_state(state::Stream &s) {
     if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
     s.bytes(g_ram, kRamSize);
+    if (s.loading()) scratch_revision::before_overwrite(0,kScratchpadSize);
+    else scratch_revision::before_access(0,kScratchpadSize);
     s.bytes(g_spr, kScratchpadSize);
     s.pod(g_base);
     s.pod(g_given);
@@ -679,13 +688,6 @@ void machine_state(state::Stream &s) {
     sync_vu_thread();
     vif::state(s);
     vu::state(s);
-    if (s.loading() && version < 15) {
-        // One-time migration of old save-file values. New scene frames own
-        // these parameters directly and never read the VU execution memory.
-        std::array<std::array<std::uint32_t,4>,1024> parameters;
-        std::memcpy(parameters.data(),g_vu1_mem,sizeof parameters);
-        hip_scene::restore_legacy_parameters(parameters,(vif::read(1,0)&0x80u)!=0);
-    }
     hip_scene::source_state(s);
     ipu::state(s);
     gs::state(s);
@@ -712,7 +714,13 @@ bool save_state(const std::string &path) {
     }
 }
 
-bool load_state(const std::uint8_t *data, std::size_t size) {
+static bool load_state_data(const std::uint8_t *data, std::size_t size, bool &restore_started) {
+    if (const auto *error = state_envelope_error(data, size)) {
+        std::fprintf(stderr, "[state] cannot load: %s\n", error);
+        return false;
+    }
+    restore_started = true;
+    at1_effect_graph_cut::cancel();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     hip_scene::reset_source(false);
     at1_geometry::world_resources.clear();
@@ -734,16 +742,26 @@ bool load_state(const std::uint8_t *data, std::size_t size) {
     }
 }
 
-bool load_state(const std::string &path) {
+bool load_state(const std::uint8_t *data, std::size_t size) {
+    bool restore_started = false;
+    return load_state_data(data, size, restore_started);
+}
+
+static bool load_state_file(const std::string &path, bool &restore_started) {
     std::ifstream in(os::path(path), std::ios::binary);
     if (!in) {
         std::fprintf(stderr, "[state] cannot open %s\n", path.c_str());
         return false;
     }
     const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(in), {}};
-    if (!load_state(data.data(), data.size())) return false;
+    if (!load_state_data(data.data(), data.size(), restore_started)) return false;
     quick::card_note(os::path(path));  // a state made by a quick key has a copy of its memory card beside it; says so if the card differs
     return true;
+}
+
+bool load_state(const std::string &path) {
+    bool restore_started = false;
+    return load_state_file(path, restore_started);
 }
 
 #include "quick_keys.inc"
@@ -814,8 +832,13 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
                     std::fprintf(stderr, "[elf] damaged ELF: segment %u does not fit in the file or in the scratchpad\n", i);
                     return false;
                 }
-                if (copy) std::memcpy(g_spr + start, data.data() + offset, filesz);
-                else if (memsz > filesz) std::memset(g_spr + start + filesz, 0, memsz - filesz);
+                if (copy) {
+                    scratch_revision::written(start,filesz);
+                    std::memcpy(g_spr + start, data.data() + offset, filesz);
+                } else if (memsz > filesz) {
+                    scratch_revision::written(start+filesz,memsz-filesz);
+                    std::memset(g_spr + start + filesz, 0, memsz - filesz);
+                }
                 continue;
             }
             const std::uint32_t offset = u32(ph + 4), vaddr = physical(u32(ph + 8)), filesz = u32(ph + 16), memsz = u32(ph + 20);
@@ -1016,13 +1039,13 @@ int run() {
             // Request fields stay immutable until completion; never serialize
             // from a host thread while the emulated CPUs are running.
             const bool loading = operation == 2;
-            if (loading) at1_effect_graph_cut::cancel();
-            const bool success = loading ? load_state(g_state_path) : save_state(g_state_path);
+            bool restore_started = false;
+            const bool success = loading ? load_state_file(g_state_path, restore_started) : save_state(g_state_path);
             const auto complete = g_state_complete;
             g_state_operation.store(0, std::memory_order_release);
             if (complete) complete(loading, success);
             // A malformed state may have partially replaced machine memory.
-            if (loading && !success) halt("Quick load failed. Reload the player to continue safely.");
+            if (restore_started && !success) halt("Quick load failed. Reload the player to continue safely.");
             if (g_halted) break;
         }
         if (g_state_request) {
@@ -1170,7 +1193,7 @@ void run_vu_thread() {
                 break;
             }
             case gs::queue::kGifNative: {
-                gif::transfer_native_queued(payload,h.arg1,h.bytes); break;
+                gif::transfer_native_queued(payload,h.arg1,h.bytes,h.arg0==at1::native_packets::kCompactPath3); break;
             }
             case gs::queue::kScratchUpload: gif::transfer_title_upload_queued(payload,h.bytes,h.arg1); break;
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
@@ -1268,7 +1291,7 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
             if (!copy) return;
         }
         std::uint32_t width = 0, height = 0;
-        const bool copied = copy && (g_options.sync_pictures ? gs::display(regs, frame, width, height) : gs::copy_frame(regs, frame, width, height));
+        const bool copied = copy && gs::display(regs, frame, width, height);
         if (copied) copy(frame.data(), width, height);
         else if (!surface && copy) {
             if (const auto source = gs::present_pointer_source()) native_pointer_presented(source, false);
@@ -1280,7 +1303,6 @@ void wait_render_work(int timeout_ms) { gs::queue::render().wait_for_work(timeou
 std::uint32_t render_wake_ticket() { return gs::queue::render().wake_ticket(); }
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { gs::queue::render().wait_for_work(timeout_ms, observed_wake); }
 void wake_render_thread() { gs::queue::render().wake(); }
-bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::copy_frame(rgba, width, height); }
 
 bool parse_press(const std::string &spec, Press &press) {
     static const char *const kNames[16] = {"select", "l3", "r3", "start", "up", "right", "down", "left",

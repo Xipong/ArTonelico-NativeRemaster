@@ -117,7 +117,7 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test,boo
     unchanged(before,cpu);
     rejected([&]{session.prepare(cpu);},"duplicate pending frame admitted");
     rejected([&]{session.configure(file,kElfSha256,error,test.binding);},"reconfigure abandoned pending allocator");
-    state::Writer saved;saved.set_version(12);session.state(saved);
+    state::Writer saved;session.state(saved);
     completion(cpu);const auto finish_before=cpu;
     check(session.finish(cpu) && !session.pending_count(),"allocator continuation was not handled exactly once");
     check(ld32(out_at)==asset.decoded_size &&
@@ -141,14 +141,14 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test,boo
     }
 
     Session restored;check(restored.configure(file,kElfSha256,error,test.binding),"restore configure failed");
-    state::Reader reader(saved.out.data(),saved.out.size());reader.set_version(12);restored.state(reader);
+    state::Reader reader(saved.out.data(),saved.out.size());restored.state(reader);
     cpu=request(asset.logical_name);completion(cpu);
     check(restored.finish(cpu) && !restored.pending_count(),"matching package pending state did not resume");
     auto malformed=saved.out;
     const std::uint32_t bad_ordinal=std::uint32_t(package.assets().size());
     // prepare fills the last free slot. Serialized layout remains state-v12.
     std::memcpy(malformed.data()+8+4+64+63*24+16,&bad_ordinal,4);
-    state::Reader bad(malformed.data(),malformed.size());bad.set_version(12);
+    state::Reader bad(malformed.data(),malformed.size());
     rejected([&]{restored.state(bad);},"state accepted an out-of-bounds package ordinal");
     check(!restored.pending_count(),"rejected state partially published pending frames");
     for (const auto &name:{asset.source_name,std::string("res/TIM/test/missing.tm2")}) {
@@ -175,8 +175,10 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test,boo
     cpu=request(asset.logical_name,stack_at+64*kResourceLoader.stack_guard_bytes);
     check(session.prepare(cpu)==0 && session.pending_count()==64,"pending capacity overflow");
     session.reset();
-    state::Reader legacy(saved.out.data(),0);legacy.set_version(11);session.state(legacy);
-    check(!session.ready() && session.prepare(cpu)==0,"legacy state enabled native pending protocol");
+    Session inactive;
+    state::Writer disabled;inactive.state(disabled);
+    state::Reader off(disabled.out.data(),disabled.out.size());session.state(off);
+    check(!session.ready() && session.prepare(cpu)==0,"inactive state enabled native pending protocol");
     session.reset();check(session.ready(),"cold reset did not restore verified native package");
     check(!session.configure(file,"wrong-boot",error,test.binding) && !session.ready(),"wrong loaded ELF admitted");
     check(!session.configure(file.string()+".missing",kElfSha256,error,test.binding),"missing optional package admitted");
@@ -239,8 +241,8 @@ int main(int argc,char **argv) {
             Session first,second;
             check(first.configure(root/cases[0].file,kElfSha256,error,cases[0].binding),"first package configure");
             check(second.configure(root/cases[1].file,kElfSha256,error,cases[1].binding),"second package configure");
-            state::Writer saved;saved.set_version(12);first.state(saved);
-            state::Reader reader(saved.out.data(),saved.out.size());reader.set_version(12);
+            state::Writer saved;first.state(saved);
+            state::Reader reader(saved.out.data(),saved.out.size());
             rejected([&]{second.state(reader);},"state accepted different package content identity");
         } else throw std::runtime_error("unknown resource test mode");
         std::cout<<"NATIVE_RESOURCE_MANIFEST PASS mode="<<mode<<" checks="<<checks

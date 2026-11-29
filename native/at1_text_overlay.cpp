@@ -537,15 +537,16 @@ bool metric_advance(Cpu &c,std::uint32_t pc) {
 namespace anchor=::at1::dialogue_scene::actor_anchor;
 namespace dialogue=::at1::dialogue_scene;
 namespace hud=::at1::hud_packets;
-thread_local anchor::Invocation actor_draw;
+thread_local anchor::Invocation balloon_draw;
 thread_local anchor::SourceInvocation actor_source;
 thread_local std::uint64_t actor_serial{};
 
-constexpr unsigned actor_draw_entry=0x1401e0;
-struct ActorPrefix {
+constexpr unsigned balloon_draw_entry=0x1401e0;
+struct DialoguePrefix {
     anchor::Invocation owner;
     dialogue::Placement placement;
-    anchor::Plan plan;
+    std::optional<anchor::Plan> actor;
+    dialogue::PortraitLink portrait;
     float scale;
     unsigned bank;
     // Only registers live into the real 119060 call, plus the previous return
@@ -553,7 +554,7 @@ struct ActorPrefix {
     Reg128 x, y, descriptor, return_address;
     bool awaiting{};
 };
-thread_local std::optional<ActorPrefix> actor_prefix;
+thread_local std::optional<DialoguePrefix> dialogue_prefix;
 
 bool prefix_context(const Cpu &c,unsigned context,unsigned bank,unsigned reserved) {
     constexpr unsigned scratch=0x70000000,dma_scratch=0x80000000;
@@ -576,84 +577,102 @@ bool prefix_owner(const Cpu &c,const anchor::Invocation &owner) {
     return c.r[29].w[0]==owner.draw_stack && c.r[17].w[0]==owner.slot+16 && c.r[22].w[0]==owner.context;
 }
 
-bool actor_current() {
-    if (!actor_draw || actor_draw.timeline!=hud::epoch.load(std::memory_order_acquire))return false;
+bool balloon_current() {
+    if (!balloon_draw || balloon_draw.timeline!=hud::epoch.load(std::memory_order_acquire))return false;
     const auto source=dialogue::source_now.load(std::memory_order_acquire);
-    const auto index=(actor_draw.slot-0xc3fb98)/480;
-    return source && source()==actor_draw.source && slots[index].generation==actor_draw.generation;
+    const auto index=(balloon_draw.slot-0xc3fb98)/480;
+    return source && source()==balloon_draw.source && slots[index].generation==balloon_draw.generation;
 }
-bool resume_actor_prefix(Cpu &c) {
-    if (!actor_prefix || !actor_prefix->awaiting || c.r[31].w[0]!=actor_draw_entry ||
-        !prefix_owner(c,actor_prefix->owner))return false;
-    const auto saved=*std::exchange(actor_prefix,{});
+bool resume_dialogue_prefix(Cpu &c) {
+    if (!dialogue_prefix || !dialogue_prefix->awaiting || c.r[31].w[0]!=balloon_draw_entry ||
+        !prefix_owner(c,dialogue_prefix->owner))return false;
+    const auto saved=*std::exchange(dialogue_prefix,{});
     c.r[6]=saved.x;c.r[7]=saved.y;c.r[15]=saved.descriptor;c.r[31]=saved.return_address;
     // The guest draw must always resume, including after a source cut or an
     // intervening invocation. Only the exact, completed prefix opens a scene
     // group. 10694C has already sent its original bytes on the old bank.
     const auto &owner=saved.owner;
-    if (actor_current() && actor_draw==owner && ::at1::camera::active_x_scale()==saved.scale &&
-        prefix_ready() && prefix_context(c,owner.context,saved.bank^1u,0)) {
-        dialogue::begin(owner.slot,owner.draw_stack+128,owner.context,saved.placement,true,
-            saved.plan.body_dx,saved.plan.tip_dx);
+    const bool same_portrait=!saved.portrait ||
+        dialogue::producer::portraits[saved.portrait.side-1].link==saved.portrait;
+    if (same_portrait && balloon_current() && balloon_draw==owner &&
+        ::at1::camera::active_x_scale()==saved.scale && prefix_ready() && prefix_context(c,owner.context,saved.bank^1u,0)) {
+        dialogue::begin(owner.slot,owner.draw_stack+128,owner.context,saved.placement,bool(saved.actor),
+            saved.actor ? saved.actor->body_dx : 0,saved.actor ? saved.actor->tip_dx : 0,saved.portrait);
     }
     return true;
 }
 void observe_actor_anchor(const Cpu &c,unsigned pc) {
     if (pc==0x13f9e4) {
         if(c.r[31].w[0]!=0x13e864)return;
-        actor_source.revoke();actor_draw={};
+        actor_source.revoke();balloon_draw={};
         const auto s=c.r[5].w[0],sp=c.r[29].w[0];
         if(config.mode!=Mode::present || !config.proportional || ::at1::camera::active_x_scale()>=1.f ||
             sp<128 || s<0xc3fba8 || s>=0xc40508 || (s-0xc3fba8)%480 ||
             !hud::enabled.load(std::memory_order_acquire) || actor_serial==UINT64_MAX ||
-            (ld8(s)!=6 && ld8(s)!=7) || ld8(s+2)!=0)return;
+            (ld8(s)>1 && ld8(s)!=6 && ld8(s)!=7) || ld8(s+2)!=0)return;
         const auto source=dialogue::source_now.load(std::memory_order_acquire);
         const auto index=(s-0xc3fba8)/480;
         const auto &owned=slots[index];
         if(!source || !owned.metric || !owned.pointer || ld32(s+48)!=owned.pointer)return;
-        actor_draw={hud::epoch.load(std::memory_order_acquire),source(),owned.generation,++actor_serial,
+        balloon_draw={hud::epoch.load(std::memory_order_acquire),source(),owned.generation,++actor_serial,
                     s-16,sp-128,c.r[4].w[0]};
-        actor_source.begin(actor_draw);
+        if (ld8(s)>=6)actor_source.begin(balloon_draw);
         return;
     }
-    if(!actor_current())return;
+    if(!balloon_current())return;
     const auto sp=c.r[29].w[0];
     if(pc==0x13fcc0) {
         const auto s=c.r[17].w[0];
-        if(sp==actor_draw.draw_stack && span(sp,128) && ld32(sp+120)==0x13e864 && s==actor_draw.slot+16) {
-            actor_source.observe_stock(actor_draw,{ld8(s),ld8(s+1),std::int32_t(ld32(s+4)),std::int32_t(ld32(sp+32)),
+        if(sp==balloon_draw.draw_stack && span(sp,128) && ld32(sp+120)==0x13e864 && s==balloon_draw.slot+16) {
+            actor_source.observe_stock(balloon_draw,{ld8(s),ld8(s+1),std::int32_t(ld32(s+4)),std::int32_t(ld32(sp+32)),
                 c.r[2].sw[0],c.r[7].sw[0],c.r[6].sw[0]/2});
         }
         return;
     }
-    if(c.r[16].w[0]!=anchor::actor_tip_record || sp+64!=actor_draw.draw_stack || !span(sp,56))return;
+    if(c.r[16].w[0]!=anchor::actor_tip_record || sp+64!=balloon_draw.draw_stack || !span(sp,56))return;
     const auto &scope=dialogue::producer::open;
-    if(!scope.ticket.actor_tip || scope.ticket.slot!=actor_draw.slot || scope.ticket.source!=actor_draw.source)return;
+    if(!scope.ticket.actor_tip || scope.ticket.slot!=balloon_draw.slot || scope.ticket.source!=balloon_draw.source)return;
     const auto ctx=c.r[19].w[0],record=c.r[16].w[0];
-    if(ctx!=actor_draw.context || !span(ctx,52))return;
+    if(ctx!=balloon_draw.context || !span(ctx,52))return;
     const anchor::RecordCursor cursor{sp,ctx,record,ld32(record),ld32(ctx+4),ld32(ctx),ld32(ctx+48),
                                       ld32(sp+32),ld32(sp+48),ld16(record+8),ld16(record+10),ld16(record+12)};
     constexpr std::uint32_t scratch=0x70000000;
     if (cursor.base!=scratch && cursor.base!=scratch+hud::bank_bytes)return;
-    if(pc==0x1163e4) {actor_source.before_record(actor_draw,cursor);return;}
-    if(!actor_source.after_record(actor_draw,cursor,{PS2_SPR,kScratchpadSize},scratch))return;
-    const auto proof=actor_source.take(actor_draw);
+    if(pc==0x1163e4) {actor_source.before_record(balloon_draw,cursor);return;}
+    if(!actor_source.after_record(balloon_draw,cursor,{PS2_SPR,kScratchpadSize},scratch))return;
+    const auto proof=actor_source.take(balloon_draw);
     if(!proof)return;
     const auto offset=proof->base-scratch+proof->byte_offset;
     const auto packet=ps2::scratch_revision::snapshot80(offset);
     for (const unsigned i:{48u,64u}) {
         std::uint64_t value{};
         std::memcpy(&value,proof->packet.data()+i,sizeof value);
-        const hud::Vertex v{offset+i,actor_draw.slot,hud::Family::dialogue_actor_tip,0,
-            value,value,actor_draw.source,actor_draw.timeline,{},{},scope.ticket.serial};
+        const hud::Vertex v{offset+i,balloon_draw.slot,hud::Family::dialogue_actor_tip,0,
+            value,value,balloon_draw.source,balloon_draw.timeline,{},{},scope.ticket.serial};
         if(!hud::stage(v,packet,&proof->packet))return;
     }
+}
+dialogue::PortraitLink linked_portrait(std::uint32_t state,const anchor::Invocation &owner) {
+    const auto mode=ld8(state);
+    if (mode>1 || ld8(state+24)!=mode+5 || ld32(0x124bdc)!=0x27bdffe0 ||
+        ld32(0x12562c)!=0x2c8f01eb)return {};
+    // 13FA60/88 call the stock portrait-coordinate owner for left/right.
+    const auto author=mode ? 0x13fa88u : 0x13fa60u;
+    if (ld32(author)!=0x27a40020 || ld32(author+12)!=0x0c0492f7 ||
+        ld32(author+16)!=(0x24060001u+mode))return {};
+    const auto &written=dialogue::producer::portraits[mode];
+    const auto portrait=0x573ee0u+256u*(mode+1);
+    const auto art=ld32(portrait);
+    if (!written.link || written.link.source!=owner.source || written.link.epoch!=owner.timeline ||
+        written.art!=art || art>=491 || !ld8(portrait+4) ||
+        ld32(owner.slot+4)!=std::uint32_t(std::int16_t(ld16(0x5741f8u+2*art))))return {};
+    return written.link;
 }
 // Final common-balloon presentation owner, AFTER native anchor/smoothing,
 // name minimum-height and tail placement, BEFORE list draw/pointer capture.
 // Move the complete native composition, never a text-only overlay or viewport.
 bool fit_dialogue_balloon(Cpu &c) {
-    if (resume_actor_prefix(c))return false;
+    if (resume_dialogue_prefix(c))return false;
     if(config.mode!=Mode::present||!config.proportional)return false;
     const auto state=c.r[17].w[0],sp=c.r[29].w[0];
     if(state<0xc3fba8||state>=0xc40508||(state-0xc3fba8)%480)return false;
@@ -729,23 +748,35 @@ bool fit_dialogue_balloon(Cpu &c) {
         std::optional<anchor::Plan> plan;
         const auto descriptor_dx=std::int32_t(ld32(c.r[15].w[0]+12));
         const auto layout_x=std::int32_t(ld32(sp+32));
-        if(actor_current() && actor_draw.slot==slot && actor_draw.draw_stack==sp && actor_draw.context==context &&
-            actor_tip && rigid && !ld8(state+3) && !ld32(state+16) &&
+        const bool author_current=balloon_current() && balloon_draw.slot==slot &&
+            balloon_draw.draw_stack==sp && balloon_draw.context==context;
+        if(author_current && actor_tip && rigid && !ld8(state+3) && !ld32(state+16) &&
             std::int64_t(layout_x)+descriptor_dx==x) {
             const auto origin=[&](::at1::dialogue_scene::Rect r) {
                 return ::at1::dialogue_scene::Rect{r.left+baseline_x,r.top+baseline_y,r.right+baseline_x,r.bottom+baseline_y};
             };
-            plan=actor_source.prepare(actor_draw,{origin(*rigid),origin(*actor_tip),x,baseline_x,actor_tip->left,
+            plan=actor_source.prepare(balloon_draw,{origin(*rigid),origin(*actor_tip),x,baseline_x,actor_tip->left,
                 std::int32_t(ld32(state+32)),std::int32_t(ld32(state+40)),descriptor_dx},scale);
         }
-        const dialogue::Placement placement{
+        dialogue::Placement placement{
             {baseline_x+left,baseline_y+top,baseline_x+right,baseline_y+bottom},x,baseline_x};
+        auto portrait=author_current && !plan ? linked_portrait(state,balloon_draw) : dialogue::PortraitLink{};
+        if (portrait && !(scale>0.f && scale<1.f))portrait={};
+        if (portrait) {
+            using ::at1::ui_coordinates::source::width;
+            const auto inset=::at1::camera::project_x(0,width,scale)/scale;
+            const auto dx=int(std::lround(portrait.side==1 ? -inset : inset));
+            placement.original_x=baseline_x+dx;
+            if (!dx || placement.shift(scale)!=dx) {portrait={};placement.original_x=x;}
+        }
         if (!pending) {
-            dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0);
-        } else if (plan && !actor_prefix && prefix_ready()) {
+            dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
+                portrait);
+        } else if ((plan || portrait) && !dialogue_prefix && prefix_ready()) {
             const auto bank=ld32(context+64);
             if (prefix_context(c,context,bank,pending))
-                actor_prefix=ActorPrefix{actor_draw,placement,*plan,scale,bank,c.r[6],c.r[7],c.r[15],c.r[31]};
+                dialogue_prefix=DialoguePrefix{balloon_draw,placement,plan,portrait,scale,bank,
+                                               c.r[6],c.r[7],c.r[15],c.r[31]};
         }
     }
     return false;
@@ -1047,8 +1078,8 @@ void report(){
 }
 
 bool take_dialogue_prefix(const Cpu &c) {
-    if (!actor_prefix || actor_prefix->awaiting || !prefix_owner(c,actor_prefix->owner))return false;
-    actor_prefix->awaiting=true;
+    if (!dialogue_prefix || dialogue_prefix->awaiting || !prefix_owner(c,dialogue_prefix->owner))return false;
+    dialogue_prefix->awaiting=true;
     return true;
 }
 bool observe(Cpu &c,std::uint32_t pc) {

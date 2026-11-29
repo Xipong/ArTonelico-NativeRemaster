@@ -1697,15 +1697,14 @@ void libs_state(ps2::state::Stream &s) {
         s.vec(v.free);
         s.deque(v.waiters);
     });
-    if (s.version() >= 3)
-        s.map(g_vpls, [&s](Vpl &v) {
-            s.pod(v.attr);
-            s.pod(v.option);
-            s.pod(v.base);
-            s.pod(v.size);
-            s.map(v.blocks);
-            s.deque(v.waiters);
-        });
+    s.map(g_vpls, [&s](Vpl &v) {
+        s.pod(v.attr);
+        s.pod(v.option);
+        s.pod(v.base);
+        s.pod(v.size);
+        s.map(v.blocks);
+        s.deque(v.waiters);
+    });
     s.map(g_heaps, [&s](std::set<std::uint32_t> &v) { s.set(v); });
     s.vec(g_vblank_handlers);
     s.vec(g_vblank_start_waiters);
@@ -1722,18 +1721,11 @@ void libs_state(ps2::state::Stream &s) {
     s.pod(g_strtok_next);
     s.pod(g_next_hard_timer);
     s.pod(g_dma_direction);
-    // The low-level hardware timers (state version 8). The job that raises their interrupt is part of the IOP's event queue and names
-    // the timer and its generation, so the generation is kept too. A state older than 8 has no such timers: the game that loads it
-    // sets them up again when it asks for them; a timer already armed in the running program is dropped.
-    if (s.loading()) g_irq_timer_reached.clear();  // the flag is not part of a state
-    if (s.version() >= 8) {
-        s.map(g_irq_timers);
-        s.pod(g_irq_timers_16);
-        s.pod(g_irq_timers_32);
-    } else if (s.loading()) {
-        g_irq_timers.clear();
-        g_irq_timers_16 = g_irq_timers_32 = 0;
-    }
+    // The event queue names each low-level timer and its generation.
+    if (s.loading()) g_irq_timer_reached.clear();
+    s.map(g_irq_timers);
+    s.pod(g_irq_timers_16);
+    s.pod(g_irq_timers_32);
 }
 
 }

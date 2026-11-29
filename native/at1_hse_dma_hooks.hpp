@@ -1,6 +1,7 @@
 #pragma once
 // Dormant single-EE observer. No PATH1 token, queue mutation or render admission.
 #include "at1_hse_owner_observation.hpp"
+#include "at1_deferred_enter.hpp"
 #include "at1_hse_provisional_ranges.hpp"
 namespace ps2::at1_hse_dma_hooks {
 namespace registers=at1_hse_register_bridge;
@@ -13,6 +14,12 @@ inline bool active=false,confirmed=false;inline std::uint64_t submission_sequenc
 inline std::uint32_t append_address{},append_sp{};
 struct Flush {std::uint32_t sp{};std::uint64_t ra{};bool active{};};
 inline Flush flush;
+struct SpriteSource {
+    at1::deferred_enter::HseSource *(*begin)(const Cpu &) noexcept;
+    void (*complete)(const Cpu &) noexcept;
+};
+inline const SpriteSource *sprite_source = nullptr;
+inline at1::deferred_enter::HseSource *source_writer=nullptr;
 inline void cancel()noexcept{pending.cancel();identity={};active=confirmed=false;submission_sequence=0;append_address=append_sp=0;flush={};}
 inline void cancel_if_tracking(const Cpu&)noexcept{if(active)cancel();}
 inline bool valid()noexcept{
@@ -29,6 +36,7 @@ inline void begin_after_admit(const Cpu&)noexcept{
  identity={draw.actor,draw.owner_address,draw.completed_sequence+1};active=pending.begin(identity);if(active)valid();
 }
 inline void append_begin(const Cpu&c)noexcept{
+ source_writer=sprite_source ? sprite_source->begin(c) : nullptr;
  if(!active||!valid())return;
  const auto source=registers::append(c);const auto at=source.cursor,display=source.display;
  const auto draw=observation::draw();
@@ -36,6 +44,8 @@ inline void append_begin(const Cpu&c)noexcept{
  append_address=at;append_sp=source.stack_pointer;
 }
 inline void append_complete(const Cpu&c)noexcept{
+ if(sprite_source) sprite_source->complete(c);
+ source_writer=nullptr;
  if(!active||!valid())return;
  const auto at=append_address;const auto source=registers::append(c);
  if(!at||source.stack_pointer!=append_sp||source.actor!=identity.actor.address||owner::read<std::uint32_t>(0xae0000-5696)!=at+112||!pending.append(at,{owner::memory().data+at,112})){cancel();return;}

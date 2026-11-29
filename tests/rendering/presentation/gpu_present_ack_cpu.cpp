@@ -362,7 +362,9 @@ void verify_parallel_finish() {
     using fake::check;
     setenv("AT1_MOTION_PARALLEL_FINISH_QA","1",1);
     motion::OptionalFinish finish;
-    check(finish.start() && finish.capacity()==3,"three persistent Finish lanes prewarmed");
+    check(finish.start(false)==1,"ordinary optional work uses one Finish lane");
+    check(finish.start(motion::parallel_finish_enabled())==3,"held work can expand to three Finish lanes");
+    check(finish.start(false)==1,"ordinary optional work still receives one encoder after held work");
     fake::optional_finish.render_owner=std::this_thread::get_id();
     g_live_submissions.bind_queue();
     auto &gate=fake::parallel_finish;
@@ -524,6 +526,13 @@ int main(int argc, char **argv) {
                 verify_slow_schedule(src,argc>2 ? argv[2] : ""); return 0;
             }
             if (std::string_view(argv[1]) == "optional-finish") { verify_optional_finish(src); return 0; }
+            if (std::string_view(argv[1]) == "default-held-parallel" && argc==4) {
+                g_shader_backend=argv[2];
+                fake::check(!motion::parallel_finish_enabled(),"ordinary source enabled held parallel Finish");
+                fake::check(motion::parallel_finish_enabled(true)==(std::string_view(argv[3])=="1"),
+                            "exact held scene reached the wrong submit mode");
+                return 0;
+            }
             if (std::string_view(argv[1]) == "parallel-finish") { verify_parallel_finish(); return 0; }
             const bool clocked_fused=std::string_view(argv[1])=="clocked-fused";
             if (clocked_fused || std::string_view(argv[1])=="motion-no-candidate") {

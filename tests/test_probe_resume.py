@@ -15,12 +15,7 @@ def frame_offset(version):
             m.CPU_SIZE + m.RAM_SIZE + m.SCRATCHPAD_SIZE + 16)
 
 
-@pytest.fixture(params=[11, 12, 13, 14, 15])
-def state_version(request):
-    return request.param
-
-
-def sources(tmp_path, frame=41999, version=11):
+def sources(tmp_path, frame=41999, version=m.CURRENT_STATE_VERSION):
     state, card = tmp_path/'source.state', tmp_path/'source.ps2'
     # Sparse preflight fixture: the native machine reader owns full validation.
     with state.open('wb') as f:
@@ -35,14 +30,14 @@ def sources(tmp_path, frame=41999, version=11):
     return state, card, run
 
 
-def test_resume_copies_sources_and_counts_absolute_frames(tmp_path, state_version):
-    state, card, run = sources(tmp_path, version=state_version)
+def test_resume_copies_sources_and_counts_absolute_frames(tmp_path):
+    state, card, run = sources(tmp_path)
     originals = {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in (state,card)}
     r = m.prepare_qa_resume(state,card,run,48000)
     assert r['loaded_frame']==41999 and r['planned_advance_frames']==6001
     assert r['absolute_stop_frame']==48000 and not r['source_paths_passed_to_runtime']
     assert r['state_sha256']==originals[state] and r['card_sha256']==originals[card]
-    assert r['state_version'] == state_version and not r['native_load_validated']
+    assert r['state_version'] == m.CURRENT_STATE_VERSION and not r['native_load_validated']
     assert not r['resource_package_verified']
     assert (run/'resume.state.ps2').read_bytes()==card.read_bytes()
     (run/'card.ps2').write_bytes(b'changed by hypothetical native QA save')
@@ -51,29 +46,41 @@ def test_resume_copies_sources_and_counts_absolute_frames(tmp_path, state_versio
 
 
 @pytest.mark.parametrize('damage',['magic','version','tag','end','short'])
-def test_resume_refuses_bad_preflight_without_copies(tmp_path,damage,state_version):
-    state,card,run=sources(tmp_path,version=state_version)
-    ee_offset = 12 + (m.RESOURCE_PREFIX_SIZE if state_version >= 12 else 0)
+def test_resume_refuses_bad_preflight_without_copies(tmp_path,damage):
+    state,card,run=sources(tmp_path)
+    ee_offset = 12 + m.RESOURCE_PREFIX_SIZE
     with state.open('r+b') as f:
         if damage=='short': f.truncate(12)
         else:
             at,value={'magic':(0,b'BADSTATE'),'version':(8,struct.pack('<I',10)),
-                      'tag':(ee_offset,b'other\0\0\0'),'end':(frame_offset(state_version)+32,b'BADEND!!')}[damage]
+                      'tag':(ee_offset,b'other\0\0\0'),'end':(frame_offset(m.CURRENT_STATE_VERSION)+32,b'BADEND!!')}[damage]
             f.seek(at); f.write(value)
     with pytest.raises(ValueError): m.prepare_qa_resume(state,card,run,48000)
     assert not tuple(run.iterdir())
 
 
 @pytest.mark.parametrize('stop',[1,41999])
-def test_resume_refuses_nonadvancing_limit(tmp_path,stop,state_version):
-    state,card,run=sources(tmp_path,version=state_version)
+def test_resume_refuses_nonadvancing_limit(tmp_path,stop):
+    state,card,run=sources(tmp_path)
     with pytest.raises(ValueError,match='absolute'): m.prepare_qa_resume(state,card,run,stop)
     assert not tuple(run.iterdir())
 
 
-def test_resume_refuses_existing_target_without_overwrite(tmp_path,state_version):
-    state,card,run=sources(tmp_path,version=state_version)
+def test_resume_refuses_existing_target_without_overwrite(tmp_path):
+    state,card,run=sources(tmp_path)
     (run/'card.ps2').write_bytes(b'existing protected output')
     with pytest.raises(ValueError,match='overwrite'): m.prepare_qa_resume(state,card,run,48000)
     assert (run/'card.ps2').read_bytes()==b'existing protected output'
     assert not (run/'resume.state').exists()
+
+
+@pytest.mark.parametrize('version', [11, 12, 13, 14, 15])
+def test_archive_metadata_is_read_only(tmp_path, version):
+    state, card, run = sources(tmp_path, version=version)
+    with state.open('rb') as f:
+        layout = m.read_layout(f)
+    assert layout.frame == 41999 and layout.version == version
+    assert not layout.metadata()['runtime_version_matches']
+    with pytest.raises(ValueError, match='inspection-only'):
+        m.prepare_qa_resume(state, card, run, 48000)
+    assert not tuple(run.iterdir())

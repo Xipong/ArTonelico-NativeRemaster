@@ -129,11 +129,11 @@ int main(int argc,char **argv){try{
         second.r[31].w[0]=0xface000;second.pc=0x102298;second.budget=20000000;
         gen::unit_0000(second,299u,kMaxDepth);
         check(session().pending_count()==2 && !allocations,"two suspended allocator threads");
-        state::Writer saved;saved.set_version(12);session().state(saved);
+        state::Writer saved;session().state(saved);
         // The machine's following EE + kernel thread + heap bytes use the SAME
         // stream. Restore the resource prefix first, just as machine_state does.
         saved.pod(g_cpu);saved.pod(second);saved.bytes(g_ram,kRamSize);
-        const auto restore=[&]{state::Reader r(saved.out.data(),saved.out.size());r.set_version(12);session().state(r);r.pod(g_cpu);r.pod(second);r.bytes(g_ram,kRamSize);};
+        const auto restore=[&]{state::Reader r(saved.out.data(),saved.out.size());session().state(r);r.pod(g_cpu);r.pod(second);r.bytes(g_ram,kRamSize);};
         for(unsigned pass=0;pass<2;++pass){
             session().reset();setup(elf);check(!session().pending_count(),"reset did not abandon pending frames");
             restore();check(session().pending_count()==2,"quick-load lost pending threads");
@@ -143,21 +143,21 @@ int main(int argc,char **argv){try{
             release(g_cpu,g_cpu.r[2].w[0]);release(g_cpu,ptr);
         }
         // Missing package is rejected before caller consumes following CPU/RAM.
-        Session missing;bool refused=false;try{state::Reader r(saved.out.data(),saved.out.size());r.set_version(12);missing.state(r);}catch(...){refused=true;}
+        Session missing;bool refused=false;try{state::Reader r(saved.out.data(),saved.out.size());missing.state(r);}catch(...){refused=true;}
         check(refused&&!missing.ready()&&!missing.pending_count(),"missing package state accepted");
         for(unsigned kind=0;kind<4;++kind){auto bad=saved.out;
             if(kind==0)bad.resize(10);if(kind==1)bad[12]^=1;
             if(kind==2)bad[76]=1; // frame misalignment in first slot
             if(kind==3)std::copy(bad.begin()+76+63*24,bad.begin()+76+64*24,bad.begin()+76+62*24); // duplicate owner
-            refused=false;try{state::Reader r(bad.data(),bad.size());r.set_version(12);session().state(r);}catch(...){refused=true;}
+            refused=false;try{state::Reader r(bad.data(),bad.size());session().state(r);}catch(...){refused=true;}
             check(refused&&!session().pending_count(),"malformed state committed partial host state");
         }
-        state::Reader legacy(nullptr,0);legacy.set_version(11);session().state(legacy);
-        check(!session().ready()&&!session().pending_count(),"legacy state retained native pending");
-        state::Writer disabled;disabled.set_version(12);session().state(disabled);session().reset();
-        state::Reader off(disabled.out.data(),disabled.out.size());off.set_version(12);session().state(off);
+        Session inactive;
+        state::Writer disabled;
+        inactive.state(disabled);
+        state::Reader off(disabled.out.data(),disabled.out.size());session().state(off);
         check(!session().ready(),"inactive state reactivated resource path");session().reset();check(session().ready(),"reset did not rearm package");
-        std::cout<<"state v12 two pending AOT threads/heap repeated quick-load/reset/original free; missing/corrupt/legacy/inactive guards PASS\n";return 0;
+        std::cout<<"Two pending AOT threads/heap repeated quick-load/reset/original free; missing/corrupt/inactive state guards PASS\n";return 0;
     }
     if(mode=="yield" || mode=="fatal"){
         setup(elf);forbid_io=true;begin(g_cpu,0x102298,package.assets()[0].logical_name);const auto before=g_cpu;

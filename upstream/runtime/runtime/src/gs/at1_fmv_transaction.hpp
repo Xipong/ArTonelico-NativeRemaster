@@ -54,6 +54,16 @@ bool qualify_draw_tail(const Reg128 *q,const Frame &frame,Geometry g,unsigned i,
         same(q[8],(x+g.strip_dx())|(std::uint64_t(frame.y+height*16)<<32),0);
 }
 
+template<class Equal>
+bool qualify_upload_header(const Reg128 *q, unsigned block, Geometry g, const Equal &same) {
+    constexpr auto ad = 1ull<<60;
+    return same(q[0],ad|2u,0xe) &&
+        same(q[1],(std::uint64_t(block)<<32)|(1ull<<48),0x50) &&
+        same(q[2],strip_width|(std::uint64_t(g.decoded_height())<<32),0x52) &&
+        same(q[3],ad|2u,0xe) && same(q[4],0,0x51) && same(q[5],0,0x53) &&
+        same(q[6],(2ull<<58)|0x8000u|g.strip_size()/16,0);
+}
+
 // The pinned producer emits two A+D tags from 0x14D078, followed by one
 // IMAGE tag and its DMA payload. 0x10DE48/0x111844 then write the TEXFLUSH
 // and PRE/PRIM sprite. The whole N=40 stream must match, not just the tag
@@ -72,14 +82,11 @@ inline std::optional<PacketWitness> qualify(std::span<const Reg128> stream, cons
         if (why) *why = {"packet",std::size_t(&q-stream.data()),{q.d[0],q.d[1]},{lo,hi}};
         return false;
     };
-    constexpr auto ad = 1ull<<60;
     constexpr auto row_bytes = strip_width*sizeof(std::uint32_t);
     const auto tex0 = stream[upload_header_qwc + payload + 4].d[0];
     for (unsigned i=0; i<g.strips(); ++i) {
         const auto *q = stream.data() + stride*i;
-        if (!same(q[0],ad|2u,0xe) || !same(q[1],(std::uint64_t(frame.tbp)<<32)|(1ull<<48),0x50) ||
-            !same(q[2],strip_width|(std::uint64_t(h)<<32),0x52) || !same(q[3],ad|2u,0xe) ||
-            !same(q[4],0,0x51) || !same(q[5],0,0x53) || !same(q[6],(2ull<<58)|0x8000u|payload,0)) return {};
+        if (!qualify_upload_header(q,frame.tbp,g,same)) return {};
         const auto *pixels = reinterpret_cast<const std::uint8_t *>(q+upload_header_qwc);
         for (unsigned y=0; y<h; ++y)
             if (std::memcmp(pixels+y*row_bytes,frame.pixels.data()+y*w+i*strip_width,row_bytes)) {

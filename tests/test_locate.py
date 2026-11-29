@@ -27,6 +27,8 @@ class NavigatorTests(unittest.TestCase):
             ("fps", "presentation"),
             ("прозрачность", "render"),
             ("SPU2", "audio"),
+            ("мерцает худ", "ui"),
+            ("рамка диалога", "portraits"),
             ("point-to-click", "input"),
             ("cluttered no match", None),
         ):
@@ -35,6 +37,35 @@ class NavigatorTests(unittest.TestCase):
                 self.assertEqual(found[0]["id"] if found else None, expected)
         self.assertEqual(locate.routes(self.domains, "frame pacing", symbols_only=True), [])
         self.assertEqual(locate.routes(self.domains, "OrderedSceneFrame::record_to")[0]["id"], "motion")
+
+    def test_list_and_reverse_path_cli(self):
+        for command in ([], ["--list"]):
+            with self.subTest(command=command):
+                capture = io.StringIO()
+                with redirect_stdout(capture):
+                    self.assertEqual(locate.main(command), 0)
+                self.assertIn("portraits", capture.getvalue())
+        capture = io.StringIO()
+        with redirect_stdout(capture):
+            self.assertEqual(locate.main(["--path", "native/at1_dialogue_scene.hpp"]), 0)
+        self.assertIn("Owner: native/at1_dialogue_scene.hpp", capture.getvalue())
+
+    def test_reverse_path_combines_roles_and_respects_directory_boundary(self):
+        patterns = [
+            ("native/at1_dialogue_scene.hpp", "portraits", "owners"),
+            ("./tests/ui", "portraits", "tests"),
+            (ROOT / "docs/rendering/widescreen/native-window-hud.md", "ui", "contracts"),
+            ("upstream/runtime/recomp/main.cpp", "runtime", "owners"),
+        ]
+        for path, expected_domain, expected_role in patterns:
+            with self.subTest(path=path):
+                matches = list(locate.path_routes(ROOT, self.domains, path))
+                self.assertTrue(any(domain["id"] == expected_domain and
+                                    expected_role in [role for role, _ in entries]
+                                    for domain, entries in matches))
+        self.assertEqual(list(locate.path_routes(ROOT, self.domains, "tests/ui-extra")), [])
+        with self.assertRaises(ValueError):
+            list(locate.path_routes(ROOT, self.domains, "../outside"))
 
     def test_map_deterministic_and_routes_exist(self):
         self.assertEqual(locate.check_registry(ROOT, self.domains), [])

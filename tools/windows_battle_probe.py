@@ -3,7 +3,7 @@
 
 Windows step only queues real Win32 messages. It does not certify SDL acceptance,
 original battle commit, attack execution, animation, damage, or a mouse hit.
-Linux state reads existing production report.state bytes (versions 11–15 / Cpu 1456).
+Linux state inspection reads production report.state metadata (versions 11–16 / Cpu 1456).
 Resource-prefix preflight is NOT verified-package/native-load validation.
 No process-memory access, global input, focus changes, state loads or RAM writes.
 """

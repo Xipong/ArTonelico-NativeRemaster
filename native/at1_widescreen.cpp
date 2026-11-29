@@ -7,6 +7,7 @@
 #include "at1_battle_hud.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/fpu.hpp"
@@ -373,7 +374,7 @@ void Patch::observe_q38(const Cpu &c,Q38Step step) noexcept {
     for (unsigned i=0;i<a.before.lanes.size();++i)
         if (a.before.lanes[i].epoch!=lower.before.lanes[i].epoch || a.before.lanes[i].revision!=lower.before.lanes[i].revision) return;
     auto &r=completed.receipt;
-    std::memcpy(r.packet.data(),PS2_SPR+a.at,q38::size);
+    std::memcpy(r.packet.data(),ps2::scratch_bytes(a.at,q38::size),q38::size);
     if (!q38::packed(r.packet) || q38::word<std::uint64_t>(r.packet.data()+32)!=a.tex0 ||
         !q38_vertex(a.xyuv[0],r.packet.data()+48) || !q38_vertex(a.xyuv[1],r.packet.data()+80)) return;
     r.invocation=loop.invocation; r.epoch=loop.epoch; r.ordinal=loop.ordinal;
@@ -443,6 +444,7 @@ void Patch::reset_presentation_timeline() noexcept {
     movie_observed_=false;
     last_frame_=0;
     portrait_input_={};
+    ::at1::dialogue_scene::producer::portraits={};
     encounter_input_={};
     encounter_window_={};
     begin_frame(0); // clear active frame and every batched UI capture
@@ -1018,10 +1020,12 @@ std::uint32_t portrait_slot_list(std::uint32_t slot,unsigned side) noexcept {
 void Patch::begin_portrait(const Cpu &c) noexcept {
     namespace hud=::at1::hud_packets;
     portrait_input_={};
+    const auto side=c.r[5].d[0];
+    if (side!=1 && side!=2)return;
+    ::at1::dialogue_scene::producer::portraits[side-1]={};
     if (!compose_ui() || g_watch_on || !hud::enabled.load(std::memory_order_acquire)) return;
     const auto sp=c.r[29].w[0]; // before 1251C0's 96-byte frame allocation
-    const auto side=c.r[5].d[0];
-    if (c.r[31].d[0]!=0x125604 || c.r[6].d[0] || (side!=1 && side!=2) ||
+    if (c.r[31].d[0]!=0x125604 || c.r[6].d[0] ||
         sp<96 || !stack_fits(sp-96,136)) return;
     const auto caller=ld64(sp);
     if (caller==0x125568) { // 1CF5F0 -> 125544 -> 1255F4; loop index r16
@@ -1114,8 +1118,10 @@ void Patch::finish_portrait(const Cpu &c) noexcept {
     if (!g_watch_on && p.next==p.portraits+p.stones && c.r[31].d[0]==0x125604 &&
         ld32(0x125604)==0xdfbf0000 && ld64(p.owner+96)==p.caller &&
         p.epoch==hud::epoch.load(std::memory_order_acquire) &&
-        !ld32(p.portrait+48*p.portraits) && !ld32(p.stone+48*p.stones))
-        stage_portrait(p,p.next-1,p.last_packet,p.last_first,p.last_second);
+        !ld32(p.portrait+48*p.portraits) && !ld32(p.stone+48*p.stones) &&
+        stage_portrait(p,p.next-1,p.last_packet,p.last_first,p.last_second)) {
+        ::at1::dialogue_scene::producer::portraits[p.side-1]={{p.invocation,p.frame,p.epoch,p.side},ld32(p.slot)};
+    }
     portrait_input_={};
 }
 
