@@ -194,10 +194,11 @@ def test_posted_mixed_scene_epochs(native_runtime, tmp_path, mode):
                PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD=str(mode), AT1_GPU_FRONTIER_TRACE='1:1',
                XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path / 'cache'))
     counts = []
-    for overlap in (0, 1):
+    for overlap, prefinish in ((0, 0), (1, 0), (1, 1)):
         case = 'paired-scene-epochs-upload'
         result = subprocess.run([native_runtime, case],
-                                env=env | {'AT1_SCENE_PREFIX_POST_QA': str(overlap)},
+                                env=env | {'AT1_SCENE_PREFIX_POST_QA': str(overlap),
+                                           'AT1_SCENE_SUFFIX_PREFINISH_QA': str(prefinish)},
                                 capture_output=True, text=True, timeout=120)
         log = result.stdout + result.stderr
         # The executable checks actual texture upload bytes, palette color,
@@ -208,7 +209,7 @@ def test_posted_mixed_scene_epochs(native_runtime, tmp_path, mode):
         assert fields['bounded_stream'] == 0 and fields['prefixes'] >= 3, log
         assert fields['posted_prefixes'] == overlap * fields['prefixes'], log
         counts.append(fields['prefixes'])
-    assert counts[0] == counts[1]
+    assert len(set(counts)) == 1
     print(f'mixed ordered prefixes: worker mode={mode}, posted={counts[1]}, same exact color/depth/upload')
 
 

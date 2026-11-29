@@ -5201,11 +5201,6 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
     }
     if (card_work) record_scene(~0u);
-    static const bool prefinish_qa=os::env("AT1_SCENE_SUFFIX_PREFINISH_QA")=="1";
-    // This separate experiment finishes the suffix concurrently as well. Keep
-    // its original narrower admission; prefix overlap doesn't require it.
-    const bool prefinish=prefinish_qa && bounded && chunk_state.pending && !present_view && !post::try_idle();
-    if (!prefinish) chunk_state.retire_prefix();
     const auto suffix_begin = trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     const auto rgb24_before_suffix = trace ? trace->phases[EncodeFrontierTrace::rgb24].wall : EncodeFrontierTrace::Clock::duration{};
     std::uint64_t motion_seal{};
@@ -5233,6 +5228,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
     }
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
+    // All suffix recording (including the present pass) may overlap
+    // Finish. Shared immediate writes already retire via PrefixBoundary.
+    static const bool prefinish_qa=os::env("AT1_SCENE_SUFFIX_PREFINISH_QA")=="1";
+    const bool prefinish=prefinish_qa && chunk_state.pending && !post::try_idle();
     SceneMotionOutput::Commands finished_suffix;
     if (prefinish) {
         const auto start=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
@@ -5245,15 +5244,18 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuCommandEncoderRelease(std::exchange(enc,nullptr));
         require_live_device();
         if (!finished_suffix) throw std::runtime_error("Cannot finish mandatory native scene suffix");
-        // Finishing either encoder has no GPU effect. The last mandatory
-        // prefix retains its exact indexed submit/credit before the final job.
-        chunk_state.retire_prefix();
     }
-    if (trace) {
-        trace->end=EncodeFrontierTrace::Clock::now();
-        trace->phases[EncodeFrontierTrace::suffix].wall=trace->end-suffix_begin
+    if (trace)
+        trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
             -(trace->phases[EncodeFrontierTrace::rgb24].wall-rgb24_before_suffix);
+    // Finish does not publish any GPU work. Retire the prefix before handing
+    // off the last buffer, which alone owns the source seal and present.
+    if (chunk_state.pending) {
+        SceneMotionOutput::Encoder suffix_owner(std::exchange(enc,nullptr));
+        chunk_state.retire_prefix();
+        enc=suffix_owner.release();
     }
+    if (trace) trace->end=EncodeFrontierTrace::Clock::now();
     if (chunk_state.submitted && scene_audit_includes(frame_count()))
         std::fprintf(stderr,"[at1-native-submit] frame=%llu physical_submits=%u\n",
             static_cast<unsigned long long>(frame_count()),chunk_state.submitted+1);

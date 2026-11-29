@@ -204,6 +204,20 @@ class GPUUploadBatchCPU(unittest.TestCase):
                     self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
                     print(proc.stdout.strip())
 
+    def test_present_recording_and_finish_overlap_last_prefix_without_early_ack(self):
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith('PS2_') and k != 'AT1_SCENE_ENCODER_COALESCE_QA'}
+        for mode in (1, 2):
+            for finish in (False, True):
+                case = 'scene-surface-prefinish' if finish else 'scene-surface-overlap'
+                with self.subTest(mode=mode, finish=finish):
+                    proc = subprocess.run([str(self.binary), case], env=base | {
+                        'PS2_GPU_SUBMIT_THREAD': str(mode), 'AT1_SCENE_PREFIX_POST_QA': '1',
+                        'AT1_SCENE_SUFFIX_PREFINISH_QA': str(int(finish)),
+                    }, capture_output=True, text=True, timeout=40)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
+
     def test_mixed_native_scene_uses_same_ordered_submit_owner(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):

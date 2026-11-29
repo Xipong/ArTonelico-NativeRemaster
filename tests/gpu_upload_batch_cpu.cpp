@@ -53,7 +53,7 @@ std::vector<WGPUSubmissionIndex> oldest_waits;
 std::function<void()> finish_hook;
 std::function<void()> submit_hook;
 thread_local bool refuse_finish{};
-std::function<void()> scene_cut_hook;
+std::function<void()> scene_cut_hook, present_record_hook;
 std::function<void()> gpu_boundary_hook;
 WGPUMapAsyncStatus next_map_status = WGPUMapAsyncStatus_Success;
 struct MapRequest { WGPUBuffer buffer; WGPUBufferMapCallbackInfo callback; WGPUMapAsyncStatus status; };
@@ -1397,8 +1397,9 @@ void scene_post(bool chunk = false, bool trace = false, bool overlap = false) {
 }
 void scene_prefix_post(bool paired,unsigned suffix=0) {
     const bool expected_post=post::enabled() && !paired;
-    const bool expected_prefinish=expected_post && suffix && suffix!=4;
-    const bool expected_failure=expected_prefinish && suffix>1;
+    const bool surface=suffix>=5;
+    const bool expected_prefinish=expected_post && suffix && suffix!=4 && suffix!=5;
+    const bool expected_failure=expected_prefinish && (suffix==2 || suffix==3);
     paired=post::enabled() && paired;
     constexpr unsigned count=3;
     constexpr unsigned bp=128;
@@ -1438,6 +1439,14 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
         motion::request=test_motion_seal;
         motion::layout=4;
     }
+    const auto view=surface ? reinterpret_cast<WGPUTextureView>(3) : nullptr;
+    if (surface) {
+        start_present(g_pending_present_source.exchange(0));
+        g_surface=reinterpret_cast<WGPUSurface>(1);
+        g_surface_width=1280;g_surface_height=720;
+        post::g_present_texture=reinterpret_cast<WGPUTexture>(2);
+        post::g_blit_pending=true;post::g_blit[5]=960;post::g_blit[6]=720;
+    }
     std::mutex mutex;
     std::condition_variable ready;
     unsigned entered=0,allowed=0,cuts=0,inline_finishes=0,final_finishes=0;
@@ -1471,13 +1480,25 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
               "closed prefix did not reach the existing Finish worker");
         check(submits==before+int(cuts)-1 && acknowledgements.empty(),
               "unretired worker prefix submitted or acknowledged a source");
-        if (!expected_prefinish || cuts!=count) {
+        if ((!expected_prefinish && !surface) || cuts!=count) {
             allowed=cuts;
             ready.notify_all();
         }
         if (suffix==4 && cuts==count) {
             lock.unlock();
             post::drain(); // a cold scene stage already paid the prefix wait
+        }
+    };
+    unsigned recorded=0;
+    if (surface) present_record_hook=[&] {
+        std::lock_guard lock(mutex);
+        check(std::this_thread::get_id()==owner && entered==count && allowed==count-1 &&
+              submits==before+int(count)-1 && pictures.empty() && acknowledgements.empty(),
+              "recording the surface waited for or submitted the last in-flight prefix");
+        ++recorded;
+        if (!expected_prefinish) {
+            allowed=count;
+            ready.notify_all();
         }
     };
     const unsigned expected_prefixes=paired ? count/2 : count;
@@ -1487,7 +1508,7 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
         check(worker==(final && post::enabled()),"queue order or final sole submit owner changed");
     };
     bool refused=false;
-    try { submit(); }
+    try { submit(view,surface ? 91 : 0); }
     catch (const std::runtime_error &error) {
         if (!expected_failure) throw;
         refused=std::string_view(error.what())==
@@ -1497,6 +1518,8 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
     finish_hook={};
     scene_cut_hook={};
     submit_hook={};
+    present_record_hook={};
+    post::g_present_texture=nullptr;
     if (expected_failure) {
         check(refused && submits==before+int(count)-1 && !g_live_submissions.seal_index &&
               g_pending_present_source.load()==source && acknowledgements.empty(),
@@ -1512,10 +1535,18 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
           "source parameters or CLUT work was duplicated or lost");
     check(executed==expected_order && scene_palettes==expected && observed_cluts==expected,
           "worker Finish changed CLUT dispatch order, draw position or raw inherited bytes");
-    check(!hw::scene_pending() && g_field==original_frame && acknowledgements.empty() && pictures.empty(),
-          "mandatory prefix altered presentation/source authority");
+    check(!hw::scene_pending() && g_field==original_frame,"mandatory prefix altered source authority");
+    if (surface) {
+        check(recorded==1 && pictures.size()==1 && pictures[0].width==960 && pictures[0].height==720,
+              "present did not use the exact ordered suffix and blit parameters once");
+        check(acknowledgements==decltype(acknowledgements){{source,true}},
+              "successful surface submit did not acknowledge the exact timeline token once");
+    } else {
+        check(acknowledgements.empty() && pictures.empty(),"compute-only prefix tried to present");
+    }
     if (suffix)
-        check(g_pending_present_source.load()==source && g_live_submissions.seal_frame==test_motion_seal &&
+        check(g_pending_present_source.load()==(surface ? 0 : source) &&
+              g_live_submissions.seal_frame==test_motion_seal &&
               g_live_submissions.seal_index==WGPUSubmissionIndex(submits),
               "only the last exact POST fence may carry the real source token");
     std::printf("canonical prefix: mode=%d posted=%u inline=%u exact CLUT, %d indexed outcomes\n",
@@ -1874,6 +1905,7 @@ void wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder, std::uint32_t, s
 void wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder, WGPURenderPipeline) {}
 void wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder, std::uint32_t, WGPUBindGroup, std::size_t, const std::uint32_t *) {}
 void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder p, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+    if (fake::present_record_hook) fake::present_record_hook();
     const auto rect = p->rect;
     p->encoder->ops.push_back([=] { fake::pictures.push_back({rect, fake::word(ps2::gs::gpu::g_blit_params, 5), fake::word(ps2::gs::gpu::g_blit_params, 6)}); });
 }
@@ -1917,6 +1949,8 @@ int main(int argc, char **argv) {
         else if (test == "scene-prefix-post") fake::scene_prefix_post(false);
         else if (test == "scene-prefix-coalesced") fake::scene_prefix_post(true);
         else if (test == "scene-suffix-prefinish") fake::scene_prefix_post(false,1);
+        else if (test == "scene-surface-overlap") fake::scene_prefix_post(false,5);
+        else if (test == "scene-surface-prefinish") fake::scene_prefix_post(false,6);
         else if (test == "scene-suffix-null") fake::scene_prefix_post(false,2);
         else if (test == "scene-suffix-prefix-null") fake::scene_prefix_post(false,3);
         else if (test == "scene-suffix-already-ready") fake::scene_prefix_post(false,4);

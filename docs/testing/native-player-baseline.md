@@ -238,9 +238,13 @@ draw/CLUT/packed-transfer streams, with unchanged physical cut size and GPU
 submission order. An immediate write to an already shared resource first
 publishes the outstanding prefix; ordered encoder copies and writes to new
 allocations or append-only slices do not need that CPU barrier. Source
-readback and armed capture keep their existing synchronous route.
-Compare `posted_prefixes`, `posted_finish_ns` and `posted_join_ns`; the time
-spent waiting on the worker is not the same as the work it did. Validate
+readback and armed capture keep their existing route. The last prefix can
+overlap recording the final surface/HUD pass. Separately try
+`AT1_SCENE_SUFFIX_PREFINISH_QA=1` to overlap its CPU Finish too when the
+worker is still busy. Only the last queued buffer presents or seals a source.
+Compare `posted_prefixes`, `posted_finish_ns`, `posted_join_ns` and
+`suffix_prefinish_ns`; time waiting on the worker is not the work it did.
+Validate
 source-image parity and untraced p95/p99 on the same route before enabling the
 option by default.
 
