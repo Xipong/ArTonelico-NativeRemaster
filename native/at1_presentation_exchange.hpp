@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -38,34 +39,38 @@ public:
             if constexpr(requires { slot.viewport_matches; })
                 slot.viewport_matches=slot.viewport_matches && source_viewport_matches;
             update(slot);
-            slot.acknowledged=true;slot.success=success;last_ack_=frame;return true;
+            slot.acknowledged=true;slot.success=success;last_ack_=frame;
+            ready_.store(true,std::memory_order_release);return true;
         }
         return false;
     }
     // EE: physical slot order is preserved. Sorting remains the caller's policy.
+    bool has_acknowledged() const noexcept {return ready_.load(std::memory_order_acquire);}
     std::array<Record,Capacity> drain_acknowledged() {
         std::array<Record,Capacity> ready{};
         std::lock_guard lock(mutex_);
         std::size_t n=0;
         for(auto &slot:submitted_) if(slot.acknowledged){ready[n++]=slot;slot={};}
+        ready_.store(false,std::memory_order_release);
         return ready;
     }
     // Revocation retires submitted images, NOT the monotonic ACK watermark.
     void clear_pending() {
         std::lock_guard lock(mutex_);
-        submitted_={};
+        submitted_={};ready_.store(false,std::memory_order_release);
     }
     // A machine restore may reuse the same guest frame number. Changing
     // the host timeline atomically fences already queued render callbacks.
     void reset_timeline(std::uint32_t timeline) {
         std::lock_guard lock(mutex_);
-        submitted_={};
+        submitted_={};ready_.store(false,std::memory_order_release);
         last_ack_=0;
         timeline_=timeline;
     }
 private:
     std::uint32_t timeline_{};
     std::mutex mutex_;
+    std::atomic<bool> ready_{false};
     std::array<Record,Capacity> submitted_{};
     std::uint64_t last_ack_{};
 };
