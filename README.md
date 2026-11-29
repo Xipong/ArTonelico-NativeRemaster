@@ -26,7 +26,24 @@
 
 ## Исходники и данные
 
-`native/`, `tools/`, `tests/` и `upstream/runtime/` содержат код, инструменты и проверки. В полном Git checkout также есть небольшие игровые и локализационные ресурсы; их перечень приведён там в `game-data/README.md`. Полного каталога игровых компонентов, внешнего HD-пака и пользовательских сохранений в Git нет.
+В основном репозитории находятся игровые адаптеры `native/`, инструменты `tools/`, документация и локализация. Две части подключаются по точному коммиту через Git submodules:
+
+- `upstream/runtime/` — движок, платформенный рантайм и перекомпиляторы. [Репозиторий рантайма](https://github.com/Xipong/ArTonelico-NativeRuntime)
+- `tests/` — интеграционные и компонентные проверки порта. [Репозиторий проверок](https://github.com/Xipong/ArTonelico-NativeValidation)
+
+Новый checkout для разработки:
+
+```sh
+git clone --recurse-submodules https://github.com/Xipong/ArTonelico-NativeRemaster.git
+```
+
+В существующем checkout после обновления основной ветки:
+
+```sh
+git submodule update --init --recursive
+```
+
+В полном Git checkout есть небольшие игровые и локализационные ресурсы. Их перечень находится в `game-data/README.md`.
 
 Для работы без игры используйте [contributor SOURCE](docs/build/portable-package.md#contributor-source-без-игры), а не GitHub Source code (ZIP/tar.gz) и не полный Git checkout: в них остаются исторические игровые файлы. Contributor SOURCE содержит порт, инструменты, тесты и редактируемые исходники, но не retail ELF, сгенерированный игровой C++ и готовые игровые/переводные паки. Предыдущие релизы относятся к своим commit/tag; их результаты не являются проверкой этой ветки.
 

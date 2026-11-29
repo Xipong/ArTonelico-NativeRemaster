@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 
+from revision_sources import RevisionSources
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = 'upstream/runtime/runtime/src/gs/gpu/'
 FILES = ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_xxhash.h',
@@ -78,8 +80,9 @@ def main():
         for label, commit in refs.items():
             dest = output / 'sources' / label; dest.mkdir(parents=True)
             hashes = {}
+            revision = RevisionSources(ROOT, commit)
             for name in FILES:
-                data = git('show', commit + ':' + SOURCE + name)
+                data = revision.read(SOURCE + name)
                 (dest / name).write_bytes(data); hashes[SOURCE + name] = digest(data)
             report['versions'][label] = {'commit': commit, 'requested_ref': getattr(args, label), 'source_sha256': hashes}
             command = [compiler, *FLAGS, '-Isources/' + label, 'fixture.cpp',

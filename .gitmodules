@@ -1,0 +1,6 @@
+[submodule "runtime"]
+	path = upstream/runtime
+	url = https://github.com/Xipong/ArTonelico-NativeRuntime.git
+[submodule "validation"]
+	path = tests
+	url = https://github.com/Xipong/ArTonelico-NativeValidation.git

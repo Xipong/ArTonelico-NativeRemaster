@@ -53,11 +53,16 @@ def git(*args: str | Path, cwd: Path = ROOT) -> bytes:
     return subprocess.check_output(['git', '-C', cwd, *args])
 
 
+def checkout_modules(checkout: Path) -> None:
+    if (checkout / '.gitmodules').is_file():
+        git('submodule', 'update', '--init', '--checkout', '--recursive', cwd=checkout)
+
+
 def stage_maintainer_paths(checkout: Path) -> None:
     (checkout / HANDOFF).unlink(missing_ok=True)
     # Search tracked files only. Grep's path-only result avoids printing the
     # old defaults; canonical runtime bytes must remain protected and exact.
-    matches = subprocess.run(['git', '-C', checkout, 'grep', '-IlzE',
+    matches = subprocess.run(['git', '-C', checkout, 'grep', '--recurse-submodules', '-IlzE',
                               '/home/[^/]+/(agent-work-main|\\.hermes)|/mnt/[a-z]/Users/'],
                              stdout=subprocess.PIPE, check=False)
     if matches.returncode not in (0, 1):
@@ -109,6 +114,9 @@ def make_source(revision: str, destination: Path) -> dict:
         subprocess.run(['git', '-C', checkout, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
                        input=b'/*\n!/game-data/\n!/localization/ru-opening/\n', check=True)
         git('checkout', '--quiet', '--detach', revision, cwd=checkout)
+        checkout_modules(checkout)
+        runtime_root = checkout / 'upstream/runtime'
+        runtime_revision = git('rev-parse', 'HEAD', cwd=runtime_root).decode('ascii').strip()
         stage_maintainer_paths(checkout)
         # Keep the candidate off the final path until BOTH validations pass.
         # The temporary ZIP and final path share a volume; publish without replacement.
@@ -119,7 +127,7 @@ def make_source(revision: str, destination: Path) -> dict:
             export_env = dict(os.environ, AGENT_RUN_DIR=temporary, AGENT_OUT_DIR=export_dir)
             result = subprocess.run([
                 sys.executable, '-B', checkout / 'tools/package_port.py', '--source-only',
-                '--runtime-source', checkout / 'upstream/runtime', '--destination', candidate,
+                '--runtime-source', runtime_root, '--destination', candidate,
             ], cwd=checkout, env=export_env, stdout=subprocess.PIPE, check=False)
             try:
                 receipt = json.loads(result.stdout)
@@ -135,7 +143,7 @@ def make_source(revision: str, destination: Path) -> dict:
                 raise ValueError(f'canonical SOURCE exporter refused (exit {result.returncode}): {detail}')
             if (not isinstance(receipt, dict) or receipt.get('kind') != 'source'
                     or receipt.get('membership_crc_sha256_verified') is not True
-                    or receipt['provenance']['runtime_source']['revision'] != revision):
+                    or receipt['provenance']['runtime_source']['revision'] != runtime_revision):
                 raise ValueError('canonical exporter did not verify SOURCE for the requested revision')
             check_members(candidate)
             os.link(candidate, destination)

@@ -4,6 +4,8 @@
 
 `eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, а для неподготовленных VU-программ остаётся интерпретатор. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
+Перед сборкой из Git и после смены ревизии выполните `git submodule update --init --recursive` из корня checkout. В contributor SOURCE рантайм и проверки уже распакованы по тем же путям.
+
 ## Канонические исходники
 
 Native-адаптеры компилируются напрямую из `native/`; runtime-only код
@@ -115,7 +117,7 @@ cmake --build /absolute/new-engine-build --target at1_engine
 
 ## Привязка исходников и кэш
 
-Чистый Git runtime получает полный scoped source inventory автоматически. Для изменённого дерева создайте новый snapshot вне `upstream/runtime` и передайте его явно:
+Чистый Git runtime получает полный scoped source inventory автоматически. Привязка использует HEAD репозитория рантайма. Коммит порта фиксирует этот HEAD в gitlink, а изменение только основного репозитория не меняет точную ревизию рантайма. Для изменённого дерева создайте новый snapshot вне `upstream/runtime` и передайте его явно:
 
 ```sh
 python3 tools/source_tree_binding.py snapshot \

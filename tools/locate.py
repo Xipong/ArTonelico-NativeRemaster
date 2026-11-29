@@ -186,7 +186,7 @@ def check_registry(root, domains):
     tracked = None
     if (root / ".git").exists():
         result = subprocess.run(
-            ["git", "ls-files", "-z"], cwd=root, check=True, stdout=subprocess.PIPE
+            ["git", "ls-files", "--recurse-submodules", "-z"], cwd=root, check=True, stdout=subprocess.PIPE
         )
         tracked = set(result.stdout.decode("utf-8").split("\0"))
     errors = []
@@ -268,7 +268,7 @@ def candidate_lines(root, query, scopes):
     scopes = list(dict.fromkeys(scope.rstrip("/") for scope in scopes))
     if (root / ".git").exists():
         result = subprocess.run(
-            ["git", "grep", "-n", "-I", "-F", "-e", query, "--", *scopes],
+            ["git", "grep", "--recurse-submodules", "-n", "-I", "-F", "-e", query, "--", *scopes],
             cwd=root, text=True, encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
         )
@@ -407,7 +407,7 @@ def show_route(domain, *, tests_only=False, query=None):
         if exact_entries or names:
             symbol = (query if exact_entries and query else names[0]).split("::")[-1]
             paths = [entry["path"] for entry in exact_entries or domain["owners"]]
-            print(f"Search next: git grep -n -F -e {shlex.quote(symbol)} -- " + " ".join(map(shlex.quote, paths)))
+            print(f"Search next: git grep --recurse-submodules -n -F -e {shlex.quote(symbol)} -- " + " ".join(map(shlex.quote, paths)))
 
 
 def main(argv=None):

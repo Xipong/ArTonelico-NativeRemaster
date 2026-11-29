@@ -18,7 +18,7 @@ SCRIPT = re.compile(r'\b(?:tools|tests)/[A-Za-z0-9_./-]+\.py\b')
 
 def repository_files(root: Path) -> set[Path]:
     if (root / '.git').exists():
-        names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).decode().split('\0')
+        names = subprocess.check_output(['git', 'ls-files', '--recurse-submodules', '-z'], cwd=root).decode().split('\0')
         return {root / name for name in names if name}
     # An extracted SOURCE has no Git metadata. Do not walk arbitrary build trees.
     paths = set(root.glob('*'))
