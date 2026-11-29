@@ -72,7 +72,7 @@ struct Target {
     unsigned help_page=~0u;
     bool help_source{},skill_description{},flow_refusal_logged{};
     std::vector<std::uint32_t> join_offsets; // normalized spaces, sorted by input position
-    mutable ram_revision::Proof target_proof;
+    mutable ram_revision::Proof target_proof{};
 };
 // Exact file offsets of the 35 description rows of the five physical-skill
 // families in the authenticated retail catalogue. Titles and all other
@@ -91,14 +91,14 @@ struct HelpPage {
     ::at1::text_flow::Layout layout;
     std::uint32_t blob_offset{},pointer{};
     unsigned cell{},gap{};bool illustrated{};
-    mutable ram_revision::Proof layout_proof;
+    mutable ram_revision::Proof layout_proof{};
 };
 namespace flow=::at1::text_flow;
 constexpr unsigned flow_slots=8,flow_stride=4096;
 struct FlowScope {
     std::shared_ptr<const flow::Fit> fit;
     unsigned slot{},d{},h{},gap{},columns{},y{};
-    mutable ram_revision::Proof layout_proof;
+    mutable ram_revision::Proof layout_proof{};
 };
 struct Scope {
     std::uint32_t sp,object,original,pointer,frame;
@@ -119,7 +119,7 @@ constexpr std::uint32_t copy_base=0xc3fb98,copy_stride=480,copy_count=5;
 struct CopyBinding {
     std::uint64_t generation{};std::uint32_t pointer{},id{},selector{};
     std::size_t target{};Bytes layout;
-    mutable ram_revision::Proof layout_proof;
+    mutable ram_revision::Proof layout_proof{};
 };
 struct RecipeMessage {
     std::uint32_t owner{},sp{},source{},retire{},producer{};
@@ -153,7 +153,7 @@ struct State {
     bool heading_ready{};
     Target heading_draw;
     Bytes heading_saved;
-    ram_revision::Proof font_proof;
+    ram_revision::Proof font_proof{};
 } state;
 Counters stats;
 char32_t scalar(std::uint16_t pair) {
@@ -1436,7 +1436,7 @@ std::size_t dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const 
 
 // This is immutable logical text ink, not a retained frame or a draw
 // receipt. Stable internal faces may reuse only an exact AOT journal.
-// Fades and custom/mutable providers stay on the ordinary painter.
+// Changing prefixes and opacity reuse individual glyph coverage tiles.
 struct DialogueInk {
     struct Glyph {
         std::uint32_t rgba{};
@@ -1465,6 +1465,7 @@ struct DialogueSourceProof {
 };
 struct DialogueCache {
     std::shared_ptr<const DialogueInk> ink;
+    ::at1::text_renderer::PlacedCoverage coverage;
     std::array<DialogueSourceProof,copy_count> sources;
 };
 thread_local DialogueCache dialogue_cache;
@@ -1532,7 +1533,8 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
     }
     ui::Canvas canvas;
     if(!::at1::text_renderer::paint_placed(ink,key.cell_x,key.cell_y,
-            {0,0,coordinates::width,coordinates::height},canvas))return false;
+            {0,0,coordinates::width,coordinates::height},canvas,
+            immutable_dialogue_face(raster)?&dialogue_cache.coverage:nullptr))return false;
     // Empty ink deliberately draws nothing and needs no output allocation.
     if(!canvas.width)return true;
     if(!submit(canvas))return false;
@@ -1551,7 +1553,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
 // dense rasterization. Space/clip remain logical: the renderer still
 // projects and clips each submission against that frame's actual drawable.
 // The bundled face is immutable until prepare_label_font() resets it;
-// externally installed/mutable providers and animated opacity don't cache.
+// externally installed/mutable providers do not share cached coverage.
 struct PreparedLabel {
     std::u32string text;
     ui::LabelRole role;
@@ -1572,38 +1574,48 @@ thread_local std::size_t prepared_label_bytes{};
 const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
                                 ui::Canvas &scratch,int cell=0) {
-    const bool reusable=opacity==128 && label_font==bundled_label_glyph && label_renderer.ready();
+    if(opacity>128)return nullptr;
+    const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
+    const bool speaker=role==ui::LabelRole::speaker_name;
+    // The full-alpha label is the immutable coverage resource. Recover the
+    // exact four-bit ordinary coverage before rounding at the new opacity;
+    // the authored speaker halo already uses the 0..128 coverage domain.
+    const auto fade=[&](const ui::Canvas &full)->const ui::Canvas * {
+        if(opacity==128)return &full;
+        if(&full!=&scratch)scratch=full;
+        bool visible=false;
+        for(auto &pixel:scratch.rgba) {
+            const unsigned a=pixel>>24;
+            if(!a)continue;
+            const auto alpha=speaker?(a*opacity+64)/128:(((a*15+64)/128)*opacity+7)/15;
+            pixel=speaker && !alpha?0u:(pixel&0xffffffu)|(alpha<<24);
+            visible|=alpha!=0;
+        }
+        return visible?&scratch:nullptr;
+    };
     if(reusable) {
         const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
             return entry.matches(text,role,x,y,cell,clip,color);
         });
         if(found!=prepared_labels.end()) {
             prepared_labels.splice(prepared_labels.begin(),prepared_labels,found);
-            return &found->canvas;
+            return fade(found->canvas);
         }
     }
-    const bool speaker=role==ui::LabelRole::speaker_name;
-    // The name outline applies authored fade to the completed halo and fill.
-    // Ordinary labels put opacity into their undilated ink instead.
-    if(!::at1::text_renderer::paint_label(text,role,x,y,clip,color,speaker?128:opacity,label_font,scratch,cell) ||
-       (speaker && !::at1::text_renderer::outline_name(scratch,clip,opacity)) ||
+    if(!::at1::text_renderer::paint_label(text,role,x,y,clip,color,128,label_font,scratch,cell) ||
+       (speaker && !::at1::text_renderer::outline_name(scratch,clip,128)) ||
        std::none_of(scratch.rgba.begin(),scratch.rgba.end(),[](std::uint32_t pixel){return pixel>>24;}))
         return nullptr;
     constexpr std::size_t byte_budget=4*1024*1024, entry_limit=32;
     const auto bytes=scratch.rgba.capacity()*sizeof(std::uint32_t);
-    if(!reusable || bytes>byte_budget)return &scratch;
-    try {
-        // Validate and draw even when this optional cache cannot allocate.
-        // Build the key before relinquishing the caller's valid scratch.
-        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,x,y,cell,clip,color,{}});
-    } catch(const std::bad_alloc &) { return &scratch; }
-    prepared_labels.front().canvas=std::move(scratch);
+    if(!reusable || bytes>byte_budget)return fade(scratch);
+    prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,x,y,cell,clip,color,std::move(scratch)});
     prepared_label_bytes+=bytes;
     while(prepared_labels.size()>entry_limit || prepared_label_bytes>byte_budget) {
         prepared_label_bytes-=prepared_labels.back().canvas.rgba.capacity()*sizeof(std::uint32_t);
         prepared_labels.pop_back();
     }
-    return &prepared_labels.front().canvas;
+    return fade(prepared_labels.front().canvas);
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
@@ -1665,6 +1677,7 @@ void set_dialogue_font(const at1_text::NativeFontConfig &font) {
 void prepare_label_font() {
     ++dialogue_ink_font_epoch;
     dialogue_cache.ink.reset();
+    dialogue_cache.coverage.clear();
     for(auto &proof:dialogue_cache.sources)proof.size=0;
     prepared_labels.clear();
     prepared_label_bytes=0;
