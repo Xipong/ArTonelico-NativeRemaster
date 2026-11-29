@@ -7658,7 +7658,7 @@ struct WorldPaint {
     unsigned count{},first{},instance{};
     double blend_constant{};
     bool blend{};
-    bool copy_color{},copy_depth{},field{},strip_pair{};
+    bool copy_color{},copy_depth{},field{},strip_pair{},writes_exact_depth{};
     scene_snapshot_batch::Rect bounds{};
 
     bool paint(NativePassCommands &commands,WorldBindingTelemetry &audit) const {
@@ -7941,6 +7941,7 @@ class WorldRenderPass {
     unsigned next_field_tag_=first_world_tag;
     FieldBatch field_;
     SceneBindings field_inputs_;
+    scene_snapshot_batch::ExactDepthSnapshot<WGPUCommandEncoder,WGPUTexture> exact_snapshot_;
     ReplayWorldUploads *replay_{};
 
     void end_pass() {
@@ -7974,8 +7975,14 @@ class WorldRenderPass {
         std::array<scene_snapshot_batch::Rect,draw_limit> regions;
         for (bool raw_depth:{false,true}) {
             unsigned count=0;
-            for (const auto &run:runs)
-                if (raw_depth ? run.copy_depth : run.copy_color) regions[count++]=run.bounds;
+            for (const auto &run:runs) {
+                if (!(raw_depth ? run.copy_depth : run.copy_color)) continue;
+                if (raw_depth && exact_snapshot_.covers(enc,target.exact,target.depth_snapshot,run.bounds)) {
+                    ++depth_snapshot_reuses;
+                    continue;
+                }
+                regions[count++]=run.bounds;
+            }
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(count),[&](auto box) {
                 auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
                 from.texture=raw_depth ? target.exact : target.color;
@@ -7984,6 +7991,7 @@ class WorldRenderPass {
                 const WGPUExtent3D extent{box.w,box.h,1};
                 wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&extent);
                 ++(raw_depth ? depth_copies : color_copies);
+                if (raw_depth) exact_snapshot_.record(enc,target.exact,target.depth_snapshot,box);
             },copy_union_ ? padding_pixels : 0);
         }
     }
@@ -8015,10 +8023,14 @@ class WorldRenderPass {
         }
         return static_cast<unsigned>(runs.size());
     }
+    bool paint(const WorldPaint &run) {
+        if (run.writes_exact_depth) exact_snapshot_.invalidate();
+        return run.paint(commands_,binding_audit);
+    }
     bool snapshot(std::span<const WorldPaint> runs) {
         copies(encoder_,attachments_,runs);
         if (!begin(encoder_,attachments_)) return false;
-        for (const auto &run:runs) if (!run.paint(commands_,binding_audit)) return false;
+        for (const auto &run:runs) if (!paint(run)) return false;
         draw_count+=static_cast<unsigned>(runs.size())-1;
         if (runs.size()>1) { ++snapshot_groups; snapshot_grouped_runs+=static_cast<unsigned>(runs.size()); }
         end_pass();
@@ -8178,6 +8190,8 @@ class WorldRenderPass {
                 draw.camera_sample_count=dynamic ? 2u : 1u;
                 return draw;
             });
+        // The ordered field resolve may write the live integer plane.
+        exact_snapshot_.invalidate();
         pass_count+=2;
         draw_count+=count;
         ++field_groups;
@@ -8206,8 +8220,20 @@ class WorldRenderPass {
         const unsigned count=field ? disjoint_prefix(runs) : static_cast<unsigned>(runs.size());
         return snapshot(runs.first(count)) ? count : 0;
     }
+    bool flush() {
+        end_pass();
+        auto runs=std::span<const WorldPaint>(pending_).first(pending_count_);
+        while (!runs.empty()) {
+            const auto count=submit_prefix(runs);
+            if (!count) { release_prefix(pending_count_); return false; }
+            runs=runs.subspan(count);
+        }
+        release_prefix(pending_count_);
+        return true;
+    }
 public:
     unsigned pass_count{},draw_count{},color_copies{},depth_copies{},storage_runs{},hardware_z_runs{};
+    unsigned depth_snapshot_reuses{};
     unsigned tested_frontiers{},overlap_frontiers{},snapshot_groups{},snapshot_grouped_runs{},field_groups{},field_runs{};
     unsigned field_clear_calls{},field_compute_clears{},field_full_groups{},field_area_stops{},field_density_stops{};
     unsigned field_strip_candidates{},field_strip_gathered{},field_wide_groups{},field_fused_waves{};
@@ -8248,32 +8274,28 @@ public:
     WorldRenderPass(const WorldRenderPass &) = delete;
     ~WorldRenderPass() { end_pass(); release_prefix(pending_count_); }
     bool close() {
-        end_pass();
-        auto runs=std::span<const WorldPaint>(pending_).first(pending_count_);
-        while (!runs.empty()) {
-            const auto count=submit_prefix(runs);
-            if (!count) { release_prefix(pending_count_); return false; }
-            runs=runs.subspan(count);
-        }
-        release_prefix(pending_count_);
-        return true;
+        const auto ok=flush();
+        // Import, non-World draw, encoder split, or any other external
+        // user of the attachments is outside this recorder's proof.
+        exact_snapshot_.invalidate();
+        return ok;
     }
     bool record(WGPUCommandEncoder encoder,const WorldAttachments &target,const WorldPaint &run,bool storage) {
         if (!storage && !run.copy_color && !run.copy_depth) {
-            if (pending_count_ && !close()) return false;
+            if (pending_count_ && !flush()) return false;
             if (!begin(encoder,target)) return false;
-            return run.paint(commands_,binding_audit);
+            return paint(run);
         }
         if (storage || !batch_) {
-            if (!close()) return false;
+            if (!flush()) return false;
             copies(encoder,target,std::span(&run,1));
             if (!begin(encoder,target)) return false;
-            const bool ok=run.paint(commands_,binding_audit);
+            const bool ok=paint(run);
             end_pass();
             return ok;
         }
         if (pending_count_ && (encoder_!=encoder || attachments_!=target ||
-            pending_[0].field!=run.field || (!run.field && pending_count_==draw_limit)) && !close()) return false;
+            pending_[0].field!=run.field || (!run.field && pending_count_==draw_limit)) && !flush()) return false;
         if (run.field && pending_count_==field_limit()) {
             // Only the full lookahead is a limit here. Keep any unsubmitted
             // suffix for the next compatible draw on this exact target.
@@ -8288,7 +8310,7 @@ public:
             };
             if (!std::ranges::all_of(std::span(pending_).first(pending_count_),disjoint)) {
                 ++overlap_frontiers;
-                if (!close()) return false;
+                if (!flush()) return false;
             }
         }
         if (!pending_count_) {
@@ -8418,9 +8440,10 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     paint.count=step;
     unsigned pipeline_count=0;
     bool valid=true;
-    const auto prepare=[&](WGPURenderPipeline pipeline,const Look &,bool,bool,unsigned,unsigned) {
+    const auto prepare=[&](WGPURenderPipeline pipeline,const Look &variant,bool depth_only,bool alpha_only,unsigned,unsigned) {
         if (!pipeline) valid=false;
         else paint.pipelines[pipeline_count++]=pipeline;
+        paint.writes_exact_depth |= writes_depth(variant,depth_only,alpha_only);
     };
     Run run{};run.look=look;run.vertices=step;run.shapes=1;
     const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle)
@@ -10730,8 +10753,11 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
         if (render_passes)
             tail_trace::event("scene-render-passes",trace_frame,render_passes,batched_ops,trace_start,end);
-        if (world_pass.pass_count)
+        if (world_pass.pass_count) {
             tail_trace::event("scene-world-render-passes",trace_frame,world_pass.pass_count,world_pass.draw_count,trace_start,end);
+            tail_trace::event("scene-world-depth-paths",trace_frame,world_pass.storage_runs,world_pass.hardware_z_runs,trace_start,end);
+            tail_trace::event("scene-world-depth-snapshot",trace_frame,world_pass.depth_copies,world_pass.depth_snapshot_reuses,trace_start,end);
+        }
         if (draw_calls)
             tail_trace::event("scene-draw-calls",trace_frame,draw_calls,joined_runs,trace_start,end);
         if (backdrop_copies)

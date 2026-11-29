@@ -236,7 +236,7 @@ void world_field_clear_fixture() {
          "one ordered dispatch zeros both words at the start, middle and end of the sample arena");
 }
 
-void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false) {
+void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
@@ -440,6 +440,31 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         wgpuBufferRelease(read);
         return pixels;
     };
+    if (snapshot_reuse_fixture) {
+        constexpr unsigned spot=6*width+6,plane=width*height;
+        const auto reader=[&](unsigned id,unsigned z,unsigned color) {
+            auto n=stamp(id,z,color,2,0x30);
+            n->material->look.storage_depth=true;
+            n->material->look.sloped_depth=false;
+            n->material->look.zwrite=false;
+            return n;
+        };
+        add(reader(1,65534,0x80112233u));
+        add(reader(2,65535,0x80445566u));
+        const auto read_only=run(0,1,2);
+        need(read_only[spot]==0x9a445566u && read_only[spot+plane]==65534u &&
+            read_only[spot+2*plane]==std::bit_cast<unsigned>(65534.f/16777216.f),
+            "overlapping read-only World draws reuse one exact Z snapshot");
+        add(stamp(3,65536,0x80778899u,1,0x30));
+        add(reader(4,65535,0x80ffffffu)); // Must see Z = 65536, not the stale seed.
+        const auto after_write=run(0,2,4);
+        need(after_write[spot]==0x9a778899u && after_write[spot+plane]==65536u &&
+            after_write[spot+2*plane]==std::bit_cast<unsigned>(65536.f/16777216.f),
+            "depth writer invalidates the snapshot before the next reader");
+        std::cout<<"World depth snapshots: overlapping readers 2 -> 1 exact copies, "
+                    "with post-write recopy and expected color/raw/float pixels.\n";
+        return;
+    }
     if (fused_wave_fixture) {
         const auto prepare=[&](bool barrier,unsigned tail=16) {
             frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset();
@@ -1760,6 +1785,10 @@ int main(int argc,char **argv) try {
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
     if (argc == 2 && std::string_view(argv[1]) == "qhd-portrait-dialogue") {
         hw::qhd_portrait_dialogue_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-depth-snapshot-reuse") {
+        hw::world_z16_replay_fixture(false,false,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="fused-world-field-waves") {

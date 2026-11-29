@@ -207,6 +207,9 @@ compare only matched ranges and leave dropped source IDs visible.
 | Event | Field a | Field b |
 |---|---|---|
 | `scene-render-passes` | render passes | draw operations |
+| `scene-world-render-passes` | resident World render passes | World draw operations |
+| `scene-world-depth-paths` | World storage-depth operations | World hardware-Z operations |
+| `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
 | `scene-pipeline-miss` | exact PSO key | success |
 | `scene-pipeline-validation` | same key | blocking poll count |
 | `scene-fork-copy` | copies preserving leased color | bytes |

@@ -27,6 +27,23 @@ static bool covers(Triangle t, int x, int y) {
 }
 
 int main() {
+    batch::ExactDepthSnapshot<unsigned,unsigned> depth;
+    const batch::Rect copied{10,20,40,30}, inside{15,21,12,5};
+    assert(!depth.covers(1,2,3,inside));
+    depth.record(1,2,3,copied);
+    assert(depth.covers(1,2,3,copied));
+    assert(depth.covers(1,2,3,inside));
+    assert(!depth.covers(2,2,3,inside)); // different command recording
+    assert(!depth.covers(1,4,3,inside)); // different live plane
+    assert(!depth.covers(1,2,4,inside)); // different frozen plane
+    assert(!depth.covers(1,2,3,{9,21,12,5}));
+    assert(!depth.covers(1,2,3,{15,21,36,5}));
+    assert(!depth.covers(1,2,3,{15,21,0,5}));
+    depth.invalidate();
+    assert(!depth.covers(1,2,3,inside));
+    depth.record(1,2,3,{0,0,5,5});
+    assert(!depth.covers(1,2,3,inside)); // no invented union with old copies
+
     const batch::Rect box{1,1,19,19};
     const batch::Footprint a{box,{{{2,2},{18,2},{2,18}}},true};
     const batch::Footprint b{box,{{{18,2},{18,18},{2,18}}},true};
