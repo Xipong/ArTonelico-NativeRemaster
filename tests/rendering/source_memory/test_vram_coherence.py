@@ -1,4 +1,4 @@
-"""Production cache identity versus the CPU GS byte oracle, without a GPU SDK.
+"""Production source write epochs versus the CPU GS byte oracle, without a GPU SDK.
 
 Inspired by Grandia3-OpenSkies' explicit block ownership and differential
 renderer checks. No Grandia source is copied. Extracted code stays production
@@ -33,11 +33,10 @@ def source_slice():
     chunks += ['template<typename T>\n' + scope(gs, sig) for sig in ('T get(', 'void put(')]
     chunks += [scope(gs, sig) for sig in ('std::uint32_t bits_per_pixel(', 'std::uint32_t page_address(', 'std::uint32_t read_pixel(', 'void write_pixel(')]
     chunks += [scope(gpu, 'struct Range {') + ';']
-    chunks += [scope(gpu, sig) for sig in ('void page_size(', 'Range pages(', 'void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out) {', 'std::uint32_t word_at(', 'std::uint64_t mix64(')]
-    chunks += [scope(gpu, 'struct Identities {') + ' g_id;']
-    chunks += [scope(gpu, sig) for sig in ('std::uint64_t fresh_id()', 'inline std::uint64_t block_id(', 'void stamp_pages(')]
+    chunks += [scope(gpu, sig) for sig in ('void page_size(', 'Range pages(', 'void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out) {', 'std::uint32_t word_at(')]
+    chunks += [scope(gpu, 'struct SourceWrites {') + ' g_source_writes;']
     chunks += ['template<typename Fn>\n' + scope(gpu, 'void for_cells(')]
-    chunks += [scope(gpu, sig) for sig in ('void everything_fresh()', 'void id_upload(', 'void id_clut(')]
+    chunks += [scope(gpu, sig) for sig in ('void stamp_pages(', 'void stamp_upload(', 'void reset_source_writes(')]
     chunks += [scope(gpu, 'struct CurrentClut {') + ' g_current_clut;']
     chunks += [scope(gpu, sig) for sig in (
         'bool clut_source_trackable(', 'bool clut_pages_unchanged(', 'bool current_clut_source_unchanged(',
@@ -47,15 +46,13 @@ def source_slice():
 
 
 MUTATIONS = {
-    'upload_stamp': ('g_id.touched[b >> 5] = g_id.block_write[b >> 5] = g_id.seq;',
-                     'g_id.block_write[b >> 5] = g_id.seq;', 'stale palette accepted after source upload'),
-    'draw_stamp': ('g_id.page_seq[p] = g_id.touched[p] = ++g_id.seq;',
-                   'g_id.page_seq[p] = ++g_id.seq;', 'changed page not stamped'),
+    'upload_stamp': ('g_source_writes.touched[block >> 5] = seq;',
+                     '(void)(block + seq);', 'changed VRAM bytes retained stale page epoch'),
+    'draw_stamp': ('g_source_writes.touched[q & 511u] = seq;',
+                   '(void)(q + seq);', 'changed VRAM bytes retained stale page epoch'),
     'pending_batch': (' || contains_page(fb, p) || contains_page(z, p)',
                       ' || (false && contains_page(fb, p)) || (false && contains_page(z, p))',
                       'open framebuffer batch ignored'),
-    'palette_history': ('std::array<std::uint64_t, 32> next = g_id.slot[rec[0] % kClutSlots];',
-                        'std::array<std::uint64_t, 32> next = {};', 'CLUT inheritance or wrap mismatch'),
 }
 
 

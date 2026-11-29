@@ -142,7 +142,7 @@ void writers() {
     feed(state(PSMCT32, 1024, 1, 0, 0, 1, 1), bytes(4, 144)); finish(); hit();
     State copy{}; copy.bitbltbuf = 1024u | std::uint64_t(1) << 16 | std::uint64_t(at / 256) << 32 | std::uint64_t(1) << 48;
     copy.trxreg = 1u | std::uint64_t(1) << 32; local_copy(copy); miss();
-    reset_source_identities(); load_clut(std::uint64_t(PSMT4) << 20 | std::uint64_t(128) << 37, 0); finish(); hit();
+    reset_source_writes(); load_clut(std::uint64_t(PSMT4) << 20 | std::uint64_t(128) << 37, 0); finish(); hit();
     // Native color/depth pages are not yet packed. A disjoint dirty plane is
     // harmless; an overlapping one must export before a new certificate.
     native_dirty_pages.set(200); hit();
