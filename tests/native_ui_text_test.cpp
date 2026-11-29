@@ -174,6 +174,18 @@ void draw_dialogue_tail(unsigned cap,bool hidden,bool queued,bool yields) {
     check(c.pc==0x13e9c0 && c.r[29].w[0]==stack+80,"dialogue outer ABI drift");
 }
 
+// A mandatory admitted draw cannot recover by running the original writer.
+template<class Draw>
+bool rejected_native_dialogue(Draw draw) {
+    try { draw(); }
+    catch (const std::runtime_error &e) {
+        if(std::string_view(e.what())!="admitted native dialogue ink refused; terminate session")throw;
+        menu_draw_fixture::yield_flush=false;
+        return true;
+    }
+    return false;
+}
+
 void native_dialogue_transitions() {
     using namespace menu_draw_fixture;
     constexpr unsigned slot=0xc3fb98, text=slot+64, source=slot+244, stack=0x1800000;
@@ -256,12 +268,14 @@ void native_dialogue_transitions() {
           "next line reused retained glyphs from the retired slot");
     st64(0xadeb00,texture);st32(0x58de80,original_font);
     control.target.assign(std::begin(next),std::end(next));control.ordinary={0};prepare_cache(control);
-    accept=false;draw(1,false,false,false);accept=true;
-    check(draws==prior+4 && ld32(packet_context)>packets && dialogue_packets.size()==1,
-          "native refusal did not restore the original glyph writer");
+    accept=false;
+    const bool rejected=rejected_native_dialogue([&]{draw(1,false,false,false);});
+    accept=true;
+    check(rejected && draws==prior+4 && ld32(packet_context)==packets && dialogue_packets.empty(),
+          "admitted native refusal must terminate without original glyph packets");
     record_dialogue_packets=false;
     native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
-    std::cout<<"DIALOGUE reveal_and_color=PASS hide_and_next=PASS flush_resume=PASS no_guest_packets=PASS missing_glyph_guest_packets=PASS refusal_fallback=PASS\n";
+    std::cout<<"DIALOGUE reveal_and_color=PASS hide_and_next=PASS flush_resume=PASS no_guest_packets=PASS missing_glyph_guest_packets=PASS mandatory_refusal=PASS\n";
 }
 
 void native_dialogue_font_admission() {
@@ -309,7 +323,7 @@ void native_dialogue_recovery() {
                               '1','X','C','L','N','R',0x83,0x45,0};
     ui::Target control;
     control.target.assign(std::begin(bytes),std::end(bytes));control.ordinary={0,8,16};
-    struct Result { Bytes packets,text; std::uint32_t count; };
+    struct Result { Bytes packets,text; std::uint32_t count; bool rejected{}; };
     const auto draw=[&](bool candidate,bool font_refusal,bool queued,bool yields,unsigned fade,bool measuring) {
         std::fill_n(g_ram+slot,480,0);
         st16(slot,1);st16(slot+28,80);st32(text,source);
@@ -328,32 +342,43 @@ void native_dialogue_recovery() {
         const unsigned expected=candidate && !font_refusal && !measuring;
         // An unavailable outline refuses the whole line before any native
         // flush. The original writer keeps preceding chrome in its batch.
-        draw_dialogue_tail(3,false,queued,yields && expected);
-        check(draws==before+expected,
-              "dialogue retirement retried native ink or missed its render receipt");
+        const bool rejected=rejected_native_dialogue([&]{
+            draw_dialogue_tail(3,false,queued,yields && expected);
+        });
+        check(rejected==bool(expected) && draws==before+expected,
+              "mandatory dialogue did not reject exactly once");
         check(flushes==old_flushes+unsigned(expected && queued),
-              "dialogue replay flushed chrome twice");
-        check(ui::state.scopes.empty(),"dialogue replay left a translated scope active");
+              "dialogue flushed chrome twice");
+        check(!rejected || ld32(packet_context)==packets,
+              "mandatory rejection entered the original glyph writer");
+        if(!rejected)check(ui::state.scopes.empty(),"normal return left a translated scope active");
+        else ui::state.scopes.clear(); // fixture-only isolation after simulated session termination
         if(dialogue_budget!=5000000 && expected)
-            check(before_refusal_preempts && after_refusal_preempts,
-                  "bounded execution missed native-capture or stock-replay preemption");
+            check(before_refusal_preempts && !after_refusal_preempts,
+                  "bounded execution missed capture or entered stock replay");
         return Result{{g_ram+packets,g_ram+ld32(packet_context)},
-                      {g_ram+text,g_ram+text+180},ld32(packet_context+48)};
+                      {g_ram+text,g_ram+text+180},ld32(packet_context+48),rejected};
     };
     for(unsigned fade:{0u,1u,2u}) for(bool queued:{false,true}) for(bool missing:{false,true}) {
         const auto original=draw(false,false,queued && missing,false,fade,false);
         const auto fallback=draw(true,missing,queued,queued,fade,false);
-        check(!original.packets.empty() && fallback.packets==original.packets,
-              "refused dialogue lost, duplicated, moved or recoloured original glyph packets");
-        check(fallback.text==original.text && fallback.count==original.count,
-              "dialogue recovery advanced fade/layout twice or corrupted packet ownership");
+        if(missing) {
+            check(!fallback.rejected && !original.packets.empty() && fallback.packets==original.packets,
+                  "pre-admission missing outline changed original glyph packets");
+            check(fallback.text==original.text && fallback.count==original.count,
+                  "pre-admission refusal changed fade/layout");
+        } else check(fallback.rejected && fallback.packets.empty(),
+                     "admitted rejection replayed the original writer");
     }
     dialogue_budget=64;
     for(bool missing:{false,true}) {
         const auto original=draw(false,false,missing,false,1,false);
         const auto fallback=draw(true,missing,true,true,1,false);
-        check(fallback.packets==original.packets && fallback.text==original.text && fallback.count==original.count,
-              "budget resumption lost dialogue replay state or duplicated its mutations");
+        if(missing)check(!fallback.rejected && fallback.packets==original.packets &&
+                         fallback.text==original.text && fallback.count==original.count,
+                         "budget resumption changed pre-admission refusal");
+        else check(fallback.rejected && fallback.packets.empty(),
+                   "budget resumption entered the retired writer");
     }
     dialogue_budget=5000000;
     // CR can also populate unmeasured row arrays. Keep that writer stock; its
@@ -369,7 +394,7 @@ void native_dialogue_recovery() {
     check(draws==before+1 && ld32(packet_context)==packets,
           "refused draw disabled the next native body or retained guest glyphs");
     native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
-    std::cout<<"DIALOGUE_RECOVERY exact_original_packets=14 fade_once=PASS missing_font=PASS queued_chrome_resume=PASS render_receipt=PASS budget_resume=PASS metric_writer=PASS next_draw=PASS\n";
+    std::cout<<"DIALOGUE_RECOVERY preadmission_packet_parity=PASS mandatory_refusal=PASS fade_once=PASS missing_font=PASS queued_chrome_resume=PASS render_receipt=PASS budget_resume=PASS metric_writer=PASS next_draw=PASS\n";
 }
 
 
@@ -454,7 +479,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         return true;
     });
     ::at1::camera::publish_x_scale(0.75f);
-    struct Result { Bytes packets,object; unsigned count; };
+    struct Result { Bytes packets,object; unsigned count; bool rejected{}; };
     const auto draw=[&](bool candidate,bool refusal,int x,int y,bool queued,bool yields) {
         std::copy(saved.begin(),saved.end(),g_ram+text);
         prepare_cache(cached);rasterized.clear();
@@ -463,7 +488,18 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         const auto before=draws;
         edges.clear();
         side::begin(slot,stack,packet_context,{{8,8,444,300},-150,8});
-        draw_dialogue_tail(unsigned(layout.offsets.size()),false,queued,yields);
+        const bool rejected=rejected_native_dialogue([&]{
+            draw_dialogue_tail(unsigned(layout.offsets.size()),false,queued,yields);
+        });
+        check(rejected==refusal,"mandatory edited dialogue rejection mismatch");
+        if(rejected) {
+            check(draws==before+1 && ld32(packet_context)==packets &&
+                  edges==std::vector<side::Edge>{side::Edge::begin},
+                  "mandatory edited rejection replayed text or published a false finish");
+            // Simulated termination: isolate the next independent fixture case.
+            ui::state.scopes.clear();side::producer::open={};
+            return Result{{},{g_ram+text,g_ram+text+180},ld32(packet_context+48),true};
+        }
         // The instrumented stock outer return runs after the native body and
         // cancels the same ticket when the original glyph writer was needed.
         const bool submitted=draws>before && candidate && !refusal;
@@ -490,8 +526,8 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         if(xy.first>=640)continue;
         if(capture_path)captured_canvases.push_back(presented);
         const auto fallback=draw(true,true,xy.first,xy.second,true,true);
-        check(fallback.packets==original.packets && fallback.object==original.object && fallback.count==original.count,
-              "edited dialogue refusal changed original packets or advanced fade twice");
+        check(fallback.rejected && fallback.packets.empty(),
+              "edited mandatory dialogue refusal entered the original writer");
     }
     if(capture_path) {
         // Retain the actual dense canvas coordinates and clipping. The Vulkan
@@ -517,7 +553,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
           "unfit edited layout did not retain the original source reply");
     dialogue_origin_x=111;dialogue_origin_y=188;accept=true;
     native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
-    std::cout<<"EDITED_DIALOGUE file_to_publication=PASS retail_measure_draw=PASS long_cyrillic_wrap=PASS clipping=PASS exact_fallback=PASS fade_once=PASS original_reply_on_layout_refusal=PASS\n";
+    std::cout<<"EDITED_DIALOGUE file_to_publication=PASS retail_measure_draw=PASS long_cyrillic_wrap=PASS clipping=PASS mandatory_refusal=PASS fade_once=PASS original_reply_on_layout_refusal=PASS\n";
 }
 
 int main(int argc,char **argv) {try {
@@ -1124,17 +1160,15 @@ int main(int argc,char **argv) {try {
               "owned Russian dialogue failed to use the native decoded layout/close its scope");
         native::install(nullptr,nullptr);prepare_cache(popup);
         draw_dialogue_tail(255,false,false,false);
-        const Bytes stock_packets{g_ram+packets,g_ram+ld32(packet_context)};
-        const Bytes stock_object{g_ram+copy_object,g_ram+copy_object+180};
         const auto scopes_before=ui::stats.draws;
         native::install(submit,nullptr);prepare_cache(popup);accept=false;
-        draw_dialogue_tail(255,false,true,true);accept=true;
-        check(draws==prior+2 && ui::stats.draws==scopes_before+1 && ui::state.scopes.empty() &&
-              ld32(copy_object)==popup_pointer &&
-              Bytes(g_ram+packets,g_ram+ld32(packet_context))==stock_packets &&
-              equal_guest(copy_object,stock_object),
-              "refused Russian body lost its exact stock draw, layout or single translated scope");
-        std::cout<<"TRANSLATED_DIALOGUE_REFUSAL exact_packets=PASS single_scope=PASS derived_pointer=PASS\n";
+        const bool rejected=rejected_native_dialogue([&]{draw_dialogue_tail(255,false,true,true);});
+        accept=true;
+        check(rejected && draws==prior+2 && ui::stats.draws==scopes_before+1 &&
+              ld32(copy_object)==popup_pointer && ld32(packet_context)==packets,
+              "mandatory Russian body rejection entered the retired glyph writer");
+        ui::state.scopes.clear(); // fixture-only reset after simulated termination
+        std::cout<<"TRANSLATED_DIALOGUE_REFUSAL mandatory_refusal=PASS single_scope=PASS derived_pointer=PASS\n";
         native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
     }
     // Reusing the same slot/source/bytes must be a NEW generation, including
