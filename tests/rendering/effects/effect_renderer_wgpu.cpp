@@ -2,6 +2,7 @@
 #include "at1/effect_trig.hpp"
 #include <webgpu/wgpu.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -482,7 +483,7 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     // A source world billboard projects on GPU with a 90-degree local part.
     // No ImageQuad screen vertices or CPU projection are supplied.
     author::ImageQuad projected{0,8,{},{{1,0,0,1}}, {}};
-    projected.source.emplace();auto &world=*projected.source;
+    projected.source.emplace(author::ImageQuad::Source{});auto &world=*projected.source;
     world.x={4,0,-4,0};world.y={4,2,0,0};world.uv16={0,0,64,128};world.billboard=true;
     for(unsigned i=0;i<4;++i)world.model[i][i]=world.view[i][i]=world.projection[i][i]=1;
     world.projection[3][2]=100;
@@ -501,7 +502,7 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     author::Group waving;waving.owner=0xfeed;waving.lifetime=7;waving.generation=13;
     waving.surfaces={{{0,0,side,side}},{{0,0,256,256}}};
     waving.passes.emplace_back(author::Clear{1,{128,0,0,128}});
-    author::SurfaceDraw wave;wave.source=1;wave.resident.emplace();
+    author::SurfaceDraw wave;wave.source=1;wave.resident.emplace(author::SurfaceDraw::Source{});
     auto &parameters=*wave.resident;parameters.horizontal=true;
     parameters.box={2,0,4,8};parameters.wave={-.5f,.001f,8,8};
     for(unsigned i=0;i<4;++i)parameters.transform.model[i][i]=parameters.transform.view[i][i]=parameters.transform.projection[i][i]=1;

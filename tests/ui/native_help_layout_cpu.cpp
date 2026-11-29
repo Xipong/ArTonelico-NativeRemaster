@@ -144,6 +144,14 @@ int main(int argc,char **argv) {try {
         ui::state.metrics.clear();
         for(auto ch:ui::state.glyphs)
             ui::state.metrics.emplace_back(translated_glyph_cp932(ch),at1_text::NativeGlyphMetrics{ch==U' '?5:11,ch==U' '?0:11});
+        // The controlled font changes advances, not the production index
+        // contract: glyph_metric uses encoded-pair order, which differs from
+        // Unicode order for translated ASCII, Cyrillic and punctuation.
+        std::stable_sort(ui::state.metrics.begin(),ui::state.metrics.end(),
+            [](const auto &a,const auto &b){return a.first<b.first;});
+        for(auto ch:ui::state.glyphs)
+            check(ui::glyph_metric(translated_glyph_cp932(ch))!=ui::state.metrics.end(),
+                  "controlled Skill metrics lost their encoded-pair index");
         const auto &skill=ui::state.targets.at(ui::find_source(0x9a2600));
         constexpr unsigned skill_record=0x1904000;
         st32(skill_record+20,skill.source);st32(skill_body+16,0x0609);

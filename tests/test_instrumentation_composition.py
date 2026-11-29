@@ -253,11 +253,19 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     assert len(receipts['text']['hooks']) == 9
     assert len(set(receipts['text']['hooks'].values())) == 5
     assert receipts['text']['hooks']['001401E0'] == 'unit_0010.cpp'
-    expected = ('L_001401E0:\n'
-                '    if (ps2::at1_text::observe(c, 0x001401E0u)) return;\n'
-                '    ps2::at1_desktop_pointer::session().before_draw(c, '
-                'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
-                '    c.r[4].d[0] = c.r[22].d[0] + 0ull;\n')
+    expected = """L_001401E0:
+    if (ps2::at1_text::observe(c, 0x001401E0u)) return;
+    if (ps2::at1_text::take_dialogue_prefix(c)) {
+        c.r[4].d[0] = c.r[22].d[0];
+        c.r[31].d[0] = 0x001401E0u;
+        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
+        else { c.pc = 0x0010694Cu; return; }
+        if (c.pc != 0x001401E0u) [[unlikely]] return;
+        goto L_001401E0;
+    }
+    ps2::at1_desktop_pointer::session().before_draw(c, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));
+    c.r[4].d[0] = c.r[22].d[0] + 0ull;
+"""
     assert final['unit_0010.cpp'].count(expected) == 1
     report['final_1401e0_order'] = expected
     for pc, owner in receipts['text']['hooks'].items():
@@ -288,7 +296,8 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         'native/at1_text_renderer.hpp',
         'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp',
         'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp', 'native/at1_help_layout.hpp',
-        'native/at1_battle_numbers_source.hpp'}
+        'native/at1_battle_numbers_source.hpp', 'native/at1_encounter_hud_carry.hpp',
+        'native/at1_dialogue_scene.hpp', 'native/at1_dialogue_anchor_intent.hpp'}
     assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
     assert final['unit_0005.cpp'].count(ui.HELP_LABEL + ui.HELP_MEASURE) == 1
     system = receipts['ui_text']['system_widgets']
@@ -402,7 +411,7 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
     assert receipts['fmv']['input']['elf']['sha256'] == report['elf_sha256']
     assert (stages['texture_label']/fmv.RECEIPT_NAME).read_bytes() == (stages['fmv']/fmv.RECEIPT_NAME).read_bytes()
 
-    # Undo only the three authenticated insertions at the actual labels. The
+    # Undo only the three authenticated insertions and SDK DMA guard. The
     # complete predecessor (including fastboot, model visibility and the legacy
     # movie_packet observer at the original GIF submission) must be unchanged.
     stripped = fmv_source.removeprefix('#include "at1_fmv_hooks.hpp"\n')
@@ -413,7 +422,10 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
         call = f'    ps2::gs::at1_fmv::{hook}(c);\n'
         assert stripped.count(label + call) == final.count(label + call) == final.count(call) == 1
         stripped = stripped.replace(label + call, label, 1)
-    assert stripped == prior
+    dma_call = 'unit_000D(c, 131u, depth + 1u);'
+    scoped = '{ ps2::gs::at1_fmv::RollDmaScope source(c); ' + dma_call + ' }'
+    assert stripped.count(scoped) == final.count(scoped) == 1
+    assert stripped.replace(scoped, dma_call, 1) == prior
     assert final.count('L_0014D554:\n    ps2::gs::at1_fmv::ready(c);\n' + wide.MOVIE_CALL) == 1
     assert model.inverse(final, unit) == fmv_source
     for pc, hook in model.SITES[unit].items():
@@ -529,8 +541,8 @@ def test_page_full_pins_authenticate_composed_selector_without_dropping_hooks(co
     # width producer. Validating the selector must still leave it untouched.
     before, after = receipts['ui_text']['input']['files'], receipts['ui_text']['files']
     assert {owner for owner in before if before[owner] != after[owner]} == {
-        'unit_0005.cpp', 'unit_000C.cpp', 'unit_0026.cpp', 'unit_0027.cpp',
-        'unit_006E.cpp', 'unit_0073.cpp', 'unit_0076.cpp', 'unit_0085.cpp'}
+        'unit_0005.cpp', 'unit_000C.cpp', 'unit_000F.cpp', 'unit_0010.cpp', 'unit_0026.cpp', 'unit_0027.cpp',
+        'unit_006E.cpp', 'unit_0073.cpp', 'unit_0076.cpp', 'unit_0085.cpp', ui.CRAFTING_HEADING_UNIT}
     assert (stages['ui_text']/ui.ATTACK_CAPTION_UNIT).read_text().count(ui.ATTACK_CAPTION_HOOK) == 1
     for owner, pc in (('0026', '0019BF84'), ('0027', '0019C010'), ('0076', '002D94A8')):
         text = (stages['texture_label']/f'unit_{owner}.cpp').read_text()
@@ -544,8 +556,15 @@ def test_recipe_pins_preserve_exact_menu_keyboard_overlap(composed):
     ui = modules['ui_text']
     recipe, modal = 'unit_0085.cpp', 'unit_000F.cpp'
     predecessor = {name: (stages['battle_pointer']/name).read_text() for name in (recipe, modal, 'unit_0005.cpp')}
-    # Authenticated earlier observer survives byte-identically through UI.
-    assert (stages['ui_text']/modal).read_text() == predecessor[modal]
+    # Only the two authenticated dialogue-anchor observations may augment
+    # this modal unit; the pre-existing recipe keyboard observer stays byte-exact.
+    updated = (stages['ui_text']/modal).read_text()
+    for pc in ('0013F9E4', '0013FCC0'):
+        label = f'L_{pc}:\n'
+        hook = label + f'    ps2::at1_text::observe(c, 0x{pc}u);\n'
+        assert updated.count(hook) == 1
+        updated = updated.replace(hook, label, 1)
+    assert updated == predecessor[modal]
     assert 'menu_keyboard_observe(c, 0x0013CC38u,' in predecessor[modal]
     image = ui.PROFILE.validate(Path(report['elf']).read_bytes())
     assert (stages['ui_text']/recipe).read_text() == ui.instrument_recipe_message(predecessor[recipe], image)
