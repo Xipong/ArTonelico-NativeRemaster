@@ -18,6 +18,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace ps2::at1_widescreen {
 namespace {
@@ -41,6 +42,13 @@ bool match_model_source(unsigned address, unsigned size, unsigned expected) noex
     return false; // no unverified ownership
 }
 struct ActorSpan { unsigned address,size,hash; };
+struct ActorProof {
+    std::vector<std::uint8_t> bytes;
+    ram_revision::Proof revision;
+};
+// Cold-boot authenticated bytes; never replace the exact actor witness with
+// a hash-only comparison after a write.
+std::array<ActorProof,5> actor_proofs{};
 constexpr ActorSpan actor_projector_spans[]{
     {0x127a88,0x34,0x129902c6}, {0x127abc,0xd1c,0x24e95b9d},
     {0x128f2c,0x110,0x45e4394c}, {0x1af380,0x6c,0x63fc564b},
@@ -106,13 +114,18 @@ bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error
     if (!original_witnesses(elf,witnesses)) {
         error = "widescreen original ELF/RAM witness mismatch; bind before guest execution"; return false;
     }
-    for(const auto &span:actor_projector_spans) {
+    for(unsigned i=0;i<std::size(actor_projector_spans);++i) {
+        const auto &span=actor_projector_spans[i];
         const auto offset=span.address-0xff000u;
         if(offset>=elf.size() || span.size>elf.size()-offset ||
            model_source_hash(elf.subspan(offset,span.size))!=span.hash ||
-           !match_model_source(span.address,span.size,span.hash)) {
+           std::memcmp(PS2_RAM+span.address,elf.data()+offset,span.size)) {
             error="actor projector source mismatch";return false;
         }
+        auto &proof=actor_proofs[i];
+        proof.bytes.assign(elf.begin()+offset,elf.begin()+offset+span.size);
+        proof.revision={};
+        if(!proof.revision.check(span.address,span.size,[]{return true;}))return false;
     }
     encounter_native_bound_=original_witnesses(elf,encounter_witnesses);
     enabled_ = true;
@@ -413,8 +426,12 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         for (unsigned lane = 0; lane != 4; ++lane)
             if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
                 return source_visible;
-    for(const auto &span:actor_projector_spans)
-        if(!match_model_source(span.address,span.size,span.hash))return source_visible;
+    for(unsigned i=0;i<std::size(actor_projector_spans);++i) {
+        const auto &span=actor_projector_spans[i];auto &proof=actor_proofs[i];
+        if(proof.bytes.size()!=span.size || !proof.revision.check(span.address,span.size,[&]() noexcept {
+            return std::memcmp(PS2_RAM+span.address,proof.bytes.data(),span.size)==0;
+        }))return source_visible;
+    }
     std::int32_t xmin=65535,xmax=0;
     for (unsigned i = 0; i < count; ++i) {
         const auto vertex = sp + 128 + i * 16;
