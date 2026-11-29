@@ -1,5 +1,5 @@
 #pragma once
-#include "at1_native_ui.hpp"
+#include "../native/at1_native_ui.hpp"
 #include <cassert>
 
 // Independent CPU sample oracle for test fixtures only. Production submits
