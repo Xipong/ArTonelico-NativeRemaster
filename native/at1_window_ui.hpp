@@ -13,6 +13,8 @@
 #include <mutex>
 #include <optional>
 #include <vector>
+#include <stdexcept>
+#include <initializer_list>
 
 namespace at1::window_ui {
 using Raster = native_ui::Raster;
@@ -37,10 +39,47 @@ constexpr unsigned hud_anchor_bits(ui_layout::Anchor anchor) noexcept {
     }
     return 3u<<image_anchor_shift; // invalid, rejected before encoding
 }
+// Publication shares a read-only allocation; a producer modifying a copied
+// canvas detaches first. No ImageQuad pixel allocation is recopied by encode.
+class Pixels {
+    using Words=std::vector<std::uint32_t>;
+    std::shared_ptr<Words> words_;
+    static const Words &empty_words() {static const Words empty;return empty;}
+    const Words &read() const {return words_?*words_:empty_words();}
+    Words &write() {
+        if(!words_)words_=std::make_shared<Words>();
+        else if(!words_.unique())words_=std::make_shared<Words>(*words_);
+        return *words_;
+    }
+public:
+    Pixels()=default;
+    Pixels(std::initializer_list<std::uint32_t> v):words_(std::make_shared<Words>(v)){}
+    Pixels(Words v):words_(std::make_shared<Words>(std::move(v))){}
+    std::shared_ptr<const Words> owner() const {return words_;}
+    std::size_t size() const {return read().size();}
+    bool empty() const {return read().empty();}
+    const std::uint32_t *data() const {return read().data();}
+    const auto &operator[](std::size_t i) const {return read()[i];}
+    auto &operator[](std::size_t i) {return write()[i];}
+    const auto &front() const {return read().front();}
+    const auto &back() const {return read().back();}
+    auto begin() const {return read().begin();}
+    auto end() const {return read().end();}
+    void reserve(std::size_t n) {write().reserve(n);}
+    void resize(std::size_t n) {write().resize(n);}
+    void assign(std::size_t n,std::uint32_t v) {write().assign(n,v);}
+    template<class It> void assign(It a,It b) {write().assign(a,b);}
+    void push_back(std::uint32_t v) {write().push_back(v);}
+    void pop_back() {write().pop_back();}
+    void clear() {words_.reset();}
+    bool operator==(const Pixels &other) const {return words_==other.words_ || read()==other.read();}
+    bool operator==(const Words &other) const {return read()==other;}
+};
+
 struct ImageQuad {
     ui_coordinates::RectD bounds;
     std::uint32_t width{},height{};
-    std::vector<std::uint32_t> pixels; // owned straight-alpha RGBA8 source texels
+    Pixels pixels; // shared immutable straight-alpha RGBA8 source texels after publication
     std::uint32_t rgba=0xffffffffu;
     // Texel coordinates in this owned image. Absent means the whole image;
     // decreasing endpoints mirror an axis without changing source pixels.
@@ -190,16 +229,72 @@ inline std::optional<std::uint32_t> hud_fitted_instances(ui_coordinates::Display
     if((dx && dy) || fit.x!=int(dx/2) || fit.y!=int(dy/2) || (dx|dy)>=(1u<<trim_bits))return {};
     return ((dx|dy)<<draw_index_bits) | (dy ? letterbox_bit : 0u);
 }
+// An atlas is an ordered set of immutable blocks, not a flattened CPU image.
+// Draw offsets remain word offsets in the same shader ABI. Stable blocks are
+// shared across HUD appends and sealed pictures; only dirty suffixes are sent.
+class Atlas {
+    using Words=std::vector<std::uint32_t>;
+    std::vector<std::shared_ptr<const Words>> blocks_;
+    std::size_t words_{};
+public:
+    std::size_t size() const noexcept {return words_;}
+    bool empty() const noexcept {return !words_;}
+    void append(std::shared_ptr<const Words> block) {
+        if(!block || block->empty())return;
+        const auto count=block->size();
+        blocks_.push_back(std::move(block));words_+=count;
+    }
+    void append(Words block) {append(std::make_shared<const Words>(std::move(block)));}
+    bool prefix_of(const Atlas &next) const {
+        if(words_>next.words_)return false;
+        // The encoder's block order is deterministic. A block identity is an
+        // exact proof; only independently produced blocks need byte comparison.
+        std::size_t ai=0,bi=0,a=0,b=0;
+        while(ai<blocks_.size()) {
+            const auto &x=blocks_[ai],&y=next.blocks_[bi];
+            const auto n=std::min(x->size()-a,y->size()-b);
+            if(!(x==y && a==b) && !std::equal(x->begin()+a,x->begin()+a+n,y->begin()+b))return false;
+            a+=n;b+=n;
+            if(a==x->size()){++ai;a=0;}
+            if(b==y->size()){++bi;b=0;}
+        }
+        return true;
+    }
+    bool operator==(const Atlas &other) const {return words_==other.words_ && prefix_of(other);}
+    template<class Visit> void visit(std::size_t first,Visit write) const {
+        std::size_t offset=0;
+        for(const auto &block:blocks_) {
+            if(first<offset+block->size()) {
+                const auto begin=std::max(offset,first);
+                write(begin,std::span<const std::uint32_t>(*block).subspan(begin-offset));
+            }
+            offset+=block->size();
+        }
+    }
+    // CPU reference/test serialization. The live renderer never flattens.
+    Words flatten() const {
+        Words result;result.reserve(words_);
+        visit(0,[&](std::size_t,std::span<const std::uint32_t> block){result.insert(result.end(),block.begin(),block.end());});
+        return result;
+    }
+    std::uint32_t operator[](std::size_t at) const {
+        for(const auto &block:blocks_) {
+            if(at<block->size())return (*block)[at];
+            at-=block->size();
+        }
+        throw std::out_of_range("window atlas word");
+    }
+};
 struct Packet {
     ui_coordinates::CanvasSpace space;
     std::uint64_t frame{},owner_epoch{};
     std::vector<Draw> draws;
-    std::vector<std::uint32_t> atlas;
+    Atlas atlas;
     Layer layer=Layer::modal;
     unsigned encounter_base_draws=0;
 };
-// Copies even the high-detail tile bytes: no catalog pointer survives a draw
-// admission. Exact identity/content deduplication is local to this packet.
+// Share image allocations with the source canvas; snapshot glyph words once
+// per distinct tile, since an external font provider may own mutable bytes.
 inline bool encode(const Canvas &c,Packet &out) {
     if(!valid(c))return false;
     Packet next;next.space=c.space;next.frame=c.frame;next.owner_epoch=c.owner_epoch;next.layer=c.layer;
@@ -209,7 +304,7 @@ inline bool encode(const Canvas &c,Packet &out) {
         float(f.bounds.right),float(f.bounds.bottom),f.rgba,0,0,0});
     for(const auto &q:c.images) {
         const auto offset=unsigned(next.atlas.size());
-        next.atlas.insert(next.atlas.end(),q.pixels.begin(),q.pixels.end());
+        next.atlas.append(q.pixels.owner());
         const auto uv=q.source_uv.value_or(ui_coordinates::RectD{0,0,double(q.width),double(q.height)});
         next.draws.push_back({float(q.bounds.left),float(q.bounds.top),float(q.bounds.right),float(q.bounds.bottom),
             q.rgba,0x80000000u|(q.sampling==ImageSampling::nearest?0x40000000u:0u)|
@@ -224,7 +319,9 @@ inline bool encode(const Canvas &c,Packet &out) {
         const auto index=interner.intern(q.glyph);
         if(index==offsets.size()) {
             offsets.push_back(unsigned(next.atlas.size()));
-            native_ui::append_glyph_words(next.atlas,q.glyph);
+            std::vector<std::uint32_t> tile;
+            native_ui::append_glyph_words(tile,q.glyph);
+            next.atlas.append(std::move(tile));
         }
         const auto offset=offsets[index];
         const auto side=high?96u:24u;
@@ -233,7 +330,7 @@ inline bool encode(const Canvas &c,Packet &out) {
     }
     // Every bind group has a valid nonempty storage binding, including a page
     // that contains only vector plates. No shader reads this padding as ink.
-    if(next.atlas.empty())next.atlas.push_back(0);
+    if(next.atlas.empty())next.atlas.append(std::vector<std::uint32_t>{0});
     out=std::move(next);return true;
 }
 
@@ -259,7 +356,7 @@ public:
         if(old.frame!=next.frame || old.owner_epoch!=next.owner_epoch || old.space!=next.space)return nullptr;
         if(old.draws.size()>=next.draws.size() || old.atlas.size()>next.atlas.size() ||
            !std::equal(old.draws.begin(),old.draws.end(),next.draws.begin()) ||
-           !std::equal(old.atlas.begin(),old.atlas.end(),next.atlas.begin()))return nullptr;
+           !old.atlas.prefix_of(next.atlas))return nullptr;
         return slot.get();
     }
     void seal(std::uint64_t frame) {
