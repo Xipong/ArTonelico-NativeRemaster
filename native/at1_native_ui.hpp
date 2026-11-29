@@ -64,6 +64,20 @@ struct TextureTail {
     // Exact source REGLIST payload, owned values, no guest addresses.
     std::uint64_t tex0{}, rgbaq{}, uv0{}, uv1{}, xyz0{}, xyz1{};
 };
+// A text draw transports outlines and authored geometry, never a dense image.
+ // Origins are signed 1/1536 logical pixel units; one texel occupies cell_x/y
+ // units. The source 4x lattice has a step of 384 in those same units.
+enum class InkMode : unsigned { area, label, speaker };
+struct InkGlyph {
+    std::shared_ptr<const HighGlyph> tile;
+    int x{},y{},cell_x{},cell_y{};
+    unsigned x0{},y0{},x1{},y1{};
+    std::uint32_t rgba{};
+};
+struct InkGeometry {
+    InkMode mode{};
+    std::vector<InkGlyph> glyphs;
+};
 struct Canvas {
     int x{}, y{};
     unsigned width{}, height{};
@@ -88,6 +102,8 @@ struct Canvas {
     // canvases leave this empty. The scene owner still checks its viewport and
     // scissor before applying these owned logical coordinates.
     std::optional<std::array<int,2>> wide_origin{};
+    std::shared_ptr<const InkGeometry> ink{};
+    unsigned ink_opacity=128;
 };
 using Submit = bool (*)(const Canvas &);
 // Configure only at renderer startup, before EE execution. Tests can install
@@ -107,6 +123,18 @@ inline bool valid_glyphs(const Canvas &c) {
     if (!c.rgba.empty() || c.glyph_opacity > 128 || c.glyphs.size() > 540) return false;
     for (const auto &q : c.glyphs)
         if (bool(q.glyph.high) != high_glyphs(c) || !valid_quad(q,c.width,c.height)) return false;
+    return true;
+}
+inline bool valid_ink(const Canvas &c) {
+    if(!c.ink || !c.rgba.empty() || !c.glyphs.empty() || c.glyph_mode ||
+       c.sprite_state || c.textured_state || c.raster_scale!=4 ||
+       c.ink_opacity>128 || c.ink->glyphs.empty() || c.ink->glyphs.size()>540 ||
+       unsigned(c.ink->mode)>unsigned(InkMode::speaker))return false;
+    for(const auto &g:c.ink->glyphs)
+        if(!g.tile || g.cell_x<1 || g.cell_x>512 || g.cell_y<1 || g.cell_y>512 ||
+           g.x < -7000000 || g.x > 7000000 || g.y < -7000000 || g.y > 7000000 ||
+           g.x0>=g.x1 || g.y0>=g.y1 || g.x1>96 || g.y1>96 || (g.rgba>>24)>128)
+            return false;
     return true;
 }
 inline bool valid_sprite_tail(const Canvas &c) {
@@ -141,7 +169,7 @@ inline bool valid(const Canvas &c) {
     return placement && valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
-        (c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
+        (c.ink ? valid_ink(c) : c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
 }
 // Native draw stream: each fixed-size record owns a logical pixel index followed
 // by all density*density source texels for that pixel, in local row-major order.
@@ -156,7 +184,7 @@ struct PixelStream {
 // second allocation/copy. nullopt selects dense; zero means no source ink.
 template<class Prepare, class Append>
 inline std::optional<std::uint32_t> encode_pixel_stream(const Canvas &c, Prepare prepare, Append append) {
-    if (!valid(c) || c.glyph_mode) return std::nullopt;
+    if (!valid(c) || c.glyph_mode || c.ink) return std::nullopt;
     const auto density = c.raster_scale, stride = c.width * density;
     const auto record_words = 1u + density * density;
     // Bounded scratch occupancy avoids a second scan of the dense RGBA image.
@@ -322,6 +350,52 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
     // Worst case: 540 unique 96px tiles plus bounded tile lists/quad metadata.
     if(next.size()>700000) return false;
     out = std::move(next); return true;
+}
+// Shader ABI: [columns, record offset, mode, opacity], followed by pairs
+// [reference offset, count] for 16x16 logical-pixel bins and ordered refs.
+// Each 7-word record contains signed origin, texel size, color, resident
+// atlas offset and packed ink bounds. No glyph bytes belong to this stream.
+template<class Resolve>
+bool make_ink_stream(const Canvas &c,Resolve resolve,std::vector<std::uint32_t> &out) {
+    if(!c.ink || !valid(c))return false;
+    const unsigned columns=(c.width+15)/16,rows=(c.height+15)/16,tiles=columns*rows;
+    const auto &glyphs=c.ink->glyphs;
+    std::vector<std::vector<unsigned>> refs(tiles);
+    std::vector<unsigned> atlas;atlas.reserve(glyphs.size());
+    std::unordered_map<const HighGlyph *,unsigned> resolved;
+    for(unsigned i=0;i<glyphs.size();++i) {
+        const auto &g=glyphs[i];
+        auto it=resolved.find(g.tile.get());
+        if(it==resolved.end()) {
+            unsigned offset{};
+            if(!resolve(g.tile,offset))return false;
+            it=resolved.emplace(g.tile.get(),offset).first;
+        }
+        atlas.push_back(it->second);
+        const auto first_x=std::max(0,g.x+int(g.x0)*g.cell_x);
+        const auto first_y=std::max(0,g.y+int(g.y0)*g.cell_y);
+        const auto last_x=std::min(int(c.width)*1536,g.x+int(g.x1)*g.cell_x);
+        const auto last_y=std::min(int(c.height)*1536,g.y+int(g.y1)*g.cell_y);
+        if(first_x>=last_x || first_y>=last_y)continue;
+        // A sample cell may touch the preceding bin at a fractional edge.
+        constexpr int bin=16*1536;
+        for(int y=first_y/bin;y<=(last_y-1)/bin;++y)
+            for(int x=first_x/bin;x<=(last_x-1)/bin;++x)
+                refs[unsigned(y)*columns+unsigned(x)].push_back(i);
+    }
+    std::vector<unsigned> next(4+tiles*2);
+    next[0]=columns;next[2]=unsigned(c.ink->mode);next[3]=c.ink_opacity;
+    for(unsigned i=0;i<tiles;++i) {
+        next[4+i*2]=unsigned(next.size());next[5+i*2]=unsigned(refs[i].size());
+        next.insert(next.end(),refs[i].begin(),refs[i].end());
+    }
+    next[1]=unsigned(next.size());
+    for(unsigned i=0;i<glyphs.size();++i) {
+        const auto &g=glyphs[i];
+        next.insert(next.end(),{unsigned(g.x),unsigned(g.y),unsigned(g.cell_x)|(unsigned(g.cell_y)<<16),
+            g.rgba,atlas[i],g.x0|(g.y0<<8)|(g.x1<<16)|(g.y1<<24),0u});
+    }
+    out=std::move(next);return true;
 }
 // Direct source-area filtering can sum per-glyph integrals only when actual
 // nonzero ink cells do not overlap. Prove that in exact 1/48 logical-pixel units;
