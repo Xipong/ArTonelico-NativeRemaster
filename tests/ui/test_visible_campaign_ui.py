@@ -139,7 +139,8 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
     data, segments, read = retail
     footers = {0x92de00: 0x2c2b68, 0x92e508: 0x2c8440, 0x92e598: 0x2c880c,
                0x942580: 0x30deb0, 0x9425b0: 0x30e644, 0x9426d0: 0x30f2c0,
-               0x942720: 0x30fa64, 0x942758: 0x30fca0, 0x9616b8: 0x328000}
+               0x942720: 0x30fa64, 0x942758: 0x30fca0, 0x942928: 0x311bf0,
+               0x9616b8: 0x328000}
     names = {0x8a8a50: 0x6ebac0, 0x8b47f0: 0x6f3de0}
     expected = {
         0x9425e8: ('装備変更', 'Сменить экипировку'),
@@ -160,6 +161,8 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
         source = data[off:data.index(b'\0', off)].decode('cp932')
         controls = ui.tokens(source)
         assert controls[-2:] == ['IM00', 'IM01']
+        if off == 0x942928:
+            assert controls == ['IM06', 'IM00', 'IM01']
         parts = authored['targets'][key(off)]['parts']
         assert parts[-3:] == ['　Подтвердить', '　Назад', '']
         expected[off] = source, ''.join(p+t for p, t in zip(parts, [*controls, ''], strict=True))
@@ -182,6 +185,60 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
         cursor += nt
         seen.add(off)
     assert seen == expected.keys() and cursor == len(payload)
+
+
+def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, retail):
+    data, segments, read = retail
+    expected = {
+        # Cards item use effect and monster appearance/trophy headings.
+        0x92e230: ('使用効果', 'Эффект', [(0x2c5f44, 0x2c5f50)]),
+        0x92e2d8: ('出現場所', 'Где встречается', [(0x2c7a00, 0x2c7a04)]),
+        0x92e2e8: ('ドロップアイテム', 'Трофеи', [(0x2c7b38, 0x2c7b3c)]),
+        # Upgrade and crafting confirmation lists.
+        0x9425f8: ('パワード', 'Усиление', [(0x30ea3c, 0x30ea40), (0x30f088, 0x30f08c)]),
+        0x960c00: ('はい', 'Да', [(0x315a18, 0x315a1c)]),
+        0x960c08: ('いいえ', 'Нет', [(0x315a2c, 0x315a30)]),
+        # Status wardrobe and crafting detail widgets.
+        0x960da8: ('コスチューム', 'Костюмы', [(0x319be0, 0x319be4)]),
+        0x960eb0: ('始めは歌わない', 'Не петь в начале', [(0x31c54c, 0x31c550)]),
+        0x960f08: ('グラスノ結晶', 'Кристалл грасно', [(0x31f530, 0x31f534)]),
+        0x960f38: ('古いアイテム', 'Прежний предмет', [(0x31fe50, 0x31fe54)]),
+    }
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
+    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    assert report['count'] == report['direct_candidates'] == len(expected)
+    pairs = ui.font_pairs(data)
+    cursor = 44
+    emitted = set()
+    for _ in expected:
+        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
+        cursor += ui.ROW.size
+        source, target, producers = expected[off]
+        assert flags == 0
+        assert payload[cursor:cursor+ns] == source.encode('cp932') + b'\0'
+        assert payload[cursor+ns:cursor+ns+nt] == ui.lower(target, pairs)
+        cursor += ns + nt
+        for hi_pc, lo_pc in producers:
+            high, = read(hi_pc, '<I')
+            low, = read(lo_pc, '<I')
+            assert high >> 26 == 15 and low >> 26 == 9  # LUI; ADDIU
+            assert (high >> 16) & 31 == (low >> 21) & 31
+            pointer = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
+            assert pointer == ui.guest_address(segments, off, ns)
+        emitted.add(off)
+    assert emitted == expected.keys() and cursor == len(payload)
+
+    # Both cards forward their descriptors. The shared list stores the
+    # option's pointer in the widget, then renders through the same draw path.
+    for site, callee in (
+        (0x2c6360, 0x11e3d4), (0x2c7dc0, 0x11e3d4), (0x11e4e0, 0x119060),
+        (0x30ea90, 0x2bebb8), (0x30f0dc, 0x2bebb8), (0x315a54, 0x2bebb8),
+        (0x2bedb8, 0x11e274), (0x11e2a8, 0x11e0ec), (0x2bedec, 0x119060),
+        (0x31c61c, 0x142ca8), (0x142400, 0x11e274), (0x1425f4, 0x1163b0),
+        (0x31f6f4, 0x119060), (0x31ff24, 0x1163b0),
+        (0x119074, 0x1163b0), (0x1163ec, 0x116588), (0x117638, 0x13233c),
+    ):
+        assert read(site, '<I') == (0x0c000000 | (callee >> 2),)
 
 
 def test_battle_skill_description_and_hp_label_source_rows(authored, retail):

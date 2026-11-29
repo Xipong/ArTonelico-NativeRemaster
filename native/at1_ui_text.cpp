@@ -136,7 +136,7 @@ struct State {
     std::map<std::array<unsigned,5>,unsigned> skill_flow_profiles;
     std::vector<Scope> scopes;
     std::array<CopyBinding,copy_count> copies{};std::uint64_t copy_generation{};
-    RecipeMessage recipe,heading;
+    RecipeMessage recipe,heading,crafting_heading;
     PickupMessage pickup;
     bool heading_ready{};
     Target heading_draw;
@@ -305,7 +305,8 @@ bool copy_frame(const Cpu &c) {
 }
 constexpr unsigned recipe_slots(std::uint32_t source) {
     switch(source) {
-    case 0xa5fa50:case 0xa5fa78:case 0xa5fbd8:return 1;
+    case 0xa5fa50:case 0xa5fa78:case 0xa5fbd8:
+    case 0xa5fee8:case 0xa5fef8:case 0xa5ff18:return 1;
     case 0xa5faf8:return 3;
     case 0xa5fb38:case 0xa5fb88:return 4;
     default:return 0;
@@ -422,19 +423,9 @@ void commit_recipe_heading(const Cpu &c,std::uint32_t pc) {
         c.r[16].w[0]==h.source && c.r[2].w[0]==h.jp.size()-1 && recipe_call_binding(edge) && equal(h.source,h.jp);
     if(!state.heading_ready)state.heading={};
 }
-bool begin_recipe_heading(const Cpu &c,std::uint32_t o) {
-    if(!state.heading_ready || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=0x427e60)return false;
-    const auto sp=c.r[29].w[0];const auto &h=state.heading;
-    if(!span(sp,2344) || o!=sp+656 || ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c ||
-       ld64(sp+2272)!=0x11e4e8 || ld64(sp+2288)!=h.owner+0x2ebcc || ld64(sp+2304)!=0x11e430 ||
-       ld64(sp+2336)!=0x312d9c || ld16(0x427e6c)!=16)return false;
-    const auto &t=state.targets[h.format],&n=state.targets[h.name];
-    if(ld32(0x427e78)!=h.source || ld32(o)!=h.source || !equal(h.source,h.jp) ||
-       !equal(t.source,t.original) || !equal(n.source,n.original)) {
-        state.heading={};state.heading_ready=false;return false;
-    }
-    if(!binding() || c.r[28].w[0]!=0xa7ea70 || !recipe_call_binding(*recipe_edge(h.producer)) ||
-       !state.heading_saved.empty() || state.scopes.size()>=64 || h.ru.size()>511 || !recipe_plain_name(h.ru))return false;
+bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
+    const auto sp=c.r[29].w[0];
+    if(!binding() || c.r[28].w[0]!=0xa7ea70 || !state.heading_saved.empty() || state.scopes.size()>=64 || h.ru.size()>511 || !recipe_plain_name(h.ru))return false;
     Target draw;draw.target=h.ru;
     for(std::uint32_t i=0;i+1<draw.target.size();i+=2)draw.ordinary.push_back(i);
     if(!admission(draw,o))return false;
@@ -448,6 +439,71 @@ bool begin_recipe_heading(const Cpu &c,std::uint32_t o) {
     state.scopes.push_back({sp,o,h.source,draw.pointer,2160,h.format,0,true});
     state.heading_draw=std::move(draw);++stats.draws;++stats.matched;state.targets[h.format].seen=true;
     return true;
+}
+bool begin_recipe_heading(const Cpu &c,std::uint32_t o) {
+    if(!state.heading_ready || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=0x427e60)return false;
+    const auto sp=c.r[29].w[0];const auto &h=state.heading;
+    if(!span(sp,2344) || o!=sp+656 || ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c ||
+       ld64(sp+2272)!=0x11e4e8 || ld64(sp+2288)!=h.owner+0x2ebcc || ld64(sp+2304)!=0x11e430 ||
+       ld64(sp+2336)!=0x312d9c || ld16(0x427e6c)!=16)return false;
+    const auto &t=state.targets[h.format],&n=state.targets[h.name];
+    if(ld32(0x427e78)!=h.source || ld32(o)!=h.source || !equal(h.source,h.jp) ||
+       !equal(t.source,t.original) || !equal(n.source,n.original)) {
+        state.heading={};state.heading_ready=false;return false;
+    }
+    return recipe_call_binding(*recipe_edge(h.producer)) && draw_recipe_heading(c,o,h);
+}
+// These three crafting panels format a fresh heading just before drawing
+// their own type-16 widget. The main recipe heading has a different lifetime.
+struct CraftingHeadingEdge {
+    unsigned format,call,draw_return,widget,source_offset;
+};
+constexpr CraftingHeadingEdge crafting_headings[]={
+    {0xa5fee8,0x31ebb0,0x31ecf8,0x4275f0,86},
+    {0xa5fef8,0x31f474,0x31f6fc,0x426d50,1100},
+    {0xa5ff18,0x31fdd0,0x31fdf4,0x427f20,436},
+};
+bool crafting_heading_binding(const CraftingHeadingEdge &e) {
+    return ld32(e.call)==0x0c0f5a46 && ld32(e.call+4)==(0x24a50000|(e.format&0xffff)) &&
+        ld32(e.call+8)==(0x26100000|((e.widget-96)&0xffff)) && ld32(e.call+12)==0xae110078 &&
+        ld32(e.draw_return-8)==0x0c046418 && ld32(0x119074)==0x0c0458ec &&
+        ld32(0x1163ec)==0x0c045962 && ld32(0x116560)==0xae320000 && ld32(0x117638)==0x0c04c8cf;
+}
+void capture_crafting_heading(const Cpu &c,const CraftingHeadingEdge &e) {
+    state.crafting_heading={};
+    const auto owner=c.r[18].w[0],sp=c.r[29].w[0],source=c.r[4].w[0];
+    if(state.mode!=at1_text::Mode::present || !state.proportional || c.r[28].w[0]!=0xa7ea70 ||
+       c.r[31].w[0]!=e.call+8 || !span(owner,e.source_offset+1) ||
+       source!=owner+e.source_offset || source!=c.r[17].w[0] || c.r[5].w[0]!=e.format ||
+       (sp&15) || !span(sp,64) || !crafting_heading_binding(e))return;
+    const auto format=find_source(e.format),name=find_source(c.r[6].w[0]);
+    if(format==state.targets.size() || name==state.targets.size())return;
+    const auto &t=state.targets[format],&n=state.targets[name];
+    if(t.external || t.format!=1 || n.external || n.format || !n.controls.empty() ||
+       !recipe_plain_name(n.original) || !recipe_plain_name(n.target))return;
+    const std::array jp_args{&n.original},ru_args{&n.target};
+    auto jp=recipe_expand(t.original,jp_args,234);
+    auto ru=recipe_expand(t.target,ru_args,512);
+    if(!jp.empty() && !ru.empty())
+        state.crafting_heading={owner,sp,source,e.draw_return,e.call,format,name,std::move(jp),std::move(ru)};
+}
+bool begin_crafting_heading(const Cpu &c,std::uint32_t o) {
+    const auto &h=state.crafting_heading;
+    const auto sp=c.r[29].w[0];
+    if(!h.owner || c.r[31].w[0]!=0x117640 || !span(sp,2288) || o!=sp+656 ||
+       h.sp!=sp+2288 || ld64(sp+2216)!=0x1163f4 || ld64(sp+2240)!=h.owner ||
+       ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=h.retire)return false;
+    for(const auto &e:crafting_headings)
+        if(h.producer==e.call && c.r[21].w[0]==e.widget && ld16(e.widget+12)==16) {
+            auto witness=std::move(state.crafting_heading);
+            state.crafting_heading={};
+            const auto &t=state.targets[witness.format],&n=state.targets[witness.name];
+            return ld32(e.widget+24)==witness.source && ld32(o)==witness.source &&
+                crafting_heading_binding(e) && equal(witness.source,witness.jp) &&
+                equal(t.source,t.original) && equal(n.source,n.original) &&
+                draw_recipe_heading(c,o,witness);
+        }
+    return false;
 }
 std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru) {
     const auto &pending=state.recipe;const auto sp=c.r[29].w[0];
@@ -2121,6 +2177,14 @@ bool observe(Cpu &c,std::uint32_t pc) {
     default:break;
     }
     if(const auto *edge=recipe_edge(pc)){capture_recipe_message(c,*edge);return false;}
+    for(const auto &edge:crafting_headings)if(edge.call==pc) {
+        capture_crafting_heading(c,edge);return false;
+    }
+    if(pc && pc==state.crafting_heading.retire) {
+        if(c.r[29].w[0]==state.crafting_heading.sp && c.r[18].w[0]==state.crafting_heading.owner)
+            state.crafting_heading={};
+        return false;
+    }
     if(pc==0x3145ec || pc==0x3167fc){commit_recipe_heading(c,pc);return false;}
     if(pc==0x314a58 || pc==0x316a90) {
         if(state.heading.owner==c.r[16].w[0]){state.heading={};state.heading_ready=false;}
@@ -2139,7 +2203,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     }
     if(pc!=0x132af0 && pc!=0x13233c)return false;
     auto o=object(c,pc);if(!span(o,180))return false;
-    if(pc==0x13233c && begin_recipe_heading(c,o))return false;
+    if(pc==0x13233c && (begin_crafting_heading(c,o) || begin_recipe_heading(c,o)))return false;
     if(state.mode==at1_text::Mode::present)if(auto *b=find_copy(o)) {
         require(binding() && c.r[28].w[0]==0xa7ea70 && state.scopes.size()<64,
             "published UI copied-dialogue consumer binding drift; terminate session");

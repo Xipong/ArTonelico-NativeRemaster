@@ -94,6 +94,43 @@ def validate_recipe_consumers(sources):
         recipe_pinned_body(sources[f'unit_{unit}.cpp'], lo, hi, digest, overlap)
 
 
+CRAFTING_HEADING_UNIT = 'unit_0087.cpp'
+# Each panel uses the retail formatter, writes its own type-16 widget, and
+# draws that same list. Pin the three source/return spans and shared draw walk.
+CRAFTING_HEADINGS = (
+    (0x31eb98, 0x31ed00, 'eb7f4229eaf60292b8ed30552270be6e6496b9b15e523369364b8fcf4398ef1f',
+     0x31ebb0, 280, 0x31ecf8),
+    (0x31f45c, 0x31f704, 'fb8e027a3f451af172551c966d76cf1e8c95d67ac6ae3e0e448a5d3d239b8c6d',
+     0x31f474, 264, 0x31f6fc),
+    (0x31fdb8, 0x31fe00, '419056414086315cd973b08055e7180d3bc914cf9d1def502fb02c0ccd4d384a',
+     0x31fdd0, 232, 0x31fdf4),
+)
+
+
+def instrument_crafting_headings(sources, image):
+    recipe_pinned_body(sources['unit_0005.cpp'], 0x1163b0, 0x116420,
+                       '1ac40f29ea7014bccf61bab16cff81da9f7d0407ff0a64e00a8daeca34227b4e')
+    recipe_pinned_body(sources['unit_0006.cpp'], 0x119060, 0x119088,
+                       '8a0d6f29aa11d9ae21beda1e848f0cdb395a8cc5be48fbc42883ca5512ab8394')
+    source = sources[CRAFTING_HEADING_UNIT]
+    for lo, hi, digest, capture, amount, retire in CRAFTING_HEADINGS:
+        for pc, word in ((capture, 0x0c0f5a46), (capture + 4, 0x24a50000 | (0x10000 - amount)),
+                         (capture + 12, 0xae110078), (retire - 8, 0x0c046418)):
+            if struct.unpack('<I', image.read(pc, 4))[0] != word:
+                raise ValueError(f'Crafting heading ELF drift {pc:08X}')
+        stock = recipe_pinned_body(source, lo, hi, digest)
+        call = (f'c.r[31].sd[0] = static_cast<std::int32_t>(0x{capture+8:08X}u); '
+                f'set32(c.r[5], c.r[5].w[0] - {amount}u);  if (depth < kMaxDepth) unit_00B5(c, 225u')
+        label = f'L_{retire:08X}:\n'
+        if stock.count(call) != 1 or stock.count(label) != 1:
+            raise ValueError(f'Crafting heading capture/draw return drift {capture:08X}')
+        capture_hook = f' ps2::at1_ui_text::observe(c, 0x{capture:08X}u);  if'
+        updated = stock.replace(call, call.replace('  if', capture_hook, 1), 1)
+        updated = updated.replace(label, label + f'    ps2::at1_ui_text::observe(c, 0x{retire:08X}u);\n', 1)
+        source = source.replace(stock, updated, 1)
+    return '#include "at1_ui_text.hpp"\n' + source
+
+
 def instrument_recipe_message(source, image):
     for pc, expected in RECIPE_MESSAGE_WORDS.items():
         if struct.unpack('<I', image.read(pc, 4))[0] != expected:
@@ -1275,6 +1312,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
     recipe_unit = 'unit_0085.cpp'
     validate_recipe_consumers(sources)
     transformed[recipe_unit] = instrument_recipe_message(sources[recipe_unit], image).encode()
+    transformed[CRAFTING_HEADING_UNIT] = instrument_crafting_headings(sources, image).encode()
     transformed.update(instrument_field_pickup(sources, image))
     transformed[ATTACK_CAPTION_UNIT] = instrument_attack_caption(sources[ATTACK_CAPTION_UNIT], image).encode()
     for pc, name in targets.items():
@@ -1351,6 +1389,9 @@ def instrument(folder, output, elf, binding, *, profile=None):
                                             for u, lo, hi, digest in DIALOGUE_AOT}},
                'recipe_message': {'unit': recipe_unit, 'capture': '00314514', 'retire': '00314544',
                                   'consumer': '0013F2E8', 'aot_sha256': RECIPE_MESSAGE_AOT_SHA},
+               'crafting_headings': {'unit': CRAFTING_HEADING_UNIT,
+                                     'routes': {f'{capture:08X}': f'{retire:08X}'
+                                                for _, _, _, capture, _, retire in CRAFTING_HEADINGS}},
                'attack_caption': {'unit': ATTACK_CAPTION_UNIT, 'width': '002B988C',
                                   'bodies': {f'{lo:08X}-{hi:08X}': digest for lo, hi, digest in ATTACK_CAPTION_BODIES}},
                'system_widgets': {'unit': system_unit, 'entry': f'{begin:08X}',

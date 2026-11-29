@@ -267,6 +267,54 @@ int main(int argc,char **argv) {try {
         draw(jp);
     }
 
+    // Capture from the pinned formatter/store instructions and exercise the
+    // existing type-16 builder and native draw with controlled outer frames.
+    struct CraftHeading {
+        void (*produce)(Cpu &,unsigned);
+        unsigned source_offset,format,widget,draw_return;
+        const unsigned char *target;
+    };
+    for(const auto &route:std::array<CraftHeading,3>{{
+        {gen::recipe_craft_0,86,0xa5fee8,0x4275f0,0x31ecf8,target_a5fee8},
+        {gen::recipe_craft_1,1100,0xa5fef8,0x426d50,0x31f6fc,target_a5fef8},
+        {gen::recipe_craft_2,436,0xa5ff18,0x427f20,0x31fdf4,target_a5ff18},
+    }}) {
+        const auto source=owner+route.source_offset,name=0x9bde70u;
+        const auto jp=expand(at(route.format),std::array{at(name)});
+        const auto ru=expand(reinterpret_cast<const char*>(route.target),
+                             std::array{std::string(target_for(name))});
+        auto produce=[&]() {
+            auto cpu=cold();cpu.r[16].w[0]=0x420000;cpu.r[18].w[0]=owner;
+            cpu.r[29].w[0]=stack+2288;cpu.r[2].w[0]=name;
+            route.produce(cpu,0);
+            check(ld32(route.widget+24)==source && at(source)==jp &&
+                  cpu.r[2].w[0]==jp.size(),"crafting stock formatter return, bytes and descriptor");
+            // Install the later widget/list frames after the formatter returns.
+            st64(stack+2216,0x1163f4);st64(stack+2240,owner);
+            st64(stack+2256,0x11907c);st64(stack+2272,route.draw_return);
+        };
+        auto draw=[&](const std::string &expected) {
+            auto cpu=cold();cpu.r[21].w[0]=route.widget;cpu.r[23].w[0]=ctrl;
+            std::fill_n(g_ram+heading_scratch,512,0xa5);
+            const auto original=at(source);
+            gen::recipe_widget(cpu,0,0);
+            check(drawn==expected && cpu.pc==0x117640,"crafting exact draw bytes");
+            check(ld32(heading_obj)==source && ld32(route.widget+24)==source &&
+                  at(source)==original && cpu.r[29].w[0]==stack &&
+                  std::all_of(g_ram+heading_scratch,g_ram+heading_scratch+512,[](auto b){return b==0xa5;}),
+                  "crafting draw restored stock string, object, widget and scratch");
+        };
+        produce();draw(ru);draw(jp);
+        produce();st64(stack+2240,owner+4);draw(jp);st64(stack+2240,owner);
+        auto retired=cold();retired.r[18].w[0]=owner;retired.r[29].w[0]=stack+2288;
+        check(!ui::observe(retired,route.draw_return),"crafting return hook stays stock");
+        draw(jp);
+        produce();st8(source,ld8(source)^1);draw(at(source));
+        produce();st64(stack+2272,route.draw_return+8);draw(jp);
+        check(!ui::observe(retired,route.draw_return),"crafting unconsumed witness retires");
+    }
+    std::cout<<"PASS three crafting type-16 heads: stock format, exact RU, restored scratch, frame/source refusals and draw-return retirement\n";
+
     const std::array<std::string,4> args{"100", "S", at(ld32(0x70f088)), "5"};
     for(unsigned i=0;i<args.size();++i) std::strcpy(reinterpret_cast<char*>(g_ram+ctrl+i*64),args[i].c_str());
     for(auto [format,n,ret]: {std::array{0xa5fa78u,1u,0x3145ecu},std::array{0xa5fbd8u,1u,0x315818u},

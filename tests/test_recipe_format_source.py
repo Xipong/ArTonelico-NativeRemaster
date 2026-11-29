@@ -24,6 +24,8 @@ PIN = {
     '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
     '000C': '2b998140d4d3a91928c6cd25d1731558f7feaa15f116411f0733ab5b2d60cd68',
     '0022': 'a764467ae2c984cc1df9c307f988659a8adb01e2fabd93575d1dd4673d8b0b88',
+    '0006': '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934',
+    '0087': 'bbc6a0b4c8e5c1000df7941e02ee4794bd421863b5aea01575679bc6757b1e9f',
     '0085': '296a749dd7d8e14e7b67bffdc9100b0cc7bfc04b20e971cb442f32ab9c22ce22',
     '0086': '025e5298d85a08606cf6e3f0328bbfc9ef2f48b95f00904ab1bab966055b3006',
     '0075': '864668269284fe1ff103b2bfacbf6dcb7b8511442f4fd1400062add87e5547a6',
@@ -62,8 +64,17 @@ def main():
     # Exercise the admission before promoting the private rows. No replacement
     # wording or mechanically derived target enters this fixture.
     candidate['records'] += candidate.pop('deferred_records', [])
+    authored = compiler.load_json(PROJECT/'localization/ru-campaign/ui.targets.json')['targets']
+    for off in (0x960ee8, 0x960ef8, 0x960f18):
+        key = f'SLPS_256.04:ui/cstr/{off:08x}'
+        raw = elf[off:elf.index(b'\0', off)+1]
+        target = authored[key]
+        assert hashlib.sha256(raw).hexdigest() == target['source_sha256']
+        candidate['records'].append({'id': key, 'offset_hex': f'0x{off:08x}',
+            'source_hex': raw.hex(), 'ja': raw[:-1].decode('cp932'),
+            'ru': '%s'.join(target['parts'])})
     package, report = compiler.compile_package(elf, candidate)
-    assert len(report['records']) == 7 and report['recipe_templates'] == 6
+    assert len(report['records']) == 10 and report['recipe_templates'] == 9
     pos = 44
     rows = {}
     pairs = compiler.font_pairs(elf)
@@ -85,7 +96,7 @@ def main():
     assert len(calls) == 120 and list(calls.values()).count(0x0c0f5a46) == 119
     assert calls[0x314514] == 0x0c0f5a46
     assert struct.unpack_from('<I', elf, 0x314518-0xff000)[0] == 0x24a5fa50
-    print(f'AT1UI01 {len(rows)} rows/6 templates; '
+    print(f'AT1UI01 {len(rows)} rows/9 templates; '
           f'{len(calls)} retail .text direct edges; author package {report["package_sha256"]}', flush=True)
 
     sources = {u: get_unit(u) for u in PIN}
@@ -105,6 +116,19 @@ def main():
             pass
         else:
             raise AssertionError('Recipe AOT drift or duplicate instrumentation admitted')
+    crafting = instrumenter.instrument_crafting_headings(
+        {f'unit_{u}.cpp': code for u, code in sources.items()}, image)
+    assert re.sub(r'    ps2::at1_ui_text::observe\(c, 0x[0-9A-F]{8}u\);\n| ps2::at1_ui_text::observe\(c, 0x[0-9A-F]{8}u\);',
+                  '', crafting.removeprefix('#include "at1_ui_text.hpp"\n')) == sources['0087']
+    wrong = {f'unit_{u}.cpp': code for u, code in sources.items()}
+    wrong['unit_0087.cpp'] = wrong['unit_0087.cpp'].replace('c.r[18].w[0] + 1100u',
+                                                         'c.r[18].w[0] + 1101u', 1)
+    try:
+        instrumenter.instrument_crafting_headings(wrong, image)
+    except ValueError as why:
+        assert 'Recipe complete AOT body drift' in str(why)
+    else:
+        raise AssertionError('Changed crafting formatter destination passed the AOT check')
     announce = part(patched, 0x3144e0, 0x314554)
     finish = '    c.r[4].d[0] = 0ull | 59808ull;'
     if finish not in announce:
@@ -136,6 +160,13 @@ def main():
         finish = part(patched, stop, end).split('    st32((c.r[15].w[0] + 32376u), c.r[16].w[0]);\n')[0]
         pieces.append(f'void recipe_{symbol}(Cpu &c,unsigned depth) {{\n' + part(patched,start,stop) + finish +
                       '    st32((c.r[15].w[0] + 32376u), c.r[16].w[0]);\n    return;\n}\n')
+    for i, (begin, end) in enumerate(((0x31eba0, 0x31ebf0), (0x31f464, 0x31f4a4),
+                                     (0x31fdc0, 0x31fdf4))):
+        capture = part(crafting, begin, end)
+        store = '    st32((c.r[16].w[0] + 120u), c.r[17].w[0]);\n'
+        assert capture.count(store) == 1
+        pieces.append(f'void recipe_craft_{i}(Cpu &c, unsigned depth) {{\n'
+                      + capture[:capture.index(store)+len(store)] + '}\n')
     widgets = sources['0005']
     pieces.append('void unit_0005(Cpu &c,unsigned entry,unsigned depth) {\n'
                   'if(entry==146)goto L_00116510;throw std::runtime_error("unexpected widget call");\n' +
