@@ -68,6 +68,41 @@ class HostPresentation(unittest.TestCase):
         stamps = [int(stamp) for _, stamp in acks]
         self.assertEqual(stamps,sorted(stamps))
 
+    def test_render_tail_preserves_timestamps_and_defers_io_across_owners(self):
+        unit, binary = self.out/'route-tail.cpp', self.out/'route-tail'
+        unit.write_text(r'''
+#include "ps2/at1_tail_trace.hpp"
+#include <chrono>
+#include <thread>
+
+int main() {
+    namespace trace = ps2::tail_trace;
+    trace::DeferEvents deferred;
+    const trace::Clock::time_point begin{std::chrono::microseconds(31)};
+    const trace::Clock::time_point end{std::chrono::microseconds(39)};
+    trace::event("seal", 11, 2, 3, begin, end);
+    const auto append = [&] {
+        for (unsigned i = 0; i < trace::event_limit/2 + 1; ++i)
+            trace::event("worker", 12, i, 0, begin, end);
+    };
+    std::thread worker(append);
+    append();
+    worker.join();
+    std::fputs("[work finished]\n", stderr);
+}
+''')
+        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
+                                   '-I' + str(ROOT/'upstream/runtime/runtime/include'),
+                                   str(unit), '-o', str(binary)], check=True, timeout=30)
+        result = subprocess.run([str(binary)], capture_output=True, text=True, check=True,
+                                timeout=10, env={**os.environ, 'AT1_RENDER_TAIL_TRACE': '11:12'})
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[0], '[work finished]')
+        self.assertEqual(lines[1], '[at1-tail] kind=seal frame=11 a=2 b=3 begin=31000 end=39000')
+        self.assertEqual(len(lines), 8194)
+        self.assertEqual(lines[-1], '[at1-tail] event limit reached')
+
     def test_threaded_owner_wiring_and_capture_exclusion(self):
         # Structural integration guard; the Win32 runner separately EXECUTES
         # these exact owner functions with real SDL visibility and controlled

@@ -733,7 +733,8 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     if mode == 'ui_text':
                         # Model the declared generated-list owners; the GPU
                         # bridge belongs to the renderer's separate source set.
-                        for public in (*module.SYSTEM_NATIVE_SOURCES, 'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
+                        for public in (*module.SYSTEM_NATIVE_SOURCES, 'native/at1_deferred_enter.hpp',
+                                       'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
                             if public == 'native/at1_native_ui_bridge.hpp':
                                 continue
                             result['module_sources'][public] = module.digest(ROOT / public)
@@ -1526,7 +1527,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
         # supply missing dependencies from the authenticated runtime snapshot.
         origin = ROOT/'upstream/runtime/runtime/include'
         for name in ('ps2/memory.hpp', 'ps2/mmi.hpp', 'ps2/scratch_revision.hpp',
-                     'scene_registry_revision.hpp'):
+                     'scene_registry_revision.hpp', 'source_memory_revision.hpp'):
             source = origin/name
             target = cache['runtime']/'runtime/include'/name
             if not target.exists():

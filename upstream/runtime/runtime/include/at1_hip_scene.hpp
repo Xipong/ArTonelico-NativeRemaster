@@ -59,7 +59,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(unsigned desc
     const auto bytes=16u+64u*count;
     if(read<std::uint32_t>(descriptor+4)!=16u*count)
         throw std::runtime_error("HiP planar geometry extent disagrees with its descriptor");
-    source(descriptor,bytes);at1_geometry::observe_world_resources();
+    source(descriptor,bytes);
     auto result=at1_geometry::world_resources.get_object<scene_source::WorldGeometry>(descriptor,bytes,
         [=]{return source(descriptor,bytes);},
         [=](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> input) {
@@ -137,13 +137,13 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
         throw std::runtime_error("HiP material record is invalid");
     const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
     if(!loops && !((tag>>46)&1))return parent;
-    source(address,bytes);at1_geometry::observe_world_resources();
+    source(address,bytes);
     return at1_geometry::world_resources.get_material(address,bytes,
         [=]{return source(address,bytes);},decode_material,std::move(parent));
 }
 inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsigned address,
         std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
-    address=physical(address);source(address,16);at1_geometry::observe_world_resources();
+    address=physical(address);source(address,16);
     return at1_geometry::world_resources.get_material(address,16,
         [=]{return source(address,16);},
         [](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
@@ -163,7 +163,6 @@ inline unsigned indexed_texture(unsigned chunk,unsigned index,bool packet) {
             4ull*(8ull+read<std::uint32_t>(end+16)+read<std::uint32_t>(end+20));
         end=advance(end,bytes);
     }
-    at1_geometry::observe_world_resources();
     const auto bytes=end-chunk;
     const auto table=at1_geometry::world_resources.get_object<TextureIndex>(chunk,bytes,
         [=]{return source(chunk,bytes);},[=](TextureIndex &out,std::span<const std::uint8_t>) {
@@ -227,7 +226,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     if(part!=authored_part){part=authored_part;st32(slot,part);}
     if(const auto known=at1_geometry::world_resources.find_object<Part>(part,context))return known;
     const auto bytes=next_record(part)-part;
-    at1_geometry::observe_world_resources();
     const auto result=at1_geometry::world_resources.get_object<Part>(part,bytes,
         [=]{return source(part,bytes);},
         [=](Part &out,std::span<const std::uint8_t>,const std::shared_ptr<const Part> &previous) {

@@ -56,7 +56,10 @@ void transfer(int,const std::uint8_t*d,unsigned n){++deliveries;last_bytes.assig
 void transfer_hse(const std::uint8_t *data,unsigned qwc,std::span<const at1_scene_capture::hse_gif::Claim>) {
     transfer(3,data,qwc); // controlled GIF boundary; the real consumer has its own regression
 }
-void transfer_native(const at1::native_packets::Message&m){++native_deliveries;last_message=m;transfer(3,m.packet.data(),m.qwc);}
+void transfer_native(const at1::native_packets::Message&m){
+ ++native_deliveries;transfer(3,m.packet.data(),m.qwc);
+ last_message=m;last_message.packet=last_bytes;
+}
 void transfer_scene(const at1_scene_provenance::Message&){throw std::runtime_error("unexpected scene transfer");}
 void transfer_q38(const std::uint8_t *,unsigned,const q38_source::Receipt &){throw std::runtime_error("unexpected Q38 transfer");}
 }

@@ -3,6 +3,7 @@
 // Default singleton, source validation and lazy context-read order are unchanged.
 #include "at1_hse_source_adapter.hpp"
 #include "at1_hse_register_bridge.hpp"
+#include "source_memory_revision.hpp"
 namespace ps2::at1_hse_owner_hooks {
 namespace registers=at1_hse_register_bridge;
 inline at1::hse_actor_session::Session<Receipt> session;
@@ -15,7 +16,21 @@ template<class T> inline T read(std::uint32_t address)noexcept{return source_ada
 inline bool source_matches()noexcept{return source_adapter.source_matches();}
 inline void invalidate()noexcept{source_adapter.invalidate();}
 inline bool valid()noexcept{return source_adapter.valid();}
-inline bool configure(const std::uint8_t* memory,std::size_t size,bool on=false)noexcept{return source_adapter.configure(memory,size,on);}
+template<source_memory_revision::Proof proof,const auto &spans>
+inline bool tracked_source_matches(at1::hse_owner_layout::MemoryView view) noexcept {
+ static_assert([] {
+  for (const auto span:spans)
+   if (!source_memory_revision::covers_code(proof,span.address,span.bytes)) return false;
+  return true;
+ }());
+ static source_memory_revision::CachedCheck cache;
+ const auto revision=view.size==32u*1024u*1024u ? source_memory_revision::revision(view.data,proof) : 0;
+ return cache.matches(revision,[view] { return at1::hse_source_signatures::matches(view,spans); });
+}
+inline bool configure(const std::uint8_t* memory,std::size_t size,bool on=false)noexcept{
+ return source_adapter.configure(memory,size,on,tracked_source_matches<
+     source_memory_revision::Proof::hse_owner,at1::hse_source_signatures::owner_spans>);
+}
 inline bool inputs(std::uint32_t owner,Inputs&out)noexcept{return source_adapter.inputs(owner,out);}
 inline void reset_begin(const Cpu&c)noexcept{source_adapter.reset_begin([&c]()noexcept{return registers::reset(c);});}
 inline void reset_complete(const Cpu&c)noexcept{source_adapter.reset_complete([&c]()noexcept{return registers::reset(c);});}

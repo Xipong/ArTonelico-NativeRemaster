@@ -287,15 +287,20 @@ int run(const std::string &dir,unsigned scale) {
     const auto fit=native_video::fit(out_w,out_h,false);
     native_scene_extent(out_w,out_h,width,height,true);
     std::uint64_t frame=0;
-    const auto seal=[&](const DisplaySource &d,bool wide,bool expect_movie,const std::string &name="") {
+    unsigned movie_records=0, movie_reuses=0;
+    const auto seal=[&](const DisplaySource &d,bool wide,bool expect_movie,const std::string &name="",
+                        bool expect_reuse=false) {
         const auto rect=native_video::fit(out_w,out_h,wide);
         U blit[8]{d.width*g_scale,d.height*g_scale,0,0,0,U(rect.width),U(rect.height),0x80000000u};
         flush_all();
         const bool selected=seal_pc_scene(d,rect,blit,++frame,wide,wide);
-        if (bool(g_fmv_seal.group)!=expect_movie || (expect_movie && !selected)) {
+        const bool recording=bool(g_fmv_seal.group);
+        if (recording!=(expect_movie && !expect_reuse) || (expect_movie && !selected)) {
             std::cerr << "FMV seal frame=" << frame << " selected=" << selected << " expected_movie=" << expect_movie << '\n';
-            require(false,"certified FMV scanout selection");
+            require(false,"certified FMV scanout selection and recording");
         }
+        movie_records+=recording;
+        movie_reuses+=expect_movie && !recording;
         submit();
         if (name.empty()) return;
         if (!expect_movie) {
@@ -319,9 +324,22 @@ int run(const std::string &dir,unsigned scale) {
     g_render_percent=100;
     strips(point,true,tint);
     seal(source,false,true,"native-100");
+    const auto initial_extent=native_video::scene_extent(fit.width,fit.height,g_render_percent);
+    const auto initial_pixels=read_native_pixels(initial_extent);
+    seal(source,false,true,"",true);
+    require(read_native_pixels(initial_extent)==initial_pixels,"exact FMV repeat changed output");
+
     g_render_percent=125;
     seal(source,false,true,"native-125");
     if (g.scale==1) {
+        const auto larger_extent=native_video::scene_extent(fit.width,fit.height,g_render_percent);
+        const auto point_pixels=read_native_pixels(larger_extent);
+        fmv_bank(source.fbp)->linear=true;
+        seal(source,false,true);
+        require(read_native_pixels(larger_extent)!=point_pixels,"FMV filter change reused old output");
+        fmv_bank(source.fbp)->linear=false;
+        seal(source,false,true);
+        require(read_native_pixels(larger_extent)==point_pixels,"restored FMV filter changed point output");
         strips(state(g,true),true,tint);
         seal(source,false,true,"native-linear-125");
         strips(state(g,true),true,0x40547880u); // destination-dependent fade + ordered caption
@@ -369,11 +387,13 @@ int run(const std::string &dir,unsigned scale) {
     std::memcpy(&original,ram.data()+decoded,4);
     put(decoded,altered);
     strips(b,true,tint);
-    seal(source,false,true,"movie-bank-hold-a");
+    seal(source,false,true,"movie-bank-hold-a",true);
     seal(source_b,false,true,"movie-bank-b");
     put(decoded,original);
     strips(a,true,tint);
-    seal(source_b,false,true,"movie-bank-hold-b");
+    seal(source_b,false,true,"movie-bank-hold-b",true);
+    require(movie_reuses==3 && movie_records>=4,"missing FMV repeat or rebuild control");
+    std::puts("PASS FMV exact output reuse and extent/filter/color invalidation");
     // Upload with base 0 + 448 lines aliases the first row of B, not A.
     upload.trxpos=448ull<<48;
     image_begin(upload); image_data(data,sizeof data);

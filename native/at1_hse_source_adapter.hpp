@@ -24,6 +24,8 @@ struct Draw {std::uint32_t owner{},sp{};std::uint64_t ra{};Ticket actor{};Inputs
 // Its Session reference must outlive the adapter. The published hook entrypoints
 // still dispatch to the one default-disabled instance in at1_hse_owner_hooks.hpp.
 class SourceAdapter {
+ using SourceCheck=bool (*)(at1::hse_owner_layout::MemoryView) noexcept;
+ SourceCheck source_check_{};
  const std::uint8_t* ram_=nullptr;
  std::size_t ram_bytes_{};
  bool enabled_=false;
@@ -40,13 +42,14 @@ at1::hse_owner_layout::MemoryView memory()noexcept{return {ram_,ram_bytes_};}
 bool range(std::uint32_t address,std::size_t bytes)noexcept{return memory().contains(address,bytes);}
 template<class T> T read(std::uint32_t address)noexcept{return memory().read<T>(address);}
 bool source_matches()noexcept{
- return at1::hse_source_signatures::matches(memory(),at1::hse_source_signatures::owner_spans);
- // Bounded live drift check; build requires complete SHA bindings.
+ const auto view=memory();
+ return source_check_ ? source_check_(view) :
+     at1::hse_source_signatures::matches(view,at1::hse_source_signatures::owner_spans);
 }
 void invalidate()noexcept{enabled_=false;session_.clear_ownership();reset_={};draw_={};session_.discard_receipt();}
 bool valid()noexcept{if(!enabled_)return false;if(!source_matches()){invalidate();return false;}return true;}
-bool configure(const std::uint8_t* memory,std::size_t size,bool on=false)noexcept{
- invalidate();ram_=memory;ram_bytes_=size;
+bool configure(const std::uint8_t* memory,std::size_t size,bool on=false,SourceCheck check=nullptr)noexcept{
+ invalidate();ram_=memory;ram_bytes_=size;source_check_=check;
  if(!on)return true;
  if(size!=32u*1024u*1024u||!source_matches())return false;
  enabled_=true;return true;

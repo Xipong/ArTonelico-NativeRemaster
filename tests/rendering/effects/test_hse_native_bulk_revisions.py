@@ -30,7 +30,7 @@ void slow_st128(std::uint32_t,const Reg128&){std::abort();}
 }
 int main(){using namespace ps2;using at1::hse_write_revisions::Stamp;Stamp stamp;constexpr unsigned dst=0x1800000,src=0x10000,sp=0x20000,out=0x30000;
  // Use the production subscription boundary, not replacement store wrappers.
- scene_source::world_source_pages[dst>>scene_source::world_page_shift]=true;
+ scene_registry_revision::watch_world_page(dst>>scene_source::world_page_shift,true);
  scene_source::world_write_observer.store(+[](std::uint32_t a,unsigned n){if(observe)revisions.written(a,n);});
  auto put=[](unsigned a,unsigned v){std::memcpy(g_ram+a,&v,4);};
  auto arm=[&]{assert(revisions.begin()&&revisions.watch(dst,112,stamp));};

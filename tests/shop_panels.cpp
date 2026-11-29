@@ -82,6 +82,7 @@ std::vector<std::uint64_t> render_text(){
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
  check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+ source_memory_revision::replace_ram(g_ram);
  struct Case{unsigned record;std::vector<std::uint64_t> original;};std::vector<Case> cases;
  for(unsigned r=0;r<77;++r){const auto t=ld16(0x429510+r*48+12);if(t!=15&&t!=20)cases.push_back({r,render(r,0)});}
  auto old_text=render_text();
@@ -104,6 +105,17 @@ int main(int argc,char**argv){try{
    check(observed([&]{return render(t.record,0,1);},0)==t.original,"wrong mode source packet changed");
    check(observed([&]{return render(t.record,0,2);},0)==t.original,"wrong caller source packet changed");
   }
+ }
+ {
+  constexpr unsigned icon=7,peer_type=0x429510+76*48+12;
+  const auto original=ld16(peer_type);
+  check(p.begin_frame(++frame_id),"table rewrite observation frame");
+  render(icon,0); // populate the cache
+  st16(peer_type,0);
+  render(icon,0); // a different corrupted record invalidates the entire list
+  st16(peer_type,original);
+  render(icon,0);
+  check(p.finish_frame(frame_id).ui_vertices==4,"Shop table rewrite must invalidate cached proof in the same frame");
  }
  check(observed([&]{return render_text();},6)==old_text,"cached name source packet bytes changed");
  Cpu fallback{};fallback.r[29].w[0]=0x1d00000;st32(0x1d00000+48,0x1320ac);fallback.r[18].w[0]=0x58ded0;fallback.r[19].w[0]=0x58dee0;

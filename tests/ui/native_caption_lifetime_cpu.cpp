@@ -67,6 +67,7 @@ void transfer_hse(const std::uint8_t *data,unsigned qwc,std::span<const at1_scen
 void transfer_native(const at1::native_packets::Message &message) {
     transfer(3, message.packet.data(), message.qwc);
     native = message;
+    native->packet = bytes;
 }
 void transfer_scene(const at1_scene_provenance::Message &) {
     throw std::runtime_error("unexpected scene transfer");

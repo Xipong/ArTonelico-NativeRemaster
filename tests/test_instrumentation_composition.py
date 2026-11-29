@@ -425,8 +425,10 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
     leaf = 'unit_000D(c, 131u, depth + 1u);'
     scoped = '{ ps2::gs::at1_fmv::RollDmaScope source(c); ' + leaf + ' }'
     assert stripped.count(scoped) == final.count(scoped) == 1
-    stripped = stripped.replace(scoped, leaf, 1)
-    assert stripped == prior
+    start = stripped.index('L_0014D514:\n')
+    end = stripped.index('L_0014D51C:\n', start)
+    assert stripped[start:end].count('if (depth < kMaxDepth) ' + scoped) == 1
+    assert stripped.replace(scoped, leaf, 1) == prior
     assert final.count('L_0014D554:\n    ps2::gs::at1_fmv::ready(c);\n' + wide.MOVIE_CALL) == 1
     assert model.inverse(final, unit) == fmv_source
     for pc, hook in model.SITES[unit].items():
@@ -538,8 +540,8 @@ def test_page_full_pins_authenticate_composed_selector_without_dropping_hooks(co
                     selector.replace('#include ', '// removed include ', 1)):
             with pytest.raises(ValueError, match='complete AOT body drift'):
                 ui.validate_page_aot(profile, {**sources, name: bad})
-    # UI changes only its draw/layout owners, including the battle caption's
-    # width producer. Validating the selector must still leave it untouched.
+    # UI changes its draw/layout owners, including the dialogue prefix,
+    # battle caption width and rank-up text. Validation preserves the selector.
     before, after = receipts['ui_text']['input']['files'], receipts['ui_text']['files']
     assert {owner for owner in before if before[owner] != after[owner]} == {
         'unit_0005.cpp', 'unit_000C.cpp', 'unit_000F.cpp', 'unit_0010.cpp',

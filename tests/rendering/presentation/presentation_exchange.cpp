@@ -26,6 +26,8 @@ static void exchange(){
   if(op==1)assert(q.acknowledge(frame,ok)==ref.ack(frame,ok));
   if(op==2)assert(q.drain_acknowledged()==ref.drain());
   if(op==3){q.clear_pending();ref.clear();}
+  assert(q.has_acknowledged()==std::any_of(ref.slots.begin(),ref.slots.end(),
+                                          [](const auto &slot){return slot.acknowledged;}));
  }
  assert(q.drain_acknowledged()==ref.drain());
  Exchange flow;assert(flow.submit({10,1}));assert(flow.submit({11,2}));assert(flow.submit({12,3}));assert(!flow.submit({13,4}));
@@ -71,8 +73,10 @@ static void exchange(){
  assert(pointer.submit({301,false,false,true}));
  std::thread stale_success([&]{assert(!pointer.acknowledge(301,true,true,0));});
  stale_success.join();
+ assert(!pointer.has_acknowledged());
  assert(pointer.drain_acknowledged()[0].frame==0);
  assert(pointer.acknowledge(301,true,true,1));
+ assert(pointer.has_acknowledged());
  assert(pointer.drain_acknowledged()[0].success);
  pointer.reset_timeline(2); // rollback or repeated successful load
  assert(pointer.submit({301,false,false,true}));

@@ -8,6 +8,7 @@
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <span>
@@ -65,23 +66,21 @@ inline void physical_write(unsigned offset, unsigned bytes) noexcept {
         invalidate(); // invalid/wrapping ranges cannot retain any pending claim
         return;
     }
-    const unsigned first = offset / 16, last = (offset + bytes - 1) / 16;
-    for (unsigned q = first; q <= last; ++q) {
-        auto &revision = detail::revisions[q];
-        if (revision == std::numeric_limits<std::uint64_t>::max()) {
-            detail::exhausted = true;
-            invalidate();
-            return;
-        }
-        ++revision;
+    const unsigned first = offset/8, last = (offset+bytes-1)/8;
+    if (first/2 == last/2) [[likely]] {
+        // The common aligned EE store touches one quadword and one or two lanes.
+        if (++detail::revisions[first/2] && ++detail::lane_revisions[first] &&
+            (first==last || ++detail::lane_revisions[last])) return;
+    } else {
+        bool current=true;
+        for (unsigned q=first/2; q<=last/2 && current; ++q)
+            current=++detail::revisions[q]!=0;
+        for (unsigned lane=first; lane<=last && current; ++lane)
+            current=++detail::lane_revisions[lane]!=0;
+        if (current) return;
     }
-    for (unsigned lane = offset/8; lane <= (offset+bytes-1)/8; ++lane) {
-        auto &revision = detail::lane_revisions[lane];
-        if (revision == std::numeric_limits<std::uint64_t>::max()) {
-            detail::exhausted = true; invalidate(); return;
-        }
-        ++revision;
-    }
+    detail::exhausted=true;
+    invalidate();
 }
 inline void written(unsigned offset,unsigned bytes) noexcept {
     before_overwrite(offset,bytes);
@@ -94,6 +93,20 @@ inline LaneSnapshot snapshot64(unsigned offset) noexcept {
 inline bool matches64(const LaneSnapshot &s) noexcept {
     return !detail::exhausted && s.epoch && s.epoch==detail::epoch && !(s.offset&7u) &&
         s.offset<=size-8 && s.revision==detail::lane_revisions[s.offset/8];
+}
+// A whole contiguous packet needs one epoch; its lane counters already live
+// contiguously in the tracker. Each lane still rejects byte-identical rewrites.
+inline bool valid_lanes(unsigned offset,std::size_t count) noexcept {
+    return !detail::exhausted && !(offset&7u) && offset<size && count && count<=(size-offset)/8;
+}
+inline std::uint64_t snapshot_lanes(unsigned offset,std::span<std::uint64_t> out) noexcept {
+    if (!valid_lanes(offset,out.size())) return 0;
+    std::memcpy(out.data(),detail::lane_revisions.data()+offset/8,out.size_bytes());
+    return detail::epoch;
+}
+inline bool matches_lanes(unsigned offset,std::uint64_t epoch,std::span<const std::uint64_t> revisions) noexcept {
+    return epoch && epoch==detail::epoch && valid_lanes(offset,revisions.size()) &&
+        std::memcmp(revisions.data(),detail::lane_revisions.data()+offset/8,revisions.size_bytes())==0;
 }
 inline Snapshot snapshot80(unsigned offset) noexcept {
     Snapshot result{};

@@ -11,8 +11,12 @@ if ($cfg.environment) {
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
+using System.Threading;
 public static class ArTonelicoPrivateLaunch {
     [StructLayout(LayoutKind.Sequential)] struct SA {
         public int length; public IntPtr descriptor;
@@ -28,9 +32,33 @@ public static class ArTonelicoPrivateLaunch {
     }
     public class Result {
         public uint pid,child_exit_code; public bool timed_out,cancelled; public string desktop;
-        public double wall_seconds,cpu_seconds; public bool cpu_times_valid;
+        public double wall_seconds,cpu_seconds,render_gate_wait_seconds;
+        public bool cpu_times_valid,render_gate_acquired,render_gate_abandoned;
+        public string child_start_utc,child_end_utc;
+        public long qpc_frequency_hz,qpc_create_begin,qpc_create_end,qpc_exit_observed;
+        public Dictionary<string,string> inherited_diagnostics;
     }
     [StructLayout(LayoutKind.Sequential)] struct FT { public uint low,high; }
+    [StructLayout(LayoutKind.Sequential)] struct JobBasicLimits {
+        public long processTime,jobTime;
+        public uint flags;
+        public UIntPtr minWorkingSet,maxWorkingSet;
+        public uint activeProcesses;
+        public UIntPtr affinity;
+        public uint priority,scheduling;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct JobIoCounters {
+        public ulong readOperations,writeOperations,otherOperations,readBytes,writeBytes,otherBytes;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct JobLimits {
+        public JobBasicLimits basic;
+        public JobIoCounters io;
+        public UIntPtr processMemory,jobMemory,peakProcessMemory,peakJobMemory;
+    }
+    const uint WaitTimeout=258;
+    const uint CreateSuspended=0x00000004,CreateNoWindow=0x08000000;
+    const uint KillOnJobClose=0x00002000;
+    const int JobExtendedLimitInformation=9;
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool GetProcessTimes(IntPtr process,out FT created,out FT exited,out FT kernel,out FT user);
     static ulong Ticks(FT value) { return ((ulong)value.high<<32)|value.low; }
@@ -42,6 +70,10 @@ public static class ArTonelicoPrivateLaunch {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool CreateProcess(string app,StringBuilder command,IntPtr pa,IntPtr ta,bool inherit,uint flags,
                                      IntPtr environment,string cwd,ref SI startup,out PI process);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attrs,IntPtr name);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int kind,ref JobLimits limits,uint bytes);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle,uint millis);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint code);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint code);
@@ -65,11 +97,74 @@ public static class ArTonelicoPrivateLaunch {
             }
         } finally { LocalFree(args); }
     }
+    static string RenderGateName() {
+        // The same Windows account can start probes from different WSL
+        // distributions and sessions. The desktop GUID is per invocation.
+        using (var identity=WindowsIdentity.GetCurrent())
+            return "Global\\ArTonelicoPrivateRender-"+identity.User.Value;
+    }
+    static bool CancelRequested(string liveStatus) {
+        return !String.IsNullOrEmpty(liveStatus) && System.IO.File.Exists(liveStatus+".cancel");
+    }
+    static bool AcquireRenderGate(Mutex gate,string liveStatus,int seconds,Stopwatch clock,Result result) {
+        try {
+            if (String.IsNullOrEmpty(liveStatus)) return gate.WaitOne(seconds*1000);
+            while (!CancelRequested(liveStatus)) {
+                var remaining=seconds*1000-clock.Elapsed.TotalMilliseconds;
+                if (remaining<=0) break;
+                if (gate.WaitOne((int)Math.Ceiling(Math.Min(100,remaining)))) return true;
+            }
+        } catch (AbandonedMutexException) {
+            // WaitOne has granted ownership. Any child of the terminated
+            // launcher belonged to a kill-on-close job.
+            result.render_gate_abandoned=true;
+            return true;
+        }
+        return false;
+    }
+    static Dictionary<string,string> InheritedDiagnostics() {
+        var values=new Dictionary<string,string>();
+        foreach (string name in new string[] {
+            "AT1_SOURCE_ACK_ROUTE","AT1_SOURCE_ACK_WINDOW","AT1_HOST_PRESENT_TAIL",
+            "AT1_GPU_LIVE_TRACE_MS","AT1_RENDER_TAIL_TRACE","AT1_NATIVE_IO_TRACE","AT1_MOTION_PRESENT_TRACE",
+            "AT1_GPU_SUBMISSION_DEPTH_QA"
+        }) {
+            string value=Environment.GetEnvironmentVariable(name);
+            if (value!=null) values[name]=value.Length<=256 ? value : "<oversized>";
+        }
+        return values;
+    }
+    static long QpcSample() {
+        return Stopwatch.IsHighResolution ? Stopwatch.GetTimestamp() : 0;
+    }
     public static Result Run(string exe,string command,string cwd,string log,int seconds,string liveStatus,bool allowUnpaced) {
         if (seconds < 1 || seconds > 3600) throw new ArgumentOutOfRangeException("seconds");
         RequirePacedOrAuthorized(command,allowUnpaced);
+        var result=new Result {
+            qpc_frequency_hz=Stopwatch.IsHighResolution ? Stopwatch.Frequency : 0,
+            inherited_diagnostics=InheritedDiagnostics()
+        };
+        var clock=Stopwatch.StartNew();
+        using (var gate=new Mutex(false,RenderGateName())) {
+            result.render_gate_acquired=AcquireRenderGate(gate,liveStatus,seconds,clock,result);
+            result.render_gate_wait_seconds=clock.Elapsed.TotalSeconds;
+            try {
+                if (!result.render_gate_acquired || CancelRequested(liveStatus)) {
+                    result.cancelled=CancelRequested(liveStatus);
+                    result.timed_out=!result.cancelled;
+                    result.child_exit_code=result.cancelled ? 125u : 124u;
+                    return result;
+                }
+                RunChild(exe,command,cwd,log,seconds,liveStatus,result);
+                return result;
+            } finally {
+                if (result.render_gate_acquired) gate.ReleaseMutex();
+            }
+        }
+    }
+    static void RunChild(string exe,string command,string cwd,string log,int seconds,string liveStatus,Result result) {
         string name="ArTonelico_"+Guid.NewGuid().ToString("N");
-        IntPtr desktop=IntPtr.Zero,output=IntPtr.Zero,input=IntPtr.Zero;
+        IntPtr desktop=IntPtr.Zero,output=IntPtr.Zero,input=IntPtr.Zero,job=IntPtr.Zero;
         PI process=new PI();
         try {
             desktop=CreateDesktop(name,IntPtr.Zero,IntPtr.Zero,0,0x01ff,IntPtr.Zero);
@@ -79,11 +174,23 @@ public static class ArTonelicoPrivateLaunch {
             Require(output!=new IntPtr(-1),"open owned log");
             input=CreateFile("NUL",0x80000000,3,ref sa,3,0x80,IntPtr.Zero);
             Require(input!=new IntPtr(-1),"open NUL stdin");
+            // A cancelled or crashed launcher must not leave the child
+            // running after Windows releases the named mutex.
+            job=CreateJobObject(IntPtr.Zero,IntPtr.Zero);
+            Require(job!=IntPtr.Zero,"CreateJobObject");
+            var limits=new JobLimits();
+            limits.basic.flags=KillOnJobClose;
+            Require(SetInformationJobObject(job,JobExtendedLimitInformation,ref limits,
+                                            (uint)Marshal.SizeOf(typeof(JobLimits))),"set private child job limits");
             SI si=new SI(); si.cb=Marshal.SizeOf(typeof(SI)); si.desktop="WinSta0\\"+name;
             si.flags=0x100; si.input=input; si.output=si.error=output;
-            Require(CreateProcess(exe,new StringBuilder(command),IntPtr.Zero,IntPtr.Zero,true,0x08000000,
+            result.qpc_create_begin=QpcSample();
+            Require(CreateProcess(exe,new StringBuilder(command),IntPtr.Zero,IntPtr.Zero,true,CreateNoWindow|CreateSuspended,
                                   IntPtr.Zero,cwd,ref si,out process),"CreateProcessW");
-            var childClock=System.Diagnostics.Stopwatch.StartNew();
+            result.qpc_create_end=QpcSample();
+            Require(AssignProcessToJobObject(job,process.process),"assign exact private child");
+            Require(ResumeThread(process.thread)!=UInt32.MaxValue,"resume exact private child");
+            var childClock=Stopwatch.StartNew();
             if (!String.IsNullOrEmpty(liveStatus)) {
                 // One-shot identity, not HWND/focus or workload acceptance. Name
                 // contains only our ASCII prefix+GUID; IDs are native integers.
@@ -99,37 +206,51 @@ public static class ArTonelicoPrivateLaunch {
             uint wait;
             if (String.IsNullOrEmpty(liveStatus)) wait=WaitForSingleObject(process.process,(uint)seconds*1000);
             else {
-                var clock=System.Diagnostics.Stopwatch.StartNew();
+                var clock=Stopwatch.StartNew();
                 do {
                     wait=WaitForSingleObject(process.process,100);
-                    if (wait!=258) break;
-                    if (System.IO.File.Exists(liveStatus+".cancel")) { cancelled=true; break; }
+                    if (wait!=WaitTimeout) break;
+                    if (CancelRequested(liveStatus)) { cancelled=true; break; }
                 } while (clock.Elapsed.TotalSeconds<seconds);
             }
-            bool timeout=wait==258;
-            if (timeout) {
-                Require(TerminateProcess(process.process,cancelled?125u:124u),"terminate exact owned stopped process");
-                Require(WaitForSingleObject(process.process,10000)==0,"wait for owned termination");
-            } else Require(wait==0,"wait for owned process");
+            bool timeout=wait==WaitTimeout;
+            if (timeout) StopOwnedChild(process.process,cancelled ? 125u : 124u);
+            else Require(wait==0,"wait for owned process");
+            result.qpc_exit_observed=QpcSample();
+            result.wall_seconds=childClock.Elapsed.TotalSeconds;
             uint code;
             Require(GetExitCodeProcess(process.process,out code),"GetExitCodeProcess");
             FT created,exited,kernel,user;
-            bool haveCpu=GetProcessTimes(process.process,out created,out exited,out kernel,out user);
-            return new Result {pid=process.pid,child_exit_code=code,timed_out=timeout && !cancelled,cancelled=cancelled,desktop="WinSta0\\"+name,
-                wall_seconds=childClock.Elapsed.TotalSeconds,cpu_times_valid=haveCpu,
-                cpu_seconds=haveCpu?(Ticks(kernel)+Ticks(user))/10000000.0:0};
-        } finally {
-            // A status-file/write/wait exception must not orphan our own child.
-            if(process.process!=IntPtr.Zero && WaitForSingleObject(process.process,0)==258) {
-                Require(TerminateProcess(process.process,125),"terminate exact owned failed launch");
-                Require(WaitForSingleObject(process.process,10000)==0,"wait for failed launch cleanup");
+            result.cpu_times_valid=GetProcessTimes(process.process,out created,out exited,out kernel,out user);
+            if (result.cpu_times_valid) {
+                result.child_start_utc=DateTime.FromFileTimeUtc((long)Ticks(created)).ToString("o");
+                result.child_end_utc=DateTime.FromFileTimeUtc((long)Ticks(exited)).ToString("o");
+                result.cpu_seconds=(Ticks(kernel)+Ticks(user))/10000000.0;
             }
-            if(process.thread!=IntPtr.Zero) CloseHandle(process.thread);
-            if(process.process!=IntPtr.Zero) CloseHandle(process.process);
-            if(input!=IntPtr.Zero && input!=new IntPtr(-1)) CloseHandle(input);
-            if(output!=IntPtr.Zero && output!=new IntPtr(-1)) CloseHandle(output);
-            if(desktop!=IntPtr.Zero) CloseDesktop(desktop);
+            result.pid=process.pid;
+            result.child_exit_code=code;
+            result.timed_out=timeout && !cancelled;
+            result.cancelled=cancelled;
+            result.desktop="WinSta0\\"+name;
+        } finally {
+            try {
+                // A status-file/write/wait exception must not orphan our own child.
+                if (process.process!=IntPtr.Zero && WaitForSingleObject(process.process,0)==WaitTimeout)
+                    StopOwnedChild(process.process,125);
+            } finally {
+                if(job!=IntPtr.Zero) CloseHandle(job);
+                if(process.thread!=IntPtr.Zero) CloseHandle(process.thread);
+                if(process.process!=IntPtr.Zero) CloseHandle(process.process);
+                if(input!=IntPtr.Zero && input!=new IntPtr(-1)) CloseHandle(input);
+                if(output!=IntPtr.Zero && output!=new IntPtr(-1)) CloseHandle(output);
+                if(desktop!=IntPtr.Zero) CloseDesktop(desktop);
+            }
         }
+    }
+    static void StopOwnedChild(IntPtr process,uint code) {
+        // It can exit between the timeout and this call.
+        TerminateProcess(process,code);
+        Require(WaitForSingleObject(process,10000)==0,"wait for owned termination");
     }
 }
 '@

@@ -38,7 +38,7 @@ public:
     // interval N the AOT wrappers capture with immutable present token N+1.
     // post_present must seal N+1 before any frame_boundary call in that callback;
     // on_frame_submitted then opens N+2. Never retag a last draw at submission.
-    // EE before next native draw/input (also called by our AOT wrappers).
+    // EE source boundary: collection entry, owner transitions and original input.
     void frame_boundary(std::span<const std::uint8_t> ram);
     void field_observe(Cpu &, std::uint32_t pc, std::span<std::uint8_t> ram);
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
@@ -140,6 +140,7 @@ private:
     bool image_fresh(std::uint64_t) const;
     desktop_input::GeometryReceipt visible_geometry_;
     std::uint64_t pending_input_frame_{};
+    at1_shop_pointer::Binding shop_live_binding(KeyboardMenuBinding) const;
     at1_shop_pointer::Binding shop_confirmation_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_quantity_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_binding(std::span<const std::uint8_t>) const;

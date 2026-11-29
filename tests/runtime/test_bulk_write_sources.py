@@ -21,6 +21,7 @@ def test_sources(tmp_path):
     assert selected.count('bulk_write_epoch::Write mutation(')==2
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
 #include "at1_bulk_write_epoch.hpp"
+#include "source_memory_revision.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "at1_geometry.hpp"
@@ -29,6 +30,7 @@ def test_sources(tmp_path):
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 #include <functional>
 #include <stdexcept>
@@ -100,7 +102,7 @@ void send(const void*p,std::size_t n){assert(n==sizeof sent);if(completion_check
 void cached_consumers() {
     namespace source=scene_source;
     auto &resources=at1_geometry::world_resources;
-    resources.clear();at1_geometry::observe_world_resources();
+    resources.clear();
     constexpr unsigned at=0x12000;
     std::memset(g_ram+at,0,256);
     unsigned reads=0;
@@ -212,10 +214,35 @@ int main(){using namespace ps2;using namespace at1_bulk_write_epoch;
  read_to_ee(Job{0,0,0,0x1000});
  assert(unchanged(old));
  assert(disc::movie_reads + disc::installed_reads == reads);
+ source_memory_revision::replace_ram(g_ram);
+ constexpr unsigned code_address=0x114914;
+ const auto revision=[&] {return source_memory_revision::revision(g_ram,source_memory_revision::Proof::encounter_packet);};
+ const auto code=revision();
+ ram_revision::Proof page;
+ unsigned comparisons=0;
+ const auto prove=[&] {
+     assert(page.check(code_address,1,[&] {++comparisons;return true;}));
+ };
+ prove();prove();
+ assert(comparisons==1);
+ read_to_ee(Job{0,3,1,0x80000000u|code_address});
+ assert(g_ram[code_address]==0x5a && revision()==code+1);
+ prove();
+ assert(comparisons==2);
  // SIF retains clipping, exact copied bytes and reply data with observer off/on.
  std::array<std::uint8_t,48> packet{};auto word=[&](unsigned at,unsigned value){std::memcpy(packet.data()+at,&value,4);};word(16,1);word(20,2);word(24,3);word(28,4);word(32,iop::kRamSize-32);word(36,kRamSize-16);word(40,64);std::memset(iop::ram+iop::kRamSize-32,0x77,32);
  for(bool enabled:{false,true}){configure_at_quiescent_boundary(enabled);old=snapshot();sends=0;other_data(packet.data());assert(sends==1);for(unsigned i=0;i<16;++i)assert(g_ram[kRamSize-16+i]==0x77);for(unsigned i=0;i<4;++i)assert(sent.values[i]==i+1);assert(sent.values[4]==0x8000000c);if(enabled)assert(!unchanged(old)&&snapshot());}
  configure_at_quiescent_boundary(true);old=snapshot();word(40,0);other_data(packet.data());assert(unchanged(old));
+ word(36,0x80000000u|code_address);word(40,1);other_data(packet.data());
+ assert(g_ram[code_address]==0x77 && revision()==code+2);
+ prove();
+ assert(comparisons==3);
+ st8(0x30000000u|(code_address+0x100),0x21);
+ prove();
+ assert(comparisons==4 && revision()==code+2); // generic page only
+ st8(0xa0000000u|code_address,0x77);
+ prove();
+ assert(comparisons==5 && revision()==code+3); // same value, both observers
  cached_consumers();
 }
 ''')

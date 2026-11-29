@@ -77,6 +77,7 @@ std::uint64_t motion_number() { return motion_frame; }
 Cpu projected(unsigned continuation, float x, float y, float width=32, float height=48,
               float w=1, unsigned mirror=0) {
     std::memcpy(g_ram, initial.data(), kRamSize);
+    source_memory_revision::replace_ram(g_ram);
     std::memset(g_spr, 0x65, kScratchpadSize);
     store(g_ram+table+4, actor);
     store(g_ram+sp+296, 0x1b5294u);
@@ -405,6 +406,7 @@ int main(int argc,char **argv) { try {
         check(!material_calls,"4:3 added a material call");
     }
     std::memcpy(g_ram,initial.data(),kRamSize);
+    source_memory_revision::replace_ram(g_ram);
     check(wide.bind_cold_boot(elf,error),"retail bind");
     for (const unsigned pc : {0x127e40u,0x128144u,0x1284f8u}) {
         for (unsigned mirror=0;mirror<4;++mirror) {
@@ -415,7 +417,8 @@ int main(int argc,char **argv) { try {
             original_actor::run(source);
             std::vector<std::uint8_t> expected(g_ram,g_ram+kRamSize), spr(g_spr,g_spr+kScratchpadSize);
             const auto baseline=packet(pc);const unsigned calls=material_calls;
-            ram_revision::written(0,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0x65,kScratchpadSize);material_calls=0;
+            scene_registry_revision::written_ram(0,kRamSize);
+            std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0x65,kScratchpadSize);material_calls=0;
             native_actor::run(native);
             check(!std::memcmp(&source,&native,sizeof source),"onscreen CPU differs");
             check(!std::memcmp(expected.data(),g_ram,kRamSize),"onscreen RAM differs");
@@ -495,8 +498,20 @@ int main(int argc,char **argv) { try {
         store(g_ram+sp+296,0x1db810u);check(!decision(c,pc),"battle/UI caller accepted");store(g_ram+sp+296,0x1b5294u);
         store(g_ram+table+4,0u);check(!decision(c,pc),"unowned actor accepted");store(g_ram+table+4,actor);
         store(g_ram+table+8,actor);check(!decision(c,pc),"duplicate actor accepted");store(g_ram+table+8,0u);
-        st8(0x128f2c,ld8(0x128f2c)^1);check(!decision(c,pc),"projector drift accepted");st8(0x128f2c,ld8(0x128f2c)^1);
-        st8(0x128144,ld8(0x128144)^1);check(!decision(c,pc),"producer drift accepted");st8(0x128144,ld8(0x128144)^1);
+        check(decision(c,pc),"tracked actor code rejected");
+        for (unsigned address:{0x128f2cu,0x128144u}) {
+            const auto word=ld8(address);
+            st8(address,word^1u);
+            check(!decision(c,pc),"code drift accepted after EE store");
+            st8(address,word);
+            check(decision(c,pc),"restored original code rejected");
+        }
+        g_ram[0x128f2c]^=1;
+        source_memory_revision::replace_ram(g_ram);
+        check(!decision(c,pc),"different RAM image reused original code proof");
+        g_ram[0x128f2c]^=1;
+        source_memory_revision::replace_ram(g_ram);
+        check(decision(c,pc),"restored RAM image rejected");
         wide.movie_packet();check(!decision(c,pc),"movie accepted");wide.finish_frame(frame);
         check(!decision(c,pc),"sealed source frame accepted");
     }

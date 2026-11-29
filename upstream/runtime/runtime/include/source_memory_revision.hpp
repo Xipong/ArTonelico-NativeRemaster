@@ -1,0 +1,131 @@
+#pragma once
+#include <array>
+#include <bit>
+#include <cstdint>
+
+namespace ps2::source_memory_revision {
+// Source witnesses can be cached only for the EE RAM image served by the
+// instrumented stores. Other borrowed buffers are always validated live.
+struct Range {
+    unsigned begin, end;
+    constexpr bool overlaps(unsigned first, std::uint64_t last) const noexcept {
+        return first < end && begin < last;
+    }
+};
+enum class Proof : unsigned {
+    actor, portrait, encounter_tint, encounter_layout, encounter_packet, hse_owner, hse_dma,
+    shop_list, shop_preview, shop_footer, count,
+};
+struct CodeRange {
+    Range span;
+    Proof proof;
+};
+inline constexpr CodeRange code_ranges[] = {
+    {{0x10694c, 0x106a0c}, Proof::hse_dma},
+    {{0x114914, 0x114a04}, Proof::encounter_packet},
+    {{0x11660c, 0x116668}, Proof::encounter_tint},
+    {{0x118b58, 0x118b88}, Proof::encounter_layout},
+    {{0x125c00, 0x125d38}, Proof::hse_owner},
+    {{0x126328, 0x126f18}, Proof::hse_dma},
+    {{0x127a88, 0x1287d8}, Proof::actor},
+    {{0x128f2c, 0x12903c}, Proof::actor},
+    {{0x18bb2c, 0x18bb80}, Proof::portrait},
+    {{0x1af380, 0x1af3ec}, Proof::actor},
+    {{0x1b5034, 0x1b52c0}, Proof::actor},
+    {{0x1db6e8, 0x1db800}, Proof::hse_owner},
+};
+inline constexpr bool covers_code(Proof proof, unsigned address, unsigned bytes) noexcept {
+    for (const auto &range : code_ranges)
+        if (range.proof == proof && range.span.begin <= address &&
+            std::uint64_t(address) + bytes <= range.span.end) return true;
+    return false;
+}
+
+struct DescriptorTable {
+    unsigned base, records, type_bytes;
+    bool all_resources;
+    Proof proof;
+    static constexpr unsigned stride = 48;
+    constexpr unsigned terminator() const noexcept { return base + records * stride; }
+    constexpr Range span() const noexcept { return {base, terminator() + 4}; }
+    constexpr bool structure_written(unsigned first, std::uint64_t last) const noexcept {
+        if (!span().overlaps(first, last)) return false;
+        if (Range{base, base + 4}.overlaps(first, last) ||
+            Range{base + 16, base + 24}.overlaps(first, last) ||
+            Range{terminator(), terminator() + 4}.overlaps(first, last)) return true;
+        const auto start = first > base ? (first - base) / stride : 0u;
+        for (unsigned i = start, record = base + start * stride;
+             i < records && record < last; ++i, record += stride) {
+            if ((all_resources && Range{record, record + 4}.overlaps(first, last)) ||
+                Range{record + 12, record + 12 + type_bytes}.overlaps(first, last)) return true;
+        }
+        return false;
+    }
+};
+inline constexpr DescriptorTable descriptor_tables[] = {
+    {0x418500, 7, 4, false, Proof::shop_footer},
+    {0x41d8d0, 19, 4, true, Proof::shop_preview},
+    {0x429510, 77, 2, false, Proof::shop_list},
+};
+inline constexpr bool watches_page(unsigned page) noexcept {
+    const auto first = page << 12, last = first + 4096;
+    for (const auto range : code_ranges)
+        if (range.span.overlaps(first, last)) return true;
+    for (const auto table : descriptor_tables)
+        if (table.span().overlaps(first, last)) return true;
+    return false;
+}
+
+// Reads and actual publications to EE RAM are owned by the EE thread.
+inline const void *tracked_ram = nullptr;
+inline constinit std::array<std::uint64_t, static_cast<unsigned>(Proof::count)> revisions = [] {
+    std::array<std::uint64_t, static_cast<unsigned>(Proof::count)> result{};
+    result.fill(1);
+    return result;
+}();
+inline void advance(std::uint64_t &revision) noexcept {
+    if (revision) ++revision; // Zero disables caching permanently on overflow.
+}
+inline void replace_ram(const void *ram) noexcept {
+    tracked_ram = ram;
+    for (auto &revision : revisions) advance(revision);
+}
+inline std::uint64_t revision(const void *ram, Proof proof) noexcept {
+    return ram && ram == tracked_ram ? revisions[static_cast<unsigned>(proof)] : 0;
+}
+
+inline void written(unsigned address, unsigned bytes) noexcept {
+    if (!bytes) return;
+    const std::uint64_t last = std::uint64_t(address) + bytes;
+    unsigned touched = 0;
+    if (Range{code_ranges[0].span.begin, code_ranges[std::size(code_ranges)-1].span.end}.overlaps(address, last)) {
+        for (const auto &range : code_ranges)
+            if (range.span.overlaps(address, last))
+                touched |= 1u << static_cast<unsigned>(range.proof);
+    }
+    if (Range{descriptor_tables[0].base, descriptor_tables[std::size(descriptor_tables)-1].span().end}.overlaps(address, last)) {
+        for (const auto &table : descriptor_tables)
+            if (table.structure_written(address, last))
+                touched |= 1u << static_cast<unsigned>(table.proof);
+    }
+    while (touched) {
+        advance(revisions[std::countr_zero(touched)]);
+        touched &= touched - 1;
+    }
+}
+
+class CachedCheck {
+    std::uint64_t revision_{};
+    bool matches_{};
+public:
+    template<class Verify>
+    bool matches(std::uint64_t revision, Verify verify) noexcept {
+        if (!revision) return verify();
+        if (revision != revision_) {
+            matches_ = verify();
+            revision_ = revision;
+        }
+        return matches_;
+    }
+};
+}

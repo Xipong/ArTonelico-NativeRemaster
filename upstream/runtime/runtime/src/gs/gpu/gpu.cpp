@@ -199,6 +199,8 @@ public:
 std::atomic<std::uint64_t> g_pending_present_source{0}, g_inflight_present_source{0};
 std::array<std::atomic<std::uint64_t>,delayed_source_capacity> g_delayed_tokens{};
 std::atomic<bool> g_present_inflight{false};
+// Render owner only. The due source keeps its turn across a busy post handoff.
+std::uint64_t g_canonical_worker_source = 0;
 std::uint64_t g_inflight_retained_revision = 0;
 std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
 std::atomic<std::uint64_t> g_presented_overlay_revision{0};
@@ -1001,9 +1003,17 @@ std::array<FmvPicture,2> g_fmv_banks;
 FmvPicture *fmv_bank(std::uint32_t bp) {
     return bp==0 ? &g_fmv_banks[0] : bp==kFmvBankB ? &g_fmv_banks[1] : nullptr;
 }
+struct FmvRaster {
+    std::shared_ptr<const at1::hd::Image> image;
+    WGPUBuffer target = nullptr;
+    std::uint32_t width = 0, height = 0, pitch = 0;
+    bool linear = false;
+    bool operator==(const FmvRaster &) const = default;
+};
+FmvRaster g_fmv_raster;
 struct FmvSeal {
     WGPUBindGroup group = nullptr;
-    std::uint32_t width = 0, height = 0;
+    FmvRaster raster;
 } g_fmv_seal;
 void fmv_scene_encode(WGPUCommandEncoder enc);
 
@@ -3615,6 +3625,18 @@ void request_idle_wake() {
     if (!observed) render_wake();
 }
 
+void wait_idle_slice() {
+    // The successor marker is already at the head. Avoid spinning the
+    // window owner while keeping event processing and resets responsive.
+#ifdef _WIN32
+    auto &busy = g_state->busy;
+    auto observed = busy.load(std::memory_order_acquire);
+    if (observed) WaitOnAddress(&busy, &observed, sizeof observed, 1);
+#else
+    std::this_thread::yield();
+#endif
+}
+
 void drain() {
     // The render owner is the only caller that can hand off another job.
     // Acquire of the idle state covers the finished queue work, texture
@@ -5925,6 +5947,7 @@ static std::string qualified_dxc(const std::string &vendor) {
         std::error_code error;
         if (std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)))
             return os::utf8(path);
+        std::fprintf(stderr, "[at1-dxc-pack] status=helper-unavailable; using vendor DXC\n");
     }
 #else
     (void)vendor;
@@ -7676,6 +7699,7 @@ struct FmvPainter {
     std::shared_ptr<const at1::hd::Image> uploaded;
     ~FmvPainter() { clear(); }
     void clear() {
+        g_fmv_raster = {};
         if (source) wgpuBufferRelease(source);
         if (layout) wgpuBindGroupLayoutRelease(layout);
         if (pipeline) wgpuComputePipelineRelease(pipeline);
@@ -7735,6 +7759,10 @@ bool queue_fmv_seal(const FmvPicture &picture, native_video::SceneExtent size, s
     if (!g_fmv_painter.ready()) return false;
     auto &painter=g_fmv_painter;
     const auto &image=picture.image;
+    FmvRaster raster{image,g_scene_pixels,size.width,size.height,pitch,picture.linear};
+    // The output is already ordered on the same queue. Another token can
+    // present it without rewriting its source or re-recording the scaling pass.
+    if (!g_fmv_seal.group && raster == g_fmv_raster) return true;
     WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
     entries[0].buffer=painter.source;
     entries[1].binding=1; entries[1].buffer=g_scene_pixels;
@@ -7749,19 +7777,20 @@ bool queue_fmv_seal(const FmvPicture &picture, native_video::SceneExtent size, s
         ordered_scene_queue::write_buffer(g_queue,painter.source,sizeof info,image->blocks.data(),image->blocks.size()*4);
         painter.uploaded=image;
     }
-    g_fmv_seal={group,size.width,size.height};
+    g_fmv_seal={group,std::move(raster)};
     return true;
 }
 
 void fmv_scene_encode(WGPUCommandEncoder enc) {
-    const auto seal=std::exchange(g_fmv_seal,{});
+    auto seal=std::exchange(g_fmv_seal,{});
     auto pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
     wgpuComputePassEncoderSetPipeline(pass,g_fmv_painter.pipeline);
     wgpuComputePassEncoderSetBindGroup(pass,0,seal.group,0,nullptr);
-    wgpuComputePassEncoderDispatchWorkgroups(pass,(seal.width+7)/8,(seal.height+7)/8,1);
+    wgpuComputePassEncoderDispatchWorkgroups(pass,(seal.raster.width+7)/8,(seal.raster.height+7)/8,1);
     wgpuComputePassEncoderEnd(pass);
     wgpuComputePassEncoderRelease(pass);
     wgpuBindGroupRelease(seal.group);
+    g_fmv_raster = std::move(seal.raster);
 }
 }
 
@@ -9108,6 +9137,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
             } else if (group) wgpuBindGroupRelease(group);
         }
         if (!texture && !hold && bytes > g_scene_capacity) {
+            g_fmv_raster = {};
             if (g_scene_group) wgpuBindGroupRelease(g_scene_group);
             if (g_scene_pixels) wgpuBufferRelease(g_scene_pixels);
             g_scene_pixels = make_buffer(bytes, WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
@@ -9122,6 +9152,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
                 blit[6] = static_cast<std::uint32_t>(rect.height);
             } else if (!hold && !movie) {
                 if (!texture) {
+                    g_fmv_raster = {};
                     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
                     hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
                 }
@@ -9639,7 +9670,9 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 }
 
 void suspend_presentation() {
+    g_canonical_worker_source = 0;
     post::drain(); // completion must retire its own immutable token first
+    g_fmv_raster = {};
     at1::window_ui::reset_presented();
     encounter::retirements={};
     g_pending_encounter_base={};
@@ -9689,6 +9722,18 @@ void set_scheduled_surface_visible(bool visible) {
 }
 
 std::size_t pending_world_draws() { return hw::pending_world_draws(); }
+
+bool hold_for_canonical_present() {
+    if (!g_canonical_worker_source ||
+        g_pending_present_source.load(std::memory_order_acquire) != g_canonical_worker_source)
+        return false;
+    if (post::try_idle() && !scheduled_picture_available()) {
+        g_canonical_worker_source = 0;
+        return false;
+    }
+    post::wait_idle_slice();
+    return true;
+}
 
 bool pending_source_precedes(std::uint64_t next_source,bool *exact_original) {
     if (exact_original) *exact_original=false;
@@ -9766,6 +9811,9 @@ void refresh_motion_receipt() {
 bool scheduled_picture_available() {
     if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return false;
+    if (g_canonical_worker_source &&
+        g_pending_present_source.load(std::memory_order_acquire) == g_canonical_worker_source &&
+        !post::try_idle()) return false;
     refresh_motion_receipt();
     const auto &picture=scheduled_picture();
     const auto now=PresentationClock::now();
@@ -9805,7 +9853,20 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) 
     if (!scheduled_picture_available()) return PictureAdmission::no_work;
     if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     if (redraw || scheduled_picture_needs_present()) {
+        if (!redraw && g_scheduled_surface_visible && post::render_wake &&
+            !g_delayed_count && !g_present_capture.armed() && !post::try_idle()) {
+            const auto source = g_pending_present_source.load(std::memory_order_acquire);
+            const auto now = PresentationClock::now();
+            const bool due = clocked_original(g_picture) ? now >= original_surface_deadline(g_picture)
+                                                        : host_presentation::boundary.ready(now);
+            if (source && due && native_pointer_source_frame(source) == g_picture.frame) {
+                g_canonical_worker_source = source;
+                post::request_idle_wake();
+                return PictureAdmission::pending;
+            }
+        }
         post::drain();
+        g_canonical_worker_source = 0;
         // A worker can finish the source while the window is waiting for
         // ownership. Reclassify it before spending a slot on old pixels.
         if (redraw || scheduled_picture_needs_present()) return present_retained(true);

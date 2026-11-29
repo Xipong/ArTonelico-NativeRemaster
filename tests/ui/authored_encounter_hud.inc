@@ -219,6 +219,13 @@ int main(int argc,char **argv) { try {
         compare(original,draw(elf,{fill},Route::retail,unit_0032,nullptr,nullptr,true));
         rewrite_before_finish=false;
         check(stages==overlay_only && packet.draws.size()==1,"same-byte late rewrite retired a prefix");
+        const auto packet_size=original.size()*sizeof(SpritePacket);
+        const auto fallback=tags::seal(0,{g_spr,packet_size});
+        check(tags::accept(fallback,packet_size) && fallback.count==2*original.size(),
+              "whole-packet rewrite lost an unchanged fallback XYZ lane");
+        for(unsigned i=0;i<fallback.count;++i)
+            check(fallback.vertices[i].family==tags::Family::encounter,
+                  "refused group promoted an encounter fallback");
         reject=true;
         compare(original,draw(elf,{fill},Route::retail,unit_0032,nullptr,nullptr,true));
         reject=false;

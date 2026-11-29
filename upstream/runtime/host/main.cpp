@@ -1,4 +1,5 @@
 #include "crash.hpp"
+#include "ps2/at1_tail_trace.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/terminal_log.hpp"
 #include "ps2/disc.hpp"
@@ -595,11 +596,13 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     while (!done.load())
         if (ps2::render_pending(false, pictures.empty() ? none : save, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
     emulation.join();
+    ps2::tail_trace::finish_events(stderr);
     std::fflush(nullptr);
     std::_Exit(result);
 }
 
 static int run_game(int argc, char **argv) {
+    const ps2::tail_trace::DeferEvents tail_events;
     using BootClock = std::chrono::steady_clock;
     const bool boot_profile = ps2::os::env("AT1_BOOT_PROFILE") == "1";
     const auto boot_mark = [boot_profile](const char *stage) {

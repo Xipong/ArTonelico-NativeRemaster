@@ -125,8 +125,13 @@ int main() {
         old.epoch=next.epoch=1;old.owner=next.owner=Owner::main_menu;old.valid=next.valid=true;
         next.menu.binding=co.menus_[0].binding;next.menu.frame=12;
         next.menu.count=1;next.menu.items[0].rect={0,0,640,448};
-        assert(co.presentation_.submit(old));assert(co.presentation_.submit(next));
-        assert(co.on_frame_presented(11,false));co.flush({});
+        // Reuse the first physical slot for the newer image. The failed ACK
+        // must be retired before the successful ACK publishes its surface.
+        f.submit(9,false);
+        assert(co.presentation_.submit(old));
+        assert(co.on_frame_presented(9,false));co.flush({});
+        assert(co.presentation_.submit(next));
+        assert(co.on_frame_presented(11,false));
         const auto shown=f.image(next);
         assert(f.show(12,shown));co.flush({});
         assert(co.presented_valid_ && co.presented_.frame==12);
@@ -198,7 +203,7 @@ int main() {
         next.recipe.rows[0]={{10,20,110,40},0,1};
         f.submit(11);assert(co.presentation_.submit(next));
         assert(co.on_frame_presented(11,false));assert(f.show(12,f.image(next)));
-        // The ACK is drained at a row/list hook, after begin_draw for T+2.
+        // The next EE boundary can drain the ACK after begin_draw for T+2.
         co.flush({});
         assert(co.recipe_presented_valid_ && co.recipe_presented_.frame==12);
         assert(bridge.drawing_ && bridge.staged_.frame==13);

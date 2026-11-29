@@ -520,6 +520,52 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "field-history") { verify_field_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
+            if (std::string_view(argv[1]) == "canonical-worker-turn") {
+                constexpr std::uint64_t frame = 140;
+                static std::atomic<unsigned> wakes{};
+                auto &edge = host_presentation::source_edge;
+                g_shader_backend = "dx12";
+                check(post::mode() == 2, "canonical worker turn needs DX12 submit mode");
+                set_scheduled_presentation(true, +[] { ++wakes; });
+                set_scheduled_surface_visible(true);
+                host_presentation::boundary.configure(0);
+                edge.defer(frame); // seal early, before this source can present
+                auto &worker = fake::native_finish;
+                worker.encoder = reinterpret_cast<WGPUCommandEncoder>(11);
+                check(present(src, frame), "early source was not retained");
+                {
+                    std::unique_lock lock(worker.mutex);
+                    check(worker.cv.wait_for(lock, std::chrono::seconds(3), [&] { return worker.entered; }),
+                          "the worker did not begin finishing the early source");
+                }
+                check(edge.release(frame) && edge.eligible(frame + 1), "the source turns were not eligible");
+                const auto drains = fake::drain_calls;
+                const auto admission = present_scheduled_picture(false, false);
+                check(admission == PictureAdmission::pending && fake::drain_calls == drains,
+                      "due canonical present drained a busy worker before GS ingress");
+                check(hold_for_canonical_present() && !scheduled_picture_available() &&
+                      pending_original_frame() == frame && fake::acquisitions == 0 && fake::events().empty(),
+                      "worker turn allowed a successor or acquired before the handoff");
+                {
+                    std::lock_guard lock(worker.mutex);
+                    worker.released = true;
+                    worker.cv.notify_all();
+                }
+                post::drain();
+                const auto wake_deadline = std::chrono::high_resolution_clock::now() + std::chrono::seconds(3);
+                while (!wakes && std::chrono::high_resolution_clock::now() < wake_deadline) std::this_thread::yield();
+                check(wakes && hold_for_canonical_present() && scheduled_picture_available(),
+                      "worker release did not wake the exact source before its successor");
+                check(present_scheduled_picture(false, false) == PictureAdmission::pending,
+                      "the due source did not consume its reserved turn");
+                post::drain();
+                fake::expect_ack(1, frame, true);
+                check(!hold_for_canonical_present() && !pending_original_frame(),
+                      "the completed source held another turn");
+                set_scheduled_presentation(false);
+                std::puts("canonical worker turn: nonblocking ingress, wake, exact ACK PASS");
+                return 0;
+            }
             if (std::string_view(argv[1]) == "held-transport") { verify_held_transport(src); return 0; }
             if (std::string_view(argv[1]) == "held-chain") {
                 check(argc==5,"held chain arguments missing");

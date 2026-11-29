@@ -90,8 +90,9 @@ inline void store_ram(std::uint32_t at, T value) { copy_to_ram(at, &value, sizeo
 
 // All AOT stores update native-command provenance before writing game memory.
 inline void note_scratch_write(std::uint32_t a, unsigned bytes) {
-    scene_registry_revision::written(a, bytes);
-    if ((a >> 14) == (kScratchpadBase >> 14))
+    if (a < kRamSize) {
+        scene_registry_revision::written_ram(a, bytes);
+    } else if ((a >> 14) == (kScratchpadBase >> 14))
         scratch_revision::written(a & (kScratchpadSize - 1), bytes);
 }
 

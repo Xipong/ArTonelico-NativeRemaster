@@ -677,6 +677,8 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 void retire_native_timeline(bool replacing_elf) {
     at1_effect_graph_cut::cancel();
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
+    // ELF and state loads may replace RAM without going through guest stores.
+    source_memory_revision::replace_ram(g_ram);
     hip_scene::reset_source(replacing_elf);
     at1_geometry::world_resources.clear();
     if (const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))

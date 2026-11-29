@@ -18,6 +18,7 @@ class IpuRegisterDispatch(unittest.TestCase):
         cxx=os.environ.get('CXX') or shutil.which('g++') or shutil.which('clang++')
         if not cxx: self.skipTest('C++ compiler unavailable')
         harness=r'''
+#include "scene_registry_revision.hpp"
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -25,6 +26,8 @@ class IpuRegisterDispatch(unittest.TestCase):
 #include <iostream>
 struct Event { unsigned kind; std::uint64_t a,v; bool operator==(const Event&) const=default; };
 std::vector<Event> events;
+namespace scene_registry_revision = ps2::scene_registry_revision;
+namespace ram_address = ps2::ram_address;
 namespace hw { std::uint64_t g_slow_seq; std::uint32_t read_intc_stat(){events.push_back({3,0,0});return 0x12345678;} }
 namespace ipu {
 std::uint32_t read32(std::uint32_t a){events.push_back({1,a,0});return a^0xa5b65c71;}
@@ -88,12 +91,16 @@ int main(){
        (size==4?std::uint64_t(slow_ld32(a)):slow_ld64(a));
    assert(expected==actual&&trace==events&&seq==hw::g_slow_seq);++checks;
  }
+ ps2::source_memory_revision::replace_ram(g_ram);
+ const auto code=ps2::source_memory_revision::revision(g_ram,ps2::source_memory_revision::Proof::encounter_packet);
+ slow_st32(0xa2114914u, 0); // Cached kernel alias plus a 32 MiB RAM mirror.
+ assert(ps2::source_memory_revision::revision(g_ram,ps2::source_memory_revision::Proof::encounter_packet)==code+1);
  std::cout<<checks<<" register dispatch cases match\n";
 }
 '''
         harness=harness.replace('std::uint32_t physical(std::uint32_t a){return a&0x1fffffffu;}', function(memory, 'std::uint32_t physical('))
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'test.cpp'; binary=Path(tmp)/'test';path.write_text(harness)
-            subprocess.run([cxx,'-std=c++20','-O2',str(path),'-o',str(binary)],check=True)
+            subprocess.run([cxx,'-std=c++20','-O2','-I'+str(SRC.parent/'include'),str(path),'-o',str(binary)],check=True)
             subprocess.run([str(binary)],check=True)
 if __name__=='__main__': unittest.main()

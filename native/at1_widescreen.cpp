@@ -10,6 +10,7 @@
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
+#include "source_memory_revision.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/mmi.hpp"
 #include "at1_q38_source.hpp"
@@ -18,7 +19,6 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
-#include <vector>
 
 namespace ps2::at1_widescreen {
 namespace {
@@ -27,34 +27,38 @@ unsigned model_source_hash(std::span<const std::uint8_t> bytes) noexcept {
     for (const auto byte:bytes) hash=(hash^byte)*16777619u;
     return hash;
 }
-bool match_model_source(unsigned address, unsigned size, unsigned expected) noexcept {
-    // All callers name fixed retail code spans; reuse their live source proof
-    // until the shared EE/DMA revision changes, not once per projected sprite.
-    struct Witness {unsigned address{},size{},expected{};ram_revision::Proof proof;};
-    static thread_local std::array<Witness,16> witnesses{};
-    for(auto &w:witnesses) {
-        if(w.size && (w.address!=address || w.size!=size || w.expected!=expected))continue;
-        if(!w.size){w.address=address;w.size=size;w.expected=expected;}
-        return w.proof.check(address,size,[&]() noexcept {
-            return model_source_hash({PS2_RAM+address,size})==expected;
-        });
-    }
-    return false; // no unverified ownership
-}
-struct ActorSpan { unsigned address,size,hash; };
-struct ActorProof {
-    std::vector<std::uint8_t> bytes;
-    ram_revision::Proof revision;
-};
-// Cold-boot authenticated bytes; never replace the exact actor witness with
-// a hash-only comparison after a write.
-std::array<ActorProof,5> actor_proofs{};
-constexpr ActorSpan actor_projector_spans[]{
+using source_memory_revision::Proof;
+struct ModelSource { unsigned address,size,hash; Proof proof=Proof::actor; };
+constexpr ModelSource portrait_code{0x18bb2c,0x54,0xf4108ad7u,Proof::portrait};
+constexpr ModelSource encounter_tint_code{0x11660c,0x5c,0x5e744ab7u,Proof::encounter_tint};
+constexpr ModelSource encounter_layout_code{0x118b58,0x30,0xda0ee52du,Proof::encounter_layout};
+constexpr ModelSource encounter_packet_code{0x114914,0xf0,0x14b12068u,Proof::encounter_packet};
+constexpr ModelSource actor_projector_spans[]{
     {0x127a88,0x34,0x129902c6}, {0x127abc,0xd1c,0x24e95b9d},
     {0x128f2c,0x110,0x45e4394c}, {0x1af380,0x6c,0x63fc564b},
     {0x1b5034,0x28c,0x24710ec4},
 };
+static_assert([] {
+    for (const auto span:actor_projector_spans)
+        if (!source_memory_revision::covers_code(span.proof,span.address,span.size)) return false;
+    for (const auto span:{portrait_code,encounter_tint_code,encounter_layout_code,encounter_packet_code})
+        if (!source_memory_revision::covers_code(span.proof,span.address,span.size)) return false;
+    return true;
+}());
 
+bool live_model_source_matches(ModelSource source) noexcept {
+    return model_source_hash({PS2_RAM+source.address,source.size})==source.hash;
+}
+bool match_model_source(ModelSource source,source_memory_revision::CachedCheck &cache) noexcept {
+    return cache.matches(source_memory_revision::revision(PS2_RAM,source.proof),[source] {
+        return live_model_source_matches(source);
+    });
+}
+constexpr auto actor_projector_bytes=[] {
+    std::size_t count=0;
+    for (const auto &span:actor_projector_spans) count+=span.size;
+    return count;
+}();
 
 using ::at1::identity::Hash;
 using ::at1::identity::sha256;
@@ -114,22 +118,35 @@ bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error
     if (!original_witnesses(elf,witnesses)) {
         error = "widescreen original ELF/RAM witness mismatch; bind before guest execution"; return false;
     }
-    for(unsigned i=0;i<std::size(actor_projector_spans);++i) {
-        const auto &span=actor_projector_spans[i];
-        const auto offset=span.address-0xff000u;
-        if(offset>=elf.size() || span.size>elf.size()-offset ||
-           model_source_hash(elf.subspan(offset,span.size))!=span.hash ||
-           std::memcmp(PS2_RAM+span.address,elf.data()+offset,span.size)) {
-            error="actor projector source mismatch";return false;
+    static_assert(actor_projector_bytes==std::tuple_size_v<decltype(actor_code_)>);
+    std::size_t actor_offset=0;
+    for (const auto &span:actor_projector_spans) {
+        const auto offset=span.address-0xff000u; // authenticated file-backed PT_LOAD
+        if (offset>=elf.size() || span.size>elf.size()-offset ||
+            model_source_hash(elf.subspan(offset,span.size))!=span.hash ||
+            std::memcmp(PS2_RAM+span.address,elf.data()+offset,span.size)) {
+            error="actor projector source mismatch";
+            return false;
         }
-        auto &proof=actor_proofs[i];
-        proof.bytes.assign(elf.begin()+offset,elf.begin()+offset+span.size);
-        proof.revision={};
-        if(!proof.revision.check(span.address,span.size,[]{return true;}))return false;
+        std::memcpy(actor_code_.data()+actor_offset,elf.data()+offset,span.size);
+        actor_offset+=span.size;
     }
+    // The retail bytes were just verified by the EE owner.
+    (void)actor_code_match_.matches(source_memory_revision::revision(PS2_RAM,Proof::actor),[] {return true;});
     encounter_native_bound_=original_witnesses(elf,encounter_witnesses);
     enabled_ = true;
     return true;
+}
+
+bool Patch::actor_code_matches() noexcept {
+    return actor_code_match_.matches(source_memory_revision::revision(PS2_RAM,Proof::actor),[this] {
+        std::size_t offset=0;
+        for (const auto span:actor_projector_spans) {
+            if (std::memcmp(PS2_RAM+span.address,actor_code_.data()+offset,span.size)) return false;
+            offset+=span.size;
+        }
+        return true;
+    });
 }
 
 bool Patch::bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error) {
@@ -159,99 +176,6 @@ void Patch::observe_projection_2d(const Cpu &) noexcept {
     if (active_frame_) ++frame_scene_;
 }
 
-
-namespace {
-float clip_float(const Reg128 &r, unsigned k) noexcept { return std::bit_cast<float>(r.w[k]); }
-
-bool scene_position_finite(const Reg128 &p) noexcept {
-    for (unsigned k = 0; k < 4; ++k)
-        if (!std::isfinite(clip_float(p, k))) return false;
-    return true;
-}
-
-// Authenticate the original writer's ABI and address ranges. This is not a
-// reservation: occupancy, a pending TEX/CLUT, and the remaining EE budget
-// are deliberately not admission tiers. The retained writer alone owns
-// reservation, material resolution and SDK bank rotation.
-bool scene_writer_context(const Cpu &c, std::uint64_t owner, unsigned slot,
-                          unsigned context, bool clipped_floor = false) noexcept {
-    constexpr unsigned display = 0xade9c0, bank_table = 0xa76bd8;
-    if (owner != display || c.r[28].d[0] != bank_table + 32408u ||
-        ld32(bank_table) != kScratchpadBase || ld32(bank_table+4) != kScratchpadBase+8192u ||
-        (ld32(display+100) & 0x80000000u) || context > 1) return false;
-    const unsigned index = ld32(display+64);
-    if (index > 1) return false;
-    const unsigned bank = kScratchpadBase + 8192u*index, cursor = ld32(display);
-    if (ld32(display+4) != bank || cursor < bank || (cursor & 15u)) return false;
-
-    constexpr unsigned textures = 0xadeae0;
-    if (slot >= 0x8000 || slot > (kRamSize-textures-320u)/320u) return false;
-    const unsigned texture = textures + 320u*slot;
-    const unsigned used = (cursor - bank) >> 4, prior = ld32(display+48);
-    if (used > prior || prior >= 512u) return false; // malformed writer state
-    const unsigned page = ld32(texture);
-    const unsigned slots = (ld16(texture+26) + 31u) >> 5;
-    const auto palette_count=ld16(texture+16);
-    // 157AFC/157B74 use a zero palette count to skip CLUT preparation.
-    // A bound direct-color floor still executes the ordinary TEX0 and fan
-    // writer, so its visibility must not fall back to the classic planes.
-    if (!palette_count) {
-        if (!clipped_floor || (page&0x80000000u)) return false;
-        const auto tex0=ld64(texture+32);
-        const auto psm=unsigned(tex0>>20)&63u;
-        const bool direct_color=psm==0 || psm==1 || psm==2 || psm==10;
-        if (!direct_color || !((tex0>>14)&63u)) return false;
-    }
-    return slots <= 512u &&
-           ((page & 0x80000000u) || ((page & 0xffffu) >> 5) + slots <= 512u);
-}
-
-bool scene_writer_context(const Cpu &c) noexcept {
-    const auto poly = c.r[22].w[0];
-    return scene_writer_context(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338), true);
-}
-} // namespace
-
-std::uint32_t Patch::scene_clip_aperture(const Cpu &c, float x_scale) noexcept {
-    // Identity or failed source proof selects the original planes in the
-    // same native owner. Only the authenticated side-plane pair changes X.
-    if (x_scale == ::at1::camera::classic_x_scale || !compose_ui() || g_watch_on ||
-        c.r[31].d[0] != 0x15b7d4u) return 0;
-    const unsigned sp=c.r[29].w[0],camera=c.r[4].w[0],poly=c.r[22].w[0];
-    if(sp<0x100000u || sp>kRamSize-928u || (sp&15u) ||
-       camera<0x100000u || camera>kRamSize-1156u || (camera&15u) ||
-       poly<0x100000u || poly>kRamSize-352u || (poly&15u) ||
-       ld32(sp+832)!=camera+1024 || c.r[30].d[0]!=camera+1088 ||
-       ld32(sp+836)!=4) return 0;
-    // The common source clipper visits the same four planes for triangles
-    // and quads. A triangle remains convex after each plane and grows by at
-    // most one vertex per cut, within the ten-vertex source workspace.
-    const unsigned vertices=ld8(poly+336);
-    if ((vertices!=3 && vertices!=4) || !scene_writer_context(c)) return 0;
-    std::array<Reg128,8> planes;
-    std::memcpy(planes.data(),PS2_RAM+camera+1024,sizeof(planes));
-    if(std::memcmp(&planes[0],&planes[1],sizeof(Reg128))) return 0;
-    const auto dot=[](const Reg128 &a,const Reg128 &b) {
-        return double(clip_float(a,0))*clip_float(b,0)+double(clip_float(a,1))*clip_float(b,1)+
-               double(clip_float(a,2))*clip_float(b,2);
-    };
-    const auto unit=[&](const Reg128 &v) {const auto n=dot(v,v);return n>.99 && n<1.01;};
-    const auto &left=planes[4],&right=planes[5],&depth=planes[6],&bottom=planes[7];
-    const auto lr=dot(left,right);
-    if(!unit(left) || !unit(right) || !(lr>-.84 && lr<-.80)) return 0;
-    for(unsigned i=0;i<vertices;++i) {
-        Reg128 point;ld128(sp+32+16*i,point);
-        if(!scene_position_finite(point)) return 0;
-    }
-    const bool widen_bottom=!std::memcmp(&planes[0],&planes[3],sizeof(Reg128)) &&
-        unit(depth) && unit(bottom) &&
-        std::abs(dot(left,depth)-320./std::hypot(1024.,320.))<.005 &&
-        std::abs(dot(right,depth)-320./std::hypot(1024.,320.))<.005 &&
-        std::abs(dot(bottom,depth)-224./std::hypot(1024.,224.))<.005 &&
-        std::abs(dot(bottom,left)-dot(bottom,right))<.005;
-    ++frame_scene_;
-    return 1u | (widen_bottom ? 2u : 0u);
-}
 
 namespace {
 namespace q38 = ps2::q38_source;
@@ -426,12 +350,7 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         for (unsigned lane = 0; lane != 4; ++lane)
             if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
                 return source_visible;
-    for(unsigned i=0;i<std::size(actor_projector_spans);++i) {
-        const auto &span=actor_projector_spans[i];auto &proof=actor_proofs[i];
-        if(proof.bytes.size()!=span.size || !proof.revision.check(span.address,span.size,[&]() noexcept {
-            return std::memcmp(PS2_RAM+span.address,proof.bytes.data(),span.size)==0;
-        }))return source_visible;
-    }
+    if (!actor_code_matches()) return source_visible;
     std::int32_t xmin=65535,xmax=0;
     for (unsigned i = 0; i < count; ++i) {
         const auto vertex = sp + 128 + i * 16;
@@ -516,23 +435,32 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
 namespace {
 // Descriptor records, not texture IDs: shared atlases also serve other UI.
 bool list_descriptor(std::uint32_t record, unsigned type) noexcept {
+    const auto in_rows=[record](unsigned first,unsigned stride) {
+        return record>=first && record-first<10*stride && (record-first)%stride==0;
+    };
     if (type==20)
         return (::at1::inventory_quantity::primary_descriptor(record) ||
-                (record>=0x41f220u && (record-0x41f220u)%(5*48)==0 &&
-                 (record-0x41f220u)/(5*48)<10)) && ld16(record+12)==type;
-    for (unsigned mode : {3u,4u}) {
-        const auto base=mode==3?0x4207b0u:0x41f070u;
-        const auto stride=mode==3?4u:5u;
-        for (unsigned row=0;row<10;++row) {
-            const auto first=base+(type==0?8u:7u)*48+row*stride*48;
-            if (record!=first) continue;
-            return ld16(record+12)==type;
-        }
-    }
-    return false;
+                in_rows(0x41f220,5*48)) && ld16(record+12)==type;
+    const auto offset=(type==0?8u:7u)*48;
+    return (in_rows(0x4207b0+offset,4*48) || in_rows(0x41f070+offset,5*48)) &&
+        ld16(record+12)==type;
+}
+
+// Caller has first authenticated the descriptor's address.
+bool indexed_sprite(std::uint32_t descriptor,std::uint32_t sprite) noexcept {
+    const auto index=static_cast<std::int16_t>(ld16(descriptor+8));
+    const auto expected=std::int64_t(ld32(descriptor))+std::int64_t(index)*20;
+    return expected>0 && expected<=kRamSize-20 && sprite==expected;
 }
 bool stack_fits(std::uint32_t sp, unsigned bytes) noexcept {
     return sp && !(sp&15) && sp<=kRamSize-bytes;
+}
+
+// 118b58 (type 0) -> 114a28 (32-byte wrapper) -> 1147e8 (64).
+// The wrapper leaves s5/r21 intact; its saved value is the descriptor.
+std::uint32_t type0_descriptor(std::uint32_t sp) noexcept {
+    return stack_fits(sp,96) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90
+        ? ld32(sp+40) : 0;
 }
 
 bool dialogue_advance_sprite(std::uint32_t sp, std::uint32_t sprite) noexcept {
@@ -618,8 +546,13 @@ bool title_sprite(std::uint32_t sp, std::uint32_t record, std::uint32_t sprite) 
 }
 
 std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t xyz) noexcept {
-    // 118b58 (type 0) -> 114a28 (32-byte wrapper) -> 1147e8 (64).
-    // The wrapper leaves s5/r21 intact; its saved value is the descriptor.
+    if (!compose_ui()) return xyz;
+    const auto sp=c.r[29].w[0];
+    return panel_xyz(sp,type0_descriptor(sp),sprite,xyz);
+}
+
+std::uint64_t Patch::panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
+                               std::uint32_t sprite,std::uint64_t xyz) noexcept {
     const auto records=[sprite](std::uint32_t a,std::uint32_t b) {
         return sprite>=a && sprite<=b && (sprite-a)%20==0;
     };
@@ -631,25 +564,19 @@ std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t
         records(0x4118e0,0x411908) || sprite==0x41207c;
     if (decoration) {
         const auto result=text_xyz(xyz);
-        if (compose_ui()) {
-            for (unsigned style=0;style<3;++style) {
-                const auto base=0x411480u+style*80;
-                if (sprite<base || sprite>base+40 || (sprite-base)%20) continue;
-                auto &pair=list_endpoints_[style*3+(sprite-base)/20];
-                pair.first=pair.second;pair.second=std::uint32_t(result);
-                pair.count=std::min(pair.count+1,2u);
-            }
+        if (sprite>=0x411480u && sprite<=0x411548u) {
+            const auto offset=sprite-0x411480u;
+            auto &pair=list_endpoints_[offset/80*3+(offset%80)/20];
+            pair.first=pair.second;pair.second=std::uint32_t(result);
+            pair.count=std::min(pair.count+1,2u);
         }
         return result;
     }
-    const auto sp=c.r[29].w[0];
-    if (compose_ui() && dialogue_advance_sprite(sp,sprite)) {
+    if (dialogue_advance_sprite(sp,sprite)) {
         ++frame_ui_;
         return right_anchored_xyz(xyz);
     }
-    if (compose_ui() && stack_fits(sp,96) && ld32(sp+48)==0x114a70 &&
-        ld32(sp+80)==0x118b90) {
-        const auto descriptor=ld32(sp+40);
+    if (descriptor) {
         if (encounter_gauge_sprite(sp,descriptor,sprite)) {
             ++frame_ui_;
             return right_anchored_xyz(xyz);
@@ -657,11 +584,8 @@ std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t
         // Preserve the authored 4:3 title inside the wide viewport without
         // changing the whole frame's DAR, guest layout, or click mapping.
         if (title_sprite(sp,descriptor,sprite)) return text_xyz(xyz);
-        if (list_descriptor(descriptor,0)) {
-            const auto index=static_cast<std::int16_t>(ld16(descriptor+8));
-            const auto expected=std::int64_t(ld32(descriptor))+std::int64_t(index)*20;
-            if (expected>0 && expected<=kRamSize-20 && sprite==expected) return text_xyz(xyz);
-        }
+        if (list_descriptor(descriptor,0) && indexed_sprite(descriptor,sprite))
+            return text_xyz(xyz);
     }
     return panel_xyz(sprite,xyz); // unchanged source-bound decoration families
 }
@@ -689,41 +613,40 @@ bool category_arrow_call(const Cpu &c) noexcept {
 
 std::uint64_t Patch::category_panel_xyz(const Cpu &c, std::uint32_t sprite,
                                       std::uint64_t xyz) noexcept {
+    if (!compose_ui()) return xyz;
     const auto sp=c.r[29].w[0];
-    if (compose_ui()) {
-        if (stack_fits(sp,96) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90) {
-            const auto d=ld32(sp+40);
-            if (category_descriptor(d,0)) {
-                const auto expected=std::int64_t(ld32(d))+std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
-                if (expected>0 && expected<=kRamSize-20 && sprite==expected) return text_xyz(xyz);
-            }
+    return category_panel_xyz(sp,type0_descriptor(sp),sprite,xyz);
+}
+
+std::uint64_t Patch::category_panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
+                                        std::uint32_t sprite,std::uint64_t xyz) noexcept {
+    if (category_descriptor(descriptor,0) && indexed_sprite(descriptor,sprite))
+        return text_xyz(xyz);
+    // Type25's saved descriptor survives the strip's 80-byte frame and
+    // 64-byte cap or 80-byte fill leaf. Type11 adds a 32-byte wrapper;
+    // its nine-patch frame is 224 bytes;
+    // tiled packets are written directly in that frame (no leaf).
+    const auto family=[&](unsigned bytes,unsigned desc,unsigned ra,unsigned caller,unsigned type,unsigned count) {
+        if (!stack_fits(sp,bytes) || ld32(sp+ra)!=caller) return false;
+        const auto d=ld32(sp+desc);
+        if (!category_descriptor(d,type)) return false;
+        const auto base=ld32(d);
+        return sprite>=base && sprite-base<count*20 && (sprite-base)%20==0;
+    };
+    if (family(144,104,136,0x117e68,25,3) ||
+        family(160,120,152,0x117e68,25,3)) {
+        const auto result=text_xyz(xyz);
+        if (sprite>=0x413318 && sprite<=0x413340 && (sprite-0x413318)%20==0) {
+            auto &pair=category_endpoints_[(sprite-0x413318)/20];
+            pair.first=pair.second;pair.second=std::uint32_t(result);
+            pair.count=std::min(pair.count+1,3u);
         }
-        // Type25's saved descriptor survives the strip's 80-byte frame and
-        // 64-byte cap or 80-byte fill leaf. Type11 adds a 32-byte wrapper;
-        // its nine-patch frame is 224 bytes;
-        // tiled packets are written directly in that frame (no leaf).
-        const auto family=[&](unsigned bytes,unsigned desc,unsigned ra,unsigned caller,unsigned type,unsigned count) {
-            if (!stack_fits(sp,bytes) || ld32(sp+ra)!=caller) return false;
-            const auto d=ld32(sp+desc);
-            if (!category_descriptor(d,type)) return false;
-            const auto base=ld32(d);
-            return sprite>=base && sprite-base<count*20 && (sprite-base)%20==0;
-        };
-        if (family(144,104,136,0x117e68,25,3) ||
-            family(160,120,152,0x117e68,25,3)) {
-            const auto result=text_xyz(xyz);
-            if (sprite>=0x413318 && sprite<=0x413340 && (sprite-0x413318)%20==0) {
-                auto &pair=category_endpoints_[(sprite-0x413318)/20];
-                pair.first=pair.second;pair.second=std::uint32_t(result);
-                pair.count=std::min(pair.count+1,3u);
-            }
-            return result;
-        }
-        if (family(320,280,312,0x11715c,11,10) ||
-            family(336,296,328,0x11715c,11,10) ||
-            family(224,184,216,0x11715c,11,10)) return text_xyz(xyz);
+        return result;
     }
-    return panel_xyz(c,sprite,xyz);
+    if (family(320,280,312,0x11715c,11,10) ||
+        family(336,296,328,0x11715c,11,10) ||
+        family(224,184,216,0x11715c,11,10)) return text_xyz(xyz);
+    return panel_xyz(sp,descriptor,sprite,xyz);
 }
 
 std::uint64_t Patch::category_arrow_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
@@ -765,30 +688,39 @@ bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
 }
 
 namespace {
+constexpr unsigned shop_list=0x429510, shop_preview=0x41d8d0, shop_footer=0x418500;
+
+bool descriptor_in_table(unsigned descriptor,unsigned base,unsigned count) noexcept {
+    return descriptor>=base && descriptor-base<count*48 && (descriptor-base)%48==0;
+}
+}
+
 // Mode5 Shop preview UI only. The separate type1 object renderer is unchanged;
 // its per-draw projection and clipping require their own source proof.
-bool shop_preview_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
-    constexpr unsigned base=0x41d8d0;
-    if(!stack_fits(sp,2336)||d<base||d>=base+19*48||(d-base)%48 ||
+bool Patch::shop_preview_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+    constexpr auto base=shop_preview;
+    if (!descriptor_in_table(d,base,19) || ld32(d+12)!=type || !stack_fits(sp,2336) ||
        ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x31dce0)return false;
     const auto preview=ld32(sp+2232),owner=ld32(sp+2272);
     if(!stack_fits(owner,73584)||preview!=owner+70768 || ld32(owner+8)!=owner ||
        ld32(owner+24)!=0x2dbba8 || (ld16(owner)!=3 && ld16(owner)!=10) ||
        ld16(owner+2)!=ld16(owner) || ld32(sp+2296)!=(ld16(owner)==3?0x2dbc28u:0x2dbc4cu) ||
        ld16(preview+106)!=5 || ld32(preview+2576)!=base || !ld8(preview+40))return false;
-    constexpr unsigned types[]={14,5,5,5,5,0,20,20,0,15,5,5,15,0,0,0,0,0,0};
-    constexpr unsigned resources[]={0x411020,0x41207c,0x41207c,0x41207c,0x41207c,
-        0x411e70,0x40ce90,0x40ce90,0x411e48,0xc265b0,0x41207c,0x41207c,
-        0xc265b0,0x4138e4,0x4138f8,0x41390c,0x413920,0x413934,0x413808};
-    for(unsigned i=0;i<19;++i)
-        if(ld32(base+i*48+12)!=types[i] || ld32(base+i*48)!=resources[i])return false;
-    return !ld32(base+19*48) && ld32(base+16)==196 && ld32(base+20)==174 && ld32(d+12)==type;
+    return shop_preview_proof_.matches(source_memory_revision::revision(PS2_RAM,Proof::shop_preview), [] {
+        constexpr unsigned types[]={14,5,5,5,5,0,20,20,0,15,5,5,15,0,0,0,0,0,0};
+        constexpr unsigned resources[]={0x411020,0x41207c,0x41207c,0x41207c,0x41207c,
+            0x411e70,0x40ce90,0x40ce90,0x411e48,0xc265b0,0x41207c,0x41207c,
+            0xc265b0,0x4138e4,0x4138f8,0x41390c,0x413920,0x413934,0x413808};
+        for (unsigned i=0;i<19;++i)
+            if (ld32(base+i*48+12)!=types[i] || ld32(base+i*48)!=resources[i]) return false;
+        return !ld32(base+19*48) && ld32(base+16)==196 && ld32(base+20)==174;
+    });
 }
 // Shop footer is a full-width strip: its background stays full width, while
 // its text and numeric contents use the same centred UI coordinate space.
-bool shop_footer_descriptor(std::uint32_t sp,std::uint32_t d) noexcept {
-    constexpr unsigned base=0x418500;
-    if(!stack_fits(sp,2496)||d<base+3*48||d>=base+7*48||(d-base)%48 ||
+bool Patch::shop_footer_descriptor(std::uint32_t sp,std::uint32_t d) noexcept {
+    constexpr auto base=shop_footer;
+    if (!descriptor_in_table(d,base+3*48,4) || !stack_fits(sp,2496) ||
        ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c)return false;
     // Original119060 frame16; optional13d02c animation frame64.
     unsigned render=sp+2288;
@@ -805,17 +737,20 @@ bool shop_footer_descriptor(std::uint32_t sp,std::uint32_t d) noexcept {
        ld16(owner+2)!=ld16(owner) || ld32(footer)!=base ||
        ld32(footer+96)!=(caller==0x13d0d0?0u:1u) ||
        (ld32(footer+100)!=1 && !ld32(footer+104)))return false;
-    constexpr unsigned types[]={5,15,15,20,20,20,20};
-    for(unsigned i=0;i<7;++i)if(ld32(base+i*48+12)!=types[i])return false;
-    return !ld32(base+7*48) && ld32(base)==0x4120a4 &&
-           ld32(base+16)==640 && ld32(base+20)==44 &&
-           ld32(d)==((d-base)/48==4?0x40cf94u:0x40ce90u);
+    if (ld32(d)!=(d==base+4*48?0x40cf94u:0x40ce90u)) return false;
+    return shop_footer_proof_.matches(source_memory_revision::revision(PS2_RAM,Proof::shop_footer), [] {
+        constexpr unsigned types[]={5,15,15,20,20,20,20};
+        for (unsigned i=0;i<7;++i)
+            if (ld32(base+i*48+12)!=types[i]) return false;
+        return !ld32(base+7*48) && ld32(base)==0x4120a4 &&
+               ld32(base+16)==640 && ld32(base+20)==44;
+    });
 }
 // The complete Shop mode-5 list, not an atlas-wide exception. Source
 // 142338 draws its prefix/rows through116420, but highlight tail through1163b0.
-bool shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
-    constexpr unsigned base=0x429510;
-    if(!stack_fits(sp,2432)||d<base||d>=base+77*48||(d-base)%48)return false;
+bool Patch::shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+    constexpr auto base=shop_list;
+    if (!descriptor_in_table(d,base,77) || ld16(d+12)!=type || !stack_fits(sp,2432)) return false;
     const bool tail=ld32(sp+2216)==0x1163f4;
     const auto list_return=ld32(sp+(tail?2256:2280));
     const auto frame=sp+2224+(tail?48:64);
@@ -833,21 +768,25 @@ bool shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
        ld32(owner+24)!=0x2dbba8 || ld32(frame+112)!=(phase==3?0x2dbc14u:0x2dbc58u) ||
        ld32(g)!=base || ld32(g+12)!=5 || ld32(g+16)!=6 || ld32(g+20)!=13 ||
        ld32(g+28)!=13 || ld32(g+32)!=5 || ld32(g+40)!=4 || ld32(g+44)!=72)return false;
-    constexpr unsigned prefix[]{14,5,0,0,26,5};
-    constexpr unsigned row[]{5,0,0,0,15,15,20,15,20,20,15,0,5};
-    for(unsigned i=0;i<77;++i){
-        const auto expected=i<6?prefix[i]:i<71?row[(i-6)%13]:i==71?5u:11u;
-        if(ld16(base+i*48+12)!=expected)return false;
-    }
-    if(ld32(base+77*48)!=0 || ld32(base)!=0x411020 ||
-       ld32(base+16)!=289 || ld32(base+20)!=310 || ld16(d+12)!=type)return false;
-    return true;
+    return shop_list_proof_.matches(source_memory_revision::revision(PS2_RAM,Proof::shop_list), [] {
+        constexpr unsigned prefix[]{14,5,0,0,26,5};
+        constexpr unsigned row[]{5,0,0,0,15,15,20,15,20,20,15,0,5};
+        for (unsigned i=0;i<77;++i) {
+            const auto expected=i<6?prefix[i]:i<71?row[(i-6)%13]:i==71?5u:11u;
+            if (ld16(base+i*48+12)!=expected) return false;
+        }
+        return !ld32(base+77*48) && ld32(base)==0x411020 &&
+               ld32(base+16)==289 && ld32(base+20)==310;
+    });
 }
+
+namespace {
 // The card is copied into a live grid; static atlas IDs cannot identify its
 // owner. Recover it from the original list wrapper, then authenticate the
 // entire bounded Items-target call chain. Mode 5 has an extra animated overlay
 // and deliberately does not qualify for this complete mode-0 composition.
-bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type,
+                            std::uint32_t sprite=0) noexcept {
     if (!stack_fits(sp,2560) || ld32(sp+2216)!=0x1163f4 ||
         ld32(sp+2256)!=0x2c09b8 || ld32(sp+2464)!=0x2c18f4 ||
         ld32(sp+2520)!=0x2c22d4 || ld32(sp+2544)!=0x327d34) return false;
@@ -855,45 +794,46 @@ bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noex
     if (!card || (card&15) || card>kRamSize-5360 || !ld8(card+13) ||
         ld16(card+104)!=0 || static_cast<std::int16_t>(ld16(card+112))<0 ||
         d<card+212 || d>=card+212+14*48 || (d-card-212)%48) return false;
-    static constexpr unsigned types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
-    // Refuse the whole new composition if the copied list no longer has the
-    // complete reviewed set, rather than upgrade only whichever rows still fit.
+    constexpr unsigned types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
+    const auto index=(d-card-212)/48;
+    if (types[index]!=type || (type==0 && !indexed_sprite(d,sprite)) ||
+        ld32(card+212)!=0x411020 || ld32(card+228)!=192 || ld32(card+232)!=94 ||
+        ld32(card+212+14*48)!=0) return false;
+    // The copied list is mutable. Authenticate all live types before using
+    // the card for composition or recording a panel witness.
     for (unsigned i=0;i<14;++i)
         if (ld16(card+212+i*48+12)!=types[i]) return false;
-    if (ld32(card+212+14*48)!=0) return false;
-    const auto index=(d-card-212)/48;
-    return types[index]==type && ld16(d+12)==type &&
-        ld32(card+212)==0x411020 && ld16(card+224)==14 &&
-        ld32(card+228)==192 && ld32(card+232)==94;
+    return true;
 }
 }
 
 std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
                                    std::uint64_t xyz) noexcept {
+    if (!compose_ui()) return xyz;
     const auto sp=c.r[29].w[0];
-    if (compose_ui() && at1_battle_hud::panel(sp,sprite)) { ++frame_ui_; return at1_battle_hud::right_xyz(xyz); }
-    if(compose_ui()) {
-        if(stack_fits(sp,2528) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90) {
-            const auto d=ld32(sp+40);
-            if(shop_descriptor(sp+96,d,0) || shop_preview_descriptor(sp+96,d,0)) {
-                const auto expected=std::int64_t(ld32(d))+
-                    std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
-                if(expected>0&&expected<=kRamSize-20&&sprite==expected)return text_xyz(xyz);
-            }
-        }
+    if (at1_battle_hud::panel(sp,sprite)) { ++frame_ui_; return at1_battle_hud::right_xyz(xyz); }
+
+    const auto type0=type0_descriptor(sp);
+    if (type0 && stack_fits(sp,2528)) {
+        if (descriptor_in_table(type0,shop_list,77) && indexed_sprite(type0,sprite) &&
+            shop_descriptor(sp+96,type0,0)) return text_xyz(xyz);
+        if (descriptor_in_table(type0,shop_preview,19) && indexed_sprite(type0,sprite) &&
+            shop_preview_descriptor(sp+96,type0,0)) return text_xyz(xyz);
+    }
+    if (sprite>=0x411570 && sprite<0x411570+10*20 && (sprite-0x411570)%20==0) {
         unsigned shop_d=0,shop_owner=0;
         const auto highlight=[&](unsigned bytes,unsigned desc,unsigned ra) {
-            if(!stack_fits(sp,bytes+2432)||ld32(sp+ra)!=0x11715c)return false;
+            if (!stack_fits(sp,bytes+2432) || ld32(sp+ra)!=0x11715c) return false;
             const auto d=ld32(sp+desc);
-            if(!shop_descriptor(sp+bytes,d,11)||ld32(d)!=0x411570 ||
-                sprite<0x411570||sprite>=0x411570+10*20||(sprite-0x411570)%20)return false;
+            if (!descriptor_in_table(d,shop_list,77) || ld32(d)!=0x411570 ||
+                !shop_descriptor(sp+bytes,d,11)) return false;
             shop_d=d;shop_owner=ld32(sp+bytes+2232)-2224;return true;
         };
-        if(highlight(320,280,312)||highlight(336,296,328)||highlight(224,184,216)) {
+        if (highlight(320,280,312) || highlight(336,296,328) || highlight(224,184,216)) {
             const auto result=text_xyz(xyz);
-            if(shop_owner_ && sprite<0x411570+9*20){
-                if(shop_epoch_!=active_frame_ || shop_owner!=shop_owner_ ||
-                   (shop_recording_&&shop_recording_!=shop_d))shop_failed_=true;
+            if (shop_owner_ && sprite<0x411570+9*20) {
+                if (shop_epoch_!=active_frame_ || shop_owner!=shop_owner_ ||
+                    (shop_recording_ && shop_recording_!=shop_d)) shop_failed_=true;
                 shop_recording_=shop_d;
                 auto &pair=shop_endpoints_[(sprite-0x411570)/20];
                 pair.first=pair.second;pair.second=std::uint32_t(result);
@@ -902,25 +842,28 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
             return result;
         }
     }
-    // Type14 nine-patch caps/fills and the preceding shadow use distinct
-    // original frames. All endpoints retain the dynamic card descriptor.
+
+    // Type14 observation changes only the capture; it uses the same category
+    // transform as the ordinary fallback. Keep its original priority over
+    // type 0 if both sets of stack witnesses are present.
+    const bool capture=party_grid_ && sprite>=0x411020 && sprite<=0x411020+9*20 &&
+        (sprite-0x411020)%20==0;
     unsigned descriptor=0,frame_sp=0;
-    const auto family=[&](unsigned bytes,unsigned desc,unsigned ra,unsigned caller){
-        if(!stack_fits(sp,bytes)||ld32(sp+ra)!=caller)return false;
+    const auto family=[&](unsigned bytes,unsigned desc,unsigned ra,unsigned caller) {
+        if (!stack_fits(sp,bytes) || ld32(sp+ra)!=caller) return false;
         const auto d=ld32(sp+desc);
-        if(!target_card_descriptor(sp+bytes,d,14))return false;
+        if (!target_card_descriptor(sp+bytes,d,14)) return false;
         descriptor=d;frame_sp=sp+bytes;return true;
     };
-    if(compose_ui() && (family(320,280,312,0x11715c)||
-        family(336,296,328,0x11715c)||family(224,184,216,0x11715c)||
-        (stack_fits(sp,112)&&ld32(sp+64)==0x115928&&
+    if ((capture || type0) && (family(320,280,312,0x11715c) ||
+        family(336,296,328,0x11715c) || family(224,184,216,0x11715c) ||
+        (stack_fits(sp,112) && ld32(sp+64)==0x115928 &&
          family(112,40,96,0x117140)))) {
         const auto card=ld32(frame_sp+2232);
-        const auto result=category_panel_xyz(c,sprite,xyz);
-        if(sprite>=0x411020&&sprite<=0x411020+9*20&&(sprite-0x411020)%20==0&&
-           descriptor==card+212&&party_grid_&&card>=party_grid_+16&&
-           (card-party_grid_-16)%5360==0&&(card-party_grid_-16)/5360<8){
-            if(party_recording_&&party_recording_!=card)party_failed_=true;
+        const auto result=category_panel_xyz(sp,type0,sprite,xyz);
+        if (capture && descriptor==card+212 && card>=party_grid_+16 &&
+            (card-party_grid_-16)%5360==0 && (card-party_grid_-16)/5360<8) {
+            if (party_recording_ && party_recording_!=card) party_failed_=true;
             party_recording_=card;
             auto &pair=party_endpoints_[(sprite-0x411020)/20];
             pair.first=pair.second;pair.second=std::uint32_t(result);
@@ -928,19 +871,9 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
         }
         return result;
     }
-    // Type 0 -> 114a28(32) -> 1147e8(64). Preserve all older families and
-    // avoid double transforming the original frame/name decoration atlases.
-    if (compose_ui() && stack_fits(sp,2656) && ld32(sp+48)==0x114a70 &&
-        ld32(sp+80)==0x118b90) {
-        const auto d=ld32(sp+40);
-        if (target_card_descriptor(sp+96,d,0)) {
-            const auto expected=std::int64_t(ld32(d))+
-                std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
-            if (expected>0 && expected<=kRamSize-20 && sprite==expected)
-                return text_xyz(xyz);
-        }
-    }
-    return category_panel_xyz(c,sprite,xyz);
+    if (type0 && stack_fits(sp,2656) && target_card_descriptor(sp+96,type0,0,sprite))
+        return text_xyz(xyz);
+    return category_panel_xyz(sp,type0,sprite,xyz);
 }
 
 std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
@@ -1039,7 +972,7 @@ void Patch::begin_portrait(const Cpu &c) noexcept {
             ld32(0x1cf5f0)!=0x0c049551 || ld32(0x1cf5f4)!=0x02c0202d ||
             ld32(0x125560)!=0x0c04957d || ld32(0x125564)!=0x0200282d) return;
     } else if (caller==0x18bb64) { // 18BB5C -> 1255F4; loop index r17
-        if (side!=c.r[17].d[0] || !match_model_source(0x18bb2c,0x54,0xf4108ad7u)) return;
+        if (side!=c.r[17].d[0] || !match_model_source(portrait_code,portrait_code_match_)) return;
     } else return;
     if (ld32(0x1251c0)!=0x27bdffa0 || ld32(0x1251c8)!=0xffb10018 ||
         ld32(0x1255fc)!=0x0c049470 || ld32(0x125600)!=0x0000302d ||
@@ -1149,6 +1082,7 @@ bool Patch::stage_portrait(const PortraitInput &p,unsigned ordinal,scratch_revis
 }
 namespace {
 constexpr unsigned encounter_texture=0xae08e0u;
+constexpr unsigned encounter_tail_frame_bytes=2384;
 constexpr std::uint64_t encounter_regs=0xf5353160ull;
 constexpr std::uint64_t encounter_no_raster_regs=0xfd353160ull;
 }
@@ -1166,7 +1100,7 @@ void Patch::bind_prepared_encounter(const Cpu &c,
     if(encounter_movie())return refuse("movie");
     if(!hud::enabled.load(std::memory_order_acquire))return refuse("hud_transport_disabled");
     if(!draw || (draw->count!=2 && draw->count!=3))return refuse("prepared_draw");
-    if(!frame || !stack_fits(sp,16) || sp<2384 || c.r[5].w[0]!=at1_encounter_gauge::kList)
+    if(!frame || !stack_fits(sp,16) || sp<encounter_tail_frame_bytes || c.r[5].w[0]!=at1_encounter_gauge::kList)
         return refuse("source_ticket_or_stack");
     encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
 
@@ -1230,30 +1164,28 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
     // All state writes, TEX0/CLUT load, cursor and reservation remain at
     // their original positions. Change only the terminal XYZ2 to normal
     // GS XYZ3 (queue the same second vertex without rasterizing it).
-    for(unsigned i=0;i<pending.count;++i)
-        st64(kScratchpadBase+pending.packets[i].offset+8,encounter_no_raster_regs);
-    unsigned marked=0;
     for(unsigned i=0;i<pending.count;++i) {
-        const auto stamp=scratch_revision::snapshot80(pending.packets[i].offset);
-        hud::Vertex v{};
-        v.owner=input.caller_stack;v.family=hud::Family::encounter_retired;v.reserved=i+1;
-        v.frame=input.frame;v.epoch=input.epoch;v.display=pending.canvas.space.display;
-        v.offset=stamp.offset+48;v.original=v.actual=ld64(kScratchpadBase+v.offset);
-        const bool first=hud::stage(v,stamp);
-        v.offset+=16;v.original=v.actual=ld64(kScratchpadBase+v.offset);
-        if(hud::stage(v,stamp) && first)++marked;
+        auto &packet=pending.packets[i];
+        st64(kScratchpadBase+packet.offset+8,encounter_no_raster_regs);
+        packet=scratch_revision::snapshot80(packet.offset);
     }
-    if(qa::armed(input.frame))qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
+    hud::Vertex owner{};
+    owner.owner=input.caller_stack;owner.frame=input.frame;owner.epoch=input.epoch;
+    owner.display=pending.canvas.space.display;
+    const bool marked=hud::promote_encounter(std::span{pending.packets}.first(pending.count),owner,
+                                            input.caller_stack-encounter_tail_frame_bytes);
+    if(qa::armed(input.frame))qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,
+                                          marked ? pending.count : 0);
 }
 
-bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
-                                  std::uint64_t &xyz) const noexcept {
+bool Patch::prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
+                                    std::uint64_t first,std::uint64_t second) const noexcept {
     namespace hud=::at1::hud_packets;
     using namespace at1_encounter_gauge;
     const auto &input=encounter_input_;
     if(!input.frame || input.frame!=hud::source_frame() ||
        input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
-       input.caller_stack!=stack+2384u)return false;
+       input.caller_stack!=stack+encounter_tail_frame_bytes)return false;
     const auto desc=ld32(stack+40);
     if(desc==kFillDescriptor && input.draw.count!=3)return false;
     const unsigned index=desc==kList?0u:desc==kFillDescriptor?1u:input.draw.count-1;
@@ -1274,13 +1206,8 @@ bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
         if(gx<0 || gx>65535 || gy<0 || gy>65535)return {};
         return std::uint32_t(gx)|(std::uint32_t(gy)<<16);
     };
-    const auto first=point(x0,y0), second=point(x1,y1);
-    const auto actual=std::uint32_t(xyz);
-    if(!first || !second || (actual!=*first && actual!=*second))return false;
-    // Preserve retail Z. Source-derived XY is used only after exact validation
-    // against today's packet while the original material/list call still runs.
-    xyz=(xyz&0xffffffff00000000ull)|(actual==*first?*first:*second);
-    return true;
+    const auto left=point(x0,y0), right=point(x1,y1);
+    return left && right && first==*left && second==*right;
 }
 
 const at1_encounter_gauge::PreparedSprite *Patch::encounter_type0_source(const Cpu &c) const noexcept {
@@ -1309,7 +1236,7 @@ const at1_encounter_gauge::PreparedSprite *Patch::encounter_type0_source(const C
 
 bool Patch::prepare_encounter_tint(Cpu &c) noexcept {
     const auto *sprite=encounter_type0_source(c);
-    if(!sprite || !match_model_source(0x11660c,0x5c,0x5e744ab7u))return false;
+    if(!sprite || !match_model_source(encounter_tint_code,encounter_tint_match_))return false;
     const auto &source=sprite->descriptor;
     const auto rgba=std::uint32_t(source[28]) | (std::uint32_t(source[29])<<8) |
                     (std::uint32_t(source[30])<<16) | (std::uint32_t(source[31])<<24);
@@ -1336,7 +1263,7 @@ bool Patch::prepare_encounter_tint(Cpu &c) noexcept {
 bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
     using namespace at1_encounter_gauge;
     const auto *prepared=encounter_type0_source(c);
-    if(!prepared || !match_model_source(0x118b58,0x30,0xda0ee52du))return false;
+    if(!prepared || !match_model_source(encounter_layout_code,encounter_layout_match_))return false;
     const auto &source=prepared->descriptor;
     const auto half=[&](unsigned i){return unsigned(source[i])|(unsigned(source[i+1])<<8);};
     const auto sprite=half(0)|(half(2)<<16);
@@ -1361,7 +1288,6 @@ bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
 }
 
 bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
-    constexpr unsigned entry=0x114914, bytes=0xf0, retail_fnv=0x14b12068;
     constexpr unsigned bucket=24, bucket_stride=320, texture_table=0xae0000-5408;
     constexpr unsigned rgbaq_addr=0xa7a778, depth_addr=0xa7a798;
     const auto sp=c.r[29].w[0],sprite=c.r[17].w[0],ctx=c.r[16].w[0],packet=c.r[13].w[0];
@@ -1372,13 +1298,13 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
        !stack_fits(sp,96) || ld64(sp+48)!=0x114a70 || ld64(sp+80)!=0x118b90 ||
        !encounter_gauge_sprite(sp,ld32(sp+40),sprite) ||
        c.r[18].d[0]!=bucket || ld16(sprite)!=bucket ||
-       !match_model_source(entry,bytes,retail_fnv))return false;
-    // Keep both the retail write order and its observed source lane stamps.
-    // Decline on aliasing outside the audited renderer/packet boundaries.
+       !match_model_source(encounter_packet_code,encounter_packet_match_))return false;
+    // The grouped write preserves original lanes. Decline if any packet
+    // store could alias a source read or live stack/context data.
     const auto overlap=[&](unsigned start,unsigned size) {
         return packet<start+size && start<packet+80;
     };
-    if(overlap(ctx,64) || overlap(sp,2384) || overlap(sprite,20) ||
+    if(overlap(ctx,64) || overlap(sp,encounter_tail_frame_bytes) || overlap(sprite,20) ||
        overlap(at1_encounter_gauge::kList,4*48) ||
        overlap(texture_table+bucket*bucket_stride, bucket_stride) ||
        overlap(rgbaq_addr,8) || overlap(depth_addr,4))return false;
@@ -1389,11 +1315,9 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
     const auto u0=unsigned(ld16(sprite+2)), v0=unsigned(ld16(sprite+4));
     const auto u1=unsigned(ld16(sprite+6)), v1=unsigned(ld16(sprite+8));
     if(u0>1023 || v0>1023 || u1>1022 || v1>1022)return false;
-    const auto xy0=std::uint64_t(x0)|(std::uint64_t(y0)<<16);
-    const auto xy1=std::uint64_t(x0+w*16)|(std::uint64_t(y0+h*16)<<16);
-    auto first=xy0, second=xy1;
-    if(!prepared_encounter_xyz(sp,sprite,first) || !prepared_encounter_xyz(sp,sprite,second) ||
-       first!=xy0 || second!=xy1)return false;
+    const auto first=std::uint64_t(x0)|(std::uint64_t(y0)<<16);
+    const auto second=std::uint64_t(x0+w*16)|(std::uint64_t(y0+h*16)<<16);
+    if(!prepared_encounter_pair(sp,sprite,first,second))return false;
 
     const auto tex0=ld64(texture_table+bucket*bucket_stride+32);
     const auto color=ld64(rgbaq_addr);
@@ -1404,14 +1328,21 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
     const auto uv1=(u1*16+24)|(std::uint64_t(v1*16+24)<<16);
 
     st32(ctx,packet+80);
-    st64(packet,reglist_tag);st64(packet+8,fields);
-    st64(packet+16,342);st64(packet+24,tex0);st64(packet+32,color);
-    st64(packet+40,uv0);st64(packet+48,first|z);
-    (void)party_panel_xyz(c,sprite,first|z);
-    hud_panel_store(c,sprite,packet+48,first|z);
-    st64(packet+56,uv1);st64(packet+64,second|z);
-    (void)party_panel_xyz(c,sprite,second|z);
-    hud_panel_store(c,sprite,packet+64,second|z);
+    // Write the observable GS state envelope once. The last half-qword is
+    // retail padding and was never written. Watch mode takes the AOT route.
+    const std::array words{reglist_tag,fields,std::uint64_t(342),tex0,color,uv0,first|z,uv1,second|z};
+    note_scratch_write(packet,sizeof words);
+    std::memcpy(fast<std::uint8_t>(packet),words.data(),sizeof words);
+    if (compose_ui()) frame_ui_+=2; // exact encounter pair already identified above
+    namespace hud=::at1::hud_packets;
+    if (scratch_output && hud::enabled.load(std::memory_order_acquire)) {
+        using ::at1::window_ui::display;
+        hud::Vertex v{};
+        v.offset=packet-kScratchpadBase;v.owner=sp;
+        v.frame=encounter_input_.frame;v.epoch=encounter_input_.epoch;v.display=display();
+        v.original=v.actual=first|z;
+        hud::stage_encounter(v,second|z);
+    }
     auto &retire=encounter_window_;
     if(retire.cpu==&c) {
         constexpr std::array descriptors{at1_encounter_gauge::kList,at1_encounter_gauge::kFillDescriptor,

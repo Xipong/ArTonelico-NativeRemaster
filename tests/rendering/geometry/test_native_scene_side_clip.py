@@ -128,7 +128,7 @@ int main() {
     assert body.index('!effects.any()') < body.index('scene_bind_target(b)')
     assert body.index('!source_access.valid') < body.index('scene_bind_target(b)')
     assert 'scene_batch_uses_depth' not in hw
-    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
+    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('classify(s, decodable_of(s))')
 
 
 def test_resuming_bank_keeps_evicted_attachment_until_submission(tmp_path):
@@ -191,8 +191,10 @@ int main() {
     SC.gen=std::make_unique<Gen>(2,current);SC.valid=true;
     DeferredScene bank;
     bank.gen=std::make_unique<Gen>(3,other);
+    bank.gen->dialogue_paint=bank.gen->portrait_paint=true;
     auto *pending_source=same_color_bank.gen.get();
     assert(scene_resume_retained(&bank));
+    assert(!SC.gen->dialogue_paint && !SC.gen->portrait_paint);
     assert(earlier && current && other);
     assert(SC.gen->id==3 && same_color_bank.gen->id==2);
     assert(LV.retired.size()==1 && LV.retired.front().get()==pending_source);
