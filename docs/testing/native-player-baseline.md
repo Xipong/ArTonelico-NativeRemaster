@@ -243,8 +243,9 @@ still finish inline. For a same-binary comparison leave the default enabled
 and set `AT1_SCENE_PREFIX_POST_QA=0` only for the control. Physical cut sizes
 and GPU submission order are unchanged. At a full GPU queue, the render owner
 can record the next bounded chunk before waiting for an indexed credit. The
-credit is still required before each physical submission (including the final
-handoff); the maximum in-flight depth is not raised. Immediate writes to shared resources
+credit is still required before each physical submission. The final job
+acquires its own credit on the submit worker, so the render owner can begin CPU
+preparation for the next source. The maximum in-flight depth is not raised. Immediate writes to shared resources
 first publish the outstanding prefix, while ordered encoder copies and fresh
 or append-only uploads do not wait.
 

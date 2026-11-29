@@ -1093,6 +1093,7 @@ struct Job {
     WGPUCommandEncoder enc = nullptr;
     WGPUCommandBuffer finished_suffix{}; // exact final submit; never an early prefix
     bool finish_prefix_only{};
+    bool admit_final_credit{}; // the last prefix already spent the prior credit
     WGPUCommandBuffer finished_prefix{};
     std::chrono::steady_clock::duration prefix_finish_wall{};
     WGPUTexture texture = nullptr;  // present this surface texture after the submit (with its view)
@@ -3416,6 +3417,11 @@ void run(Job &j) {
     rb::Scope job_time(profile, rb::post_job_ns);
     require_live_device();
     const auto from = std::chrono::steady_clock::now();
+    // This worker owns the indexed queue until submit/present completes.
+    // Prefixes have already been published by the render owner; CPU prep of
+    // the next source may run while this exact final buffer waits for credit.
+    if (std::exchange(j.admit_final_credit,false))
+        g_live_submissions.admit(j.trace_route,j.trace_frame);
     const auto writes_from = rb::clock_ns(profile);
     if (j.blit) write_picture_uniform(j.blit_words, true);
     j.blit = false;
@@ -5263,13 +5269,9 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             -(trace->phases[EncodeFrontierTrace::rgb24].wall-rgb24_before_suffix);
     // Finish does not publish any GPU work. Retire the prefix before handing
     // off the last buffer, which alone owns the source seal and present.
-    if (chunk_state.pending || (overlap_prefixes && chunk_state.submitted)) {
+    if (chunk_state.pending) {
         SceneMotionOutput::Encoder suffix_owner(std::exchange(enc,nullptr));
         chunk_state.retire_prefix();
-        // Do not block CPU recording at a full queue. The previous prefix
-        // consumed its exact credit; reacquire only before the final handoff.
-        // Capture/readback still use the original eager fence route.
-        if (overlap_prefixes && chunk_state.submitted) chunk_state.admit_next();
         enc=suffix_owner.release();
     }
     if (trace) trace->end=EncodeFrontierTrace::Clock::now();
@@ -5302,6 +5304,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         j.data = g_data;
         j.params = g_params;
         fill_post_picture(j, present_view, present_frame);
+        j.admit_final_credit = overlap_prefixes && chunk_state.submitted;
         j.writes = chunk_state.deferred_upload;
         j.blit = post_blit;
         if (post_blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;

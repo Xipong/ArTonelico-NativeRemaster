@@ -51,7 +51,7 @@ unsigned observed_fence_budget = 2;
 WGPUSubmissionIndex retired = 0;
 std::vector<WGPUSubmissionIndex> oldest_waits;
 std::function<void()> finish_hook;
-std::function<void()> submit_hook;
+std::function<void()> submit_hook, indexed_wait_hook;
 thread_local bool refuse_finish{};
 std::function<void()> scene_cut_hook, present_record_hook, scene_pending_hook;
 std::function<void()> gpu_boundary_hook;
@@ -1576,6 +1576,24 @@ void scene_prefix_post(bool paired,unsigned suffix=0,bool pressure=false) {
         const bool worker=std::this_thread::get_id()!=owner;
         check(worker==(final && post::enabled()),"queue order or final sole submit owner changed");
     };
+    std::atomic<bool> owner_returned{false};
+    bool worker_waited=false;
+    if (pressure) indexed_wait_hook=[&] {
+        if (submits!=before+int(expected_prefixes)) {
+            check(std::this_thread::get_id()==owner,"prefix credit escaped the render owner");
+            return;
+        }
+        check((std::this_thread::get_id()!=owner)==expected_post,
+              "last credit was acquired by the wrong submit owner");
+        if (expected_post) {
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+            while (!owner_returned.load(std::memory_order_acquire)) {
+                if (std::chrono::steady_clock::now()>=until) std::abort();
+                std::this_thread::yield();
+            }
+            worker_waited=true;
+        }
+    };
     bool refused=false;
     try { submit(view,surface ? 91 : 0); }
     catch (const std::runtime_error &error) {
@@ -1583,10 +1601,11 @@ void scene_prefix_post(bool paired,unsigned suffix=0,bool pressure=false) {
         refused=std::string_view(error.what())==
             (suffix==2 ? "Cannot finish mandatory native scene suffix" : "Cannot finish mandatory native scene prefix");
     }
+    owner_returned.store(true,std::memory_order_release);
     post::drain();
     finish_hook={};
     scene_cut_hook={};
-    submit_hook={};
+    submit_hook={};indexed_wait_hook={};
     present_record_hook={};
     post::g_present_texture=nullptr;
     if (expected_failure) {
@@ -1615,6 +1634,8 @@ void scene_prefix_post(bool paired,unsigned suffix=0,bool pressure=false) {
     }
     if (pressure) {
         const auto excess=count+1>observed_fence_budget ? count+1-observed_fence_budget : 0;
+        check(worker_waited==(expected_post && excess!=0),
+              "worker did not wait for final credit after the render owner returned");
         check(oldest_waits.size()==excess && submits-retired<=observed_fence_budget,
               "deferred credit changed the GPU in-flight limit or skipped an indexed wait");
     }
@@ -1927,6 +1948,7 @@ WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *in
     fake::gpu_boundary();
     if (index && fake::hold_fences) {
         fake::check(wait && *index == fake::retired + 1, "expected a blocking wait on the next outstanding fence");
+        if (fake::indexed_wait_hook) fake::indexed_wait_hook();
         fake::oldest_waits.push_back(*index);
     }
     if (wait) { ++fake::blocking_polls; fake::complete_maps(); }
