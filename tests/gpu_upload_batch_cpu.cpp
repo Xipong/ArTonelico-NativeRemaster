@@ -77,6 +77,7 @@ bool observe_scene_palettes = false;
 std::uint64_t test_motion_seal{};
 bool scene_prepared = false, scene_closed = false, force_scene_chunk = false;
 int scene_draws = 0;
+std::bitset<512> native_dirty_pages, next_scene_dirty_pages;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
 std::vector<Picture> pictures;
 std::vector<std::pair<std::uint64_t, bool>> acknowledgements;
@@ -1619,7 +1620,7 @@ void scene_submitted() {
     fake::scene_cursor = 0;
 }
 std::uint64_t scene_encounter_field(SceneColorTarget) { return 0; }
-bool has_dirty_surfaces() { return false; } // This fixture doesn't produce native color/depth planes.
+bool has_dirty_surfaces() { return fake::native_dirty_pages.any(); }
 bool copy_resident_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,unsigned,bool,
                               WGPUBuffer,std::uint64_t,const unsigned *,const unsigned *,unsigned,
                               const std::bitset<512> &,const std::bitset<512> &) { fake::forbidden(); return false; }
@@ -1627,10 +1628,13 @@ bool copy_native_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuff
                             const unsigned *,unsigned,const std::bitset<512> &) { fake::forbidden(); return false; }
 WGPUBuffer gather_native_palette(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuffer,
                                 unsigned,unsigned,unsigned,const std::bitset<512> &) { fake::forbidden(); return nullptr; }
-bool dirty_surfaces_touch(const std::bitset<512> &) { fake::forbidden(); return false; }
+bool dirty_surfaces_touch(const std::bitset<512> &pages) { return (fake::native_dirty_pages & pages).any(); }
 bool scene_palette_batch_disjoint(std::uint32_t,const std::bitset<512> &) { fake::forbidden(); return false; }
-void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *) {
+void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
+    const auto pages = required ? fake::native_dirty_pages & *required : fake::native_dirty_pages;
+    texture_import::versions.write(pages);
+    fake::native_dirty_pages &= ~pages;
 }
 void source_memory_written() { texture_import::invalidate(); }
 void source_memory_written(const std::bitset<512> &pages) { texture_import::versions.write(pages); }
@@ -1647,6 +1651,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after
     }
     while (scene_before(after)) {
         const auto op = fake::scene_ops[fake::scene_cursor++];
+        fake::native_dirty_pages |= std::exchange(fake::next_scene_dirty_pages, {});
         enc->ops.push_back([op] {
             if (op.observe) op.observe();
             fake::executed.push_back(kSceneDraw);

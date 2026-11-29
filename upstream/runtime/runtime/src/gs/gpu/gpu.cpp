@@ -3030,18 +3030,18 @@ struct OrderedRgb24 {
 } g_ordered_rgb24;
 
 // One completed native_sample0 raw page. Render-owner only; neither scratch,
-// staging handles nor the CPU GS mirror are certificates. Guest submissions
-// invalidate before handoff, including the profile path. The host-only retained
-// picture blit cannot write VRAM and does not invalidate.
+// staging handles nor the CPU GS mirror are certificates. The ordered encoder's
+// physical-page revisions cover packed writes; dirty native planes refuse reuse
+// until their export receives the same revision. Unrelated work preserves bytes.
 constexpr std::uint32_t kDownloadPageBytes = 8192;
 struct PageKey {
-    std::uint64_t lifecycle = 0, resource = 0, revision = 0;
-    std::uint32_t scale = 0, offset = 0;
+    std::uint64_t lifecycle = 0, resource = 0, epoch = 0, revision = 0;
+    std::uint32_t scale = 0, offset = 0, bytes = 0;
     WGPUBuffer vram = nullptr;
     bool operator==(const PageKey &) const = default;
 };
 struct DownloadPage {
-    std::uint64_t lifecycle = 1, resource = 1, revision = 0;
+    std::uint64_t lifecycle = 1, resource = 1, observed_epoch = 0;
     bool valid = false, exhausted = false;
     PageKey key;
     std::array<std::uint8_t, kDownloadPageBytes> bytes{};
@@ -3076,10 +3076,30 @@ void page_cache_advance(std::uint64_t &value) {
     if (value == std::numeric_limits<std::uint64_t>::max()) g_download_page.exhausted = true;
     else ++value;
 }
-void page_cache_admit() { page_cache_advance(g_download_page.revision); }
 void page_cache_resource_changed() { page_cache_advance(g_download_page.resource); }
-PageKey page_key(std::uint32_t offset) {
-    return {g_download_page.lifecycle, g_download_page.resource, g_download_page.revision, g_scale, offset, g_vram};
+hw::texture_import::Pages readback_pages(std::uint32_t offset, std::uint32_t bytes) {
+    hw::texture_import::Pages pages;
+    const auto end = std::min<std::uint64_t>(std::uint64_t(offset) + bytes, kMemorySize);
+    for (auto page = offset / kDownloadPageBytes; std::uint64_t(page) * kDownloadPageBytes < end; ++page)
+        pages.set(page);
+    return pages;
+}
+PageKey page_key(std::uint32_t offset, std::uint32_t bytes = kDownloadPageBytes) {
+    const auto epoch = hw::texture_import::epoch;
+    // The texture owner restarts page serials in a new epoch. Refuse reuse
+    // permanently if even that epoch wraps, just as for lifecycle identities.
+    if (epoch < g_download_page.observed_epoch) {
+        g_download_page.exhausted = true;
+        g_download_page.valid = g_native_capture_bank.valid = false;
+    }
+    g_download_page.observed_epoch = epoch;
+    return {g_download_page.lifecycle, g_download_page.resource, epoch,
+            hw::texture_import::versions.revision(readback_pages(offset, bytes)),
+            g_scale, offset, bytes, g_vram};
+}
+bool page_key_current(const PageKey &key) {
+    return key == page_key(key.offset, key.bytes) && !g_download_page.exhausted &&
+        !hw::dirty_surfaces_touch(readback_pages(key.offset, key.bytes));
 }
 bool readback_page_scope(std::uint32_t offset, std::uint32_t bytes) {
     return !g_download_page.exhausted &&
@@ -3102,14 +3122,15 @@ bool page_cache_lookup(std::uint32_t offset, std::uint32_t bytes, rb::Token prof
         rb::add(profile, rb::page_cache_refused);
         return false;
     }
-    if (!g_download_page.valid || !(g_download_page.key == page_key(offset))) {
+    if (!g_download_page.valid || g_download_page.key.offset != offset ||
+        !page_key_current(g_download_page.key)) {
         rb::add(profile, rb::page_cache_miss);
         return false;
     }
     return true;
 }
 void page_cache_promote(const PageKey &key, const void *bytes, rb::Token profile) {
-    if (!page_cache_scope(key.offset, kDownloadPageBytes) || !(key == page_key(key.offset))) return;
+    if (!page_cache_scope(key.offset, key.bytes) || !page_key_current(key)) return;
     std::memcpy(g_download_page.bytes.data(), bytes, kDownloadPageBytes);
     g_download_page.key = key;
     g_download_page.valid = true;
@@ -4772,7 +4793,6 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         const GifWork::Scope sample(GifWork::fence);
         g_live_submissions.admit("source", trace_frame);
     }
-    page_cache_admit(); // owner admission, before profile diversion or post handoff
     cache_flush_writes();
     const auto prepare_hse = [](bool profile_only) {
         return hse::raster_count && hse::raster_prepare(g_serial,g_commands,g_param_records,
@@ -4992,7 +5012,6 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::rgb24);
         if (!pass) open_transfer_pass();
         g_ordered_rgb24.encode(pass,command_index,next_rgb24);
-        hw::source_memory_written();
         current=kPipelines; // the next original dispatch must restore its bindings
     };
     const auto record_scene = [&](std::uint32_t upto,std::span<const hw::ScenePaletteLatch> latches = {}) {
@@ -5330,12 +5349,19 @@ bool log_slow_readback(double ms) {
     return slow_reads <= 20 || slow_reads % 100 == 0;
 }
 
-bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0, bool pending_commands = false, rb::Token profile = {}, std::uint64_t *copy_revision = nullptr) {
+bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0, bool pending_commands = false, rb::Token profile = {}, PageKey *copy_key = nullptr) {
     { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
     const bool diagnose = readback_log_enabled();
     const auto started = diagnose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const auto stamp_revision = [&] {
+        if (!copy_key) return;
+        const auto encoded = page_key(copy_key->offset, copy_key->bytes);
+        copy_key->epoch = encoded.epoch;
+        copy_key->revision = encoded.revision;
+    };
     if (pending_commands) {
         { rb::Scope submitting(profile, rb::gpu_submit_ns); submit(nullptr, 0, {source, g_readback, offset, bytes}); }
+        stamp_revision(); // encoded copy, before waiting/pumping the submitted job
         { rb::Scope draining(profile, rb::gpu_drain_after_ns); post::drain(); } // still precedes MapAsync
     } else {
         g_live_submissions.admit();
@@ -5344,12 +5370,11 @@ bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t 
         wgpuCommandEncoderCopyBufferToBuffer(enc, source, offset, g_readback, 0, bytes);
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
         require_live_device();
-        page_cache_admit();
+        stamp_revision();
         g_live_submissions.submit(cmd);
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
     }
-    if (copy_revision) *copy_revision = g_download_page.revision; // before any map/pump
     struct Result { bool done = false, success = false; } result;
     WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
@@ -8165,7 +8190,7 @@ void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
     if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
     if (g_scale != 1) rb::add(profile, rb::resolve_words, bytes / 4);
     rb::elapsed(profile, rb::gpu_prepare_ns, prepare_from);
-    const bool copied = read_back(g_scale == 1 ? g_vram : g_scratch, bytes, memory + offset, offset, true, profile, &copy_key.revision);
+    const bool copied = read_back(g_scale == 1 ? g_vram : g_scratch, bytes, memory + offset, offset, true, profile, &copy_key);
     if (candidate && copied) page_cache_promote(copy_key, memory + offset, profile);
 }
 
@@ -8176,11 +8201,11 @@ std::span<const std::uint8_t> native_capture_page(std::uint32_t bank_offset, std
     auto &bank = g_native_capture_bank;
     flush_all();
     const auto profile = rb::render_token();
-    auto key = page_key(bank_offset);
-    if (!(bank.valid && bank.key == key && page_cache_empty_work())) {
+    auto key = page_key(bank_offset, kNativeCaptureBankBytes);
+    if (!(bank.valid && bank.key == key && page_key_current(key) && page_cache_empty_work())) {
         // A cache hit already completed the copy of this exact revision. Each
-        // guest-writing job invalidates it before handoff, so hits need not
-        // wait for a presentation-only job still in Finish or Present.
+        // overlapping write changes its page revisions before handoff, so hits
+        // need not wait for a presentation-only job still in Finish or Present.
         { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
         if (!bank.bytes) bank.bytes.reset(new (std::nothrow) std::uint8_t[kNativeCaptureBankBytes]);
         if (!bank.bytes) return {};
@@ -8195,8 +8220,8 @@ std::span<const std::uint8_t> native_capture_page(std::uint32_t bank_offset, std
         }
         const bool copied = read_back(g_scale == 1 ? g_vram : g_scratch,
                                       kNativeCaptureBankBytes, bank.bytes.get(), bank_offset, true,
-                                      profile, &key.revision);
-        if (!copied || !(key == page_key(bank_offset)) ||
+                                      profile, &key);
+        if (!copied || !page_key_current(key) ||
             !(readback_page_scope(page_offset, kDownloadPageBytes) && page_cache_empty_work())) return {};
         bank.key = key;
         bank.valid = true;
@@ -8207,7 +8232,6 @@ std::span<const std::uint8_t> native_capture_page(std::uint32_t bank_offset, std
 }
 
 void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vector<std::uint32_t> &clut) {
-    page_cache_admit(); // conservative save invalidation, full scaled reads unchanged
     flush_all();
     submit();
     scale = g_scale;
@@ -8319,7 +8343,6 @@ void stats() {
 }
 
 void configure_surface() {
-    page_cache_resource_changed(); // surface-only: invalidate reuse, do NOT cancel transfers
     require_live_device();
     post::drain();  // no present of the old swap chain may be in flight
     motion::clear();
