@@ -47,6 +47,12 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui:
     return next_scene;
 }
 }
+bool resident_ink_stream(const at1::native_ui::Canvas &c,std::vector<std::uint32_t> &words) {
+    unsigned next=0;
+    return at1::native_ui::make_ink_stream(c,[&](const auto &,unsigned &offset) {
+        offset=next;next+=1152;return true;
+    },words);
+}
 #include "native_ui_submit_functions.inc"
 }
 int main() {
