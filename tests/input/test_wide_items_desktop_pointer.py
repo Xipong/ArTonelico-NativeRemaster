@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from items_kernel_sources import ITEMS_KERNEL_SOURCES
+from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
 import os,shlex,sys,tempfile,subprocess,unittest
 import pytest
 import test_native_items_pointer as original
@@ -36,7 +36,7 @@ class WideItemsDesktop(unittest.TestCase):
     f=(ROOT/'tests/wide_items_desktop_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
     with tempfile.TemporaryDirectory() as d:
       path=Path(d);source=path/'items-desktop.cpp';binary=path/'items-desktop'
-      source.write_text('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+f[1])
+      source.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+f[1], wide_geometry='true'))
       inc=['-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host')]
       flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
 

@@ -651,7 +651,7 @@ int main(int argc,char **argv){
         self.assertIn('j.present_frame = view ? frame : 0;', source)
         worker = source.split('void run(Job &j) {', 1)[1].split('\n}', 1)[0]
         self.assertLess(worker.index('require_presented(status, j.trace_route, j.present_frame);'),
-                        worker.index('acknowledge_present(j.present_frame,true,j.window_receipts,j.source_viewport_matches,j.side_balloon);'))
+                        worker.index('acknowledge_present(j.present_frame,true,j.window_receipts,j.source_viewport_matches,j.side_balloon,j.pointer_geometry);'))
         self.assertIn('fail_lost_presentation();', source)
         from cpp_source import scope
         viewport = scope(source, 'WindowReceipts encode_picture(')

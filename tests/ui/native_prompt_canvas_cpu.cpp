@@ -8,6 +8,7 @@ std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false; std::uint32_t g_watch_base=0,g_watch_end=0;
 void watch_hit(std::uint32_t,std::uint32_t,const char*){throw std::runtime_error("watch");}
 std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow load");}
+std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("slow load");}
 std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow load");}
 std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("unexpected 64-bit load outside fixture RAM");}
 void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("slow");}
@@ -47,7 +48,7 @@ int main(int argc,char**argv){try{
         throw std::runtime_error("producer called the renderer before DMA");
     });
     ip::publish_bindings({ip::Label{ip::Mark::keycap,"ENTER"},ip::Label{ip::Mark::keycap,"ESC"}});
-    unsigned cases=0;
+    unsigned cases=0,typed_draws=0;
     for(auto device:{ip::Device::keyboard_mouse,ip::Device::playstation,ip::Device::xbox})
     for(const auto &src:ip::sources) for(unsigned id=0;id<2;++id){
         const std::string token=id?"IM01":"IM00";
@@ -110,23 +111,58 @@ int main(int argc,char**argv){try{
         st32(queue,next_base);st32(queue+4,next_base);st32(queue+48,0);c.r[2].d[0]=0;
         check(ip::observe(c,0x133400)&&!std::memcmp(&c,&expected_cpu,sizeof c));
         check(ld32(queue)==next_base+bytes&&ld32(queue+48)==bytes/16&&submissions==0);
-        check(ip::counters().staged_draws==staged+1&&std::equal(fallback.begin(),fallback.end(),g_spr+next_bank));
-        at1::native_packets::Message message;
-        check(at1::native_packets::seal(next_bank,{g_spr+next_bank,bytes},message));
-        check(message.claim_count==1&&message.claims[0].offset==0&&message.claims[0].qwc==bytes/16);
-        ui::Canvas sealed;
-        check(at1::native_packets::take(message.claims[0].token,{message.packet.data(),bytes},sealed));
-        check(sealed.rgba==direct.rgba&&sealed.x==direct.x&&sealed.y==direct.y&&sealed.sprite_state);
+        check(ip::counters().staged_draws==staged+1);
+        const auto inspect_staged=[&](unsigned prefix) {
+            namespace deferred=at1::deferred_enter;
+            const auto owned=deferred::complete_bank(0x80000000u|next_bank,bytes+prefix);
+            if(owned) {
+                ++typed_draws;
+                check(owned.count==1&&owned.leases[0]->offset==next_bank+prefix&&owned.leases[0]->bytes()==bytes);
+                check(!deferred::complete_bank(0x80000000u|next_bank,bytes+prefix-16));
+                const auto event=owned.leases[0]->draw();
+                const auto *draw=std::get_if<deferred::Draw>(&event);
+                check(draw&&deferred::valid(*draw)&&draw->x==direct.x&&draw->y==direct.y);
+                const auto &tail=direct.sprite_tail;
+                check(draw->tail.x0==tail.x0&&draw->tail.y0==tail.y0&&draw->tail.x1==tail.x1&&
+                      draw->tail.y1==tail.y1&&draw->tail.depth==tail.depth&&
+                      draw->tail.spans==tail.spans&&draw->tail.opacity==tail.opacity);
+                std::vector<unsigned> pixels(direct.rgba.size());
+                deferred::visit(*draw,[&](deferred::Rect r) {
+                    for(int y=r.y0;y<r.y1;++y)for(int x=r.x0;x<r.x1;++x)
+                        pixels.at(y*direct.width+x)=0xffffffu|(draw->tail.opacity<<24);
+                });
+                check(pixels==direct.rgba&&!at1::native_packets::has_staged(next_bank));
+            }
+            // Deferred bytes are logical SPR until a reader asks for them.
+            // Check the exact original packet through that real memory owner;
+            // DMA/GS consumption of the typed operation has its own fixture.
+            check(std::equal(fallback.begin(),fallback.end(),scratch_bytes(next_bank+prefix,bytes)));
+            at1::native_packets::Message message;
+            const auto sealed=at1::native_packets::seal(next_bank,{scratch_bytes(next_bank,bytes+prefix),bytes+prefix},message);
+            check(sealed==!bool(owned));
+            if(sealed) {
+                check(message.claim_count==1&&message.claims[0].offset==prefix&&message.claims[0].qwc==bytes/16);
+                ui::Canvas canvas;
+                check(at1::native_packets::take(message.claims[0].token,{message.packet.data()+prefix,bytes},canvas));
+                check(canvas.rgba==direct.rgba&&canvas.x==direct.x&&canvas.y==direct.y&&canvas.sprite_state);
+            }
+        };
+        inspect_staged(0);
+        // Start another ordinary batch with its real first qword. The write
+        // also retires the previous logical range through the common owner.
+        st64(next_base,0);st64(next_base+8,0);
         c=original;st32(queue,next_base+16);st32(queue+48,1);
         check(ip::observe(c,0x133400)&&ld32(queue+48)==bytes/16+1&&ip::counters().staged_draws==staged+2);
-        check(at1::native_packets::seal(next_bank,{g_spr+next_bank,bytes+16},message));
-        check(message.claim_count==1&&message.claims[0].offset==16&&message.claims[0].qwc==bytes/16);
-        at1::native_packets::drop_message(message);
+        inspect_staged(16);
         c=original;c.r[2].d[0]=0;st32(queue,next_base);st32(queue+48,0);
         check(ip::observe(c,0x133400)&&!at1::native_packets::has_staged(next_bank)&&ld32(queue)==next_base+bytes);
+        check(!at1::deferred_enter::complete_bank(0x80000000u|next_bank,bytes));
+        auto transparent=fallback;
+        for(unsigned span=0;span<count;++span)store<std::uint64_t>(transparent.data()+24+span*32,0x00ffffff);
+        check(std::equal(transparent.begin(),transparent.end(),scratch_bytes(next_bank,bytes)));
         c.r[29].w[0]=stack-2160;c.r[16].w[0]=object;check(!ip::observe(c,0x1324fc));
     }
-    check(submissions==0&&ip::counters().staged_draws==2*cases);
+    check(submissions==0&&ip::counters().staged_draws==2*cases&&typed_draws==2*cases);
     // The recorded Equipment and Formation footers must also adapt in JP,
     // when the UI text owner supplies only the original pointer (no RU pack).
     for(unsigned address:{0xa41580u,0xa415b0u,0xa416d0u,0xa2d508u,0xa2d598u,0xa606b8u}) {
@@ -176,7 +212,36 @@ int main(int argc,char**argv){try{
         const auto replaced=ip::counters().replacements;
         check(ip::observe(prompts,0x133400)==(id<2));
         check(ip::counters().replacements==replaced+(id<2));
+        if(id<2) {
+            const auto bytes=ld32(queue)-packet;
+            const std::vector<std::uint8_t> exact(g_ram+packet,g_ram+packet+bytes);
+            constexpr unsigned bank=8192,base=kScratchpadBase+bank;
+            // The source-certified translated guide shares the same leaf
+            // contract as pinned original prompts, including both actions.
+            st64(base,0);st64(base+8,0);
+            st32(queue,base);st32(queue+4,base);st32(queue+48,0);
+            check(ip::observe(prompts,0x133400));
+            const auto owned=at1::deferred_enter::complete_bank(0x80000000u|bank,bytes);
+            check(owned.count==1&&std::holds_alternative<at1::deferred_enter::Draw>(owned.leases[0]->draw()));
+            check(std::equal(exact.begin(),exact.end(),scratch_bytes(bank,bytes)));
+        }
     }
+    // A different source-authored size cannot use the fixed 20x22 operation.
+    // It still emits exact ordinary bytes and an independently checked Canvas.
+    const auto token=std::search(guide.begin(),guide.end(),confirm_token.begin(),confirm_token.end());
+    st32(context+36,translated+unsigned(token-guide.begin()));prompts.r[23].w[0]=0x413430;
+    prompts.r[21].w[0]=336;st32(queue,kScratchpadBase+8192);st32(queue+4,kScratchpadBase+8192);st32(queue+48,0);
+    check(ip::observe(prompts,0x133400));
+    const auto scaled_bytes=ld32(queue)-(kScratchpadBase+8192);
+    check(!at1::deferred_enter::complete_bank(0x80002000u,scaled_bytes));
+    at1::native_packets::Message scaled;
+    check(at1::native_packets::seal(8192,{scratch_bytes(8192,scaled_bytes),scaled_bytes},scaled)&&scaled.claim_count==1);
+    ui::Canvas scaled_canvas,scaled_expected;
+    check(ip::native_canvas(ip::rectangles(ip::label(ip::snapshot(),0)),int(ld32(context+16)),int(prompts.r[19].w[0]),
+                            336,352,128,ld32(0xa7a798),scaled_expected));
+    check(at1::native_packets::take(scaled.claims[0].token,{scaled.packet.data(),scaled_bytes},scaled_canvas));
+    check(scaled_canvas.rgba==scaled_expected.rgba&&scaled_canvas.width==21&&scaled_canvas.height==22);
+    prompts.r[21].w[0]=320;
     // Source drift while the scope is open cannot produce a replacement.
     st8(character_guide,0x81);
     st32(context+36,translated+unsigned(std::search(guide.begin(),guide.end(),back_token.begin(),back_token.end())-guide.begin()));

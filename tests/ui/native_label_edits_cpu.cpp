@@ -1,3 +1,4 @@
+#include "../native_ink_reference.hpp"
 // Source-owning label entry, byte-preserving guest memory, controlled host font.
 #include "../../native/at1_ui_text.cpp"
 #include <iostream>
@@ -29,7 +30,7 @@ bool reject_submit=false, allocation_font=false, allocation_submit=false;
 bool submit(const ui::Canvas &canvas){
     ++submitted;
     if(allocation_submit)throw std::bad_alloc();
-    captured=canvas;return !reject_submit && ui::valid(canvas);
+    captured=ink_reference::raster(canvas);return !reject_submit && ui::valid(canvas);
 }
 bool glyph(char32_t cp,ui::LabelGlyph &out) {
     if(allocation_font)throw std::bad_alloc();

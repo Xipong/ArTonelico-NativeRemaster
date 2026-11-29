@@ -158,7 +158,7 @@ int main(int argc,char **argv) { try {
         check(packet.draws.size()==original.size(),"window draw order/count differs from author");
         for (unsigned i=0;i<packet.draws.size();++i) {
             if (i) check(packet.draws[i].offset>packet.draws[i-1].offset,"window draw order changed");
-            compare_with_retail(original[i],packet.draws[i],rgba,packet.atlas);
+            compare_with_retail(original[i],packet.draws[i],rgba,packet.atlas.flatten());
         }
         check(packet.draws.back().right==float(packet.space.width),"frame no longer anchored at the right edge");
     }
@@ -233,7 +233,7 @@ int main(int argc,char **argv) { try {
               "live list completion did not stage the exact base prefix");
         for(unsigned i=0;i<original.size();++i) {
             check(retained[i][1]==0xfd353160u,"production producer did not retire XYZ2");
-            compare_with_retail(original[i],packet.draws[i],rgba,packet.atlas);
+            compare_with_retail(original[i],packet.draws[i],rgba,packet.atlas.flatten());
         }
         const auto claims=tags::seal(0,{g_spr,retained.size()*sizeof(SpritePacket)});
         check(tags::accept(claims,retained.size()*sizeof(SpritePacket)) && claims.count==2*retained.size(),

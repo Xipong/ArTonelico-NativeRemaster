@@ -1,3 +1,4 @@
+#include "../native_ink_reference.hpp"
 // Production dialogue painter with controlled guest RAM and font/output boundaries.
 // No game, GDI or GPU is executed: this checks real canvas admission and RAM continuation.
 #include "../../native/at1_ui_text.cpp"
@@ -36,12 +37,12 @@ namespace {
 constexpr unsigned frame=0x1700000,slot=0xc3fb98,text=slot+64,ctx=0x1720000,source=slot+244;
 constexpr labels::MenuCodepoint codec[]{{0x8341,U'ア'},{0x8343,U'イ'}};
 unsigned submitted{};
-const std::uint32_t *last_pixels{};
+const ui::InkGeometry *last_pixels{};
 ui::Canvas captured;
 void check(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
 bool submit(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid submitted dialogue");
-    ++submitted;last_pixels=canvas.rgba.data();captured=canvas;return true;
+    ++submitted;last_pixels=canvas.ink.get();captured=ink_reference::raster(canvas);return true;
 }
 bool refuse(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid rejected dialogue");
@@ -84,6 +85,14 @@ bool other_speaker_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
     return true;
 }
 bool allocation_refusal(char32_t,ui::LabelGlyph &) { throw std::bad_alloc(); }
+unsigned capacity_calls{};
+bool capacity_support_all{},capacity_throw{};
+bool capacity_outline(char32_t scalar,ui::HighGlyph &tile,int &advance) {
+    ++capacity_calls;
+    if(capacity_throw) {capacity_throw=false;throw std::bad_alloc();}
+    if(!capacity_support_all && scalar!=U'A')return false;
+    tile.fill(0x88);advance=48;return true;
+}
 unsigned menu_glyphs{}, translated_glyphs{};
 bool menu_face(char32_t c, ui::LabelGlyph &out) {
     ++menu_glyphs;
@@ -115,10 +124,124 @@ void record(unsigned index,unsigned x,unsigned y) {
 }
 int main(int argc,char **argv) { try {
     check(argc==2,"one scenario required");
+    {
+        constexpr unsigned at=0x1f00ffe;
+        ram_revision::Proof proof;
+        unsigned scans=0;
+        const auto verify=[&]{++scans;return true;};
+        check(proof.check(at,6,verify) && proof.check(at,6,verify) && scans==1,
+              "stable source proof still scans");
+        ram_revision::written(at+0x2000000,1);
+        check(proof.check(at,6,verify) && scans==2,"EE mirror write missed source proof");
+        ram_revision::written(at+3,1);
+        check(proof.check(at,6,verify) && scans==3,"second-page write missed source proof");
+        ram_revision::written(at+0x2000,1);
+        check(proof.check(at,6,verify) && scans==3,"unrelated page invalidated source proof");
+        check(proof.check(at,6,verify),"stable revision proof lost");
+        ram_revision::written(at,1);
+        check(!proof.check(at,6,[]{return false;}),"changed bytes accepted");
+        check(proof.check(at,6,verify) && scans==4,"failed validation became a permanent proof");
+    }
     const std::string_view scenario=argv[1];
     ui::install(submit,nullptr);labels::label_font=glyph;
     auto cpu=prepare();
-    if(scenario=="centered-widget") {
+    if(scenario=="glyph-capacity") {
+        for(auto *cache:{&labels::label_renderer,&labels::dialogue_renderer}) {
+            check(cache->bind(capacity_outline,80),"capacity font bind");
+            capacity_calls=0;capacity_support_all=false;
+            ui::LabelGlyph held,glyph;
+            check(cache->glyph(U'A',held),"cold supported glyph refused");
+            const auto tile=held.tile;
+            for(char32_t scalar=0x3400;scalar<0x3400+3000;++scalar)
+                check(!cache->glyph(scalar,glyph),"absent outline accepted");
+            const auto before=capacity_calls;
+            check(cache->glyph(U'A',glyph) && capacity_calls==before+1,
+                  "negative entries changed support after capacity");
+            check(held.tile==tile && (*tile)[0]==0x88 && held.advance==48,
+                  "eviction invalidated an earlier draw's glyph");
+            check(!cache->glyph(0x3400+2999,glyph) && capacity_calls==before+1,
+                  "recent negative lookup was not cached");
+            capacity_support_all=true;
+            check(cache->bind(capacity_outline,80),"positive font bind");
+            for(char32_t scalar=0x3400;scalar<0x3400+3000;++scalar)
+                check(cache->glyph(scalar,glyph),"positive cache capacity refused a supported scalar");
+            capacity_throw=true;
+            try {cache->glyph(U'B',glyph);check(false,"fixture allocation failure not reached");}
+            catch(const std::bad_alloc &) {}
+            check(cache->glyph(U'B',glyph),"failed optional insertion poisoned the glyph result");
+            check(!cache->bind(nullptr,80) && !cache->glyph(U'B',glyph),"failed rebind retained the previous face");
+            check(cache->bind(capacity_outline,80) && cache->glyph(U'A',glyph),"rebound face inherited old misses");
+        }
+    } else if(scenario=="coverage-parameters") {
+        check(labels::label_renderer.bind(speaker_outline,80),"coverage outline binding");
+        labels::label_font=labels::bundled_label_glyph;
+        constexpr at1::ui_coordinates::source::Rect clip{0,0,640,448};
+        unsigned draws=0;
+        for(auto role:{ui::LabelRole::menu_item,ui::LabelRole::inventory_translation,ui::LabelRole::speaker_name}) {
+            std::shared_ptr<const ui::InkGeometry> retained;
+            for(unsigned opacity=1;opacity<=128;++opacity) {
+                const int x=(160+int(opacity%3))*16+3,y=(100+int(opacity%2))*16+5;
+                const unsigned rgb=(opacity*131u)|(0x42u<<8)|(0x91u<<16);
+                ui::Canvas expected,scratch;
+                check(at1::text_renderer::paint_label(U"アЁA",role,x,y,clip,rgb,
+                      role==ui::LabelRole::speaker_name?128:opacity,labels::bundled_label_glyph,expected),"label oracle");
+                if(role==ui::LabelRole::speaker_name)
+                    check(at1::text_renderer::outline_name(expected,clip,opacity),"outline oracle");
+                const auto *actual=labels::prepare_label(U"アЁA",role,x,y,clip,rgb,opacity,scratch);
+                check(actual && actual->rgba.empty() && actual->ink,"label repainted dense ink");
+                const auto resource=actual->ink;
+                if(!retained)retained=resource;
+                check(resource==retained,"tint/fade/integer position replaced immutable coverage");
+                check(actual->x==expected.x && actual->y==expected.y && actual->width==expected.width &&
+                      actual->height==expected.height,"label placement changed");
+                const auto rendered=ink_reference::raster(*actual);
+                for(unsigned y=0;y<actual->height*4;++y)for(unsigned x=0;x<actual->width*4;++x) {
+                    const auto pixel=expected.rgba[y*expected.width*4+x];
+                    check(rendered.rgba[y*actual->width*4+x]==(pixel>>24?pixel:0),"label/outline integer fade or tint changed");
+                }
+                ++draws;
+            }
+            ui::Canvas scratch;
+            check(!labels::prepare_label(U"アЁA",role,160*16+3,100*16+5,{0,0,1,1},0xffffff,128,scratch),
+                  "warm coverage bypassed the current clip");
+            const auto *fractional=labels::prepare_label(U"アЁA",role,160*16+4,100*16+5,clip,0xffffff,128,scratch);
+            check(fractional && fractional->ink!=retained,"fractional phase missing from coverage identity");
+        }
+        ui::LabelGlyph crossed,filled;
+        check(fine_cross(U'A',crossed) && glyph(U'B',filled),"placed coverage fixtures");
+        for(int phase:{0,1,7,15})for(unsigned opacity:{1u,7u,64u,127u,128u}) {
+            const std::array<at1::text_renderer::PlacedGlyph,3> placed{{
+                {crossed,20*16+phase,20*16+phase,0x00e03010u|(opacity<<24)},
+                {filled,22*16+phase,21*16+phase,0x000fbe71u|(std::min(128u,opacity+1)<<24)},
+                {crossed,22*16+phase,21*16+phase,0x00421ef1u|(opacity<<24)}}};
+            ui::Canvas expected;
+            check(at1::text_renderer::paint_placed(placed,352,336,clip,expected),"placed integer oracle");
+            ui::Canvas actual;
+            check(at1::text_renderer::make_dialogue_ink(placed,352,336,clip,actual,true) &&
+                  ui::valid(actual) && actual.ink && actual.rgba.empty(),"positioned outline instances");
+            const auto rendered=ink_reference::raster(actual);
+            check(actual.x==expected.x && actual.y==expected.y && actual.width==expected.width &&
+                  actual.height==expected.height && rendered.rgba==expected.rgba,
+                  "overlapping per-glyph colour/opacity changed the winning ink");
+            auto next=placed.front();next.x16+=16;next.rgba^=0x123456u;
+            ui::Canvas advanced;
+            check(at1::text_renderer::make_dialogue_ink(std::span(&next,1),352,336,clip,advanced,true) &&
+                  advanced.ink->glyphs.front().tile==actual.ink->glyphs.front().tile,
+                  "revealed/translated prefix lost the immutable outline");
+            unsigned uploads=0;
+            std::vector<std::uint32_t> stream;
+            check(ui::make_ink_stream(actual,[&](const auto &,unsigned &offset){
+                offset=uploads++*1152;return true;
+            },stream) && uploads==2 && stream.size()<256,
+                  "instance transport did not share identical glyphs or allocated dense data");
+            ++draws;
+        }
+        check(labels::label_renderer.bind([](char32_t,ui::HighGlyph &,int &){return false;},80),"direct font rebind");
+        ui::Canvas stale;
+        check(!labels::prepare_label(U"アЁA",ui::LabelRole::menu_item,160*16+3,100*16+5,clip,
+              0xffffff,128,stale),"rebound face inherited a prepared label from another generation");
+        std::cout<<"immutable coverage draws="<<draws<<" label resources=3 dense draw samples=0\n";
+    } else if(scenario=="centered-widget") {
         // A source-bound style-1 card title uses retail fixed-count centering
         // whereas the translated glyph hook uses measured proportional steps.
         constexpr unsigned widget=0x1760000,base=0x1770000,jp=0x1780000,ru=0x1790000;
@@ -235,7 +358,7 @@ int main(int argc,char **argv) { try {
         ui::Canvas first,second;
         const auto *a=labels::prepare_speaker_name(1,name,x,y,tint,128,first);
         const auto *b=labels::prepare_speaker_name(1,name,x,y,tint,128,second);
-        check(a && a==b && b->rgba.data()==last_pixels && first.rgba.empty() && second.rgba.empty(),
+        check(a && b && a->ink==b->ink && b->ink.get()==last_pixels && first.rgba.empty() && second.rgba.empty(),
               "steady speaker reallocated and repainted native ink");
         for(const auto &[text,x16,y16,rgb,opacity]:std::array<std::tuple<std::u32string_view,int,int,unsigned,unsigned>,4>{{
                 {U"Лайнер",x,y,tint,64}, {U"Лайнер",x+21,y+2,tint,128},
@@ -304,7 +427,7 @@ int main(int argc,char **argv) { try {
             ui::Canvas scratch;
             const auto *canvas=labels::prepare_speaker_name(1,name,200*16+3,75*16+5,0x4060c0,128,scratch);
             check(canvas,"benchmark ink refused");
-            sum+=canvas->rgba.size();
+            sum+=canvas->ink->glyphs.size();
         };
         prepare_name();
         const auto start=std::chrono::steady_clock::now();
@@ -324,15 +447,16 @@ int main(int argc,char **argv) { try {
         };
         check(draw(20,128)==2 && submitted==1,"initial ink did not submit");
         const auto first=labels::dialogue_cache.ink;
-        check(first && first->canvas.rgba.data()==last_pixels,"first ink buffer was copied instead of retained");
-        check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.rgba.data() &&
+        check(first && first->canvas.ink.get()==last_pixels,"first ink buffer was copied instead of retained");
+        check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.ink.get() &&
               labels::dialogue_cache.ink==first,"identical dialogue did not resubmit the exact immutable canvas");
         ui::install(refuse,nullptr);
-        check(draw(20,128)==3 && submitted==3 && labels::dialogue_cache.ink==first &&
-              ld32(frame+labels::dialogue_mark)==labels::dialogue_replay,
-              "cached ink bypassed the live receipt or the original replay");
+        bool rejected=false;try {(void)draw(20,128);}catch(const std::runtime_error &){rejected=true;}
+        check(rejected && submitted==3 && labels::dialogue_cache.ink==first &&
+              ld32(frame+labels::dialogue_mark)==0,
+              "cached ink refusal did not fail the admitted owner explicitly");
         ui::install(submit,nullptr);
-        check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.rgba.data() &&
+        check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.ink.get() &&
               labels::dialogue_cache.ink==first,"faded ink reused or evicted the opaque canvas");
         check(draw(21,128)==2 && submitted==5 && labels::dialogue_cache.ink!=first && captured.x==21,
               "changed geometry reused the stale canvas");
@@ -451,12 +575,13 @@ int main(int argc,char **argv) { try {
         if(allocation) labels::label_font=allocation_refusal;
         st8(text+19,72);st16(text+20,2); // Original loop advanced fade before receipt.
         const auto expected_submissions=allocation?0u:1u;
-        check(labels::finish_dialogue(cpu,false,codec)==3 && submitted==expected_submissions &&
-              ld8(text+19)==64 && ld16(text+20)==3 && cpu.r[4].w[0]==source,
-              "rejected full-size canvas failed to restore the original writer's inputs");
-        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+labels::dialogue_mark)==0 &&
-              !labels::finish_dialogue(cpu,false,codec) && submitted==expected_submissions,
-              "replay did not bypass native capture exactly once");
+        bool rejected=false;
+        try {(void)labels::finish_dialogue(cpu,false,codec);}
+        catch(const std::exception &){rejected=true;}
+        check(rejected && submitted==expected_submissions && ld32(frame+labels::dialogue_mark)==0 &&
+              ld8(text+19)==72 && ld16(text+20)==2,
+              "admitted ink failure replayed the retired writer");
+
     } else throw std::runtime_error("unknown scenario");
     std::cout<<"native dialogue ink "<<scenario<<" PASS\n";
     return 0;

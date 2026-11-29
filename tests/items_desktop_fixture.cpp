@@ -102,6 +102,10 @@ int main(int argc,char **argv){try{
   check(ld32(0xadea28)==held,"Items changed the native held word");st32(0xadea28,0);
  }
  // Independently exercise invalidation AFTER focus setter staged a confirm.
+ birth_items();present_items();click_items();tick+=2;run_mapping();++tick;
+ check(run_input()!=1,"Items staging renewed the original click's event age");
+ birth_items();present_items();click_items();run_mapping();transport.shown_optional_scene(0,tick,true,{});
+ check(run_input()!=1,"Items staged action survived loss of its displayed geometry");
  for(int fault=0;fault<9;++fault){
   birth_items();present_items();click_items();run_mapping();
   if(fault==0)transport.publish_environment({true,false,false,1});

@@ -1,4 +1,5 @@
 #include "at1_hd_textures.hpp"
+#include "at1_native_ui.hpp"
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 #include <atomic>
@@ -106,6 +107,30 @@ void exercise() {
     std::cout<<"Cold aliases: 4 exact payloads, 1 host upload, "<<3*payload_bytes<<" host bytes skipped\n";
     g_texture_resident.finish_submit(); g_arena.clear();
     admit(c,3,8); assert(capture()==16);
+
+    // Text placement/tint/opacity descriptors change while the same immutable
+    // coverage uses this existing residency owner and ordered copy stream.
+    reset();
+    auto prepared=std::make_shared<at1::native_ui::Ink>();
+    prepared->width=8;prepared->height=16;
+    prepared->samples.resize(payload_bytes/4);
+    for(unsigned i=0;i<prepared->samples.size();++i)prepared->samples[i]=i%16;
+    const std::shared_ptr<const at1::native_ui::Ink> ink=prepared;
+    const auto ink_draw=[&](unsigned opacity,unsigned serial) {
+        const auto at=std::uint32_t(g_arena.size());
+        std::memcpy(g_arena.grow(ink->samples.size()),ink->samples.data(),payload_bytes);
+        const std::uint32_t placement[]{at,opacity,0x1060f0u,17u+opacity};
+        std::memcpy(g_arena.grow(4),placement,sizeof placement);
+        g_texture_resident.admit_immutable(at,ink,ink->samples,serial);
+    };
+    ink_draw(128,7);ink_draw(64,7);
+    const auto cold_text=capture();
+    assert(g_texture_resident.used==payload_bytes && cold_text==payload_bytes+32);
+    g_texture_resident.finish_submit();g_arena.clear();
+    ink_draw(17,8);
+    const auto warm_text=capture();
+    assert(warm_text==16);
+    std::cout<<"Immutable text upload: cold="<<cold_text<<" warm="<<warm_text<<" coverage="<<payload_bytes<<" bytes\n";
 
     // Different generation and different immutable bytes must warm separately.
     reset(); admit(a); admit(b,4); auto different=image("other",1337); admit(different);

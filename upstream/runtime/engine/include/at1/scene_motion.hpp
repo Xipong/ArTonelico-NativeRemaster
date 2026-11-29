@@ -49,11 +49,14 @@ struct SourceTime {
 inline constexpr int max_rate_hz = 360;
 inline constexpr unsigned nominal_source_rate_hz = 60;
 inline constexpr unsigned max_single_source_slots = max_rate_hz / nominal_source_rate_hz - 1;
-inline constexpr unsigned max_interior_slots = 2 * max_rate_hz / nominal_source_rate_hz - 1;
+// Three nominal transport ticks. Each nanosecond stamp may round 1/60 s up;
+// keep that rational boundary without admitting an additional transport turn.
+inline constexpr std::int64_t nominal_pair_limit_ns = 3 * ((1'000'000'000ll + nominal_source_rate_hz - 1) / nominal_source_rate_hz);
+inline constexpr unsigned max_held_sources = nominal_pair_limit_ns * nominal_source_rate_hz / 1'000'000'000 - 1;
+inline constexpr unsigned max_interior_slots = nominal_pair_limit_ns * max_rate_hz / 1'000'000'000 - 1;
 inline constexpr bool supported_rate(int hz) noexcept {
     return hz == 0 || hz == 120 || hz == 144 || hz == 165 || hz == 200 || hz == 240 || hz == max_rate_hz;
 }
-inline constexpr std::int64_t nominal_pair_limit_ns = 50'000'000;
 // Only the production presenter may use this bound, with measured adjacent
 // seals and explicit adaptive playout. Ordinary scene cadence still cuts at 50 ms.
 inline constexpr std::int64_t measured_pair_limit_ns = 90'000'000;

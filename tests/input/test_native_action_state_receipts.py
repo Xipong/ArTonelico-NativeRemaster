@@ -17,6 +17,9 @@ def test_actual_win32_action_dependencies(tmp_path):
         (runtime/'host/desktop_input.hpp').write_bytes((HOST/'desktop_input.hpp').read_bytes() if current else (ROOT/'tests/input/native_action_legacy_host.hpp').read_bytes())
         (runtime/'host/native_input_coordinates.hpp').write_bytes((HOST/'native_input_coordinates.hpp').read_bytes())
         (runtime/'host/native_button_state.hpp').write_bytes((HOST/'native_button_state.hpp').read_bytes())
+        geometry=runtime/'runtime/include/native_input_geometry.hpp'
+        geometry.parent.mkdir(parents=True)
+        geometry.write_bytes((ROOT/'upstream/runtime/runtime/include/native_input_geometry.hpp').read_bytes())
         if current:
             for name in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):(runtime/'host'/name).write_bytes((HOST/name).read_bytes())
         (project/'tests').mkdir();(project/'tests/run_desktop_input.py').write_bytes((ROOT/'tests/run_desktop_input.py').read_bytes());(project/'tests/desktop_input_win32.cpp').write_text('// no executable compilation in this metadata test\n')
@@ -40,6 +43,7 @@ def test_actual_win32_action_dependencies(tmp_path):
             assert str(runtime/'host/native_input_protocol.hpp') in receipt['sources']
             assert str(runtime/'host/native_input_coordinates.hpp') in receipt['sources']
             assert str(runtime/'host/native_button_state.hpp') in receipt['sources']
+            assert receipt['sources'][str(geometry)]==hashlib.sha256(geometry.read_bytes()).hexdigest()
             for header in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):
                 key=str(runtime/'host'/header)
                 assert (key in receipt['sources'])==current
@@ -48,8 +52,12 @@ def test_actual_win32_action_dependencies(tmp_path):
                 assert (str(path) in receipt['sources'])==current
                 if current:assert receipt['sources'][str(path)]==hashlib.sha256(path.read_bytes()).hexdigest()
             assert len(run.call_args_list)==3
+            import pytest
+            body=geometry.read_bytes();geometry.unlink()
+            with pytest.raises(FileNotFoundError):consumer.main()
+            assert len(run.call_args_list)==3
+            geometry.write_bytes(body)
             if current:
-                import pytest
                 for header in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):
                     path=runtime/'host'/header;body=path.read_bytes();path.unlink()
                     with pytest.raises(FileNotFoundError):consumer.main()

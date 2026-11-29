@@ -334,6 +334,19 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('atomic submit, partial failure and expiry PASS', result.stdout)
 
+    def test_multiple_confirmed_holds_preserve_each_source_receipt_at_supported_rates(self):
+        for hz in (120, 144, 165, 200, 240, 360):
+            with self.subTest(hz=hz):
+                proc = self.run_case(self.binary, 2, 'held-chain', str(hz), '0', '0')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('ordered HUDs, exact B and bounded horizon PASS', proc.stdout)
+        for hz in (120, 240):
+            with self.subTest(prequeue=hz):
+                proc = self.run_case(self.binary, 2, 'held-chain', str(hz), '0', '1')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        proc = self.run_case(self.binary, 2, 'held-chain', '360', '1', '0')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
     def test_optional_dx12_finish_does_not_block_canonical_sources(self):
         for mode in (0, 2):
             with self.subTest(submit_thread=mode):

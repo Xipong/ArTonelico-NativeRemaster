@@ -1762,6 +1762,10 @@ int main(int argc,char **argv) try {
         hw::qhd_portrait_dialogue_pixels();
         return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "retained-pointer-geometry") {
+        hw::retained_pointer_geometry_pixels();
+        return 0;
+    }
     if(argc==2 && std::string_view(argv[1])=="fused-world-field-waves") {
         hw::world_z16_replay_fixture(false,true);
         return 0;

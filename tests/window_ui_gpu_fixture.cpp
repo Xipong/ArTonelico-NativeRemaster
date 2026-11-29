@@ -59,7 +59,8 @@ int main(int argc,char **argv) {
     std::ofstream draws(out+"/draws.bin",std::ios::binary);
     draws.write(reinterpret_cast<const char *>(packet.draws.data()),packet.draws.size()*sizeof(ui::Draw));
     std::ofstream atlas(out+"/atlas.bin",std::ios::binary);
-    atlas.write(reinterpret_cast<const char *>(packet.atlas.data()),packet.atlas.size()*sizeof(std::uint32_t));
+    const auto atlas_words=packet.atlas.flatten();
+    atlas.write(reinterpret_cast<const char *>(atlas_words.data()),atlas_words.size()*sizeof(std::uint32_t));
     std::ofstream ref(out+"/reference.json");ref<<std::setprecision(17);
     ref<<"{\"logical\":["<<c.space.width<<","<<c.space.height<<"],\"draws\":[";
     bool first=true;

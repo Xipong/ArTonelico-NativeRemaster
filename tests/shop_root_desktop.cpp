@@ -4,6 +4,7 @@ constexpr unsigned O=R,V=O+1048,S=V+28;
 namespace ps2 {void dispatch(Cpu&c,unsigned,unsigned d){++dispatch_count;if(dispatch_mode==1){c.pc|=kUnwind;return;}if(dispatch_mode==2)++kernel::current()->wait_id;if(dispatch_mode==3){c.budget-=193;c.pc=c.r[31].w[0];return;}if(dispatch_mode==4)throw std::runtime_error("controlled partial confirmation");check(c.pc==0x11efbc,"only original selector movement");category_move_native(c,0,d);}}
 void cpu(){using namespace ps2::kernel;stopped=false;dispatch_mode=0;g_text_call=g_recipe_call=g_battle_call=g_in_handler=g_reschedule=false;g_guest_calls.clear();g_pending_alarms.clear();g_threads.clear();Thread t;t.id=1;t.status=kRun;t.stack=O-0x10000;t.stack_size=0x40000;g_threads[1]=t;g_current=1;g_ee_thread=std::this_thread::get_id();g_cpu={};g_cpu.r[28].w[0]=0xa7ea70;g_cpu.cop0[12]=0x70010c01;g_cpu.budget=100000;}
 void prepare(unsigned phase,int selected){
+ shop_wide::classic();
  static bool born=false;
  if(born){Cpu c{};c.r[16].w[0]=O;c.r[29].w[0]=O-48;co.menu_keyboard_observe(c,0x13cd68,ram());c.r[16].w[0]=0x1700000;c.r[29].w[0]=O+73584+16;co.menu_keyboard_observe(c,0x13cd68,ram());c.r[29].w[0]=O;co.menu_keyboard_observe(c,0x2dd6c0,ram());}
  born=true;transport.publish_environment({true,true,false,1});co.frame_boundary(ram());fixture();std::memset(g_ram+O,0,73584);st32(0xadea30,0);st32(0xadea28,0);cpu();
@@ -24,7 +25,7 @@ void show(bool success=true,bool aspect=true){
  Cpu c{};c.budget=1000000;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;co.menu_keyboard_observe(c,0x2dbba8,ram());
  c.r[4].w[0]=0x100;c.r[5].w[0]=V;c.r[29].w[0]=O-80;c.r[31].w[0]=0x2dbd1c;confirm_draw(c,0,0);check(c.pc==0x2dbd1c,"original confirmation draw return");
  c.r[17].w[0]=0xade9c0;c.r[29].w[0]=O-80;st32(O-64,0x13cd50);co.menu_keyboard_observe(c,0x2dbd68,ram());
- ++tick;co.on_frame_submitted(ram(),tick,aspect);check(co.on_frame_presented(tick,success),"Shop confirm ACK");co.frame_boundary(ram());
+ shop_wide::marker();++tick;co.on_frame_submitted(ram(),tick,aspect);check(shop_wide::acknowledge(tick,success,aspect),"Shop confirm ACK");co.frame_boundary(ram());
 }
 void click(int target){check(transport.click(tick,(405*65536+639)/640,((229+25*target)*65536+447)/448,false).owned,"confirmation pointer missing");}
 void update(unsigned phase){g_cpu.r[4].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;g_cpu.budget=10000;(phase==1?shop_root_input:phase==7?shop_buy_confirm:shop_sell_confirm)(g_cpu,0,0);check(g_cpu.pc==0x13cd18,"Shop confirm return");}
@@ -68,5 +69,23 @@ int main(int argc,char**argv){try{
   const auto before=g_cpu;check(kernel::select_shop_confirmation(g_cpu,O,O,target),"root checked setter");auto expected=before;expected.budget=g_cpu.budget;check(!std::memcmp(&expected,&g_cpu,sizeof expected),"root setter CPU ABI");check(ld16(S+1030)==target,"root setter focus");
  }
  prepare(1,0);show();click(1);show();update(1);check(ld16(O)==9,"same ACK root queue");
+ for(float scale:{.75f,5.f/6.f,4.f/7.f})for(int target=0;target<2;++target) {
+  prepare(1,0);shop_wide::select(scale);show();shop_wide::click(405,229+25*target);update(1);
+  check(ld16(O)==(target?9:2),"wide displayed Buy/Sell root selected wrong action");
+ }
+ prepare(1,0);shop_wide::select(.75f);show();const auto retained=shop_wide::shown;
+ for(unsigned i=0;i<5;++i)show(false);
+ check(transport.image_current(retained),"failed root Present replaced retained image");
+ shop_wide::click(405,254);update(1);check(ld16(O)==9,"retained root action expired with source registry");
+ for(unsigned fault=1;fault<=4;++fault) {
+  prepare(1,0);shop_wide::select(.75f);shop_wide::fault=fault;show();shop_wide::click(405,254);update(1);
+  check(ld16(O)==1,"incomplete or mismatched root image admitted Buy/Sell action");
+ }
+ prepare(1,0);shop_wide::fault=5;show();shop_wide::click(405,254);update(1);
+ check(ld16(O)==1,"classic bare root ACK admitted input without displayed geometry");
+ prepare(1,0);shop_wide::select(.75f);show();transport.publish_environment({true,true,true,2});
+ shop_wide::click(405,254);update(1);check(ld16(O)==1,"old root image survived viewport turnover");
+ prepare(1,0);shop_wide::select(.75f);show();st32(O+2132,123);
+ shop_wide::click(405,254);update(1);check(ld16(O)==1,"retained root image bypassed current action binding");
  std::cout<<"Shop Buy/Sell root original draw/ACK/setter/consumer PASS; no transaction initializers\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

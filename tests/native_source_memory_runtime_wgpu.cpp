@@ -1253,7 +1253,8 @@ void packed_clut_front(std::string_view boundary) {
     constexpr std::array<U,loads> parents{0,1,1,3,4,5,1,1,5,5,4,5};
     constexpr U ordinary_root=762;
     const bool world=boundary=="world";
-    const bool eligible=boundary=="clean" || world;
+    const bool middle=boundary=="middle", nibble=boundary=="nibble";
+    const bool eligible=boundary=="clean" || world || middle || nibble;
     const auto geometry=std::make_shared<ps2::scene_source::WorldGeometry>();
     geometry->revision=1; geometry->count=2; geometry->topology=ps2::scene_source::WorldTopology::rectangle;
     geometry->vertices[0]={{-1,-1,0,1},{0,0},0x80808080u};
@@ -1289,7 +1290,7 @@ void packed_clut_front(std::string_view boundary) {
     for (U i=0;i<loads;++i) {
         // Exact f2614 CBP/destination and non-adjacent latch parents.
         const bool partial=boundary=="partial" && i==8;
-        const U format=partial ? PSMT4HL : PSMT8H;
+        const U format=(partial || nibble) ? PSMT4HL : PSMT8H;
         const auto tex=std::uint64_t(indices)|(1ull<<14)|(std::uint64_t(format)<<20)|(1ull<<34)|(1ull<<35)|
             (std::uint64_t(base(i))<<37)|(partial ? (1ull<<55)|(16ull<<56) : 0);
         g_clut_slot=dst(parents[i]);
@@ -1316,14 +1317,14 @@ void packed_clut_front(std::string_view boundary) {
         need(g_commands.back().pipeline==kSceneDraw,"fixture lost the canonical scene mirror");
         // Production stream has one canonical raster at index 1. Later
         // batches stand in for resident scene actions, at their own frontier.
-        if (i) g_commands.pop_back();
+        if (i && !(middle && i==5)) g_commands.pop_back();
     }
-    need(g_commands.size()==loads+1 && g_commands[1].pipeline==kSceneDraw && hw::scene_pending(),
+    need(g_commands.size()==loads+1+unsigned(middle) && g_commands[1].pipeline==kSceneDraw && hw::scene_pending(),
          "fixture lost its actual command topology");
     wait_idle();
     const auto count=g_dispatches[kLoadClut]-before;
     const bool batched=eligible && ps2::os::env("AT1_PACKED_CLUT_FRONT_QA")!="0";
-    need(count==(batched ? 2 : loads),"unexpected physical palette dispatch count");
+    need(count==(batched ? 2u+unsigned(middle) : loads),"unexpected physical palette dispatch count");
 
     std::uint64_t hash=0xcbf29ce484222325ull;
     const auto fold=[&](U value) { hash=(hash^value)*0x100000001b3ull; };
@@ -1334,7 +1335,9 @@ void packed_clut_front(std::string_view boundary) {
         for (U k=0;k<kClutEntries;++k) {
             if (!i || eligible) {
                 const U j=(k&~0x18u)|((k&8u)<<1u)|((k&16u)>>1u);
-                const U expected=!i || k>=256 ? seed[k] : packed[address32(base(i-1),1,j&15u,j>>4u)/4];
+                const bool inherited=!i || k>=(nibble ? 16u : 256u);
+                const U x=nibble ? k&7u : j&15u, y=nibble ? k>>3u : j>>4u;
+                const U expected=inherited ? seed[k] : packed[address32(base(i-1),1,x,y)/4];
                 equal(slot[k],expected,"packed palette value or inherited upper half");
             }
             fold(slot[k]);

@@ -183,27 +183,25 @@ bool Bridge::after_draw(std::span<const std::uint8_t> r, std::uint32_t pc) {
     if (pending_valid_) pending_=staged_;
     staged_valid_=false; return pending_valid_;
 }
-bool Bridge::publish_presented(std::uint64_t frame) {
-    if (!transport_ || !pending_valid_ || pending_.frame!=frame || frame!=frame_) {
-        deactivate(); return false;
-    }
-    return commit_presented(pending_);
-}
 bool Bridge::publish_presented(std::span<const std::uint8_t> r,
-                               const Snapshot &submitted, std::uint64_t current_ee_frame) {
+                               const Snapshot &submitted, std::uint64_t current_ee_frame,desktop_input::GeometryReceipt geometry) {
     const auto frame=submitted.frame;
 
     // frame_ is the OPEN capture token (EE+1), not the clock at ACK/consumption.
-    // Keep two-frame latency valid without widening the stale-image boundary.
+    // The immutable selected image defines geometry lifetime. Input event age
+    // remains bounded independently by the host queue.
     if (!transport_ || !supported_ || !frame || frame>current_ee_frame ||
-        current_ee_frame-frame>2 || submitted.context.generation!=native_generation(submitted.context.slot) ||
+        !geometry || geometry->count!=1 || !geometry->image || !geometry->identity.serial ||
+        geometry->identity.source!=frame || geometry->identity.epoch!=submitted.context.modal_epoch ||
+        geometry->identity.viewport!=submitted.context.viewport_revision || !transport_->image_current(geometry) ||
+        submitted.context.generation!=native_generation(submitted.context.slot) ||
         !still_live(r,context_,submitted)) {
         deactivate(); return false;
     }
     if (presented_valid_ && frame<presented_.frame) return false;
-    return commit_presented(submitted);
+    return commit_presented(submitted,std::move(geometry));
 }
-bool Bridge::commit_presented(const Snapshot &snapshot) {
+bool Bridge::commit_presented(const Snapshot &snapshot,desktop_input::GeometryReceipt geometry) {
     // An ACK is a one-shot native presentation, not permission to resurrect a
     // consumed capture after typing state changed. Duplicate/out-of-order ACKs
     // cannot turn the same old image into another fresh click surface.
@@ -214,15 +212,17 @@ bool Bridge::commit_presented(const Snapshot &snapshot) {
         transport_->clear(); // same SurfaceKind as choices: epoch alone isn't ownership
     }
     presented_=snapshot; presented_valid_=true; last_presented_frame_=snapshot.frame;
+    geometry_=std::move(geometry);
     if (pending_valid_ && pending_.frame==snapshot.frame) pending_valid_=false;
-    transport_->publish({desktop_input::SurfaceKind::menu,epoch_,snapshot.frame,false,false});
+    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,epoch_,snapshot.frame,false,false};
+    transport_->publish(surface,geometry_);
     return true;
 }
 std::uint32_t Bridge::pressed_read(std::span<const std::uint8_t> r, std::uint32_t pc,
     std::uint32_t address, std::uint32_t slot, std::uint64_t frame, std::uint32_t original) {
     if (pc!=0x13ebcc || address!=0xadea30 || !supported_ || !transport_ || !presented_valid_) return original;
     if (slot!=context_.slot || context_.generation!=native_generation(slot) ||
-        frame<presented_.frame || frame-presented_.frame>2 ||
+        frame<presented_.frame || !geometry_ || !transport_->image_current(geometry_) ||
         !still_live(r,context_,presented_)) { deactivate(); return original; }
     if (injected_ && last_injected_frame_==frame) return original;
     desktop_input::PointerCommand command{};
@@ -230,16 +230,7 @@ std::uint32_t Bridge::pressed_read(std::span<const std::uint8_t> r, std::uint32_
 
         if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>65535 ||
             command.y<0 || command.y>65535) continue;
-        const auto b=presented_.rect;
-        // The input queue is normalized over the entire fitted drawable.
-        // Apply the picture's latched source projection to both hit edges.
-        constexpr auto width=::at1::ui_coordinates::source::width;
-        constexpr auto height=::at1::ui_coordinates::source::height;
-        constexpr auto extent=::at1::ui_coordinates::source::normalized_extent;
-        const auto x=double(command.x)*width/extent, y=double(command.y)*height/extent;
-        const auto scale=presented_.context.x_scale;
-        if (x<::at1::camera::project_x(b.left,width,scale) || x>=::at1::camera::project_x(b.right,width,scale) ||
-            y<b.top || y>=b.bottom) continue;
+        if (geometry_->count!=1 || !geometry_->bounds[0].contains(command.x,command.y)) continue;
         injected_=true; last_injected_frame_=frame;
         // Retire this publication/queue even if the original edge was already
         // pressed. A second queued click must not fast-forward AND advance.
@@ -249,6 +240,7 @@ std::uint32_t Bridge::pressed_read(std::span<const std::uint8_t> r, std::uint32_
     return original;
 }
 void Bridge::revoke_presented() {
+    geometry_.reset();
     if (transport_ && presented_valid_) transport_->clear();
     presented_valid_=false; presented_={};
 }

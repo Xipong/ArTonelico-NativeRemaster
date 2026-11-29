@@ -1,9 +1,60 @@
 #include "at1_geometry.hpp"
 #include <cassert>
+#include "hip_index_fixture.hpp"
 using namespace ps2::at1_geometry;
 namespace {
 unsigned retired_ranges{};
 unsigned prepared_meshes{};
+void derived_identities() {
+    struct Value {unsigned context{},value{};};
+    struct Other {std::uint64_t value{};};
+    WorldResources resources;
+    constexpr unsigned source=0x18000;
+    std::array<std::uint8_t,16> bytes{};
+    unsigned decodes=0;
+    const auto load=[&](unsigned context) {
+        return resources.get_object<Value>(source,bytes.size(),
+            [&]{return std::span<const std::uint8_t>(bytes);},
+            [&](Value &out,std::span<const std::uint8_t> input) {
+                ++decodes;out={context,input[context==1 ? 0 : 8]};return true;
+            },context);
+    };
+    const auto first=load(1),second=load(2);
+    assert(first!=second && first->context==1 && second->context==2 && decodes==2);
+    assert(load(1)==first && load(2)==second && decodes==2);
+    const auto other=resources.get_object<Other>(source,bytes.size(),
+        [&]{return std::span<const std::uint8_t>(bytes);},
+        [](Other &out,std::span<const std::uint8_t>){out.value=0x123456789abcdef0ull;return true;},1);
+    assert(other->value==0x123456789abcdef0ull && load(1)==first);
+    resources.geometry_ranges<Value>(source,{{source,1}},1);
+    resources.geometry_ranges<Value>(source,{{source+8,1}},2);
+    bytes[8]=7;resources.written(source+8,1);
+    assert(resources.find_object<Value>(source,1)==first);
+    assert(!resources.find_object<Value>(source,2));
+    assert(!resources.find_object<Other>(source,1));
+    const auto changed=load(2);
+    assert(changed!=second && changed->value==7 && first->value==0 && second->value==0);
+    assert(load(1)==first && decodes==3);
+    resources.written(source,16);
+    assert(load(2)==changed && decodes==3);
+    const auto lifetime=resources.lifetime(source);
+    resources.release(source,16);
+    assert(!resources.find_object<Value>(source,1) && !resources.find_object<Other>(source,1));
+    assert(load(1)!=first && resources.lifetime(source)!=lifetime && first->context==1);
+}
+void texture_index_modes() {
+    namespace hip=ps2::hip_scene;
+    constexpr unsigned chunk=0x1000;
+    const auto put=[](unsigned at,std::uint32_t value){std::memcpy(hip::PS2_RAM+at,&value,4);};
+    // Same bytes/extent, distinct valid record walks: 32+48 versus 48+32.
+    put(chunk+16,1);put(chunk+32,4);put(chunk+48,2);
+    assert(hip::indexed_texture(chunk,1,true)==chunk+48);
+    assert(hip::indexed_texture(chunk,1,false)==chunk+64);
+    assert(hip::indexed_texture(chunk,1,true)==chunk+48);
+    world_resources.written(chunk,96); // equal bytes retain each own view
+    assert(hip::indexed_texture(chunk,1,false)==chunk+64);
+    world_resources.clear();
+}
 void persistent_resources() {
     namespace source=ps2::scene_source;
     WorldResources resources;
@@ -54,5 +105,7 @@ void persistent_resources() {
 }
 }
 int main(){
+    derived_identities();
+    texture_index_modes();
     persistent_resources();
 }

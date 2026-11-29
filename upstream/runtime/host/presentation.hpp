@@ -120,11 +120,11 @@ public:
     // A draw may finish before the cap opens. Predict the legal present time
     // without spending it, and still stop work at the exact source deadline.
     Clock::time_point preview_motion(Clock::time_point earliest,Clock::time_point expires,
-                                     Clock::time_point original,bool nominal_360) const {
+                                     Clock::time_point original,unsigned nominal_hz) const {
         std::lock_guard lock(mutex_);
         const auto next=next_.load(std::memory_order_relaxed);
         const auto when=std::max(earliest,next);
-        if (when>=expires || when>=original || !leaves_original_turn(when,next,original,nominal_360))
+        if (when>=expires || when>=original || !leaves_original_turn(when,next,original,nominal_hz))
             return {};
         return when;
     }
@@ -256,14 +256,14 @@ private:
         return true;
     }
     bool leaves_original_turn(Clock::time_point when,Clock::time_point next,
-                              Clock::time_point original,bool nominal_360=false) const {
+                              Clock::time_point original,unsigned nominal_hz=0) const {
         if (!rate_) return true;
         const auto following=phase_successor(next);
         if (when<following) {
-            // At nominal 360, this unbroken cap phase owns B's first legal
+            // On the matching nominal grid, this unbroken cap phase owns B's first legal
             // turn at or after its source deadline. Never grant this allowance
             // when an optional present would resync the cap after a stall.
-            return following<=original || (nominal_360 && rate_==360);
+            return following<=original || (nominal_hz && unsigned(rate_)==nominal_hz);
         }
         return cap_offset(1)<=original-when;
     }
@@ -372,7 +372,7 @@ public:
             source,{natural+nominal_source_period*delay_ticks,nominal_source_period,natural,epoch}};
         // Only observe the producer here. Compare both actual spacing and
         // the stamp, since the EE clock can legitimately reset after a stall.
-        if ((config&0xffffu)==360 && observed>Clock::time_point{} && observed>last_post_) {
+        if ((config&0xffffu) && observed>Clock::time_point{} && observed>last_post_) {
             const bool missed=observed-natural>nominal_source_period/2;
             const bool stretched=last_post_source_ && source>last_post_source_ && source-last_post_source_==1 &&
                 observed-last_post_>nominal_source_period+nominal_source_period/2;
@@ -418,42 +418,66 @@ inline constexpr auto motion_record_lead = std::chrono::milliseconds(1);
 inline constexpr auto slow_motion_record_lead = std::chrono::milliseconds(8);
 inline constexpr auto slow_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::measured_pair_limit_ns);
 inline constexpr auto nominal_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::nominal_pair_limit_ns);
-inline unsigned motion_ordinals(int hz,bool held_world=false) {
-    constexpr auto source_rate=::at1::scene_motion::nominal_source_rate_hz;
-    if (held_world) return unsigned(2*hz-1)/source_rate;
-    return std::max(3u,unsigned(hz-1)/source_rate);
+inline unsigned motion_ordinals(int hz,Clock::duration span,unsigned held_sources=0) {
+    if (hz<=0 || hz>::at1::scene_motion::max_rate_hz || span<=Clock::duration{} || span>nominal_motion_limit) return 0;
+    if (held_sources>::at1::scene_motion::max_held_sources) return 0;
+    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(span).count();
+    const auto nominal=((held_sources+1)*unsigned(hz)-1)/::at1::scene_motion::nominal_source_rate_hz;
+    const auto limit=held_sources ? nominal : std::max(3u,nominal);
+    return std::min(limit,unsigned((ns*hz-1)/1'000'000'000));
 }
 
 // At multiples of the 60 Hz transport, the middle turn belongs to the
 // held source's exact deadline. Keep its neighbours on the original grid.
 // Other rates take the held layers on their first grid turn at or after it.
-inline Clock::duration motion_offset(int hz,unsigned ordinal,Clock::duration held_offset) {
+inline Clock::duration motion_offset(int hz,unsigned ordinal,Clock::time_point first,
+                                    std::span<const Clock::time_point> held_deadlines) {
     constexpr auto source_rate=::at1::scene_motion::nominal_source_rate_hz;
-    if (held_offset>Clock::duration{} && hz%source_rate==0 && ordinal==unsigned(hz)/source_rate &&
-        held_offset>motion_grid(hz,ordinal-1) && held_offset<motion_grid(hz,ordinal+1))
-        return held_offset;
+    for (unsigned i=0;i<held_deadlines.size();++i) {
+        const auto held_offset=held_deadlines[i]-first;
+        if (held_deadlines[i]!=Clock::time_point{} && held_offset>Clock::duration{} &&
+            hz%source_rate==0 && ordinal==(i+1)*unsigned(hz)/source_rate &&
+            held_offset>motion_grid(hz,ordinal-1) && held_offset<motion_grid(hz,ordinal+1))
+            return held_offset;
+    }
     return motion_grid(hz,ordinal);
+}
+inline bool valid_motion_holds(Clock::time_point first,Clock::time_point next,
+                               std::span<const Clock::time_point> held_deadlines) {
+    if (held_deadlines.size()>::at1::scene_motion::max_held_sources) return false;
+    auto previous=first;
+    bool ended=false;
+    for (const auto held:held_deadlines) {
+        if (held==Clock::time_point{}) { ended=true; continue; }
+        if (ended || !(previous<held && held<next)) return false;
+        previous=held;
+    }
+    return true;
 }
 
 // Could the ordinary, unextended interval still fund a nominal interior?
 // Keep one grid turn for the exact successor and one nominal lead for encode
 // and completion. As in motion_window(), the slot budget is bounded.
 inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready,
-                                Clock::time_point shown, Clock::time_point held_deadline={}) {
+                                Clock::time_point shown, std::span<const Clock::time_point> held_deadlines) {
     if (hz<=0 || hz>::at1::scene_motion::max_rate_hz || first<=Clock::time_point{} ||
         next<=first || next-first>nominal_motion_limit ||
-        (held_deadline!=Clock::time_point{} && !(first<held_deadline && held_deadline<next))) return false;
-    const bool held_world=held_deadline!=Clock::time_point{};
+        !valid_motion_holds(first,next,held_deadlines)) return false;
+    const auto held_sources=unsigned(std::count_if(held_deadlines.begin(),held_deadlines.end(),
+        [](auto deadline){return deadline!=Clock::time_point{};}));
     const auto span=next-first;
-    const auto held_offset=held_world ? held_deadline-first : Clock::duration{};
-    for (unsigned i=1;i<=motion_ordinals(hz,held_world);++i) {
-        const auto offset=motion_offset(hz,i,held_offset), following=motion_offset(hz,i+1,held_offset);
+    for (unsigned i=1;i<=motion_ordinals(hz,span,held_sources);++i) {
+        const auto offset=motion_offset(hz,i,first,held_deadlines), following=motion_offset(hz,i+1,first,held_deadlines);
         if (following>span) break;
         if (first+offset<=shown) continue;
         const auto latest=first+std::min(following,span-(following-offset));
         if (ready<latest-motion_record_lead) return true;
     }
     return false;
+}
+inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready,
+                                Clock::time_point shown, Clock::time_point held_deadline={}) {
+    return nominal_motion_room(hz,first,next,ready,shown,std::span(&held_deadline,1));
 }
 
 // Only a certified exact pair with an actual A ACK may use one short spare
@@ -497,17 +521,17 @@ struct MotionWindow {
 // late host poll. Select a still-live window directly, never a catch-up burst.
 inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
                                   Clock::time_point shown, Clock::time_point now,
-                                  unsigned consumed = 0, Clock::time_point held_deadline={}) {
+                                  unsigned consumed, std::span<const Clock::time_point> held_deadlines) {
     if (hz <= 0 || hz > ::at1::scene_motion::max_rate_hz) return {};
-    const bool held_world=held_deadline!=Clock::time_point{};
-    if (held_world && !(first<held_deadline && held_deadline<next)) return {};
-    const auto ordinals=motion_ordinals(hz,held_world);
-    if (first <= Clock::time_point{} || next <= first ||
-        shown < first || shown > now || now >= next || consumed >= ordinals) return {};
+    if (first<=Clock::time_point{} || next<=first) return {};
+    const auto held_sources=unsigned(std::count_if(held_deadlines.begin(),held_deadlines.end(),
+        [](auto deadline){return deadline!=Clock::time_point{};}));
+    if (!valid_motion_holds(first,next,held_deadlines)) return {};
+    const auto ordinals=motion_ordinals(hz,next-first,held_sources);
+    if (shown < first || shown > now || now >= next || consumed >= ordinals) return {};
 
     if (next - first > nominal_motion_limit) return {};
-    const auto held_offset=held_world ? held_deadline-first : Clock::duration{};
-    const auto offset = [hz,held_offset](unsigned step) { return motion_offset(hz,step,held_offset); };
+    const auto offset = [hz,first,held_deadlines](unsigned step) { return motion_offset(hz,step,first,held_deadlines); };
     for (unsigned ordinal = consumed + 1; ordinal <= ordinals; ++ordinal) {
         if (offset(ordinal) >= next - first) break;
         const auto due = first + offset(ordinal);
@@ -515,6 +539,11 @@ inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_p
         if (shown < due && now < expires) return {due,expires,ordinal};
     }
     return {};
+}
+inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
+                                  Clock::time_point shown, Clock::time_point now,
+                                  unsigned consumed = 0, Clock::time_point held_deadline={}) {
+    return motion_window(hz,first,next,shown,now,consumed,std::span(&held_deadline,1));
 }
 
 // The render ring keeps one already queued marker in place, not another

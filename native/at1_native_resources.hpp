@@ -31,7 +31,9 @@ public:
     void reset();
     // Checkpoint prefix: bounded pending frames and package binding before machine RAM.
     // Legacy states predate native allocations; disable until the next reset.
-    void state(ps2::state::Stream &);
+    // restore=false validates an incoming prefix without replacing live
+    // allocation continuations or package selection during preflight.
+    void state(ps2::state::Stream &, bool restore = true);
     // Generated source-bound seams, NOT a void observer setting c.pc.
     // prepare returns decoded size or 0 with guest state unchanged.
     std::uint32_t prepare(Cpu &cpu);

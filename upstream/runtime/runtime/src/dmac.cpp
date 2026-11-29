@@ -43,17 +43,19 @@ struct Channel {
 Channel g_ch[10];
 
 // Installed by the existing pinned 0x126790/0x126ea0 HSE source hooks.
-struct HseAppend { unsigned stack{}, cursor{}, part{}; };
+struct HseAppend { unsigned stack{}, cursor{}, part{}, actor{}, display{}; };
 HseAppend hse_append;
-constexpr unsigned hse_display=0xade9c0, hse_actor=0xd0dbc0;
 at1::deferred_enter::HseSource *begin_hse_sprite(const Cpu &cpu) noexcept {
     hse_append={};
     const auto s=at1_hse_register_bridge::append(cpu);
-    if (s.actor!=hse_actor || s.display!=hse_display || !s.stack_pointer || (s.stack_pointer&15u) ||
-        s.stack_pointer>kRamSize-144 || at1::hse_sprite::word<std::uint64_t>(g_ram+s.stack_pointer+120)!=0x1c77ec ||
-        cpu.r[22].w[0]!=3128 || s.cursor<kScratchpadBase || s.cursor>kScratchpadBase+kScratchpadSize-at1::hse_sprite::bytes ||
-        (s.cursor&15u) || at1::hse_sprite::word<unsigned>(g_ram+hse_display)!=s.cursor) return nullptr;
-    hse_append={s.stack_pointer,s.cursor,cpu.r[19].w[0]};
+    constexpr unsigned descriptors=0xadeae0, stride=320;
+    const auto texture=cpu.r[22].w[0];
+    if (!s.stack_pointer || (s.stack_pointer&15u) || s.stack_pointer>kRamSize-144 ||
+        !s.display || (s.display&3u) || s.display>kRamSize-4 ||
+        texture>(kRamSize-descriptors-stride)/stride ||
+        s.cursor<kScratchpadBase || s.cursor>kScratchpadBase+kScratchpadSize-at1::hse_sprite::bytes ||
+        (s.cursor&15u) || at1::hse_sprite::word<unsigned>(g_ram+s.display)!=s.cursor) return nullptr;
+    hse_append={s.stack_pointer,s.cursor,cpu.r[19].w[0],s.actor,s.display};
     const unsigned offset=s.cursor-kScratchpadBase;
     const unsigned bank=offset/at1::deferred_enter::bank_bytes;
     if (g_watch_on || at1_hse_dma_hooks::active ||
@@ -66,7 +68,7 @@ at1::deferred_enter::HseSource *begin_hse_sprite(const Cpu &cpu) noexcept {
     const auto depth=word<unsigned>(g_ram+s.stack_pointer+32);
     const auto fog=word<unsigned>(g_ram+s.stack_pointer+40);
     constexpr unsigned tag_address=0x00a70000u+28144u;
-    constexpr unsigned tex_address=0x00ae0000u-5408u+3128u*320u+32u;
+    const unsigned tex_address=descriptors+texture*stride+32u;
     if (word<std::uint64_t>(g_ram+tag_address)!=at1::hse_sprite::tag ||
         word<std::uint64_t>(g_ram+tex_address)!=at1::hse_sprite::tex0 ||
         ((depth>>4)&0xffffffu)!=0xffffffu || ((fog>>4)&255u)!=255u || (fog&0x8000u)) return nullptr;
@@ -76,8 +78,8 @@ void complete_hse_sprite(const Cpu &cpu) noexcept {
     if (!hse_append.stack) return;
     const auto source=std::exchange(hse_append,{});
     if (at1_hse_dma_hooks::source_writer) return;
-    if (cpu.r[29].w[0]!=source.stack || cpu.r[18].w[0]!=hse_actor || cpu.r[19].w[0]!=source.part ||
-        at1::hse_sprite::word<unsigned>(g_ram+hse_display)!=source.cursor+at1::hse_sprite::bytes) return;
+    if (cpu.r[29].w[0]!=source.stack || cpu.r[18].w[0]!=source.actor || cpu.r[19].w[0]!=source.part ||
+        at1::hse_sprite::word<unsigned>(g_ram+source.display)!=source.cursor+at1::hse_sprite::bytes) return;
     const auto offset=source.cursor-kScratchpadBase;
     at1::native_packets::stage_hse(offset,{scratch_bytes(offset,at1::hse_sprite::bytes),at1::hse_sprite::bytes});
 }
@@ -130,13 +132,13 @@ const std::uint8_t *source(std::uint32_t address,unsigned bytes=0) {
     return g_ram + (address & (kRamSize - 16));
 }
 
-std::uint8_t *target(std::uint32_t address) {
+std::uint8_t *target(std::uint32_t address,unsigned bytes=16) {
     if (address & 0x80000000u) {
-        scratch_revision::written(address & (kScratchpadSize - 1),16);
+        if (bytes) scratch_revision::written(address & (kScratchpadSize - 1),bytes);
         return g_spr + (address & (kScratchpadSize - 1));
     }
-    if (std::uint8_t *vu = vu_window(address, true)) [[unlikely]] return vu;
-    scene_registry_revision::written(address & (kRamSize - 16),16);
+    if (std::uint8_t *vu = vu_window(address, bytes!=0)) [[unlikely]] return vu;
+    if (bytes) scene_registry_revision::written(address & (kRamSize - 16),bytes);
     return g_ram + (address & (kRamSize - 16));
 }
 
@@ -153,16 +155,22 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         const auto batch=complete_bank(address,bytes);
         if (batch && !(at1::native_packets::hse_banks.load(std::memory_order_acquire)&(1u<<(offset/bank_bytes))) &&
             !q38_source::pending.receipt.invocation && !gs::scene_fade::pending[offset/bank_bytes]) {
-            const auto *first=batch.leases[0];
-            if (std::holds_alternative<EnterSource>(first->source)) {
-                if (!at1::native_packets::has_staged(offset)) {
-                    const auto head=first->offset-offset,tail=first->end()-offset;
-                    if (gif::transfer_deferred({g_spr+offset,head},first->draw(),{g_spr+offset+tail,bytes-tail})) {
-                        batch.leases[0]->detached=true;
-                        return;
-                    }
+            if (!at1::native_packets::has_staged(offset)) {
+                std::array<Operation,2> operations;
+                for (unsigned i=0;i<batch.count;++i) {
+                    const auto &lease=*batch.leases[i];
+                    operations[i]={lease.offset-offset,lease.bytes(),lease.draw()};
                 }
-            } else if (gif::sparse_hse_ready()) {
+                if (gif::transfer_deferred({g_spr+offset,bytes},std::span(operations).first(batch.count))) {
+                    for (auto *lease:batch.spans()) {
+                        lease->detached=true;
+                        hse_published+=std::holds_alternative<HseSource>(lease->source);
+                    }
+                    return;
+                }
+            } else if (std::ranges::all_of(batch.spans(),[](const auto *lease) {
+                return std::holds_alternative<HseSource>(lease->source);
+            }) && gif::sparse_hse_ready()) {
                 at1::native_packets::Message native;
                 native.hse_count=batch.count;
                 for (unsigned i=0;i<batch.count;++i) {
@@ -382,8 +390,8 @@ void run_normal(int ch) {
         deliver(ch, c.madr, c.qwc);
     } else if (ch == 1) {
         for (std::uint32_t i = 0, n = 1; i < c.qwc; i += n, n = 1) {
-            while (i + n < c.qwc && target(c.madr + (i + n) * 16) == target(c.madr + i * 16) + n * 16) ++n;
-            gs::read_image(target(c.madr + i * 16), n);
+            while (i + n < c.qwc && target(c.madr + (i + n) * 16,0) == target(c.madr + i * 16,0) + n * 16) ++n;
+            gs::read_image(target(c.madr + i * 16,n*16), n);
             watch_span(c.madr + i * 16, n * 16, "dma:gs_read_image");
         }
     } else {
@@ -640,8 +648,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
         if (!(c.chcr & 0x100u) || !c.qwc) break;
         const std::size_t n = std::min<std::size_t>(count - done, c.qwc);
         if (!g_watch_on && static_cast<std::uint64_t>(c.madr) + n * 16 <= kRamSize) {
-            scene_registry_revision::written(c.madr & (kRamSize - 16),unsigned(n * 16));
-            std::memcpy(g_ram + (c.madr & (kRamSize - 16)), qwords + done * 16, n * 16);
+            copy_to_ram(c.madr & (kRamSize - 16),qwords+done*16,n*16);
             c.madr += static_cast<std::uint32_t>(n * 16);
             c.qwc -= static_cast<std::uint32_t>(n);
             done += n;

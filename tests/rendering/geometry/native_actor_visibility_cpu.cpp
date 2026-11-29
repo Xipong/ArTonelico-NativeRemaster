@@ -415,7 +415,7 @@ int main(int argc,char **argv) { try {
             original_actor::run(source);
             std::vector<std::uint8_t> expected(g_ram,g_ram+kRamSize), spr(g_spr,g_spr+kScratchpadSize);
             const auto baseline=packet(pc);const unsigned calls=material_calls;
-            std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0x65,kScratchpadSize);material_calls=0;
+            ram_revision::written(0,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0x65,kScratchpadSize);material_calls=0;
             native_actor::run(native);
             check(!std::memcmp(&source,&native,sizeof source),"onscreen CPU differs");
             check(!std::memcmp(expected.data(),g_ram,kRamSize),"onscreen RAM differs");
@@ -495,8 +495,8 @@ int main(int argc,char **argv) { try {
         store(g_ram+sp+296,0x1db810u);check(!decision(c,pc),"battle/UI caller accepted");store(g_ram+sp+296,0x1b5294u);
         store(g_ram+table+4,0u);check(!decision(c,pc),"unowned actor accepted");store(g_ram+table+4,actor);
         store(g_ram+table+8,actor);check(!decision(c,pc),"duplicate actor accepted");store(g_ram+table+8,0u);
-        g_ram[0x128f2c]^=1;check(!decision(c,pc),"projector drift accepted");g_ram[0x128f2c]^=1;
-        g_ram[0x128144]^=1;check(!decision(c,pc),"producer drift accepted");g_ram[0x128144]^=1;
+        st8(0x128f2c,ld8(0x128f2c)^1);check(!decision(c,pc),"projector drift accepted");st8(0x128f2c,ld8(0x128f2c)^1);
+        st8(0x128144,ld8(0x128144)^1);check(!decision(c,pc),"producer drift accepted");st8(0x128144,ld8(0x128144)^1);
         wide.movie_packet();check(!decision(c,pc),"movie accepted");wide.finish_frame(frame);
         check(!decision(c,pc),"sealed source frame accepted");
     }

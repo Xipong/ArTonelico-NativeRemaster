@@ -35,14 +35,18 @@ struct Trace {
 };
 void verify(bool yes,const char *what){if(!yes)throw std::runtime_error(what);}
 
-Trace run_transport(void (*produce)(bool native,bool right),bool right,bool native,bool accepts) {
+Trace run_transport(void (*produce)(bool native,bool right),bool right,bool native) {
     for(auto &p:gif::g_paths)p={};
     for(auto &p:gif::g_scan)p={};
     gif::g_held={};
     gs::g_state={};gs::writes.clear();gs::native_positions.clear();
-    gs::native_draws=0;gs::reject_gpu=!accepts;
+    gs::native_draws=0;gs::reject_gpu=false;
     Trace trace;
+    std::atomic<bool> produced{false};
     std::jthread worker([&]{
+        // A producer waiting for a per-ink receipt would deadlock here.
+        // The entire admitted request and following GIF must be queue-owned.
+        while(!produced.load(std::memory_order_acquire))std::this_thread::yield();
         for(;;) {
             const std::uint8_t *payload;
             q::Header h;
@@ -78,13 +82,12 @@ Trace run_transport(void (*produce)(bool native,bool right),bool right,bool nati
             std::this_thread::yield();
         }
     });
-    // Hold the producer batch until the actual submit flushes it. The final
-    // marker drains any remaining work; it is not a real present.
+    // Hold the batch until the final marker, which is not a real present.
     q::outbox().hold();
     const auto stop_worker=[] {q::post(q::kPresent,0,0,nullptr,0);q::outbox().flush();};
     at1::native_ui::install(nullptr,nullptr);
-    try{produce(native,right);}catch(...){stop_worker();throw;}
-    stop_worker();worker.join();
+    try{produce(native,right);}catch(...){stop_worker();produced.store(true,std::memory_order_release);throw;}
+    stop_worker();produced.store(true,std::memory_order_release);worker.join();
     trace.writes=gs::writes;trace.native_at=gs::native_positions;
     at1::native_ui::install(nullptr,nullptr);
     return trace;
@@ -96,27 +99,20 @@ void speaker_transport_check(void (*produce)(bool,bool)) {
     for(bool vu:{false,true}) {
         if(vu)q::vu().start(1<<20);
         for(bool right:{false,true}) {
-            const auto compat=run_transport(produce,right,false,false);
-            const auto admitted=run_transport(produce,right,true,true);
-            const auto refused=run_transport(produce,right,true,false);
+            const auto compat=run_transport(produce,right,false);
+            const auto admitted=run_transport(produce,right,true);
             verify(compat.messages==std::vector{q::kGif,q::kPresent} && compat.native_at.empty(),"compatibility transport topology");
-            verify(admitted.messages==std::vector{q::kGif,q::kNativeUi,q::kGif,q::kPresent} && refused.messages==admitted.messages,
-                   "native receipt must drain preceding GIF and precede subsequent bytes");
-            verify(admitted.native_at==std::vector{admitted.receipt_at} && refused.native_at.empty(),"renderer accepted or drew twice");
-            verify(admitted.gif[0]==refused.gif[0] && admitted.receipt_at==refused.receipt_at && admitted.receipt_at>0,
-                   "chrome moved relative to the receipt");
-            verify(admitted.gif[1].size()==80 && refused.gif[1].size()>80 &&
-                   std::equal(admitted.gif[1].rbegin(),admitted.gif[1].rend(),refused.gif[1].rbegin()),"following tail changed on refusal");
-            auto replay=refused.gif[0];replay.insert(replay.end(),refused.gif[1].begin(),refused.gif[1].end());
-            verify(replay==compat.gif[0] && refused.writes==compat.writes,"refusal changed the original translated DMA/GS stream");
-            verify(std::equal(admitted.writes.begin(),admitted.writes.begin()+admitted.receipt_at,refused.writes.begin()) &&
-                   admitted.writes.size()-admitted.receipt_at==8 &&
-                   std::equal(admitted.writes.rbegin(),admitted.writes.rbegin()+8,refused.writes.rbegin()),
-                   "GIF rollovers or native receipt reordered the surrounding GS writes");
-            std::cout<<"PASS speaker transport "<<(vu?"EE→VU→GS":"EE→GS")
+            verify(admitted.messages==std::vector{q::kGif,q::kNativeUi,q::kGif,q::kPresent},
+                   "owned native text must remain between preceding and subsequent GIF");
+            verify(admitted.native_at==std::vector{admitted.receipt_at} && admitted.receipt_at>0,
+                   "queued native text must draw once after the chrome");
+            verify(admitted.gif[1].size()==80 &&
+                   std::equal(admitted.gif[0].begin(),admitted.gif[0].end(),compat.gif[0].begin()) &&
+                   std::equal(admitted.gif[1].rbegin(),admitted.gif[1].rend(),compat.gif[0].rbegin()),
+                   "native text changed adjacent chrome/tail bytes");
+            std::cout<<"PASS owned asynchronous speaker transport "<<(vu?"EE→VU→GS":"EE→GS")
                      <<(right?" right":" left")<<": prefix="<<admitted.gif[0].size()
-                     <<" native=1 rejected_suffix="<<refused.gif[1].size()
-                     <<" tail="<<admitted.gif[1].size()<<"; exact fallback bytes and GS writes\n";
+                     <<" native=1 tail="<<admitted.gif[1].size()<<" without an EE receipt wait\n";
         }
     }
 }

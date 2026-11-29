@@ -24,6 +24,8 @@ ELF = PRIVATE/'retail-files/SLPS_256.04'
 HARNESS = r'''
 #include "at1_dialogue_pointer.hpp"
 #include "at1_camera_projection.hpp"
+#include "at1_presented_geometry.hpp"
+#include "at1_ui_owner.hpp"
 #include "desktop_pointer.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
@@ -87,7 +89,7 @@ void fixture(){
  shape.r[4].w[0]=SLOT+16;native_tails_off(shape,0,0);shape.r[14].w[0]=0;shape.r[17].w[0]=SLOT+16;native_no_name(shape,0,0);
  ps2::st32(P+16,200);ps2::st32(P+20,80);
  ps2::st32(SP+16,200);ps2::st32(SP+20,80);ps2::st32(SP+32,100);ps2::st32(SP+36,200);
- ps2::st32(0xadea30,0);sounds=0;transport.clear();
+ ps2::st32(0xadea30,0);sounds=0;transport.clear();transport.reset_scene_timeline(0);
 }
 void birth(unsigned slot=SLOT){ps2::Cpu c{};c.r[17].w[0]=slot;c.r[16].w[0]=12;native_birth(c,0,0);}
 void setup(std::uint64_t frame=10){auto &b=session();b.bind_boot(retail_sha256);b.attach(&transport);birth();ctx.generation=b.native_generation(SLOT);check(ctx.generation!=0,"missing native generation");b.set_context(ctx);b.begin_frame(frame);}
@@ -100,9 +102,39 @@ void named(unsigned tail=2,unsigned name=1){
  c.r[18].w[0]=SP+48;c.r[19].w[0]=SP+56;native_ordinary(c,0,0);
  draw.y=179;
 }
+namespace dialogue_fixture_render {
+namespace pg=at1::presented_geometry;
+std::uint64_t serial{};
+desktop_input::GeometryReceipt image(const Snapshot &snapshot,int dx=0) {
+ // The real draw observers supply this immutable completed Snapshot. Only
+ // the renderer is controlled here: its completed invocation uses the same
+ // Source/roster/projection contract as native rendering. No source field,
+ // body extent or semantic lifetime is reconstructed from newer RAM.
+ auto source=std::make_shared<pg::Source>();
+ source->ticket={{snapshot.frame,snapshot.context.modal_epoch,snapshot.context.viewport_revision,
+                  ++serial,std::uint32_t(ps2::at1_desktop_pointer::Owner::dialogue)},1};
+ source->parts=1;source->actions_revision=serial;
+ source->actions=std::make_shared<const Snapshot>(snapshot);
+ const auto &r=snapshot.rect;pg::add(*source,{r.left,r.top,r.right,r.bottom});
+ pg::Roster roster;roster.accept(snapshot.frame,serial,source->ticket.packet_epoch,0);
+ check(roster.complete(*source),"controlled renderer lost the completed dialogue author");
+ return pg::project(source,serial,snapshot.context.x_scale,dx);
+}
+bool acknowledge(const Snapshot &snapshot,std::uint64_t frame,
+                 const desktop_input::GeometryReceipt &geometry) {
+ transport.shown_scene(0,frame,false,geometry);
+ return session().publish_presented(ram,snapshot,frame,geometry);
+}
+bool completed(std::uint64_t frame) {
+ const auto *pending=session().completed();
+ if(!pending)return acknowledge({},frame,{}); // successful image with no completed author
+ const auto snapshot=*pending;
+ return acknowledge(snapshot,frame,image(snapshot));
+}
+}
 void present(std::uint64_t frame){
  auto &b=session();b.begin_frame(frame);
- check(b.before_draw(ram,draw)&&b.after_draw(ram,0x1401ec)&&b.publish_presented(frame),"present");
+ check(b.before_draw(ram,draw)&&b.after_draw(ram,0x1401ec)&&dialogue_fixture_render::completed(frame),"present");
 }
 unsigned read(std::uint64_t frame=10,unsigned word=0){return session().pressed_read(ram,0x13ebcc,0xadea30,SLOT,frame,word);}
 void click(int x=110,int y=220,std::uint64_t f=10,bool right=false){
@@ -117,7 +149,7 @@ int main(int argc,char **argv){try{
  // Execute ACTUAL transformed final native geometry; hooks are inside the slice,
  // not dispatch wrappers. Original renderer endpoint is captured, not a VM result.
  ps2::Cpu c{};c.budget=1000000;c.r[17].w[0]=SLOT+16;c.r[29].w[0]=SP;c.r[13].w[0]=0x58efe0;c.r[12].w[0]=20;
- native_draw(c,0,0);check(session().publish_presented(10),"transformed final draw hooks");
+ native_draw(c,0,0);check(dialogue_fixture_render::completed(10),"transformed final draw hooks");
  auto snap=*session().presented();check(snap.rect==Rect{102,203,302,283}&&draw_x==102&&draw_y==203,"actual final origin/bounds");
  // Real type-14 producer -> actual nine-patch configuration / background endpoints.
  ps2::Cpu p{};p.budget=1000000;p.r[21].w[0]=P;p.r[22].w[0]=(102+1728)*16;p.r[30].w[0]=(203+1824)*16;p.r[29].w[0]=SP;
@@ -163,23 +195,25 @@ int main(int argc,char **argv){try{
  refuse([&]{auto changed=ctx;++changed.modal_epoch;session().set_context(changed);},"modal epoch");
  refuse([&]{auto changed=ctx;++changed.viewport_revision;session().set_context(changed);},"viewport revision");
  refuse([&]{auto changed=ctx;changed.owns_surface=false;session().set_context(changed);},"lost modal ownership");
- fixture();setup();present(30);click(110,220,30);check(read(33)==0,"stale frame");
+ fixture();setup();present(30);click(110,220,30);session().begin_frame(33);
+ check(read(33)==0&&session().presented(),"late physical event was accepted or retired the still-visible image");
+ click(110,220,33);check(read(33)==0x2000,"fresh event on the retained image was rejected");
  fixture();setup();present(40);click(110,220,40);
  check(session().pressed_read(ram,0x13ebcc,0xadea30,SLOT+stride,40,9)==9,"wrong consumer slot");
  fixture();setup();present(50);click(110,220,50);
  check(session().pressed_read(ram,0x13ebd0,0xadea30,SLOT,50,9)==9,"wrong PC");
  check(session().pressed_read(ram,0x13ebcc,0xadea34,SLOT,50,9)==9,"wrong address");
- session().begin_frame(51);check(!session().publish_presented(51),"no actual draw kept surface");
+ session().begin_frame(51);check(!dialogue_fixture_render::completed(51),"no actual draw kept surface");
  fixture();setup();present(60);click(110,220,60);
  ps2::st32(SLOT+48,101);draw.x=103;present(61);check(read(61)==0,"geometry epoch did not retire queued click");draw.x=102;
- fixture();setup();check(session().before_draw(ram,draw)&&!session().publish_presented(10),"pre-draw alone clickable");
+ fixture();setup();check(session().before_draw(ram,draw)&&!dialogue_fixture_render::completed(10),"pre-draw alone clickable");
  fixture();setup();session().bind_boot("wrong");check(!session().before_draw(ram,draw),"ELF digest gate");
  fixture();setup();check(!session().before_draw(std::span<const std::uint8_t>(ram.data(),100),draw),"short RAM");
  auto invalid=draw;invalid.stack=0xfffffff0;check(!session().before_draw(ram,invalid),"wrapped stack");
  // Ordinary named/tail path: original name layout shifts y -24 and grows h;
  // actual tail setup runs. The common type14 rectangle, NOT text/name/tail union,
  // remains the only coordinate target.
- fixture();setup();named();check(session().publish_presented(10),"actual named/tail final draw rejected");
+ fixture();setup();named();check(dialogue_fixture_render::completed(10),"actual named/tail final draw rejected");
  check(session().presented()->rect==Rect{102,179,302,257},"named body used pre-name slot origin/minimum height");
  check(ps2::ld16(P+56)==0&&ps2::ld16(P+104)==0&&ps2::ld16(P+344)==0,"native name/tail records not enabled");
  // Re-run actual type14 producer/corner endpoints at the NAMED final dimensions.
@@ -196,10 +230,10 @@ int main(int argc,char **argv){try{
  present(11);click(110,220,11);consumer();check(ram[base+2415]==1&&sounds==1,"named completed native advance");
  // Every ordinary tail-table arm is executed, including actual conditional flags.
  for(unsigned tail=0;tail!=8;++tail){
-  fixture();setup();named(tail);check(session().publish_presented(10),"ordinary tail table arm");
+  fixture();setup();named(tail);check(dialogue_fixture_render::completed(10),"ordinary tail table arm");
  }
- fixture();setup();named(2,2);check(session().publish_presented(10),"second ordinary native name index");
- auto named_refuse=[&](auto mutate,const char *why){fixture();setup();named();check(session().publish_presented(10),"named refusal setup");mutate();click(110,220);check(read(10,0x80)==0x80,why);};
+ fixture();setup();named(2,2);check(dialogue_fixture_render::completed(10),"second ordinary native name index");
+ auto named_refuse=[&](auto mutate,const char *why){fixture();setup();named();check(dialogue_fixture_render::completed(10),"named refusal setup");mutate();click(110,220);check(read(10,0x80)==0x80,why);};
  named_refuse([&]{ram[SLOT+18]=1;},"named special style admitted");
  named_refuse([&]{ps2::st16(base+stride,7);},"named other live slot admitted");
  named_refuse([&]{ps2::st16(base+2400,1);},"named wrong active slot admitted");
@@ -242,16 +276,51 @@ int main(int argc,char **argv){try{
  // Parent mailbox must publish the exact acknowledged older completed snapshot,
  // not the newest EE frame. Pure frame progression is not a native generation.
  fixture();setup();check(session().before_draw(ram,draw)&&session().after_draw(ram,0x1401ec),"mailbox capture");
- auto submitted=*session().completed();session().begin_frame(11);
- check(session().publish_presented(ram,submitted,11)&&session().presented()->frame==10,"older exact submitted snapshot refused");
+ auto submitted=*session().completed();auto submitted_geometry=dialogue_fixture_render::image(submitted);session().begin_frame(11);
+ check(dialogue_fixture_render::acknowledge(submitted,11,submitted_geometry)&&session().presented()->frame==10,"older exact submitted snapshot refused");
  click(110,220,11);check(read(11)==0x2000,"ACK snapshot did not target original body");
- check(!session().publish_presented(ram,submitted,11)&&!session().presented(),"duplicate ACK resurrected consumed capture");
+ check(!dialogue_fixture_render::acknowledge(submitted,11,submitted_geometry)&&!session().presented(),"duplicate ACK resurrected consumed capture");
  fixture();setup();check(session().before_draw(ram,draw)&&session().after_draw(ram,0x1401ec),"stale mailbox capture");
- submitted=*session().completed();session().begin_frame(11);birth();
- check(!session().publish_presented(ram,submitted,11),"old mailbox resurrected native birth");
+ submitted=*session().completed();submitted_geometry=dialogue_fixture_render::image(submitted);session().begin_frame(11);birth();
+ check(!dialogue_fixture_render::acknowledge(submitted,11,submitted_geometry),"old mailbox resurrected native birth");
  fixture();setup();check(session().before_draw(ram,draw)&&session().after_draw(ram,0x1401ec),"geometry mailbox capture");
- submitted=*session().completed();session().begin_frame(11);ps2::st32(SLOT+48,101);
- check(!session().publish_presented(ram,submitted,11),"old mailbox resurrected moved body");
+ submitted=*session().completed();submitted_geometry=dialogue_fixture_render::image(submitted);session().begin_frame(11);ps2::st32(SLOT+48,101);
+ check(!dialogue_fixture_render::acknowledge(submitted,11,submitted_geometry),"old mailbox resurrected moved body");
+ // A source-only ACK is never a hit-test authority. Even a well-formed receipt
+ // must identify the exact submitted author and actually displayed image.
+ for(unsigned fault=0;fault!=8;++fault) {
+  fixture();setup();check(session().before_draw(ram,draw)&&session().after_draw(ram,0x1401ec),"receipt refusal capture");
+  submitted=*session().completed();submitted_geometry=dialogue_fixture_render::image(submitted);
+  if(fault==0)submitted_geometry.reset();
+  else if(fault!=1) {
+   auto wrong=std::make_shared<desktop_input::PresentedGeometry>(*submitted_geometry);
+   if(fault==2)++wrong->identity.source;
+   if(fault==3)++wrong->identity.epoch;
+   if(fault==4)++wrong->identity.viewport;
+   if(fault==5)wrong->identity.serial=0;
+   if(fault==6)wrong->image=0;
+   if(fault==7)wrong->count=2;
+   submitted_geometry=std::move(wrong);
+  }
+  if(fault!=1)transport.shown_scene(0,10,false,submitted_geometry);
+  check(!session().publish_presented(ram,submitted,10,submitted_geometry)&&!session().presented(),
+        "bare/unshown/foreign dialogue receipt admitted input");
+  click();check(read()==0,"refused dialogue receipt left a click surface");
+ }
+ // Geometry and color stay together while source ticks advance. This does not
+ // extend event age: the separate frame-30 case above refuses a late click.
+ fixture();setup();present(10);
+ for(unsigned frame=11;frame<=18;++frame)session().begin_frame(frame);
+ check(session().presented()&&session().presented()->frame==10,"retained dialogue author was retagged");
+ click(110,220,18);check(read(18)==0x2000&&read(18)==0,"retained dialogue image lost its one-click action");
+ // The renderer may place the completed body elsewhere without changing the
+ // source snapshot. Both an old-body miss and a new-body hit must follow it.
+ fixture();setup();check(session().before_draw(ram,draw)&&session().after_draw(ram,0x1401ec),"relocated receipt capture");
+ submitted=*session().completed();submitted_geometry=dialogue_fixture_render::image(submitted,160);
+ check(dialogue_fixture_render::acknowledge(submitted,10,submitted_geometry)&&session().presented()->rect==submitted.rect,
+       "renderer placement changed the immutable source rectangle");
+ click(110,220);check(read()==0,"source rectangle overrode displayed dialogue geometry");
+ click(310,220);check(read()==0x2000,"displayed dialogue geometry did not own the relocated point");
  // Always-on lifetime observers may run while another modal owns the transport.
  // Once retired, this bridge must not clear that owner's surface/queued click.
  fixture();setup();present(10);session().deactivate();
@@ -265,7 +334,7 @@ int main(int argc,char **argv){try{
      ctx.x_scale=at1::camera::x_scale(at1::camera::drawable_aspect(w,h,true));
      setup();present(10);
      click(45,220);check(read()==0,"unprojected source is not the displayed body");
-     const auto projected=at1::camera::project_x(44.,640,ctx.x_scale);
+     const auto projected=320.+(44.-320.)*ctx.x_scale;
      click(int(std::ceil(projected)),220);check(read()==0x2000,"projects onto presented wide body");
      fixture();setup();present(10);
      auto resized=ctx;resized.x_scale=1.f;++resized.viewport_revision;session().set_context(resized);

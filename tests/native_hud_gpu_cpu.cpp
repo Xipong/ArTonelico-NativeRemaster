@@ -472,6 +472,13 @@ void dense_caption() {
     c.texture_tail.xyz0++;check(!caption(s,c,p,&why) && why,"caption tail did not bind exact original owner");c=dense(p);
     c.rgba[3]=0xff112233;check(!caption(s,c,p,&why),"dense GS alpha overflow admitted");c=dense(p);
     c.rgba.pop_back();check(!caption(s,c,p,&why),"short dense material admitted");c=dense(p);
+    auto coverage=std::make_shared<at1::native_ui::Ink>();
+    coverage->width=c.width;coverage->height=c.height;
+    coverage->samples.resize(std::size_t(c.width)*c.height*16,15);
+    c.rgba.clear();c.ink_layers.push_back({coverage,c.x,c.y,0x80112233});
+    check(at1::native_ui::valid(c),"coverage refusal control is not a valid native canvas");
+    check(!caption(s,c,p,&why) && std::string_view(why)=="window-hud-caption-representation",
+          "window image bridge recomposed native immutable coverage");c=dense(p);
     auto depth=s;depth.ctx[0].test=(1u<<16)|(2u<<17);check(!caption(depth,c,p,&why),"depth-sensitive caption suppressed source");
     auto wrong=s;wrong.ctx[0].alpha=0;check(!caption(wrong,c,p,&why),"non-source-over caption admitted");
     wrong=s;wrong.ctx[0].test=0x4000;check(!caption(wrong,c,p,&why),"DATE-dependent caption admitted");

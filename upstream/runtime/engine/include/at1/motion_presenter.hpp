@@ -83,7 +83,7 @@ struct MotionFence {
     }
 };
 
-// The compositor observed the immediate intervening source still selecting
+// The compositor observed an intervening source still selecting
 // the left endpoint's exact immutable color. Its HUD and input receipts have
 // their own owners and are intentionally absent from this world proof.
 struct HeldWorldSource {
@@ -102,7 +102,9 @@ struct MotionSource {
     HeldSceneTarget::Lease target;
     std::int64_t produced_ns{}; // indexed source handoff, not fence completion or display
     scene_motion::SourceTime timeline; // immutable EE source timestamp and epoch
-    HeldWorldSource held{}; // nonempty only when this source has a verified one-marker world hold
+    // Contiguous confirmed ticks, in source order. Empty tail entries carry no
+    // authority; an unobserved gap can never be inferred from matching pixels.
+    std::array<HeldWorldSource,scene_motion::max_held_sources> held{};
     bool operator==(const MotionSource &) const = default;
 };
 
@@ -122,10 +124,11 @@ struct MotionSlot {
     std::int64_t lead_ns{};
     bool prepared_held_slot{}; // bounded CPU lookahead for a certified held-world pair
     bool reserved_held_source{}; // exact H turn selected before ordinary optional poses
+    unsigned rate_hz{}; // grid evidence for the exact reserved transport turn
 };
 inline constexpr std::int64_t held_record_limit_ns=12'000'000;
 std::int64_t reserved_held_lookahead_ns(const MotionSource &left,const MotionSource &right,
-                                      std::int64_t deadline,unsigned ordinal) noexcept;
+                                      std::int64_t deadline,unsigned ordinal,unsigned hz) noexcept;
 
 struct MotionRecording {
     std::uint64_t serial{};

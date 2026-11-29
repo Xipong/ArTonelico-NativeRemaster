@@ -25,7 +25,7 @@ struct Geometry {
                 xyz(x+r.x0*w/20,y+r.y0*h/22),xyz(x+r.x1*w/20,y+r.y1*h/22)});
     }
 };
-// Compact native ink for the single authenticated 20-by-22 Enter raster.
+// Compact source-authored coverage shared by all compatible 20-by-22 prompts.
 struct Draw {
     int x,y;
     native_ui::SpriteTail tail;
@@ -46,7 +46,7 @@ template<class F> void visit(const Draw &d,F &&use) {
 inline int fixed_base(int p,unsigned tail) { return p*16-int((16u-(tail&15u))&15u); }
 inline bool valid(const Draw &d) {
     if (d.x<0 || d.y<0 || d.x>2048-20 || d.y>2048-22 ||
-        d.tail.spans!=45 || !d.tail.opacity || d.tail.opacity>128 ||
+        !d.tail.spans || d.tail.spans>220 || !d.tail.opacity || d.tail.opacity>128 ||
         !std::ranges::all_of(d.rows,[](unsigned row){return row < (1u<<20);})) return false;
     const auto x=fixed_base(d.x,d.tail.x0), y=fixed_base(d.y,d.tail.y0);
     if (x<0 || y<0) return false;
@@ -59,12 +59,12 @@ inline bool valid(const Draw &d) {
 }
 inline std::optional<Draw> draw(const Geometry &g) {
     constexpr int ox=1728*16,oy=1824*16;
-    if (g.spans.size()!=45 || g.w!=320 || g.h!=352 || g.x<ox || g.y<oy) return std::nullopt;
+    if (g.spans.empty() || g.spans.size()>220 || g.w!=320 || g.h!=352 || g.x<ox || g.y<oy) return std::nullopt;
     const auto ceil16=[](int n){return (n+15)/16;};
     const auto X=g.x-ox,Y=g.y-oy;
     const auto &last=g.spans.back();
     Draw d{ceil16(X),ceil16(Y),{unsigned(X+last.x0*16),unsigned(Y+last.y0*16),
-        unsigned(X+last.x1*16),unsigned(Y+last.y1*16),g.depth,45,g.opacity},{}};
+        unsigned(X+last.x1*16),unsigned(Y+last.y1*16),g.depth,unsigned(g.spans.size()),g.opacity},{}};
     for (const auto &r:g.spans) {
         if (r.x0<0 || r.x1>20 || r.x0>=r.x1 || r.y0<0 || r.y1>22 || r.y1!=r.y0+1)
             return std::nullopt;
@@ -102,14 +102,13 @@ struct HseSource {
 };
 struct EnterSource { Geometry geometry; Draw draw; };
 using DrawEvent=std::variant<Draw,hse_sprite::Sprite>;
-struct Lease {
-    static constexpr unsigned max_bytes=91*16;
-    unsigned offset;
-    std::variant<EnterSource,HseSource> source;
-    std::bitset<max_bytes> physical{};
-    bool detached=false, overwritten=false;
-    unsigned bytes() const { return std::holds_alternative<EnterSource>(source) ? max_bytes : hse_sprite::bytes; }
-    unsigned end() const { return offset+bytes(); }
+struct Lease : ps2::scratch_revision::DeferredRange<(1+2*220)*16> {
+    using Source=std::variant<EnterSource,HseSource>;
+    Source source;
+    Lease(unsigned at,Source operation)
+      : DeferredRange(at,std::holds_alternative<EnterSource>(operation) ?
+            std::get<EnterSource>(operation).geometry.qwc()*16 : hse_sprite::bytes),
+        source(std::move(operation)) {}
     DrawEvent draw() const {
         if (const auto *enter=std::get_if<EnterSource>(&source)) return enter->draw;
         return std::get<HseSource>(source).sprite();
@@ -120,51 +119,20 @@ struct Lease {
     }
 };
 inline constexpr unsigned bank_bytes=native_packets::kBankBytes;
-using Bank=std::array<std::optional<Lease>,2>;
-inline std::array<Bank,2> banks; // EE owner, never queued by reference
+using Ranges=ps2::scratch_revision::DeferredRanges<Lease,bank_bytes,2>;
+inline Ranges ranges; // EE owner; only value-owned draw records cross DMA.
+inline auto &banks=ranges.banks;
 inline std::uint64_t hse_authored{}, hse_published{}, hse_materialized{};
-
-template<class F> void intersect(unsigned offset,std::size_t bytes,F &&apply) noexcept {
-    constexpr auto size=ps2::kScratchpadSize;
-    if(!bytes)return;
-    offset%=size;
-    auto range=[&](unsigned begin,unsigned end) {
-        for (auto &bank:banks) for (auto &entry:bank) if (entry && begin<entry->end() && entry->offset<end)
-            apply(entry,std::max(begin,entry->offset)-entry->offset,std::min(end,entry->end())-entry->offset);
-    };
-    if(bytes>=size) {range(0,size);return;}
-    const auto first=unsigned(std::min<std::size_t>(bytes,size-offset));
-    range(offset,offset+first);
-    if (bytes>first) range(0,unsigned(bytes-first));
+inline void copied(const Lease &lease,unsigned bytes) noexcept {
+    if (std::holds_alternative<HseSource>(lease.source)) hse_materialized+=bytes;
 }
 inline void before_access(unsigned offset,std::size_t bytes) noexcept {
-    intersect(offset,bytes,[](auto &entry,unsigned begin,unsigned end) {
-        auto &lease=*entry;
-        unsigned first=begin;
-        while(first<end && lease.physical[first]) ++first;
-        if(first==end) return;
-        std::array<std::uint8_t,Lease::max_bytes> raw;
-        lease.write(raw.data());
-        unsigned written=0;
-        for (auto i=first;i<end;++i) if (!lease.physical[i]) {
-            ps2::g_spr[lease.offset+i]=raw[i];
-            lease.physical.set(i);
-            ++written;
-        }
-        if (std::holds_alternative<HseSource>(lease.source)) hse_materialized+=written;
-        // A physical copy does not revise the logically authored SPR bytes.
-    });
+    ranges.read(ps2::g_spr,offset,bytes,copied);
 }
 inline void before_overwrite(unsigned offset,std::size_t bytes) noexcept {
-    intersect(offset,bytes,[](auto &entry,unsigned begin,unsigned end) {
-        entry->overwritten=true;
-        for (auto i=begin;i<end;++i) entry->physical.set(i);
-        if (entry->physical.all()) entry.reset();
-    });
+    ranges.overwrite(offset,bytes);
 }
-inline void invalidate_splices() noexcept {
-    for (auto &bank:banks) for (auto &entry:bank) if (entry) entry->detached=true;
-}
+inline void invalidate_splices() noexcept { ranges.invalidate(); }
 inline bool install_owner() noexcept {
     static const ps2::scratch_revision::AccessOwner hooks{ps2::g_spr,before_access,before_overwrite};
     auto &owner=ps2::scratch_revision::access_owner;
@@ -175,38 +143,13 @@ inline bool install_owner() noexcept {
 }
 
 inline Lease *reserve_source(Lease lease) noexcept {
-    if(lease.offset>=ps2::kScratchpadSize || (lease.offset&15u) ||
-       lease.bytes()>bank_bytes-lease.offset%bank_bytes) return nullptr;
-    auto &bank=banks[lease.offset/bank_bytes];
-    auto slot=bank.end();
-    for (auto it=bank.begin();it!=bank.end();++it) {
-        if (!*it) {
-            if (slot==bank.end()) slot=it;
-            continue;
-        }
-        const auto &old=**it;
-        if (old.detached && old.offset==lease.offset && old.bytes()==lease.bytes()) {
-            slot=it;
-        } else if (std::holds_alternative<EnterSource>(old.source) ||
-                   std::holds_alternative<EnterSource>(lease.source) ||
-                   (old.offset<lease.end() && lease.offset<old.end())) {
-            return nullptr;
-        }
-    }
-    if (slot==bank.end() || !install_owner()) return nullptr;
-    const auto offset=lease.offset;
+    if (!install_owner()) return nullptr;
     if (std::holds_alternative<HseSource>(lease.source)) {
-        // EE never wrote these three 64-bit lanes. They keep their old values
-        // and provenance, along with physical bits outside the logical span.
-        lease.physical.set();
-        for (const auto &r:std::array<std::pair<unsigned,unsigned>,4>{{{0,24},{32,24},{64,24},{96,16}}}) {
-            for (unsigned i=r.first;i<r.first+r.second;++i) lease.physical.reset(i);
-            ps2::scratch_revision::physical_write(offset+r.first,r.second);
-        }
-    } else {
-        ps2::scratch_revision::physical_write(offset,lease.bytes());
+        // These three lanes are not written by the source operation.
+        for (const auto offset:std::array{24u,56u,88u})
+            for (unsigned i=offset;i<offset+8;++i) lease.physical.set(i);
     }
-    return &slot->emplace(std::move(lease));
+    return ranges.reserve(ps2::g_spr,std::move(lease),copied);
 }
 
 inline bool reserve(unsigned offset,Geometry geometry) {
@@ -220,24 +163,15 @@ inline HseSource *reserve_hse(unsigned offset) noexcept {
     }
     return nullptr;
 }
-// A bank may read past an old or partially overwritten lease. Such a
-// read must use the logical scratch bytes before interpreting its GIF tags.
-struct CompleteBank {
-    std::array<Lease *,2> leases{};
-    unsigned count{};
-    explicit operator bool() const { return count!=0; }
-    auto spans() const { return std::span(leases).first(count); }
-};
+// A partial, overwritten, revoked, or prior-epoch interval is a real read.
+// The caller materializes it before interpreting any GIF bytes.
+using CompleteBank=Ranges::Complete;
 inline CompleteBank complete_bank(std::uint32_t address,std::size_t bytes) {
-    if((address!=0x80000000u && address!=0x80002000u) || !bytes || bytes>bank_bytes || (bytes&15u))return {};
-    const auto offset=address&(ps2::kScratchpadSize-1);
-    CompleteBank found;
-    for (auto &entry:banks[offset/bank_bytes]) if (entry && entry->offset<offset+bytes) {
-        if (entry->detached || entry->overwritten || entry->end()>offset+bytes) return {};
-        found.leases[found.count++]=&*entry;
-    }
-    if (found.count==2 && found.leases[0]->offset>found.leases[1]->offset)
-        std::swap(found.leases[0],found.leases[1]);
-    return found;
+    if (!(address&0x80000000u)) return {};
+    return ranges.complete(address&(ps2::kScratchpadSize-1),bytes);
 }
+struct Operation {
+    unsigned offset{},bytes{};
+    DrawEvent draw;
+};
 } // namespace at1::deferred_enter

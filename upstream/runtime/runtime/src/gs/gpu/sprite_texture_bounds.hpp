@@ -8,6 +8,60 @@
 
 namespace native_sprite_sampling {
 
+// The source author qualifies the chart; all native consumers encode the
+// same footprint. A chart describes sampling, not an atlas/resource name.
+enum class Chart { point_samples, linear_centers, source_cells, continuous_uv, replacement_samples };
+struct Footprint {
+    std::array<std::uint32_t,2> bounds{};
+    Chart chart{Chart::point_samples};
+    std::array<std::int32_t,2> offset{};
+    unsigned mirror_axes{};
+    unsigned scale{1};
+
+    void apply(std::uint32_t *setup,unsigned descriptor=0,unsigned drawable_width=0) const noexcept {
+        if(chart==Chart::replacement_samples) {
+            setup[41]=4u;setup[42]=descriptor;setup[43]=bounds[0];setup[44]=bounds[1];
+            return;
+        }
+        setup[41]=chart==Chart::linear_centers ? 32u : 4u;
+        setup[42]=bounds[0];setup[43]=bounds[1];
+        if(chart==Chart::continuous_uv)setup[41]|=262144u;
+        if(chart!=Chart::source_cells)return;
+        setup[41]|=64u|(mirror_axes&1u ? 1024u : 0u)|(mirror_axes&2u ? 8192u : 0u)|
+            (scale==2 ? 16384u : 0u);
+        setup[44]=std::bit_cast<std::uint32_t>(offset[0]);
+        setup[45]=std::bit_cast<std::uint32_t>(offset[1]);
+        setup[46]=drawable_width;setup[47]=std::uint32_t(setup[50]!=0u);
+    }
+};
+inline std::uint32_t point_span(float origin,float size,float uv0,float uv1) noexcept {
+    const auto texel=[](float uv){return static_cast<std::uint32_t>(std::floor(uv/16.0f));};
+    const float begin=std::ceil(std::min(origin,origin+size));
+    const float end=std::ceil(std::max(origin,origin+size))-1.0f;
+    const auto sample=[&](float pixel){return texel(uv0+(uv1-uv0)*((pixel-origin)/size));};
+    const auto first=sample(begin),last=sample(end);
+    return std::min(first,last)|(std::max(first,last)<<16);
+}
+inline std::uint32_t continuous_span(float uv0,float uv1) noexcept {
+    const auto low=std::clamp(int(std::floor(std::min(uv0,uv1))),0,65535);
+    const auto high=std::clamp(int(std::ceil(std::max(uv0,uv1)))-1,low,65535);
+    return std::uint32_t(low)|(std::uint32_t(high)<<16);
+}
+inline bool atlas_u_bounds(const std::uint32_t *s,const std::array<std::int64_t,4> &cell,
+                           std::uint32_t &bounds) noexcept {
+    const auto [left,top,right,bottom]=cell;
+    constexpr unsigned required=2u|16u|16384u;
+    if((s[0]&required)!=required || s[14]!=0x13u)return false;
+    const unsigned tw=s[15]&255u,th=s[15]>>8,mode=(s[7]>>24)&3u;
+    if(tw>10 || th>10 || left<0 || top<0 || left>right || top>bottom ||
+       right>1022 || bottom>1022 || right>=(1u<<tw) || bottom>=(1u<<th) ||
+       mode==3 || (mode==2 && ((s[18]&65535u)>left || (s[18]>>16)<right)))return false;
+    bounds=std::uint32_t(left)|(std::uint32_t(right)<<16);return true;
+}
+inline void apply_atlas_u(std::uint32_t *s,std::uint32_t bounds) noexcept {
+    s[7]=(s[7]&~(3u<<24))|(2u<<24);s[18]=bounds;
+}
+
 namespace detail {
 // Authored one-texel-per-cell sprites use half-texel UV centers.
 // Their continuous PC edge may reach the next atlas row/column even though no
@@ -112,13 +166,8 @@ template<class Cell,class Vertex>
 inline bool atlas_cell_u(const std::uint32_t *s, const Cell &cell, const Vertex *v,
                          std::array<std::uint32_t,2> &result) noexcept {
     const unsigned left=cell.left, top=cell.top, right=cell.right, bottom=cell.bottom;
-    constexpr unsigned required=2u|16u|16384u;
-    if ((s[0]&required)!=required || s[14]!=0x13u) return false;
-    const unsigned tw=s[15]&255u, th=s[15]>>8;
-    if (tw>10 || th>10 || left>right || top>bottom || right>1022 || bottom>1022 ||
-        right>=(1u<<tw) || bottom>=(1u<<th)) return false;
-    const auto mode=(s[7]>>24)&3u;
-    if (mode==3 || (mode==2 && ((s[18]&65535u)>left || (s[18]>>16)<right))) return false;
+    std::uint32_t bounds{};
+    if(!atlas_u_bounds(s,{left,top,right,bottom},bounds))return false;
     unsigned seen=0;
     for (unsigned i=0;i<3;++i) {
         if ((v[i].u != left*16 && v[i].u != (right+1)*16) ||
@@ -127,7 +176,7 @@ inline bool atlas_cell_u(const std::uint32_t *s, const Cell &cell, const Vertex 
         if (seen&bit) return false;
         seen|=bit;
     }
-    result={(s[7]&~(3u<<24))|(2u<<24),left|(right<<16)};
+    result={(s[7]&~(3u<<24))|(2u<<24),bounds};
     return true;
 }
 

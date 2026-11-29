@@ -47,6 +47,13 @@ bool span(std::uint32_t p, std::size_t n) { return p >= 0x100000 && n <= kRamSiz
 bool equal(std::uint32_t p, std::span<const std::uint8_t> b) {
     return span(p,b.size()) && std::equal(b.begin(),b.end(),g_ram+p);
 }
+bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std::uint8_t> b) {
+    return span(p,b.size()) && proof.check(p,b.size(),[&]{return equal(p,b);});
+}
+bool equal_token(std::uint32_t start,std::uint32_t current,std::span<const std::uint8_t> b) {
+    return current>=start && std::uint64_t(current-start)+2<=b.size() &&
+        span(current,2) && ld8(current)==b[current-start] && ld8(current+1)==b[current-start+1];
+}
 std::uint32_t word(std::span<const std::uint8_t> b, std::size_t p) {
     require(p<=b.size() && b.size()-p>=4,"truncated UI/ELF word");
     return b[p]|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);
@@ -65,6 +72,7 @@ struct Target {
     unsigned help_page=~0u;
     bool help_source{},skill_description{},flow_refusal_logged{};
     std::vector<std::uint32_t> join_offsets; // normalized spaces, sorted by input position
+    mutable ram_revision::Proof target_proof{};
 };
 // Exact file offsets of the 35 description rows of the five physical-skill
 // families in the authenticated retail catalogue. Titles and all other
@@ -83,12 +91,14 @@ struct HelpPage {
     ::at1::text_flow::Layout layout;
     std::uint32_t blob_offset{},pointer{};
     unsigned cell{},gap{};bool illustrated{};
+    mutable ram_revision::Proof layout_proof{};
 };
 namespace flow=::at1::text_flow;
 constexpr unsigned flow_slots=8,flow_stride=4096;
 struct FlowScope {
     std::shared_ptr<const flow::Fit> fit;
     unsigned slot{},d{},h{},gap{},columns{},y{};
+    mutable ram_revision::Proof layout_proof{};
 };
 struct Scope {
     std::uint32_t sp,object,original,pointer,frame;
@@ -109,6 +119,7 @@ constexpr std::uint32_t copy_base=0xc3fb98,copy_stride=480,copy_count=5;
 struct CopyBinding {
     std::uint64_t generation{};std::uint32_t pointer{},id{},selector{};
     std::size_t target{};Bytes layout;
+    mutable ram_revision::Proof layout_proof{};
 };
 struct RecipeMessage {
     std::uint32_t owner{},sp{},source{},retire{},producer{};
@@ -142,6 +153,7 @@ struct State {
     bool heading_ready{};
     Target heading_draw;
     Bytes heading_saved;
+    ram_revision::Proof font_proof{};
 } state;
 Counters stats;
 char32_t scalar(std::uint16_t pair) {
@@ -277,7 +289,7 @@ bool admission(const Target &t,std::uint32_t o) {
 }
 bool binding() {
     return ld32(0x132af0)==0x27bdf780 && ld32(0x13233c)==0x27bdf790 &&
-           ld32(0x58de80)==0x644ef0 && equal(0x644ef0,state.font);
+           ld32(0x58de80)==0x644ef0 && equal_owned(state.font_proof,0x644ef0,state.font);
 }
 void retire_copy(std::size_t index) {
     const auto generation=state.copies[index].generation;
@@ -290,7 +302,7 @@ CopyBinding *find_copy(std::uint32_t o) {
     const auto index=(o-copy_base-64)/copy_stride;auto &b=state.copies[index];
     if(!b.generation)return nullptr;
     if(ld32(o)!=b.pointer || ld16(o-64)!=b.id || ld32(o-60)!=b.selector) {retire_copy(index);return nullptr;}
-    require(equal(b.pointer,b.layout),"published UI copied-dialogue layout drift; terminate session");return &b;
+    require(equal_owned(b.layout_proof,b.pointer,b.layout),"published UI copied-dialogue layout drift; terminate session");return &b;
 }
 bool copy_frame(const Cpu &c) {
     const auto slot=c.r[17].w[0],sp=c.r[29].w[0];
@@ -1114,7 +1126,7 @@ void metric(Cpu &c,std::uint32_t pc) {
         // Count the real ordinary consumer, but DO NOT set its advance: the
         // original core owns this derived word-layout and validates its tokens.
         const auto current=ld32(context+36);
-        require(current>=b->pointer && std::uint64_t(current)+2<=std::uint64_t(b->pointer)+b->layout.size()-1,
+        require(current>=b->pointer && std::uint64_t(current)+2<=std::uint64_t(b->pointer)+b->layout.size()-1 && equal_token(b->pointer,current,b->layout),
             "UI copied-dialogue metric pointer drift; terminate session");
         if(scalar(std::uint16_t(ld8(current)*256+ld8(current+1))))++stats.metric_advances;
         return;
@@ -1123,7 +1135,7 @@ void metric(Cpu &c,std::uint32_t pc) {
     for(const auto &scope:state.scopes)if(scope.object==text && scope.flow) {
         const auto &fit=*scope.flow->fit;
         const auto &layout=fit.layout;
-        require(start==scope.pointer && equal(start,layout.bytes) &&
+        require(start==scope.pointer && equal_owned(scope.flow->layout_proof,start,layout.bytes) && equal_token(start,current,layout.bytes) &&
                 ld16(text+22)==fit.cell_x && ld16(text+24)==fit.cell_y && !ld16(text+26) &&
                 ld16(text+28)==fit.gap && ld8(text+30)==255 &&
                 ld16(text+174)==100 && ld16(text+176)==100 && ld16(context+60)==100 &&
@@ -1138,7 +1150,7 @@ void metric(Cpu &c,std::uint32_t pc) {
     }
     for(const auto &scope:state.scopes)if(scope.object==text && scope.help_page!=~0u) {
         const auto &page=state.help_pages.at(scope.help_page);
-        require(pc!=0x132c0c && start==page.pointer && equal(start,page.layout.bytes) &&
+        require(pc!=0x132c0c && start==page.pointer && equal_owned(page.layout_proof,start,page.layout.bytes) && equal_token(start,current,page.layout.bytes) &&
                 ld16(text+22)==page.cell*16 && ld16(text+24)==page.cell*16 && !ld16(text+26) &&
                 ld16(text+28)==page.gap*16 && ld8(text+30)==255 &&
                 ld16(text+174)==100 && ld16(text+176)==100 && ld16(context+60)==100 &&
@@ -1150,7 +1162,7 @@ void metric(Cpu &c,std::uint32_t pc) {
         c.r[15].sd[0]=page.layout.advances[at-page.layout.offsets.begin()];++stats.metric_advances;return;
     }
     const auto apply=[&](const Target &t) {
-        require(equal(start,t.target),"published UI/choice buffer drift; terminate session");
+        require(equal_owned(t.target_proof,start,t.target) && equal_token(start,current,t.target),"published UI/choice buffer drift; terminate session");
         require(current>=start && std::binary_search(t.ordinary.begin(),t.ordinary.end(),current-start),"UI metric token provenance drift; terminate session");
         auto pair=std::uint16_t(ld8(current)*256+ld8(current+1));
         auto it=glyph_metric(pair);
@@ -1367,8 +1379,8 @@ void load_label_edits() {
 }
 
 constexpr unsigned dialogue_caller=0x13e8c0, dialogue_loop=0x13e9c0;
-constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104, dialogue_fade=2108;
-constexpr unsigned dialogue_signature=0xd1a1090e, dialogue_replay=0xd1a1090f;
+constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104;
+constexpr unsigned dialogue_signature=0xd1a1090e;
 constexpr unsigned max_dialogue_glyphs=(2096-64)/10;
 
 bool dialogue_owner(std::uint32_t frame,std::uint32_t text) {
@@ -1424,7 +1436,7 @@ std::size_t dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const 
 
 // This is immutable logical text ink, not a retained frame or a draw
 // receipt. Stable internal faces may reuse only an exact AOT journal.
-// Fades and custom/mutable providers stay on the ordinary painter.
+// Changing prefixes and opacity reuse individual glyph coverage tiles.
 struct DialogueInk {
     struct Glyph {
         std::uint32_t rgba{};
@@ -1436,9 +1448,10 @@ struct DialogueInk {
         std::array<Glyph,max_dialogue_glyphs> glyphs;
         unsigned count{},cell_x{},cell_y{};
         ui::LabelRaster raster{};
+        std::uint64_t font_generation{};
         std::span<const Glyph> used() const { return std::span(glyphs).first(count); }
         bool matches(const Key &other) const {
-            return raster==other.raster && cell_x==other.cell_x && cell_y==other.cell_y &&
+            return raster==other.raster && font_generation==other.font_generation && cell_x==other.cell_x && cell_y==other.cell_y &&
                    std::ranges::equal(used(),other.used());
         }
     };
@@ -1450,6 +1463,7 @@ struct DialogueSourceProof {
     std::array<std::uint8_t,translated_dialogue_bound> bytes{};
     std::size_t size{};
     ui::LabelRaster raster{};
+    std::uint64_t font_generation{};
 };
 struct DialogueCache {
     std::shared_ptr<const DialogueInk> ink;
@@ -1458,12 +1472,12 @@ struct DialogueCache {
 thread_local DialogueCache dialogue_cache;
 thread_local std::uint64_t dialogue_ink_font_epoch{};
 
-bool immutable_dialogue_face(ui::LabelRaster raster) {
-    if(raster==bundled_label_glyph && label_renderer.ready())return true;
+std::uint64_t immutable_dialogue_face(ui::LabelRaster raster) {
+    if(raster==bundled_label_glyph && label_renderer.ready())return label_renderer.generation();
 #ifdef _WIN32
-    if(raster==selected_dialogue_glyph && dialogue_renderer.ready())return true;
+    if(raster==selected_dialogue_glyph && dialogue_renderer.ready())return dialogue_renderer.generation();
 #endif
-    return false;
+    return 0;
 }
 
 bool admit_dialogue_tokens(unsigned slot,std::span<const std::uint8_t> bytes,
@@ -1473,15 +1487,17 @@ bool admit_dialogue_tokens(unsigned slot,std::span<const std::uint8_t> bytes,
     // on the original preflight. The caller still authenticates the live slot
     // and published layout before this proof, even after slot reuse or RAM
     // restore. Proofs cover content only, never a guest pointer or draw state.
-    auto *proof=translated && translated_dialogue_font && immutable_dialogue_face(raster)
+    const auto font_generation=immutable_dialogue_face(raster);
+    auto *proof=translated && translated_dialogue_font && font_generation
         ? &dialogue_cache.sources[(slot-copy_base)/copy_stride] : nullptr;
-    if(proof && proof->raster==raster && proof->size && proof->size<=bytes.size() &&
+    if(proof && proof->raster==raster && proof->font_generation==font_generation && proof->size && proof->size<=bytes.size() &&
        std::memcmp(proof->bytes.data(),bytes.data(),proof->size)==0) return true;
     const auto size=dialogue_tokens(bytes,pairs,translated,raster);
     if(proof && size) {
         std::copy_n(bytes.begin(),size,proof->bytes.begin());
         proof->size=size;
         proof->raster=raster;
+        proof->font_generation=font_generation;
     }
     return size!=0;
 }
@@ -1494,10 +1510,10 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
     if(count>max_dialogue_glyphs)return false;
     const auto font_epoch=dialogue_ink_font_epoch;
     DialogueInk::Key key;
-    key.raster=raster;
+    key.raster=raster;key.font_generation=immutable_dialogue_face(raster);
     key.cell_x=ld16(text+22);
     key.cell_y=ld16(text+24);
-    bool reusable=immutable_dialogue_face(raster);
+    bool reusable=key.font_generation!=0;
     for(unsigned i=0;i<count;++i) {
         const auto entry=frame+64+i*10;
         const auto rgba=std::uint32_t(ld16(entry))|(std::uint32_t(ld16(entry+2))<<16);
@@ -1507,7 +1523,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
             int(ld16(entry+6))-coordinates::gs_origin_y*16,dialogue_scalar(ld16(entry+8),pairs)};
     }
     if(const auto saved=reusable ? dialogue_cache.ink : nullptr; saved && saved->key.matches(key)) {
-        native_canvas=submit(saved->canvas); // current synchronous receipt remains mandatory
+        native_canvas=submit(saved->canvas); // ordered native draw, geometry shared
         return native_canvas;
     }
 
@@ -1519,15 +1535,14 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
         ink.push_back({std::move(glyph),entry.x16,entry.y16,entry.rgba});
     }
     ui::Canvas canvas;
-    if(!::at1::text_renderer::paint_placed(ink,key.cell_x,key.cell_y,
-            {0,0,coordinates::width,coordinates::height},canvas))return false;
+    if(!::at1::text_renderer::make_dialogue_ink(ink,key.cell_x,key.cell_y,
+            {0,0,coordinates::width,coordinates::height},canvas,
+            immutable_dialogue_face(raster)))return false;
     // Empty ink deliberately draws nothing and needs no output allocation.
     if(!canvas.width)return true;
     if(!submit(canvas))return false;
     native_canvas=true;
-    constexpr std::size_t byte_budget=4*1024*1024;
-    if(reusable && font_epoch==dialogue_ink_font_epoch &&
-       canvas.rgba.capacity()<=byte_budget/sizeof(std::uint32_t)) try {
+    if(reusable && font_epoch==dialogue_ink_font_epoch) try {
         dialogue_cache.ink=std::make_shared<DialogueInk>(DialogueInk{std::move(key),std::move(canvas)});
     } catch(const std::bad_alloc &) { /* Cache allocation cannot revoke an accepted draw. */ }
     return true;
@@ -1535,63 +1550,60 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
 
 // These labels already belong to the native UI consumer. Preserve the
 // existing per-draw authentication/admission, but keep successful, identical
-// opaque payloads on the EE owner rather than repeating glyph layout and
-// dense rasterization. Space/clip remain logical: the renderer still
+// instance geometry on the EE owner rather than repeating glyph layout.
+// All coverage and outline composition belongs to the GPU. Space/clip remain logical: the renderer still
 // projects and clips each submission against that frame's actual drawable.
 // The bundled face is immutable until prepare_label_font() resets it;
-// externally installed/mutable providers and animated opacity don't cache.
+// externally installed/mutable providers do not share cached coverage.
 struct PreparedLabel {
     std::u32string text;
     ui::LabelRole role;
-    int x16,y16,cell16;
-    coordinates::Rect clip;
-    std::uint32_t rgb;
-    ui::Canvas canvas;
-    bool matches(std::u32string_view value, ui::LabelRole r,int x,int y,int cell,
-                 coordinates::Rect bounds,std::uint32_t color) const {
-        return role==r && x16==x && y16==y && cell16==cell && rgb==color &&
-            clip.left==bounds.left && clip.top==bounds.top &&
-            clip.right==bounds.right && clip.bottom==bounds.bottom && text==value;
+    int phase_x,phase_y,cell16;
+    ui::Canvas local;
+    std::uint64_t font_generation{};
+    bool matches(std::u32string_view value,ui::LabelRole r,int x,int y,int cell) const {
+        return role==r && phase_x==x && phase_y==y && cell16==cell && text==value &&
+            font_generation==label_renderer.generation();
     }
 };
 thread_local std::list<PreparedLabel> prepared_labels;
-thread_local std::size_t prepared_label_bytes{};
 
 const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
                                 ui::Canvas &scratch,int cell=0) {
-    const bool reusable=opacity==128 && label_font==bundled_label_glyph && label_renderer.ready();
+    if(color>0xffffffu || !opacity || opacity>128)return nullptr;
+    const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
+    const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
+    const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
+    const auto visible=[&]{
+        if(!scratch.ink || !scratch.ink->max_label_alpha4 ||
+           scratch.x<clip.left || scratch.y<clip.top ||
+           scratch.x+int(scratch.width)>clip.right || scratch.y+int(scratch.height)>clip.bottom)return false;
+        const auto a=scratch.ink->max_label_alpha4;
+        return (scratch.ink->mode==ui::OutlineMode::speaker?
+            (((a*128+7)/15)*opacity+64)/128:(a*opacity+7)/15)!=0;
+    };
     if(reusable) {
         const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
-            return entry.matches(text,role,x,y,cell,clip,color);
+            return entry.matches(text,role,phase_x,phase_y,cell);
         });
         if(found!=prepared_labels.end()) {
+            scratch=found->local;scratch.x+=origin_x;scratch.y+=origin_y;
+            scratch.ink_rgb=color;scratch.ink_opacity=opacity;
             prepared_labels.splice(prepared_labels.begin(),prepared_labels,found);
-            return &found->canvas;
+            return visible()?&scratch:nullptr;
         }
     }
-    const bool speaker=role==ui::LabelRole::speaker_name;
-    // The name outline applies authored fade to the completed halo and fill.
-    // Ordinary labels put opacity into their undilated ink instead.
-    if(!::at1::text_renderer::paint_label(text,role,x,y,clip,color,speaker?128:opacity,label_font,scratch,cell) ||
-       (speaker && !::at1::text_renderer::outline_name(scratch,clip,opacity)) ||
-       std::none_of(scratch.rgba.begin(),scratch.rgba.end(),[](std::uint32_t pixel){return pixel>>24;}))
-        return nullptr;
-    constexpr std::size_t byte_budget=4*1024*1024, entry_limit=32;
-    const auto bytes=scratch.rgba.capacity()*sizeof(std::uint32_t);
-    if(!reusable || bytes>byte_budget)return &scratch;
-    try {
-        // Validate and draw even when this optional cache cannot allocate.
-        // Build the key before relinquishing the caller's valid scratch.
-        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,x,y,cell,clip,color,{}});
-    } catch(const std::bad_alloc &) { return &scratch; }
-    prepared_labels.front().canvas=std::move(scratch);
-    prepared_label_bytes+=bytes;
-    while(prepared_labels.size()>entry_limit || prepared_label_bytes>byte_budget) {
-        prepared_label_bytes-=prepared_labels.back().canvas.rgba.capacity()*sizeof(std::uint32_t);
-        prepared_labels.pop_back();
+    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable) ||
+       !visible())return nullptr;
+    scratch.ink_opacity=opacity;
+    if(reusable) {
+        auto local=scratch;local.x-=origin_x;local.y-=origin_y;local.ink_rgb=0;local.ink_opacity=128;
+        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell,
+            std::move(local),label_renderer.generation()});
+        while(prepared_labels.size()>32)prepared_labels.pop_back();
     }
-    return &prepared_labels.front().canvas;
+    return &scratch;
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
@@ -1655,7 +1667,6 @@ void prepare_label_font() {
     dialogue_cache.ink.reset();
     for(auto &proof:dialogue_cache.sources)proof.size=0;
     prepared_labels.clear();
-    prepared_label_bytes=0;
     load_label_edits();
     label_renderer.reset();
     dialogue_renderer.reset();
@@ -1731,9 +1742,7 @@ const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translate
 bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
     if(!span(frame,dialogue_frame)) return false;
-    const bool replay=ld32(frame+dialogue_mark)==dialogue_replay;
     st32(frame+dialogue_mark,0);
-    if(replay) return false; // One stock retry inside the same original frame.
     if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() ||
        !span(ctx,104) || (ctx&15) || ld32(ctx+48)>=512 || g_watch_on ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
@@ -1757,7 +1766,6 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     }
     st32(frame+2096,0); // Original glyph batch stays empty, including colour flushes.
     st32(frame+dialogue_count,0);
-    st32(frame+dialogue_fade,ld8(text+19)|(unsigned(ld16(text+20))<<8));
     st32(frame+dialogue_mark,dialogue_signature);
     return true;
 }
@@ -1787,27 +1795,11 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
     require(count<=max_dialogue_glyphs && ld32(frame+2096)==0,"admitted dialogue journal drift");
     if(count && !after_flush && ld32(ctx+48)) return 1;
     st32(frame+dialogue_mark,0);
-    bool accepted=!count,native_canvas=false;
-    if(count && !ld32(ctx+48)) {
-        try {
-            accepted=paint_dialogue(frame,text,pairs,native_canvas);
-        } catch(const std::bad_alloc &) {
-            // Admission has already retired the source glyph batch. A font,
-            // canvas or render allocation failure must take the same saved
-            // continuation as an ordinary refusal, without advancing fade twice.
-        }
-    }
-    if(!accepted) {
-        // Rejoin the pinned preparation after the prologue, retaining the
-        // existing translation/prompt scopes and caller stack. Only fade is a
-        // guest-object mutation in the admitted loop; undo it before the stock
-        // pass applies it once. Its font preload and glyph batches stay lazy.
-        const auto fade=ld32(frame+dialogue_fade);
-        st8(text+19,fade&255u);st16(text+20,fade>>8);
-        c.r[4].sd[0]=static_cast<std::int32_t>(ld32(text));
-        st32(frame+dialogue_mark,dialogue_replay);
-        return 3;
-    }
+    bool native_canvas=false;
+    // The admitted journal has already retired the original glyph batch.
+    // One writer owns it. Never replay a second writer after publication.
+    require(!count || (!ld32(ctx+48) && paint_dialogue(frame,text,pairs,native_canvas)),
+            "admitted native dialogue ink refused; terminate session");
     if (native_canvas) ::at1::dialogue_scene::admit_body(text-64,frame+dialogue_frame,ctx);
     return 2;
 }

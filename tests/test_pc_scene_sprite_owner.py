@@ -65,6 +65,9 @@ struct Gen {
     bool depth_owner = false;
     std::uint64_t scene_shadow_bytes = 0;
     ::at1::dialogue_scene::Receipt dialogue_paint{};
+    ::at1::presented_geometry::Roster pointer_roster{};
+    desktop_input::GeometryReceipt pointer_geometry{};
+    std::uint64_t pointer_write_frame{};
     std::shared_ptr<const void> motion{};
     void release_color_scratch() { scene_shadow_bytes = 0; }
     std::weak_ptr<const void> sealed_color{};
@@ -118,7 +121,7 @@ struct {
     struct { std::array<CanvasSlot, 24> slots{}; } motion_canvases;
 } LV;
 ''',
-        *(scope(cpp, sig) for sig in ('LOp &push_op(', 'void scene_refuse(', 'void scene_import_transfer(')),
+        *(scope(cpp, sig) for sig in ('void pointer_color_revoke(', 'LOp &push_op(', 'void scene_refuse(', 'void scene_import_transfer(')),
         '} // namespace live',
         *(scope(cpp, sig) for sig in (
             'static void scene_reset_work(', 'static void scene_retain_work(', 'void scene_extent(',

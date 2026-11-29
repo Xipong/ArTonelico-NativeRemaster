@@ -246,10 +246,6 @@ private:
     bool party_failed_{};
     std::array<EndpointPair,9> list_endpoints_{};
     std::array<EndpointPair,3> category_endpoints_{};
-    // Exact original actor projector/visibility spans pinned at cold boot.
-    // The live check remains per dispatch; no RAM mutability assumption.
-    std::array<std::uint8_t,0x1158> actor_code_{};
-    bool actor_code_valid_{};
     bool enabled_{};
     bool movie_observed_{};
     std::uint64_t hits_3d_{}, hits_2d_{};

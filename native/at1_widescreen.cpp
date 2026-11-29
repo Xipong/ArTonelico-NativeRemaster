@@ -18,6 +18,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace ps2::at1_widescreen {
 namespace {
@@ -27,19 +28,33 @@ unsigned model_source_hash(std::span<const std::uint8_t> bytes) noexcept {
     return hash;
 }
 bool match_model_source(unsigned address, unsigned size, unsigned expected) noexcept {
-    return model_source_hash({PS2_RAM+address,size})==expected;
+    // All callers name fixed retail code spans; reuse their live source proof
+    // until the shared EE/DMA revision changes, not once per projected sprite.
+    struct Witness {unsigned address{},size{},expected{};ram_revision::Proof proof;};
+    static thread_local std::array<Witness,16> witnesses{};
+    for(auto &w:witnesses) {
+        if(w.size && (w.address!=address || w.size!=size || w.expected!=expected))continue;
+        if(!w.size){w.address=address;w.size=size;w.expected=expected;}
+        return w.proof.check(address,size,[&]() noexcept {
+            return model_source_hash({PS2_RAM+address,size})==expected;
+        });
+    }
+    return false; // no unverified ownership
 }
 struct ActorSpan { unsigned address,size,hash; };
+struct ActorProof {
+    std::vector<std::uint8_t> bytes;
+    ram_revision::Proof revision;
+};
+// Cold-boot authenticated bytes; never replace the exact actor witness with
+// a hash-only comparison after a write.
+std::array<ActorProof,5> actor_proofs{};
 constexpr ActorSpan actor_projector_spans[]{
     {0x127a88,0x34,0x129902c6}, {0x127abc,0xd1c,0x24e95b9d},
     {0x128f2c,0x110,0x45e4394c}, {0x1af380,0x6c,0x63fc564b},
     {0x1b5034,0x28c,0x24710ec4},
 };
-constexpr auto actor_projector_bytes=[] {
-    std::size_t count=0;
-    for (const auto &span:actor_projector_spans) count+=span.size;
-    return count;
-}();
+
 
 using ::at1::identity::Hash;
 using ::at1::identity::sha256;
@@ -99,22 +114,18 @@ bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error
     if (!original_witnesses(elf,witnesses)) {
         error = "widescreen original ELF/RAM witness mismatch; bind before guest execution"; return false;
     }
-    static_assert(actor_projector_bytes==std::tuple_size_v<decltype(actor_code_)>);
-    actor_code_valid_=true;
-    std::size_t actor_offset=0;
-    for (const auto &span:actor_projector_spans) {
-        const auto offset=span.address-0xff000u; // authenticated file-backed PT_LOAD
-        if (offset>=elf.size() || span.size>elf.size()-offset) {
-            actor_code_valid_=false;
-            break;
+    for(unsigned i=0;i<std::size(actor_projector_spans);++i) {
+        const auto &span=actor_projector_spans[i];
+        const auto offset=span.address-0xff000u;
+        if(offset>=elf.size() || span.size>elf.size()-offset ||
+           model_source_hash(elf.subspan(offset,span.size))!=span.hash ||
+           std::memcmp(PS2_RAM+span.address,elf.data()+offset,span.size)) {
+            error="actor projector source mismatch";return false;
         }
-        const auto code=elf.subspan(offset,span.size);
-        if (model_source_hash(code)!=span.hash) {
-            actor_code_valid_=false;
-            break;
-        }
-        std::memcpy(actor_code_.data()+actor_offset,code.data(),code.size());
-        actor_offset+=code.size();
+        auto &proof=actor_proofs[i];
+        proof.bytes.assign(elf.begin()+offset,elf.begin()+offset+span.size);
+        proof.revision={};
+        if(!proof.revision.check(span.address,span.size,[]{return true;}))return false;
     }
     encounter_native_bound_=original_witnesses(elf,encounter_witnesses);
     enabled_ = true;
@@ -415,16 +426,11 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         for (unsigned lane = 0; lane != 4; ++lane)
             if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
                 return source_visible;
-    // Keep checking each complete original code span, but compare against the
-    // authenticated cold-boot bytes instead of serial FNV on every actor.
-    // A disagreement still refuses ownership before touching guest state.
-    std::size_t actor_offset=0;
-    for (const auto &span:actor_projector_spans) {
-        if (actor_code_valid_) {
-            if (std::memcmp(PS2_RAM+span.address,actor_code_.data()+actor_offset,span.size))
-                return source_visible;
-        } else if (!match_model_source(span.address,span.size,span.hash)) return source_visible;
-        actor_offset+=span.size;
+    for(unsigned i=0;i<std::size(actor_projector_spans);++i) {
+        const auto &span=actor_projector_spans[i];auto &proof=actor_proofs[i];
+        if(proof.bytes.size()!=span.size || !proof.revision.check(span.address,span.size,[&]() noexcept {
+            return std::memcmp(PS2_RAM+span.address,proof.bytes.data(),span.size)==0;
+        }))return source_visible;
     }
     std::int32_t xmin=65535,xmax=0;
     for (unsigned i = 0; i < count; ++i) {
@@ -1435,6 +1441,32 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
 
 void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
                             std::uint64_t original) noexcept {
+    // Passive provenance for the completed source-owned pointer group. Both
+    // original XYZ lanes and all packet bytes must survive to the real draw.
+    // No coordinate or GS command is changed for input bookkeeping.
+    namespace pg=::at1::presented_geometry;
+    namespace hp=::at1::hud_packets;
+    if (pg::active && pg::active.identity.source==hp::source_frame() &&
+        address>=kScratchpadBase+64 && address<=kScratchpadBase+kScratchpadSize-16 && !(address&15)) {
+        const auto packet=address-64;
+        if (packet%hp::bank_bytes<=hp::bank_bytes-80 &&
+            ld64(packet)==hp::burst_fill_tag && ld64(packet+8)==hp::burst_fill_regs && ld64(address)==original) {
+            const auto ordinal=pg::issue();
+            if (ordinal<hp::capacity) {
+                hp::SpritePacket bytes{};
+                std::memcpy(bytes.data(),scratch_bytes(packet-kScratchpadBase,bytes.size()),bytes.size());
+                const auto stamp=scratch_revision::snapshot80(packet-kScratchpadBase);
+                hp::Vertex v{};
+                v.owner=pg::active.identity.owner;v.family=hp::Family::pointer_group;v.reserved=ordinal;
+                v.frame=pg::active.identity.source;v.epoch=pg::active.packet_epoch;
+                v.scene_invocation=pg::active.identity.serial;v.display=::at1::window_ui::display();
+                v.offset=stamp.offset+48;v.original=v.actual=ld64(packet+48);
+                const bool first=hp::stage(v,stamp,&bytes);
+                v.offset+=16;v.original=v.actual=original;
+                if (!hp::stage(v,stamp,&bytes) || !first) pg::reject();
+            }
+        }
+    }
     const auto sp=c.r[29].w[0];
     if(at1_battle_hud::panel(sp,sprite)) {
         hud_store(c,address,original,::at1::hud_packets::Family::party);return;

@@ -82,6 +82,7 @@ struct { bool rate_forced=false, pal=false; } g_options;
 std::uint64_t g_base=0x1122334455667788ull, g_frames=0x100000002ull, g_iop_synced=0xabcdef01;
 std::int64_t g_given=-12345;
 bool g_resumed{};
+bool boot_started{};
 unsigned restore_invalidations{};
 namespace at1_effect_graph_cut { void cancel() { ++restore_invalidations; } }
 namespace hip_scene { void reset_source(bool) { ++restore_invalidations; } }
@@ -133,8 +134,12 @@ int main(int argc,char **argv) { try {
         };
         auto load = [](const auto &bytes) {
             bool started = false;
+            const auto invalidations=restore_invalidations;
+            const auto epoch=scene_source::world_epoch.load();
             check(load_state_data(bytes.data(), bytes.size(), started), "current checkpoint refused");
             check(started, "restore must invalidate the old owners");
+            check(restore_invalidations==invalidations+8 && scene_source::world_epoch==epoch+1,
+                  "admitted restore must retire each owner once");
         };
         g_frames=10;select(2,11,0x1111);select(3,21,0x2211);
         Capture past;machine_state(past);
@@ -162,27 +167,43 @@ int main(int argc,char **argv) { try {
         check(gs::palette==0x2222,"rollback did not restore both comparators");
         load(future.out);
         check(pointer.timeline==5 && input_resets==5,"repeated load must not reuse host generation");
-        const auto guarded=[&] {
-            started = false;
-            return !load_state_data(past.out.data(), past.out.size(), started);
-        };
-        at1_widescreen::session().active=true;
-        check(guarded(),"wide state guards removed");
-        at1_widescreen::session().active=false;
-        at1_text::cold_boot_required=true;
-        check(guarded(),"native text state guards removed");
-        at1_text::cold_boot_required=false;
-        check(pointer.timeline==5 && input_resets==5,"refused load changed live pointer timeline");
         const auto invalidations = restore_invalidations;
         const auto windows = window_invalidations;
         const auto epoch = scene_source::world_epoch.load();
         const auto refuse = [&](const auto &bytes) {
             started = false;
-            check(!load_state_data(bytes.data(), bytes.size(), started) && !started, "invalid envelope began restore");
+            const auto resumed=g_resumed;
+            const auto active=at1_fastboot::session().active;
+            check(!load_state_data(bytes.data(), bytes.size(), started) && !started, "refused checkpoint began restore");
             check(restore_invalidations==invalidations && window_invalidations==windows &&
                   scene_source::world_epoch==epoch && pointer.timeline==5 && input_resets==5 &&
-                  g_frames==99 && gs::palette==0x2222,"invalid envelope touched live owners");
+                  g_frames==99 && gs::palette==0x2222 && g_resumed==resumed &&
+                  at1_fastboot::session().active==active,"refused checkpoint touched live owners");
         };
+        // Every cold-boot guard must reject before timeline retirement, even
+        // when the incoming bytes form an otherwise valid current checkpoint.
+        at1_widescreen::session().active=true;
+        refuse(past.out);
+        at1_widescreen::session().active=false;
+        at1_text::cold_boot_required=true;
+        refuse(past.out);
+        at1_text::cold_boot_required=false;
+        at1_texture_labels::cold_boot_required=true;
+        refuse(past.out);
+        at1_texture_labels::cold_boot_required=false;
+        os::labels_environment="fixture.at1labels";
+        refuse(past.out);
+        os::labels_environment.clear();
+        at1_fastboot::session().active=true;
+        refuse(past.out);
+        at1_fastboot::session().active=false;
+        // Package identity, pending-continuation layout and the EE tag are
+        // authenticated before any live owner is released, too.
+        for (const auto at : {std::size_t(20), std::size_t(24), std::size_t(92), past.cpu-8}) {
+            auto broken=past.out;
+            broken[at]^=1;
+            refuse(broken);
+        }
         auto invalid=past.out;
         at1_fastboot::session().active=true;
         for (std::uint32_t version : {4u, 10u, 12u, 14u, 15u, 17u}) {

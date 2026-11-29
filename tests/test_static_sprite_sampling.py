@@ -21,21 +21,26 @@ constexpr unsigned kMemorySize=4u<<20;
 constexpr unsigned PSMCT32=0,PSMCT24=1;
 namespace hw {
 '''
-    code += next(line for line in header.splitlines() if 'kSceneStaticSprite =' in line) + '\n}\n'
+    code += '\n'.join(line for line in header.splitlines()
+                      if 'kSceneStaticSprite =' in line or 'kSceneStaticTexture =' in line) + '\n}\n'
     code += scope(gpu, 'struct SceneRgbUploads {') + ' g_scene_rgb_uploads;\n'
     code += '''struct Range{std::uint64_t lo,hi;};
 std::array<bool,512> g_rendered{};Range source_range{0x300000,0x314000};unsigned footprint[7]{};
 Range pages(unsigned bp,unsigned bw,unsigned psm,unsigned x0,unsigned y0,unsigned x1,unsigned y1){
  const unsigned actual[7]={bp,bw,psm,x0,y0,x1,y1};std::copy_n(actual,7,footprint);return source_range;
 }
+// Controlled address boundary: this test exercises the production material
+// admission against the supplied sampled blocks, not the GS swizzle itself.
+template<class F> void for_cells(const unsigned *,unsigned,unsigned,unsigned,unsigned,F visit){
+ for(auto at=source_range.lo;at<source_range.hi;at+=256)visit(unsigned(at>>8));
+}
 '''
     code += scope(gpu, 'bool rendered(') + '\n'
     code += scope(gpu, 'bool scene_static_sprite_texture(') + '\n'
-    mark = scope(gpu, 'if (g_pc_scene && scene_static_sprite_texture(setup,rec))')
-    code += '''void mark(bool g_pc_scene,const unsigned *setup,unsigned *rec){
-    const struct { float u, v; } v[] = {{std::bit_cast<float>(rec[15]), std::bit_cast<float>(rec[16])},
-                                       {std::bit_cast<float>(rec[18]), std::bit_cast<float>(rec[19])}};
-''' + mark + '\n}\n'
+    code += 'bool g_pc_scene;\n' + scope(gpu, 'static void mark_scene_static_material(') + '\n'
+    code += '''void mark(bool scene,const unsigned *setup,unsigned *rec){
+    g_pc_scene=scene;mark_scene_static_material(setup,rec,2);
+}\n'''
     return code
 
 
@@ -108,6 +113,49 @@ int main(){
                     '-I' + str(GPU), str(cpp), '-o', str(exe)], check=True, timeout=90)
     subprocess.run([str(exe)], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_material_footprint_charts(tmp_path):
+    cpp, exe = tmp_path / 'material-footprint.cpp', tmp_path / 'material-footprint'
+    cpp.write_text(r'''
+#include "sprite_texture_bounds.hpp"
+#include <cassert>
+int main() {
+    using namespace native_sprite_sampling;
+    std::array<unsigned,52> setup{};
+    // Equal endpoints do not imply equal coverage: the authored cell chart
+    // covers four point taps, while a continuous rectangle reaches a fifth.
+    assert(point_span(7,4,8,72)==(3u<<16));
+    assert(point_span(11,-4,72,8)==(3u<<16));
+    assert(continuous_span(.5f,4.5f)==(4u<<16));
+    assert(continuous_span(4.5f,.5f)==(4u<<16));
+    const std::array<unsigned,2> bounds{3u<<16,5u<<16};
+    Footprint{bounds,Chart::point_samples}.apply(setup.data());
+    assert(setup[41]==4 && setup[42]==bounds[0] && setup[43]==bounds[1]);
+    Footprint{bounds,Chart::linear_centers}.apply(setup.data());
+    assert(setup[41]==32 && setup[42]==bounds[0] && setup[43]==bounds[1]);
+    setup[50]=1;
+    Footprint{bounds,Chart::source_cells,{-7,19},3,2}.apply(setup.data(),0,1280);
+    assert(setup[41]==(4u|64u|1024u|8192u|16384u));
+    assert(std::bit_cast<int>(setup[44])==-7 && setup[45]==19 && setup[46]==1280 && setup[47]==1);
+    Footprint{bounds,Chart::continuous_uv}.apply(setup.data());
+    assert(setup[41]==(4u|262144u));
+    Footprint{bounds,Chart::replacement_samples}.apply(setup.data(),17);
+    assert(setup[41]==4 && setup[42]==17 && setup[43]==bounds[0] && setup[44]==bounds[1]);
+    setup={};setup[0]=2|16|16384;setup[14]=0x13;setup[15]=8|(8u<<8);
+    unsigned atlas=0;
+    assert(atlas_u_bounds(setup.data(),{7,5,29,41},atlas) && atlas==(7u|(29u<<16)));
+    apply_atlas_u(setup.data(),atlas);
+    assert(((setup[7]>>24)&3u)==2 && setup[18]==atlas);
+    assert(!atlas_u_bounds(setup.data(),{6,5,29,41},atlas));
+    assert(!atlas_u_bounds(setup.data(),{7,5,30,41},atlas));
+    setup[7]=3u<<24;
+    assert(!atlas_u_bounds(setup.data(),{7,5,29,41},atlas));
+}
+''')
+    subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(GPU), str(cpp), '-o', str(exe)], check=True, timeout=30)
+    subprocess.run([str(exe)], check=True, timeout=5)
 
 
 def test_indexed_composite_cells_admission(tmp_path):
