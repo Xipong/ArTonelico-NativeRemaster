@@ -1465,7 +1465,6 @@ struct DialogueSourceProof {
 };
 struct DialogueCache {
     std::shared_ptr<const DialogueInk> ink;
-    ::at1::text_renderer::PlacedCoverage coverage;
     std::array<DialogueSourceProof,copy_count> sources;
 };
 thread_local DialogueCache dialogue_cache;
@@ -1520,7 +1519,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
             int(ld16(entry+6))-coordinates::gs_origin_y*16,dialogue_scalar(ld16(entry+8),pairs)};
     }
     if(const auto saved=reusable ? dialogue_cache.ink : nullptr; saved && saved->key.matches(key)) {
-        native_canvas=submit(saved->canvas); // current synchronous receipt remains mandatory
+        native_canvas=submit(saved->canvas); // ordered native draw, geometry shared
         return native_canvas;
     }
 
@@ -1532,16 +1531,14 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
         ink.push_back({std::move(glyph),entry.x16,entry.y16,entry.rgba});
     }
     ui::Canvas canvas;
-    if(!::at1::text_renderer::paint_placed(ink,key.cell_x,key.cell_y,
+    if(!::at1::text_renderer::make_dialogue_ink(ink,key.cell_x,key.cell_y,
             {0,0,coordinates::width,coordinates::height},canvas,
-            immutable_dialogue_face(raster)?&dialogue_cache.coverage:nullptr))return false;
+            immutable_dialogue_face(raster)))return false;
     // Empty ink deliberately draws nothing and needs no output allocation.
     if(!canvas.width)return true;
     if(!submit(canvas))return false;
     native_canvas=true;
-    constexpr std::size_t byte_budget=4*1024*1024;
-    if(reusable && font_epoch==dialogue_ink_font_epoch &&
-       canvas.rgba.capacity()<=byte_budget/sizeof(std::uint32_t)) try {
+    if(reusable && font_epoch==dialogue_ink_font_epoch) try {
         dialogue_cache.ink=std::make_shared<DialogueInk>(DialogueInk{std::move(key),std::move(canvas)});
     } catch(const std::bad_alloc &) { /* Cache allocation cannot revoke an accepted draw. */ }
     return true;
@@ -1549,8 +1546,8 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
 
 // These labels already belong to the native UI consumer. Preserve the
 // existing per-draw authentication/admission, but keep successful, identical
-// opaque payloads on the EE owner rather than repeating glyph layout and
-// dense rasterization. Space/clip remain logical: the renderer still
+// instance geometry on the EE owner rather than repeating glyph layout.
+// All coverage and outline composition belongs to the GPU. Space/clip remain logical: the renderer still
 // projects and clips each submission against that frame's actual drawable.
 // The bundled face is immutable until prepare_label_font() resets it;
 // externally installed/mutable providers do not share cached coverage.
@@ -1569,29 +1566,23 @@ struct PreparedLabel {
     }
 };
 thread_local std::list<PreparedLabel> prepared_labels;
-thread_local std::size_t prepared_label_bytes{};
 
 const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
                                 ui::Canvas &scratch,int cell=0) {
-    if(opacity>128)return nullptr;
+    if(!opacity || opacity>128)return nullptr;
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
-    const bool speaker=role==ui::LabelRole::speaker_name;
-    // The full-alpha label is the immutable coverage resource. Recover the
-    // exact four-bit ordinary coverage before rounding at the new opacity;
-    // the authored speaker halo already uses the 0..128 coverage domain.
+    // Geometry and outline allocations are independent of fade; the shader
+    // applies opacity to the authored alpha4 samples/finished speaker halo.
     const auto fade=[&](const ui::Canvas &full)->const ui::Canvas * {
+        if(!full.ink || !full.ink->max_label_alpha4)return nullptr;
+        const auto a=full.ink->max_label_alpha4;
+        const auto visible=full.ink->mode==ui::InkMode::speaker?
+            (((a*128+7)/15)*opacity+64)/128:(a*opacity+7)/15;
+        if(!visible)return nullptr;
         if(opacity==128)return &full;
         if(&full!=&scratch)scratch=full;
-        bool visible=false;
-        for(auto &pixel:scratch.rgba) {
-            const unsigned a=pixel>>24;
-            if(!a)continue;
-            const auto alpha=speaker?(a*opacity+64)/128:(((a*15+64)/128)*opacity+7)/15;
-            pixel=speaker && !alpha?0u:(pixel&0xffffffu)|(alpha<<24);
-            visible|=alpha!=0;
-        }
-        return visible?&scratch:nullptr;
+        scratch.ink_opacity=opacity;return &scratch;
     };
     if(reusable) {
         const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
@@ -1602,19 +1593,11 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
             return fade(found->canvas);
         }
     }
-    if(!::at1::text_renderer::paint_label(text,role,x,y,clip,color,128,label_font,scratch,cell) ||
-       (speaker && !::at1::text_renderer::outline_name(scratch,clip,128)) ||
-       std::none_of(scratch.rgba.begin(),scratch.rgba.end(),[](std::uint32_t pixel){return pixel>>24;}))
-        return nullptr;
-    constexpr std::size_t byte_budget=4*1024*1024, entry_limit=32;
-    const auto bytes=scratch.rgba.capacity()*sizeof(std::uint32_t);
-    if(!reusable || bytes>byte_budget)return fade(scratch);
+    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable) ||
+       !scratch.ink || !scratch.ink->max_label_alpha4)return nullptr;
+    if(!reusable)return fade(scratch);
     prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,x,y,cell,clip,color,std::move(scratch)});
-    prepared_label_bytes+=bytes;
-    while(prepared_labels.size()>entry_limit || prepared_label_bytes>byte_budget) {
-        prepared_label_bytes-=prepared_labels.back().canvas.rgba.capacity()*sizeof(std::uint32_t);
-        prepared_labels.pop_back();
-    }
+    while(prepared_labels.size()>32)prepared_labels.pop_back();
     return fade(prepared_labels.front().canvas);
 }
 
@@ -1677,10 +1660,8 @@ void set_dialogue_font(const at1_text::NativeFontConfig &font) {
 void prepare_label_font() {
     ++dialogue_ink_font_epoch;
     dialogue_cache.ink.reset();
-    dialogue_cache.coverage.clear();
     for(auto &proof:dialogue_cache.sources)proof.size=0;
     prepared_labels.clear();
-    prepared_label_bytes=0;
     load_label_edits();
     label_renderer.reset();
     dialogue_renderer.reset();
