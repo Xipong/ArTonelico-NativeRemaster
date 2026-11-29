@@ -14,7 +14,7 @@ def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):
     tracker_end = gpu.index('} g_live_submissions;', tracker_start) + len('} g_live_submissions;')
     tracker = gpu[tracker_start:tracker_end] + '\n'
     handoff_begin = gpu.find('bool try_idle()', gpu.index('namespace post {', gpu.index('struct LiveSubmissions')))
-    # The admission check uses only try_idle, not the adjacent wake registration.
+    # Use the production ownership check and record wake requests in the fixture.
     handoff = gpu[handoff_begin:gpu.index('\n}', handoff_begin)+2] if handoff_begin >= 0 else ''
     cpp = r'''
 #include <algorithm>
@@ -29,7 +29,7 @@ def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):
 using WGPUSubmissionIndex=std::uint64_t;
 using WGPUCommandBuffer=int;
 int g_device=1,g_queue=1;
-int polls=0,blocking_polls=0,drains=0,presents=0;
+int polls=0,blocking_polls=0,drains=0,presents=0,idle_wakes=0;
 WGPUSubmissionIndex sequence=0;
 bool empty=false;
 bool wgpuDevicePoll(int,bool wait,const WGPUSubmissionIndex *) {
@@ -61,8 +61,18 @@ struct Clock {
     static inline time_point time=time_point{}+std::chrono::milliseconds(100);
     static time_point now() {return time;}
 };
+struct Boundary { bool ready(Clock::time_point) const {return true;} } boundary;
 }
-struct { host_presentation::Clock::time_point repeat_after{}; } g_picture;
+using PresentationClock=host_presentation::Clock;
+struct Picture {
+    PresentationClock::time_point repeat_after{};
+    std::uint64_t frame{};
+} g_picture;
+bool clocked_original(const Picture &) {return false;}
+PresentationClock::time_point original_surface_deadline(const Picture &) {return {};}
+std::uint64_t native_pointer_source_frame(std::uint64_t source) {return source;}
+unsigned g_delayed_count=0;
+std::uint64_t g_canonical_worker_source=0;
 void retry() {host_presentation::Clock::time+=std::chrono::milliseconds(1);}
 bool g_scheduled_surface_visible=false;
 std::atomic<bool> g_present_inflight{false};
@@ -75,6 +85,8 @@ namespace { PictureAdmission present_retained(bool handoff_idle) { assert(handof
     cpp += tracker + r'''
 namespace post {
 struct State { std::atomic<bool> busy{false}; } state, *g_state=&state;
+bool render_wake=false;
+void request_idle_wake() {++idle_wakes;}
 '''
     cpp += handoff + r'''
 void drain() {
@@ -125,6 +137,13 @@ int main() {
     assert(present_scheduled_picture(true,false)==Result::no_work && drains==3 && presents==4 && g_pending_present_source==15);
     assert(present_scheduled_picture(false,false)==Result::no_work && drains==3 && presents==4);
     assert(!blocking_polls);
+
+    // A due DX12 original leaves the exact source to the worker without
+    // waiting for it or spending a spare slot on a repeated picture.
+    needed=true;g_scheduled_surface_visible=true;post::render_wake=true;post::state.busy=true;
+    g_picture.frame=15;
+    assert(present_scheduled_picture(false,false)==Result::pending);
+    assert(g_canonical_worker_source==15 && idle_wakes==1 && drains==3 && presents==4);
 }
 '''
     source = tmp_path / 'present.cpp'
