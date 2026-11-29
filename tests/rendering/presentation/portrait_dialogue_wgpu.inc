@@ -238,3 +238,118 @@ void qhd_portrait_dialogue_pixels() {
         std::printf("PASS QHD portrait dialogue side=%u source_shift=%d\n", left ? 1u : 2u, shift);
     }
 }
+
+// The source actions belong to the selected native color, including an
+// untouched color whose source publication has already left the short ring.
+void retained_pointer_geometry_pixels() {
+    using namespace live;
+    namespace pg=at1::presented_geometry;
+    namespace hud=at1::hud_packets;
+    constexpr unsigned width=960,height=540,fill=0x00865432u;
+    constexpr std::uint64_t frame=501;
+    const auto scale=at1::camera::x_scale({16,9});
+    scene_reset();scene_extent(width,height,640,448,true,scale);
+    at1::window_ui::publish_display({int(width),int(height),int(width),int(height),81});
+    const auto epoch=hud::epoch.load(std::memory_order_acquire);
+    hud::enabled.store(true,std::memory_order_release);
+    State s{};s.prim=6;s.colclamp=1;
+    s.ctx[0].frame=0x10a0000;s.ctx[0].scissor=639ull<<16|447ull<<48;
+    s.ctx[0].zbuf=0x10a000118ull;
+    std::array<unsigned,kSetupWords> setup{};
+    make_setup(s,6,setup.data());
+    const auto sprite=[](unsigned *r,float x,float y,float w,float h,unsigned color) {
+        r[1]=1;r[4]=std::bit_cast<unsigned>(x);r[5]=std::bit_cast<unsigned>(y);
+        r[6]=std::bit_cast<unsigned>(w);r[7]=std::bit_cast<unsigned>(h);
+        r[11]=255u<<8;r[13]=0x80000000u|color;
+    };
+    std::array<unsigned,2*kPrimWords> prim{};
+    sprite(prim.data(),0,0,640,448,0x00112233u);
+    sprite(prim.data()+kPrimWords,160,112,80,48,fill);
+    SceneBatch batch{};
+    batch.prims=prim.data();batch.prim_count=2;batch.setups=setup.data();batch.setup_count=1;
+    batch.fbw=10;batch.fpsm=1;batch.zbp=0x118u*32;batch.zpsm=0x3a;batch.maxx=639;batch.maxy=447;
+    const auto select=[&](std::uint64_t source) {
+        need(scene_picture({0,10,1,0,0,640,448,0,false,false,source},true,true).width==width,
+             "pointer source selects a native color");
+        auto sealed=scene_seal_texture(nullptr,nullptr);
+        need(bool(sealed),"pointer source has an immutable texture lease");
+        ps2::gs::gpu::submit();
+        return sealed;
+    };
+    const auto draw=[&](std::uint64_t source,unsigned declared_parts=1) {
+        pg::begin({source,7,81,0,3},epoch);
+        const auto ticket=pg::active;
+        need(pg::issue()==0,"first exact pointer part");
+        for(unsigned i=1;i<declared_parts;++i) need(pg::issue()==i,"declared pointer part");
+        pg::Source proof{};proof.ticket=ticket;proof.actions_revision=source;
+        proof.actions=std::make_shared<const unsigned>(unsigned(source));
+        pg::add(proof,{160,112,240,160});
+        need(pg::publish(std::move(proof)),"publish immutable source actions");
+        hud::Vertex vertex{};
+        vertex.family=hud::Family::pointer_group;vertex.frame=source;vertex.epoch=epoch;
+        vertex.scene_invocation=ticket.identity.serial;
+        vertex.original=vertex.actual=std::uint64_t((1728+160)*16)|std::uint64_t((1824+112)*16)<<16;
+        const ScenePortrait part{1,vertex};
+        batch.frame=source;batch.input_source=source;batch.pointer_parts=std::span(&part,1);
+        scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(batch,false);
+        dispatch_linear(kSceneDraw,1,0);
+        batch.pointer_parts={};
+        return select(source);
+    };
+    const auto pixel=[&](const SceneTexture &sealed) {
+        const auto x=unsigned(at1::camera::project_x(200,640,scale)*width/640);
+        const auto y=136u*height/448;
+        const auto read=ps2::gs::gpu::make_buffer(256,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;
+        const WGPUExtent3D extent{1,1,1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+        wgpuCommandEncoderRelease(encoder);wgpuQueueSubmit(g_queue,1,&commands);wgpuCommandBufferRelease(commands);
+        std::array<unsigned,64> words{};
+        need(read_replay_buffer(read,sizeof words,words.data()),"read selected pointer color");
+        wgpuBufferRelease(read);return words[0]&0xffffffu;
+    };
+    const auto first=draw(frame);
+    need(first.geometry && first.geometry->identity.source==frame && first.geometry->image==first.generation &&
+         first.geometry->count==1 && pixel(first)==fill,"actual accepted sprite owns its visible action map");
+    const auto original=first.geometry;
+    const auto center_x=at1::camera::project_x(200,640,scale)*65536./640;
+    need(original->bounds[0].contains(center_x,136.*65536./448),"receipt projects the rendered source chart");
+    for(unsigned tick=1;tick<=6;++tick) {
+        // New EE data cannot replace the geometry of an untouched older image.
+        pg::begin({frame+tick,7,81,0,3},epoch);need(pg::issue()==0,"later source part");
+        pg::Source newer{};newer.ticket=pg::active;newer.actions_revision=frame+tick;
+        newer.actions=std::make_shared<const unsigned>(999);pg::add(newer,{400,200,480,248});
+        need(pg::publish(std::move(newer)),"later independent source publication");
+        const auto held=select(frame+tick);
+        need(held.geometry==original && held.generation==first.generation && pixel(held)==fill,
+             "held color retains exact geometry across more than two source boundaries");
+    }
+    need(!pg::find(frame),"held test must outlive its source ring entry");
+
+    // A depth-only preserving fork keeps the unchanged color's immutable proof.
+    auto z=s;z.ctx[0].frame|=0xffffffffull<<32;z.ctx[0].zbuf=0xa000118u;z.ctx[0].test=0x30000u;
+    std::array<unsigned,kSetupWords> depth_setup{};make_setup(z,6,depth_setup.data());
+    auto depth=batch;depth.setups=depth_setup.data();depth.frame=frame+7;depth.input_source=frame+7;
+    scene_position(static_cast<unsigned>(g_commands.size()));scene_batch(depth,false);dispatch_linear(kSceneDraw,1,0);
+    const auto depth_only=select(frame+7);
+    need(depth_only.generation!=first.generation && depth_only.geometry &&
+         depth_only.geometry->identity==original->identity && depth_only.geometry->image==depth_only.generation &&
+         depth_only.geometry->actions==original->actions && pixel(depth_only)==fill,
+         "depth-only fork retains the exact input of copied color after source eviction");
+
+    const auto missing=draw(frame+8,2);
+    need(!missing.geometry,"an omitted original sprite cannot inherit a complete action map");
+    const auto fresh=draw(frame+9);
+    need(bool(fresh.geometry),"fresh complete source restores pointer geometry");
+    const auto at=ps2::gs::address32(0,10,200,136);
+    const unsigned replacement=0x0088bb22u;
+    wgpuQueueWriteBuffer(g_queue,g_vram,at,&replacement,sizeof replacement);
+    scene_position(static_cast<unsigned>(g_commands.size()));scene_writer(at,at+4,1,nullptr);
+    const auto imported=select(frame+10);
+    need(!imported.geometry && pixel(fresh)==fill,"unproved color import revokes only the new image receipt");
+    pg::cancel();
+    std::puts("PASS retained pointer geometry: six held sources, source eviction, exact pixels, depth fork and color-write revoke");
+}

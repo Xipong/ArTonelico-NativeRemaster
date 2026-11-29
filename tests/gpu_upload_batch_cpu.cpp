@@ -1512,6 +1512,7 @@ void hazards() {
 // Disabled optional consumers: the production upload/planner/submit code remains
 // unmodified. Fail loudly if the fixture accidentally enters another renderer.
 namespace ps2 { Options g_options; std::uint64_t frame_count() { return 1; } std::uint32_t video_options() { return fake::look; } }
+namespace ps2::gs { std::uint64_t input_source_frame() noexcept {return 2;} }
 #ifndef AT1_FIXTURE_REAL_QUEUE
 namespace ps2::hitch { double thread_cpu_ms() { return 0; } }
 #endif
@@ -1520,6 +1521,9 @@ void native_pointer_presented(std::uint64_t frame, bool success) { fake::acknowl
 void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_pointer_presented(frame,success); }
 void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, const ::at1::dialogue_scene::Receipt &) {
     native_pointer_presented(frame,success,viewport);
+}
+void native_pointer_presented(std::uint64_t frame,bool success,bool viewport,const ::at1::dialogue_scene::Receipt &side,desktop_input::GeometryReceipt) {
+    native_pointer_presented(frame,success,viewport,side);
 }
 }
 namespace ps2::gs::gpu::stat {

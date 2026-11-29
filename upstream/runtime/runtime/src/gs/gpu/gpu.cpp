@@ -114,6 +114,7 @@ struct RetainedPicture {
     ::at1::camera::AspectRatio aspect = ::at1::camera::classic_aspect;
     bool pc_scene = false, texture_scene = false, source_viewport_matches = true;
     at1::dialogue_scene::Receipt side_balloon;
+    desktop_input::GeometryReceipt pointer_geometry;
     std::uint64_t frame = 0;
     std::uint64_t revision = 0;
     std::uint64_t pointer_source = 0;
@@ -231,7 +232,7 @@ void start_present(std::uint64_t source, bool retained_source = false, std::uint
 // Zero is an untracked redraw, not a submitted choice snapshot.
 using WindowReceipts=std::array<at1::window_ui::PresentTicket,2>;
 void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipts={},
-                         bool source_viewport_matches=true,at1::dialogue_scene::Receipt side={}) {
+                         bool source_viewport_matches=true,at1::dialogue_scene::Receipt side={},desktop_input::GeometryReceipt geometry={}) {
     if (!g_present_inflight.exchange(false)) return; // terminal loss and completion cannot both retire it
     const auto source=g_inflight_present_source.exchange(0);
     if (g_inflight_retained_revision) {
@@ -240,7 +241,7 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     }
     if (success) {
         if (source) desktop_input::pointer_bridge().shown_scene(
-            native_pointer_source_timeline(source),native_pointer_source_frame(source),false);
+            native_pointer_source_timeline(source),native_pointer_source_frame(source),false,geometry);
         g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
         if (frame && source && host_presentation::interpolation_hz()) {
             g_last_native_source = frame;
@@ -253,7 +254,7 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     const auto scanout=native_pointer_source_frame(source);
     if (!side.shown_at(scanout)) side={};
     if (source) {
-        native_pointer_presented(source,success,source_viewport_matches,side);
+        native_pointer_presented(source,success,source_viewport_matches,side,std::move(geometry));
         source_ledger.record(success ? "ack-shown" : "ack-failed",scanout,frame);
     }
     if (success && source_viewport_matches && side && tail_trace::includes(scanout)) {
@@ -265,6 +266,7 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     }
 }
 void fail_lost_presentation() {
+    desktop_input::pointer_bridge().forget_scene();
     if (g_present_inflight.exchange(false)) {
         const auto source = g_inflight_present_source.exchange(0);
         host_presentation::completed(false);
@@ -1122,6 +1124,7 @@ struct Job {
     WindowReceipts window_receipts{};
     bool source_viewport_matches = true; // exact retained source geometry for this encoder
     at1::dialogue_scene::Receipt side_balloon;
+    desktop_input::GeometryReceipt pointer_geometry;
     void (*render_wake)(){}; // captured before handing off this job
     rb::Token readback_profile;  // diagnostic identity only; no guest/scheduling state
     WGPUBuffer data = nullptr, params = nullptr;
@@ -1202,6 +1205,9 @@ struct Batch {
     std::array<hw::ScenePortrait, hw::kScenePortraitLimit> portraits;
     unsigned portrait_count = 0;
     bool portrait_overflow = false;
+    std::array<hw::ScenePortrait, at1::presented_geometry::parts_capacity> pointer_parts;
+    unsigned pointer_count=0;
+    bool pointer_overflow=false;
     std::array<hw::ScenePartySprite,160> party;
     unsigned party_count = 0;
     struct ActorTip {
@@ -2223,6 +2229,7 @@ void reset_batch() {
     exact_reset();
     b.prims.clear();
     b.portrait_count = 0;
+    b.pointer_count=0;b.pointer_overflow=false;
     b.party_count = 0;
     b.actor_tip={};
     b.party_overflow = false;
@@ -2502,6 +2509,7 @@ static hw::SceneBatch scene_input(const Batch &b,const std::uint32_t *shapes,std
 }
 
 static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t material) {
+    batch.input_source=ps2::gs::input_source_frame();
     batch.audit_wide=batch.wide_only && scene_audit_includes(batch.frame);
     batch.mipmaps={b.mips.data(),b.mips.size()};
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
@@ -2555,6 +2563,8 @@ void flush_batch() {
         const bool same_ordinals=b.scene_only.empty() && prims==original_prims && b.setups.size()==original_setup_words;
         lb.portraits={b.portraits.data(),b.portrait_count};
         lb.portrait_ordinals_valid=!b.portrait_overflow && same_ordinals;
+        lb.pointer_parts={b.pointer_parts.data(),b.pointer_count};
+        lb.pointer_ordinals_valid=!b.pointer_overflow && same_ordinals;
         lb.fringe=same_ordinals ? planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset) : nullptr;
         lb.title_layer=g_title_backdrop.batch_layer;
         if (same_ordinals && scene_count==1 && !lb.frozen_snapshot) lb.title_coat=title_whole_coat();
@@ -3500,7 +3510,7 @@ void run(Job &j) {
             status = wgpuSurfacePresent(g_surface);
         }
         require_presented(status, j.trace_route, j.present_frame);
-        acknowledge_present(j.present_frame,true,j.window_receipts,j.source_viewport_matches,j.side_balloon);
+        acknowledge_present(j.present_frame,true,j.window_receipts,j.source_viewport_matches,j.side_balloon,j.pointer_geometry);
         if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
@@ -4517,6 +4527,7 @@ void fill_post_picture(post::Job &j, WGPUTextureView view, std::uint64_t frame) 
     j.window_receipts = g_encoded_window_receipts;
     j.source_viewport_matches = !view || g_picture.source_viewport_matches;
     j.side_balloon=view ? g_picture.side_balloon : at1::dialogue_scene::Receipt{};
+    j.pointer_geometry=view ? g_picture.pointer_geometry : desktop_input::GeometryReceipt{};
 }
 
 void write_blit() {
@@ -4564,6 +4575,7 @@ void submit_retained_picture(WGPUTextureView view,std::uint64_t frame,const Reta
         if (&picture!=&g_picture) {
             j.source_viewport_matches=picture.source_viewport_matches;
             j.side_balloon=picture.side_balloon;
+            j.pointer_geometry=picture.pointer_geometry;
         }
         post::go();
         return;
@@ -7343,6 +7355,13 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
     if (g_pc_scene && prim==6 && count==2) {
+        if (const auto *p=at1::hud_packets::active_pointer; p && at1::hud_packets::current(*p)) {
+            const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
+            if (xyz(v[0])==p->first.actual && xyz(v[1])==p->second.actual) {
+                if (b.pointer_count==b.pointer_parts.size()) b.pointer_overflow=true;
+                else b.pointer_parts[b.pointer_count++]={std::uint32_t(b.prims.size()/kPrimWords),p->first};
+            }
+        }
         if (const auto *p=at1::hud_packets::active_portrait; p && p->first.portrait.invocation &&
             at1::hud_packets::current(*p)) {
             const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
@@ -8911,6 +8930,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     const auto prior = std::exchange(g_raster_seal,{});
     g_picture.texture_scene = false;
     g_picture.side_balloon={};
+    g_picture.pointer_geometry.reset();
     const bool audit = capture_scene_audit(source_frame);
     if (!g_pc_scene) {
         retire_scene_texture();
@@ -8992,6 +9012,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
             if (owned) {
                 retire_scene_texture();
                 g_picture.side_balloon=owned.dialogue;
+                g_picture.pointer_geometry=owned.geometry;
                 g_scene_texture = {std::move(owned),group};
                 texture = true;
             } else if (group) wgpuBindGroupRelease(group);
@@ -9344,7 +9365,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         }
         require_presented(status, "source-surface", frame);
         // Browser implicit presentation is not an established native ack point.
-        acknowledge_present(token,true,g_encoded_window_receipts,g_picture.source_viewport_matches,g_picture.side_balloon);
+        acknowledge_present(token,true,g_encoded_window_receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry);
         if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
         ps2::hitch::enter_present_stage(nullptr);
         if (log.on) log.lap(log.present);
@@ -9819,7 +9840,7 @@ PictureAdmission present_retained(bool handoff_idle) {
         status = wgpuSurfacePresent(g_surface);
     }
     require_presented(status, "retained", picture.frame);
-    acknowledge_present(frame,true,g_encoded_window_receipts,picture.source_viewport_matches,picture.side_balloon);
+    acknowledge_present(frame,true,g_encoded_window_receipts,picture.source_viewport_matches,picture.side_balloon,picture.pointer_geometry);
     if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);
@@ -10077,9 +10098,14 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     // The mixed replay does not attest a scene-wide camera. Only a genuinely
     // shown interior suppresses new world picks; an expired-acquire fallback
     // actually shows the last original again and restores its exact camera.
-    if (left.pointer_source) desktop_input::pointer_bridge().shown_scene(
+    auto visible_ui=left.pointer_geometry;
+    if (fresh) {
+        if (!desktop_input::same_visible_ui(left.pointer_geometry,right.pointer_geometry) ||
+            (middle && !desktop_input::same_visible_ui(left.pointer_geometry,middle->pointer_geometry))) visible_ui.reset();
+    } else if (use_last) visible_ui=last.picture.pointer_geometry;
+    if (left.pointer_source) desktop_input::pointer_bridge().shown_optional_scene(
         native_pointer_source_timeline(left.pointer_source),
-        native_pointer_source_frame(left.pointer_source),fresh || use_last);
+        native_pointer_source_frame(left.pointer_source),fresh || use_last,visible_ui);
     host_presentation::completed(true,0); // host present count only, never a world source receipt
     if (sampled) motion_witness().presented(result);
     wgpuTextureViewRelease(view);
@@ -10091,6 +10117,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         g_motion_shown_successor_revision=right.revision;
         auto &latest=motion::last_interior;
         latest.picture=middle ? *middle : left;
+        latest.picture.pointer_geometry=visible_ui;
         wgpuBindGroupAddRef(interior);
         latest.group.reset(interior);
         motion::last_interior_target=std::move(bank);

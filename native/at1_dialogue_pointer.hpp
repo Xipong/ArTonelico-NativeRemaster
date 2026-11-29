@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_dialogue_scene.hpp"
+#include "native_input_geometry.hpp"
 #include <array>
 #include <cstdint>
 #include <span>
@@ -53,12 +54,11 @@ public:
     void begin_frame(std::uint64_t frame);
     bool before_draw(std::span<const std::uint8_t> ram, Draw draw);
     bool after_draw(std::span<const std::uint8_t> ram, std::uint32_t pc);
-    bool publish_presented(std::uint64_t frame);
     // EE copies completed() into parent's submitted-frame mailbox. On actual
     // render ACK, EE returns that EXACT old snapshot, not the newest draw.
     const Snapshot *completed() const { return pending_valid_ ? &pending_ : nullptr; }
     bool publish_presented(std::span<const std::uint8_t> ram,
-                           const Snapshot &submitted, std::uint64_t frame);
+                           const Snapshot &submitted, std::uint64_t frame,desktop_input::GeometryReceipt geometry);
     // Replace ONLY the original 0x13ebcc read; never write the global input word.
     // Wrong PC/address/slot/state is an identity operation on original_word.
     std::uint32_t pressed_read(std::span<const std::uint8_t> ram,
@@ -85,7 +85,8 @@ public:
                             c.r[4].w[0], frame_, word);
     }
 private:
-    bool commit_presented(const Snapshot &snapshot);
+    bool commit_presented(const Snapshot &snapshot,desktop_input::GeometryReceipt geometry);
+    desktop_input::GeometryReceipt geometry_;
     bool supported_{};
     desktop_input::PointerBridge *transport_{};
     Context context_{};

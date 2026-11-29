@@ -2,6 +2,7 @@
 // Source ownership travels beside the original DMA bytes. The graphics owner
 // never reads the guest stack, a live pointer, or the EE scratchpad tracker.
 #include "at1_ui_coordinates.hpp"
+#include "at1_presented_geometry.hpp"
 #include "ps2/scratch_revision.hpp"
 #include <algorithm>
 #include <array>
@@ -17,13 +18,14 @@
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12, pointer_group=13 };
 constexpr bool scene_party(Family f) {
     return f==Family::party_burst_fill || f==Family::party_burst_frame || f==Family::party_card || f==Family::party_bar;
 }
 constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Family::party_bar;}
 constexpr bool scene_dialogue_tip(Family f) {return f==Family::dialogue_actor_tip;}
 constexpr bool exact_scene_sprite(Family f) {return scene_party(f) || scene_dialogue_tip(f);}
+constexpr bool exact_packet(Family f) {return exact_scene_sprite(f) || f==Family::pointer_group;}
 inline constexpr unsigned party_capacity=160;
 constexpr bool portrait_family(Family f) noexcept {
     return f==Family::portrait_left || f==Family::portrait_right;
@@ -87,12 +89,20 @@ public:
 struct PartyRoster {ScenePartyTicket ticket{}; unsigned count{};};
 // One source invocation per picture. This is a receipt for issued commands,
 // not renderer admission. No render callback or extra flush on EE Return.
-inline std::array<PartyRoster,4> party_rosters{};
+struct FrameRoster {
+    std::uint64_t frame{};
+    PartyRoster party;
+    std::shared_ptr<const presented_geometry::Source> pointer;
+};
+inline std::array<FrameRoster,4> frame_rosters{};
 inline std::uint64_t party_consumed{};
 inline bool begin_party(const ScenePartyTicket &t) {
     std::lock_guard lock(mutex);
     if (!t.frame || t.frame<=party_consumed || t.epoch!=epoch.load(std::memory_order_relaxed)) return false;
-    auto &slot=party_rosters[t.frame%party_rosters.size()];
+    auto &frame=frame_rosters[t.frame%frame_rosters.size()];
+    if (frame.frame>t.frame) return false;
+    if (frame.frame!=t.frame) frame={t.frame,{},{}};
+    auto &slot=frame.party;
     if (slot.ticket.frame>=t.frame) {
         if (slot.ticket.frame==t.frame) slot.count=0,slot.ticket.invocation=0;
         return false;
@@ -102,14 +112,14 @@ inline bool begin_party(const ScenePartyTicket &t) {
 }
 inline void publish_party(const ScenePartyTicket &t,unsigned count) {
     std::lock_guard lock(mutex);
-    auto &slot=party_rosters[t.frame%party_rosters.size()];
+    auto &slot=frame_rosters[t.frame%frame_rosters.size()].party;
     if (t.frame>party_consumed && slot.ticket==t && count<=party_capacity) slot.count=count;
 }
 inline PartyRoster take_party(std::uint64_t frame) {
     std::lock_guard lock(mutex);
     if (!frame || frame<=party_consumed) return {};
     party_consumed=frame;
-    auto &slot=party_rosters[frame%party_rosters.size()];
+    auto &slot=frame_rosters[frame%frame_rosters.size()].party;
     if (slot.ticket.frame!=frame || slot.ticket.epoch!=epoch.load(std::memory_order_relaxed)) return {};
     return std::exchange(slot,{});
 }
@@ -119,14 +129,17 @@ inline std::array<std::uint64_t,128> issued{};
 inline std::array<std::vector<Pending>,2> pending;
 inline bool family_valid(Family f) {
     return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance ||
-        f==Family::encounter_retired || exact_scene_sprite(f) || portrait_family(f);
+        f==Family::encounter_retired || exact_packet(f) || portrait_family(f);
 }
-constexpr bool whole_packet(Family f) {return portrait_family(f) || f==Family::encounter_retired || exact_scene_sprite(f);}
+constexpr bool whole_packet(Family f) {return portrait_family(f) || f==Family::encounter_retired || exact_packet(f);}
 inline bool valid(const Vertex &v,unsigned bytes) {
     if ((v.offset&7u) || bytes<8 || v.offset>bytes-8 || !v.owner || !family_valid(v.family) ||
         !v.frame || !v.epoch || (!scene_dialogue_tip(v.family) && !ui_coordinates::valid(v.display))) return false;
     if (scene_dialogue_tip(v.family))
         return v.scene_invocation && !v.reserved && v.portrait==PortraitTicket{} && v.original==v.actual;
+    if (v.family==Family::pointer_group)
+        return v.scene_invocation && v.reserved<presented_geometry::parts_capacity &&
+            v.portrait==PortraitTicket{} && v.original==v.actual;
     if (scene_party(v.family))
         return v.scene_invocation && v.reserved<party_capacity && v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.scene_invocation) return false;
@@ -143,7 +156,7 @@ inline bool same_owner(const Vertex &a,const Vertex &b) {
     return a.owner==b.owner && a.family==b.family && a.frame==b.frame && a.epoch==b.epoch && a.display==b.display;
 }
 inline bool same_sprite(const Vertex &a,const Vertex &b) {
-    return same_owner(a,b) && (!exact_scene_sprite(a.family) ||
+    return same_owner(a,b) && (!exact_packet(a.family) ||
            (a.scene_invocation && a.scene_invocation==b.scene_invocation && a.reserved==b.reserved &&
             b.offset==a.offset+last_xyz(a.family)-first_xyz(a.family))) &&
            (a.family!=Family::encounter_retired || (a.reserved==b.reserved && b.offset==a.offset+16)) &&
@@ -172,7 +185,7 @@ inline void on_kernel_yield() {
     // a suspended writer stack. The DMA seal still verifies every lane.
     for (auto &bank : pending)
         std::erase_if(bank, [](const Pending &item) {
-            return !portrait_family(item.vertex.family) && !exact_scene_sprite(item.vertex.family);
+            return !portrait_family(item.vertex.family) && !exact_packet(item.vertex.family);
         });
 }
 inline bool has_staged(unsigned bank) {std::lock_guard lock(mutex);return !pending[bank].empty();}
@@ -193,7 +206,7 @@ inline void reset() {
     std::lock_guard lock(mutex);
     for(auto &bank:pending)bank.clear();
     issued={};
-    party_rosters={};
+    frame_rosters={};
     party_consumed=0;
     auto value=epoch.load(std::memory_order_relaxed);
     if(value==UINT64_MAX){enabled.store(false);return;}
@@ -206,7 +219,7 @@ inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}, const
     // epoch. Never relabel its delayed stores after reset.
     if(!value.epoch)value.epoch=epoch.load(std::memory_order_acquire);
     if(!enabled.load(std::memory_order_acquire) || !valid(value,2*bank_bytes))return false;
-    if (exact_scene_sprite(value.family)!=bool(bytes)) return false;
+    if (exact_packet(value.family)!=bool(bytes)) return false;
     const auto bar=value.family==Family::party_bar;
     const auto revision=ps2::scratch_revision::snapshot64(value.offset);
     if(!ps2::scratch_revision::matches64(revision) || (whole_packet(value.family) &&
@@ -245,7 +258,7 @@ inline void seal(unsigned offset,std::span<const std::uint8_t> bytes,Claims &out
         if(whole_packet(v.family) && (item.packet.offset<offset || item.packet.offset-offset+size>bytes.size() ||
             (v.family==Family::party_bar ? !std::ranges::all_of(item.bar, ps2::scratch_revision::matches64) :
              !ps2::scratch_revision::matches(item.packet))))continue;
-        if(exact_scene_sprite(v.family) && !std::equal(item.bytes.begin(),item.bytes.begin()+size,
+        if(exact_packet(v.family) && !std::equal(item.bytes.begin(),item.bytes.begin()+size,
             bytes.data()+item.packet.offset-offset)) continue;
         std::uint64_t actual{};std::memcpy(&actual,bytes.data()+v.offset-offset,8);
         if(actual!=v.actual)continue;
@@ -301,20 +314,23 @@ inline thread_local const Pair *active=nullptr;
 inline thread_local const Pair *active_portrait=nullptr;
 inline thread_local const Pair *active_scene_party=nullptr;
 inline thread_local const Pair *active_dialogue_tip=nullptr;
+inline thread_local const Pair *active_pointer=nullptr;
 class Scope {
     const Pair *previous_;
     const Pair *previous_portrait_;
     const Pair *previous_scene_party_;
     const Pair *previous_dialogue_tip_;
+    const Pair *previous_pointer_;
 public:
-    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip){
+    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip),previous_pointer_(active_pointer){
         if(p&&!current(*p))p=nullptr;
         active_portrait=p&&portrait_family(p->first.family)?p:nullptr;
         active_scene_party=p&&scene_party(p->first.family)?p:nullptr;
         active_dialogue_tip=p&&scene_dialogue_tip(p->first.family)?p:nullptr;
-        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
+        active_pointer=p&&p->first.family==Family::pointer_group?p:nullptr;
+        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&!active_pointer&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
     }
-    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;}
+    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;active_pointer=previous_pointer_;}
 };
 // Per GIF walk, never retained across a fragmented/masked transfer. Both
 // endpoints must be authentic members of the same source owner and frame.
@@ -334,7 +350,7 @@ public:
     std::optional<Pair> endpoint(const std::uint8_t *word,std::uint64_t value,bool first) {
         const auto *v=bytes_&&claims_&&word>=bytes_?find(*claims_,unsigned(word-bytes_)):nullptr;
         if(!v || v->actual!=value || v->epoch!=epoch.load(std::memory_order_acquire)){first_.reset();return {};}
-        if(exact_scene_sprite(v->family) && (!party_tag_ || party_bar_!=(v->family==Family::party_bar) ||
+        if(exact_packet(v->family) && (!party_tag_ || party_bar_!=(v->family==Family::party_bar) ||
            word!=party_tag_+(first?first_xyz(v->family):last_xyz(v->family)))) {
             first_.reset();return {};
         }
@@ -357,3 +373,25 @@ public:
     void clear(){first_.reset();}
 };
 } // namespace at1::hud_packets
+
+namespace at1::presented_geometry {
+inline bool publish(Source source) noexcept try {
+    if (!active || refused || source.ticket!=active || !source.actions || !source.count ||
+        source.ticket.packet_epoch!=hud_packets::epoch.load(std::memory_order_acquire)) return false;
+    source.parts=parts;
+    auto owned=std::make_shared<const Source>(std::move(source));
+    std::lock_guard lock(hud_packets::mutex);
+    auto &slot=hud_packets::frame_rosters[owned->ticket.identity.source%hud_packets::frame_rosters.size()];
+    if (owned->ticket.packet_epoch!=hud_packets::epoch.load(std::memory_order_relaxed) ||
+        slot.frame>owned->ticket.identity.source) return false;
+    if (slot.frame!=owned->ticket.identity.source) slot={owned->ticket.identity.source,{},{}};
+    slot.pointer=std::move(owned);
+    return true;
+} catch (const std::bad_alloc &) {return false;}
+inline std::shared_ptr<const Source> find(std::uint64_t frame) {
+    std::lock_guard lock(hud_packets::mutex);
+    const auto &slot=hud_packets::frame_rosters[frame%hud_packets::frame_rosters.size()];
+    const auto &source=slot.pointer;
+    return slot.frame==frame && source && source->ticket.packet_epoch==hud_packets::epoch.load(std::memory_order_relaxed) ? source : nullptr;
+}
+} // namespace at1::presented_geometry

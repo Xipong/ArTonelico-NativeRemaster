@@ -29,7 +29,8 @@ def main():
  endpoints='void input_native(Cpu&,unsigned,unsigned);\n'+endpoints.replace('void unit_0007(Cpu &c,unsigned e,unsigned d) {','void unit_0007(Cpu &c,unsigned e,unsigned d) {if(e==135){input_native(c,0,d);return;}')
  endpoints+='\nvoid confirm_input(Cpu&,unsigned,unsigned);void unit_006F(Cpu&c,unsigned e,unsigned d){check(e==274,"confirmation input only, not a transaction initializer");confirm_input(c,0,d);}\n'
  f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]
- support=(ROOT/'tests/shop_root_desktop.cpp').read_text()
+ shared=(ROOT/'tests/shop_desktop_fixture.cpp').read_text().split('// SHARED SHOP PRESENTATION BEGIN\n')[1].split('// SHARED SHOP PRESENTATION END')[0]
+ support=(ROOT/'tests/shop_root_desktop.cpp').read_text().replace('void cpu(){',shared+'\nvoid cpu(){',1)
  with tempfile.TemporaryDirectory() as td:
   td=Path(td);p=td/'confirmation.cpp';p.write_text('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+endpoints+bodies+support);exe=td/'confirm'
   modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')

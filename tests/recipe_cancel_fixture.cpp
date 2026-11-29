@@ -104,6 +104,11 @@ int main(int argc,char**argv){try{
  }
  // Invalid source getter/frame contexts cannot stage a cancel on a valid image.
  transport.publish_environment({true,true,false,7});packet_mode=false;
+ birth_recipe();present_recipe();
+ for(unsigned i=0;i<5;++i)present_recipe(false);
+ request_cancel();check(consume_cancel()==1,"held Recipe image lost a fresh cancel after source registry turnover");
+ birth_recipe();fixture_render::renderer_geometry=false;present_recipe();fixture_render::renderer_geometry=true;
+ request_cancel();check(consume_cancel()!=1,"bare classic Recipe ACK invented a cancel surface");
  for(int fault=0;fault<7;++fault){
   birth_recipe();present_recipe();transport.click(tick,60000,60000,true);setup_cpu();st32(SP+40,0x13cd18);
   if(fault==0)g_cpu.r[31].w[0]=0x313424;

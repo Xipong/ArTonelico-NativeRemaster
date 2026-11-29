@@ -151,10 +151,17 @@ int main(int argc,char **argv){try{
  st32(G+2228,(1728+34)*16);check(co.on_frame_presented(earlier,true),"earlier recipe ACK");co.frame_boundary(ram());
  click_recipe();run_mapping();check(run_input()==1,"latest draw replaced exact ACK recipe snapshot");
  check(!co.on_frame_presented(later,false),"retired later recipe ACK survived consumed evaluation");co.frame_boundary(ram());
- // A failed future present cancels even an already queued native evaluation.
+ // A failed future Present leaves the exact displayed author and its still
+ // fresh staged action in place. The existing failure=10 case above still
+ // refuses a physical input event after three source ticks.
  birth_recipe();present_recipe();click_recipe();run_mapping();++tick;co.on_frame_submitted(ram(),tick);co.on_frame_presented(tick,false);
- check(run_input()!=1,"failed present kept pending operand");
- // Held native input and expired pointer images must not pulse the keyboard
+ check(run_input()==1,"failed Present revoked the displayed recipe action");
+ birth_recipe();present_recipe();
+ for(unsigned i=0;i<5;++i)present_recipe(false);
+ click_recipe();run_mapping();check(run_input()==1,"held recipe image lost a fresh click after source registry turnover");
+ birth_recipe();fixture_render::renderer_geometry=false;present_recipe();fixture_render::renderer_geometry=true;
+ click_recipe();run_mapping();check(run_input()!=1,"bare classic recipe ACK invented displayed geometry");
+ // Held native input and advancing source ticks must not pulse the keyboard
  // lease. Exercise the real mapping with ordinary pad state still intact.
  for(bool wide:{false,true}){
  transport.publish_environment({true,true,wide,1});

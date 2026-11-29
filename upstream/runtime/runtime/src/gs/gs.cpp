@@ -3817,6 +3817,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 }
 
 std::uint64_t primitives_drawn() { return g_primitives; }
+std::uint64_t input_source_frame() noexcept { return trace::g_frame+1; }
 #ifdef AT1_SCENE_GEOMETRY_DIAG
 std::uint64_t geometry_source() noexcept { return trace::g_frame; }
 #endif

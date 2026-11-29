@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT/'tools'))
 import instrument_recipe_pointer_units as recipe
 import build_windows as build
 import test_native_recipe_pointer as fixture
-from items_kernel_sources import ITEMS_KERNEL_SOURCES
+from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
 
 
 def checked(args):
@@ -96,9 +96,9 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
     bodies = bodies[:start]+fixture.wrap('input_native', fixture.part((final/'unit_0007.cpp').read_text(), 0x11e830, 0x11efbc))+bodies[end:]
     seams = ''.join(f'void seam_{pc:x}(Cpu &c){{{line}}}\n' for pc, line in hooks.items())
     source = tmp_path/'recipe-desktop.cpp'
-    source.write_text('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+
+    source.write_text(controlled_geometry('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+
                       (ROOT/'tests/input/recipe_desktop_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')[0]+prefix+bodies+seams+
-                      (ROOT/'tests/input/recipe_desktop_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')[1])
+                      (ROOT/'tests/input/recipe_desktop_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')[1]))
     binary = tmp_path/'recipe-desktop'
     checked([cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
              '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *inc,

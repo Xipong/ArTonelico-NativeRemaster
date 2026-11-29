@@ -137,6 +137,9 @@ struct SceneBatch {
     std::uint32_t actor_tip_ordinal=~0u;
     std::uint64_t actor_tip_source{}, actor_tip_serial{};
     std::uint32_t actor_tip_slot{};
+    std::span<const ScenePortrait> pointer_parts{}; // passive source group, no draw suppression
+    bool pointer_ordinals_valid=true;
+    std::uint64_t input_source{}; // ordered GS source token, independent of EE progress
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -262,6 +265,7 @@ struct SceneTexture {
     std::uint64_t motion_candidate{};
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
+    desktop_input::GeometryReceipt geometry;
     explicit operator bool() const { return view && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.

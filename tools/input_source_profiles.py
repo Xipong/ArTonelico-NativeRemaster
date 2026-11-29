@@ -13,7 +13,7 @@ DESKTOP_ADAPTER_SOURCES = tuple('native/'+name+ext for name in
      'at1_items_pointer', 'at1_items_categories', 'at1_items_confirmation', 'at1_items_target')
     for ext in ('.hpp', '.cpp'))
 DESKTOP_SUPPORT_HEADERS = (
-    'native/at1_presentation_exchange.hpp', 'native/at1_presented_history.hpp',
+    'native/at1_presentation_exchange.hpp', 'native/at1_presented_history.hpp', 'native/at1_presented_geometry.hpp',
     'native/at1_source_ui.hpp', 'native/at1_ui_owner.hpp', 'native/at1_source_menu_registry.hpp',
     'native/at1_bounded_jsonl_sink.hpp', 'native/at1_art_trace.hpp', 'native/at1_source_title_session.hpp', 'native/at1_title_source.hpp',
     'native/at1_interaction_environment.hpp', 'native/at1_draw_evidence_buffer.hpp',

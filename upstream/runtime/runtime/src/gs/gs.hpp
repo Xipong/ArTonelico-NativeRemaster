@@ -105,6 +105,8 @@ void start_thread();
 void flush_and_wait();
 void post_present();
 std::uint32_t present_frame();  // the emulation frame the picture that is being presented belongs to (drawing thread)
+// The render queue's current drawing interval, independent of the newer EE clock.
+std::uint64_t input_source_frame() noexcept;
 int present_aspect();
 std::uint64_t present_pointer_source();
 std::uint32_t reset_source_timeline(std::uint64_t next_frame); // EE only; no implied support for wide state load // -1 inherited policy, 0 native4:3, 1 Hor+16:9; queued-frame-owned

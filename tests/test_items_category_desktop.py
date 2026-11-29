@@ -1,6 +1,6 @@
 """Category actual packet chain plus production coordinator and native selector."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_SOURCES
+from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
 import os,shlex,tempfile,subprocess,sys
 import test_items_categories as source
 ROOT=Path(__file__).resolve().parents[1]
@@ -50,9 +50,9 @@ void show(bool rows=false){
  if(rows)render_items();
  ++tick;co.on_frame_submitted(ram(),tick);check(co.on_frame_presented(tick,true),"category render ACK");co.frame_boundary(ram());
 }
-void choose(int target){
+void choose(int target,unsigned event_delay=0){
  const int x=59+(target<4?42*target:168+13*(target-4))+2;
- transport.click(tick,(x*65536+639)/640,(60*65536+447)/448,false);
+ transport.click(tick,(x*65536+639)/640,(60*65536+447)/448,false);tick+=event_delay;
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=ld16(R+2556);co.items_observe(g_cpu,0x2c4ad0,ram());
 }
 int main(int argc,char **argv){try{
@@ -66,13 +66,16 @@ int main(int argc,char **argv){try{
  }
  for(int fault=0;fault<7;++fault){prepare(0,false);show();
   if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)transport.publish_environment({true,true,false,2});
-  if(fault==2)st16(R,1);if(fault==3)st32(R+1032,2);if(fault==4)st32(0xadea30,1);if(fault==5)tick+=3;
+  if(fault==2)st16(R,1);if(fault==3)st32(R+1032,2);if(fault==4)st32(0xadea30,1);
   if(fault==6)st32(0xadea28,0xffff2000u);
-  const auto count=dispatch_count;choose(2);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);st32(0xadea28,0);transport.publish_environment({true,true,false,1});
+  const auto count=dispatch_count;choose(2,fault==5?3:0);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);st32(0xadea28,0);transport.publish_environment({true,true,false,1});
  }
  prepare(0,false);show(true);click_items();
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
  auto count=dispatch_count;run_mapping();check(dispatch_count==count+1&&ld32(R+29436)==10,"category seam lost deferred row click");check(run_input()==1,"deferred row did not confirm original selector");
+ prepare(0,false);show(true);click_items();
+ setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
+ count=dispatch_count;tick+=3;run_mapping();check(dispatch_count==count,"deferred row renewed expired event");
  prepare(0,false);show(true);transport.wheel(tick,(40*65536+639)/640,(147*65536+447)/448,-1);
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
  count=dispatch_count;run_mapping();check(dispatch_count==count+1&&ld16(G+1088)==1,"category seam lost deferred wheel");
@@ -92,7 +95,7 @@ int main(int argc,char **argv){try{
 '''
  with tempfile.TemporaryDirectory() as d:
   d=Path(d);p=d/'category-desktop.cpp';exe=d/'tabs'
-  p.write_text('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end)
+  p.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true'))
 
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)

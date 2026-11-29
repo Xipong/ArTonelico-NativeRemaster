@@ -71,7 +71,7 @@ struct Receipt {
     std::uint64_t generation{}, scanout{};
     explicit operator bool() const {return source && serial && slot && dx;}
     bool shown_at(std::uint64_t frame) const {
-        return bool(*this) && generation && scanout==frame && frame>=source && frame-source<=1;
+        return bool(*this) && generation && scanout==frame && frame>=source;
     }
 };
 enum class Edge : std::uint32_t { begin, finish, cancel };

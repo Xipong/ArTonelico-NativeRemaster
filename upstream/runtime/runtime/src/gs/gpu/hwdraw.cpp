@@ -1619,6 +1619,9 @@ struct Gen {
     std::optional<MotionHistory> motion;
     std::uint64_t encounter_field{}; // verified Qmap field view of the current color
     at1::dialogue_scene::Receipt dialogue_paint;
+    at1::presented_geometry::Roster pointer_roster;
+    desktop_input::GeometryReceipt pointer_geometry;
+    std::uint64_t pointer_write_frame{};
     struct PortraitPaint {
         at1::dialogue_scene::PortraitLink link;
         at1::ui_coordinates::DisplayMetrics display;
@@ -1676,6 +1679,17 @@ struct Gen {
         if (color) memlog::del_texture(color);
     }
 };
+
+void pointer_color_write(Gen &g,std::uint64_t source) {
+    g.pointer_geometry.reset();
+    if (!source || g.pointer_write_frame!=source) {
+        g.pointer_roster={};g.pointer_write_frame=source;
+        if (g.dialogue_paint.source!=source) g.dialogue_paint={};
+    }
+}
+void pointer_color_revoke(Gen &g) {
+    g.pointer_geometry.reset();g.pointer_roster={};g.pointer_write_frame=0;g.dialogue_paint={};
+}
 
 struct LOp {
     enum Kind { Draw, World, WorldUv, Copy, SourceCopy, TextureFreeze, SourceWrite, SceneSeal, SceneFork, SceneCanvas, Authored, Absorbed, MemoryImport, TitleWhole } kind = Draw;
@@ -2785,7 +2799,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
 // no copy. Recorded operations retain the old Gen and their original views.
 Gen *writable_scene(Gen *old, bool discard_color = false) try {
     if (!old || old->sealed_color.expired()) {
-        if (old && discard_color) old->dialogue_paint={};
+        if (old && discard_color) {old->dialogue_paint={};pointer_color_revoke(*old);}
         return old;
     }
     std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
@@ -2807,6 +2821,15 @@ Gen *writable_scene(Gen *old, bool discard_color = false) try {
     auto *result = next.get();
     if (!discard_color) {
         next->encounter_field=old->encounter_field;
+        next->pointer_roster=old->pointer_roster;
+        next->pointer_write_frame=old->pointer_write_frame;
+        // A preserving fork can serve only a depth writer. Its copied color
+        // keeps the immutable input payload even after the source ring moves on.
+        if (old->pointer_geometry) try {
+            auto geometry=std::make_shared<desktop_input::PresentedGeometry>(*old->pointer_geometry);
+            geometry->image=next->id;
+            next->pointer_geometry=std::move(geometry);
+        } catch (const std::bad_alloc &) {} // optional input cannot refuse a canonical draw
         push_op(LOp::SceneFork,result).src = old;
     }
     LV.retired.push_back(std::move(*owner));
@@ -3993,6 +4016,7 @@ void scene_import_transfer(const std::shared_ptr<const native_memory::Coverage> 
         op.memory_layout.color=color_write;op.memory_layout.depth=depth_write;
         op.memory_layout.partial=true;op.memory_coverage=coverage;
         op.motion_host_import=host_bytes;
+        if (color_write) pointer_color_revoke(*g);
     };
     if(SC.valid) import(SC.gen.get(),SC.color_pages,SC.depth_pages);
     for(auto *bank:retained_scenes()) if(bank->owned()) import(bank->gen.get(),bank->color_pages,bank->depth_pages);
@@ -4246,6 +4270,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     op.canvas_group = group;
     wgpuTextureAddRef(SC.canvas_scratch);
     op.canvas_scratch = SC.canvas_scratch;
+    pointer_color_write(g,ps2::gs::input_source_frame());
     return &op;
 }
 
@@ -5162,6 +5187,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     op.world=std::move(instance);
     const auto writes=scene_attachment_writes(setup);
     op.memory_layout.color=writes.color; op.memory_layout.depth=writes.depth;
+    if (writes.color) pointer_color_write(*op.g,object.frame);
     op.motion_marked=op.motion_owner_written=true;
     op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
     op.g->last_motion_op=LV.ops.size();
@@ -5217,6 +5243,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     // the entire batch, including the solid draw, on any subsequent refusal.
     const auto fork_at=LV.ops.size();
     if(!writable_scene(SC.gen.get())) {refuse("sealed color allocation");return;}
+    if (effects.color) pointer_color_write(*SC.gen,b.input_source);
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
     SC.gen->memory_layout.color=effects.color;
     SC.gen->memory_layout.depth=effects.depth;
@@ -5312,6 +5339,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     std::uint32_t rgba8_draws = 0, ct16_effects = 0;
     bool color_initialized = !opened;
     bool frozen_source_copied=false;
+    std::bitset<at1::presented_geometry::parts_capacity> pointer_recorded;
     if(b.frozen_snapshot) {
         push_op(LOp::TextureFreeze,SC.gen.get());
         for(unsigned i=0;i<b.setup_count && !frozen_source_copied;++i) {
@@ -5792,6 +5820,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (overwrite && b.title_layer == TitleLayer::none)
             SC.title_open = SC.classic_title = SC.title_fresh = SC.title_unshown = false;
         if (overwrite) {
+            SC.gen->pointer_roster={};pointer_recorded.reset();
+            SC.gen->dialogue_paint={};
             color_initialized = true;
             SC.gen->encounter_field=0;
             SC.gen->portrait_paint={};
@@ -5812,6 +5842,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (!ordinary || scene_attachment_writes(s).color) {
             rgba8_draws += l.scene_rgba8;
             ct16_effects += disjoint_effect && s[14] == 2u;
+        }
+        // Match the passive, exact XYZ pair to the admitted source chart.
+        // Culled/rewritten/shifted pieces do not authorize source hit bounds.
+        if (!dx && primitive_kind==1 && LV.vertices.size()==vertex_begin+6 &&
+            scene_attachment_writes(s).color && SC.logical_w==640 && SC.logical_h==448 &&
+            !(s[10]&65535u) && (s[10]>>16)>=639 && !(s[11]&65535u) && (s[11]>>16)>=447) {
+            for(unsigned n=0;n<b.pointer_parts.size() && n<pointer_recorded.size();++n) {
+                const auto &p=b.pointer_parts[n];
+                if (p.primitive==i && f(r[4])==float(int(p.source.actual&65535u)-1728*16)/16.f &&
+                    f(r[5])==float(int((p.source.actual>>16)&65535u)-1824*16)/16.f)
+                    pointer_recorded.set(n);
+            }
         }
         if (dx && LV.vertices.size() - vertex_begin == shifted.x.size()) {
             // Require an interior sample in both variants. Moving into or
@@ -5934,6 +5976,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     if (LV.runs.size()!=r0) publish_shared_depth();
     portraits.accepted = true;
     party.accepted = true;
+    if (!b.pointer_parts.empty()) {
+        auto &roster=SC.gen->pointer_roster;
+        if (!effects.color || !b.pointer_ordinals_valid || b.pointer_parts.size()!=pointer_recorded.count()) roster.refused=true;
+        else for (const auto &part:b.pointer_parts) {
+            const auto &p=part.source;
+            if (part.primitive>=b.prim_count || p.family!=at1::hud_packets::Family::pointer_group ||
+                p.frame!=b.input_source || p.epoch!=at1::hud_packets::epoch.load(std::memory_order_acquire)) {
+                roster.refused=true;break;
+            }
+            roster.accept(p.frame,p.scene_invocation,p.epoch,p.reserved);
+        }
+    }
     // Only committed title material passes can qualify a classic sprite
     // scene. A partial title cannot outlive a clear, refusal or target switch.
     if (b.title_layer != TitleLayer::none && !SC.widescreen && b.prim_count == 1 &&
@@ -6042,8 +6096,7 @@ at1::dialogue_scene::Receipt scene_dialogue_selected() {
     if (!SC.selection || !SC.wide_scanout || !SC.non_movie_source) return {};
     auto paint=SC.selection->dialogue_paint;
     if (!paint || paint.generation!=SC.selection->id || paint.x_scale!=SC.selection->x_scale ||
-        (paint.source!=SC.boundary && (!SC.selecting_waiting_bank || SC.boundary<=paint.source ||
-                                     SC.boundary-paint.source!=1))) return {};
+        paint.source>SC.boundary) return {};
     paint.scanout=SC.boundary;
     return paint;
 }
@@ -6329,9 +6382,20 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     const auto candidate=maybe_motion_draw(*selected,seal) ? seal.picture : 0;
     LV.sealed_colors.push_back(owner);
     selected->sealed_color = owner;
+    // The selected bank, not the newest EE snapshot, owns input geometry.
+    // A retained, unwritten color keeps this exact immutable source payload.
+    if (!selected->pointer_geometry && SC.non_movie_source) {
+        const auto side=scene_dialogue_selected();
+        const auto frame=side ? side.source : selected->pointer_roster.source;
+        const auto source=at1::presented_geometry::find(frame);
+        const bool balloon=source && side && source->dialogue_serial==side.serial &&
+            source->dialogue_slot==side.slot && source->ticket.packet_epoch==at1::hud_packets::epoch.load(std::memory_order_acquire);
+        if (source && (balloon || selected->pointer_roster.complete(*source)))
+            selected->pointer_geometry=at1::presented_geometry::project(source,selected->id,selected->x_scale,balloon?side.dx:0);
+    }
     return {selected->color_view,std::move(owner),selected->id,
         static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),selected->color,candidate,
-        selected->encounter_field,scene_dialogue_selected()};
+        selected->encounter_field,scene_dialogue_selected(),SC.non_movie_source?selected->pointer_geometry:desktop_input::GeometryReceipt{}};
 } catch (const std::bad_alloc &) { return {}; }
 
 std::uint64_t scene_encounter_field(SceneColorTarget target) {
@@ -6460,6 +6524,7 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
         auto &op=push_op(LOp::Authored,SC.gen.get());
         op.param=static_cast<std::uint32_t>(index);
         op.memory_layout.depth=depth==SceneDepthAccess::may_write;
+        pointer_color_write(*op.g,ps2::gs::input_source_frame());
         op.motion_marked=motion_draw && bool(LV.authored.back().motion);
         op.motion_owner_written=op.motion_marked || (LV.motion_capture && recipe && std::ranges::any_of(recipe->passes,[](const auto &pass) {
             if (const auto *m=std::get_if<::at1::effect_author::MeshDraw>(&pass)) return motion_draw_identity(*m);
