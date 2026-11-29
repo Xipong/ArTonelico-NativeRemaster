@@ -614,7 +614,7 @@ struct Gpu {
     WGPUBindGroup field_write_group{};
     bool field_direct_attempted{};
     std::map<std::uint32_t,WGPURenderPipeline> pipelines;
-    std::map<std::uint32_t,WGPURenderPipeline> world_pipelines;
+    std::array<std::map<std::uint32_t,WGPURenderPipeline>,4> world_pipelines;
 } g_gpu;
 
 WGPUBuffer make_buffer(Context &c, std::uint64_t size, WGPUBufferUsage usage) {
@@ -715,11 +715,15 @@ private:
     WGPUDevice device;
 };
 
+// Values 0..3 mirror WORLD_PATH in hwdraw.wgsl. Keep the ordinary GS
+// vertex layout separate from every native world pipeline.
+enum class WorldPath : unsigned { field, model, particle, particle_model, none };
 enum class FieldPipeline { none, gather, color, depth, commit_color, commit_depth, world_gather };
 WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   std::uint32_t key, const PipelineSite *site, PipelineUse use,
-                                  FieldPipeline field = FieldPipeline::none,bool world=false) {
+                                  FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none) {
     Context &c = *g_gpu.ctx;
+    const bool world=path!=WorldPath::none;
     WGPUVertexAttribute attrs[6] = {};
     const WGPUVertexFormat formats[6] = {WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32, WGPUVertexFormat_Uint32};
     const std::uint64_t offsets[6] = {0, 8, 12, 28, 40, 44};
@@ -802,7 +806,12 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     d.vertex.entryPoint = sv(l.sloped_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
     d.vertex.buffers = &vbl;
+    WGPUConstantEntry world_path=WGPU_CONSTANT_ENTRY_INIT;
     if (world) {
+        world_path.key=sv("WORLD_PATH");
+        world_path.value=static_cast<unsigned>(path);
+        d.vertex.constantCount=1;
+        d.vertex.constants=&world_path;
         d.vertex.entryPoint=sv("vs_world");
         d.vertex.bufferCount=1;
         d.vertex.buffers=&vbl;
@@ -878,11 +887,11 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
 }
 
 WGPURenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only, const PipelineSite *site = nullptr,
-                                PipelineUse use=PipelineUse::Draw,bool world=false) {
+                                PipelineUse use=PipelineUse::Draw,WorldPath path=WorldPath::none) {
     const auto key = pipe_key(l, depth_only, alpha_only);
-    auto &pipelines=world ? g_gpu.world_pipelines : g_gpu.pipelines;
+    auto &pipelines=path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
     if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second;
-    const auto pipeline = build_pipeline(l, depth_only, alpha_only, key, site, use, FieldPipeline::none, world);
+    const auto pipeline = build_pipeline(l, depth_only, alpha_only, key, site, use, FieldPipeline::none, path);
     // An optional startup failure must not foreclose the normal draw attempt.
     if (pipeline || use == PipelineUse::Draw) pipelines.emplace(key, pipeline);
     return pipeline;
@@ -1031,7 +1040,7 @@ bool prepare_world_field_gather() {
     d.bindGroupLayoutCount=std::size(groups); d.bindGroupLayouts=groups;
     if (g.world_field_layout) g.world_field_pl=wgpuDeviceCreatePipelineLayout(c.device,&d);
     if (g.world_field_pl)
-        g.world_field_gather=build_pipeline({},false,false,0,nullptr,PipelineUse::Draw,FieldPipeline::world_gather,true);
+        g.world_field_gather=build_pipeline({},false,false,0,nullptr,PipelineUse::Draw,FieldPipeline::world_gather,WorldPath::field);
     if (pop_pipeline_error_scope(c.device) && g.world_field_gather) return true;
     if (g.world_field_gather) memlog::del_rpipe(std::exchange(g.world_field_gather,nullptr));
     if (g.world_field_pl) wgpuPipelineLayoutRelease(std::exchange(g.world_field_pl,nullptr));
@@ -7323,12 +7332,12 @@ bool OrderedSceneFrame::moves_to(const MotionScene &other) const noexcept try {
 // One raster contract for ordinary sources and sampled poses. Variants
 // resolve once per run; alpha/PABE/Z finish in authored order per shape.
 template<class Draw>
-void record_split_shapes(const Run &run,const Look &look,std::uint32_t at,Draw &&draw,bool world=false) {
+void record_split_shapes(const Run &run,const Look &look,std::uint32_t at,Draw &&draw,WorldPath path=WorldPath::none) {
     if (!run.shapes) return;
     const bool fixed=run.counts.empty();
     const auto stride=fixed ? run.vertices/run.shapes : 0;
     const auto pipeline=[&](const Look &state,bool z,bool a) {
-        return pipeline_for(state,z,a,nullptr,PipelineUse::Draw,world);
+        return pipeline_for(state,z,a,nullptr,PipelineUse::Draw,path);
     };
     const auto alpha=look.alpha_two ? pipeline(look,false,true) : nullptr;
     const auto color=pipeline(look,false,false);
@@ -8352,8 +8361,11 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
         else paint.pipelines[pipeline_count++]=pipeline;
     };
     Run run{};run.look=look;run.vertices=step;run.shapes=1;
-    if (split_draws(look)) record_split_shapes(run,look,0,prepare,true);
-    else prepare(pipeline_for(look,false,false,nullptr,PipelineUse::Draw,true),look,false,false,0,step);
+    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
+    const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle)
+                             : (program.info[1] ? WorldPath::model : WorldPath::field);
+    if (split_draws(look)) record_split_shapes(run,look,0,prepare,path);
+    else prepare(pipeline_for(look,false,false,nullptr,PipelineUse::Draw,path),look,false,false,0,step);
     if (!valid) return false;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
     const auto run_count=instances*(node.mesh->count/step);

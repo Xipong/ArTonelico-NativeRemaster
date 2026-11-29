@@ -374,8 +374,20 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
     return result;
 }
 
+// Unspecified for standalone callers. Production vertex pipelines specialize
+// on the same two flags already known when binding the pose.
+override WORLD_PATH: u32 = 4u;
+fn world_has_model() -> bool {
+    if(WORLD_PATH==4u) {return world_model.info.y!=0u;}
+    return (WORLD_PATH&1u)!=0u;
+}
+fn world_is_particle() -> bool {
+    if(WORLD_PATH==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
+    return (WORLD_PATH&2u)!=0u;
+}
+
 fn world_clip(local: vec4f) -> vec4f {
-    if((u32(world_view.xy_kind.z)&4u)!=0u) {return particle_clip(local);}
+    if(world_is_particle()) {return particle_clip(local);}
     if ((u32(world_view.xy_kind.z)&1u)==0u) {
         let anchor=world_camera.view*world_view.billboard[3];
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],anchor);
@@ -439,7 +451,7 @@ fn resolve_world_uv() {
 }
 
 fn world_clip_index(index: u32) -> vec4f {
-    if(world_model.info.y!=0u) {
+    if(world_has_model()) {
         if(world_model.info.x==5u) {return world_model_vertex(index).clip;}
         let local=world_local_vec4(index*4u);
         return model_product(model_compose(world_model.camera,world_view.model),vec4f(local.xyz,1.0));
@@ -456,7 +468,7 @@ struct WorldVertexResult {
 
 fn world_vertex(index: u32) -> WorldVertexResult {
     var result: WorldVertexResult;
-    if(world_model.info.y!=0u) {
+    if(world_has_model()) {
         let source=world_model_vertex(index);
         result=WorldVertexResult(source.clip,source.stq,source.color*255.0,source.fog*255.0);
         result.stq=vec3f(result.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*result.stq.z,result.stq.z);
@@ -481,7 +493,7 @@ fn world_vertex(index: u32) -> WorldVertexResult {
 
 fn world_depth(clip: vec4f) -> u32 {
     let z=clip.z*model_reciprocal(clip.w);
-    if(world_model.info.y!=0u || (u32(world_view.xy_kind.z)&4u)!=0u) {
+    if(world_has_model() || world_is_particle()) {
         // HiP writes PACKED XYZF2: FTOI4 is followed by the source
         // register's four-bit shift and unsigned 24-bit depth mask.
         return (model_fixed(z,4u)>>4u)&16777215u;
@@ -524,7 +536,7 @@ fn world_model_visible(primitive: u32) -> bool {
 fn world_logical_xy(clip: vec4f) -> vec2f {
     let gs=clip.xy*model_reciprocal(clip.w);
     var fixed=trunc(gs*16.0);
-    if(world_model.info.y!=0u || (u32(world_view.xy_kind.z)&4u)!=0u) {
+    if(world_has_model() || world_is_particle()) {
         let integer=vec2u(model_fixed(gs.x,4u),model_fixed(gs.y,4u));
         fixed=vec2f(integer&vec2u(65535u));
     }
@@ -585,7 +597,7 @@ fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     out.line_st0=vec4f(a.stq,a.fog);out.line_st1=vec4f(b.stq,b.fog);
     out.line_color0=a.color;out.line_color1=b.color;
     out.line_info=vec4f(steps+1.0,f32(i32(world_depth(b.clip))-i32(z)),world_view.parameters.y,world_view.rect.w);
-    if(world_model.info.y!=0u && !world_model_visible(primitive)) {
+    if(world_has_model() && !world_model_visible(primitive)) {
         out.pos=vec4f(-2.0,-2.0,-1.0,1.0);
     }
     return out;
@@ -600,7 +612,7 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     let third_index=scene_arena[primitive+2u];
     var source=world_vertex(select(v.source,second_index,rectangle));
     var first=source.clip;var second=source.clip;var third=source.clip;
-    if((u32(world_view.xy_kind.z)&4u)==0u) {
+    if(!world_is_particle()) {
         first=world_clip_index(first_index);second=world_clip_index(second_index);third=world_clip_index(third_index);
     }
     var xy=world_xy(source.clip);
@@ -611,12 +623,12 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
         first=a.clip;second=source.clip;
         let corner=vec2u(v.source)&vec2u(1u,2u);
         xy=select(world_xy(first),world_xy(second),corner!=vec2u(0u));
-        source.stq=vec3f(select(a.stq.xy,source.stq.xy,corner!=vec2u(0u)),source.stq.z);
         if((setups[0]&16u)!=0u) {
-            let ua=a.stq.xy/16.0;let ub=world_vertex(second_index).stq.xy/16.0;
+            let ua=a.stq.xy/16.0;let ub=source.stq.xy/16.0;
             let low=floor(min(ua,ub));
             uv_bounds=vec4f(low,max(low,ceil(max(ua,ub))-1.0));
         }
+        source.stq=vec3f(select(a.stq.xy,source.stq.xy,corner!=vec2u(0u)),source.stq.z);
         // Sprites keep the second corner's color, fog, Q and integer depth.
         z_origin=world_depth(second);
     } else if((setups[0]&1u)==0u) {
@@ -630,11 +642,11 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     var out=vertex_in_rect(pose,0.5,world_view.rect.xy);
     // Front-facing primitives retain the source's exact affine raster chart.
     // GPU homogeneous clipping owns field triangles crossing the camera plane.
-    let in_front=world_model.info.y!=0u || (first.w>0.0 && second.w>0.0 && third.w>0.0);
+    let in_front=world_has_model() || (first.w>0.0 && second.w>0.0 && third.w>0.0);
     out.pos*=select(source.clip.w,1.0,in_front);
     out.world_depth_origin_plus_one=z_origin+1u;
     out.world_uv_bounds=uv_bounds;
-    if(world_model.info.y!=0u && !world_model_visible(primitive)) {
+    if(world_has_model() && !world_model_visible(primitive)) {
         out.pos=vec4f(-2.0,-2.0,-1.0,1.0);
     }
     if(instance!=0u) {
