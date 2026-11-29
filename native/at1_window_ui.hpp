@@ -48,7 +48,7 @@ class Pixels {
     const Words &read() const {return words_?*words_:empty_words();}
     Words &write() {
         if(!words_)words_=std::make_shared<Words>();
-        else if(!words_.unique())words_=std::make_shared<Words>(*words_);
+        else if(words_.use_count()!=1)words_=std::make_shared<Words>(*words_);
         return *words_;
     }
 public:
