@@ -10,6 +10,12 @@
 
 [Тест исходных списков и пакетов](../../../tests/ui/test_native_portrait_panel_source.py) проверяет обе стороны, центр, отказ и байты; проверка архивных пикселей требует `AT1_ELF`, `AT1_RPK` и `AT1_PORTRAIT_QA_ARCHIVE`. [Проверка нативного переноса](../../../tests/ui/test_native_portrait_aspect.py) покрывает формат и атомарность группы. Полный либо нулевой перенос и контрольный 4:3 проверять в [изолированном PLAYER](../../testing/native-player-baseline.md).
 
+При 16:9 QHD/125% проверка Vulkan сравнивает пиксели обеих сторон. Она
+проверяет, что рамка, имя, текст и зеркальный хвост смещаются вместе,
+а временная текстура вмещает 31 пиксель при исходной ширине 30.
+Команда в подготовленном Vulkan-окружении CI: `python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue`.
+Обычные реплики 49 и 50 проверяйте [в Windows PLAYER](../../testing/native-player-baseline.md#triage-short-visual-regressions).
+
 ### Однокадровый скачок левой группы при реплике Леарда
 
 Регрессионный маршрут — начало `Event/1.evd:dialogue/42` (реплика Леарда)

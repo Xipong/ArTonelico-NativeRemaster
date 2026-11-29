@@ -1749,6 +1749,8 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
     hw::scene_motion_capture(false);
 }
 
+#include "portrait_dialogue_wgpu.inc"
+
 } // namespace
 } // namespace ps2::gs::gpu::hw
 
@@ -1756,6 +1758,10 @@ int main(int argc,char **argv) try {
     using namespace ps2::gs::gpu;
     ps2::gs::build_tables();
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    if (argc == 2 && std::string_view(argv[1]) == "qhd-portrait-dialogue") {
+        hw::qhd_portrait_dialogue_pixels();
+        return 0;
+    }
     if(argc==2 && std::string_view(argv[1])=="fused-world-field-waves") {
         hw::world_z16_replay_fixture(false,true);
         return 0;
