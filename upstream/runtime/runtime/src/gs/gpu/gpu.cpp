@@ -6729,7 +6729,9 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto atlas_offset=pixels*sizeof(std::uint32_t);
             wgpuQueueWriteBuffer(g_queue,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
             if(atlas_bytes>atlas_offset)
-                wgpuQueueWriteBuffer(g_queue,pending->gpu->atlas,atlas_offset,packet.atlas.data()+pixels,atlas_bytes-atlas_offset);
+                packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
+                    wgpuQueueWriteBuffer(g_queue,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+                });
             pending->packet=std::move(packet);return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
@@ -6759,7 +6761,9 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
         wgpuQueueWriteBuffer(g_queue,gpu.surface,0,surface,sizeof surface);
         wgpuQueueWriteBuffer(g_queue,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
-        wgpuQueueWriteBuffer(g_queue,gpu.atlas,0,layer->packet.atlas.data(),atlas_bytes);
+        layer->packet.atlas.visit(0,[&](std::size_t offset,std::span<const std::uint32_t> block){
+            wgpuQueueWriteBuffer(g_queue,gpu.atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+        });
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
