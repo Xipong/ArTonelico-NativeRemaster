@@ -1583,6 +1583,7 @@ struct CacheEntry {
     std::array<std::uint32_t,10> destination{};
     std::uint64_t written_after{};
     std::uint64_t hd_lifetime{}, battle_lifetime{};
+    std::weak_ptr<const at1::native_ui::HighGlyph> ink_owner{};
 };
 
 WGPUBuffer g_cache = nullptr;
@@ -6450,7 +6451,33 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
     return bool(hw::scene_dialogue_end(ticket,g_param_records,commands));
 }
 
-namespace {bool draw_hud_caption(const State &,const at1::native_ui::Canvas &,const char **);}
+namespace {
+bool draw_hud_caption(const State &,const at1::native_ui::Canvas &,const char **);
+// A glyph allocation is immutable once published. Use its owner identity, not
+// a repeated content scan. The existing GPU cache ring already pins entries
+// through the command serial and queues dirty writes after the preceding job.
+bool resident_ink_stream(const at1::native_ui::Canvas &canvas,std::vector<std::uint32_t> &words) {
+    const auto resolve=[](const std::shared_ptr<const at1::native_ui::HighGlyph> &tile,unsigned &offset) {
+        const auto key=std::uint64_t(reinterpret_cast<std::uintptr_t>(tile.get()))^0xC19A54FBD56239C1ull;
+        const auto [first,last]=g_cache_index.equal_range(key);
+        for(auto it=first;it!=last;++it) {
+            auto &entry=*it->second;
+            if(entry.ink_owner.lock()==tile) {
+                entry.used=g_serial;offset=entry.offset;return true;
+            }
+        }
+        if(!cache_insert(key,tile->data(),tile->size(),offset))return false;
+        g_cache_entry->ink_owner=tile;
+        return true;
+    };
+    if(at1::native_ui::make_ink_stream(canvas,resolve,words))return true;
+    // Ring pressure can only retire older GPU reads at a submit boundary.
+    // Re-resolve every glyph after that boundary; no stale atlas offset and
+    // no dense/legacy draw on a miss.
+    flush_all();submit(nullptr);
+    return at1::native_ui::make_ink_stream(canvas,resolve,words);
+}
+}
 bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, const char **reason) {
     if (reason) *reason = nullptr;
     const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
@@ -6467,7 +6494,11 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     if (!writes) return true;
     std::vector<std::uint32_t> glyph_words;
     bool direct_high=false;
-    if (canvas.glyph_mode) {
+    if(canvas.ink) {
+        if(!canvas.ink_opacity)return true;
+        try {if(!resident_ink_stream(canvas,glyph_words))return refuse("resident-ink-atlas-capacity");}
+        catch(const std::bad_alloc &){return refuse("resident-ink-allocation");}
+    } else if (canvas.glyph_mode) {
         if (!canvas.glyph_opacity || canvas.glyphs.empty()) return true;
         try {
             if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
@@ -6493,7 +6524,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     // Only an empty native projection can use packed source-memory records.
     // Encode those straight into the existing arena; no late staging
     // allocation that would need to refuse a canvas after scene publication.
-    if (!canvas.glyph_mode && !scene.width) {
+    if (!canvas.ink && !canvas.glyph_mode && !scene.width) {
         std::uint32_t *out = nullptr;
         const auto sparse = at1::native_ui::encode_pixel_stream(canvas,
             [&](std::size_t words) { out = g_arena.grow(words + 1); out[words] = 0; },
@@ -6501,12 +6532,12 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         if (sparse) { count = *sparse; compact = true; }
     }
     if (!compact) {
-        const auto &payload = canvas.glyph_mode ? glyph_words : canvas.rgba;
+        const auto &payload = canvas.ink || canvas.glyph_mode ? glyph_words : canvas.rgba;
         pixels = arena_append(payload.data(), payload.size() * 4);
     }
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
-        canvas.raster_scale, direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
+        canvas.raster_scale, canvas.ink ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
