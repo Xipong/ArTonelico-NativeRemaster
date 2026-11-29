@@ -99,8 +99,17 @@ void qhd_portrait_dialogue_pixels() {
         text.prmodecont=1;
         text.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
         using Canvas=at1::native_ui::Canvas;
-        Canvas name{body_x+16,body_y-20,8,8,std::vector<std::uint32_t>(64,0x80000000u|name_rgb)};
-        Canvas text_body{body_x+16,body_y+6,8,8,std::vector<std::uint32_t>(64,0x80000000u|ink_rgb)};
+        auto glyph=std::make_shared<at1::native_ui::HighGlyph>();glyph->fill(255);
+        const auto text_canvas=[&](int y,unsigned rgb,bool outline) {
+            Canvas result{body_x+16,y,8,8,{},4};
+            auto ink=std::make_shared<at1::native_ui::InkGeometry>();
+            ink->mode=outline?at1::native_ui::InkMode::speaker:at1::native_ui::InkMode::area;
+            const int origin=outline?1536:0,cell=outline?96:128;
+            ink->glyphs.push_back({glyph,origin,origin,cell,cell,0,0,96,96,0x80000000u|rgb});
+            ink->max_label_alpha4=15;result.ink=std::move(ink);return result;
+        };
+        Canvas name=text_canvas(body_y-20,name_rgb,true);
+        Canvas text_body=text_canvas(body_y+6,ink_rgb,false);
         const char *reason=nullptr;
         if (!draw_native_ui(text,name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
@@ -136,6 +145,11 @@ void qhd_portrait_dialogue_pixels() {
         dispatch_linear(kSceneDraw,1,0); // position of the ordinary native tail draw
         if (!draw_native_ui(text,text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
+        const auto key=std::uint64_t(reinterpret_cast<std::uintptr_t>(glyph.get()))^0xC19A54FBD56239C1ull;
+        const auto [cached_first,cached_last]=g_cache_index.equal_range(key);
+        unsigned resident_count=0;
+        for(auto it=cached_first;it!=cached_last;++it)resident_count+=it->second->ink_owner.lock()==glyph;
+        need(resident_count==1 && g_param_records.back()[13]==8,"speaker and body must share one resident outline");
         const auto proven=scene_dialogue;
         const auto saved_params=g_param_records;
         const auto saved_vertices=LV.vertices;
