@@ -256,6 +256,7 @@ class RetailInstrumentationTests(unittest.TestCase):
         units = {span['unit'] for span in cls.profile.menu_evidence['source_spans']}
         units.add('0008')  # nine-slice meter consumer
         units.add('0085')  # recipe message producer
+        units.add(Path(ui.CRAFTING_HEADING_UNIT).stem.removeprefix('unit_'))
         units.add(Path(ui.ATTACK_CAPTION_UNIT).stem.removeprefix('unit_'))
         for pins in (ui.ITEM_NAMES_AOT, ui.DIALOGUE_AOT, ui.HELP_AOT, ui.PICKUP_PINS, ui.BATTLE_NUMBER_AOT):
             units.update(unit for unit, *_ in pins)

@@ -1,4 +1,5 @@
 #include "at1_hip_matrix_ref.hpp"
+#include "at1_scene_fade.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -49,6 +50,11 @@ namespace gif {
 void vif1_idle() { vif::flush(1); }
 bool authored_path3_boundary() { return false; }
 bool native_ui_transfer_ready() { return false; }
+bool sparse_hse_ready() { unexpected(__func__); }
+bool transfer_deferred(std::span<const std::uint8_t>, const at1::deferred_enter::DrawEvent &,
+                       std::span<const std::uint8_t>) { unexpected(__func__); }
+void transfer_sparse_hse(const at1::native_packets::Message &) { unexpected(__func__); }
+void transfer_fade(const std::uint8_t *,std::uint32_t,gs::scene_fade::Receipt) { unexpected(__func__); }
 void set_path3_masked(bool) { std::abort(); }
 void scan_signals(int,const std::uint8_t *,unsigned) { std::abort(); }
 void transfer(int,const std::uint8_t *,unsigned) { std::abort(); }

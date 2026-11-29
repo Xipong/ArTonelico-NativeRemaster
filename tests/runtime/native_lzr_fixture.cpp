@@ -1,5 +1,6 @@
 // Original production AOT, controlled interrupts/preempt only. No game or GPU.
 #include "at1_native_lzr.hpp"
+#include "at1_geometry.hpp"
 #include "at1_native_strings.hpp"
 // Keep the real composed observer, not a no-op stand-in. Its unrelated compact
 // header formatting is not part of this decoder's -Werror contract.
