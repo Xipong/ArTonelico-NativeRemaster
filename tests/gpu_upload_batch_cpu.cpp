@@ -1456,11 +1456,15 @@ void prepare_next_source() {
     std::puts("next source planned before previous Finish; palette and upload order kept");
 }
 
-void scene_prefix_post(bool paired,unsigned suffix=0) {
+void scene_prefix_post(bool paired,unsigned suffix=0,bool pressure=false) {
     const bool expected_post=post::enabled() && !paired;
     const bool surface=suffix>=5;
     const bool expected_prefinish=expected_post && suffix && suffix!=4 && suffix!=5;
     const bool expected_failure=expected_prefinish && (suffix==2 || suffix==3);
+    if (pressure) {
+        hold_fences=true;
+        observed_fence_budget=LiveSubmissions::limit();
+    }
     paired=post::enabled() && paired;
     constexpr unsigned count=3;
     constexpr unsigned bp=128;
@@ -1535,6 +1539,10 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
     };
     scene_cut_hook=[&] {
         ++cuts;
+        if (pressure && expected_post && cuts==observed_fence_budget+1) {
+            check(g_live_submissions.size==observed_fence_budget && oldest_waits.empty(),
+                  "renderer blocked on credit before starting the next encoder");
+        }
         if (!expected_post) return;
         std::unique_lock lock(mutex);
         check(ready.wait_for(lock,std::chrono::seconds(2),[&]{return entered==cuts;}),
@@ -1604,6 +1612,11 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
               "successful surface submit did not acknowledge the exact timeline token once");
     } else {
         check(acknowledgements.empty() && pictures.empty(),"compute-only prefix tried to present");
+    }
+    if (pressure) {
+        const auto excess=count+1>observed_fence_budget ? count+1-observed_fence_budget : 0;
+        check(oldest_waits.size()==excess && submits-retired<=observed_fence_budget,
+              "deferred credit changed the GPU in-flight limit or skipped an indexed wait");
     }
     if (suffix)
         check(g_pending_present_source.load()==(surface ? 0 : source) &&
@@ -2013,6 +2026,7 @@ int main(int argc, char **argv) {
         else if (test == "scene-chunk-overlap") fake::scene_post(true, false, true);
         else if (test == "scene-chunk-default-trace") fake::scene_post(true, true, true);
         else if (test == "scene-chunk-capture") fake::scene_post(true, false, false, true);
+        else if (test == "scene-prefix-pressure") fake::scene_prefix_post(false,0,true);
         else if (test == "scene-prefix-post") fake::scene_prefix_post(false);
         else if (test == "scene-prefix-coalesced") fake::scene_prefix_post(true);
         else if (test == "scene-suffix-prefinish") fake::scene_prefix_post(false,1);

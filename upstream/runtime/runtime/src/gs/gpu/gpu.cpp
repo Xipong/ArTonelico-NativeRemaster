@@ -4890,12 +4890,16 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
                 const SceneMotionOutput::Commands completed(command);
                 require_live_device();
                 if (!completed) throw std::runtime_error("Cannot finish mandatory native scene prefix");
+                if (post_prefixes) admit_next();
                 const EncodeFrontierTrace::Scope queue_span(trace,EncodeFrontierTrace::prefix_queue);
                 g_live_submissions.submit(completed.get(),"native-scene-chunk",frame,g_commands.size());
             }
             ++submitted;
             ++g_submits;
             if (wt::g_on) ++wt::g_submits;
+            if (!post_prefixes) admit_next();
+        }
+        void admit_next() {
             const EncodeFrontierTrace::Scope fence_span(trace,EncodeFrontierTrace::prefix_fence);
             g_live_submissions.admit("native-scene-chunk",frame);
         }
@@ -5259,9 +5263,13 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             -(trace->phases[EncodeFrontierTrace::rgb24].wall-rgb24_before_suffix);
     // Finish does not publish any GPU work. Retire the prefix before handing
     // off the last buffer, which alone owns the source seal and present.
-    if (chunk_state.pending) {
+    if (chunk_state.pending || (overlap_prefixes && chunk_state.submitted)) {
         SceneMotionOutput::Encoder suffix_owner(std::exchange(enc,nullptr));
         chunk_state.retire_prefix();
+        // Do not block CPU recording at a full queue. The previous prefix
+        // consumed its exact credit; reacquire only before the final handoff.
+        // Capture/readback still use the original eager fence route.
+        if (overlap_prefixes && chunk_state.submitted) chunk_state.admit_next();
         enc=suffix_owner.release();
     }
     if (trace) trace->end=EncodeFrontierTrace::Clock::now();

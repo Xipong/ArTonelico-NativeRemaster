@@ -226,6 +226,12 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('prepare-next-source', mode)
 
+    def test_recording_continues_at_full_gpu_credit_without_increasing_depth(self):
+        for mode in (0, 1, 2):
+            for depth in (2, 3, 4):
+                with self.subTest(submit_thread=mode, depth=depth):
+                    self.run_case('scene-prefix-pressure', mode, depth=depth)
+
     def test_mixed_native_scene_uses_same_ordered_submit_owner(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
