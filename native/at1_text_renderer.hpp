@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_map>
 // Native glyph ownership and rasterization. Callers supply decoded characters
 // or placed glyphs; neither guest memory nor source continuation lives here.
 #include "at1_native_ui.hpp"
@@ -220,13 +221,87 @@ struct PlacedGlyph {
     std::uint32_t rgba{}; // Straight RGB, source UI opacity in [0,128].
 };
 
+// A coverage tile is independent of the current typewriter prefix, color,
+// opacity and canvas crop. Keep the exact integer area integral per font tile,
+// authored cell size and quarter-pixel phase. Only immutable faces share this
+// store across calls; all providers use the same coverage/composition code.
+class PlacedCoverage {
+    struct Key {
+        const native_ui::HighGlyph *tile{};
+        int cx{},cy{},px{},py{},x0{},y0{},x1{},y1{};
+        bool operator==(const Key &) const=default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &k) const noexcept {
+            auto h=std::hash<const void *>{}(k.tile);
+            for(int v:{k.cx,k.cy,k.px,k.py,k.x0,k.y0,k.x1,k.y1})
+                h^=std::size_t(v)+0x9e3779b9u+(h<<6)+(h>>2);
+            return h;
+        }
+    };
+public:
+    struct Tile {
+        std::shared_ptr<const native_ui::HighGlyph> source;
+        int left{},top{},width{},height{};
+        std::vector<unsigned> coverage;
+    };
+private:
+    std::unordered_map<Key,Tile,Hash> tiles_;
+    std::size_t bytes_{};
+public:
+    static constexpr int unit=native_ui::label_font_units;
+    static constexpr int density=native_ui::label_raster_density;
+    static constexpr int step=unit/density*16,area=step*step;
+    void clear() {tiles_.clear();bytes_=0;}
+    const Tile &get(const native_ui::LabelGlyph &glyph,int cx,int cy,int px,int py) {
+        namespace coordinates=ui_coordinates::source;
+        const auto &b=glyph.ink;
+        const Key key{glyph.tile.get(),cx,cy,px,py,b.x0,b.y0,b.x1,b.y1};
+        if(auto it=tiles_.find(key);it!=tiles_.end())return it->second;
+        struct TexelSpan {int lo,hi,begin,end;};
+        const auto footprint=[](int origin,int index,int cell) {
+            const auto lo=origin+index*cell,hi=lo+cell;
+            return TexelSpan{lo,hi,int(coordinates::floor_div(lo,step)),
+                int(coordinates::ceil_div(hi,step))};
+        };
+        const auto weight=[](const TexelSpan &texel,int index) {
+            return std::min(texel.hi,(index+1)*step)-std::max(texel.lo,index*step);
+        };
+        std::array<TexelSpan,unit> xs{};
+        for(int i=b.x0;i<b.x1;++i)xs[i]=footprint(px,i,cx);
+        Tile next;next.source=glyph.tile;
+        next.left=xs[b.x0].begin;
+        next.top=footprint(py,b.y0,cy).begin;
+        next.width=xs[b.x1-1].end-next.left;
+        next.height=footprint(py,b.y1-1,cy).end-next.top;
+        next.coverage.resize(std::size_t(next.width)*next.height);
+        for(int sy=b.y0;sy<b.y1;++sy) {
+            const auto ys=footprint(py,sy,cy);
+            for(int sx=b.x0;sx<b.x1;++sx) {
+                const auto a=((*glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
+                if(!a)continue;
+                for(int r=ys.begin;r<ys.end;++r) {
+                    const auto ay=a*weight(ys,r);
+                    for(int c=xs[sx].begin;c<xs[sx].end;++c)
+                        next.coverage[(r-next.top)*next.width+c-next.left]+=ay*weight(xs[sx],c);
+                }
+            }
+        }
+        constexpr std::size_t budget=32u*1024u*1024u;
+        const auto bytes=next.coverage.size()*sizeof(unsigned);
+        if(bytes_+bytes>budget)clear();
+        bytes_+=bytes;
+        return tiles_.emplace(key,std::move(next)).first->second;
+    }
+};
+
 // Integrate outline texels in the authored fixed16 cell. At a 22px cell,
 // 96 outline texels become 88 samples; centre sampling would lose thin
 // strokes when the pen phase changes. Clip geometry before allocating.
 // Success with an empty canvas means intentional transparent/offscreen ink.
 // Failure leaves out untouched, so the caller can retain its original draw.
 inline bool paint_placed(std::span<const PlacedGlyph> glyphs,int cell_x,int cell_y,
-                         ui_coordinates::source::Rect clip,native_ui::Canvas &out) try {
+                         ui_coordinates::source::Rect clip,native_ui::Canvas &out,PlacedCoverage *retained=nullptr) try {
     namespace coordinates=ui_coordinates::source;
     constexpr int density=native_ui::label_raster_density,unit=native_ui::label_font_units;
     constexpr int sample=unit/density,step=sample*16,area=step*step;
@@ -256,45 +331,22 @@ inline bool paint_placed(std::span<const PlacedGlyph> glyphs,int cell_x,int cell
     const int stride=int(next.width)*density,rows=int(next.height)*density;
     next.rgba.resize(std::size_t(stride)*rows);
     if(!native_ui::valid(next))return false;
-    struct TexelSpan {int lo,hi,begin,end;};
-    const auto footprint=[](int origin,int index,int cell,int limit) {
-        const auto lo=origin+index*cell,hi=lo+cell;
-        return TexelSpan{lo,hi,std::clamp(int(coordinates::floor_div(lo,step)),0,limit),
-                                 std::clamp(int(coordinates::ceil_div(hi,step)),0,limit)};
-    };
-    const auto weight=[](const TexelSpan &texel,int sample_index) {
-        return std::min(texel.hi,(sample_index+1)*step)-std::max(texel.lo,sample_index*step);
-    };
-    std::vector<unsigned> coverage;
+    PlacedCoverage local;
+    auto &cache=retained?*retained:local;
     for(const auto &placed:glyphs) {
         if(!(placed.rgba>>24))continue;
         const auto &b=placed.glyph.ink;
         if(b.x0>=b.x1 || b.y0>=b.y1)continue;
         const int x=(placed.x16*6-next.x*unit)*16,y=(placed.y16*6-next.y*unit)*16;
-        std::array<TexelSpan,unit> xs{};
-        for(int i=b.x0;i<b.x1;++i)xs[i]=footprint(x,i,cell_x,stride);
-        const auto first_x=xs[b.x0].begin,last_x=xs[b.x1-1].end;
-        const auto first_y=footprint(y,b.y0,cell_y,rows).begin,last_y=footprint(y,b.y1-1,cell_y,rows).end;
-        const auto sw=last_x-first_x,sh=last_y-first_y;
-        if(!sw || !sh)continue;
-        coverage.assign(std::size_t(sw)*sh,0);
-        for(int sy=b.y0;sy<b.y1;++sy) {
-            const auto ys=footprint(y,sy,cell_y,rows);
-            for(int sx=b.x0;sx<b.x1;++sx) {
-                const auto a=((*placed.glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
-                if(!a)continue;
-                for(int r=ys.begin;r<ys.end;++r) {
-                    const auto ay=a*weight(ys,r);
-                    for(int c=xs[sx].begin;c<xs[sx].end;++c)
-                        coverage[(r-first_y)*sw+c-first_x]+=ay*weight(xs[sx],c);
-                }
+        const int bx=int(coordinates::floor_div(x,step)),by=int(coordinates::floor_div(y,step));
+        const auto &tile=cache.get(placed.glyph,cell_x,cell_y,x-bx*step,y-by*step);
+        const int left=bx+tile.left,top=by+tile.top;
+        for(int r=std::max(0,top);r<std::min(rows,top+tile.height);++r)
+            for(int c=std::max(0,left);c<std::min(stride,left+tile.width);++c) {
+                const auto opacity=(tile.coverage[(r-top)*tile.width+c-left]*(placed.rgba>>24)+15*area/2)/(15*area);
+                auto &pixel=next.rgba[r*stride+c];
+                if(opacity && opacity>=pixel>>24)pixel=(placed.rgba&0xffffffu)|(opacity<<24);
             }
-        }
-        for(int r=first_y;r<last_y;++r)for(int c=first_x;c<last_x;++c) {
-            const auto opacity=(coverage[(r-first_y)*sw+c-first_x]*(placed.rgba>>24)+15*area/2)/(15*area);
-            auto &pixel=next.rgba[r*stride+c];
-            if(opacity && opacity>=pixel>>24)pixel=(placed.rgba&0xffffffu)|(opacity<<24);
-        }
     }
     out=std::move(next);return true;
 } catch(const std::bad_alloc &) {return false;}
