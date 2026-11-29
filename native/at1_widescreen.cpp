@@ -27,7 +27,18 @@ unsigned model_source_hash(std::span<const std::uint8_t> bytes) noexcept {
     return hash;
 }
 bool match_model_source(unsigned address, unsigned size, unsigned expected) noexcept {
-    return model_source_hash({PS2_RAM+address,size})==expected;
+    // All callers name fixed retail code spans; reuse their live source proof
+    // until the shared EE/DMA revision changes, not once per projected sprite.
+    struct Witness {unsigned address{},size{},expected{};ram_revision::Proof proof;};
+    static thread_local std::array<Witness,16> witnesses{};
+    for(auto &w:witnesses) {
+        if(w.size && (w.address!=address || w.size!=size || w.expected!=expected))continue;
+        if(!w.size){w.address=address;w.size=size;w.expected=expected;}
+        return w.proof.check(address,size,[&]() noexcept {
+            return model_source_hash({PS2_RAM+address,size})==expected;
+        });
+    }
+    return false; // no unverified ownership
 }
 struct ActorSpan { unsigned address,size,hash; };
 constexpr ActorSpan actor_projector_spans[]{
@@ -35,11 +46,7 @@ constexpr ActorSpan actor_projector_spans[]{
     {0x128f2c,0x110,0x45e4394c}, {0x1af380,0x6c,0x63fc564b},
     {0x1b5034,0x28c,0x24710ec4},
 };
-constexpr auto actor_projector_bytes=[] {
-    std::size_t count=0;
-    for (const auto &span:actor_projector_spans) count+=span.size;
-    return count;
-}();
+
 
 using ::at1::identity::Hash;
 using ::at1::identity::sha256;
@@ -99,22 +106,13 @@ bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error
     if (!original_witnesses(elf,witnesses)) {
         error = "widescreen original ELF/RAM witness mismatch; bind before guest execution"; return false;
     }
-    static_assert(actor_projector_bytes==std::tuple_size_v<decltype(actor_code_)>);
-    actor_code_valid_=true;
-    std::size_t actor_offset=0;
-    for (const auto &span:actor_projector_spans) {
-        const auto offset=span.address-0xff000u; // authenticated file-backed PT_LOAD
-        if (offset>=elf.size() || span.size>elf.size()-offset) {
-            actor_code_valid_=false;
-            break;
+    for(const auto &span:actor_projector_spans) {
+        const auto offset=span.address-0xff000u;
+        if(offset>=elf.size() || span.size>elf.size()-offset ||
+           model_source_hash(elf.subspan(offset,span.size))!=span.hash ||
+           !match_model_source(span.address,span.size,span.hash)) {
+            error="actor projector source mismatch";return false;
         }
-        const auto code=elf.subspan(offset,span.size);
-        if (model_source_hash(code)!=span.hash) {
-            actor_code_valid_=false;
-            break;
-        }
-        std::memcpy(actor_code_.data()+actor_offset,code.data(),code.size());
-        actor_offset+=code.size();
     }
     encounter_native_bound_=original_witnesses(elf,encounter_witnesses);
     enabled_ = true;
@@ -415,17 +413,8 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         for (unsigned lane = 0; lane != 4; ++lane)
             if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
                 return source_visible;
-    // Keep checking each complete original code span, but compare against the
-    // authenticated cold-boot bytes instead of serial FNV on every actor.
-    // A disagreement still refuses ownership before touching guest state.
-    std::size_t actor_offset=0;
-    for (const auto &span:actor_projector_spans) {
-        if (actor_code_valid_) {
-            if (std::memcmp(PS2_RAM+span.address,actor_code_.data()+actor_offset,span.size))
-                return source_visible;
-        } else if (!match_model_source(span.address,span.size,span.hash)) return source_visible;
-        actor_offset+=span.size;
-    }
+    for(const auto &span:actor_projector_spans)
+        if(!match_model_source(span.address,span.size,span.hash))return source_visible;
     std::int32_t xmin=65535,xmax=0;
     for (unsigned i = 0; i < count; ++i) {
         const auto vertex = sp + 128 + i * 16;
