@@ -47,6 +47,13 @@ bool span(std::uint32_t p, std::size_t n) { return p >= 0x100000 && n <= kRamSiz
 bool equal(std::uint32_t p, std::span<const std::uint8_t> b) {
     return span(p,b.size()) && std::equal(b.begin(),b.end(),g_ram+p);
 }
+bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std::uint8_t> b) {
+    return span(p,b.size()) && proof.check(p,b.size(),[&]{return equal(p,b);});
+}
+bool equal_token(std::uint32_t start,std::uint32_t current,std::span<const std::uint8_t> b) {
+    return current>=start && std::uint64_t(current-start)+2<=b.size() &&
+        span(current,2) && ld8(current)==b[current-start] && ld8(current+1)==b[current-start+1];
+}
 std::uint32_t word(std::span<const std::uint8_t> b, std::size_t p) {
     require(p<=b.size() && b.size()-p>=4,"truncated UI/ELF word");
     return b[p]|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);
@@ -65,6 +72,7 @@ struct Target {
     unsigned help_page=~0u;
     bool help_source{},skill_description{},flow_refusal_logged{};
     std::vector<std::uint32_t> join_offsets; // normalized spaces, sorted by input position
+    mutable ram_revision::Proof target_proof;
 };
 // Exact file offsets of the 35 description rows of the five physical-skill
 // families in the authenticated retail catalogue. Titles and all other
@@ -83,12 +91,14 @@ struct HelpPage {
     ::at1::text_flow::Layout layout;
     std::uint32_t blob_offset{},pointer{};
     unsigned cell{},gap{};bool illustrated{};
+    mutable ram_revision::Proof layout_proof;
 };
 namespace flow=::at1::text_flow;
 constexpr unsigned flow_slots=8,flow_stride=4096;
 struct FlowScope {
     std::shared_ptr<const flow::Fit> fit;
     unsigned slot{},d{},h{},gap{},columns{},y{};
+    mutable ram_revision::Proof layout_proof;
 };
 struct Scope {
     std::uint32_t sp,object,original,pointer,frame;
@@ -109,6 +119,7 @@ constexpr std::uint32_t copy_base=0xc3fb98,copy_stride=480,copy_count=5;
 struct CopyBinding {
     std::uint64_t generation{};std::uint32_t pointer{},id{},selector{};
     std::size_t target{};Bytes layout;
+    mutable ram_revision::Proof layout_proof;
 };
 struct RecipeMessage {
     std::uint32_t owner{},sp{},source{},retire{},producer{};
@@ -142,6 +153,7 @@ struct State {
     bool heading_ready{};
     Target heading_draw;
     Bytes heading_saved;
+    ram_revision::Proof font_proof;
 } state;
 Counters stats;
 char32_t scalar(std::uint16_t pair) {
@@ -277,7 +289,7 @@ bool admission(const Target &t,std::uint32_t o) {
 }
 bool binding() {
     return ld32(0x132af0)==0x27bdf780 && ld32(0x13233c)==0x27bdf790 &&
-           ld32(0x58de80)==0x644ef0 && equal(0x644ef0,state.font);
+           ld32(0x58de80)==0x644ef0 && equal_owned(state.font_proof,0x644ef0,state.font);
 }
 void retire_copy(std::size_t index) {
     const auto generation=state.copies[index].generation;
@@ -290,7 +302,7 @@ CopyBinding *find_copy(std::uint32_t o) {
     const auto index=(o-copy_base-64)/copy_stride;auto &b=state.copies[index];
     if(!b.generation)return nullptr;
     if(ld32(o)!=b.pointer || ld16(o-64)!=b.id || ld32(o-60)!=b.selector) {retire_copy(index);return nullptr;}
-    require(equal(b.pointer,b.layout),"published UI copied-dialogue layout drift; terminate session");return &b;
+    require(equal_owned(b.layout_proof,b.pointer,b.layout),"published UI copied-dialogue layout drift; terminate session");return &b;
 }
 bool copy_frame(const Cpu &c) {
     const auto slot=c.r[17].w[0],sp=c.r[29].w[0];
@@ -1114,7 +1126,7 @@ void metric(Cpu &c,std::uint32_t pc) {
         // Count the real ordinary consumer, but DO NOT set its advance: the
         // original core owns this derived word-layout and validates its tokens.
         const auto current=ld32(context+36);
-        require(current>=b->pointer && std::uint64_t(current)+2<=std::uint64_t(b->pointer)+b->layout.size()-1,
+        require(current>=b->pointer && std::uint64_t(current)+2<=std::uint64_t(b->pointer)+b->layout.size()-1 && equal_token(b->pointer,current,b->layout),
             "UI copied-dialogue metric pointer drift; terminate session");
         if(scalar(std::uint16_t(ld8(current)*256+ld8(current+1))))++stats.metric_advances;
         return;
@@ -1123,7 +1135,7 @@ void metric(Cpu &c,std::uint32_t pc) {
     for(const auto &scope:state.scopes)if(scope.object==text && scope.flow) {
         const auto &fit=*scope.flow->fit;
         const auto &layout=fit.layout;
-        require(start==scope.pointer && equal(start,layout.bytes) &&
+        require(start==scope.pointer && equal_owned(scope.flow->layout_proof,start,layout.bytes) && equal_token(start,current,layout.bytes) &&
                 ld16(text+22)==fit.cell_x && ld16(text+24)==fit.cell_y && !ld16(text+26) &&
                 ld16(text+28)==fit.gap && ld8(text+30)==255 &&
                 ld16(text+174)==100 && ld16(text+176)==100 && ld16(context+60)==100 &&
@@ -1138,7 +1150,7 @@ void metric(Cpu &c,std::uint32_t pc) {
     }
     for(const auto &scope:state.scopes)if(scope.object==text && scope.help_page!=~0u) {
         const auto &page=state.help_pages.at(scope.help_page);
-        require(pc!=0x132c0c && start==page.pointer && equal(start,page.layout.bytes) &&
+        require(pc!=0x132c0c && start==page.pointer && equal_owned(page.layout_proof,start,page.layout.bytes) && equal_token(start,current,page.layout.bytes) &&
                 ld16(text+22)==page.cell*16 && ld16(text+24)==page.cell*16 && !ld16(text+26) &&
                 ld16(text+28)==page.gap*16 && ld8(text+30)==255 &&
                 ld16(text+174)==100 && ld16(text+176)==100 && ld16(context+60)==100 &&
@@ -1150,7 +1162,7 @@ void metric(Cpu &c,std::uint32_t pc) {
         c.r[15].sd[0]=page.layout.advances[at-page.layout.offsets.begin()];++stats.metric_advances;return;
     }
     const auto apply=[&](const Target &t) {
-        require(equal(start,t.target),"published UI/choice buffer drift; terminate session");
+        require(equal_owned(t.target_proof,start,t.target) && equal_token(start,current,t.target),"published UI/choice buffer drift; terminate session");
         require(current>=start && std::binary_search(t.ordinary.begin(),t.ordinary.end(),current-start),"UI metric token provenance drift; terminate session");
         auto pair=std::uint16_t(ld8(current)*256+ld8(current+1));
         auto it=glyph_metric(pair);
