@@ -77,6 +77,7 @@ struct InkGlyph {
 struct InkGeometry {
     InkMode mode{};
     std::vector<InkGlyph> glyphs;
+    unsigned max_label_alpha4{};
 };
 struct Canvas {
     int x{}, y{};
@@ -131,7 +132,7 @@ inline bool valid_ink(const Canvas &c) {
        c.ink_opacity>128 || c.ink->glyphs.empty() || c.ink->glyphs.size()>540 ||
        unsigned(c.ink->mode)>unsigned(InkMode::speaker))return false;
     for(const auto &g:c.ink->glyphs)
-        if(!g.tile || g.cell_x<1 || g.cell_x>512 || g.cell_y<1 || g.cell_y>512 ||
+        if(!g.tile || g.cell_x<1 || g.cell_x>(c.ink->mode==InkMode::area?512:1536) || g.cell_y<1 || g.cell_y>(c.ink->mode==InkMode::area?512:1536) ||
            g.x < -7000000 || g.x > 7000000 || g.y < -7000000 || g.y > 7000000 ||
            g.x0>=g.x1 || g.y0>=g.y1 || g.x1>96 || g.y1>96 || (g.rgba>>24)>128)
             return false;
