@@ -69,6 +69,26 @@ struct Fixture {
     }
 };
 int main() {
+    {
+        // Renderer placement projects original chrome before adding the
+        // shared float displacement. Input must retain that order, including
+        // the fractional 21:9 shift, without changing source bounds.
+        namespace pg=at1::presented_geometry;
+        auto source=std::make_shared<pg::Source>();
+        source->actions=std::make_shared<const unsigned>(1);
+        pg::add(*source,{102,203,224,259});
+        for(const auto aspect:{at1::camera::AspectRatio{1280,720},{1280,800},{1680,720}}) {
+            const auto scale=at1::camera::x_scale(aspect);
+            const at1::dialogue_scene::Placement placement{{102,203,224,259},-190,102};
+            const auto dx=placement.shift(scale).value();
+            const at1::ui_coordinates::source::HorizontalPlacement render{unsigned(aspect.width),scale,dx};
+            const auto receipt=pg::project(source,114,scale,dx);
+            assert(receipt && source->bounds[0].left==102 && source->bounds[0].right==224);
+            const auto left=(at1::camera::project_x(102.,640,scale)+render.projected_delta())*65536./640.;
+            const auto right=(at1::camera::project_x(224.,640,scale)+render.projected_delta())*65536./640.;
+            assert(std::abs(receipt->bounds[0].left-left)<1e-6 && std::abs(receipt->bounds[0].right-right)<1e-6);
+        }
+    }
     const Owner owners[]{Owner::main_menu,Owner::choice,Owner::dialogue,Owner::pc_page,
         Owner::items,Owner::items_target,Owner::items_confirmation,Owner::recipe,Owner::shop,
         Owner::battle,Owner::title,Owner::title_extra,Owner::save_slots,Owner::equipment,

@@ -6,6 +6,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
 #include "at1_model_resource_hooks.hpp"
+#include "at1_geometry.hpp"
 #pragma GCC diagnostic pop
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"

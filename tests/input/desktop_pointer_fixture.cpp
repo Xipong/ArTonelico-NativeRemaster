@@ -387,8 +387,13 @@ void shifted_dialogue_input() {
     receipt=draw(14);
     check(!session().presented(),"relocated pointer was visible before the actual ACK");
     complete(14,receipt);
+    // The renderer first projects the original chrome, then adds its common
+    // float displacement. Folding dx into a double source projection changes
+    // the result at non-binary aspect ratios (notably this 21:9 case).
+    const ::at1::ui_coordinates::source::HorizontalPlacement placement{1680,scale,receipt.dx};
+    const auto displayed_left=(::at1::camera::project_x(102.,640,scale)+placement.projected_delta())*65536./640.;
     check(session().presented() && session().presented()->rect.left==102 && fixture_visible_geometry &&
-          std::abs(fixture_visible_geometry->bounds[0].left-::at1::camera::project_x(102.+receipt.dx,640,scale)*65536./640.)<1e-6,
+          std::abs(fixture_visible_geometry->bounds[0].left-displayed_left)<1e-6,
           "displayed shift changed source bounds or lost rendered hit geometry");
 
     receipt=draw(15);
