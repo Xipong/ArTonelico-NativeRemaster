@@ -23,12 +23,16 @@ inline void configure(bool on) {
     enabled.store(on&&!exhausted,std::memory_order_relaxed);
 }
 inline void written(std::uint32_t address,unsigned bytes) {
-    if(scene_source::world_source_written(address,bytes))
+    const auto begin=ram_address::offset(address);
+    if(!bytes || begin==ram_address::kSize)return;
+    // Routed stores can reach the padding after RAM; it is not a wrap to the
+    // start of guest RAM. Bulk writers publish their already admitted spans.
+    if(bytes>ram_address::kSize-begin)bytes=ram_address::kSize-begin;
+    if(scene_source::world_source_written(begin,bytes))
         if(const auto observer=scene_source::world_write_observer.load(std::memory_order_relaxed))
-            observer(address,bytes);
-    // EE cached/uncached kernel aliases address the same physical RAM.
-    const std::uint64_t a=address&0x1fffffffu,end=a+bytes;
-    if(!bytes||a>=base+slots*4||end<=base||!enabled.load(std::memory_order_relaxed))return;
+            observer(begin,bytes);
+    const std::uint64_t a=begin,end=a+bytes;
+    if(a>=base+slots*4||end<=base||!enabled.load(std::memory_order_relaxed))return;
     for(unsigned i=0;i<slots;++i)if(a<base+(i+1)*4&&end>base+i*4){
         if(revisions[i]==std::numeric_limits<std::uint64_t>::max()){
             exhausted=true;enabled.store(false,std::memory_order_relaxed);return;

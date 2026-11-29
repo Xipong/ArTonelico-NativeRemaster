@@ -60,8 +60,7 @@ bool load(Cpu &c) {
         raw.overlaps(frame) || raw.overlaps(descriptor) || records.overlaps(frame) ||
         records.overlaps(raw) || records.overlaps(descriptor)) return false;
 
-    scene_registry_revision::written(raw.start, static_cast<unsigned>(raw.length));
-    std::memcpy(PS2_RAM+raw.start, data.data(), data.size());
+    copy_to_ram(raw.start, data.data(), data.size());
     st32(descriptor.start, static_cast<std::uint32_t>(script.dialogue.size()));
     auto record = records.start;
     for (const auto &line : script.dialogue) {

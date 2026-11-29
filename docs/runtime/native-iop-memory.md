@@ -4,6 +4,27 @@
 
 ## EE: сохранять исходную границу возврата
 
+Каждая публикация EE RAM уведомляет `scene_registry_revision::written`: обычные
+`st8/16/32/64/128` и нативные `copy_to_ram`, `fill_ram`, `store_ram` из
+[`memory.hpp`](../../upstream/runtime/runtime/include/ps2/memory.hpp) обслуживают
+одних потребителей `WorldResources`. Нативный writer передаёт уже допущенный
+физический диапазон; clipping, wrapping и watches остаются у исходного сервиса.
+Для wrapping сервис публикует отдельные физические части. Ошибка staging и
+пустая запись не делают ресурс dirty; успешная публикация происходит до
+callback, RPC ACK или wakeup. Настройки диагностического bulk epoch и registry
+не управляют производственным наблюдателем сцены.
+
+[`ram_address.hpp`](../../upstream/runtime/runtime/include/ps2/ram_address.hpp)
+задаёт общую нормализацию адресов для памяти и наблюдателей: uncached
+`0x20000000/0x30000000`, kernel aliases и 32 MiB mirrors обозначают тот же
+физический диапазон. MMIO, ROM и scratchpad не становятся EE RAM после
+применения маски. Публикация не меняет allocation lifetime; повторное чтение
+одинаковых байтов сохраняет прежнюю immutable lease.
+`tests/runtime/test_bulk_write_sources.py` проверяет реальные CDVDFSV/SIF/FILEIO
+publishers и `st8` через RAM mirrors на mesh/material/object consumers;
+`tests/runtime/test_iop_read_publication.py` проверяет новый mesh и material
+в момент исходного ACK от настоящего CDVDFSV job, включая отказ staging.
+
 `memset` (`0x3d5b7c`) и `strlen` (`0x3d7064`) целиком исполняются нативными владельцами. Инструментация удаляет оба прежних тела из generated AOT. На месте остаются четыре исходных входа каждой функции: они передают обычный вызов или сохранённое продолжение одному владельцу. Пролог, терминальная итерация, хвост, возврат и исходное списание бюджета больше не требуют второй реализации.
 
 Быстрые пакеты до 256 блоков остаются внутренней оптимизацией. Для `memset` это выровненная canonical RAM с одинаковым байтом во всех 128 битах; `strlen` использует `memchr` только на подтверждённых незавершающих чанках. Watchpoints, scratchpad, MMIO, aliases, нестандартные регистры или недостаточный бюджет исполняются через общий нативный путь и обычные `ld8/ld64/ld128` либо `st8/st64/st128`. Сохраняются все register lanes, порядок памяти и исходные backedge-паузы. У `memset::WordStored` предыдущая 8-байтовая запись уже выполнена: после загрузки состояния она не повторяется. Скрытого host-состояния и новых полей save state нет.

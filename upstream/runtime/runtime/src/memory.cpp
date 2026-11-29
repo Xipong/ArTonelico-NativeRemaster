@@ -185,10 +185,7 @@ void write_slow(std::uint32_t a, T v) {
 }
 
 std::uint32_t physical(std::uint32_t a) {
-    if (a >= 0x80000000u && a < 0xC0000000u) return a & 0x1FFFFFFFu;
-    const std::uint32_t top = a >> 28;
-    if (top == 2u || top == 3u) return a & 0x0FFFFFFFu;
-    return a;
+    return ram_address::physical(a);
 }
 
 namespace {

@@ -48,7 +48,7 @@ template <class T> T read(std::uint32_t address) {
     return ps2::load<T>(PS2_RAM + address);
 }
 template <class T> void write(std::uint32_t address, T value) {
-    ps2::store(PS2_RAM + address, value);
+    ps2::store_ram(address, value);
 }
 bool overlap(std::uint32_t a, std::uint32_t na, std::uint32_t b, std::uint32_t nb) {
     return a < b + nb && b < a + na;
