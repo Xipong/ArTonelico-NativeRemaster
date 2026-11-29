@@ -207,6 +207,9 @@ compare only matched ranges and leave dropped source IDs visible.
 | Event | Field a | Field b |
 |---|---|---|
 | `scene-render-passes` | render passes | draw operations |
+| `scene-world-render-passes` | resident World render passes | World paint operations |
+| `scene-world-depth-paths` | World storage-depth operations | World hardware-Z operations |
+| `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
 | `scene-pipeline-miss` | exact PSO key | success |
 | `scene-pipeline-validation` | same key | blocking poll count |
 | `scene-fork-copy` | copies preserving leased color | bytes |
@@ -216,6 +219,10 @@ compare only matched ranges and leave dropped source IDs visible.
 | `native-scene-prefix` | one-based prefix ordinal | indexed submissions in flight |
 | `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
 | `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
+
+The bounded source trace also reports `[world-frontier]` with the actual World
+color copies and same-plane dependency cuts. The `scene-destination-copy`
+and `scene-exact-z-copy` counters exclude all World copies.
 
 An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
 32 successful decimal/hex keys isolates a PSO cold miss from ongoing work.
