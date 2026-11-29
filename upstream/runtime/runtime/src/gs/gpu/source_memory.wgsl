@@ -550,6 +550,85 @@ fn pc_scene_high_coverage(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
     return sum * f32(data[base + 3u]) / (15.0 * atlas_scale * atlas_scale);
 }
 
+// Native text instances refer directly to the resident alpha4 outline cache.
+// Integration takes place on the authored 4x logical lattice before output
+// filtering, exactly matching the former integer area/nearest/halo rules.
+fn resident_ink_nibble(tile: u32, x: i32, y: i32) -> u32 {
+    let n = u32(y*96+x);
+    return (cache[tile+n/8u] >> ((n%8u)*4u)) & 15u;
+}
+fn resident_ink_fill(p: vec2<i32>) -> u32 {
+    if (any(p < vec2<i32>(0)) ||
+        any(p >= vec2<i32>(i32(prm(4u))*4,i32(prm(5u))*4))) { return 0u; }
+    let base = prm(6u);
+    let kind = data[base+2u];
+    let opacity = select(data[base+3u],128u,kind==2u);
+    let bin = 4u+(u32(p.y)/64u*data[base]+u32(p.x)/64u)*2u;
+    let refs = data[base+bin];
+    let count = data[base+bin+1u];
+    var pixel = 0u;
+    for (var i=0u; i<count; i+=1u) {
+        let q = base+data[base+1u]+data[base+refs+i]*7u;
+        let origin = vec2<i32>(bitcast<i32>(data[q]),bitcast<i32>(data[q+1u]));
+        let cells = vec2<i32>(i32(data[q+2u]&65535u),i32(data[q+2u]>>16u));
+        let color = data[q+3u];
+        let tile = data[q+4u];
+        let box = data[q+5u];
+        let first = vec2<i32>(i32(box&255u),i32((box>>8u)&255u));
+        let last = vec2<i32>(i32((box>>16u)&255u),i32(box>>24u));
+        var alpha = 0u;
+        if (kind==0u) {
+            let lo = max(p*384-origin,first*cells);
+            let hi = min((p+vec2<i32>(1))*384-origin,last*cells);
+            if (any(hi<=lo)) {continue;}
+            let begin=lo/cells;
+            let end=(hi+cells-vec2<i32>(1))/cells;
+            var coverage=0u;
+            for(var sy=begin.y;sy<end.y;sy+=1) {
+                let wy=min(hi.y,(sy+1)*cells.y)-max(lo.y,sy*cells.y);
+                for(var sx=begin.x;sx<end.x;sx+=1) {
+                    let wx=min(hi.x,(sx+1)*cells.x)-max(lo.x,sx*cells.x);
+                    coverage+=resident_ink_nibble(tile,sx,sy)*u32(wx*wy);
+                }
+            }
+            alpha=(coverage*(color>>24u)+1105920u)/2211840u;
+            if(alpha!=0u && alpha>=pixel>>24u) {
+                pixel=(color&0xffffffu)|(alpha<<24u);
+            }
+        } else {
+            let center=p*384+vec2<i32>(192)-origin;
+            if(any(center<first*cells)||any(center>=last*cells)){continue;}
+            let at=center/cells;
+            let a=resident_ink_nibble(tile,at.x,at.y);
+            if(a!=0u) {
+                alpha=(a*opacity+7u)/15u;
+                pixel=max(pixel,(color&0xffffffu)|(alpha<<24u));
+            }
+        }
+    }
+    return pixel;
+}
+fn resident_ink_at(p: vec2<u32>) -> u32 {
+    let point=vec2<i32>(p);
+    let fill=resident_ink_fill(point);
+    let base=prm(6u);
+    if(data[base+2u]!=2u){return fill;}
+    let a=fill>>24u;
+    var bound=a;
+    for(var dy=-4;dy<=4;dy+=4) {
+        for(var dx=-4;dx<=4;dx+=4) {
+            if(dx==0 && dy==0){continue;}
+            bound=max(bound,resident_ink_fill(point+vec2<i32>(dx,dy))>>24u);
+        }
+    }
+    if(bound==0u){return 0u;}
+    let alpha=(bound*data[base+3u]+64u)/128u;
+    if(alpha==0u){return 0u;}
+    let rgb=vec3<u32>(fill&255u,(fill>>8u)&255u,(fill>>16u)&255u);
+    let mix=(rgb*a+vec3<u32>(255u*(bound-a)+bound/2u))/bound;
+    return mix.x|(mix.y<<8u)|(mix.z<<16u)|(alpha<<24u);
+}
+
 fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let mode = prm(13u);
     let projection = prm(23u);
@@ -590,7 +669,9 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
             let wx = min(upper.x, f32(sx + 1u)) - max(lower.x, f32(sx));
             let p = vec2<u32>(sx, sy);
             var src: u32;
-            if (mode >= 2u) {
+            if (mode == 8u) {
+                src = resident_ink_at(p);
+            } else if (mode >= 2u) {
                 src = native_ui_glyph_at(p / density, p % density);
             } else {
                 src = data[prm(6u) + sy * width * density + sx];
