@@ -13,6 +13,7 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 namespace at1::native_ui {
@@ -231,29 +232,57 @@ inline void append_glyph_words(std::vector<std::uint32_t> &out,const Glyph &glyp
         out.push_back(unsigned(bytes[i]) | (unsigned(bytes[i+1])<<8) |
                       (unsigned(bytes[i+2])<<16) | (unsigned(bytes[i+3])<<24));
 }
+// Packet-local interning: identities of immutable catalog tiles are checked in
+// constant expected time. Non-catalog tiles are hashed in full once per distinct
+// pointer; hash collisions still require exact equality. No pointer outlives
+// the packet's source glyphs, and first-occurrence order is stable.
+class GlyphIndex {
+    std::unordered_map<const HighGlyph *,unsigned> identities_;
+    std::unordered_multimap<std::uint64_t,unsigned> contents_;
+    std::vector<const Glyph *> glyphs_;
+    static std::uint64_t hash(const Glyph &g) noexcept {
+        const auto *p=g.high?g.high->data():g.alpha4.data();
+        const auto n=g.high?g.high->size():g.alpha4.size();
+        std::uint64_t h=1469598103934665603ull^n;
+        for(std::size_t i=0;i<n;i+=8) {
+            std::uint64_t word;std::memcpy(&word,p+i,sizeof(word));
+            h=(h^word)*1099511628211ull;
+        }
+        return h;
+    }
+public:
+    explicit GlyphIndex(std::size_t count) {
+        identities_.reserve(count);contents_.reserve(count);glyphs_.reserve(count);
+    }
+    const std::vector<const Glyph *> &glyphs() const noexcept {return glyphs_;}
+    unsigned intern(const Glyph &g) {
+        if(g.high)if(const auto it=identities_.find(g.high.get());it!=identities_.end())return it->second;
+        const auto key=hash(g);
+        const auto [first,last]=contents_.equal_range(key);
+        for(auto it=first;it!=last;++it) {
+            const auto &old=*glyphs_[it->second];
+            if(bool(old.high)!=bool(g.high))continue;
+            if(g.high?*old.high==*g.high:old.alpha4==g.alpha4) {
+                if(g.high)identities_.emplace(g.high.get(),it->second);
+                return it->second;
+            }
+        }
+        const auto index=unsigned(glyphs_.size());
+        glyphs_.push_back(&g);contents_.emplace(key,index);
+        if(g.high)identities_.emplace(g.high.get(),index);
+        return index;
+    }
+};
 inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
     if (!c.glyph_mode || !valid(c)) return false;
     const unsigned columns = (c.width + 15)/16, rows = (c.height + 15)/16;
     const bool high = high_glyphs(c);
     const unsigned header = high ? 5u : 4u;
-    std::vector<const Glyph *> atlas;
+    GlyphIndex interner(c.glyphs.size());
     std::vector<unsigned> indices;
-    std::vector<std::uint64_t> hints;
-    for (const auto &q : c.glyphs) {
-        // Repeated catalog letters share immutable storage. Identity avoids
-        // even computing the hint. Content equality still owns deduplication.
-        auto it = atlas.end();
-        if(high) it=std::find_if(atlas.begin(),atlas.end(),[&](const auto *g){return g->high==q.glyph.high;});
-        std::uint64_t hint=0;
-        if(it==atlas.end()) {
-            if(high) hint=high_glyph_hint(*q.glyph.high);
-            for(unsigned i=0;i<atlas.size();++i)
-                if(high ? (hints[i]==hint && *atlas[i]->high==*q.glyph.high)
-                        : atlas[i]->alpha4==q.glyph.alpha4) {it=atlas.begin()+i;break;}
-        }
-        indices.push_back(unsigned(it-atlas.begin()));
-        if (it == atlas.end()) {atlas.push_back(&q.glyph);hints.push_back(hint);}
-    }
+    indices.reserve(c.glyphs.size());
+    for(const auto &q:c.glyphs)indices.push_back(interner.intern(q.glyph));
+    const auto &atlas=interner.glyphs();
     const unsigned tiles=columns*rows;
     std::vector<unsigned> counts(tiles), cursors(tiles);
     // A 14px quad intersects at most four 16px buckets. Build the same
