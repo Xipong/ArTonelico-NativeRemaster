@@ -4774,7 +4774,22 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++gif_work->submits;
         gif_work->clut_loads += g_clut_loads;
     }
-    place_shapes();
+    // The prior worker owns its command buffer and its own arena/records
+    // (swapped into Job in mode 1). Prepare this source's CPU stream before
+    // waiting; shared GPU buffers and indexed admission still follow drain.
+    unsigned covered_cluts{};
+    std::vector<PackedClutBatch> palette_batches;
+    {
+        const tail_trace::Scope prepare("source-cpu-prepare",trace_frame,g_commands.size(),g_clut_loads);
+        place_shapes();
+        if(at1_scene_provenance::enabled.load(std::memory_order_relaxed))
+            at1_scene_provenance::gpu_capture(g_serial,g_commands,g_param_records,
+                std::span<const std::uint32_t>(g_arena.data(),g_arena.size()),
+                std::span<const std::uint32_t>(g_shapes.words.data(),g_shapes.begin),
+                [](const Command &c){return c.pipeline==kSceneDraw;});
+        covered_cluts=cover_direct_clut_loads();
+        palette_batches=plan_packed_clut_batches();
+    }
     {
         const GifWork::Scope sample(GifWork::drain);
         rb::Scope draining(profile, rb::submit_drain_ns);
@@ -4791,14 +4806,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             {g_arena.data(),g_arena.size()},{g_shapes.words.data(),g_shapes.begin},g_shapes.size(),
             [](const Command &c){return c.pipeline==kSceneDraw;},profile_only);
     };
-    if(at1_scene_provenance::enabled.load(std::memory_order_relaxed))
-        at1_scene_provenance::gpu_capture(g_serial,g_commands,g_param_records,
-            std::span<const std::uint32_t>(g_arena.data(),g_arena.size()),
-            std::span<const std::uint32_t>(g_shapes.words.data(),g_shapes.begin),
-            [](const Command &c){return c.pipeline==kSceneDraw;});
     if (!present_view) post::g_blit_pending = false; // the sealed tuple lives in g_picture, not in the GPU uniform
-    const auto covered_cluts = cover_direct_clut_loads();
-    const auto palette_batches=plan_packed_clut_batches();
     bool card_work;
     {
         const GifWork::Scope detail(GifWork::buffer);

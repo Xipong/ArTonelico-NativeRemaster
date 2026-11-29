@@ -53,7 +53,7 @@ std::vector<WGPUSubmissionIndex> oldest_waits;
 std::function<void()> finish_hook;
 std::function<void()> submit_hook;
 thread_local bool refuse_finish{};
-std::function<void()> scene_cut_hook, present_record_hook;
+std::function<void()> scene_cut_hook, present_record_hook, scene_pending_hook;
 std::function<void()> gpu_boundary_hook;
 WGPUMapAsyncStatus next_map_status = WGPUMapAsyncStatus_Success;
 struct MapRequest { WGPUBuffer buffer; WGPUBufferMapCallbackInfo callback; WGPUMapAsyncStatus status; };
@@ -1399,6 +1399,63 @@ void scene_post(bool chunk = false, bool trace = false, bool overlap = false, bo
     check(!hw::scene_pending(), "mixed scene leaked its recording into the next submit");
     finish_hook = {};
 }
+void prepare_next_source() {
+    check(post::enabled(),"test requires the asynchronous worker");
+    g_pc_scene=true;
+    constexpr auto older=0x81a3b4c5u, newer=0x80706050u;
+    constexpr unsigned bp=128;
+    const auto image=state(PSMCT32,bp,1,0,0,1,1);
+    feed(image,{0xc5,0xb4,0xa3,0x81});
+    flush_all();
+
+    const auto owner=std::this_thread::get_id();
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool entered=false, planned=false;
+    std::atomic<unsigned> finishes{0};
+    finish_hook=[&] {
+        check(std::this_thread::get_id()!=owner,"expected both sources to use the worker");
+        if (finishes.fetch_add(1)!=0) return;
+        std::unique_lock lock(mutex);
+        entered=true;
+        wake.notify_all();
+        if (!wake.wait_for(lock,std::chrono::seconds(2),[&] {return planned;}))
+            std::abort(); // no timing-based overlap inference
+    };
+    submit();
+    const auto tex=[](unsigned csa) {return (std::uint64_t(PSMT4)<<20) | (std::uint64_t(bp)<<37) | (std::uint64_t(csa)<<56);};
+    load_clut(tex(0),0);
+    emit_pre();
+    std::uint32_t point[kPrimWords]{}; point[1]=3;
+    auto &b=g_batch;
+    b.prims.append(point,kPrimWords);b.setups.assign(kSetupWords,0);b.setups[22]=g_clut_slot;
+    b.fbp=1024;b.fbw=1;b.fpsm=PSMCT32;b.minx=b.maxx=b.miny=b.maxy=0;
+    observe_scene_palettes=true;
+    flush_batch();
+    load_clut(tex(1),0);
+    emit_pre();
+    feed(image,{0x50,0x60,0x70,0x80});
+    flush_all();
+    check(g_clut_loads==2 && !g_commands.empty(),"next source must reach palette planning");
+    scene_pending_hook=[&] {
+        std::unique_lock lock(mutex);
+        if (planned) return;
+        check(wake.wait_for(lock,std::chrono::seconds(2),[&] {return entered;}),
+              "previous buffer never reached the worker");
+        check(submits==0,"prior Finish retired before next source preparation");
+        planned=true;wake.notify_all();
+    };
+    submit();post::drain();
+    scene_pending_hook={};finish_hook={};
+    check(planned && finishes==2 && submits==2 && uploads==2 && scene_draws==1 && cluts==2,
+          "CPU preparation lost or repeated ordered work");
+    check((executed==std::vector<Pipeline>{kUpload,kLoadClut,kSceneDraw,kLoadClut,kUpload}) &&
+          scene_palettes.size()==1 && scene_palettes[0][0]==older &&
+          read_pixel(PSMCT32,bp,1,0,0)==newer,
+          "next-source prep changed the palette source or upload ordering");
+    std::puts("next source planned before previous Finish; palette and upload order kept");
+}
+
 void scene_prefix_post(bool paired,unsigned suffix=0) {
     const bool expected_post=post::enabled() && !paired;
     const bool surface=suffix>=5;
@@ -1624,7 +1681,10 @@ HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget,std::uint64_t,WGPUText
 
 namespace ps2::gs::gpu::hw {
 bool g_memlog = false;
-bool scene_pending() { return fake::scene_cursor < fake::scene_ops.size(); }
+bool scene_pending() {
+    if (fake::scene_pending_hook) fake::scene_pending_hook();
+    return fake::scene_cursor < fake::scene_ops.size();
+}
 bool scene_before(std::uint32_t at) { return scene_pending() && fake::scene_ops[fake::scene_cursor].at <= at; }
 bool scene_init(Context &) { fake::forbidden(); return false; }
 void scene_batch(const SceneBatch &b, bool, std::uint32_t, std::span<const std::uint32_t>) {
@@ -1949,6 +2009,7 @@ int main(int argc, char **argv) {
         else if (test == "scene-post") fake::scene_post();
         else if (test == "scene-chunk") fake::scene_post(true);
         else if (test == "scene-chunk-trace") fake::scene_post(true, true);
+        else if (test == "prepare-next-source") fake::prepare_next_source();
         else if (test == "scene-chunk-overlap") fake::scene_post(true, false, true);
         else if (test == "scene-chunk-default-trace") fake::scene_post(true, true, true);
         else if (test == "scene-chunk-capture") fake::scene_post(true, false, false, true);

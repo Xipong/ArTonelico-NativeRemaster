@@ -221,6 +221,11 @@ class GPUUploadBatchCPU(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
 
+    def test_cpu_prepares_next_palette_stream_during_previous_finish(self):
+        for mode in (1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('prepare-next-source', mode)
+
     def test_mixed_native_scene_uses_same_ordered_submit_owner(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):

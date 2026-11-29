@@ -213,6 +213,7 @@ compare only matched ranges and leave dropped source IDs visible.
 | `scene-masked-import-copy` | ordered partial import copies | bytes |
 | `scene-masked-import-z` | partial hardware depth refreshes | scissored pixels before per-word mask |
 | `scene-alias-reclaim` | retained alias bytes | dirty planes (zero means no GPU export) |
+| `source-cpu-prepare` | command records before packing | palette loads for this source |
 | `native-scene-prefix` | one-based prefix ordinal | indexed submissions in flight |
 | `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
 | `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
@@ -230,6 +231,11 @@ Compare `prefixes`, `coalesced_cuts`, `prefix_finish_ns` and final
 `finish_ns` in `[at1-gpu-frontier-post]` joined by frame and serial.
 Do not count a moved finish as a saved finish. Use untraced A/B for
 actual source cadence, latency/pressure and validation.
+
+The render owner can seal the next source's CPU arena and plan its palette
+batches before the previous submission hands back the queue. The
+`source-cpu-prepare` span is separate from `worker-drain` and GPU admission.
+Cache writes and GPU buffer reuse still follow that handoff.
 
 Native scene prefix Finish uses the existing async submit worker by default.
 Without an active worker, or for source readback and armed capture, prefixes
