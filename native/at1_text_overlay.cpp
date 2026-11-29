@@ -121,11 +121,11 @@ struct Config {
     std::array<Tile,kGlyphCount> tiles{}; std::array<NativeGlyphMetrics,kGlyphCount> metrics{}; NativeGlyphMetrics blank{};
     std::uint32_t guest_blob{}; bool heap_declined{},proportional{},virtual_ascii{};
     std::vector<std::pair<std::uint32_t,std::uint32_t>> external_ranges;
-    ram_revision::Proof font_proof,blob_proof;
+    ram_revision::Proof font_proof{},blob_proof{};
 };
 Config config; Counters stats; bool attempted{}, cold_only{}, nemo_arrival_reported{};
 struct Pending {bool used{};std::uint32_t event{},desc{},raw{},sp{};std::uint64_t generation{};};
-struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{}; mutable ram_revision::Proof raw_proof,desc_proof,records_proof; mutable bool checked_choices{};};
+struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{}; mutable ram_revision::Proof raw_proof{},desc_proof{},records_proof{}; mutable bool checked_choices{};};
 void retire(Active &value){if(value.used)at1_ui_text::unbind_external(value.generation);value={};}
 std::array<Pending,16> pending{}; std::array<Active,16> active{}; std::uint64_t generation{};
 struct Selection {bool used{};std::size_t target{};Active source{};std::uint32_t sp{};};
@@ -137,7 +137,7 @@ struct Slot {
     std::vector<std::uint32_t> offsets,advances;
     // Run starts keyed by ordinary-operation index (stable through CR insertion).
     std::vector<std::pair<std::size_t,std::uint16_t>> local_scales;
-    mutable ram_revision::Proof layout_proof;
+    mutable ram_revision::Proof layout_proof{};
 };
 std::array<Slot,5> slots{};
 bool span(std::uint32_t a,std::size_t n){return a>=0x100000 && a<kRamSize && n<=kRamSize-a;}
