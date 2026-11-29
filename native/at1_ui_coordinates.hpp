@@ -4,6 +4,7 @@
 #include "at1_camera_projection.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -149,6 +150,60 @@ struct HudBoard {
 struct Rect { int left{}, top{}, right{}, bottom{}; }; // half-open logical pixels
 struct AxisDock { Edge edge; int inset16{}; };
 struct GroupOffset { int dx16{}, dy16{}; };
+struct PixelSpan { std::uint32_t left{},width{}; };
+struct CanvasSpan { std::uint32_t left{},width{},logical_x{}; };
+struct SamplingPhase { std::uint32_t offset{},projection{}; };
+// The legacy wide phase can represent only integer projected displacement.
+// Fractional shifts use the existing float chart so odd source placements do
+// not lose the wide flag or quantize the indexed sampler independently of ink.
+constexpr SamplingPhase sampling_phase(float projected_delta,float scale) noexcept {
+    if(scale==camera::wide_x_scale && projected_delta>-1048576.f && projected_delta<1048576.f &&
+       float(int(projected_delta))==projected_delta)
+        return {std::uint32_t(int(projected_delta)*2)|1u,1u};
+    return {std::bit_cast<std::uint32_t>(projected_delta),std::bit_cast<std::uint32_t>(scale)};
+}
+// Shared raster envelope for a moved canvas or destination snapshot. Inputs
+// are projected logical endpoints; padding belongs to the consumer's coverage
+// rule, and clipping happens only at the final physical surface.
+inline std::optional<PixelSpan> projected_span(double lo,double hi,unsigned logical,unsigned physical,
+                                              unsigned clip_left,unsigned clip_right,unsigned padding=0) noexcept {
+    if(!logical || !physical || physical>32768 || clip_left>=clip_right || clip_right>physical ||
+       !std::isfinite(lo) || !std::isfinite(hi) || !(hi>lo) || padding>1)return {};
+    const auto left=std::max(double(clip_left),std::floor(lo*physical/logical)-padding);
+    const auto right=std::min(double(clip_right),std::ceil(hi*physical/logical)+padding);
+    if(!(right>left))return {};
+    return PixelSpan{std::uint32_t(left),std::uint32_t(right-left)};
+}
+// One final source displacement drives every compatible member of a group.
+// Canvas origins stay integral; their fractional sample coverage belongs to
+// the projection and is reserved before any group is committed.
+struct HorizontalPlacement {
+    unsigned physical{};
+    float scale{};
+    int dx{};
+    constexpr float projected_delta() const noexcept {return scale*dx;}
+    constexpr SamplingPhase phase() const noexcept {return sampling_phase(projected_delta(),scale);}
+    bool valid() const noexcept {
+        return physical && physical<=32768 && scale>0.f && scale<=1.f && dx>-1048576 && dx<1048576;
+    }
+    std::optional<CanvasSpan> canvas(int x,unsigned extent) const noexcept {
+        if(!valid() || !extent || extent>width || x<-1048576 || x>1048576)return {};
+        const auto moved=x+dx;
+        const auto lo=camera::project_x(moved,width,scale),hi=camera::project_x(moved+int(extent),width,scale);
+        if(lo<0 || hi>width)return {};
+        const auto span=projected_span(lo,hi,width,physical,0,physical);
+        return span ? std::optional<CanvasSpan>{{span->left,span->width,std::uint32_t(moved)}} : std::nullopt;
+    }
+    unsigned canvas_capacity(unsigned extent) const noexcept {
+        if(!valid() || !extent || extent>width)return 0;
+        // Translation can change floor/ceil phase by one physical sample.
+        return std::min(physical,unsigned(std::ceil(double(extent)*scale*physical/width))+1);
+    }
+    std::optional<PixelSpan> snapshot(double lo,double hi,unsigned padding=1) const noexcept {
+        if(!valid())return {};
+        return projected_span(lo+projected_delta(),hi+projected_delta(),width,physical,0,physical,padding);
+    }
+};
 // Inputs are half-open GS 12.4, relative to XYOFFSET: the union of a complete
 // group and the owning viewport (or a lane inside it) in the same coordinates.
 // An undocked axis keeps its authored placement and clipping.

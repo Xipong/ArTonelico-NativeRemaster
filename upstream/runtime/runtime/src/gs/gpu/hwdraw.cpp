@@ -1928,10 +1928,7 @@ constexpr float portrait_shift(at1::hud_packets::Family side,unsigned width,floa
 }
 
 constexpr std::uint32_t portrait_sampling_phase(float shift,float scale) {
-    // The exact integer inverse is reserved for the historical 16:9 chart.
-    return scale==::at1::camera::wide_x_scale
-        ? std::uint32_t(static_cast<std::int32_t>(2*shift)) | 1u
-        : std::bit_cast<std::uint32_t>(shift);
+    return at1::ui_coordinates::source::sampling_phase(shift,scale).offset;
 }
 struct PortraitPiece {
     std::size_t vertex = 0, run = 0, draw = 0;
@@ -3265,11 +3262,11 @@ bool scene_sprite_destination(const std::uint32_t *r, bool full_surface,
         }
         const auto logical = axis ? SC.logical_h : SC.logical_w;
         const auto physical = axis ? SC.height : SC.width;
-        lo = std::max(double(sc[axis]), std::floor(lo * physical / logical) - 1.0);
-        hi = std::min(double(sc[axis]) + sc[axis + 2], std::ceil(hi * physical / logical) + 1.0);
-        if (hi <= lo) return false; // fully clipped: no snapshot or feedback draw
-        dst[axis] = static_cast<std::uint32_t>(lo);
-        dst[axis + 2] = static_cast<std::uint32_t>(hi - lo);
+        const auto span=at1::ui_coordinates::source::projected_span(lo,hi,logical,physical,
+            sc[axis],sc[axis]+sc[axis+2],1);
+        if(!span)return false; // fully clipped: no snapshot or feedback draw
+        dst[axis]=span->left;
+        dst[axis+2]=span->width;
     }
     return true;
 }
@@ -4193,8 +4190,6 @@ static bool append_fringe(const FringeCandidate &c, Look look) {
 }
 
 namespace {
-unsigned portrait_canvas_capacity(std::uint64_t generation,int x,unsigned source_w,
-                                  unsigned physical_w,float scale);
 }
 namespace live {
 LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
@@ -4451,7 +4446,8 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     const auto width=x1-x0, height=y1-y0;
     // A translated canvas can straddle one more integer sample. Preserve
     // the actual original draw rectangle while reserving the moved extent.
-    const auto reserve=x<logical_w ? portrait_canvas_capacity(gen->id,int(x),source_width,physical_w,scale) : 0;
+    const auto reserve=logical_w==at1::ui_coordinates::source::width
+        ? at1::ui_coordinates::source::HorizontalPlacement{physical_w,scale,0}.canvas_capacity(source_width) : 0;
     auto *op=scene_canvas_op(*gen,x0,y0,width,height,reserve);
     if (!op) return {};
     op->param=param_offset;
@@ -6004,28 +6000,10 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
 }
 
 namespace {
-struct SceneCanvasX {
-    std::uint32_t left{}, width{}, logical_x{};
-};
+using SceneCanvasX=at1::ui_coordinates::source::CanvasSpan;
 std::optional<SceneCanvasX> scene_canvas_x(int x,unsigned source_w,
                                          unsigned physical_w,float x_scale) {
-    constexpr auto logical_w=at1::ui_coordinates::source::width;
-    if (source_w>logical_w)return {};
-    const auto edge=[&](int at) {
-        return ::at1::camera::project_x(at,logical_w,x_scale)*physical_w/logical_w;
-    };
-    const auto lo=edge(x), hi=edge(x+int(source_w));
-    if (!(hi>lo) || lo<0 || hi>physical_w)return {};
-    const auto left=std::uint32_t(std::floor(lo));
-    const auto width=std::uint32_t(std::ceil(hi))-left;
-    return SceneCanvasX{left,width,std::uint32_t(x)};
-}
-unsigned portrait_canvas_capacity(std::uint64_t generation,int x,unsigned source_w,
-                                  unsigned physical_w,float scale) {
-    const auto &scope=scene_dialogue;
-    if (scope.bank!=generation || !scope.ticket.portrait || scope.ticket.x_scale!=scale)return 0;
-    const auto moved=scene_canvas_x(x+scope.ticket.shift().value_or(0),source_w,physical_w,scale);
-    return moved ? moved->width : 0;
+    return at1::ui_coordinates::source::HorizontalPlacement{physical_w,x_scale,0}.canvas(x,source_w);
 }
 void scene_canvas_apply_x(live::LOp &op,ScenePartyParam &p,SceneCanvasX x) {
     p[19]=op.rect[0]=x.left;
@@ -6093,14 +6071,15 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
     const auto shifted=actor_tip ? ticket.shift() : ticket.placement.shift(ticket.x_scale);
     if (!shifted || !*shifted)return {};
     const int dx=*shifted;
-    const float projected=ticket.x_scale*dx;
+    const at1::ui_coordinates::source::HorizontalPlacement placement{SC.width,ticket.x_scale,dx};
+    const float projected=placement.projected_delta();
     const auto same_bank=[&](const LOp &op) {return op.g==SC.gen.get();};
     auto &bounds=ticket.placement.baseline;
     auto next_run=captured.first_run,next_vertex=captured.first_vertex;
     constexpr unsigned max_chrome_runs=64, max_vertices=4096;
     if (LV.vertices.size()-captured.first_vertex>max_vertices || LV.runs.size()-captured.first_run>max_chrome_runs)
         return {};
-    std::array<DialogueHorizontalEdit,2> canvases{}; // speaker ink and one body
+    std::array<DialogueHorizontalEdit,max_chrome_runs> canvases{};
     std::array<DialogueHorizontalEdit,max_chrome_runs> copies{};
     std::array<std::pair<std::size_t,int>,max_chrome_runs> phases{};
     unsigned count=0, copy_count=0, phase_count=0;
@@ -6207,17 +6186,11 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
                 }
                 if (has_snapshot) {
                     const auto &copy=LV.ops[snapshot];
-                    const auto ratio=double(SC.width)/width;
-                    const auto edges=[&](double lo,double hi) {
-                        const auto left=std::max(0.0,std::floor(lo*ratio)-1.0);
-                        const auto right=std::min(double(SC.width),std::ceil(hi*ratio)+1.0);
-                        return std::array{std::uint32_t(left),std::uint32_t(right-left)};
-                    };
-                    const auto original=edges(xlo,xhi);
-                    const auto moved=edges(xlo+ticket.x_scale*shift,xhi+ticket.x_scale*shift);
-                    if (run.shapes!=1 || !moved[1] || copy.rect[0]!=original[0] || copy.rect[2]!=original[1])
+                    const auto original=at1::ui_coordinates::source::HorizontalPlacement{SC.width,ticket.x_scale,0}.snapshot(xlo,xhi);
+                    const auto moved=at1::ui_coordinates::source::HorizontalPlacement{SC.width,ticket.x_scale,shift}.snapshot(xlo,xhi);
+                    if (run.shapes!=1 || !original || !moved || copy.rect[0]!=original->left || copy.rect[2]!=original->width)
                         return {};
-                    copies[copy_count++]={snapshot,{moved[0],moved[1],0}};
+                    copies[copy_count++]={snapshot,{moved->left,moved->width,0}};
                     snapshot=LV.ops.size();
                 }
                 next_vertex+=run.vertices;
@@ -6229,14 +6202,14 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
                 op.param/sizeof(ScenePartyParam)>=params.size()) return {};
             const auto &p=params[op.param/sizeof(ScenePartyParam)];
             if (p[0]!=SC.fbp || p[1]!=SC.fbw || p[11]!=SC.fpsm ||
-                (p[13]!=0 && p[13]!=2 && p[13]!=4 && p[13]!=6) || p[7]!=0 ||
+                (p[13]!=0 && p[13]!=2 && p[13]!=4 && p[13]!=6 && p[13]!=8) || p[7]!=0 ||
                 p[8]<width-1 || p[17]!=width || p[18]!=height ||
                 p[23]!=scene_x_projection(ticket.x_scale) || p[24]!=0 || p[27]!=1 ||
                 p[19]!=op.rect[0] || p[20]!=op.rect[1] || p[21]!=op.rect[2] || p[22]!=op.rect[3] ||
                 p[25]<unsigned(bounds.left) || p[25]+p[4]>unsigned(bounds.right) ||
                 p[26]<unsigned(bounds.top) || p[26]+p[5]>unsigned(bounds.bottom) ||
                 p[26]<p[9] || p[26]+p[5]>p[10]+1) return {};
-            const auto edit=scene_canvas_x(int(p[25])+dx,p[4],SC.width,ticket.x_scale);
+            const auto edit=placement.canvas(int(p[25]),p[4]);
             if (!edit || edit->width>wgpuTextureGetWidth(op.canvas_scratch))return {};
             canvases[count++]={i,*edit};
         } else return {}; // feedback, DMA, copies or another owner interrupt the group
@@ -6260,8 +6233,9 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
     }
     for (unsigned i=0;i<phase_count;++i) {
         const auto [field,shift]=phases[i];
-        LV.setups[field]=ticket.x_scale==::at1::camera::wide_x_scale
-            ? std::uint32_t(3*shift+1) : std::bit_cast<std::uint32_t>(ticket.x_scale*shift);
+        const auto phase=at1::ui_coordinates::source::HorizontalPlacement{SC.width,ticket.x_scale,shift}.phase();
+        LV.setups[field]=phase.offset;
+        LV.setups[field+3]=phase.projection;
     }
     for (unsigned i=0;i<count;++i) {
         const auto &edit=canvases[i];
@@ -6549,13 +6523,13 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
     const auto offset=source::dock_group(bounds,aperture,
         source::AxisDock{at1::ui_coordinates::Edge::end,source::width*u-card_right+policy.extra_inset16});
     if (!offset || offset->dx16<=0) return;
-    // One even-source-pixel rounding preserves integer Canvas origins and
-    // the indexed cell sampler's half-projected-pixel phase.
+    // Preserve the authored even-source-pixel docking grid. Sampling carries
+    // the exact resulting phase, including half-projected-pixel displacement.
     const unsigned dx=unsigned(offset->dx16)/(2*u)*2;
     if (!dx) return;
-    const float projected=x_scale*dx;
-    struct Edit { std::uint32_t x{}, width{}; };
-    std::array<Edit,kScenePartyParts> edits{};
+    const source::HorizontalPlacement placement{g.width,x_scale,int(dx)};
+    const float projected=placement.projected_delta();
+    std::array<SceneCanvasX,kScenePartyParts> edits{};
     std::size_t last_op=LV.cursor,last_vertex=0;
     const auto owns=[&](const LOp &o,LOp::Kind kind) {return o.kind==kind && o.g==seal.g;};
     for (unsigned i=0;i<g.count;++i) {
@@ -6568,18 +6542,14 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
             if (!owns(op,LOp::SceneCanvas) || !op.canvas_scratch || op.param%sizeof(ScenePartyParam) ||
                 op.param/sizeof(ScenePartyParam)>=detail::scene_params.size()) return;
             const auto &p=detail::scene_params[op.param/sizeof(ScenePartyParam)];
-            if (p[0]!=g.target[0] || p[1]!=g.target[1] || p[11]!=g.target[2] || p[13]!=0 ||
+            if (p[0]!=g.target[0] || p[1]!=g.target[1] || p[11]!=g.target[2] || (p[13]!=0 && p[13]!=8) ||
                 p[17]!=source::width || p[18]!=source::height || p[23]!=scene_x_projection(x_scale) || p[24]!=0 || p[27]!=1 ||
                 p[19]!=op.rect[0] || p[20]!=op.rect[1] || p[21]!=op.rect[2] || p[22]!=op.rect[3] ||
                 p[25]!=unsigned(r.left/u) || p[26]!=unsigned(r.top/u) ||
                 p[4]!=unsigned((r.right-r.left)/u) || p[5]!=unsigned((r.bottom-r.top)/u)) return;
-            const auto left=project(r.left/double(u)+dx)*g.width/source::width;
-            const auto right=project(r.right/double(u)+dx)*g.width/source::width;
-            if (!(right>left) || left<0 || right>g.width) return;
-            auto &e=edits[i];
-            e.x=std::uint32_t(std::floor(left));
-            e.width=std::uint32_t(std::ceil(right))-e.x;
-            if (e.width>wgpuTextureGetWidth(op.canvas_scratch)) return;
+            const auto moved=scene_canvas_x(r.left/u+int(dx),unsigned((r.right-r.left)/u),g.width,x_scale);
+            if(!moved || moved->width>wgpuTextureGetWidth(op.canvas_scratch))return;
+            edits[i]=*moved;
         } else {
             if (!owns(op,LOp::Draw) || op.destination_snapshot || (op.src && op.src!=op.g) ||
                 member.run<op.run_first || member.run-op.run_first>=op.run_count || member.run>=LV.runs.size() ||
@@ -6588,19 +6558,17 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
             if (member.vertex<run.first_vertex || member.vertex+6>std::size_t(run.first_vertex)+run.vertices ||
                 run.scissor[0] || run.scissor[2]!=g.width) return;
             if (member.phase!=no_party_field) {
-                if (member.phase>=LV.setups.size() || LV.setups[member.phase]!=1) return;
+                if (member.phase>=LV.setups.size() || LV.setups.size()-member.phase<=3 ||
+                    LV.setups[member.phase]!=1 || LV.setups[member.phase+3]!=scene_x_projection(x_scale)) return;
                 for (unsigned k=0;k<6;++k) if (std::size_t(LV.vertices[member.vertex+k].si)*kHwSetup+47!=member.phase) return;
             }
             if (member.copy!=no_party_field) {
                 if (member.copy<LV.cursor || member.copy+1!=member.op ||
                     !owns(LV.ops[member.copy],LOp::Copy) || op.src!=op.g) return;
-                const auto x0=std::floor(project(std::floor(r.left/double(u))+dx)*g.width/source::width)-1;
-                const auto x1=std::ceil(project(std::ceil(r.left/double(u))+(r.right-r.left)/double(u)+dx)*g.width/source::width)+1;
-                auto &e=edits[i];
-                e.x=std::uint32_t(std::max(0.0,x0));
-                const auto right=std::uint32_t(std::clamp(x1,0.0,double(g.width)));
-                if (right<=e.x) return;
-                e.width=right-e.x;
+                const auto moved=placement.snapshot(project(std::floor(r.left/double(u))),
+                    project(std::ceil(r.left/double(u))+(r.right-r.left)/double(u)));
+                if(!moved)return;
+                edits[i]={moved->left,moved->width,0};
             }
             last_vertex=member.vertex+6;
         }
@@ -6614,13 +6582,16 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
         if (member.canvas) {
             auto &op=LV.ops[member.op];
             auto &p=detail::scene_params[op.param/sizeof(ScenePartyParam)];
-            p[19]=op.rect[0]=e.x; p[21]=op.rect[2]=e.width; p[25]+=dx;
+            scene_canvas_apply_x(op,p,e);
         } else {
             for (unsigned k=0;k<6;++k) LV.vertices[member.vertex+k].x+=projected;
-            if (member.phase!=no_party_field) LV.setups[member.phase]=x_scale==::at1::camera::wide_x_scale
-                ? 3*dx+1 : std::bit_cast<std::uint32_t>(projected);
+            if (member.phase!=no_party_field) {
+                const auto phase=placement.phase();
+                LV.setups[member.phase]=phase.offset;
+                LV.setups[member.phase+3]=phase.projection;
+            }
             if (member.copy!=no_party_field) {
-                auto &copy=LV.ops[member.copy]; copy.rect[0]=e.x; copy.rect[2]=e.width;
+                auto &copy=LV.ops[member.copy]; copy.rect[0]=e.left; copy.rect[2]=e.width;
             }
         }
     }

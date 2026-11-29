@@ -706,7 +706,7 @@ struct Arena {
     std::uint32_t &operator[](std::size_t i) { return words[i]; }
 } g_arena;
 
-// Keep exact, already-admitted DDS payloads in a private GPU buffer. The
+// Keep exact, already-admitted immutable payloads in a private GPU buffer. The
 // ordinary CPU arena still owns complete bytes (capture/replay and scene
 // validation need them) and descriptors, so the shader ABI does not change.
 // Only its GPU upload goes sparse, replaced with ordered on-device copies.
@@ -721,6 +721,9 @@ struct ResidentTextures {
         // here would prevent the bounded DDS cache from evicting it, and a
         // larger replacement could never reach this owner's rollover path.
         std::weak_ptr<const at1::hd::Image> image;
+        std::weak_ptr<const void> owner;
+        const std::uint32_t *data{};
+        std::size_t words{};
         std::uint64_t generation{}, serial{}, offset{};
         std::size_t warm_transfer{};
     };
@@ -743,10 +746,12 @@ struct ResidentTextures {
         // next submit drains that job before reusing offsets on the queue.
         if(rollover)clear_entries();
     }
-    void admit(std::uint32_t arena_word,const std::shared_ptr<const at1::hd::Image> &image,
-               std::uint64_t generation,std::uint64_t serial,unsigned title_id=0) try {
-        if(!buffer || !image || image->blocks.empty())return;
-        const auto bytes=std::uint64_t(image->blocks.size())*4;
+    void admit_payload(std::uint32_t arena_word,const std::shared_ptr<const void> &owner,
+                       std::span<const std::uint32_t> payload,const std::string &key,
+                       std::uint64_t generation,std::uint64_t serial,unsigned title_id=0,
+                       const std::shared_ptr<const at1::hd::Image> &image={}) try {
+        if(!buffer || !owner || payload.empty())return;
+        const auto bytes=std::uint64_t(payload.size())*4;
         if(bytes<4096 || bytes>capacity)return; // tiny copies cost more in queue bookkeeping
         const auto at=std::uint64_t(arena_word)*4;
         if(!transfers.empty() && at<transfers.back().arena+transfers.back().bytes) {
@@ -755,7 +760,7 @@ struct ResidentTextures {
             // bytes or warm the wrong contents. Keep the full ordinary upload.
             transfers.clear();clear_entries();return;
         }
-        const auto found=entries.find(image->key);
+        const auto found=entries.find(key);
         // Shared payloads consume no additional GPU range, but their weak key
         // receipts must stay bounded too (16 MiB / the 4 KiB minimum payload).
         if(found==entries.end() && entries.size()>=4096) {rollover=true;return;}
@@ -772,26 +777,27 @@ struct ResidentTextures {
         if(found!=entries.end()) {
             const auto &e=found->second;
             const auto old=e.image.lock();
-            const bool exact=old && e.generation==generation && (old==image ||
+            const auto old_owner=e.owner.lock();
+            const bool exact=old_owner && e.generation==generation && e.words==payload.size() &&
+                ((old_owner==owner && e.data==payload.data()) || (old && image &&
                 (old->width==image->width && old->height==image->height && old->format==image->format &&
-                 old->art_profile==image->art_profile && old->blocks==image->blocks));
+                 old->art_profile==image->art_profile && old->blocks==image->blocks)));
             if(exact) {
                 if(initialized(e))transfers.push_back({at,e.offset,bytes,false,title_id});
                 return;
             }
         }
-        const auto alias=payload_keys.find(image->blocks.data());
+        const auto alias=payload_keys.find(payload.data());
         if(alias!=payload_keys.end()) {
             const auto retained=entries.find(alias->second);
             if(retained!=entries.end()) {
                 const auto &e=retained->second;
-                const auto owner=e.image.lock();
-                if(owner && e.generation==generation && owner->blocks.data()==image->blocks.data() &&
-                   owner->blocks.size()==image->blocks.size()) {
+                const auto retained_owner=e.owner.lock();
+                if(retained_owner && e.generation==generation && e.data==payload.data() && e.words==payload.size()) {
                     // Copy the lease before replacing a key: each alias still
                     // owns its descriptor, but consumes no additional GPU bytes.
-                    const Entry shared{image,generation,e.serial,e.offset,e.warm_transfer};
-                    entries.insert_or_assign(image->key,shared);
+                    const Entry shared{image,owner,payload.data(),payload.size(),generation,e.serial,e.offset,e.warm_transfer};
+                    entries.insert_or_assign(key,shared);
                     if(initialized(shared))transfers.push_back({at,shared.offset,bytes,false,title_id});
                     return;
                 }
@@ -801,17 +807,29 @@ struct ResidentTextures {
         // Never publish a cache entry unless its cold copy is also scheduled.
         if(transfers.size()==transfers.capacity())
             transfers.reserve(std::max<std::size_t>(16,transfers.capacity()*2));
-        entries.insert_or_assign(image->key,Entry{image,generation,serial,used,transfers.size()});
+        entries.insert_or_assign(key,Entry{image,owner,payload.data(),payload.size(),generation,serial,used,transfers.size()});
         transfers.push_back({at,used,bytes,true,title_id});
         used+=bytes;
         // This optional index may allocate. Publish it only after the cold
         // transfer owns the bytes, so a failed insertion cannot expose an
         // uninitialized resident entry or change the ordinary upload fallback.
-        payload_keys.insert_or_assign(image->blocks.data(),image->key);
+        payload_keys.insert_or_assign(payload.data(),key);
     } catch(const std::bad_alloc &) {
         // The arena still contains this exact payload. Optional residency
         // must not affect draw admission or its replacement precedence.
     }
+    void admit(std::uint32_t arena_word,const std::shared_ptr<const at1::hd::Image> &image,
+               std::uint64_t generation,std::uint64_t serial,unsigned title_id=0) try {
+        if(image)admit_payload(arena_word,image,{image->blocks.data(),image->blocks.size()},
+                              "image:"+image->key,generation,serial,title_id,image);
+    } catch(const std::bad_alloc &) {}
+    template<class T> void admit_immutable(std::uint32_t arena_word,const std::shared_ptr<const T> &owner,
+                                          std::span<const std::uint32_t> payload,std::uint64_t serial) try {
+        // An address is only a lookup hint. The weak owner, retained data
+        // range and submit generation above must still match on every hit.
+        if(owner)admit_payload(arena_word,owner,payload,
+            "owned:"+std::to_string(reinterpret_cast<std::uintptr_t>(owner.get())),0,serial);
+    } catch(const std::bad_alloc &) {}
 } g_texture_resident;
 
 // Private whole-image material: content ownership is unrelated to guest
@@ -6491,8 +6509,13 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     // but an entirely clipped canvas cannot write either framebuffer bank.
     if (!writes) return true;
     std::vector<std::uint32_t> glyph_words;
+    at1::native_ui::InkStream ink_stream;
     bool direct_high=false;
-    if (canvas.glyph_mode) {
+    if(!canvas.ink_layers.empty()) {
+        try {
+            if(!at1::native_ui::make_ink_stream(canvas,ink_stream))return refuse("ink-stream-invalid");
+        } catch(const std::bad_alloc &) {return refuse("native-ui-allocation");}
+    } else if (canvas.glyph_mode) {
         if (!canvas.glyph_opacity || canvas.glyphs.empty()) return true;
         try {
             if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
@@ -6518,7 +6541,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     // Only an empty native projection can use packed source-memory records.
     // Encode those straight into the existing arena; no late staging
     // allocation that would need to refuse a canvas after scene publication.
-    if (!canvas.glyph_mode && !scene.width) {
+    if (!canvas.glyph_mode && canvas.ink_layers.empty() && !scene.width) {
         std::uint32_t *out = nullptr;
         const auto sparse = at1::native_ui::encode_pixel_stream(canvas,
             [&](std::size_t words) { out = g_arena.grow(words + 1); out[words] = 0; },
@@ -6526,12 +6549,23 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         if (sparse) { count = *sparse; compact = true; }
     }
     if (!compact) {
-        const auto &payload = canvas.glyph_mode ? glyph_words : canvas.rgba;
-        pixels = arena_append(payload.data(), payload.size() * 4);
+        if(!canvas.ink_layers.empty()) {
+            pixels=std::uint32_t(g_arena.size());
+            auto *out=g_arena.grow(std::size_t(ink_stream.total_words)+1);
+            std::copy(ink_stream.words.begin(),ink_stream.words.end(),out);
+            for(const auto &part:ink_stream.payloads)
+                std::copy(part.ink->samples.begin(),part.ink->samples.end(),out+part.offset);
+            out[ink_stream.total_words]=0;
+            for(const auto &part:ink_stream.payloads)
+                g_texture_resident.admit_immutable(pixels+part.offset,part.ink,part.ink->samples,g_serial);
+        } else {
+            const auto &payload=canvas.glyph_mode ? glyph_words : canvas.rgba;
+            pixels=arena_append(payload.data(),payload.size()*4);
+        }
     }
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
-        canvas.raster_scale, direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
+        canvas.raster_scale, !canvas.ink_layers.empty() ? 8u : direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);

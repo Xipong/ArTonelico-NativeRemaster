@@ -37,11 +37,21 @@ constexpr unsigned frame=0x1700000,slot=0xc3fb98,text=slot+64,ctx=0x1720000,sour
 constexpr labels::MenuCodepoint codec[]{{0x8341,U'ア'},{0x8343,U'イ'}};
 unsigned submitted{};
 const std::uint32_t *last_pixels{};
+std::vector<ui::InkLayer> last_ink;
 ui::Canvas captured;
 void check(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
 bool submit(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid submitted dialogue");
-    ++submitted;last_pixels=canvas.rgba.data();captured=canvas;return true;
+    ++submitted;last_ink=canvas.ink_layers;
+    last_pixels=last_ink.empty() ? canvas.rgba.data() : last_ink.front().ink->samples.data();
+    captured=canvas;
+    if(!last_ink.empty()) {
+        captured.rgba.resize(std::size_t(canvas.width)*canvas.height*16);
+        for(unsigned y=0;y<canvas.height*4;++y)for(unsigned x=0;x<canvas.width*4;++x)
+            captured.rgba[y*canvas.width*4+x]=ui::ink_pixel(canvas,x,y);
+        captured.ink_layers.clear();
+    }
+    return true;
 }
 bool refuse(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid rejected dialogue");
@@ -153,6 +163,76 @@ int main(int argc,char **argv) { try {
             check(!cache->bind(nullptr,80) && !cache->glyph(U'B',glyph),"failed rebind retained the previous face");
             check(cache->bind(capacity_outline,80) && cache->glyph(U'A',glyph),"rebound face inherited old misses");
         }
+    } else if(scenario=="coverage-parameters") {
+        check(labels::label_renderer.bind(speaker_outline,80),"coverage outline binding");
+        labels::label_font=labels::bundled_label_glyph;
+        constexpr at1::ui_coordinates::source::Rect clip{0,0,640,448};
+        unsigned draws=0;
+        for(auto role:{ui::LabelRole::menu_item,ui::LabelRole::inventory_translation,ui::LabelRole::speaker_name}) {
+            std::shared_ptr<const ui::Ink> retained;
+            for(unsigned opacity=1;opacity<=128;++opacity) {
+                const int x=(160+int(opacity%3))*16+3,y=(100+int(opacity%2))*16+5;
+                const unsigned rgb=(opacity*131u)|(0x42u<<8)|(0x91u<<16);
+                ui::Canvas expected,scratch;
+                check(at1::text_renderer::paint_label(U"アЁA",role,x,y,clip,rgb,
+                      role==ui::LabelRole::speaker_name?128:opacity,labels::bundled_label_glyph,expected),"label oracle");
+                if(role==ui::LabelRole::speaker_name)
+                    check(at1::text_renderer::outline_name(expected,clip,opacity),"outline oracle");
+                const auto *actual=labels::prepare_label(U"アЁA",role,x,y,clip,rgb,opacity,scratch);
+                check(actual && actual->rgba.empty() && actual->ink_layers.size()==1,"label repainted dense ink");
+                const auto resource=actual->ink_layers.front().ink;
+                if(!retained)retained=resource;
+                check(resource==retained,"tint/fade/integer position replaced immutable coverage");
+                check(actual->x==expected.x && actual->y==expected.y && actual->width==expected.width &&
+                      actual->height==expected.height,"label placement changed");
+                for(unsigned y=0;y<actual->height*4;++y)for(unsigned x=0;x<actual->width*4;++x) {
+                    const auto pixel=expected.rgba[y*expected.width*4+x];
+                    check(ui::ink_pixel(*actual,x,y)==(pixel>>24?pixel:0),"label/outline integer fade or tint changed");
+                }
+                ++draws;
+            }
+            ui::Canvas scratch;
+            check(!labels::prepare_label(U"アЁA",role,160*16+3,100*16+5,{0,0,1,1},0xffffff,128,scratch),
+                  "warm coverage bypassed the current clip");
+            const auto *fractional=labels::prepare_label(U"アЁA",role,160*16+4,100*16+5,clip,0xffffff,128,scratch);
+            check(fractional && fractional->ink_layers.front().ink!=retained,"fractional phase missing from coverage identity");
+        }
+        ui::LabelGlyph crossed,filled;
+        check(fine_cross(U'A',crossed) && glyph(U'B',filled),"placed coverage fixtures");
+        for(int phase:{0,1,7,15})for(unsigned opacity:{1u,7u,64u,127u,128u}) {
+            const std::array<at1::text_renderer::PlacedGlyph,3> placed{{
+                {crossed,20*16+phase,20*16+phase,0x00e03010u|(opacity<<24)},
+                {filled,22*16+phase,21*16+phase,0x000fbe71u|(std::min(128u,opacity+1)<<24)},
+                {crossed,22*16+phase,21*16+phase,0x00421ef1u|(opacity<<24)}}};
+            ui::Canvas expected;
+            check(at1::text_renderer::paint_placed(placed,352,336,clip,expected),"placed integer oracle");
+            ui::Canvas actual{expected.x,expected.y,expected.width,expected.height,{},4};
+            for(const auto &g:placed) {
+                ui::InkLayer layer;
+                check(labels::prepare_dialogue_glyph(g,352,336,layer),"prepared glyph coverage");
+                actual.ink_layers.push_back(layer);
+            }
+            check(ui::valid(actual),"invalid coverage composite");
+            for(unsigned y=0;y<actual.height*4;++y)for(unsigned x=0;x<actual.width*4;++x)
+                check(ui::ink_pixel(actual,x,y)==expected.rgba[y*expected.width*4+x],
+                      "overlapping per-glyph colour/opacity changed the winning ink");
+            const auto first=actual.ink_layers.front().ink;
+            auto next=placed.front();next.x16+=16;next.rgba^=0x123456u;
+            ui::InkLayer advanced;
+            check(labels::prepare_dialogue_glyph(next,352,336,advanced) && advanced.ink==first,
+                  "revealed/translated prefix rerasterized an unchanged glyph");
+            ui::InkStream stream;
+            check(ui::make_ink_stream(actual,stream) && stream.payloads.size()==2,
+                  "coverage transport failed to share an identical outline at another position");
+            check(stream.words.size()<256 && stream.total_words>stream.words.size() &&
+                  stream.payloads.front().offset==stream.words.size(),"draw metadata allocated a second dense image");
+            ++draws;
+        }
+        check(labels::label_renderer.bind([](char32_t,ui::HighGlyph &,int &){return false;},80),"direct font rebind");
+        ui::Canvas stale;
+        check(!labels::prepare_label(U"アЁA",ui::LabelRole::menu_item,160*16+3,100*16+5,clip,
+              0xffffff,128,stale),"rebound face inherited a prepared label from another generation");
+        std::cout<<"immutable coverage draws="<<draws<<" label resources=3 dense draw samples=0\n";
     } else if(scenario=="centered-widget") {
         // A source-bound style-1 card title uses retail fixed-count centering
         // whereas the translated glyph hook uses measured proportional steps.
@@ -270,7 +350,8 @@ int main(int argc,char **argv) { try {
         ui::Canvas first,second;
         const auto *a=labels::prepare_speaker_name(1,name,x,y,tint,128,first);
         const auto *b=labels::prepare_speaker_name(1,name,x,y,tint,128,second);
-        check(a && a==b && b->rgba.data()==last_pixels && first.rgba.empty() && second.rgba.empty(),
+        check(a && b && a->ink_layers.front().ink==b->ink_layers.front().ink &&
+              b->ink_layers.front().ink->samples.data()==last_pixels && first.rgba.empty() && second.rgba.empty(),
               "steady speaker reallocated and repainted native ink");
         for(const auto &[text,x16,y16,rgb,opacity]:std::array<std::tuple<std::u32string_view,int,int,unsigned,unsigned>,4>{{
                 {U"Лайнер",x,y,tint,64}, {U"Лайнер",x+21,y+2,tint,128},
@@ -358,25 +439,25 @@ int main(int argc,char **argv) { try {
             return labels::finish_dialogue(cpu,false,pairs);
         };
         check(draw(20,128)==2 && submitted==1,"initial ink did not submit");
-        const auto first=labels::dialogue_cache.ink;
-        check(first && first->canvas.rgba.data()==last_pixels,"first ink buffer was copied instead of retained");
-        check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.rgba.data() &&
-              labels::dialogue_cache.ink==first,"identical dialogue did not resubmit the exact immutable canvas");
+        const auto first=last_ink.front().ink;
+        check(first && first->samples.data()==last_pixels,"first ink buffer was copied instead of retained");
+        check(draw(20,128)==2 && submitted==2 && last_ink.front().ink==first,
+              "identical dialogue did not resubmit its immutable coverage");
         ui::install(refuse,nullptr);
-        check(draw(20,128)==3 && submitted==3 && labels::dialogue_cache.ink==first &&
+        check(draw(20,128)==3 && submitted==3 && labels::dialogue_cache.glyphs.front().layer.ink==first &&
               ld32(frame+labels::dialogue_mark)==labels::dialogue_replay,
               "cached ink bypassed the live receipt or the original replay");
         ui::install(submit,nullptr);
-        check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.rgba.data() &&
-              labels::dialogue_cache.ink==first,"faded ink reused or evicted the opaque canvas");
-        check(draw(21,128)==2 && submitted==5 && labels::dialogue_cache.ink!=first && captured.x==21,
-              "changed geometry reused the stale canvas");
-        const auto moved=labels::dialogue_cache.ink;
+        check(draw(20,64)==2 && submitted==4 && last_ink.front().ink==first && captured.rgba.front()==0x40ffffffu,
+              "fade rerasterized coverage or used stale opacity");
+        check(draw(21,128)==2 && submitted==5 && last_ink.front().ink==first && captured.x==21,
+              "integer placement rerasterized coverage or kept the stale origin");
+        const auto moved=last_ink.front().ink;
         constexpr labels::MenuCodepoint remapped[]{{0x8341,U'カ'},{0x8343,U'イ'}};
-        check(draw(21,128,remapped)==2 && submitted==6 && labels::dialogue_cache.ink!=moved,
+        check(draw(21,128,remapped)==2 && submitted==6 && last_ink.front().ink!=moved,
               "same guest bytes reused an unrelated Unicode mapping");
         labels::prepare_label_font();
-        check(!labels::dialogue_cache.ink,"font reset left a stale dialogue lease");
+        check(labels::dialogue_cache.glyphs.empty(),"font reset left a stale dialogue lease");
     } else if(scenario=="translated-source-proof") {
         constexpr unsigned translated=0x1740000;
         labels::set_dialogue_font(at1_text::NativeFontConfig{});

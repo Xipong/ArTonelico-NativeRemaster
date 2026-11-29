@@ -494,6 +494,47 @@ fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
     return 0x00ffffffu | (alpha << 24u);
 }
 
+// Immutable text coverage uses the same four-sample canvas and filtering as
+// dense RGBA. Only its small placement/colour descriptors change on a redraw.
+// Resolve integer alpha before selecting overlapping ink, exactly as the CPU
+// painter does; multiplying a rounded alpha would change coverage and ties.
+fn native_ui_ink_at(sample: vec2<u32>) -> u32 {
+    let base=prm(6u);
+    let tile=4u+((sample.y/64u)*data[base]+sample.x/64u)*2u;
+    let refs=data[base+tile];
+    let count=data[base+tile+1u];
+    var pixel=0u;
+    for(var i=0u;i<count;i+=1u) {
+        let q=base+data[base+1u]+data[base+refs+i]*8u;
+        let p=vec2<i32>(sample)-bitcast<vec2<i32>>(vec2<u32>(data[q],data[q+1u]));
+        let size=vec2<u32>(data[q+2u],data[q+3u]);
+        if(any(p<vec2<i32>(0)) || any(p>=vec2<i32>(size))) {continue;}
+        let coverage=data[base+data[q+4u]+u32(p.y)*size.x+u32(p.x)];
+        let rgba=data[q+6u];
+        let opacity=rgba>>24u;
+        if(coverage==0u || opacity==0u) {continue;}
+        var rgb=rgba&0xffffffu;
+        var alpha=0u;
+        let mode=data[q+5u];
+        if(mode==0u) {
+            alpha=(coverage*opacity+7u)/15u;
+        } else if(mode==2u) {
+            alpha=(coverage*opacity+1105920u)/2211840u;
+        } else {
+            let bound=coverage>>8u;
+            let fill=coverage&255u;
+            if(bound==0u) {continue;}
+            rgb=0u;
+            for(var shift=0u;shift<24u;shift+=8u) {
+                rgb|=((((rgba>>shift)&255u)*fill+255u*(bound-fill)+bound/2u)/bound)<<shift;
+            }
+            alpha=(bound*opacity+64u)/128u;
+        }
+        if(alpha!=0u && alpha>=pixel>>24u) {pixel=rgb|(alpha<<24u);}
+    }
+    return pixel;
+}
+
 // Source cells are 7/48 logical pixels wide/high (14px quad / 96px atlas).
 // Integrate directly into each original GS sample: density does not appear,
 // and source detail is not first rounded into a 14*density bitmap. Host proves
@@ -590,7 +631,9 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
             let wx = min(upper.x, f32(sx + 1u)) - max(lower.x, f32(sx));
             let p = vec2<u32>(sx, sy);
             var src: u32;
-            if (mode >= 2u) {
+            if (mode == 8u) {
+                src = native_ui_ink_at(p);
+            } else if (mode >= 2u) {
                 src = native_ui_glyph_at(p / density, p % density);
             } else {
                 src = data[prm(6u) + sy * width * density + sx];

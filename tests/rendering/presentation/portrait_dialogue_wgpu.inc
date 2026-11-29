@@ -99,8 +99,16 @@ void qhd_portrait_dialogue_pixels() {
         text.prmodecont=1;
         text.ctx[0].xyoffset=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<32);
         using Canvas=at1::native_ui::Canvas;
-        Canvas name{body_x+16,body_y-20,8,8,std::vector<std::uint32_t>(64,0x80000000u|name_rgb)};
-        Canvas text_body{body_x+16,body_y+6,8,8,std::vector<std::uint32_t>(64,0x80000000u|ink_rgb)};
+        const auto ink_canvas=[&](int x,int y,unsigned rgba,at1::native_ui::InkMode mode,unsigned coverage) {
+            auto ink=std::make_shared<at1::native_ui::Ink>();
+            ink->width=8;ink->height=8;ink->mode=mode;
+            ink->samples.assign(8*8*16,coverage);
+            Canvas value{x,y,8,8,{},4};value.ink_layers.push_back({ink,x,y,rgba});return value;
+        };
+        using InkMode=at1::native_ui::InkMode;
+        const auto name=ink_canvas(body_x+16,body_y-20,0x80000000u|name_rgb,InkMode::label,8);
+        const auto text_body=ink_canvas(body_x+16,body_y+6,0x80000000u|ink_rgb,InkMode::placed,5*384*384);
+        const auto emphasis=ink_canvas(body_x+64,body_y+6,0x40000000u|name_rgb,InkMode::outlined_label,(68u<<8)|43u);
         const char *reason=nullptr;
         if (!draw_native_ui(text,name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
@@ -136,6 +144,8 @@ void qhd_portrait_dialogue_pixels() {
         dispatch_linear(kSceneDraw,1,0); // position of the ordinary native tail draw
         if (!draw_native_ui(text,text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
+        if (!draw_native_ui(text,emphasis,&reason))
+            throw std::runtime_error(std::string("third native ink member: ")+(reason?reason:"unknown"));
         const auto proven=scene_dialogue;
         const auto saved_params=g_param_records;
         const auto saved_vertices=LV.vertices;
@@ -171,9 +181,9 @@ void qhd_portrait_dialogue_pixels() {
         LV.ops[late].g=unrelated.get();
         refusal("another generation must not alter the dialogue or art",ticket);
         LV.ops[late].g=target_generation;
-        --LV.ops.back().after;
+        --LV.ops[late+3].after;
         refusal("unknown reader must not join freeze frontier",ticket);
-        ++LV.ops.back().after;
+        ++LV.ops[late+3].after;
         auto &first_command=g_commands.front();
         first_command.pipeline=kLoadClut;
         refusal("source palette/packed command must split the native extent",ticket);
@@ -216,7 +226,12 @@ void qhd_portrait_dialogue_pixels() {
         };
         const auto tail_a = at(tail_x + 8, body_y + 40);
         const auto tail_b = at(tail_x + 34, body_y + 40);
-        need(at(body_x + 20, body_y + 9) == ink_rgb && at(body_x + 20, body_y - 17) == name_rgb &&
+        const auto ink_over=[&](const Canvas &canvas,unsigned background) {
+            return at1::native_ui::blend(at1::native_ui::ink_pixel(canvas,16,16),background)&0xffffffu;
+        };
+        need(at(body_x + 20, body_y + 9) == ink_over(text_body,body_rgb) &&
+             at(body_x + 20, body_y - 17) == ink_over(name,base_rgb) &&
+             at(body_x + 68, body_y + 9) == ink_over(emphasis,body_rgb) &&
              at(body_x - 16, body_y - 18) == body_rgb && at(body_x + 90, body_y + 20) == body_rgb &&
              tail_a == (left ? tail_l : tail_r) && tail_b == (left ? tail_r : tail_l),
              "native body, speaker ink, chrome and original directional late tail follow portrait");

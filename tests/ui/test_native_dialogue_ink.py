@@ -36,6 +36,10 @@ class NativeDialogueInk(unittest.TestCase):
         subprocess.run([str(self.executable), "glyph-capacity"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
+    def test_immutable_coverage_preserves_dynamic_draw_parameters(self):
+        subprocess.run([str(self.executable), "coverage-parameters"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
     def test_full_source_dialogue_canvas(self):
         for scenario in ("wide", "tall", "full-source"):
             with self.subTest(scenario=scenario):
