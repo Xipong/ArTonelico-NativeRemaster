@@ -115,6 +115,24 @@ void record(unsigned index,unsigned x,unsigned y) {
 }
 int main(int argc,char **argv) { try {
     check(argc==2,"one scenario required");
+    {
+        constexpr unsigned at=0x1f00ffe;
+        ram_revision::Proof proof;
+        unsigned scans=0;
+        const auto verify=[&]{++scans;return true;};
+        check(proof.check(at,6,verify) && proof.check(at,6,verify) && scans==1,
+              "stable source proof still scans");
+        ram_revision::written(at+0x2000000,1);
+        check(proof.check(at,6,verify) && scans==2,"EE mirror write missed source proof");
+        ram_revision::written(at+3,1);
+        check(proof.check(at,6,verify) && scans==3,"second-page write missed source proof");
+        ram_revision::written(at+0x2000,1);
+        check(proof.check(at,6,verify) && scans==3,"unrelated page invalidated source proof");
+        check(proof.check(at,6,verify),"stable revision proof lost");
+        ram_revision::written(at,1);
+        check(!proof.check(at,6,[]{return false;}),"changed bytes accepted");
+        check(proof.check(at,6,verify) && scans==4,"failed validation became a permanent proof");
+    }
     const std::string_view scenario=argv[1];
     ui::install(submit,nullptr);labels::label_font=glyph;
     auto cpu=prepare();
