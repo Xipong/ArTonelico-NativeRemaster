@@ -30,19 +30,30 @@ inline bool sprite_source(std::uint32_t p, numbers::Glyph g) noexcept {
         !ld16(p+14) && !ld16(p+16) && !ld16(p+18);
 }
 inline bool font_source(numbers::Kind kind) noexcept {
-    constexpr char expected[]="0123456789+-*/:. ";
     if (ld32(0x40c068)!=font || ld32(font+20)!=alphabet ||
-        std::memcmp(PS2_RAM+alphabet,expected,sizeof(expected)) ||
         ld32(0x56e288)!=0x3f800000 || ld32(0x56e28c)!=0x3f800000 ||
         ld32(0x9680fc)!=0x3f800000 || ld32(0x968108)!=0x44d80000 ||
         ld32(0x96810c)!=0x44e40000 || ld32(0x9680d8)!=0x00006425 ||
         ld32(0x94b1e4)!=0x44 || ld32(0x968110)!=0x118b58 ||
         ld32(0x968160)!=0x117648 || ld32(0x970350)!=0x11b9e8) return false;
-    const auto atlas=kind==numbers::Kind::burst?0x49d6d8u:0x49da60u;
-    for (unsigned i=0;i<10;++i)
-        if (!sprite_source(atlas+20*i,numbers::glyph(kind,char('0'+i)))) return false;
-    return sprite_source(kind==numbers::Kind::burst?0x49d7a0u:0x49db28u,
-                         numbers::glyph(kind,kind==numbers::Kind::burst?'%':'/'));
+    namespace revision=source_memory_revision;
+    static constexpr char expected[]="0123456789+-*/:. ";
+    static_assert(revision::covers_data(revision::Proof::battle_stats_font,alphabet,sizeof(expected)) &&
+        revision::covers_data(revision::Proof::battle_burst_font,alphabet,sizeof(expected)) &&
+        revision::covers_data(revision::Proof::battle_stats_font,0x49da60,220) &&
+        revision::covers_data(revision::Proof::battle_burst_font,0x49d6d8,220));
+    // One verification per admitted table revision, shared by HP/MP rows.
+    // The selectors and live scale/context above are still checked every time.
+    static std::array<revision::CachedCheck,2> checks;
+    const bool burst=kind==numbers::Kind::burst;
+    const auto proof=burst?revision::Proof::battle_burst_font:revision::Proof::battle_stats_font;
+    return checks[burst].matches(revision::revision(PS2_RAM,proof),[kind,burst] {
+        if (std::memcmp(PS2_RAM+alphabet,expected,sizeof(expected))) return false;
+        const auto atlas=burst?0x49d6d8u:0x49da60u;
+        for (unsigned i=0;i<10;++i)
+            if (!sprite_source(atlas+20*i,numbers::glyph(kind,char('0'+i)))) return false;
+        return sprite_source(atlas+200,numbers::glyph(kind,burst?'%':'/'));
+    });
 }
 inline bool descriptor(std::uint32_t d, bool numeric) noexcept {
     if (ld16(d+8) || ld16(d+10) || ld32(d+12)!=(numeric?20u:0u)) return false;
