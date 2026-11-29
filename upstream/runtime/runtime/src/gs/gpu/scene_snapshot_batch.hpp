@@ -12,6 +12,15 @@ struct Rect {
     std::uint32_t x{}, y{}, w{}, h{};
     std::uint64_t area() const { return std::uint64_t(w)*h; }
 };
+// Dependencies are directional: only a later snapshot is hoisted. A
+// hardware read/write in the ordered pass still sees preceding draws.
+enum Plane : unsigned { color=1u, depth=2u };
+inline bool snapshot_conflict(Rect prior, unsigned writes, Rect next, unsigned reads) {
+    return (writes & reads) && prior.area() && next.area() &&
+        std::uint64_t(prior.x)+prior.w>next.x && std::uint64_t(next.x)+next.w>prior.x &&
+        std::uint64_t(prior.y)+prior.h>next.y && std::uint64_t(next.y)+next.h>prior.y;
+}
+
 inline Rect unite(Rect a, Rect b) {
     if (!a.area()) return b;
     const auto x=std::min(a.x,b.x), y=std::min(a.y,b.y);

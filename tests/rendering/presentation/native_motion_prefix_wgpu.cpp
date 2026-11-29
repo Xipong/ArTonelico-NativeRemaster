@@ -236,7 +236,8 @@ void world_field_clear_fixture() {
          "one ordered dispatch zeros both words at the start, middle and end of the sample arena");
 }
 
-void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false) {
+void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false,
+        bool storage_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
@@ -451,18 +452,57 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         };
         add(reader(1,65534,0x80112233u));
         add(reader(2,65535,0x80445566u));
-        const auto read_only=run(0,1,2);
+        const auto read_only=run(0,1,1);
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        need(read_only==run(0,1,2),"grouping retains serial exact Z reuse");
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
         need(read_only[spot]==0x9a445566u && read_only[spot+plane]==65534u &&
             read_only[spot+2*plane]==std::bit_cast<unsigned>(65534.f/16777216.f),
             "overlapping read-only World draws reuse one exact Z snapshot");
         add(stamp(3,65536,0x80778899u,1,0x30));
         add(reader(4,65535,0x80ffffffu)); // Must see Z = 65536, not the stale seed.
-        const auto after_write=run(0,2,4);
+        const auto after_write=run(0,2,3);
         need(after_write[spot]==0x9a778899u && after_write[spot+plane]==65536u &&
             after_write[spot+2*plane]==std::bit_cast<unsigned>(65536.f/16777216.f),
             "depth writer invalidates the snapshot before the next reader");
         std::cout<<"World depth snapshots: overlapping readers 2 -> 1 exact copies, "
                     "with post-write recopy and expected color/raw/float pixels.\n";
+        return;
+    }
+    if (storage_fixture) {
+        frame.seed.reset();
+        // Two storage-depth draws have disjoint scissored coverage. The
+        // third overlaps the first and must observe both of its writes.
+        for (unsigned i=0;i<3;++i) {
+            auto node=stamp(1100+i,11+i,0x60303020u+i*0x00100408u,2,0x30,true);
+            node->material->look.storage_depth=true;
+            node->material->look.sloped_depth=false;
+            node->scissor={16u*(i==1),0,16,height};
+            add(node);
+        }
+        const auto grouped=run(2,2,2);
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        const auto serial=run(3,3,3);
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        need(grouped==serial,"grouped storage World preserves RGBA, integer Z and float Z");
+        constexpr unsigned spot=6*width+6, right=6*width+20, plane=width*height;
+        need(grouped[spot]!=grouped[right] && grouped[spot+plane]==13 && grouped[right+plane]==12,
+            "both disjoint areas are painted and the overlap sees its latest raw depth");
+        frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset();
+        auto color=stamp(1103,21,0x60602030u,1,0x30,true);
+        auto depth=stamp(1104,22,0x60903060u,2,0x30);
+        auto newer=stamp(1105,23,0x60903060u,2,0x30);
+        color->material->look.zwrite=false;
+        depth->material->look.mask=0;
+        newer->material->look.mask=0;
+        for (const auto &node:{color,depth,newer}) { node->scissor={0,0,16,height}; add(node); }
+        const auto planes=run(1,2,2);
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        const auto serial_planes=run(1,2,3);
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        need(planes==serial_planes && planes[spot]!=planes[right] && planes[spot+plane]==23 &&
+            planes[right+plane]==0, "overlapping color-only and Z-only operations share one pass, but the next Z reader waits");
+        std::puts("ordered World storage and cross-plane frontiers: two passes vs three, identical RGBA and both Z planes");
         return;
     }
     if (fused_wave_fixture) {
@@ -1789,6 +1829,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="world-depth-snapshot-reuse") {
         hw::world_z16_replay_fixture(false,false,true);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-storage-frontier") {
+        hw::world_z16_replay_fixture(false,false,false,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="fused-world-field-waves") {
