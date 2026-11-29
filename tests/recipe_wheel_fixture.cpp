@@ -119,6 +119,13 @@ int main(int argc,char**argv){try{
  for(int fault=0;fault<4;++fault){transport.publish_environment({true,true,true,8});birth_recipe();packet_mode=fault!=0;check(wide.begin_frame(tick+1),"wide wheel refusal frame");present_recipe(fault!=1,fault!=2);
   if(fault==3)transport.publish_environment({true,true,true,9});auto calls=dispatch_count;wheel_recipe(-1,110);run_mapping();check(dispatch_count==calls,"unproven wide wheel dispatched");wide.finish_frame(tick);
  }
- transport.publish_environment({true,true,false,10});packet_mode=false;birth_recipe(4,6);setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,15,104),"last row source seed");present_recipe();auto calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls&&ld16(G+1088)==15,"wheel wrapped past last row");
+ transport.publish_environment({true,true,false,10});packet_mode=false;
+ birth_recipe();present_recipe();
+ for(unsigned i=0;i<5;++i)present_recipe(false);
+ auto calls=dispatch_count;wheel_recipe(-1);run_mapping();
+ check(dispatch_count==calls+1&&ld16(G+1088)==1&&ld16(F+28810)==10,"held Recipe image lost a fresh wheel action after source registry turnover");
+ birth_recipe();fixture_render::renderer_geometry=false;present_recipe();fixture_render::renderer_geometry=true;
+ calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls,"bare classic Recipe ACK invented a wheel surface");
+ birth_recipe(4,6);setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,15,104),"last row source seed");present_recipe();calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls&&ld16(G+1088)==15,"wheel wrapped past last row");
  std::cout<<"Recipe wheel original clamp/mapping/one-shot PASS\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

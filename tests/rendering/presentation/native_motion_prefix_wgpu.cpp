@@ -23,7 +23,7 @@ WGPUBuffer field_parameter_page{},captured_field_page{};
 bool capture_field_page{};
 unsigned field_parameter_copies{},queued_field_metadata{};
 unsigned pose_page_allocations{},queued_pose_writes{};
-unsigned wide_field_uploads{},wide_field_page_starts{},world_direct_resolves{};
+unsigned wide_field_uploads{},wide_field_page_starts{},world_direct_resolves{},world_texture_imports{};
 std::uint64_t field_parameter_copy_bytes{};
 }
 
@@ -92,6 +92,8 @@ extern "C" WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice device,const WGPU
     const auto &label=desc->label;
     const auto name=label.data ? std::string_view(label.data,label.length==WGPU_STRLEN ?
         std::strlen(label.data) : label.length) : std::string_view{};
+    world_texture_imports+=measure_world && name=="native decoded texture" &&
+        desc->usage==(WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
     if (measure_world && name=="replay world field metadata") {
         if (capture_field_page) allocation.usage|=WGPUBufferUsage_CopySrc;
         field_parameter_page=__real_wgpuDeviceCreateBuffer(device,&allocation);
@@ -236,7 +238,12 @@ void world_field_clear_fixture() {
          "one ordered dispatch zeros both words at the start, middle and end of the sample arena");
 }
 
-void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false) {
+template<unsigned width,unsigned height>
+void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPassColorAttachment (&colors)[2],
+        WGPURenderPassDepthStencilAttachment &depth,WGPURenderPassDescriptor &pass,bool import_only);
+
+void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false,
+        bool storage_fixture=false,bool shared_import_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
@@ -361,6 +368,11 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     need(live::motion_snapshot_seed(encoder,*g) && frame.seed->exact_z16,"seed owns certified R32 and float Z16");
     submit(encoder);
 
+    if (shared_import_fixture) {
+        canonical_world_fixture<width,height>(stamp,submit,colors,depth,pass,true);
+        return;
+    }
+
     auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};
     desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst;
@@ -440,6 +452,70 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         wgpuBufferRelease(read);
         return pixels;
     };
+    if (snapshot_reuse_fixture) {
+        constexpr unsigned spot=6*width+6,plane=width*height;
+        const auto reader=[&](unsigned id,unsigned z,unsigned color) {
+            auto n=stamp(id,z,color,2,0x30);
+            n->material->look.storage_depth=true;
+            n->material->look.sloped_depth=false;
+            n->material->look.zwrite=false;
+            return n;
+        };
+        add(reader(1,65534,0x80112233u));
+        add(reader(2,65535,0x80445566u));
+        const auto read_only=run(0,1,1);
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        need(read_only==run(0,1,2),"grouping retains serial exact Z reuse");
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        need(read_only[spot]==0x9a445566u && read_only[spot+plane]==65534u &&
+            read_only[spot+2*plane]==std::bit_cast<unsigned>(65534.f/16777216.f),
+            "overlapping read-only World draws reuse one exact Z snapshot");
+        add(stamp(3,65536,0x80778899u,1,0x30));
+        add(reader(4,65535,0x80ffffffu)); // Must see Z = 65536, not the stale seed.
+        const auto after_write=run(0,2,3);
+        need(after_write[spot]==0x9a778899u && after_write[spot+plane]==65536u &&
+            after_write[spot+2*plane]==std::bit_cast<unsigned>(65536.f/16777216.f),
+            "depth writer invalidates the snapshot before the next reader");
+        std::cout<<"World depth snapshots: overlapping readers 2 -> 1 exact copies, "
+                    "with post-write recopy and expected color/raw/float pixels.\n";
+        return;
+    }
+    if (storage_fixture) {
+        frame.seed.reset();
+        // Two storage-depth draws have disjoint scissored coverage. The
+        // third overlaps the first and must observe both of its writes.
+        for (unsigned i=0;i<3;++i) {
+            auto node=stamp(1100+i,11+i,0x60303020u+i*0x00100408u,2,0x30,true);
+            node->material->look.storage_depth=true;
+            node->material->look.sloped_depth=false;
+            node->scissor={16u*(i==1),0,16,height};
+            add(node);
+        }
+        const auto grouped=run(2,2,2);
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        const auto serial=run(3,3,3);
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        need(grouped==serial,"grouped storage World preserves RGBA, integer Z and float Z");
+        constexpr unsigned spot=6*width+6, right=6*width+20, plane=width*height;
+        need(grouped[spot]!=grouped[right] && grouped[spot+plane]==13 && grouped[right+plane]==12,
+            "both disjoint areas are painted and the overlap sees its latest raw depth");
+        frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset();
+        auto color=stamp(1103,21,0x60602030u,1,0x30,true);
+        auto depth=stamp(1104,22,0x60903060u,2,0x30);
+        auto newer=stamp(1105,23,0x60903060u,2,0x30);
+        color->material->look.zwrite=false;
+        depth->material->look.mask=0;
+        newer->material->look.mask=0;
+        for (const auto &node:{color,depth,newer}) { node->scissor={0,0,16,height}; add(node); }
+        const auto planes=run(1,2,2);
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        const auto serial_planes=run(1,2,3);
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        need(planes==serial_planes && planes[spot]!=planes[right] && planes[spot+plane]==23 &&
+            planes[right+plane]==0, "overlapping color-only and Z-only operations share one pass, but the next Z reader waits");
+        std::puts("ordered World storage and cross-plane frontiers: two passes vs three, identical RGBA and both Z planes");
+        return;
+    }
     if (fused_wave_fixture) {
         const auto prepare=[&](bool barrier,unsigned tail=16) {
             frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset();
@@ -1132,6 +1208,12 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
              <<"resident world field: two shared passes, zero copies per plane vs five; all pixels identical\n"
              <<"resident field material: zero warm group creations vs five uncached; all pixels identical\n";
 
+    canonical_world_fixture<width,height>(stamp,submit,colors,depth,pass,false);
+}
+
+template<unsigned width,unsigned height>
+void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPassColorAttachment (&colors)[2],
+        WGPURenderPassDepthStencilAttachment &depth,WGPURenderPassDescriptor &pass,bool import_only) {
     // Exercise actual IMAGE/CLUT source commands. Reuse a material across
     // its two captured latch positions in one canonical World tape.
     constexpr unsigned bp=0x3300,pal0=0x3340,pal1=0x3380;
@@ -1173,10 +1255,10 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     struct SourceResult {
         std::array<unsigned,width*height*3> pixels{};
         unsigned passes{},dispatches{},draws{},color_copies{},depth_copies{},prefixes{},uploads{},pages{};
-        unsigned clears{},compute_clears{};
+        unsigned clears{},compute_clears{},imports{};
         std::uint64_t clear_bytes{};
     };
-    enum class Domain { single_call, carried, isolated, split, wrap };
+    enum class Domain { single_call, carried, isolated, split, wrap, shared_import, palette_import };
     const auto source_run=[&](bool wide,bool wrap,bool serial=false,Domain domain=Domain::single_call) -> SourceResult {
         if (wide) setenv("AT1_WORLD_SOURCE_FIELD_WIDE_QA","1",1);
         if (serial) setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
@@ -1197,17 +1279,36 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
             auto &op=live::push_op(live::LOp::World,target.get());
             op.world=node;
         };
+        const auto bind_indexed_source=[&](const auto &node) {
+            auto &words=node->material->setup;
+            words[12]=bp; words[13]=1; words[15]=3u|(3u<<8);
+            fmt_words(PSMT8,bp,1,words.data()+25);
+            node->material->buffer=resident_buffer(std::span<const unsigned>(words),WGPUBufferUsage_Storage);
+        };
         auto a=stamp(4000,19,0x80808080,2,0x3a,true,64u,false,3);
         auto b=std::make_shared<live::WorldInstance>(*a);
         a->source.setup[22]=slots[0]; b->source.setup[22]=slots[1];
-        auto &words=a->material->setup;
-        words[12]=bp;words[13]=1;words[15]=3u|(3u<<8);
-        fmt_words(PSMT8,bp,1,words.data()+25);
-        a->material->buffer=resident_buffer(std::span<const unsigned>(words),WGPUBufferUsage_Storage);
+        bind_indexed_source(a);
         b->source.object.source.anchor[0]=30.f;
         b->state=world_uniform(b->source,*target,*b->mesh);
         b->uniform=upload_world_parameters(b->state);
-        if (domain!=Domain::single_call) {
+        const bool palette_change=domain==Domain::palette_import;
+        const bool separate_materials=palette_change || domain==Domain::shared_import;
+        const bool multi_call=domain!=Domain::single_call && !separate_materials;
+        if (separate_materials) {
+            // Start with a real import followed by three independent World
+            // materials that resolve to its immutable texture.
+            texture_import::invalidate();
+            for (unsigned i=0;i<(palette_change ? 8u : 4u);++i) {
+                const auto slot=i/4;
+                auto node=stamp(4010+i,19+i,0x80808080u-(i%4)*0x00070707u,2,0x3a,true,64u,false,3);
+                node->source.setup[22]=slots[slot];
+                node->material->texture.reset();
+                if (slot) node->source.object.source.anchor[0]=30.f;
+                bind_indexed_source(node);
+                on_tape(node);
+            }
+        } else if (multi_call) {
             const std::array nodes{a,b,b,a};
             for (unsigned j=0;j<nodes.size();++j) {
                 hw::scene_position(j+1);
@@ -1239,13 +1340,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         }};
         auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
         world_color_copies=world_depth_copies=world_passes=world_field_passes=world_compute_dispatches=0;
-        wide_field_uploads=wide_field_page_starts=world_direct_resolves=0;
+        wide_field_uploads=wide_field_page_starts=world_direct_resolves=world_texture_imports=0;
         field_clear_calls=field_compute_clears=0;
         field_clear_bytes=0;
         watched_field_buffer=g_gpu.field_samples;
         const auto initial_draws=draw_calls;
         measure_world=true;
-        if (domain!=Domain::single_call) {
+        if (multi_call) {
             need(!hw::scene_encode(enc,1,nullptr,nullptr,&chunks) && chunks.world_field_tag==3,
                  "fresh canonical domain starts with tag 2");
             // Give another writer the same arena and actual tag-1 shader on
@@ -1270,6 +1371,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         result.draws=draw_calls-initial_draws; result.color_copies=world_color_copies; result.depth_copies=world_depth_copies;
         result.prefixes=static_cast<unsigned>(closed.commands.size());
         result.uploads=wide_field_uploads;result.pages=wide_field_page_starts;
+        result.imports=world_texture_imports;
         result.clears=field_clear_calls; result.compute_clears=field_compute_clears; result.clear_bytes=field_clear_bytes;
         const auto read=gpu::make_buffer(sizeof result.pixels,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
         const WGPUExtent3D area{width,height,1};
@@ -1291,6 +1393,34 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
         return result;
     };
+    const auto verify_import=[&] {
+        const auto shared=source_run(false,false,false,Domain::shared_import);
+        const auto shared_serial=source_run(false,false,true,Domain::shared_import);
+        need(shared.imports==1 && shared_serial.imports==1,"four separate World materials share one real texture import");
+        std::cout<<"Canonical World textures: imports="<<shared.imports<<" field passes="<<shared.passes
+                 <<" resolves="<<shared.dispatches<<" snapshot copies="<<shared.color_copies<<'/'<<shared.depth_copies
+                 <<" serial snapshot copies="<<shared_serial.color_copies<<'/'<<shared_serial.depth_copies<<'\n';
+        // The serial route snapshots both planes for each of the eight triangles.
+        need(shared.passes==2 && shared.dispatches==1 && !shared.color_copies && !shared.depth_copies &&
+             !shared_serial.passes && shared_serial.color_copies==8 && shared_serial.depth_copies==8,
+             "World texture cache hits keep four overlapping strips in one canonical gather and resolve");
+        constexpr auto shared_pixel=8*width+8;
+        need(shared.pixels==shared_serial.pixels && shared.pixels[shared_pixel]!=shared.pixels[0] &&
+             shared.pixels[width*height+shared_pixel]!=65543u,
+             "shared-import World gather preserves ordered RGBA, raw Z16S and float depth");
+        std::cout<<"Canonical World texture reuse: one real import and four overlapping materials in one gather and resolve. RGBA and both depth planes match serial snapshots.\n";
+        const auto palette_groups=source_run(false,false,false,Domain::palette_import);
+        const auto palette_serial=source_run(false,false,true,Domain::palette_import);
+        need(palette_groups.imports==2 && palette_serial.imports==2 &&
+             palette_groups.passes==4 && palette_groups.dispatches==2 &&
+             !palette_groups.color_copies && !palette_groups.depth_copies &&
+             palette_groups.pixels==palette_serial.pixels,
+             "an indexed palette miss still closes the previous World group before importing");
+    };
+    if (import_only) {
+        verify_import();
+        return;
+    }
     const auto prior=source_run(false,false);
     const auto wide_source=source_run(true,false);
     const auto serial_source=source_run(false,false,true);
@@ -1325,6 +1455,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
          restarted.clears==carried.clears && restarted.clear_bytes==carried.clear_bytes,
          "physical split and wrap clear, fresh logical submit keeps one initial clear");
     std::cout<<"Canonical field domain: four calls and one tag-1 writer use 1 full + 1 partial clear vs 3 full + 1 partial. Split and wrap each add one full clear, with exact color/raw/float depth.\n";
+    verify_import();
 }
 
 void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snapshots) {
@@ -1760,6 +1891,22 @@ int main(int argc,char **argv) try {
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
     if (argc == 2 && std::string_view(argv[1]) == "qhd-portrait-dialogue") {
         hw::qhd_portrait_dialogue_pixels();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "retained-pointer-geometry") {
+        hw::retained_pointer_geometry_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-depth-snapshot-reuse") {
+        hw::world_z16_replay_fixture(false,false,true);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-storage-frontier") {
+        hw::world_z16_replay_fixture(false,false,false,true);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-source-import") {
+        hw::world_z16_replay_fixture(false,false,false,false,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="fused-world-field-waves") {

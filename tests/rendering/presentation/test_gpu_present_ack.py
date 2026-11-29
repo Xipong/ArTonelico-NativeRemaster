@@ -56,7 +56,8 @@ def presentation_scopes(source: str) -> str:
     post::g_presented_async = false;
     const bool measure = false, post_writes = post::mode() == 1;
     // No native prefix is recorded, so only the final owner can upload.
-    const struct { bool deferred_upload; } chunk_state{post_writes};
+    constexpr bool overlap_prefixes = false;
+    const struct { bool deferred_upload; unsigned submitted; } chunk_state{post_writes,0};
     SceneMotionOutput::Commands finished_suffix;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
@@ -187,6 +188,11 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     proc = self.run_case(self.binary, mode, 'slow-motion', scenario)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertIn(f"overlapping seals: {scenario} cannot take successor's turn PASS", proc.stdout)
+
+    def test_due_canonical_worker_turn_preserves_the_exact_source(self):
+        proc = self.run_case(self.binary, 2, 'canonical-worker-turn')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('canonical worker turn: nonblocking ingress, wake, exact ACK PASS', proc.stdout)
 
     def test_clocked_originals_keep_their_deadlines_and_fifo(self):
         for mode in (0, 1, 2):
@@ -333,6 +339,19 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         result = run_presentation_case(self.binary, 0, 'parallel-finish')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('atomic submit, partial failure and expiry PASS', result.stdout)
+
+    def test_multiple_confirmed_holds_preserve_each_source_receipt_at_supported_rates(self):
+        for hz in (120, 144, 165, 200, 240, 360):
+            with self.subTest(hz=hz):
+                proc = self.run_case(self.binary, 2, 'held-chain', str(hz), '0', '0')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('ordered HUDs, exact B and bounded horizon PASS', proc.stdout)
+        for hz in (120, 240):
+            with self.subTest(prequeue=hz):
+                proc = self.run_case(self.binary, 2, 'held-chain', str(hz), '0', '1')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        proc = self.run_case(self.binary, 2, 'held-chain', '360', '1', '0')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_optional_dx12_finish_does_not_block_canonical_sources(self):
         for mode in (0, 2):

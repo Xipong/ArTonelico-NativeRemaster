@@ -1,6 +1,8 @@
 #include "at1_caption_transport.hpp"
+#include "at1_deferred_enter.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_scene_fade.hpp"
 #include "../dma_fixture_boundaries.hpp"
 #include "gs/gif.hpp"
 #include "ps2/cpu.hpp"
@@ -65,12 +67,26 @@ void transfer_hse(const std::uint8_t *data,unsigned qwc,std::span<const at1_scen
 void transfer_native(const at1::native_packets::Message &message) {
     transfer(3, message.packet.data(), message.qwc);
     native = message;
+    native->packet = bytes;
 }
 void transfer_scene(const at1_scene_provenance::Message &) {
     throw std::runtime_error("unexpected scene transfer");
 }
 void transfer_q38(const std::uint8_t *, unsigned, const q38_source::Receipt &) {
     throw std::runtime_error("unexpected Q38 transfer");
+}
+// The production DMA body sees the real deferred and fade owner types, but
+// this fixture authors only caption/portrait claims. Their separate transfer
+// suites exercise these endpoints; reaching one here is a fixture failure.
+bool transfer_deferred(std::span<const std::uint8_t>,std::span<const at1::deferred_enter::Operation>) {
+    throw std::runtime_error("unexpected deferred transfer");
+}
+bool sparse_hse_ready() { throw std::runtime_error("unexpected sparse HSE admission"); }
+void transfer_sparse_hse(const at1::native_packets::Message &) {
+    throw std::runtime_error("unexpected sparse HSE transfer");
+}
+void transfer_fade(const std::uint8_t *,unsigned,gs::scene_fade::Receipt) {
+    throw std::runtime_error("unexpected source fade transfer");
 }
 }
 
@@ -187,6 +203,7 @@ void portrait_scheduler_boundary(std::string_view scenario) {
 void reset() {
     at1::native_packets::reset();
     ps2::scratch_revision::invalidate();
+    ps2::gs::scene_fade::pending={};
     ps2::g_halted = ps2::g_state_request = ps2::kernel::pending_unwind = false;
     ps2::g_state_operation = 0;
     ps2::event_calls = ps2::refill_calls = 0;

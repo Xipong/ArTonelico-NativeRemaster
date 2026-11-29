@@ -7,6 +7,7 @@
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
+#include "at1_geometry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +38,7 @@ std::uint64_t clock = 10000, stores = 0, last_offset = 0;
 std::size_t last_size = 0;
 unsigned checks = 0, reads = 0, callbacks = 0, completions = 0, wakes = 0, switches = 0, blocks = 0;
 bool fail = false, short_read = false, have_thread = false;
+std::function<void()> ee_staging_check, ee_completion_check;
 k::Thread waiter{};
 struct AsyncRead {
     std::mutex mutex;
@@ -52,6 +54,7 @@ std::uint8_t pattern(std::uint64_t at) { return static_cast<std::uint8_t>(at * 1
 void stage(std::uint64_t at, void *out, std::size_t n) {
     ++reads; last_offset = at; last_size = n;
     check(std::equal(before_read.begin(), before_read.end(), iop::g_ram), "no guest publication before backing read");
+    if (ee_staging_check) ee_staging_check();
     auto *p = static_cast<std::uint8_t *>(out);
     const auto available = short_read ? std::min<std::size_t>(17, n) : n;
     for (std::size_t i = 0; i < available; ++i) p[i] = pattern(at + i);
@@ -85,7 +88,10 @@ void published(std::uint32_t dst, std::uint64_t offset, std::size_t n) {
     const bool bulk = !iop::g_watch_hi && p < 0x00800000u && n <= 0x00800000u - p;
     check(stores == (bulk ? 0 : n), "ordinary RAM removes dispatch; fallback dispatches every byte");
 }
-void completed() { check(std::equal(expected.begin(), expected.end(), iop::g_ram), "publication precedes completion/wakeup/callback"); }
+void completed() {
+    check(std::equal(expected.begin(), expected.end(), iop::g_ram), "publication precedes completion/wakeup/callback");
+    if (ee_completion_check) ee_completion_check();
+}
 iop::Cpu call(const char *lib, std::uint32_t index, std::array<std::uint32_t, 4> args = {}) {
     iop::Cpu c{}; std::copy(args.begin(), args.end(), c.r + 4); c.r[2] = 0x5c5c5c5c;
     hles.at({lib, index})(c); return c;
@@ -194,6 +200,56 @@ void complete_call(std::uint32_t id) {
 }
 }
 namespace fixture {
+void ee_cache_publication() {
+    clear();k::install_cdvd();k::install_cdvdfsv();
+    namespace scene=ps2::scene_source;
+    auto &resources=ps2::at1_geometry::world_resources;
+    resources.clear();
+    check(!ps2::scene_registry_revision::enabled.load(),"production observer does not require diagnostics");
+    constexpr unsigned at=0x12000, offset=31*ps2::disc::kSector;
+    std::fill_n(ps2::g_ram+at,256,0xa5);
+    unsigned source_reads=0;
+    const auto mesh=[&] {
+        return resources.get(at,16,[&] {
+            ++source_reads;return std::span<const std::uint8_t>(ps2::g_ram+at,16);
+        },[](scene::WorldGeometry &value,std::span<const std::uint8_t> bytes) {
+            value.count=1;value.topology=scene::WorldTopology::points;
+            value.vertices[0].local={float(bytes[0]),0,0,1};return true;
+        });
+    };
+    const auto material=[&] {
+        return resources.get_material(at+64,16,[&] {
+            ++source_reads;return std::span<const std::uint8_t>(ps2::g_ram+at+64,16);
+        },[](scene::WorldMaterial &value,std::span<const std::uint8_t> bytes) {
+            value.registers={{0,bytes[0]}};return true;
+        });
+    };
+    const auto old_mesh=mesh();const auto old_material=material();
+    ee_staging_check=[&] {
+        check(mesh()==old_mesh&&material()==old_material&&source_reads==2,
+              "staging may not dirty live scene consumers");
+    };
+    ee_completion_check=[&] {
+        check(mesh()->vertices[0].local[0]==float(pattern(offset)) &&
+              material()->registers[0].value==pattern(offset+64),
+              "original RPC ACK observes both new native scene consumers");
+        check(source_reads==4,"each consumer re-reads exactly its published range");
+    };
+    const std::uint32_t args[4]={31,1,0x30012000u,0};
+    std::memcpy(ps2::g_ram+0x100,args,sizeof args);
+    check(!servers.at(0x80000595u)(1,0x100,sizeof args,0x200,4),"EE RPC remains pending until its due job");
+    check(scheduled.size()==1&&source_reads==2&&!completions,"submission preserves cached source leases");
+    const auto job=scheduled.front().job;
+    fail=true;bool threw=false;
+    try{jobs.at(job.kind)(job);}catch(const std::runtime_error&){threw=true;}
+    check(threw&&!completions&&mesh()==old_mesh&&material()==old_material&&source_reads==2,
+          "failed staging has no dirty/ACK side effects");
+    fail=false;jobs.at(job.kind)(job);
+    check(completions==1&&old_mesh->vertices[0].local[0]==165.f&&old_material->registers[0].value==0xa5,
+          "successful publication preserves queued immutable leases");
+    ee_staging_check={};ee_completion_check={};resources.clear();scene::world_write_observer.store(nullptr);
+}
+
 void boundaries() {
     const std::array<std::pair<std::uint32_t, std::size_t>, 10> spans{{
         {0x40001, 0}, {0x801ffff1, 37}, {0xa0400021, 4096}, {17, 3 * iop::kRamSize + 37},
@@ -428,6 +484,7 @@ void stream() {
 int main(int argc, char **argv) {
     try {
         fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true); fixture::stream();
+        fixture::ee_cache_publication();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
         std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":4,\"checks\":" << fixture::checks << "}\n";

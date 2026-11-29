@@ -47,7 +47,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
         '-std=c++20', '-O1', '-UNDEBUG', '-ffp-contract=off',
         '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', '-DAT1_MODE5_WGPU',
-        '-I', ENGINE / 'include', '-I', ENGINE.parent / 'runtime/include',
+        '-I', ENGINE / 'include', '-I', ENGINE.parent / 'runtime/include', '-I', ROOT / 'native',
         '-I', ROOT / 'tests/rendering/effects', '-I', tmp_path, '-I', sdk / 'include',
         ROOT / 'tests/rendering/effects/effect_recipe_cpu.cpp', ROOT / 'tests/rendering/effects/effect_mode5_wgpu.cpp',
         ENGINE.parent / 'runtime/src/at1_native_effect_assets.cpp',

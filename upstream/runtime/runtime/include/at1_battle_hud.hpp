@@ -88,6 +88,9 @@ inline bool stretched_frame(std::uint32_t sp, std::uint32_t sprite) noexcept {
 
 inline bool panel(std::uint32_t sp, std::uint32_t sprite) noexcept {
     using namespace detail;
+    // All admitted frame pieces, type-0 labels and name indices belong to
+    // this atlas range. Other UI producers do not need a battle stack walk.
+    if (sprite<frame_atlas || sprite>0x49db28u) return false;
     if (sprite==frame_atlas && frame(sp)) return true; // inline middle/side XYZ
     if (stretched_frame(sp,sprite)) return true;
     if (!stack(sp,96) || ld64(sp+48)!=0x114a70) return false;

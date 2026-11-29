@@ -49,6 +49,12 @@ int main(int argc, char **argv) { try {
     check(!disabled.bind_cold_boot(elf,error)&&!error.empty(),"source RAM mismatch");
     check(std::memcmp(mismatched.data(),g_ram,kRamSize)==0,"rejected source changed RAM");
     g_ram[0xa77b7c]^=1;
+    constexpr auto actor_projector=0x128f2c;
+    g_ram[actor_projector]^=1;
+    check(!disabled.bind_cold_boot(elf,error)&&error=="actor projector source mismatch",
+          "modified actor projector accepted");
+    check(g_ram[actor_projector]==(ram[actor_projector]^1),"rejected actor source changed RAM");
+    g_ram[actor_projector]^=1;
 
     Patch enabled;
     check(enabled.bind_cold_boot(elf,error),"successful binding");

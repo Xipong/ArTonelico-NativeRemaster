@@ -644,25 +644,25 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     }
     {
         auto c=seal(*second,r,3); // third transport token, second authored world state
-        c.held={2,a.deadline_ns+span,{a.timeline.epoch,a.timeline.time_ns+span},l->color()};
+        c.held[0]={2,a.deadline_ns+span,{a.timeline.epoch,a.timeline.time_ns+span},l->color()};
         for (const auto bad : {gpu::HeldWorldSource{}, // unproved skipped source
-                               gpu::HeldWorldSource{2,c.held.deadline_ns,c.held.timeline,r->color()},
-                               gpu::HeldWorldSource{1,c.held.deadline_ns,c.held.timeline,l->color()},
-                               gpu::HeldWorldSource{2,c.deadline_ns,c.held.timeline,l->color()},
-                               gpu::HeldWorldSource{2,c.held.deadline_ns,{1,c.held.timeline.time_ns},l->color()},
-                               gpu::HeldWorldSource{2,c.held.deadline_ns,c.timeline,l->color()}}) {
+                               gpu::HeldWorldSource{2,c.held[0].deadline_ns,c.held[0].timeline,r->color()},
+                               gpu::HeldWorldSource{1,c.held[0].deadline_ns,c.held[0].timeline,l->color()},
+                               gpu::HeldWorldSource{2,c.deadline_ns,c.held[0].timeline,l->color()},
+                               gpu::HeldWorldSource{2,c.held[0].deadline_ns,{1,c.held[0].timeline.time_ns},l->color()},
+                               gpu::HeldWorldSource{2,c.held[0].deadline_ns,c.timeline,l->color()}}) {
             auto wrong=c;
-            wrong.held=bad;
+            wrong.held[0]=bad;
             assert(motion.publish(a,first) && motion.publish(wrong,second) && !paired());
             motion.reset();
         }
         assert(motion.publish(a,first) && motion.publish(c,second) && paired());
-        assert(!motion.arm_midpoint(c.held.deadline_ns,c.held.deadline_ns+1,c.held.deadline_ns+2));
-        constexpr unsigned ordinal=at1::scene_motion::max_interior_slots;
+        assert(!motion.arm_midpoint(c.held[0].deadline_ns,c.held[0].deadline_ns+1,c.held[0].deadline_ns+2));
+        constexpr unsigned ordinal=2*at1::scene_motion::max_rate_hz/at1::scene_motion::nominal_source_rate_hz-1;
         const auto due=t0+30'555'556;
         gpu::MotionSlot slot{&c,c.sealed,1,t0,due,due,c.deadline_ns,true,ordinal};
         auto wrong=slot;
-        wrong.shown_token=c.held.token;
+        wrong.shown_token=c.held[0].token;
         assert(!motion.can_prepare(wrong)); // HUD-only token is not a world receipt
         wgpuDevicePoll(device,true,&c.sealed.index);
         const auto enc=encoder();
@@ -678,6 +678,23 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
         const auto image=readback(device,queue,oc,[](auto){});
         assert(image[30*width+74]==blue && image[30*width+75]==red && image[30*width+55]==green);
         motion.reset();
+    }
+    {
+        auto d=seal(*second,r,4);
+        d.held[0]={2,a.deadline_ns+span,{a.timeline.epoch,a.timeline.time_ns+span},l->color()};
+        d.held[1]={3,a.deadline_ns+2*span,{a.timeline.epoch,a.timeline.time_ns+2*span},l->color()};
+        for(unsigned missing=0;missing<d.held.size();++missing) {
+            auto gap=d;gap.held[missing]={};
+            assert(motion.publish(a,first) && motion.publish(gap,second) && !paired());motion.reset();
+        }
+        auto changed=d;changed.held[1].color=r->color();
+        assert(motion.publish(a,first) && motion.publish(changed,second) && !paired());motion.reset();
+        changed=d;changed.held[1].timeline.epoch++;
+        assert(motion.publish(a,first) && motion.publish(changed,second) && !paired());motion.reset();
+        assert(motion.publish(a,first) && motion.publish(d,second) && paired());motion.reset();
+        changed=d;changed.timeline.time_ns=a.timeline.time_ns+at1::scene_motion::nominal_pair_limit_ns+1;
+        assert(motion.publish(a,first) && motion.publish(changed,second) && !paired());motion.reset();
+        wgpuDevicePoll(device,true,&d.sealed.index);
     }
     assert(motion.publish(a,first) && !paired());
     auto bad=b; bad.target=wrong_source;
@@ -806,7 +823,7 @@ void qhd_motion_bank_reuse(WGPUDevice device,WGPUQueue queue) {
     using namespace std::chrono;
     using Output=ps2::gs::gpu::SceneMotionOutput;
     constexpr gpu::PoseTarget layout{7,3200,1800};
-    constexpr unsigned slots=at1::scene_motion::max_interior_slots;
+    constexpr unsigned slots=2*at1::scene_motion::max_rate_hz/at1::scene_motion::nominal_source_rate_hz-1;
     constexpr std::int64_t t0=20'000'000,interval=16'666'667;
     const Texture lc(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment,layout.width,layout.height);
     const Texture rc(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment,layout.width,layout.height);
@@ -836,7 +853,7 @@ void qhd_motion_bank_reuse(WGPUDevice device,WGPUQueue queue) {
     };
     const gpu::MotionSource a{1,t0,seal(l),l,0,{0,t0}};
     const gpu::MotionSource b{3,t0+2*interval,seal(r),r,0,{0,t0+2*interval},
-        {2,t0+interval,{0,t0+interval},l->color()}};
+        {gpu::HeldWorldSource{2,t0+interval,{0,t0+interval},l->color()}}};
     wgpuDevicePoll(device,true,&b.sealed.index);
     auto done=b.sealed;
 
@@ -863,7 +880,7 @@ void qhd_motion_bank_reuse(WGPUDevice device,WGPUQueue queue) {
     };
     publish();
     const hp::Clock::time_point first{nanoseconds(a.deadline_ns)},last{nanoseconds(b.deadline_ns)},
-        held{nanoseconds(b.held.deadline_ns)};
+        held{nanoseconds(b.held[0].deadline_ns)};
     const auto slot_for=[&](unsigned ordinal) {
         const auto window=hp::motion_window(360,first,last,first,first,ordinal-1,held);
         assert(window.ordinal==ordinal);

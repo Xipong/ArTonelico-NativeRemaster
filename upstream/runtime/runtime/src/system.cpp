@@ -83,8 +83,12 @@ void native_pointer_presented(std::uint64_t source, bool success, bool source_vi
 }
 void native_pointer_presented(std::uint64_t source,bool success,bool source_viewport_matches,
                               const ::at1::dialogue_scene::Receipt &side) {
+    native_pointer_presented(source,success,source_viewport_matches,side,{});
+}
+void native_pointer_presented(std::uint64_t source,bool success,bool source_viewport_matches,
+                              const ::at1::dialogue_scene::Receipt &side,desktop_input::GeometryReceipt geometry) {
     if (source) at1_desktop_pointer::session().on_frame_presented(native_pointer_source_frame(source),
-        success,source_viewport_matches,native_pointer_source_timeline(source),side);
+        success,source_viewport_matches,native_pointer_source_timeline(source),side,std::move(geometry));
 }
 
 bool frame_capture_requested(std::uint64_t frame) {
@@ -595,6 +599,23 @@ namespace {
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
 constexpr std::uint32_t kStateVersion = 16;
 
+enum class TimelineOperation { state, elf, boot };
+
+const char *timeline_admission_error(TimelineOperation operation) {
+    const bool state = operation == TimelineOperation::state;
+    const bool elf = operation == TimelineOperation::elf;
+    const bool warm = state || elf || boot_started;
+    const bool labels = state ? native_labels_cold_boot() :
+        (elf && at1_texture_labels::state_requires_cold_boot()) ||
+        (boot_started && native_labels_cold_boot());
+    if (labels) return "native labels require process cold boot; memory cards unchanged";
+    if (warm && at1_fastboot::session().state_requires_cold_boot())
+        return "title-opening skip requires process cold boot; memory cards unchanged";
+    if (warm && (at1_text::state_requires_cold_boot() || at1_widescreen::session().enabled()))
+        return "native text/projection state requires process cold boot; memory cards unchanged";
+    return nullptr;
+}
+
 const char *state_header_error(const char *magic, std::uint32_t version) {
     if (std::memcmp(magic, kStateMagic, sizeof kStateMagic) != 0) return "not a state file";
     if (version != kStateVersion) return "checkpoint version is unsupported by this player";
@@ -631,14 +652,7 @@ void sync_vu_thread() {
     while (g_vu_fence.load() == seen) gs::queue::wait(g_vu_fence, seen);
 }
 
-void machine_state(state::Stream &s) {
-    if (native_labels_cold_boot())
-        throw std::runtime_error("native labels require process cold boot; memory cards unchanged");
-    if (at1_fastboot::session().state_requires_cold_boot()) {
-        at1_fastboot::session().cancel();
-        throw std::runtime_error("title-opening skip requires process cold boot; memory cards unchanged");
-    }
-    if (at1_text::state_requires_cold_boot() || at1_widescreen::session().enabled()) throw std::runtime_error("native text/projection state requires process cold boot; memory cards unchanged");
+void machine_state_prefix(state::Stream &s, bool restore) {
     char magic[8];
     std::memcpy(magic, kStateMagic, sizeof magic);
     s.bytes(magic, sizeof magic);
@@ -647,8 +661,37 @@ void machine_state(state::Stream &s) {
     if (const auto *error = state_header_error(magic, version)) throw std::runtime_error(error);
     // Authenticate the optional package / pending allocator continuations BEFORE
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
-    at1_native_resources::session().state(s);
+    at1_native_resources::session().state(s, restore);
     s.tag("ee");
+}
+
+void preflight_state_load(const std::uint8_t *data, std::size_t size) {
+    if (const auto *error = state_envelope_error(data, size)) throw std::runtime_error(error);
+    if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
+    state::Reader prefix(data, size);
+    machine_state_prefix(prefix, false);
+}
+
+// Only admitted transitions reach this boundary. A later partial restore and
+// its rollback each retire a host generation; guest time never identifies it.
+void retire_native_timeline(bool replacing_elf) {
+    at1_effect_graph_cut::cancel();
+    scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
+    // ELF and state loads may replace RAM without going through guest stores.
+    source_memory_revision::replace_ram(g_ram);
+    hip_scene::reset_source(replacing_elf);
+    at1_geometry::world_resources.clear();
+    if (const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
+        retire(0,UINT32_MAX);
+    at1_native_effect_assets::session().reset();
+    iop::spu2::output_discontinuity();
+    at1_native_music::invalidate_replacement_bindings();
+    at1_native_music::invalidate_loop_capture_owners();
+}
+
+void machine_state(state::Stream &s) {
+    if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
+    machine_state_prefix(s, true);
     scratch_revision::invalidate();
     at1_scene_capture::retire_for_guest_reset(s.loading());
     at1::native_packets::reset();
@@ -715,21 +758,15 @@ bool save_state(const std::string &path) {
 }
 
 static bool load_state_data(const std::uint8_t *data, std::size_t size, bool &restore_started) {
-    if (const auto *error = state_envelope_error(data, size)) {
-        std::fprintf(stderr, "[state] cannot load: %s\n", error);
+    restore_started = false;
+    try {
+        preflight_state_load(data, size);
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
         return false;
     }
     restore_started = true;
-    at1_effect_graph_cut::cancel();
-    scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
-    hip_scene::reset_source(false);
-    at1_geometry::world_resources.clear();
-    if (const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
-        retire(0,UINT32_MAX);
-    at1_native_effect_assets::session().reset(); // an old authored image cannot survive a timeline change
-    iop::spu2::output_discontinuity(); // revoke prior host PCM even when parsing fails before the SPU section
-    at1_native_music::invalidate_replacement_bindings(); // even a partial failed load invalidates source position
-    at1_native_music::invalidate_loop_capture_owners();
+    retire_native_timeline(false);
     try {
         state::Reader r(data, size);
         machine_state(r);
@@ -776,88 +813,74 @@ bool load_elf(const std::string &path, std::uint32_t &entry) {
 }
 
 bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
-    if (at1_texture_labels::state_requires_cold_boot() || (boot_started && native_labels_cold_boot())) {
-        std::fprintf(stderr, "[at1-labels] warm ELF reload refused before RAM mutation; start a new process\n");
-        return false;
-    }
-    reset_native_input(); // retire old actions before any instruction/RAM replacement
-    scratch_revision::invalidate();
-    at1_scene_capture::retire_for_guest_reset();
-    at1::native_packets::reset();
-    at1_desktop_pointer::session().cancel(); // invalidate old native UI before any RAM replacement
-    if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
-        at1_fastboot::session().cancel();
-    if (at1_fastboot::session().state_requires_cold_boot()) {
-        at1_fastboot::session().cancel();
-        std::fprintf(stderr, "[at1-fastboot] warm ELF reload refused before RAM mutation; start a new process\n");
-        return false;
-    }
-    if (at1_text::state_requires_cold_boot() || at1_widescreen::session().enabled()) {
-        std::fprintf(stderr, "[at1-text] warm ELF reload refused before RAM mutation; start a new process\n");
+    if (const auto *error = timeline_admission_error(TimelineOperation::elf)) {
+        std::fprintf(stderr, "[elf] cannot reload: %s\n", error);
         return false;
     }
     if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) return false;
-    scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
-    hip_scene::reset_source(true);
-    at1_geometry::world_resources.clear();
-    if (const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
-        retire(0,UINT32_MAX);
-    // Like a state load, this replaces instruction RAM without FlushCache.
-    // Drop matches before the first write, including on a later partial failure.
-    invalidate_window_instances();
     const auto u32 = [&](std::size_t o) { std::uint32_t v; std::memcpy(&v, data.data() + o, 4); return v; };
     const auto u16 = [&](std::size_t o) { std::uint16_t v; std::memcpy(&v, data.data() + o, 2); return v; };
-    entry = u32(24);
     const std::uint32_t phoff = u32(28);
+    struct Segment { std::uint32_t at, offset, filesz, memsz; bool scratch; };
+    std::vector<Segment> segments;
+    // Admit the complete image before retiring live owners or changing entry.
+    // A bad later header must not leave an earlier segment partly installed.
+    for (std::uint32_t i = 0; i < u16(44); ++i) {
+        const std::uint64_t ph = phoff + std::uint64_t{i} * u16(42);
+        if (ph > data.size() || data.size() - ph < 24) {
+            std::fprintf(stderr, "[elf] damaged ELF: program header %u lies past the end of the file\n", i);
+            return false;
+        }
+        if (u32(ph) != 1) continue;
+        const std::uint32_t address = u32(ph + 8), offset = u32(ph + 4);
+        const std::uint32_t filesz = u32(ph + 16), memsz = u32(ph + 20);
+        const bool scratch = (address >> 14) == (kScratchpadBase >> 14);
+        const std::uint32_t at = scratch ? address & (kScratchpadSize - 1) : physical(address);
+        const std::uint32_t limit = scratch ? kScratchpadSize : kRamSize;
+        // Some boot ELFs end with an empty segment wholly outside main RAM.
+        // Preserve that admission rule; a segment with contents stays refused.
+        if (!scratch && filesz == 0 && at >= kRamSize) {
+            std::fprintf(stderr, "[elf] segment %u (empty, %u bytes at 0x%08X) lies outside main memory: ignored\n", i, memsz, at);
+            continue;
+        }
+        if (std::uint64_t{at} + std::max(memsz, filesz) > limit || std::uint64_t{offset} + filesz > data.size()) {
+            std::fprintf(stderr, "[elf] damaged ELF: segment %u does not fit in the file or in %s\n", i, scratch ? "the scratchpad" : "memory");
+            return false;
+        }
+        segments.push_back({at, offset, filesz, memsz, scratch});
+    }
+    reset_native_input();
+    scratch_revision::invalidate();
+    at1_scene_capture::retire_for_guest_reset();
+    at1::native_packets::reset();
+    at1_desktop_pointer::session().cancel();
+    if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
+        at1_fastboot::session().cancel();
+    retire_native_timeline(true);
+    // Instruction RAM changes without FlushCache: discard old window matches.
+    invalidate_window_instances();
+    entry = u32(24);
     // The zero fill of every segment comes first and the file contents after it, so a later segment's zero fill (Tekken 5's
     // overlay area is a 24 MiB segment with no file contents that lies over its own loader code) never wipes the contents of an
     // earlier one. Memory is zero at power-on, so this is what a loader that only copies the file contents gives.
     for (const bool copy : {false, true}) {
-        for (std::uint32_t i = 0; i < u16(44); ++i) {
-            const std::uint64_t ph = phoff + std::uint64_t{i} * u16(42);
-            // The ELF comes from the disc: a program header past the end of the file, or a segment whose sums wrap round 4 GiB,
-            // would read past the file or write past the 32 MiB of memory. ELF spec: p_offset + p_filesz lies inside the file and
-            // the segment (p_vaddr up to p_memsz, and the p_filesz bytes copied) inside memory.
-            if (ph > data.size() || data.size() - ph < 24) {
-                std::fprintf(stderr, "[elf] damaged ELF: program header %u lies past the end of the file\n", i);
-                return false;
-            }
-            if (u32(ph) != 1) continue;
-            // A segment placed in the scratchpad (0x70000000..0x70003FFF) loads there instead of into main memory
-            // (follows upstream 8ebb09b); the same checks apply, against the 16 KiB.
-            if (const std::uint32_t at = u32(ph + 8); (at >> 14) == (kScratchpadBase >> 14)) {
-                const std::uint32_t offset = u32(ph + 4), filesz = u32(ph + 16), memsz = u32(ph + 20);
-                const std::uint32_t start = at & (kScratchpadSize - 1);
-                if (std::uint64_t{start} + std::max(memsz, filesz) > kScratchpadSize || std::uint64_t{offset} + filesz > data.size()) {
-                    std::fprintf(stderr, "[elf] damaged ELF: segment %u does not fit in the file or in the scratchpad\n", i);
-                    return false;
-                }
+        for (const auto &segment : segments) {
+            const auto [at, offset, filesz, memsz, scratch] = segment;
+            if (scratch) {
                 if (copy) {
-                    scratch_revision::written(start,filesz);
-                    std::memcpy(g_spr + start, data.data() + offset, filesz);
+                    scratch_revision::written(at,filesz);
+                    std::memcpy(g_spr + at, data.data() + offset, filesz);
                 } else if (memsz > filesz) {
-                    scratch_revision::written(start+filesz,memsz-filesz);
-                    std::memset(g_spr + start + filesz, 0, memsz - filesz);
+                    scratch_revision::written(at+filesz,memsz-filesz);
+                    std::memset(g_spr + at + filesz, 0, memsz - filesz);
                 }
                 continue;
-            }
-            const std::uint32_t offset = u32(ph + 4), vaddr = physical(u32(ph + 8)), filesz = u32(ph + 16), memsz = u32(ph + 20);
-            // A segment with no file contents that starts wholly outside main memory has nothing to load and nothing to clear
-            // (Pro Evolution Soccer's boot ELFs end with an empty 0x800 byte entry at 0x03000000 or 0x04000000): it is left out,
-            // before any write. One that has contents, or one that starts inside memory and runs past its end, stays refused.
-            if (filesz == 0 && vaddr >= kRamSize) {
-                if (!copy) std::fprintf(stderr, "[elf] segment %u (empty, %u bytes at 0x%08X) lies outside main memory: ignored\n", i, memsz, vaddr);
-                continue;
-            }
-            if (std::uint64_t{vaddr} + std::max(memsz, filesz) > kRamSize || std::uint64_t{offset} + filesz > data.size()) {
-                std::fprintf(stderr, "[elf] damaged ELF: segment %u does not fit in the file or in memory\n", i);
-                return false;
             }
             if (copy) {
-                std::memcpy(g_ram + vaddr, data.data() + offset, filesz);
-                watch_span(vaddr, filesz, "boot:load_exec");
+                copy_to_ram(at, data.data() + offset, filesz);
+                watch_span(at, filesz, "boot:load_exec");
             } else if (memsz > filesz) {
-                std::memset(g_ram + vaddr + filesz, 0, memsz - filesz);
+                fill_ram(at + filesz, 0, memsz - filesz);
             }
         }
     }
@@ -884,24 +907,16 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     // the ELF. Keep those exact component handles through guest boot.
     if (!g_options.disc_path.empty() && !disc::is_open())
         throw std::runtime_error("native component data was not mounted before boot");
-    if (boot_started && native_labels_cold_boot())
-        throw std::runtime_error("native labels warm boot refused before machine reset; start a new process");
+    if (const auto *error = timeline_admission_error(TimelineOperation::boot))
+        throw std::runtime_error(error);
     if (boot_started) {
         at1_desktop_pointer::session().cancel();
         at1_fastboot::session().cancel();
     }
-    if (boot_started && at1_fastboot::session().state_requires_cold_boot()) {
-        at1_fastboot::session().cancel();
-        throw std::runtime_error("title-opening skip warm boot refused before reset; start a new process");
-    }
-    if (boot_started && (at1_text::state_requires_cold_boot() || at1_widescreen::session().enabled()))
-        throw std::runtime_error("native text warm boot refused before machine reset; start a new process");
     reset_native_input();
+    retire_native_timeline(true);
     boot_started = true;
     at1_native_resources::session().reset();
-    at1_native_effect_assets::session().reset();
-    at1_native_music::invalidate_replacement_bindings();
-    at1_native_music::invalidate_loop_capture_owners();
     init_watch();
     hw::reset();
     kernel::reset();
@@ -920,11 +935,11 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     }
     std::uint32_t argv = 0x00000800u, payload = argv + 4u * static_cast<std::uint32_t>(guest_args.size() + 1);
     for (std::size_t i = 0; i < guest_args.size(); ++i) {
-        store<std::uint32_t>(g_ram + argv + 4 * i, payload);
-        std::memcpy(g_ram + payload, guest_args[i].c_str(), guest_args[i].size() + 1);
+        store_ram<std::uint32_t>(argv + 4 * i, payload);
+        copy_to_ram(payload, guest_args[i].c_str(), guest_args[i].size() + 1);
         payload += static_cast<std::uint32_t>(guest_args[i].size() + 1);
     }
-    store<std::uint32_t>(g_ram + argv + 4 * guest_args.size(), 0);
+    store_ram<std::uint32_t>(argv + 4 * guest_args.size(), 0);
     kernel::start_main_thread(entry, 0, static_cast<std::uint32_t>(guest_args.size()), argv);
     schedule(hw::kEventVblank, frame_cycles(), vblank);
 }

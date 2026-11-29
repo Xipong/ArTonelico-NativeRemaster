@@ -41,7 +41,10 @@ int main() {
     assert 'pointer.on_frame_submitted({g_ram, kRamSize}, frame, viewport_matches);' in system
     coordinator=(ROOT/'native/at1_desktop_pointer.cpp').read_text()
     assert 's.viewport_matches=viewport_matches;' in coordinator
-    assert 'presented_valid_=s.viewport_matches;' in coordinator
+    assert 'presented_valid_=s.viewport_matches && geometry;' in coordinator
+    # Classic and wide use the same renderer proof. A source ACK alone may
+    # renew keyboard navigation but cannot admit an unrecorded pointer group.
+    assert '(!environment_.wide_layout() || geometry)' not in coordinator
     print('PASS: 20 aspect/request combinations plus GS submission wiring')
 
 if __name__=='__main__':main()

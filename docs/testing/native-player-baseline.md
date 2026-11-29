@@ -207,18 +207,28 @@ compare only matched ranges and leave dropped source IDs visible.
 | Event | Field a | Field b |
 |---|---|---|
 | `scene-render-passes` | render passes | draw operations |
+| `scene-world-render-passes` | resident World render passes | World paint operations |
+| `scene-world-depth-paths` | World storage-depth operations | World hardware-Z operations |
+| `scene-world-depth-snapshot` | World exact-Z copy commands | World requests covered by an existing exact snapshot |
 | `scene-pipeline-miss` | exact PSO key | success |
 | `scene-pipeline-validation` | same key | blocking poll count |
 | `scene-fork-copy` | copies preserving leased color | bytes |
 | `scene-masked-import-copy` | ordered partial import copies | bytes |
 | `scene-masked-import-z` | partial hardware depth refreshes | scissored pixels before per-word mask |
 | `scene-alias-reclaim` | retained alias bytes | dirty planes (zero means no GPU export) |
+| `source-cpu-prepare` | command records before packing | palette loads for this source |
 | `native-scene-prefix` | one-based prefix ordinal | indexed submissions in flight |
 | `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
 | `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
 
+The bounded source trace also reports `[world-frontier]` with the actual World
+color copies and same-plane dependency cuts. The `scene-destination-copy`
+and `scene-exact-z-copy` counters exclude all World copies.
+
 An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
-32 successful decimal/hex keys isolates a PSO cold miss from ongoing work.
+32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex
+keys select the GS cache. For World, pair the key with its recorded path,
+for example `field:0x30017a03`.
 Keep ordinary cold and warmed traces separate.
 
 For a same-executable dense CLUT/native-draw encoder-cut diagnostic,
@@ -230,6 +240,30 @@ Compare `prefixes`, `coalesced_cuts`, `prefix_finish_ns` and final
 `finish_ns` in `[at1-gpu-frontier-post]` joined by frame and serial.
 Do not count a moved finish as a saved finish. Use untraced A/B for
 actual source cadence, latency/pressure and validation.
+
+The render owner can seal the next source's CPU arena and plan its palette
+batches before the previous submission hands back the queue. The
+`source-cpu-prepare` span is separate from `worker-drain` and GPU admission.
+Cache writes and GPU buffer reuse still follow that handoff.
+
+Native scene prefix Finish uses the existing async submit worker by default.
+Without an active worker, or for source readback and armed capture, prefixes
+still finish inline. For a same-binary comparison leave the default enabled
+and set `AT1_SCENE_PREFIX_POST_QA=0` only for the control. Physical cut sizes
+and GPU submission order are unchanged. At a full GPU queue, the render owner
+can record the next bounded chunk before waiting for an indexed credit. The
+credit is still required before each physical submission. The final job
+acquires its own credit on the submit worker, so the render owner can begin CPU
+preparation for the next source. The maximum in-flight depth is not raised. Immediate writes to shared resources
+first publish the outstanding prefix, while ordered encoder copies and fresh
+or append-only uploads do not wait.
+
+The last prefix can overlap recording the final surface/HUD pass. Keep
+concurrent Finish of both encoders separate (`AT1_SCENE_SUFFIX_PREFINISH_QA=1`):
+its effect depends on backend/driver contention. Only the final queued buffer
+presents or seals a source. Compare `posted_prefixes`, `posted_finish_ns`,
+`posted_join_ns` and `suffix_prefinish_ns`; time waiting is not work saved.
+Check source-image parity and untraced p95/p99 before claiming a retail gain.
 
 For retail comparison include 4:3, 16:9 QHD and a 16:10 fitted window,
 DX12 and Vulkan as supported; inspect non-interpolated visual baseline

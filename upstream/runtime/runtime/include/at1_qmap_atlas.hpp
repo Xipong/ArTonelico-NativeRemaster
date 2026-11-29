@@ -69,7 +69,6 @@ inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigne
     constexpr unsigned count=rectangle ? 2 : 4;
     constexpr unsigned bytes=Kind<2 ? 16*count : 10*count;
     if(!field_camera::span(record,bytes))return {};
-    at1_geometry::observe_world_resources();
     return at1_geometry::world_resources.get(record,bytes,
         [&]{return std::span<const std::uint8_t>(PS2_RAM+record,bytes);},
         [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> data) {

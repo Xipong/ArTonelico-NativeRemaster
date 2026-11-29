@@ -16,7 +16,12 @@ ps2::gs::gpu::hw::SceneMotionFrame take_scene(std::uint64_t,std::uint64_t);
 namespace fake {
 int checks = 0;
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
-struct Ack { std::uint64_t frame; bool success; bool source_viewport_matches=true; };
+struct Ack {
+    std::uint64_t frame;
+    bool success;
+    bool source_viewport_matches=true;
+    desktop_input::GeometryReceipt geometry;
+};
 std::mutex mutex;
 std::condition_variable cv;
 std::vector<Ack> acks;
@@ -119,24 +124,29 @@ std::uint64_t scene_encounter_field(SceneColorTarget bank) {
 void scene_submitted() { std::abort(); }
 void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
 }
+namespace ps2::gs { std::uint64_t input_source_frame() noexcept {return 1;} }
 namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) {
     native_pointer_presented(frame,success,true);
 }
 void native_pointer_presented(std::uint64_t frame, bool success, bool source_viewport_matches) {
+    native_pointer_presented(frame,success,source_viewport_matches,{},{});
+}
+void native_pointer_presented(std::uint64_t frame,bool success,bool source_viewport_matches,
+                              const ::at1::dialogue_scene::Receipt &side) {
+    native_pointer_presented(frame,success,source_viewport_matches,side,{});
+}
+void native_pointer_presented(std::uint64_t frame,bool success,bool source_viewport_matches,
+                              const ::at1::dialogue_scene::Receipt &side,desktop_input::GeometryReceipt geometry) {
+    if (side) std::abort(); // the synthetic pictures carry no side dialogue
     std::lock_guard lock(fake::mutex);
     if (fake::inside_present) std::abort(); // an ack before surfacePresent returns is invalid
     if(frame==fake::expected_window_frame)
         fake::window_ack_valid=at1::window_ui::presented(frame,at1::window_ui::display().revision,77,fake::expected_window_layer)==fake::expected_window_receipt;
-    fake::acks.push_back({frame, success,source_viewport_matches});
+    fake::acks.push_back({frame,success,source_viewport_matches,std::move(geometry)});
     if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view ||
         fake::lose_on_oldest_fence || fake::present_status==WGPUStatus_Error)
         std::fprintf(stderr, "terminal source ACK %llu %d\n", static_cast<unsigned long long>(frame), int(success));
-}
-void native_pointer_presented(std::uint64_t frame,bool success,bool source_viewport_matches,
-                              const ::at1::dialogue_scene::Receipt &side) {
-    if (side) std::abort(); // the synthetic pictures carry no side dialogue
-    native_pointer_presented(frame,success,source_viewport_matches);
 }
 }
 
@@ -360,6 +370,12 @@ void verify_parallel_finish() {
     using namespace ps2::gs::gpu;
     using namespace std::chrono_literals;
     using fake::check;
+    const motion::FinishCost previous{1000,1000};
+    check(motion::FinishCost{750,1000}.cheaper_than(previous) &&
+          motion::FinishCost{1000,750}.cheaper_than(previous),"materially cheaper work did not reset its cost class");
+    check(!motion::FinishCost{750,1500}.cheaper_than(previous) &&
+          !motion::FinishCost{1500,750}.cheaper_than(previous) &&
+          !motion::FinishCost{900,900}.cheaper_than(previous),"mixed or insignificant cost change bypassed overrun backoff");
     setenv("AT1_MOTION_PARALLEL_FINISH_QA","1",1);
     motion::OptionalFinish finish;
     check(finish.start(false)==1,"ordinary optional work uses one Finish lane");
@@ -504,7 +520,57 @@ int main(int argc, char **argv) {
             }
             if (std::string_view(argv[1]) == "field-history") { verify_field_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
+            if (std::string_view(argv[1]) == "canonical-worker-turn") {
+                constexpr std::uint64_t frame = 140;
+                static std::atomic<unsigned> wakes{};
+                auto &edge = host_presentation::source_edge;
+                g_shader_backend = "dx12";
+                check(post::mode() == 2, "canonical worker turn needs DX12 submit mode");
+                set_scheduled_presentation(true, +[] { ++wakes; });
+                set_scheduled_surface_visible(true);
+                host_presentation::boundary.configure(0);
+                edge.defer(frame); // seal early, before this source can present
+                auto &worker = fake::native_finish;
+                worker.encoder = reinterpret_cast<WGPUCommandEncoder>(11);
+                check(present(src, frame), "early source was not retained");
+                {
+                    std::unique_lock lock(worker.mutex);
+                    check(worker.cv.wait_for(lock, std::chrono::seconds(3), [&] { return worker.entered; }),
+                          "the worker did not begin finishing the early source");
+                }
+                check(edge.release(frame) && edge.eligible(frame + 1), "the source turns were not eligible");
+                const auto drains = fake::drain_calls;
+                const auto admission = present_scheduled_picture(false, false);
+                check(admission == PictureAdmission::pending && fake::drain_calls == drains,
+                      "due canonical present drained a busy worker before GS ingress");
+                check(hold_for_canonical_present() && !scheduled_picture_available() &&
+                      pending_original_frame() == frame && fake::acquisitions == 0 && fake::events().empty(),
+                      "worker turn allowed a successor or acquired before the handoff");
+                {
+                    std::lock_guard lock(worker.mutex);
+                    worker.released = true;
+                    worker.cv.notify_all();
+                }
+                post::drain();
+                const auto wake_deadline = std::chrono::high_resolution_clock::now() + std::chrono::seconds(3);
+                while (!wakes && std::chrono::high_resolution_clock::now() < wake_deadline) std::this_thread::yield();
+                check(wakes && hold_for_canonical_present() && scheduled_picture_available(),
+                      "worker release did not wake the exact source before its successor");
+                check(present_scheduled_picture(false, false) == PictureAdmission::pending,
+                      "the due source did not consume its reserved turn");
+                post::drain();
+                fake::expect_ack(1, frame, true);
+                check(!hold_for_canonical_present() && !pending_original_frame(),
+                      "the completed source held another turn");
+                set_scheduled_presentation(false);
+                std::puts("canonical worker turn: nonblocking ingress, wake, exact ACK PASS");
+                return 0;
+            }
             if (std::string_view(argv[1]) == "held-transport") { verify_held_transport(src); return 0; }
+            if (std::string_view(argv[1]) == "held-chain") {
+                check(argc==5,"held chain arguments missing");
+                verify_held_chain(src,unsigned(std::atoi(argv[2])),std::atoi(argv[3])!=0,std::atoi(argv[4])!=0);return 0;
+            }
             if (std::string_view(argv[1]) == "held-prequeue") { verify_held_transport(src,HeldPreparation::prequeue); return 0; }
             if (std::string_view(argv[1]) == "held-prequeue-short") { verify_held_transport(src,HeldPreparation::short_runway); return 0; }
             if (std::string_view(argv[1]) == "held-producer-pressure") { verify_held_transport(src,HeldPreparation::producer_pressure); return 0; }
@@ -995,6 +1061,30 @@ int main(int argc, char **argv) {
         // Feed the same delayed-original receipt that a qualified geometry
         // publisher yields. Source A must survive staging B before A's first
         // attempt; only an actual native completion may ACK either option.
+        // Renderer proof is covered by retained-pointer-geometry on WGPU;
+        // here the boundary supplies two immutable receipts to the real jobs.
+        const auto pointer_receipt=[](std::uint64_t source) -> desktop_input::GeometryReceipt {
+            auto value=std::make_shared<desktop_input::PresentedGeometry>();
+            value->identity={source,7,10,source,3};value->image=source+0x10000;
+            return value;
+        };
+        const auto geometry_a=pointer_receipt(1080),geometry_b=pointer_receipt(1081),foreign_geometry=pointer_receipt(1090);
+        const auto block_pointer_completion=[] {
+            if(post::enabled()) {std::lock_guard lock(fake::mutex);fake::block=true;fake::release=false;}
+        };
+        const auto complete_pointer=[&](const desktop_input::GeometryReceipt &geometry) {
+            if(post::enabled()) {
+                std::unique_lock lock(fake::mutex);
+                check(fake::cv.wait_for(lock,std::chrono::seconds(3),[]{return fake::inside_present;}),
+                      "retained pointer job did not reach delayed native present");
+                check(post::g_state->job.pointer_geometry==geometry,"retained job captured another picture's geometry");
+                g_picture.pointer_geometry=foreign_geometry;
+                fake::release=true;fake::cv.notify_all();
+            }
+            post::drain();
+            check(fake::events().back().geometry==geometry,"completed ACK read newer mutable picture geometry");
+            {std::lock_guard lock(fake::mutex);fake::block=false;}
+        };
         auto &edge=host_presentation::source_edge;
         edge.configure_motion(240);
         set_scheduled_surface_visible(true);
@@ -1006,12 +1096,14 @@ int main(int argc, char **argv) {
         post::drain();
         g_picture.motion_deadline=edge.motion_deadline(1080);
         g_picture.texture_scene=true;
+        g_picture.pointer_geometry=geometry_a;
         g_scene_texture.group=reinterpret_cast<WGPUBindGroup>(81);
         check(!scheduled_picture_available() && fake::events().size()==expected,"qualified A escaped before its presentation edge");
         edge.defer(1081);
         stage_layer(1081,ui::Layer::hud,85,2);
         check(present(src,1081),"motion endpoint B not ingested");
         post::drain();
+        g_picture.pointer_geometry=geometry_b;
         check(pending_original_frame()==1080 && g_pending_present_source.load()==1081 && fake::events().size()==expected,
               "staging B retired or acknowledged original A");
         const auto display=ui::display();
@@ -1061,8 +1153,9 @@ int main(int argc, char **argv) {
         fake::expected_window_frame=1080;fake::expected_window_layer=ui::Layer::hud;
         const auto overlay=g_overlay;
         g_overlay.on=true;g_overlay.group=reinterpret_cast<WGPUBindGroup>(87);g_overlay.width=g_overlay.height=16;
+        block_pointer_completion();
         scheduled(false);
-        post::drain();
+        complete_pointer(geometry_a);g_picture.pointer_geometry=geometry_b;
         g_overlay=overlay;
         fake::expect_ack(++expected,1080,true);
         check(fake::window_ack_valid && ui::presented(1080,10,77,ui::Layer::hud) && !ui::presented(1081,10,77,ui::Layer::hud),
@@ -1075,8 +1168,9 @@ int main(int argc, char **argv) {
               "older source HUD clipped the independent window overlay");
         check(g_pending_present_source.load()==1081 && !scheduled_picture_available(),"A's present stole the held B token");
         check(edge.release(1081),"B's natural edge was modified by presentation");
+        block_pointer_completion();
         scheduled(false);
-        post::drain();
+        complete_pointer(geometry_b);g_picture.pointer_geometry=geometry_b;
         fake::expect_ack(++expected,1081,true);
         check(!ui::presented(1080,10,77,ui::Layer::hud) &&
               ui::presented(1081,10,77,ui::Layer::hud) && fake::encoded_draws.size()==2 &&

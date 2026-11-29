@@ -1,6 +1,64 @@
 namespace ps2 {void dispatch(Cpu&c,unsigned,unsigned d){if(dispatch_mode==1){c.pc|=kUnwind;return;}if(dispatch_mode==2)++kernel::current()->wait_id;if(dispatch_mode==3){c.budget-=193;c.pc=c.r[31].w[0];return;}if(dispatch_mode==4)throw std::runtime_error("controlled partial setter");check(c.pc==0x142f00,"only original list setter");original_142f00(c,0,d);}}
+// SHARED SHOP PRESENTATION BEGIN
+// These original-source witnesses stop at the existing template/renderer
+// boundary. One controlled completed draw marker represents that endpoint;
+// source actions and hit rectangles always come from Coordinator's actual
+// submitted snapshot. HUD packet authentication and native color retention
+// are exercised separately by the portable transport and WGPU fixtures.
+namespace shop_wide {
+namespace pg=at1::presented_geometry;
+float scale{1.f};
+unsigned fault{};
+desktop_input::GeometryReceipt shown;
+void classic() {
+ scale=1.f;fault=0;shown.reset();
+ desktop_input::pointer_bridge().reset_scene_timeline(0);
+}
+void select(float x_scale) {
+ scale=x_scale;fault=0;shown.reset();
+ auto &transport=desktop_input::pointer_bridge();
+ transport.reset_scene_timeline(0);
+ transport.publish_environment({true,true,true,1});
+ ps2::at1_desktop_pointer::session().frame_boundary(ram());
+}
+void marker() {
+ check(pg::active && pg::issue()==0,"controlled source draw marker");
+}
+bool acknowledge(std::uint64_t frame,bool success,bool matches) {
+ auto &co=ps2::at1_desktop_pointer::session();
+ const auto source=pg::find(frame);
+ check(source && source->actions && source->count && source->parts==1 &&
+       source->ticket.identity.source==frame && source->ticket.identity.owner==std::uint32_t(dp::Owner::shop),
+       "Shop must use the real submitted source/actions");
+ pg::Roster roster;
+ const auto &t=source->ticket;
+ if(fault!=1)roster.accept(t.identity.source,t.identity.serial+(fault==3),t.packet_epoch,0);
+ if(fault==2)roster.accept(t.identity.source,t.identity.serial,t.packet_epoch,0);
+ auto geometry=roster.complete(*source)?pg::project(source,1000+frame,scale):desktop_input::GeometryReceipt{};
+ if(fault==4 && geometry) {
+  auto mismatch=std::make_shared<desktop_input::PresentedGeometry>(*geometry);
+  ++mismatch->identity.viewport;geometry=std::move(mismatch);
+ }
+ if(fault==5)geometry.reset(); // successful color ACK alone carries no pointer geometry
+ if(!fault)check(geometry && geometry->actions==source->actions,"source action owner lost during projection");
+ if(success) {
+  desktop_input::pointer_bridge().shown_scene(0,frame,false,geometry);
+  shown=geometry;
+ }
+ return co.on_frame_presented(frame,success,matches,0,{},geometry);
+}
+void click(int x,int y) {
+ // Independent affine oracle: source centre is fixed; horizontal extent is
+ // 4:3 / output aspect. Hit testing must use this displayed coordinate.
+ const int nx=int(std::ceil((1.-scale)*32768.+x*65536.*scale/640.));
+ const int ny=(y*65536+447)/448;
+ desktop_input::pointer_bridge().click(ps2::tick,nx,ny,false);
+}
+}
+// SHARED SHOP PRESENTATION END
 void cpu(){using namespace ps2::kernel;stopped=false;dispatch_mode=0;g_text_call=g_recipe_call=g_battle_call=g_in_handler=g_reschedule=false;g_guest_calls.clear();g_pending_alarms.clear();g_threads.clear();Thread t;t.id=1;t.status=kRun;t.stack=O-0x10000;t.stack_size=0x40000;g_threads[1]=t;g_current=1;g_ee_thread=std::this_thread::get_id();g_cpu={};g_cpu.r[28].w[0]=0xa7ea70;g_cpu.cop0[12]=0x70010c01;g_cpu.budget=100000;}
 void birth(int phase){
+ shop_wide::classic();
  static bool born=false;
  if(born){Cpu c{};c.r[16].w[0]=O;c.r[29].w[0]=O-48;co.menu_keyboard_observe(c,0x13cd68,ram());
  c.r[16].w[0]=0x1700000;c.r[29].w[0]=O+73584+16;co.menu_keyboard_observe(c,0x13cd68,ram());
@@ -25,7 +83,7 @@ void show(bool ok=true,bool aspect=true){
  c.r[4].w[0]=0xade9c0;c.r[5].w[0]=G;c.r[29].w[0]=O-128;c.r[31].w[0]=0x14278c;
  st32(O-112,0x2e62e4);st32(O-96,ld16(O)==3?0x2dbc14:0x2dbc58);draw_native(c,0,0);
  c.r[17].w[0]=0xade9c0;c.r[29].w[0]=O-80;st32(O-64,0x13cd50);co.menu_keyboard_observe(c,0x2dbd68,ram());
- ++tick;co.on_frame_submitted(ram(),tick,aspect);check(co.on_frame_presented(tick,ok),"matching Shop ACK");co.frame_boundary(ram());
+ shop_wide::marker();++tick;co.on_frame_submitted(ram(),tick,aspect);check(shop_wide::acknowledge(tick,ok,aspect),"matching Shop ACK");co.frame_boundary(ram());
 }
 void clickrow(int row){transport.click(tick,(30*65536+639)/640,((110+54*row)*65536+447)/448,false);}
 void input(int phase){g_cpu.r[4].w[0]=O;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;g_cpu.budget=100000;(phase==3?original_2dc1f0:original_2dcc9c)(g_cpu,0,0);}
@@ -47,6 +105,13 @@ int main(int argc,char**argv){try{
  check(ld16(O)==3&&ld16(G+1088)==1,"wheel must move once without queued confirm");input(3);check(ld16(O)==3,"wheel replay confirmed");
  birth(3);show();clickrow(2);st32(0xadea30,0x4000);input(3);check(ld16(O)==1,"native cancel must beat mouse");
  birth(3);show();clickrow(2);tick+=3;input(3);check(ld16(O)==3,"expired click confirmed");
+ for(bool replacing:{false,true})for(bool cancelling:{false,true}) {
+  birth(3);show();if(cancelling)transport.click(tick,20000,20000,true);else clickrow(2);
+  if(!replacing)tick+=2;g_cpu.r[4].w[0]=g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;
+  co.shop_observe(g_cpu,0x2dc1f0,ram());
+  if(replacing)transport.shown_optional_scene(0,tick,true,{});else ++tick;
+  input(3);check(ld16(O)==3,"Shop staged action outlived its event or displayed geometry");
+ }
  birth(3);show();clickrow(2);transport.publish_environment({true,true,false,2});input(3);check(ld16(O)==3,"changed viewport confirmed");
  birth(3);show();clickrow(2);transport.publish_environment({true,true,true,2});input(3);check(ld16(O)==3,"unproven wide Shop accepted click");
  birth(3);show();clickrow(2);{Cpu c{};c.r[4].w[0]=0x1600000;c.r[29].w[0]=O-1024;co.menu_keyboard_observe(c,0x13cc38,ram());input(3);check(ld16(O)==3,"unknown nested modal borrowed Shop");c.r[16].w[0]=0x1600000;c.r[29].w[0]=O-1072;co.menu_keyboard_observe(c,0x13cd68,ram());}
@@ -67,5 +132,24 @@ int main(int argc,char**argv){try{
   bool fatal=false;try{kernel::set_shop_pointer_focus(g_cpu,0x2dc1f0,O,O,1,120,false);}catch(...){fatal=true;}
   check(fatal&&stopped&&kernel::g_recipe_call,"partial Shop setter was not fatal");
  }
+ for(float scale:{.75f,5.f/6.f,4.f/7.f}) {
+  birth(3);shop_wide::select(scale);show();shop_wide::click(30,110+54*2);input(3);
+  check(ld16(O)==4 && ld16(O+1044)==121,"wide displayed Shop row selected wrong source item");
+ }
+ birth(3);shop_wide::select(.75f);show();const auto retained=shop_wide::shown;
+ for(unsigned i=0;i<5;++i)show(false);
+ check(transport.image_current(retained),"failed Shop Present replaced retained image");
+ shop_wide::click(30,110+54*4);input(3);
+ check(ld16(O)==4 && ld16(O+1044)==123,"retained Shop action lost after source registry turnover");
+ for(unsigned fault=1;fault<=4;++fault) {
+  birth(3);shop_wide::select(.75f);shop_wide::fault=fault;show();shop_wide::click(30,218);input(3);
+  check(ld16(O)==3,"missing/duplicate/foreign/unmatched Shop image admitted input");
+ }
+ birth(3);shop_wide::fault=5;show();clickrow(2);input(3);
+ check(ld16(O)==3,"classic bare Shop ACK admitted input without displayed geometry");
+ birth(3);shop_wide::select(.75f);show();transport.publish_environment({true,true,true,2});
+ shop_wide::click(30,218);input(3);check(ld16(O)==3,"old Shop image survived viewport turnover");
+ birth(3);shop_wide::select(.75f);show();st16(O+63376+4,55);
+ shop_wide::click(30,218);input(3);check(ld16(O)==3,"retained Shop image bypassed current item binding");
  std::cout<<"Shop production draw/ACK/checked setter/original consumer PASS\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

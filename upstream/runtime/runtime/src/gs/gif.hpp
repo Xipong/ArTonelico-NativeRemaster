@@ -2,7 +2,7 @@
 #include <variant>
 
 namespace at1::hse_sprite { struct Sprite; }
-namespace at1::deferred_enter { struct Draw; using DrawEvent=std::variant<Draw,hse_sprite::Sprite>; }
+namespace at1::deferred_enter { struct Draw; struct Operation; using DrawEvent=std::variant<Draw,hse_sprite::Sprite>; }
 
 #include <cstdint>
 #include <span>
@@ -60,9 +60,9 @@ void render_tim2_image_data(const std::uint8_t *pixels,unsigned qwc);
 void render_reset();
 void transfer_scene(const at1_scene_provenance::Message &message);
 void render_scene(const at1_scene_provenance::Message &message);
-// One complete authenticated draw between ordinary PATH3 tag boundaries.
-[[nodiscard]] bool transfer_deferred(std::span<const std::uint8_t> before,const at1::deferred_enter::DrawEvent &,
-                                     std::span<const std::uint8_t> after);
+// One ordered DMA bank: typed intervals replace only complete source tags.
+[[nodiscard]] bool transfer_deferred(std::span<const std::uint8_t> packet,
+                                     std::span<const at1::deferred_enter::Operation> operations);
 bool sparse_hse_ready();
 void transfer_sparse_hse(const at1::native_packets::Message &message);
 void transfer_native(const at1::native_packets::Message &message);

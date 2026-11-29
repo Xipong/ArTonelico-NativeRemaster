@@ -97,13 +97,19 @@ bool MotionPresenter::admit_source(const MotionSource &source, bool scene) noexc
         reset();
         return false;
     }
-    const auto &held=source.held;
     const auto gap=same_epoch ? source.token-right_.token : 0;
-    const bool adjacent=gap==1 && held==HeldWorldSource{};
-    const bool held_world=scene && gap==2 && held.token==right_.token+1 && held.color==right_.target->color() &&
-        held.timeline.epoch==right_.timeline.epoch && right_.timeline.time_ns<held.timeline.time_ns &&
-        held.timeline.time_ns<source.timeline.time_ns && right_.deadline_ns<held.deadline_ns &&
-        held.deadline_ns<source.deadline_ns;
+    const bool adjacent=gap==1 && source.held==decltype(source.held){};
+    bool held_world=scene && gap>1 && gap<=source.held.size()+1;
+    auto time=right_.timeline.time_ns,deadline=right_.deadline_ns;
+    for (unsigned i=0;i<source.held.size();++i) {
+        const auto &held=source.held[i];
+        if (i+1>=gap) { held_world &= held==HeldWorldSource{}; continue; }
+        held_world &= held.token==right_.token+i+1 && held.color==right_.target->color() &&
+            held.timeline.epoch==right_.timeline.epoch && time<held.timeline.time_ns &&
+            held.timeline.time_ns<source.timeline.time_ns && deadline<held.deadline_ns &&
+            held.deadline_ns<source.deadline_ns;
+        time=held.timeline.time_ns;deadline=held.deadline_ns;
+    }
     if (!same_epoch || (!adjacent && !held_world) || source.deadline_ns<=right_.deadline_ns ||
         source.timeline.time_ns-right_.timeline.time_ns>scene_motion::nominal_pair_limit_ns ||
         source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
@@ -152,7 +158,7 @@ bool MotionPresenter::paired() const noexcept {
 }
 
 bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
-    if (!paired() || right_.held || !left_.produced_ns || right_.produced_ns<=left_.produced_ns ||
+    if (!paired() || right_.held[0] || !left_.produced_ns || right_.produced_ns<=left_.produced_ns ||
         right_.produced_ns-left_.produced_ns>scene_motion::measured_pair_limit_ns || last_recorded_ ||
         midpoint_due_ || ready<right_.produced_ns || ready-right_.produced_ns>scene_motion::measured_pair_limit_ns ||
         due<=ready || due<=left_.deadline_ns || expires<=due || expires>right_.deadline_ns ||
@@ -164,21 +170,29 @@ bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int6
 
 
 std::int64_t reserved_held_lookahead_ns(const MotionSource &left,const MotionSource &right,
-                                      std::int64_t deadline,unsigned ordinal) noexcept {
+                                      std::int64_t deadline,unsigned ordinal,unsigned hz) noexcept {
     constexpr auto transport_limit=1'000'000'000ll/scene_motion::nominal_source_rate_hz;
-    constexpr auto held_360_ordinal=360u/scene_motion::nominal_source_rate_hz;
-    const auto &held=right.held;
-    if (!held || held.token<=left.token || held.token-left.token!=1 || ordinal!=held_360_ordinal ||
-        held.deadline_ns!=deadline || left.deadline_ns<0 || left.deadline_ns>=deadline ||
-        held.timeline.epoch!=left.timeline.epoch || left.timeline.time_ns<0 ||
-        held.timeline.time_ns<=left.timeline.time_ns) return held_record_limit_ns;
-    const auto span=std::min({deadline-left.deadline_ns,held.timeline.time_ns-left.timeline.time_ns,
-                              std::int64_t(transport_limit)});
-    return std::max(held_record_limit_ns,span);
+    if (!hz || hz>scene_motion::max_rate_hz || hz%scene_motion::nominal_source_rate_hz)
+        return held_record_limit_ns;
+    auto previous_deadline=left.deadline_ns,previous_time=left.timeline.time_ns;
+    for (unsigned i=0;i<right.held.size();++i) {
+        const auto &held=right.held[i];
+        if (!held || held.token!=left.token+i+1 || held.timeline.epoch!=left.timeline.epoch ||
+            previous_deadline<0 || previous_time<0 || held.deadline_ns<=previous_deadline ||
+            held.timeline.time_ns<=previous_time) return held_record_limit_ns;
+        if (held.deadline_ns==deadline && ordinal==(i+1)*hz/scene_motion::nominal_source_rate_hz) {
+            const auto span=std::min({deadline-previous_deadline,held.timeline.time_ns-previous_time,
+                                      std::int64_t(transport_limit)});
+            return std::max(held_record_limit_ns,span);
+        }
+        previous_deadline=held.deadline_ns;previous_time=held.timeline.time_ns;
+    }
+    return held_record_limit_ns;
 }
 
 bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const noexcept {
-    const auto limit=right_.held ? scene_motion::max_interior_slots : scene_motion::max_single_source_slots;
+    const auto limit=right_.held[0] ? (right_.token-left_.token)*scene_motion::max_rate_hz/scene_motion::nominal_source_rate_hz-1
+                                   : scene_motion::max_single_source_slots;
     if (!slot.ordinal || slot.ordinal>limit || !slot.spare ||
         !paired() || !slot.held || *slot.held!=right_ ||
         slot.completed.epoch!=right_.sealed.epoch ||
@@ -197,9 +211,9 @@ bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const n
     // A certified held pair can prepare a later nominal slot while its
     // display eligibility and exact sample remain tied to that slot.
     auto max_lead=slot.expires_ns-slot.deadline_ns;
-    if (right_.held && slot.prepared_held_slot)
+    if (right_.held[0] && slot.prepared_held_slot)
         max_lead=slot.reserved_held_source
-            ? reserved_held_lookahead_ns(left_,right_,slot.deadline_ns,slot.ordinal)
+            ? reserved_held_lookahead_ns(left_,right_,slot.deadline_ns,slot.ordinal,slot.rate_hz)
             : held_record_limit_ns;
     return prepare && slot.deadline_ns-slot.now_ns<=std::min(slot.lead_ns,max_lead);
 }

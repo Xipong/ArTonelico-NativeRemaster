@@ -128,7 +128,7 @@ int main() {
     assert body.index('!effects.any()') < body.index('scene_bind_target(b)')
     assert body.index('!source_access.valid') < body.index('scene_bind_target(b)')
     assert 'scene_batch_uses_depth' not in hw
-    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
+    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('classify(s, decodable_of(s))')
 
 
 def test_resuming_bank_keeps_evicted_attachment_until_submission(tmp_path):
@@ -142,6 +142,7 @@ def test_resuming_bank_keeps_evicted_attachment_until_submission(tmp_path):
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include "at1_dialogue_scene.hpp"
 namespace live {
 struct Gen {
     Gen(unsigned n, bool &alive) : id(n), alive(alive) { alive=true; }
@@ -149,6 +150,12 @@ struct Gen {
     unsigned id,w=458,h=458,logical_w=256,logical_h=256;
     bool &alive, widescreen=false;
     float x_scale=1.f;
+    at1::dialogue_scene::Receipt dialogue_paint;
+    struct PortraitPaint {
+        at1::dialogue_scene::PortraitLink link;
+        at1::ui_coordinates::DisplayMetrics display;
+    };
+    std::array<PortraitPaint,2> portrait_paint;
 };
 struct DeferredScene {
     std::unique_ptr<Gen> gen;
@@ -184,8 +191,13 @@ int main() {
     SC.gen=std::make_unique<Gen>(2,current);SC.valid=true;
     DeferredScene bank;
     bank.gen=std::make_unique<Gen>(3,other);
+    bank.gen->dialogue_paint={11,2,3,4,0.75f,12,13};
+    bank.gen->portrait_paint[0].link={1,11,2,1};
+    bank.gen->portrait_paint[1].link={1,11,2,2};
     auto *pending_source=same_color_bank.gen.get();
     assert(scene_resume_retained(&bank));
+    assert(!SC.gen->dialogue_paint);
+    assert(!SC.gen->portrait_paint[0].link && !SC.gen->portrait_paint[1].link);
     assert(earlier && current && other);
     assert(SC.gen->id==3 && same_color_bank.gen->id==2);
     assert(LV.retired.size()==1 && LV.retired.front().get()==pending_source);
@@ -205,6 +217,7 @@ int main() {
     binary=tmp_path/'retained-bank-lifetime'
     source.write_text(code)
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20',
+                    '-I'+str(ROOT/'native'), '-I'+str(RT/'include'),
                     '-Wall','-Wextra','-Werror','-fsanitize=undefined',
                     '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
     subprocess.run([str(binary)],check=True,timeout=5)

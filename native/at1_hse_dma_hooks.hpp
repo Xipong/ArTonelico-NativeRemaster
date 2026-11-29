@@ -25,7 +25,8 @@ inline void cancel_if_tracking(const Cpu&)noexcept{if(active)cancel();}
 inline bool valid()noexcept{
  if(!observation::enabled()){cancel();return false;}
  if(!owner::valid()||!active||!observation::owns(identity.actor)){cancel();return false;}
- if(!at1::hse_source_signatures::matches(owner::memory(),at1::hse_source_signatures::dma_spans)){cancel();return false;}
+ if (!owner::tracked_source_matches<source_memory_revision::Proof::hse_dma,
+         at1::hse_source_signatures::dma_spans>(owner::memory())) {cancel();return false;}
  return true;
 }
 inline void begin_after_admit(const Cpu&)noexcept{

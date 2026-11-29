@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 #include <type_traits>
+#include "ps2/ram_address.hpp"
 
 namespace ps2::scene_source {
 using Vector = std::array<float,4>;
@@ -97,17 +98,8 @@ inline constexpr unsigned world_vertex_capacity=16;
 using WorldWriteObserver=void (*)(std::uint32_t,unsigned);
 inline std::atomic<WorldWriteObserver> world_write_observer{};
 inline std::atomic<std::uint64_t> world_epoch{1};
-inline constexpr unsigned world_page_shift=12,world_page_count=(32u<<20)>>world_page_shift;
-inline std::array<bool,world_page_count> world_source_pages{};
-inline bool world_source_written(std::uint32_t address,unsigned bytes) noexcept {
-    if(!bytes)return false;
-    const auto first=(address&0x1fffffffu)>>world_page_shift;
-    if(first>=world_page_count)return false;
-    const auto end=(std::uint64_t(address&0x1fffffffu)+bytes-1)>>world_page_shift;
-    for(auto page=first;page<=end && page<world_page_count;++page)
-        if(world_source_pages[page])return true;
-    return false;
-}
+inline constexpr unsigned world_ram_bytes=ram_address::kSize;
+inline constexpr unsigned world_page_shift=12,world_page_count=world_ram_bytes>>world_page_shift;
 struct WorldVertex {
     Vector local{};
     std::array<float,2> uv{}; // texels for fixed UV, normalized ST otherwise
@@ -123,6 +115,7 @@ struct WorldVertex {
 };
 struct WorldGeometry {
     std::uint64_t revision{};
+    std::uint64_t variant{}; // preparation inputs, independent of source-byte revision
     std::uint32_t count{};
     WorldTopology topology{};
     std::vector<WorldVertex> vertices=std::vector<WorldVertex>(world_vertex_capacity);

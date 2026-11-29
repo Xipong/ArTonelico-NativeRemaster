@@ -14,9 +14,11 @@ def test_actual_inline_stores(tmp_path):
     (tmp_path/'memory.hpp').write_text(source)
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
 #include "at1_hse_write_revisions.hpp"
+#include "ps2/ram_address.hpp"
 #include <cassert>
 #include <cstring>
-namespace ps2 {union Reg128 {unsigned w[4];unsigned long long d[2];long long sd[2];}; inline at1::hse_write_revisions::Ledger revisions;}
+namespace ps2 {union Reg128 {unsigned w[4];unsigned long long d[2];long long sd[2];}; inline at1::hse_write_revisions::Ledger revisions;namespace scratch_revision {void before_access(unsigned,std::size_t){}}
+namespace scene_registry_revision {void written(unsigned,unsigned){}}}
 #include "memory.hpp"
 namespace ps2 {
 unsigned char g_ram[kRamSize+64]{},g_spr[kScratchpadSize]{};bool g_watch_on=false;unsigned g_watch_base=0,g_watch_end=0;
@@ -43,5 +45,5 @@ st32(a,0);assert(!revisions.unchanged(s));
 }
 ''')
     exe=tmp_path/'test'
-    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

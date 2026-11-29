@@ -51,9 +51,9 @@ unsigned observed_fence_budget = 2;
 WGPUSubmissionIndex retired = 0;
 std::vector<WGPUSubmissionIndex> oldest_waits;
 std::function<void()> finish_hook;
-std::function<void()> submit_hook;
+std::function<void()> submit_hook, indexed_wait_hook;
 thread_local bool refuse_finish{};
-std::function<void()> scene_cut_hook;
+std::function<void()> scene_cut_hook, present_record_hook, scene_pending_hook;
 std::function<void()> gpu_boundary_hook;
 WGPUMapAsyncStatus next_map_status = WGPUMapAsyncStatus_Success;
 struct MapRequest { WGPUBuffer buffer; WGPUBufferMapCallbackInfo callback; WGPUMapAsyncStatus status; };
@@ -76,7 +76,8 @@ unsigned scene_at = 0;
 bool observe_scene_palettes = false;
 std::uint64_t test_motion_seal{};
 bool scene_prepared = false, scene_closed = false, force_scene_chunk = false;
-int scene_draws = 0;
+int scene_draws = 0, scene_encode_calls = 0;
+std::bitset<512> native_dirty_pages, next_scene_dirty_pages;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
 std::vector<Picture> pictures;
 std::vector<std::pair<std::uint64_t, bool>> acknowledgements;
@@ -1319,7 +1320,11 @@ void repeat_pending_work() {
           word(g_blit_params, 7) == ps2::native_video::presentation_options(look, g_render_percent != 0),
           "live target/host look did not invalidate the identical-blit certificate");
 }
-void scene_post(bool chunk = false, bool trace = false) {
+void scene_post(bool chunk = false, bool trace = false, bool overlap = false, bool capture = false) {
+    if (capture) {
+        g_present_capture.configure(WGPUTextureUsage_CopySrc,WGPUTextureFormat_RGBA8Unorm);
+        check(g_present_capture.armed(),"expected an armed exact-frame capture");
+    }
     g_pc_scene = true;
     constexpr auto before_pixel = 0x32547698u, after_pixel = 0x76543210u;
     const auto image = state(PSMCT32, 128, 1, 0, 0, 1, 1);
@@ -1327,43 +1332,140 @@ void scene_post(bool chunk = false, bool trace = false) {
     emit_pre();
     auto &b = g_batch;
     std::uint32_t point[kPrimWords]{}; point[1] = 3;
-    b.prims.append(point, kPrimWords);
-    b.setups.assign(kSetupWords, 0);
-    b.fbp = 1024; b.fbw = 1; b.fpsm = PSMCT32;
-    b.minx = b.maxx = b.miny = b.maxy = 0;
-    scene_draw_observer = [] {
+    const auto shared=buffer(4);
+    put(shared,0,before_pixel);
+    scene_draw_observer = [=] {
         check(read_pixel(PSMCT32,128,1,0,0) == before_pixel,
               "native draw was not encoded between the two source-memory writes");
+        check(word(shared,0)==before_pixel,"immediate queue write overtook a pending prefix");
     };
-    flush_batch();
+    const unsigned draws=chunk ? 1u : 3u;
+    for (unsigned i=0;i<draws;++i) {
+        b.prims.append(point, kPrimWords);
+        b.setups.assign(kSetupWords, 0);
+        b.fbp = 1024; b.fbw = 1; b.fpsm = PSMCT32;
+        b.minx = b.maxx = b.miny = b.maxy = 0;
+        flush_batch();
+    }
     feed(image, {0x10, 0x32, 0x54, 0x76});
     flush_all();
     const auto staged_before = arena_upload_bytes;
     const auto staging_bytes = g_arena.size() * sizeof(std::uint32_t);
-    check(staging_bytes > 0 && g_shapes.begin == kPrimWords, "mix must retain a CPU shape and stage source data");
+    check(staging_bytes > 0 && g_shapes.begin == draws*kPrimWords, "mix must retain a CPU shape and stage source data");
     const auto owner = std::this_thread::get_id();
     const bool posting = post::enabled();
     force_scene_chunk = chunk;
-    finish_hook = [=] {
-        const bool worker = posting && (!chunk || submits != 0);
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool prefix_entered=false, owner_recording=false;
+    const bool expected_overlap=posting && overlap;
+    finish_hook = [&] {
+        const bool worker = posting && (!chunk || submits != 0 || expected_overlap);
         check((std::this_thread::get_id() != owner) == worker, "mixed scene used the wrong submit owner");
-        check(scene_closed == worker, "native scene recording lifetime crossed handoff");
+        if (expected_overlap && !submits) {
+            std::unique_lock lock(mutex);
+            prefix_entered=true;
+            ready.notify_all();
+            check(ready.wait_for(lock,std::chrono::seconds(2),[&] {return owner_recording;}),
+                  "mixed prefix didn't overlap encoder creation and recording");
+        } else {
+            check(scene_closed == worker, "native scene recording lifetime crossed handoff");
+        }
         if (trace) std::this_thread::sleep_for(std::chrono::milliseconds(4));
     };
+    if (overlap) scene_cut_hook=[&] {
+        if (expected_overlap) {
+            std::unique_lock lock(mutex);
+            check(ready.wait_for(lock,std::chrono::seconds(2),[&] {return prefix_entered;}),
+                  "mixed prefix did not reach its Finish worker");
+            check(submits==0,"prefix submitted itself before the owner reached the next encoder");
+            owner_recording=true;
+            ready.notify_all();
+        }
+        wt::write(g_queue,shared,0,&after_pixel,sizeof after_pixel);
+        check(submits==1 && word(shared,0)==after_pixel,
+              "shared queue write did not retire the prefix exactly once");
+    };
     submit(); post::drain();
-    check(scene_closed && scene_draws == 1 && uploads == 2 && submits == (chunk ? 2 : 1),
+    scene_cut_hook={};
+    check(scene_closed && scene_draws == int(draws) && uploads == 2 && submits == (chunk ? 2 : 1),
           "mixed source work was lost or replayed");
     check(arena_upload_bytes == staged_before + staging_bytes, "mixed submit must stage the arena once without its CPU shape records");
-    check(executed == std::vector<Pipeline>{kUpload,kSceneDraw,kUpload} &&
+    std::vector<Pipeline> order{kUpload};
+    order.insert(order.end(),draws,kSceneDraw);order.push_back(kUpload);
+    check(scene_encode_calls==1,"empty native markers split adjacent draws before the next upload");
+    check(executed == order &&
           read_pixel(PSMCT32,128,1,0,0) == after_pixel,
           "mixed source submission order or final bytes changed");
     check(!hw::scene_pending(), "mixed scene leaked its recording into the next submit");
     finish_hook = {};
 }
-void scene_prefix_post(bool paired,unsigned suffix=0) {
+void prepare_next_source() {
+    check(post::enabled(),"test requires the asynchronous worker");
+    g_pc_scene=true;
+    constexpr auto older=0x81a3b4c5u, newer=0x80706050u;
+    constexpr unsigned bp=128;
+    const auto image=state(PSMCT32,bp,1,0,0,1,1);
+    feed(image,{0xc5,0xb4,0xa3,0x81});
+    flush_all();
+
+    const auto owner=std::this_thread::get_id();
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool entered=false, planned=false;
+    std::atomic<unsigned> finishes{0};
+    finish_hook=[&] {
+        check(std::this_thread::get_id()!=owner,"expected both sources to use the worker");
+        if (finishes.fetch_add(1)!=0) return;
+        std::unique_lock lock(mutex);
+        entered=true;
+        wake.notify_all();
+        if (!wake.wait_for(lock,std::chrono::seconds(2),[&] {return planned;}))
+            std::abort(); // no timing-based overlap inference
+    };
+    submit();
+    const auto tex=[](unsigned csa) {return (std::uint64_t(PSMT4)<<20) | (std::uint64_t(bp)<<37) | (std::uint64_t(csa)<<56);};
+    load_clut(tex(0),0);
+    emit_pre();
+    std::uint32_t point[kPrimWords]{}; point[1]=3;
+    auto &b=g_batch;
+    b.prims.append(point,kPrimWords);b.setups.assign(kSetupWords,0);b.setups[22]=g_clut_slot;
+    b.fbp=1024;b.fbw=1;b.fpsm=PSMCT32;b.minx=b.maxx=b.miny=b.maxy=0;
+    observe_scene_palettes=true;
+    flush_batch();
+    load_clut(tex(1),0);
+    emit_pre();
+    feed(image,{0x50,0x60,0x70,0x80});
+    flush_all();
+    check(g_clut_loads==2 && !g_commands.empty(),"next source must reach palette planning");
+    scene_pending_hook=[&] {
+        std::unique_lock lock(mutex);
+        if (planned) return;
+        check(wake.wait_for(lock,std::chrono::seconds(2),[&] {return entered;}),
+              "previous buffer never reached the worker");
+        check(submits==0,"prior Finish retired before next source preparation");
+        planned=true;wake.notify_all();
+    };
+    submit();post::drain();
+    scene_pending_hook={};finish_hook={};
+    check(planned && finishes==2 && submits==2 && uploads==2 && scene_draws==1 && cluts==2,
+          "CPU preparation lost or repeated ordered work");
+    check((executed==std::vector<Pipeline>{kUpload,kLoadClut,kSceneDraw,kLoadClut,kUpload}) &&
+          scene_palettes.size()==1 && scene_palettes[0][0]==older &&
+          read_pixel(PSMCT32,bp,1,0,0)==newer,
+          "next-source prep changed the palette source or upload ordering");
+    std::puts("next source planned before previous Finish; palette and upload order kept");
+}
+
+void scene_prefix_post(bool paired,unsigned suffix=0,bool pressure=false) {
     const bool expected_post=post::enabled() && !paired;
-    const bool expected_prefinish=expected_post && suffix && suffix!=4;
-    const bool expected_failure=expected_prefinish && suffix>1;
+    const bool surface=suffix>=5;
+    const bool expected_prefinish=expected_post && suffix && suffix!=4 && suffix!=5;
+    const bool expected_failure=expected_prefinish && (suffix==2 || suffix==3);
+    if (pressure) {
+        hold_fences=true;
+        observed_fence_budget=LiveSubmissions::limit();
+    }
     paired=post::enabled() && paired;
     constexpr unsigned count=3;
     constexpr unsigned bp=128;
@@ -1403,6 +1505,14 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
         motion::request=test_motion_seal;
         motion::layout=4;
     }
+    const auto view=surface ? reinterpret_cast<WGPUTextureView>(3) : nullptr;
+    if (surface) {
+        start_present(g_pending_present_source.exchange(0));
+        g_surface=reinterpret_cast<WGPUSurface>(1);
+        g_surface_width=1280;g_surface_height=720;
+        post::g_present_texture=reinterpret_cast<WGPUTexture>(2);
+        post::g_blit_pending=true;post::g_blit[5]=960;post::g_blit[6]=720;
+    }
     std::mutex mutex;
     std::condition_variable ready;
     unsigned entered=0,allowed=0,cuts=0,inline_finishes=0,final_finishes=0;
@@ -1430,13 +1540,17 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
     };
     scene_cut_hook=[&] {
         ++cuts;
+        if (pressure && expected_post && cuts==observed_fence_budget+1) {
+            check(g_live_submissions.size==observed_fence_budget && oldest_waits.empty(),
+                  "renderer blocked on credit before starting the next encoder");
+        }
         if (!expected_post) return;
         std::unique_lock lock(mutex);
         check(ready.wait_for(lock,std::chrono::seconds(2),[&]{return entered==cuts;}),
               "closed prefix did not reach the existing Finish worker");
         check(submits==before+int(cuts)-1 && acknowledgements.empty(),
               "unretired worker prefix submitted or acknowledged a source");
-        if (!expected_prefinish || cuts!=count) {
+        if ((!expected_prefinish && !surface) || cuts!=count) {
             allowed=cuts;
             ready.notify_all();
         }
@@ -1445,23 +1559,56 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
             post::drain(); // a cold scene stage already paid the prefix wait
         }
     };
+    unsigned recorded=0;
+    if (surface) present_record_hook=[&] {
+        std::lock_guard lock(mutex);
+        check(std::this_thread::get_id()==owner && entered==count && allowed==count-1 &&
+              submits==before+int(count)-1 && pictures.empty() && acknowledgements.empty(),
+              "recording the surface waited for or submitted the last in-flight prefix");
+        ++recorded;
+        if (!expected_prefinish) {
+            allowed=count;
+            ready.notify_all();
+        }
+    };
     const unsigned expected_prefixes=paired ? count/2 : count;
     submit_hook=[&] {
         const bool final=submits==before+int(expected_prefixes);
         const bool worker=std::this_thread::get_id()!=owner;
         check(worker==(final && post::enabled()),"queue order or final sole submit owner changed");
     };
+    std::atomic<bool> owner_returned{false};
+    bool worker_waited=false;
+    if (pressure) indexed_wait_hook=[&] {
+        if (submits!=before+int(expected_prefixes)) {
+            check(std::this_thread::get_id()==owner,"prefix credit escaped the render owner");
+            return;
+        }
+        check((std::this_thread::get_id()!=owner)==expected_post,
+              "last credit was acquired by the wrong submit owner");
+        if (expected_post) {
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+            while (!owner_returned.load(std::memory_order_acquire)) {
+                if (std::chrono::steady_clock::now()>=until) std::abort();
+                std::this_thread::yield();
+            }
+            worker_waited=true;
+        }
+    };
     bool refused=false;
-    try { submit(); }
+    try { submit(view,surface ? 91 : 0); }
     catch (const std::runtime_error &error) {
         if (!expected_failure) throw;
         refused=std::string_view(error.what())==
             (suffix==2 ? "Cannot finish mandatory native scene suffix" : "Cannot finish mandatory native scene prefix");
     }
+    owner_returned.store(true,std::memory_order_release);
     post::drain();
     finish_hook={};
     scene_cut_hook={};
-    submit_hook={};
+    submit_hook={};indexed_wait_hook={};
+    present_record_hook={};
+    post::g_present_texture=nullptr;
     if (expected_failure) {
         check(refused && submits==before+int(count)-1 && !g_live_submissions.seal_index &&
               g_pending_present_source.load()==source && acknowledgements.empty(),
@@ -1477,10 +1624,25 @@ void scene_prefix_post(bool paired,unsigned suffix=0) {
           "source parameters or CLUT work was duplicated or lost");
     check(executed==expected_order && scene_palettes==expected && observed_cluts==expected,
           "worker Finish changed CLUT dispatch order, draw position or raw inherited bytes");
-    check(!hw::scene_pending() && g_field==original_frame && acknowledgements.empty() && pictures.empty(),
-          "mandatory prefix altered presentation/source authority");
+    check(!hw::scene_pending() && g_field==original_frame,"mandatory prefix altered source authority");
+    if (surface) {
+        check(recorded==1 && pictures.size()==1 && pictures[0].width==960 && pictures[0].height==720,
+              "present did not use the exact ordered suffix and blit parameters once");
+        check(acknowledgements==decltype(acknowledgements){{source,true}},
+              "successful surface submit did not acknowledge the exact timeline token once");
+    } else {
+        check(acknowledgements.empty() && pictures.empty(),"compute-only prefix tried to present");
+    }
+    if (pressure) {
+        const auto excess=count+1>observed_fence_budget ? count+1-observed_fence_budget : 0;
+        check(worker_waited==(expected_post && excess!=0),
+              "worker did not wait for final credit after the render owner returned");
+        check(oldest_waits.size()==excess && submits-retired<=observed_fence_budget,
+              "deferred credit changed the GPU in-flight limit or skipped an indexed wait");
+    }
     if (suffix)
-        check(g_pending_present_source.load()==source && g_live_submissions.seal_frame==test_motion_seal &&
+        check(g_pending_present_source.load()==(surface ? 0 : source) &&
+              g_live_submissions.seal_frame==test_motion_seal &&
               g_live_submissions.seal_index==WGPUSubmissionIndex(submits),
               "only the last exact POST fence may carry the real source token");
     std::printf("canonical prefix: mode=%d posted=%u inline=%u exact CLUT, %d indexed outcomes\n",
@@ -1511,6 +1673,9 @@ void hazards() {
 // Disabled optional consumers: the production upload/planner/submit code remains
 // unmodified. Fail loudly if the fixture accidentally enters another renderer.
 namespace ps2 { Options g_options; std::uint64_t frame_count() { return 1; } std::uint32_t video_options() { return fake::look; } }
+#ifdef AT1_HSE_SCENE_FIXTURE
+namespace ps2::gs { std::uint64_t input_source_frame() noexcept {return 2;} }
+#endif
 #ifndef AT1_FIXTURE_REAL_QUEUE
 namespace ps2::hitch { double thread_cpu_ms() { return 0; } }
 #endif
@@ -1519,6 +1684,9 @@ void native_pointer_presented(std::uint64_t frame, bool success) { fake::acknowl
 void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_pointer_presented(frame,success); }
 void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, const ::at1::dialogue_scene::Receipt &) {
     native_pointer_presented(frame,success,viewport);
+}
+void native_pointer_presented(std::uint64_t frame,bool success,bool viewport,const ::at1::dialogue_scene::Receipt &side,desktop_input::GeometryReceipt) {
+    native_pointer_presented(frame,success,viewport,side);
 }
 }
 namespace ps2::gs::gpu::stat {
@@ -1554,7 +1722,10 @@ HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget,std::uint64_t,WGPUText
 
 namespace ps2::gs::gpu::hw {
 bool g_memlog = false;
-bool scene_pending() { return fake::scene_cursor < fake::scene_ops.size(); }
+bool scene_pending() {
+    if (fake::scene_pending_hook) fake::scene_pending_hook();
+    return fake::scene_cursor < fake::scene_ops.size();
+}
 bool scene_before(std::uint32_t at) { return scene_pending() && fake::scene_ops[fake::scene_cursor].at <= at; }
 bool scene_init(Context &) { fake::forbidden(); return false; }
 void scene_batch(const SceneBatch &b, bool, std::uint32_t, std::span<const std::uint32_t>) {
@@ -1619,7 +1790,7 @@ void scene_submitted() {
     fake::scene_cursor = 0;
 }
 std::uint64_t scene_encounter_field(SceneColorTarget) { return 0; }
-bool has_dirty_surfaces() { return false; } // This fixture doesn't produce native color/depth planes.
+bool has_dirty_surfaces() { return fake::native_dirty_pages.any(); }
 bool copy_resident_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,unsigned,bool,
                               WGPUBuffer,std::uint64_t,const unsigned *,const unsigned *,unsigned,
                               const std::bitset<512> &,const std::bitset<512> &) { fake::forbidden(); return false; }
@@ -1627,10 +1798,13 @@ bool copy_native_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuff
                             const unsigned *,unsigned,const std::bitset<512> &) { fake::forbidden(); return false; }
 WGPUBuffer gather_native_palette(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuffer,
                                 unsigned,unsigned,unsigned,const std::bitset<512> &) { fake::forbidden(); return nullptr; }
-bool dirty_surfaces_touch(const std::bitset<512> &) { fake::forbidden(); return false; }
+bool dirty_surfaces_touch(const std::bitset<512> &pages) { return (fake::native_dirty_pages & pages).any(); }
 bool scene_palette_batch_disjoint(std::uint32_t,const std::bitset<512> &) { fake::forbidden(); return false; }
-void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *) {
+void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
+    const auto pages = required ? fake::native_dirty_pages & *required : fake::native_dirty_pages;
+    texture_import::versions.write(pages);
+    fake::native_dirty_pages &= ~pages;
 }
 void source_memory_written() { texture_import::invalidate(); }
 void source_memory_written(const std::bitset<512> &pages) { texture_import::versions.write(pages); }
@@ -1640,6 +1814,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after
                                    std::span<const ScenePaletteLatch> latches) {
     fake::check(latches.empty(), "ordered packed palette lives in the real WGPU fixture");
     fake::check(fake::scene_prepared, "native scene work encoded before preparation");
+    if (scene_before(after)) ++fake::scene_encode_calls;
     if (scene_before(after) && pass) {
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
@@ -1647,6 +1822,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after
     }
     while (scene_before(after)) {
         const auto op = fake::scene_ops[fake::scene_cursor++];
+        fake::native_dirty_pages |= std::exchange(fake::next_scene_dirty_pages, {});
         enc->ops.push_back([op] {
             if (op.observe) op.observe();
             fake::executed.push_back(kSceneDraw);
@@ -1783,6 +1959,7 @@ WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *in
     fake::gpu_boundary();
     if (index && fake::hold_fences) {
         fake::check(wait && *index == fake::retired + 1, "expected a blocking wait on the next outstanding fence");
+        if (fake::indexed_wait_hook) fake::indexed_wait_hook();
         fake::oldest_waits.push_back(*index);
     }
     if (wait) { ++fake::blocking_polls; fake::complete_maps(); }
@@ -1838,6 +2015,7 @@ void wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder, std::uint32_t, s
 void wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder, WGPURenderPipeline) {}
 void wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder, std::uint32_t, WGPUBindGroup, std::size_t, const std::uint32_t *) {}
 void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder p, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+    if (fake::present_record_hook) fake::present_record_hook();
     const auto rect = p->rect;
     p->encoder->ops.push_back([=] { fake::pictures.push_back({rect, fake::word(ps2::gs::gpu::g_blit_params, 5), fake::word(ps2::gs::gpu::g_blit_params, 6)}); });
 }
@@ -1877,9 +2055,16 @@ int main(int argc, char **argv) {
         else if (test == "scene-post") fake::scene_post();
         else if (test == "scene-chunk") fake::scene_post(true);
         else if (test == "scene-chunk-trace") fake::scene_post(true, true);
+        else if (test == "prepare-next-source") fake::prepare_next_source();
+        else if (test == "scene-chunk-overlap") fake::scene_post(true, false, true);
+        else if (test == "scene-chunk-default-trace") fake::scene_post(true, true, true);
+        else if (test == "scene-chunk-capture") fake::scene_post(true, false, false, true);
+        else if (test == "scene-prefix-pressure") fake::scene_prefix_post(false,0,true);
         else if (test == "scene-prefix-post") fake::scene_prefix_post(false);
         else if (test == "scene-prefix-coalesced") fake::scene_prefix_post(true);
         else if (test == "scene-suffix-prefinish") fake::scene_prefix_post(false,1);
+        else if (test == "scene-surface-overlap") fake::scene_prefix_post(false,5);
+        else if (test == "scene-surface-prefinish") fake::scene_prefix_post(false,6);
         else if (test == "scene-suffix-null") fake::scene_prefix_post(false,2);
         else if (test == "scene-suffix-prefix-null") fake::scene_prefix_post(false,3);
         else if (test == "scene-suffix-already-ready") fake::scene_prefix_post(false,4);

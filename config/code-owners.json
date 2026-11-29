@@ -8,37 +8,37 @@
       "adapters": [{"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_scene_units.py"}, {"path": "upstream/runtime/runtime/include/at1_scene_source.hpp", "symbols": ["WorldDraw"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}],
       "contracts": ["docs/rendering/native-render-ownership.md", "docs/rendering/widescreen/native-scene-side-clip.md"],
-      "tests": ["tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/rendering/geometry/test_native_scene_side_clip.py", "tests/rendering/geometry/test_native_actor_visibility.py", "tests/run_qmap_apron_wgpu.py"]
+      "tests": ["tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/rendering/geometry/test_native_scene_side_clip.py", "tests/rendering/geometry/test_native_actor_visibility.py", "tests/test_scene_transport.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "render",
       "label": "Материалы, alpha, depth и порядок рисования",
       "aliases": ["renderer", "materials", "depth", "blend", "alpha", "pabe", "date", "fbmsk", "z", "draw order", "pixel", "рендер", "материал", "глубина", "прозрачность", "смешивание", "альфа", "порядок рисования"],
-      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw", "scene_batch", "pipeline_for"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp"}, {"path": "upstream/runtime/engine/material_pipeline.cpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile"]}],
+      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw", "scene_batch", "pipeline_for", "prepare_scene_pipelines"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp"}, {"path": "upstream/runtime/engine/material_pipeline.cpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile"]}],
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry", "record_scene_input"]}],
-      "contracts": ["docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/rendering/materials/test_native_render_ownership.py", "tests/rendering/source_memory/test_native_snapshot_planes.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py"]
+      "contracts": ["docs/rendering/native-render-ownership.md", "docs/rendering/scene/shader-startup.md"],
+      "tests": ["tests/rendering/materials/test_world_pso_warmup.py", "tests/rendering/materials/test_native_render_ownership.py", "tests/rendering/source_memory/test_native_snapshot_planes.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py"]
     },
     {
       "id": "textures",
       "label": "Текстуры, CLUT, UV, атласы и версии",
       "aliases": ["texture", "textures", "uv", "atlas", "clut", "dds", "mip", "seams", "texture sampling", "текстура", "текстуры", "атлас", "швы", "выборка", "палитра"],
-      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp", "symbols": ["TextureDecoder"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp", "symbols": ["Versions"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp", "symbols": ["Consumer::publish_ready"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}],
-      "adapters": [{"path": "upstream/runtime/runtime/include/at1_qmap_atlas.hpp", "symbols": ["render_world"]}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native"]}],
+      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp", "symbols": ["TextureDecoder"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_versions.hpp", "symbols": ["Versions"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_overlay.hpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp", "symbols": ["Footprint"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp", "symbols": ["Consumer::publish_ready"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/include/at1_tim2_transfer.hpp", "symbols": ["Scope", "Setup"]}],
+      "adapters": [{"path": "upstream/runtime/runtime/include/at1_qmap_atlas.hpp", "symbols": ["render_world"]}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native"]}, {"path": "tools/instrument_effect_asset_units.py", "symbols": ["instrument_tim2_sites"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/content/textures/hd-textures.md", "docs/rendering/widescreen/battle-atlas-sampling.md"],
-      "tests": ["tests/rendering/textures/test_native_texture_versions.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/textures/test_native_hd_sources.py", "tests/rendering/textures/test_native_hd_upload.py"]
+      "tests": ["tests/rendering/textures/test_native_texture_versions.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/textures/test_native_hd_sources.py", "tests/rendering/textures/test_native_hd_upload.py", "tests/test_native_packet_transport.py", "tests/runtime/test_fmv_aot_gif.py", "tests/test_static_sprite_sampling.py", "tests/rendering/textures/test_hd_quality.py"]
     },
     {
       "id": "memory",
       "label": "DMA, VRAM, alias, feedback, offscreen и readback",
-      "aliases": ["dma", "vram", "packed vram", "alias", "feedback", "offscreen", "readback", "transfer", "видеопамять", "память", "перенос", "чтение gpu", "обратное чтение"],
-      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_memory_bridge.hpp", "symbols": ["Bridge"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/source_memory.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["export_dirty_surfaces"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"}],
-      "adapters": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native"]}],
+      "aliases": ["dma", "vram", "packed vram", "alias", "feedback", "offscreen", "readback", "transfer", "видеопамять", "память", "перенос", "чтение gpu", "обратное чтение", "scratchpad", "deferred scratch", "отложенные записи"],
+      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_memory_bridge.hpp", "symbols": ["Bridge"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/source_memory.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["export_dirty_surfaces"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"}, {"path": "upstream/runtime/runtime/include/ps2/scratch_revision.hpp", "symbols": ["DeferredRanges", "DeferredRange"]}, {"path": "native/at1_native_packets.hpp", "symbols": ["OperationHeader", "tag_boundaries"]}],
+      "adapters": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native", "transfer_deferred", "hold_operation"]}, {"path": "upstream/runtime/runtime/src/dmac.cpp", "symbols": ["deliver", "target"]}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve_source", "complete_bank"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp"}],
       "contracts": ["docs/rendering/scene/vram-coherence.md", "docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/rendering/source_memory/test_native_source_memory_runtime.py", "tests/rendering/source_memory/test_native_snapshot_planes.py"]
+      "tests": ["tests/rendering/source_memory/test_native_source_memory_runtime.py", "tests/rendering/source_memory/test_native_snapshot_planes.py", "tests/rendering/source_memory/test_scratch_revision.py", "tests/rendering/effects/test_hse_dma_write_revisions.py", "tests/test_native_packet_transport.py", "tests/rendering/source_memory/test_gpu_page_cache.py"]
     },
     {
       "id": "presentation",
@@ -75,20 +75,20 @@
       "label": "HSE, VFX, боевые частицы, mode 5/17 и волны",
       "aliases": ["hse", "vfx", "effect", "effects", "mode 5", "mode 17", "wave", "эффект", "эффекты", "волна", "волны"],
       "owners": [{"path": "native/at1_scene_capture.hpp", "symbols": ["battle_body::prepare", "battle_body::submit"]}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve_hse", "complete_bank"]}, {"path": "upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp", "symbols": ["Compiler"]}, {"path": "upstream/runtime/engine/effect_wave.cpp", "symbols": ["compose"]}, {"path": "upstream/runtime/engine/hse_geometry.cpp"}, {"path": "upstream/runtime/runtime/src/gs/battle_particle_ingress.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}],
-      "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "tools/instrument_authored_effect_units.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}],
+      "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "tools/instrument_authored_effect_units.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}, {"path": "native/at1_hse_dma_hooks.hpp"}],
       "consumers": [{"path": "upstream/runtime/engine/scene_renderer.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/rendering/hse/effect-mode-inventory.md", "docs/rendering/hse/ordered-pose-handoff.md", "docs/rendering/hse/native-plain-layers.md"],
-      "tests": ["tests/rendering/effects/test_battle_hse_packets.py", "tests/rendering/effects/test_instrument_authored_effect.py", "tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_battle_particle_source.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/run_qmap_apron_wgpu.py"]
+      "tests": ["tests/rendering/effects/test_battle_hse_packets.py", "tests/rendering/effects/test_instrument_authored_effect.py", "tests/rendering/effects/test_hse_source_signatures.py", "tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_battle_particle_source.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "ui",
       "label": "HUD, диалог, шрифты, кириллица и UI layout",
       "aliases": ["hud", "худ", "ui", "dialogue", "dialog", "font", "translation", "typography", "layout", "панель", "диалог", "шрифт", "перевод", "кириллица", "локализация", "текст", "надпись"],
-      "owners": [{"path": "native/at1_ui_text.cpp", "symbols": ["begin_dialogue", "paint_dialogue"]}, {"path": "native/at1_text_overlay.cpp"}, {"path": "native/at1_text_renderer.hpp"}, {"path": "native/at1_hud_canvas.hpp"}, {"path": "native/at1_ui_canvas.hpp"}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve", "complete_bank"]}, {"path": "native/at1_font_raster.cpp"}, {"path": "config/ui-layout.json"}],
-      "adapters": [{"path": "tools/ui_layout.py"}],
-      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_deferred", "render_enter"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/at1_hud_gpu.inc"}, {"path": "upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl"}],
+      "owners": [{"path": "native/at1_ui_text.cpp", "symbols": ["begin_dialogue", "paint_dialogue"]}, {"path": "native/at1_text_overlay.cpp"}, {"path": "native/at1_text_renderer.hpp"}, {"path": "native/at1_hud_canvas.hpp"}, {"path": "native/at1_ui_canvas.hpp"}, {"path": "native/at1_font_raster.cpp"}, {"path": "config/ui-layout.json"}, {"path": "native/at1_native_ui.hpp", "symbols": ["Ink", "InkLayer"]}, {"path": "native/at1_ui_coordinates.hpp", "symbols": ["HorizontalPlacement"]}],
+      "adapters": [{"path": "tools/ui_layout.py"}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve", "complete_bank"]}],
+      "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_deferred", "render_enter"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/at1_hud_gpu.inc"}, {"path": "upstream/runtime/runtime/src/gs/gpu/window_ui.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/source_memory.wgsl"}],
       "contracts": ["docs/rendering/widescreen/native-window-hud.md", "docs/ui/ui-authoring.md", "docs/ui/typography/native-ui-text-consumer.md", "docs/localization/native-russian-adapter.md"],
-      "tests": ["tests/ui/test_ui_layout.py", "tests/ui/test_hud_canvas.py", "tests/ui/test_native_caption_lifetime.py", "tests/test_native_ui_text.py", "tests/ui/test_native_dialogue_ink.py"]
+      "tests": ["tests/ui/test_ui_layout.py", "tests/ui/test_hud_canvas.py", "tests/ui/test_native_caption_lifetime.py", "tests/test_native_ui_text.py", "tests/ui/test_native_dialogue_ink.py", "tests/rendering/textures/test_resident_texture_alias.py"]
     },
     {
       "id": "portraits",
@@ -104,11 +104,11 @@
       "id": "input",
       "label": "Мышь, клавиатура, gamepad и выбор боевой цели",
       "aliases": ["input", "battle", "pointer", "mouse", "keyboard", "gamepad", "point-to-click", "target", "ввод", "бой", "указатель", "мышь", "клавиатура", "геймпад", "цель"],
-      "owners": [{"path": "upstream/runtime/host/input_dispatcher.hpp", "symbols": ["InputDispatcher"]}, {"path": "native/at1_desktop_pointer.cpp", "symbols": ["Coordinator::battle_observe"]}, {"path": "native/at1_battle_pointer.cpp"}, {"path": "native/at1_battle_pointer.hpp"}, {"path": "upstream/runtime/host/keymap.cpp"}],
-      "adapters": [{"path": "native/at1_scene_lists.hpp", "symbols": ["project_actor"]}, {"path": "tools/instrument_battle_pointer_units.py"}],
-      "consumers": [{"path": "upstream/runtime/host/window.cpp"}],
-      "contracts": ["docs/input/core/native-input-events.md", "docs/input/battle/native-battle-pointer.md", "docs/input/menus/README.md", "docs/input/inventory-and-shop/README.md"],
-      "tests": ["tests/test_native_battle_target_pointer.py", "tests/input/test_native_input_events.py", "tests/input/test_battle_desktop_pointer.py", "tests/input/test_pointer_spaces.py"]
+      "owners": [{"path": "upstream/runtime/host/input_dispatcher.hpp", "symbols": ["InputDispatcher"]}, {"path": "native/at1_desktop_pointer.cpp", "symbols": ["Coordinator::battle_observe", "Coordinator::flush", "Coordinator::publish_geometry"]}, {"path": "native/at1_battle_pointer.cpp"}, {"path": "native/at1_battle_pointer.hpp"}, {"path": "upstream/runtime/host/keymap.cpp"}, {"path": "upstream/runtime/host/desktop_pointer.hpp", "symbols": ["PointerBridge"]}, {"path": "upstream/runtime/runtime/include/native_input_geometry.hpp", "symbols": ["PresentedGeometry", "same_visible_ui"]}, {"path": "native/at1_hud_packets.hpp"}],
+      "adapters": [{"path": "native/at1_scene_lists.hpp", "symbols": ["project_actor"]}, {"path": "tools/instrument_battle_pointer_units.py"}, {"path": "native/at1_presented_geometry.hpp", "symbols": ["Ticket", "Source", "Roster", "project"]}, {"path": "native/at1_widescreen.cpp", "symbols": ["Patch::hud_panel_store"]}],
+      "consumers": [{"path": "upstream/runtime/host/window.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_seal_texture"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["acknowledge_present"]}],
+      "contracts": ["docs/input/core/native-input-events.md", "docs/input/core/native-pointer-ui.md", "docs/input/battle/native-battle-pointer.md", "docs/input/menus/README.md", "docs/input/inventory-and-shop/README.md"],
+      "tests": ["tests/test_native_battle_target_pointer.py", "tests/input/test_native_input_events.py", "tests/input/test_battle_desktop_pointer.py", "tests/input/test_pointer_spaces.py", "tests/input/test_pointer_presentation_retirement.py", "tests/input/test_desktop_pointer_coordinator.py", "tests/input/test_native_dialogue_pointer.py", "tests/input/test_native_input_protocol.py", "tests/rendering/textures/test_scene_texture_seal.py"]
     },
     {
       "id": "settings",
@@ -134,11 +134,11 @@
       "id": "runtime",
       "label": "EE/VU, AOT, RAM, guest scheduling и сохранения",
       "aliases": ["ee", "vu", "aot", "ram", "guest scheduling", "save", "state", "dispatch", "recomp", "сохранение", "сохранения", "эмуляция", "симуляция", "перекомпиляция", "оперативная память"],
-      "owners": [{"path": "upstream/runtime/runtime/src/dispatch.cpp", "symbols": ["dispatch"]}, {"path": "upstream/runtime/runtime/src/system.cpp"}, {"path": "upstream/runtime/runtime/src/vu_micro.cpp"}, {"path": "native/at1_native_memory.cpp"}, {"path": "upstream/runtime/recomp/"}],
+      "owners": [{"path": "upstream/runtime/runtime/src/dispatch.cpp", "symbols": ["dispatch"]}, {"path": "upstream/runtime/runtime/src/system.cpp"}, {"path": "upstream/runtime/runtime/src/vu_micro.cpp"}, {"path": "native/at1_native_memory.cpp"}, {"path": "upstream/runtime/recomp/"}, {"path": "upstream/runtime/runtime/include/ps2/memory.hpp", "symbols": ["copy_to_ram", "fill_ram", "store_ram"]}, {"path": "upstream/runtime/runtime/include/ps2/ram_address.hpp", "symbols": ["physical", "offset"]}, {"path": "upstream/runtime/runtime/include/scene_registry_revision.hpp", "symbols": ["written"]}, {"path": "upstream/runtime/runtime/include/source_memory_revision.hpp", "symbols": ["CachedCheck", "replace_ram"]}, {"path": "upstream/runtime/runtime/src/memory.cpp"}],
       "adapters": [{"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp"}, {"path": "upstream/runtime/host/main.cpp"}],
       "contracts": ["docs/build/native-only-pipeline.md", "docs/runtime/native-iop-memory.md"],
-      "tests": ["tests/runtime/test_static_dispatch.py", "tests/runtime/test_native_state_layout.py", "tests/test_instrumentation_composition.py"]
+      "tests": ["tests/runtime/test_static_dispatch.py", "tests/runtime/test_native_state_layout.py", "tests/test_instrumentation_composition.py", "tests/runtime/test_bulk_write_sources.py", "tests/runtime/test_iop_read_publication.py", "tests/ui/test_native_label_lifecycle.py", "tests/runtime/test_ee_hotload.py"]
     },
     {
       "id": "resources",

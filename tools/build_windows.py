@@ -1492,8 +1492,9 @@ def main() -> int:
                     else:
                         sources = NAME_NATIVE_SOURCES
                         expected = {name: canonical_sources[name] for name in sources}
+                    label = {'ui_text': 'UI', 'name_text': 'Name', 'texture_label': 'Texture label'}[mode]
                     same_binding(transformed.get('module_sources', {}), expected,
-                                 ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
+                                 label+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {
                         sources[name]: value for name, value in expected.items()}
                     if mode == 'ui_text':

@@ -23,6 +23,42 @@ int main() {
     const auto vertical=ui::dock_group(card,scene,{},ui::AxisDock{Edge::end,4*16});
     check(vertical && vertical->dx16==0 && vertical->dy16==58*16);
     check(!ui::dock_group(card,scene,ui::AxisDock{Edge::end,700*16}));
+    // Scratch storage is a property of the moved span, independent of the
+    // dialogue/portrait/HUD author which will commit that group later.
+    const ui::HorizontalPlacement original{3200,.75f,0},moved{3200,.75f,-107};
+    check(original.canvas(244,8)->width==30 && moved.canvas(244,8)->width==31);
+    check(original.canvas_capacity(8)>=moved.canvas(244,8)->width);
+    for(const auto scale:{1.f,.75f,at1::camera::x_scale({16,10}),at1::camera::x_scale({21,9})})
+    for(unsigned physical:{640u,1601u,2560u,3200u})for(int dx:{-107,-32,-2,0,2,32,107}) {
+        const ui::HorizontalPlacement placement{physical,scale,dx};
+        const auto phase=placement.phase();
+        for(int x=0;x<=600;x+=3) {
+            const auto span=placement.canvas(x,8);
+            if(span) {
+                check(span->width<=placement.canvas_capacity(8));
+                const auto copy=placement.snapshot(at1::camera::project_x(x,640,scale),
+                                                   at1::camera::project_x(x+8,640,scale));
+                check(copy && copy->left<=span->left && copy->left+copy->width>=span->left+span->width);
+            }
+        }
+        // Independent inverse of the displayed displacement, compared with
+        // the actual legacy/float shader ABI. The old 3*dx+1 packing doubled
+        // even shifts and cleared the wide bit for odd source displacements.
+        for(unsigned x=0;x<physical;x+=7) {
+            const double center=(double(x)+.5)*640/physical;
+            const auto exact=at1::camera::unproject_x(center,640,scale)-dx;
+            if(std::abs(exact-std::round(exact))<.0001)continue;
+            double decoded;
+            if(phase.projection==1) {
+                const auto shift=std::bit_cast<std::int32_t>(phase.offset)>>1;
+                decoded=((4.0*(2*x+1)-physical)*640-8.0*shift*physical)/(6.0*physical);
+                check(phase.offset&1u);
+            } else {
+                decoded=((center-320)-std::bit_cast<float>(phase.offset))/std::bit_cast<float>(phase.projection)+320;
+            }
+            check(std::floor(decoded)==std::floor(exact));
+        }
+    }
     for (const auto size : {std::array{1280,720}, std::array{1920,1080},
                            std::array{2560,1440}, std::array{3840,2160}, std::array{2561,1441}}) {
         for (const bool wide : {false,true}) for (double dpi : {1.0,1.25,1.5,2.0}) {

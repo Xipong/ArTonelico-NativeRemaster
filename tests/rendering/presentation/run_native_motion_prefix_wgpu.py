@@ -43,10 +43,12 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
-    run = subprocess.run([binary, *sys.argv[1:]], env=env, capture_output=True, text=True, timeout=120)
-    if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
-        raise RuntimeError(f'prefix exit {run.returncode}\n{run.stdout}{run.stderr}')
-    print(run.stdout, end='', flush=True)
+    for fixture in (sys.argv[1:] or [None]):
+        args = [binary, fixture] if fixture is not None else [binary]
+        run = subprocess.run(args, env=env, capture_output=True, text=True, timeout=120)
+        if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
+            raise RuntimeError(f'prefix ({fixture or "all"}) exit {run.returncode}\n{run.stdout}{run.stderr}')
+        print(run.stdout, end='', flush=True)
 
 
 if __name__ == '__main__':

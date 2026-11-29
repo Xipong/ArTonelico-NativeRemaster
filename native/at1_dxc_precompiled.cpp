@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -105,21 +107,54 @@ bool key_for(const Sha256Algorithm &algorithm, const DxcBuffer *source, LPCWSTR 
     return hash.finish(key);
 }
 
-const Entry *find_bytecode(const Sha256Algorithm &algorithm, const DxcBuffer *source, LPCWSTR *args, UINT32 argc) noexcept {
-    Digest key;
-    if (!key_for(algorithm, source, args, argc, key)) return nullptr;
-    const auto found = std::ranges::lower_bound(kBytecodes, key, {}, &Entry::key);
-    if (found == kBytecodes.end() || found->key != key) return nullptr;
+struct Lookup {
+    Digest key{};
+    const Entry *entry{};
+    const char *status = "ineligible-arguments";
+    bool keyed{};
+};
 
-    const auto blob = found->blob;
-    if (blob.size() < 32 || blob.size() > kMaxBlobSize || std::memcmp(blob.data(), "DXBC", 4) != 0) return nullptr;
-    std::uint32_t container_size;
-    std::memcpy(&container_size, blob.data() + 24, sizeof(container_size));
-    if (container_size != blob.size()) return nullptr;
-    Sha256 hash(algorithm);
-    hash.add(blob.data(), blob.size());
-    Digest digest;
-    return hash.finish(digest) && digest == found->sha256 ? &*found : nullptr;
+Lookup find_bytecode(const Sha256Algorithm &algorithm, const DxcBuffer *source, LPCWSTR *args, UINT32 argc) noexcept {
+    Lookup result;
+    if (!key_for(algorithm, source, args, argc, result.key)) return result;
+    result.keyed = true;
+    result.status = "table-miss";
+    const auto found = std::ranges::lower_bound(kBytecodes, result.key, {}, &Entry::key);
+    if (found == kBytecodes.end() || found->key != result.key) return result;
+
+    // An immutable entry that passed the byte check stays verified across
+    // Compiler instances. Keep a retry available after a hashing failure.
+    static std::array<std::atomic<bool>, kBytecodes.size()> verified{};
+    auto &ready = verified[found - kBytecodes.begin()];
+    if (!ready.load(std::memory_order_relaxed)) {
+        result.status = "invalid-bytecode";
+        const auto blob = found->blob;
+        if (blob.size() < 32 || blob.size() > kMaxBlobSize || std::memcmp(blob.data(), "DXBC", 4) != 0) return result;
+        std::uint32_t container_size;
+        std::memcpy(&container_size, blob.data() + 24, sizeof(container_size));
+        if (container_size != blob.size()) return result;
+        Sha256 hash(algorithm);
+        hash.add(blob.data(), blob.size());
+        Digest digest;
+        if (!hash.finish(digest) || digest != found->sha256) return result;
+        ready.store(true, std::memory_order_relaxed);
+    }
+    result.entry = &*found;
+    result.status = "hit";
+    return result;
+}
+
+void report_compile(const Lookup &lookup, double vendor_ms) noexcept {
+    char key[2 * Digest{}.size() + 1]{};
+    if (lookup.keyed) {
+        constexpr char hex[] = "0123456789abcdef";
+        for (std::size_t i = 0; i < lookup.key.size(); ++i) {
+            key[2 * i] = hex[lookup.key[i] >> 4];
+            key[2 * i + 1] = hex[lookup.key[i] & 15];
+        }
+    }
+    std::fprintf(stderr, "[at1-dxc-pack] compile=%s key=%s vendor_ms=%.3f\n",
+                 lookup.status, lookup.keyed ? key : "-", vendor_ms);
 }
 
 class ReadFileHandle {
@@ -165,6 +200,7 @@ struct Vendor {
     DxcCreateInstanceProc create{};
     HRESULT error = E_FAIL;
     bool can_use_pack = false;
+    const char *pack_status = "helper-path-unavailable";
 };
 
 Vendor open_vendor() noexcept {
@@ -188,32 +224,40 @@ Vendor open_vendor() noexcept {
     const ReadFileHandle compiler_file(compiler_path.data());
     const ReadFileHandle validator_file(validator_path.data());
     const Sha256Algorithm algorithm;
-    const bool pinned_pair = !kBytecodes.empty() && compiler_file.matches(algorithm, kCompilerSha256) &&
-        validator_file.matches(algorithm, kValidatorSha256);
+    const char *status = "empty-table";
+    bool pinned_pair = false;
+    if (!kBytecodes.empty()) {
+        if (!compiler_file.matches(algorithm, kCompilerSha256)) status = "compiler-identity-mismatch";
+        else if (!validator_file.matches(algorithm, kValidatorSha256)) status = "validator-identity-mismatch";
+        else pinned_pair = true;
+    }
     HMODULE compiler = LoadLibraryExW(compiler_path.data(), nullptr, kSiblingSearch);
-    if (!compiler) return {nullptr, HRESULT_FROM_WIN32(GetLastError()), false};
+    if (!compiler) return {nullptr, HRESULT_FROM_WIN32(GetLastError()), false, "compiler-load-failed"};
     if (!is_module_at(compiler, compiler_path.data())) {
         FreeLibrary(compiler);
-        return {nullptr, HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND), false};
+        return {nullptr, HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND), false, "compiler-path-mismatch"};
     }
     const auto create = std::bit_cast<DxcCreateInstanceProc>(GetProcAddress(compiler, "DxcCreateInstance"));
     if (!create) {
         const HRESULT error = HRESULT_FROM_WIN32(GetLastError());
         FreeLibrary(compiler);
-        return {nullptr, error, false};
+        return {nullptr, error, false, "compiler-factory-unavailable"};
     }
     bool pack = false;
     if (pinned_pair) {
         const HMODULE existing = GetModuleHandleW(validator_name);
-        if (!existing || is_module_at(existing, validator_path.data())) {
+        if (existing && !is_module_at(existing, validator_path.data())) {
+            status = "foreign-validator";
+        } else {
             const auto validator = LoadLibraryExW(validator_path.data(), nullptr, kSiblingSearch);
             pack = is_module_at(validator, validator_path.data());
             if (validator && !pack) FreeLibrary(validator);
+            status = pack ? "enabled" : "validator-load-failed";
         }
     }
     // Keep vendor modules mapped for the lifetime of any objects forwarded to
     // HAL, including raw vendor blobs that can outlive the helper's result.
-    return {create, S_OK, pack};
+    return {create, S_OK, pack, status};
 }
 
 struct Release {
@@ -340,15 +384,24 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Compile(const DxcBuffer *input, LPCWSTR *args, UINT32 argc,
                                       IDxcIncludeHandler *include, REFIID id, void **out) noexcept override {
+        Lookup lookup;
         if (out && !include && id == __uuidof(IDxcResult)) {
-            if (const auto *entry = find_bytecode(algorithm_, input, args, argc)) {
-                if (auto *result = make_result(*utils_, *entry)) {
+            lookup = find_bytecode(algorithm_, input, args, argc);
+            if (lookup.entry) {
+                if (auto *result = make_result(*utils_, *lookup.entry)) {
                     *out = static_cast<IDxcResult *>(result);
+                    report_compile(lookup, 0);
                     return S_OK;
                 }
+                lookup.status = "result-unavailable";
             }
+        } else {
+            lookup.status = "ineligible-request";
         }
-        return inner_->Compile(input, args, argc, include, id, out);
+        const auto started = std::chrono::steady_clock::now();
+        const auto hr = inner_->Compile(input, args, argc, include, id, out);
+        report_compile(lookup, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+        return hr;
     }
     HRESULT STDMETHODCALLTYPE Disassemble(const DxcBuffer *input, REFIID id, void **out) noexcept override {
         return inner_->Disassemble(input, id, out);
@@ -359,7 +412,11 @@ public:
 
 extern "C" __declspec(dllexport) HRESULT __stdcall DxcCreateInstance(REFCLSID cls, REFIID id, LPVOID *out) {
     using namespace at1::dxc_precompiled;
-    static const Vendor vendor = open_vendor();
+    static const Vendor vendor = [] {
+        const auto result = open_vendor();
+        std::fprintf(stderr, "[at1-dxc-pack] status=%s entries=%zu\n", result.pack_status, kBytecodes.size());
+        return result;
+    }();
     if (!vendor.create) {
         if (out) *out = nullptr;
         return vendor.error;
@@ -373,6 +430,9 @@ extern "C" __declspec(dllexport) HRESULT __stdcall DxcCreateInstance(REFCLSID cl
         if (SUCCEEDED(hr) && utils) {
             auto *compiler = new (std::nothrow) Compiler(static_cast<IDxcCompiler3 *>(*out), std::move(utils));
             if (compiler) *out = static_cast<IDxcCompiler3 *>(compiler);
+            else std::fprintf(stderr, "[at1-dxc-pack] compiler-wrapper=allocation-failed\n");
+        } else {
+            std::fprintf(stderr, "[at1-dxc-pack] compiler-wrapper=utils-unavailable\n");
         }
     }
     return result;

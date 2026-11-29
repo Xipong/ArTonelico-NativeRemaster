@@ -59,7 +59,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(unsigned desc
     const auto bytes=16u+64u*count;
     if(read<std::uint32_t>(descriptor+4)!=16u*count)
         throw std::runtime_error("HiP planar geometry extent disagrees with its descriptor");
-    source(descriptor,bytes);at1_geometry::observe_world_resources();
+    source(descriptor,bytes);
     auto result=at1_geometry::world_resources.get_object<scene_source::WorldGeometry>(descriptor,bytes,
         [=]{return source(descriptor,bytes);},
         [=](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> input) {
@@ -137,25 +137,25 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
         throw std::runtime_error("HiP material record is invalid");
     const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
     if(!loops && !((tag>>46)&1))return parent;
-    source(address,bytes);at1_geometry::observe_world_resources();
+    source(address,bytes);
     return at1_geometry::world_resources.get_material(address,bytes,
         [=]{return source(address,bytes);},decode_material,std::move(parent));
 }
 inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsigned address,
         std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
-    address=physical(address);source(address,16);at1_geometry::observe_world_resources();
+    address=physical(address);source(address,16);
     return at1_geometry::world_resources.get_material(address,16,
         [=]{return source(address,16);},
         [](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
             std::uint64_t value,reg;std::memcpy(&value,input.data(),8);std::memcpy(&reg,input.data()+8,8);
             register_value(out,unsigned(reg),value);return true;
-        },std::move(parent));
+        },std::move(parent),1);
 }
 struct TextureIndex {bool packet{};std::vector<unsigned> records;};
 inline unsigned indexed_texture(unsigned chunk,unsigned index,bool packet) {
     chunk=physical(chunk);
-    if(const auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk))
-        if(known->packet==packet && index<known->records.size())return known->records[index];
+    if(const auto known=at1_geometry::world_resources.find_object<TextureIndex>(chunk,unsigned(packet)))
+        if(index<known->records.size())return known->records[index];
     auto end=advance(chunk,16);
     for(unsigned i=0;i<=index;++i) {
         if(i>65535)throw std::runtime_error("HiP texture selector is invalid");
@@ -163,7 +163,6 @@ inline unsigned indexed_texture(unsigned chunk,unsigned index,bool packet) {
             4ull*(8ull+read<std::uint32_t>(end+16)+read<std::uint32_t>(end+20));
         end=advance(end,bytes);
     }
-    at1_geometry::observe_world_resources();
     const auto bytes=end-chunk;
     const auto table=at1_geometry::world_resources.get_object<TextureIndex>(chunk,bytes,
         [=]{return source(chunk,bytes);},[=](TextureIndex &out,std::span<const std::uint8_t>) {
@@ -175,7 +174,7 @@ inline unsigned indexed_texture(unsigned chunk,unsigned index,bool packet) {
                 record=advance(record,width);
             }
             return record==end;
-        });
+        },unsigned(packet));
     if(!table || index>=table->records.size())throw std::runtime_error("HiP texture index is invalid");
     return table->records[index];
 }
@@ -214,19 +213,19 @@ inline std::shared_ptr<const scene_source::WorldMaterial> mesh_material(unsigned
 // the resulting local meshes, normal-prefix coefficients and UV phase are
 // permanent source data shared by every camera sample and presentation.
 inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
+    const auto capacity=read<std::uint32_t>(state+16);
+    if(capacity<18 || capacity>1024)throw std::runtime_error("HiP authored part capacity is invalid");
+    const auto attributes=render_attributes()&24u;
+    const auto context=std::uint64_t(capacity)|(std::uint64_t(attributes)<<32);
     const auto table=pointer(state+56),slot=advance(table,4ull*index);
     auto part=pointer(slot);
-    if(const auto known=at1_geometry::world_resources.find_object<Part>(part))return known;
+    if(const auto known=at1_geometry::world_resources.find_object<Part>(part,context))return known;
     // A pre-native save can still contain SDK command addresses in this
     // derived table. Rebind its cold entry to the authored Shape record.
     const auto authored_part=block(pointer(state),index);
     if(part!=authored_part){part=authored_part;st32(slot,part);}
-    if(const auto known=at1_geometry::world_resources.find_object<Part>(part))return known;
+    if(const auto known=at1_geometry::world_resources.find_object<Part>(part,context))return known;
     const auto bytes=next_record(part)-part;
-    const auto capacity=read<std::uint32_t>(state+16);
-    if(capacity<18 || capacity>1024)throw std::runtime_error("HiP authored part capacity is invalid");
-    const auto attributes=render_attributes();
-    at1_geometry::observe_world_resources();
     const auto result=at1_geometry::world_resources.get_object<Part>(part,bytes,
         [=]{return source(part,bytes);},
         [=](Part &out,std::span<const std::uint8_t>,const std::shared_ptr<const Part> &previous) {
@@ -270,6 +269,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         if(!count || count<=unsigned(carry_center))throw std::runtime_error("HiP source group has no vertices");
                         const bool flushed=available-count<5 || m+1==meshes;
                         auto local=std::make_shared<scene_source::WorldGeometry>();
+                        local->variant=context;
                         local->topology=authored->topology;local->count=count;local->vertices.resize(count);
                         local->guard_previous=guard_previous;local->guard_count=guard_count;
                         for(unsigned i=0;i<count;++i) {
@@ -380,9 +380,9 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 }
                 section=descriptor;
             }
-            at1_geometry::world_resources.geometry_ranges(part,std::move(ranges));
+            at1_geometry::world_resources.geometry_ranges<Part>(part,std::move(ranges),context);
             return true;
-        });
+        },context);
     if(!result)throw std::runtime_error("HiP source part failed preparation");
     return result;
 }

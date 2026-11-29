@@ -15,8 +15,7 @@ import subprocess
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORKSPACE = Path('/home/xipong/agent-work-main')
-PRIVATE = WORKSPACE / 'builds/ArTonelicoNative/private'
+RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 WCXX = os.environ.get('WINDOWS_CXX')
 
 
@@ -110,9 +109,9 @@ int main(){using namespace ps2::at1_text;
     Tile tile;std::string error;NativeGlyphMetrics metric{97,98};NativeFontConfig font;
     for(char32_t c:{char32_t(0),char32_t(31),char32_t(127),char32_t(0x3000),char32_t(0xe000),char32_t(0xff1f),char32_t(0x1f600)}){
         tile.fill(255);assert(!font_backend::rasterize(c,font,tile,error,&metric,1));
-        assert(error=="not a Russian/printable ASCII glyph");for(auto b:tile)assert(!b);
+        assert(error=="not an owned Russian/ASCII/punctuation glyph");for(auto b:tile)assert(!b);
     }
-    for(char32_t c:{U'А',U'я',U'Ё',U'ё',U' ',U'~'}){
+    for(char32_t c:{U'А',U'я',U'Ё',U'ё',U' ',U'~',U'…',U'№'}){
         tile.fill(255);assert(!font_backend::rasterize(c,font,tile,error,&metric,0));
         assert(error=="actual Windows GDI required");for(auto b:tile)assert(!b);
         assert(metric.advance==97&&metric.ink_right==98);
@@ -306,7 +305,7 @@ class FontRasterTests(unittest.TestCase):
         cls.out = Path(os.environ['AGENT_OUT_DIR']) / 'font-raster'
         cls.out.mkdir()
         cls.font = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
-        cls.includes = ['-I'+str(PRIVATE/'runtime-port/runtime/include'), '-I'+str(PROJECT/'native')]
+        cls.includes = ['-I'+str(RUNTIME/'runtime/include'), '-I'+str(PROJECT/'native')]
 
     def test_linux_fail_closed(self):
         cpp, exe = self.out/'linux.cpp', self.out/'linux'
@@ -324,7 +323,7 @@ class FontRasterTests(unittest.TestCase):
         env['TEMP'] = env['TMP'] = winpath(self.out)
         env['WSLENV'] = ':'.join(filter(None, [env.get('WSLENV',''), 'TEMP', 'TMP']))
         command([WCXX, '-std=c++20', '-O2', '-g0', '-static', '-Wall', '-Wextra',
-                 '-I'+winpath(PRIVATE/'runtime-port/runtime/include'), '-I'+winpath(PROJECT/'native'),
+                 '-I'+winpath(RUNTIME/'runtime/include'), '-I'+winpath(PROJECT/'native'),
                  winpath(cpp), '-lgdi32', '-o', winpath(exe)], env=env)
         exe.chmod(0o700)
         records=[]

@@ -181,13 +181,14 @@ void terminal_fallback() {
     ps2::dma_fixture::deliver(2,0x80000000u,3);flush();assert_no_scope();
     ps2::dma_fixture::deliver(2,0x80002000u,3);flush();expect(ordinary_pairs().size()==1,"unsupported DMA discarded the untouched peer bank");
 }
-Message sealed_bar() {
-    const auto p=bar();copy_source(0,p);stage_pair(0,p,32,40);Message message;
+Message sealed_bar(const Bytes &p) {
+    copy_source(0,p);stage_pair(0,p,32,40);Message message;
     expect(native::seal(0,p,message),"could not seal authenticated bar");return message;
 }
 void reset_replay_and_rejected_envelopes() {
+    const auto p=bar();
     for(unsigned refusal=0;refusal<7;++refusal) {
-        fresh_hud(0);const auto original=sealed_bar();auto message=original;
+        fresh_hud(0);const auto original=sealed_bar(p);auto message=original;
         if(refusal==0) {ps2::gif::render_native(message);expect(ordinary_pairs().size()==1,"first envelope refused");}
         if(refusal==1) {ps2::gif::g_paths[1].active=true;ps2::gif::render_native(message);ps2::gif::g_paths[1]={};}
         if(refusal==2) {ps2::gif::g_held.masked=true;ps2::gif::transfer_native(message);ps2::gif::g_held.masked=false;ps2::gif::release(false);}
@@ -199,20 +200,20 @@ void reset_replay_and_rejected_envelopes() {
         expect(count==(refusal==0?1u:0u),"refused envelope exposed a HUD pair");
         ps2::gif::render_native(original);
         expect(ordinary_pairs().size()==count,"replaying a terminal envelope resurrected HUD metadata");
-        auto fresh_message=sealed_bar();expect(fresh_message.hud.serial>original.hud.serial,"reset/drop recycled a HUD serial");
+        auto fresh_message=sealed_bar(p);expect(fresh_message.hud.serial>original.hud.serial,"reset/drop recycled a HUD serial");
         ps2::gif::render_native(fresh_message);expect(ordinary_pairs().size()==count+1,"new source stage was blocked after terminal refusal");
     }
     for(unsigned mode:{1u,2u}) {
-        fresh_hud(mode);const auto p=bar();copy_source(0,p);stage_pair(0,p,32,40);
+        fresh_hud(mode);copy_source(0,p);stage_pair(0,p,32,40);
         ps2::dma_fixture::deliver(2,0x80000000u,3);ps2::gif::reset();flush();assert_no_scope();
         expect(ps2::gs::writes.size()==4,"reset discarded queued original bytes");
     }
     fresh_hud(0);std::vector<Message> pending;
-    for(unsigned i=0;i<128;++i)pending.push_back(sealed_bar());
-    const auto p=bar();copy_source(0,p);stage_pair(0,p,32,40);Message extra;
+    for(unsigned i=0;i<128;++i)pending.push_back(sealed_bar(p));
+    copy_source(0,p);stage_pair(0,p,32,40);Message extra;
     expect(!native::seal(0,p,extra),"bounded issued registry admitted an untracked serial");
     native::drop_message(pending.front());
-    extra=sealed_bar();expect(extra.hud.serial>pending.back().hud.serial,"registry reused a retired serial");
+    extra=sealed_bar(p);expect(extra.hud.serial>pending.back().hud.serial,"registry reused a retired serial");
     ps2::gif::render_native(pending.front());assert_no_scope();
     ps2::gif::render_native(extra);expect(ordinary_pairs().size()==1,"free registry slot could not admit a fresh source");
 }

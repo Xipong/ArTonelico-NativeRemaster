@@ -12,11 +12,41 @@ struct Rect {
     std::uint32_t x{}, y{}, w{}, h{};
     std::uint64_t area() const { return std::uint64_t(w)*h; }
 };
+// Dependencies are directional: only a later snapshot is hoisted. A
+// hardware read/write in the ordered pass still sees preceding draws.
+enum Plane : unsigned { color=1u, depth=2u };
+inline bool snapshot_conflict(Rect prior, unsigned writes, Rect next, unsigned reads) {
+    return (writes & reads) && prior.area() && next.area() &&
+        std::uint64_t(prior.x)+prior.w>next.x && std::uint64_t(next.x)+next.w>prior.x &&
+        std::uint64_t(prior.y)+prior.h>next.y && std::uint64_t(next.y)+next.h>prior.y;
+}
+
 inline Rect unite(Rect a, Rect b) {
     if (!a.area()) return b;
     const auto x=std::min(a.x,b.x), y=std::min(a.y,b.y);
     return {x,y,std::max(a.x+a.w,b.x+b.w)-x,std::max(a.y+a.h,b.y+b.h)-y};
 }
+
+// An exact attachment copy proves only the actual copied rectangle in the
+// current recording/plane pair. Any untracked operation or depth writer
+// retires the proof; neither color writes nor a render-pass boundary do.
+template<class Encoder, class Texture>
+struct ExactDepthSnapshot {
+    Encoder encoder{};
+    Texture live{}, snapshot{};
+    Rect copied{};
+
+    bool covers(Encoder enc, Texture source, Texture destination, Rect read) const {
+        return enc==encoder && source==live && destination==snapshot &&
+            copied.area() && read.area() && read.x>=copied.x && read.y>=copied.y &&
+            std::uint64_t(read.x)+read.w<=std::uint64_t(copied.x)+copied.w &&
+            std::uint64_t(read.y)+read.h<=std::uint64_t(copied.y)+copied.h;
+    }
+    void record(Encoder enc, Texture source, Texture destination, Rect region) {
+        *this={enc,source,destination,region};
+    }
+    void invalidate() { *this={}; }
+};
 
 // Regions already belong to one authorized copy frontier for one plane.
 // A caller can spend a bounded amount on gaps for one copy of the entire

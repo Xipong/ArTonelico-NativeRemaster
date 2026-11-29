@@ -54,6 +54,17 @@ int main() {
     c.images.push_back({{800.25,60.5,830.75,100.125},2,2,{0xff0000ff,0xff00ff00,0xffff0000,0},0xffffffff});
     assert(ui::valid(c));ui::Packet packet;assert(ui::encode(c,packet));
     assert(packet.draws.size()==5 && packet.atlas.size()==4+72+1152);
+    // Packet publication must lease the image, not flatten or copy it.
+    const auto *image_data=c.images[0].pixels.data();
+    bool leased=false;
+    packet.atlas.visit(0,[&](std::size_t offset,std::span<const std::uint32_t> block){
+        if(!offset){assert(block.data()==image_data && block.size()==4);leased=true;}
+    });
+    assert(leased);
+    ui::Packet again;assert(ui::encode(c,again) && packet.atlas==again.atlas);
+    auto changed=c;changed.images[0].pixels[0]^=1;
+    ui::Packet altered;assert(ui::encode(changed,altered) && !packet.atlas.prefix_of(altered.atlas));
+    assert(c.images[0].pixels.data()==image_data && packet.atlas[0]==c.images[0].pixels[0]);
     assert(packet.draws[2].offset==packet.draws[3].offset && packet.draws[4].side==96);
     assert(packet.draws[2].left==100.125f && packet.draws[2].right==139.625f);
     // A different immutable glyph allocation with the same bytes shares

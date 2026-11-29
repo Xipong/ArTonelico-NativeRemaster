@@ -53,7 +53,8 @@ def native_runtime(tmp_path_factory):
     shaders.write_text('\n'.join(f'extern const char {symbol}[]=R"AT1({snapshot[GPU / name].decode()})AT1";'
                                  for symbol, name in SHADERS.items()))
     bounds = obj / 'boundaries.cpp'
-    bounds.write_text(snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
+    # gs.cpp below owns the source frame; do not also supply the renderer-only stub.
+    bounds.write_text('#define AT1_NATIVE_WGPU_WITH_GS\n' + snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
                       + '\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     # The table builder is internal to gs.cpp. Run it, but don't start the
     # unrelated EE/GS scheduler or initialize the renderer twice through gs::init.
@@ -85,7 +86,7 @@ def native_runtime(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize('boundary', ('clean', 'world', 'alias', 'partial', 'wrap'))
+@pytest.mark.parametrize('boundary', ('clean', 'world', 'alias', 'partial', 'wrap', 'middle', 'nibble'))
 def test_packed_clut_front(native_runtime, tmp_path, boundary):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
@@ -103,7 +104,7 @@ def test_packed_clut_front(native_runtime, tmp_path, boundary):
                                 capture_output=True, text=True, timeout=120)
         log = result.stdout + result.stderr
         assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
-        want = 2 if boundary in ('clean', 'world') else 12
+        want = 3 if boundary == 'middle' else 2 if boundary in ('clean', 'world', 'nibble') else 12
         summary = re.search(rf'packed CLUT boundary={boundary} dispatches={want} slots=13 hash=([0-9a-f]{{16}})', log)
         assert summary, log
         if want == 2:
@@ -115,7 +116,14 @@ def test_packed_clut_front(native_runtime, tmp_path, boundary):
         print(summary[0], 'scene_calls=', scene_calls[-1], 'world_passes=', world_passes[-1])
         summaries.append(summary[1])
     assert summaries[0] == summaries[1]
-    if boundary in ('clean', 'world'):
+    if boundary in ('middle', 'nibble'):
+        scalar = subprocess.run([native_runtime, case], env=env | {'AT1_PACKED_CLUT_FRONT_QA': '0'},
+                                capture_output=True, text=True, timeout=120)
+        assert scalar.returncode == 0, scalar.stdout + scalar.stderr
+        assert f'dispatches=12 slots=13 hash={summaries[0]}' in scalar.stdout
+    if boundary == 'middle':
+        assert scene_calls[1] < scene_calls[0]
+    elif boundary in ('clean', 'world', 'nibble'):
         assert scene_calls[1] == scene_calls[0]-9
         if boundary == 'world':
             assert 0 < world_passes[1] < world_passes[0]
@@ -176,6 +184,34 @@ def test_paired_scene_epochs(native_runtime, tmp_path, mode):
     unrelated = run(1, upload=True)
     assert unrelated == run(0, upload=True) and unrelated[1] == 0
     print(f'worker mode={mode}: physical finish {reference+1} -> {physical+1}; {kept} logical cuts stayed ordered')
+
+
+@pytest.mark.parametrize('mode', (1, 2))
+def test_posted_mixed_scene_epochs(native_runtime, tmp_path, mode):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE='1',
+               PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD=str(mode), AT1_GPU_FRONTIER_TRACE='1:1',
+               XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    counts = []
+    for overlap, prefinish in ((0, 0), (1, 0), (1, 1)):
+        case = 'paired-scene-epochs-upload'
+        run_env = env | {'AT1_SCENE_SUFFIX_PREFINISH_QA': str(prefinish)}
+        if not overlap:
+            run_env['AT1_SCENE_PREFIX_POST_QA'] = '0'
+        result = subprocess.run([native_runtime, case], env=run_env, capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        # The executable checks actual texture upload bytes, palette color,
+        # exact depth, and indexed submission count on both paths.
+        assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
+        (row,) = (line for line in log.splitlines() if line.startswith('[at1-gpu-frontier]'))
+        fields = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', row)}
+        assert fields['bounded_stream'] == 0 and fields['prefixes'] >= 3, log
+        assert fields['posted_prefixes'] == overlap * fields['prefixes'], log
+        counts.append(fields['prefixes'])
+    assert len(set(counts)) == 1
+    print(f'mixed ordered prefixes: worker mode={mode}, posted={counts[1]}, same exact color/depth/upload')
 
 
 @pytest.mark.parametrize('scale', (1, 2))

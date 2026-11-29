@@ -2,36 +2,36 @@ from pathlib import Path
 import os,subprocess
 ROOT=Path(__file__).resolve().parents[3]
 def test_native_bulk(tmp_path):
-    parts=[]
-    for filename in ['at1_native_memory.cpp','at1_native_lzr.cpp']:
-        source=(ROOT/'native'/filename).read_text()
-        source='\n'.join(l for l in source.splitlines() if not l.startswith('#include "'))
-        # Existing world registry call is observed only in this isolated fixture.
-        # This is not a production replacement of world-registry tracking.
-        assert source.count('scene_registry_revision::written(')==1
-        parts.append(source)
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
 #include "at1_hse_write_revisions.hpp"
 #include "at1_native_lzr.hpp"
 #include "at1_native_memory.hpp"
+#include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
 #include <array>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 namespace ps2 {
-constexpr unsigned kRamSize=32u<<20;unsigned char g_ram[kRamSize]{};bool g_watch_on=false,observe=false;
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on=false,observe=false;
+std::uint32_t g_watch_base{},g_watch_end{};
 at1::hse_write_revisions::Ledger revisions;
-namespace scene_registry_revision{void written(unsigned a,unsigned n){if(observe)revisions.written(a,n);}}
 bool preempt(Cpu &){return false;}
-std::uint8_t ld8(unsigned a){return g_ram[a];}
-std::uint32_t ld32(unsigned a){std::uint32_t v;std::memcpy(&v,g_ram+a,4);return v;}
-void st8(unsigned a,std::uint8_t v){scene_registry_revision::written(a,1);g_ram[a]=v;}
-void st64(unsigned a,std::uint64_t v){scene_registry_revision::written(a,8);std::memcpy(g_ram+a,&v,8);}
-void st128(unsigned a,const Reg128 &v){scene_registry_revision::written(a,16);std::memcpy(g_ram+a,&v,16);}
+void watch_hit(std::uint32_t,std::uint32_t,const char *){std::abort();}
+// The controlled MMIO boundary is unreachable: RAM writes use the actual
+// memory.hpp publication path, including the native bulk helpers.
+#define SLOW(T,N) T slow_ld##N(std::uint32_t){std::abort();} \
+ void slow_st##N(std::uint32_t,T){std::abort();}
+SLOW(std::uint8_t,8) SLOW(std::uint16_t,16) SLOW(std::uint32_t,32) SLOW(std::uint64_t,64)
+void slow_ld128(std::uint32_t,Reg128&){std::abort();}
+void slow_st128(std::uint32_t,const Reg128&){std::abort();}
 }
-'''+ '\n'.join(parts)+r'''
 int main(){using namespace ps2;using at1::hse_write_revisions::Stamp;Stamp stamp;constexpr unsigned dst=0x1800000,src=0x10000,sp=0x20000,out=0x30000;
+ // Use the production subscription boundary, not replacement store wrappers.
+ scene_registry_revision::watch_world_page(dst>>scene_source::world_page_shift,true);
+ scene_source::world_write_observer.store(+[](std::uint32_t a,unsigned n){if(observe)revisions.written(a,n);});
  auto put=[](unsigned a,unsigned v){std::memcpy(g_ram+a,&v,4);};
  auto arm=[&]{assert(revisions.begin()&&revisions.watch(dst,112,stamp));};
  constexpr unsigned words[]{0x7ce80000,0x24c6ffe0,0x24e70010,0x2cc20020,0x7ce80000,0x1040fffa,0x24e70010};
@@ -48,5 +48,5 @@ int main(){using namespace ps2;using at1::hse_write_revisions::Stamp;Stamp stamp
  c=setup();g_ram[src+17+7]=3;arm();assert(!at1_native_lzr::decode_tokens(c)&&revisions.unchanged(stamp)); // invalid zero-distance backref: preflight refuses before ANY writes.
 }
 ''')
-    exe=tmp_path/'test';subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),'-o',str(exe)],check=True)
+    exe=tmp_path/'test';subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),str(ROOT/'native/at1_native_memory.cpp'),str(ROOT/'native/at1_native_lzr.cpp'),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

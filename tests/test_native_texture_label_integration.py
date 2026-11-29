@@ -10,7 +10,7 @@ import test_build_windows as bw
 import test_package_port as ep
 from test_native_build_inputs import source_export, args as source_args, rewrite_archive
 from test_native_only_package import arguments, edit_archive
-from test_native_slice_pipeline import composed, export_fixture, native_record, ROOT, R
+from test_native_slice_pipeline import composed, export_baseline, export_fixture, native_record, ROOT, R
 
 build, port = bw.module, ep.port
 

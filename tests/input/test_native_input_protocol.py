@@ -18,8 +18,11 @@ import package_port
 
 
 def test_value_abi_and_isolated_host_header_closure(tmp_path):
+    staged_host=tmp_path/'host';staged_host.mkdir()
     for name in ('native_input_protocol.hpp','desktop_pointer.hpp','native_input_coordinates.hpp'):
-        shutil.copyfile(HOST/name,tmp_path/name)
+        shutil.copyfile(HOST/name,staged_host/name)
+    geometry=tmp_path/'runtime/include/native_input_geometry.hpp';geometry.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT/'upstream/runtime/runtime/include/native_input_geometry.hpp',geometry)
     shutil.copyfile(ROOT/'tests/input/native_input_protocol_legacy.hpp',tmp_path/'legacy.hpp')
     fields={
       'DragRegion':['target','bounds'],
@@ -36,6 +39,8 @@ def test_value_abi_and_isolated_host_header_closure(tmp_path):
         for n in names:code+=f'static_assert(offsetof(desktop_input::{t},{n})==offsetof(original_input::{t},{n}));\n'
     code+='static_assert(offsetof(desktop_input::Surface,space)>=sizeof(original_input::Surface));\n'
     code+='static_assert(desktop_input::Surface{}.space==desktop_input::PointerSpace::source_scene);\n'
+    code+='static_assert(offsetof(desktop_input::Surface,geometry_serial)>=sizeof(original_input::Surface));\n'
+    code+='static_assert(desktop_input::Surface{}.geometry_serial==0 && desktop_input::Surface{}.geometry_image==0);\n'
     for t,names in {'SurfaceKind':['none','dialogue','menu'],'PointerAction':['activate','cancel','increment','decrement','position']}.items():
         code+=f'static_assert(std::is_same_v<std::underlying_type_t<desktop_input::{t}>,std::underlying_type_t<original_input::{t}>>);\n'
         for n in names:code+=f'static_assert(int(desktop_input::{t}::{n})==int(original_input::{t}::{n}));\n'
@@ -45,7 +50,7 @@ def test_value_abi_and_isolated_host_header_closure(tmp_path):
     code+='#include "desktop_pointer.hpp"\nint main(){desktop_input::PointerBridge bridge;bridge.clear();return 0;}\n'
     source=tmp_path/'contract.cpp';source.write_text(code)
     binary=tmp_path/'contract'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-Wall','-Wextra','-Werror','-pthread',str(source),'-o',str(binary)],check=True,timeout=30,cwd=tmp_path)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-Wall','-Wextra','-Werror','-pthread','-I'+str(staged_host),str(source),'-o',str(binary)],check=True,timeout=30,cwd=tmp_path)
     subprocess.run([str(binary)],check=True,timeout=10)
 
 
@@ -65,15 +70,18 @@ def test_source_command_values_and_surface_prefix_remain_unchanged():
         raise AssertionError('unclosed value declaration')
     for name in ('SurfaceKind','PointerAction','DragRegion','PointerCommand','PointerResult'):
         assert declaration(current,name)==declaration(legacy,name)
-    surface=declaration(current,'Surface').replace('PointerSpacespace{PointerSpace::source_scene};','')
+    surface=declaration(current,'Surface').replace('PointerSpacespace{PointerSpace::source_scene};','').replace('boolworld_pick{};','').replace('std::uint64_tgeometry_serial{},geometry_image{};','')
     assert surface==declaration(legacy,'Surface')
     assert "external" not in current.split("struct HostEnvironment",1)[1]
 
 
 def test_source_package_collector_preserves_new_host_dependency(tmp_path):
     root=tmp_path/'runtime';(root/'host').mkdir(parents=True)
-    names=['host/desktop_pointer.hpp','host/native_input_protocol.hpp','host/native_input_coordinates.hpp']
-    for name in names:shutil.copyfile(HOST/Path(name).name,root/name)
+    names=['host/desktop_pointer.hpp','host/native_input_protocol.hpp','host/native_input_coordinates.hpp',
+           'runtime/include/native_input_geometry.hpp']
+    for name in names:
+        (root/name).parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(ROOT/'upstream/runtime'/name,root/name)
     files={name:package_port.digest(root/name) for name in names}
     snapshot={'format':'at1-source-tree-v1','base_revision':'0'*40,'root_prefix':'','files':files,'diff_sha256':'0'*64}
     identity={'revision':snapshot['base_revision'],'root_prefix':'','source_files':files,'modified_files':{},'diff_sha256':snapshot['diff_sha256'],'binding_format':snapshot['format'],'manifest_sha256':hashlib.sha256(json.dumps(snapshot,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()}
@@ -106,6 +114,7 @@ def stage_consumer_sources(tmp_path,current):
     if current:
         for name in ('native_input_protocol.hpp','native_input_coordinates.hpp'):
             (runtime/'host'/name).write_bytes((HOST/name).read_bytes())
+        (runtime/'runtime/include/native_input_geometry.hpp').write_bytes((ROOT/'upstream/runtime/runtime/include/native_input_geometry.hpp').read_bytes())
     return project,runtime
 
 
@@ -123,12 +132,17 @@ def test_actual_ee_receipt_source_inventory(tmp_path):
             key=str(runtime/'host/native_input_protocol.hpp')
             assert (key in receipt['sources'])==current
             if current:assert receipt['sources'][key]==hashlib.sha256((runtime/'host/native_input_protocol.hpp').read_bytes()).hexdigest()
+            geometry=runtime/'runtime/include/native_input_geometry.hpp'
+            assert (str(geometry) in receipt['sources'])==current
+            if current:assert receipt['sources'][str(geometry)]==hashlib.sha256(geometry.read_bytes()).hexdigest()
             assert len(run.call_args_list)==2
             if current:
-                (runtime/'host/native_input_protocol.hpp').unlink()
                 import pytest
-                with pytest.raises(FileNotFoundError):consumer.test_ee_hotload(out)
-                assert len(run.call_args_list)==2 # refused before compiler boundary
+                for required in (runtime/'host/native_input_protocol.hpp',geometry):
+                    original=required.read_bytes();required.unlink()
+                    with pytest.raises(FileNotFoundError):consumer.test_ee_hotload(out)
+                    assert len(run.call_args_list)==2 # refused before compiler boundary
+                    required.write_bytes(original)
 
 
 def test_actual_win32_receipt_source_inventory(tmp_path):
@@ -145,9 +159,14 @@ def test_actual_win32_receipt_source_inventory(tmp_path):
             key=str(runtime/'host/native_input_protocol.hpp')
             assert (key in receipt['sources'])==current
             if current:assert receipt['sources'][key]==hashlib.sha256((runtime/'host/native_input_protocol.hpp').read_bytes()).hexdigest()
+            geometry=runtime/'runtime/include/native_input_geometry.hpp'
+            assert (str(geometry) in receipt['sources'])==current
+            if current:assert receipt['sources'][str(geometry)]==hashlib.sha256(geometry.read_bytes()).hexdigest()
             assert len(run.call_args_list)==3
             if current:
-                (runtime/'host/native_input_protocol.hpp').unlink()
                 import pytest
-                with pytest.raises(FileNotFoundError):consumer.main()
-                assert len(run.call_args_list)==3
+                for required in (runtime/'host/native_input_protocol.hpp',geometry):
+                    original=required.read_bytes();required.unlink()
+                    with pytest.raises(FileNotFoundError):consumer.main()
+                    assert len(run.call_args_list)==3
+                    required.write_bytes(original)

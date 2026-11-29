@@ -69,18 +69,62 @@ inline const Range &range() {
 inline bool includes(std::uint64_t frame) { const auto &r = range(); return r.first && r.first <= frame && frame <= r.last; }
 // Render owner only. Source posts carry their own frame/queue identity instead.
 inline thread_local std::uint64_t source_frame = 0;
-inline std::atomic<unsigned> events{0};
-inline void event(const char *name, std::uint64_t frame, std::uint64_t a, std::uint64_t b,
-                  Clock::time_point begin, Clock::time_point end) {
-    constexpr unsigned limit=8192;
-    const auto index=events.fetch_add(1,std::memory_order_relaxed);
-    if (index == limit) std::fputs("[at1-tail] event limit reached\n",stderr);
-    if (index >= limit) return;
+struct Event {
+    const char *name;
+    std::uint64_t frame, a, b;
+    Clock::time_point begin, end;
+};
+inline void write_event(std::FILE *out, const Event &event) {
     const auto ns=[](Clock::time_point t) {
         return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
     };
-    std::fprintf(stderr,"[at1-tail] kind=%s frame=%llu a=%llu b=%llu begin=%lld end=%lld\n",name,
-        static_cast<unsigned long long>(frame),static_cast<unsigned long long>(a),static_cast<unsigned long long>(b),ns(begin),ns(end));
+    std::fprintf(out,"[at1-tail] kind=%s frame=%llu a=%llu b=%llu begin=%lld end=%lld\n",event.name,
+        static_cast<unsigned long long>(event.frame),static_cast<unsigned long long>(event.a),
+        static_cast<unsigned long long>(event.b),ns(event.begin),ns(event.end));
+}
+
+inline constexpr unsigned event_limit=8192;
+// One bounded journal shared by EE, VU, render and the submit worker. A
+// timed scope never writes to the log while those owners can delay a frame.
+class EventJournal {
+    std::mutex mutex_;
+    std::array<Event,event_limit> samples_{};
+    std::size_t size_{};
+    bool overflow_{};
+public:
+    void add(const Event &event) {
+        std::lock_guard guard(mutex_);
+        if (size_ < samples_.size()) samples_[size_++] = event;
+        else overflow_ = true;
+    }
+    void finish(std::FILE *out) {
+        std::lock_guard guard(mutex_);
+        for (std::size_t i=0;i<size_;++i) write_event(out,samples_[i]);
+        if (overflow_) std::fputs("[at1-tail] event limit reached\n",out);
+        size_=0;
+        overflow_=false;
+    }
+};
+inline EventJournal &event_journal() { static EventJournal journal; return journal; }
+inline bool defer_events{}; // Set once by the host, before starting any runtime workers.
+inline void finish_events(std::FILE *out) { if (defer_events) event_journal().finish(out); }
+
+struct DeferEvents {
+    DeferEvents() { defer_events=range().first!=0; }
+    ~DeferEvents() { finish_events(stderr); }
+};
+
+inline std::atomic<unsigned> events{};
+inline void event(const char *name, std::uint64_t frame, std::uint64_t a, std::uint64_t b,
+                  Clock::time_point begin, Clock::time_point end) {
+    const Event sample{name,frame,a,b,begin,end};
+    if (defer_events) {
+        event_journal().add(sample);
+        return;
+    }
+    const auto index=events.fetch_add(1,std::memory_order_relaxed);
+    if (index == event_limit) std::fputs("[at1-tail] event limit reached\n",stderr);
+    if (index < event_limit) write_event(stderr,sample);
 }
 
 struct Scope {

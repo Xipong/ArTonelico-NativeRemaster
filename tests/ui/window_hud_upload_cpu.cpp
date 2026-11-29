@@ -1,12 +1,14 @@
 // Production GPU staging, with an in-memory WebGPU transport. No real GPU.
 #include <webgpu/webgpu.h>
 #include "at1_window_ui.hpp"
+#include "gs/gpu/ordered_scene_queue.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstring>
 #include <iostream>
 
 namespace ui=at1::window_ui;
+namespace ordered_scene_queue=ps2::gs::gpu::ordered_scene_queue;
 struct WGPUBufferImpl { std::vector<std::uint8_t> bytes; };
 struct WGPUBindGroupImpl {};
 namespace {
@@ -80,7 +82,8 @@ int main() {
         assert(layer.packet.draws==expected.draws && layer.packet.atlas==expected.atlas);
         assert(layer.gpu->draws->bytes.size()>=draw_bytes && layer.gpu->atlas->bytes.size()>=atlas_bytes);
         assert(!std::memcmp(layer.gpu->draws->bytes.data(),expected.draws.data(),draw_bytes));
-        assert(!std::memcmp(layer.gpu->atlas->bytes.data(),expected.atlas.data(),atlas_bytes));
+        const auto atlas_words=expected.atlas.flatten();
+        assert(!std::memcmp(layer.gpu->atlas->bytes.data(),atlas_words.data(),atlas_bytes));
     };
 
     auto hud=canvas(20);

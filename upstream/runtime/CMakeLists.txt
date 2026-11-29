@@ -196,6 +196,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_dialogue_pointer.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_desktop_pointer.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_presentation_exchange.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_presented_geometry.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_presented_history.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_source_ui.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_ui_owner.hpp"

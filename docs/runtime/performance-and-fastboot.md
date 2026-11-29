@@ -8,9 +8,27 @@ JP retail `SLPS_256.04`: SHA-256 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9
 
 В [сериализации runtime](../../upstream/runtime/runtime/src/system.cpp) при hot load `invalidate_window_instances()` вызывается после preflight/tag EE и **до** изменения CPU/RAM. Компилированные модули остаются; save или ранний отказ до EE не инвалидируют их. Поздно обрезанный файл не даёт гарантии атомарного восстановления всей машины. `AT1_EE_SANITIZE=1 python -m pytest -q tests/runtime/test_ee_hotload.py` проверяет A→B с одинаковым началом кода, переключение между старым и новым образами, плохую magic и обрыв после записи RAM. Это не приёмка версии пользовательской карты.
 
+State, ELF и boot используют общий чистый допуск `timeline_admission_error`.
+State сначала проверяет envelope, cold-only policy, AT1RES package/pending
+continuations и tag EE; `Session::state(..., false)` читает и проверяет prefix
+без замены активных continuations. F8 делает это до rollback-снимка. ELF
+проверяет все program headers и RAM/scratchpad spans до смены `entry`, ввода
+или первого сегмента. Ранний отказ сохраняет live geometry, effects, audio,
+input и fastboot owner. Поддержка warm restore для cold-only компонентов
+от этого не появляется.
+
+После допуска `retire_native_timeline` отзывает исходные native owners. Если
+поздняя секция state уже частично заменила машину, восстановление rollback
+отзывает следующую host generation; это не возврат прежнего номера по guest
+clock. `tests/ui/test_native_label_lifecycle.py` покрывает отказы policies,
+повреждённый поздний ELF-сегмент и порядок zero-fill/copy;
+`tests/runtime/test_native_state_layout.py` — ранние prefix-отказы и поздний
+restore/rollback. Public F8 и отсутствие лишнего backup проверяет
+`tests/runtime/test_ee_hotload.py`.
+
 ## Что именно разрешает `--skip-opening 1`
 
-[Инструментатор](../../tools/instrument_fastboot_units.py) и [`SkipOpening`](../../native/at1_fastboot.cpp) меняют только Start-operand сертифицированного title-opening, не глобальный ввод и не movie dispatcher. `bind_cold_boot` сверяет реально загруженный ELF (включая ISO boot), RAM codewords и полную NUL-строку. Только автоматический режим сохраняет постоянный cold-only gate. До load/reset/reload/replay вызвать `cancel`; после отмены повторный bind не разрешён. Пассивный режим не вводит общий запрет на состояния.
+[Инструментатор](../../tools/instrument_fastboot_units.py) и [`SkipOpening`](../../native/at1_fastboot.cpp) меняют только Start-operand сертифицированного title-opening, не глобальный ввод и не movie dispatcher. `bind_cold_boot` сверяет реально загруженный ELF (включая ISO boot), RAM codewords и полную NUL-строку. Только автоматический режим сохраняет постоянный cold-only gate. Перед допущенным load/reset/reload/replay вызвать `cancel`; отказ preflight не отменяет живой owner. После отмены повторный bind не разрешён. Пассивный режим не вводит общий запрет на состояния.
 
 1. `unit_0074`, `0x002d37d4` → `0x0014c8bc`, RA `0x002d37dc`, id 35. Запись `0x0059255c` → `0x00990910`, `movie/AT_OP01.sfd`; варианты 41/102, другие callers и просто такое же имя не подходят.
 2. `0x0014cfe4`, RA `0x0014ca60`, фиксирует контекст `SP−464`. Внутри `L_0014CED8`, после реального `r15 &= 8`, до ветки `0x0014cf00` и delay slot, меняется **только** нулевой `r15.d[0]` на 8. Требуются `[context+56] != 0`, ≥31 обработанной картинки, исходный GP, RA poll `0x0014d034`, нулевой skip-lock `0x00a77a6c`. Start, уже нажатый игроком, не трогать; `0x0014cf00` не отдельный dispatch label.

@@ -156,5 +156,89 @@ int main() {
     field.shown_scene(3,20,false);
     field.click(20,400,400,false); check(field.take(20,91,command) && command.x==400);
 
-    std::printf("pointer spaces PASS: %u checks, source/canvas, DPI, epochs, drag and shown field camera\n",checks);
+    // Controlled renderer receipts exercise the real host transport. Source
+    // roster authentication and semantic actions have separate integration
+    // witnesses; this boundary must retain the exact displayed image, while
+    // keeping the physical input event's two-frame consumption limit.
+    for(const auto dimensions:{std::array{1920,1080,3840,2160},std::array{1920,1200,1920,1200},
+                               std::array{2520,1080,3780,1620}}) {
+        const auto [cw,ch,dw,dh]=dimensions;
+        PointerBridge ui;
+        HostEnvironment context{true,true,true,45,cw,ch,dw,dh};
+        const ClientViewport fitted{0,0,cw,ch};
+        const double scale=(4./3.)*ch/cw;
+        auto authored=std::make_shared<PresentedGeometry>();
+        authored->identity={100,90,45,101,7};authored->image=200;
+        authored->actions_revision=301;authored->actions=std::make_shared<const unsigned>(17);
+        authored->left=(1.-scale)*32768.;authored->width=scale*65536.;authored->height=65536.;
+        authored->count=1;
+        authored->bounds[0]={authored->left+100*authored->width/640.,100*65536./448.,
+                             authored->left+180*authored->width/640.,150*65536./448.};
+        const GeometryReceipt a=authored;
+        const auto &r=a->bounds[0];
+        const int px=int((r.left+r.right)*cw/(2*65536.));
+        const int py=int((r.top+r.bottom)*ch/(2*65536.));
+        Surface menu_image{SurfaceKind::menu,90,100,true,true,true};
+        ui.publish_environment(context);ui.reset_scene_timeline(7);ui.publish(menu_image,a);
+        ui.click_window(100,px,py,fitted,45,false);check(!ui.take(100,90,command)); // no successful image yet
+        ui.shown_scene(7,100,false,a);ui.publish(menu_image,a);
+        ui.click_window(100,px,py,fitted,45,false);
+        check(ui.take(100,90,command) && command.presented_frame==100);
+        check(command.x==std::int64_t(px)*65536/cw && command.y==std::int64_t(py)*65536/ch);
+        ui.click_window(100,0,0,fitted,45,false);check(!ui.take(100,90,command)); // displayed bounds own admission
+
+        // No newly displayed image, even after the small source-history ring
+        // has turned over. This is the host state after skipped/failed Present.
+        for(std::uint64_t now=105;now<=110;++now) {
+            check(ui.image_current(a) && ui.image_fresh(now,100));
+            ui.click_window(now,px,py,fitted,45,false);
+            check(ui.take(now,90,command) && command.presented_frame==100 && command.frame==now);
+        }
+        auto unchanged=std::make_shared<PresentedGeometry>(*a);
+        unchanged->identity.source=101;unchanged->identity.serial=102;unchanged->image=201;
+        unchanged->actions=std::make_shared<const unsigned>(17);
+        check(same_visible_ui(a,unchanged));
+        ui.shown_optional_scene(7,100,true,unchanged);
+        check(ui.image_current(a) && ui.image_fresh(111,100));
+        ui.click_window(111,px,py,fitted,45,false);
+        check(ui.take(111,90,command) && command.presented_frame==100); // optional frame creates no source ACK
+        menu_image.world_pick=true;ui.publish(menu_image,a);
+        ui.click_window(111,px,py,fitted,45,false);check(!ui.take(111,90,command)); // unchanged UI proves no world camera
+        menu_image.world_pick=false;ui.publish(menu_image,a);
+
+        for(unsigned fault=0;fault<7;++fault) {
+            auto changed=std::make_shared<PresentedGeometry>(*unchanged);
+            if(fault==0)++changed->actions_revision;
+            if(fault==1)++changed->bounds[0].left;
+            if(fault==2)++changed->identity.owner;
+            if(fault==3)++changed->identity.epoch;
+            if(fault==4)++changed->identity.viewport;
+            if(fault==5)changed->actions_revision=0;
+            if(fault==6)--changed->width;
+            check(!same_visible_ui(a,changed));
+            ui.shown_optional_scene(7,101,true,changed);
+            check(!ui.image_current(a) && !ui.image_fresh(112,100));
+            ui.click_window(112,px,py,fitted,45,false);check(!ui.take(112,90,command));
+        }
+        ui.shown_optional_scene(7,100,true,{});
+        check(!ui.image_current(a));
+        ui.shown_optional_scene(7,100,false,a);
+        ui.shown_optional_scene(6,101,true,{}); // stale timeline cannot replace the selected color
+        check(ui.image_current(a));
+        ui.click_window(120,px,py,fitted,45,false);
+        check(!ui.take(123,90,command)); // retained image does not extend the event lifetime
+
+        ui.click_window(124,px,py,fitted,45,false);ui.forget_scene();
+        check(!ui.image_current(a) && !ui.take(124,90,command));
+        ui.publish(menu_image,a); // re-publishing source metadata cannot recover a lost GPU image
+        ui.click_window(124,px,py,fitted,45,false);check(!ui.take(124,90,command));
+        ui.shown_scene(7,100,false,a);ui.publish(menu_image,a);
+        ui.click_window(124,px,py,fitted,45,false);check(ui.take(124,90,command));
+        ++context.viewport_revision;context.drawable_width+=2;ui.publish_environment(context);
+        check(!ui.image_current(a));
+        ui.publish(menu_image,a);ui.click_window(125,px,py,fitted,46,false);
+        check(!ui.take(125,90,command)); // a receipt from the preceding DPI/viewport is not reusable
+    }
+
+    std::printf("pointer spaces PASS: %u checks, source/canvas, DPI, epochs, drag, held UI and shown field camera\n",checks);
 }

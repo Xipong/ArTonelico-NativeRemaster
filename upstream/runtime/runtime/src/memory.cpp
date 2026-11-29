@@ -185,10 +185,7 @@ void write_slow(std::uint32_t a, T v) {
 }
 
 std::uint32_t physical(std::uint32_t a) {
-    if (a >= 0x80000000u && a < 0xC0000000u) return a & 0x1FFFFFFFu;
-    const std::uint32_t top = a >> 28;
-    if (top == 2u || top == 3u) return a & 0x0FFFFFFFu;
-    return a;
+    return ram_address::physical(a);
 }
 
 namespace {
@@ -250,6 +247,7 @@ inline void store_fast(std::uint32_t a, T v) {
             const std::uint32_t base = p & (kRamSize - 1);
             if (base >= g_watch_base && base < g_watch_end) watch_hit(base, static_cast<std::uint32_t>(v), "store-slow");
         }
+        scene_registry_revision::written_ram(static_cast<unsigned>(host - g_ram), sizeof v);
         store(host, v);
         return;
     }
@@ -307,6 +305,7 @@ void slow_st64(std::uint32_t a, std::uint64_t v) {
 void slow_st128(std::uint32_t a, const Reg128 &v) {
     if (std::uint8_t *host = ram_mirror(physical(a))) {
         ++hw::g_slow_seq;
+        scene_registry_revision::written_ram(static_cast<unsigned>(host - g_ram), 16);
         std::memcpy(host, &v, 16);
         return;
     }

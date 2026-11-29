@@ -630,6 +630,11 @@ static void check_tim2(const bool refused,const bool original) {
 
 static void check_tim2_manager(std::string_view mode) {
     using namespace at1_tim2_transfer;
+    constexpr unsigned moyou_texture=63,battle_texture=785;
+    constexpr unsigned moyou_descriptor=0xadeae0+320*moyou_texture,battle_descriptor=0xadeae0+320*battle_texture;
+    constexpr unsigned moyou_image_qwc=1024,moyou_palette_qwc=2;
+    constexpr unsigned moyou_path=0x94bc60,battle_path=0x951470;
+    constexpr char moyou_name[]="res/TIM/status/MOYOU.tim",battle_name[]="res/TIM/battle/AT_BATTLE.tm2";
     tim2_sdk_test=true;
     roll_irq=roll_reads=tim2_source=tim2_render=tim2_raw=0;
     tim2_upload.clear();
@@ -737,7 +742,7 @@ static void check_tim2_manager(std::string_view mode) {
     assert(!std::memcmp(tim2_upload.data()+image_size,PS2_RAM+asset+clut_offset,clut_bytes));
     assert((tim2_str_qwc==std::array<unsigned,4>{6,image_qwc,6,clut_qwc}));
     assert((tim2_str_madr==std::array<unsigned,4>{d+112,image,d+208,palette+clut_bytes*selected}));
-    const unsigned expected=original || selected || wrong_owner ? 0u : 4u;
+    const unsigned expected=original ? 0u : 4u;
     assert(roll_irq==4 && roll_reads==4 && tim2_source==expected && tim2_render==expected);
     if (tim2_masked) assert(tim2_raw==(mixed ? (original ? 5u : 3u) : 0u));
     std::fprintf(stderr,"%.*s EE=%u render=%u raw=%u setup/data=6/%u,6/%u bytes=%u IRQ=%u reads=%u\n",
