@@ -44,6 +44,8 @@ struct WorldView {
     uv_transform: vec4f,
     parameters: vec3f,
     metadata_words: u32,
+    floor_info: vec4u,
+    floor_planes: array<vec4f,8>,
 }
 @group(0) @binding(2) var<uniform> world_view: WorldView;
 struct WorldCamera {
@@ -311,13 +313,16 @@ fn world_is_particle() -> bool {
 fn world_clip(local: vec4f) -> vec4f {
     if(world_is_particle()) {return particle_clip(local);}
     if ((u32(world_view.xy_kind.z)&1u)==0u) {
-        let anchor=world_camera.view*world_view.billboard[3];
+        let anchor=model_product(world_camera.view,world_view.billboard[3]);
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],anchor);
-        let chart=world_camera.projection*basis;
-        return chart*(world_view.model*local);
+        let chart=model_compose(world_camera.projection,basis);
+        return model_product(chart,model_product(world_view.model,local));
     }
-    let chart=world_camera.projection*(world_camera.view*world_view.model);
-    return chart*local;
+    if (world_view.floor_info.y!=0u) {
+        // The source floor transforms by model before clipping/projecting.
+        return model_product(model_compose(world_camera.projection,world_camera.view),model_product(world_view.model,local));
+    }
+    return model_product(model_compose(world_camera.projection,model_compose(world_camera.view,world_view.model)),local);
 }
 
 fn world_source_count() -> u32 {
@@ -404,8 +409,8 @@ fn world_vertex(index: u32) -> WorldVertexResult {
         result.stq=vec3f(uv*16.0,1.0);
         if((setups[0]&16u)==0u) {
             // The field writer takes this reciprocal after truncating W.
-            let q=model_reciprocal(trunc(result.clip.w))*source.z;
-            result.stq=vec3f(uv*q,q);
+            let inverse=model_reciprocal(trunc(result.clip.w));
+            result.stq=vec3f(uv*inverse,source.z*inverse);
         }
     }
     result.color*=world_view.tint;
@@ -525,7 +530,67 @@ fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     return out;
 }
 
+// Source convex floor clipping. The geometry is immutable: only planes and
+// the pose change. Expanded static indices beyond the surviving fan are
+// degenerate/offscreen. Preserve STQ at every generated intersection.
+struct FloorCorner { position: vec4f, stq: vec4f, }
+fn floor_clip_vertex(vertex_index: u32) -> VOut {
+    var polygon: array<FloorCorner,18>;
+    var next: array<FloorCorner,18>;
+    var n=world_view.floor_info.y;
+    let count=world_source_count();
+    for(var i=0u;i<n;i++) {
+        polygon[i]=FloorCorner(model_product(world_view.model,world_local_vec4(i*4u)),
+                               world_local_vec4(count*12u+i*4u));
+    }
+    for(var plane_index=0u;plane_index<world_view.floor_info.x;plane_index++) {
+        if(n<3u) {break;}
+        let plane=world_view.floor_planes[plane_index];
+        var used=0u;
+        var a=polygon[n-1u];
+        var da=dot(plane.xyz,a.position.xyz)+plane.w;
+        for(var i=0u;i<n;i++) {
+            let b=polygon[i];
+            let db=dot(plane.xyz,b.position.xyz)+plane.w;
+            if((da<0.0)!=(db<0.0)) {
+                let t=clamp(da/(da-db),0.0,1.0);
+                if(used<18u) {
+                    next[used]=FloorCorner(a.position+(b.position-a.position)*t,a.stq+(b.stq-a.stq)*t);
+                    used++;
+                }
+            }
+            if(db>=0.0 && used<18u) {next[used]=b;used++;}
+            a=b;da=db;
+        }
+        polygon=next;n=used;
+    }
+    var out: VOut;
+    let triangle=vertex_index/3u;
+    if(n<3u || triangle+2u>=n) {
+        out.pos=vec4f(-2.0,-2.0,-1.0,1.0);return out;
+    }
+    let indices=vec3u(0u,triangle+1u,triangle+2u);
+    let p=polygon[indices[vertex_index%3u]];
+    let chart=model_compose(world_camera.projection,world_camera.view);
+    let clip=model_product(chart,p.position);
+    let first=model_product(chart,polygon[0].position);
+    let origin=world_depth(first);
+    var pose: VIn;
+    pose.pos=world_xy(clip);pose.z=f32(i32(world_depth(clip))-i32(origin));
+    pose.col=vec4f(128.0)*world_view.tint;pose.fog=255.0*world_view.parameters.x;
+    let uv=p.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
+    let q=model_reciprocal(trunc(clip.w));
+    pose.st=vec3f(uv*q,p.stq.z*q);
+    if((setups[0]&F_FST)!=0u) {pose.st=vec3f(uv*16.0,1.0);}
+    pose.si=select(0u,MATERIAL_AF,(setups[41u]&1048576u)!=0u);
+    out=vertex_in_rect(pose,0.5,world_view.rect.xy);
+    out.world_depth_origin_plus_one=origin+1u;
+    if(clip.w<=0.0) {out.pos=vec4f(-2.0,-2.0,-1.0,1.0);}
+    return out;
+}
+
 fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
+    if(world_view.floor_info.x!=0u) {return floor_clip_vertex(vertex_index);}
     if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index);}
     let rectangle=world_view.xy_kind.w==1.0;
     let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
@@ -561,6 +626,12 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     pose.z=f32(i32(world_depth(source.clip))-i32(z_origin));
     pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
     pose.si=select(0u,MATERIAL_AF,(setups[41u]&1048576u)!=0u);
+    if(!rectangle && (setups[0]&(F_ATE|1u))==(F_ATE|1u) && (setups[7u]&7u)>1u) {
+        let a=world_vertex(first_index).color.a;
+        let b=world_vertex(second_index).color.a;
+        let c=world_vertex(third_index).color.a;
+        if(a!=b || a!=c) {pose.si|=TRUNCATE_TEST_ALPHA;}
+    }
     var out=vertex_in_rect(pose,0.5,world_view.rect.xy);
     // Front-facing primitives retain the source's exact affine raster chart.
     // GPU homogeneous clipping owns field triangles crossing the camera plane.

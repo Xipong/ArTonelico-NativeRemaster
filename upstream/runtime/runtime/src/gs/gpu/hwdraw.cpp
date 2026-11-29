@@ -1350,8 +1350,9 @@ using SceneBuffer=std::shared_ptr<std::remove_pointer_t<WGPUBuffer>>;
 
 struct WorldMesh {
     std::shared_ptr<const scene_source::WorldGeometry> source;
-    SceneBuffer vertices, local;
-    std::uint32_t count{};
+    SceneBuffer vertices, local, clipped_vertices;
+    std::uint32_t count{},clipped_count{};
+    bool unit_w=true;
     std::uint32_t arity{3};
     std::uint32_t metadata_words{};
     bool normal_prefix{};
@@ -1385,9 +1386,11 @@ struct WorldUniform {
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
     std::uint32_t metadata_words{};
+    std::array<std::uint32_t,4> floor_info{}; // active planes, original polygon corners
+    std::array<scene_source::Vector,scene_source::floor_clip_capacity> floor_planes{};
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
-static_assert(sizeof(WorldUniform)==208);
+static_assert(sizeof(WorldUniform)==352);
 NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),WGPUBufferUsage_Uniform> world_parameters;
 struct WorldCameraUniform {
     scene_source::Matrix view{},projection{};
@@ -4832,6 +4835,28 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={object.fog/255.f,float(target.w),float(extend)};
     state.metadata_words=mesh.metadata_words;
+    if (object.floor_plane_count) {
+        state.floor_info[1]=object.geometry->count;
+        for (unsigned i=0;i<object.floor_plane_count;++i) {
+            const auto &p=object.floor_planes[i];
+            // Prove the entire immutable AABB is inside, with a conservative
+            // error margin for the model transform. Only intersecting or
+            // unproven planes need the GPU polygon clipping path.
+            double low=p[3],magnitude=std::abs(double(p[3]));
+            for (unsigned col=0;col<4;++col) {
+                double coefficient=0,absolute=0;
+                for (unsigned row=0;row<3;++row) {
+                    const double term=double(p[row])*state.model[col][row];
+                    coefficient+=term;absolute+=std::abs(term);
+                }
+                const double a=col==3 ? 1. : mesh.bounds[0][col],b=col==3 ? 1. : mesh.bounds[1][col];
+                low+=std::min(coefficient*a,coefficient*b);
+                magnitude+=absolute*std::max(std::abs(a),std::abs(b));
+            }
+            if (!mesh.unit_w || !(low>magnitude*0x1p-16+0x1p-20))
+                state.floor_planes[state.floor_info[0]++]=p;
+        }
+    }
     return state;
 }
 
@@ -5024,6 +5049,7 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
             a[0]<b[0] && a[1]<c[1] &&
             a[3]==1.f && b[3]==1.f && c[3]==1.f && d[3]==1.f;
     }
+    mesh->unit_w=std::ranges::all_of(std::span(geometry.vertices).first(geometry.count),[](const auto &v){return v.local[3]==1.f;});
     mesh->bounds.fill(geometry.vertices[0].local);
     for (unsigned i=1;i<geometry.count;++i) for (unsigned axis=0;axis<3;++axis) {
         mesh->bounds[0][axis]=std::min(mesh->bounds[0][axis],geometry.vertices[i].local[axis]);
@@ -5093,6 +5119,14 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
         mesh->local=resident_buffer(std::span<const std::uint32_t>(words),WGPUBufferUsage_Storage,"world mesh local");
     }
     mesh->count=static_cast<std::uint32_t>(vertices.size());
+    if (geometry.topology==scene_source::WorldTopology::fan && geometry.count<=scene_source::floor_corner_capacity) {
+        // A convex polygon gains at most one corner per clipping plane.
+        // This static index stream is prepared once, not rebuilt on camera moves.
+        mesh->clipped_count=(geometry.count+scene_source::floor_clip_capacity-2)*3;
+        std::array<std::uint32_t,(scene_source::floor_corner_capacity+scene_source::floor_clip_capacity-2)*3> indices{};
+        for (unsigned i=0;i<mesh->clipped_count;++i) indices[i]=i;
+        mesh->clipped_vertices=resident_buffer(std::span<const std::uint32_t>(indices).first(mesh->clipped_count),WGPUBufferUsage_Vertex,"floor clip fan indices");
+    }
     return mesh;
 }
 }
@@ -7475,6 +7509,7 @@ bool OrderedSceneFrame::moves_to(const MotionScene &other) const noexcept try {
         changed+=a.source.camera.view!=b.source.camera.view || a.source.camera.projection!=b.source.camera.projection ||
             a.source.anchor!=b.source.anchor || a.source.billboard!=b.source.billboard ||
             a.model!=b.model || a.tint!=b.tint || a.fog!=b.fog || a.particle!=b.particle ||
+            a.floor_plane_count!=b.floor_plane_count || a.floor_planes!=b.floor_planes ||
             !same_world_program(a,b);
     }
     for(const auto &[key,node]:authored_nodes) {
@@ -8565,7 +8600,10 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     const WorldAttachments attachments{color,z.integer,target.shadow,z.snapshot,color_view,z.integer_view,
         look.storage_depth ? nullptr : depth_view,target.shadow_view,z.snapshot_view};
     WorldPaint paint;
-    paint.vertices=node.mesh->vertices.get();
+    const bool clipped=state.floor_info[0]!=0;
+    if (clipped && !node.mesh->clipped_vertices) return false;
+    const auto draw_count=clipped ? node.mesh->clipped_count : node.mesh->count;
+    paint.vertices=clipped ? node.mesh->clipped_vertices.get() : node.mesh->vertices.get();
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();
     paint.camera_slice=camera->slice;
@@ -8576,7 +8614,7 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     paint.blend_constant=look.constant;
     // A source rectangle has one depth/sample owner across both triangles.
     // General strips/fans retain original triangle order for composition.
-    const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : node.mesh->count;
+    const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : draw_count;
     paint.count=step;
     unsigned pipeline_count=0;
     bool valid=true;
@@ -8595,7 +8633,7 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     else prepare(pipeline_for(look,false,false,nullptr,PipelineUse::Draw,path),look,false,false,0,step);
     if (!valid) return false;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
-    const auto run_count=instances*(node.mesh->count/step);
+    const auto run_count=instances*(draw_count/step);
     world_pass.storage_runs+=look.storage_depth ? run_count : 0;
     world_pass.hardware_z_runs+=look.hardware_z ? run_count : 0;
     const auto *setup=node.material->setup.data();
@@ -8608,7 +8646,7 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
         (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
     constexpr unsigned sprite_chart=4u|262144u;
     const bool sprite=node.mesh->source->topology==scene_source::WorldTopology::rectangle;
-    const bool field_material=destination && exact && !look.storage_depth && instances==1 &&
+    const bool field_material=!clipped && destination && exact && !look.storage_depth && instances==1 &&
         !program.info[1] && !(unsigned(state.xy_kind[2])&4u) &&
         !node.material->replacement && node.texture && (setup[0]&modulated_rgba)==modulated_rgba && byte_fog &&
         field_capture_material(look,setup,sprite ? sprite_chart : 0u);
@@ -8666,7 +8704,7 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
         material_lease(paint.material,wgpuBindGroupRelease);
     if (world_pass.census) world_pass.census->add(node,run_count,eligible_field);
     for (paint.instance=0;paint.instance<instances;++paint.instance)
-    for (paint.first=0;paint.first<node.mesh->count;paint.first+=paint.count)
+    for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
         if (!world_pass.record(encoder,attachments,paint)) return false;
     return true;
 }
@@ -8853,7 +8891,7 @@ static bool shared_world_camera_only(const WorldInstance &node,const WorldInstan
     const auto same_bits=[](const auto &left,const auto &right) {
         return std::memcmp(&left,&right,sizeof left)==0;
     };
-    return !a.program && !b.program && a.space!=scene_source::WorldSpace::particle && !a.extend_left &&
+    return !a.program && !b.program && !a.floor_plane_count && !b.floor_plane_count && a.space!=scene_source::WorldSpace::particle && !a.extend_left &&
         x.version && x.version==y.version && x.kind==y.kind && x.anchor[3]==1.f && y.anchor[3]==1.f &&
         same_bits(x.anchor,y.anchor) && same_bits(x.billboard,y.billboard) && same_bits(a.model,b.model) &&
         a.tint==b.tint && same_bits(a.fog,b.fog) && scene_source::valid(x) && scene_source::valid(y) &&
@@ -9314,6 +9352,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                     pose.object.tint=tint;
                 }
                 pose.object.fog=std::lerp(pose.object.fog,end.fog,float(alpha));
+                if (pose.object.floor_plane_count==end.floor_plane_count)
+                    for (unsigned i=0;i<pose.object.floor_plane_count;++i)
+                        for (unsigned j=0;j<4;++j)
+                            pose.object.floor_planes[i][j]=std::lerp(pose.object.floor_planes[i][j],end.floor_planes[i][j],alpha);
                 if(pose.object.space==scene_source::WorldSpace::particle) {
                     auto &p=pose.object.particle;
                     const auto &q=end.particle;
