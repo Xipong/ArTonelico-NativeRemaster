@@ -1,5 +1,6 @@
 #include "at1_battle_numbers_source.hpp"
 #include "at1_native_ui_bridge.hpp"
+#include "at1_text_overlay.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cassert>
@@ -12,6 +13,13 @@
 #include <vector>
 
 namespace ps2 {
+namespace at1_text {
+bool observe(Cpu &, std::uint32_t pc) {
+    // Anchor publication at the stock actor choke point is outside this fixture.
+    assert(pc == 0x001163E4u);
+    return false;
+}
+}
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 bool g_watch_on=false;

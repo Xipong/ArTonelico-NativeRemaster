@@ -211,7 +211,19 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertEqual(ui.inventory(folder), before['files'])
             changed = {p for p, digest in receipt['files'].items() if digest != before['files'][p]}
             self.assertEqual(changed, {'unit_0005.cpp', 'unit_000C.cpp', 'unit_0026.cpp', 'unit_0027.cpp',
-                                       'unit_006E.cpp', 'unit_0073.cpp', 'unit_0076.cpp', 'unit_0085.cpp'})
+                                       'unit_006E.cpp', 'unit_0073.cpp', 'unit_0076.cpp', 'unit_0085.cpp',
+                                       ui.CRAFTING_HEADING_UNIT})
+            # The shared immutable text owner also observes the three pinned
+            # crafting-heading formatter lifetimes. Removing only those exact
+            # insertions must recover the complete original source unit.
+            crafting = (output / ui.CRAFTING_HEADING_UNIT).read_text()
+            crafting = crafting.removeprefix('#include "at1_ui_text.hpp"\n')
+            for _, _, _, capture, _, retire in ui.CRAFTING_HEADINGS:
+                for hook in (f' ps2::at1_ui_text::observe(c, 0x{capture:08X}u);',
+                             f'    ps2::at1_ui_text::observe(c, 0x{retire:08X}u);\n'):
+                    self.assertEqual(crafting.count(hook), 1)
+                    crafting = crafting.replace(hook, '', 1)
+            self.assertEqual(crafting, (folder / ui.CRAFTING_HEADING_UNIT).read_text())
             original = (output / 'unit_0073.cpp').read_text()
             original = original.removeprefix(ui.system_widget_prefix(receipt['system_widgets']['binding']))
             original = original.removeprefix(ui.system_page_prefix(receipt['system_page']['binding']))

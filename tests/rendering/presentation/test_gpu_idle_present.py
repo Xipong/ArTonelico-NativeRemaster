@@ -14,7 +14,7 @@ def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):
     tracker_end = gpu.index('} g_live_submissions;', tracker_start) + len('} g_live_submissions;')
     tracker = gpu[tracker_start:tracker_end] + '\n'
     handoff_begin = gpu.find('bool try_idle()', gpu.index('namespace post {', gpu.index('struct LiveSubmissions')))
-    handoff = gpu[handoff_begin:gpu.index('void drain()', handoff_begin)] if handoff_begin >= 0 else ''
+    handoff = gpu[handoff_begin:gpu.index('void request_idle_wake()', handoff_begin)]
     cpp = r'''
 #include <algorithm>
 #include <array>
