@@ -6,6 +6,7 @@
 #include "at1_q38_source.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
+#include "ordered_scene_queue.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
@@ -675,7 +676,7 @@ void frame() {
 inline void write(WGPUQueue queue, WGPUBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
     Scope s(kWrite);
     if (g_on) g_bytes += size;
-    wgpuQueueWriteBuffer(queue, buffer, offset, data, size);
+    ordered_scene_queue::write_buffer(queue, buffer, offset, data, size);
 }
 }  // namespace wt
 
@@ -4857,6 +4858,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     const bool bounded=(trace || coalesce_cuts || post_prefixes) && async && card_work &&
         !readback.source && !g_present_capture.armed() && bounded_scene_encoder_stream();
     if (trace) trace->bounded_stream=bounded;
+    // Prefixes still execute in source order, including mixed packed uploads.
+    // Unlike coalescing, moving Finish does not enlarge the physical chunks.
+    const bool overlap_prefixes=post_prefixes && !coalesce_cuts && async && card_work &&
+        !readback.source && !g_present_capture.armed();
     struct ChunkState {
         bool deferred_upload;
         std::uint64_t frame;
@@ -4916,9 +4921,9 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
                 wt::write(g_queue,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
             }
             if (post_prefixes) {
-                // Within this bounded source stream, later CPU uploads use
-                // fresh coverage/resources or immutable parameter slices.
-                // CLUT/packed writes remain in ordered GPU commands.
+                // CLUT and packed transfers are themselves encoded commands.
+                // An immediate write to shared queue state drains this prefix
+                // first through PrefixBoundary, as does the next cut.
                 auto &j=post::slot();
                 j.enc=encoder;
                 j.trace_route="native-scene-prefix-post";
@@ -4940,8 +4945,11 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
         }
     };
-    ChunkState chunk_state{post_writes,trace_frame,trace,bounded && coalesce_cuts,
-                          bounded && post_prefixes && !coalesce_cuts};
+    ChunkState chunk_state{post_writes,trace_frame,trace,bounded && coalesce_cuts,overlap_prefixes};
+    std::optional<ordered_scene_queue::PrefixBoundary> prefix_boundary;
+    if (overlap_prefixes) prefix_boundary.emplace(g_queue,&chunk_state,[](void *context) {
+        static_cast<ChunkState *>(context)->retire_prefix();
+    });
     hw::SceneEncodeChunks chunks{&chunk_state,[](void *opaque,WGPUCommandEncoder &encoder) {
         static_cast<ChunkState *>(opaque)->split(encoder);
     }};
@@ -5194,9 +5202,9 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     if (card_work) record_scene(~0u);
     static const bool prefinish_qa=os::env("AT1_SCENE_SUFFIX_PREFINISH_QA")=="1";
-    // Restrict overlap to the bounded compute-only source route. Acquired
-    // surfaces may prepare their own window/blit resources after this point.
-    const bool prefinish=prefinish_qa && chunk_state.pending && !present_view && !post::try_idle();
+    // This separate experiment finishes the suffix concurrently as well. Keep
+    // its original narrower admission; prefix overlap doesn't require it.
+    const bool prefinish=prefinish_qa && bounded && chunk_state.pending && !present_view && !post::try_idle();
     if (!prefinish) chunk_state.retire_prefix();
     const auto suffix_begin = trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     const auto rgb24_before_suffix = trace ? trace->phases[EncodeFrontierTrace::rgb24].wall : EncodeFrontierTrace::Clock::duration{};
@@ -6750,9 +6758,9 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
             const auto draw_offset=draws*sizeof(at1::window_ui::Draw);
             const auto atlas_offset=pixels*sizeof(std::uint32_t);
-            wgpuQueueWriteBuffer(g_queue,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
+            ordered_scene_queue::write_buffer(g_queue,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
             if(atlas_bytes>atlas_offset)
-                wgpuQueueWriteBuffer(g_queue,pending->gpu->atlas,atlas_offset,packet.atlas.data()+pixels,atlas_bytes-atlas_offset);
+                ordered_scene_queue::write_buffer(g_queue,pending->gpu->atlas,atlas_offset,packet.atlas.data()+pixels,atlas_bytes-atlas_offset);
             pending->packet=std::move(packet);return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
@@ -6780,9 +6788,9 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         gpu.group=wgpuDeviceCreateBindGroup(g_device,&desc);
         if(!gpu.group)return refuse("window-group-allocation");
         const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
-        wgpuQueueWriteBuffer(g_queue,gpu.surface,0,surface,sizeof surface);
-        wgpuQueueWriteBuffer(g_queue,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
-        wgpuQueueWriteBuffer(g_queue,gpu.atlas,0,layer->packet.atlas.data(),atlas_bytes);
+        ordered_scene_queue::write_buffer(g_queue,gpu.surface,0,surface,sizeof surface);
+        ordered_scene_queue::write_buffer(g_queue,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
+        ordered_scene_queue::write_buffer(g_queue,gpu.atlas,0,layer->packet.atlas.data(),atlas_bytes);
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
@@ -7569,9 +7577,9 @@ bool queue_fmv_seal(const FmvPicture &picture, native_video::SceneExtent size, s
     if (!group) return false;
     const std::uint32_t info[8]{size.width,size.height,pitch,image->width,image->height,picture.linear};
     post::drain(); // previous submitted source owns both buffers until queued
-    wgpuQueueWriteBuffer(g_queue,painter.source,0,info,sizeof info);
+    ordered_scene_queue::write_buffer(g_queue,painter.source,0,info,sizeof info);
     if (painter.uploaded != image) {
-        wgpuQueueWriteBuffer(g_queue,painter.source,sizeof info,image->blocks.data(),image->blocks.size()*4);
+        ordered_scene_queue::write_buffer(g_queue,painter.source,sizeof info,image->blocks.data(),image->blocks.size()*4);
         painter.uploaded=image;
     }
     g_fmv_seal={group,size.width,size.height};
@@ -8264,14 +8272,14 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
                         break;
                     }
     if (from == to && vram.size() == words * to) {
-        wgpuQueueWriteBuffer(g_queue, g_vram, 0, vram.data(), vram.size() * 4);
+        ordered_scene_queue::write_buffer(g_queue, g_vram, 0, vram.data(), vram.size() * 4);
     } else {
         std::vector<std::uint32_t> layers(words * to);
         for (std::size_t w = 0; w < words; ++w)
             for (std::uint32_t k = 0; k < to; ++k) layers[w * to + k] = vram[w * from];
-        wgpuQueueWriteBuffer(g_queue, g_vram, 0, layers.data(), layers.size() * 4);
+        ordered_scene_queue::write_buffer(g_queue, g_vram, 0, layers.data(), layers.size() * 4);
     }
-    if (clut.size() >= kClutEntries) wgpuQueueWriteBuffer(g_queue, g_clut, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4, clut.data(), kClutEntries * 4);
+    if (clut.size() >= kClutEntries) ordered_scene_queue::write_buffer(g_queue, g_clut, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4, clut.data(), kClutEntries * 4);
     hw::source_memory_written();
     fmv_written({0,kMemorySize});
     if (g_pc_scene) hw::scene_reset(true);
@@ -9455,9 +9463,9 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
             g_overlay.format=g_surface_format;
         }
     }
-    wgpuQueueWriteBuffer(g_queue,g_overlay.pixels,0,rgba,bytes);
+    ordered_scene_queue::write_buffer(g_queue,g_overlay.pixels,0,rgba,bytes);
     const std::uint32_t rect[4]={x,y,width,height};
-    wgpuQueueWriteBuffer(g_queue,g_overlay.rect,0,rect,sizeof rect);
+    ordered_scene_queue::write_buffer(g_queue,g_overlay.rect,0,rect,sizeof rect);
     g_overlay.x=x;g_overlay.y=y;g_overlay.width=width;g_overlay.height=height;
     g_overlay.on=true;
     ++g_overlay_revision;

@@ -185,6 +185,33 @@ def test_paired_scene_epochs(native_runtime, tmp_path, mode):
     print(f'worker mode={mode}: physical finish {reference+1} -> {physical+1}; {kept} logical cuts stayed ordered')
 
 
+@pytest.mark.parametrize('mode', (1, 2))
+def test_posted_mixed_scene_epochs(native_runtime, tmp_path, mode):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE='1',
+               PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD=str(mode), AT1_GPU_FRONTIER_TRACE='1:1',
+               XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    counts = []
+    for overlap in (0, 1):
+        case = 'paired-scene-epochs-upload'
+        result = subprocess.run([native_runtime, case],
+                                env=env | {'AT1_SCENE_PREFIX_POST_QA': str(overlap)},
+                                capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        # The executable checks actual texture upload bytes, palette color,
+        # exact depth, and indexed submission count on both paths.
+        assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
+        (row,) = (line for line in log.splitlines() if line.startswith('[at1-gpu-frontier]'))
+        fields = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', row)}
+        assert fields['bounded_stream'] == 0 and fields['prefixes'] >= 3, log
+        assert fields['posted_prefixes'] == overlap * fields['prefixes'], log
+        counts.append(fields['prefixes'])
+    assert counts[0] == counts[1]
+    print(f'mixed ordered prefixes: worker mode={mode}, posted={counts[1]}, same exact color/depth/upload')
+
+
 @pytest.mark.parametrize('scale', (1, 2))
 def test_latched_palette_reads_native_attachments(native_runtime, tmp_path, scale):
     runtime = tmp_path / 'runtime'

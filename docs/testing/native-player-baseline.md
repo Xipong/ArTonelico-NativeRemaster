@@ -231,6 +231,19 @@ Compare `prefixes`, `coalesced_cuts`, `prefix_finish_ns` and final
 Do not count a moved finish as a saved finish. Use untraced A/B for
 actual source cadence, latency/pressure and validation.
 
+For an independent parallel-Finish A/B, use
+`AT1_SCENE_PREFIX_POST_QA=0` versus `AT1_SCENE_PREFIX_POST_QA=1` with the
+existing submit worker enabled and coalescing off. This also covers mixed
+draw/CLUT/packed-transfer streams, with unchanged physical cut size and GPU
+submission order. An immediate write to an already shared resource first
+publishes the outstanding prefix; ordered encoder copies and writes to new
+allocations or append-only slices do not need that CPU barrier. Source
+readback and armed capture keep their existing synchronous route.
+Compare `posted_prefixes`, `posted_finish_ns` and `posted_join_ns`; the time
+spent waiting on the worker is not the same as the work it did. Validate
+source-image parity and untraced p95/p99 on the same route before enabling the
+option by default.
+
 For retail comparison include 4:3, 16:9 QHD and a 16:10 fitted window,
 DX12 and Vulkan as supported; inspect non-interpolated visual baseline
 before motion. `PresentMon`/physical display attribution and

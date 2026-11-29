@@ -178,7 +178,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for mode in (0, 1, 2):
             for option, case in (
                 ('AT1_SCENE_PREFIX_POST_QA', 'scene-prefix-post'),
-                ('AT1_SCENE_PREFIX_POST_QA', 'scene-chunk'), # packed upload stays inline
+                ('AT1_SCENE_PREFIX_POST_QA', 'scene-chunk-overlap'), # packed upload and immediate mutation
                 ('AT1_SCENE_ENCODER_COALESCE_QA', 'scene-prefix-coalesced'),
             ):
                 with self.subTest(mode=mode, option=option):

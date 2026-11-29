@@ -1319,7 +1319,7 @@ void repeat_pending_work() {
           word(g_blit_params, 7) == ps2::native_video::presentation_options(look, g_render_percent != 0),
           "live target/host look did not invalidate the identical-blit certificate");
 }
-void scene_post(bool chunk = false, bool trace = false) {
+void scene_post(bool chunk = false, bool trace = false, bool overlap = false) {
     g_pc_scene = true;
     constexpr auto before_pixel = 0x32547698u, after_pixel = 0x76543210u;
     const auto image = state(PSMCT32, 128, 1, 0, 0, 1, 1);
@@ -1327,9 +1327,12 @@ void scene_post(bool chunk = false, bool trace = false) {
     emit_pre();
     auto &b = g_batch;
     std::uint32_t point[kPrimWords]{}; point[1] = 3;
-    scene_draw_observer = [] {
+    const auto shared=buffer(4);
+    put(shared,0,before_pixel);
+    scene_draw_observer = [=] {
         check(read_pixel(PSMCT32,128,1,0,0) == before_pixel,
               "native draw was not encoded between the two source-memory writes");
+        check(word(shared,0)==before_pixel,"immediate queue write overtook a pending prefix");
     };
     const unsigned draws=chunk ? 1u : 3u;
     for (unsigned i=0;i<draws;++i) {
@@ -1347,13 +1350,39 @@ void scene_post(bool chunk = false, bool trace = false) {
     const auto owner = std::this_thread::get_id();
     const bool posting = post::enabled();
     force_scene_chunk = chunk;
-    finish_hook = [=] {
-        const bool worker = posting && (!chunk || submits != 0);
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool prefix_entered=false, owner_recording=false;
+    const bool expected_overlap=posting && overlap;
+    finish_hook = [&] {
+        const bool worker = posting && (!chunk || submits != 0 || expected_overlap);
         check((std::this_thread::get_id() != owner) == worker, "mixed scene used the wrong submit owner");
-        check(scene_closed == worker, "native scene recording lifetime crossed handoff");
+        if (expected_overlap && !submits) {
+            std::unique_lock lock(mutex);
+            prefix_entered=true;
+            ready.notify_all();
+            check(ready.wait_for(lock,std::chrono::seconds(2),[&] {return owner_recording;}),
+                  "mixed prefix didn't overlap encoder creation and recording");
+        } else {
+            check(scene_closed == worker, "native scene recording lifetime crossed handoff");
+        }
         if (trace) std::this_thread::sleep_for(std::chrono::milliseconds(4));
     };
+    if (overlap) scene_cut_hook=[&] {
+        if (expected_overlap) {
+            std::unique_lock lock(mutex);
+            check(ready.wait_for(lock,std::chrono::seconds(2),[&] {return prefix_entered;}),
+                  "mixed prefix did not reach its Finish worker");
+            check(submits==0,"prefix submitted itself before the owner reached the next encoder");
+            owner_recording=true;
+            ready.notify_all();
+        }
+        wt::write(g_queue,shared,0,&after_pixel,sizeof after_pixel);
+        check(submits==1 && word(shared,0)==after_pixel,
+              "shared queue write did not retire the prefix exactly once");
+    };
     submit(); post::drain();
+    scene_cut_hook={};
     check(scene_closed && scene_draws == int(draws) && uploads == 2 && submits == (chunk ? 2 : 1),
           "mixed source work was lost or replayed");
     check(arena_upload_bytes == staged_before + staging_bytes, "mixed submit must stage the arena once without its CPU shape records");
@@ -1884,6 +1913,7 @@ int main(int argc, char **argv) {
         else if (test == "scene-post") fake::scene_post();
         else if (test == "scene-chunk") fake::scene_post(true);
         else if (test == "scene-chunk-trace") fake::scene_post(true, true);
+        else if (test == "scene-chunk-overlap") fake::scene_post(true, false, true);
         else if (test == "scene-prefix-post") fake::scene_prefix_post(false);
         else if (test == "scene-prefix-coalesced") fake::scene_prefix_post(true);
         else if (test == "scene-suffix-prefinish") fake::scene_prefix_post(false,1);
