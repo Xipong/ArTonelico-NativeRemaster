@@ -222,7 +222,7 @@ submit: {
         const auto *camera=field_camera::resolve(context);
         if(!camera)throw std::runtime_error("Qmap source camera is not published");
         scene_source::WorldDraw draw;
-        draw.resource=(0x51ull<<56)|(std::uint64_t(Kind)<<48)|data;
+        draw.resource=scene_source::field_qmap_resource|(std::uint64_t(Kind)<<48)|data;
         const auto slot=ld32(sp);
         draw.instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|(slot ? slot : data);
         draw.geometry=world_geometry<Kind>(data);

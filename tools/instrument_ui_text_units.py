@@ -487,12 +487,19 @@ DIALOGUE_AOT = (
 )
 
 
+# The production desktop-pointer stage adds two pinned finish callbacks in
+# the common balloon owner before this UI stage. Admit that exact body too.
+DIALOGUE_DESKTOP_AOT_SHA = '285b9ebb1b290116736f95db066b6c4fbbc3c24212f200a0da2ce4f573040af8'
+
+
 def validate_dialogue_draw(sources, image):
     for unit, lo, hi, digest in DIALOGUE_AOT:
         source = sources[f'unit_{unit}.cpp']
         begin, end = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
-        if (source.count(begin) != 1 or source.count(end) != 1 or
-                sha(source[source.index(begin):source.index(end)].encode()) != digest):
+        if source.count(begin) != 1 or source.count(end) != 1:
+            raise ValueError(f'native dialogue owner AOT drift at {lo:08X}')
+        observed = sha(source[source.index(begin):source.index(end)].encode())
+        if observed != digest and (lo != 0x13e7bc or observed != DIALOGUE_DESKTOP_AOT_SHA):
             raise ValueError(f'native dialogue owner AOT drift at {lo:08X}')
     source = sources['unit_000C.cpp']
     table = re.search(r'const std::uint16_t entries_000C\[4096\] = \{(.*?)\n\};', source, re.S)
@@ -1015,10 +1022,15 @@ def instrument_page(source, profile):
     return page_mouse_reads(source.replace(original, original.replace('c.pc = t;', release + 'c.pc = t;'), 1))
 
 
+ACTOR_TEXT_INCLUDE='#include "at1_text_overlay.hpp"\n'
+ACTOR_LIST_BEGIN='    ps2::at1_text::observe(c, 0x001163E4u);\n'
+ACTOR_LIST_END='    ps2::at1_text::observe(c, 0x001163F4u);\n'
+
+
 def native_list_insertion():
     # Existing real label is a resumable generated entry; keep the original
     # saved caller and epilogue. No synthetic PC-only redirection or host overlay.
-    return '''    c.r[4].d[0] = c.r[19].d[0]; // 1163E4 argument, including a restored native flush
+    return ACTOR_LIST_BEGIN + '''    c.r[4].d[0] = c.r[19].d[0]; // 1163E4 argument, including a restored native flush
     { const int native = ps2::at1_system_menu::draw_native_list(c, at1_system_page_binding);
       if (native == 2) goto L_00116404;
       if (native == 1) {
@@ -1091,6 +1103,9 @@ def battle_number_originals(sources):
 
 
 def validate_battle_numbers(sources, image):
+    for pc, word in ((0x1163e4,0x0200282d),(0x1163f4,0x26100030)):
+        if struct.unpack('<I',image.read(pc,4))[0]!=word:
+            raise ValueError('dialogue actor list ELF drift')
     original = battle_number_originals(sources)
     for unit, begin, end, digest in BATTLE_NUMBER_AOT:
         source = original[f'unit_{unit}.cpp']
@@ -1150,11 +1165,14 @@ def native_list_original(source):
         raw=raw.replace(HELP_INCLUDE,'',1).replace(HELP_LABEL+HELP_MEASURE,HELP_LABEL,1)
     if raw.count('#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE)!=1:
         raise ValueError('battle number native-list include drift')
-    raw=raw.replace(BATTLE_NUMBER_INCLUDE,'',1)
+    include = '#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE+ACTOR_TEXT_INCLUDE
+    if raw.count(include)!=1:
+        raise ValueError('dialogue actor list include drift')
+    raw=raw.replace(include,'#include "units.hpp"\n',1)
     for label,insertion in (('L_00114A04:',root_sprite_insertion()),
                             ('L_001147C8:',root_arrow_insertion()),
                             ('L_00114F18:',root_meter_insertion()),
-                            ('L_001163E4:',native_list_insertion())):
+                            ('L_001163E4:',native_list_insertion()),('L_001163F4:',ACTOR_LIST_END)):
         wrapped=label+'\n'+insertion
         if raw.count(wrapped)!=1: raise ValueError('native-list inverse seam drift')
         raw=raw.replace(wrapped,label+'\n',1)
@@ -1167,8 +1185,12 @@ def instrument_native_list(source, *, help_layout=True):
     import instrument_widescreen_units as wide
     if source.count('#include "units.hpp"\n')!=1 or BATTLE_NUMBER_INCLUDE in source:
         raise ValueError('battle number native-list include boundary drift')
-    source=source.replace('#include "units.hpp"\n','#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE,1)
+    source=source.replace('#include "units.hpp"\n','#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE+ACTOR_TEXT_INCLUDE,1)
     label = 'L_001163E4:\n'
+    actor_return='L_001163F4:\n    set32(c.r[16], c.r[16].w[0] + 48u);\n'
+    if source.count(actor_return)!=1:
+        raise ValueError('dialogue actor list return drift')
+    source=source.replace(actor_return,actor_return.replace('    set32',ACTOR_LIST_END+'    set32',1),1)
     if source.count(label) != 1:
         raise ValueError('System native UI list seam drift')
     begin,end='L_001147E8:\n','L_00114A28:\n'
@@ -1361,6 +1383,48 @@ def instrument(folder, output, elf, binding, *, profile=None):
     list_unit = 'unit_0005.cpp'
     transformed[list_unit] = ('#include "at1_system_menu.hpp"\n' + system_page_prefix(page_binding) +
         instrument_native_list(transformed[list_unit].decode())).encode()
+    # Bind the complete original actor clamp and its return. This separate
+    # source observer never replaces the authored result.
+    actor_unit='unit_000F.cpp'
+    actor=transformed[actor_unit].decode()
+    for lo,hi,digest in (
+        (0x13f704,0x13f7bc,'95f23db4df01ce37917020a9d101f8ab361f36f4ba76ec4f16d3d834d0ccc824'),
+        (0x13fc84,0x13fce8,'21deccaf36754244fa4eabf58ce740754969860c112b4732b607d2d447b1a710'),
+    ):
+        first,last=f'L_{lo:08X}:\n',f'L_{hi:08X}:\n'
+        if actor.count(first)!=1 or actor.count(last)!=1 or sha(
+                actor[actor.index(first):actor.index(last)].encode())!=digest:
+            raise ValueError('stock dialogue anchor body drift')
+    if 'ps2::at1_desktop_pointer::session().finish_balloon' in actor:
+        for pc,word in ((0x13f9e4,0x27bdff80),(0x13fcc0,0xafa20020)):
+            label=f'L_{pc:08X}:\n'
+            if actor.count(label)!=1 or struct.unpack('<I',image.read(pc,4))[0]!=word:
+                raise ValueError('dialogue anchor source drift')
+            actor=actor.replace(label,label+f'    ps2::at1_text::observe(c, 0x{pc:08X}u);\n',1)
+        transformed[actor_unit]=actor.encode()
+    # The actor prefix uses the original resumable 1401E0 entry, followed
+    # immediately by the original pointer-before-draw observer.
+    prefix_unit='unit_0010.cpp'
+    prefix_source=transformed[prefix_unit].decode()
+    head=('L_001401E0:\n'
+          '    if (ps2::at1_text::observe(c, 0x001401E0u)) return;\n')
+    if 'ps2::at1_desktop_pointer::session().finish_balloon' in actor:
+        table=re.search(r'const std::uint16_t entries_0010\[4096\] = \{(.*?)\n\};',prefix_source,re.S)
+        entries=[int(v) for v in re.findall(r'\d+',table.group(1))] if table else []
+        if (prefix_source.count(head+'    ps2::at1_desktop_pointer::session().before_draw(')!=1 or
+                len(entries)!=4096 or entries[(0x1401e0&0x3fff)>>2]!=34 or
+                prefix_source.count('case 34u: goto L_001401E0;')!=1 or image.u32(0x1401e0)!=0x02c0202d):
+            raise ValueError('native dialogue prefix entry/return drift')
+        prefix="""    if (ps2::at1_text::take_dialogue_prefix(c)) {
+        c.r[4].d[0] = c.r[22].d[0];
+        c.r[31].d[0] = 0x001401E0u;
+        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
+        else { c.pc = 0x0010694Cu; return; }
+        if (c.pc != 0x001401E0u) [[unlikely]] return;
+        goto L_001401E0;
+    }
+"""
+        transformed[prefix_unit]=prefix_source.replace(head,head+prefix,1).encode()
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-ui-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
@@ -1370,7 +1434,9 @@ def instrument(folder, output, elf, binding, *, profile=None):
                'module_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
                                    'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp', 'native/at1_ui_coordinates.hpp',
-                                   'native/at1_window_ui.hpp', 'native/at1_pc_settings_model.hpp', 'native/at1_text_renderer.hpp',
+                                   'native/at1_window_ui.hpp', 'native/at1_encounter_hud_carry.hpp',
+                                   'native/at1_dialogue_scene.hpp', 'native/at1_dialogue_anchor_intent.hpp',
+                                   'native/at1_pc_settings_model.hpp', 'native/at1_text_renderer.hpp',
                                    'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp',
                                    'native/at1_battle_numbers_source.hpp')},
                'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',

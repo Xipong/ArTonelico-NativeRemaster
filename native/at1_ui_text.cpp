@@ -1,3 +1,4 @@
+#include "at1_dialogue_scene.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_help_layout.hpp"
 #include "at1_native_ui.hpp"
@@ -1485,7 +1486,7 @@ bool admit_dialogue_tokens(unsigned slot,std::span<const std::uint8_t> bytes,
     return size!=0;
 }
 
-bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> pairs) {
+bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> pairs,bool &native_canvas) {
     const auto submit=ui::submitter.load();
     const auto raster=dialogue_raster(text);
     if(!submit || !raster) return false;
@@ -1505,8 +1506,10 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
         key.glyphs[key.count++]={rgba,int(ld16(entry+4))-coordinates::gs_origin_x*16,
             int(ld16(entry+6))-coordinates::gs_origin_y*16,dialogue_scalar(ld16(entry+8),pairs)};
     }
-    if(const auto saved=reusable ? dialogue_cache.ink : nullptr; saved && saved->key.matches(key))
-        return submit(saved->canvas); // current synchronous receipt remains mandatory
+    if(const auto saved=reusable ? dialogue_cache.ink : nullptr; saved && saved->key.matches(key)) {
+        native_canvas=submit(saved->canvas); // current synchronous receipt remains mandatory
+        return native_canvas;
+    }
 
     std::vector<::at1::text_renderer::PlacedGlyph> ink;
     ink.reserve(key.count);
@@ -1521,6 +1524,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
     // Empty ink deliberately draws nothing and needs no output allocation.
     if(!canvas.width)return true;
     if(!submit(canvas))return false;
+    native_canvas=true;
     constexpr std::size_t byte_budget=4*1024*1024;
     if(reusable && font_epoch==dialogue_ink_font_epoch &&
        canvas.rgba.capacity()<=byte_budget/sizeof(std::uint32_t)) try {
@@ -1783,10 +1787,10 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
     require(count<=max_dialogue_glyphs && ld32(frame+2096)==0,"admitted dialogue journal drift");
     if(count && !after_flush && ld32(ctx+48)) return 1;
     st32(frame+dialogue_mark,0);
-    bool accepted=!count;
+    bool accepted=!count,native_canvas=false;
     if(count && !ld32(ctx+48)) {
         try {
-            accepted=paint_dialogue(frame,text,pairs);
+            accepted=paint_dialogue(frame,text,pairs,native_canvas);
         } catch(const std::bad_alloc &) {
             // Admission has already retired the source glyph batch. A font,
             // canvas or render allocation failure must take the same saved
@@ -1804,6 +1808,7 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
         st32(frame+dialogue_mark,dialogue_replay);
         return 3;
     }
+    if (native_canvas) ::at1::dialogue_scene::admit_body(text-64,frame+dialogue_frame,ctx);
     return 2;
 }
 

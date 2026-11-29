@@ -320,11 +320,53 @@ void menu_dispatch_refusal() {
   }
  }
 }
+void shifted_dialogue_input() {
+    namespace side=::at1::dialogue_scene;
+    fixture();check(co.bind_cold_boot(retail_sha256),"binding");birth();
+    transport.publish_environment({true,true,true,1});
+    const auto scale=::at1::camera::x_scale({1680,720});
+    ::at1::camera::publish_x_scale(scale);
+    side::source_now.store(+[]()->std::uint64_t {return ps2::test_frame+1;});
+    side::enqueue.store(+[](side::Edge,const side::Ticket &) {return true;});
+    const auto draw=[&](unsigned frame) {
+        side::begin(SLOT,SP,0,{{102,203,224,259},-190,102});
+        draw_dialogue();
+        const auto ticket=side::producer::open.ticket;
+        side::admit_body(SLOT,SP,0);side::leave(SP,SLOT,0,true);
+        submit(frame);
+        check(ticket.source==frame && ticket.serial,"native draw lost relocation identity");
+        return side::Receipt{frame,ticket.serial,SLOT,ticket.placement.shift(scale).value(),scale};
+    };
+    const auto complete=[&](unsigned frame,const side::Receipt &receipt,bool success=true) {
+        bool acked=false;
+        std::thread render([&]{acked=co.on_frame_presented(frame,success,true,0,receipt);});
+        render.join();
+        check(acked,"exact shift ACK did not reach source mailbox");
+        flush();
+    };
+    auto receipt=draw(11);
+    auto wrong=receipt;wrong.serial++;
+    complete(11,wrong);check(!session().presented(),"wrong-ticket ACK published dialogue");
+    receipt=draw(12);
+    complete(12,{});check(!session().presented(),"missing native receipt published the original rect");
+    receipt=draw(13);
+    complete(13,receipt,false);check(!session().presented(),"failed surface published relocated dialogue");
+    receipt=draw(14);
+    check(!session().presented(),"relocated pointer was visible before the actual ACK");
+    complete(14,receipt);
+    check(session().presented() && session().presented()->rect.left==102+receipt.dx,
+          "exact settled body did not move after native present");
+    dclick(int(std::ceil(::at1::camera::project_x(110.,640,scale))),220);
+    consumer();check(ram[SLOT+95]==2,"old baseline rect consumed shifted dialogue");
+    dclick(int(std::ceil(::at1::camera::project_x(110.+receipt.dx,640,scale))),220);
+    consumer();check(ram[SLOT+95]==8,"relocated point did not enter the native body consumer");
+}
 int main(int argc,char **argv){try{
  check(argc==2 || argc==3,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
  if(argc==3){
   if(std::string_view(argv[2])=="dispatch"){menu_dispatch_refusal();std::cout<<"menu dispatch refusal PASS\n";return 0;}
+  if(std::string_view(argv[2])=="dialogue-side"){shifted_dialogue_input();std::cout<<"dialogue side ACK PASS\n";return 0;}
   check(std::string_view(argv[2])=="field","unknown fixture mode");field_source_input();std::cout<<"source field input PASS\n";return 0;
  }
  fixture();check(co.bind_cold_boot(retail_sha256),"binding");transport.publish_environment({true,true,false,1});birth();
@@ -352,7 +394,16 @@ int main(int argc,char **argv){try{
  // Resize/focus/wide cancel publication/queue without inventing births.
  dclick();transport.publish_environment({true,true,false,2});consumer();check(ram[SLOT+95]==2,"resize kept queued click");
  named();submit(17);ack(17);flush();transport.publish_environment({true,false,false,2});consumer();check(co.owner()==Owner::none,"focus ownership");
- transport.publish_environment({true,true,true,2});draw_dialogue();submit(18);ack(18);flush();check(!session().presented(),"wide guard bypass");
+ transport.publish_environment({true,true,true,2});
+ const auto scale=at1::camera::x_scale(at1::camera::drawable_aspect(1680,720,true));
+ at1::camera::publish_x_scale(scale);
+ draw_dialogue();submit(18);ack(18);flush();
+ check(co.owner()==Owner::dialogue&&session().presented()&&
+       session().presented()->context.x_scale==scale,"matching wide dialogue ACK");
+ dclick(110,220);consumer();check(ram[SLOT+95]==2,"unprojected wide click");
+ const auto shown=at1::camera::project_x(110.,640,scale);
+ dclick(int(std::ceil(shown)),220);consumer();check(ram[SLOT+95]==8,"projected wide click");
+ at1::camera::publish_x_scale(at1::camera::classic_x_scale);
  transport.publish_environment({true,true,false,3});
  // Higher active EVD wins over enabled current dialogue; shared native selector
  // changes only native focus, executes original confirm, never copies result=1.

@@ -78,8 +78,12 @@ void native_pointer_presented(std::uint64_t source, bool success) {
     native_pointer_presented(source,success,true);
 }
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches) {
+    native_pointer_presented(source,success,source_viewport_matches,{});
+}
+void native_pointer_presented(std::uint64_t source,bool success,bool source_viewport_matches,
+                              const ::at1::dialogue_scene::Receipt &side) {
     if (source) at1_desktop_pointer::session().on_frame_presented(native_pointer_source_frame(source),
-        success, source_viewport_matches, native_pointer_source_timeline(source));
+        success,source_viewport_matches,native_pointer_source_timeline(source),side);
 }
 
 bool frame_capture_requested(std::uint64_t frame) {
@@ -1168,6 +1172,7 @@ void run_vu_thread() {
             case gs::queue::kGifNative: {
                 gif::transfer_native_queued(payload,h.arg1,h.bytes); break;
             }
+            case gs::queue::kScratchUpload: gif::transfer_title_upload_queued(payload,h.bytes,h.arg1); break;
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
             case gs::queue::kAuthoredScene:
                 // Forward even when blocked, so the render owner can retire
@@ -1188,9 +1193,10 @@ void run_vu_thread() {
                 out.post(gs::queue::kWorldRetire,h.arg0,h.arg1,payload,h.bytes);
                 break;
             case gs::queue::kNativeUi:
+            case gs::queue::kNativeDialogue:
                 // PATH3 can still be held behind VIF's mask although its EE
                 // DMA completed. Never let native UI overtake that pending GIF.
-                out.post(gs::queue::kNativeUi, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
+                out.post(static_cast<gs::queue::Type>(h.type), h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
                 break;
             case gs::queue::kAuthoredBand:
                 // Preserve blocked markers too: the render owner must retire
@@ -1219,7 +1225,8 @@ void run_vu_thread() {
                     tail_trace::event("vu-message",next_marker,h.type,h.bytes,work_begin,end);
             }
             in.pop(h);
-            if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write && h.type != gs::queue::kGif && h.type != gs::queue::kPath3Idle)) {
+            if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write &&
+                h.type != gs::queue::kGif && h.type != gs::queue::kScratchUpload && h.type != gs::queue::kPath3Idle)) {
                 out.flush();
                 if (batch) out.hold();
             }

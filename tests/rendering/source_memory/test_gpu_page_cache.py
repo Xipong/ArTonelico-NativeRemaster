@@ -81,6 +81,7 @@ class GPUPageCacheCPU(unittest.TestCase):
                 self.run_case('gs-lifecycle', mode, binary=binary)
 
     def test_native_capture_preserves_original_tiles_and_replaces_physical_maps(self):
+        self.run_case('sequence1')
         for mode in (0, 1, 2):
             with self.subTest(mode=mode):
                 self.run_case('capture-bank', mode)

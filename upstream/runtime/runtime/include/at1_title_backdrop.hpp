@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <optional>
 
 namespace ps2::gs::at1_title_backdrop {
 inline constexpr unsigned width = 640, height = 448, rgb_bytes = width * height * 3;
@@ -43,9 +44,30 @@ struct PacketMismatch {
 // neutral transfer). The stream has no DMA tags; CNT/REF split boundaries
 // are immaterial to validation and retained separately for retail replay.
 inline constexpr unsigned max_capture_qwc = 3 + 40 * 28 * (4 + 48) + 64;
-inline constexpr unsigned strip_qwc = 3 + (width / 16) * (strip_height / 16) * (4 + 48) + 9;
+inline constexpr unsigned strip_tail_qwc = 9;
+inline constexpr unsigned strip_qwc = 3 + (width / 16) * (strip_height / 16) * (4 + 48) + strip_tail_qwc;
 inline constexpr unsigned strip_stream_qwc = strips * strip_qwc;
 inline constexpr std::uint64_t strip_tex0 = 0x2000000568128000ull; // CT24, CLD=1, CBP=0, CSM1, CPSM32, CSA=0
+inline bool qualifies_sampling(Sampling sampling) {
+    return (sampling.prmodecont & 1) && !(sampling.clamp & 0xa) && !((sampling.tex1 >> 2) & 7u);
+}
+
+template<class RequireWord>
+bool qualify_sprite_words(const Plan &plan,unsigned layer,unsigned strip,const char *&stage,
+                          const RequireWord &require_word) {
+    const auto rgba = plan.layers[layer].rgba;
+    stage = "sprite-style";
+    if (!require_word((rgba & 255u) | (std::uint64_t(rgba >> 8 & 255u) << 32),
+                      (rgba >> 16 & 255u) | (std::uint64_t(rgba >> 24) << 32)) || !require_word(plan.tex0, 0) ||
+        !require_word(8ull | (8ull << 32), 0)) return false;
+    stage = "sprite-geometry";
+    if (!require_word(plan.x | (std::uint64_t(plan.y)<<32),plan.depth[strip][0]) ||
+        !require_word(std::uint64_t(width*16+8) | (520ull<<32),0) ||
+        !require_word((plan.x+width*16) | (std::uint64_t(plan.y+strip_height*16)<<32),plan.depth[strip][1]))
+        return false;
+    return true;
+}
+
 inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling sampling, Sampling &first,
                     PacketMismatch *failure = nullptr, unsigned strip = 0,
                     std::span<unsigned> draw_offsets = {}) {
@@ -125,24 +147,32 @@ inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling samp
             n += count;
         }
         stage = "sampling";
-        if (!(sampling.prmodecont & 1) || (sampling.clamp & 0xa) || ((sampling.tex1 >> 2) & 7u)) return refused();
+        if (!qualifies_sampling(sampling)) return refused();
         stage = "sprite-header";
         if (!draw_offsets.empty()) draw_offsets[i] = unsigned(size - gif.size());
         if (!require_word(0x60ab400000008001, 0xffffffffff535361) || gif.size() < 6) return false;
         if (!i) first = sampling;
-        const auto rgba = layer.rgba;
-        stage = "sprite-style";
-        if (!require_word((rgba & 255u) | (std::uint64_t(rgba >> 8 & 255u) << 32),
-                          (rgba >> 16 & 255u) | (std::uint64_t(rgba >> 24) << 32)) || !require_word(plan.tex0, 0) ||
-            !require_word(8ull | (8ull << 32), 0)) return false;
-        stage = "sprite-geometry";
-        if (!require_word(plan.x | (std::uint64_t(plan.y)<<32),plan.depth[strip][0]) ||
-            !require_word(std::uint64_t(width*16+8) | (520ull<<32),0) ||
-            !require_word((plan.x+width*16) | (std::uint64_t(plan.y+strip_height*16)<<32),plan.depth[strip][1]))
-            return false;
+        if (!qualify_sprite_words(plan,i,strip,stage,require_word)) return false;
     }
     stage = "trailing-packet";
     return gif.empty() || refused();
+}
+
+// The carrier has separately authenticated all upload tags and texture bytes.
+// Exactly the same packed sprite and TEXFLUSH must still arrive in GIF order.
+inline bool qualify_strip_tail(std::span<const Reg128> gif, Plan plan, Sampling sampling,unsigned strip) {
+    if (strip>=strips || !plan.draw_only || plan.direct || plan.count!=1 ||
+        gif.size()!=strip_tail_qwc || !qualifies_sampling(sampling)) return false;
+    plan.y+=strip*strip_height*16;
+    const auto match=[&](std::uint64_t low,std::uint64_t high) {
+        const auto &q=gif.front();
+        gif=gif.subspan(1);
+        return q.d[0]==low && q.d[1]==high;
+    };
+    const char *stage=nullptr;
+    return match(0x1000000000008001,0xe) && match(0,0x3f) &&
+           match(0x60ab400000008001,0xffffffffff535361) &&
+           qualify_sprite_words(plan,0,strip,stage,match) && gif.empty();
 }
 
 inline bool qualify_strips(std::span<const Reg128> gif, Plan p, Sampling sampling) {
@@ -281,6 +311,78 @@ inline Plan from_source(std::span<const std::uint8_t> ram, std::uint32_t sp,
     return p;
 }
 
+// Verified source operands for one bounded channel-2 upload. The stream
+// bytes are tile-major so the owner can replay exact PATH3 on refusal.
+struct alignas(16) CompactBandDma {
+    static constexpr unsigned tile=16, tiles=80, tile_bytes=tile*tile*3;
+    static constexpr unsigned byte_count=tiles*tile_bytes;
+    static constexpr unsigned payload_messages=1+2*tiles;
+    static constexpr std::uint64_t packed_pair=0x1000000000000002ull;
+    static constexpr std::uint64_t tile_size=16ull|(16ull<<32);
+    struct Source {
+        std::uint64_t owner{};
+        std::uint32_t block{}, end_tag{}, strip{};
+    };
+    std::array<std::uint8_t,byte_count> tiled;
+    Source source;
+
+    static constexpr std::uint64_t transfer(std::uint32_t block) {
+        return (1ull<<56)|(10ull<<48)|(std::uint64_t(block)<<32);
+    }
+    static constexpr std::uint64_t position(unsigned ordinal) {
+        return (std::uint64_t(ordinal/40*16)<<48)|(std::uint64_t(ordinal%40*16)<<32);
+    }
+    static constexpr std::uint64_t image_tag(unsigned ordinal) {
+        return 0x0800000000000030ull|((ordinal+1==tiles) ? 0x8000u : 0u);
+    }
+    static std::optional<CompactBandDma> inspect(std::span<const std::uint8_t> ram,std::uint32_t tadr,
+            std::uint32_t expected_ref,std::uint32_t expected_block,std::span<const std::uint8_t> expected_bytes) {
+        constexpr unsigned chain_size=(5+6*tiles)*16; // setup, tile CQ/RQ pairs and END
+        if (!expected_block || (expected_block&31u) || expected_block>16384u-320u ||
+            (tadr&15u) || (expected_ref&15u) || expected_bytes.size()!=byte_count ||
+            tadr>ram.size() || chain_size>ram.size()-tadr ||
+            expected_ref>ram.size() || byte_count>ram.size()-expected_ref) return {};
+        const auto u64=[&](unsigned address) {
+            std::uint64_t out;
+            std::memcpy(&out,ram.data()+address,8);
+            return out;
+        };
+        const auto word=[&](unsigned address,std::uint64_t low,std::uint64_t high) {
+            return u64(address)==low && u64(address+8)==high;
+        };
+        if (u64(tadr)!=0x10000003u || !word(tadr+16,packed_pair,0xe) ||
+            !word(tadr+32,transfer(expected_block),0x50) || !word(tadr+48,tile_size,0x52)) return {};
+        unsigned at=tadr+64;
+        for (unsigned i=0;i<tiles;++i,at+=96) {
+            const auto ref=(std::uint64_t(expected_ref+i*tile_bytes)<<32)|0x30000030u;
+            if (u64(at)!=0x10000004u || !word(at+16,packed_pair,0xe) ||
+                !word(at+32,position(i),0x51) || !word(at+48,0,0x53) ||
+                !word(at+64,image_tag(i),0) || u64(at+80)!=ref) return {};
+        }
+        const auto *source=ram.data()+expected_ref;
+        if (u64(at)!=0x70000000u || (source!=expected_bytes.data() &&
+            std::memcmp(source,expected_bytes.data(),byte_count))) return {};
+        CompactBandDma band;
+        band.source.block=expected_block;
+        band.source.end_tag=at;
+        std::memcpy(band.tiled.data(),ram.data()+expected_ref,byte_count);
+        return band;
+    }
+
+    template<class Emit>
+    static void replay(unsigned block,std::span<const std::uint8_t> tiled,Emit emit) {
+        const auto q=[](std::uint64_t low,std::uint64_t high) {Reg128 r{};r.d[0]=low;r.d[1]=high;return r;};
+        const std::array setup{q(packed_pair,0xe),q(transfer(block),0x50),q(tile_size,0x52)};
+        emit(reinterpret_cast<const std::uint8_t *>(setup.data()),3u);
+        for (unsigned i=0;i<tiles;++i) {
+            const std::array regs{q(packed_pair,0xe),q(position(i),0x51),q(0,0x53),q(image_tag(i),0)};
+            emit(reinterpret_cast<const std::uint8_t *>(regs.data()),4u);
+            emit(tiled.data()+i*tile_bytes,tile_bytes/16u);
+        }
+    }
+    template<class Emit> void replay(Emit emit) const { replay(source.block,tiled,emit); }
+};
+
 // Calls from source-authenticated AOT, not a public guest register range.
 // No suppression at arm: the ordered renderer stages the actual GIF bytes.
 // Only finish can acknowledge replacement; otherwise the caller falls through.
@@ -289,4 +391,15 @@ bool finish(const Cpu &);
 void end(const Cpu &);
 void arm_strips(Cpu &, std::uint32_t packet);
 void end_strips(const Cpu &, bool complete);
+
+// The original SDK call owns waits, CPU continuation and MMIO. This scope
+// only authorizes its nested channel-2 STR; a resumed SDK leaf is ordinary.
+class StripDmaScope {
+    bool armed_{};
+public:
+    StripDmaScope(const Cpu &,unsigned chain,unsigned strip);
+    ~StripDmaScope();
+    StripDmaScope(const StripDmaScope &)=delete;
+};
+bool offer_strip_dma(unsigned chain,unsigned &end);
 }

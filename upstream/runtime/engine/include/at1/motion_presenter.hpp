@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 
 #include "at1/wgpu_scene_playback.hpp"
 
@@ -49,6 +50,7 @@ struct MotionCamera {
 class MotionScene {
 public:
     using Lease = std::shared_ptr<const MotionScene>;
+    static constexpr unsigned max_encoder_count=3;
     // True only for a compatible successor with actual camera/object motion.
     virtual bool moves_to(const MotionScene &right) const noexcept = 0;
     // Relative recording cost for scheduling; zero means unknown.
@@ -59,6 +61,12 @@ public:
     // buffer/encoder before any further recording may reuse that scratch.
     virtual bool record_to(const MotionScene &right, scene_motion::Sample,
                            WGPUCommandEncoder, const HeldSceneTarget &) const = 0;
+    // Record one ordered transaction across the supplied encoders. The
+    // caller finishes every used encoder and submits them in this order.
+    virtual unsigned record_ordered(const MotionScene &right,scene_motion::Sample sample,
+            std::span<const WGPUCommandEncoder> encoders,const HeldSceneTarget &output) const {
+        return !encoders.empty() && record_to(right,sample,encoders.front(),output) ? 1u : 0u;
+    }
     // Report only the matrix actually used by record_to, with complete world
     // coverage. Unknown or mixed camera ownership deliberately has no receipt.
     virtual std::optional<MotionCamera> camera_at(const MotionScene &,scene_motion::Sample) const noexcept { return {}; }
@@ -75,6 +83,18 @@ struct MotionFence {
     }
 };
 
+// The compositor observed the immediate intervening source still selecting
+// the left endpoint's exact immutable color. Its HUD and input receipts have
+// their own owners and are intentionally absent from this world proof.
+struct HeldWorldSource {
+    std::uint64_t token{};
+    std::int64_t deadline_ns{};
+    scene_motion::SourceTime timeline;
+    WGPUTexture color{};
+    explicit operator bool() const noexcept { return token!=0; }
+    bool operator==(const HeldWorldSource &) const = default;
+};
+
 struct MotionSource {
     std::uint64_t token{}; // actual picture token, not the draw interval / VBlank
     std::int64_t deadline_ns{}; // scheduled source presentation, host steady clock
@@ -82,6 +102,7 @@ struct MotionSource {
     HeldSceneTarget::Lease target;
     std::int64_t produced_ns{}; // indexed source handoff, not fence completion or display
     scene_motion::SourceTime timeline; // immutable EE source timestamp and epoch
+    HeldWorldSource held{}; // nonempty only when this source has a verified one-marker world hold
     bool operator==(const MotionSource &) const = default;
 };
 
@@ -99,7 +120,12 @@ struct MotionSlot {
     unsigned ordinal{1}; // owner-assigned interior slot within a source pair
     // Optional recording lead only. It never advances the presentation window.
     std::int64_t lead_ns{};
+    bool prepared_held_slot{}; // bounded CPU lookahead for a certified held-world pair
+    bool reserved_held_source{}; // exact H turn selected before ordinary optional poses
 };
+inline constexpr std::int64_t held_record_limit_ns=12'000'000;
+std::int64_t reserved_held_lookahead_ns(const MotionSource &left,const MotionSource &right,
+                                      std::int64_t deadline,unsigned ordinal) noexcept;
 
 struct MotionRecording {
     std::uint64_t serial{};
@@ -108,8 +134,8 @@ struct MotionRecording {
     bool operator==(const MotionRecording &) const = default;
 };
 
-// Render-only admission for a complete scene. Up to three ordered,
-// nonoverlapping interior slots; no submit, surface access, poll, sleep or ACK.
+// Render-only admission for a complete scene. Interior slots are ordered and
+// nonoverlapping; no submit, surface access, poll, sleep or ACK.
 class MotionPresenter {
 public:
     explicit MotionPresenter(WGPUDevice device);
@@ -136,11 +162,17 @@ public:
     // the qualification is retired.
     [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &, WGPUCommandEncoder,
                                              HeldSceneTarget::Lease output);
+    [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &,
+        std::span<const WGPUCommandEncoder>, HeldSceneTarget::Lease, unsigned &used);
     [[nodiscard]] MotionRecording try_record(const MotionSlot &, WGPUCommandEncoder,
                                              HeldSceneTarget::Lease output);
     // Report the actual queue index for that recording (or {} on failure),
     // transferring a worker receipt back to the render owner if needed.
     [[nodiscard]] bool submitted(MotionRecording, MotionFence) noexcept;
+    // The render owner can relinquish a claimed bank after its surface and
+    // witness checks. The caller keeps the physical lease through its GPU use.
+    void release_claim(const MotionSlot &) noexcept;
+    void expire_outputs(std::int64_t now_ns) noexcept;
     [[nodiscard]] HeldSceneTarget::Lease take_ready(const MotionSlot &) noexcept;
     // The caller owns the queue and appends the blit behind this exact tail.
     [[nodiscard]] HeldSceneTarget::Lease take_ordered(const MotionSlot &, MotionFence tail) noexcept;
@@ -175,8 +207,8 @@ private:
     [[nodiscard]] HeldSceneTarget::Lease take(const MotionSlot &, MotionFence exact_tail) noexcept;
     void advance_source(const MotionSource &) noexcept;
     bool window_valid(const MotionSlot &, bool prepare) const noexcept;
-    MotionRecording try_record(const MotionSlot &, const EffectRenderer *, WGPUCommandEncoder,
-                               HeldSceneTarget::Lease);
+    MotionRecording try_record(const MotionSlot &, const EffectRenderer *,
+        std::span<const WGPUCommandEncoder>, HeldSceneTarget::Lease, unsigned &used);
     void retire() noexcept;
     ScenePlayback playback_;
     const std::uint64_t owner_;

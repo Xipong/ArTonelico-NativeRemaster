@@ -16,7 +16,7 @@ class PresentCapture(unittest.TestCase):
             binary=output/'present-capture'
             runtime=ROOT/'upstream/runtime/runtime'
             command=[*shlex.split(os.environ.get('CXX','c++')),'-std=c++20','-Wall','-Wextra','-Werror',
-                     '-I'+str(runtime/'src'),'-I'+str(runtime/'include'),
+                     '-I'+str(runtime/'src'),'-I'+str(runtime/'include'),'-I'+str(runtime.parent/'engine/include'),
                      '-I'+str(ROOT/'tests/vendor/wgpu-native/include'),
                      str(ROOT/'tests/rendering/presentation/present_capture_cpu.cpp'),str(runtime/'src/os.cpp'),'-o',str(binary)]
             compile_result=subprocess.run(command,capture_output=True,text=True,timeout=90)

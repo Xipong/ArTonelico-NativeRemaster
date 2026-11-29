@@ -12,8 +12,11 @@
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_new_game_transition.hpp"
+#include "at1_title_backdrop.hpp"
+#include "at1_fmv_hooks.hpp"
 #include "at1_hse_dma_hooks.hpp"
 #include "at1_q38_source.hpp"
+#include "at1_scene_fade.hpp"
 #include "gs/queue.hpp"
 #include <optional>
 #include "vif.hpp"
@@ -120,7 +123,9 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         break;
     case 2: {
         const auto deliver_gif = [&](const std::uint8_t *data, std::span<const at1_scene_capture::hse_gif::Claim> hse = {}) {
-            const auto fringe=q38_source::take(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u);
+            const bool normal=(g_ch[2].chcr&0xdu)==1u;
+            const auto fringe=q38_source::take(address,{data,bytes},normal);
+            const auto fade=gs::scene_fade::take(address,{data,bytes},normal);
             // Observe only value-owned ranges in the pinned HSE flush scope. This
             // does not change the ordinary GIF route or confer scene permission.
             if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,false);
@@ -129,6 +134,10 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
                 scene.emplace();
                 if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),false,&*scene))scene.reset();
             }
+#ifdef PS2_GPU
+            if (!scene && hse.empty() && !fringe.invocation && (g_ch[2].chcr&0xffffu)==0x101u &&
+                gif::try_tim2_upload(address,data,qwc)) return;
+#endif
             if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
                 // Seal makes its own bank terminal, even when no claim matches.
                 const auto offset=address & 0x3fffu;
@@ -149,6 +158,7 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             if (scene) gif::transfer_scene(*scene);
             else if (!hse.empty()) gif::transfer_hse(data,qwc,hse);
             else if (fringe.invocation) gif::transfer_q38(data,qwc,fringe);
+            else if (fade) gif::transfer_fade(data,qwc,*fade);
             else {
                 gif::transfer(3, data, qwc);
             }
@@ -309,6 +319,31 @@ bool chain_ends_after_current(const Channel &c) {
 void run_chain(int ch) {
     Channel &c = g_ch[ch];
     const bool mfifo = ch == 1 && mfifo_vif1();
+#ifdef PS2_GPU
+    unsigned authored_end{};
+    static const bool trace_gif_dma=std::getenv("PS2_TRACE_DMA")!=nullptr;
+    // The SDK preserves the previous tag's high CHCR half when setting STR.
+    if (ch==2 && !c.qwc && (c.chcr&0xffffu)==0x105u &&
+        !trace_gif_dma && !q38_source::pending.receipt.invocation && !at1_hse_dma_hooks::active &&
+        !at1_scene_provenance::enabled.load(std::memory_order_relaxed) &&
+        !at1_scene_capture::enabled.load(std::memory_order_relaxed)) {
+        if (gs::at1_title_backdrop::offer_strip_dma(c.tadr,authored_end)) {
+            c.tadr=authored_end;
+            c.madr=authored_end+16;
+            c.chcr=(c.chcr&0xffffu)|0x70000000u;
+            finish(ch); // original IRQ, after ordered publication
+            return;
+        }
+        unsigned madr{};
+        if (gs::at1_fmv::offer_roll_dma(c.tadr,madr)) {
+            c.tadr+=gs::at1_fmv::MovieColumnDma::extent;
+            c.madr=madr;
+            c.chcr&=0xffffu; // terminal REFE has tag id zero
+            finish(ch);
+            return;
+        }
+    }
+#endif
     if (c.qwc) {
         const bool end = chain_ends_after_current(c);
         if (mfifo && tag_data_in_ring(c.chcr)) {

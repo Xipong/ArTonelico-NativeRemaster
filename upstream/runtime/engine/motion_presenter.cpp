@@ -97,7 +97,14 @@ bool MotionPresenter::admit_source(const MotionSource &source, bool scene) noexc
         reset();
         return false;
     }
-    if (!same_epoch || source.token-right_.token!=1 || source.deadline_ns<=right_.deadline_ns ||
+    const auto &held=source.held;
+    const auto gap=same_epoch ? source.token-right_.token : 0;
+    const bool adjacent=gap==1 && held==HeldWorldSource{};
+    const bool held_world=scene && gap==2 && held.token==right_.token+1 && held.color==right_.target->color() &&
+        held.timeline.epoch==right_.timeline.epoch && right_.timeline.time_ns<held.timeline.time_ns &&
+        held.timeline.time_ns<source.timeline.time_ns && right_.deadline_ns<held.deadline_ns &&
+        held.deadline_ns<source.deadline_ns;
+    if (!same_epoch || (!adjacent && !held_world) || source.deadline_ns<=right_.deadline_ns ||
         source.timeline.time_ns-right_.timeline.time_ns>scene_motion::nominal_pair_limit_ns ||
         source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
         !source.target->disjoint(*right_.target) || bool(right_scene_)!=scene) reset();
@@ -145,7 +152,7 @@ bool MotionPresenter::paired() const noexcept {
 }
 
 bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
-    if (!paired() || !left_.produced_ns || right_.produced_ns<=left_.produced_ns ||
+    if (!paired() || right_.held || !left_.produced_ns || right_.produced_ns<=left_.produced_ns ||
         right_.produced_ns-left_.produced_ns>scene_motion::measured_pair_limit_ns || last_recorded_ ||
         midpoint_due_ || ready<right_.produced_ns || ready-right_.produced_ns>scene_motion::measured_pair_limit_ns ||
         due<=ready || due<=left_.deadline_ns || expires<=due || expires>right_.deadline_ns ||
@@ -156,8 +163,23 @@ bool MotionPresenter::arm_midpoint(std::int64_t ready,std::int64_t due,std::int6
 }
 
 
+std::int64_t reserved_held_lookahead_ns(const MotionSource &left,const MotionSource &right,
+                                      std::int64_t deadline,unsigned ordinal) noexcept {
+    constexpr auto transport_limit=1'000'000'000ll/scene_motion::nominal_source_rate_hz;
+    constexpr auto held_360_ordinal=360u/scene_motion::nominal_source_rate_hz;
+    const auto &held=right.held;
+    if (!held || held.token<=left.token || held.token-left.token!=1 || ordinal!=held_360_ordinal ||
+        held.deadline_ns!=deadline || left.deadline_ns<0 || left.deadline_ns>=deadline ||
+        held.timeline.epoch!=left.timeline.epoch || left.timeline.time_ns<0 ||
+        held.timeline.time_ns<=left.timeline.time_ns) return held_record_limit_ns;
+    const auto span=std::min({deadline-left.deadline_ns,held.timeline.time_ns-left.timeline.time_ns,
+                              std::int64_t(transport_limit)});
+    return std::max(held_record_limit_ns,span);
+}
+
 bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const noexcept {
-    if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.spare ||
+    const auto limit=right_.held ? scene_motion::max_interior_slots : scene_motion::max_single_source_slots;
+    if (!slot.ordinal || slot.ordinal>limit || !slot.spare ||
         !paired() || !slot.held || *slot.held!=right_ ||
         slot.completed.epoch!=right_.sealed.epoch ||
         (!prepare && (!left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed))) ||
@@ -171,10 +193,15 @@ bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const n
     } else if (slot.expires_ns>right_.deadline_ns ||
                right_.deadline_ns-left_.deadline_ns>scene_motion::nominal_pair_limit_ns) return false;
     if (slot.now_ns>=slot.deadline_ns) return true;
-    // Reserve no more than one window of lead, and only after the real source
-    // presentation succeeded. Both subtractions are on nonnegative times.
-    return prepare && slot.deadline_ns-slot.now_ns<=std::min(slot.lead_ns,
-                                                          slot.expires_ns-slot.deadline_ns);
+    // Start bounded CPU preparation only after the actual A presentation.
+    // A certified held pair can prepare a later nominal slot while its
+    // display eligibility and exact sample remain tied to that slot.
+    auto max_lead=slot.expires_ns-slot.deadline_ns;
+    if (right_.held && slot.prepared_held_slot)
+        max_lead=slot.reserved_held_source
+            ? reserved_held_lookahead_ns(left_,right_,slot.deadline_ns,slot.ordinal)
+            : held_record_limit_ns;
+    return prepare && slot.deadline_ns-slot.now_ns<=std::min(slot.lead_ns,max_lead);
 }
 
 bool MotionPresenter::eligible(const MotionSlot &slot) const noexcept {
@@ -185,17 +212,25 @@ bool MotionPresenter::eligible(const MotionSlot &slot) const noexcept {
 
 MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
         WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
-    return try_record(slot,&renderer,encoder,std::move(output));
+    unsigned used=0;
+    return try_record(slot,&renderer,std::span(&encoder,1),std::move(output),used);
+}
+
+MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
+        std::span<const WGPUCommandEncoder> encoders,HeldSceneTarget::Lease output,unsigned &used) {
+    return try_record(slot,&renderer,encoders,std::move(output),used);
 }
 
 MotionRecording MotionPresenter::try_record(const MotionSlot &slot, WGPUCommandEncoder encoder,
         HeldSceneTarget::Lease output) {
-    return try_record(slot,nullptr,encoder,std::move(output));
+    unsigned used=0;
+    return try_record(slot,nullptr,std::span(&encoder,1),std::move(output),used);
 }
 
 MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer *renderer,
-        WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
-    if (!encoder || !window_valid(slot,true) || slot.ordinal<=last_recorded_ ||
+        std::span<const WGPUCommandEncoder> encoders,HeldSceneTarget::Lease output,unsigned &used) {
+    used=0;
+    if (encoders.empty() || !encoders.front() || !window_valid(slot,true) || slot.ordinal<=last_recorded_ ||
         (last_recorded_ && slot.deadline_ns<slots_[last_recorded_-1].expires_ns) ||
         next_serial_==std::numeric_limits<std::uint64_t>::max() ||
         !output || !same_layout(*output,*right_.target) || !output->disjoint(*left_.target) ||
@@ -206,9 +241,13 @@ MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const Effect
                                             left_.deadline_ns,right_.deadline_ns,slot.deadline_ns);
     if (!sample || sample->offset_ns<=0 || sample->offset_ns>=sample->span_ns) return {};
     if (left_scene_) {
-        if (!left_scene_->record_to(*right_scene_,*sample,encoder,*output)) return {};
-    } else if (!renderer || !playback_.record_authored_sample(*renderer,encoder,output->layout(),output->views(),
-                                                             *sample)) return {};
+        used=left_scene_->record_ordered(*right_scene_,*sample,encoders,*output);
+        if (!used || used>encoders.size()) { used=0; return {}; }
+    } else {
+        if (!renderer || !playback_.record_authored_sample(*renderer,encoders.front(),output->layout(),
+                                                           output->views(),*sample)) return {};
+        used=1;
+    }
     last_recorded_=slot.ordinal;
     const MotionRecording recording{++next_serial_,owner_};
     slots_[last_recorded_-1]={std::move(output),recording,{},slot.deadline_ns,slot.expires_ns,false,{},*sample};
@@ -220,7 +259,11 @@ bool MotionPresenter::submitted(MotionRecording recording, MotionFence fence) no
     if (!recording || recording.owner!=owner_) return false;
     const auto it=std::ranges::find(slots_,recording,&PendingSlot::recording);
     if (it==slots_.end() || it->expired || it->submitted.index) return false;
-    if (fence==MotionFence{}) { it->expired=true; return false; } // worker explicitly canceled
+    if (fence==MotionFence{}) {
+        it->expired=true;
+        it->bank.reset(); // caller still owns any unsubmitted commands
+        return false;
+    }
     if (fence.epoch!=right_.sealed.epoch || fence.index<=right_.sealed.index) return false;
     // Callbacks may arrive out of order. Validate against the actual queue
     // indices of neighbors, not against the order in which receipts arrive.
@@ -231,6 +274,20 @@ bool MotionPresenter::submitted(MotionRecording recording, MotionFence fence) no
     }
     it->submitted=fence;
     return true;
+}
+
+void MotionPresenter::release_claim(const MotionSlot &slot) noexcept {
+    if (!slot.ordinal || slot.ordinal!=last_claimed_ || slot.ordinal>slots_.size() ||
+        !slot.held || *slot.held!=right_) return;
+    auto &entry=slots_[slot.ordinal-1];
+    if (entry.matches(slot)) entry.bank.reset();
+}
+
+void MotionPresenter::expire_outputs(std::int64_t now_ns) noexcept {
+    for (auto &entry:slots_) if (entry.bank && now_ns>=entry.expires_ns) {
+        entry.expired=true;
+        entry.bank.reset();
+    }
 }
 
 bool MotionPresenter::ready(const MotionSlot &slot) const noexcept {

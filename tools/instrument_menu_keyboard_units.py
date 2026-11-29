@@ -71,7 +71,7 @@ def original_unit(name, current):
         upstream = current.replace(pointer.DESKTOP_INCLUDE, dialogue.INCLUDE, 1).replace(pointer.DESKTOP_SESSION, dialogue.NAMESPACE)
         raw = upstream.removeprefix(dialogue.INCLUDE)
         raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {pointer.RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
-        raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
+        raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
         raw = re.sub(re.escape(dialogue.NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
         expected = dialogue.transform_unit(name, raw).replace(dialogue.INCLUDE, pointer.DESKTOP_INCLUDE, 1).replace(dialogue.NAMESPACE, pointer.DESKTOP_SESSION)
     elif name == 'unit_0077.cpp' and current.startswith(INCLUDE):
@@ -179,6 +179,12 @@ def bind_whole_backdrop(source):
     i, j = source.index(start), source.index(stop)
     body = source[i:j]
     body = body.replace(head, head + f'    if (!c.r[16].w[0]) {ns}::arm_strips(c, c.r[18].w[0]);\n', 1)
+    upload = ('c.r[31].sd[0] = static_cast<std::int32_t>(0x00134854u); set32(c.r[4], c.r[4].w[0] + c.r[19].w[0]);  '
+              'if (depth < kMaxDepth) unit_000D(c, 131u, depth + 1u);')
+    if body.count(upload) != 1:
+        raise ValueError('CT24 SDK upload call drift')
+    body = body.replace(upload, upload.replace('unit_000D(c, 131u, depth + 1u);',
+        f'{{ {ns}::StripDmaScope source(c, c.r[4].w[0], c.r[16].w[0]); unit_000D(c, 131u, depth + 1u); }}'), 1)
     for pc in (0x134840, 0x134854, 0x13485c, 0x134888, 0x134890):
         guard = f'if (c.pc != 0x{pc:08X}u) [[unlikely]] return;'
         if body.count(guard) != 1:

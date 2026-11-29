@@ -320,6 +320,18 @@ const CLUT_NONE: u32 = 0xFFFFFFFFu;
 // first load, which is what they held one by one. Graphics memory does not change during the command, so every read gives what it gave then.
 @compute @workgroup_size(256)
 fn load_clut(@builtin(local_invocation_index) k: u32, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    if (!NATIVE_CLUT && prm(2u) != 0u) {
+        // The bounded packed batch writes the low 256 entries of each
+        // distinct slot. Its logical parents all share one immutable upper
+        // half, including when a load inherited a non-adjacent older slot.
+        if (wid.x < prm(1u)) {
+            let r = prm(3u + wid.x);
+            let dst = data[r + 1u] * CLUT_ENTRIES;
+            clut[dst + k] = clut_read(r, k);
+            clut[dst + k + 256u] = clut[prm(0u) * CLUT_ENTRIES + k + 256u];
+        }
+        return;
+    }
     let first = prm(0u);
     let count = prm(1u);
     let before = data[first] * CLUT_ENTRIES;
@@ -543,7 +555,7 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let projection = prm(23u);
     // Source and canonical canvases share their unmodified coordinates.
     // Only this native target integrates the wider horizontal view.
-    let origin = vec2<f32>(f32(select(prm(2u),prm(25u),prm(27u)!=0u)),
+    let origin = vec2<f32>(f32(bitcast<i32>(select(prm(2u),prm(25u),prm(27u)!=0u))),
                           f32(select(prm(3u),prm(26u),prm(27u)!=0u)));
     let source_extent = vec2<f32>(f32(prm(17u)), f32(prm(18u)));
     let inverse_x = select(1.0, 4.0/3.0, projection == 1u);
@@ -631,6 +643,15 @@ fn pc_scene_ct24_upload(p: vec2<u32>, alpha: u32) -> vec4<u32> {
     return vec4<u32>(rgb & 255u, (rgb >> 8u) & 255u, (rgb >> 16u) & 255u, alpha);
 }
 
+fn pc_scene_canvas_over(dst: vec4<u32>, src: vec4<u32>, psm: u32) -> vec4<f32> {
+    var out = dst;
+    if (src.a != 0u) {
+        let rgb = vec3<i32>(dst.rgb) + (((vec3<i32>(src.rgb) - vec3<i32>(dst.rgb)) * i32(src.a)) >> vec3<u32>(7u));
+        out = vec4<u32>(vec3<u32>(rgb), select(src.a, dst.a, psm == PSMCT24));
+    }
+    return vec4<f32>(out) / 255.0;
+}
+
 @compute @workgroup_size(8, 8)
 fn pc_scene_canvas(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(gid.xy >= vec2<u32>(prm(21u), prm(22u)))) { return; }
@@ -640,11 +661,44 @@ fn pc_scene_canvas(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(pc_scene_ui, vec2<i32>(gid.xy), vec4<f32>(pc_scene_ct24_upload(p, dst.a)) / 255.0);
         return;
     }
-    let src = pc_scene_canvas_source(p);
-    var out = dst;
-    if (src.a != 0u) {
-        let rgb = vec3<i32>(dst.rgb) + (((vec3<i32>(src.rgb) - vec3<i32>(dst.rgb)) * i32(src.a)) >> vec3<u32>(7u));
-        out = vec4<u32>(vec3<u32>(rgb), select(src.a, dst.a, prm(11u) == PSMCT24));
+    textureStore(pc_scene_ui, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, pc_scene_canvas_source(p), prm(11u)));
+}
+
+struct HeldCanvas {
+    bounds: vec4<u32>,
+    psm: vec4<u32>,
+}
+
+@group(2) @binding(0) var held_canvas_output: texture_storage_2d<rgba8unorm, write>;
+@group(2) @binding(1) var<storage, read_write> held_canvas_header: HeldCanvas;
+
+@compute @workgroup_size(8, 8)
+fn pc_scene_canvas_capture(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let bounds = vec4<u32>(prm(19u), prm(20u), prm(21u), prm(22u));
+    if (any(gid.xy >= bounds.zw)) { return; }
+    let psm = prm(11u);
+    if (all(gid.xy == vec2<u32>(0u))) {
+        held_canvas_header.bounds = bounds;
+        held_canvas_header.psm = vec4<u32>(psm, 0u, 0u, 0u);
     }
-    textureStore(pc_scene_ui, vec2<i32>(gid.xy), vec4<f32>(out) / 255.0);
+    let p = gid.xy + bounds.xy;
+    let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p), 0) * 255.0));
+    let ink = pc_scene_canvas_source(p);
+    textureStore(held_canvas_output, vec2<i32>(gid.xy), vec4<f32>(ink) / 255.0);
+    textureStore(pc_scene_ui, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, ink, psm));
+}
+
+// This entry uses only the immutable ink and the intermediate color plane.
+@group(0) @binding(7) var replay_color: texture_2d<f32>;
+@group(0) @binding(8) var replay_ink: texture_2d<f32>;
+@group(0) @binding(9) var replay_output: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(10) var<uniform> replay_canvas: HeldCanvas;
+
+@compute @workgroup_size(8, 8)
+fn pc_scene_canvas_replay(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let bounds = replay_canvas.bounds;
+    if (any(gid.xy >= bounds.zw)) { return; }
+    let dst = vec4<u32>(round(textureLoad(replay_color, vec2<i32>(gid.xy + bounds.xy), 0) * 255.0));
+    let ink = vec4<u32>(round(textureLoad(replay_ink, vec2<i32>(gid.xy), 0) * 255.0));
+    textureStore(replay_output, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, ink, replay_canvas.psm.x));
 }

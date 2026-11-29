@@ -17,6 +17,8 @@ def main():
                         help='check resident Qmap resources and camera sampling on Vulkan')
     parser.add_argument('--particle-motion-only', action='store_true',
                         help='check resident source particle transforms and dirty sampling on Vulkan')
+    parser.add_argument('--dialogue-motion-only', action='store_true',
+                        help='check held native dialogue with moving meshes and depth')
     parser.add_argument('--world-uv-only', action='store_true',
                         help='check resident HiP UV dependencies and source-state sampling on Vulkan')
     args = parser.parse_args()
@@ -42,7 +44,7 @@ def main():
     binary = obj / 'qmap-apron'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass,--wrap=wgpuCommandEncoderBeginComputePass',
                     '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex',
-                    '-Wl,--wrap=wgpuDeviceCreateBuffer,--wrap=wgpuQueueWriteBuffer',
+                    '-Wl,--wrap=wgpuDeviceCreateBuffer,--wrap=wgpuQueueWriteBuffer,--wrap=wgpuCommandEncoderCopyBufferToBuffer',
                     '-Wl,--wrap=wgpuDeviceCreateTexture,--wrap=wgpuTextureAddRef,--wrap=wgpuTextureRelease',
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
@@ -50,6 +52,7 @@ def main():
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
     cases = ['world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
+    cases += ['dialogue-motion', 'ordinary-dialogue-motion']
     if not args.complete_motion_only:
         cases += ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
     if args.world_motion_only:
@@ -58,6 +61,8 @@ def main():
         cases = ['particle-motion']
     if args.world_uv_only:
         cases = ['world-uv-motion']
+    if args.dialogue_motion_only:
+        cases = ['dialogue-motion', 'ordinary-dialogue-motion']
     failures = []
     for case in cases:
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
@@ -70,9 +75,11 @@ def main():
             if case == 'world-qmap-motion':
                 assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
                 for left in (69801, 69809, 69817, 69825, 69833, 69841, 69849):
+                    right=left+2 if left==69817 else left+1
                     pairs = [line for line in run.stderr.splitlines()
-                             if line.startswith(f'[motion-pair] left={left} right={left + 1} result=moving ')]
-                    assert len(pairs) == 1 and pairs[0].endswith(' world_nodes=1'), run.stderr
+                             if line.startswith(f'[motion-pair] left={left} right={right} result=moving ')]
+                    nodes = 8 if left == 69849 else 1
+                    assert len(pairs) == 1 and pairs[0].endswith(f' world_nodes={nodes}'), run.stderr
                     print(pairs[0], flush=True)
             elif settings:
                 pairs = [line for line in run.stderr.splitlines()

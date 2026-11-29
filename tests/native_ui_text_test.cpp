@@ -13,6 +13,14 @@ void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message)
 void baseline(Cpu &c){c={};c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=0x1800000;c.budget=5000000;}
 
 namespace ui = ps2::at1_ui_text;
+
+void seed_ui_fixture_metrics(NativeGlyphMetrics space) {
+    for (auto ch : ui::state.glyphs)
+        ui::state.metrics.emplace_back(translated_glyph_cp932(ch),ch==U' ' ? space : NativeGlyphMetrics{10,10});
+    // Production configure indexes the measured metrics by encoded glyph pair.
+    std::stable_sort(ui::state.metrics.begin(),ui::state.metrics.end(),
+        [](const auto &a,const auto &b){return a.first<b.first;});
+}
 unsigned dialogue_budget=5000000, before_refusal_preempts{}, after_refusal_preempts{};
 int dialogue_origin_x=111,dialogue_origin_y=188;
 bool native_refusal_observed=false;
@@ -436,6 +444,15 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     const auto pool=Bytes(g_ram+heap,g_ram+heap+config.blob.size()+kLayoutStride);
     const auto capture_path=std::getenv("AT1_DIALOGUE_CANVASES");
     std::vector<native::Canvas> captured_canvases;
+    namespace side=::at1::dialogue_scene;
+    static std::vector<side::Edge> edges;
+    side::source_now.store(+[]()->std::uint64_t {return 17;});
+    side::enqueue.store(+[](side::Edge edge,const side::Ticket &ticket) {
+        check(ticket.source==17 && ticket.slot==slot,"edited dialogue sent the wrong source ticket");
+        edges.push_back(edge);
+        return true;
+    });
+    ::at1::camera::publish_x_scale(0.75f);
     struct Result { Bytes packets,object; unsigned count; };
     const auto draw=[&](bool candidate,bool refusal,int x,int y,bool queued,bool yields) {
         std::copy(saved.begin(),saved.end(),g_ram+text);
@@ -443,7 +460,15 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         native::install(candidate?submit:nullptr,nullptr);ui::label_font=raster;
         accept=!refusal;dialogue_origin_x=x;dialogue_origin_y=y;
         const auto before=draws;
+        edges.clear();
+        side::begin(slot,stack,packet_context,{{8,8,444,300},-150,8});
         draw_dialogue_tail(unsigned(layout.offsets.size()),false,queued,yields);
+        // The instrumented stock outer return runs after the native body and
+        // cancels the same ticket when the original glyph writer was needed.
+        const bool submitted=draws>before && candidate && !refusal;
+        check(edges==std::vector<side::Edge>{side::Edge::begin,
+                  submitted?side::Edge::finish:side::Edge::cancel},
+              "editable AOT body did not close/retire its exact side scope");
         if(candidate && !refusal) {
             const bool visible=x<640 && y<448;
             check(draws==before+visible && ld32(packet_context)==packets,
@@ -528,7 +553,7 @@ int main(int argc,char **argv) {try {
     const auto rows=at1_text::word(wire,40);
     check(rows>4096 && ui::state.targets.size()==rows,"native admission requires real >4096 rows");
     ui::state.proportional=true;
-    for(auto ch:ui::state.glyphs)ui::state.metrics.emplace_back(translated_glyph_cp932(ch),NativeGlyphMetrics{10,10});
+    seed_ui_fixture_metrics({10,10});
 
     constexpr unsigned heap=0xe00000, original_proxy=0x1900000, target_proxy=0x1a00000, stride=16, slots=4096;
     const Bytes stock{0x83,0x41,0};
@@ -652,10 +677,7 @@ int main(int argc,char **argv) {try {
     check(!std::memcmp(&before,&c,sizeof c)&&ld32(object_address)==pointer,"observe-only mutation");
     // Manual publication is a controlled heap boundary, not an allocator proof.
     ui::state.mode=at1_text::Mode::present;ui::state.proportional=true;
-    for(auto ch:ui::state.glyphs) {
-        auto pair=translated_glyph_cp932(ch);
-        ui::state.metrics.emplace_back(pair,NativeGlyphMetrics{ch==' '?5:10,ch==' '?0:10});
-    }
+    seed_ui_fixture_metrics({5,0});
     std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
     // Copied popups can allocate the shared core pool before any direct UI
     // publication. An intervening EVD-choice binding must retain its own target
@@ -990,6 +1012,12 @@ int main(int argc,char **argv) {try {
             constexpr std::u32string_view russian=U"Апгрейд";
             for(auto ch:russian){const auto pair=translated_glyph_cp932(ch);translated.target.insert(translated.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});}
             translated.target.push_back(0);ui::parse(translated,false);ui::parse(translated,true);
+            const auto row=ui::state.targets.size();
+            const auto key=std::pair{s,row};
+            auto &sources=ui::state.static_sources;
+            const auto where=std::lower_bound(sources.begin(),sources.end(),key);
+            check(where==sources.end() || where->first!=s,"inventory fixture source is already indexed");
+            const auto indexed=sources.insert(where,key);
             ui::state.targets.push_back(translated);ui::state.mode=at1_text::Mode::present;
             check(ui::binding() && ui::find_source(s)==ui::state.targets.size()-1,"bound retail target fixture not selected");
             prepare_cache(translated);
@@ -1003,6 +1031,7 @@ int main(int argc,char **argv) {try {
             rasterized.clear();c.pc=0x13233c;ps2::dispatch(c,0,0);
             check(draws==before_ru+1 && rasterized==russian && ld32(w+24)==s && ld32(command+4)==s && ld32(w+48+16)==1,
                   "source-bound Items translation not consumed by the native row painter");
+            sources.erase(indexed);
             ui::state.targets.pop_back();
             vary_inventory_advances=false;
             yield_flush=false;

@@ -229,17 +229,18 @@ int main(int argc,char **argv) { try {
         check(ld32(0xc26120+8)==original_stamp && ld32(kWidget-17172)==original_counter,
               "native handoff removed a texture-use side effect");
         check(retained.size()==original.size() && patch.native_encounter_packet_tails()-before==original.size() &&
-              packet.draws.size()==original.size()+1,"live list completion did not stage the whole group");
+              packet.draws.size()==original.size()+1 && packet.encounter_base_draws==original.size(),
+              "live list completion did not stage the exact base prefix");
         for(unsigned i=0;i<original.size();++i) {
             check(retained[i][1]==0xfd353160u,"production producer did not retire XYZ2");
             compare_with_retail(original[i],packet.draws[i],rgba,packet.atlas);
         }
         const auto claims=tags::seal(0,{g_spr,retained.size()*sizeof(SpritePacket)});
         check(tags::accept(claims,retained.size()*sizeof(SpritePacket)) && claims.count==2*retained.size(),
-              "QA did not stamp both live receipt endpoints");
+              "producer did not stamp both live retirement endpoints");
         for(unsigned i=0;i<claims.count;++i)
             check(claims.vertices[i].family==tags::Family::encounter_retired && claims.vertices[i].reserved==1+i/2,
-                  "QA stamps were not owned draws in source order");
+                  "retirement stamps were not owned draws in source order");
         // Later prompt stays above the base and the preceding prompt, and an
         // already-accepted prefix survives a second invocation/refusal.
         other_hud(0xff7799bbu);

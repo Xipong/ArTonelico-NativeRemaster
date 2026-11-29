@@ -19,6 +19,7 @@ def test_native_hud_transport(tmp_path):
         'g++', '-std=c++20', '-DPS2_GPU', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
         '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(tmp_path), '-I' + str(ROOT / 'native'),
+        '-I' + str(ROOT / 'upstream/runtime/engine/include'),
         '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
         '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
         str(ROOT / 'tests/ui/native_hud_transport_cpu.cpp'), '-o', str(binary),

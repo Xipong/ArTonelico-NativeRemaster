@@ -108,6 +108,38 @@ int main(int argc,char **argv){try{
     std::cout<<"mirrored cases="<<cases<<" inside_after="<<fitted<<" overflowing_original="<<red<<" unsupported_unchanged="<<negative_cases<<" actual_GDI="<<(argc==4)<<"\n";
     check(red>0,"missing native overflow RED control");check(fitted==cases,"mirrored whole composition still outside safe area");
     check(negative_cases==10&&hook_calls==cases*2+4,"missing native hook or unsupported boundary");
+    // Drive the real 1401e0 group-open through the same original chrome
+    // roster. The frame and emitted packet stay in the canonical chart.
+    namespace scene=::at1::dialogue_scene;
+    scene::source_now.store(+[]()->std::uint64_t { return 9; });
+    scene::enqueue.store(+[](scene::Edge,const scene::Ticket &) { return true; });
+    st64(STACK+64,0x13e9c0);
+    for (auto size : {std::pair{1280,960},std::pair{1280,720},std::pair{1680,720},std::pair{1280,800}}) {
+        const auto scale=::at1::camera::x_scale({size.first,size.second});
+        ::at1::camera::publish_x_scale(scale);
+        for (unsigned tail : {4u,6u}) for (int x : {-200,830}) {
+            const auto a=captured(17,tail,x,200,true);
+            const auto &open=scene::producer::open;
+            if (scale==1.f) {
+                check(!open.ticket.serial,"old 4:3 frame minted a side ticket");
+                continue;
+            }
+            check(open.ticket.serial && open.ticket.slot==S && open.stack==STACK &&
+                  open.draw_context==0x1700000 && !open.body,
+                  "actual AOT chrome did not open its exact scene-only scope");
+            const auto &placement=open.ticket.placement;
+            const auto dx=placement.shift(scale).value_or(0);
+            check(a.frame.x==placement.fallback_x && dx*x>0 && inside(a,17) &&
+                  placement.baseline.left<=a.quad[0] && placement.baseline.right>=a.quad[2] &&
+                  placement.baseline.top<=a.quad[1] && placement.baseline.bottom>=a.quad[3],
+                  "AOT chrome/packet lost canonical placement");
+            const auto left=::at1::camera::project_x(placement.baseline.left+dx,640,scale);
+            const auto right=::at1::camera::project_x(placement.baseline.right+dx,640,scale);
+            check(left>=0 && right<=640 && (x<0 ? placement.baseline.left+dx<0 : placement.baseline.right+dx>640),
+                  "AOT group did not use the enlarged chart");
+            scene::leave(STACK,0,0,false);
+        }
+    }
     std::cout<<"PASS mirrored native layout/root/text + original kind3 list/UV/XYZ packets; no game/window/GPU\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

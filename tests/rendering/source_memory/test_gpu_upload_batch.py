@@ -60,7 +60,8 @@ class GPUUploadBatchCPU(unittest.TestCase):
         env = os.environ.copy()
         for key in list(env):
             if key.startswith('PS2_') or key in ('AT1_GPU_LIVE_TRACE_MS', 'AT1_CLUT_SUBMIT_LOADS_QA',
-                                                'AT1_GPU_SUBMISSION_DEPTH_QA'):
+                                                'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_PACKED_CLUT_FRONT_QA',
+                                                'AT1_PACKED_CLUT_SCENE_QA'):
                 del env[key]
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
         if depth is not None:
@@ -169,6 +170,39 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('clut-budget-96', mode, clut_budget='96')
         self.run_case('clut-budget', clut_budget='96x')
+
+    def test_bounded_canonical_prefix_finish_overlaps_the_next_recording(self):
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith('PS2_') and k not in (
+                    'AT1_SCENE_PREFIX_POST_QA', 'AT1_SCENE_ENCODER_COALESCE_QA', 'AT1_SCENE_SUFFIX_PREFINISH_QA')}
+        for mode in (0, 1, 2):
+            for option, case in (
+                ('AT1_SCENE_PREFIX_POST_QA', 'scene-prefix-post'),
+                ('AT1_SCENE_PREFIX_POST_QA', 'scene-chunk'), # packed upload stays inline
+                ('AT1_SCENE_ENCODER_COALESCE_QA', 'scene-prefix-coalesced'),
+            ):
+                with self.subTest(mode=mode, option=option):
+                    proc = subprocess.run([str(self.binary), case],
+                        env=base | {'PS2_GPU_SUBMIT_THREAD': str(mode), option: '1'},
+                        capture_output=True, text=True, timeout=40)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
+                    print(proc.stdout.strip())
+
+    def test_canonical_suffix_can_finish_while_its_prefix_still_waits(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')
+                and k != 'AT1_SCENE_ENCODER_COALESCE_QA'}
+        base.update(AT1_SCENE_PREFIX_POST_QA='1', AT1_SCENE_SUFFIX_PREFINISH_QA='1')
+        for mode in (0, 1, 2):
+            for case in ('scene-suffix-prefinish', 'scene-suffix-null', 'scene-suffix-prefix-null',
+                         'scene-suffix-already-ready'):
+                with self.subTest(mode=mode, case=case):
+                    proc = subprocess.run([str(self.binary), case],
+                        env=base | {'PS2_GPU_SUBMIT_THREAD': str(mode)},
+                        capture_output=True, text=True, timeout=40)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
+                    print(proc.stdout.strip())
 
     def test_mixed_native_scene_uses_same_ordered_submit_owner(self):
         for mode in (0, 1, 2):

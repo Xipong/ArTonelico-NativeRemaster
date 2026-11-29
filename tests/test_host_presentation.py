@@ -98,6 +98,66 @@ class HostPresentation(unittest.TestCase):
         self.assertNotIn('service_gpu_presentation();', callback)
         self.assertIn('present();\n    pace();', callback)
 
+    def test_close_clocked_original_uses_a_bounded_precise_timer_slice(self):
+        from cpp_source import scope
+        host = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
+        helper = scope(host, 'bool wait_for_original_deadline(')
+        cpp = r'''
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <cstdint>
+using namespace std::chrono_literals;
+std::uint64_t target{};
+std::uint32_t ticket=9;
+bool wake_during_lookup=false;
+namespace host_presentation {
+struct Clock {
+    using duration=std::chrono::nanoseconds;
+    using time_point=std::chrono::time_point<Clock,duration>;
+    static time_point now(){return time_point{100ms};}
+};
+struct { bool active=true; bool original_clocked() const {return active;} } source_edge;
+}
+namespace hp = host_presentation;
+hp::Clock::time_point deadline{};
+namespace ps2 {
+std::uint32_t render_wake_ticket(){return ticket;}
+namespace gs::gpu {
+hp::Clock::time_point scheduled_source_deadline() {
+    if (wake_during_lookup) ++ticket;
+    return deadline;
+}
+}
+}
+std::uint64_t SDL_GetPerformanceCounter(){return 50'000;}
+std::uint64_t SDL_GetPerformanceFrequency(){return 1'000'000;}
+void wait_until(std::uint64_t at){target=at;}
+''' + helper + r'''
+int main(){
+    deadline=hp::Clock::now()+1500us;
+    assert(wait_for_original_deadline(false,9) && target==51'500);
+    deadline=hp::Clock::now()+8ms;
+    assert(!wait_for_original_deadline(false,9));
+    assert(wait_for_original_deadline(true,9) && target==52'000);
+    deadline=hp::Clock::now();
+    assert(!wait_for_original_deadline(true,9));
+    deadline=hp::Clock::now()+1500us;
+    assert(!wait_for_original_deadline(false,8));
+    wake_during_lookup=true;
+    assert(!wait_for_original_deadline(false,9) && ticket==10);
+    hp::source_edge.active=false;
+    assert(!wait_for_original_deadline(false,10) && ticket==10);
+}
+'''
+        unit = self.out / 'clocked_source_wait.cpp'
+        binary = self.out / 'clocked_source_wait'
+        unit.write_text(cpp)
+        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror', str(unit), '-o', str(binary)],
+                       check=True, timeout=120)
+        subprocess.run([str(binary)], check=True, timeout=10)
+
     def test_ready_game_picture_gets_a_turn_before_the_next_render_item_at_any_motion_rate(self):
         source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
         pre = source.split('        // Once this source\'s simulation edge', 1)[1]
@@ -302,8 +362,10 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
         ::now+=queue::render().message_cost;
         if (presented) gpu::seal(h.arg0);
 '''
-        gpu_owner = 'namespace ps2::gs::gpu {\n' + scope(gpu,'bool pending_source_precedes(') + '\n}\n'
-        host_owner = motion_slice(host) + '\n' + scope(host,'void service_gpu_presentation(').replace('boundary.ready()', 'boundary.ready(now)')
+        gpu_owner = 'namespace ps2::gs::gpu {\n' + scope(gpu,'bool clocked_original(') + '\n' + scope(gpu,'bool pending_source_precedes(') + '\n}\n'
+        host_owner = motion_slice(host) + '\n' + scope(host,'void service_gpu_presentation(').replace(
+            'boundary.ready()', 'boundary.ready(now)').replace(
+            'host_presentation::Clock::now() >= original_due', 'now >= original_due')
         slice_file = self.out/'source_turn_slice.hpp'
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         old_ingress, removed = re.subn(r'#ifdef PS2_GPU\n.*?\n#endif\n', '', ingress, flags=re.S)
@@ -372,7 +434,7 @@ namespace host_presentation {
     struct {
         unsigned held=0;
         std::uint64_t motion_hz(){return 0;}
-        std::uint64_t motion_epoch(){return 0;}
+        std::uint64_t timing_epoch(){return 0;}
         void defer(unsigned source){assert(held==0 && source==40); held=source;steps+='h';}
         bool release(unsigned source){
             if (!source) {assert(held==0);return false;}
@@ -550,7 +612,7 @@ int main(int argc,char **argv){
         self.assertIn('j.present_frame = view ? frame : 0;', source)
         worker = source.split('void run(Job &j) {', 1)[1].split('\n}', 1)[0]
         self.assertLess(worker.index('require_presented(status, j.trace_route, j.present_frame);'),
-                        worker.index('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);'))
+                        worker.index('acknowledge_present(j.present_frame,true,j.window_receipts,j.source_viewport_matches,j.side_balloon);'))
         self.assertIn('fail_lost_presentation();', source)
         from cpp_source import scope
         viewport = scope(source, 'WindowReceipts encode_picture(')

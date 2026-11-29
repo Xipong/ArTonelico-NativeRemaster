@@ -139,5 +139,19 @@ int main(int argc,char **argv) {
     const auto receipt=contents("motion-witness.json");
     assert(receipt.find("\"left\":42,\"right\":43,\"slot\":1,\"numerator\":3,\"denominator\":8")!=std::string::npos);
     assert(receipt.find("\"window_hud\":\"frozen-left\"")!=std::string::npos);
+
+    fs::create_directory("held");
+    fs::current_path("held");
+    SceneMotionWitness held("42,45");
+    assert(held.requested(42,44) && !held.requested(42,45));
+    assert(!held.encode(device,encoder,source,1024,42,44,12,7,8,true,true));
+    assert(!held.encode(device,encoder,source,1024,42,43,5,7,8,true,true));
+    assert(!held.encode(device,encoder,source,1024,42,44,11,7,8,false,true));
+    assert(held.encode(device,encoder,source,1024,42,44,11,7,8,true,true));
+    held.presented(WGPUStatus_Success);
+    held.finish(device);
+    const auto held_receipt=contents("motion-witness.json");
+    assert(held_receipt.find("\"left\":42,\"right\":44,\"slot\":11")!=std::string::npos);
+    assert(held_receipt.find("\"window_hud\":\"frozen-held\"")!=std::string::npos);
     std::cout<<"PASS requested capture lifecycle, retry, exclusive RGB evidence and cancellation\n";
 }

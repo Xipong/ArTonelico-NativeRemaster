@@ -252,6 +252,14 @@ def test_title_aot_gif_commit_and_fallback(tmp_path, elf):
         funcs.append(f'void unit_{unit}(Cpu &c, unsigned entry, unsigned depth) {{\n'
                      f'switch(entry) {{ {cases} {other} default: std::abort(); }}\n{body}\nstd::abort();\n}}')
     (tmp_path / 'title_aot.inc').write_text('\n'.join(funcs))
+    sdk = (Path(name) / 'unit_008F.cpp').read_bytes()
+    assert menu.sha(sdk) == '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53'
+    source = sdk.decode()
+    spans = (('0033FA78', '0033FAB0'), ('0033F350', '0033F3C0'),
+             ('0033F448', '0033F470'), ('0033F7D8', '0033F840'))
+    cases = ' '.join(re.findall(rf'^    case \d+u: goto L_{a};$', source, re.M)[0] for a, _ in spans)
+    (tmp_path / 'title_sdk_dma.inc').write_text(f'switch(entry) {{ {cases} default: std::abort(); }}\n'
+        + '\n'.join(slice_(source, a, b) + '\nstd::abort();\n' for a, b in spans))
 
     desc = []
     for row in retail.descriptors(elf)[0]:
@@ -269,6 +277,6 @@ def test_title_aot_gif_commit_and_fallback(tmp_path, elf):
     subprocess.run([*compiler, '-std=c++20', '-O1', '-DPS2_GPU',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     *['-I'+str(p) for p in (tmp_path, rt/'src', rt/'include', ROOT/'native', rt.parent/'engine/include')],
-                    str(ROOT / 'tests/title_backdrop_aot.cpp'), str(rt/'src/gs/gif.cpp'), '-o', str(exe)],
+                    str(ROOT / 'tests/title_backdrop_aot.cpp'), str(rt/'src/gs/gif.cpp'), str(rt/'src/dmac.cpp'), '-o', str(exe)],
                    check=True, timeout=120)
     subprocess.run([str(exe), str(tpl)], check=True, timeout=30)

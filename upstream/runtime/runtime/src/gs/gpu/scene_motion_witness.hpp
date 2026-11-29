@@ -20,12 +20,15 @@ public:
             last_<=first_ || last_-first_>=4096) first_=last_=0;
     }
     bool requested(std::uint64_t before,std::uint64_t after) const noexcept {
-        return first_ && !attempted_ && first_<=before && after<=last_ && after>before && after-before==1;
+        return first_ && !attempted_ && first_<=before && after<=last_ && after>before && after-before<=2;
     }
     bool encode(WGPUDevice device,WGPUCommandEncoder encoder,const std::array<WGPUTexture,3> &textures,
                 std::uint64_t max_buffer,std::uint64_t before,std::uint64_t after,unsigned ordinal,
-                std::int64_t numerator,std::int64_t denominator,bool hud) noexcept try {
-        if (!requested(before,after) || !device || !encoder || !ordinal || ordinal>::at1::scene_motion::max_interior_slots ||
+                std::int64_t numerator,std::int64_t denominator,bool hud, bool held_hud=false) noexcept try {
+        const bool held_world=after>before && after-before==2;
+        const auto max_ordinal=held_world ? ::at1::scene_motion::max_interior_slots : ::at1::scene_motion::max_single_source_slots;
+        if (!requested(before,after) || !device || !encoder || !ordinal || ordinal>max_ordinal ||
+            (held_hud && (!held_world || !hud)) ||
             numerator<=0 || numerator>=denominator) return false;
         attempted_=true;
         if (!textures[0] || !textures[1] || !textures[2] || textures[0]==textures[1] ||
@@ -48,7 +51,7 @@ public:
             if (!capture_[i].pending()) { discard(); return false; }
         }
         device_=device; wgpuDeviceAddRef(device_);
-        before_=before; after_=after; ordinal_=ordinal; numerator_=numerator; denominator_=denominator; hud_=hud;
+        before_=before; after_=after; ordinal_=ordinal; numerator_=numerator; denominator_=denominator; hud_=hud; held_hud_=held_hud;
         return true;
     } catch (...) { discard(); return false; }
     void presented(WGPUStatus status) noexcept { shown_=device_ && status==WGPUStatus_Success; }
@@ -64,7 +67,7 @@ public:
                 "\"presented\":true,\"stage\":\"native-scene-before-window-hud\",\"window_hud\":\"%s\"}\n",
                 static_cast<unsigned long long>(before_),static_cast<unsigned long long>(after_),ordinal_,
                 static_cast<long long>(numerator_),static_cast<long long>(denominator_),width_,height_,
-                hud_ ? "frozen-left" : "absent");
+                held_hud_ ? "frozen-held" : hud_ ? "frozen-left" : "absent");
             std::fclose(file);
         }
         discard();
@@ -85,6 +88,6 @@ private:
     std::uint64_t first_{},last_{},before_{},after_{};
     std::int64_t numerator_{},denominator_{};
     unsigned ordinal_{},width_{},height_{};
-    bool attempted_{},shown_{},hud_{};
+    bool attempted_{},shown_{},hud_{},held_hud_{};
 };
 } // namespace ps2::gs::gpu

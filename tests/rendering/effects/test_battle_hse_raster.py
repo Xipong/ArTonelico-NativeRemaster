@@ -24,7 +24,7 @@ def build_exe(tmp):
     dummy_read = 'std::uint32_t read_pixel(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t){std::abort();}'
     assert transport.count(dummy_read) == 1
     transport = transport.replace(dummy_read, '')
-    band = 'bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>)'
+    band = 'bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>,bool)'
     transport = transport.replace(band+' { std::abort(); }', band+';')
     # GIF-only fixtures stub Qmap; here gpu.cpp supplies the same symbol.
     qmap = scope(transport, 'bool draw_native_qmap_kick(')

@@ -35,6 +35,8 @@ void report();
 // False ALWAYS falls through; true ONLY completes glyph leaf before prologue.
 // Fatal checked-heap errors throw and MUST terminate the emulation session.
 bool observe(Cpu &cpu, std::uint32_t guest_pc);
+// 1401E0 may issue one original buffered GIF prefix flush before chrome.
+bool take_dialogue_prefix(const Cpu &cpu);
 Counters counters();
 struct NativeGlyphMetrics { int advance{}, ink_right{}; };
 // Shared exact private-font path; Russian, printable ASCII, ellipsis and №,

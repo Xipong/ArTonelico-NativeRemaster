@@ -54,7 +54,113 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTex
     return tex;
 }
 
+namespace {
+struct PlaneReleases {
+    WGPUTexture texture{};
+    WGPUTextureView view{};
+    unsigned textures{},views{};
+};
+std::array<PlaneReleases,2> watched_releases;
+}
+extern "C" void __real_wgpuTextureRelease(WGPUTexture);
+extern "C" void __wrap_wgpuTextureRelease(WGPUTexture texture) {
+    for(auto &watch:watched_releases) if(texture && watch.texture==texture) ++watch.textures;
+    __real_wgpuTextureRelease(texture);
+}
+extern "C" void __real_wgpuTextureViewRelease(WGPUTextureView);
+extern "C" void __wrap_wgpuTextureViewRelease(WGPUTextureView view) {
+    for(auto &watch:watched_releases) if(view && watch.view==view) ++watch.views;
+    __real_wgpuTextureViewRelease(view);
+}
+
 namespace ps2::gs::gpu {
+void fixture_bridge_independent_planes() {
+    using namespace hw::native_memory;
+    constexpr unsigned color_page=48,stable_depth_page=340,updated_depth_page=370;
+    constexpr std::uint32_t old_rgb=0xa52361e8,new_rgb=0xec73a241,
+        stable_z=0xbc8925a3,old_z=0x625dc8b2,new_z=0x969b628a;
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.dimension=WGPUTextureDimension_2D;td.size={g_scale,g_scale,1};td.mipLevelCount=td.sampleCount=1;
+    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
+    const auto make=[&](WGPUTextureFormat format,std::uint32_t word) {
+        td.format=format;
+        const auto texture=wgpuDeviceCreateTexture(g_device,&td);
+        auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=texture;
+        auto layout=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;layout.bytesPerRow=g_scale*4;layout.rowsPerImage=g_scale;
+        std::vector<std::uint32_t> samples(g_scale*g_scale,word);
+        wgpuQueueWriteTexture(g_queue,&dst,samples.data(),samples.size()*4,&layout,&td.size);
+        return std::pair{texture,wgpuTextureCreateView(texture,nullptr)};
+    };
+    const auto old_color=make(WGPUTextureFormat_RGBA8Unorm,old_rgb);
+    const auto next_color=make(WGPUTextureFormat_RGBA8Unorm,new_rgb);
+    const auto stable_depth=make(WGPUTextureFormat_R32Uint,stable_z);
+    const auto old_depth=make(WGPUTextureFormat_R32Uint,old_z);
+    const auto next_depth=make(WGPUTextureFormat_R32Uint,new_z);
+    watched_releases={{{old_color.first,old_color.second},{old_depth.first,old_depth.second}}};
+    const auto release=[](const auto &plane) {
+        wgpuTextureViewRelease(plane.second);wgpuTextureRelease(plane.first);
+    };
+    Bridge bridge;
+    if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
+    const auto plane_bytes=g_scale*g_scale*4u;
+    auto layout=Layout{color_page*32,1,PSMCT32,stable_depth_page*32,PSMZ32,1,1,g_scale,g_scale,g_scale,0,true,true};
+    const auto publish=[&](const auto &color,const auto &depth) {
+        bridge.record(layout,color.first,color.second,depth.first,depth.second);
+    };
+    const auto before=make_buffer(std::uint64_t(kMemorySize)*g_scale*g_scale,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
+    const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    publish(old_color,stable_depth);
+    if(!bridge.export_dirty(encoder,g_queue,before,g_tables))
+        throw std::runtime_error("expected original color and Z before supersession");
+    layout.zbp=updated_depth_page*32;layout.depth=false;
+    publish(next_color,old_depth);
+    if(bridge.retained_bytes()!=2*plane_bytes || watched_releases[0].textures!=1 ||
+       watched_releases[0].views!=1 || watched_releases[1].textures!=0)
+        throw std::runtime_error("superseded color or unpublished Z kept a bridge reference");
+    release(old_color);
+    layout.color=false;layout.depth=true;
+    publish(next_color,old_depth);
+    std::bitset<512> only_z;only_z.set(updated_depth_page);
+    if(!bridge.export_dirty(encoder,g_queue,before,g_tables,&only_z))
+        throw std::runtime_error("expected Z before independent supersession");
+    layout.fbp=71*32;
+    publish(next_color,next_depth);
+    const auto sources=bridge.sources();
+    if(bridge.retained_bytes()!=3*plane_bytes || sources.size()!=3 ||
+       watched_releases[1].textures!=1 || watched_releases[1].views!=1)
+        throw std::runtime_error("superseded Z kept a bridge reference");
+    if(std::count_if(sources.begin(),sources.end(),[&](const auto &plane) {
+        return plane.depth ? plane.depth_view==stable_depth.second || plane.depth_view==next_depth.second :
+                             plane.color_view==next_color.second;
+    })!=3)
+        throw std::runtime_error("plane supersession revoked an independent source");
+    release(old_depth);
+    if(!bridge.export_dirty(encoder,g_queue,g_vram,g_tables))
+        throw std::runtime_error("expected independently updated color and Z");
+    bridge.forget_sources();
+    release(next_color);release(stable_depth);release(next_depth);
+    // Every command is still unsubmitted. WGPU must own the views
+    // referenced by the original and the replacement bindings.
+    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+    watched_releases={};
+    const auto check=[&](WGPUBuffer buffer,unsigned offset,std::uint32_t expected) {
+        for(unsigned sample=0;sample<g_scale*g_scale;++sample) {
+            std::uint32_t actual{};
+            if(!read_back(buffer,4,&actual,offset*g_scale*g_scale+sample*4u) || actual!=expected)
+                throw std::runtime_error("independent bridge plane or recorded view changed");
+        }
+    };
+    check(before,color_page*8192,old_rgb);
+    check(before,stable_depth_page*8192+g_swizzle[2048],stable_z);
+    check(before,updated_depth_page*8192+g_swizzle[2048],old_z);
+    check(g_vram,color_page*8192,new_rgb);
+    check(g_vram,updated_depth_page*8192+g_swizzle[2048],new_z);
+    wgpuBufferRelease(before);
+    std::puts("independent bridge planes release old color and Z before finish; all five packed reads exact");
+}
+
 void fixture_bridge_plane_order(bool custom_chart=false) {
     using namespace hw::native_memory;
     // Redundant exclusions retain the immutable GPU upload. A wider mask
@@ -1142,6 +1248,125 @@ void paired_scene_epochs(bool include_upload) {
     std::printf("scene epoch submits=%llu\n",static_cast<unsigned long long>(submits));
 }
 
+void packed_clut_front(std::string_view boundary) {
+    constexpr U loads=12, indices=320u*32u, zpage=350u;
+    constexpr std::array<U,loads> parents{0,1,1,3,4,5,1,1,5,5,4,5};
+    constexpr U ordinary_root=762;
+    const bool world=boundary=="world";
+    const bool eligible=boundary=="clean" || world;
+    const auto geometry=std::make_shared<ps2::scene_source::WorldGeometry>();
+    geometry->revision=1; geometry->count=2; geometry->topology=ps2::scene_source::WorldTopology::rectangle;
+    geometry->vertices[0]={{-1,-1,0,1},{0,0},0x80808080u};
+    geometry->vertices[1]={{1,1,0,1},{1,1},0x80808080u};
+    ps2::scene_source::WorldDraw object;
+    object.resource=1; object.lifetime=8000; object.frame=1; object.geometry=geometry; object.prim=6;
+    object.source.version=ps2::scene_source::qmap_version; object.source.kind=ps2::scene_source::qmap_rectangle;
+    object.source.local[0]=geometry->vertices[0].local;
+    object.source.local[1]=geometry->vertices[1].local;
+    object.source.billboard={ps2::scene_source::Vector{1,0,0,0},ps2::scene_source::Vector{0,1,0,0},ps2::scene_source::Vector{0,0,1,0}};
+    auto &camera=object.source.camera;
+    camera.identity=camera.generation=camera.sample=1;
+    camera.view={ps2::scene_source::Vector{1,0,0,0},ps2::scene_source::Vector{0,1,0,0},
+                 ps2::scene_source::Vector{0,0,1,0},ps2::scene_source::Vector{0,0,0,1}};
+    camera.projection=camera.view; camera.axes=object.source.billboard;
+    camera.eye={0,0,0,1}; camera.bias_zoom={0,0,1,0};
+    const U root=boundary=="wrap" ? kClutSlots-7 : ordinary_root;
+    const auto dst=[&](U step) { return (root+step)%kClutSlots; };
+    const auto base=[&](U i) { return boundary=="alias" && i==8 ? target/256u : 0x2c00u+i*4u; };
+    auto packed=state_words(sentinel);
+    auto seed=palette(0x9fbc7031u);
+    packed[address32(indices,1,0,0)/4]=0u;
+    std::fill_n(packed.begin()+zpage*page/4,page/4,0u);
+    for (U i=0;i<loads;++i) {
+        if (boundary=="alias" && i==8) continue;
+        for (U j=0;j<256;++j)
+            packed[address32(base(i),1,j&15u,j>>4u)/4]=0x80429d20u+0x101u*i+0x1100u*j;
+    }
+    g_clut_slot=g_clut_cursor=root;
+    write_state(packed,1,seed);
+    ps2::tail_trace::source_frame=1;
+    const auto before=g_dispatches[kLoadClut];
+    for (U i=0;i<loads;++i) {
+        // Exact f2614 CBP/destination and non-adjacent latch parents.
+        const bool partial=boundary=="partial" && i==8;
+        const U format=partial ? PSMT4HL : PSMT8H;
+        const auto tex=std::uint64_t(indices)|(1ull<<14)|(std::uint64_t(format)<<20)|(1ull<<34)|(1ull<<35)|
+            (std::uint64_t(base(i))<<37)|(partial ? (1ull<<55)|(16ull<<56) : 0);
+        g_clut_slot=dst(parents[i]);
+        load_clut(tex,1);
+        emit_all();
+        need(g_clut_slot==dst(i+1) && g_commands.back().pipeline==kLoadClut,
+             "fixture did not allocate one physical palette");
+        State s{};s.prim=0x116;s.prmodecont=s.colclamp=1;
+        auto &c=s.ctx[0];c.frame=(target/page)|(1ull<<16);c.zbuf=0x01000000u|zpage;
+        c.test=0x10000u|(2u<<17);c.scissor=(63ull<<16)|(31ull<<48);c.tex0=tex;
+        if (world && i) {
+            object.instance=i;
+            object.source.anchor={float(2*i+1),7.f,float(301u+i),1.f};
+            object.tint=0x8023116au;
+            draw_world_geometry(s,object);
+            continue;
+        }
+        Vertex v[2]{};
+        for (auto &p:v) { p.r=p.g=p.b=p.a=128;p.q=1.f;p.u=p.v=8;p.z=301u+i; }
+        v[0].x=2*i*16;v[1].x=(2*i+2)*16;v[1].y=16;
+        ++g_setup_generation;
+        draw(s,v,2);
+        emit_all();
+        need(g_commands.back().pipeline==kSceneDraw,"fixture lost the canonical scene mirror");
+        // Production stream has one canonical raster at index 1. Later
+        // batches stand in for resident scene actions, at their own frontier.
+        if (i) g_commands.pop_back();
+    }
+    need(g_commands.size()==loads+1 && g_commands[1].pipeline==kSceneDraw && hw::scene_pending(),
+         "fixture lost its actual command topology");
+    wait_idle();
+    const auto count=g_dispatches[kLoadClut]-before;
+    const bool batched=eligible && ps2::os::env("AT1_PACKED_CLUT_FRONT_QA")!="0";
+    need(count==(batched ? 2 : loads),"unexpected physical palette dispatch count");
+
+    std::uint64_t hash=0xcbf29ce484222325ull;
+    const auto fold=[&](U value) { hash=(hash^value)*0x100000001b3ull; };
+    std::array<U,kClutEntries> slot{};
+    for (U i=0;i<=loads;++i) {
+        need(read_back(g_clut,sizeof(slot),slot.data(),std::uint64_t(dst(i))*sizeof(slot)),
+             "palette slot readback failed");
+        for (U k=0;k<kClutEntries;++k) {
+            if (!i || eligible) {
+                const U j=(k&~0x18u)|((k&8u)<<1u)|((k&16u)>>1u);
+                const U expected=!i || k>=256 ? seed[k] : packed[address32(base(i-1),1,j&15u,j>>4u)/4];
+                equal(slot[k],expected,"packed palette value or inherited upper half");
+            }
+            fold(slot[k]);
+        }
+    }
+    std::vector<U> memory, final_palette;
+    U scale{};
+    read_state(memory,scale,final_palette);
+    need(final_palette==std::vector<U>(slot.begin(),slot.end()),"guest save readback lost current palette");
+    for (const auto value:memory) fold(value);
+    if (boundary=="clean") {
+        std::vector<U> tables;
+        swizzle_tables(tables);
+        for (U i=0;i<loads;++i) for (U x=2*i;x<2*i+2;++x) {
+            equal(memory[address32(target/256u,1,x,0)/4],packed[address32(base(i),1,0,0)/4],
+                  "indexed scene saw the wrong logical palette");
+            equal(memory[zpage*page/4+tables[2048+x]/4]&0xffffffu,301u+i,"scene depth ordering");
+        }
+    }
+    if (world) {
+        std::vector<U> tables;
+        swizzle_tables(tables);
+        for (U i=1;i<loads;++i) for (U x=2*i;x<2*i+2;++x) {
+            equal(memory[address32(target/256u,1,x,7)/4],0x8023116au,"world raster at ordered frontier");
+            equal(memory[zpage*page/4+tables[2048+7*64+x]/4]&0xffffffu,301u+i,"world depth at ordered frontier");
+        }
+    }
+    std::printf("packed CLUT boundary=%.*s dispatches=%llu slots=%u hash=%016llx\n",
+                int(boundary.size()),boundary.data(),static_cast<unsigned long long>(count),loads+1,
+                static_cast<unsigned long long>(hash));
+}
+
 void scoped_texture_reuse() {
     constexpr U tex = 320 * page, mip = 323 * page;
     upload(tex,first);upload(mip,second);wait_idle();
@@ -2008,12 +2233,14 @@ int main(int argc, char **argv) {
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "scoped-texture-reuse") scoped_texture_reuse();
         else if (name == "latched-palette-reuse") latched_palette_reuse();
+        else if (name.starts_with("packed-clut-front-")) packed_clut_front(name.substr(18));
         else if (name == "disjoint-import-native") disjoint_import_retains_native();
         else if (name == "native-palette-latch") native_palette_latch();
         else if (name == "wrapped-palette-epochs") wrapped_palette_epochs();
         else if (name == "paired-scene-epochs") paired_scene_epochs(false);
         else if (name == "paired-scene-epochs-upload") paired_scene_epochs(true);
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
+        else if (name == "bridge-independent-planes") fixture_bridge_independent_planes();
         else if (name == "bridge-custom-chart") fixture_bridge_plane_order(true);
         else if (name == "bounded-dma-import") fixture_bounded_dma_import();
         else if (name == "partial-alias-import") fixture_partial_alias_import();

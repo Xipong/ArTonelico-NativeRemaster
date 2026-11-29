@@ -80,7 +80,7 @@ private:
 template <typename Counter>
 bool try_wait_for_windows_deadline(std::uint64_t target, std::uint64_t frequency, Counter counter) {
     return try_wait_for_deadline(target, frequency, counter, [](std::int64_t duration) {
-        // Only create a timer when there is work for it; the EE thread owns it.
+        // Start lazily. The calling thread owns its own deadline timer.
         thread_local DeadlineTimer timer;
         return timer.block(duration);
     }, [] { YieldProcessor(); });

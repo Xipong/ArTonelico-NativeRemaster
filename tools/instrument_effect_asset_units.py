@@ -25,6 +25,8 @@ ELF_WORDS = {
     0x10D7D0: 0x24020001, 0x10D7D4: 0xdfb00000,
     0x10CAC8: 0x0c0408a6, 0x10CAF4: 0x0c043548, 0x10CB08: 0x0c0428ea,
     0x19EDA4: 0x0c040e71, 0x19EDEC: 0x0c043548, 0x19EE00: 0x0c0428ea,
+    0x10A62C: 0x260400d0, 0x10A630: 0x0c0cf8d0, 0x10A634: 0x8e050064,
+    0x10A6F4: 0x26040070, 0x10A6F8: 0x0c0cf8d0, 0x10A6FC: 0x8e050060,
 }
 
 
@@ -47,6 +49,23 @@ def body(text, lo, hi):
     return text[start:end]
 
 
+def instrument_tim2_submit(text):
+    # The delay-slot source read precedes the scope, and the original SDK
+    # is still called at both pinned sites. An AOT unwind loses the scope.
+    for lo, hi, pin, palette in (
+        (0x10A62C,0x10A638,'1ffd4a39c756f901f7ae033898bc28dabdee35900792d4767b737a008051f02b',True),
+        (0x10A6F4,0x10A700,'94e2ee7c9d29f2581f94937a413383d70eaa8403d8a82cedd8961a6401e32697',False),
+    ):
+        old = body(text,lo,hi)
+        if sha256(old.encode('ascii')).hexdigest()!=pin:
+            raise ValueError(f'TIM2 AOT submit drift: {lo:#x}')
+        call = 'unit_008F(c, 158u, depth + 1u);'
+        assert old.count(call)==1
+        scoped = '{ ps2::at1_tim2_transfer::Scope receipt(c, '+str(palette).lower()+'); '+call+' }'
+        text = text.replace(old,old.replace(call,scoped),1)
+    return '#include "at1_tim2_transfer.hpp"\n'+text
+
+
 def instrument_unit(name, text):
     """Call only after authenticate_elf; text in/out for NATIVE_TRANSFORMS."""
     if name not in SITES:
@@ -61,4 +80,6 @@ def instrument_unit(name, text):
             finish = '\nL_0010D7D4:\n'
             assert old.count(finish) == 1 # already covered by the authenticated body
             text = text.replace(finish, finish+'    ps2::at1_native_effect_assets::finish_tim2(c);\n', 1)
+    if name=='unit_0002.cpp':
+        text=instrument_tim2_submit(text)
     return '#include "at1_native_effect_assets.hpp"\n' + text

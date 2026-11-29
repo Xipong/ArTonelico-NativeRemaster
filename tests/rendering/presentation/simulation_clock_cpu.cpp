@@ -56,6 +56,175 @@ static void verify_deadline_wait() {
     assert(now >= period && now < period + 100);
 }
 
+static void verify_original_source_clock() {
+    using namespace std::chrono;
+    namespace hp=host_presentation;
+    hp::SourceEdge edge;
+    const auto base=hp::Clock::time_point{seconds(1)};
+    constexpr auto period=16'666'666ns;
+    constexpr std::uint64_t token=21;
+    assert(!edge.timing_epoch());
+    edge.configure_motion(0,1,true);
+    const auto epoch=edge.timing_epoch();
+    assert(epoch && edge.original_clocked() && !edge.motion_hz() && !edge.motion_epoch());
+    edge.defer(token);
+    edge.time_motion_source(epoch,token,base,period);
+    const auto timing=edge.original_timing(token);
+    assert(timing.natural==base && timing.deadline==base+period && timing.epoch==epoch);
+    assert(timing.nominal_period==period && !edge.eligible(token));
+    assert(edge.release(token) && edge.eligible(token));
+    assert(edge.motion_deadline(token)==hp::Clock::time_point{});
+    edge.configure_motion(0,1,true);
+    assert(edge.original_timing(token).epoch==epoch);
+    edge.configure_motion(360,3);
+    assert(!edge.original_clocked() && !edge.original_timing(token).epoch && edge.timing_epoch()!=epoch);
+    edge.time_motion_source(epoch,token,base,period);
+    assert(edge.motion_deadline(token)==hp::Clock::time_point{}); // stale producer
+
+    hp::Boundary cap,hard_cap;
+    cap.configure(60);
+    hard_cap.configure(60);
+    // The captured 60.089 Hz EE cadence runs for more than five wall seconds.
+    // The same arrivals against the ordinary rate show the accumulated phase.
+    constexpr auto measured=16'641'921ns;
+    auto hard_admission=base;
+    for (unsigned i=0;i<330;++i) {
+        const auto stamp=base+measured*i;
+        assert(cap.original_deadline(stamp,period,epoch)==stamp);
+        assert(!cap.begin_original(stamp,period,epoch,stamp-1ns));
+        assert(cap.begin_original(stamp,period,epoch,stamp));
+        cap.completed(true,stamp+700us);
+        hard_admission=std::max(stamp,hard_cap.deadline());
+        assert(hard_cap.begin(hard_admission));
+    }
+    assert(hard_admission-(base+measured*329)>8ms);
+    const auto stats=cap.snapshot();
+    assert(stats.presents==330 && stats.deadline_samples==240 && stats.deadline_p99_ms==0);
+    assert(stats.p99_ms<16.75);
+
+    const auto pause=base+10s;
+    assert(cap.original_deadline(pause,period,epoch)==pause);
+    assert(cap.begin_original(pause,period,epoch,pause));
+    assert(cap.original_deadline(pause+1ms,period,epoch)==pause+16'500'000ns);
+    assert(!cap.begin_original(pause+1ms,period,epoch,pause+1ms)); // no burst after a pause
+    assert(!cap.begin(pause+16'500'000ns)); // ordinary still owes the hard cap
+    assert(cap.begin(pause+period));
+    const auto ordinary_due=cap.deadline();
+    assert(cap.original_deadline(pause+2*measured,period,epoch)==ordinary_due);
+    assert(!cap.begin_original(pause+2*measured,period,epoch,ordinary_due-1ns));
+    assert(cap.begin_original(pause+2*measured,period,epoch,ordinary_due));
+    const auto next_stamp=ordinary_due+measured;
+    assert(cap.original_deadline(next_stamp,period,epoch)==next_stamp);
+    assert(cap.original_deadline(next_stamp,period,epoch+1)==cap.deadline());
+    cap.clear_original_admission();
+    assert(cap.original_deadline(next_stamp,period,epoch)==cap.deadline());
+    cap.configure(240);
+    assert(cap.begin(base+20s));
+    const auto different_cap=cap.deadline();
+    assert(cap.begin_original(base+20s,period,epoch,different_cap));
+    assert(cap.deadline()-different_cap<5ms); // mismatched rate still uses ordinary admission
+}
+
+static void verify_motion_cap_phase_skew() {
+    using namespace std::chrono;
+    namespace hp=host_presentation;
+    const auto first=hp::Clock::time_point{seconds(1)};
+    for (const auto skew : {100us,700us}) {
+        for (const unsigned ticks : {1u,2u}) {
+            hp::Boundary cap;
+            cap.configure(360);
+            assert(cap.begin(first+skew));
+            const auto original=first+16'666'666ns*ticks;
+            const auto held=ticks==2 ? first+16'666'666ns : hp::Clock::time_point{};
+            const unsigned slots=ticks*6-1;
+            auto now=first+skew;
+            for (unsigned i=1;i<=slots;++i) {
+                const auto window=hp::motion_window(360,first,original,first+skew,now,i-1,held);
+                assert(window.ordinal==i);
+                const auto legal=cap.deadline();
+                assert(window.deadline<legal && legal<window.expires);
+                assert(cap.preview_motion(window.deadline,window.expires,original,true)==legal);
+                assert(cap.deadline()==legal && !cap.ready(legal-1ns)); // preview cannot spend or open the cap
+                if (i==slots) assert(!cap.spare_before(legal,original));
+                now=legal+100ns;
+                assert(cap.preview_motion(now,window.expires,original,true)==now);
+                assert(cap.begin(now));
+            }
+            const auto next=cap.deadline();
+            assert(next>original && next<original+hp::motion_grid(360));
+            assert(!cap.ready(original) && cap.ready(next));
+            assert(cap.preview_motion(original,next+1ms,original,true)==hp::Clock::time_point{});
+            assert(cap.begin(next)); // B's first legal cap turn
+        }
+    }
+
+    hp::Boundary cap;
+    cap.configure(360);
+    assert(cap.begin(first));
+    assert(cap.preview_motion(first+6ms,first+7ms,first+7ms,true)==hp::Clock::time_point{}); // missed phase
+    assert(cap.preview_motion(first+2ms,first+2'777'777ns,first+8ms,true)==hp::Clock::time_point{}); // exact expiry
+    cap.configure(240);
+    assert(cap.begin(first));
+    assert(cap.preview_motion(first+4ms,first+7ms,first+7ms,true)==hp::Clock::time_point{});
+}
+
+static void verify_held_world_windows() {
+    using namespace std::chrono;
+    namespace hp=host_presentation;
+    const auto first=hp::Clock::time_point{seconds(1)};
+    const auto held=first+16'667'400ns, next=first+33'333'334ns;
+    for (const auto [hz, turns, transition] : {std::array{360,11,6}, std::array{240,7,4}, std::array{144,4,3}}) {
+        hp::Boundary cap;
+        cap.configure(hz);
+        assert(cap.begin(first));
+        auto last=first;
+        for (unsigned ordinal=1;ordinal<=unsigned(turns);++ordinal) {
+            const auto slot=hp::motion_window(hz,first,next,first,last,ordinal-1,held);
+            assert(slot.ordinal==ordinal && slot.deadline>last && slot.expires<=next);
+            assert((slot.deadline>=held)==(ordinal>=unsigned(transition)));
+            const auto ready=std::max(cap.deadline(),slot.deadline);
+            const bool spare=hz!=144 || ordinal<unsigned(turns);
+            assert(cap.spare_before(ready,next)==spare);
+            if (spare) assert(cap.begin(ready));
+            if (ordinal==unsigned(transition)) {
+                assert(slot.deadline==(hz==144 ? first+20'833'334ns : held));
+            }
+            last=slot.deadline;
+        }
+        assert(cap.begin(next)); // optional turns cannot spend B's cap slot
+        assert(!hp::motion_window(hz,first,next,first,next-1ns,turns,held).ordinal);
+        assert(!hp::motion_window(hz,first,next,first,next,0,held).ordinal);
+        assert(!hp::motion_window(hz,first,next,first,first,0,next).ordinal);
+        assert(hp::nominal_motion_room(hz,first,next,first,first,held));
+    }
+    const auto at_360=hp::motion_window(360,first,next,first,held,0,held);
+    assert(at_360.ordinal==6 && at_360.deadline==held);
+    assert(hp::motion_window(360,first,next,first,held,0).ordinal==0); // ordinary source track stays bounded
+
+    hp::SourceEdge edge;
+    constexpr auto tick=16'666'666ns;
+    edge.configure_motion(360,2);
+    const auto twice=edge.motion_epoch();
+    edge.defer(99);
+    edge.time_motion_source(twice,99,first,tick);
+    assert(edge.motion_deadline(99)==first+2*tick && !edge.eligible(99));
+    assert(edge.release(99) && edge.eligible(99)); // transport does not wait for playout
+    edge.configure_motion(360,3);
+    const auto thrice=edge.motion_epoch();
+    assert(thrice!=twice && edge.motion_deadline(99)==hp::Clock::time_point{});
+    edge.time_motion_source(twice,99,first,tick);
+    assert(edge.motion_deadline(99)==hp::Clock::time_point{});
+    edge.time_motion_source(thrice,99,first,tick);
+    assert(edge.motion_deadline(99)==first+3*tick && edge.motion_timing(99).nominal_period==tick);
+    for (std::uint64_t token=100;token<=107;++token)
+        edge.time_motion_source(thrice,token,first+std::int64_t(token-99)*tick,tick);
+    assert(edge.motion_deadline(99)==hp::Clock::time_point{} && edge.motion_deadline(107)==first+11*tick);
+    edge.time_motion_source(thrice,108,hp::Clock::time_point::max()-tick,tick);
+    assert(edge.motion_deadline(108)==hp::Clock::time_point{});
+    edge.configure_motion(0,3);
+    assert(!edge.motion_hz() && !edge.motion_epoch() && edge.motion_deadline(107)==hp::Clock::time_point{});
+}
+
 static void verify_causal_motion_clock() {
     using namespace std::chrono;
     namespace hp = host_presentation;
@@ -158,6 +327,9 @@ static void verify_causal_motion_clock() {
 int main() {
     verify_deadline_wait();
     verify_causal_motion_clock();
+    verify_held_world_windows();
+    verify_motion_cap_phase_skew();
+    verify_original_source_clock();
     // The simulation owner, not a host/presentation branch, selects all
     // source periods and audio recovery transitions.
     using Pacing=Clock::Pacing;

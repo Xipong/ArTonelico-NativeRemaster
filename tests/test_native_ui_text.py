@@ -76,7 +76,10 @@ def make_slices(folder, output, *, elf_path=ELF):
     parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "at1_help_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n']
     elf = ins.PROFILE.validate(elf_path.read_bytes())
     parts.append(ins.menu_draw_prefix(ins.PROFILE, elf, ins.system_widget_binding(ins.PROFILE, elf)))
-    parts.append('namespace gen { using namespace ps2; void fixture_dialogue_packet(Cpu &);\n')
+    parts.append('#include "at1_dialogue_pointer.hpp"\n')
+    parts.append('namespace gen { using namespace ps2; void fixture_dialogue_packet(Cpu &);\n'
+                 'void fixture_balloon_return(Cpu &c,unsigned pc) { '
+                 '::at1::dialogue_scene::leave(c.r[29].w[0],c.r[16].w[0],c.r[17].w[0],pc==0x13e8c0); }\n')
     refs = set()
     receipt = {}
     for unit, ranges in spans.items():
@@ -86,6 +89,7 @@ def make_slices(folder, output, *, elf_path=ELF):
             raw = src[src.index(f'L_{lo:08X}:'):src.index(f'L_{hi:08X}:')]
             receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
             raw = raw.replace('L_00131C90:\n', 'L_00131C90:\n    fixture_dialogue_packet(c);\n', 1)
+            raw = raw.replace('ps2::at1_dialogue_pointer::session().finish_balloon(', 'fixture_balloon_return(')
             # Equivalent to the parent's required observe-first composition;
             # do NOT edit the existing core from this worker lane.
             if 'at1_ui_text::observe(' not in (PROJECT/'native/at1_text_overlay.cpp').read_text():

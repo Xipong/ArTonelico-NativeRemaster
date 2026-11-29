@@ -51,16 +51,20 @@ void swizzle_tables(std::vector<std::uint32_t> &out) {
 }
 void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
 void wgpuTextureRelease(WGPUTexture) { std::abort(); }
+void wgpuTextureViewRelease(WGPUTextureView) { std::abort(); }
 namespace authored_scene { void invalidate_layout() {} }
 namespace ps2::gs::gpu::hw {
+void scene_dialogue_cancel() {} // This fixture never opens a dialogue capture.
 struct Gen {
     unsigned id;
     unsigned w = 0, h = 0, logical_w = 0, logical_h = 0;
     bool widescreen = false;
+    bool obsolete_extent = false;
     WGPUTextureView color_view = nullptr;
     WGPUTexture depth = nullptr, shadow = nullptr;
     bool depth_owner = false;
     std::uint64_t scene_shadow_bytes = 0;
+    void release_color_scratch() { scene_shadow_bytes = 0; }
     std::weak_ptr<const void> sealed_color{};
     WGPUBindGroup render_group = nullptr;
     std::uint64_t render_gen = 0;
@@ -69,7 +73,10 @@ struct Gen {
     native_memory::Layout memory_layout{};
 };
 std::vector<WGPUBindGroup> released_groups;
-namespace memlog { void del_group(WGPUBindGroup group) { released_groups.push_back(group); } }
+namespace memlog {
+void del_group(WGPUBindGroup group) { released_groups.push_back(group); }
+void del_texture(WGPUTexture texture) { wgpuTextureRelease(texture); }
+}
 namespace live {
 using Pg = std::bitset<512>;
 ''',
@@ -102,6 +109,11 @@ struct {
     bool fringe_prepared = false;
     bool motion_capture = false;
     std::uint64_t motion_epoch = 1;
+    struct { unsigned width{}, height{}; } replay_scratch;
+    struct SeedSlot { std::shared_ptr<const void> storage; bool handed_off{}; };
+    struct CanvasSlot { std::shared_ptr<const void> ink; bool handed_off{}; };
+    struct { std::array<SeedSlot, 3> slots{}; } motion_seeds;
+    struct { std::array<CanvasSlot, 24> slots{}; } motion_canvases;
 } LV;
 ''',
         *(scope(cpp, sig) for sig in ('LOp &push_op(', 'void scene_refuse(', 'void scene_import_transfer(')),

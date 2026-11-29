@@ -1,8 +1,13 @@
 #include "at1_new_game_transition.hpp"
+#include "at1_title_backdrop.hpp"
+#include "at1_fmv_hooks.hpp"
 #include "gif.hpp"
+#include "at1_tim2_transfer.hpp"
 #include <stdexcept>
 #include "at1_q38_source.hpp"
+#include "at1_scene_fade.hpp"
 #include "at1_encounter_hud_qa.hpp"
+#include "at1_encounter_hud_carry.hpp"
 
 #include "gs.hpp"
 #include "queue.hpp"
@@ -167,6 +172,7 @@ void note(Odd &o, int path, std::uint32_t reg, char how, std::uint32_t address) 
 }
 
 namespace hse = at1_scene_capture::hse_gif;
+namespace fade = gs::scene_fade;
 
 struct GsSink {
     int path;
@@ -175,11 +181,14 @@ struct GsSink {
     at1::hud_packets::Walker hud{};
     const at1_scene_provenance::Message *scene=nullptr;
     const at1_scene_provenance::Claim *scene_claim=nullptr;
+    const std::uint8_t *fade_at=nullptr;
     void scene_tag(const std::uint8_t *data,std::uint32_t remaining) {
         scene_claim=nullptr;if(!scene||remaining<7)return;
         for(unsigned i=0;i<scene->count;++i)if(data==scene->stream.data()+scene->claims[i].offset){scene_claim=&scene->claims[i];return;}
     }
     unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
+        if (fade_at==data && remaining>=fade::qwords && fade::exact({data,std::size_t(remaining)*16}) &&
+            fade::render()) return fade::qwords;
         hud.begin_tag(data,remaining,tag.d[0],tag.d[1]);
         const auto qwc=at1::native_packets::packet_qwc(tag.d[0],tag.d[1]);
         if (!qwc) return 0;
@@ -250,8 +259,10 @@ struct GsSink {
             if(pair && !gs::g_state.count && at1::hud_packets::current(*pair)) {
                 const auto &v=pair->second;
                 const auto attrs=(gs::g_state.prmodecont&1u)?gs::g_state.prim:gs::g_state.prmode;
-                ::at1::encounter_hud_qa::retired(v.frame,v.epoch,v.owner,v.reserved,
-                                               gs::g_state.ctx[(attrs>>9)&1u].frame);
+                const auto frame=gs::g_state.ctx[(attrs>>9)&1u].frame;
+                namespace carry=::at1::encounter_hud_carry;
+                carry::retirements.observe(v.frame,v.epoch,v.owner,v.display,v.reserved,carry::Target::frame(frame));
+                ::at1::encounter_hud_qa::retired(v.frame,v.epoch,v.owner,v.reserved,frame);
             }
             return;
         }
@@ -432,9 +443,11 @@ struct Held {
     bool masked = false, mid_packet = false, flowing = false;
     std::uint64_t left = 0;
     bool eop = false;
+    bool timed_image = false; // Only the typed setup aired at this PATH3 head.
     std::vector<std::uint8_t> data;
     std::array<hse::Claim,hse::kMaxClaims> claims;
     unsigned claim_count=0;
+    std::optional<fade::Receipt> fade_claim;
 
     auto ranges() {return std::span(claims).first(claim_count);}
     void retire_prefix(std::size_t bytes) {
@@ -484,6 +497,25 @@ void out_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r) {
     gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,qwc*16,&r,sizeof r);
 }
 
+void render_fade(const std::uint8_t *data,std::uint32_t qwc,fade::Receipt claim) {
+    GsSink sink{3};
+    if (fade::contains(claim,0,std::size_t(qwc)*16)) sink.fade_at=data+claim.at;
+    walk(g_paths[3],data,qwc,sink);
+}
+
+void out_fade(const std::uint8_t *data,std::uint32_t qwc,std::size_t begin,
+              std::span<const hse::Claim> claims,const fade::Receipt *claim) {
+    const auto bytes=std::size_t(qwc)*16;
+    if (!claim || !claims.empty() || qwc>fade::bank_bytes/16 || !fade::contains(*claim,begin,bytes)) {
+        if (claims.empty()) out(3,data,qwc); else out_range(data,qwc,begin,claims);
+        return;
+    }
+    const fade::Receipt local{claim->at-static_cast<unsigned>(begin)};
+    if (!gs::queue::active()) {render_fade(data,qwc,local); return;}
+    if (gs::queue::role()!=gs::queue::Role::Vu) scan(g_scan[3],data,qwc);
+    gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,static_cast<unsigned>(bytes),&local,sizeof local);
+}
+
 // How many of these qwords belong to the packet under way; mid_packet is left set when
 // the packet goes on past them.
 std::uint32_t packet_length(const std::uint8_t *data, std::uint32_t qwc) {
@@ -521,7 +553,9 @@ void release(bool only_one) {
     while (done < total && (!h.masked || h.mid_packet)) {
         const std::uint8_t *at = h.data.data() + done * 16;
         const std::uint32_t n = packet_length(at, static_cast<std::uint32_t>(total - done));
-        if(!h.claim_count)out(3,at,n);else out_range(at,n,done*16,h.ranges());
+        if (h.fade_claim) out_fade(at,n,done*16,h.ranges(),&*h.fade_claim);
+        else if (h.claim_count) out_range(at,n,done*16,h.ranges());
+        else out(3,at,n);
         done += n;
         if (only_one && !h.mid_packet) break;
     }
@@ -529,6 +563,10 @@ void release(bool only_one) {
     // Entirely emitted or split claims are terminal; a later equal tag
     // cannot inherit them. Still-held ranges keep their original DMA key.
     if(h.claim_count)h.retire_prefix(consumed);
+    if (h.fade_claim) {
+        if (h.fade_claim->at<consumed) h.fade_claim.reset();
+        else h.fade_claim->at-=static_cast<unsigned>(consumed);
+    }
     h.data.erase(h.data.begin(), h.data.begin() + static_cast<std::ptrdiff_t>(consumed));
 }
 
@@ -537,6 +575,126 @@ void release(bool only_one) {
 bool native_ui_transfer_ready() {
     return !g_held.masked && !g_held.mid_packet && !g_held.left && !g_held.flowing && g_held.data.empty();
 }
+static bool try_scratch_upload(gs::queue::ScratchUpload source,const void *data,unsigned bytes) {
+    return authored_path3_boundary() && !g_scan[3].active &&
+        gs::queue::outbox().try_post(gs::queue::kScratchUpload,3,source,data,bytes);
+}
+
+bool try_title_upload(const gs::at1_title_backdrop::CompactBandDma &band) {
+    using Band=gs::at1_title_backdrop::CompactBandDma;
+    if (!try_scratch_upload(gs::queue::title_upload,&band,sizeof band)) return false;
+    // The authenticated chain writes only H2L setup. No readback or SIGNAL
+    // observes the middle of this STR; preserve its exact terminal scan and
+    // download shadow without re-scanning the earlier seventy-nine tiles.
+    gs::note_transfer(0x50,Band::transfer(band.source.block));
+    gs::note_transfer(0x52,Band::tile_size);
+    const auto q=[](std::uint64_t low,std::uint64_t high) {Reg128 r{};r.d[0]=low;r.d[1]=high;return r;};
+    const std::array tail{q(Band::packed_pair,0xe),q(Band::position(Band::tiles-1),0x51),
+                          q(0,0x53),q(Band::image_tag(Band::tiles-1),0)};
+    scan(g_scan[3],reinterpret_cast<const std::uint8_t *>(tail.data()),tail.size());
+    scan(g_scan[3],band.tiled.data()+(Band::tiles-1)*Band::tile_bytes,Band::tile_bytes/16);
+    if (hold_here()) g_held.eop=true;
+    return true;
+}
+
+bool try_movie_upload(const void *source,std::span<const std::uint8_t> pixels) {
+    using Column=gs::at1_fmv::MovieColumnDma;
+    if (!authored_path3_boundary() || g_scan[3].active ||
+        !gs::queue::outbox().try_post_split(gs::queue::kScratchUpload,3,gs::queue::movie_upload,
+            source,sizeof(Column::Source),pixels.data(),pixels.size())) return false;
+    Column::replay(*static_cast<const Column::Source *>(source),pixels,
+        [](const std::uint8_t *data,unsigned qwc){scan(g_scan[3],data,qwc);});
+    if (hold_here()) g_held.eop=true;
+    return true;
+}
+
+static bool forward_tim2_setup(const at1_tim2_transfer::Setup &setup) {
+    if (!native_ui_transfer_ready()) return false;
+    g_held.mid_packet=true;
+    g_held.left=setup.qwc;
+    g_held.eop=true;
+    g_held.timed_image=true;
+    return true;
+}
+
+static bool forward_tim2_pixels(unsigned qwc) {
+    auto &h=g_held;
+    if (!h.timed_image || !h.mid_packet || !h.eop || h.left!=qwc || !h.data.empty()) return false;
+    // The ordinary GIF path also finishes an active packet after MSKPATH3.
+    h.left=0;
+    h.mid_packet=false;
+    h.timed_image=false;
+    return true;
+}
+
+bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
+    using namespace ps2::gs::queue;
+    auto *const owner=at1_tim2_transfer::active;
+    static const bool original=std::getenv("AT1_TIM2_ORIGINAL")!=nullptr;
+    if (!owner || original || !active() || role()!=Role::Emulation) return false;
+    if (!owner->header_sent) {
+        if (qwc!=6 || address!=owner->descriptor_packet || g_scan[3].active) return false;
+        const auto expected=owner->setup.wire();
+        if (std::memcmp(data,expected.data(),sizeof expected)) return false;
+        if (hold_here() && !forward_tim2_setup(owner->setup)) return false;
+        scan(g_scan[3],data,qwc);
+        post(kScratchUpload,3,tim2_setup,&owner->setup,sizeof owner->setup);
+        owner->header_sent=true;
+        return true;
+    }
+    const auto &path=g_scan[3];
+    if (qwc!=owner->setup.qwc || address!=owner->pixels || !path.active ||
+        path.flg!=2 || path.loop || path.nloop!=qwc) return false;
+    if (hold_here() && !forward_tim2_pixels(qwc)) return false;
+    scan(g_scan[3],data,qwc);
+    post(kScratchUpload,3,tim2_pixels,data,qwc*16);
+    return true;
+}
+
+void transfer_title_upload_queued(const std::uint8_t *payload,std::uint32_t bytes,unsigned source) {
+    using namespace ps2::gs::queue;
+    if (source==tim2_setup) {
+        at1_tim2_transfer::Setup setup;
+        if (bytes!=sizeof setup) throw std::logic_error("invalid TIM2 setup size");
+        std::memcpy(&setup,payload,sizeof setup);
+        if (!setup.valid()) throw std::logic_error("invalid TIM2 setup");
+        if (forward_tim2_setup(setup)) {
+            post(kScratchUpload,3,source,payload,bytes);
+        } else {
+            const auto original=setup.wire();
+            transfer(3,reinterpret_cast<const std::uint8_t *>(original.data()),original.size());
+        }
+        return;
+    }
+    if (source==tim2_pixels) {
+        if (bytes!=1024 && bytes!=32768) throw std::logic_error("invalid TIM2 image size");
+        if (forward_tim2_pixels(bytes/16)) post(kScratchUpload,3,source,payload,bytes);
+        else transfer(3,payload,bytes/16);
+        return;
+    }
+    using Band=gs::at1_title_backdrop::CompactBandDma;
+    using Column=gs::at1_fmv::MovieColumnDma;
+    const auto movie=source==gs::queue::movie_upload ? Column::metadata(payload,bytes) : std::nullopt;
+    if (!movie && (source!=gs::queue::title_upload || bytes!=sizeof(Band)))
+        throw std::logic_error("invalid native scratch upload size");
+    if (native_ui_transfer_ready()) {
+        // This is the actual VIF mask owner. An idle complete EOP leaves
+        // the held cursor at zero just as the original final IMAGE would.
+        g_held.eop=true;
+        gs::queue::post(gs::queue::kScratchUpload,3,source,payload,bytes);
+        return;
+    }
+    const auto hold=[](const std::uint8_t *data,unsigned qwc){transfer(3,data,qwc);};
+    if (movie) {
+        const auto header=sizeof(Column::Source);
+        Column::replay(*movie,{payload+header,bytes-header},hold);
+    } else {
+        Band band;
+        std::memcpy(&band,payload,bytes);
+        band.replay(hold);
+    }
+}
+
 bool authored_path3_boundary() {
     return gs::queue::role()==gs::queue::Role::Emulation &&
            (hold_here() ? native_ui_transfer_ready() : !g_scan[3].active);
@@ -600,21 +758,62 @@ void complete_packed_image_sprite() {
     g_last_tag[3][1] = packed_image_sprite_regs;
 }
 
-void complete_new_game_scratch_upload() {
-    namespace ng = gs::at1_new_game_transition;
+static void complete_scratch_upload(unsigned qwc,unsigned packed,unsigned images,std::uint64_t final_tag) {
     auto &path = g_paths[3];
     assert(!path.active);
-    path.nloop = path.loop = ng::image_qwc;
+    path.nloop = path.loop = qwc;
     path.nreg = 16; // The final IMAGE tag encodes NREG=0.
     path.reg = 0;
     path.flg = 2;
     path.regs = 0;
     path.eop = true;
-    g_tags[3][0] += ng::band_tiles + 1; // Setup and one A+D tag per tile.
-    g_tags[3][2] += ng::band_tiles;
-    g_last_tag[3][0] = ng::image_tag(ng::band_tiles - 1,ng::band_tiles);
+    g_tags[3][0] += packed;
+    g_tags[3][2] += images;
+    g_last_tag[3][0] = final_tag;
     g_last_tag[3][1] = 0;
     gs::g_state.q = 1.0f;
+}
+
+void complete_new_game_scratch_upload() {
+    namespace ng=gs::at1_new_game_transition;
+    complete_scratch_upload(ng::image_qwc,ng::band_tiles+1,ng::band_tiles,
+        ng::image_tag(ng::band_tiles-1,ng::band_tiles));
+}
+
+void complete_movie_scratch_upload(unsigned qwc) {
+    complete_scratch_upload(qwc,2,1,gs::at1_fmv::MovieColumnDma::image_tag(qwc));
+}
+
+bool render_tim2_image_begin(std::uint64_t buf,std::uint64_t pos,std::uint64_t rect,unsigned qwc) {
+    if (!native_ui_render_ready() || !qwc || qwc>0x7fff) return false;
+    auto &path=g_paths[3];
+    gs::g_state.q=1.0f;
+    gs::write(0x50,buf);
+    gs::write(0x51,pos);
+    gs::write(0x52,rect);
+    gs::write(0x53,0);
+    path.active=true;
+    path.nloop=qwc;
+    path.loop=0;
+    path.nreg=16;
+    path.reg=0;
+    path.flg=2;
+    path.regs=0;
+    path.eop=true;
+    ++g_tags[3][0];
+    ++g_tags[3][2];
+    g_last_tag[3][0]=(2ull<<58)|0x8000u|qwc;
+    g_last_tag[3][1]=0;
+    return true;
+}
+
+bool render_tim2_image_data(const std::uint8_t *pixels,unsigned qwc) {
+    auto &path=g_paths[3];
+    if (!path.active || path.flg!=2 || path.loop || qwc!=path.nloop || !path.eop) return false;
+    gs::write_image(pixels,qwc);
+    path.loop=qwc;
+    path.active=false;
+    return true;
 }
 
 // The metadata message never enters Held: a masked/incomplete stream downgrades
@@ -756,16 +955,20 @@ bool transfer_wrapped_path1(const std::uint8_t *head, std::uint32_t head_qwc,
 }
 
 static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims,
-                          const q38::Receipt *fringe=nullptr) {
+                          const q38::Receipt *fringe=nullptr,const fade::Receipt *fade_claim=nullptr) {
     if (path & kEndPacket) [[unlikely]] {  // the message above, should it come through the vector thread's queue
         end_runaway_kick(qwc);
         return;
     }
     Held &h = g_held;
     if (!hold_here()) {
-        if(fringe)out_q38(data,qwc,*fringe);else if(claims.empty())out(path,data,qwc);else out_range(data,qwc,0,claims);
+        if(fringe)out_q38(data,qwc,*fringe);
+        else if(fade_claim)out_fade(data,qwc,0,claims,fade_claim);
+        else if(claims.empty())out(path,data,qwc);
+        else out_range(data,qwc,0,claims);
         return;
     }
+    if (path==3) h.timed_image=false; // ordinary bytes take over the active IMG packet
     if (h.masked || h.mid_packet || h.left || h.flowing || !h.data.empty()) fringe=nullptr;
     release_before_transfer(h);
     if (path != 3) {
@@ -776,7 +979,9 @@ static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,st
     if (h.data.empty() && (!h.masked || h.mid_packet)) {
         while (done < qwc && (!h.masked || h.mid_packet)) done += packet_length(data + static_cast<std::size_t>(done) * 16, qwc - done);
         if(fringe && done==qwc && !h.mid_packet)out_q38(data,done,*fringe);
-        else if(claims.empty())out(3,data,done);else out_range(data,done,0,claims);
+        else if (fade_claim) out_fade(data,done,0,claims,fade_claim);
+        else if (claims.empty()) out(3,data,done);
+        else out_range(data,done,0,claims);
         data += static_cast<std::size_t>(done) * 16;
         qwc -= done;
     }
@@ -789,6 +994,10 @@ static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,st
             if(local>UINT32_MAX)break;
             c.at=static_cast<std::uint32_t>(local);h.claims[h.claim_count++]=c;
         }
+    }
+    if (fade_claim && !h.fade_claim && fade::contains(*fade_claim,std::size_t(done)*16,std::size_t(qwc)*16)) {
+        const auto at=h.data.size()+fade_claim->at-std::size_t(done)*16;
+        if (at<=UINT32_MAX) h.fade_claim=fade::Receipt{static_cast<unsigned>(at)};
     }
     h.data.insert(h.data.end(), data, data + static_cast<std::size_t>(qwc) * 16);
 }
@@ -819,6 +1028,15 @@ static bool q38_trailer(int path,std::uint32_t qwc,std::uint32_t bytes) {
     return path==3 && qwc>=q38::qwords && qwc<=q38::bank_size/16 && bytes==qwc*16+sizeof(q38::Receipt);
 }
 
+void transfer_fade(const std::uint8_t *data,std::uint32_t qwc,fade::Receipt r) {
+    transfer_impl(3,data,qwc,{},nullptr,&r);
+}
+
+static bool fade_trailer(int path,std::uint32_t qwc,std::uint32_t bytes) {
+    static_assert(sizeof(fade::Receipt)!=sizeof(q38::Receipt) && sizeof(fade::Receipt)%sizeof(hse::Claim)!=0);
+    return path==3 && qwc>=fade::qwords && qwc<=fade::bank_bytes/16 && bytes==qwc*16+sizeof(fade::Receipt);
+}
+
 static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
     const auto prefix=std::uint64_t(qwc)*16;
     if(path!=3 || bytes<=prefix)return 0;
@@ -828,7 +1046,7 @@ static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
 }
 std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
     if (path==2 && qwc==6 && bytes==qwc*16+sizeof(gs::at1_new_game_transition::ReadbackSlice)) return qwc*16;
-    return (q38_trailer(path,qwc,bytes)||trailer_count(path,qwc,bytes))?qwc*16:bytes;
+    return (fade_trailer(path,qwc,bytes)||q38_trailer(path,qwc,bytes)||trailer_count(path,qwc,bytes))?qwc*16:bytes;
 }
 
 [[gnu::noinline]] static void handle_trailer(bool vu,const std::uint8_t *data,std::uint32_t qwc,unsigned count) {
@@ -846,7 +1064,8 @@ std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
     else render_hse(data,qwc,claims);
 }
 void transfer_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
-    if(q38_trailer(path,qwc,bytes))transfer_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
+    if(fade_trailer(path,qwc,bytes))transfer_fade(data,qwc,fade::read<fade::Receipt>(data+qwc*16));
+    else if(q38_trailer(path,qwc,bytes))transfer_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
     else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(true,data,qwc,count);
     else transfer(path,data,qwc);
 }
@@ -857,7 +1076,8 @@ void render_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint
         std::memcpy(&slice,data+qwc*16,sizeof slice);
         return gs::at1_new_game_transition::render_capture_setup(data,qwc,slice);
     }
-    if(q38_trailer(path,qwc,bytes))render_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
+    if(fade_trailer(path,qwc,bytes))render_fade(data,qwc,fade::read<fade::Receipt>(data+qwc*16));
+    else if(q38_trailer(path,qwc,bytes))render_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
     else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(false,data,qwc,count);
     else render(path,data,qwc);
 }

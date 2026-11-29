@@ -1,4 +1,5 @@
 #include "gs/gs.hpp"
+#include "ps2/native_pointer.hpp"
 #include <stdexcept>
 namespace ps2 {std::uint64_t now(){throw std::runtime_error("unexpected scheduler");}std::uint64_t frame_count(){return 0;}std::uint64_t scheduled_at(int){throw std::runtime_error("unexpected scheduler");}void schedule(int,std::uint64_t,std::function<void()>){throw std::runtime_error("unexpected scheduler");}}
 namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpected interrupt");}}
@@ -20,6 +21,11 @@ namespace ps2::gif {bool native_ui_render_ready(){throw std::runtime_error("unex
 namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}
 namespace ps2 {void native_pointer_presented(std::uint64_t token,bool){if(token)throw std::runtime_error("unexpected live present token");}}
 namespace ps2 {void native_pointer_presented(std::uint64_t token,bool success,bool){native_pointer_presented(token,success);}}
+namespace ps2 {
+void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, const ::at1::dialogue_scene::Receipt &) {
+    native_pointer_presented(frame,success,viewport);
+}
+}
 namespace ps2::crash {void enter_thread(Thread){}}
 // Experimental hardware raster route is OFF. These are deliberately invalid if
 // unexpectedly reached; the tested compute painter uses the complete gs.wgsl.

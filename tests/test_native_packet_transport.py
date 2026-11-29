@@ -14,12 +14,12 @@ def production_transport_source():
         'Path g_paths[4],g_scan[4]; std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{},g_runaway[4]{};',
         'constexpr int kEndPacket=0x100; unsigned g_stat=0; void note(int&,int,unsigned,char,unsigned){} bool exists(unsigned){return true;}',
         'template<typename Sink>\n'+scope(gif,'void walk(Path &p,'),
-        'namespace hse=at1_scene_capture::hse_gif; namespace q38=q38_source;',
+        'namespace hse=at1_scene_capture::hse_gif; namespace q38=q38_source; namespace fade=gs::scene_fade;',
         scope(gif,'struct GsSink {')+';', scope(gif,'struct HseSink : GsSink {')+';',
         scope(gif,'void render_hse('), scope(gif,'struct Q38Sink : GsSink {')+';',scope(gif,'void render_q38('),
         scope(gif,'void scan(Path &p,'),scope(gif,'struct Held {')+' g_held;',
         scope(gif,'bool hold_here() {'),scope(gif,'void out(int path,'),scope(gif,'[[gnu::noinline]] void out_range('),
-        scope(gif,'void out_q38('),scope(gif,'std::uint32_t packet_length('),scope(gif,'void release(bool only_one)'),
+        scope(gif,'void out_q38('),scope(gif,'void render_fade('),scope(gif,'void out_fade('),scope(gif,'std::uint32_t packet_length('),scope(gif,'void release(bool only_one)'),
         scope(gif,'bool native_ui_transfer_ready() {'),scope(gif,'bool native_ui_render_ready() {'),
         scope(gif,'bool authored_path3_boundary() {'),
         scope(gif,'void drop_held() {'),scope(gif,'void reset_scan() {'),
@@ -29,13 +29,14 @@ def production_transport_source():
         scope(gif,'void render_native('),scope(gif,'void render_native_queued('),scope(gif,'void transfer_scene('),scope(gif,'void render_scene('),
         scope(gif,'static void release_before_transfer('),scope(gif,'static void transfer_impl('),
         scope(gif,'void transfer(int path,'),scope(gif,'void transfer_hse('),
-        scope(gif,'void transfer_q38('),scope(gif,'static bool q38_trailer('),scope(gif,'static unsigned trailer_count('),scope(gif,'std::uint32_t stream_bytes('),
+        scope(gif,'void transfer_q38('),scope(gif,'void transfer_fade('),scope(gif,'static bool fade_trailer('),scope(gif,'static bool q38_trailer('),scope(gif,'static unsigned trailer_count('),scope(gif,'std::uint32_t stream_bytes('),
         scope(gif,'[[gnu::noinline]] static void handle_trailer('),scope(gif,'void transfer_queued('),scope(gif,'void render_queued('),
         scope(gif,'void set_path3_masked('),scope(gif,'void state(ps2::state::Stream &s) {')]
     gs=(RT/'src/gs/gs.cpp').read_text()
     system=(RT/'src/system.cpp').read_text()
     source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
-    source=('#include "at1_encounter_hud_qa.hpp"\n'
+    source=('#include "at1_encounter_hud_carry.hpp"\n'
+            '#include "at1_encounter_hud_qa.hpp"\n'
             '#include "at1_new_game_transition.hpp"\n'
             'namespace ps2::gs::at1_new_game_transition {\n'
             'void render_capture_setup(const std::uint8_t*,std::uint32_t,const ReadbackSlice&){std::abort();}\n}\n'

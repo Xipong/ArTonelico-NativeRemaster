@@ -95,13 +95,16 @@ void reset() {
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
     unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_SCALE");
     unsetenv("AT1_FAKE_DXC");
-    unsetenv("PS2_AT1_TITLE_ORIGINAL"); unsetenv("AT1_NEW_GAME_BAND_QA");
+    unsetenv("PS2_AT1_TITLE_ORIGINAL");
 }
 }
 namespace ps2 {
 Options g_options;
 void native_pointer_presented(std::uint64_t, bool) { fake::check(false, "startup retired an unowned picture"); }
 void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_pointer_presented(frame,success); }
+void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, const ::at1::dialogue_scene::Receipt &) {
+    native_pointer_presented(frame,success,viewport);
+}
 }
 const char kBlitShader[] = "fake blit WGSL";
 const char kSourceMemoryShader[] = "fake source-memory WGSL";
@@ -174,6 +177,8 @@ void Consumer::prepare_localization() {
 }
 }
 extern "C" {
+void wgpuSetLogCallback(WGPULogCallback,void *) {}
+void wgpuSetLogLevel(WGPULogLevel) {}
 WGPUInstance wgpuCreateInstance(const WGPUInstanceDescriptor *d) {
     using namespace fake;
     if (init_failure == "success" || init_failure == "unavailable")

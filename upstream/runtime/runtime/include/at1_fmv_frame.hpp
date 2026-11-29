@@ -134,6 +134,7 @@ inline constexpr std::uint32_t ready_return = 0x0014cec0, draw_return = 0x0014d5
 inline constexpr std::uint32_t poll_return = 0x0014d034;
 inline constexpr std::uint32_t vm_poll_return = 0x00198828;
 inline constexpr std::uint32_t vm_movie = 0x00d086d8, vm_object = vm_movie + 8;
+inline constexpr unsigned vm_record = 92;
 inline constexpr std::uint32_t current_record = 0x00592ac0, movie_table = 0x005922a0;
 inline constexpr std::uint32_t one = 0x3f800000;
 
@@ -154,7 +155,7 @@ inline const RetailMovie *supported_movie(std::span<const std::uint8_t> ram,
         // this owner, not in the blocking player's global selector. 1987E0
         // polls exactly that object; on completion it clears the active byte.
         id = word(vm_movie+4)&0xffffu;
-        if ((word(vm_movie)&0xffu) != 1u || id != 92u) return nullptr;
+        if ((word(vm_movie)&0xffu) != 1u || id != vm_record) return nullptr;
     } else return nullptr;
     const auto *movie = retail_movie(id);
     if (!movie) return nullptr;

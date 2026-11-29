@@ -46,35 +46,39 @@ struct OrderedGifCapture {
         discard();
     }
 
-    // Only independently authenticated complete sprite tags may be retired.
-    // Preserve the original message boundaries for everything around them.
-    template<class Render, class Retire>
-    void replay_retiring_sprites(std::span<const unsigned> offsets, Render &&render, Retire &&retire) {
-        unsigned offset = 0, sprite = 0;
-        replay([&](int path, const std::uint8_t *data, unsigned count) {
-            while (count && sprite < offsets.size()) {
-                const auto begin = offsets[sprite];
-                const auto end = begin + gif::packed_image_sprite_qwc;
-                assert(offset < end);
-                unsigned run;
-                if (offset < begin) {
-                    run = std::min(count,begin-offset);
-                    render(path,data,run);
-                } else {
-                    if (offset == begin) retire(sprite);
-                    run = std::min(count,end-offset);
-                    if (offset+run == end) ++sprite;
-                }
-                offset += run;
-                data += std::size_t(run)*16;
-                count -= run;
+    // Only authenticated complete ranges may be retired. A refused range
+    // and all bytes around a retired range keep their original fragments.
+    template<class Range, class Render, class Retire>
+    void replay_retiring(unsigned ranges, Range &&bounds, Render &&render, Retire &&retire) {
+        unsigned offset=0, index=0;
+        bool skip=false;
+        replay([&](int path,const std::uint8_t *data,unsigned count) {
+            while (count && index<ranges) {
+                const auto [begin,end]=bounds(index);
+                assert(offset<end);
+                if (offset==begin) skip=retire(index);
+                const auto limit=offset<begin ? begin : end;
+                const auto run=std::min(count,limit-offset);
+                if (offset<begin || !skip) render(path,data,run);
+                offset+=run;
+                if (offset==end) ++index;
+                data+=std::size_t(run)*16;
+                count-=run;
             }
             if (count) {
                 render(path,data,count);
-                offset += count;
+                offset+=count;
             }
         });
-        assert(sprite == offsets.size());
+        assert(index==ranges);
+    }
+
+    template<class Render, class Retire>
+    void replay_retiring_sprites(std::span<const unsigned> offsets, Render &&render, Retire &&retire) {
+        replay_retiring(static_cast<unsigned>(offsets.size()),[&](unsigned index) {
+            const auto begin=offsets[index];
+            return std::array{begin,begin+gif::packed_image_sprite_qwc};
+        },render,[&](unsigned index) {retire(index); return true;});
     }
 
     // A matching controller message is handled by the caller. All other

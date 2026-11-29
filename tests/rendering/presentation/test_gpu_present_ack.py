@@ -13,6 +13,7 @@ import re
 import shlex
 import subprocess
 import unittest
+from unittest.mock import patch
 
 PROJECT = Path(__file__).resolve().parents[3]
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
@@ -20,7 +21,7 @@ WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'
 RUNTIME_MOTION_CASES = (
     'slots', 'source-fence', 'draw-fence', 'expired', 'acquire-failure',
     'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut', 'epoch-cut',
-    'hz120', 'hz144', 'hz165', 'hz200', 'hz240', 'hz360',
+    'hz120', 'hz144', 'hz165', 'hz200', 'hz240', 'hz360', 'hz360-phase-offset',
 )
 OLDER_SOURCE_CASES = ('older-acquire-failure', 'older-superseded', 'older-cap', 'older-successor-gate')
 RETAINED_VISIBILITY_ROUTES = ((2, 'vulkan'), (2, 'metal'), (0, 'dx12'), (1, 'dx12'))
@@ -55,6 +56,7 @@ def presentation_scopes(source: str) -> str:
     const bool measure = false, post_writes = post::mode() == 1;
     // No native prefix is recorded, so only the final owner can upload.
     const struct { bool deferred_upload; } chunk_state{post_writes};
+    SceneMotionOutput::Commands finished_suffix;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.
@@ -89,6 +91,7 @@ def presentation_scopes(source: str) -> str:
             if (fake::stage_scene(source_frame)) return true;
             if (fake::native_texture_without_motion) {
                 g_picture.texture_scene=true; // exact texture seal, no candidate token
+                g_scene_texture.texture.encounter_field=fake::encounter_field;
                 return true;
             }
             return fake::scene_promoted;
@@ -184,10 +187,102 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertIn(f"overlapping seals: {scenario} cannot take successor's turn PASS", proc.stdout)
 
+    def test_clocked_originals_keep_their_deadlines_and_fifo(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                proc = self.run_case(self.binary, mode, 'clocked-originals')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('immutable FIFO, exact deadlines and retirement PASS', proc.stdout)
+
+    def test_held_transport_keeps_exact_hud_and_stages_future_pair(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                proc = self.run_case(self.binary, mode, 'held-transport')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('exact HUD, ordered original ACKs and future-pair isolation PASS', proc.stdout)
+
+    def test_held_prequeue_submits_before_its_exact_composite(self):
+        for scenario, receipt in (
+            ('held-prequeue', 'long record, early spare submit and exact composite PASS'),
+            ('held-prequeue-short', 'short runway preserves both originals PASS'),
+            ('held-prequeue-owner', 'native owner releases before exact ready wake and submit PASS'),
+        ):
+            with self.subTest(scenario=scenario):
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE': '2001:2004'}):
+                    proc = self.run_case(self.binary, 2, scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(f'held prequeue: {receipt}', proc.stdout)
+                if scenario != 'held-prequeue-short':
+                    self.assertRegex(proc.stderr, r'after=2003 slot=6 result=finish-ready .*finish_us=\d+ finish_cpu_ticks=\d+')
+                    self.assertRegex(proc.stderr, r'after=2003 slot=6 result=queue-submitted .*observed=[1-9]\d*')
+                if scenario == 'held-prequeue-owner':
+                    self.assertRegex(proc.stderr, r'after=2003 slot=6 result=queue-owner\b')
+
+    def test_parallel_motion_leaves_room_for_mandatory_sources(self):
+        for scenario, reason in (('held-producer-pressure','producer-pressure'),('held-native-pressure','native-pressure')):
+            with self.subTest(scenario=scenario):
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE': '2001:2004', 'AT1_MOTION_PARALLEL_FINISH_QA': '1'}):
+                    proc = self.run_case(self.binary, 2, scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('source priorities and both exact originals PASS', proc.stdout)
+                self.assertIn(f'result={reason}', proc.stderr)
+
+    def test_parallel_followup_preserves_intervening_source_runway(self):
+        for scenario, receipt in (('held-source-pressure','declined warm follow-up'),('held-source-room','two interiors')):
+            with self.subTest(scenario=scenario):
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004','AT1_MOTION_PARALLEL_FINISH_QA':'1'}):
+                    proc = self.run_case(self.binary, 2, scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(f'held source runway: {receipt} and exact B PASS', proc.stdout)
+                if scenario == 'held-source-pressure':
+                    self.assertRegex(proc.stderr, r'after=2003 slot=9 result=held-source-pressure .*runway_us=3666 ')
+                else:
+                    self.assertRegex(proc.stderr, r'after=2003 slot=6 result=queue-submitted ')
+
+    def test_source_ledger_distinguishes_composite_and_retained_success(self):
+        for scenario, reason in (('held-source-pressure','retire-successor-due'),
+                                 ('held-source-room','retire-held-composite')):
+            with self.subTest(scenario=scenario):
+                with patch.dict(os.environ, {'AT1_HELD_SOURCE_LEDGER':'2001:2003','AT1_MOTION_PARALLEL_FINISH_QA':'1'}):
+                    proc = self.run_case(self.binary, 2, scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(f'[source-ledger] frame=2002 phase={reason} related=2003', proc.stderr)
+                self.assertNotIn('[source-ledger] frame=2002 phase=ack-shown', proc.stderr)
+                self.assertIn('[source-ledger] frame=2003 phase=retained-attempt', proc.stderr)
+                self.assertRegex(proc.stderr, r'frame=2003 phase=surface-(inline|post) ')
+                self.assertIn('[source-ledger] frame=2003 phase=ack-shown', proc.stderr)
+                self.assertNotIn('[source-ledger] frame=2004 ', proc.stderr)
+                self.assertRegex(proc.stderr, r'\[source-ledger-end\] records=[1-9][0-9]* omitted=0')
+
+    def test_reserving_exact_h_keeps_ordinary_sources_and_faster_motion(self):
+        scenarios=('reserve-h','reserve-h-retry','reserve-h-overlay','reserve-no-h','reserve-no-b',
+                   'reserve-native-pressure','held-source-room')
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario):
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004','AT1_MOTION_PARALLEL_FINISH_QA':'1',
+                                            'AT1_MOTION_RESERVE_HELD_QA':'1'}):
+                    proc = self.run_case(self.binary, 2, scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                if scenario=='held-source-room':
+                    self.assertIn('two interiors and exact B PASS',proc.stdout)
+                    continue
+                self.assertIn('reserved exact H: ordinary B and exact accounting PASS',proc.stdout)
+                if scenario=='reserve-h':
+                    self.assertIn('result=held-slot-reserved',proc.stderr)
+                    self.assertRegex(proc.stderr,r'after=2003 slot=6 result=selected .*runway_us=15900 ')
+                    self.assertEqual(proc.stderr.count('[motion-output] hz=360'),1)
+                    self.assertIn('[motion-output] held=2002 before=2001 after=2003 slot=6',proc.stderr)
+                else:
+                    self.assertNotIn('[motion-output] held=2002',proc.stderr)
+
     def test_motion_without_typed_author_keeps_fused_source(self):
-        proc = self.run_case(self.binary, 2, 'motion-no-candidate')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('source operations: submits=1 acquired=1 presents=1 acks=1', proc.stdout)
+        for scenario in ('motion-no-candidate', 'clocked-fused'):
+            with self.subTest(scenario=scenario):
+                proc = self.run_case(self.binary, 2, scenario)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('source operations: submits=1 acquired=1 presents=1 acks=1', proc.stdout)
+                if scenario == 'clocked-fused':
+                    self.assertIn('source lock: fused and retained exact deadline PASS', proc.stdout)
 
     def test_depth_four_preserves_motion_fences_and_source_acks(self):
         for mode in (0, 1, 2):
@@ -218,12 +313,20 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('field history: duplicate, skipped, rewind, progressive and reset PASS', proc.stdout)
 
+    def test_parallel_finish_retires_one_complete_ordered_ticket(self):
+        result = run_presentation_case(self.binary, 0, 'parallel-finish')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('atomic submit, partial failure and expiry PASS', result.stdout)
+
     def test_optional_dx12_finish_does_not_block_canonical_sources(self):
         for mode in (0, 2):
             with self.subTest(submit_thread=mode):
-                proc = self.run_case(self.binary, mode, 'optional-finish')
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE': '104:110'}):
+                    proc = self.run_case(self.binary, mode, 'optional-finish')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('late disposal, canonical progress, exact in-window queue and ACK PASS', proc.stdout)
+                self.assertRegex(proc.stderr, r'\[motion-prepare\] before=101 after=102 slot=1 result=finish-expired\b')
+                self.assertRegex(proc.stderr, r'\[motion-prepare\] before=109 after=110 slot=1 result=finish-ready\b')
 
     def test_returned_device_loss_retires_exact_source_negatively(self):
         for mode in (0, 1, 2):
@@ -291,7 +394,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertIn('acquired image released without present/discard', proc.stderr)
 
     def test_bypassed_native_presentation_cap_is_detected(self):
-        gate = 'if (!host_presentation::begin()) {'
+        gate = 'if (!begin_source_surface(g_picture,original)) {'
         self.assertEqual(self.scoped.count(gate), 1)
         mutant = self.compile(self.scoped.replace(gate, 'if (false) {'), 'gpu-present-bypassed-cap')
         proc = self.run_case(mutant, 0)

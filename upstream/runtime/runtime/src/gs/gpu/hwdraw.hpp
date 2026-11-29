@@ -17,6 +17,7 @@
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
 namespace at1::hd { struct Image; }
+#include "at1_dialogue_scene.hpp"
 namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
 
 namespace ps2::gs::gpu::hw {
@@ -133,6 +134,9 @@ struct SceneBatch {
     bool audit_wide = false; // actual ingress frame is in the existing scene-audit window
     std::span<const std::uint32_t> mipmaps{}; // eight immutable TEX1/level words per setup
     std::optional<::at1::wgpu_scene::RGB24WholeLayer> title_coat;
+    std::uint32_t actor_tip_ordinal=~0u;
+    std::uint64_t actor_tip_source{}, actor_tip_serial{};
+    std::uint32_t actor_tip_slot{};
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -220,6 +224,15 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
                          std::uint32_t param_offset, const ScenePartyPart *party);
 void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
 void scene_party_finish_source(std::uint64_t frame, bool wide);
+// Begin/end follow the complete authenticated AOT draw. Canonical commands
+// and attachment contents stay valid if collection cannot be moved as a unit.
+bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket);
+at1::dialogue_scene::Receipt scene_dialogue_end(
+    const at1::dialogue_scene::Ticket &ticket, std::span<ScenePartyParam> params);
+void scene_dialogue_cancel();
+void scene_dialogue_retire();
+at1::dialogue_scene::Receipt scene_dialogue_selected();
+
 struct ScenePicture {
     std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0, sprites = 0, canvases = 0;
     const char *reason = "no eligible scene content";
@@ -242,6 +255,7 @@ struct SceneTexture {
     // Exact source token with a possible typed draw in this seal. Zero proves
     // no candidate; nonzero is not coverage or permission to interpolate.
     std::uint64_t motion_candidate{};
+    std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     explicit operator bool() const { return view && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
@@ -263,6 +277,9 @@ struct SceneColorTarget {
     std::uint32_t bp{}, bw{}, psm{}; // GS blocks (256 B), width in 64-texel units, PSM
     bool operator==(const SceneColorTarget &) const = default;
 };
+// Read-only field owner of the exact GS color target. Never detaches a color
+// lease, resumes a bank, reorders operations, or grants permission to draw.
+std::uint64_t scene_encounter_field(SceneColorTarget);
 // A live attachment with the exact canonical color owner, not merely an
 // attachment of the expected size. This does not authorize any write.
 SceneAttachment scene_attachment_for_color(SceneColorTarget);
@@ -283,6 +300,7 @@ struct SceneMotionFrame {
     ::at1::effect_author::Group group;
     std::vector<::at1::wgpu_scene::AuthoredPart> parts;
     ::at1::wgpu_scene::MotionScene::Lease scene;
+    std::uint64_t held_world_source{}; // exact intervening scanout of the previous world's color
 };
 // Render owner only. Capture never changes canonical draw admission, and
 // defaults to off. A seal is consumable once, after its command is recorded.
@@ -305,6 +323,7 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
                   const ::at1::effect_author::Group *recipe=nullptr,
                   std::shared_ptr<const ::at1::wgpu_scene::EffectRenderer::Recording> resident={});
 bool scene_pending();
+std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);
 // Post-planning canonical command classification. An uncovered ordinary
 // raster can only be crossed at the exact position of its certified mirror.
@@ -342,6 +361,8 @@ WGPUBuffer gather_native_palette(WGPUCommandEncoder encoder,WGPUComputePassEncod
                                  WGPUBuffer records,unsigned first,unsigned count,unsigned scale,
                                  const std::bitset<512> &pages);
 bool dirty_surfaces_touch(const std::bitset<512> &pages);
+// Check pending native writers after the already encoded palette frontier.
+bool scene_palette_batch_disjoint(std::uint32_t through,const std::bitset<512> &reads);
 // Close any open pass, encode the preceding native work, then call at a
 // source-memory read/write boundary. Packed bytes are an export of native
 // attachments and never an independent raster result.
@@ -360,10 +381,20 @@ struct SceneEncodeChunks {
     void *context{};
     void (*split)(void *, WGPUCommandEncoder &){};
     unsigned work{};
+    // Only the canonical logical submit can carry tagged field lanes across
+    // several scene_encode calls. Each split starts a fresh encoder domain.
+    unsigned world_field_tag{};
+};
+// Borrowed submit-arena records in increasing command order, all at or
+// before upto. Packed CLUT storage has already been recorded by the caller.
+struct ScenePaletteLatch {
+    std::uint32_t command;
+    const std::uint32_t *record;
 };
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                                     WGPUComputePassEncoder pass, WGPUBindGroup scene_data,
-                                    SceneEncodeChunks *chunks);
+                                    SceneEncodeChunks *chunks,
+                                    std::span<const ScenePaletteLatch> palette_latches = {});
 void scene_submitted();
 
 extern bool g_memlog;

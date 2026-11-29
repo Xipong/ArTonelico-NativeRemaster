@@ -47,7 +47,9 @@ struct SourceTime {
 };
 
 inline constexpr int max_rate_hz = 360;
-inline constexpr unsigned max_interior_slots = max_rate_hz / 60 - 1;
+inline constexpr unsigned nominal_source_rate_hz = 60;
+inline constexpr unsigned max_single_source_slots = max_rate_hz / nominal_source_rate_hz - 1;
+inline constexpr unsigned max_interior_slots = 2 * max_rate_hz / nominal_source_rate_hz - 1;
 inline constexpr bool supported_rate(int hz) noexcept {
     return hz == 0 || hz == 120 || hz == 144 || hz == 165 || hz == 200 || hz == 240 || hz == max_rate_hz;
 }

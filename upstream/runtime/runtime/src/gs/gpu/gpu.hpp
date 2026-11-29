@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_dialogue_scene.hpp"
 
 #include "../gs.hpp"
 
@@ -51,7 +52,7 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
                       std::span<std::array<std::uint32_t,2>>);
 // Caller proves the authored RGB bytes and exact position of this sprite in
 // the original stream. False means the caller must draw the original sprite.
-bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t> rgb);
+bool draw_authored_rgb24_band(const State &,const Vertex *,std::span<const std::uint8_t> rgb,bool owning_cell=false);
 bool prepare_title(const State &, const at1_title_backdrop::Plan &);
 inline bool title_pending = false; // owned by the GS render thread
 bool draw_title_sprite(const State &, const Vertex *, int);
@@ -66,6 +67,7 @@ bool draw_authored_scene(const ::at1::effect_author::Group &);
 // A cut that reads scene depth must bind the original FRAME/ZBUF owner.
 bool draw_authored_scene_for_target(const ::at1::effect_author::Group &,std::uint64_t frame,std::uint64_t zbuf);
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
+bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket);
 bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **reason = nullptr);
 bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const char **reason = nullptr);
 // Render owner: owned full-window layer, sealed only with its exact source frame.
@@ -85,7 +87,8 @@ void flush();
 void texflush();
 void wait_idle();
 void download(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t bytes = kMemorySize);
-bool pull_native_capture_page(std::uint8_t *page, std::uint32_t bank_offset, std::uint32_t page_offset);
+// Render-owner borrow. Consume or retire it before the next capture-page request.
+std::span<const std::uint8_t> native_capture_page(std::uint32_t bank_offset, std::uint32_t page_offset);
 bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, std::uint32_t serial);
 bool finish_download(std::uint32_t serial);
 // Render owner only. Hard reset/load cancel the existing ticket; soft reset
@@ -114,7 +117,8 @@ void set_scheduled_presentation(bool enabled, void (*wake_render)() = nullptr);
 void set_scheduled_surface_visible(bool visible);
 // Render owner: an unreleased successor would replace one eligible, exact
 // unsubmitted predecessor. No submission, timing or capture-policy change.
-bool pending_source_precedes(std::uint64_t next_source);
+bool pending_source_precedes(std::uint64_t next_source,bool *exact_original=nullptr);
+std::size_t pending_world_draws();
 bool scheduled_picture_available();
 // With an available retained picture, can a busy source queue defer its repeat?
 bool scheduled_picture_needs_present();
@@ -125,6 +129,7 @@ struct ScheduledMotionPair {
     std::uint64_t before{}, after{};
     PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};
     PresentationClock::time_point midpoint{}, midpoint_expires{}; // fixed pair-local host turn
+    PresentationClock::time_point held_deadline{}; // layer change inside a certified world interval
     explicit operator bool() const noexcept { return before && after; }
 };
 struct ScheduledMotionSlot {
@@ -133,7 +138,7 @@ struct ScheduledMotionSlot {
     unsigned hz{}, ordinal{};
 };
 ScheduledMotionPair scheduled_motion_pair();
-void prepare_nominal_motion(const ScheduledMotionSlot &slot); // CPU recording only; never acquires or submits
+void prepare_nominal_motion(const ScheduledMotionSlot &slot); // optional draw preparation; never acquires or presents
 bool pending_midpoint_turn(); // nonblocking render-queue handoff to the host pump
 PresentationClock::time_point scheduled_source_deadline();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);

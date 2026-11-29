@@ -244,7 +244,7 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
             current = files[name].decode()
             raw = current.removeprefix(dialogue.INCLUDE)
             raw = raw.replace(f'    set32(c.r[15], {dialogue.NAMESPACE}.pressed_read(c, {RAM}, ld32((c.r[15].w[0] - 5584u))));\n', dialogue.READ)
-            raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
+            raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|finish_balloon|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
             raw = re.sub(re.escape(dialogue.NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
             expected = dialogue.transform_unit(name, raw)
             if current != expected:

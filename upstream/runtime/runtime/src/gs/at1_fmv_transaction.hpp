@@ -27,6 +27,33 @@ struct Refusal {
     std::uint64_t actual[2]{}, expected[2]{};
 };
 
+inline PacketWitness packet_witness(const Frame &frame,Geometry g,std::uint64_t tex0) {
+    const auto h=g.decoded_height();
+    std::array<Vertex, 2> v{};
+    for (auto &p:v) {
+        p.x=frame.x; p.y=frame.y; p.q=1.0f; p.u=p.v=g.phase();
+        p.r=std::uint8_t(frame.rgba); p.g=std::uint8_t(frame.rgba>>8);
+        p.b=std::uint8_t(frame.rgba>>16); p.a=std::uint8_t(frame.rgba>>24);
+    }
+    v[1].x+=g.strip_dx(); v[1].y+=height*16;
+    v[1].u+=strip_width*16; v[1].v+=h*16;
+    return PacketWitness{tex0,v};
+}
+
+template<class Equal>
+bool qualify_draw_tail(const Reg128 *q,const Frame &frame,Geometry g,unsigned i,std::uint64_t tex0,const Equal &same) {
+    const auto x=frame.x+i*g.strip_dx(), phase=g.phase();
+    const auto colors0=(frame.rgba&255u)|(std::uint64_t((frame.rgba>>8)&255u)<<32);
+    const auto colors1=((frame.rgba>>16)&255u)|(std::uint64_t(frame.rgba>>24)<<32);
+    return same(q[0],(1ull<<60)|0x8001u,0xe) && same(q[1],0,0x3f) &&
+        same(q[2],gif::packed_image_sprite_tag,gif::packed_image_sprite_regs) &&
+        same(q[3],colors0,colors1) && same(q[4],tex0,0) &&
+        same(q[5],phase|(std::uint64_t(phase)<<32),0) &&
+        same(q[6],x|(std::uint64_t(frame.y)<<32),0) &&
+        same(q[7],(strip_width*16+phase)|(std::uint64_t(g.decoded_height()*16+phase)<<32),0) &&
+        same(q[8],(x+g.strip_dx())|(std::uint64_t(frame.y+height*16)<<32),0);
+}
+
 // The pinned producer emits two A+D tags from 0x14D078, followed by one
 // IMAGE tag and its DMA payload. 0x10DE48/0x111844 then write the TEXFLUSH
 // and PRE/PRIM sprite. The whole N=40 stream must match, not just the tag
@@ -47,8 +74,6 @@ inline std::optional<PacketWitness> qualify(std::span<const Reg128> stream, cons
     };
     constexpr auto ad = 1ull<<60;
     constexpr auto row_bytes = strip_width*sizeof(std::uint32_t);
-    const std::uint64_t colors0 = (frame.rgba&255u) | (std::uint64_t((frame.rgba>>8)&255u)<<32);
-    const std::uint64_t colors1 = ((frame.rgba>>16)&255u) | (std::uint64_t(frame.rgba>>24)<<32);
     const auto tex0 = stream[upload_header_qwc + payload + 4].d[0];
     for (unsigned i=0; i<g.strips(); ++i) {
         const auto *q = stream.data() + stride*i;
@@ -62,21 +87,9 @@ inline std::optional<PacketWitness> qualify(std::span<const Reg128> stream, cons
                 return {};
             }
         q += upload_header_qwc + payload;
-        const auto x = frame.x+i*g.strip_dx(), phase=g.phase();
-        if (!same(q[0],ad|0x8001u,0xe) || !same(q[1],0,0x3f) || !same(q[2],gif::packed_image_sprite_tag,gif::packed_image_sprite_regs) ||
-            !same(q[3],colors0,colors1) || !same(q[4],tex0,0) || !same(q[5],phase|(std::uint64_t(phase)<<32),0) ||
-            !same(q[6],x|(std::uint64_t(frame.y)<<32),0) || !same(q[7],(strip_width*16+phase)|(std::uint64_t(h*16+phase)<<32),0) ||
-            !same(q[8],(x+g.strip_dx())|(std::uint64_t(frame.y+height*16)<<32),0)) return {};
+        if (!qualify_draw_tail(q,frame,g,i,tex0,same)) return {};
     }
-    std::array<Vertex, 2> v{};
-    for (auto &p:v) {
-        p.x=frame.x; p.y=frame.y; p.q=1.0f; p.u=p.v=g.phase();
-        p.r=std::uint8_t(frame.rgba); p.g=std::uint8_t(frame.rgba>>8);
-        p.b=std::uint8_t(frame.rgba>>16); p.a=std::uint8_t(frame.rgba>>24);
-    }
-    v[1].x+=g.strip_dx(); v[1].y+=height*16;
-    v[1].u+=strip_width*16; v[1].v+=h*16;
-    return PacketWitness{tex0,v};
+    return packet_witness(frame,g,tex0);
 }
 
 // Keep at most the last distinct complete image. A different playhead or
@@ -115,16 +128,14 @@ struct PreparedFrame {
     }
 };
 
-inline std::optional<PreparedFrame> prepare(std::span<const Reg128> stream, Frame &frame, const State &inherited,
-                                            FrameMaterial &materials, Refusal *why = nullptr) {
-    auto packet = qualify(stream, frame, why);
-    if (!packet) return {};
+inline std::optional<PreparedFrame> prepare_witness(const PacketWitness &packet,Frame &frame,
+        const State &inherited,FrameMaterial &materials,Refusal *why) {
     State state = inherited;
     state.prim = 0x156;
-    state.ctx[0].tex0 = packet->tex0;
+    state.ctx[0].tex0 = packet.tex0;
     // CLD and Z writes remain ordered against the compatible scratch uploads.
-    if (!expand(frame,state,packet->first)) {
-        if (why) *why = {"draw-state",0,{packet->tex0,0},{}};
+    if (!expand(frame,state,packet.first)) {
+        if (why) *why = {"draw-state",0,{packet.tex0,0},{}};
         return {};
     }
     if (frame.subtitle_track) {
@@ -134,8 +145,14 @@ inline std::optional<PreparedFrame> prepare(std::span<const Reg128> stream, Fram
     }
     if (why) why->stage = "material";
     if (auto image = materials.take(frame))
-        return PreparedFrame{std::move(image),geometry(frame.record),packet->tex0,packet->first};
+        return PreparedFrame{std::move(image),geometry(frame.record),packet.tex0,packet.first};
     return {};
+}
+
+inline std::optional<PreparedFrame> prepare(std::span<const Reg128> stream, Frame &frame, const State &inherited,
+                                            FrameMaterial &materials, Refusal *why = nullptr) {
+    const auto packet=qualify(stream,frame,why);
+    return packet ? prepare_witness(*packet,frame,inherited,materials,why) : std::nullopt;
 }
 
 // The caller proved the complete transaction. Preserve every original

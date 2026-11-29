@@ -1,4 +1,5 @@
 #include "at1_desktop_pointer.hpp"
+#include "at1_camera_projection.hpp"
 #include "at1_source_ui.hpp"
 #include "at1_source_menu_registry.hpp"
 #include "at1_art_trace.hpp"
@@ -1172,18 +1173,6 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         if(equipment.object)next=keyboard_menu_owner_; // unsupported source phase blocks background owners
     }
     else if (equipment.object) next=keyboard_menu_owner_;
-    else if(environment_.wide_layout()) {
-        // Keyboard admission needs the source lifetime and render ACK, not a
-        // guessed screen-space hit map. Supported list pointers separately require
-        // actual packet geometry and the presented aspect proof.
-        if (recipe.active) next=Owner::recipe;
-        else if (menu_depth_) {
-            if (main_menu_binding().active) next=Owner::main_menu;
-        } else if (in_battle && battle_identity_.active &&
-                   (battle_identity_.stage==at1_battle_pointer::Stage::command ||
-                    battle_identity_.stage==at1_battle_pointer::Stage::target)) next=Owner::battle;
-        else if (!in_battle && choice_active) next=Owner::choice;
-    }
     else if (recipe.active) next=Owner::recipe;
     else if (menu_depth_) {
         if (main_menu_binding().active) next=Owner::main_menu;
@@ -1296,7 +1285,8 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
             revoke(); serial(epoch_);
             dialogue_slot_=slot; dialogue_generation_=generation;
         }
-        dialogue_.set_context({slot,generation,epoch_,environment_.revision(),true});
+        const auto x_scale=environment_.wide_layout() ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale;
+        dialogue_.set_context({slot,generation,epoch_,environment_.revision(),true,x_scale});
     } else dialogue_.set_context({});
 }
 void Coordinator::flush(std::span<const std::uint8_t> ram) {
@@ -1512,7 +1502,21 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             choice_navigation_=s.choice.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::dialogue) {
-            dialogue_.publish_presented(ram,s.dialogue,frame_);
+            auto draw=s.dialogue;
+            if (draw.side_serial) {
+                const auto &moved=s.side;
+                if (!moved || moved.source!=draw.frame || moved.slot!=draw.context.slot ||
+                    moved.serial!=draw.side_serial || moved.x_scale!=draw.context.x_scale) {
+                    dialogue_.revoke_presented();
+                    continue;
+                }
+                draw.rect.left+=moved.dx;
+                draw.rect.right+=moved.dx;
+            } else if (s.side) {
+                dialogue_.revoke_presented();
+                continue;
+            }
+            dialogue_.publish_presented(ram,draw,frame_);
         } else if (owner_==Owner::main_menu) {
             if (!(s.menu.binding==main_menu_binding()) || consumed_menu_==s.menu.binding.generation) continue;
             if (!presented_valid_ || !same_menu(presented_,s.menu)) {
@@ -2482,6 +2486,9 @@ void Coordinator::before_draw(Cpu &c, std::span<const std::uint8_t> ram) {
 void Coordinator::after_draw(Cpu &c, std::span<const std::uint8_t> ram) {
     frame_boundary(ram); if (owner_==Owner::dialogue) dialogue_.after_draw(c,ram);
 }
+void Coordinator::finish_balloon(Cpu &c,std::uint32_t pc) {
+    dialogue_.finish_balloon(c,pc);
+}
 bool Coordinator::native_lifetime(std::span<const std::uint8_t> ram, std::uint32_t pc, std::uint32_t slot) {
     if (!enabled_) return false;
     const bool result=dialogue_.native_lifetime(ram,pc,slot);
@@ -2583,8 +2590,10 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
 }
-bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches, std::uint32_t timeline) {
-    return presentation_.acknowledge(frame,success,source_viewport_matches,timeline); // retired/unsubmitted ACK cannot clear the next owner
+bool Coordinator::on_frame_presented(std::uint64_t frame,bool success,bool source_viewport_matches,
+                                     std::uint32_t timeline,::at1::dialogue_scene::Receipt side) {
+    return presentation_.acknowledge_with(frame,success,source_viewport_matches,timeline,
+        [side](Submitted &submitted) {submitted.side=side;});
 }
 Coordinator &session() {
     static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());

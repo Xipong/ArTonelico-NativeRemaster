@@ -230,11 +230,14 @@ def retain_motion_witness(data: Path, out: Path, interval: tuple[int, int]) -> d
     fields = ('left', 'right', 'slot', 'numerator', 'denominator', 'width', 'height')
     if (not isinstance(value, dict) or value.get('format') != 'at1-motion-witness-v1' or
             value.get('presented') is not True or value.get('stage') != 'native-scene-before-window-hud' or
-            value.get('window_hud') not in ('absent', 'frozen-left') or
+            value.get('window_hud') not in ('absent', 'frozen-left', 'frozen-held') or
             any(type(value.get(k)) is not int for k in fields)):
         raise ValueError('invalid motion witness receipt')
     left, right, slot, n, d, w, h = (value[k] for k in fields)
-    if (not interval[0] <= left < right <= interval[1] or right-left != 1 or not 1 <= slot <= 5 or
+    gap = right - left
+    max_ordinal = 11 if gap == 2 else 5
+    if (not interval[0] <= left < right <= interval[1] or gap not in (1, 2) or not 1 <= slot <= max_ordinal or
+            (value['window_hud'] == 'frozen-held' and gap != 2) or
             not 0 < n < d or not 1 <= w <= 8192 or not 1 <= h <= 8192 or ((4*w+255)&~255)*h > 32<<20):
         raise ValueError('motion witness tokens, fraction, slot or texture extent refused')
     header = f'P6\n# native-wgpu-scene-before-window-hud\n{w} {h}\n255\n'.encode('ascii')

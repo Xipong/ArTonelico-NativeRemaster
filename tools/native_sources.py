@@ -55,7 +55,8 @@ SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
     for name in (
         'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
-        'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
+        'at1_window_ui.hpp', 'at1_encounter_hud_carry.hpp', 'at1_pc_settings_model.hpp',
+        'at1_battle_numbers_source.hpp', 'at1_dialogue_scene.hpp', 'at1_dialogue_anchor_intent.hpp',
     )
 }
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'native/at1_native_ui_bridge.hpp'
@@ -148,6 +149,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_native_ui.hpp': ('host/desktop_input.hpp', 'native/at1_window_ui.hpp', 'native/at1_text_renderer.hpp'),
     'at1_text_renderer.hpp': ('native/at1_ui_text.cpp', 'native/at1_system_menu.cpp'),
     'at1_hud_packets.hpp': ('native/at1_native_packets.hpp',),
+    'at1_encounter_hud_carry.hpp': ('runtime/src/gs/gif.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_ui_canvas.hpp': ('native/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),

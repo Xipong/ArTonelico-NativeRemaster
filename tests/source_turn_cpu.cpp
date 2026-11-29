@@ -27,6 +27,9 @@ struct Ring {
     std::deque<Header> pending;
     unsigned pops=0, wakes=0;
     nanoseconds message_cost{};
+    std::size_t world_draws{};
+    bool producer_waiting_for_space() const { return pressure; }
+    bool pressure{};
     bool peek(Header &h,const std::uint8_t *&) {
         if (pending.empty()) return false;
         h=pending.front(); return true;
@@ -46,8 +49,14 @@ unsigned g_surface_width=1,g_surface_height=1;
 std::atomic<bool> g_device_lost{false},g_present_inflight{false};
 std::atomic<std::uint64_t> g_pending_present_source{0};
 auto &g_pending_present_frame=g_pending_present_source;
+std::size_t pending_world_draws(){return queue::render().world_draws;}
+std::uint64_t pending_original_frame(){return g_pending_present_frame.load();}
 std::uint64_t native_pointer_source_frame(std::uint64_t token){return token;}
-struct { bool available; std::uint64_t frame, revision; } g_picture{};
+struct RetainedPicture {
+    bool available{};
+    std::uint64_t frame{},revision{};
+    hp::SourceEdge::MotionTiming original_timing;
+} g_picture{};
 std::uint64_t g_motion_shown_successor_revision{};
 bool scheduled_picture_needs_present(){return g_pending_present_frame.load()!=0;}
 bool scheduled_repeat_due(){return false;}
@@ -55,10 +64,19 @@ bool midpoint_drawable=false;
 bool pending_midpoint_turn(){return std::exchange(midpoint_drawable,false);}
 void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
-hp::Clock::time_point scheduled_source_deadline(){return {};}
+hp::Clock::time_point scheduled_source_deadline(){
+    const auto &timing=g_picture.original_timing;
+    if (!timing.epoch || timing.epoch!=hp::source_edge.timing_epoch()) return {};
+    return hp::boundary.original_deadline(timing.deadline,timing.nominal_period,timing.epoch);
+}
 PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const ScheduledMotionSlot *slot){
     assert(!allow_repeat && !redraw && !slot);
-    if (!allow_submit || !hp::boundary.begin(::now)) return PictureAdmission::rejected;
+    if (!allow_submit) return PictureAdmission::rejected;
+    const auto stamp=g_picture.original_timing;
+    const bool admitted=scheduled_source_deadline()!=hp::Clock::time_point{}
+        ? hp::boundary.begin_original(stamp.deadline,stamp.nominal_period,stamp.epoch,::now)
+        : hp::boundary.begin(::now);
+    if (!admitted) return PictureAdmission::rejected;
     const auto frame=g_pending_present_frame.exchange(0);
     assert(frame!=0);
     shown.push_back(frame);
@@ -67,7 +85,7 @@ PictureAdmission present_scheduled_picture(bool allow_repeat,bool redraw,const S
 }
 void seal(unsigned frame){
     if (const auto unseen=g_pending_present_frame.exchange(frame)) retired.push_back(unseen);
-    g_picture={true,frame,g_picture.revision+1};
+    g_picture={true,frame,g_picture.revision+1,{}};
 }
 bool scheduled_picture_available(){
     return g_scheduled_presentation && g_picture.available && g_surface && g_surface_width && g_surface_height &&
@@ -89,6 +107,7 @@ struct Fixture {
     Fixture(int cap=240){
         ps2::g_options.pal = false;
         now=hp::Clock::time_point{}+100ms;
+        hp::source_edge.configure_motion(0);
         hp::source_edge.release(11);
         hp::boundary.configure(0);hp::boundary.configure(cap);
         gpu::g_scheduled_presentation=gpu::g_scheduled_window_visible=gpu::g_surface=gpu::allow_submit=true;
@@ -107,6 +126,12 @@ struct Fixture {
         q::ring.pending.push_back({q::kPresent,11});
     }
     Rendered render(){return gs::render_turn(source_turn);}
+    void stamp_predecessor(hp::Clock::time_point natural, hp::Clock::duration period) {
+        hp::source_edge.configure_motion(0,0,true);
+        const auto epoch=hp::source_edge.timing_epoch();
+        hp::source_edge.time_motion_source(epoch,10,natural,period);
+        gpu::g_picture.original_timing=hp::source_edge.original_timing(10);
+    }
 };
 
 int main(){
@@ -153,6 +178,107 @@ int main(){
         Fixture f(cap);
         if(cap==60) now=hp::boundary.deadline()-100us; // equal rate, even a near slot does not stall GS
         if(cap==240) now-=1ms; // more than 2 ms to a legal slot
+        assert(f.render()==Rendered::presented && retired==Frames{10});
+    }
+    {
+        Fixture f(60);
+        const auto held_slot=hp::boundary.deadline();
+        now=held_slot-7ms;
+        f.stamp_predecessor(held_slot-10ms,16666666ns);
+        q::ring.message_cost=10ms; // the successor's native world seal
+        assert(f.render()==Rendered::source_turn && now==held_slot-7ms);
+        assert(f.source_turn.clocked_deadline()==held_slot);
+        assert(q::ring.pending.front().arg0==11 && q::ring.pops==1);
+        service_gpu_presentation(false);
+        assert(shown.empty());
+
+        now=held_slot;
+        service_gpu_presentation(false);
+        assert(shown==Frames{10});
+        const auto successor_slot=hp::boundary.deadline();
+        assert(f.render()==Rendered::presented && now==held_slot+10ms);
+        assert(now<successor_slot && q::ring.pending.empty());
+        assert(hp::source_edge.release(11));
+        service_gpu_presentation(false);
+        assert(shown==Frames{10});
+        now=successor_slot;
+        service_gpu_presentation(false);
+        assert((shown==Frames{10,11}) && retired.empty());
+    }
+    {
+        Fixture f(60);
+        const auto held_slot=hp::boundary.deadline();
+        now=held_slot-13ms;
+        f.stamp_predecessor(held_slot-16ms,16666666ns);
+        const auto epoch=hp::source_edge.timing_epoch();
+        hp::source_edge.time_motion_source(epoch,9,held_slot-33ms,16666666ns);
+        hp::source_edge.time_motion_source(epoch,11,held_slot+1ms,16666666ns);
+        f.source_turn.observe_world_seal(9,500,13ms);
+        q::ring.world_draws=500;
+        q::ring.message_cost=14ms;
+        assert(f.render()==Rendered::source_turn && now==held_slot-13ms);
+        assert(q::ring.pops==1 && q::ring.pending.front().arg0==11 && shown.empty());
+        now=held_slot;
+        service_gpu_presentation(false);
+        assert(shown==Frames{10});
+        assert(f.render()==Rendered::presented && now==held_slot+14ms);
+        assert(hp::source_edge.release(11));
+        const auto successor_slot=hp::boundary.deadline();
+        assert(now<successor_slot);
+        now=successor_slot;
+        service_gpu_presentation(false);
+        assert((shown==Frames{10,11}) && retired.empty());
+    }
+    for (const auto veto : {0,1,2,3,4}) {
+        Fixture f(60);
+        const auto slot=hp::boundary.deadline();
+        now=slot-13ms;
+        f.stamp_predecessor(slot-16ms,16666666ns);
+        const auto epoch=hp::source_edge.timing_epoch();
+        hp::source_edge.time_motion_source(epoch,9,slot-33ms,16666666ns);
+        if (veto!=2) hp::source_edge.time_motion_source(epoch,11,slot+1ms,16666666ns);
+        f.source_turn.observe_world_seal(9,500,veto==3 ? 15ms : 13ms);
+        q::ring.world_draws=veto==1 ? 700 : veto==4 ? 0 : 500;
+        q::ring.pressure=veto==0;
+        // Backpressure, a larger world, no exact next stamp, an overlong
+        // prior seal or a light batch all leave the existing guard in place.
+        assert(f.render()==Rendered::presented && q::ring.pending.empty());
+    }
+    {
+        Fixture f(60);
+        const auto slot=hp::boundary.deadline();
+        now=slot-9ms; // more than half the exact source period
+        f.stamp_predecessor(slot-10ms,16666666ns);
+        assert(f.render()==Rendered::presented && retired==Frames{10});
+    }
+    {
+        Fixture f(60);
+        const auto slot=hp::boundary.deadline();
+        now=slot-7ms;
+        hp::source_edge.configure_motion(0,0,true); // no exact preceding stamp
+        assert(f.render()==Rendered::presented && retired==Frames{10});
+    }
+    for (bool replace_epoch : {false,true}) {
+        Fixture f(replace_epoch ? 60 : 240);
+        const auto slot=hp::boundary.deadline();
+        now=slot-3ms;
+        f.stamp_predecessor(slot-5ms,16666666ns);
+        assert(f.render()==Rendered::source_turn);
+        hp::source_edge.configure_motion(0);
+        if (replace_epoch) f.stamp_predecessor(slot-5ms,16666666ns);
+        now=slot-100us; // the old turn would have covered this probe
+        assert(f.render()==Rendered::presented && retired==Frames{10});
+    }
+    {
+        Fixture f(60);
+        const auto slot=hp::boundary.deadline();
+        now=slot-7ms;
+        f.stamp_predecessor(slot-10ms,16666666ns);
+        gpu::allow_submit=false;
+        assert(f.render()==Rendered::source_turn);
+        now=slot+249us;
+        assert(f.render()==Rendered::busy);
+        now=slot+250us;
         assert(f.render()==Rendered::presented && retired==Frames{10});
     }
     {

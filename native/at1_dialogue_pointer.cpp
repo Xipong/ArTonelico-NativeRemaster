@@ -45,6 +45,7 @@ bool source(std::span<const std::uint8_t> r) {
 }
 bool live(std::span<const std::uint8_t> r, Context ctx, Snapshot &out) {
     if (!ctx.owns_surface || !ctx.generation || !ctx.modal_epoch || !ctx.viewport_revision ||
+        !(ctx.x_scale>0.f && ctx.x_scale<=::at1::camera::classic_x_scale) ||
         ctx.slot < base || ctx.slot >= base+stride*5 || (ctx.slot-base)%stride ||
         !range(r,base,2420) || !source(r)) return false;
     const auto s = ctx.slot;
@@ -173,7 +174,9 @@ bool Bridge::before_draw(std::span<const std::uint8_t> r, Draw d) {
         context_.generation!=native_generation(context_.slot)) return false;
     Snapshot s{};
     if (!live(r,context_,s) || !geometry(r,context_,d,s.rect)) { pending_valid_=false; return false; }
-    s.frame=frame_; staged_=s; staged_valid_=true; return true;
+    s.frame=frame_;
+    s.side_serial=::at1::dialogue_scene::serial_for(frame_,context_.slot,context_.x_scale);
+    staged_=s; staged_valid_=true; return true;
 }
 bool Bridge::after_draw(std::span<const std::uint8_t> r, std::uint32_t pc) {
     pending_valid_=pc==0x1401ec && staged_valid_ && still_live(r,context_,staged_);
@@ -228,8 +231,15 @@ std::uint32_t Bridge::pressed_read(std::span<const std::uint8_t> r, std::uint32_
         if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>65535 ||
             command.y<0 || command.y>65535) continue;
         const auto b=presented_.rect;
-        if (!::at1::ui_coordinates::source::normalized_hit(command.x,command.y,
-                {b.left,b.top,b.right,b.bottom})) continue;
+        // The input queue is normalized over the entire fitted drawable.
+        // Apply the picture's latched source projection to both hit edges.
+        constexpr auto width=::at1::ui_coordinates::source::width;
+        constexpr auto height=::at1::ui_coordinates::source::height;
+        constexpr auto extent=::at1::ui_coordinates::source::normalized_extent;
+        const auto x=double(command.x)*width/extent, y=double(command.y)*height/extent;
+        const auto scale=presented_.context.x_scale;
+        if (x<::at1::camera::project_x(b.left,width,scale) || x>=::at1::camera::project_x(b.right,width,scale) ||
+            y<b.top || y>=b.bottom) continue;
         injected_=true; last_injected_frame_=frame;
         // Retire this publication/queue even if the original edge was already
         // pressed. A second queued click must not fast-forward AND advance.

@@ -81,6 +81,19 @@ and GPU payload storage share the source-viewport bound. At density 4 the
 maximum dense payload is 4,587,520 words. A payload too large for the bounded
 bus keeps the existing synchronous submission path.
 
+A settled style-0 dialogue can keep its authored side anchor in a wider
+viewport. The scene moves the chrome, tail, speaker name and body together
+in the active viewport chart. The source-space text wrap and canonical canvas
+coordinates follow the original layout. A relocated click target becomes active
+after the successful present of the same source, dialogue slot and draw serial.
+
+For a balloon anchored to an actor, the body and tail can have distinct
+horizontal placements. The actor's projected point controls the tail.
+The renderer applies the placement after it receives the matching scope,
+text canvas, and original tail record. The Windows witness for Shurelia's
+`Event/1.evd:dialogue/66` captured the valid actor anchor and the stock
+placement. The moved placement is covered by the component fixture.
+
 The [dialogue ink component fixture](../../../tests/ui/test_native_dialogue_ink.py)
 executes the production admission, glyph journal and painter with controlled
 RAM, font and submission boundaries. It covers wide, tall and full-source
@@ -118,6 +131,21 @@ then pass that file as `--dialogue-canvases`. In Windows, collect
 `--scene-audit FIRST,LAST` and `--present-frame` across the displayed dialogue
 and its neighboring source frames. Check the actual `fitted=` aperture and
 `canvases=` on the selected bank alongside the lossless captures.
+
+An interpolated scene composites the dialogue at the same point in its draw
+order as the ordinary source. The source encoder retains the clipped ink and
+opacity in a bounded GPU tile. Interior poses blend that tile with the
+newly rendered world using the original color equation. The simulation tick owns
+the reveal, fade and open/close boundaries. Later draws can still cover the
+ink, and the canvas leaves scene depth intact. If an ink tile cannot be
+retained, the normal source draw succeeds and the optional motion recipe
+is unavailable for that source.
+
+`tests/run_qmap_apron_wgpu.py --dialogue-motion-only` compares all five
+interior poses with separately drawn controls in CT24 and CT32, including a
+later foreground draw and forced ink-allocation refusal. The AOT canvas
+check also replays the actual ink against an independent background in each
+aspect ratio. Windows presentation timing is measured separately.
 
 #### Визуальная регрессия: кристалл и люк после первого боя
 

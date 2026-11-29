@@ -17,11 +17,13 @@
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12 };
 constexpr bool scene_party(Family f) {
     return f==Family::party_burst_fill || f==Family::party_burst_frame || f==Family::party_card || f==Family::party_bar;
 }
 constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Family::party_bar;}
+constexpr bool scene_dialogue_tip(Family f) {return f==Family::dialogue_actor_tip;}
+constexpr bool exact_scene_sprite(Family f) {return scene_party(f) || scene_dialogue_tip(f);}
 inline constexpr unsigned party_capacity=160;
 constexpr int portrait_dx(Family f) noexcept {
     return f==Family::portrait_left ? -80 : f==Family::portrait_right ? 80 : 0;
@@ -117,12 +119,14 @@ inline std::array<std::uint64_t,128> issued{};
 inline std::array<std::vector<Pending>,2> pending;
 inline bool family_valid(Family f) {
     return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance ||
-        f==Family::encounter_retired || scene_party(f) || portrait_dx(f);
+        f==Family::encounter_retired || exact_scene_sprite(f) || portrait_dx(f);
 }
-constexpr bool whole_packet(Family f) {return portrait_dx(f) || f==Family::encounter_retired || scene_party(f);}
+constexpr bool whole_packet(Family f) {return portrait_dx(f) || f==Family::encounter_retired || exact_scene_sprite(f);}
 inline bool valid(const Vertex &v,unsigned bytes) {
     if ((v.offset&7u) || bytes<8 || v.offset>bytes-8 || !v.owner || !family_valid(v.family) ||
-        !v.frame || !v.epoch || !ui_coordinates::valid(v.display)) return false;
+        !v.frame || !v.epoch || (!scene_dialogue_tip(v.family) && !ui_coordinates::valid(v.display))) return false;
+    if (scene_dialogue_tip(v.family))
+        return v.scene_invocation && !v.reserved && v.portrait==PortraitTicket{} && v.original==v.actual;
     if (scene_party(v.family))
         return v.scene_invocation && v.reserved<party_capacity && v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.scene_invocation) return false;
@@ -139,7 +143,7 @@ inline bool same_owner(const Vertex &a,const Vertex &b) {
     return a.owner==b.owner && a.family==b.family && a.frame==b.frame && a.epoch==b.epoch && a.display==b.display;
 }
 inline bool same_sprite(const Vertex &a,const Vertex &b) {
-    return same_owner(a,b) && (!scene_party(a.family) ||
+    return same_owner(a,b) && (!exact_scene_sprite(a.family) ||
            (a.scene_invocation && a.scene_invocation==b.scene_invocation && a.reserved==b.reserved &&
             b.offset==a.offset+last_xyz(a.family)-first_xyz(a.family))) &&
            (a.family!=Family::encounter_retired || (a.reserved==b.reserved && b.offset==a.offset+16)) &&
@@ -168,7 +172,7 @@ inline void on_kernel_yield() {
     // a suspended writer stack. The DMA seal still verifies every lane.
     for (auto &bank : pending)
         std::erase_if(bank, [](const Pending &item) {
-            return !portrait_dx(item.vertex.family) && !scene_party(item.vertex.family);
+            return !portrait_dx(item.vertex.family) && !exact_scene_sprite(item.vertex.family);
         });
 }
 inline bool has_staged(unsigned bank) {std::lock_guard lock(mutex);return !pending[bank].empty();}
@@ -189,7 +193,7 @@ inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}, const
     // epoch. Never relabel its delayed stores after reset.
     if(!value.epoch)value.epoch=epoch.load(std::memory_order_acquire);
     if(!enabled.load(std::memory_order_acquire) || !valid(value,2*bank_bytes))return false;
-    if (scene_party(value.family)!=bool(bytes)) return false;
+    if (exact_scene_sprite(value.family)!=bool(bytes)) return false;
     const auto bar=value.family==Family::party_bar;
     const auto revision=ps2::scratch_revision::snapshot64(value.offset);
     if(!ps2::scratch_revision::matches64(revision) || (whole_packet(value.family) &&
@@ -228,7 +232,7 @@ inline void seal(unsigned offset,std::span<const std::uint8_t> bytes,Claims &out
         if(whole_packet(v.family) && (item.packet.offset<offset || item.packet.offset-offset+size>bytes.size() ||
             (v.family==Family::party_bar ? !std::ranges::all_of(item.bar, ps2::scratch_revision::matches64) :
              !ps2::scratch_revision::matches(item.packet))))continue;
-        if(scene_party(v.family) && !std::equal(item.bytes.begin(),item.bytes.begin()+size,
+        if(exact_scene_sprite(v.family) && !std::equal(item.bytes.begin(),item.bytes.begin()+size,
             bytes.data()+item.packet.offset-offset)) continue;
         std::uint64_t actual{};std::memcpy(&actual,bytes.data()+v.offset-offset,8);
         if(actual!=v.actual)continue;
@@ -283,18 +287,21 @@ inline thread_local const Pair *active=nullptr;
 // window HUD, even when this same packet walker authenticates its endpoints.
 inline thread_local const Pair *active_portrait=nullptr;
 inline thread_local const Pair *active_scene_party=nullptr;
+inline thread_local const Pair *active_dialogue_tip=nullptr;
 class Scope {
     const Pair *previous_;
     const Pair *previous_portrait_;
     const Pair *previous_scene_party_;
+    const Pair *previous_dialogue_tip_;
 public:
-    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party){
+    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip){
         if(p&&!current(*p))p=nullptr;
         active_portrait=p&&portrait_dx(p->first.family)?p:nullptr;
         active_scene_party=p&&scene_party(p->first.family)?p:nullptr;
-        active=p&&!active_portrait&&!active_scene_party&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
+        active_dialogue_tip=p&&scene_dialogue_tip(p->first.family)?p:nullptr;
+        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
     }
-    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;}
+    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;}
 };
 // Per GIF walk, never retained across a fragmented/masked transfer. Both
 // endpoints must be authentic members of the same source owner and frame.
@@ -314,7 +321,7 @@ public:
     std::optional<Pair> endpoint(const std::uint8_t *word,std::uint64_t value,bool first) {
         const auto *v=bytes_&&claims_&&word>=bytes_?find(*claims_,unsigned(word-bytes_)):nullptr;
         if(!v || v->actual!=value || v->epoch!=epoch.load(std::memory_order_acquire)){first_.reset();return {};}
-        if(scene_party(v->family) && (!party_tag_ || party_bar_!=(v->family==Family::party_bar) ||
+        if(exact_scene_sprite(v->family) && (!party_tag_ || party_bar_!=(v->family==Family::party_bar) ||
            word!=party_tag_+(first?first_xyz(v->family):last_xyz(v->family)))) {
             first_.reset();return {};
         }

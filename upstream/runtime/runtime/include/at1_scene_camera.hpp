@@ -1,7 +1,9 @@
 #pragma once
 #include "at1_scene_source.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <optional>
 
@@ -153,6 +155,33 @@ inline std::optional<Evaluation> evaluate(const Camera &a, const Camera &b, floa
     return result;
 }
 
+// A replay uses a few immutable endpoint cameras for many draws. Camera
+// IDs and publication numbers alone do not identify their exact matrices.
+class SampleCache {
+    struct Entry {
+        Camera left{},right{};
+        std::uint32_t phase{};
+        std::optional<Evaluation> value;
+    };
+    std::array<Entry,4> entries_{};
+    std::size_t size_{},next_{};
+
+public:
+    const std::optional<Evaluation> &get(const Camera &left,const Camera &right,float alpha) noexcept {
+        const auto phase=std::bit_cast<std::uint32_t>(alpha);
+        for (std::size_t i=0;i<size_;++i) {
+            const auto &entry=entries_[i];
+            if (entry.phase==phase && std::memcmp(&entry.left,&left,sizeof(Camera))==0 &&
+                std::memcmp(&entry.right,&right,sizeof(Camera))==0) return entry.value;
+        }
+        auto &entry=entries_[next_];
+        next_=(next_+1)%entries_.size();
+        if (size_<entries_.size()) ++size_;
+        entry={left,right,phase,evaluate(left,right,alpha)};
+        return entry.value;
+    }
+};
+
 // Sample an instance independently from its immutable local mesh. The three
 // billboard columns may contain nonuniform scale or a reflection. Preserve
 // these authored values, but interpolate a proper rotation on its shortest
@@ -218,7 +247,7 @@ inline std::optional<Matrix> evaluate_transform(const Matrix &a,const Matrix &b,
 // camera cuts are discrete boundaries. They keep their exact source picture;
 // no synthetic pose is invented by matching projected screen vertices.
 inline std::optional<scene_source::Qmap> evaluate_instance(const scene_source::Qmap &a,
-        const scene_source::Qmap &b,double alpha) noexcept {
+        const scene_source::Qmap &b,double alpha,SampleCache *cameras=nullptr) noexcept {
     if (!std::isfinite(alpha) || alpha<0 || alpha>1 || !a.version ||
         a.version!=b.version || a.kind!=b.kind || a.local!=b.local ||
         !scene_source::valid(a) || !scene_source::valid(b) || a.anchor[3]!=1 || b.anchor[3]!=1)
@@ -226,13 +255,17 @@ inline std::optional<scene_source::Qmap> evaluate_instance(const scene_source::Q
     if (alpha==0) return a;
     if (alpha==1) return b;
     const float t=float(alpha);
-    const auto camera=evaluate(a.camera,b.camera,t);
+    std::optional<Evaluation> uncached;
+    const auto &camera=cameras ? cameras->get(a.camera,b.camera,t) : (uncached=evaluate(a.camera,b.camera,t));
     const auto object=detail::sample_basis(a.billboard,b.billboard,t);
     if (!camera || !object) return {};
     auto result=a;
     result.billboard=*object;
     for (unsigned i=0;i<4;++i) {
-        result.anchor[i]=detail::lerp(a.anchor[i],b.anchor[i],t);
+        // Keep the authored bits for a stationary component. Recomputing
+        // identical negative zeros would dirty an otherwise reusable pose.
+        if (std::bit_cast<std::uint32_t>(a.anchor[i])!=std::bit_cast<std::uint32_t>(b.anchor[i]))
+            result.anchor[i]=detail::lerp(a.anchor[i],b.anchor[i],t);
         result.camera.eye[i]=detail::lerp(a.camera.eye[i],b.camera.eye[i],t);
         result.camera.bias_zoom[i]=detail::lerp(a.camera.bias_zoom[i],b.camera.bias_zoom[i],t);
     }

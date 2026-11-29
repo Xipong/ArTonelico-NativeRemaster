@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 
+namespace at1::dialogue_scene { struct Receipt; }
 namespace ps2 {
 // GS queue aspect: 0 inherits the ordinary 4:3 mode, 1 forces 4:3, 2 forces 16:9.
 // Unknown/missing wide stamps must not bless host-normalized pointer geometry.
@@ -35,4 +36,6 @@ void native_pointer_presented(std::uint64_t source, bool success);
 // the source requested a native wide scene. Keep surface success independent:
 // keyboard owners and separately presented native window pages still work.
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches);
+void native_pointer_presented(std::uint64_t source,bool success,bool source_viewport_matches,
+                              const ::at1::dialogue_scene::Receipt &side);
 }

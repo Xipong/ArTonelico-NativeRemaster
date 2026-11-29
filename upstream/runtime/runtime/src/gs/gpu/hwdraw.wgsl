@@ -37,8 +37,6 @@ struct VOut {
 // compact instance state; no vertex stream is reconstructed or uploaded.
 struct WorldView {
     rect: vec4f,
-    camera_view: mat4x4f,
-    projection: mat4x4f,
     model: mat4x4f,
     billboard: mat4x4f,
     xy_kind: vec4f,
@@ -48,6 +46,11 @@ struct WorldView {
     metadata_words: u32,
 }
 @group(0) @binding(2) var<uniform> world_view: WorldView;
+struct WorldCamera {
+    view: mat4x4f,
+    projection: mat4x4f,
+}
+@group(1) @binding(2) var<uniform> world_camera: WorldCamera;
 struct ModelParameters {
     info: vec4u,
     camera: mat4x4f,
@@ -374,12 +377,12 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
 fn world_clip(local: vec4f) -> vec4f {
     if((u32(world_view.xy_kind.z)&4u)!=0u) {return particle_clip(local);}
     if ((u32(world_view.xy_kind.z)&1u)==0u) {
-        let anchor=world_view.camera_view*world_view.billboard[3];
+        let anchor=world_camera.view*world_view.billboard[3];
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],anchor);
-        let chart=world_view.projection*basis;
+        let chart=world_camera.projection*basis;
         return chart*(world_view.model*local);
     }
-    let chart=world_view.projection*(world_view.camera_view*world_view.model);
+    let chart=world_camera.projection*(world_camera.view*world_view.model);
     return chart*local;
 }
 
@@ -588,8 +591,7 @@ fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     return out;
 }
 
-@vertex
-fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index);}
     let rectangle=world_view.xy_kind.w==1.0;
     let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
@@ -643,6 +645,18 @@ fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex
             out.pos=vec4f(p.x*2.0-1.0,1.0-p.y*2.0,0.5,1.0);
         }
     }
+    return out;
+}
+
+@vertex
+fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    return world_vertex_output(v,instance,vertex_index);
+}
+
+@vertex
+fn vs_world_field(v: WorldIndex,@builtin(instance_index) shape: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    var out=world_vertex_output(v,0u,vertex_index);
+    out.field_index=shape;
     return out;
 }
 
@@ -1728,9 +1742,23 @@ fn fs_depth(raw: VOut) -> DepthOut {
 
 // One disjoint segment per *primitive*, allowing its samples to be captured
 // with the normal raster coverage/interpolation without fragment ordering or
-// atomics. The host clears presence and publishes the primitive order here.
+// atomics. A tag in the second word owns presence for this batch.
 @group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
 @group(1) @binding(1) var<storage,read_write> field_samples: array<vec2u>;
+
+// The same arena as field_samples, written as pairs of samples. A new
+// tagged encoder or a wrapped tag must invalidate all lanes.
+@group(0) @binding(12) var<storage,read_write> field_clear_blocks: array<vec4u>;
+
+@compute @workgroup_size(128)
+fn cs_world_field_clear(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x<arrayLength(&field_clear_blocks)) { field_clear_blocks[id.x]=vec4u(0u); }
+}
+
+fn field_tag() -> u32 {
+    // Ordinary field metadata leaves this header word clear.
+    return max(field_meta[0].y,1u);
+}
 
 fn field_address(shape: u32, at: vec2u) -> u32 {
     let r=field_meta[2u+2u*shape];
@@ -1749,8 +1777,8 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
         let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
         let c=vec4u(shade_source(in,b,dsx,dsy));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
-        // Keep the existing two-word sample: 16-bit Z, presence, 8-bit AREF.
-        let depth_and_gate=source_depth(in)|0x10000u|((setups[b+8u]&255u)<<24u);
+        // 16-bit Z, 8-bit validity tag, 8-bit AREF.
+        let depth_and_gate=source_depth(in)|(field_tag()<<16u)|((setups[b+8u]&255u)<<24u);
         field_samples[at]=vec2u(packed,depth_and_gate);
     }
     return vec4f(0.0); // color write mask is zero
@@ -1777,12 +1805,13 @@ fn field_resolve(pos: vec4f, color_work: bool) -> FieldResolved {
     var out: FieldResolved;
     out.z=textureLoad(dst_depth,p,0).r&0xffffu;
     if (color_work) { out.rgb=vec3i(round(textureLoad(dst_tex,p,0).rgb*255.0)); }
+    let tag=field_tag();
     for (var i=0u; i<field_meta[0].x; i++) {
         let addr=field_address(i,vec2u(p));
         if (addr==0xffffffffu) { continue; }
         let s=field_samples[addr];
         let z=s.y&0xffffu;
-        if (s.y==0u || z<out.z) { continue; }
+        if (((s.y>>16u)&255u)!=tag || z<out.z) { continue; }
         let alpha=i32(s.x>>24u);
         if (color_work) {
             out.rgb=field_blend(out.rgb,s.x);
@@ -1825,6 +1854,7 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
     var loaded_z=false;
     var color_written=false;
     var depth_written=false;
+    let tag=field_tag();
     for (var i=0u; i<field_meta[0].x; i++) {
         let addr=field_address(i,at);
         if (addr==0xffffffffu) { continue; }
@@ -1832,7 +1862,7 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
         let alpha=s.x>>24u;
         let aref=(s.y>>24u);
         // Zero changes no RGB, but passes the alpha gate at AREF=0.
-        if (s.y==0u || (alpha==0u && aref!=0u)) { continue; }
+        if (((s.y>>16u)&255u)!=tag || (alpha==0u && aref!=0u)) { continue; }
         if (!loaded_z) {
             loaded_z=true;
             z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;

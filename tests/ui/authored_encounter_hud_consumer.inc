@@ -19,6 +19,7 @@ int main(int argc,char **argv) {
             auto run=[&](const auto &packets,unsigned draws,bool marked=false) {
                 fresh(mode);
                 gs::g_primitives=0;gs::g_setup_generation=0;
+                gs::g_state.ctx[0].frame=gs::g_state.ctx[1].frame=0x10a0000;
                 std::fill_n(gs::g_writes,128,0u);gs::clut_calls.clear();
                 scratch_revision::written(0,packets.size());
                 std::memcpy(g_spr,packets.data(),packets.size());
@@ -35,6 +36,9 @@ int main(int argc,char **argv) {
                 flush();
                 check(gs::g_primitives==draws && gs::clut_calls.size()==count);
                 check(gs::g_writes[5]==count+draws && gs::g_writes[13]==count-draws);
+                namespace carry=::at1::encounter_hud_carry;
+                const auto encounter_retired=carry::retirements.take(marks.front().frame);
+                check(encounter_retired.count==(marked ? count : 0));
                 auto state=gs::g_state;
                 auto clut=gs::clut_calls;
                 const auto setup=gs::g_setup_generation;

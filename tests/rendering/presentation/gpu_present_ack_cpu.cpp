@@ -4,6 +4,8 @@
 namespace fake {
 int display_calls = 0,drain_calls = 0;
 bool scene_promoted=false,native_texture_without_motion=false;
+std::uint64_t encounter_field{};
+ps2::gs::gpu::hw::SceneColorTarget encounter_target{};
 bool stage_scene(std::uint64_t);
 ps2::gs::gpu::hw::SceneMotionFrame take_scene(std::uint64_t,std::uint64_t);
 }
@@ -39,6 +41,19 @@ struct OptionalFinish {
     unsigned entered{}, finished{}, released{}, queued{}, wakes{};
     bool allowed{};
 } optional_finish;
+struct ParallelFinish {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::array<WGPUCommandEncoder,3> encoders{};
+    unsigned entered{}, allowed{}, finished{}, disposed{}, commands_disposed{}, fail{};
+} parallel_finish;
+struct NativeFinish {
+    std::mutex mutex;
+    std::condition_variable cv;
+    WGPUCommandEncoder encoder{};
+    bool entered{},released{};
+} native_finish;
+std::size_t world_pending_draws{};
 std::uintptr_t encoder_id=20000;
 bool queue_empty = true;
 bool trace_present_completion=false;
@@ -92,10 +107,15 @@ namespace ps2::gs::gpu::hw {
 bool g_memlog = false;
 // Retained redraws query the hardware owner even with the PC scene off.
 // The fixture only supplies sealed pictures; it queues no native scene work.
+std::size_t pending_world_draws() {return fake::world_pending_draws;}
 bool scene_pending() { return false; }
 void scene_reset(bool) {} // no native scene state in this presentation-only fixture
+void scene_dialogue_retire() {}
 void scene_motion_capture(bool) noexcept {}
 void scene_motion_audit(std::uint64_t) noexcept {}
+std::uint64_t scene_encounter_field(SceneColorTarget bank) {
+    return bank==fake::encounter_target ? fake::encounter_field : 0;
+}
 void scene_submitted() { std::abort(); }
 void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
 }
@@ -112,6 +132,11 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool source_vie
     if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view ||
         fake::lose_on_oldest_fence || fake::present_status==WGPUStatus_Error)
         std::fprintf(stderr, "terminal source ACK %llu %d\n", static_cast<unsigned long long>(frame), int(success));
+}
+void native_pointer_presented(std::uint64_t frame,bool success,bool source_viewport_matches,
+                              const ::at1::dialogue_scene::Receipt &side) {
+    if (side) std::abort(); // the synthetic pictures carry no side dialogue
+    native_pointer_presented(frame,success,source_viewport_matches);
 }
 }
 
@@ -175,6 +200,29 @@ WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandE
     return reinterpret_cast<WGPUCommandEncoder>(++fake::encoder_id);
 }
 WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder enc, const WGPUCommandBufferDescriptor *) {
+    {
+        auto &f=fake::parallel_finish;
+        std::unique_lock lock(f.mutex);
+        if (const auto at=std::ranges::find(f.encoders,enc); enc && at!=f.encoders.end()) {
+            const unsigned bit=1u<<(at-f.encoders.begin());
+            f.entered|=bit;
+            f.cv.notify_all();
+            if (!f.cv.wait_for(lock,std::chrono::seconds(5),[&]{return f.allowed&bit;})) std::abort();
+            f.finished|=bit;
+            f.cv.notify_all();
+            return f.fail&bit ? nullptr : reinterpret_cast<WGPUCommandBuffer>(enc);
+        }
+    }
+    {
+        auto &gate=fake::native_finish;
+        std::unique_lock lock(gate.mutex);
+        if (gate.encoder && gate.encoder==enc) {
+            gate.entered=true;
+            gate.cv.notify_all();
+            gate.cv.wait(lock,[&]{return gate.released;});
+            gate.encoder=nullptr;
+        }
+    }
     auto &f=fake::optional_finish;
     std::unique_lock lock(f.mutex);
     if (f.encoder && f.encoder==enc) {
@@ -228,12 +276,30 @@ WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, std::size_t count, 
 }
 void wgpuCommandBufferRelease(WGPUCommandBuffer cmd) {
     if (cmd==reinterpret_cast<WGPUCommandBuffer>(12)) return;
+    {
+        auto &f=fake::parallel_finish;
+        std::lock_guard lock(f.mutex);
+        const auto at=std::ranges::find(f.encoders,reinterpret_cast<WGPUCommandEncoder>(cmd));
+        if (cmd && at!=f.encoders.end()) {
+            f.commands_disposed|=1u<<(at-f.encoders.begin());
+            f.cv.notify_all();
+            return;
+        }
+    }
     auto &f=fake::optional_finish;
     std::lock_guard lock(f.mutex);
     ++f.released;
     f.cv.notify_all();
 }
-void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
+void wgpuCommandEncoderRelease(WGPUCommandEncoder enc) {
+    auto &f=fake::parallel_finish;
+    std::lock_guard lock(f.mutex);
+    const auto at=std::ranges::find(f.encoders,enc);
+    if (enc && at!=f.encoders.end()) {
+        f.disposed|=1u<<(at-f.encoders.begin());
+        f.cv.notify_all();
+    }
+}
 WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo callback) {
     fake::completion.push_back({WGPUSubmissionIndex(fake::submissions),callback});
     return {};
@@ -289,6 +355,89 @@ void wgpuInstanceProcessEvents(WGPUInstance) {}
 }
 
 #include "gpu_present_slow_fixture.hpp"
+
+void verify_parallel_finish() {
+    using namespace ps2::gs::gpu;
+    using namespace std::chrono_literals;
+    using fake::check;
+    setenv("AT1_MOTION_PARALLEL_FINISH_QA","1",1);
+    motion::OptionalFinish finish;
+    check(finish.start() && finish.capacity()==3,"three persistent Finish lanes prewarmed");
+    fake::optional_finish.render_owner=std::this_thread::get_id();
+    g_live_submissions.bind_queue();
+    auto &gate=fake::parallel_finish;
+    const auto wait=[&](const unsigned &mask,unsigned expected) {
+        std::unique_lock lock(gate.mutex);
+        check(gate.cv.wait_for(lock,2s,[&]{return mask==expected;}),"Finish lane watchdog");
+    };
+    const auto until=[&](auto ready) {
+        const auto bound=std::chrono::system_clock::now()+2s;
+        while (!ready() && std::chrono::system_clock::now()<bound) std::this_thread::yield();
+        check(ready(),"whole Finish ticket never became ready or idle");
+    };
+    for (unsigned scenario=0;scenario<3;++scenario) {
+        const auto begin=TestClock::time_point(100s+std::chrono::seconds(scenario));
+        const motion::FinishKey key{g_live_submissions.epoch,21,23,begin+1ms,begin+20ms,1};
+        fake::time_ns=begin.time_since_epoch().count();
+        SceneMotionOutput::Recording recording;
+        {
+            std::lock_guard lock(gate.mutex);
+            gate.entered=gate.allowed=gate.finished=gate.disposed=gate.commands_disposed=0;
+            gate.fail=scenario==1 ? 2u : 0u;
+            for (unsigned i=0;i<3;++i) {
+                gate.encoders[i]=reinterpret_cast<WGPUCommandEncoder>(std::uintptr_t(30100+scenario*3+i));
+                recording.encoders[i].reset(gate.encoders[i]);
+            }
+        }
+        auto bank=std::make_shared<int>(1);
+        const std::weak_ptr<int> held=bank;
+        recording.target=SceneMotionOutput::Lease(bank,nullptr);
+        bank.reset();
+        recording.receipt={1,1}; recording.count=3;
+        const auto submissions=fake::submissions;
+        finish.enqueue(key,{640*448,120},begin,std::move(recording));
+        wait(gate.entered,7);
+        if (scenario==2) {
+            fake::time_ns=key.expires.time_since_epoch().count();
+            finish.cancel(key.expires);
+        }
+        for (unsigned mask:{4u,6u,7u}) {
+            {
+                std::lock_guard lock(gate.mutex);
+                gate.allowed=mask;
+                gate.cv.notify_all();
+            }
+            wait(gate.disposed,mask);
+            if (mask!=7)
+                check(!held.expired() && !finish.idle() && !finish.ready_to_submit(key) && !finish.take(key),
+                      "partial or expired Finish released a bank or exposed a prefix");
+        }
+        if (!scenario) {
+            until([&]{return finish.ready_to_submit(key);});
+            auto stale=key; ++stale.epoch;
+            check(!finish.take(stale),"another epoch took a finished pose");
+            const auto result=finish.take(key);
+            check(result && result.count==3 && fake::submissions==submissions,"Finish workers submitted or lost a chunk");
+            std::array<WGPUCommandBuffer,3> ordered{};
+            for (unsigned i=0;i<3;++i) {
+                ordered[i]=result.commands[i].get();
+                check(ordered[i]==reinterpret_cast<WGPUCommandBuffer>(gate.encoders[i]),
+                      "reverse completion changed queue order");
+            }
+            const auto index=g_live_submissions.submit(std::span(ordered),"motion-draw",key.after);
+            check(index && fake::submissions==submissions+1 && g_live_submissions.size==1,
+                  "three ordered chunks must cost one queue fence and credit");
+        } else {
+            until([&]{return finish.idle();});
+            check(!finish.ready_to_submit(key) && !finish.take(key) && fake::submissions==submissions,
+                  "failed or expired Finish submitted a partial batch");
+        }
+        wait(gate.commands_disposed,scenario==1 ? 5u : 7u);
+        check(held.expired(),"disposed ticket retained its target lease");
+    }
+    fake::time_ns=0;
+    std::puts("Parallel Finish: reverse retirement, atomic submit, partial failure and expiry PASS");
+}
 
 int main(int argc, char **argv) {
     using namespace ps2::gs::gpu;
@@ -352,6 +501,21 @@ int main(int argc, char **argv) {
                 verify_retained_visibility(src,argv[2]); return 0;
             }
             if (std::string_view(argv[1]) == "field-history") { verify_field_history(src); return 0; }
+            if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
+            if (std::string_view(argv[1]) == "held-transport") { verify_held_transport(src); return 0; }
+            if (std::string_view(argv[1]) == "held-prequeue") { verify_held_transport(src,HeldPreparation::prequeue); return 0; }
+            if (std::string_view(argv[1]) == "held-prequeue-short") { verify_held_transport(src,HeldPreparation::short_runway); return 0; }
+            if (std::string_view(argv[1]) == "held-producer-pressure") { verify_held_transport(src,HeldPreparation::producer_pressure); return 0; }
+            if (std::string_view(argv[1]) == "held-native-pressure") { verify_held_transport(src,HeldPreparation::native_pressure); return 0; }
+            if (std::string_view(argv[1]) == "held-source-pressure") { verify_held_transport(src,HeldPreparation::held_source_pressure); return 0; }
+            if (std::string_view(argv[1]) == "held-source-room") { verify_held_transport(src,HeldPreparation::held_source_room); return 0; }
+            if (std::string_view(argv[1]) == "held-prequeue-owner") { verify_held_transport(src,HeldPreparation::native_owner); return 0; }
+            if (std::string_view(argv[1]) == "reserve-h") { verify_held_transport(src,HeldPreparation::reserve_h); return 0; }
+            if (std::string_view(argv[1]) == "reserve-h-retry") { verify_held_transport(src,HeldPreparation::reserve_h_retry); return 0; }
+            if (std::string_view(argv[1]) == "reserve-h-overlay") { verify_held_transport(src,HeldPreparation::reserve_h_overlay); return 0; }
+            if (std::string_view(argv[1]) == "reserve-no-h") { verify_held_transport(src,HeldPreparation::reserve_no_h); return 0; }
+            if (std::string_view(argv[1]) == "reserve-no-b") { verify_held_transport(src,HeldPreparation::reserve_no_b); return 0; }
+            if (std::string_view(argv[1]) == "reserve-native-pressure") { verify_held_transport(src,HeldPreparation::reserve_native_pressure); return 0; }
             if (std::string_view(argv[1]) == "runtime-motion") {
                 check(argc==3,"runtime motion scenario missing");
                 verify_runtime_motion(src,argv[2]); return 0;
@@ -360,16 +524,27 @@ int main(int argc, char **argv) {
                 verify_slow_schedule(src,argc>2 ? argv[2] : ""); return 0;
             }
             if (std::string_view(argv[1]) == "optional-finish") { verify_optional_finish(src); return 0; }
-            if (std::string_view(argv[1]) == "motion-no-candidate") {
+            if (std::string_view(argv[1]) == "parallel-finish") { verify_parallel_finish(); return 0; }
+            const bool clocked_fused=std::string_view(argv[1])=="clocked-fused";
+            if (clocked_fused || std::string_view(argv[1])=="motion-no-candidate") {
                 constexpr std::uint64_t frame=41;
                 check(post::mode()==2,"expected finish/submit/present worker");
                 g_shader_backend="dx12";
                 set_scheduled_presentation(true);
                 set_scheduled_surface_visible(true);
-                host_presentation::set_interpolation_hz(240);
+                host_presentation::set_interpolation_hz(clocked_fused ? 0 : 240);
                 auto &edge=host_presentation::source_edge;
-                edge.configure_motion(240);
-                edge.time_motion_source(edge.motion_epoch(),frame,PresentationClock::now(),std::chrono::milliseconds(16));
+                edge.configure_motion(clocked_fused ? 0 : 240,0,clocked_fused);
+                using namespace std::chrono;
+                constexpr auto period=16'666'666ns;
+                if (clocked_fused) {
+                    host_presentation::boundary.configure(60);
+                    fake::time_ns=duration_cast<nanoseconds>(10s).count();
+                }
+                const auto due=PresentationClock::now();
+                edge.time_motion_source(edge.timing_epoch(),frame,due,period);
+                if (clocked_fused)
+                    check(edge.original_timing(frame).deadline==due,"zero-delay originals did not publish their exact edge");
                 fake::native_texture_without_motion=true;
                 const auto submitted=fake::submissions;
                 check(present(src,frame),"opt-in canonical scene was not ingested");
@@ -385,7 +560,33 @@ int main(int argc, char **argv) {
                     fake::submissions-submitted,fake::acquisitions,fake::presents,fake::events().size());
                 finish_motion_output();
                 check(fake::submissions==submitted+1 && fake::acquisitions==1 && fake::presents==1,
-                      "no-candidate seal split source and display submission");
+                      "ready immutable seal split source and display submission");
+                if (clocked_fused) {
+                    constexpr auto measured=16'641'921ns;
+                    const auto epoch=edge.timing_epoch();
+                    const auto second=due+measured;
+                    fake::time_ns=second.time_since_epoch().count();
+                    check(!host_presentation::boundary.ready(),"ordinary cap opened before its full interval");
+                    edge.time_motion_source(epoch,frame+1,second,period);
+                    check(present(src,frame+1),"second source rejected");
+                    post::drain();
+                    fake::expect_ack(2,frame+1,true);
+                    check(fake::submissions==submitted+2,"exact second deadline did not use fusion");
+
+                    const auto third=second+measured;
+                    fake::time_ns=(third-1ns).time_since_epoch().count();
+                    edge.time_motion_source(epoch,frame+2,third,period);
+                    check(present(src,frame+2),"early source rejected");
+                    post::drain();
+                    check(scheduled_source_deadline()==third && fake::events().size()==2,
+                          "fused and retained lanes disagreed on the early source");
+                    fake::time_ns=third.time_since_epoch().count();
+                    service_gpu_presentation(false); post::drain();
+                    fake::expect_ack(3,frame+2,true);
+                    check(fake::submissions==submitted+4 && fake::acquisitions==3,
+                          "early source did not use exactly one stage and one surface submit");
+                    std::puts("source lock: fused and retained exact deadline PASS");
+                }
                 return 0;
             }
             if (std::string_view(argv[1]) == "fatal-callback") {
@@ -538,10 +739,12 @@ int main(int argc, char **argv) {
         namespace ui=at1::window_ui;
         ui::publish_display({1280,720,1280,720,9});
         g_window_pipeline=reinterpret_cast<WGPURenderPipeline>(82);
-        const auto stage_layer=[](std::uint64_t frame,ui::Layer kind,unsigned binding,unsigned count,std::uint64_t epoch=77) {
+        const auto stage_layer=[](std::uint64_t frame,ui::Layer kind,unsigned binding,unsigned count,
+                                  std::uint64_t epoch=77,unsigned encounter_draws=0) {
             auto layer=std::make_shared<WindowLayer>();layer->packet.space=ui::space();
             layer->packet.frame=frame;layer->packet.owner_epoch=epoch;layer->packet.layer=kind;
             layer->packet.draws.resize(count);
+            layer->packet.encounter_base_draws=encounter_draws;
             auto gpu=std::make_shared<WindowLayer::Payload>();gpu->group=reinterpret_cast<WGPUBindGroup>(std::uintptr_t(binding));
             layer->gpu=std::move(gpu);
             check(g_window_pictures.stage(layer),"window layer source staging");
@@ -648,6 +851,69 @@ int main(int argc, char **argv) {
         check(fake::display_calls == progressive_count && !g_have_previous,
               "native progressive scene issued packed display or retained field history");
         fake::scene_promoted = false;
+        // Field owner H wrote a three-image gauge into B's exact opposite
+        // color target. H's independent overlay must end with H.
+        const auto epoch=at1::hud_packets::epoch.load();
+        constexpr std::uint32_t timeline=0;
+        auto scanout_h=src,scanout_b=src;
+        scanout_h.fbw=scanout_b.fbw=10;
+        scanout_h.psm=scanout_b.psm=1;
+        scanout_h.fbp=0x1180;scanout_b.fbp=0;
+        fake::encounter_target={0,10,1};
+        fake::native_texture_without_motion=true;
+        fake::encounter_field=668;
+        g_scene_texture.group=reinterpret_cast<WGPUBindGroup>(89);
+        auto encounter_display=ui::display();
+        const auto retire=[&](std::uint32_t frame) {
+            for(unsigned i=1;i<=3;++i)
+                encounter::retirements.observe(frame,epoch,0x1230,ui::display(),i,encounter::Target::frame(0x10a0000));
+        };
+        const auto show=[&](DisplaySource input,std::uint32_t frame,std::uint32_t domain=0) {
+            const auto token=ps2::native_pointer_source(domain,frame);
+            check(present(input,token,0),"field HUD source was not handled");
+            post::drain();
+            fake::expect_ack(++expected,token,true);
+        };
+        stage_layer(2445,ui::Layer::hud,84,4,epoch,3);
+        retire(2445);
+        show(scanout_h,2445);
+        const auto h=g_picture;
+        check(ui::presented(2445,encounter_display.revision,epoch,ui::Layer::hud) &&
+              fake::encoded_draws.size()==2 && fake::encoded_draws[1].instances==4,
+              "H lost its exact base, overlay or receipt");
+        stage_layer(2446,ui::Layer::hud,85,1,epoch);
+        show(scanout_b,2446);
+        check(g_picture.window.encounter_base==h.window.layers[0] &&
+              motion_window_pair(h,g_picture,encounter_display) &&
+              fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(84) &&
+              fake::encoded_draws[1].instances==3 && fake::encoded_draws[2].group==reinterpret_cast<WGPUBindGroup>(85),
+              "B did not draw exactly H's base below its own overlay");
+        check(!ui::presented(2445,encounter_display.revision,epoch,ui::Layer::hud) &&
+               ui::presented(2446,encounter_display.revision,epoch,ui::Layer::hud),
+              "a borrowed base published a stale H receipt");
+        show(scanout_b,2447);
+        check(!g_picture.window.visible_hud() && fake::encoded_draws.size()==1,
+              "a consumed H lease followed a second source");
+        for(unsigned refusal=0;refusal<9;++refusal) {
+            const unsigned frame=2449+2*refusal;
+            stage_layer(frame,ui::Layer::hud,84,4,epoch,3);
+            if(refusal!=8)retire(frame);
+            show(scanout_h,frame);
+            auto even=scanout_b;
+            if(refusal==0)even.fbp=scanout_h.fbp;
+            if(refusal==1)++fake::encounter_field;
+            if(refusal==2)stage_layer(frame+1,ui::Layer::modal,83,1,epoch);
+            if(refusal==3)stage_layer(frame+1,ui::Layer::hud,85,3,epoch,3);
+            if(refusal==4) {++encounter_display.revision;ui::publish_display(encounter_display);}
+            if(refusal==5)even.movie_observed=true;
+            if(refusal==6) {g_overlay.on=true;g_overlay.group=reinterpret_cast<WGPUBindGroup>(87);}
+            show(even,frame+1,timeline+unsigned(refusal==7));
+            check(!g_picture.window.encounter_base,"wrong bank, field, modal, fresh gauge, resize, movie, overlay, timeline, or unauthenticated kicks reused H");
+            if(refusal==1)--fake::encounter_field;
+            if(refusal==6)g_overlay={};
+        }
+        fake::encounter_field=0;fake::native_texture_without_motion=false;
+        retire_scene_texture();
         // Scheduled source owns field history even without a native acquire.
         set_scheduled_presentation(true);
         set_scheduled_surface_visible(false);
@@ -737,10 +1003,10 @@ int main(int argc, char **argv) {
         stage_layer(1081,ui::Layer::hud,85,2);
         check(present(src,1081),"motion endpoint B not ingested");
         post::drain();
-        check(g_older_present_source.load()==1080 && g_pending_present_source.load()==1081 && fake::events().size()==expected,
+        check(pending_original_frame()==1080 && g_pending_present_source.load()==1081 && fake::events().size()==expected,
               "staging B retired or acknowledged original A");
         const auto display=ui::display();
-        const auto &left=g_older_picture;
+        const auto &left=scheduled_picture();
         const auto right=g_picture;
         check(motion_window_pair(left,right,display),"same HUD owner with changed payload should allow sample-and-hold");
         auto changed=right;
@@ -764,7 +1030,7 @@ int main(int argc, char **argv) {
         check(!motion_window_pair(left,changed,display),"different scene viewport admitted a motion pair");
         const auto enc=reinterpret_cast<WGPUCommandEncoder>(11);
         const auto interior=reinterpret_cast<WGPUBindGroup>(86);
-        const auto original=g_older_texture.group;
+        const auto original=g_delayed_sources[g_delayed_head].texture.group;
         const auto tickets=encode_picture(enc,fake::target,left,left.blit,interior,false);
         check(tickets==WindowReceipts{},"motion blit invented a window receipt");
         const auto test_motion_blit=[&](WGPUBindGroup available,bool fresh) {

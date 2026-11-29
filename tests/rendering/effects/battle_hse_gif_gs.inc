@@ -15,7 +15,7 @@ void download_source(State&){}
 std::uint32_t read_pixel(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t){std::abort();}
 /* ACTUAL_DRAW_TRACE */
 namespace gpu {
-bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { std::abort(); }
+bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>,bool) { std::abort(); }
 // Not a GPU: record arguments at the actual CPU GS draw boundary.
 using Triangle=std::array<std::array<std::uint32_t,10>,3>;
 std::vector<Triangle> triangles;

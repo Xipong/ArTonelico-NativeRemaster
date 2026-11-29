@@ -23,10 +23,12 @@ ELF = PRIVATE/'retail-files/SLPS_256.04'
 
 HARNESS = r'''
 #include "at1_dialogue_pointer.hpp"
+#include "at1_camera_projection.hpp"
 #include "desktop_pointer.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -256,7 +258,21 @@ int main(int argc,char **argv){try{
  transport.publish({desktop_input::SurfaceKind::menu,999,10,false,false});
  transport.click(10,100,100,false);birth();desktop_input::PointerCommand other{};
  check(transport.take(10,999,other),"inactive lifetime observer cleared another modal owner");
- std::cout<<"actual named/tail main-body + typing/progress + slot setup/reuse/close/free/reset PASS\n";return 0;
+ // The fixture body is deliberately away from center. The classic
+ // screen X hit becomes a miss, the projected X becomes the real hit.
+ for(const auto [w,h]:std::array{std::array{1280,720},std::array{1680,720},std::array{1280,800}}) {
+     fixture();draw={0x1401e0,SLOT+16,0x58efe0,SP,40,203};
+     ctx.x_scale=at1::camera::x_scale(at1::camera::drawable_aspect(w,h,true));
+     setup();present(10);
+     click(45,220);check(read()==0,"unprojected source is not the displayed body");
+     const auto projected=at1::camera::project_x(44.,640,ctx.x_scale);
+     click(int(std::ceil(projected)),220);check(read()==0x2000,"projects onto presented wide body");
+     fixture();setup();present(10);
+     auto resized=ctx;resized.x_scale=1.f;++resized.viewport_revision;session().set_context(resized);
+     click(int(std::ceil(projected)),220);check(read()==0,"old chart revoked after resize");
+ }
+ std::cout<<"actual named/tail main-body + typing/progress + slot setup/reuse/close/free/reset PASS\n";
+ std::cout<<"16:9, 21:9 and 16:10: projected dialogue click and stale chart rejection PASS\n";return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
 '''
 

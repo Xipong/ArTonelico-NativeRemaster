@@ -79,9 +79,48 @@ def native_runtime(tmp_path_factory):
     binary = obj / 'source-memory-runtime'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-Wl,--wrap=wgpuCommandEncoderBeginComputePass',
                     '-Wl,--wrap=wgpuComputePassEncoderDispatchWorkgroups', '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture',
-                    '-Wl,--wrap=wgpuDeviceCreateTexture', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
+                    '-Wl,--wrap=wgpuDeviceCreateTexture', '-Wl,--wrap=wgpuTextureRelease',
+                    '-Wl,--wrap=wgpuTextureViewRelease', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
                    check=True, timeout=90)
     return binary
+
+
+@pytest.mark.parametrize('boundary', ('clean', 'world', 'alias', 'partial', 'wrap'))
+def test_packed_clut_front(native_runtime, tmp_path, boundary):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE='1', PS2_TILE_THREAD='0',
+               PS2_GPU_SUBMIT_THREAD='1', AT1_RENDER_TAIL_TRACE='1:1', AT1_GPU_FRONTIER_TRACE='1:1',
+               XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    case = 'packed-clut-front-' + boundary
+    summaries = []
+    scene_calls = []
+    world_passes = []
+    for joined in (0, 1):
+        run_env = env if joined else env | {'AT1_PACKED_CLUT_SCENE_QA': '0'}
+        result = subprocess.run([native_runtime, case], env=run_env,
+                                capture_output=True, text=True, timeout=120)
+        log = result.stdout + result.stderr
+        assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
+        want = 2 if boundary in ('clean', 'world') else 12
+        summary = re.search(rf'packed CLUT boundary={boundary} dispatches={want} slots=13 hash=([0-9a-f]{{16}})', log)
+        assert summary, log
+        if want == 2:
+            assert '[packed-clut-batch] frame=1 first=2 end=13 loads=11' in log, log
+        trace = re.findall(r'^\[at1-gpu-frontier\].*?scene_calls=(\d+)', log, re.M)
+        assert len(trace) == 1, log
+        scene_calls.append(int(trace[0]))
+        world_passes.append(sum(map(int,re.findall(r'kind=scene-world-render-passes frame=1 a=(\d+)', log))))
+        print(summary[0], 'scene_calls=', scene_calls[-1], 'world_passes=', world_passes[-1])
+        summaries.append(summary[1])
+    assert summaries[0] == summaries[1]
+    if boundary in ('clean', 'world'):
+        assert scene_calls[1] == scene_calls[0]-9
+        if boundary == 'world':
+            assert 0 < world_passes[1] < world_passes[0]
+    else:
+        assert scene_calls[1] == scene_calls[0]
 
 
 @pytest.mark.parametrize('mode', (1, 2))
@@ -185,7 +224,7 @@ def test_local_copy_exports_only_for_intersecting_packed_pages(native_runtime, t
 @pytest.mark.parametrize('scale', (1, 2))
 @pytest.mark.parametrize('case', ('sync', 'async', 'authored-sync', 'authored-async',
                                  'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order',
-                                 'bridge-custom-chart',
+                                 'bridge-custom-chart', 'bridge-independent-planes',
                                  'wide-after-offscreen', 'classic-after-offscreen',
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',

@@ -139,8 +139,8 @@ def test_retail_authored_type0_hud(tmp_path):
     cpp.write_text(consumer+'\n'+(ROOT/'tests/ui/authored_encounter_hud_consumer.inc').read_text())
     reader=tmp_path/'retail-consumer'
     subprocess.run([*cxx,*TRANSPORT_FLAGS,'-Wno-unused-function',str(cpp),'-o',str(reader)],check=True,timeout=120)
-    # Both independent processes must arm the bounded diagnostic. The GIF
-    # observer still receives receipts without logging in an ordinary run.
+    # Exercise the exact producer/transport with and without logging. Marks
+    # and render-owner retirement remain present in the ordinary path.
     qa_env = dict(os.environ, AT1_QA_ENCOUNTER_KICKS='1:120')
     for aspect in ('4:3','16:9'):
         emitted=tmp_path/'retail-paired-streams.bin'
@@ -155,3 +155,15 @@ def test_retail_authored_type0_hud(tmp_path):
         gpu=subprocess.run([reader,emitted],env=qa_env,capture_output=True,text=True,check=True,timeout=30)
         print(gpu.stdout,end='')
         assert re.findall(r'part=(\d+) retired_kicks=1',gpu.stderr)==['1','2']*3+['1','2','3']*3
+
+        quiet_env = dict(os.environ)
+        quiet_env.pop('AT1_QA_ENCOUNTER_KICKS', None)
+        quiet_emitted=tmp_path/'retail-paired-streams-quiet.bin'
+        quiet_author=subprocess.run([exe,elf,layout,tmp_path/'retail-atlas.rgba128',tmp_path/'retail-atlas.tm2',
+                                     quiet_emitted,aspect],env=quiet_env,
+                                    capture_output=True,text=True,check=True,timeout=30)
+        assert '[native-hud-encounter]' not in quiet_author.stderr
+        assert quiet_emitted.read_bytes()==emitted.read_bytes()
+        quiet_gpu=subprocess.run([reader,quiet_emitted],env=quiet_env,
+                                  capture_output=True,text=True,check=True,timeout=30)
+        assert '[native-hud-encounter]' not in quiet_gpu.stderr

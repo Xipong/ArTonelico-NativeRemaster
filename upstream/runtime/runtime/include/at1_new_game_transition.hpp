@@ -270,17 +270,6 @@ public:
         return image;
     } catch (const std::bad_alloc &) { return {}; }
 
-    std::optional<OldBand> old_band(const Cpu &cpu, const Source &ram) const try {
-        if (!pair_stack(cpu, ram) || cpu.r[19].w[0]) return {};
-        const auto scratch = pair_scratch(ram), start = base_ + old_offset;
-        const auto src = ram.bytes(start, band_bytes);
-        if (!scratch || src.empty() || !band_chain(ram, base_+0x34a00, start, scratch)) return {};
-        OldBand result{std::vector<std::uint8_t>(band_bytes), scratch};
-        for (unsigned i=0; i<band_tiles; ++i) for (unsigned y=0; y<tile; ++y)
-            std::memcpy(result.rgb.data()+linear_offset(i,y), src.data()+i*tile_bytes+y*row_bytes, row_bytes);
-        return result;
-    } catch (const std::bad_alloc &) { return {}; }
-
     bool old_band_unwind(const Cpu &cpu, const Source &ram) const {
         // 10D928 -> 10D974 (16 bytes) -> 1118A0 (48) -> 134724.
         const auto sp = cpu.r[29].w[0];

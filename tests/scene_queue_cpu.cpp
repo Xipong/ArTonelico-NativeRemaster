@@ -3,6 +3,8 @@
 #include "at1_native_packets.hpp"
 #include "at1_hud_packets.hpp"
 #include "at1_new_game_transition.hpp"
+#include "at1_dialogue_scene.hpp"
+#include "at1_scene_fade.hpp"
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include <cassert>
@@ -15,22 +17,26 @@ using ps2::load;
 namespace at1_scene_capture=ps2::at1_scene_capture;
 namespace motion_ingress=ps2::motion_ingress;
 namespace gs=ps2::gs;
+namespace fade=gs::scene_fade;
+namespace ps2::tail_trace { bool includes(std::uint64_t){return false;} }
 std::uint64_t g_last_tag[4][2]{};
 namespace ps2::gs {
 State g_state{};unsigned g_writes[128]{};unsigned g_primitives{};const char *g_gsseq=nullptr;
 std::vector<std::array<Vertex,2>> draws;
 bool gpu_on(){return true;}
+bool native_sprite_ready();
 bool g_title_skip_uploads=false;
 namespace trace {
 bool g_any=false;
+std::uint64_t g_frame=0;
 void observe_draw(const State &,int){std::abort();}
 }
 // This transport fixture never installs the separate authored backdrop owner.
 const at1_new_game_transition::OldBand *g_new_game_band_kick{};
-void report_new_game_band(const char *, unsigned) { std::abort(); }
+void report_new_game_band(const char *, unsigned = 0) { std::abort(); }
 namespace gpu {
 void draw(const State&,const Vertex*v,int n){assert(n==2);draws.push_back({v[0],v[1]});}
-bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { std::abort(); }
+bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>,bool) { std::abort(); }
 }
 void write(std::uint32_t reg,std::uint64_t value){if(reg==0){g_state.prim=value;g_state.count=0;}else if(reg==6)g_state.ctx[0].tex0=value;}
 void write_packed_generic(std::uint32_t reg,const Reg128&q){write(reg,q.d[0]);}
@@ -40,6 +46,7 @@ void write_packed_generic(std::uint32_t reg,const Reg128&q){write(reg,q.d[0]);}
 struct Sink {
  int path=3;const p::Message *scene=nullptr;const p::Claim *scene_claim=nullptr;
  const std::uint8_t *native_batch=nullptr;
+ const std::uint8_t *fade_at=nullptr;
  std::span<const at1::native_packets::Claim> native_claims{};
  at1::hud_packets::Walker hud{};
  /* ACTUAL_TAG */
@@ -61,6 +68,17 @@ void transfer(int,const std::uint8_t *bytes,unsigned qwc){++fallbacks;fallback_b
 void render(int,const std::uint8_t *bytes,unsigned qwc){++fallbacks;Sink sink;walk(g_paths[3],bytes,qwc,sink);}
 void render_scene(const p::Message&);
 /* ACTUAL_TRANSPORT */
+}
+namespace ps2::gs {
+bool native_sprite_ready(){return true;}
+namespace gpu {
+at1::dialogue_scene::Edge last_dialogue_edge{};
+bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &){
+    last_dialogue_edge=edge;
+    return true;
+}
+}
+/* ACTUAL_DIALOGUE */
 }
 int main(){
  using namespace ps2;
@@ -116,5 +134,37 @@ int main(){
  gs::queue::role()=gs::queue::Role::Vu;transport::transfer_scene(vu_message);assert(gs::queue::render().peek(h,bytes)&&h.type==gs::queue::kGifScene);
  p::Message render_message;std::memcpy(&render_message,bytes,sizeof render_message);gs::queue::render().pop(h);
  gs::queue::role()=gs::queue::Role::Render;transport::render_scene(render_message);assert(p::primitive_count==count+1&&transport::scans==1);
+ using DialogueEdge=at1::dialogue_scene::Edge;
+ const at1::dialogue_scene::Ticket dialogue{};
+ assert(gs::render_dialogue(DialogueEdge::begin,dialogue,false));
+ assert(gs::gpu::last_dialogue_edge==DialogueEdge::begin);
+ assert(gs::render_dialogue(DialogueEdge::finish,dialogue,false));
+ assert(gs::gpu::last_dialogue_edge==DialogueEdge::finish);
+ transport::g_paths[3].active=true;
+ assert(!gs::render_dialogue(DialogueEdge::begin,dialogue,false));
+ assert(gs::gpu::last_dialogue_edge==DialogueEdge::cancel);
+ transport::g_paths[3]={};
+ const std::array<std::uint64_t,8> fade_words {
+     fade::tag,fade::regs,0,128ull<<32,fade::x0|(std::uint64_t(fade::y0)<<32),0,
+     fade::x1|(std::uint64_t(fade::y1)<<32),0
+ };
+ const auto *fade_bytes=reinterpret_cast<const std::uint8_t *>(fade_words.data());
+ const auto fade_draw=[&](bool native) {
+     Path path{};
+     Sink reader;
+     if(native) reader.fade_at=fade_bytes;
+     gs::g_state={};
+     gs::g_state.fog=55ull<<56;
+     gs::g_writes[5]=0;
+     gs::g_primitives=0;
+     gs::draws.clear();
+     walk(path,fade_bytes,fade::qwords,reader);
+     assert(gs::g_primitives==1&&gs::g_writes[5]==2&&gs::draws.size()==1);
+     assert(!path.active&&path.eop&&path.loop==1);
+     return gs::g_state;
+ };
+ const auto fade_stock=fade_draw(false);
+ const auto fade_native=fade_draw(true);
+ assert(!std::memcmp(&fade_stock,&fade_native,sizeof fade_stock));
  std::cout<<"PASS actual two-ring owned transport, GIF walker/packed GS vertex/kick, exact primitive binding, identical state/draws, fragments and duplicate envelope; NOT interpolation\n";
 }

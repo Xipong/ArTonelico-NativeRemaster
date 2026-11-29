@@ -66,6 +66,61 @@ class CompareFrameTiming(unittest.TestCase):
             write(after, first.replace('shown_ns=5000000', 'shown_ns=18000000'), 1)
             self.assertEqual(compare()['motion_presents']['after']['status'], 'invalid')
 
+    def test_held_composite_accounts_for_its_exact_token_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            before, after, output = (directory / n for n in ('before.zip', 'after.zip', 'out.json'))
+            frames = ' '.join(timing.COLUMNS) + '\n' + ''.join(
+                f'{i} 16 3 1 1 100 0 20\n' for i in range(10, 13))
+            start = 1_000_000
+            shown = lambda i: start + i * 1_000_000_000 // 360
+            source = [(10, start), (12, shown(12))]
+            interiors = ''.join(
+                f'[motion-output] hz=360 before=10 after=12 slot={i} deadline_ns={shown(i)} shown_ns={shown(i)}\n'
+                for i in range(1, 12))
+            held = f'[motion-output] held=11 before=10 after=12 slot=6 deadline_ns={shown(6)} shown_ns={shown(6)}\n'
+
+            def write(path, acknowledgements, records, total):
+                journal = '[native-source-ack-route] begin\n' + ''.join(
+                    f'[native-source-ack] frame={i} nanoseconds={ns}\n' for i, ns in acknowledgements)
+                journal += f'[native-source-ack-route] end records={len(acknowledgements)}\n'
+                summary = f'[motion-output] source={len(acknowledgements)} admitted=2 refused=0 interior={total}\n'
+                with ZipFile(path, 'w') as z:
+                    z.writestr('frame-timing.txt', frames)
+                    z.writestr('native.log', journal + records + summary)
+
+            def compare(expected, bounds='10:12', min_rate=360):
+                result = subprocess.run([sys.executable, str(TOOL), '--before', str(before), '--after', str(after),
+                    '--output', str(output), '--range', bounds, '--source-acks', '--motion-presents',
+                    '--require-motion-budget', str(min_rate), '4'], text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, int(expected != 'passed'), result.stderr)
+                report = json.loads(output.read_text())['ranges'][bounds]
+                self.assertEqual(report['motion_budget']['status'], expected)
+                return report['motion_presents']['after']
+
+            write(before, [*source, (11, shown(6))], '', 0)
+            write(after, source, held + interiors, 11)  # emission order need not match
+            candidate = compare('passed')
+            self.assertEqual((candidate['source_presents'], candidate['motion_presents']), (2, 11))
+            self.assertEqual((candidate['accounted_source_tokens'], candidate['held_source_receipts']), (3, 1))
+            self.assertAlmostEqual(candidate['distinct_hz'], 360., places=4)
+            self.assertAlmostEqual(candidate['source_hz'], 30., places=4)
+            self.assertAlmostEqual(candidate['p99_ms'], 1000/360, places=4)
+            self.assertEqual(compare('passed', '11:12', min_rate=359.9)['motion_presents'], 6)
+
+            write(after, source, interiors, 11)
+            self.assertEqual(compare('incomplete')['accounted_source_tokens'], 2)
+            for receipt in (held + held, held.replace('held=11', 'held=10'), held.replace('slot=6', 'slot=5'),
+                            held.replace(f'shown_ns={shown(6)}', f'shown_ns={shown(6)+1}'),
+                            held.replace(f'deadline_ns={shown(6)}', f'deadline_ns={shown(6)-1}')):
+                with self.subTest(receipt=receipt):
+                    write(after, source, interiors + receipt, 11)
+                    self.assertEqual(compare('incomplete')['status'], 'invalid')
+            write(after, [*source, (11, shown(6) + 1)], interiors + held, 11)
+            self.assertEqual(compare('incomplete')['status'], 'invalid')
+            write(after, source[:1], interiors + held, 11)
+            self.assertTrue(compare('incomplete')['missing_motion_endpoint_ack'])
+
     def test_novel_presents_count_drop_gap_and_exclude_repeats(self):
         with tempfile.TemporaryDirectory(prefix='frame-source-acks-') as folder:
             source = Path(folder) / 'probe.zip'
@@ -186,6 +241,46 @@ class CompareFrameTiming(unittest.TestCase):
             rejected = subprocess.run(args[:-4], capture_output=True, text=True, timeout=30)
             self.assertEqual(rejected.returncode, 2)
             self.assertIn('explicit --range', rejected.stderr)
+
+    def test_source_p99_requires_a_complete_journal_and_uses_requested_limit(self):
+        with tempfile.TemporaryDirectory(prefix='source-p99-') as folder:
+            directory = Path(folder)
+            before, after, output = (directory / name for name in ('before.zip', 'after.zip', 'result.json'))
+            rows = ' '.join(timing.COLUMNS) + '\n' + ''.join(
+                f'{frame} 16 3 1 1 100 0 20\n' for frame in range(1, 4))
+
+            def write(path, step, *, complete=True, overflow=False, duplicate=False):
+                events = [f'[native-source-ack] frame={frame} nanoseconds={frame * step}\n'
+                          for frame in range(1, 4)]
+                if duplicate:
+                    events.append(events[-1])
+                log = '[native-source-ack-route] begin\n' + ''.join(events)
+                if overflow:
+                    log += '[native-source-ack-overflow] dropped=1\n'
+                if complete:
+                    log += f'[native-source-ack-route] end records={len(events)}\n'
+                with ZipFile(path, 'w') as archive:
+                    archive.writestr('frame-timing.txt', rows)
+                    archive.writestr('native.log', log)
+
+            write(before, 20_000_000)
+            args = [sys.executable, str(TOOL), '--before', str(before), '--after', str(after),
+                    '--output', str(output), '--source-acks', '--range', '1:3', '--require-source-p99', '16.75']
+            for step, details, expected in [
+                (16_750_000, {}, 'passed'),
+                (16_750_001, {}, 'over_budget'),
+                (16_000_000, {'complete': False}, 'incomplete'),
+                (16_000_000, {'overflow': True}, 'incomplete'),
+                (16_000_000, {'duplicate': True}, 'incomplete'),
+            ]:
+                with self.subTest(step=step, details=details):
+                    write(after, step, **details)
+                    result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0 if expected == 'passed' else 1, result.stderr)
+                    window = json.loads(output.read_text())['ranges']['1:3']
+                    self.assertEqual(window['app_budget']['before']['status'], 'over_budget')
+                    self.assertEqual(window['app_budget']['after']['status'], expected)
+                    self.assertEqual(window['app_budget']['after']['p99_limit_ms'], 16.75)
 
     def test_mismatched_frame_identities_are_refused_before_output(self):
         with tempfile.TemporaryDirectory(prefix='frame-comparison-') as folder:

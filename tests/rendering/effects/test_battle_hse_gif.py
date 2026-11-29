@@ -27,6 +27,7 @@ def source():
     system = (RT/'src/system.cpp').read_text()
     gs_slice = gs[gs.index('static inline void kick('):]
     signatures = ('static inline void kick(', 'static inline void vertex(',
+                  'void write_transfer_direction(',
                   'void write(std::uint32_t reg,',
                   'static inline void packed_one(', 'void write_packed(std::uint32_t reg,',
                   'void write_packed_run(const std::uint8_t *data,',

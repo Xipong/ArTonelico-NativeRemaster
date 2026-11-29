@@ -2,6 +2,7 @@
 #include "at1_caption_transport.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_q38_source.hpp"
+#include "at1_scene_fade.hpp"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
@@ -19,6 +20,7 @@ namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false;
 namespace gif {
+bool try_tim2_upload(unsigned,const std::uint8_t*,unsigned) { return false; }
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);
 void render_native(const at1::native_packets::Message&);void transfer_native(const at1::native_packets::Message&);
 void render_scene(const at1_scene_provenance::Message&);void transfer_scene(const at1_scene_provenance::Message&);
@@ -53,6 +55,15 @@ void write(unsigned reg,std::uint64_t value){
 void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
 void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsigned nreg,unsigned reg){
  for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
+}
+namespace scene_fade {
+std::vector<std::size_t> positions;
+bool render() {
+ if(reject_gpu)return false;
+ positions.push_back(writes.size());
+ write(1,0);write(5,x0|(std::uint64_t(y0)<<32));write(5,x1|(std::uint64_t(y1)<<32));
+ return true;
+}
 }
 void write_image(const std::uint8_t*,unsigned n){image_qwords+=n;}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
@@ -217,7 +228,48 @@ static void retired_geometry_state() {
  gs::writes.clear();
  gs::hud_writes.clear();
 }
+static void ordered_frame_fade() {
+ using namespace ps2;
+ namespace f=gs::scene_fade; namespace q=gs::queue;
+ const std::array<std::uint64_t,8> fade{f::tag,f::regs,0,128ull<<32,
+     f::x0|(std::uint64_t(f::y0)<<32),0,f::x1|(std::uint64_t(f::y1)<<32),0};
+ const std::array<std::uint64_t,4> path1{0x1000000000008001ull,10,71,0};
+ using Writes=std::vector<std::pair<unsigned,std::uint64_t>>;
+ const auto playback=[&](bool claim,bool aba,bool refuse) {
+  fresh(2);
+  f::positions.clear();
+  q::who=q::Role::Vu;gif::set_path3_masked(true);q::who=q::Role::Emulation;
+  std::memcpy(g_spr,fade.data(),f::bytes);
+  std::memcpy(g_spr+f::bytes,fade.data(),f::bytes);
+  scratch_revision::written(0,2*f::bytes);
+  if(claim) f::authored(kScratchpadBase+f::bytes,{g_spr+f::bytes,f::bytes});
+  if(aba) scratch_revision::written(f::bytes,1);
+  dma_fixture::deliver(2,0x80000000u,2*f::qwords);
+  check(q::vu_messages.size()==1 && q::render_messages.empty());
+  check(gif::stream_bytes(3,2*f::qwords,q::vu_messages.front().bytes.size())==2*f::bytes);
+  drain(true);
+  check(q::render_messages.empty() && gif::g_held.data.size()==2*f::bytes);
+  gif::set_path3_masked(false); // first, identical but unowned packet
+  check(q::render_messages.size()==1 && gif::g_held.data.size()==f::bytes);
+  gif::set_path3_masked(true);
+  gif::transfer(1,reinterpret_cast<const std::uint8_t *>(path1.data()),2);
+  gif::set_path3_masked(false);
+  gs::reject_gpu=refuse;
+  drain(false);
+  check(f::positions==(claim&&!aba&&!refuse ? std::vector<std::size_t>{6} : std::vector<std::size_t>{}));
+  check(gif::g_tags[3][0]==2 && !gif::g_paths[3].active && gif::g_paths[3].loop==1);
+  check(gs::writes.size()==9 && gs::writes[4]==std::pair<unsigned,std::uint64_t>{10,71});
+  return Writes(gs::writes);
+ };
+ const auto stock=playback(false,false,false);
+ check(playback(true,false,false)==stock);
+ check(playback(true,true,false)==stock);
+ check(playback(true,false,true)==stock);
+ std::cout<<"Ordered frame fade: duplicate tag, masked VU, interposed PATH1, ABA and late refusal preserve PATH3 writes.\n";
+}
+
 int main(){try{
+ ordered_frame_fade();
  retired_geometry_state();
  at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
  at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);

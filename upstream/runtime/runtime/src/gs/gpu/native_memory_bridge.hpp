@@ -419,13 +419,22 @@ class Bridge {
         Surface(const Surface &) = delete;
         Surface &operator=(const Surface &) = delete;
         ~Surface() { release(); }
-        void release() {
-            if(color_view) wgpuTextureViewRelease(color_view);
-            if(depth_view) wgpuTextureViewRelease(depth_view);
-            if(color) wgpuTextureRelease(color);
-            if(depth) wgpuTextureRelease(depth);
-            color=nullptr;depth=nullptr;color_view=nullptr;depth_view=nullptr;
+        static void set_plane(WGPUTexture &owned,WGPUTextureView &owned_view,
+                              WGPUTexture texture,WGPUTextureView view) {
+            if(owned==texture && owned_view==view) return;
+            if(texture) wgpuTextureAddRef(texture);
+            if(view) wgpuTextureViewAddRef(view);
+            if(owned_view) wgpuTextureViewRelease(owned_view);
+            if(owned) wgpuTextureRelease(owned);
+            owned=texture;owned_view=view;
         }
+        void set_color(WGPUTexture texture=nullptr,WGPUTextureView view=nullptr) {
+            set_plane(color,color_view,texture,view);
+        }
+        void set_depth(WGPUTexture texture=nullptr,WGPUTextureView view=nullptr) {
+            set_plane(depth,depth_view,texture,view);
+        }
+        void release() { set_color();set_depth(); }
     };
     static std::bitset<512> plane_pages(const Layout &l,bool depth) {
         const auto bp=depth ? l.zbp : l.fbp, format=(depth ? l.zpsm : l.fpsm)&15u;
@@ -448,6 +457,8 @@ class Bridge {
     WGPURenderPipeline depth_import_pipeline_{},complete_import_pipeline_{};
     WGPUBindGroupLayout complete_import_layout_{};
     WGPUBuffer empty_coverage_{};
+    // Fixed compute layouts still declare both bindings for single-plane work.
+    WGPUTextureView empty_color_{},empty_depth_{};
     NativeParameterArena<16,WGPUBufferUsage_Uniform> params_;
     std::map<std::array<std::uint32_t,5>,Surface> surfaces_;
     WGPURenderPipeline copy_color_pipeline_[6]{},copy_sampled_depth_pipeline_[6]{};
@@ -484,6 +495,8 @@ public:
         if(complete_import_layout_) wgpuBindGroupLayoutRelease(complete_import_layout_);
         complete_import_pipeline_=nullptr;complete_import_layout_=nullptr;
         if(empty_coverage_) wgpuBufferRelease(empty_coverage_);
+        if(empty_color_) wgpuTextureViewRelease(std::exchange(empty_color_,nullptr));
+        if(empty_depth_) wgpuTextureViewRelease(std::exchange(empty_depth_,nullptr));
         if(layout_) wgpuBindGroupLayoutRelease(layout_);
         if(import_layout_) wgpuBindGroupLayoutRelease(import_layout_);
         if(depth_import_layout_) wgpuBindGroupLayoutRelease(depth_import_layout_);
@@ -491,7 +504,8 @@ public:
         layout_=nullptr;import_layout_=nullptr;depth_import_layout_=nullptr;device_=nullptr;empty_coverage_=nullptr;
     }
     bool initialize(WGPUDevice device) {
-        if(device_==device && pipeline_ && import_pipeline_ && complete_import_layout_ && empty_coverage_) return true;
+        if(device_==device && pipeline_ && import_pipeline_ && complete_import_layout_ &&
+           empty_coverage_ && empty_color_ && empty_depth_) return true;
         reset(); device_=device;
         WGPUBindGroupLayoutEntry entries[5];
         for(unsigned i=0;i<5;++i) {
@@ -676,7 +690,22 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         wgpuShaderModuleRelease(import_module);wgpuPipelineLayoutRelease(import_pl);
         auto empty=WGPU_BUFFER_DESCRIPTOR_INIT;empty.size=4;empty.usage=WGPUBufferUsage_Storage;
         empty_coverage_=wgpuDeviceCreateBuffer(device,&empty);
-        return pipeline_ && layout_ && import_pipeline_ && import_layout_ && complete_import_layout_ && empty_coverage_;
+        auto texture=WGPU_TEXTURE_DESCRIPTOR_INIT;
+        texture.dimension=WGPUTextureDimension_2D;
+        texture.size={1,1,1};texture.mipLevelCount=texture.sampleCount=1;
+        texture.usage=WGPUTextureUsage_TextureBinding;
+        const auto empty_view=[&](WGPUTextureFormat format) {
+            texture.format=format;
+            const auto plane=wgpuDeviceCreateTexture(device,&texture);
+            if(!plane) return WGPUTextureView{};
+            const auto view=wgpuTextureCreateView(plane,nullptr);
+            wgpuTextureRelease(plane);
+            return view;
+        };
+        empty_color_=empty_view(WGPUTextureFormat_RGBA8Unorm);
+        empty_depth_=empty_view(WGPUTextureFormat_R32Uint);
+        return pipeline_ && layout_ && import_pipeline_ && import_layout_ && complete_import_layout_ &&
+            empty_coverage_ && empty_color_ && empty_depth_;
     }
     void record(Layout layout,WGPUTexture color,WGPUTextureView color_view,
                 WGPUTexture depth,WGPUTextureView depth_view,bool written=true) {
@@ -687,11 +716,10 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         // untouched lanes shadow a newer aliased native plane.
         if(!written && layout.partial) return;
         auto &s=surfaces_[layout.key()];
-        if(s.color!=color || s.depth!=depth) {
-            s.release();s.color=color;s.color_view=color_view;s.depth=depth;s.depth_view=depth_view;
-            wgpuTextureAddRef(color);wgpuTextureViewAddRef(color_view);
-            wgpuTextureAddRef(depth);wgpuTextureViewAddRef(depth_view);
-        }
+        // Refresh the existing views after a fork, retaining only the
+        // planes this key continues to publish.
+        if(layout.color || s.layout.color) s.set_color(color,color_view);
+        if(layout.depth || s.layout.depth) s.set_depth(depth,depth_view);
         if(layout.color) {if(written)set_dirty(s.color_dirty,true);s.color_revision=s.color_order=++serial_;s.color_excluded.reset();}
         if(layout.depth) {if(written)set_dirty(s.depth_dirty,true);s.depth_revision=s.depth_order=++serial_;s.depth_excluded.reset();}
         if(s.layout.logical_w!=layout.logical_w || s.layout.logical_h!=layout.logical_h) {
@@ -707,10 +735,14 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
             if(layout.color && a.color && layout.fbp==a.fbp && layout.fbw==a.fbw && layout.fpsm==a.fpsm) {
                 if(old.color_dirty)set_dirty(s.color_dirty,true);
                 set_dirty(old.color_dirty,false);old.layout.color=false;
+                old.color_excluded.reset();
+                old.set_color();
             }
             if(layout.depth && a.depth && layout.zbp==a.zbp && layout.fbw==a.fbw && layout.zpsm==a.zpsm) {
                 if(old.depth_dirty)set_dirty(s.depth_dirty,true);
                 set_dirty(old.depth_dirty,false);old.layout.depth=false;
+                old.depth_excluded.reset();
+                old.set_depth();
             }
         }
         std::erase_if(surfaces_,[](const auto &entry){return !entry.second.layout.color && !entry.second.layout.depth;});
@@ -730,9 +762,8 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         std::uint64_t bytes=0;
         for(const auto &[key,s]:surfaces_) {
             const auto plane_bytes=std::uint64_t(s.layout.width)*s.layout.height*4;
-            // A Surface binds both textures even when only one is a source.
-            if(unique.insert(s.color).second) bytes+=plane_bytes;
-            if(unique.insert(s.depth).second) bytes+=plane_bytes;
+            if(s.color && unique.insert(s.color).second) bytes+=plane_bytes;
+            if(s.depth && unique.insert(s.depth).second) bytes+=plane_bytes;
             if(s.color_excluded) bytes+=s.color_excluded->bytes();
             if(s.depth_excluded) bytes+=s.depth_excluded->bytes();
         }
@@ -763,7 +794,8 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
                 auto layout=s.layout;layout.color=!depth;layout.depth=depth;
                 if(reads && (*reads & (depth?s.depth_pages:s.color_pages)).none()) continue;
                 if(high_lane && ((depth ? layout.zpsm : layout.fpsm)&15u)==1u) continue;
-                result.push_back({layout,s.color_view,s.depth_view,bool(depth),
+                result.push_back({layout,depth ? empty_color_ : s.color_view,
+                    depth ? s.depth_view : empty_depth_,bool(depth),
                     depth?s.depth_revision:s.color_revision,depth?s.depth_excluded:s.color_excluded,
                     depth?s.depth_order:s.color_order});
             }
@@ -790,7 +822,8 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
                layout.logical_w>layout.fbw*64u ||
                (layout.logical_h-1)/ph*layout.fbw+(layout.logical_w-1)/64+unsigned(bp%32!=0)>=512u)
                 return false;
-            result.push_back({layout,s.color_view,s.depth_view,bool(depth),
+            result.push_back({layout,depth ? empty_color_ : s.color_view,
+                    depth ? s.depth_view : empty_depth_,bool(depth),
                 depth?s.depth_revision:s.color_revision,{},
                 depth?s.depth_order:s.color_order});
         }
@@ -1241,8 +1274,10 @@ public:
         const std::array<std::uint32_t,16> values{x,y,w,h,0,l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,psm};
         WGPUBindGroupEntry e[5];
         for(unsigned i=0;i<5;++i) {e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
-        e[0].buffer=scratch;e[1].buffer=tables;e[2].textureView=source->color_view;
-        e[3].textureView=source->depth_view;params_.upload(device_,queue,values).bind(e[4]);
+        const bool depth=transfer_depth_mask(psm)!=0;
+        e[0].buffer=scratch;e[1].buffer=tables;e[2].textureView=depth ? empty_color_ : source->color_view;
+        e[3].textureView=depth ? source->depth_view : empty_depth_;
+        params_.upload(device_,queue,values).bind(e[4]);
         auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entryCount=5;gd.entries=e;
         const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
         if(!group) return false;
@@ -1313,8 +1348,9 @@ public:
                 l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth)};
             WGPUBindGroupEntry e[5];
             for(unsigned i=0;i<5;++i) {e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
-            e[0].buffer=memory;e[1].buffer=tables;e[2].textureView=s.color_view;
-            e[3].textureView=s.depth_view;params_.upload(device_,queue,values).bind(e[4]);
+            e[0].buffer=memory;e[1].buffer=tables;e[2].textureView=l.color ? s.color_view : empty_color_;
+            e[3].textureView=l.depth ? s.depth_view : empty_depth_;
+            params_.upload(device_,queue,values).bind(e[4]);
             auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entryCount=5;gd.entries=e;
             const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
             wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);

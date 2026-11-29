@@ -151,6 +151,52 @@ void indexed_atlas_kicks() {
     }
     std::cout<<"PASS resident world material: source camera, arbitrary/cell UV, rectangle alpha, both contexts, live CLUT, exact depth\n";
 }
+void world_z32_compare_ceiling() {
+    constexpr unsigned width=64,height=32,color_bp=0x3b00,depth_bp=0x3c00;
+    constexpr U near_z=0x01000020u,far_z=0x00fffffeu,source_z=0x00ffffffu;
+    constexpr U rgb=0x00de6425u;
+    native_scene_extent(width,height,width,height,false);
+    ::at1::camera::publish_x_scale(1.f);
+    std::array<U,width*height> z{};
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+        z[y*width+x]=x<width/2 ? near_z : far_z;
+    State image{};
+    image.bitbltbuf=(std::uint64_t(depth_bp)<<32)|(1ull<<48)|(0x30ull<<56);
+    image.trxreg=width|(std::uint64_t(height)<<32);
+    image_begin(image);
+    image_data(reinterpret_cast<const std::uint8_t *>(z.data()),sizeof z);
+
+    auto state=target();
+    auto &layout=state.ctx[0];
+    layout.frame=color_bp/32u|(1ull<<16)|(1ull<<24); // CT24
+    layout.zbuf=depth_bp/32u; // Z32, writable
+    layout.scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
+    layout.test=0x50000u; // GEQUAL Z, no alpha test
+    auto object=world_shape(0x900001,scene_source::WorldTopology::rectangle,
+        {{4,4},{60,28}},0x80000000u|rgb);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+    for (unsigned i=0;i<mesh->count;++i) mesh->vertices[i].local[2]=float(2u*source_z);
+    object.geometry=mesh;
+    draw_world_geometry(state,object);
+    flush_all();
+    const auto picture=hw::scene_picture({color_bp,1,1,0,0,width,height,0,false,false});
+    need(picture.width==width && picture.height==height,"native Z32 target extent");
+    const auto read=make_buffer(width*height*4,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(read,width*4);submit();
+    const auto rgba=read_pixels(read,width*height*4);
+    wgpuBufferRelease(read);
+    constexpr unsigned row=16,left=12,right=48;
+    need((rgba[row*width+right]&0xffffffu)==rgb,"World Z32 control passes against a smaller integer");
+    need((rgba[row*width+left]&0xffffffu)==0,"World Z32 GEQUAL rejects a larger raw value even at the float ceiling");
+
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);hw::export_dirty_surfaces(encoder);
+    const auto work=wgpuCommandEncoderFinish(encoder,nullptr);wgpuQueueSubmit(g_queue,1,&work);
+    wgpuCommandBufferRelease(work);wgpuCommandEncoderRelease(encoder);
+    std::vector<U> memory,clut;U scale=0;read_state(memory,scale,clut);
+    const auto raw_at=[&](unsigned column){return memory[(depth_bp*256+g_offz32[row][column])/4];};
+    need(scale==1 && raw_at(left)==near_z && raw_at(right)==source_z,"World Z32 GEQUAL preserves or writes the exact raw value");
+    std::cout<<"PASS canonical World Z32 GEQUAL around the Depth32Float ceiling\n";
+}
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
     auto info=WGPU_ADAPTER_INFO_INIT;need(wgpuAdapterGetInfo(g_adapter,&info)==WGPUStatus_Success,"adapter identity");
@@ -209,6 +255,7 @@ int run(const char *folder) {
         std::cout<<"PASS resident-world-pixels "<<width<<'x'<<height<<" projection="<<scale<<" recorded="<<picture.triangles<<'\n';
     }
     indexed_atlas_kicks();
+    world_z32_compare_ceiling();
     const auto report=std::string(folder)+"/native-stages.json";auto *f=std::fopen(report.c_str(),"wb");need(f&&at1_scene_capture::write_report(f),"stage audit output");std::fclose(f);
     return 0;
 }

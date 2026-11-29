@@ -456,3 +456,24 @@ def test_presentation_settings_keep_request_grid_and_desktop_separate():
         'requested_cap': 360, 'requested_motion_hz': 360, 'motion_grid_hz': 360, 'desktop_mode_hz': 240}
     assert module.presentation_settings(settings.replace('motion_grid_hz=360', 'motion_grid_hz=60'))['motion_grid_hz'] == 60
     assert module.presentation_settings(settings.replace('desktop_mode_hz=240', '')) == {}
+
+
+def test_held_world_witness_accepts_distinct_slot_eleven(tmp_path):
+    data = tmp_path / 'data'
+    data.mkdir()
+    for index, case in enumerate(('left', 'middle', 'right')):
+        (data / f'motion-{case}.ppm').write_bytes(
+            b'P6\n# native-wgpu-scene-before-window-hud\n1 1\n255\n' + bytes((index, 0, 0)))
+    path = data / 'motion-witness.json'
+    payload = {'format': 'at1-motion-witness-v1', 'presented': True, 'stage': 'native-scene-before-window-hud',
+               'window_hud': 'frozen-held', 'left': 60, 'right': 62, 'slot': 11,
+               'numerator': 30_555_556, 'denominator': 33_333_334, 'width': 1, 'height': 1}
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    out = tmp_path / 'out'
+    out.mkdir()
+    result = module.retain_motion_witness(data, out, (60, 62))
+    assert (result['window_hud'], result['left'], result['right'], result['slot']) == ('frozen-held', 60, 62, 11)
+    for changes in ({'slot': 12}, {'right': 63}, {'right': 61, 'slot': 5}, {'right': 61, 'slot': 6, 'window_hud': 'absent'}):
+        path.write_text(json.dumps(payload | changes), encoding='utf-8')
+        with pytest.raises(ValueError, match='witness tokens'):
+            module.retain_motion_witness(data, out, (60, 63))

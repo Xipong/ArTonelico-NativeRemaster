@@ -67,6 +67,11 @@ def test_paired_aot_path3_order(tmp_path, monkeypatch):
                     '-Wl,--gc-sections', '-pthread', *['-I'+str(p) for p in (R/'include', R/'src', R.parent/'engine/include', ROOT/'native', tmp_path)],
                     '-DPS2_GPU', *sources, '-o', exe], check=True, timeout=120)
     subprocess.run([exe, template], check=True, timeout=30)
-    for mode, band, original in (('band', '1', '0'), ('scratch', '0', '0'), ('original', '0', '1'), ('clustered', '0', '0')):
-        subprocess.run([exe, template, mode], env={**os.environ, 'AT1_NEW_GAME_BAND_QA':band,
-                        'AT1_NEW_GAME_PAIR_QUALIFY':'0', 'PS2_AT1_TITLE_ORIGINAL':original}, check=True, timeout=30)
+    base = {k:v for k,v in os.environ.items() if k != 'AT1_NEW_GAME_FIRST_NATIVE_BAND'}
+    subprocess.run([exe, template, 'linked-band'], env={**base, 'AT1_NEW_GAME_PAIR_QUALIFY':'0',
+                     'PS2_AT1_TITLE_ORIGINAL':'0'},
+                   check=True, timeout=30)
+    for mode, original in (('scratch', '0'), ('original', '1'), ('clustered', '0')):
+        subprocess.run([exe, template, mode], env={**os.environ, 'AT1_NEW_GAME_PAIR_QUALIFY':'0',
+                        'PS2_AT1_TITLE_ORIGINAL':original, 'AT1_NEW_GAME_FIRST_NATIVE_BAND':'0'},
+                       check=True, timeout=30)

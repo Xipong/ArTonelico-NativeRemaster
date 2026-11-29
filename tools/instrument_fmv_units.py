@@ -27,7 +27,15 @@ def _slots(text):
         if text.count(anchor) != 1:
             raise ValueError(f'FMV source slot drift: {pc:08X}')
         text = text.replace(anchor, anchor + f'    ps2::gs::at1_fmv::{hook}(c);\n', 1)
-    return text
+    call = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x0014D51Cu);'
+    begin = text.index(call)
+    end = text.index('\n', begin)
+    instruction = text[begin:end]
+    leaf = 'unit_000D(c, 131u, depth + 1u);'
+    if instruction.count(leaf) != 1:
+        raise ValueError('FMV CT32 SDK call drift')
+    instruction = instruction.replace(leaf, '{ ps2::gs::at1_fmv::RollDmaScope source(c); ' + leaf + ' }')
+    return text[:begin] + instruction + text[end:]
 
 
 def elf_binding(elf):

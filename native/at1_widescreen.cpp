@@ -1211,6 +1211,7 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
         if(!scratch_revision::matches(packet) ||
            ld64(kScratchpadBase+packet.offset+8)!=encounter_regs)return refuse("packet_changed",i+1);
     }
+    pending.canvas.encounter_base_draws=pending.count;
     try { if(!win::submit(pending.canvas))return refuse("window_submit"); }
     catch(const std::bad_alloc &) {return refuse("window_allocation");}
 
@@ -1219,20 +1220,18 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
     // GS XYZ3 (queue the same second vertex without rasterizing it).
     for(unsigned i=0;i<pending.count;++i)
         st64(kScratchpadBase+pending.packets[i].offset+8,encounter_no_raster_regs);
-    if(qa::armed(input.frame)) {
-        unsigned marked=0;
-        for(unsigned i=0;i<pending.count;++i) {
-            const auto stamp=scratch_revision::snapshot80(pending.packets[i].offset);
-            hud::Vertex v{};
-            v.owner=input.caller_stack;v.family=hud::Family::encounter_retired;v.reserved=i+1;
-            v.frame=input.frame;v.epoch=input.epoch;v.display=pending.canvas.space.display;
-            v.offset=stamp.offset+48;v.original=v.actual=ld64(kScratchpadBase+v.offset);
-            const bool first=hud::stage(v,stamp);
-            v.offset+=16;v.original=v.actual=ld64(kScratchpadBase+v.offset);
-            if(hud::stage(v,stamp) && first)++marked;
-        }
-        qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
+    unsigned marked=0;
+    for(unsigned i=0;i<pending.count;++i) {
+        const auto stamp=scratch_revision::snapshot80(pending.packets[i].offset);
+        hud::Vertex v{};
+        v.owner=input.caller_stack;v.family=hud::Family::encounter_retired;v.reserved=i+1;
+        v.frame=input.frame;v.epoch=input.epoch;v.display=pending.canvas.space.display;
+        v.offset=stamp.offset+48;v.original=v.actual=ld64(kScratchpadBase+v.offset);
+        const bool first=hud::stage(v,stamp);
+        v.offset+=16;v.original=v.actual=ld64(kScratchpadBase+v.offset);
+        if(hud::stage(v,stamp) && first)++marked;
     }
+    if(qa::armed(input.frame))qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
 }
 
 bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,

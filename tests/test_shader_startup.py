@@ -88,6 +88,9 @@ bool submit_native_ui(const ::at1::native_ui::Canvas &) {
 bool submit_window_ui(const ::at1::window_ui::Canvas &) {
     throw std::runtime_error("startup must register, not execute, the window canvas callback");
 }
+bool submit_dialogue(::at1::dialogue_scene::Edge, const ::at1::dialogue_scene::Ticket &) {
+    throw std::runtime_error("startup must register, not execute, the dialogue callback");
+}
 bool submit_battle_numbers(const ::at1::battle_numbers::Draw &) {
     throw std::runtime_error("startup must register, not execute, the battle numbers callback");
 }

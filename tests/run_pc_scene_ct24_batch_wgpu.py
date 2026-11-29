@@ -105,7 +105,9 @@ def main():
             report['cases'].append({'scale': scale, 'width': width, 'height': height, 'wide': wide,
                                     'exit': proc.returncode, 'stdout': proc.stdout, 'stderr': proc.stderr})
             marker, count = ('PASS editable dialogue ', 6) if captures else ('PASS CT24 batch ', 10)
-            if proc.returncode or proc.stdout.count(marker) != count or 'Validation Error' in proc.stderr:
+            sides = proc.stdout.count('PASS side balloon ')
+            if (proc.returncode or proc.stdout.count(marker) != count or
+                    (captures and (sides != 2 * wide or proc.stdout.count("PASS actor side balloon ") != 2 * wide)) or 'Validation Error' in proc.stderr):
                 raise RuntimeError('Native canvas pixel/operation-count regression; see receipt')
         if any(hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest for path, digest in hashes.items()):
             raise RuntimeError('A bound source changed during the GPU check; repeat against stable inputs')

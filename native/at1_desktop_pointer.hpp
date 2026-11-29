@@ -57,6 +57,7 @@ public:
     std::uint32_t battle_navigation_pressed(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool down);
     void before_draw(Cpu &, std::span<const std::uint8_t> ram);
     void after_draw(Cpu &, std::span<const std::uint8_t> ram);
+    void finish_balloon(Cpu &,std::uint32_t pc);
     bool native_lifetime(std::span<const std::uint8_t> ram, std::uint32_t pc, std::uint32_t slot = 0);
     std::uint32_t pressed_read(Cpu &, std::span<const std::uint8_t> ram, std::uint32_t original);
     // EE immediately BEFORE GS kPresent post, using that job's exact frame ID.
@@ -66,7 +67,8 @@ public:
                             bool viewport_matches = true);
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success,
-                            bool source_viewport_matches = true, std::uint32_t timeline = 0);
+                            bool source_viewport_matches = true, std::uint32_t timeline = 0,
+                            ::at1::dialogue_scene::Receipt side = {});
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
@@ -106,6 +108,7 @@ private:
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};
+        ::at1::dialogue_scene::Receipt side{};
         at1_items_pointer::Snapshot items{};
         at1_shop_pointer::Snapshot shop{};
         bool shop_valid{};

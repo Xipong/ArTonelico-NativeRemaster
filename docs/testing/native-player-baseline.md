@@ -139,14 +139,19 @@ not evidence of object continuity. Ordinary memory cards remain unchanged.
 ### Application frame pacing and FreeSync
 
 For a continuous gameplay interval with moving geometry, record successful
-source acknowledgements and every shown motion sample. Use
-`AT1_SOURCE_ACK_ROUTE=1` and an `AT1_MOTION_PRESENT_TRACE=FIRST:LAST` that
-covers every motion present in the bounded run. Compare the same input and
-frame range with `tools/compare_frame_timing.py --source-acks --motion-presents
---range FIRST:LAST --require-motion-budget 360 4` in addition to the required
-capture and output paths. The gate requires a complete journal, every original
-in the range, at least the requested distinct application present rate, and
+source acknowledgements and every shown motion sample. `AT1_SOURCE_ACK_ROUTE=1`
+writes both journals on exit. Use `AT1_MOTION_PRESENT_TRACE=FIRST:LAST` when
+inspecting preparation. Compare the same input and frame range with
+`tools/compare_frame_timing.py --source-acks --motion-presents --range FIRST:LAST
+--require-motion-budget 360 4` in addition to the required capture and output
+paths. The gate requires complete journals, an original or a verified held HUD
+receipt for each source token, and the requested distinct present rate with
 P99 at or below 4 ms. Repeats and queued GPU work provide no credit.
+
+For the 60 Hz original-only target, capture the full source ACK journal
+with interpolation off and use `--source-acks --range FIRST:LAST
+--require-source-p99 16.75`. The candidate needs one ACK per expected
+source, a complete journal and P99 at or below 16.75 ms.
 
 On Windows, test FreeSync separately within the monitor's reported range.
 Use DX12 with the Immediate present mode and borderless fullscreen. Verify
@@ -208,6 +213,7 @@ compare only matched ranges and leave dropped source IDs visible.
 | `scene-alias-reclaim` | retained alias bytes | dirty planes (zero means no GPU export) |
 | `native-scene-prefix` | one-based prefix ordinal | indexed submissions in flight |
 | `native-scene-encoder-count` | physical prefixes plus final encoder | whether final encoder handed to worker |
+| `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
 
 An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
 32 successful decimal/hex keys isolates a PSO cold miss from ongoing work.

@@ -75,9 +75,37 @@ public:
         if (rate == rate_) return;
         rate_ = rate;
         phase_ = 0;
+        original_epoch_.store(0,std::memory_order_relaxed);
         deadline_write_ = deadline_used_ = 0;
         deadline_resyncs_ = 0;
         next_.store(unarmed,std::memory_order_release);
+    }
+    // Equal-nominal originals follow the EE's existing audio-steered stamp.
+    // Bound adjacent admissions by its fastest permitted period so a late
+    // source cannot spend several expired turns in a burst.
+    Clock::time_point original_deadline(Clock::time_point stamp,Clock::duration nominal,std::uint64_t epoch) const {
+        std::lock_guard lock(mutex_);
+        return original_deadline_locked(stamp,nominal,epoch);
+    }
+    bool begin_original(Clock::time_point stamp,Clock::duration nominal,std::uint64_t epoch,
+                        Clock::time_point now=Clock::now()) {
+        std::lock_guard lock(mutex_);
+        const auto due=original_deadline_locked(stamp,nominal,epoch);
+        if (now<due) { ++capped_; return false; }
+        if (!matches_original_rate(nominal,epoch)) return begin_locked(now);
+        record_deadline(due,now);
+        last_original_admission_=now;
+        original_epoch_.store(epoch,std::memory_order_relaxed);
+        // An ordinary picture must still respect a full hard-cap period
+        // after the most recently admitted original.
+        phase_=1%unsigned(rate_);
+        next_.store(now+cap_offset(1),std::memory_order_release);
+        return true;
+    }
+    void clear_original_admission() {
+        if (!original_epoch_.load(std::memory_order_relaxed)) return;
+        std::lock_guard lock(mutex_);
+        original_epoch_.store(0,std::memory_order_relaxed);
     }
     bool ready(Clock::time_point now = Clock::now()) const {
         return now >= observed_deadline();
@@ -87,10 +115,18 @@ public:
     bool spare_before(Clock::time_point now,Clock::time_point original) const {
         std::lock_guard lock(mutex_);
         const auto next=next_.load(std::memory_order_relaxed);
-        if(now>=original || now<next) return false;
-        if (!rate_) return true;
-        const auto following=phase_successor(next);
-        return (now<following ? following : now+cap_offset(1))<=original;
+        return now<original && now>=next && leaves_original_turn(now,next,original);
+    }
+    // A draw may finish before the cap opens. Predict the legal present time
+    // without spending it, and still stop work at the exact source deadline.
+    Clock::time_point preview_motion(Clock::time_point earliest,Clock::time_point expires,
+                                     Clock::time_point original,bool nominal_360) const {
+        std::lock_guard lock(mutex_);
+        const auto next=next_.load(std::memory_order_relaxed);
+        const auto when=std::max(earliest,next);
+        if (when>=expires || when>=original || !leaves_original_turn(when,next,original,nominal_360))
+            return {};
+        return when;
     }
     // Optional trace of the existing cap; does not reserve a slot.
     Clock::time_point deadline() const {
@@ -106,9 +142,10 @@ public:
     }
     // Only a faster presenter can spend a recovery slot without competing
     // with the next nominal simulation picture. This does not reserve it.
-    Clock::time_point nearby_source_slot(unsigned source_hz, Clock::time_point now) const {
+    Clock::time_point nearby_source_slot(unsigned source_hz,Clock::time_point now,bool clocked_original=false) const {
         std::lock_guard lock(mutex_);
-        if (!source_hz || (rate_ && unsigned(rate_)<=source_hz)) return {};
+        if (!source_hz || (rate_ && (unsigned(rate_)<source_hz || (unsigned(rate_)==source_hz && !clocked_original))))
+            return {};
         const auto slot = std::max(next_.load(std::memory_order_relaxed), now);
         return slot - now <= std::chrono::milliseconds(2) ? slot : Clock::time_point{};
     }
@@ -130,21 +167,7 @@ public:
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {
         std::lock_guard lock(mutex_);
-        if (!rate_) return true;
-        const auto next=next_.load(std::memory_order_relaxed);
-        if (now < next) { ++capped_; return false; }
-        const auto following=phase_successor(next);
-        const bool resync=now>=following;
-        if (next!=unarmed) {
-            const auto late = now - next;
-            deadline_late_[deadline_write_++ % deadline_late_.size()] = std::chrono::duration<double, std::milli>(late).count();
-            deadline_used_ = std::min(deadline_used_ + 1, deadline_late_.size());
-            if (resync) ++deadline_resyncs_;
-        }
-        if (resync) phase_=0;
-        if (++phase_==unsigned(rate_)) phase_=0;
-        next_.store(resync ? now+cap_offset(1) : following,std::memory_order_release);
-        return true;
+        return begin_locked(now);
     }
     // Call only AFTER the native presentation result is known; acquire failure
     // is false. A queue drain / handled GPU request is NOT a success.
@@ -189,6 +212,8 @@ private:
     mutable std::mutex mutex_;
     std::atomic<std::uint64_t> ee_{0};
     int rate_{};
+    std::atomic<std::uint64_t> original_epoch_{0};
+    Clock::time_point last_original_admission_{};
     unsigned phase_{}; // index of next_ on the one-second rational grid
     Clock::duration cap_offset(unsigned slot) const {
         // Quantize down like the observed source clock. Rounding each cap
@@ -199,6 +224,48 @@ private:
     Clock::time_point phase_successor(Clock::time_point next) const {
         if (next==unarmed) return unarmed;
         return next+(cap_offset(phase_+1)-cap_offset(phase_));
+    }
+    bool matches_original_rate(Clock::duration nominal,std::uint64_t epoch) const {
+        return epoch && rate_ && nominal==cap_offset(1);
+    }
+    Clock::time_point original_deadline_locked(Clock::time_point stamp,Clock::duration nominal,
+                                                std::uint64_t epoch) const {
+        if (matches_original_rate(nominal,epoch) && original_epoch_.load(std::memory_order_relaxed)==epoch)
+            return std::max(stamp,last_original_admission_+(nominal-nominal/100));
+        return std::max(stamp,next_.load(std::memory_order_relaxed));
+    }
+    void record_deadline(Clock::time_point due,Clock::time_point now) {
+        deadline_late_[deadline_write_++ % deadline_late_.size()]=
+            std::chrono::duration<double,std::milli>(now-due).count();
+        deadline_used_=std::min(deadline_used_+1,deadline_late_.size());
+    }
+    bool begin_locked(Clock::time_point now) {
+        if (!rate_) return true;
+        const auto next=next_.load(std::memory_order_relaxed);
+        if (now<next) { ++capped_; return false; }
+        const auto following=phase_successor(next);
+        const bool resync=now>=following;
+        if (next!=unarmed) {
+            record_deadline(next,now);
+            if (resync) ++deadline_resyncs_;
+        }
+        original_epoch_.store(0,std::memory_order_relaxed);
+        if (resync) phase_=0;
+        if (++phase_==unsigned(rate_)) phase_=0;
+        next_.store(resync ? now+cap_offset(1) : following,std::memory_order_release);
+        return true;
+    }
+    bool leaves_original_turn(Clock::time_point when,Clock::time_point next,
+                              Clock::time_point original,bool nominal_360=false) const {
+        if (!rate_) return true;
+        const auto following=phase_successor(next);
+        if (when<following) {
+            // At nominal 360, this unbroken cap phase owns B's first legal
+            // turn at or after its source deadline. Never grant this allowance
+            // when an optional present would resync the cap after a stall.
+            return following<=original || (nominal_360 && rate_==360);
+        }
+        return cap_offset(1)<=original-when;
     }
     // The planner sees one whole deadline without contending with the
     // submit worker's native completion counters. Only begin/configure
@@ -253,7 +320,12 @@ inline bool begin() { return boundary.begin(); }
 // remain owned by the render thread, and this never counts an ACK.
 class SourceEdge {
 public:
-    struct MotionTiming { Clock::time_point deadline{}; Clock::duration nominal_period{}; };
+    struct MotionTiming {
+        Clock::time_point deadline{};
+        Clock::duration nominal_period{};
+        Clock::time_point natural{};
+        std::uint64_t epoch{};
+    };
     void defer(std::uint64_t source) noexcept { held_.store(source,std::memory_order_release); }
     bool eligible(std::uint64_t source) const noexcept {
         return !source || held_.load(std::memory_order_acquire)!=source;
@@ -261,44 +333,83 @@ public:
     bool release(std::uint64_t source) noexcept {
         return source && held_.compare_exchange_strong(source,0,std::memory_order_acq_rel);
     }
-    // One presentation-only source period lets the next actual pose finish
-    // before the oldest pose's interior windows. This does NOT extend `held_`,
-    // calculate a token, or command the simulation to wait any longer.
-    void configure_motion(int hz) {
-        if (motion_hz() == hz) return;
+    // Give the render owner bounded lookahead without extending held_ or
+    // changing when simulation ticks or publishes any source.
+    void configure_motion(int hz,unsigned playout_ticks=1,bool clock_originals=false) {
+        const bool motion=hz>0 && hz<=::at1::scene_motion::max_rate_hz;
+        const auto delay=std::clamp(playout_ticks,motion ? 1u : 0u,3u)<<16;
+        const unsigned config=motion ? unsigned(hz)|delay : clock_originals ? original_clock|delay : 0u;
+        if (motion_config_.load(std::memory_order_relaxed)==config) return;
         std::lock_guard lock(motion_mutex_);
-        if (motion_hz() == hz) return;
+        if (motion_config_.load(std::memory_order_relaxed)==config) return;
         ++motion_epoch_;
         timings_ = {};
-        motion_hz_.store(hz, std::memory_order_relaxed);
+        last_post_source_=0;
+        last_post_={};
+        pressure_until_.store({},std::memory_order_release);
+        motion_config_.store(config,std::memory_order_relaxed);
     }
-    int motion_hz() const noexcept { return motion_hz_.load(std::memory_order_relaxed); }
+    int motion_hz() const noexcept { return int(motion_config_.load(std::memory_order_relaxed)&0xffffu); }
+    bool original_clocked() const noexcept { return (motion_config_.load(std::memory_order_relaxed)&original_clock)!=0; }
     std::uint64_t motion_epoch() const {
         std::lock_guard lock(motion_mutex_);
         return motion_hz() ? motion_epoch_ : 0;
     }
-    void time_motion_source(std::uint64_t epoch, std::uint64_t source, Clock::time_point natural,
-                            Clock::duration nominal_source_period) {
-        if (!epoch || !source || natural <= Clock::time_point{} || nominal_source_period <= Clock::duration::zero() ||
-            natural > Clock::time_point::max() - nominal_source_period) return;
+    std::uint64_t timing_epoch() const {
+        if (!motion_config_.load(std::memory_order_relaxed)) return 0;
         std::lock_guard lock(motion_mutex_);
-        if (motion_hz() && epoch == motion_epoch_)
-            timings_[source % timings_.size()] = {source, {natural + nominal_source_period,nominal_source_period}};
+        return motion_config_.load(std::memory_order_relaxed) ? motion_epoch_ : 0;
+    }
+    void time_motion_source(std::uint64_t epoch, std::uint64_t source, Clock::time_point natural,
+                            Clock::duration nominal_source_period,Clock::time_point observed={}) {
+        if (!epoch || !source || natural <= Clock::time_point{} || nominal_source_period <= Clock::duration{}) return;
+        std::lock_guard lock(motion_mutex_);
+        const auto config=motion_config_.load(std::memory_order_relaxed);
+        const auto delay_ticks=(config>>16)&3u;
+        if (!config || epoch!=motion_epoch_ ||
+            (delay_ticks && nominal_source_period>(Clock::time_point::max()-natural)/delay_ticks)) return;
+        timings_[source % timings_.size()] = {
+            source,{natural+nominal_source_period*delay_ticks,nominal_source_period,natural,epoch}};
+        // Only observe the producer here. Compare both actual spacing and
+        // the stamp, since the EE clock can legitimately reset after a stall.
+        if ((config&0xffffu)==360 && observed>Clock::time_point{} && observed>last_post_) {
+            const bool missed=observed-natural>nominal_source_period/2;
+            const bool stretched=last_post_source_ && source>last_post_source_ && source-last_post_source_==1 &&
+                observed-last_post_>nominal_source_period+nominal_source_period/2;
+            if (missed || stretched)
+                pressure_until_.store(observed+std::chrono::milliseconds(250),std::memory_order_release);
+            last_post_source_=source;
+            last_post_=observed;
+        }
+    }
+    bool producer_ready_for_motion(Clock::time_point now) const noexcept {
+        return now>=pressure_until_.load(std::memory_order_acquire);
     }
     MotionTiming motion_timing(std::uint64_t source) const {
         if (!source || !motion_hz()) return {};
         std::lock_guard lock(motion_mutex_);
-        const auto &entry = timings_[source % timings_.size()];
-        return entry.source == source ? entry.timing : MotionTiming{};
+        return motion_hz() ? timing_locked(source) : MotionTiming{};
+    }
+    MotionTiming original_timing(std::uint64_t source) const {
+        if (!source || !original_clocked()) return {};
+        std::lock_guard lock(motion_mutex_);
+        return original_clocked() ? timing_locked(source) : MotionTiming{};
     }
     Clock::time_point motion_deadline(std::uint64_t source) const { return motion_timing(source).deadline; }
 
 private:
+    MotionTiming timing_locked(std::uint64_t source) const {
+        const auto &entry=timings_[source%timings_.size()];
+        return entry.source==source ? entry.timing : MotionTiming{};
+    }
     struct Timing { std::uint64_t source{}; MotionTiming timing{}; };
+    static constexpr unsigned original_clock=1u<<18;
     std::atomic<std::uint64_t> held_{0};
-    std::atomic<int> motion_hz_{0};
+    std::atomic<unsigned> motion_config_{0};
     mutable std::mutex motion_mutex_;
-    std::uint64_t motion_epoch_{};
+    std::uint64_t motion_epoch_{},last_post_source_{};
+    Clock::time_point last_post_{};
+    std::atomic<Clock::time_point> pressure_until_{};
     std::array<Timing, 8> timings_{}; // timing evidence, never source pixels or an ACK
 };
 inline SourceEdge source_edge;
@@ -307,21 +418,36 @@ inline constexpr auto motion_record_lead = std::chrono::milliseconds(1);
 inline constexpr auto slow_motion_record_lead = std::chrono::milliseconds(8);
 inline constexpr auto slow_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::measured_pair_limit_ns);
 inline constexpr auto nominal_motion_limit = std::chrono::nanoseconds(::at1::scene_motion::nominal_pair_limit_ns);
-inline unsigned motion_ordinals(int hz) {
-    // Preserve the existing three-slot budget up to 240 Hz. Higher capped
-    // grids can use additional ordinals within one nominal 60 Hz interval.
-    return std::max(3u, unsigned(hz-1)/60);
+inline unsigned motion_ordinals(int hz,bool held_world=false) {
+    constexpr auto source_rate=::at1::scene_motion::nominal_source_rate_hz;
+    if (held_world) return unsigned(2*hz-1)/source_rate;
+    return std::max(3u,unsigned(hz-1)/source_rate);
+}
+
+// At multiples of the 60 Hz transport, the middle turn belongs to the
+// held source's exact deadline. Keep its neighbours on the original grid.
+// Other rates take the held layers on their first grid turn at or after it.
+inline Clock::duration motion_offset(int hz,unsigned ordinal,Clock::duration held_offset) {
+    constexpr auto source_rate=::at1::scene_motion::nominal_source_rate_hz;
+    if (held_offset>Clock::duration{} && hz%source_rate==0 && ordinal==unsigned(hz)/source_rate &&
+        held_offset>motion_grid(hz,ordinal-1) && held_offset<motion_grid(hz,ordinal+1))
+        return held_offset;
+    return motion_grid(hz,ordinal);
 }
 
 // Could the ordinary, unextended interval still fund a nominal interior?
 // Keep one grid turn for the exact successor and one nominal lead for encode
 // and completion. As in motion_window(), the slot budget is bounded.
-inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready, Clock::time_point shown) {
+inline bool nominal_motion_room(int hz, Clock::time_point first, Clock::time_point next, Clock::time_point ready,
+                                Clock::time_point shown, Clock::time_point held_deadline={}) {
     if (hz<=0 || hz>::at1::scene_motion::max_rate_hz || first<=Clock::time_point{} ||
-        next<=first || next-first>nominal_motion_limit) return false;
+        next<=first || next-first>nominal_motion_limit ||
+        (held_deadline!=Clock::time_point{} && !(first<held_deadline && held_deadline<next))) return false;
+    const bool held_world=held_deadline!=Clock::time_point{};
     const auto span=next-first;
-    for (unsigned i=1;i<=motion_ordinals(hz);++i) {
-        const auto offset=motion_grid(hz,i), following=motion_grid(hz,i+1);
+    const auto held_offset=held_world ? held_deadline-first : Clock::duration{};
+    for (unsigned i=1;i<=motion_ordinals(hz,held_world);++i) {
+        const auto offset=motion_offset(hz,i,held_offset), following=motion_offset(hz,i+1,held_offset);
         if (following>span) break;
         if (first+offset<=shown) continue;
         const auto latest=first+std::min(following,span-(following-offset));
@@ -371,19 +497,22 @@ struct MotionWindow {
 // late host poll. Select a still-live window directly, never a catch-up burst.
 inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
                                   Clock::time_point shown, Clock::time_point now,
-                                  unsigned consumed = 0) {
+                                  unsigned consumed = 0, Clock::time_point held_deadline={}) {
     if (hz <= 0 || hz > ::at1::scene_motion::max_rate_hz) return {};
-    const auto ordinals=motion_ordinals(hz);
+    const bool held_world=held_deadline!=Clock::time_point{};
+    if (held_world && !(first<held_deadline && held_deadline<next)) return {};
+    const auto ordinals=motion_ordinals(hz,held_world);
     if (first <= Clock::time_point{} || next <= first ||
         shown < first || shown > now || now >= next || consumed >= ordinals) return {};
 
     if (next - first > nominal_motion_limit) return {};
-    const auto offset = [hz](unsigned step) { return motion_grid(hz,step); };
+    const auto held_offset=held_world ? held_deadline-first : Clock::duration{};
+    const auto offset = [hz,held_offset](unsigned step) { return motion_offset(hz,step,held_offset); };
     for (unsigned ordinal = consumed + 1; ordinal <= ordinals; ++ordinal) {
         if (offset(ordinal) >= next - first) break;
         const auto due = first + offset(ordinal);
         const auto expires = first + std::min(offset(ordinal + 1), next - first);
-        if (shown < due && now < expires) return {due, expires, ordinal};
+        if (shown < due && now < expires) return {due,expires,ordinal};
     }
     return {};
 }
@@ -392,17 +521,53 @@ inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_p
 // retained picture. Never re-arm an expired turn for that same marker.
 class SourceTurn {
 public:
-    bool yield(std::uint64_t next_source, unsigned source_hz, Clock::time_point now) {
-        const auto slot = boundary.nearby_source_slot(source_hz, now);
+    void observe_world_seal(std::uint64_t source,std::size_t draws,Clock::duration wall) {
+        const auto timing=source_edge.original_timing(source);
+        if (timing.epoch && draws>=128) measured_={source,timing.epoch,draws,wall};
+    }
+    bool yield(std::uint64_t next_source,unsigned source_hz,Clock::time_point now,
+               Clock::time_point original_due={},std::size_t next_world_draws=0) {
+        const bool clocked=source_edge.original_clocked();
+        const auto timing=original_due!=Clock::time_point{} && clocked && next_source>1
+            ? source_edge.original_timing(next_source-1) : SourceEdge::MotionTiming{};
+        // Use the same deadline that would admit this prepared original.
+        // Bound the hold before the successor by half its nominal period.
+        const auto slot=timing.epoch ? std::max(original_due,now) : boundary.nearby_source_slot(source_hz,now,clocked);
+        auto lookahead=timing.nominal_period/2;
+        if (timing.epoch && next_world_draws>=128 && measured_.epoch==timing.epoch &&
+            measured_.source<next_source && next_source-measured_.source<=2 &&
+            next_world_draws<=measured_.draws+measured_.draws/4 &&
+            source_edge.original_timing(next_source).epoch==timing.epoch) {
+            // The measured successor still has room after preserving the
+            // due original. Include time for its final native hand-off.
+            constexpr auto handoff=std::chrono::milliseconds(2);
+            const auto fastest=timing.nominal_period-timing.nominal_period/100;
+            if (measured_.wall>Clock::duration{} && measured_.wall+handoff<fastest)
+                lookahead=std::max(lookahead,std::min(fastest,measured_.wall+handoff));
+        }
+        const bool within_lookahead=!timing.epoch || slot-now<=lookahead;
         if (next_source != source_) {
             source_ = next_source;
-            expires_ = slot == Clock::time_point{} ? slot : slot + std::chrono::microseconds(250);
+            timing_epoch_ = timing.epoch;
+            deadline_ = within_lookahead ? slot : Clock::time_point{};
         }
-        return slot != Clock::time_point{} && now < expires_ && slot < expires_;
+        const auto expires=deadline_+retry_grace;
+        return within_lookahead && deadline_ != Clock::time_point{} && slot != Clock::time_point{} &&
+               timing.epoch == timing_epoch_ && now < expires && slot < expires;
+    }
+    // Valid after yield() grants the clocked original's turn.
+    Clock::time_point clocked_deadline() const {
+        return timing_epoch_ ? deadline_ : Clock::time_point{};
     }
 private:
-    std::uint64_t source_{};
-    Clock::time_point expires_{};
+    static constexpr auto retry_grace=std::chrono::microseconds(250);
+    std::uint64_t source_{}, timing_epoch_{};
+    Clock::time_point deadline_{};
+    struct WorldSeal {
+        std::uint64_t source{}, epoch{};
+        std::size_t draws{};
+        Clock::duration wall{};
+    } measured_;
 };
 
 struct SourceAckWindow {

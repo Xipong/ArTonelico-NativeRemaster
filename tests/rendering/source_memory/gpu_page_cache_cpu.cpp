@@ -255,6 +255,11 @@ void gs_lifecycle() {
 void sequence(unsigned scale, bool native_bank = false) {
     setup(scale);
     if (native_bank) {
+        // Keep fake device VRAM independent so copying a source page to the
+        // general CPU mirror is observable even at native scale.
+        std::memcpy(g_vram->bytes.data(), g_vram->data(), kMemorySize);
+        g_vram->external = nullptr;
+        std::memset(ps2::gs::memory(), 0xCC, kMemorySize);
         g_surface = reinterpret_cast<WGPUSurface>(1);
         g_surface_width = 1280;
         g_surface_height = 720;
@@ -281,8 +286,7 @@ void sequence(unsigned scale, bool native_bank = false) {
             present_again();
             // A pending host blit does not own or write any captured byte.
             // The read must complete before the test releases Present.
-            std::array<std::uint8_t, size> raw{};
-            const bool copied = pull_native_capture_page(raw.data(), 0, at);
+            const auto raw = native_capture_page(0, at);
             {
                 std::lock_guard lock(present_mutex);
                 present_released = true;
@@ -290,7 +294,7 @@ void sequence(unsigned scale, bool native_bank = false) {
             present_changed.notify_one();
             post::drain();
             before_surface_present = nullptr;
-            check(copied && !present_timed_out, "cached bank waited for the host presentation worker");
+            check(!raw.empty() && !present_timed_out, "cached bank waited for the host presentation worker");
             check(pictures.size() == 1, "controlled native blit never reached the device boundary");
             check(g_download_page.revision == revision && g_native_capture_bank.valid &&
                   std::equal(raw.begin(),raw.end(),g_vram->data()+at),
@@ -299,6 +303,14 @@ void sequence(unsigned scale, bool native_bank = false) {
         if (native_bank && y == 336 && x == 0) {
             auto change = state(PSMCT32, sbp, 10, 0, y, 1, 1);
             feed(change, bytes(4, 7));
+            flush_all();
+            submit();
+            post::drain();
+            // The fake upload shader writes through the GS CPU swizzle
+            // helpers. Keep its device result in the independent buffer.
+            const auto address = ps2::gs::page_address(sbp, 10, 0, y, 64, 32) + ps2::gs::g_off32[y & 31][0];
+            std::memcpy(g_vram->data() + address, ps2::gs::memory() + address, 4);
+            std::memset(ps2::gs::memory() + address, 0xCC, 4);
         }
         auto &s = ps2::gs::g_state;
         s.bitbltbuf = sbp | std::uint64_t(10) << 16 | std::uint64_t(PSMCT24) << 24;
@@ -312,8 +324,11 @@ void sequence(unsigned scale, bool native_bank = false) {
         ps2::gs::download_source(s);
         ps2::gs::g_native_capture_source = nullptr;
         ps2::gs::exact_download();
-        const auto oracle = expected(first, size);
-        check(std::equal(oracle.begin() + first, oracle.begin() + first + size, ps2::gs::memory() + first), "GS source lost full raw page bytes");
+        if (!native_bank) {
+            const auto oracle = expected(first, size);
+            check(std::equal(oracle.begin() + first, oracle.begin() + first + size, ps2::gs::memory() + first),
+                  "unqualified GS source lost full raw page bytes");
+        }
         std::vector<std::uint8_t> packed(768), wanted;
         for (unsigned py = y; py < y + 16; ++py) for (unsigned px = x; px < x + 16; ++px) {
             const auto raw = ps2::gs::page_address(sbp, 10, px, py, 64, 32) + ps2::gs::g_off32[py & 31][px & 63];
@@ -322,7 +337,12 @@ void sequence(unsigned scale, bool native_bank = false) {
         }
         // Uneven FIFO chunks exercise 24-bit carry without changing packing.
         ps2::gs::render_read_image(packed.data(), 1);
-        ps2::gs::render_read_image(packed.data() + 16, 47);
+        check(ps2::gs::g_transfer.x == 6 && ps2::gs::g_transfer.y == 0 && ps2::gs::g_carried == 2,
+              "first FIFO qword did not retain the split RGB pixel");
+        ps2::gs::render_read_image(packed.data() + 16, 2);
+        check(ps2::gs::g_transfer.x == 0 && ps2::gs::g_transfer.y == 1 && !ps2::gs::g_carried,
+              "row boundary did not retire the partial pixel");
+        ps2::gs::render_read_image(packed.data() + 48, 45);
         check(packed == wanted && !ps2::gs::g_transfer.active && !ps2::gs::g_carried,
               "GS FIFO tile/carry final state differs from uncached oracle");
         ++transactions;
@@ -332,13 +352,44 @@ void sequence(unsigned scale, bool native_bank = false) {
     if (native_bank) {
         check(g_native_capture_bank.maps == 3 && g_native_capture_bank.pages == 1121,
               "native capture did not own all 1120 original consumers");
-        std::vector<std::uint8_t> mirror(kMemorySize, 0xCC);
-        check(!pull_native_capture_page(mirror.data(), 0, kNativeCaptureBankBytes), "native capture accepted a foreign bank");
+        check(std::all_of(ps2::gs::memory(), ps2::gs::memory() + kMemorySize, [](auto b) { return b == 0xCC; }),
+              "owned CT24 tiles wrote the general GS mirror");
+        check(native_capture_page(0, kNativeCaptureBankBytes).empty(), "native capture accepted a foreign bank");
         const auto offset = kNativeCaptureBankBytes + 8192;
-        check(pull_native_capture_page(mirror.data() + offset, kNativeCaptureBankBytes, offset), "second bank no longer reusable");
-        check(mirror == expected(offset, size), "native capture mutated an unrequested page");
+        const auto raw = native_capture_page(kNativeCaptureBankBytes, offset);
+        check(raw.size() == size && std::equal(raw.begin(), raw.end(), g_vram->data() + offset),
+              "second bank no longer reusable");
+
+        // A source-register rewrite while a transfer still has carry hands
+        // back the captured page, never a new revision or another GS range.
+        namespace gs = ps2::gs;
+        const unsigned sbp = kNativeCaptureBankBytes / 256;
+        const gs::at1_new_game_transition::ReadbackSlice marker{sbp, 64, 0};
+        auto &state = gs::g_state;
+        state.bitbltbuf = marker.color_format | sbp;
+        state.trxpos = 64;
+        state.trxreg = marker.extent;
+        state.trxdir = 1;
+        gs::g_transfer = {.active = true};
+        gs::g_carried = 0;
+        gs::g_native_capture_source = &marker;
+        gs::download_source(state);
+        gs::g_native_capture_source = nullptr;
+        std::vector<std::uint8_t> actual(384), wanted;
+        for (unsigned y = 0; y < 8; ++y)
+            for (unsigned x = 64; x < 80; ++x) {
+                const auto *pixel = g_vram->data() + offset + gs::g_off32[y][x & 63];
+                wanted.insert(wanted.end(), pixel, pixel + 3);
+            }
+        gs::render_read_image(actual.data(), 1);
+        state.trxreg = 16u | std::uint64_t(8) << 32;
+        gs::render_read_image(actual.data() + 16, 23);
+        check(actual == wanted && !gs::g_transfer.active && !gs::g_carried &&
+              std::equal(raw.begin(), raw.end(), gs::memory() + offset) && maps - start == physical,
+              "unqualified continuation changed the captured CT24 page or carry");
     }
-    std::printf("sequence scale=%u transactions=%u maps=%d bytes=%d\n", scale, transactions, maps - start, physical * int(size));
+    const auto mapped_bytes = physical * (native_bank ? kNativeCaptureBankBytes : size);
+    std::printf("sequence scale=%u transactions=%u maps=%d bytes=%u\n", scale, transactions, maps - start, mapped_bytes);
 }
 void rollover() {
     setup(); sync_exact();

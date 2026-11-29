@@ -100,6 +100,31 @@ int main() {
     for(float alpha:{-.01f,1.01f,std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN()})
         assert(!camera::evaluate(a,b,alpha));
 
+    camera::SampleCache cameras;
+    const auto &mixed=cameras.get(a,b,.5f);
+    const auto expected=camera::evaluate(a,b,.5f);
+    assert(mixed && expected && mixed->view==expected->view && mixed->projection==expected->projection &&
+        mixed->world_to_screen==expected->world_to_screen);
+    const auto copies=std::array{a,b};
+    for(unsigned i=0;i<504;++i)assert(&cameras.get(copies[0],copies[1],.5f)==&mixed);
+
+    auto changed=b;
+    changed.projection[2][3]=0;
+    assert(!cameras.get(a,changed,.5f)); // same publication numbers, different chart
+    assert(&cameras.get(a,b,.5f)==&mixed);
+    changed=b;
+    changed.eye[0]+=32.f; // same identity and projection, a different valid view
+    changed.view=camera::view_from_pose(changed.axes,changed.eye,changed.bias_zoom);
+    const auto &translated=cameras.get(a,changed,.5f);
+    assert(translated && translated->view!=mixed->view);
+    const auto &quarter=cameras.get(a,b,.25f);
+    assert(quarter && quarter->view!=mixed->view);
+    auto signed_zero=a;
+    signed_zero.view[0][1]=-0.f;
+    assert(signed_zero==a);
+    assert(!std::signbit(cameras.get(a,a,.5f)->view[0][1]));
+    assert(std::signbit(cameras.get(signed_zero,signed_zero,.5f)->view[0][1]));
+
     Qmap q{};
     q.version=qmap_version; q.kind=qmap_quad;
     q.anchor={0,0,40,1};
@@ -130,6 +155,17 @@ int main() {
     assert(source_a && *source_a==q && source_b && *source_b==next);
     const auto instance=camera::evaluate_instance(q,next,.5);
     assert(instance && instance->local==q.local && (instance->anchor==Vector{6,4,50,1}));
+    auto signed_left=q, signed_right=next;
+    signed_left.anchor[0]=signed_right.anchor[0]=-0.f;
+    const auto signed_anchor=camera::evaluate_instance(signed_left,signed_right,.5);
+    assert(signed_anchor && std::signbit(signed_anchor->anchor[0]) &&
+           signed_anchor->anchor[1]==4.f && signed_anchor->anchor[2]==50.f);
+    const auto batch_first=camera::evaluate_instance(q,next,.5,&cameras);
+    auto neighbour=next;
+    neighbour.anchor[0]+=16.f;
+    const auto batch_second=camera::evaluate_instance(q,neighbour,.5,&cameras);
+    assert(batch_first==instance && batch_second && batch_second->camera==batch_first->camera &&
+           batch_second->anchor[0]==batch_first->anchor[0]+8.f);
     auto expected_rotation=rotation(2,90);
     for (unsigned column=0;column<3;++column) for (unsigned row=0;row<3;++row)
         assert(near(instance->billboard[column][row],expected_rotation[column][row]*1.5f*float(column+1)));

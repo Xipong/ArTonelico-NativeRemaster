@@ -61,6 +61,7 @@ struct Canvas {
     std::vector<ImageQuad> images;
     Layer layer=Layer::modal; // HUD precedes the modal page regardless of submit order
     bool authored_hud_base=false; // one field HUD base, below ordinary HUD overlays
+    unsigned encounter_base_draws=0; // exact initial image instances of the retail encounter gauge
 };
 struct PresentTicket {
     std::uint64_t frame{},revision{},owner_epoch{};
@@ -120,6 +121,8 @@ inline bool valid(const Canvas &c) {
     if(!ui_coordinates::valid(c.space) || !c.frame || !c.owner_epoch ||
        (c.layer!=Layer::hud && c.layer!=Layer::modal) ||
        (c.authored_hud_base && (c.layer!=Layer::hud || !c.fills.empty() || !c.glyphs.empty())) ||
+       (c.encounter_base_draws && (!c.authored_hud_base || c.encounter_base_draws<2 ||
+        c.encounter_base_draws>3 || c.encounter_base_draws>c.images.size())) ||
        c.fills.size()>1024 || c.glyphs.size()>2048 || c.images.size()>256 ||
        (c.fills.empty() && c.glyphs.empty() && c.images.empty()))return false;
     for(const auto &f:c.fills)if(!valid_bounds(c.space,f.bounds))return false;
@@ -193,12 +196,14 @@ struct Packet {
     std::vector<Draw> draws;
     std::vector<std::uint32_t> atlas;
     Layer layer=Layer::modal;
+    unsigned encounter_base_draws=0;
 };
 // Copies even the high-detail tile bytes: no catalog pointer survives a draw
 // admission. Exact identity/content deduplication is local to this packet.
 inline bool encode(const Canvas &c,Packet &out) {
     if(!valid(c))return false;
     Packet next;next.space=c.space;next.frame=c.frame;next.owner_epoch=c.owner_epoch;next.layer=c.layer;
+    next.encounter_base_draws=c.encounter_base_draws;
     next.draws.reserve(c.fills.size()+c.images.size()+c.glyphs.size());
     for(const auto &f:c.fills)next.draws.push_back({float(f.bounds.left),float(f.bounds.top),
         float(f.bounds.right),float(f.bounds.bottom),f.rgba,0,0,0});

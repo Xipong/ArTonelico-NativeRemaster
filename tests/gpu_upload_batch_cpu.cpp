@@ -51,6 +51,9 @@ unsigned observed_fence_budget = 2;
 WGPUSubmissionIndex retired = 0;
 std::vector<WGPUSubmissionIndex> oldest_waits;
 std::function<void()> finish_hook;
+std::function<void()> submit_hook;
+thread_local bool refuse_finish{};
+std::function<void()> scene_cut_hook;
 std::function<void()> gpu_boundary_hook;
 WGPUMapAsyncStatus next_map_status = WGPUMapAsyncStatus_Success;
 struct MapRequest { WGPUBuffer buffer; WGPUBufferMapCallbackInfo callback; WGPUMapAsyncStatus status; };
@@ -71,6 +74,7 @@ std::vector<SceneOp> scene_ops;
 std::size_t scene_cursor = 0;
 unsigned scene_at = 0;
 bool observe_scene_palettes = false;
+std::uint64_t test_motion_seal{};
 bool scene_prepared = false, scene_closed = false, force_scene_chunk = false;
 int scene_draws = 0;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
@@ -1356,6 +1360,132 @@ void scene_post(bool chunk = false, bool trace = false) {
     check(!hw::scene_pending(), "mixed scene leaked its recording into the next submit");
     finish_hook = {};
 }
+void scene_prefix_post(bool paired,unsigned suffix=0) {
+    const bool expected_post=post::enabled() && !paired;
+    const bool expected_prefinish=expected_post && suffix && suffix!=4;
+    const bool expected_failure=expected_prefinish && suffix>1;
+    paired=post::enabled() && paired;
+    constexpr unsigned count=3;
+    constexpr unsigned bp=128;
+    const auto tex=[](unsigned csa) { return std::uint64_t(PSMT4)<<20 | std::uint64_t(bp)<<37 | std::uint64_t(csa)<<56; };
+    g_pc_scene=true;
+    observe_scene_palettes=true;
+    force_scene_chunk=true;
+    std::vector<std::uint32_t> raw(kClutEntries);
+    for (unsigned i=0;i<raw.size();++i) put(g_clut,g_clut_slot*kClutEntries+i,raw[i]=0x81820000u+i);
+    for (unsigned i=0;i<16;++i) write_pixel(PSMCT32,bp,1,i&7u,i>>3,0x89b14300u+i);
+    std::vector<std::vector<std::uint32_t>> expected;
+    std::vector<Pipeline> expected_order;
+    for (unsigned i=0;i<count;++i) {
+        load_clut(tex(i),0);
+        emit_pre();
+        for (unsigned k=0;k<16;++k) raw[i*16+k]=0x89b14300u+k;
+        expected.push_back(raw);
+        expected_order.insert(expected_order.end(),{kLoadClut,kSceneDraw});
+
+        std::uint32_t point[kPrimWords]{}; point[1]=3;
+        auto &b=g_batch;
+        b.prims.append(point,kPrimWords);
+        b.setups.assign(kSetupWords,0); b.setups[22]=g_clut_slot;
+        b.fbp=1024;b.fbw=1;b.fpsm=PSMCT32;
+        b.minx=b.maxx=b.miny=b.maxy=0;
+        flush_batch();
+    }
+    const auto owner=std::this_thread::get_id();
+    const auto before=submits;
+    const auto staged=arena_upload_bytes;
+    const auto bytes=g_arena.size()*sizeof(std::uint32_t);
+    const auto original_frame=g_field;
+    const auto source=ps2::native_pointer_source(2,91);
+    if (suffix) {
+        g_pending_present_source.store(source);
+        test_motion_seal=91;
+        motion::request=test_motion_seal;
+        motion::layout=4;
+    }
+    std::mutex mutex;
+    std::condition_variable ready;
+    unsigned entered=0,allowed=0,cuts=0,inline_finishes=0,final_finishes=0;
+    finish_hook=[&] {
+        const bool worker=std::this_thread::get_id()!=owner;
+        if (scene_closed || (!worker && cuts==count)) {
+            check(worker==(post::enabled() && !expected_prefinish),"suffix Finish used the wrong CPU owner");
+            if (expected_prefinish) {
+                std::lock_guard lock(mutex);
+                check(entered==count && allowed==count-1 && submits==before+int(count)-1 &&
+                      !g_live_submissions.seal_index,"render Finish overlapped a late prefix without submitting");
+                allowed=count;
+                ready.notify_all();
+                refuse_finish=suffix==2;
+            }
+            ++final_finishes;
+        } else if (worker) {
+            std::unique_lock lock(mutex);
+            const auto prefix=++entered;
+            ready.notify_all();
+            if (!ready.wait_for(lock,std::chrono::seconds(2),[&]{return allowed==prefix;}))
+                std::abort(); // no inline wait can masquerade as overlap
+            refuse_finish=expected_prefinish && suffix==3 && prefix==count;
+        } else ++inline_finishes;
+    };
+    scene_cut_hook=[&] {
+        ++cuts;
+        if (!expected_post) return;
+        std::unique_lock lock(mutex);
+        check(ready.wait_for(lock,std::chrono::seconds(2),[&]{return entered==cuts;}),
+              "closed prefix did not reach the existing Finish worker");
+        check(submits==before+int(cuts)-1 && acknowledgements.empty(),
+              "unretired worker prefix submitted or acknowledged a source");
+        if (!expected_prefinish || cuts!=count) {
+            allowed=cuts;
+            ready.notify_all();
+        }
+        if (suffix==4 && cuts==count) {
+            lock.unlock();
+            post::drain(); // a cold scene stage already paid the prefix wait
+        }
+    };
+    const unsigned expected_prefixes=paired ? count/2 : count;
+    submit_hook=[&] {
+        const bool final=submits==before+int(expected_prefixes);
+        const bool worker=std::this_thread::get_id()!=owner;
+        check(worker==(final && post::enabled()),"queue order or final sole submit owner changed");
+    };
+    bool refused=false;
+    try { submit(); }
+    catch (const std::runtime_error &error) {
+        if (!expected_failure) throw;
+        refused=std::string_view(error.what())==
+            (suffix==2 ? "Cannot finish mandatory native scene suffix" : "Cannot finish mandatory native scene prefix");
+    }
+    post::drain();
+    finish_hook={};
+    scene_cut_hook={};
+    submit_hook={};
+    if (expected_failure) {
+        check(refused && submits==before+int(count)-1 && !g_live_submissions.seal_index &&
+              g_pending_present_source.load()==source && acknowledgements.empty(),
+              "failed prefix/suffix submitted a final seal or acknowledged the source");
+        std::puts("canonical suffix: null Finish suppressed the remaining queue outcomes");
+        return;
+    }
+    check(cuts==count && final_finishes==1 && submits==before+int(expected_prefixes)+1 &&
+          entered==(expected_post ? count : 0) &&
+          inline_finishes==(expected_post ? 0 : expected_prefixes),
+          "optional prefix acquire changed physical fence count or inline control");
+    check(arena_upload_bytes==staged+bytes && cluts==int(count) && scene_draws==int(count),
+          "source parameters or CLUT work was duplicated or lost");
+    check(executed==expected_order && scene_palettes==expected && observed_cluts==expected,
+          "worker Finish changed CLUT dispatch order, draw position or raw inherited bytes");
+    check(!hw::scene_pending() && g_field==original_frame && acknowledgements.empty() && pictures.empty(),
+          "mandatory prefix altered presentation/source authority");
+    if (suffix)
+        check(g_pending_present_source.load()==source && g_live_submissions.seal_frame==test_motion_seal &&
+              g_live_submissions.seal_index==WGPUSubmissionIndex(submits),
+              "only the last exact POST fence may carry the real source token");
+    std::printf("canonical prefix: mode=%d posted=%u inline=%u exact CLUT, %d indexed outcomes\n",
+                post::mode(),entered,inline_finishes,submits-before);
+}
 void hazards() {
     const auto a = bytes(256, 500), b = bytes(256, 501);
     const auto pair = [&](const State &first, const State &second) {
@@ -1387,6 +1517,9 @@ namespace ps2::hitch { double thread_cpu_ms() { return 0; } }
 namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) { fake::acknowledgements.push_back({frame, success}); }
 void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_pointer_presented(frame,success); }
+void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, const ::at1::dialogue_scene::Receipt &) {
+    native_pointer_presented(frame,success,viewport);
+}
 }
 namespace ps2::gs::gpu::stat {
 bool g_on = false;
@@ -1407,11 +1540,13 @@ ScenePlayback::ScenePlayback(WGPUDevice,std::int64_t delay) : delay_ns_(delay) {
 ScenePlayback::~ScenePlayback() = default;
 MotionPresenter::MotionPresenter(WGPUDevice device) : playback_(device,0), owner_(0) { fake::unexpected_motion(); }
 void MotionPresenter::reset() noexcept { fake::unexpected_motion(); }
+void MotionPresenter::expire_outputs(std::int64_t) noexcept { fake::unexpected_motion(); }
 bool MotionPresenter::paired() const noexcept { fake::unexpected_motion(); }
 bool MotionPresenter::arm_midpoint(std::int64_t, std::int64_t, std::int64_t) noexcept { fake::unexpected_motion(); }
 bool MotionPresenter::publish(const MotionSource &, MotionScene::Lease, bool) { fake::unexpected_motion(); }
 ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &, const EffectRenderer &, const AuthoredPose &,
     const effect_author::Group &, hse_source::Opacity) { fake::unexpected_motion(); }
+bool HeldSceneTarget::disjoint(const HeldSceneTarget &) const noexcept { fake::unexpected_motion(); }
 HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget,std::uint64_t,WGPUTexture,WGPUTexture,std::uint32_t,float) {
     fake::unexpected_motion();
 }
@@ -1453,7 +1588,11 @@ void scene_party_finish_source(std::uint64_t,bool) {}
 void scene_motion_capture(bool enabled) noexcept { if (enabled) fake::unexpected_motion(); }
 bool scene_motion_capturing() noexcept { return false; }
 void scene_motion_audit(std::uint64_t) noexcept {} // no native scene to inspect
-std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t,std::uint64_t) noexcept { fake::unexpected_motion(); }
+std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t frame,std::uint64_t layout) noexcept {
+    if (frame && frame==fake::test_motion_seal && layout==4)
+        return SceneMotionFrame{.picture=frame,.layout=layout};
+    fake::unexpected_motion();
+}
 ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { fake::unexpected_motion(); }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 SceneTexture scene_seal_texture(SceneTextureDestination, void *) { fake::forbidden(); return {}; }
@@ -1479,6 +1618,7 @@ void scene_submitted() {
     fake::scene_ops.clear();
     fake::scene_cursor = 0;
 }
+std::uint64_t scene_encounter_field(SceneColorTarget) { return 0; }
 bool has_dirty_surfaces() { return false; } // This fixture doesn't produce native color/depth planes.
 bool copy_resident_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,unsigned,bool,
                               WGPUBuffer,std::uint64_t,const unsigned *,const unsigned *,unsigned,
@@ -1488,6 +1628,7 @@ bool copy_native_attachment(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuff
 WGPUBuffer gather_native_palette(WGPUCommandEncoder,WGPUComputePassEncoder &,WGPUBuffer,
                                 unsigned,unsigned,unsigned,const std::bitset<512> &) { fake::forbidden(); return nullptr; }
 bool dirty_surfaces_touch(const std::bitset<512> &) { fake::forbidden(); return false; }
+bool scene_palette_batch_disjoint(std::uint32_t,const std::bitset<512> &) { fake::forbidden(); return false; }
 void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
 }
@@ -1495,7 +1636,9 @@ void source_memory_written() { texture_import::invalidate(); }
 void source_memory_written(const std::bitset<512> &pages) { texture_import::versions.write(pages); }
 void source_palette_written(const std::uint32_t *record) { texture_import::versions.latch(record); }
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after, WGPUComputePassEncoder pass,
-                                   WGPUBindGroup, SceneEncodeChunks *chunks) {
+                                   WGPUBindGroup, SceneEncodeChunks *chunks,
+                                   std::span<const ScenePaletteLatch> latches) {
+    fake::check(latches.empty(), "ordered packed palette lives in the real WGPU fixture");
     fake::check(fake::scene_prepared, "native scene work encoded before preparation");
     if (scene_before(after) && pass) {
         wgpuComputePassEncoderEnd(pass);
@@ -1518,6 +1661,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after
         if (fake::force_scene_chunk) {
             fake::check(chunks && chunks->split && !pass, "no closed native prefix boundary");
             chunks->split(chunks->context,enc);
+            if (fake::scene_cut_hook) fake::scene_cut_hook();
         }
     }
     return pass;
@@ -1572,10 +1716,12 @@ WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder e, const WGPUComma
     fake::gpu_boundary();
     if (fake::finish_hook) fake::finish_hook();
     fake::check(!e->compute_open, "finish before compute pass ended");
+    if (std::exchange(fake::refuse_finish,false)) return nullptr;
     return new WGPUCommandBufferImpl{std::move(e->ops)};
 }
 void wgpuQueueSubmit(WGPUQueue, std::size_t count, const WGPUCommandBuffer *cmd) {
     fake::gpu_boundary();
+    if (fake::submit_hook) fake::submit_hook();
     if (fake::hold_fences)
         fake::check(WGPUSubmissionIndex(fake::submits + 1) - fake::retired <= fake::observed_fence_budget, "submitted past the live fence bound");
     ++fake::submits;
@@ -1731,6 +1877,12 @@ int main(int argc, char **argv) {
         else if (test == "scene-post") fake::scene_post();
         else if (test == "scene-chunk") fake::scene_post(true);
         else if (test == "scene-chunk-trace") fake::scene_post(true, true);
+        else if (test == "scene-prefix-post") fake::scene_prefix_post(false);
+        else if (test == "scene-prefix-coalesced") fake::scene_prefix_post(true);
+        else if (test == "scene-suffix-prefinish") fake::scene_prefix_post(false,1);
+        else if (test == "scene-suffix-null") fake::scene_prefix_post(false,2);
+        else if (test == "scene-suffix-prefix-null") fake::scene_prefix_post(false,3);
+        else if (test == "scene-suffix-already-ready") fake::scene_prefix_post(false,4);
         else if (test == "live-trace") {
             fake::finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(4)); };
             fake::feed(fake::state(ps2::gs::PSMCT32, 128, 1, 0, 0, 1, 1), fake::bytes(4, 1));

@@ -2,6 +2,7 @@
 
 #include "at1/motion_presenter.hpp"
 #include <algorithm>
+#include <bit>
 #include <limits>
 
 namespace ps2::gs::gpu {
@@ -13,15 +14,20 @@ class SceneMotionOutput {
     using Fence = ::at1::wgpu_scene::MotionFence;
     using Source = ::at1::wgpu_scene::MotionSource;
     using Slot = ::at1::wgpu_scene::MotionSlot;
-    using Layout = ::at1::wgpu_scene::PoseTarget;
     using Renderer = ::at1::wgpu_scene::EffectRenderer;
+    struct ReleaseEncoder { void operator()(WGPUCommandEncoder e) const { wgpuCommandEncoderRelease(e); } };
+    struct ReleaseCommands { void operator()(WGPUCommandBuffer c) const { wgpuCommandBufferRelease(c); } };
 public:
-    using Encoder = std::unique_ptr<std::remove_pointer_t<WGPUCommandEncoder>,decltype(&wgpuCommandEncoderRelease)>;
-    using Commands = std::unique_ptr<std::remove_pointer_t<WGPUCommandBuffer>,decltype(&wgpuCommandBufferRelease)>;
+    static constexpr unsigned max_chunks=::at1::wgpu_scene::MotionScene::max_encoder_count;
+    using Encoder = std::unique_ptr<std::remove_pointer_t<WGPUCommandEncoder>,ReleaseEncoder>;
+    using Commands = std::unique_ptr<std::remove_pointer_t<WGPUCommandBuffer>,ReleaseCommands>;
     using Receipt = ::at1::wgpu_scene::MotionRecording;
+    using Lease = Target::Lease;
     struct Recording {
-        Encoder encoder{nullptr,wgpuCommandEncoderRelease};
+        Lease target; // outlives the unsubmitted encoder
+        std::array<Encoder,max_chunks> encoders;
         Receipt receipt;
+        unsigned count{};
         explicit operator bool() const noexcept { return bool(receipt); }
     };
     explicit SceneMotionOutput(WGPUDevice device) : device_(device), presenter_(device) {}
@@ -54,15 +60,17 @@ public:
     bool arm_midpoint(std::int64_t ready,std::int64_t due,std::int64_t expires) noexcept {
         return presenter_.arm_midpoint(ready,due,expires);
     }
-    // Output banks are optional scratch. Failing or retaining one must not
-    // revoke the current endpoints or a different ordinal's usable bank.
+    // Warm a physical pool for the available logical windows. An output
+    // allocation or fence miss cannot revoke either exact source endpoint.
     void warm_banks(unsigned ordinals, Fence completed, auto &&make_group) {
         if (!right_.target) return;
         const auto layout=right_.target->layout();
         const auto views=right_.target->views();
-        for (unsigned i=0; i<banks_.size(); ++i) {
-            if (!(ordinals & (1u<<i))) continue;
-            auto &bank=banks_[i];
+        auto needed=std::min<unsigned>(std::popcount(ordinals),banks_.size());
+        for (const auto &bank:banks_)
+            if (needed && bank.compatible(*right_.target) && bank.reusable(completed)) --needed;
+        for (auto &bank:banks_) {
+            if (!needed) break;
             if (bank.compatible(*right_.target) || !bank.reusable(completed)) continue;
             bank.clear();
             auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -82,34 +90,42 @@ public:
             }
             if (depth) wgpuTextureRelease(depth);
             if (color) wgpuTextureRelease(color);
-            if (!bank.group) bank.clear();
+            if (!bank.group) { bank.clear(); break; }
+            --needed;
         }
     }
-    bool can_record(const Slot &slot) const noexcept {
-        if (!presenter_.can_prepare(slot)) return false;
-        const auto i=slot.ordinal-1;
-        return !attempted_[i] && banks_[i].compatible(*right_.target) &&
-            banks_[i].reusable(slot.completed);
-    }
-    Recording prepare(const Slot &slot, const Renderer &renderer) {
-        if (!can_record(slot)) return {};
-        const auto i=slot.ordinal-1;
-        attempted_[i]=true;
+    bool can_record(const Slot &slot) const noexcept { return available(slot)!=nullptr; }
+    Recording prepare(const Slot &slot, const Renderer &renderer,unsigned max_encoders=1) {
+        const auto *bank=available(slot);
+        if (!bank) return {};
+        attempted_[slot.ordinal-1]=true;
         Recording recording;
-        recording.encoder.reset(wgpuDeviceCreateCommandEncoder(device_,nullptr));
-        if (recording.encoder)
-            recording.receipt=presenter_.try_record(slot,renderer,recording.encoder.get(),banks_[i].target);
+        recording.target=bank->target;
+        std::array<WGPUCommandEncoder,max_chunks> handles{};
+        unsigned available=0;
+        for (;available<std::min(max_encoders,max_chunks);++available) {
+            const auto encoder=wgpuDeviceCreateCommandEncoder(device_,nullptr);
+            if (!encoder) break;
+            recording.encoders[available].reset(encoder);
+            handles[available]=encoder;
+        }
+        if (available)
+            recording.receipt=presenter_.try_record(slot,renderer,std::span(handles).first(available),
+                                                   recording.target,recording.count);
+        for (unsigned i=recording.count;i<available;++i) recording.encoders[i].reset();
         return recording;
     }
-    bool submitted(unsigned ordinal,Receipt receipt,Fence queued) {
-        if (queued.index) banks_[ordinal-1].used=queued;
+    bool submitted(const Lease &target,Receipt receipt,Fence queued) {
+        // Account for any command that actually reached the GPU, even if its
+        // logical window expired. The command owner pins the exact bank.
+        consumed(target,queued);
         return presenter_.submitted(receipt,queued);
     }
     bool record(const Slot &slot, const Renderer &renderer, auto &&submit) {
         const auto recording=prepare(slot,renderer);
         if (!recording) return false;
-        const Commands commands{wgpuCommandEncoderFinish(recording.encoder.get(),nullptr),wgpuCommandBufferRelease};
-        return submitted(slot.ordinal,recording.receipt,commands ? submit(commands.get()) : Fence{});
+        const Commands commands{wgpuCommandEncoderFinish(recording.encoders.front().get(),nullptr)};
+        return submitted(recording.target,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
     Target::Lease claim_ordered(const Slot &slot, Fence exact_tail) noexcept {
@@ -124,8 +140,20 @@ public:
     Fence queued_draw(const Slot &slot) const noexcept { return presenter_.queued_draw(slot); }
     bool eligible(const Slot &slot) const noexcept { return presenter_.eligible(slot); }
     bool ready(const Slot &slot) const noexcept { return presenter_.ready(slot); }
-    WGPUBindGroup group(unsigned ordinal) const noexcept { return banks_[ordinal-1].group; }
-    void consumed(unsigned ordinal,Fence exact_reader) noexcept { banks_[ordinal-1].used=exact_reader; }
+    void release_claim(const Slot &slot) noexcept { presenter_.release_claim(slot); }
+    void expire(std::int64_t now_ns) noexcept { presenter_.expire_outputs(now_ns); }
+    WGPUBindGroup group(const Lease &target) const noexcept {
+        for (const auto &bank:banks_) if (target && bank.target==target) return bank.group;
+        return nullptr;
+    }
+    void consumed(const Lease &target,Fence exact_use) noexcept {
+        for (auto &bank:banks_) if (target && bank.target==target) {
+            if (exact_use.index && exact_use.epoch &&
+                (!bank.used.index || (bank.used.epoch==exact_use.epoch && exact_use.index>=bank.used.index)))
+                bank.used=exact_use;
+            return;
+        }
+    }
 private:
     struct Bank {
         Target::Lease target;
@@ -146,10 +174,17 @@ private:
                 target->views().x_scale==source.views().x_scale;
         }
     };
+    const Bank *available(const Slot &slot) const noexcept {
+        if (!presenter_.can_prepare(slot) || attempted_[slot.ordinal-1]) return nullptr;
+        for (const auto &bank:banks_)
+            if (bank.compatible(*right_.target) && bank.reusable(slot.completed)) return &bank;
+        return nullptr;
+    }
     WGPUDevice device_;
     ::at1::wgpu_scene::MotionPresenter presenter_;
     Source left_,right_;
-    std::array<Bank,::at1::scene_motion::max_interior_slots> banks_{};
+    // Last visible, outstanding GPU reader, and the next optional draw.
+    std::array<Bank,3> banks_{};
     std::array<bool,::at1::scene_motion::max_interior_slots> attempted_{};
     std::uint64_t next_generation_=std::numeric_limits<std::uint64_t>::max();
 };

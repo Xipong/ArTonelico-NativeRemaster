@@ -34,13 +34,16 @@ def main():
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
     wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit',
-             'wgpuQueueSubmitForIndex', 'wgpuDeviceCreateTexture', 'wgpuCommandEncoderCopyTextureToTexture')
+             'wgpuQueueSubmitForIndex', 'wgpuDeviceCreateTexture', 'wgpuCommandEncoderCopyTextureToTexture',
+             'wgpuDeviceCreateBindGroup', 'wgpuCommandEncoderClearBuffer', 'wgpuDeviceCreateBuffer',
+             'wgpuQueueWriteBuffer', 'wgpuCommandEncoderCopyBufferToBuffer',
+             'wgpuComputePassEncoderDispatchWorkgroups', 'wgpuCommandEncoderBeginComputePass')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
-    run = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=120)
+    run = subprocess.run([binary, *sys.argv[1:]], env=env, capture_output=True, text=True, timeout=120)
     if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
         raise RuntimeError(f'prefix exit {run.returncode}\n{run.stdout}{run.stderr}')
     print(run.stdout, end='', flush=True)

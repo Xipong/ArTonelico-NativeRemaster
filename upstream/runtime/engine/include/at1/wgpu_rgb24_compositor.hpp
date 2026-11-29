@@ -23,6 +23,7 @@ struct RGB24SceneProjection {
 struct RGB24SceneBand {
     std::uint32_t width{}, height{}, logical_width{}, logical_height{}, left{}, top{};
     std::uint32_t viewport_x{}, viewport_width{}; // zero width selects the full target
+    bool owning_cell{};
 };
 
 class RGB24Compositor {
@@ -105,8 +106,10 @@ fn scene_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // when a band edge is not representable in eighths of a pixel.
     let physical = vec2<u32>(job[20], job[21]);
     let logical = vec2<u32>(job[18], job[19]);
-    let at = vec2<u32>(pos.xy) - vec2<u32>(job[22], 0u);
-    let uv = ((at * 2u + 1u) * logical + physical) / (2u * physical) - origin;
+    let chart = job[22];
+    let at = vec2<u32>(pos.xy) - vec2<u32>(chart & 0x7fffffffu, 0u);
+    let bias = select(physical, vec2<u32>(0u), (chart & 0x80000000u) != 0u);
+    let uv = ((at * 2u + 1u) * logical + bias) / (2u * physical) - origin;
     let tap = min(uv, dims - 1u);
     let n = tap.y * dims.x + tap.x;
     // prepare_scene_band admits only a neutral, unconditional RGB overwrite.
@@ -550,7 +553,7 @@ public:
         const auto x=p.viewport_x+edge(p.left,viewport,p.logical_width), y=edge(p.top,p.height,p.logical_height);
         const auto right=p.viewport_x+edge(p.left+source.width_,viewport,p.logical_width), bottom=edge(p.top+source.height_,p.height,p.logical_height);
         return prepare_scene_work(source, {material,{}}, target, {x,y,right-x,bottom-y},
-            {p.left,p.top,p.logical_width,p.logical_height,viewport,p.height,p.viewport_x}, scene_pipeline_, 3, 1);
+            {p.left,p.top,p.logical_width,p.logical_height,viewport,p.height,p.viewport_x | (std::uint32_t(p.owning_cell)<<31)}, scene_pipeline_, 3, 1);
     } catch (const std::bad_alloc &) { return {}; }
 
     std::unique_ptr<BandPublication> prepare_band_publication(const Source &source, RGB24Coat material,

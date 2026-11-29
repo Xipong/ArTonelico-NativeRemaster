@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import re
 import statistics
-from typing import IO
+from typing import IO, NamedTuple
 import zipfile
 
 COLUMNS = ('frame', 'wall_ms', 'cpu_ms', 'wait_window_ms', 'wait_sound_ms',
@@ -124,12 +124,27 @@ def load_source_acks(path: Path) -> list[tuple[int, int]]:
     return events
 
 
-def load_motion_presents(path: Path) -> tuple[list[tuple[int, int, int, int]], int | None]:
-    sample = re.compile(rb'\[motion-output\] hz=([0-9]+) before=([0-9]+) after=([0-9]+) '
-                        rb'slot=([0-9]+) deadline_ns=([0-9]+) shown_ns=([0-9]+)')
+class MotionPresent(NamedTuple):
+    before: int
+    after: int
+    slot: int
+    deadline: int
+    shown: int
+
+
+class MotionTrace(NamedTuple):
+    samples: list[MotionPresent]
+    total: int | None
+    held_receipts: list[tuple[int, MotionPresent]]
+
+
+def load_motion_presents(path: Path) -> MotionTrace:
+    fields = rb'before=([0-9]+) after=([0-9]+) slot=([0-9]+) deadline_ns=([0-9]+) shown_ns=([0-9]+)'
+    sample = re.compile(rb'\[motion-output\] hz=[0-9]+ ' + fields)
+    held = re.compile(rb'\[motion-output\] held=([0-9]+) ' + fields)
     completed = re.compile(rb'\[motion-output\] source=[0-9]+ admitted=[0-9]+ refused=[0-9]+ '
                            rb'interior=([0-9]+)(?: .*)?')
-    events = []
+    samples, held_receipts = [], []
     total = None
     with zipfile.ZipFile(path) as archive, native_log(archive) as log:
         for line in log:
@@ -137,43 +152,66 @@ def load_motion_presents(path: Path) -> tuple[list[tuple[int, int, int, int]], i
                 row = sample.fullmatch(line.rstrip(b'\r\n'))
                 if not row:
                     raise ValueError('malformed successful motion present')
-                _, before, after, slot, _, shown = map(int, row.groups())
-                events.append((before, after, slot, shown))
+                samples.append(MotionPresent(*map(int, row.groups())))
+            elif line.startswith(b'[motion-output] held='):
+                row = held.fullmatch(line.rstrip(b'\r\n'))
+                if not row:
+                    raise ValueError('malformed successful held source receipt')
+                held_receipts.append((int(row[1]), MotionPresent(*map(int, row.groups()[1:]))))
             elif line.startswith(b'[motion-output] source='):
                 row = completed.fullmatch(line.rstrip(b'\r\n'))
                 if not row or total is not None:
                     raise ValueError('malformed or duplicate motion shutdown summary')
                 total = int(row[1])
-    return events, total
+    return MotionTrace(samples, total, held_receipts)
 
 
 def summarize_motion_presents(source_trace: tuple[list[tuple[int, int]], bool, str],
-                              motion_trace: tuple[list[tuple[int, int, int, int]], int | None],
-                              first: int, last: int) -> dict:
+                              motion_trace: MotionTrace, first: int, last: int) -> dict:
     acks, overflow, journal = source_trace
-    events, total = motion_trace
-    sources = {}
+    events, total, held_receipts = motion_trace
+    originals = {}
     for token, time in sorted(acks, key=lambda event: event[1]):
-        if first <= token <= last:
-            sources.setdefault(token, time)
-    samples = [e for e in events if first <= e[0] and e[1] <= last]
-    keys = {(a, b, slot) for a, b, slot, _ in events}
-    times = sorted([*sources.values(), *(ts for *_, ts in samples)])
-    source_order = list(sources)
+        originals.setdefault(token, time)
+
+    keys = {(sample.before, sample.after, sample.slot) for sample in events}
+    recorded = set(events)
     invalid = (journal == 'invalid' or len(keys) != len(events) or (total is not None and len(events) > total) or
-               len(set(times)) != len(times) or source_order != sorted(source_order) or
-               any(not (0 < a < b and slot > 0 and ts > 0) for a, b, slot, ts in events))
-    missing_pair = False
-    for a, b, _, ts in samples:
-        if a not in sources or b not in sources:
-            missing_pair = True
-        elif not sources[a] < ts < sources[b]:
+               any(not (0 < s.before and s.after-s.before in (1, 2) and 1 <= s.slot <= 11 and
+                        0 < s.deadline <= s.shown) for s in events))
+    held = {}
+    for token, sample in held_receipts:
+        if (token != sample.before+1 or sample.after != token+1 or sample not in recorded or
+                token in held or token in originals):
             invalid = True
+        else:
+            held[token] = sample.shown
+
+    sources = {token: time for token, time in originals.items() if first <= token <= last}
+    held_in_range = {token: time for token, time in held.items() if first <= token <= last}
+    markers = sources | held_in_range
+    marker_times = [markers[token] for token in sorted(markers)]
+    invalid |= bool(marker_times and marker_times[0] <= 0) or any(a >= b for a, b in pairwise(marker_times))
+    # A held first/last marker may bound only part of its world interval.
+    # Include its bracketing originals for validation, not as extra presents.
+    left = first-int(first in held_in_range)
+    right = last+int(last in held_in_range)
+    samples = [s for s in events if left <= s.before and s.after <= right]
+    missing_pair = False
+    for sample in samples:
+        if sample.before not in originals or sample.after not in originals:
+            missing_pair = True
+        elif not originals[sample.before] < sample.shown < originals[sample.after]:
+            invalid = True
+    samples = [s for s in samples if markers.get(first, 0) <= s.shown <= markers.get(last, math.inf)]
+    times = sorted([*sources.values(), *(sample.shown for sample in samples)])
+    invalid |= len(set(times)) != len(times)
     complete = (not invalid and not missing_pair and not overflow and journal == 'complete' and
-                total == len(events) and first < last and first in sources and last in sources)
+                total == len(events) and first < last and first in markers and last in markers)
     gaps = sorted((b-a)/NS_PER_MS for a, b in pairwise(times)) if complete else []
     n = len(gaps)
-    span = sources[last] - sources[first] if complete else None
+    span = markers[last] - markers[first] if complete else None
+    source_span = max(sources.values()) - min(sources.values()) if complete and len(sources) >= 2 else None
 
     def low(fraction: float) -> float | None:
         return 1000./statistics.mean(gaps[-math.ceil(n*fraction):]) if n else None
@@ -184,15 +222,18 @@ def summarize_motion_presents(source_trace: tuple[list[tuple[int, int]], bool, s
         'source_journal': journal, 'source_overflow': overflow,
         'motion_logged_route': len(events), 'motion_reported_route': total,
         'source_presents': len(sources), 'motion_presents': len(samples),
+        'held_source_receipts': len(held_in_range), 'accounted_source_tokens': len(markers),
         'missing_motion_endpoint_ack': missing_pair,
-        'source_hz': (len(sources)-1)*1e9/span if span else None,
+        'source_hz': (len(sources)-1)*1e9/source_span if source_span else None,
         'distinct_hz': n*1e9/span if span else None,
         'p50_ms': statistics.median(gaps) if n else None,
         'p95_ms': gaps[math.ceil(n*.95)-1] if n else None,
         'p99_ms': gaps[math.ceil(n*.99)-1] if n else None,
         'max_ms': gaps[-1] if n else None,
-        'one_percent_low_hz': low(.01), 'point_one_percent_low_hz': low(.001),
+        'one_percent_low_hz': low(.01),
+        'point_one_percent_low_hz': low(.001),
     }
+
 
 
 def source_ack_intervals(
@@ -328,30 +369,33 @@ def attach_route_phases(report: dict, events: list[tuple[int, int]], path: Path)
                                          for start,end,entry in clipped[:8]]
 
 
-def app_budget(report: dict, *, max_gap_ms: float | None = None) -> dict:
+def app_budget(report: dict, *, max_gap_ms: float | None = None, p99_limit_ms: float = 20,
+               require_complete_trace: bool = False) -> dict:
     """Judge one preselected active window, not scanout or release readiness."""
-    median_limit, p99_limit = 25, 20
-    if report['missing_sources'] or not report['both_endpoints_covered'] or not report['intervals']:
+    median_limit = 25
+    invalid_trace = require_complete_trace and (report['trace_journal'] != 'complete' or
+                                                report['trace_overflow'] or report['repeated_ack_events'])
+    if invalid_trace or report['missing_sources'] or not report['both_endpoints_covered'] or not report['intervals']:
         status = 'incomplete'
-    elif (report['median_ms'] > median_limit or report['p99_ms'] > p99_limit or
+    elif (report['median_ms'] > median_limit or report['p99_ms'] > p99_limit_ms or
           (max_gap_ms is not None and report['max_ms'] > max_gap_ms)):
         status = 'over_budget'
     else:
         status = 'passed'
     return {'scope': 'one active window at the application boundary only',
-            'status': status, 'median_limit_ms': median_limit, 'p99_limit_ms': p99_limit,
+            'status': status, 'median_limit_ms': median_limit, 'p99_limit_ms': p99_limit_ms,
             'max_gap_limit_ms': max_gap_ms}
 
 
-def motion_budget(report: dict, expected_sources: int, min_hz: float, p99_ms: float) -> dict:
-    if report['status'] != 'complete' or report['source_presents'] != expected_sources:
+def motion_budget(report: dict, expected_tokens: int, min_hz: float, p99_ms: float) -> dict:
+    if report['status'] != 'complete' or report['accounted_source_tokens'] != expected_tokens:
         status = 'incomplete'
     elif report['distinct_hz'] < min_hz or report['p99_ms'] > p99_ms:
         status = 'over_budget'
     else:
         status = 'passed'
     return {'status': status, 'min_distinct_hz': min_hz, 'max_p99_ms': p99_ms,
-            'expected_source_presents': expected_sources}
+            'expected_source_tokens': expected_tokens}
 
 
 def main() -> int:
@@ -368,6 +412,8 @@ def main() -> int:
                    help='require complete, distinct application presents and P99 at or below P99_MS in each range')
     p.add_argument('--require-source-budget', action='store_true',
                    help='exit 1 if the candidate misses the application budget in any explicit range')
+    p.add_argument('--require-source-p99', type=float, metavar='MS',
+                   help='require complete source ACKs and P99 at or below MS in each explicit range')
     p.add_argument('--strict-20ms', action='store_true',
                    help='reject any source ACK interval above 20 ms, even if p99 passes')
     route_limit = p.add_mutually_exclusive_group()
@@ -381,13 +427,17 @@ def main() -> int:
                    help='inclusive expected source tokens for a strict route (not inferred from observed ACKs)')
     a = p.parse_args()
     route_bounds = None
+    require_source_p99 = a.require_source_p99 is not None
+    source_budget_gate = a.require_source_budget or require_source_p99 or a.strict_20ms
+    if require_source_p99 and (not math.isfinite(a.require_source_p99) or a.require_source_p99 <= 0):
+        p.error('--require-source-p99 needs a finite positive value')
     if a.route_ms is not None:
         if a.route_ms <= 0:
             p.error('--strict-route-ms needs a positive integer')
         if not a.source_acks or len(a.route_range or ()) != 1:
             p.error('strict route needs --source-acks and exactly one --route-range FIRST:LAST')
-        if a.ranges or a.require_source_budget or a.strict_20ms:
-            p.error('strict route does not combine with --range, --require-source-budget or --strict-20ms')
+        if a.ranges or source_budget_gate:
+            p.error('strict route does not combine with --range or a per-range source budget')
         if not re.fullmatch(r'[0-9]+:[0-9]+', a.route_range[0]):
             p.error('--route-range must be FIRST:LAST with positive frame IDs')
         route_first, route_last = map(int, a.route_range[0].split(':'))
@@ -398,7 +448,7 @@ def main() -> int:
         p.error('--route-range requires --strict-18ms or --strict-route-ms')
     if a.route_phases and route_bounds is None:
         p.error('--route-phases requires a strict source route')
-    if (a.require_source_budget or a.strict_20ms) and not (a.source_acks and a.ranges):
+    if source_budget_gate and not (a.source_acks and a.ranges):
         p.error('source budget checks need --source-acks and at least one explicit --range')
     if a.motion_presents and not (a.source_acks and a.ranges):
         p.error('--motion-presents needs --source-acks and at least one explicit --range')
@@ -410,6 +460,7 @@ def main() -> int:
     before, after = load(a.before), load(a.after)
     paths = {'before': a.before, 'after': a.after}
     acks = {}
+    source_traces = {}
     traces = {}
     if route_bounds is not None:
         first, last = route_bounds
@@ -423,12 +474,13 @@ def main() -> int:
         if before.keys() != after.keys():
             raise ValueError('before/after frame identities differ')
         if a.source_acks:
-            if a.motion_presents:
-                traces = {label: (load_source_ack_trace(path), load_motion_presents(path))
-                          for label, path in paths.items()}
-                acks = {label: source[0] for label, (source, _) in traces.items()}
+            if a.motion_presents or require_source_p99:
+                source_traces = {label: load_source_ack_trace(path) for label, path in paths.items()}
+                acks = {label: source[0] for label, source in source_traces.items()}
             else:
                 acks = {label: load_source_acks(path) for label, path in paths.items()}
+            if a.motion_presents:
+                traces = {label: (source_traces[label], load_motion_presents(path)) for label, path in paths.items()}
         ranges = a.ranges or [f'{next(iter(before))}:{next(reversed(before))}']
     result = {'percentiles': 'nearest rank',
               'scope': 'logged refresh intervals only; process CPU is not GPU time; workload counts retained',
@@ -448,10 +500,17 @@ def main() -> int:
                                  'frames_with_different_shape_counts': shape_mismatches}
         if acks:
             reports = {label: summarize_source_acks(events, first, last) for label, events in acks.items()}
+            if require_source_p99:
+                for label, (_, overflow, journal) in source_traces.items():
+                    reports[label].update(trace_journal=journal, trace_overflow=overflow)
             result['ranges'][name]['source_acks'] = reports
             limit = 20 if a.strict_20ms else None
-            result['ranges'][name]['app_budget'] = {label: app_budget(report, max_gap_ms=limit)
-                                                   for label, report in reports.items()}
+            result['ranges'][name]['app_budget'] = {
+                label: app_budget(report, max_gap_ms=limit,
+                                  p99_limit_ms=a.require_source_p99 if require_source_p99 else 20,
+                                  require_complete_trace=require_source_p99)
+                for label, report in reports.items()
+            }
         if traces:
             result['ranges'][name]['motion_presents'] = {
                 label: summarize_motion_presents(source, motion, first, last)
@@ -485,8 +544,8 @@ def main() -> int:
     if a.require_motion_budget is not None and any(window['motion_budget']['status'] != 'passed'
                                                   for window in result['ranges'].values()):
         return 1
-    if (a.require_source_budget or a.strict_20ms) and any(window['app_budget']['after']['status'] != 'passed'
-                                                           for window in result['ranges'].values()):
+    if source_budget_gate and any(window['app_budget']['after']['status'] != 'passed'
+                                  for window in result['ranges'].values()):
         return 1
     return 0
 

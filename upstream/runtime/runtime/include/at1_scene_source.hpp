@@ -64,6 +64,7 @@ struct Qmap {
     bool operator==(const Qmap &) const = default;
 };
 inline constexpr std::uint32_t qmap_version=1;
+inline constexpr std::uint64_t field_qmap_resource=0x51ull<<56;
 inline constexpr std::uint32_t qmap_quad=1, actor_strip=2, qmap_rectangle=3;
 inline bool finite(const Vector &v) noexcept {
     for(const auto f:v) if(!std::isfinite(f))return false;

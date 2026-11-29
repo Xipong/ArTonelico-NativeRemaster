@@ -19,10 +19,11 @@ inline Rect unite(Rect a, Rect b) {
 }
 
 // Regions already belong to one authorized copy frontier for one plane.
-// Gaps between clusters must not turn inexpensive local copies into a large
-// rectangle; any emitted union fits the budget of the originals it replaces.
+// A caller can spend a bounded amount on gaps for one copy of the entire
+// frontier. The union adds at most one eighth of the requested area, and
+// splitting into clusters still uses the original zero-padding rule.
 template<class Emit>
-void emit_copy_regions(std::span<const Rect> regions, Emit emit) {
+void emit_copy_regions(std::span<const Rect> regions, Emit emit,std::uint64_t max_padding_pixels=0) {
     Rect combined{};
     std::uint64_t pixels=0;
     for (const auto r:regions) {
@@ -30,7 +31,7 @@ void emit_copy_regions(std::span<const Rect> regions, Emit emit) {
         pixels+=r.area();
     }
     if (!pixels) return;
-    if (combined.area()<=pixels) {
+    if (combined.area()<=pixels+std::min(max_padding_pixels,pixels/8)) {
         emit(combined);
         return;
     }

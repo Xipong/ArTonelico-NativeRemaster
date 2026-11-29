@@ -1,8 +1,11 @@
+#include "at1_dialogue_scene.hpp"
 #include "at1_geometry.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_title_backdrop.hpp"
 #include "at1_new_game_transition.hpp"
 #include "at1_fmv_hooks.hpp"
+#include "at1_scene_fade.hpp"
+#include "at1_tim2_transfer.hpp"
 #include "at1_ordered_gif_capture.hpp"
 #include "gs.hpp"
 #include "clut_comparators.hpp"
@@ -22,6 +25,7 @@
 #include "authored_scene.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
+#include "../dmac.hpp"
 #ifdef PS2_GPU
 #include "gpu/gpu.hpp"
 #include "at1_fmv_transaction.hpp"
@@ -296,15 +300,135 @@ bool native_sprite_ready();
 // compatibility transfer bookkeeping within that one synchronous capture.
 bool g_title_skip_uploads{};
 void retire_title_sprite(const at1_title_backdrop::Plan &, unsigned sprite);
+void retire_rgb24_scratch_transfer(unsigned block);
 #endif
 struct TitleCapture : OrderedGifCapture<std::max(at1_title_backdrop::max_capture_qwc, at1_title_backdrop::strip_stream_qwc)> {
     at1_title_backdrop::Plan plan{};
     std::vector<std::uint8_t> snapshot;
+#ifdef PS2_GPU
+    using Band=at1_title_backdrop::CompactBandDma;
+    static constexpr unsigned tail_qwc=at1_title_backdrop::strip_tail_qwc;
+    static constexpr unsigned texflush_qwc=tail_qwc-gif::packed_image_sprite_qwc;
+    static_assert(texflush_qwc==2);
+    struct Tail {
+        std::array<Reg128,tail_qwc> data;
+        std::array<unsigned,tail_qwc> lengths;
+        unsigned used{}, messages{};
+    };
+    std::array<Tail,at1_title_backdrop::strips> tails;
+    unsigned typed_bands{};
+
+    unsigned scratch_block() const { return plan.tex0 & 0x3fffu; }
+    std::span<const std::uint8_t> strip_bytes(unsigned strip) const {
+        return plan.layers[0].rgb.subspan(strip*Band::byte_count,Band::byte_count);
+    }
+    bool stage_band(const Band::Source &band,std::span<const std::uint8_t> tiled) {
+        if (!id || !plan.draw_only || plan.direct || plan.count!=1 ||
+            used || messages || band.owner!=id || band.block!=scratch_block() ||
+            band.strip!=typed_bands || typed_bands>=tails.size() ||
+            (typed_bands && tails[typed_bands-1].used!=tail_qwc) ||
+            plan.layers[0].rgb.size()!=at1_title_backdrop::rgb_bytes ||
+            tiled.size()!=Band::byte_count ||
+            std::memcmp(strip_bytes(typed_bands).data(),tiled.data(),tiled.size())) return false;
+        // Only the renderer's immutable snapshot is kept. Every source byte
+        // of this carrier matched, so refusal can recover it losslessly.
+        auto &tail=tails[typed_bands++];
+        tail.used=tail.messages=0;
+        return true;
+    }
+    bool stage_tail(const queue::Header &h,const std::uint8_t *payload) {
+        auto &tail=tails[typed_bands-1];
+        if (h.type!=queue::kGif || h.arg0!=3 || !h.arg1 || !payload ||
+            h.arg1>tail_qwc-tail.used || h.bytes!=h.arg1*16) return false;
+        std::memcpy(tail.data.data()+tail.used,payload,h.bytes);
+        tail.lengths[tail.messages++]=h.arg1;
+        tail.used+=h.arg1;
+        return true;
+    }
+    void materialize_typed() {
+        // A mixed or interrupted transaction rejoins the original FIFO
+        // with both the authenticated DMA boundaries and the actual tail splits.
+        const auto save=[&](const std::uint8_t *data,unsigned qwc) {
+            if (!append(data,qwc,qwc*16)) throw std::logic_error("title prefix exceeded capture bounds");
+        };
+        for (unsigned strip=0;strip<typed_bands;++strip) {
+            Band::replay(scratch_block(),strip_bytes(strip),save);
+            const auto &tail=tails[strip];
+            unsigned offset=0;
+            for (const auto length:std::span(tail.lengths).first(tail.messages)) {
+                save(reinterpret_cast<const std::uint8_t *>(tail.data.data()+offset),length);
+                offset+=length;
+            }
+        }
+        typed_bands=0;
+    }
+    bool qualify_typed(at1_title_backdrop::Sampling sampling) const {
+        if (typed_bands!=tails.size()) return false;
+        for (unsigned strip=0;strip<typed_bands;++strip) {
+            const auto &tail=tails[strip];
+            if (!at1_title_backdrop::qualify_strip_tail(std::span(tail.data).first(tail.used),plan,sampling,strip))
+                return false;
+        }
+        return true;
+    }
+    using ScratchRgb=std::array<std::uint8_t,at1_new_game_transition::band_bytes>;
+    bool publish_scratch(unsigned strip,ScratchRgb &rgb) const {
+        if (!gpu::upload_authored_rgb24_scratch) return false;
+        namespace scratch=at1_new_game_transition;
+        static_assert(Band::byte_count==scratch::band_bytes && at1_title_backdrop::width==scratch::width);
+        const auto source=strip_bytes(strip);
+        for (unsigned tile=0;tile<scratch::band_tiles;++tile)
+            for (unsigned row=0;row<scratch::tile;++row) {
+                constexpr unsigned stride=scratch::tile*3;
+                std::memcpy(rgb.data()+scratch::linear_offset(tile,row),
+                            source.data()+tile*scratch::tile_bytes+row*stride,stride);
+            }
+        const auto block=scratch_block();
+        if (!gpu::upload_authored_rgb24_scratch(block,rgb)) return false;
+        retire_rgb24_scratch_transfer(block);
+        return true;
+    }
+    static void report_scratch(unsigned replaced) {
+        static bool reported=false;
+        if (!replaced || reported) return;
+        reported=true;
+        std::fprintf(stderr,"[native-backdrop] scratch-ct24 strips=%u retired_image=%u\n",
+            replaced,replaced*at1_new_game_transition::band_tiles);
+    }
+    void publish_typed() {
+        id=0;
+        ScratchRgb rgb;
+        unsigned replaced=0;
+        for (unsigned strip=0;strip<typed_bands;++strip) {
+            if (publish_scratch(strip,rgb)) ++replaced;
+            else Band::replay(scratch_block(),strip_bytes(strip),
+                [](const std::uint8_t *data,unsigned qwc){gif::render(3,data,qwc);});
+            // These two authored qwords retain the original TEXFLUSH
+            // register/barrier. The existing sprite owner performs CLD.
+            const auto &tail=tails[strip];
+            gif::render(3,reinterpret_cast<const std::uint8_t *>(tail.data.data()),texflush_qwc);
+            retire_title_sprite(plan,strip);
+        }
+        report_scratch(replaced);
+        static bool reported=false;
+        if (!reported) {
+            reported=true;
+            std::fprintf(stderr,"[native-backdrop] compact-title-renderer bands=%u direct_uploads=%u\n",typed_bands,replaced);
+        }
+        discard();
+    }
+#endif
     void clear_plan() {
+#ifdef PS2_GPU
+        typed_bands=0;
+#endif
         plan = {};
         snapshot.clear();
     }
     void replay() {
+#ifdef PS2_GPU
+        materialize_typed();
+#endif
         OrderedGifCapture::replay(gif::render);
         clear_plan();
     }
@@ -314,8 +438,34 @@ struct TitleCapture : OrderedGifCapture<std::max(at1_title_backdrop::max_capture
             explicit UploadScope(bool skip) { g_title_skip_uploads = skip; }
             ~UploadScope() { g_title_skip_uploads = false; }
         } uploads(!plan.draw_only);
-        replay_retiring_sprites(draw_offsets,gif::render,
-            [&](unsigned sprite) { retire_title_sprite(plan,sprite); });
+        if (typed_bands) {
+            publish_typed();
+        } else if (plan.draw_only && gpu::upload_authored_rgb24_scratch) {
+            namespace title=at1_title_backdrop;
+            namespace scratch=at1_new_game_transition;
+            constexpr unsigned upload_qwc=title::strip_qwc-gif::packed_image_sprite_qwc-2;
+            static_assert(upload_qwc==scratch::pair_upload_qwc && title::width==scratch::width);
+            ScratchRgb rgb;
+            unsigned replaced=0;
+            replay_retiring(title::strips*2,[](unsigned index) {
+                const unsigned base=(index/2)*title::strip_qwc;
+                if (index&1u) return std::array{base+upload_qwc+2,base+title::strip_qwc};
+                return std::array{base,base+upload_qwc};
+            },gif::render,[&](unsigned index) {
+                const auto strip=index/2;
+                if (index&1u) {
+                    retire_title_sprite(plan,strip);
+                    return true;
+                }
+                if (!publish_scratch(strip,rgb)) return false;
+                ++replaced;
+                return true;
+            });
+            report_scratch(replaced);
+        } else {
+            replay_retiring_sprites(draw_offsets,gif::render,
+                [&](unsigned sprite) { retire_title_sprite(plan,sprite); });
+        }
         clear_plan();
     }
 #endif
@@ -332,6 +482,12 @@ bool stage_title_gif(const queue::Header &h, const std::uint8_t *payload) {
         if ((req->title_op == TitleOp::finish || req->title_op == TitleOp::cancel) &&
             req->title_id == g_title_capture.id) return false;
     }
+#ifdef PS2_GPU
+    if (g_title_capture.typed_bands) {
+        if (g_title_capture.stage_tail(h,payload)) return true;
+        g_title_capture.materialize_typed();
+    }
+#endif
     if (h.type == queue::kGif && h.arg0 == 3 && g_title_capture.append(payload, h.arg1, h.bytes)) return true;
     static bool reported = false;
     if (!reported) {
@@ -412,12 +568,13 @@ bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
     }
     if (capture.plan.draw_only) {
         if (!native_sprite_ready() || !gif::native_ui_render_ready() || !strip_draw_state(capture.plan, g_state) ||
-            !at1_title_backdrop::qualify_strips(capture.stream(), capture.plan, sampling) ||
+            !(capture.typed_bands ? capture.qualify_typed(sampling) :
+                at1_title_backdrop::qualify_strips(capture.stream(),capture.plan,sampling)) ||
             !gpu::prepare_title(g_state, capture.plan)) {
             capture.replay();
             return false;
         }
-        // Scratch IMAGE/CLD and TEXFLUSH remain in their original positions.
+        // Every scratch upload, TEXFLUSH and CLD keeps its strip frontier.
         std::array<unsigned,at1_title_backdrop::strips> offsets;
         for (unsigned i=0; i<offsets.size(); ++i)
             offsets[i] = (i+1)*at1_title_backdrop::strip_qwc - gif::packed_image_sprite_qwc;
@@ -483,17 +640,15 @@ bool g_new_game_replay{};
 struct NewGameBand {
     std::uint64_t id{}, layout{};
     at1_new_game_transition::OldBand source;
-    unsigned images{};
     std::optional<at1_new_game_transition::PairPacket> packet;
 };
 NewGameBand g_new_game_band;
 const at1_new_game_transition::OldBand *g_new_game_band_kick{};
 struct AuthoredBandWork {
     std::uint64_t id{};
-    std::unique_ptr<at1_new_game_transition::OldBand> begin;
     std::optional<at1_new_game_transition::PairPacket> packet;
     std::unique_ptr<at1_new_game_transition::ScratchImage> image;
-    // No payload means cancel for the experimental draw lease only.
+    // No payload cancels the first-band draw lease.
 };
 // One outstanding marker per authored scratch IMAGE, in the original GIF
 // order. EE can enqueue the entire pair before render reaches any of it;
@@ -504,10 +659,9 @@ authored_scene::transport::WorkPool<at1_new_game_transition::pair_kicks, Authore
 struct NewGameScratchCapture {
     OrderedGifCapture<at1_new_game_transition::pair_upload_qwc, at1_new_game_transition::pair_image_messages> gif;
     std::optional<at1_new_game_transition::ScratchImage> image;
-    std::uint64_t layout{};
+    std::uint64_t layout{}, first_band{};
 };
 NewGameScratchCapture g_new_game_scratch;
-void retire_new_game_scratch_transfer(unsigned block);
 bool trace_display();
 
 bool stage_new_game_scratch(const queue::Header &h, const std::uint8_t *payload) {
@@ -523,6 +677,7 @@ bool stage_new_game_scratch(const queue::Header &h, const std::uint8_t *payload)
         !ng::match_band_image(gif.messages, {reinterpret_cast<const Reg128 *>(payload), h.arg1}, image.rgb, image.block) ||
         !gif.append(payload, h.arg1, h.bytes)) {
         capture.image.reset();
+        capture.first_band=0;
         gif.replay(ps2::gif::render);
         return false;
     }
@@ -530,9 +685,12 @@ bool stage_new_game_scratch(const queue::Header &h, const std::uint8_t *payload)
 
     // Commit the typed upload before the next FIFO item or sprite can read
     // scratch. The original capture is still owned until the GPU accepts it.
+    const auto first_band=std::exchange(capture.first_band,0);
     if (gpu::upload_authored_rgb24_scratch && gpu::upload_authored_rgb24_scratch(image.block, image.rgb)) {
-        retire_new_game_scratch_transfer(image.block);
+        retire_rgb24_scratch_transfer(image.block);
         gif.discard();
+        if (first_band)
+            g_new_game_band={first_band,capture.layout,{std::move(capture.image->rgb),image.block},{}};
         static bool reported = false;
         if (!reported) {
             reported = true;
@@ -552,27 +710,18 @@ bool offer_authored_band(AuthoredBandWork &&work) noexcept {
     }) == authored_scene::transport::Publish::queued;
 }
 
-bool enable_new_game_band() {
-    static const bool enabled = [] {
-        const auto *value = std::getenv("AT1_NEW_GAME_BAND_QA");
-        return value && std::strcmp(value,"1")==0;
-    }();
-    return enabled;
-}
-
-void report_new_game_band(const char *result, unsigned images) {
+void report_new_game_band(const char *result) {
     static unsigned budget = 40; // render thread only
     if (budget) {
         --budget;
         std::fprintf(stderr,"[native-new-game-band] source=%llu result=%s images=%u\n",
-            static_cast<unsigned long long>(tail_trace::source_frame), result, images);
+            static_cast<unsigned long long>(tail_trace::source_frame), result, at1_new_game_transition::pair_image_messages);
     }
 }
 
-// Observe the original ring message *before* its normal GIF call. IMAGEs are
-// never staged. Once the full scratch write is visible, vblank/present may
-// execute at their old boundaries; they do not write scratch or GS registers.
-// Everything else (including a message on any other GIF path) revokes the lease.
+// Once the typed IMAGE is accepted, vblank/present can run before the
+// producer supplies the packet. Another GIF item or an unexpected ticket
+// revokes the lease. The first kick still requires the original PATH3 bytes.
 std::optional<at1_new_game_transition::OldBand> observe_new_game_band_message(const queue::Header &h,
                                                                              const std::uint8_t *payload) {
     namespace ng = at1_new_game_transition;
@@ -580,26 +729,20 @@ std::optional<at1_new_game_transition::OldBand> observe_new_game_band_message(co
     if (!band.id) return {};
     if (band.layout != authored_scene::source_stamp(1).layout) { band={}; return {}; }
     if (h.type == queue::kAuthoredBand) return {}; // consumes and validates the ticket below
-    if (band.images == ng::pair_image_messages && !band.packet &&
-        (h.type == queue::kVblank || h.type == queue::kPresent)) return {};
+    if (!band.packet && (h.type == queue::kVblank || h.type == queue::kPresent)) return {};
     const char *reason = "interleaved";
-    if (h.type == queue::kGif && h.arg0 == 3 && h.bytes == std::size_t(h.arg1) * 16 &&
+    if (band.packet && h.type == queue::kGif && h.arg0 == 3 && h.bytes == std::size_t(h.arg1) * 16 &&
         h.arg1 <= ng::image_qwc) {
         const std::span<const Reg128> gif(reinterpret_cast<const Reg128 *>(payload), h.arg1);
-        if (band.packet) {
-            if (gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() && !g_title_skip_uploads &&
-                ng::qualify_old_band_packet(gif, *band.packet, band.source, g_state)) {
-                auto source = std::move(band.source);
-                band = {};
-                return source;
-            }
-            reason = "packet-or-registers";
-        } else if (ng::match_band_image(band.images, gif, band.source.rgb, band.source.scratch_block)) {
-            ++band.images;
-            return {};
-        } else reason = "image-or-boundary";
+        if (gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() && !g_title_skip_uploads &&
+            ng::qualify_old_band_packet(gif, *band.packet, band.source, g_state)) {
+            auto source = std::move(band.source);
+            band = {};
+            return source;
+        }
+        reason = "packet-or-registers";
     }
-    report_new_game_band(reason, band.images);
+    report_new_game_band(reason);
     band = {};
     return {};
 }
@@ -672,24 +815,16 @@ void consume_authored_band(const queue::Header &header,const std::uint8_t *paylo
         const bool ready=gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() &&
             !g_title_capture.id && !g_fmv_capture.id && !g_new_game_capture.id && !g_new_game_pair_capture;
         if (value.image) {
-            if (ready && !enable_new_game_band() && !qualify_new_game_pair() && !use_original_title() && !band.id &&
+            if (ready && !qualify_new_game_pair() && !use_original_title() && !band.id &&
                 !g_new_game_scratch.image && value.image->rgb.size() == at1_new_game_transition::band_bytes) {
                 g_new_game_scratch.image.emplace(std::move(*value.image));
                 g_new_game_scratch.layout = work.stamp.layout;
+                g_new_game_scratch.first_band = value.id;
             }
-        } else if (value.begin) {
-            // This only arms observation of IMAGE. The effective framebuffer
-            // and material are checked at the later, original scratch packet.
-            band={};
-            if (ready && enable_new_game_band() && !qualify_new_game_pair() && !use_original_title() && value.id &&
-                value.begin->rgb.size()==at1_new_game_transition::band_bytes) {
-                band={value.id,work.stamp.layout,std::move(*value.begin),0,{}};
-            } else report_new_game_band(!ready ? "begin-owner-busy" : "begin-source-refused",0);
         } else if (band.id) {
-            if (band.id==value.id && value.packet && ready && !band.packet &&
-                band.images==at1_new_game_transition::pair_image_messages) band.packet=value.packet;
+            if (band.id==value.id && value.packet && ready && !band.packet) band.packet=value.packet;
             else {
-                report_new_game_band(!value.packet ? "source-cancel" : "send-frontier",band.images);
+                report_new_game_band(!value.packet ? "source-cancel" : "send-frontier");
                 band={};
             }
         }
@@ -762,8 +897,97 @@ bool render_new_game(const NativeUiRequest &request, bool transfer_blocked) {
 }
 
 at1_fmv::FrameMaterial g_fmv_material;
+
+struct MovieColumnCapture {
+    using Column=at1_fmv::MovieColumnDma;
+    static constexpr auto tail_qwc=at1_fmv::draw_qwc;
+    struct Tail {
+        std::array<Reg128,tail_qwc> data;
+        std::array<unsigned,tail_qwc> lengths;
+        unsigned used{}, messages{};
+    };
+    struct OwnedColumn {
+        Column::Source source;
+        std::array<std::uint8_t,at1_fmv::strip_bytes> storage;
+        auto pixels() const { return std::span(storage).first(Column::payload_bytes(source.record)); }
+    };
+    std::array<OwnedColumn,at1_fmv::strip_count> columns;
+    std::array<Tail,at1_fmv::strip_count> tails;
+    unsigned used{};
+
+    bool append(Column::Source source,std::span<const std::uint8_t> pixels) {
+        if (!g_fmv_capture.id || g_fmv_capture.used || source.lease!=g_fmv_capture.id ||
+            !Column::valid(source,pixels.size()) || source.column!=used || used>=columns.size() ||
+            (used && (tails[used-1].used!=tail_qwc || source.block!=columns[0].source.block ||
+                source.record!=columns[0].source.record))) return false;
+        columns[used].source=source;
+        std::memcpy(columns[used].storage.data(),pixels.data(),pixels.size());
+        auto &tail=tails[used++];
+        tail.used=tail.messages=0;
+        return true;
+    }
+    bool append_tail(const queue::Header &h,const std::uint8_t *payload) {
+        if (!used || h.type!=queue::kGif || h.arg0!=3 || !h.arg1 || !payload) return false;
+        auto &tail=tails[used-1];
+        if (h.arg1>tail_qwc-tail.used || h.bytes!=h.arg1*16) return false;
+        std::memcpy(tail.data.data()+tail.used,payload,h.bytes);
+        tail.lengths[tail.messages++]=h.arg1;
+        tail.used+=h.arg1;
+        return true;
+    }
+    unsigned qwords() const {
+        unsigned total=0;
+        for (unsigned i=0;i<used;++i) total+=at1_fmv::upload_header_qwc+Column::qwc(columns[i].source.record)+tails[i].used;
+        return total;
+    }
+    void materialize() {
+        const auto save=[](const std::uint8_t *data,unsigned qwc) {
+            if (!g_fmv_capture.append(data,qwc,qwc*16)) throw std::logic_error("movie column capture exceeded GIF capacity");
+        };
+        for (unsigned i=0;i<used;++i) {
+            const auto &column=columns[i];
+            Column::replay(column.source,column.pixels(),save);
+            const auto &tail=tails[i];
+            unsigned offset=0;
+            for (const auto length:std::span(tail.lengths).first(tail.messages)) {
+                save(reinterpret_cast<const std::uint8_t *>(tail.data.data()+offset),length);
+                offset+=length;
+            }
+        }
+        used=0;
+    }
+    std::optional<at1_fmv::PacketWitness> witness(const at1_fmv::Frame &frame,at1_fmv::Refusal *why) const {
+        using namespace at1_fmv;
+        const auto g=geometry(frame.record);
+        if (why) why->stage="column-extent";
+        if (frame.record!=columns[0].source.record || used!=g.strips() || frame.tbp!=columns[0].source.block ||
+            frame.pixels.size()!=g.decoded_width()*g.decoded_height() ||
+            frame.x>65535u-width*16 || frame.y>65535u-height*16) return {};
+        const auto tex0=tails[0].data[4].d[0]; // Prior tails are complete after the next column admits.
+        constexpr auto row_bytes=strip_width*sizeof(std::uint32_t);
+        for (unsigned i=0;i<used;++i) {
+            if (why) why->stage="column-tail";
+            if (tails[i].used!=tail_qwc || !qualify_draw_tail(tails[i].data.data(),frame,g,i,tex0,
+                [](const Reg128 &q,std::uint64_t low,std::uint64_t high){return q.d[0]==low && q.d[1]==high;})) return {};
+            for (unsigned y=0;y<g.decoded_height();++y) {
+                const auto *expected=frame.pixels.data()+y*g.decoded_width()+i*strip_width;
+                if (std::memcmp(expected,columns[i].storage.data()+y*row_bytes,row_bytes)) {
+                    if (why) why->stage="column-image";
+                    return {};
+                }
+            }
+        }
+        return packet_witness(frame,g,tex0);
+    }
+} g_movie_columns;
+
 void retire_fmv_strip(const at1_fmv::PreparedFrame &, unsigned strip);
-struct MovieCounters { unsigned accepted{}, refused{}, opening{}, ending{}, roll{}, roll_refused{}; };
+void retire_fmv_intermediate_upload();
+struct MovieCounters {
+    using Column=at1_fmv::MovieColumnDma;
+    unsigned accepted{}, refused{}, opening{}, ending{}, roll{}, roll_refused{}, opening_ct32{};
+    std::array<unsigned,Column::last_roll-Column::first_roll+1> roll_ct32{};
+};
 MovieCounters g_fmv_counts;
 
 bool stage_fmv_gif(const queue::Header &h, const std::uint8_t *payload) {
@@ -774,6 +998,10 @@ bool stage_fmv_gif(const queue::Header &h, const std::uint8_t *payload) {
         std::memcpy(&pointer, payload, sizeof pointer);
         const auto &req = *reinterpret_cast<const NativeUiRequest *>(pointer);
         own = req.movie_op == FmvOp::finish && req.movie_id == g_fmv_capture.id;
+    }
+    if (!own && g_movie_columns.used) {
+        if (g_movie_columns.append_tail(h,payload)) return true;
+        g_movie_columns.materialize();
     }
     return g_fmv_capture.stage(h,payload,own,gif::render);
 }
@@ -786,7 +1014,7 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
         g_fmv_capture.id = request.movie_id;
         return true;
     }
-    const auto staged = g_fmv_capture.used;
+    const auto staged = g_fmv_capture.used+g_movie_columns.qwords();
     const auto picture = request.movie_frame ? request.movie_frame->picture : 0;
     const auto record = request.movie_frame ? request.movie_frame->record : 0;
     auto &counts = g_fmv_counts;
@@ -796,8 +1024,50 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
     at1_fmv::Refusal why;
     const auto before = g_state.ctx[0];
     const unsigned prmodecont = g_state.prmodecont, scanmsk = g_state.scanmsk;
-    const bool committed = at1_fmv::commit(g_fmv_capture, request.movie_id, request.movie_frame,
-        g_state, g_fmv_material, ready, gif::render, retire_fmv_strip, log_refusal ? &why : nullptr);
+    bool committed=false;
+    if (g_movie_columns.used && g_fmv_capture.id==request.movie_id) {
+        auto *frame=request.movie_frame;
+        if (log_refusal && (!ready || !frame)) why.stage=!ready ? "owner" : "frame";
+        if (ready && frame) if (const auto packet=g_movie_columns.witness(*frame,log_refusal ? &why : nullptr))
+            if (auto prepared=at1_fmv::prepare_witness(*packet,*frame,g_state,g_fmv_material,log_refusal ? &why : nullptr)) {
+                using Column=at1_fmv::MovieColumnDma;
+                g_fmv_capture.discard();
+                for (unsigned strip=0;strip<g_movie_columns.used;++strip) {
+                    const auto &column=g_movie_columns.columns[strip];
+                    g_state.q=1.0f; // The first admitted PACKED tag resets Q.
+                    write(0x50,Column::buf(column.source.block));
+                    write(0x52,Column::reg(record));
+                    write(0x51,0);
+                    // The complete stock opening draws from its owned image.
+                    // Each column overwrites the same CT32 rectangle, outside
+                    // the proved color, depth and CLUT pages. Only the terminal
+                    // scratch contents escape this ordered lease.
+                    if (record==35 && strip+1<g_movie_columns.used) {
+                        retire_fmv_intermediate_upload();
+                    } else {
+                        write(0x53,0);
+                        const auto pixels=column.pixels();
+                        gpu::image_data(pixels.data(),pixels.size());
+                    }
+                    gif::complete_movie_scratch_upload(Column::qwc(record));
+                    const auto &tail=g_movie_columns.tails[strip];
+                    gif::render(3,reinterpret_cast<const std::uint8_t *>(tail.data.data()),2);
+                    retire_fmv_strip(*prepared,strip);
+                }
+                auto &typed=record==35 ? counts.opening_ct32 : counts.roll_ct32[record-Column::first_roll];
+                if (++typed==1)
+                    std::fprintf(stderr,"[native-fmv] record=%u compact-ct32 columns=%u\n",record,g_movie_columns.used);
+                g_movie_columns.used=0;
+                committed=true;
+            }
+        if (!committed) {
+            g_movie_columns.materialize();
+            g_fmv_capture.replay(gif::render);
+        }
+    } else {
+        committed=at1_fmv::commit(g_fmv_capture,request.movie_id,request.movie_frame,g_state,g_fmv_material,
+            ready,gif::render,retire_fmv_strip,log_refusal ? &why : nullptr);
+    }
     if (committed) {
         ++counts.accepted;
         if (movie && movie->family == at1_fmv::MovieFamily::opening) ++counts.opening;
@@ -911,6 +1181,22 @@ bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t> pac
     return false;
 #endif
 }
+#ifdef PS2_GPU
+bool render_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket,
+                     bool blocked) {
+    if (blocked || !native_sprite_ready() || !gif::native_ui_render_ready()) {
+        gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,ticket);
+        return false;
+    }
+    return gpu::dialogue_scope(edge,ticket);
+}
+bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
+    if (!queue::active())return render_dialogue(edge,ticket,!gif::native_ui_transfer_ready());
+    if (queue::role()!=queue::Role::Emulation)return false;
+    return queue::outbox().try_post(queue::kNativeDialogue,0,std::uint32_t(edge),&ticket,sizeof ticket);
+}
+#endif
+
 bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
     if (!at1::native_ui::valid(canvas)) return false;
     if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
@@ -1156,6 +1442,26 @@ std::uint32_t g_transfer_serial = 0, g_stale_first = 0, g_stale_bytes = 0;
 bool g_transfer_stale = false;
 const at1_new_game_transition::ReadbackSlice *g_native_capture_source = nullptr; // render owner, one FIFO item
 
+struct NativeCaptureTile {
+    NativeCaptureTile(at1_new_game_transition::ReadbackSlice source,
+                      std::span<const std::uint8_t> page, std::uint32_t page_offset)
+        : source(source), page(page), page_offset(page_offset) {}
+
+    at1_new_game_transition::ReadbackSlice source;
+    std::span<const std::uint8_t> page;
+    std::array<std::uint8_t, at1_new_game_transition::tile_bytes> rgb;
+    std::uint32_t page_offset;
+    std::size_t cursor = 0;
+};
+std::optional<NativeCaptureTile> g_native_capture_tile;
+
+void materialize_native_capture() {
+    if (!g_native_capture_tile) return;
+    const auto &tile = *g_native_capture_tile;
+    std::memcpy(g_memory + tile.page_offset, tile.page.data(), tile.page.size());
+    g_native_capture_tile.reset();
+}
+
 void download_source(const State &s) {
     const auto profile = rb::render_token();
     rb::Scope downloading(profile, rb::render_source_ns);
@@ -1172,6 +1478,7 @@ void download_source(const State &s) {
     const std::uint32_t pw = spsm == PSMT8 || spsm == PSMT4 ? 128 : 64, ph = spsm == PSMT4 ? 128 : spsm == PSMT8 || half ? 64 : 32;
     const std::uint32_t first = page_address(sbp, sbw, x, y, pw, ph);
     const std::uint32_t end = page_address(sbp, sbw, x + w - 1, y + h - 1, pw, ph) + 8192;
+    g_native_capture_tile.reset();
     ++g_transfer_serial;
     g_transfer_stale = false;
     if (!w || !h || x + w > 2048 || y + h > 2048 || end > kMemorySize) {
@@ -1183,9 +1490,19 @@ void download_source(const State &s) {
     }
     rb::add(profile, rb::range_first, first);
     rb::add(profile, rb::range_bytes, end - first);
-    if (g_native_capture_source && end-first==8192 &&
-        g_native_capture_source->matches(s.bitbltbuf,s.trxpos,s.trxreg,s.trxdir,0) &&
-        gpu::pull_native_capture_page(g_memory+first,sbp*256,first)) return;
+    if (g_native_capture_source && end - first == 8192 &&
+        g_native_capture_source->matches(s.bitbltbuf, s.trxpos, s.trxreg, s.trxdir, 0)) {
+        const auto page = gpu::native_capture_page(sbp * 256, first);
+        if (!page.empty()) {
+            auto &tile = g_native_capture_tile.emplace(*g_native_capture_source, page, first);
+            constexpr unsigned extent = at1_new_game_transition::tile;
+            std::size_t rgb = 0;
+            for (unsigned row = y; row < y + extent; ++row)
+                for (unsigned col = x; col < x + extent; ++col, rgb += 3)
+                    std::memcpy(tile.rgb.data() + rgb, page.data() + g_off32[row & 31][col & 63], 3);
+            return;
+        }
+    }
     const std::pair<std::uint32_t, std::uint32_t> range{first, end - first};
     if (queue::active() && std::find(g_seen_ranges.begin(), g_seen_ranges.end(), range) != g_seen_ranges.end()) {
         rb::add(profile, rb::source_async);
@@ -1217,7 +1534,8 @@ std::uint8_t g_carry[4];
 std::size_t g_carried = 0;
 
 #ifdef PS2_GPU
-void retire_new_game_scratch_transfer(unsigned block) {
+void retire_rgb24_scratch_transfer(unsigned block) {
+    g_native_capture_tile.reset();
     namespace ng = at1_new_game_transition;
     // The authenticated chain contains only the same tile extent and
     // host-to-local writes. No intermediate register value has a reader.
@@ -1478,6 +1796,16 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_uv_resolve.store(resolve_world_uv,std::memory_order_release);
     at1_geometry::world_mesh_prepare.store(prepare_world_geometry,std::memory_order_release);
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+    at1::dialogue_scene::source_now.store(+[]()->std::uint64_t {
+        const auto frame=frame_count();return !g_options.widescreen || frame==UINT64_MAX?0:frame+1;
+    },std::memory_order_release);
+    at1::dialogue_scene::enqueue.store(submit_dialogue,std::memory_order_release);
+    at1::dialogue_scene::prefix_ready.store(+[] {
+        // A held DMA or masked PATH3 can deliver the old prefix after the
+        // renderer marker. In either case the actor group must stay closed.
+        constexpr unsigned gif_chcr=0x1000a000u,start=0x100u;
+        return gif::authored_path3_boundary() && !(dmac::read(gif_chcr)&start);
+    },std::memory_order_release);
     at1::battle_numbers::submitter.store(submit_battle_numbers,std::memory_order_release);
     at1::hud_packets::frame_provider.store(+[]()->std::uint64_t {
         const auto frame=frame_count();return frame==UINT64_MAX?0:frame+1;
@@ -1500,6 +1828,7 @@ void render_reset() {
     at1::native_packets::reset();
 
 #ifdef PS2_GPU
+    g_native_capture_tile.reset();
     if (gpu::title_pending) gpu::reset_title();
     gpu::reset_downloads(true);
     g_seen_ranges.clear();
@@ -1520,6 +1849,7 @@ void soft_reset() {
     at1::native_packets::reset();
 
 #ifdef PS2_GPU
+    g_native_capture_tile.reset();
     if (gpu::title_pending) gpu::reset_title();
     gpu::reset_downloads(false);
 #endif
@@ -1735,6 +2065,10 @@ thread_local std::uint32_t lease_sp;
 thread_local std::uint64_t lease_id, next_id;
 thread_local unsigned lease_branch;
 thread_local bool lease_draw_only;
+thread_local std::span<const std::uint8_t> strip_image;
+thread_local unsigned strip_block;
+struct DmaBandScope { unsigned chain{},ref{},strip{}; };
+thread_local std::optional<DmaBandScope> owner_dma_band;
 bool active(const Cpu &c) { return lease_cpu == &c && lease_sp == c.r[29].w[0]; }
 }
 
@@ -1804,6 +2138,38 @@ void arm_strips(Cpu &c, std::uint32_t packet) {
     lease_cpu = &c;
     lease_sp = c.r[29].w[0];
     lease_draw_only = true;
+    strip_image=plan.layers[0].rgb;
+    strip_block=plan.tex0&0x3fffu;
+}
+
+StripDmaScope::StripDmaScope(const Cpu &cpu,unsigned chain,unsigned strip) {
+    if (owner_dma_band || !lease_draw_only || !active(cpu) || strip>=strips ||
+        strip_image.size()!=rgb_bytes) return;
+    auto base=ld32(0x58e058);
+    if ((base>>28)==2) base&=0x0fffffffu;
+    if (chain!=base+0x4fc00u+strip*7936u) return;
+    const auto ref=static_cast<unsigned>(strip_image.data()-PS2_RAM)+strip*CompactBandDma::byte_count;
+    owner_dma_band=DmaBandScope{chain,ref,strip};
+    armed_=true;
+}
+StripDmaScope::~StripDmaScope() {
+    if (armed_) owner_dma_band.reset();
+}
+bool offer_strip_dma(unsigned chain,unsigned &end) {
+    if (!owner_dma_band || owner_dma_band->chain!=chain || trace::g_any ||
+        queue::role()!=queue::Role::Emulation || !queue::active() ||
+        !gif::authored_path3_boundary()) return false;
+    const auto ref=owner_dma_band->ref;
+    const auto bytes=std::span<const std::uint8_t>(PS2_RAM,kRamSize);
+    const auto live=bytes.subspan(ref,CompactBandDma::byte_count);
+    auto band=CompactBandDma::inspect(bytes,chain,ref,strip_block,live);
+    if (!band) return false;
+    band->source.owner=lease_id;
+    band->source.strip=owner_dma_band->strip;
+    if (!gif::try_title_upload(*band)) return false;
+    end=band->source.end_tag;
+    owner_dma_band.reset();
+    return true;
 }
 
 void end_strips(const Cpu &c, bool complete) {
@@ -1920,37 +2286,19 @@ void cancel_band(const Cpu &cpu, const char *reason) {
     if (id) offer_authored_band({id,{},{}});
 }
 
-void observe_live_band(const Cpu &cpu, PairSeam seam) noexcept {
-    const Source ram({PS2_RAM,kRamSize});
+void observe_accepted_band(const Cpu &cpu, PairSeam seam) noexcept {
     if (seam == PairSeam::begin) {
         cancel_band(cpu,"superseded");
-        const auto owner = kernel::current_incarnation();
-        if (!owner.thread || !gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation ||
-            (!queue::vu_active() && !gif::native_ui_transfer_ready())) return;
-        auto band = g_new_game_snapshot.old_band(cpu, ram);
-        if (!band) {
-            static thread_local unsigned budget = 4;
-            if (budget) {
-                --budget;
-                std::fputs("[native-new-game-band] result=source-refused\n", stderr);
-            }
-            return;
-        }
-        const unsigned scratch = band->scratch_block;
-        std::unique_ptr<OldBand> owned(new (std::nothrow) OldBand(std::move(*band)));
-        if (!owned) return;
-        if (!++next_id) ++next_id;
-        if (offer_authored_band({next_id,std::move(owned),{}}))
-            band_lease = {&cpu, owner, next_id, cpu.r[29].w[0], scratch, false, {}};
-    } else if (band_lease.cpu == &cpu) {
-        if (seam == PairSeam::first_author_unwind && band_owner(cpu) && !band_lease.packet &&
-            cpu.r[29].w[0] + 64 == band_lease.sp && g_new_game_snapshot.old_band_unwind(cpu, ram)) {
-            // No authorization at a suspended scheduler PC. Only the
-            // authentic 111844 return can nominate the scratch packet later.
-            band_lease.parked = true;
-        } else cancel_band(cpu,seam==PairSeam::first_author_unwind ? "author-unwind" :
-                           seam==PairSeam::returned ? "pair-returned" : "other-unwind");
+        return; // the exact accepted IMAGE owns the source
     }
+    if (band_lease.cpu != &cpu) return;
+    const Source ram({PS2_RAM,kRamSize});
+    if (seam == PairSeam::first_author_unwind && band_owner(cpu) && !band_lease.packet &&
+        cpu.r[29].w[0] + 64 == band_lease.sp && g_new_game_snapshot.old_band_unwind(cpu, ram)) {
+        // Only the authentic 111844 return can nominate the packet after a yield.
+        band_lease.parked = true;
+    } else cancel_band(cpu,seam==PairSeam::first_author_unwind ? "author-unwind" :
+                       seam==PairSeam::returned ? "pair-returned" : "other-unwind");
 }
 
 void observe_live_band_packet(const Cpu &cpu, PairLayer layer) noexcept {
@@ -1980,16 +2328,36 @@ void send_old_band(const Cpu &cpu) noexcept {
         cancel_band(cpu,"dma-owner");
         return;
     }
-    offer_authored_band({band_lease.id,{},packet});
+    offer_authored_band({band_lease.id,packet,{}});
     band_lease = {};
+}
+
+bool first_authored_band() {
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_NEW_GAME_FIRST_NATIVE_BAND");
+        return !value || std::strcmp(value,"0")!=0;
+    }();
+    return enabled;
 }
 
 void observe_live_scratch(const Cpu &cpu, PairLayer layer) noexcept {
     if (!gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation || !gif::authored_path3_boundary()) return;
     auto image = g_new_game_snapshot.scratch_image(cpu, Source({PS2_RAM,kRamSize}), layer);
     if (!image) return;
+    const auto scratch=image->block;
     std::unique_ptr<ScratchImage> owned(new (std::nothrow) ScratchImage(std::move(*image)));
-    if (owned) offer_authored_band({0, {}, {}, std::move(owned)});
+    if (!owned) return;
+    auto owner=kernel::Incarnation{};
+    std::uint64_t id=0;
+    if (pair_source_observer==observe_accepted_band && layer==PairLayer::old && !cpu.r[19].w[0] && !band_lease.id) {
+        owner=kernel::current_incarnation();
+        if (owner.thread) {
+            if (!++next_id) ++next_id;
+            id=next_id;
+        }
+    }
+    if (offer_authored_band({id,{},std::move(owned)}) && id)
+        band_lease={&cpu,owner,id,cpu.r[29].w[0],scratch,false,{}};
 }
 }
 #endif
@@ -1999,11 +2367,14 @@ void freeze(const Cpu &cpu) {
     if (!use_original_title() && gpu_on() && queue::active() && queue::role() == queue::Role::Emulation) {
         const bool captured=g_new_game_snapshot.freeze(cpu,Source({PS2_RAM,kRamSize}));
         if (captured && qualify_new_game_pair()) pair_source_observer=observe_live_pair;
-        else if (captured && enable_new_game_band()) {
-            pair_source_observer = observe_live_band;
-            pair_packet_observer = observe_live_band_packet;
-            old_band_dma_observer = send_old_band;
-        } else if (captured) pair_image_observer = observe_live_scratch;
+        else if (captured) {
+            pair_image_observer=observe_live_scratch;
+            if (first_authored_band()) {
+                pair_source_observer=observe_accepted_band;
+                pair_packet_observer=observe_live_band_packet;
+                old_band_dma_observer=send_old_band;
+            }
+        }
     }
 #else
     (void)cpu;
@@ -2046,7 +2417,7 @@ void end(const Cpu &cpu) {
     if (pair_source_observer==observe_live_pair) {
         observe_live_pair(cpu,PairSeam::cancel);
         pair_source_observer=nullptr;
-    } else if (pair_source_observer == observe_live_band) {
+    } else if (pair_source_observer==observe_accepted_band) {
         cancel_band(cpu,"invocation-end");
         pair_source_observer = nullptr;
         pair_packet_observer = nullptr;
@@ -2072,6 +2443,8 @@ void prepare_subtitle_source() noexcept {
 namespace {
 thread_local SourceLease movie_lease;
 thread_local std::uint64_t next_movie_token;
+struct RollScope { unsigned chain{}, ref{}; MovieColumnDma::Source source{}; };
+thread_local std::optional<RollScope> roll_scope;
 
 bool send_movie(FmvOp op, std::uint64_t token, Frame *frame = nullptr) try {
     auto request = std::make_shared<NativeUiRequest>();
@@ -2107,6 +2480,51 @@ void arm(const Cpu &c) {
     if (send_movie(FmvOp::begin,next_movie_token)) movie_lease.begin(c,next_movie_token,record);
 #else
     (void)c;
+#endif
+}
+
+RollDmaScope::RollDmaScope(const Cpu &c) {
+#ifdef PS2_GPU
+    const auto record=movie_lease.record;
+    if (roll_scope || !movie_lease.matches(c) || !MovieColumnDma::supports(record) || trace::g_any) return;
+    const auto movie=geometry(record);
+    const auto index=c.r[17].w[0];
+    if (index>=movie.strips()) return;
+    const auto loop=source::physical(movie_lease.loop);
+    const auto obj=source::physical(c.r[19].w[0]);
+    if (obj>kRamSize-420) return;
+    if (record==source::vm_record) {
+        const auto poll=ld32(loop+192);
+        if (poll!=source::vm_poll_return ||
+            source::supported_movie({PS2_RAM,kRamSize},loop,obj,poll)!=retail_movie(record)) return;
+    } else if (obj!=loop+208) return;
+    const auto decoded=source::physical(ld32(loop+32));
+    if (!decoded || decoded>kRamSize-movie.strips()*movie.strip_size() ||
+        decoded!=source::physical(ld32(obj+56))) return;
+    const auto block=unsigned(ld16(loop+20));
+    roll_scope=RollScope{c.r[4].w[0],decoded+index*movie.strip_size(),
+        {movie_lease.id,block,std::uint16_t(index),std::uint16_t(record)}};
+    armed_=true;
+#else
+    (void)c;
+#endif
+}
+RollDmaScope::~RollDmaScope() {
+#ifdef PS2_GPU
+    if (armed_) roll_scope.reset();
+#endif
+}
+bool offer_roll_dma(unsigned chain,unsigned &madr) {
+#ifdef PS2_GPU
+    if (!roll_scope || chain!=roll_scope->chain || movie_lease.id!=roll_scope->source.lease ||
+        !queue::active() || !gif::authored_path3_boundary()) return false;
+    const auto pixels=MovieColumnDma::inspect({PS2_RAM,kRamSize},chain,roll_scope->ref,roll_scope->source,madr);
+    if (!pixels || !gif::try_movie_upload(&roll_scope->source,*pixels)) return false;
+    roll_scope.reset();
+    return true;
+#else
+    (void)chain; (void)madr;
+    return false;
 #endif
 }
 
@@ -2152,8 +2570,9 @@ void finish(const Cpu &c) {
 #ifdef PS2_GPU
         if (gpu_on()) {
             if (const auto *band = std::exchange(g_new_game_band_kick, nullptr); band) [[unlikely]] {
-                const bool accepted = prim == 6 && needed == 2 && gpu::draw_authored_rgb24_band(s, s.queue, band->rgb);
-                report_new_game_band(accepted ? "draw-replaced" : "renderer-refused", at1_new_game_transition::pair_image_messages);
+                const bool accepted = prim == 6 && needed == 2 &&
+                    gpu::draw_authored_rgb24_band(s,s.queue,band->rgb,true);
+                report_new_game_band(accepted ? "draw-replaced" : "renderer-refused");
                 if (!accepted) gpu::draw(s, s.queue, needed);
             } else if(endpoint) [[unlikely]] {
                 const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
@@ -2205,6 +2624,38 @@ void finish(const Cpu &c) {
 }
 
 static const char *const g_gsseq = std::getenv("PS2_TRACE_GSSEQ");
+
+namespace {
+void write_transfer_direction(std::uint64_t value,[[maybe_unused]] bool execute) {
+    auto &s=g_state;
+    if (trace_display()) {
+        std::fprintf(stderr, "[gs] trx dir %llu buf 0x%016llX pos 0x%016llX reg 0x%016llX\n", static_cast<unsigned long long>(value & 3u),
+                     static_cast<unsigned long long>(s.bitbltbuf), static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
+    }
+    trace::transfer(s, value);
+    s.trxdir = value;
+    g_transfer = Transfer{};
+    g_carried = 0;
+#ifdef PS2_GPU
+    g_native_capture_tile.reset();
+    if (execute && gpu_on() && !g_title_skip_uploads && !g_new_game_replay) {
+        if ((value & 3u) == 0) gpu::image_begin(s);
+        else if ((value & 3u) == 2) gpu::local_copy(s);
+        else if ((value & 3u) == 1) download_source(s);
+    }
+#endif
+    if ((value & 3u) == 0) g_transfer.active = true;
+    else if ((value & 3u) == 1) g_transfer.active = true;
+}
+
+#ifdef PS2_GPU
+void retire_fmv_intermediate_upload() {
+    ++g_writes[0x53];
+    ++g_setup_generation;
+    write_transfer_direction(0,false);
+}
+#endif
+}
 
 void write(std::uint32_t reg, std::uint64_t value) {
     State &s = g_state;
@@ -2272,25 +2723,7 @@ void write(std::uint32_t reg, std::uint64_t value) {
     case 0x50: s.bitbltbuf = value; break;
     case 0x51: s.trxpos = value; break;
     case 0x52: s.trxreg = value; break;
-    case 0x53:
-        if (trace_display()) {
-            std::fprintf(stderr, "[gs] trx dir %llu buf 0x%016llX pos 0x%016llX reg 0x%016llX\n", static_cast<unsigned long long>(value & 3u),
-                         static_cast<unsigned long long>(s.bitbltbuf), static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
-        }
-        trace::transfer(s, value);
-        s.trxdir = value;
-        g_transfer = Transfer{};
-        g_carried = 0;
-#ifdef PS2_GPU
-        if (gpu_on() && !g_title_skip_uploads && !g_new_game_replay) {
-            if ((value & 3u) == 0) gpu::image_begin(s);
-            else if ((value & 3u) == 2) gpu::local_copy(s);
-            else if ((value & 3u) == 1) download_source(s);
-        }
-#endif
-        if ((value & 3u) == 0) g_transfer.active = true;
-        else if ((value & 3u) == 1) g_transfer.active = true;
-        break;
+    case 0x53: write_transfer_direction(value,true); break;
     case 0x54:
         feed_image(reinterpret_cast<const std::uint8_t *>(&value), 8);
         break;
@@ -2392,6 +2825,77 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
 // is never approximated. Retirement cannot refuse or call back into the guest;
 // a fatal renderer/CLUT allocation failure must not replay the original draw.
 namespace {
+// The packed carrier has the same ordered consumers and late refusal as a
+// raw PATH3 upload. A fallback always receives original transfer fragments.
+void render_scratch_upload(const queue::Header &header,const std::uint8_t *payload) {
+    using Band=at1_title_backdrop::CompactBandDma;
+    const auto ordinary=[&](const std::uint8_t *data,unsigned qwc) {
+        const queue::Header original{queue::kGif,qwc*16,3,qwc};
+#ifdef PS2_GPU
+        if (g_new_game_scratch.image && stage_new_game_scratch(original,data)) return;
+        auto old=g_new_game_band.id ? observe_new_game_band_message(original,data) : std::nullopt;
+        if (g_new_game_pair_capture && stage_new_game_pair_gif(original,data)) return;
+        if (g_new_game_capture.id && stage_new_game_gif(original,data)) return;
+#endif
+        if (stage_title_gif(original,data)
+#ifdef PS2_GPU
+            || stage_fmv_gif(original,data)
+#endif
+        ) return;
+#ifdef PS2_GPU
+        render_ordered_gif(original,data,old ? &*old : nullptr);
+#else
+        gif::render(3,data,qwc);
+#endif
+    };
+    if (header.arg1==queue::tim2_setup || header.arg1==queue::tim2_pixels) {
+        bool available=false;
+#ifdef PS2_GPU
+        available=gpu_on() && native_sprite_ready() && !g_title_capture.id && !g_fmv_capture.id &&
+            !g_new_game_scratch.image && !g_new_game_band.id && !g_new_game_pair_capture && !g_new_game_capture.id;
+#endif
+        if (header.arg1==queue::tim2_setup) {
+            at1_tim2_transfer::Setup setup;
+            if (header.bytes!=sizeof setup) throw std::logic_error("invalid TIM2 setup size");
+            std::memcpy(&setup,payload,sizeof setup);
+            if (!setup.valid()) throw std::logic_error("invalid TIM2 setup");
+            if (available && gif::render_tim2_image_begin(setup.buf,0,setup.rect,setup.qwc)) return;
+            const auto original=setup.wire();
+            ordinary(reinterpret_cast<const std::uint8_t *>(original.data()),original.size());
+        } else {
+            if (header.bytes!=1024 && header.bytes!=32768) throw std::logic_error("invalid TIM2 image size");
+            if (available && gif::render_tim2_image_data(payload,header.bytes/16)) return;
+            ordinary(payload,header.bytes/16);
+        }
+        return;
+    }
+    using Column=at1_fmv::MovieColumnDma;
+    if (header.arg1==queue::movie_upload) {
+        const auto source=Column::metadata(payload,header.bytes);
+        if (!source) throw std::logic_error("invalid movie column size");
+        const auto head=sizeof(Column::Source);
+        const std::span pixels(payload+head,header.bytes-head);
+#ifdef PS2_GPU
+        if (!g_new_game_scratch.image && !g_new_game_band.id && !g_new_game_pair_capture &&
+            !g_new_game_capture.id && !g_title_capture.id && g_movie_columns.append(*source,pixels)) return;
+        g_movie_columns.materialize();
+#endif
+        Column::replay(*source,pixels,ordinary);
+        return;
+    }
+    if (header.arg1!=queue::title_upload || header.bytes!=sizeof(Band))
+        throw std::logic_error("invalid ordered scratch upload");
+    Band::Source source;
+    std::memcpy(&source,payload+offsetof(Band,source),sizeof source);
+    const std::span tiled(payload+offsetof(Band,tiled),Band::byte_count);
+#ifdef PS2_GPU
+    if (!g_new_game_scratch.image && !g_new_game_band.id && !g_new_game_pair_capture &&
+        !g_new_game_capture.id && !g_fmv_capture.id && g_title_capture.stage_band(source,tiled)) return;
+    g_title_capture.materialize_typed();
+#endif
+    Band::replay(source.block,tiled,ordinary);
+}
+
 bool native_sprite_ready() { return !g_gsseq && !trace::g_any; }
 
 #ifdef PS2_GPU
@@ -2515,6 +3019,24 @@ void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
         g_primitives+=run.count;
     }
 }
+}
+
+bool scene_fade::render() {
+#ifdef PS2_GPU
+    if (!gpu_on() || !native_sprite_ready() || g_new_game_band_kick || at1_scene_capture::hse_gif::active ||
+        g_state.prim!=prim || g_state.count || g_state.q!=1.f) return false;
+    g_state.rgbaq=(std::uint64_t{0x3f800000}<<32)|rgba;
+    g_writes[5]+=2;
+    const auto fog=static_cast<std::uint8_t>(g_state.fog>>56);
+    vertex(x0,y0,0,fog,true);
+    vertex(x1,y1,0,fog,true);
+    if (tail_trace::includes(trace::g_frame))
+        std::fprintf(stderr,"[native-scene-fade] frame=%llu stage=ordered-render\n",
+            static_cast<unsigned long long>(trace::g_frame));
+    return true;
+#else
+    return false;
+#endif
 }
 
 void write_packed(std::uint32_t reg, const Reg128 &q) {
@@ -2649,6 +3171,32 @@ void render_read_image(std::uint8_t *data, std::uint32_t qwords) {
     const std::size_t bytes = static_cast<std::size_t>(qwords) * 16;
     std::memset(data, 0, bytes);
     if (!g_transfer.active || (g_state.trxdir & 3u) != 1) return;
+#ifdef PS2_GPU
+    if (g_native_capture_tile) {
+        auto &tile = *g_native_capture_tile;
+        if (tile.source.matches(g_state.bitbltbuf, g_state.trxpos, g_state.trxreg, g_state.trxdir, 0)) {
+            const auto count = std::min(bytes, tile.rgb.size() - tile.cursor);
+            if (!count) return;
+            std::memcpy(data, tile.rgb.data() + tile.cursor, count);
+            tile.cursor += count;
+            // Match the serialized GS cursor and partial RGB pixel at every
+            // DMA or FIFO boundary, including after the complete tile.
+            const auto pixels = (tile.cursor + 2) / 3;
+            constexpr unsigned extent = at1_new_game_transition::tile;
+            g_transfer.x = pixels % extent;
+            g_transfer.y = pixels / extent;
+            g_transfer.active = tile.cursor < tile.rgb.size();
+            g_carried = pixels * 3 - tile.cursor;
+            std::memcpy(g_carry, tile.rgb.data() + (pixels - 1) * 3, 3);
+            if (!g_transfer.active) g_native_capture_tile.reset();
+            rb::add(profile, rb::packed_bytes, count);
+            return;
+        }
+        // A register rewrite during the read uses the already captured raw
+        // page and the GS cursor, exactly as an unqualified transfer would.
+        materialize_native_capture();
+    }
+#endif
     const std::uint64_t buf = g_state.bitbltbuf, pos = g_state.trxpos, reg = g_state.trxreg;
     const std::uint32_t sbp = static_cast<std::uint32_t>(buf) & 0x3FFFu, sbw = static_cast<std::uint32_t>(buf >> 16) & 0x3Fu;
     const std::uint32_t spsm = static_cast<std::uint32_t>(buf >> 24) & 0x3Fu;
@@ -3083,9 +3631,17 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         // Keep the future marker at the head, before GS seal can replace the
         // eligible predecessor. Return to the normal host pump, not an EE
         // fence, capture hold, sleep or new presentation slot.
-        if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0) &&
-            source_turn.yield(h.arg0, g_options.pal ? 50 : 60, std::chrono::steady_clock::now()))
-            return Rendered::busy;
+        const auto world_draws=h.type==queue::kPresent && host_presentation::source_edge.original_clocked()
+            ? gpu::pending_world_draws() : 0;
+        bool exact_original=false;
+        if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0,&exact_original)) {
+            const auto original_due=host_presentation::source_edge.original_clocked()
+                ? gpu::scheduled_source_deadline() : host_presentation::Clock::time_point{};
+            const auto now=std::chrono::steady_clock::now();
+            const auto forecast=exact_original && !queue::render().producer_waiting_for_space() ? world_draws : 0;
+            if (source_turn.yield(h.arg0,g_options.pal ? 50 : 60,now,original_due,forecast))
+                return source_turn.clocked_deadline()>now ? Rendered::source_turn : Rendered::busy;
+        }
         if (h.type != queue::kPresent && gpu::pending_midpoint_turn()) return Rendered::busy;
 #endif
         bool presented = false;
@@ -3102,6 +3658,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             continue;
         }
 #endif
+        if (h.type==queue::kScratchUpload) {
+            render_scratch_upload(h,payload);
+            queue::render().pop(h);
+            continue;
+        }
         auto original=h;
 #ifdef PS2_GPU
         auto band = g_new_game_band.id ? observe_new_game_band_message(original, payload) : std::nullopt;
@@ -3226,7 +3787,14 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #ifdef PS2_GPU
             if (gpu::title_pending) gpu::reset_title();
 #endif
+#ifdef PS2_GPU
+            const auto seal_begin=world_draws>=128 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+#endif
             on_present(picture.regs);
+#ifdef PS2_GPU
+            if (world_draws>=128)
+                source_turn.observe_world_seal(h.arg0,world_draws,std::chrono::steady_clock::now()-seal_begin);
+#endif
             presented = true;
             break;
         }
@@ -3235,6 +3803,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kAuthoredBand:
 #ifdef PS2_GPU
             consume_authored_band(h,payload);
+#endif
+            break;
+        case queue::kNativeDialogue:
+#ifdef PS2_GPU
+            if (h.bytes==sizeof(at1::dialogue_scene::Ticket) && h.arg1<=unsigned(at1::dialogue_scene::Edge::cancel)) {
+                at1::dialogue_scene::Ticket ticket;
+                std::memcpy(&ticket,payload,sizeof ticket);
+                render_dialogue(static_cast<at1::dialogue_scene::Edge>(h.arg1),ticket,h.arg0!=0);
+            }
 #endif
             break;
         case queue::kNativeUi: {
@@ -3362,7 +3939,10 @@ std::uint64_t geometry_source() noexcept { return trace::g_frame; }
 
 void dump_region(const char *spec) {
 #ifdef PS2_GPU
-    if (gpu_on()) gpu::download(g_memory);
+    if (gpu_on()) {
+        materialize_native_capture();
+        gpu::download(g_memory);
+    }
 #endif
     unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
     char path[256] = {};
@@ -3382,7 +3962,10 @@ void dump_region(const char *spec) {
 // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
 void dump_raw(const char *path) {
 #ifdef PS2_GPU
-    if (gpu_on()) gpu::download(g_memory);
+    if (gpu_on()) {
+        materialize_native_capture();
+        gpu::download(g_memory);
+    }
 #endif
     std::uint64_t h = 1469598103934665603ull;
     for (std::uint32_t i = 0; i < kMemorySize; ++i) h = (h ^ g_memory[i]) * 1099511628211ull;
@@ -3411,8 +3994,8 @@ void stats() {
         std::fprintf(stderr,"[native-fmv-summary] whole=%u fallback=%u opening35=%u ending94=%u\n",
                      g_fmv_counts.accepted,g_fmv_counts.refused,g_fmv_counts.opening,g_fmv_counts.ending);
     if (g_fmv_counts.roll || g_fmv_counts.roll_refused)
-        std::fprintf(stderr,"[native-fmv-roll-summary] record=85 whole=%u fallback=%u\n",
-                     g_fmv_counts.roll,g_fmv_counts.roll_refused);
+        std::fprintf(stderr,"[native-fmv-roll-summary] record=85 whole=%u fallback=%u typed_ct32=%u\n",
+                     g_fmv_counts.roll,g_fmv_counts.roll_refused,g_fmv_counts.roll_ct32.front());
     gpu::stats();
 #endif
     std::fprintf(stderr, "[gs] %llu primitives drawn, register writes:", static_cast<unsigned long long>(g_primitives));
@@ -3441,6 +4024,7 @@ void render_state(ps2::state::Stream &s) {
             g_download_cache.clear();
         }
 #ifdef PS2_GPU
+        g_native_capture_tile.reset();
         gpu::reset_downloads(true);
         g_seen_ranges.clear();
         g_transfer_stale = false;
@@ -3478,6 +4062,7 @@ void render_state(ps2::state::Stream &s) {
     std::uint32_t scale = 1;
 #ifdef PS2_GPU
     if (s.saving() && gpu_on()) {
+        materialize_native_capture();
         gpu::download(g_memory);
         gpu::read_state(vram, scale, clut);
     }

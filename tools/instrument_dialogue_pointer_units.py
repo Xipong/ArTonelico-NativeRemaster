@@ -34,7 +34,7 @@ LIFETIME = (
     (0x13f620, 0x13f5fc, 0x13f624, 14, 'st8', 15, 19),
     (0x13f668, 0x13f65c, 0x13f66c, 14, 'st8', 10, 19),
 )
-WORDS.update({0x13e4c0:0x27bdffc0, 0x13eff8:0xa6300000,
+WORDS.update({0x13e8c0:0x0c044e2d, 0x13e90c:0xdfbf0040, 0x13e4c0:0x27bdffc0, 0x13eff8:0xa6300000,
               0x13eb64:0xa5fe0000, 0x13ec2c:0xa6340000, 0x13ee40:0xa5ee0000,
               0x13f560:0xa1cf0013, 0x13f5b8:0xa1cf0013,
               0x13f620:0xa1cf0013, 0x13f668:0xa1ca0013})
@@ -97,6 +97,15 @@ def transform_unit(name, text):
                 raise ValueError('exact direct draw seam drift')
             text = text.replace(anchor, prefix+f'    {NAMESPACE}.{method}(c, {RAM});\n'+first, 1)
     else:
+        for pc, first in (
+            (0x13e8c0, '    c.budget -= 2;\n    { c.r[31].sd[0] = static_cast<std::int32_t>(0x0013E8C8u);'),
+            (0x13e90c, '    c.r[31].d[0] = ld64((c.r[29].w[0] + 64u));\n'),
+        ):
+            label = f'L_{pc:08X}:\n'
+            if text.count(label+first)!=1:
+                raise ValueError('exact common balloon return drift')
+            call=f'    {NAMESPACE}.finish_balloon(c, 0x{pc:08X}u);\n'
+            text=text.replace(label+first,label+call+first,1)
         anchor = READ_PREFIX+READ+READ_SUFFIX
         if text.count(anchor) != 1:
             raise ValueError('exact inline pressed-read seam drift')

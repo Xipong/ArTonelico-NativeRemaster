@@ -27,11 +27,17 @@ public:
     // a failed picture. Render completion can revoke, never grant, this proof.
     bool acknowledge(std::uint64_t frame,bool success,bool source_viewport_matches=true,
                      std::uint32_t timeline=0) {
+        return acknowledge_with(frame,success,source_viewport_matches,timeline,[](Record &){});
+    }
+    template<class Update>
+    bool acknowledge_with(std::uint64_t frame,bool success,bool source_viewport_matches,
+                          std::uint32_t timeline,Update update) {
         std::lock_guard lock(mutex_);
         if(timeline!=timeline_ || frame<=last_ack_)return false;
         for(auto &slot:submitted_) if(slot.frame==frame){
             if constexpr(requires { slot.viewport_matches; })
                 slot.viewport_matches=slot.viewport_matches && source_viewport_matches;
+            update(slot);
             slot.acknowledged=true;slot.success=success;last_ack_=frame;return true;
         }
         return false;

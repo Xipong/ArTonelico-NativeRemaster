@@ -189,6 +189,31 @@ def instrument_event_vm(text):
     return '#include "at1_event_vm.hpp"\n' + text
 
 
+FADE_OWNER = 'unit_000C.cpp'
+
+
+def instrument_scene_fade(source, image=None):
+    lo, hi = 0x130fd4, 0x1311e0
+    if (sha(block(source, lo, hi).encode()) != '2854d1b68601989cb0d1d44acec2c3c6cf0fad40d637c8df3aae00b5fd8ed3bd' or
+            source.count('case 91u: goto L_00131158;') != 1 or
+            (image is not None and sha(image.read(lo, hi-lo)) != '9fc53d8f75e6c88383eb1f35ef7616f85fe47c1f07b96ceceec0ac26e535f6b1')):
+        raise ValueError('retail full-screen fade writer or flush continuation drift')
+    if image is not None and image.read(0x58ddf0,16) != bytes.fromhex('018000000040233051f5ffffffffffff'):
+        raise ValueError('retail full-screen fade source template drift')
+    # Attach provenance to the authored four QWs before the stock bank flush.
+    tail = '    c.r[4].d[0] = c.r[16].d[0] + 0ull;\n    set32(c.r[5], 0u + 1u);'
+    at = source.index(tail, source.index('L_00131180:'))
+    hook = (
+        '    if (ps2::gs::scene_fade::enabled()) {\n'
+        '        const auto addr=c.r[15].w[0]-ps2::gs::scene_fade::bytes;\n'
+        '        const auto sp=c.r[29].w[0];\n'
+        '        const bool new_game=sp<=kRamSize-112 && ld64(sp+72)==0x13120c && ld64(sp+96)==0x2cdd40;\n'
+        '        if (!new_game && addr>=kScratchpadBase && addr<=kScratchpadBase+kScratchpadSize-ps2::gs::scene_fade::bytes)\n'
+        '            ps2::gs::scene_fade::authored(addr, {PS2_SPR+(addr-kScratchpadBase),ps2::gs::scene_fade::bytes});\n'
+        '    }\n')
+    return '#include "at1_scene_fade.hpp"\n' + source[:at] + hook + source[at:]
+
+
 def validate(files, elf):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
@@ -218,6 +243,7 @@ def validate(files, elf):
             sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
     instrument_scene_capture(files[CAPTURE_OWNER].decode('utf-8'))
+    instrument_scene_fade(files[FADE_OWNER].decode(), image)
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
     instrument_world_free(files[WORLD_FREE_OWNER].decode(),image)
     validate_field_camera(files,image)
@@ -388,6 +414,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     strings=instrument_memset(strings)
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[SCENE_OWNER]=instrument_scene_registry(files[SCENE_OWNER].decode()).encode()
+    transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
     transformed[CAPTURE_OWNER]=instrument_qmap_field_basis(
         instrument_scene_capture(files[CAPTURE_OWNER].decode())).encode()
     transformed[QMAP_OWNER]=instrument_qmap_atlas(files[QMAP_OWNER].decode()).encode()

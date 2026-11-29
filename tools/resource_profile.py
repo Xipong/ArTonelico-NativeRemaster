@@ -37,7 +37,8 @@ DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
 
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
 RESOURCE_WORLD_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
-                           'upstream/runtime/runtime/include/at1_hip_scene.hpp')
+                           'upstream/runtime/runtime/include/at1_hip_scene.hpp',
+                           'upstream/runtime/runtime/include/at1_scene_fade.hpp')
 
 
 def build_inputs(project):

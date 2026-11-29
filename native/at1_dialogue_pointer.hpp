@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_dialogue_scene.hpp"
 #include <array>
 #include <cstdint>
 #include <span>
@@ -15,6 +16,7 @@ struct Context {
     std::uint32_t slot{};
     std::uint64_t generation{}, modal_epoch{}, viewport_revision{};
     bool owns_surface{};
+    float x_scale=1.f; // Requested chart latched by the drawing source.
     bool operator==(const Context &) const = default;
 };
 struct Draw {
@@ -31,6 +33,7 @@ struct Snapshot {
     Rect rect{};
     std::uint32_t text{};
     std::array<std::uint8_t, 64> identity{};
+    std::uint64_t side_serial{};
 };
 // EE-thread owned. The existing host PointerBridge alone owns the input queue.
 // Supports ONLY the settled style-0 main nine-patch body, with ordinary native
@@ -72,6 +75,9 @@ public:
     }
     template<class Cpu> void after_draw(Cpu &, std::span<const std::uint8_t> ram) {
         after_draw(ram, 0x1401ec);
+    }
+    template<class Cpu> void finish_balloon(Cpu &c, std::uint32_t pc) {
+        ::at1::dialogue_scene::leave(c.r[29].w[0],c.r[16].w[0],c.r[17].w[0],pc==0x13e8c0);
     }
     template<class Cpu> std::uint32_t pressed_read(Cpu &c, std::span<const std::uint8_t> ram,
                                                   std::uint32_t word) {

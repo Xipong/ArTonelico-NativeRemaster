@@ -464,6 +464,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
              *[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_items_categories.cpp','at1_items_confirmation.cpp','at1_items_target.cpp','at1_shop_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp','at1_widescreen.cpp']],
              cpp,slices,'-o',binary])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
+    assert 'dialogue side ACK PASS' in checked([binary,ramfile,'dialogue-side'])
     assert 'source field input PASS' in checked([binary,ramfile,'field'])
     assert 'menu dispatch refusal PASS' in checked([binary,ramfile,'dispatch'])
 

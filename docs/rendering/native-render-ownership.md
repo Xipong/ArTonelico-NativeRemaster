@@ -65,4 +65,4 @@ UI, видео и операции совместимости сохраняют
 - [`test_scene_transport.py`](../../tests/test_scene_transport.py) и [`test_gpu_upload_batch.py`](../../tests/rendering/source_memory/test_gpu_upload_batch.py): порядок доставки и работа очереди. [`test_native_render_ownership.py`](../../tests/rendering/materials/test_native_render_ownership.py) проверяет состав renderer, [`test_pc_scene_pabe.py`](../../tests/rendering/materials/test_pc_scene_pabe.py) — PABE.
 - `--scene-audit`: `native` обозначает выбор готовой нативной цели, `source-import` — выбор изображения из исходного layout. Эти метки не считают draw, completion или аппаратный scanout.
 
-Стабильные 60 исходных и до 240 уникальных показов требуют отдельного [игрового прогона](../testing/native-player-baseline.md) на целевом GPU с полными GAME_DATA. Offscreen Vulkan не измеряет темп кампании.
+В [игровом прогоне](../testing/native-player-baseline.md) отдельно измеряются интервалы исходных кадров при 60 Гц и успешные показы с интерполяцией при 360 Гц рантайма. Физическая развёртка и FreeSync проверяются на активном дисплее.
