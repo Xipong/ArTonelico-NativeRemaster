@@ -269,14 +269,16 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
 #endif
 }
 
-// A synchronous admission only, not a present/ACK. The native canvas is owned
-// by this EE call until render has copied it into its submit arena. Queue order
-// includes the VU outbox, and no pointer/pending native work enters a savestate.
+// Ordinary source-bound packet/sprite replacements still use a synchronous
+// admission. Native text has a single mandatory owner: the request transfers
+// its immutable instance geometry in the same FIFO, without waiting for ACK.
 enum class TitleOp { none, begin, finish, cancel };
 enum class FmvOp { none, begin, finish };
 enum class NewGameOp { none, begin, finish };
 struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     const at1::native_ui::Canvas *canvas = nullptr;
+    // Mandatory text requests transfer their allocation to the ordered render owner.
+    std::optional<at1::native_ui::Canvas> owned_ink{};
     const at1::window_ui::Canvas *window = nullptr;
     const at1::battle_numbers::Draw *numbers = nullptr;
     const at1_title_backdrop::Plan *title = nullptr;
@@ -1123,6 +1125,18 @@ bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
     if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
     if (!queue::active()) {return render_native_ui(canvas);}
     if (queue::role() != queue::Role::Emulation) return false;
+    if(canvas.ink) {
+        auto request=std::make_unique<NativeUiRequest>();
+        request->owned_ink=canvas; // only an immutable geometry lease + draw values
+        request->canvas=&*request->owned_ink;
+        const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
+        // arg1=1 transfers ownership instead of borrowing until an ACK.
+        // FIFO order and the VU PATH3 gate are unchanged. Normal queue
+        // backpressure is allowed; there is no per-text render receipt wait.
+        queue::post(queue::kNativeUi,0,1,&pointer,sizeof pointer);
+        (void)request.release();
+        return true;
+    }
     auto request = std::make_shared<NativeUiRequest>();
     request->canvas = &canvas;
     const auto pointer = reinterpret_cast<std::uintptr_t>(request.get());
@@ -3701,6 +3715,12 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kNativeUi: {
             std::uintptr_t pointer;
             std::memcpy(&pointer, payload, sizeof pointer);
+            if(h.arg1==1) {
+                std::unique_ptr<NativeUiRequest> request(reinterpret_cast<NativeUiRequest *>(pointer));
+                if(!request->owned_ink || h.arg0 || !render_native_ui(*request->owned_ink))
+                    throw std::runtime_error("mandatory ordered native text draw refused");
+                break;
+            }
             auto request = reinterpret_cast<NativeUiRequest *>(pointer)->shared_from_this();
             if (request->new_game_op != NewGameOp::none) {
 #ifdef PS2_GPU
