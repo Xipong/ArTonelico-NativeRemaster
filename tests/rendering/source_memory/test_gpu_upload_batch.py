@@ -61,16 +61,19 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for key in list(env):
             if key.startswith('PS2_') or key in ('AT1_GPU_LIVE_TRACE_MS', 'AT1_CLUT_SUBMIT_LOADS_QA',
                                                 'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_PACKED_CLUT_FRONT_QA',
-                                                'AT1_PACKED_CLUT_SCENE_QA'):
+                                                'AT1_PACKED_CLUT_SCENE_QA', 'AT1_SCENE_PREFIX_POST_QA',
+                                                'AT1_SCENE_ENCODER_COALESCE_QA', 'AT1_SCENE_SUFFIX_PREFINISH_QA'):
                 del env[key]
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
         if depth is not None:
             env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
         if clut_budget is not None:
             env['AT1_CLUT_SUBMIT_LOADS_QA'] = clut_budget
-        if case == 'submission-pressure':
+        if case in ('submission-pressure', 'scene-chunk-capture'):
             env['PS2_PRESENT_CAPTURE_DIR'] = str(self.binary.parent)
             env['PS2_PRESENT_CAPTURE_FRAMES'] = '9999'  # armed, never writes a capture in this CPU test
+        if case == 'scene-chunk':
+            env['AT1_SCENE_PREFIX_POST_QA'] = '0'
         proc = subprocess.run([str(self.binary), case], env=env,
                               capture_output=True, text=True, timeout=40)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -206,14 +209,14 @@ class GPUUploadBatchCPU(unittest.TestCase):
 
     def test_present_recording_and_finish_overlap_last_prefix_without_early_ack(self):
         base = {k: v for k, v in os.environ.items()
-                if not k.startswith('PS2_') and k != 'AT1_SCENE_ENCODER_COALESCE_QA'}
+                if not k.startswith('PS2_') and k not in
+                ('AT1_SCENE_ENCODER_COALESCE_QA', 'AT1_SCENE_PREFIX_POST_QA')}
         for mode in (1, 2):
             for finish in (False, True):
                 case = 'scene-surface-prefinish' if finish else 'scene-surface-overlap'
                 with self.subTest(mode=mode, finish=finish):
                     proc = subprocess.run([str(self.binary), case], env=base | {
-                        'PS2_GPU_SUBMIT_THREAD': str(mode), 'AT1_SCENE_PREFIX_POST_QA': '1',
-                        'AT1_SCENE_SUFFIX_PREFINISH_QA': str(int(finish)),
+                        'PS2_GPU_SUBMIT_THREAD': str(mode), 'AT1_SCENE_SUFFIX_PREFINISH_QA': str(int(finish)),
                     }, capture_output=True, text=True, timeout=40)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
@@ -227,6 +230,8 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('scene-chunk', mode)
+                self.run_case('scene-chunk-overlap', mode)
+                self.run_case('scene-chunk-capture', mode)
 
     def test_alias_clut_partial_image_copy_and_readback_order(self):
         for mode in (0, 1, 2):
@@ -288,14 +293,21 @@ class GPUUploadBatchCPU(unittest.TestCase):
         self.assertRegex(proc.stderr, r'\[route-steps\] records=[1-9]\d* dropped=0')
 
     def test_live_trace_observes_native_prefix_finish_in_all_modes(self):
-        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_') and k != 'AT1_SOURCE_ACK_ROUTE'}
+        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_') and k not in
+                ('AT1_SOURCE_ACK_ROUTE', 'AT1_SCENE_PREFIX_POST_QA', 'AT1_SCENE_ENCODER_COALESCE_QA',
+                 'AT1_SCENE_SUFFIX_PREFINISH_QA')}
         for mode, route in ((0, 'source'), (1, 'source-scene-post'), (2, 'source-scene-post')):
-            with self.subTest(submit_thread=mode):
-                proc = subprocess.run([str(self.binary), 'scene-chunk-trace'], text=True, capture_output=True,
-                                      env=base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'PS2_GPU_SUBMIT_THREAD': str(mode)}, timeout=40)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertRegex(proc.stderr, r'\[gpu-live\] phase=finish route=native-scene-chunk context_frame=1 commands=3 indexed_before=0 ms=')
-                self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={route} context_frame=1 commands=3 ')
+            for inline in (False, True):
+                with self.subTest(submit_thread=mode, inline=inline):
+                    env = base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'PS2_GPU_SUBMIT_THREAD': str(mode)}
+                    if inline:
+                        env['AT1_SCENE_PREFIX_POST_QA'] = '0'
+                    case = 'scene-chunk-trace' if inline else 'scene-chunk-default-trace'
+                    proc = subprocess.run([str(self.binary), case], env=env, text=True, capture_output=True, timeout=40)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    prefix = 'native-scene-prefix-post' if mode and not inline else 'native-scene-chunk'
+                    self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={prefix} context_frame=1 commands=3 indexed_before=0 ms=')
+                    self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={route} context_frame=1 commands=3 ')
 
 
 if __name__ == '__main__':

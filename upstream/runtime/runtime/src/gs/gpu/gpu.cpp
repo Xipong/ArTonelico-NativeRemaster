@@ -4854,14 +4854,15 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
     static const bool coalesce_cuts=os::env("AT1_SCENE_ENCODER_COALESCE_QA")=="1";
-    static const bool post_prefixes=os::env("AT1_SCENE_PREFIX_POST_QA")=="1";
-    const bool bounded=(trace || coalesce_cuts || post_prefixes) && async && card_work &&
-        !readback.source && !g_present_capture.armed() && bounded_scene_encoder_stream();
+    // Reuse the existing submit worker whenever this source can overlap
+    // recording safely. The switch now only supplies the inline A/B control.
+    static const bool inline_prefixes=os::env("AT1_SCENE_PREFIX_POST_QA")=="0";
+    const bool parallel_source=async && card_work && !readback.source && !g_present_capture.armed();
+    const bool bounded=(trace || coalesce_cuts) && parallel_source && bounded_scene_encoder_stream();
     if (trace) trace->bounded_stream=bounded;
     // Prefixes still execute in source order, including mixed packed uploads.
     // Unlike coalescing, moving Finish does not enlarge the physical chunks.
-    const bool overlap_prefixes=post_prefixes && !coalesce_cuts && async && card_work &&
-        !readback.source && !g_present_capture.armed();
+    const bool overlap_prefixes=parallel_source && !inline_prefixes && !coalesce_cuts;
     struct ChunkState {
         bool deferred_upload;
         std::uint64_t frame;

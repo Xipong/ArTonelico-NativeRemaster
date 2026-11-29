@@ -1319,7 +1319,11 @@ void repeat_pending_work() {
           word(g_blit_params, 7) == ps2::native_video::presentation_options(look, g_render_percent != 0),
           "live target/host look did not invalidate the identical-blit certificate");
 }
-void scene_post(bool chunk = false, bool trace = false, bool overlap = false) {
+void scene_post(bool chunk = false, bool trace = false, bool overlap = false, bool capture = false) {
+    if (capture) {
+        g_present_capture.configure(WGPUTextureUsage_CopySrc,WGPUTextureFormat_RGBA8Unorm);
+        check(g_present_capture.armed(),"expected an armed exact-frame capture");
+    }
     g_pc_scene = true;
     constexpr auto before_pixel = 0x32547698u, after_pixel = 0x76543210u;
     const auto image = state(PSMCT32, 128, 1, 0, 0, 1, 1);
@@ -1946,6 +1950,8 @@ int main(int argc, char **argv) {
         else if (test == "scene-chunk") fake::scene_post(true);
         else if (test == "scene-chunk-trace") fake::scene_post(true, true);
         else if (test == "scene-chunk-overlap") fake::scene_post(true, false, true);
+        else if (test == "scene-chunk-default-trace") fake::scene_post(true, true, true);
+        else if (test == "scene-chunk-capture") fake::scene_post(true, false, false, true);
         else if (test == "scene-prefix-post") fake::scene_prefix_post(false);
         else if (test == "scene-prefix-coalesced") fake::scene_prefix_post(true);
         else if (test == "scene-suffix-prefinish") fake::scene_prefix_post(false,1);

@@ -196,10 +196,10 @@ def test_posted_mixed_scene_epochs(native_runtime, tmp_path, mode):
     counts = []
     for overlap, prefinish in ((0, 0), (1, 0), (1, 1)):
         case = 'paired-scene-epochs-upload'
-        result = subprocess.run([native_runtime, case],
-                                env=env | {'AT1_SCENE_PREFIX_POST_QA': str(overlap),
-                                           'AT1_SCENE_SUFFIX_PREFINISH_QA': str(prefinish)},
-                                capture_output=True, text=True, timeout=120)
+        run_env = env | {'AT1_SCENE_SUFFIX_PREFINISH_QA': str(prefinish)}
+        if not overlap:
+            run_env['AT1_SCENE_PREFIX_POST_QA'] = '0'
+        result = subprocess.run([native_runtime, case], env=run_env, capture_output=True, text=True, timeout=120)
         log = result.stdout + result.stderr
         # The executable checks actual texture upload bytes, palette color,
         # exact depth, and indexed submission count on both paths.

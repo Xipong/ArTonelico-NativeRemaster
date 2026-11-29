@@ -231,22 +231,20 @@ Compare `prefixes`, `coalesced_cuts`, `prefix_finish_ns` and final
 Do not count a moved finish as a saved finish. Use untraced A/B for
 actual source cadence, latency/pressure and validation.
 
-For an independent parallel-Finish A/B, use
-`AT1_SCENE_PREFIX_POST_QA=0` versus `AT1_SCENE_PREFIX_POST_QA=1` with the
-existing submit worker enabled and coalescing off. This also covers mixed
-draw/CLUT/packed-transfer streams, with unchanged physical cut size and GPU
-submission order. An immediate write to an already shared resource first
-publishes the outstanding prefix; ordered encoder copies and writes to new
-allocations or append-only slices do not need that CPU barrier. Source
-readback and armed capture keep their existing route. The last prefix can
-overlap recording the final surface/HUD pass. Separately try
-`AT1_SCENE_SUFFIX_PREFINISH_QA=1` to overlap its CPU Finish too when the
-worker is still busy. Only the last queued buffer presents or seals a source.
-Compare `posted_prefixes`, `posted_finish_ns`, `posted_join_ns` and
-`suffix_prefinish_ns`; time waiting on the worker is not the work it did.
-Validate
-source-image parity and untraced p95/p99 on the same route before enabling the
-option by default.
+Native scene prefix Finish uses the existing async submit worker by default.
+Without an active worker, or for source readback and armed capture, prefixes
+still finish inline. For a same-binary comparison leave the default enabled
+and set `AT1_SCENE_PREFIX_POST_QA=0` only for the control. Physical cut sizes
+and GPU submission order are unchanged. Immediate writes to shared resources
+first publish the outstanding prefix, while ordered encoder copies and fresh
+or append-only uploads do not wait.
+
+The last prefix can overlap recording the final surface/HUD pass. Keep
+concurrent Finish of both encoders separate (`AT1_SCENE_SUFFIX_PREFINISH_QA=1`):
+its effect depends on backend/driver contention. Only the final queued buffer
+presents or seals a source. Compare `posted_prefixes`, `posted_finish_ns`,
+`posted_join_ns` and `suffix_prefinish_ns`; time waiting is not work saved.
+Check source-image parity and untraced p95/p99 before claiming a retail gain.
 
 For retail comparison include 4:3, 16:9 QHD and a 16:10 fitted window,
 DX12 and Vulkan as supported; inspect non-interpolated visual baseline
