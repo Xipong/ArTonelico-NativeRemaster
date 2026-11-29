@@ -1379,8 +1379,8 @@ void load_label_edits() {
 }
 
 constexpr unsigned dialogue_caller=0x13e8c0, dialogue_loop=0x13e9c0;
-constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104, dialogue_fade=2108;
-constexpr unsigned dialogue_signature=0xd1a1090e, dialogue_replay=0xd1a1090f;
+constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104;
+constexpr unsigned dialogue_signature=0xd1a1090e;
 constexpr unsigned max_dialogue_glyphs=(2096-64)/10;
 
 bool dialogue_owner(std::uint32_t frame,std::uint32_t text) {
@@ -1756,9 +1756,7 @@ const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translate
 bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
     if(!span(frame,dialogue_frame)) return false;
-    const bool replay=ld32(frame+dialogue_mark)==dialogue_replay;
     st32(frame+dialogue_mark,0);
-    if(replay) return false; // One stock retry inside the same original frame.
     if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() ||
        !span(ctx,104) || (ctx&15) || ld32(ctx+48)>=512 || g_watch_on ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
@@ -1782,7 +1780,6 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     }
     st32(frame+2096,0); // Original glyph batch stays empty, including colour flushes.
     st32(frame+dialogue_count,0);
-    st32(frame+dialogue_fade,ld8(text+19)|(unsigned(ld16(text+20))<<8));
     st32(frame+dialogue_mark,dialogue_signature);
     return true;
 }
@@ -1812,27 +1809,11 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
     require(count<=max_dialogue_glyphs && ld32(frame+2096)==0,"admitted dialogue journal drift");
     if(count && !after_flush && ld32(ctx+48)) return 1;
     st32(frame+dialogue_mark,0);
-    bool accepted=!count,native_canvas=false;
-    if(count && !ld32(ctx+48)) {
-        try {
-            accepted=paint_dialogue(frame,text,pairs,native_canvas);
-        } catch(const std::bad_alloc &) {
-            // Admission has already retired the source glyph batch. A font,
-            // canvas or render allocation failure must take the same saved
-            // continuation as an ordinary refusal, without advancing fade twice.
-        }
-    }
-    if(!accepted) {
-        // Rejoin the pinned preparation after the prologue, retaining the
-        // existing translation/prompt scopes and caller stack. Only fade is a
-        // guest-object mutation in the admitted loop; undo it before the stock
-        // pass applies it once. Its font preload and glyph batches stay lazy.
-        const auto fade=ld32(frame+dialogue_fade);
-        st8(text+19,fade&255u);st16(text+20,fade>>8);
-        c.r[4].sd[0]=static_cast<std::int32_t>(ld32(text));
-        st32(frame+dialogue_mark,dialogue_replay);
-        return 3;
-    }
+    bool native_canvas=false;
+    // The admitted journal has already retired the original glyph batch.
+    // One writer owns it. Never replay a second writer after publication.
+    require(!count || (!ld32(ctx+48) && paint_dialogue(frame,text,pairs,native_canvas)),
+            "admitted native dialogue ink refused; terminate session");
     if (native_canvas) ::at1::dialogue_scene::admit_body(text-64,frame+dialogue_frame,ctx);
     return 2;
 }
