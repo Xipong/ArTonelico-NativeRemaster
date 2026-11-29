@@ -1,5 +1,6 @@
 #include "at1_battle_numbers_source.hpp"
 #include "at1_native_ui_bridge.hpp"
+#include "at1_text_overlay.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cassert>
@@ -56,6 +57,15 @@ std::shared_ptr<const at1::resources::SourceCatalog> owner;
 
 namespace ps2 {
 bool preempt(Cpu&) {++preempt_calls;return want_preempt;}
+namespace at1_text {
+bool observe(Cpu&,std::uint32_t pc) {
+    // This numeric-only fixture has no configured story text or active actor
+    // balloon. The production list hook is still present verbatim; its text
+    // owner boundary must stay inert and reject any other text endpoint.
+    check(pc==0x1163e4,"unexpected text owner endpoint in numeric list");
+    return false;
+}
+}
 namespace at1_system_menu { int draw_native_list(Cpu&,int){return 0;} }
 constexpr int at1_system_page_binding=0;
 void fixture_list_entry(const Cpu &c) {

@@ -7,6 +7,7 @@
 #include "gs/gpu/native_bank_clear.hpp"
 #endif
 #include "at1_hud_packets.hpp"
+#include "gs/gpu/at1_hd_textures.hpp"
 #include "../native_ui_samples.hpp"
 #include <array>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 namespace ps2::gs::gpu {
 struct DenseEffectTarget; // outside the extracted slice; Command only carries an empty shared_ptr here
 #include "native_ui_submit_types.inc"
