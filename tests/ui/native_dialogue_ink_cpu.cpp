@@ -84,6 +84,14 @@ bool other_speaker_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
     return true;
 }
 bool allocation_refusal(char32_t,ui::LabelGlyph &) { throw std::bad_alloc(); }
+unsigned capacity_calls{};
+bool capacity_support_all{},capacity_throw{};
+bool capacity_outline(char32_t scalar,ui::HighGlyph &tile,int &advance) {
+    ++capacity_calls;
+    if(capacity_throw) {capacity_throw=false;throw std::bad_alloc();}
+    if(!capacity_support_all && scalar!=U'A')return false;
+    tile.fill(0x88);advance=48;return true;
+}
 unsigned menu_glyphs{}, translated_glyphs{};
 bool menu_face(char32_t c, ui::LabelGlyph &out) {
     ++menu_glyphs;
@@ -118,7 +126,34 @@ int main(int argc,char **argv) { try {
     const std::string_view scenario=argv[1];
     ui::install(submit,nullptr);labels::label_font=glyph;
     auto cpu=prepare();
-    if(scenario=="centered-widget") {
+    if(scenario=="glyph-capacity") {
+        for(auto *cache:{&labels::label_renderer,&labels::dialogue_renderer}) {
+            check(cache->bind(capacity_outline,80),"capacity font bind");
+            capacity_calls=0;capacity_support_all=false;
+            ui::LabelGlyph held,glyph;
+            check(cache->glyph(U'A',held),"cold supported glyph refused");
+            const auto tile=held.tile;
+            for(char32_t scalar=0x3400;scalar<0x3400+3000;++scalar)
+                check(!cache->glyph(scalar,glyph),"absent outline accepted");
+            const auto before=capacity_calls;
+            check(cache->glyph(U'A',glyph) && capacity_calls==before+1,
+                  "negative entries changed support after capacity");
+            check(held.tile==tile && (*tile)[0]==0x88 && held.advance==48,
+                  "eviction invalidated an earlier draw's glyph");
+            check(!cache->glyph(0x3400+2999,glyph) && capacity_calls==before+1,
+                  "recent negative lookup was not cached");
+            capacity_support_all=true;
+            check(cache->bind(capacity_outline,80),"positive font bind");
+            for(char32_t scalar=0x3400;scalar<0x3400+3000;++scalar)
+                check(cache->glyph(scalar,glyph),"positive cache capacity refused a supported scalar");
+            capacity_throw=true;
+            try {cache->glyph(U'B',glyph);check(false,"fixture allocation failure not reached");}
+            catch(const std::bad_alloc &) {}
+            check(cache->glyph(U'B',glyph),"failed optional insertion poisoned the glyph result");
+            check(!cache->bind(nullptr,80) && !cache->glyph(U'B',glyph),"failed rebind retained the previous face");
+            check(cache->bind(capacity_outline,80) && cache->glyph(U'A',glyph),"rebound face inherited old misses");
+        }
+    } else if(scenario=="centered-widget") {
         // A source-bound style-1 card title uses retail fixed-count centering
         // whereas the translated glyph hook uses measured proportional steps.
         constexpr unsigned widget=0x1760000,base=0x1770000,jp=0x1780000,ru=0x1790000;

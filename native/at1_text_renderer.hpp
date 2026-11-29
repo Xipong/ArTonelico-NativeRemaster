@@ -9,13 +9,18 @@ namespace at1::text_renderer {
 using OutlineRaster=bool (*)(char32_t,native_ui::HighGlyph &,int &advance);
 
 class GlyphCache {
+    static constexpr std::size_t capacity=2440;
     std::map<char32_t,native_ui::LabelGlyph> glyphs_;
+    // Positive and negative lookups share a bounded insertion-order ring.
+    // A retained draw owns its tile independently of this optional cache.
+    std::array<char32_t,capacity> order_{};
+    std::size_t next_{};
     OutlineRaster raster_{};
     int baseline_=-1;
 public:
     // One pinned face per owner. Rebinding, including failure, retires both
     // positive and negative entries before another character is requested.
-    void reset() noexcept {glyphs_.clear();raster_=nullptr;baseline_=-1;}
+    void reset() noexcept {glyphs_.clear();next_=0;raster_=nullptr;baseline_=-1;}
     bool bind(OutlineRaster raster,int baseline) noexcept {
         reset();
         if(!raster || baseline<0 || baseline>native_ui::label_font_units)return false;
@@ -26,16 +31,18 @@ public:
         if(!ready())return false;
         auto it=glyphs_.find(scalar);
         if(it==glyphs_.end()) {
-            // Complete retail FontList plus owned ASCII/Russian domain.
-            if(glyphs_.size()>=2440)return false;
             auto tile=std::make_shared<native_ui::HighGlyph>();
             int advance{};
             native_ui::LabelGlyph prepared;
             if(raster_(scalar,*tile,advance))
                 prepared={tile,native_ui::high_ink_bounds(*tile),advance,baseline_};
-            // Missing outlines are cached too. Allocation failure cannot
-            // leave a false negative entry or invalidate earlier tiles.
+            // Missing outlines are cached too. Publish the new result before
+            // retiring an optional entry: allocation failure cannot install a
+            // false negative or invalidate any earlier retained tile.
             it=glyphs_.emplace(scalar,std::move(prepared)).first;
+            if(glyphs_.size()>capacity)glyphs_.erase(order_[next_]);
+            order_[next_]=scalar;
+            next_=(next_+1)%capacity;
         }
         out=it->second;return bool(out.tile);
     }

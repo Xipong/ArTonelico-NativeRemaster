@@ -32,6 +32,10 @@ class NativeDialogueInk(unittest.TestCase):
         subprocess.run([str(self.executable), "centered-widget"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
+    def test_cache_capacity_never_changes_supported_glyphs(self):
+        subprocess.run([str(self.executable), "glyph-capacity"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
     def test_full_source_dialogue_canvas(self):
         for scenario in ("wide", "tall", "full-source"):
             with self.subTest(scenario=scenario):
