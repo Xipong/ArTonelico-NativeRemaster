@@ -5,6 +5,7 @@
 #include "at1_geometry.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_battle_pointer.hpp"
 #include "ps2/at1_motion_ingress.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/scratch_revision.hpp"
@@ -24,8 +25,8 @@ namespace ps2::at1_scene_lists {
 
 // Actor sprite/strip projector (retail 0x128f2c). The inputs are local
 // homogeneous vertices and the source camera in VF20..VF23. The output is
-// the original projected scratch contract consumed by the packet author;
-// no material selection or packet/target ownership is inferred here.
+// the original projected scratch contract consumed by the raster author.
+// A completed source projection also supplies battle hit geometry.
 enum class ActorProjectionEntry { begin, vertex, finish_y };
 
 inline void project_actor(Cpu &c,ActorProjectionEntry entry) {
@@ -115,8 +116,10 @@ inline void project_actor(Cpu &c,ActorProjectionEntry entry) {
         if(!r[flag].d[0]) return returned(2);
     }
     c.budget-=2;
-    if(r[9].d[0]) r[2].d[0]=0;
-    else --c.budget;
+    if(r[9].d[0]) {
+        r[2].d[0]=0;
+        at1_battle_pointer::observe_body_projection(c);
+    } else --c.budget;
     returned(2);
 }
 namespace detail {

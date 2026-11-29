@@ -55,7 +55,14 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     assert actual['unit_000B.cpp'].count(b'::camera_model(c)')==1
     assert actual['unit_0009.cpp'].count(b'::hse_prepare(c)')==1
     assert actual['unit_0009.cpp'].count(b'::projected_hse_prepare(c)')==1
+    rectangle = actual['unit_0009.cpp']
+    assert rectangle.count(b'battle_body::Shape::rectangle') == 1
+    assert b'\nL_00127EFC:\n    if (ps2::at1_scene_capture::battle_body::submit(c))' in rectangle
     assert b'::projected_hse_regs(' not in actual['unit_000A.cpp']
+    battle = actual['unit_000A.cpp']
+    assert battle.count(b'battle_body::prepare(') == 2
+    for resume in (b'00128200', b'001285B4'):
+        assert b'\nL_' + resume + b':\n    if (ps2::at1_scene_capture::battle_body::submit(c))' in battle
     assert (output/'unit_008F.cpp').read_bytes()==(source/'unit_008F.cpp').read_bytes()
     assert actual['unit_001E.cpp'].count(b'::clear_finish(c,depth)')==2
     assert (output/unrelated.name).read_bytes()==unrelated.read_bytes()

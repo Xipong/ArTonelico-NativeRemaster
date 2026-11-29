@@ -1017,6 +1017,8 @@ static int run_game(int argc, char **argv) {
         }
         ps2::at1_battle_pointer::set_hooks({
             [](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {
+                if (seam==ps2::at1_battle_pointer::Seam::actor_reset)
+                    ps2::at1_scene_capture::battle_body::retire(c.r[4].w[0]);
                 if (!ps2::at1_scene_capture::dispatch_battle_hse(c, seam))
                     ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::g_ram, ps2::kRamSize});
             },
@@ -1032,6 +1034,9 @@ static int run_game(int argc, char **argv) {
             },
             [](ps2::Cpu &c,std::uint32_t original,std::uint32_t pc){
                 return ps2::at1_desktop_pointer::session().battle_ring_read(c,{ps2::g_ram,ps2::kRamSize},original,pc);
+            },
+            [](const ps2::Cpu &c) {
+                ps2::at1_desktop_pointer::session().battle_body_projected(c,{ps2::g_ram,ps2::kRamSize});
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");

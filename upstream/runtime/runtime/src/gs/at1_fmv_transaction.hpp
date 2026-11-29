@@ -1,12 +1,10 @@
 #pragma once
 
 #include "at1_fmv_whole_frame.hpp"
+#include "gif.hpp"
 #include "gpu/at1_hd_textures.hpp"
 
-#include <algorithm>
 #include <array>
-#include <bit>
-#include <cassert>
 #include <memory>
 #include <utility>
 
@@ -14,9 +12,6 @@ namespace ps2::gs::at1_fmv {
 
 inline constexpr unsigned image_qwc = strip_bytes / 16;
 inline constexpr unsigned draw_qwc = 9;
-inline constexpr unsigned packed_draw_qwc = draw_qwc - 2; // TEXFLUSH precedes the draw
-inline constexpr std::uint64_t draw_graphics_tag = 0x60ab400000008001ull;
-inline constexpr std::uint64_t draw_graphics_regs = 0xffffffffff535361ull;
 inline constexpr unsigned upload_header_qwc = 7;
 inline constexpr unsigned transaction_qwc = strip_count * (upload_header_qwc + image_qwc + draw_qwc);
 inline constexpr char material_key[] = "at1/fmv/whole-ct32";
@@ -68,7 +63,7 @@ inline std::optional<PacketWitness> qualify(std::span<const Reg128> stream, cons
             }
         q += upload_header_qwc + payload;
         const auto x = frame.x+i*g.strip_dx(), phase=g.phase();
-        if (!same(q[0],ad|0x8001u,0xe) || !same(q[1],0,0x3f) || !same(q[2],draw_graphics_tag,draw_graphics_regs) ||
+        if (!same(q[0],ad|0x8001u,0xe) || !same(q[1],0,0x3f) || !same(q[2],gif::packed_image_sprite_tag,gif::packed_image_sprite_regs) ||
             !same(q[3],colors0,colors1) || !same(q[4],tex0,0) || !same(q[5],phase|(std::uint64_t(phase)<<32),0) ||
             !same(q[6],x|(std::uint64_t(frame.y)<<32),0) || !same(q[7],(strip_width*16+phase)|(std::uint64_t(h*16+phase)<<32),0) ||
             !same(q[8],(x+g.strip_dx())|(std::uint64_t(frame.y+height*16)<<32),0)) return {};
@@ -110,7 +105,7 @@ struct FrameMaterial {
 struct PreparedFrame {
     std::shared_ptr<const at1::hd::Image> image;
     Geometry geometry;
-    std::uint64_t tex0, rgbaq;
+    std::uint64_t tex0;
     std::array<Vertex, 2> first;
 
     std::array<Vertex, 2> strip_vertices(unsigned strip) const {
@@ -132,21 +127,14 @@ inline std::optional<PreparedFrame> prepare(std::span<const Reg128> stream, Fram
         if (why) *why = {"draw-state",0,{packet->tex0,0},{}};
         return {};
     }
-    for (auto &vertex : packet->first) {
-        vertex.s = std::bit_cast<float>(std::uint32_t(inherited.st));
-        vertex.t = std::bit_cast<float>(std::uint32_t(inherited.st >> 32));
-        vertex.f = std::uint8_t(inherited.fog >> 56);
-    }
     if (frame.subtitle_track) {
         const auto g = geometry(frame.record);
         subtitles::apply(*frame.subtitle_track,frame.record,frame.source_picture,frame.source_rate,
                          g.decoded_width(),g.decoded_height(),frame.pixels,retail_movie(frame.record)->card_outline);
     }
     if (why) why->stage = "material";
-    if (auto image = materials.take(frame)) {
-        const auto rgbaq = frame.rgba | (std::uint64_t{0x3f800000} << 32);
-        return PreparedFrame{std::move(image),geometry(frame.record),packet->tex0,rgbaq,packet->first};
-    }
+    if (auto image = materials.take(frame))
+        return PreparedFrame{std::move(image),geometry(frame.record),packet->tex0,packet->first};
     return {};
 }
 
@@ -156,21 +144,12 @@ inline std::optional<PreparedFrame> prepare(std::span<const Reg128> stream, Fram
 template<class Capture, class Render, class Draw>
 void deliver(Capture &capture, const PreparedFrame &frame, Render &&render, Draw &&draw) {
     const auto stride = upload_header_qwc + frame.geometry.strip_size()/16 + draw_qwc;
-    const auto draw_start = stride - packed_draw_qwc;
-    unsigned absolute = 0;
-    capture.replay([&](int path, const std::uint8_t *data, unsigned qwc) {
-        while (qwc) {
-            const auto local = absolute % stride;
-            const bool transfer = local < draw_start;
-            const auto run = std::min(qwc, (transfer ? draw_start : stride) - local);
-            if (transfer) render(path, data, run);
-            else if (local == draw_start) draw(frame, absolute / stride);
-            absolute += run;
-            data += std::size_t(run) * 16;
-            qwc -= run;
-        }
-    });
-    assert(absolute == frame.geometry.strips() * stride);
+    std::array<unsigned, strip_count> offsets{};
+    const auto strips = frame.geometry.strips();
+    for (unsigned i=0; i<strips; ++i)
+        offsets[i] = (i+1)*stride - gif::packed_image_sprite_qwc;
+    capture.replay_retiring_sprites(std::span(offsets).first(strips), render,
+        [&](unsigned strip) { draw(frame, strip); });
 }
 
 template<class Capture, class Render, class Draw>

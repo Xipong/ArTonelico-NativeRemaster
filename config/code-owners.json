@@ -74,11 +74,11 @@
       "id": "hse",
       "label": "HSE, VFX, боевые частицы, mode 5/17 и волны",
       "aliases": ["hse", "vfx", "effect", "effects", "mode 5", "mode 17", "wave", "эффект", "эффекты", "волна", "волны"],
-      "owners": [{"path": "upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp", "symbols": ["Compiler"]}, {"path": "upstream/runtime/engine/effect_wave.cpp", "symbols": ["compose"]}, {"path": "upstream/runtime/engine/hse_geometry.cpp"}, {"path": "upstream/runtime/runtime/src/gs/battle_particle_ingress.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}],
+      "owners": [{"path": "native/at1_scene_capture.hpp", "symbols": ["battle_body::prepare", "battle_body::submit"]}, {"path": "upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp", "symbols": ["Compiler"]}, {"path": "upstream/runtime/engine/effect_wave.cpp", "symbols": ["compose"]}, {"path": "upstream/runtime/engine/hse_geometry.cpp"}, {"path": "upstream/runtime/runtime/src/gs/battle_particle_ingress.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}],
       "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "tools/instrument_authored_effect_units.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}],
       "consumers": [{"path": "upstream/runtime/engine/scene_renderer.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/rendering/hse/effect-mode-inventory.md", "docs/rendering/hse/ordered-pose-handoff.md", "docs/rendering/hse/native-plain-layers.md"],
-      "tests": ["tests/rendering/effects/test_instrument_authored_effect.py", "tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_battle_particle_source.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/run_qmap_apron_wgpu.py"]
+      "tests": ["tests/rendering/effects/test_battle_hse_packets.py", "tests/rendering/effects/test_instrument_authored_effect.py", "tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_battle_particle_source.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "ui",
@@ -95,10 +95,10 @@
       "label": "Мышь, клавиатура, gamepad и выбор боевой цели",
       "aliases": ["input", "battle", "pointer", "mouse", "keyboard", "gamepad", "point-to-click", "target", "ввод", "бой", "указатель", "мышь", "клавиатура", "геймпад", "цель"],
       "owners": [{"path": "upstream/runtime/host/input_dispatcher.hpp", "symbols": ["InputDispatcher"]}, {"path": "native/at1_desktop_pointer.cpp", "symbols": ["Coordinator::battle_observe"]}, {"path": "native/at1_battle_pointer.cpp"}, {"path": "native/at1_battle_pointer.hpp"}, {"path": "upstream/runtime/host/keymap.cpp"}],
-      "adapters": [{"path": "tools/instrument_battle_pointer_units.py"}],
+      "adapters": [{"path": "native/at1_scene_lists.hpp", "symbols": ["project_actor"]}, {"path": "tools/instrument_battle_pointer_units.py"}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp"}],
       "contracts": ["docs/input/core/native-input-events.md", "docs/input/battle/native-battle-pointer.md"],
-      "tests": ["tests/input/test_native_input_events.py", "tests/input/test_battle_desktop_pointer.py", "tests/input/test_pointer_spaces.py"]
+      "tests": ["tests/test_native_battle_target_pointer.py", "tests/input/test_native_input_events.py", "tests/input/test_battle_desktop_pointer.py", "tests/input/test_pointer_spaces.py"]
     },
     {
       "id": "settings",
@@ -114,7 +114,7 @@
       "id": "movies",
       "label": "Ролики, титульные фоны и переходы",
       "aliases": ["fmv", "movie", "title", "backdrop", "transition", "video", "ролик", "ролики", "титул", "заставка", "переход", "видео"],
-      "owners": [{"path": "upstream/runtime/runtime/include/at1_fmv_frame.hpp", "symbols": ["capture_before_submit"]}, {"path": "upstream/runtime/runtime/src/gs/at1_fmv_transaction.hpp", "symbols": ["PreparedFrame", "deliver"]}, {"path": "upstream/runtime/runtime/src/gs/gs.cpp", "symbols": ["render_title", "render_fmv", "retire_fmv_strip"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["TitleBackdrop"]}],
+      "owners": [{"path": "upstream/runtime/runtime/include/at1_fmv_frame.hpp", "symbols": ["capture_before_submit"]}, {"path": "upstream/runtime/runtime/src/gs/at1_fmv_transaction.hpp", "symbols": ["PreparedFrame", "deliver"]}, {"path": "upstream/runtime/runtime/include/at1_title_backdrop.hpp", "symbols": ["Plan", "qualify_strips"]}, {"path": "upstream/runtime/runtime/src/gs/gs.cpp", "symbols": ["render_title", "retire_title_sprite", "render_fmv", "retire_fmv_strip"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["TitleBackdrop"]}],
       "adapters": [{"path": "tools/instrument_fmv_units.py"}, {"path": "tools/instrument_menu_keyboard_units.py"}, {"path": "native/at1_title_source.hpp"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/rendering/presentation/native-movie-streaming.md", "docs/rendering/scene/native-title-backdrop.md", "docs/runtime/native-new-game-transition.md"],

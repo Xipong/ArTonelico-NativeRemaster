@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace ps2::at1_battle_pointer {
 namespace {
@@ -158,9 +159,9 @@ bool same_identity_surface(const Snapshot &a, const Snapshot &b) {
 }
 Bridge::Bridge(std::string_view hash) : supported_(hash==retail_sha256) {}
 void Bridge::cancel() { pending_valid_=false; update_stack_=0; }
-void Bridge::reset() { cancel(); drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; }
+void Bridge::reset() { cancel(); drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; body_={}; }
 bool Bridge::begin_draw(Ram r, Binding b, std::uint64_t frame, Viewport v) {
-    drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={};
+    drawing_=false; icon_stack_=body_actor_=body_stack_=sprite_stack_=0; staged_={}; body_={};
     if (!supported_ || !frame || !viewport(v) || !state(r,b,staged_)) return false;
     staged_.frame=frame; staged_.viewport=v; drawing_=true; return true;
 }
@@ -225,6 +226,7 @@ bool Bridge::label_draw(Ram r, LabelDraw d) {
     staged_.label={int(x),int(y),int(x+135),int(y+29)}; staged_.label_valid=true; return true;
 }
 bool Bridge::body_enter(Ram r, BodyEnter d) {
+    body_={};
     if (d.pc==0x1d573c) {
         body_actor_=body_stack_=sprite_stack_=0;
         if (!drawing_ || staged_.binding.stage!=Stage::target || d.stack<496) return false;
@@ -240,44 +242,54 @@ bool Bridge::body_enter(Ram r, BodyEnter d) {
     }
     return false;
 }
-bool Bridge::body_draw(Ram r, BodyDraw d, Ram scratch) {
-    if (!drawing_ || !sprite_stack_ || d.pc!=0x128728 || d.stack!=sprite_stack_ ||
-        d.sprite!=body_actor_+28080 || !range(r,d.stack,496) || !range(r,d.writer,4) ||
-        u32(r,d.stack+296)!=0x127ab0 || u32(r,d.stack+352)!=0x1db93c ||
-        u32(r,d.stack+384)!=0x1d582c) return false;
-    // Cull paths reach the same loop tail WITHOUT emitting: require the actual
-    // advanced packet writer, nonzero emitted alpha, and copied projected XYZ.
-    const auto end=u32(r,d.writer);
-    const bool four=std::uint64_t(end)==std::uint64_t(d.packet)+176;
-    const bool two=std::uint64_t(end)==std::uint64_t(d.packet)+112;
-    if(!four && !two)return false;
-    const auto packet=sprite_packet_memory(r,scratch,d.packet,four?176:112);
-    if(packet.empty())return false;
-    const auto word=[&](unsigned p){return std::uint32_t(packet[p])|
-        (std::uint32_t(packet[p+1])<<8)|(std::uint32_t(packet[p+2])<<16)|
-        (std::uint32_t(packet[p+3])<<24);};
-    if(!word(44))return false;
-    const unsigned vertices=four ? 4 : 2;
-    Quad q{};
+bool Bridge::body_projected(Ram r, const Cpu &cpu) {
+    if (!drawing_ || !sprite_stack_) return false;
+    const auto &regs=cpu.r;
+    const BodyDraw source{regs[29].w[0],regs[20].w[0],regs[19].w[0]};
+    if (source.stack!=sprite_stack_ || source.sprite!=body_actor_+28080 ||
+        !range(r,source.stack,496) || u32(r,source.stack+296)!=0x127ab0 ||
+        u32(r,source.stack+352)!=0x1db93c || u32(r,source.stack+384)!=0x1d582c)
+        return false;
+    body_={};
+    const auto continuation=regs[31].d[0];
+    const unsigned vertices=continuation==0x127e40 ? 2u :
+        (continuation==0x128144 || continuation==0x1284f8 ? 4u : 0u);
+    if (!vertices || regs[2].d[0] || regs[6].d[0]!=vertices || regs[12].d[0]!=vertices ||
+        regs[4].w[0]!=source.stack+128 || regs[5].w[0]!=source.stack+64 ||
+        !range(r,source.part,28)) return false;
+
+    Quad quad{};
     for (unsigned i=0;i<vertices;++i) {
-        const auto xyz=64+32*i, projected=d.stack+128+16*i;
-        if (word(xyz)!=u32(r,projected) || word(xyz+4)!=u32(r,projected+4)) return false;
-        q.strip[i]={std::bit_cast<std::int32_t>(word(xyz))/16.0-1728,
-                    std::bit_cast<std::int32_t>(word(xyz+4))/16.0-1824};
-        if (q.strip[i].x<0 || q.strip[i].x>640 || q.strip[i].y<0 || q.strip[i].y>448) return false;
+        const auto p=source.stack+128+16*i;
+        quad.strip[i]={s32(r,p)/16.0-1728,s32(r,p+4)/16.0-1824};
+        if (quad.strip[i].x<0 || quad.strip[i].x>640 || quad.strip[i].y<0 || quad.strip[i].y>448) return false;
     }
-    if (two) {
-        const auto a=q.strip[0], b=q.strip[1];
+    if (vertices==2) {
+        const auto a=quad.strip[0],b=quad.strip[1];
         if (a.x>=b.x || a.y>=b.y) return false;
-        q.strip={a,Point{b.x,a.y},Point{a.x,b.y},b};
+        quad.strip={a,Point{b.x,a.y},Point{a.x,b.y},b};
     }
-    if (!triangle(q.strip[0],q.strip[0],q.strip[1],q.strip[2]) ||
-        !triangle(q.strip[3],q.strip[1],q.strip[2],q.strip[3])) return false;
+    if (!triangle(quad.strip[0],quad.strip[0],quad.strip[1],quad.strip[2]) ||
+        !triangle(quad.strip[3],quad.strip[1],quad.strip[2],quad.strip[3])) return false;
+    quad.valid=true;
+    body_={source,quad};
+    return true;
+}
+bool Bridge::body_draw(Ram r, BodyDraw draw) {
+    // The retail part loop visits this seam after both an emitted draw and a
+    // cull. Consume only the matching, completed projection once.
+    const auto body=std::exchange(body_,{});
+    if (!drawing_ || !body.quad.valid || draw.stack!=body.source.stack ||
+        draw.sprite!=body.source.sprite || draw.part!=body.source.part ||
+        !range(r,draw.sprite,160) || !range(r,draw.part,28)) return false;
+    const auto opacity=128u-((u32(r,draw.part+20)&1023u)>>3);
+    if ((r[draw.sprite+119]*opacity)/128u==0) return false;
     int ordinal=-1;
     for (int i=0;i<staged_.count;++i) if (staged_.targets[i].actor==body_actor_) ordinal=i;
     if (ordinal<0) return false;
     if (staged_.body_count==int(staged_.bodies.size())) { drawing_=false; return false; }
-    q.valid=true; staged_.bodies[staged_.body_count++]={ordinal,q}; return true;
+    staged_.bodies[staged_.body_count++]={ordinal,body.quad};
+    return true;
 }
 bool Bridge::finish_draw(Ram r, Binding b, Snapshot &out) {
     out={}; Snapshot current{};
@@ -392,7 +404,7 @@ std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env,
     return navigation?(ordinal==-3?0x10u:0x40u):(cancelling?0x4000u:0x2000u);
 }
 std::uint32_t scoped_ring_read(Cpu&c,std::uint32_t original,std::uint32_t pc){return hooks.ring_navigation?hooks.ring_navigation(c,original,pc):original;}
-void set_hooks(Hooks h) { hooks=h; }
+void set_hooks(Hooks h) { hooks=h;body_projection_observer=h.body_projected; }
 bool focus_target(Cpu &c, std::uint32_t continuation, std::uint32_t target, int id) {
     return hooks.target_focus && hooks.target_focus(c,continuation,target,id);
 }

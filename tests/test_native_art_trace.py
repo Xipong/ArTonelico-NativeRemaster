@@ -119,9 +119,9 @@ def test_actual_retail_projector_packets_and_cull(tmp_path):
  cxx=compiler('linux')
  obj=tmp_path/'art-retail';obj.mkdir();out=tmp_path
  source=retail.build_source()
- needle='if(seam==bp::Seam::body_drawn){if(bridge.body_draw('
+ needle='if(seam==bp::Seam::body_drawn){\n'
  assert source.count(needle)==1
- source=source.replace(needle,'if(seam==bp::Seam::body_drawn){raw_observe(c);if(bridge.body_draw(')
+ source=source.replace(needle,needle+'  raw_observe(c);\n')
  signature='void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000){'
  assert source.count(signature)==1
  source=source.replace(signature,'void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000,float px=300,float py=100){')
@@ -135,13 +135,14 @@ void raw_observe(const Cpu &c){const auto cpu=c;const auto ram=std::vector<unsig
 '''
  main=r'''
 int main(int argc,char**argv){try{check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(f)),{});
- check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);bp::set_hooks({target_observe,target_pressed});
+ check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);bp::set_hooks({target_observe,target_pressed,nullptr,nullptr,nullptr,nullptr,
+                                                       [](const Cpu &body){bridge.body_projected(ram(),body);}});
  for(int i=0;i<3;++i){target_fixture();render_target(E2,true,0x620000,300,i==0?100:i==1?430:600);}return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 '''
  source=HEAD+source[:source.rindex('int main(')]+observer_code+main
  cpp=obj/'retail.cpp';cpp.write_text(source);exe=obj/'retail'
- run([*cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-I'+str(P/'native'),'-I'+str(R/'runtime/include'),'-I'+str(R/'runtime/src/gs'),P/'native/at1_battle_pointer.cpp',cpp,'-o',exe])
+ run([*cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-I'+str(P/'native'),'-I'+str(R/'runtime/include'),'-I'+str(R/'runtime/src/gs'),'-I'+str(R/'engine/include'),P/'native/at1_battle_pointer.cpp',cpp,'-o',exe])
  p=run([exe,retail.ELF]);rows=[json.loads(x.removeprefix('ROW ')) for x in p.stdout.splitlines() if x.startswith('ROW ')]
  assert len(rows)==3 and all(x['source_word_ok'] for x in rows)
  assert rows[0]['packet_status']=='candidate' and rows[1]['packet_status']=='candidate' and rows[2]['packet_status']=='no_packet'

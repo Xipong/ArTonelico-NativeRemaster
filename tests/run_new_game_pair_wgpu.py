@@ -70,6 +70,16 @@ def main():
     template = source(obj)
     engine = R.parent/'engine'
     _, bounds, shaders, _, *renderer = painter_sources(obj)
+    gs = (R/'src/gs/gs.cpp').read_text()
+    kick = '        if (gpu_on()) {\n            if (const auto *band = std::exchange(g_new_game_band_kick, nullptr);'
+    assert gs.count(kick) == 1
+    gs = gs.replace(kick,
+        '        if (g_pair_fixture_kick) g_pair_fixture_kick(s, s.queue);\n' +
+        kick.replace('if (gpu_on())', 'else if (gpu_on())', 1))
+    owner = 'State g_state;'
+    assert gs.count(owner) == 1
+    gs = gs.replace(owner, owner+'\nvoid (*g_pair_fixture_kick)(const State &, const Vertex *){};')
+    (obj/'gs_pair_fixture.inc').write_text(gs)
     bounds.write_text('\n'.join(line for line in bounds.read_text().splitlines() if not line.startswith('namespace ps2::gif {')))
     sources = [ROOT/'tests/new_game_pair_wgpu.cpp', bounds, shaders, *renderer, R/'src/gs/gif.cpp', G/'authored_painter.cpp',
                *(engine/n for n in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp','wgpu_effect.cpp', 'scene_renderer.cpp','hse_geometry.cpp'))]
@@ -92,7 +102,7 @@ def main():
         lib = (sdk/'lib/libwgpu_native.so').resolve(strict=True)
         link = ['-Wl,-rpath,'+str(lib.parent)]
     flags = ['-std=c++20','-DPS2_GPU','-O1','-ffp-contract=off','-ffunction-sections','-fdata-sections','-pthread',
-             *['-I'+path(p) for p in (obj,R/'src',R/'include',engine/'include',ROOT/'native',sdk/'include')]]
+             *['-I'+path(p) for p in (obj,R/'src/gs',R/'src',R/'include',engine/'include',ROOT/'native',sdk/'include')]]
     def compile_one(src):
         out = obj/(src.stem+'.o')
         subprocess.run([cxx,*flags,'-c',path(src),'-o',path(out)],env=env,check=True,timeout=180)

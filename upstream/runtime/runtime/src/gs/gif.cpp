@@ -587,17 +587,34 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
     walk(g_paths[path], data, qwc, sink);
 }
 
-void complete_fmv_sprite(std::uint64_t tag, std::uint64_t regs) {
+void complete_packed_image_sprite() {
     auto &path = g_paths[3];
     assert(!path.active);
     path.nloop = path.loop = 1;
-    path.nreg = 6;
+    path.nreg = packed_image_sprite_qwc - 1;
     path.reg = path.flg = 0;
-    path.regs = regs;
+    path.regs = packed_image_sprite_regs;
     path.eop = true;
     ++g_tags[3][0];
-    g_last_tag[3][0] = tag;
-    g_last_tag[3][1] = regs;
+    g_last_tag[3][0] = packed_image_sprite_tag;
+    g_last_tag[3][1] = packed_image_sprite_regs;
+}
+
+void complete_new_game_scratch_upload() {
+    namespace ng = gs::at1_new_game_transition;
+    auto &path = g_paths[3];
+    assert(!path.active);
+    path.nloop = path.loop = ng::image_qwc;
+    path.nreg = 16; // The final IMAGE tag encodes NREG=0.
+    path.reg = 0;
+    path.flg = 2;
+    path.regs = 0;
+    path.eop = true;
+    g_tags[3][0] += ng::band_tiles + 1; // Setup and one A+D tag per tile.
+    g_tags[3][2] += ng::band_tiles;
+    g_last_tag[3][0] = ng::image_tag(ng::band_tiles - 1,ng::band_tiles);
+    g_last_tag[3][1] = 0;
+    gs::g_state.q = 1.0f;
 }
 
 // The metadata message never enters Held: a masked/incomplete stream downgrades

@@ -20,7 +20,6 @@ int main(int argc,char **argv) {
                 fresh(mode);
                 gs::g_primitives=0;gs::g_setup_generation=0;
                 std::fill_n(gs::g_writes,128,0u);gs::clut_calls.clear();
-                gs::title_replay=+[](gs::State &,const gs::Vertex *) {};
                 scratch_revision::written(0,packets.size());
                 std::memcpy(g_spr,packets.data(),packets.size());
                 if(marked) {
@@ -46,7 +45,6 @@ int main(int argc,char **argv) {
                 dma_fixture::deliver(2,0x80000000u,5);
                 flush();
                 check(gs::g_primitives==draws+1 && gs::clut_calls.size()==count+1);
-                gs::title_replay=nullptr;
                 std::array<std::uint64_t,128> writes{};
                 std::copy_n(gs::g_writes,128,writes.begin());writes[5]+=writes[13];writes[13]=0;
                 return std::tuple{state,clut,setup,writes};

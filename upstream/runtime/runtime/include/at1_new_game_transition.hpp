@@ -175,8 +175,8 @@ inline std::uint64_t tile_position(unsigned i, unsigned page) {
     return (std::uint64_t(i / columns * tile + (page ? height : 0)) << 48) |
            (std::uint64_t(i % columns * tile) << 32);
 }
-inline std::uint64_t image_tag(unsigned i) {
-    return 0x0800000000000000ull | image_qwc | (i + 1 == tiles ? 0x8000u : 0);
+inline std::uint64_t image_tag(unsigned i, unsigned tile_count = tiles) {
+    return 0x0800000000000000ull | image_qwc | (i + 1 == tile_count ? 0x8000u : 0);
 }
 inline bool tile_matches(std::span<const std::uint8_t> rgb, unsigned i, const std::uint8_t *bytes) {
     for (unsigned y = 0; y < tile; ++y)
@@ -215,7 +215,7 @@ class Snapshot {
             const auto ref=ram.qword_half(addr+80);
             if (ram.qword_half(addr) != 0x10000004 || !eq(addr+16,pack2,0xe) ||
                 !eq(addr+32,tile_position(i,0),0x51) || !eq(addr+48,0,0x53) ||
-                !eq(addr+64,0x0800000000000030ull | (i+1==band_tiles ? 0x8000u : 0),0) ||
+                !eq(addr+64,image_tag(i,band_tiles),0) ||
                 std::uint32_t(ref) != 0x30000030 || (ref >> 60) || std::uint32_t(ref>>32) != start+i*tile_bytes) return false;
         }
         return ram.qword_half(addr) == 0x70000000;
@@ -479,7 +479,7 @@ inline bool match_band_image(unsigned message, std::span<const Reg128> gif,
     const auto i = (message - 1) / 2;
     if (message % 2)
         return gif.size() == 4 && match(pack2, 0xe) && match(tile_position(i, 0), 0x51) && match(0, 0x53) &&
-            match(0x0800000000000030ull | (i + 1 == band_tiles ? 0x8000u : 0), 0);
+            match(image_tag(i,band_tiles), 0);
     return gif.size() == image_qwc &&
         tile_matches(rgb, i, reinterpret_cast<const std::uint8_t *>(gif.data()));
 }

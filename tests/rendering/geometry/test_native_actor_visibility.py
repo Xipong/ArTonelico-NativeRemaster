@@ -67,6 +67,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
                       r'material_call(c, \1);', body)
         body = body.replace('actor_scene::flush(c, depth)', 'actor_scene::flush(c, 0)')
         body = body.replace('projected_hse_flush(c,depth)', 'projected_hse_flush(c,0)')
+        body = body.replace('battle_body::flush(c, depth,', 'battle_body::flush(c, 0,')
         assert 'depth' not in body
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels

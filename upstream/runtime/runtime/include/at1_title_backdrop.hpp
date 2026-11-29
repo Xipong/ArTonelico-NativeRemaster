@@ -9,6 +9,7 @@
 
 namespace ps2::gs::at1_title_backdrop {
 inline constexpr unsigned width = 640, height = 448, rgb_bytes = width * height * 3;
+inline constexpr unsigned strip_height = 32, strips = height / strip_height;
 // 134DE8/134FC4: 40x28 tiles in row-major TILE order. Each REF advances
 // exactly 768 bytes; each 16x16 rectangle itself is row-major RGB24.
 inline constexpr unsigned rgb_offset(unsigned x, unsigned y) {
@@ -26,6 +27,7 @@ struct Plan {
     bool direct{};
     unsigned frame_page{};
     bool draw_only{}; // complete single-layer 1345E8 strip branch; keep all transfers
+    std::array<std::array<std::uint32_t,2>,strips> depth{};
 };
 enum class SourceCheck { unrelated, bounds, alpha, image, geometry, material, nonneutral, ready };
 struct Sampling {
@@ -41,14 +43,14 @@ struct PacketMismatch {
 // neutral transfer). The stream has no DMA tags; CNT/REF split boundaries
 // are immaterial to validation and retained separately for retail replay.
 inline constexpr unsigned max_capture_qwc = 3 + 40 * 28 * (4 + 48) + 64;
-inline constexpr unsigned strip_height = 32, strips = height / strip_height;
 inline constexpr unsigned strip_qwc = 3 + (width / 16) * (strip_height / 16) * (4 + 48) + 9;
 inline constexpr unsigned strip_stream_qwc = strips * strip_qwc;
 inline constexpr std::uint64_t strip_tex0 = 0x2000000568128000ull; // CT24, CLD=1, CBP=0, CSM1, CPSM32, CSA=0
 inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling sampling, Sampling &first,
-                    PacketMismatch *failure = nullptr, unsigned strip = 0) {
+                    PacketMismatch *failure = nullptr, unsigned strip = 0,
+                    std::span<unsigned> draw_offsets = {}) {
     if (strip >= strips || (strip && (!plan.draw_only || plan.direct)) ||
-        !plan.count || plan.count > 2 || (plan.direct && (plan.count != 1 ||
+        (!draw_offsets.empty() && draw_offsets.size() != plan.count) || !plan.count || plan.count > 2 || (plan.direct && (plan.count != 1 ||
         (plan.frame_page != 0 && plan.frame_page != 140))) || gif.size() > max_capture_qwc) return false;
     const auto size = gif.size();
     const char *stage = "upload-header";
@@ -125,6 +127,7 @@ inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling samp
         stage = "sampling";
         if (!(sampling.prmodecont & 1) || (sampling.clamp & 0xa) || ((sampling.tex1 >> 2) & 7u)) return refused();
         stage = "sprite-header";
+        if (!draw_offsets.empty()) draw_offsets[i] = unsigned(size - gif.size());
         if (!require_word(0x60ab400000008001, 0xffffffffff535361) || gif.size() < 6) return false;
         if (!i) first = sampling;
         const auto rgba = layer.rgba;
@@ -133,10 +136,10 @@ inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling samp
                           (rgba >> 16 & 255u) | (std::uint64_t(rgba >> 24) << 32)) || !require_word(plan.tex0, 0) ||
             !require_word(8ull | (8ull << 32), 0)) return false;
         stage = "sprite-geometry";
-        if (gif[0].w[0] != plan.x || gif[0].w[1] != plan.y || gif[0].w[3] ||
-            gif[1].d[0] != (std::uint64_t(width * 16 + 8) | (520ull << 32)) || gif[1].d[1] ||
-            gif[2].w[0] != plan.x + width * 16 || gif[2].w[1] != plan.y + 32 * 16 || gif[2].w[3]) return refused();
-        gif = gif.subspan(3);
+        if (!require_word(plan.x | (std::uint64_t(plan.y)<<32),plan.depth[strip][0]) ||
+            !require_word(std::uint64_t(width*16+8) | (520ull<<32),0) ||
+            !require_word((plan.x+width*16) | (std::uint64_t(plan.y+strip_height*16)<<32),plan.depth[strip][1]))
+            return false;
     }
     stage = "trailing-packet";
     return gif.empty() || refused();
@@ -203,7 +206,7 @@ inline Plan from_source(std::span<const std::uint8_t> ram, std::uint32_t sp,
         const auto d = descriptors + i * 96;
         if (read(d + 16) != 8 || read(d + 20) != 8 || read(d + 48) != width * 16 + 8 || read(d + 52) != 520 ||
             read(d + 32) != x || read(d + 36) != y + i * 512 || read(d + 64) != x + width * 16 ||
-            read(d + 68) != y + (i + 1) * 512 || read(d + 80) != 1) return {};
+            read(d + 68) != y + (i + 1) * 512 || read(d + 44) || read(d + 76) || read(d + 80) != 1) return {};
     }
     mark(SourceCheck::material);
     const std::uint64_t tex0 = read(material + 32) | (std::uint64_t(read(material + 36)) << 32);
@@ -213,6 +216,10 @@ inline Plan from_source(std::span<const std::uint8_t> ram, std::uint32_t sp,
     Plan p;
     p.tex0 = tex0;
     p.x = x; p.y = y;
+    for (unsigned i=0; i<strips; ++i) {
+        const auto d = descriptors + i*96;
+        p.depth[i] = {read(d+40), read(d+72)};
+    }
     p.count = transition ? 2 : 1;
     p.draw_only = draw_only;
     const auto color = (read(globals + 16) & 0xffffffu) | (alpha << 24);

@@ -8,8 +8,7 @@
 namespace ps2::gs {
 inline unsigned legacy_draws{};
 inline constexpr bool gpu_on(){return true;}
-inline void (*title_replay)(const State&,const Vertex*)=nullptr;
-inline void (*title_strip_kick)(const State&,const Vertex*)=nullptr;
+inline bool g_title_skip_uploads=false;
 inline const at1_new_game_transition::OldBand *g_new_game_band_kick{};
 inline void report_new_game_band(const char *,unsigned) { std::abort(); }
 namespace gpu {

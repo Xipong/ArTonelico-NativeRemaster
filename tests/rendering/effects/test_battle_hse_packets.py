@@ -66,6 +66,7 @@ def retained_inputs(obj):
 
 def original_producer():
     import instrument_scene_units as scenes
+    import instrument_authored_effect_units as effects
     import instrument_widescreen_units as wide
 
     units = {name: (retail.G/name).read_text() for name in
@@ -89,8 +90,11 @@ def original_producer():
         scenes.instrument_sprite_capture(wide_battle.replace('Seam::hse_reserve_a', 'Seam::hse_reserve_b'), name)
     u9, ua, ub, u35, u36, ub2, ub3 = units.values()
     ua = scenes.instrument_sprite_capture(ua, name)
-    sprite = u9[u9.index('L_00127ABC:'):u9.index('\n}\n\n}', u9.index('L_00127ABC:'))]
-    sprite += '\n' + part(ua, 0x128000, 0x1287d8)
+    effects.authenticate_projected_hse('unit_0009.cpp', u9)
+    effects.authenticate_projected_hse(name, ua)
+    body = effects.instrument_battle_body('unit_0009.cpp', u9)
+    sprite = body[body.index('L_00127ABC:'):body.index('\n}\n\n}', body.index('L_00127ABC:'))]
+    sprite += '\n' + part(effects.instrument_battle_body(name, ua), 0x128000, 0x1287d8)
     # Join only exact cross-unit edges inside this producer, including its part loop.
     edges = {('000A', 1): 0x128000, ('000A', 4): 0x128080, ('000A', 14): 0x12832c,
              ('000A', 25): 0x128724, ('000A', 26): 0x128728, ('000A', 27): 0x128740,
@@ -121,7 +125,15 @@ def original_producer():
     # Reuse the existing fixture's original memory/COP2 helpers, not its
     # fabricated descriptors, matrices, battle addresses or target-selector.
     prefix = HARNESS[:HARNESS.index('namespace bp=')]
-    return prefix, ''.join(wrap(name, body) for name, body in spans.items()), hashes
+    resume = {'retail_thunk': (0x12fe90,), 'actor_draw': (0x1d582c,), 'body_draw': (0x1db93c,),
+              'sprite_gate': (0x127ab0,), 'sprite_draw': (0x127efc, 0x128200, 0x1285b4)}
+    def resumable(name, body):
+        for pc in resume.get(name, ()):
+            label = f'L_{pc:08X}'
+            assert f'{label}:' in body, label
+            body = f'if (entry == 0x{pc:X}) goto {label};\n' + body
+        return wrap(name, body)
+    return prefix, ''.join(resumable(name, body) for name, body in spans.items()), hashes
 
 
 def descriptor_hash(data):
@@ -158,8 +170,8 @@ def test_retained_first_battle_producer(tmp_path):
                     '-Wno-unused-parameter', '-Wno-misleading-indentation', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie',
                     '-I'+str(runtime), '-I'+str(P/'upstream/runtime/engine/include'), '-I'+str(P/'native'),
-                    '-I'+str(P/'tests'), source, P/'native/at1_battle_pointer.cpp',
-                    '-o', binary], check=True, timeout=90)
+                    '-I'+str(P/'tests'), '-I'+str(Path(__file__).parent), source, P/'native/at1_battle_pointer.cpp',
+                    P/'upstream/runtime/engine/effect_projection.cpp', '-o', binary], check=True, timeout=90)
     exe = subprocess.run([binary, *(str(tmp_path/f'{frame}.bin') for frame in FRAMES), tmp_path],
                          capture_output=True, text=True, timeout=45)
     assert exe.returncode == 0, exe.stderr + exe.stdout
@@ -200,13 +212,15 @@ def test_retained_first_battle_producer(tmp_path):
                                             offset=p['scratch_offset']-bank)
                 else:
                     assert p['dma'] is None
-    receipt = dict(scope='original CPU source slice and production DMAC delivery to controlled GIF sink, not live GPU/presentation',
+    receipt = dict(scope='retail AOT and native world draw with controlled material and GIF services',
                    elf=elf, units=hashes, observation_sha256=sha((P/'native/at1_scene_capture.hpp').read_bytes()),
                    fixture_sha256=sha(harness.encode()), test_sha256=sha(Path(__file__).read_bytes()),
                    pre_frame=FRAMES[0], post_frame=FRAMES[1], actual_commit_frame=28200,
                    packet_counts=[len(pre),len(post)], cel=[pre[0]['cel'],post[0]['cel']], writer_sites=observed_sites,
                    separate_visible_trace_descriptor_matches=len(pre), guest_state_parity=True,
                    foreign_caller_rejected=True, tag_and_projection_rejected=True,
+                   native_strip_counts=[len(pre), len(post)], native_rectangle_counts=[0, 3],
+                   native_source_equals_original_projection=True, deferred_refusal_preserves_original_output=True,
                    interleaved_same_bytes_rejected=True, post_tail_reuse_revokes_scratch_witness=True,
                    dma_counts=[len(pre), len(post)], controlled_dma_matching=True, terminal_short_reset_frame_unwind=True,
                    unmatched_and_interleaved_same_bytes_refused=True, interleaved_dma_mode_refused=True,

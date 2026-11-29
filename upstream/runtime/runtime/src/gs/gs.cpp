@@ -39,6 +39,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <bit>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -291,20 +292,33 @@ std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 std::uint64_t g_native_packets_rendered = 0, g_native_prompts_rendered = 0;
 bool native_sprite_ready();
 #ifdef PS2_GPU
-// Only the synchronous, prevalidated replay sets this. No queued work can
-// run while it is set; retail transfers and draws outside replay are untouched.
-void (*title_replay)(const State &, const Vertex *) = nullptr;
-// Complete CT24 strip backdrops still retain their original draw packets.
-void (*title_strip_kick)(const State &, const Vertex *) = nullptr;
+// The verified title image owns the upload. This flag applies only to the
+// compatibility transfer bookkeeping within that one synchronous capture.
+bool g_title_skip_uploads{};
+void retire_title_sprite(const at1_title_backdrop::Plan &, unsigned sprite);
 #endif
 struct TitleCapture : OrderedGifCapture<std::max(at1_title_backdrop::max_capture_qwc, at1_title_backdrop::strip_stream_qwc)> {
     at1_title_backdrop::Plan plan{};
     std::vector<std::uint8_t> snapshot;
-    void replay() {
-        OrderedGifCapture::replay(gif::render);
+    void clear_plan() {
         plan = {};
         snapshot.clear();
     }
+    void replay() {
+        OrderedGifCapture::replay(gif::render);
+        clear_plan();
+    }
+#ifdef PS2_GPU
+    void publish(std::span<const unsigned> draw_offsets) {
+        struct UploadScope {
+            explicit UploadScope(bool skip) { g_title_skip_uploads = skip; }
+            ~UploadScope() { g_title_skip_uploads = false; }
+        } uploads(!plan.draw_only);
+        replay_retiring_sprites(draw_offsets,gif::render,
+            [&](unsigned sprite) { retire_title_sprite(plan,sprite); });
+        clear_plan();
+    }
+#endif
 };
 TitleCapture g_title_capture;
 // Nothing outside this PATH3 run may be reordered: drain the saved prefix
@@ -403,24 +417,17 @@ bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
             capture.replay();
             return false;
         }
-        // Unlike the title skip, this scope intercepts ONLY raster kicks.
-        // The real GIF/GS path executes every IMAGE, CLD and TEXFLUSH.
-        static unsigned kicks;
-        struct Scope {
-            Scope() {
-                kicks = 0;
-                title_strip_kick = [](const State &s, const Vertex *v) {
-                    if (kicks++ == 0) gpu::consume_title_sprite(s, v);
-                };
-            }
-            ~Scope() { title_strip_kick = nullptr; }
-        } scope;
-        capture.replay();
-        assert(kicks == at1_title_backdrop::strips);
+        // Scratch IMAGE/CLD and TEXFLUSH remain in their original positions.
+        std::array<unsigned,at1_title_backdrop::strips> offsets;
+        for (unsigned i=0; i<offsets.size(); ++i)
+            offsets[i] = (i+1)*at1_title_backdrop::strip_qwc - gif::packed_image_sprite_qwc;
+        capture.publish(offsets);
         return true;
     }
+    std::array<unsigned,2> offsets{};
+    const auto draws = std::span(offsets).first(capture.plan.direct ? 0u : std::min(capture.plan.count,2u));
     at1_title_backdrop::PacketMismatch mismatch;
-    if (!at1_title_backdrop::qualify(std::span(capture.bytes).first(capture.used), capture.plan, sampling, first, &mismatch)) {
+    if (!at1_title_backdrop::qualify(capture.stream(),capture.plan,sampling,first,&mismatch,0,draws)) {
         static bool reported[3]{};
         const unsigned branch = capture.plan.direct ? 2 : capture.plan.count == 2 ? 1 : 0;
         if (!reported[branch]) {
@@ -445,13 +452,7 @@ bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
         capture.replay();
         return false;
     }
-    // The complete immutable stream was checked before the first suppression.
-    // Preserve its register writes, texture flushes and packet accounting.
-    struct ReplayScope {
-        ReplayScope() { title_replay = gpu::consume_title_sprite; }
-        ~ReplayScope() { title_replay = nullptr; }
-    } replay;
-    capture.replay();
+    capture.publish(draws);
     return true;
 #else
     (void)request;
@@ -506,6 +507,8 @@ struct NewGameScratchCapture {
     std::uint64_t layout{};
 };
 NewGameScratchCapture g_new_game_scratch;
+void retire_new_game_scratch_transfer(unsigned block);
+bool trace_display();
 
 bool stage_new_game_scratch(const queue::Header &h, const std::uint8_t *payload) {
     namespace ng = at1_new_game_transition;
@@ -515,7 +518,7 @@ bool stage_new_game_scratch(const queue::Header &h, const std::uint8_t *payload)
     const auto &image = *capture.image;
     // Require the actual ordinary PATH3 envelope (no provenance stripping).
     // A late mismatch must deliver the collected prefix *before* this item.
-    if (capture.layout != authored_scene::source_stamp(1).layout || !native_sprite_ready() ||
+    if (capture.layout != authored_scene::source_stamp(1).layout || !native_sprite_ready() || trace_display() ||
         h.type != queue::kGif || h.arg0 != 3 || h.arg1 > ng::image_qwc || h.bytes != h.arg1 * 16 ||
         !ng::match_band_image(gif.messages, {reinterpret_cast<const Reg128 *>(payload), h.arg1}, image.rgb, image.block) ||
         !gif.append(payload, h.arg1, h.bytes)) {
@@ -525,21 +528,20 @@ bool stage_new_game_scratch(const queue::Header &h, const std::uint8_t *payload)
     }
     if (gif.messages != ng::pair_image_messages) return true;
 
-    // The complete chain is now present, before the sprite author can yield
-    // and before the next FIFO item. This is the only retirement boundary.
-    // The renderer may refuse without writes; either way replay GS bookkeeping.
-    const bool replaced = gpu::upload_authored_rgb24_scratch && gpu::upload_authored_rgb24_scratch(image.block, image.rgb);
-    capture.image.reset();
-    const bool previous = std::exchange(g_new_game_replay, replaced);
-    gif.replay(ps2::gif::render);
-    g_new_game_replay = previous;
-    if (replaced) {
+    // Commit the typed upload before the next FIFO item or sprite can read
+    // scratch. The original capture is still owned until the GPU accepts it.
+    if (gpu::upload_authored_rgb24_scratch && gpu::upload_authored_rgb24_scratch(image.block, image.rgb)) {
+        retire_new_game_scratch_transfer(image.block);
+        gif.discard();
         static bool reported = false;
         if (!reported) {
             reported = true;
-            std::fputs("[native-new-game] result=scratch-ct24 source=old/current tiles=80\n", stderr);
+            std::fputs("[native-new-game] result=scratch-ct24 source=old/current tiles=80 retired_gif=161\n", stderr);
         }
+    } else {
+        gif.replay(ps2::gif::render);
     }
+    capture.image.reset();
     return true;
 }
 
@@ -585,7 +587,7 @@ std::optional<at1_new_game_transition::OldBand> observe_new_game_band_message(co
         h.arg1 <= ng::image_qwc) {
         const std::span<const Reg128> gif(reinterpret_cast<const Reg128 *>(payload), h.arg1);
         if (band.packet) {
-            if (gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() && !title_replay && !title_strip_kick &&
+            if (gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() && !g_title_skip_uploads &&
                 ng::qualify_old_band_packet(gif, *band.packet, band.source, g_state)) {
                 auto source = std::move(band.source);
                 band = {};
@@ -1214,9 +1216,29 @@ void exact_download() {
 std::uint8_t g_carry[4];
 std::size_t g_carried = 0;
 
+#ifdef PS2_GPU
+void retire_new_game_scratch_transfer(unsigned block) {
+    namespace ng = at1_new_game_transition;
+    // The authenticated chain contains only the same tile extent and
+    // host-to-local writes. No intermediate register value has a reader.
+    g_state.bitbltbuf = ng::ct24 | (std::uint64_t(block) << 32);
+    g_state.trxreg = ng::tile | (std::uint64_t(ng::tile) << 32);
+    g_state.trxpos = ng::tile_position(ng::band_tiles - 1, 0);
+    g_state.trxdir = 0;
+    g_transfer = Transfer{.active = true};
+    g_carried = 0;
+    g_writes[0x50]++;
+    g_writes[0x51] += ng::band_tiles;
+    g_writes[0x52]++;
+    g_writes[0x53] += ng::band_tiles;
+    g_setup_generation += 2 + 2*ng::band_tiles;
+    gif::complete_new_game_scratch_upload();
+}
+#endif
+
 void feed_image(const std::uint8_t *data, std::size_t bytes) {
 #ifdef PS2_GPU
-    if (!title_replay && !g_new_game_replay && gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
+    if (!g_title_skip_uploads && !g_new_game_replay && gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
 #else
     (void)data, (void)bytes;
 #endif
@@ -2128,9 +2150,7 @@ void finish(const Cpu &c) {
         if (trace::g_any) [[unlikely]] trace::observe_draw(s, needed);
         at1_scene_provenance::primitive(prim,s.queue,needed);
 #ifdef PS2_GPU
-        if (title_replay) title_replay(s, s.queue);
-        else if (title_strip_kick) title_strip_kick(s, s.queue);
-        else if (gpu_on()) {
+        if (gpu_on()) {
             if (const auto *band = std::exchange(g_new_game_band_kick, nullptr); band) [[unlikely]] {
                 const bool accepted = prim == 6 && needed == 2 && gpu::draw_authored_rgb24_band(s, s.queue, band->rgb);
                 report_new_game_band(accepted ? "draw-replaced" : "renderer-refused", at1_new_game_transition::pair_image_messages);
@@ -2262,7 +2282,7 @@ void write(std::uint32_t reg, std::uint64_t value) {
         g_transfer = Transfer{};
         g_carried = 0;
 #ifdef PS2_GPU
-        if (gpu_on() && !title_replay && !g_new_game_replay) {
+        if (gpu_on() && !g_title_skip_uploads && !g_new_game_replay) {
             if ((value & 3u) == 0) gpu::image_begin(s);
             else if ((value & 3u) == 2) gpu::local_copy(s);
             else if ((value & 3u) == 1) download_source(s);
@@ -2375,25 +2395,63 @@ namespace {
 bool native_sprite_ready() { return !g_gsseq && !trace::g_any; }
 
 #ifdef PS2_GPU
-void retire_fmv_strip(const at1_fmv::PreparedFrame &frame, unsigned strip) {
-    gif::complete_fmv_sprite(at1_fmv::draw_graphics_tag, at1_fmv::draw_graphics_regs);
+template<class Emit>
+void retire_packed_image_sprite(std::uint64_t tex0, std::uint32_t rgba, std::array<Vertex,2> vertices,
+                                bool draw, Emit &&emit) {
+    gif::complete_packed_image_sprite();
     auto &s = g_state;
     s.q = 1.0f;
     write(0x00, 0x156); // PRE resets the original assembler count.
-    s.rgbaq = frame.rgbaq;
-    write(0x06, frame.tex0); // CLD stays before the corresponding draw.
-    const auto vertices = frame.strip_vertices(strip);
+    s.rgbaq = rgba | (std::uint64_t{0x3f800000} << 32);
+    write(0x06, tex0); // CLD stays before the corresponding draw.
+    for (auto &vertex : vertices) {
+        vertex.r = std::uint8_t(rgba);
+        vertex.g = std::uint8_t(rgba >> 8);
+        vertex.b = std::uint8_t(rgba >> 16);
+        vertex.a = std::uint8_t(rgba >> 24);
+        vertex.q = 1.0f;
+        vertex.s = std::bit_cast<float>(std::uint32_t(s.st));
+        vertex.t = std::bit_cast<float>(std::uint32_t(s.st >> 32));
+        vertex.f = std::uint8_t(s.fog >> 56);
+    }
     s.queue[0] = vertices[0];
     s.queue[1] = vertices[1];
     s.uv = vertices[1].u | (std::uint64_t(vertices[1].v) << 16);
     g_writes[0x05] += 2;
-    if (!strip) {
+    if (draw) {
         s.count = 2;
-        const auto whole = at1_fmv::whole_draw(s, vertices.data(), frame.geometry);
-        gpu::draw_fmv(whole.state, whole.vertices, frame.image);
+        emit(s,vertices.data());
     }
     s.count = 0;
     ++g_primitives;
+}
+
+void retire_title_sprite(const at1_title_backdrop::Plan &plan, unsigned sprite) {
+    using namespace at1_title_backdrop;
+    const auto strip = plan.draw_only ? sprite : 0u;
+    const auto rgba = plan.layers[plan.draw_only ? 0u : sprite].rgba;
+    const auto y = plan.y + strip*strip_height*16;
+    std::array<Vertex,2> vertices{};
+    vertices[0].x = plan.x;
+    vertices[0].y = y;
+    vertices[0].z = plan.depth[strip][0];
+    vertices[0].u = vertices[0].v = 8;
+    vertices[1].x = plan.x + width*16;
+    vertices[1].y = y + strip_height*16;
+    vertices[1].z = plan.depth[strip][1];
+    vertices[1].u = width*16 + 8;
+    vertices[1].v = strip_height*16 + 8;
+    retire_packed_image_sprite(plan.tex0,rgba,vertices,!plan.draw_only || !strip,gpu::consume_title_sprite);
+}
+
+void retire_fmv_strip(const at1_fmv::PreparedFrame &frame, unsigned strip) {
+    const auto &color = frame.first[0];
+    const auto rgba = color.r | (std::uint32_t(color.g)<<8) | (std::uint32_t(color.b)<<16) | (std::uint32_t(color.a)<<24);
+    retire_packed_image_sprite(frame.tex0,rgba,frame.strip_vertices(strip),!strip,
+        [&](const State &state, const Vertex *vertices) {
+            const auto whole = at1_fmv::whole_draw(state,vertices,frame.geometry);
+            gpu::draw_fmv(whole.state,whole.vertices,frame.image);
+        });
 }
 #endif
 void retire_native_sprite(const at1::native_ui::Canvas &canvas) {

@@ -48,7 +48,7 @@ struct Snapshot {
     std::array<Target,8> targets{};
     std::array<int,8> horizontal_ids{};
     int target_kind{-1}, horizontal_selected{}, body_count{};
-    std::array<Body,128> bodies{}; // actual emitted multipart sprite quads
+    std::array<Body,128> bodies{}; // accepted source body quads in draw order
 
 };
 // The publisher keeps immutable ACKed geometry during ordinary icon pulses.
@@ -59,9 +59,8 @@ struct PrimitiveDraw {
 }; // completed 1120b8 return at 12d134, or final colored packet vertex at 12d08c
 struct LabelDraw { std::uint32_t pc{}, ring{}, stack{}, return_pc{}, list{}; }; // PRE 2ba510
 struct BodyEnter { std::uint32_t pc{}, actor{}, stack{}; }; // 1d573c / 1db800
-struct BodyDraw { std::uint32_t pc{}, stack{}, sprite{}, packet{}, writer{}; }; // 128728
-// Read-only emitted sprite storage: exact112/176 bytes in EE RAM or16KiB SPR.
-// Shared by gameplay hit geometry and diagnostics; unknown domains refuse.
+struct BodyDraw { std::uint32_t stack{}, sprite{}, part{}; }; // 128728
+// Read-only emitted sprite storage for packet diagnostics.
 std::span<const std::uint8_t> sprite_packet_memory(std::span<const std::uint8_t> ram,
     std::span<const std::uint8_t> scratch, std::uint32_t address, unsigned bytes);
 struct Update { std::uint32_t pc{}, ring{}, stack{}; }; // PRE 2b9df4 r16=W / 1e2704 a0=T
@@ -87,8 +86,8 @@ public:
                         std::span<const std::uint8_t> scratch = {});
     bool label_draw(std::span<const std::uint8_t>, LabelDraw);
     bool body_enter(std::span<const std::uint8_t>, BodyEnter);
-    bool body_draw(std::span<const std::uint8_t>, BodyDraw,
-                   std::span<const std::uint8_t> scratch = {});
+    bool body_projected(std::span<const std::uint8_t>, const Cpu &);
+    bool body_draw(std::span<const std::uint8_t>, BodyDraw);
     bool finish_draw(std::span<const std::uint8_t>, Binding, Snapshot &out);
     // One host activation on button-down, bound to the image it actually hit.
     Action activate(Event, const Snapshot &presented, Binding live,
@@ -108,6 +107,10 @@ private:
     bool supported_{}, drawing_{};
     Snapshot staged_{}, pending_{};
     std::uint32_t icon_stack_{}, update_stack_{}, body_actor_{}, body_stack_{}, sprite_stack_{};
+    struct BodyProjection {
+        BodyDraw source;
+        Quad quad;
+    } body_;
     int icon_ordinal_{-1}, pending_target_{-1};
     bool pending_valid_{};
 };
@@ -127,7 +130,13 @@ struct Hooks {
     std::uint32_t (*cancelled)(Cpu &, std::uint32_t){};
     std::uint32_t (*navigation)(Cpu &, std::uint32_t, bool down){};
     std::uint32_t (*ring_navigation)(Cpu &, std::uint32_t, std::uint32_t pc){};
+    void (*body_projected)(const Cpu &){};
 };
+// Installed with the other EE callbacks before the runtime starts.
+inline void (*body_projection_observer)(const Cpu &){};
+inline void observe_body_projection(const Cpu &cpu) {
+    if (body_projection_observer) body_projection_observer(cpu);
+}
 std::uint32_t scoped_ring_read(Cpu &,std::uint32_t original,std::uint32_t pc);
 void set_hooks(Hooks);
 void notify(Cpu &, Seam);

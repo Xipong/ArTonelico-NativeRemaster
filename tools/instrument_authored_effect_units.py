@@ -273,6 +273,32 @@ def replace_actor_projector(text):
     return '#include "at1_scene_lists.hpp"\n'+prefix+target+suffix
 
 
+def instrument_battle_body(name, text):
+    # Original TEX0/CLUT callbacks have finished at both writer ingresses.
+    # Resume at the authentic flush return even when the native sink refuses.
+    if name == "unit_0009.cpp":
+        arms = ((0x127ee0, 0x127efc, "rectangle"),)
+        accepted = "[[clang::musttail]] return unit_000A(c, 26u, depth);"
+    elif name == "unit_000A.cpp":
+        arms = ((0x1281e4, 0x128200, "strip"), (0x128598, 0x1285b4, "rotated_strip"))
+        accepted = "goto L_00128728;"
+    else:
+        return text
+    owner = "ps2::at1_scene_capture::battle_body"
+    for at, resume, shape in arms:
+        label = f"\nL_{at:08X}:\n"
+        text = exact(text, label, label +
+            f"    if ({owner}::prepare(c, {owner}::Shape::{shape})) {{\n"
+            f"        const auto flush={owner}::flush(c, depth, 0x{resume:08X}u);\n"
+            f"        if (flush=={owner}::Flush::yielded) return;\n"
+            f"        if ({owner}::submit(c)) {{ {accepted} }}\n"
+            f"        if (flush=={owner}::Flush::completed) goto L_{resume:08X};\n"
+            "    }\n")
+        label = f"\nL_{resume:08X}:\n"
+        text = exact(text, label, label + f"    if ({owner}::submit(c)) {{ {accepted} }}\n")
+    return '#include "at1_scene_capture.hpp"\n'+text
+
+
 def replace_hip_shape_owner(text,ranges,method,state,extra):
     namespace = 'ps2::at1_scene_lists::hip_shape'
     for lo,hi,pin,entries in ranges:
@@ -534,6 +560,7 @@ def graph_unit(name, text, profile=PRODUCTION):
             text=exact(text,anchor,anchor+f'    if (ps2::at1_effect_graph_cut::surface(c,{kind},depth)) return;\n')
     if name=='unit_000A.cpp':
         text=replace_actor_projector(text)
+    text=instrument_battle_body(name,text)
     return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+hse_motion_unit(name,text)
 
 

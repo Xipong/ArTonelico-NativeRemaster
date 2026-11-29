@@ -1,9 +1,12 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
+#include "gif.hpp"
 #include "queue.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <span>
@@ -30,6 +33,8 @@ struct OrderedGifCapture {
         return true;
     }
 
+    void discard() noexcept { id = used = messages = 0; }
+
     template<class Render>
     void replay(Render &&render) {
         id = 0;
@@ -38,7 +43,38 @@ struct OrderedGifCapture {
             render(3, reinterpret_cast<const std::uint8_t *>(bytes.data()+offset), lengths[i]);
             offset += lengths[i];
         }
-        used = messages = 0;
+        discard();
+    }
+
+    // Only independently authenticated complete sprite tags may be retired.
+    // Preserve the original message boundaries for everything around them.
+    template<class Render, class Retire>
+    void replay_retiring_sprites(std::span<const unsigned> offsets, Render &&render, Retire &&retire) {
+        unsigned offset = 0, sprite = 0;
+        replay([&](int path, const std::uint8_t *data, unsigned count) {
+            while (count && sprite < offsets.size()) {
+                const auto begin = offsets[sprite];
+                const auto end = begin + gif::packed_image_sprite_qwc;
+                assert(offset < end);
+                unsigned run;
+                if (offset < begin) {
+                    run = std::min(count,begin-offset);
+                    render(path,data,run);
+                } else {
+                    if (offset == begin) retire(sprite);
+                    run = std::min(count,end-offset);
+                    if (offset+run == end) ++sprite;
+                }
+                offset += run;
+                data += std::size_t(run)*16;
+                count -= run;
+            }
+            if (count) {
+                render(path,data,count);
+                offset += count;
+            }
+        });
+        assert(sprite == offsets.size());
     }
 
     // A matching controller message is handled by the caller. All other

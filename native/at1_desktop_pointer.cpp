@@ -1642,6 +1642,11 @@ void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const s
                                       ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),collected_);
     }
 }
+void Coordinator::battle_body_projected(const Cpu &cpu, std::span<const std::uint8_t> ram) {
+    if (enabled_ && owner_==Owner::battle && battle_identity_.stage==at1_battle_pointer::Stage::target)
+        battle_.body_projected(ram,cpu);
+}
+
 void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::span<const std::uint8_t> ram) {
     namespace bp=at1_battle_pointer;
     using bp::Seam;
@@ -1755,8 +1760,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
     } else if (seam==Seam::body_enter || seam==Seam::body_renderer) {
         battle_.body_enter(ram,{sites[index][0],c.r[5].w[0],sp});
     } else if (seam==Seam::body_drawn) {
-        battle_.body_draw(ram,{0x128728,sp,c.r[20].w[0],c.r[12].w[0],c.r[16].w[0]},
-                          {PS2_SPR,kScratchpadSize});
+        battle_.body_draw(ram,{sp,c.r[20].w[0],c.r[19].w[0]});
     } else if (seam==Seam::draw_begin && b.stage==bp::Stage::command) {
         battle_collected_valid_=false;
         if (c.r[5].w[0]==w) battle_.begin_draw(ram,b,collection_token_,

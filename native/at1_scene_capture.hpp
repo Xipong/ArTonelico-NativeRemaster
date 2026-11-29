@@ -392,7 +392,188 @@ inline bool flush(Cpu &c,unsigned depth) {
 }
 } // namespace actor_scene
 
+// The normal battle body supplies a view-space model before the part loop.
+// The body writers share this source allocation and keep their material
+// callbacks. The projector still owns the game cull and picking result.
+namespace battle_body {
+enum class Shape : unsigned { strip, rectangle, rotated_strip };
+inline constexpr unsigned stride=35904,first=0xdfee0,slots=23,sprite_at=28080;
+inline constexpr std::uint64_t phase=0x4248424400000000ull;
+inline constexpr std::uint32_t resource_tag=0x42482000u;
+struct Part {
+    std::array<scene_source::WorldVertex,4> source{};
+    std::shared_ptr<const scene_source::WorldGeometry> mesh;
+};
+struct Actor {
+    unsigned address{};
+    std::uint64_t lifetime{};
+    std::array<Part,actor_scene::max_parts> parts{};
+};
+inline std::array<Actor,slots> actors{};
+inline std::uint32_t battle{};
+inline std::uint64_t epoch{},serial{};
+inline void reset() noexcept { for(auto &actor:actors) actor={};battle=0; }
+inline void retire(unsigned address) {
+    if(!battle || address<battle+first) return;
+    const auto offset=address-battle-first;
+    if(offset%stride || offset/stride>=slots) return;
+    auto &actor=actors[offset/stride];
+    if(actor.address!=address) return;
+    if(const auto release=at1_geometry::world_retire.load(std::memory_order_acquire)) release(address,stride);
+    actor={};
+}
+inline unsigned owner(const Cpu &cpu) {
+    const auto sp=cpu.r[29].w[0],sprite=cpu.r[20].w[0];
+    if(!range(sp,496) || sprite<sprite_at || ld64(sp+296)!=0x127ab0 ||
+       ld64(sp+352)!=0x1db93c || ld64(sp+384)!=0x1d582c || ld64(sp+472)!=0x12fe90) return 0;
+    const auto root=ld32(0x863dd0),actor=sprite-sprite_at;
+    if(!range(root,first+slots*stride) || actor<root+first) return 0;
+    const auto offset=actor-root-first;
+    return offset%stride || offset/stride>=slots || !ld8(actor+8) || !ld8(actor+35817) ? 0 : actor;
+}
+inline std::uint64_t cookie(const Cpu &cpu,Shape shape) {
+    return phase|(std::uint64_t(shape)<<30)|cpu.r[19].w[0];
+}
+inline bool prepare(Cpu &cpu,Shape shape) {
+    if(!frame_number || g_watch_on || !at1_geometry::world_submit.load(std::memory_order_acquire) ||
+       !at1_geometry::world_material.load(std::memory_order_acquire))return false;
+    const auto actor=owner(cpu);
+    if(!actor) return false;
+    const auto sp=cpu.r[29].w[0],sprite=cpu.r[20].w[0],part=cpu.r[19].w[0],context=cpu.r[30].w[0];
+    const auto ordinal=ld32(sp+208),count=ld32(sp+196);
+    if(!range(context,kContextBytes) || !field_camera::span(part,28) ||
+       !field_camera::span(cpu.r[16].w[0],52) || cpu.r[16].w[0]!=ld32(context) ||
+       ordinal>=actor_scene::max_parts || ordinal>=count || ld32(sp+192) ||
+       ld32(sprite+140)!=fp::kOne || ld32(sprite+144)!=fp::kOne)
+        return false;
+    const bool rectangle=shape==Shape::rectangle;
+    if(rectangle) {
+        if(ld64(0xa76e28)!=0x60ab400000008001ull || !ld32(context+1156) ||
+           ld32(sp+128)>=ld32(sp+144) || ld32(sp+132)>=ld32(sp+148))return false;
+    } else if(ld64(0xa76e30)!=0xa0aa400000008001ull || ld64(0xa76e38)!=0xffffff5353535316ull)
+        return false;
+    const auto model_at=actor+30064;
+    scene_source::Matrix model,projection;
+    std::memcpy(model.data(),PS2_RAM+model_at,64);
+    std::memcpy(projection.data(),PS2_RAM+context+144,64);
+    // A camera-facing body has constant W across its local XY plane.
+    // Check the source camera row and actor basis at this draw boundary.
+    if(!scene_source::finite(model) || !scene_source::finite(projection) || model[3][3]!=1.f ||
+       model[0][2]!=0.f || model[1][2]!=0.f || model[0][3]!=0.f || model[1][3]!=0.f ||
+       projection[0][3]!=0.f || projection[1][3]!=0.f ||
+       std::memcmp(&cpu.vu0.vf[20],PS2_RAM+context+208,64))
+        return false;
+    const auto clip_w=std::bit_cast<float>(cpu.vu0.vf[23].w[3]);
+    if(!(clip_w>0.f) || !std::isfinite(clip_w))return false;
+    for(unsigned i=0;i<(rectangle ? 2u : 4u);++i) {
+        scene_source::Vector corner;
+        std::memcpy(corner.data(),PS2_RAM+sp+64+16*i,16);
+        if(!scene_source::finite(corner) || corner[2]!=0.f || corner[3]!=1.f ||
+           ld32(sp+136+16*i)>0xffffffu || (ld32(sp+140+16*i)&0x8000u))return false;
+    }
+    // The pose matrix at sp+0 was temporary scale work earlier in the leaf.
+    // Retain the authored view-space model across a yielding resource flush.
+    for(unsigned i=0;i<4;++i) {
+        Reg128 column;
+        std::memcpy(&column,model[i].data(),16);
+        st128(sp+16*i,column);
+    }
+    st64(sp+216,cookie(cpu,shape));
+    return true;
+}
+
+inline bool submit(Cpu &cpu) {
+    const auto sp=cpu.r[29].w[0],part=cpu.r[19].w[0],context=cpu.r[30].w[0];
+    if(!range(sp,352))return false;
+    const auto tag=ld64(sp+216);
+    const auto shape=static_cast<Shape>((tag>>30)&3u);
+    if(shape>Shape::rotated_strip || tag!=cookie(cpu,shape))return false;
+    st64(sp+216,0);
+    const bool rectangle=shape==Shape::rectangle,rotated=shape==Shape::rotated_strip;
+    const unsigned vertices_count=rectangle ? 2u : 4u;
+    const auto actor=owner(cpu),ordinal=ld32(sp+208);
+    const auto emit=at1_geometry::world_submit.load(std::memory_order_acquire);
+    const auto material=at1_geometry::world_material.load(std::memory_order_acquire);
+    const auto image=cpu.r[18].w[0];
+    const auto descriptor=std::uint64_t(0xadeae0)+std::uint64_t(image)*320;
+    if(g_watch_on || !actor || !emit || !material || !frame_number ||
+       ordinal>=actor_scene::max_parts || descriptor>kRamSize-40u ||
+       !range(context,kContextBytes) || !field_camera::span(part,28))return false;
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    scene_source::Matrix projection;
+    std::memcpy(projection.data(),PS2_RAM+context+144,64);
+    const auto *camera=field_camera::hold_matrices(context|0x20000000u,identity,projection);
+    if(!camera)return false;
+    const auto root=ld32(0x863dd0);
+    const auto generation=scene_source::world_epoch.load(std::memory_order_acquire);
+    if(battle!=root || epoch!=generation) {reset();battle=root;epoch=generation;}
+    auto &slot=actors[(actor-root-first)/stride];
+    if(!slot.lifetime) {slot.address=actor;slot.lifetime=++serial;}
+    auto &record=slot.parts[ordinal];
+    const auto flags=ld32(part+20),actor_flags=ld32(cpu.r[20].w[0]+148);
+    const auto interval=[](unsigned start,unsigned extent,bool flipped) {
+        // PACKED UV keeps 14 fixed-point bits, including four fractional bits.
+        const auto texel=[](unsigned x) {return float(x&1023u);};
+        return flipped ? std::array{texel(start+extent+255),texel(start+256)} :
+                         std::array{texel(start),texel(start+extent)};
+    };
+    const auto u=interval(ld16(part),cpu.r[22].w[0],bool(flags&1u)!=(!rotated && bool(actor_flags&2u)));
+    const auto v=interval(ld16(part+2),cpu.r[23].w[0],bool(flags&2u)!=(!rotated && bool(actor_flags&4u)));
+    std::array<scene_source::WorldVertex,4> vertices{};
+    for(unsigned i=0;i<vertices_count;++i) {
+        std::memcpy(vertices[i].local.data(),PS2_RAM+sp+64+16*i,16);
+        vertices[i].uv={u[i&1u],v[rectangle ? i : i>>1u]};
+        vertices[i].rgba=0x80808080u;
+    }
+    if(!record.mesh || record.mesh->count!=vertices_count || record.source!=vertices) {
+        auto mesh=std::make_shared<scene_source::WorldGeometry>();
+        mesh->count=vertices_count;
+        mesh->topology=rectangle ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip;
+        mesh->revision=at1_geometry::world_resources.next_revision();
+        std::ranges::copy(vertices,mesh->vertices.begin());
+        record={vertices,std::move(mesh)};
+    }
+    scene_source::WorldDraw draw;
+    draw.resource=draw.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
+    draw.lifetime=slot.lifetime;draw.frame=frame_number();draw.geometry=record.mesh;
+    draw.source.version=scene_source::qmap_version;
+    draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
+    draw.source.camera=*camera;
+    std::memcpy(draw.source.billboard.data(),PS2_RAM+sp,48);
+    std::memcpy(draw.source.anchor.data(),PS2_RAM+sp+48,16);
+    const auto color=ld32(cpu.r[20].w[0]+116);
+    draw.tint=(color&0xffffffu)|((((color>>24)*(128u-((flags&1023u)>>3)))/128u)<<24);
+    draw.prim=rectangle ? 0x156u : 0x154u;
+    draw.tex0=ld64(static_cast<unsigned>(descriptor+32));
+    const auto writer=cpu.r[16].w[0];
+    // An unfinished PATH3 transfer can still refuse this draw after the
+    // source flush. Refusal publishes nothing, so preserve the original writer.
+    if(!emit(cpu,writer,draw))return false;
+    scene_source::MaterialTail tail;
+    tail.mask=scene_source::material_prim|scene_source::material_rgbaq|scene_source::material_uv;
+    tail.prim=draw.prim;tail.rgbaq=draw.tint|(std::uint64_t(fp::kOne)<<32);
+    tail.uv=(unsigned(u[1]*16)&0x3fffu)|(std::uint64_t(unsigned(v[1]*16)&0x3fffu)<<16);
+    // The accepted draw and its tail share an EE turn and the same ordered
+    // queue boundary. Once committed, never run the packet writer as well.
+    if(!material(cpu,writer,tail))throw std::runtime_error("Battle body material publication failed");
+    set32(cpu.r[14],ordinal);set32(cpu.r[12],0);
+    return true;
+}
+
+enum class Flush { empty, completed, yielded };
+
+inline Flush flush(Cpu &cpu,unsigned depth,unsigned continuation) {
+    const auto writer=cpu.r[16].w[0];
+    if(!ld32(writer+48) || ld32(writer)==ld32(writer+4))return Flush::empty;
+    cpu.r[4].d[0]=cpu.r[16].d[0];
+    set32(cpu.r[31],continuation);cpu.pc=0x10694cu;
+    if(depth<kMaxDepth)dispatch(cpu,0,depth+1);
+    return cpu.pc==continuation ? Flush::completed : Flush::yielded;
+}
+} // namespace battle_body
+
 inline void reset_actor_scene() noexcept {
+    battle_body::reset();
     actor_scene::pending={};actor_scene::checked_epoch=0;actor_scene::code_valid=false;
     actor_scene::slot_witness={};actor_scene::slot_owners={};
     for(auto &actor:actor_scene::instances)for(auto &part:actor)part={};

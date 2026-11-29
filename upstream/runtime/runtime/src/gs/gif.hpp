@@ -35,8 +35,13 @@ std::uint32_t stream_bytes(int path, std::uint32_t qwc, std::uint32_t bytes);
 // An XGKICK packet that did not end within VU1's data memory (kicked at `address`): end it, so the next kick starts a new packet
 void end_runaway_kick(std::uint32_t address);
 void render(int path, const std::uint8_t *data, std::uint32_t qwc);
-// Retire the parser state of one complete sprite GIFtag authenticated by the FMV owner.
-void complete_fmv_sprite(std::uint64_t tag, std::uint64_t regs);
+// Exact PACKED FST sprite envelope shared by the authored image producers.
+inline constexpr unsigned packed_image_sprite_qwc = 7;
+inline constexpr std::uint64_t packed_image_sprite_tag = 0x60ab400000008001ull;
+inline constexpr std::uint64_t packed_image_sprite_regs = 0xffffffffff535361ull;
+void complete_packed_image_sprite();
+// Settle the ordered GIF state of one authenticated New Game scratch band.
+void complete_new_game_scratch_upload();
 void render_reset();
 void transfer_scene(const at1_scene_provenance::Message &message);
 void render_scene(const at1_scene_provenance::Message &message);

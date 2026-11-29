@@ -20,8 +20,7 @@ namespace ps2::gs {
 State g_state{};unsigned g_writes[128]{};unsigned g_primitives{};const char *g_gsseq=nullptr;
 std::vector<std::array<Vertex,2>> draws;
 bool gpu_on(){return true;}
-void (*title_replay)(const State &,const Vertex *)=nullptr;
-void (*title_strip_kick)(const State &,const Vertex *)=nullptr;
+bool g_title_skip_uploads=false;
 namespace trace {
 bool g_any=false;
 void observe_draw(const State &,int){std::abort();}

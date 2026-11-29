@@ -48,6 +48,7 @@ public:
     void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
     void battle_observe(Cpu &, at1_battle_pointer::Seam, std::span<const std::uint8_t> ram);
+    void battle_body_projected(const Cpu &, std::span<const std::uint8_t> ram);
     at1_battle_pointer::Binding battle_binding() const noexcept { return battle_identity_; }
     void menu_keyboard_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);

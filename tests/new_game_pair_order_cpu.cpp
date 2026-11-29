@@ -29,6 +29,16 @@ unsigned legacy_draws, band_draws, band_cld, band_uploads, band_flushes, image_w
 unsigned scratch_replaced, scratch_attempts, interrupted_at, scratch_markers;
 gs::State pending_upload;
 std::array<unsigned, ng::width * ng::band_height> scratch_words;
+std::vector<std::uint8_t> first_transfer_gif_state;
+constexpr std::uint32_t state_version = 15;
+
+std::vector<std::uint8_t> save_gif_state() {
+    ps2::state::Writer state;
+    state.set_version(state_version);
+    gif::state(state);
+    return std::move(state.out);
+}
+
 std::atomic<std::uint32_t> checkpoint{};
 std::atomic<bool> old_image_dma_entered{};
 std::atomic<bool> clustered_images_queued{};
@@ -127,6 +137,8 @@ void drain_band(std::stop_token stop) {
                 gs::consume_authored_band(h,bytes);
             } else if (h.type == q::kVblank) {
                 gs::gpu::flush();
+                if (h.arg0==1 && (mode==scratch_accept || mode==scratch_refuse))
+                    first_transfer_gif_state = save_gif_state();
                 checkpoint.store(h.arg0,std::memory_order_release);
                 q::notify(checkpoint);
             } else require(false,"unexpected band queue item");
@@ -226,7 +238,11 @@ bool draw_authored_rgb24_band(const State &s, const Vertex *v, std::span<const s
     return ::mode != band_refuse;
 }
 void flush() { ++band_flushes; }
-void load_clut(std::uint64_t, std::uint64_t) { ++band_cld; }
+void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
+    if (scratch_case())
+        require(tex0==(ng::pair_tex0|scratch) && texclut==0x8000005001ull, "scratch cut changed the following CLD request");
+    ++band_cld;
+}
 void image_begin(const State &s) { ++band_uploads; pending_upload = s; }
 void scratch_write(unsigned x, unsigned y, unsigned w, unsigned h, std::span<const std::uint8_t> rgb) {
     require(x+w <= ng::width && y+h <= ng::band_height && rgb.size()==w*h*3, "scratch write range");
@@ -400,6 +416,9 @@ void run(const char *file, std::string_view route) {
     // 8 MiB ring for the undrained burst (the entire wire stream fits).
     q::render().start(1u << (route=="clustered" ? 23u : band_only ? 16u : 20u));
     std::uint64_t original_hash{};
+    const auto initial_gif_state = save_gif_state();
+    std::vector<std::uint8_t> accepted_gif_state;
+    const std::array carry_seed{std::uint8_t{0x51},std::uint8_t{0x52},std::uint8_t{0x53},std::uint8_t{0x54}};
     constexpr std::array cases{clean,last_image,last_cld,foreign,unwind,held,early_resume,
          band_accept,band_refuse,band_interleave,band_payload,band_wrong_thread,band_boundary,band_image,band_relay_blocked,
          scratch_accept,scratch_refuse,scratch_last_image,scratch_interrupt,scratch_blocked,scratch_original,
@@ -420,6 +439,17 @@ void run(const char *file, std::string_view route) {
         replay_hash=14695981039346656037ull;
         dmac::reset(); dmac::write(0x1000e000,1); gif::render_reset(); gif::set_path3_masked(false);
         gs::g_state={}; gs::g_state.prmodecont=gs::g_state.colclamp=1;
+        if (mode==scratch_accept || mode==scratch_refuse) {
+            // Start the accepted and ordinary routes with the same saved GIF
+            // fields and counters. Seed the GS transfer latches they replace.
+            ps2::state::Reader state(initial_gif_state.data(),initial_gif_state.size());
+            state.set_version(state_version);
+            gif::state(state);
+            gs::g_state.q = 0.5f;
+            gs::g_transfer = gs::Transfer{true,15,27,4,0xbeef};
+            std::ranges::copy(carry_seed,gs::g_carry);
+            gs::g_carried = 3;
+        }
         gs::g_state.texclut=0x8000005001ull; // inherited at the real 5404/5405 draw frontier
         auto &s=gs::g_state.ctx[0];
         s.xyoffset=ng::pair_x | std::uint64_t(ng::pair_y)<<32;
@@ -454,6 +484,8 @@ void run(const char *file, std::string_view route) {
         }
         set32(c.r[31],0x2cdd34); set32(c.r[4],ng::packet_owner);
         const auto old_kicks=gs::primitives_drawn();
+        const auto old_setup=gs::g_setup_generation;
+        const std::array old_transfer_writes{gs::g_writes[0x50],gs::g_writes[0x51],gs::g_writes[0x52],gs::g_writes[0x53]};
         gen::unit_000D(c,91,0);
         require(gs::g_state.texclut==0x8000005001ull,"backdrop modified inherited TEXCLUT");
         if (yields()) {
@@ -469,6 +501,23 @@ void run(const char *file, std::string_view route) {
                 require(band_uploads == (first ? 1u : ng::band_tiles) && scratch_replaced == unsigned(first) &&
                         !gs::g_new_game_scratch.image && gif::native_ui_render_ready(),
                         "full first IMAGE was not settled before the producer yield");
+                if (mode==scratch_accept || mode==scratch_refuse) {
+                    if (mode==scratch_accept) accepted_gif_state = first_transfer_gif_state;
+                    else require(!accepted_gif_state.empty() && first_transfer_gif_state==accepted_gif_state,
+                        "native IMAGE retirement changed serialized GIF state");
+                    require(gs::g_setup_generation-old_setup==162 &&
+                            gs::g_writes[0x50]-old_transfer_writes[0]==1 && gs::g_writes[0x51]-old_transfer_writes[1]==80 &&
+                            gs::g_writes[0x52]-old_transfer_writes[2]==1 && gs::g_writes[0x53]-old_transfer_writes[3]==80,
+                        "native IMAGE retirement changed GS write accounting");
+                    require(gs::g_state.q==1.0f && gs::g_transfer.active && !gs::g_transfer.x && !gs::g_transfer.y &&
+                            !gs::g_transfer.pending_bits && !gs::g_transfer.pending && !gs::g_carried &&
+                            std::ranges::equal(carry_seed,gs::g_carry),
+                        "native IMAGE retirement changed serialized GS transfer latches");
+                    require(gs::g_state.bitbltbuf==(ng::ct24 | std::uint64_t(scratch)<<32) &&
+                            gs::g_state.trxpos==ng::tile_position(79,0) &&
+                            gs::g_state.trxreg==(16ull | 16ull<<32) && !gs::g_state.trxdir,
+                        "native IMAGE retirement changed the GS terminal register state before the next sprite");
+                }
             }
             // The first IMAGE is already consumed. Its copy must still outlive
             // writes to the original tiled RAM while the producer is suspended.
@@ -525,7 +574,7 @@ void run(const char *file, std::string_view route) {
                 require(gs::g_state.bitbltbuf==(ng::ct24 | std::uint64_t(scratch)<<32) &&
                         gs::g_state.trxpos==ng::tile_position(ng::band_tiles-1,0) &&
                         gs::g_state.trxreg==(ng::tile | std::uint64_t(ng::tile)<<32) && !gs::g_state.trxdir,
-                        "original transfer register state did not replay");
+                        "original transfer register state did not survive");
                 continue;
             }
             const bool offered = mode==band_accept || mode==band_refuse;

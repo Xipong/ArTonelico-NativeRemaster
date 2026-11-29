@@ -198,16 +198,20 @@ void target_birth(){
  check(co.owner()==dp::Owner::battle&&co.battle_binding().stage==bp::Stage::target&&co.battle_binding().active,"target native lifetime");
 }
 void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true){
- // Post-projection producer seam fixture. The separate target witness executes
- // actual original actor/sprite/GS packet producers rather than these bytes.
+ // Drive the native projector's output contract. Unusable packet bytes
+ // must have no effect on the accepted target and its ACK.
  Cpu c{};c.r[4].w[0]=B;bp::notify(c,bp::Seam::target_draw_begin);
  c.r[5].w[0]=ENEMY2;c.r[29].w[0]=SP;bp::notify(c,bp::Seam::body_enter);
  c.r[5].w[0]=ENEMY2+28064;c.r[29].w[0]=SP-96;bp::notify(c,bp::Seam::body_renderer);
- const unsigned s=SP-496,p=scratch?kScratchpadBase+0x800:0x500800,writer=0x500700;
- st32(s+296,0x127ab0);st32(s+352,0x1db93c);st32(s+384,0x1d582c);st32(writer,p+176);st32(p+44,128);
+ const unsigned s=SP-496,p=scratch?kScratchpadBase+0x800:0x500800,part=0x500700;
+ st32(s+296,0x127ab0);st32(s+352,0x1db93c);st32(s+384,0x1d582c);
+ st8(ENEMY2+28080+119,128);st32(part+20,0);st32(p+44,0);
  const int xy[4][2]={{300,120},{360,120},{300,200},{360,200}};
- for(int i=0;i<4;++i){st32(p+64+32*i,(1728+xy[i][0]+offset)*16);st32(p+68+32*i,(1824+xy[i][1])*16);st32(s+128+16*i,ld32(p+64+32*i));st32(s+132+16*i,ld32(p+68+32*i));}
- c.r[29].w[0]=s;c.r[20].w[0]=ENEMY2+28080;c.r[12].w[0]=p;c.r[16].w[0]=writer;bp::notify(c,bp::Seam::body_drawn);
+ for(int i=0;i<4;++i){st32(s+128+16*i,(1728+xy[i][0]+offset)*16);st32(s+132+16*i,(1824+xy[i][1])*16);}
+ c.r[29].w[0]=s;c.r[20].w[0]=ENEMY2+28080;c.r[19].w[0]=part;
+ c.r[4].w[0]=s+128;c.r[5].w[0]=s+64;c.r[6].d[0]=c.r[12].d[0]=4;c.r[31].d[0]=0x128144;
+ co.battle_body_projected(c,ram());
+ c.r[12].w[0]=p;bp::notify(c,bp::Seam::body_drawn);
  c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);submit(success,viewport_matches,source_matches);
 }
 void target_accept(unsigned pad=0,unsigned fault=0){
@@ -384,7 +388,7 @@ int main(int argc,char **argv){try{
  check(ld32(0xadea28)==0xffff0000u,"target commit changed native neutral encoding");
  // Same production coordinator -> transport -> original setter/commit with
  // projected seam bytes in SPR. Empty scratch forwarding would lose this hit.
- target_birth();target_present(0,true);check(click(320,140).owned,"SPR target published after ACK");
+ target_birth();target_present(0,true);check(click(320,140).owned,"target published after ACK with invalid SPR packet");
  target_before=target_setters;target_accept();
  check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,"SPR coordinator target -> original commit");
  target_birth();target_present();click(320,140);target_before=target_setters;target_accept(0x2000);

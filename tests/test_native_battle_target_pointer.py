@@ -24,14 +24,14 @@ constexpr unsigned T=B+bp::target_offset,E1=A+35904,E2=A+71808,CTX=0x600000,PACK
 void target_build(Cpu&,unsigned,unsigned);void target_setter(Cpu&,unsigned,unsigned);
 void target_input(Cpu&,unsigned,unsigned);void target_accept(Cpu&,unsigned,unsigned);
 void actor_body(Cpu&,unsigned,unsigned);void sprite_body(Cpu&,unsigned,unsigned);
-void sprite_render(Cpu&,unsigned,unsigned);void sprite_project(Cpu&,unsigned,unsigned);
+void sprite_render(Cpu&,unsigned,unsigned);
 void target_query(Cpu&,unsigned,unsigned);void target_commit(Cpu&,unsigned,unsigned);
 void clear_lists(Cpu&,unsigned,unsigned);void clear_cache(Cpu&,unsigned,unsigned);
 void list_build(Cpu&,unsigned,unsigned);void eligible(Cpu&,unsigned,unsigned);
 void iterate(Cpu&,unsigned,unsigned);void actor_index(Cpu&,unsigned,unsigned);void actor_lookup(Cpu&,unsigned,unsigned);
 void committed_iterator(Cpu&,unsigned,unsigned);
 struct AttackReceipt {};
-bool target_click=false;unsigned body_captures=0;
+bool target_click=false, poison_body_packet=false;unsigned body_captures=0;
 void float_at(unsigned p,float v){st32(p,std::bit_cast<unsigned>(v));}
 void identity(unsigned p){for(unsigned i=0;i<16;++i)float_at(p+i*4,i%5==0?1.f:0.f);}
 void call_target(Cpu &c,void(*fn)(Cpu&,unsigned,unsigned),unsigned a0,unsigned a1=0){
@@ -49,10 +49,10 @@ void target_fixture(){
  check(ld16(T+84)==2&&ld16(T+86)==2&&ld16(T+4)==201&&ld16(T+6)==202&&ld16(T+44)==202,"original native Z/X list order, not slot ordinal");
  live={B,A,2,bp::Stage::target,true};body_captures=0;
 }
-void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000){
+void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000,bool rectangle=false){
  check(bridge.begin_draw(ram(),live,10,{0,0,640,448,7}),"target draw state");
  // One admitted native multipart sprite descriptor. Original sprite arithmetic,
- // projection, packet allocation/copy and actual body consumer all execute.
+ // native projection, packet allocation/copy and actual body consumer all execute.
  std::memset(g_ram+0x500000,0,0x600);
  const unsigned d=actor+28080;
  float_at(actor+12,1);float_at(actor+16,1);float_at(actor+20,1);float_at(actor+24,1);
@@ -63,14 +63,14 @@ void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000)
  st16(0x500100,0);st16(0x500106,128);st16(0x500108,128);st8(0x500200,1);st32(0x500300,0x500400);
  st16(0x50040c,64);st16(0x50040e,96);st16(0x500418,4096);st16(0x50041a,4096);
  identity(CTX+144);identity(actor+30064);float_at(CTX+144+48,1728+300);float_at(CTX+144+52,1824+100);
- st32(CTX,PACKET);st32(CTX+1156,0);st32(PACKET,output);st32(PACKET+48,0);
+ st32(CTX,PACKET);st32(CTX+1156,rectangle);st32(PACKET,output);st32(PACKET+48,0);
  Cpu c{};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=actor;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;
  c.vu0.vf[0].f[3]=1;
  if(capture) actor_body(c,0,0);
  check(!capture || c.pc==0x77777770,"original body draw continuation");
  const bool done=bridge.finish_draw(ram(),live,snapshot);
  check(done==capture,"missing body must not reuse prior snapshot");
- if(capture)check(snapshot.body_count==1&&snapshot.bodies[0].ordinal==1&&body_captures==1,"actual emitted target quad tied to native visible ordinal");
+ if(capture)check(snapshot.body_count==1&&snapshot.bodies[0].ordinal==1&&body_captures==1,"native target quad tied to visible enemy ordinal");
 }
 bp::Action target_handle(bp::EventKind kind,double x=320,double y=140){
  st32(SP-8,0x1cf874);
@@ -85,7 +85,11 @@ void focus_target(Cpu &c,bp::Action action){
 void target_observe(Cpu &c,bp::Seam seam){
  if(seam==bp::Seam::body_enter){bridge.body_enter(ram(),{0x1d573c,c.r[5].w[0],c.r[29].w[0]});return;}
  if(seam==bp::Seam::body_renderer){bridge.body_enter(ram(),{0x1db800,c.r[5].w[0],c.r[29].w[0]});return;}
- if(seam==bp::Seam::body_drawn){if(bridge.body_draw(ram(),{0x128728,c.r[29].w[0],c.r[20].w[0],c.r[12].w[0],c.r[16].w[0]},{g_spr,kScratchpadSize}))++body_captures;return;}
+ if(seam==bp::Seam::body_drawn){
+  if(poison_body_packet){st32(c.r[12].w[0]+44,0);st32(c.r[16].w[0],0);}
+  if(bridge.body_draw(ram(),{c.r[29].w[0],c.r[20].w[0],c.r[19].w[0]}))++body_captures;
+  return;
+ }
  if(seam==bp::Seam::before_target_selector&&target_click){
   target_click=false;
   const bp::Update u{0x1e2704,c.r[4].w[0],c.r[29].w[0]};
@@ -107,12 +111,13 @@ void target_evaluate(unsigned pad=0){
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- bp::set_hooks({target_observe,target_pressed});
+ bp::set_hooks({target_observe,target_pressed,nullptr,nullptr,nullptr,nullptr,
+                [](const Cpu &body){bridge.body_projected(ram(),body);}});
  // Reuse prior Attack producer and ORIGINAL consumer, then actual target list,
  // body projection, original target setter, operand, and target command commit.
  fixture();draw();click_pending=true;accept();check(ld16(A+598)==0,"Attack original consumer");
  Cpu c{};c.budget=1000000;c.r[4].w[0]=A;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;attack_native(c,0,0);check(native_stage==6,"Attack native target request");
- target_fixture();render_target();target_click=true;target_evaluate();
+ target_fixture();poison_body_packet=true;render_target();poison_body_packet=false;target_click=true;target_evaluate();
  check(ld16(T)==1&&ld16(T+2)==0&&ld16(T+104)==1&&ld16(T+88)==202,"original target confirm committed clicked enemy, not old201");
  call_target(c,committed_iterator,T,0x500500);check(c.r[2].w[0]==E2&&ld32(0x500500)==1,"original execution target iterator consumes exact committed enemy");
  // Execute the original normal-Attack dispatch and consumer until its native
@@ -121,6 +126,9 @@ int main(int argc,char**argv){try{
  try{call_target(c,execute_attack,B);}catch(const AttackReceipt&){receipt=true;}
  check(receipt&&ld16(A+600)==99&&ld16(A+604)==0&&ld16(T+88)==202,
        "original normal Attack consumer receipt (resource99, actor77, target202)");
+ target_fixture();poison_body_packet=true;render_target(E2,true,0x620000,true);poison_body_packet=false;
+ target_click=true;target_evaluate();
+ check(ld16(T+88)==202&&ld16(T+104)==1,"native two-corner hit drives the original selector without packet evidence");
  target_fixture();render_target();target_evaluate(0x2000);check(ld16(T+88)==201,"native keyboard/controller retains its own target");
  target_fixture();render_target();target_evaluate(0x4000);check(ld16(T+104)==0,"native cancel does not commit");
  for(int guard=0;guard<10;++guard){
@@ -168,7 +176,7 @@ int main(int argc,char**argv){try{
    check(bp::sprite_packet_memory(ram(),{g_spr,kScratchpadSize},p,n).empty(),"unknown/zero/wrapping domain refused");
  }
  check(bp::sprite_packet_memory(ram(),{g_spr,kScratchpadSize},0x620000,128).empty(),"unknown packet shape refused");
- std::cout<<"original Attack -> emitted target body -> native target setter/confirm/commit -> original normal-Attack command receipt PASS; RAM/SPR producer and packet boundaries PASS\n";return 0;
+ std::cout<<"original Attack -> native body geometry -> native target setter/confirm/commit -> original normal-Attack command receipt PASS; RAM/SPR producer and packet boundaries PASS\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 '''
 
@@ -213,7 +221,10 @@ void unit_0035(Cpu &c,unsigned e,unsigned d){
  throw std::runtime_error("unselected actor render dependency");}
 void unit_0036(Cpu &c,unsigned e,unsigned d){if(e==339){sprite_body(c,0,d);return;}throw std::runtime_error("unselected body dependency");}
 void unit_0009(Cpu &c,unsigned e,unsigned d){if(e==198){sprite_gate(c,0,d);return;}if(e==200){sprite_render(c,0,d);return;}throw std::runtime_error("unselected sprite dependency");}
-void unit_000A(Cpu &c,unsigned e,unsigned d){if(e==54){sprite_project(c,0,d);return;}throw std::runtime_error("unselected projection dependency");}
+void unit_000A(Cpu &c,unsigned e,unsigned){
+ if(e!=54)throw std::runtime_error("unselected projection dependency");
+ at1_scene_lists::project_actor(c,at1_scene_lists::ActorProjectionEntry::begin);
+}
 void unit_0003(Cpu &c,unsigned e,unsigned){if(e!=231&&e!=92&&e!=209&&e!=249&&e!=175&&e!=227&&e!=225)throw std::runtime_error("unselected GS state boundary");c.pc=c.r[31].w[0];}
 void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected packet flush");}
 void unit_003B(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected attachment");}
@@ -261,12 +272,12 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
           ('iterate',part(u34,0x1d3968,0x1d3ad4)),('actor_index',part(u34,0x1d3710,0x1d3778)),
           ('actor_lookup',part(u34,0x1d385c,0x1d38b0)),('actor_body',part(u35,0x1d573c,0x1d59e8)),
           ('sprite_body',part(u36,0x1db800,0x1db958)),('sprite_gate',part(u9,0x127a88,0x127abc)),('sprite_render',sprite),
-          ('sprite_project',part(ua,0x128f2c,0x12903c)),('committed_iterator',part(u38,0x1e1b18,0x1e1b5c))]
+          ('committed_iterator',part(u38,0x1e1b18,0x1e1b5c))]
     decls=''.join(f'void {name}(Cpu&,unsigned,unsigned);\n' for name,_ in rows)
     prefix=f.HARNESS[:f.HARNESS.index('int main(')]
     target=TARGET[:TARGET.index('int main(')]
     main=TARGET[TARGET.index('int main('):]
-    return prefix+'\n#include <bit>\n'+decls+target+headers+bodies+''.join(wrap(name,body, 'check(c.r[18].w[0]==A&&c.r[22].w[0]==E2&&c.r[21].w[0]==99,"native attack command receipt identities");throw AttackReceipt{};\n' if name=='attack_receipt' else '') for name,body in rows)+main
+    return prefix+'\n#include <bit>\n#include "at1_scene_lists.hpp"\n'+decls+target+headers+bodies+''.join(wrap(name,body, 'check(c.r[18].w[0]==A&&c.r[22].w[0]==E2&&c.r[21].w[0]==99,"native attack command receipt identities");throw AttackReceipt{};\n' if name=='attack_receipt' else '') for name,body in rows)+main
 
 
 class TargetTests(unittest.TestCase):
@@ -277,7 +288,7 @@ class TargetTests(unittest.TestCase):
         if not cxx:self.skipTest('existing Clang unavailable')
         source=out/'target-private.cpp';source.write_text(build_source());binary=out/'target-private'
         for cmd in [[cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter',
-                     '-I'+str(P/'native'),'-I'+str(RUNTIME/'runtime/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
+                     '-I'+str(P/'native'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
                     [binary,ELF]]:
             result=subprocess.run(list(map(str,cmd)),capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

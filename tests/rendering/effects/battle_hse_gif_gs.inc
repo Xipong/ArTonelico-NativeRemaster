@@ -4,8 +4,7 @@ extern std::uint32_t g_setup_generation;
 struct Transfer {bool active{};} g_transfer;
 unsigned g_carried{};
 static bool gpu_on(){return true;}
-using Kick=void(*)(State &,const Vertex *);
-Kick title_replay=nullptr,title_strip_kick=nullptr;
+bool g_title_skip_uploads=false;
 bool g_new_game_replay=false; // native transition route is out of scope for the CPU transport fixture
 const at1_new_game_transition::OldBand *g_new_game_band_kick{};
 void report_new_game_band(const char *, unsigned) { std::abort(); }

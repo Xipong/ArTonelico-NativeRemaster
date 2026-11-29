@@ -1,4 +1,5 @@
 #include "at1_scene_capture.hpp"
+#include "at1/effect_projection.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_caption_transport.hpp"
 #include "../../dma_fixture_boundaries.hpp"
@@ -23,11 +24,46 @@ void cos_kernel(Cpu&,unsigned,unsigned);
 
 sc::BattleHsePacketObserver observer;
 std::vector<sc::BattleHsePacket> packets;
-enum class Mode {off, actual, foreign, bad_tag, bad_xyz, interleaved};
+enum class Mode {off, actual, foreign, bad_tag, bad_xyz, interleaved, native, refused};
 Mode mode;
 std::uint64_t frame;
 unsigned reservations,tails,thunk_returns;
-unsigned desktop_body_callbacks;
+unsigned desktop_body_callbacks,native_refusals;
+unsigned deferred_display_pc;
+std::vector<unsigned> native_material_flushes;
+struct BodyPacket {
+    unsigned ordinal{},vertices{};
+    std::array<std::uint8_t,176> bytes{};
+    bool operator==(const BodyPacket &) const = default;
+};
+std::vector<BodyPacket> bodies;
+void observe_body(const Cpu &c,unsigned ptr) {
+    if(ptr<kScratchpadBase || ptr-kScratchpadBase>kScratchpadSize-16)return;
+    const auto tag=ld64(ptr);
+    const unsigned vertices=tag==0x60ab400000008001ull ? 2 : tag==0xa0aa400000008001ull ? 4 : 0;
+    const unsigned bytes=48+32*vertices;
+    if(!vertices || ptr-kScratchpadBase>kScratchpadSize-bytes || ld32(writer)!=ptr+bytes)return;
+    auto &draw=bodies.emplace_back();
+    draw.ordinal=ld32(c.r[29].w[0]+208);
+    draw.vertices=vertices;
+    std::memcpy(draw.bytes.data(),PS2_SPR+(ptr-kScratchpadBase),bytes);
+}
+std::vector<scene_source::WorldDraw> resident;
+std::vector<scene_source::MaterialTail> resident_materials;
+std::vector<unsigned> resident_parts;
+bool submit_part(Cpu &cpu,unsigned owner,const scene_source::WorldDraw &draw) {
+    check(owner==writer && scene_source::valid(draw) && ld32(writer)==ld32(writer+4),"resident body owner, shape or material flush order");
+    if(mode==Mode::refused) {++native_refusals;return false;}
+    resident_parts.push_back(ld32(cpu.r[29].w[0]+208));
+    resident.push_back(draw);
+    return true;
+}
+bool submit_material(Cpu &,unsigned owner,const scene_source::MaterialTail &material) {
+    check(owner==writer && resident.size()==resident_materials.size()+1,"resident material order");
+    resident_materials.push_back(material);
+    return true;
+}
+
 namespace ps2::at1_desktop_pointer {
 struct Session {
     void battle_observe(Cpu &,bp::Seam seam,std::span<const std::uint8_t>){
@@ -59,6 +95,7 @@ void observe(Cpu &c,bp::Seam seam){
     }else if(seam==bp::Seam::body_drawn){
         const auto p=c.r[12].w[0];
         const bool first=tails++==0;
+        if(mode==Mode::actual || mode==Mode::native || mode==Mode::refused)observe_body(c,p);
         if(first && (mode==Mode::bad_tag || mode==Mode::bad_xyz || mode==Mode::interleaved))
             check(reservations==1 && p>=kScratchpadBase && p-kScratchpadBase<=kScratchpadSize-176,
                   "first tail is not an emitted packet");
@@ -124,7 +161,23 @@ void refill(Cpu &){}
 // All sprite/component selection, original VU projection, scratch reservation
 // and stores run natively. GS state/texture services, shadow and attachments
 // are controlled outside the body witness. Unknown renderer routes trap.
+void complete_display_flush(Cpu &cpu) {
+    const auto bytes=ld32(writer)-ld32(writer+4);
+    check(bytes==ld32(writer+48)*16,"display flush must be backed by qwords");
+    native_material_flushes.push_back(bytes);
+    st32(writer+4,ld32(writer));
+    st32(writer+48,0);
+    cpu.pc=cpu.r[31].w[0];
+}
 namespace ps2 {
+void dispatch(Cpu &cpu,unsigned,unsigned) {
+    check((mode==Mode::native || mode==Mode::refused) && cpu.pc==0x10694c && cpu.r[4].w[0]==writer,
+          "unexpected native material service");
+    const auto resume=cpu.r[31].w[0];
+    check(resume==0x127efc || resume==0x128200 || resume==0x1285b4,"wrong native material continuation");
+    if(deferred_display_pc==resume) {deferred_display_pc=0;return;}
+    complete_display_flush(cpu);
+}
 void unit_0035(Cpu &c,unsigned e,unsigned d){
     if(e==134){actor_draw(c,0,d);return;}
     if(e!=150&&e!=194&&e!=196&&e!=167&&e!=309)throw std::runtime_error("foreign actor service");
@@ -164,7 +217,7 @@ void unit_00B3(Cpu &c,unsigned e,unsigned d){
 
 // ORIGINAL PRODUCER
 
-Cpu run(const char *input,Mode selected){
+Cpu run(const char *input,Mode selected,unsigned suspend=0){
     std::ifstream source(input,std::ios::binary);
     source.read(reinterpret_cast<char*>(g_ram),kRamSize);
     source.read(reinterpret_cast<char*>(g_spr),kScratchpadSize);
@@ -177,17 +230,87 @@ Cpu run(const char *input,Mode selected){
     // Reserve empty capacity and a private stack within the fixture; do not
     // install a savestate, alter the actor/resource/projection or schedule EE.
     st32(writer,frame==28000?scratch:scratch-8192);st32(writer+48,0);
-    mode=selected;reservations=tails=thunk_returns=desktop_body_callbacks=0;packets.clear();observer.clear();
+    const auto native=selected==Mode::native || selected==Mode::refused;
+    if(native) {st32(writer+4,ld32(writer)-16);st32(writer+48,1);}
+    at1_geometry::world_submit.store(native?submit_part:nullptr);
+    at1_geometry::world_material.store(native?submit_material:nullptr);
+    resident.clear();resident_materials.clear();resident_parts.clear();bodies.clear();native_material_flushes.clear();
+    native_refusals=0;
+    mode=selected;deferred_display_pc=suspend;
+    reservations=tails=thunk_returns=desktop_body_callbacks=0;packets.clear();observer.clear();
     sc::configure(mode!=Mode::off, +[] {return frame;});
     Cpu c{};c.budget=1000000;c.r[4].w[0]=ctx;c.r[5].w[0]=actor;
     c.r[29].w[0]=stack;c.r[31].d[0]=0x12f3a0;c.vu0.vf[0].f[3]=1;
     retail_thunk(c,0,0);
+    if(suspend) {
+        check(c.pc==0x10694c && c.r[31].w[0]==suspend && !deferred_display_pc && resident.empty(),
+              "yielding material service committed early");
+        complete_display_flush(c);
+        sprite_draw(c,c.pc,0);
+        check(c.pc==0x127ab0,"resumed part lost sprite return");
+        sprite_gate(c,c.pc,0);
+        check(c.pc==0x1db93c,"resumed sprite lost body return");
+        body_draw(c,c.pc,0);
+        check(c.pc==0x1d582c,"resumed body lost actor return");
+        actor_draw(c,c.pc,0);
+        check(c.pc==0x12fe90,"resumed actor lost thunk return");
+        retail_thunk(c,c.pc,0);
+    }
     check(thunk_returns==1&&desktop_body_callbacks>=2,"missing or duplicated callback dispatch");
     observer.clear();
     check(c.pc==0x12f3a0 && c.r[29].w[0]==stack && c.budget>0,"retail draw did not return");
     return c;
 }
 
+void compare_resident(const std::vector<BodyPacket> &original) {
+    check(resident.size()==original.size() && resident_materials.size()==original.size(),"battle actor used an old body writer");
+    for(unsigned i=0;i<resident.size();++i) {
+        const auto &old=original[i];
+        const auto &draw=resident[i];
+        const auto count=old.vertices;
+        const auto &packet=old.bytes;
+        check(resident_parts[i]==old.ordinal && draw.geometry->count==count &&
+              draw.geometry->topology==(count==2 ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip) &&
+              draw.prim==(count==2 ? 0x156u : 0x154u) &&
+              draw.tex0==load<std::uint64_t>(packet.data()+16),"resident order, parts or texture");
+        const auto tint=std::uint32_t(packet[32])|(std::uint32_t(packet[36])<<8)|
+                        (std::uint32_t(packet[40])<<16)|(std::uint32_t(packet[44])<<24);
+        check(draw.tint==tint,"resident tint differs from retail");
+        const auto &tail=resident_materials[i];
+        const auto last_uv=packet.data()+48+32*(count-1);
+        const auto uv=(load<unsigned>(last_uv)&0x3fffu)|
+                      (std::uint64_t(load<unsigned>(last_uv+4)&0x3fffu)<<16);
+        check(tail.prim==draw.prim && tail.uv==uv && tail.rgbaq==(std::uint64_t(fp::kOne)<<32|tint),
+              "resident material leaves different inherited attributes");
+        auto basis=scene_source::Matrix{draw.source.billboard[0],draw.source.billboard[1],
+                                        draw.source.billboard[2],draw.source.anchor};
+        Vu0Regs source{};
+        std::memcpy(source.vf+4,draw.source.camera.projection.data(),64);
+        scene_source::Matrix matrix;
+        for(unsigned j=0;j<4;++j) {
+            field_camera::project_column<4,9,true>(source,std::bit_cast<Reg128>(basis[j]));
+            std::memcpy(matrix[j].data(),&source.vf[9],16);
+        }
+        auto projector=::at1::effect_projection::Projector::prepare({0x20,matrix});
+        check(bool(projector),"resident source camera");
+        std::array<::at1::effect_projection::FloatCorner,4> corners;
+        for(unsigned j=0;j<count;++j) {
+            const auto &source=draw.geometry->vertices[j];
+            corners[j]={source.local[0],source.local[1],source.local[2]};
+            check(source.uv[0]*16==(load<unsigned>(packet.data()+48+32*j)&0x3fffu) &&
+                  source.uv[1]*16==(load<unsigned>(packet.data()+52+32*j)&0x3fffu),"resident UV differs from retail");
+        }
+        const auto result=projector->project_hse(corners,count);
+        check(result && !result->culled,"resident cull differs from retail");
+        for(unsigned j=0;j<count;++j) {
+            const auto *xyz=packet.data()+64+32*j;
+            const auto point=result->corners[count==2 ? j*3 : j];
+            const auto *depth=count==2 ? packet.data()+104 : xyz+8;
+            check(point.x16==load<unsigned>(xyz) && point.y16==load<unsigned>(xyz+4) &&
+                  point.z==load<unsigned>(depth),"resident camera or local corner changed retail coordinates");
+        }
+    }
+}
 void report(const char *root,const std::string &mode){
     const auto path=std::string(root)+"/"+std::to_string(frame)+"-"+mode+".json";
     auto *file=std::fopen(path.c_str(),"wb");check(file,"cannot open report");
@@ -265,6 +388,26 @@ int main(int argc,char **argv){try{
             g_spr[at]=value;
             deliver(bank,qwc); // first attempt was terminal even when bytes now match
             report(argv[3],variant);
+        }
+        run(argv[i],Mode::actual);
+        const auto original=bodies;
+        const auto strip_count=packets.size();
+        const unsigned start=frame==28000?scratch:scratch-8192;
+        const auto stock_end=ld32(writer);
+        const auto rectangle_count=std::ranges::count_if(original,[](const auto &part){return part.vertices==2;});
+        check(original.size()==19 && rectangle_count==(frame==28000?0:3) &&
+              stock_end==start+176u*strip_count+112u*rectangle_count,"retail body population changed");
+        const auto cpu=run(argv[i],Mode::native);
+        check(cpu.pc==baseline.pc && cpu.r[29].d[0]==baseline.r[29].d[0],"resident caller continuation");
+        check(!reservations && bodies.empty() && ld32(writer)==start,"resident body wrote an old packet");
+        check(native_material_flushes==std::vector<unsigned>{16},"earlier material did not flush once");
+        compare_resident(original);
+        for(unsigned suspend:{0u,0x1285b4u,0x127efcu}) {
+            if(suspend==0x127efcu && !rectangle_count)continue;
+            run(argv[i],Mode::refused,suspend);
+            check(resident.empty() && resident_materials.empty() && reservations==strip_count &&
+                  native_refusals==original.size() && ld32(writer)==stock_end && bodies==original,
+                  "refusal dropped, duplicated or changed original body output");
         }
     }
     return 0;

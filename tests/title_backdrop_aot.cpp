@@ -21,6 +21,7 @@ unsigned mutation;
 unsigned accepted_id, whole_rgba[2];
 bool strips_run;
 unsigned palette, expected_rgb;
+constexpr unsigned source_depth(unsigned strip, bool second) { return 0x11220000u + strip*37 + (second ? 11 : 0); }
 void deliver(unsigned path,const std::uint8_t *p,unsigned n) {
     if (!stage_title_gif({queue::kGif,n*16,path,n},p)) gif::render(path,p,n);
 }
@@ -57,6 +58,9 @@ void unit_008F(Cpu &c,unsigned entry,unsigned) {
         } else if (mutation==3 && authored==1) { // first sprite TEX0 in actual bank
             assert(ld64(rr+(n-7)*16)==0x60ab400000008001ull);
             st64(rr+(n-5)*16,ld64(rr+(n-5)*16)^1u);
+        } else if (mutation==10 && authored==1) {
+            // Z came from the live source descriptor and is part of proof.
+            st32(rr+(n-3)*16+8,source_depth(0,false)+1);
         }
         if ((mutation==5 || mutation==6) && authored==1) {
             // This packed one-loop, two-register A+D shape was seen in
@@ -81,7 +85,10 @@ void unit_008F(Cpu &c,unsigned entry,unsigned) {
             assert(!g_title_capture.id && ordinary==13 && uploads==1120 && !whole);
         }
         if (strips_run && authored==7 && mutation==8) c.budget=-1;
-        if (!(strips_run && authored==14 && mutation==9)) deliver(3,fast<std::uint8_t>(rr),n);
+        if (mutation==11 || (strips_run && !mutation && authored%2==0)) {
+            deliver(3,fast<std::uint8_t>(rr),n-5);
+            for (unsigned q=n-5; q<n; ++q) deliver(3,fast<std::uint8_t>(rr+q*16),1);
+        } else if (!(strips_run && authored==14 && mutation==9)) deliver(3,fast<std::uint8_t>(rr),n);
     } else assert(entry==132 || entry==253);
     c.pc=c.r[31].w[0];
 }
@@ -156,6 +163,8 @@ bool prepare_title(const State &,const title::Plan &p) {
 void consume_title_sprite(const State &s,const Vertex *v) {
     assert(accepted_id && whole<2 && s.prim==0x156 && s.ctx[0].tex0==(strips_run ? title::strip_tex0|bp : tex) && v[1].y-v[0].y==32*16);
     if (strips_run) assert(uploads==80 && palette==1);
+    assert(s.count==2 && v[0].z==source_depth(0,false) && v[1].z==source_depth(0,true));
+    assert(v[0].s==1.5f && v[1].t==2.0f && v[1].f==91);
     whole_rgba[whole++]=v[0].r|(unsigned(v[0].g)<<8)|(unsigned(v[0].b)<<16)|(unsigned(v[0].a)<<24);
     --accepted_id;
 }
@@ -186,6 +195,22 @@ int main(int argc,char **argv) {
     // Translated 0x10694C uses the DMAC aliases for the actual packet bytes.
     st32(gp-32400,bank0); st32(gp-32396,bank1);
 #include "title_desc.inc"
+    for (unsigned i=0;i<title::strips;++i) {
+        st32(0xc3ee40+i*96+40,source_depth(i,false));
+        st32(0xc3ee40+i*96+72,source_depth(i,true));
+    }
+    const auto inherited=[] {
+        g_state.st = 0x400000003fc00000ull;
+        g_state.fog = std::uint64_t{91} << 56;
+    };
+    const auto final_latch=[](unsigned strip) {
+        assert(!gif::busy(3) && !g_state.count && g_state.prim==0x156 && g_state.q==1.0f);
+        assert(g_state.uv==(10248u|(520ull<<16)));
+        assert(g_state.queue[0].z==source_depth(strip,false));
+        assert(g_state.queue[1].z==source_depth(strip,true));
+        for (unsigned i=0;i<2;++i)
+            assert(g_state.queue[i].q==1.0f && g_state.queue[i].s==1.5f && g_state.queue[i].t==2.0f && g_state.queue[i].f==91);
+    };
     for (unsigned i=0;i<title::rgb_bytes;++i) { PS2_RAM[back+i]=i/768; PS2_RAM[front+i]=i/768+91; }
     const auto build=[](unsigned dst,unsigned src,unsigned height,unsigned y,unsigned dest) {
         Cpu c{}; c.budget=1000000; set32(c.r[29],sp); set32(c.r[31],returned);
@@ -198,14 +223,15 @@ int main(int argc,char **argv) {
         build(new_chain+i*step,front+i*640*32*3,32,0,bp);
     }
     build(base,front,448,0,0); build(base+0x1a500,front,448,448,0);
-    for (unsigned trial=0;trial<16;++trial) {
+    for (unsigned trial=0;trial<18;++trial) {
         const bool two=trial==0 || trial==3 || trial==4 || trial==5 || trial==10 || trial==11 || trial==13;
         const bool direct=trial==2 || trial==6 || trial==8;
         const bool foreign=trial==5;
-        mutation=trial==3 ? 1 : trial==4 ? 2 : trial==7 ? 3 : trial==9 ? 4 : (trial==10 || trial==11) ? trial-5 : 0;
-        const bool refuse=(mutation && mutation!=5) || foreign || trial==8 || trial==13;
+        mutation=trial==3 ? 1 : trial==4 ? 2 : trial==7 ? 3 : trial==9 ? 4 :
+                 (trial==10 || trial==11) ? trial-5 : trial==16 ? 10 : trial==17 ? 11 : 0;
+        const bool refuse=(mutation && mutation!=5 && mutation!=11) || foreign || trial==8 || trial==13;
         game_dma=authored=ordinary=uploads=commits=whole=accepted_id=0;
-        gif::render_reset(); g_state=State{}; g_state.prmodecont=1;
+        gif::render_reset(); g_state=State{}; g_state.prmodecont=1; inherited();
         st32(packet,bank0); st32(packet+4,bank0); st32(packet+48,0); st32(packet+64,0);
         st32(packet+32,trial!=2); st32(globals+8,two ? 64 : 128); st32(globals+16,direct ? 0x808080 : 0x604020);
         st64(sp+16,foreign ? 0x2d34f4 : 0x2d34f0); st64(sp+48,0x2d3520);
@@ -245,6 +271,7 @@ int main(int argc,char **argv) {
         assert(game_dma==(direct ? 1 : refuse ? 14*layers : layers));
         assert(uploads==(refuse ? direct ? 1120 : 14*80*layers : 0));
         assert(ordinary==(refuse && !direct ? 14*layers : 0));
+        if (!direct) final_latch(refuse ? title::strips-1 : 0);
         if (!refuse && !direct) {
             assert(whole_rgba[0]==(two ? 0x80808080u : 0x80604020u));
             if (two) assert(whole_rgba[1]==0x40604020u);
@@ -262,7 +289,7 @@ int main(int argc,char **argv) {
         for (unsigned i=0;i<14;++i) build(new_chain+i*step,src+i*640*32*3,32,0,bp);
         mutation=trial==4 ? 7 : trial==5 ? 8 : trial==7 ? 9 : 0;
         game_dma=authored=ordinary=uploads=commits=whole=accepted_id=palette=0;
-        gif::render_reset(); g_state=State{}; g_state.prmodecont=g_state.colclamp=1; g_state.texa=128;
+        gif::render_reset(); g_state=State{}; g_state.prmodecont=g_state.colclamp=1; g_state.texa=128; inherited();
         auto &env=g_state.ctx[0];
         env.frame=(trial==1 ? 140 : 0)|(10ull<<16)|(1ull<<24);
         env.alpha=0x44; env.xyoffset=(1728ull<<4)|(std::uint64_t(1824+(trial==2 ? 31 : trial==3 ? 415 : 7))<<36);
@@ -279,12 +306,13 @@ int main(int argc,char **argv) {
         Cpu c{}; c.budget=1000000; set32(c.r[29],sp); set32(c.r[31],returned);
         set32(c.r[28],gp); set32(c.r[4],packet);
         gen::unit_000D(c,47,0);
-        assert(!g_title_capture.id && !accepted_id && !title_strip_kick);
+        assert(!g_title_capture.id && !accepted_id && !g_title_skip_uploads);
         const unsigned posted=trial==5 ? 7 : 14;
         const unsigned kicked=posted-unsigned(trial==7);
         assert((trial==5 ? (c.pc==(0x134838|kUnwind)) : (c.pc==returned && c.r[29].w[0]==sp)));
         assert(game_dma==posted && uploads==80*posted && authored==posted && palette==kicked);
         assert(commits==unsigned(trial<2) && whole==commits && ordinary==(trial<2 ? 0 : kicked));
+        final_latch(kicked-1);
         std::printf("CT24 trial=%u source-first=%u authored=%u images=%u cld=%u raster=%u/%u\n",
                     trial,expected_rgb,authored,uploads,palette,ordinary,whole);
     }
