@@ -456,11 +456,12 @@ struct Held {
     struct Upload {
         at1_tim2_transfer::Setup setup;
         unsigned qwords; // Stored bytes, including any typed receipt.
-        std::optional<gs::queue::ScratchUpload> complete;
+        std::optional<gs::queue::ScratchUpload> complete{};
     };
     struct Marker {
         std::size_t offset;
-        std::variant<Upload,at1::deferred_enter::DrawEvent> item;
+        using Operation=std::variant<Upload,at1::deferred_enter::DrawEvent>;
+        Operation item;
     };
     std::vector<Marker> uploads;
     std::vector<std::uint8_t> data;
@@ -493,19 +494,19 @@ void out(int path, const std::uint8_t *data, std::uint32_t qwc) {
 }
 
 inline constexpr std::uint64_t enter_regs=0x5510;
-inline constexpr std::uint64_t enter_header=45ull|(1ull<<15)|(1ull<<58)|(4ull<<60);
-void finish_enter_path(Path &p) {
-    p.nloop=p.loop=45;p.flg=1;p.nreg=4;p.reg=0;p.regs=enter_regs;
+inline constexpr std::uint64_t enter_header=(1ull<<15)|(1ull<<58)|(4ull<<60);
+void finish_enter_path(Path &p,unsigned spans) {
+    p.nloop=p.loop=spans;p.flg=1;p.nreg=4;p.reg=0;p.regs=enter_regs;
     p.active=false;p.address_data=false;
 }
 
 void render_enter(const at1::deferred_enter::Draw &draw) {
     auto &path=g_paths[3];
     if (path.active) throw std::logic_error("out of order renderer Enter");
-    finish_enter_path(path);
+    finish_enter_path(path,draw.tail.spans);
     path.eop=true;
     Reg128 tag{};
-    tag.d[0]=enter_header; tag.d[1]=enter_regs;
+    tag.d[0]=enter_header|draw.tail.spans; tag.d[1]=enter_regs;
     GsSink{3}.tag(path,tag);
     const auto x=1728*16+at1::deferred_enter::fixed_base(draw.x,draw.tail.x0);
     const auto y=1824*16+at1::deferred_enter::fixed_base(draw.y,draw.tail.y0);
@@ -549,12 +550,19 @@ void render_deferred(const at1::deferred_enter::DrawEvent &draw) {
 void out_deferred(const at1::deferred_enter::DrawEvent &draw) {
     if (!gs::queue::active()) {render_deferred(draw);return;}
     std::visit([&](const auto &record) {
-        if (gs::queue::role()!=gs::queue::Role::Vu) {
-            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(record)>,at1::deferred_enter::Draw>)
-                finish_enter_path(g_scan[3]);
-            else finish_hse_path(g_scan[3]);
+        using namespace at1::native_packets;
+        OperationHeader header;
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(record)>,at1::deferred_enter::Draw>) {
+            header.kind=OperationKind::coverage;
+            header.logical_bytes=(1+2*record.tail.spans)*16;
+            if (gs::queue::role()!=gs::queue::Role::Vu) finish_enter_path(g_scan[3],record.tail.spans);
+        } else {
+            header.kind=OperationKind::hse_sprite;
+            header.logical_bytes=at1::hse_sprite::bytes;
+            if (gs::queue::role()!=gs::queue::Role::Vu) finish_hse_path(g_scan[3]);
         }
-        gs::queue::post(gs::queue::kGifNative,3,0,&record,sizeof record);
+        header.payload_bytes=sizeof record;
+        gs::queue::outbox().post_with_trailer(gs::queue::kGifNative,3,0,&header,sizeof header,&record,sizeof record);
     },draw);
 }
 
@@ -572,18 +580,32 @@ bool valid_deferred_hse(const at1::hse_sprite::Sprite &sprite) {
 }
 
 at1::deferred_enter::DrawEvent decode_deferred(const std::uint8_t *payload,std::uint32_t bytes) {
-    static_assert(sizeof(at1::hse_sprite::Sprite)!=sizeof(at1::deferred_enter::Draw));
-    if (bytes==sizeof(at1::hse_sprite::Sprite)) {
+    using namespace at1::native_packets;
+    OperationHeader header;
+    if (bytes<sizeof header) throw std::logic_error("short typed PATH3 operation");
+    std::memcpy(&header,payload,sizeof header);
+    payload+=sizeof header;bytes-=sizeof header;
+    if (header.magic!=OperationHeader{}.magic || header.payload_bytes!=bytes)
+        throw std::logic_error("invalid typed PATH3 envelope");
+    switch (header.kind) {
+    case OperationKind::hse_sprite: {
         at1::hse_sprite::Sprite sprite;
+        if (bytes!=sizeof sprite || header.logical_bytes!=at1::hse_sprite::bytes)
+            throw std::logic_error("invalid typed HSE interval");
         std::memcpy(&sprite,payload,sizeof sprite);
         if (!valid_deferred_hse(sprite)) throw std::logic_error("invalid deferred HSE sprite");
         return sprite;
     }
-    at1::deferred_enter::Draw draw;
-    if (bytes!=sizeof draw) throw std::logic_error("invalid native Enter size");
-    std::memcpy(&draw,payload,sizeof draw);
-    if (!at1::deferred_enter::valid(draw)) throw std::logic_error("invalid native Enter coverage");
-    return draw;
+    case OperationKind::coverage: {
+        at1::deferred_enter::Draw draw;
+        if (bytes!=sizeof draw) throw std::logic_error("invalid typed coverage size");
+        std::memcpy(&draw,payload,sizeof draw);
+        if (!at1::deferred_enter::valid(draw) || header.logical_bytes!=(1+2*draw.tail.spans)*16)
+            throw std::logic_error("invalid typed coverage interval");
+        return draw;
+    }
+    default: throw std::logic_error("unknown typed PATH3 operation");
+    }
 }
 
 [[gnu::noinline]] void out_range(const std::uint8_t *data,std::uint32_t qwc,std::size_t begin,
@@ -729,33 +751,41 @@ void release_before_transfer(Held &h) {
     }
 }
 
-void hold_upload(Held::Upload upload,const std::uint8_t *data) {
+void hold_operation(Held::Marker::Operation operation,const std::uint8_t *data,unsigned bytes) {
     auto &h=g_held;
+    // Allocate both owned ranges before inserting either. A failed admission
+    // cannot leave a marker pointing past its byte payload.
+    h.uploads.reserve(h.uploads.size()+1);
+    h.data.reserve(h.data.size()+bytes);
     release_before_transfer(h);
     if (h.empty() && (!h.masked || h.mid_packet)) {
-        publish_upload(h,upload,data);
+        if (const auto *upload=std::get_if<Held::Upload>(&operation)) publish_upload(h,*upload,data);
+        else publish_deferred(h,std::get<at1::deferred_enter::DrawEvent>(operation));
         return;
     }
-    h.uploads.push_back({h.data.size(),upload});
-    if (upload.qwords) h.data.insert(h.data.end(),data,data+upload.qwords*16);
+    h.uploads.push_back({h.data.size(),std::move(operation)});
+    if (bytes) h.data.insert(h.data.end(),data,data+bytes);
+}
+void hold_upload(Held::Upload upload,const std::uint8_t *data) {
+    hold_operation(upload,data,upload.qwords*16);
 }
 
 }
 
 static void transfer_typed_deferred(const at1::deferred_enter::DrawEvent &draw) {
     if (!hold_here()) {out_deferred(draw);return;}
-    auto &held=g_held;
-    release_before_transfer(held);
-    if (held.empty() && (!held.masked || held.mid_packet)) publish_deferred(held,draw);
-    else held.uploads.push_back({held.data.size(),draw});
+    hold_operation(draw,nullptr,0);
 }
 
 bool native_ui_transfer_ready() {
     return !g_held.masked && !g_held.mid_packet && !g_held.left && !g_held.flowing && g_held.empty();
 }
-static bool try_scratch_upload(gs::queue::ScratchUpload source,const void *data,unsigned bytes) {
-    return authored_path3_boundary() && !g_scan[3].active &&
-        gs::queue::outbox().try_post(gs::queue::kScratchUpload,3,source,data,bytes);
+static bool try_scratch_upload(gs::queue::ScratchUpload source,const void *data,unsigned bytes,
+                               std::span<const std::uint8_t> tail={}) {
+    if (!data || !bytes || !authored_path3_boundary() || g_scan[3].active) return false;
+    auto &out=gs::queue::outbox();
+    return tail.empty() ? out.try_post(gs::queue::kScratchUpload,3,source,data,bytes) :
+        out.try_post_split(gs::queue::kScratchUpload,3,source,data,bytes,tail.data(),tail.size());
 }
 
 static void complete_scan_image_upload(unsigned qwc) {
@@ -785,9 +815,7 @@ bool try_title_upload(const gs::at1_title_backdrop::CompactBandDma &band) {
 
 bool try_movie_upload(const void *source,std::span<const std::uint8_t> pixels) {
     using Column=gs::at1_fmv::MovieColumnDma;
-    if (!authored_path3_boundary() || g_scan[3].active ||
-        !gs::queue::outbox().try_post_split(gs::queue::kScratchUpload,3,gs::queue::movie_upload,
-            source,sizeof(Column::Source),pixels.data(),pixels.size())) return false;
+    if (pixels.empty() || !try_scratch_upload(gs::queue::movie_upload,source,sizeof(Column::Source),pixels)) return false;
     const auto &column=*static_cast<const Column::Source *>(source);
     gs::note_transfer(0x50,Column::buf(column.block));
     gs::note_transfer(0x52,Column::reg(column.record));
@@ -809,7 +837,7 @@ bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
             // bytes yet. Establish the source boundary before admission.
             if (!native_ui_transfer_ready()) return false;
         }
-        if (qwc!=6 || address!=owner->descriptor_packet || g_scan[3].active) return false;
+        if (qwc!=6 || ram_address::offset(address)!=owner->descriptor_packet || g_scan[3].active) return false;
         const auto expected=owner->setup.wire();
         if (std::memcmp(data,expected.data(),sizeof expected)) return false;
         scan(g_scan[3],data,qwc);
@@ -819,7 +847,7 @@ bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
         return true;
     }
     const auto &path=g_scan[3];
-    if (qwc!=owner->setup.qwc || address!=owner->pixels || !path.active ||
+    if (qwc!=owner->setup.qwc || ram_address::offset(address)!=owner->pixels || !path.active ||
         path.flg!=2 || path.loop || path.nloop!=qwc) return false;
     scan(g_scan[3],data,qwc);
     if (local_hold) hold_upload({{},qwc},data);
@@ -1168,29 +1196,32 @@ void end_runaway_kick(std::uint32_t address) {
     gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(1 | kEndPacket), address, nullptr, 0);
 }
 
-bool transfer_deferred(std::span<const std::uint8_t> before,const at1::deferred_enter::DrawEvent &draw,
-                       std::span<const std::uint8_t> after) {
-    const auto *enter=std::get_if<at1::deferred_enter::Draw>(&draw);
-    if (gs::queue::role()!=gs::queue::Role::Emulation ||
-        !(enter ? at1::deferred_enter::valid(*enter) : valid_deferred_hse(std::get<at1::hse_sprite::Sprite>(draw))) ||
-        (before.size()&15u) || (after.size()&15u) ||
+bool transfer_deferred(std::span<const std::uint8_t> packet,
+                       std::span<const at1::deferred_enter::Operation> operations) {
+    if (operations.empty() || (packet.size()&15u) || packet.size()>at1::native_packets::kBankBytes ||
+        gs::queue::role()!=gs::queue::Role::Emulation ||
         (gs::queue::active() ? g_scan[3].active : g_paths[3].active) ||
         (hold_here() && !g_held.empty())) return false;
-    // A partial predecessor's pixel/data body is a true read of the logical
-    // SPR bytes. Only a complete tag boundary qualifies before publication.
-    auto tags=before;
-    while (!tags.empty()) {
-        const auto tag=load<std::uint64_t>(tags.data());
-        const auto nloop=tag&0x7fffu, flg=(tag>>58)&3u;
-        auto nreg=(tag>>60)&15u;
-        if (!nreg) nreg=16;
-        const auto qwc=flg==0?nloop*nreg:flg==1?(nloop*nreg+1)/2:nloop;
-        if (qwc>=tags.size()/16) return false;
-        tags=tags.subspan((qwc+1)*16);
+    // Validate every typed interval and all its raw predecessors before any
+    // scan, queue publication, source retirement, or GS side effect.
+    for (const auto &op:operations) {
+        const auto *coverage=std::get_if<at1::deferred_enter::Draw>(&op.draw);
+        const auto expected=coverage ? (1+2*coverage->tail.spans)*16 : at1::hse_sprite::bytes;
+        if (op.bytes!=expected || !(coverage ? at1::deferred_enter::valid(*coverage) :
+                valid_deferred_hse(std::get<at1::hse_sprite::Sprite>(op.draw)))) return false;
     }
-    if (!before.empty()) transfer(3,before.data(),before.size()/16);
-    transfer_typed_deferred(draw);
-    if (!after.empty()) transfer(3,after.data(),after.size()/16);
+    if (!at1::native_packets::tag_boundaries(packet,operations,[](const auto &op){return op.bytes;})) return false;
+    if (hold_here()) try {
+        g_held.uploads.reserve(g_held.uploads.size()+operations.size());
+        g_held.data.reserve(g_held.data.size()+packet.size());
+    } catch (const std::bad_alloc &) {return false;}
+    unsigned cursor=0;
+    for (const auto &op:operations) {
+        if (cursor<op.offset) transfer(3,packet.data()+cursor,(op.offset-cursor)/16);
+        transfer_typed_deferred(op.draw);
+        cursor=op.offset+op.bytes;
+    }
+    if (cursor<packet.size()) transfer(3,packet.data()+cursor,(packet.size()-cursor)/16);
     return true;
 }
 

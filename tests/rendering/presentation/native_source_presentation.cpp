@@ -2,6 +2,7 @@
 // Source stamps and the queue endpoint are controlled; no patched camera or
 // retail executable is needed to exercise the actual presentation lifecycle.
 #include "at1_widescreen.hpp"
+#include "at1_dialogue_scene.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
 #include <atomic>

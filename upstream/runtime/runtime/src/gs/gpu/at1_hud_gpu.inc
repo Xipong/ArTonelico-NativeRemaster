@@ -96,6 +96,10 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
     if(!proof || !at1::hud_packets::current(*proof) || !canvas.textured_state || canvas.glyph_mode ||
        canvas.texture_tail.xyz0!=proof->first.actual || canvas.texture_tail.xyz1!=proof->second.actual ||
        g_mode!=Mode::primary || !g_device || !g_surface)return fail("window-hud-caption-owner");
+    // This bridge carries already-composed texture-caption replacements.
+    // Native label/dialogue coverage has its own source-target draw command;
+    // it must not silently become a full CPU bitmap at a window HUD boundary.
+    if(canvas.ink || !canvas.ink_layers.empty())return fail("window-hud-caption-representation");
     const auto space=at1::ui_coordinates::make_canvas(proof->first.display);
     if(!at1::hud_canvas::metadata(*proof,space))return fail("window-hud-caption-space");
     if(!at1::native_ui::valid(canvas))return fail("window-hud-caption-payload");
@@ -110,9 +114,11 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
     try {
         at1::window_ui::ImageQuad image;image.bounds=geometry.bounds;
         image.width=canvas.width*canvas.raster_scale;image.height=canvas.height*canvas.raster_scale;
-        image.pixels.reserve(canvas.rgba.size());
-        for(auto pixel:canvas.rgba){if(pixel>>24>128)return fail("window-hud-caption-alpha");
-            image.pixels.push_back(at1::hud_canvas::conventional_alpha(pixel));}
+        image.pixels.reserve(std::size_t(image.width)*image.height);
+        for(const auto pixel:canvas.rgba) {
+            if(pixel>>24>128)return fail("window-hud-caption-alpha");
+            image.pixels.push_back(at1::hud_canvas::conventional_alpha(pixel));
+        }
         const auto uv=geometry.fraction;
         image.source_uv=at1::ui_coordinates::RectD{uv.left*image.width,uv.top*image.height,
             uv.right*image.width,uv.bottom*image.height};

@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import os,shlex,sys,tempfile,subprocess,unittest
 import pytest
-from items_kernel_sources import ITEMS_KERNEL_SOURCES
+from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
 import test_native_recipe_pointer as original
 ROOT=Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.usefixtures("raw_aot", "wide_stage")
@@ -46,7 +46,7 @@ class WideRecipeDesktop(unittest.TestCase):
     f=(ROOT/'tests/input/wide_recipe_desktop_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')
     with tempfile.TemporaryDirectory() as d:
       path=Path(d);source=path/'items-desktop.cpp';binary=path/'items-desktop'
-      source.write_text('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+bodies+f[1])
+      source.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+bodies+f[1],wide_geometry='true'))
       inc=['-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host')]
       flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
       command=[*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-pthread',*flags,*inc,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(source),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(binary)]

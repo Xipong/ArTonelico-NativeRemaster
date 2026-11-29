@@ -6,10 +6,11 @@
 
 #include <cstdint>
 #include <cstring>
+#include <cassert>
 
 namespace ps2 {
 
-inline constexpr std::uint32_t kRamSize = 32u << 20;
+inline constexpr std::uint32_t kRamSize = ram_address::kSize;
 inline constexpr std::uint32_t kScratchpadBase = 0x70000000u;
 inline constexpr std::uint32_t kScratchpadSize = 16u << 10;
 
@@ -66,6 +67,26 @@ inline T load(const void *p) {
 
 template <typename T>
 inline void store(void *p, T v) { std::memcpy(p, &v, sizeof v); }
+
+// A producer keeps its original admission, clipping, scheduling and completion
+// policy. Publish only the physical span it is actually about to write, after
+// staging has succeeded and before any callback/ACK can consume the new bytes.
+inline void copy_to_ram(std::uint32_t at, const void *data, std::size_t bytes) {
+    assert(at <= kRamSize && bytes <= kRamSize - at);
+    if (!bytes) return;
+    scene_registry_revision::written(at, static_cast<unsigned>(bytes));
+    std::memcpy(g_ram + at, data, bytes);
+}
+
+inline void fill_ram(std::uint32_t at, int value, std::size_t bytes) {
+    assert(at <= kRamSize && bytes <= kRamSize - at);
+    if (!bytes) return;
+    scene_registry_revision::written(at, static_cast<unsigned>(bytes));
+    std::memset(g_ram + at, value, bytes);
+}
+
+template <typename T>
+inline void store_ram(std::uint32_t at, T value) { copy_to_ram(at, &value, sizeof value); }
 
 // All AOT stores update native-command provenance before writing game memory.
 inline void note_scratch_write(std::uint32_t a, unsigned bytes) {

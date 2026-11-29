@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "native_input_geometry.hpp"
 
 namespace at1::dialogue_scene { struct Receipt; }
 namespace ps2 {
@@ -38,4 +39,6 @@ void native_pointer_presented(std::uint64_t source, bool success);
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches);
 void native_pointer_presented(std::uint64_t source,bool success,bool source_viewport_matches,
                               const ::at1::dialogue_scene::Receipt &side);
+void native_pointer_presented(std::uint64_t source,bool success,bool source_viewport_matches,
+                              const ::at1::dialogue_scene::Receipt &side,desktop_input::GeometryReceipt geometry);
 }

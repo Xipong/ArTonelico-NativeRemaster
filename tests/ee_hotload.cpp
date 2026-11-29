@@ -2,6 +2,7 @@
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
 #include "hw.hpp"
+#include "at1_hip_scene.hpp"
 #include <cstdio>
 #include <array>
 #include <cstring>
@@ -12,6 +13,8 @@
 namespace ps2::quick { void load(); }
 namespace fixture {
 extern bool fail_snapshot;
+extern bool text_cold_boot;
+extern unsigned snapshots;
 extern unsigned input_timeline_audio_resets, music_bindings_resets, music_loop_resets;
 }
 namespace {
@@ -37,6 +40,7 @@ void check_input_reset() {
 }
 int main(int argc,char** argv) {
     if(argc!=2)return 2;
+    ps2::hip_scene::reset_source(true); // the synthetic fixture starts with cold, zeroed source memory
     constexpr std::uint32_t base=0x1000000;
     // 126 NOPs then jr ra / addiu v0: only the last (delay-slot) word differs.
     // Spot checks of unchanged early words must not be mistaken for a rematch.
@@ -67,10 +71,13 @@ int main(int argc,char** argv) {
     auto invalid=state_a;invalid[0]^=1;
     std::memcpy(ps2::g_ram+base,a,sizeof a);
     queue_input();check(!ps2::load_state(invalid.data(),invalid.size()),"bad magic rejected before RAM mutation");
-    check_input_reset();
+    check(ps2::native_input_frame().down[0]==at1::input::bit(at1::input::Action::confirm),
+          "early refused load preserves the current input timeline");
+    ps2::reset_native_input();
     check(run()==2,"preflight rejection leaves cached image untouched");
     std::memcpy(ps2::g_ram+base,b,sizeof b);flush();check(run()==2,"cache B before partial read");
-    queue_input();check(!ps2::load_state(state_a.data(),state_a.size()-4),"truncated tail rejected after RAM read");
+    auto partial=state_a;partial.erase(partial.end()-12,partial.end()-8);
+    queue_input();check(!ps2::load_state(partial.data(),partial.size()),"valid envelope with damaged payload fails after RAM read");
     check_input_reset();
     check(run()==1,"partial-read failure cannot retain future-image cache");
     // F8 must use the same timeline reset as a file load and roll back a
@@ -90,6 +97,22 @@ int main(int argc,char** argv) {
         ps2::QuickNotice notice;
         check(ps2::quick_notice(notice) && notice.kind == kind, message);
     };
+    // Public F8 admission precedes even the rollback snapshot. Neither a
+    // cold-only feature nor a bad package prefix may disturb the live image.
+    for(bool guarded:{false,true}) {
+        auto early=state_a;if(!guarded)early[12]^=1;
+        write_quick(early);queue_input();
+        const auto snapshots=fixture::snapshots;
+        const auto audio=fixture::input_timeline_audio_resets;
+        fixture::text_cold_boot=guarded;
+        ps2::quick::load();
+        fixture::text_cold_boot=false;
+        expect_quick(4,"F8 reports admission refusal");
+        check(fixture::snapshots==snapshots&&fixture::input_timeline_audio_resets==audio&&
+              ps2::native_input_frame().down[0]==at1::input::bit(at1::input::Action::confirm),
+              "refused F8 leaves backup, input and host owners untouched");
+        ps2::reset_native_input();
+    }
     write_quick(state_b);
     queue_input();
     auto audio_resets = fixture::input_timeline_audio_resets;

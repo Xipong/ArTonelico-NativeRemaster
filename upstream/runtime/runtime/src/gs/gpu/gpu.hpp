@@ -14,6 +14,7 @@
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
 #include "at1_title_backdrop.hpp"
+#include "../../../../engine/include/at1/scene_motion.hpp"
 
 namespace at1::hd { struct Image; }
 namespace at1::effect_author { struct Group; }
@@ -128,7 +129,7 @@ struct ScheduledMotionPair {
     std::uint64_t before{}, after{};
     PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};
     PresentationClock::time_point midpoint{}, midpoint_expires{}; // fixed pair-local host turn
-    PresentationClock::time_point held_deadline{}; // layer change inside a certified world interval
+    std::array<PresentationClock::time_point,::at1::scene_motion::max_held_sources> held_deadlines{};
     explicit operator bool() const noexcept { return before && after; }
 };
 struct ScheduledMotionSlot {

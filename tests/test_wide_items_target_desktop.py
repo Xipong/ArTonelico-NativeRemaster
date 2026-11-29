@@ -1,7 +1,7 @@
 """Actual wide target frame packets -> sealed source grid -> ACK -> original actor consumer."""
 import os,shlex,subprocess,tempfile
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_SOURCES
+from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
 import test_items_target as source
 import test_native_items_pointer as old
 ROOT=Path(__file__).resolve().parents[1]
@@ -86,7 +86,7 @@ int main(int argc,char**argv){try{
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
  with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'desktop.cpp';p.write_text('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support);exe=d/'desktop'
+  d=Path(d);p=d/'desktop.cpp';p.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support, wide_geometry='true'));exe=d/'desktop'
 
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)

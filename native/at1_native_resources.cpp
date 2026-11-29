@@ -114,7 +114,7 @@ std::array<char,64> Session::state_binding(std::uint32_t mask) const {
     }
     return result;
 }
-void Session::state(ps2::state::Stream &s) {
+void Session::state(ps2::state::Stream &s, bool restore) {
     s.tag("at1res");
     std::uint32_t active=active_;
     s.pod(active);
@@ -146,7 +146,7 @@ void Session::state(ps2::state::Stream &s) {
         for(std::size_t j=0;j<i;++j) if(pending[j].frame==p.frame)
             throw std::runtime_error("AT1RES duplicate pending state");
     }
-    if(s.loading()) { pending_=pending; active_=active; }
+    if(s.loading() && restore) { pending_=pending; active_=active; }
 }
 std::uint32_t Session::prepare(Cpu &c) {
     if(!ready()) return 0;
@@ -194,8 +194,7 @@ bool Session::finish(Cpu &c) {
        dest<kResourceLoader.minimum_allocation || overlap(dest,data.size(),p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
        overlap(dest,data.size(),p.name,p.name_size) || overlap(dest,data.size(),p.out,4))
         throw std::runtime_error("AT1RES fatal post-allocation ABI/span/alias drift");
-    scene_registry_revision::written(dest,unsigned(data.size()));
-    std::memcpy(PS2_RAM+dest,data.data(),data.size());
+    copy_to_ram(dest,data.data(),data.size());
     st32(p.out,std::uint32_t(data.size()));
     // One witness per loose root per process, after the actual guest copy.
     // Admission at startup does not prove that the game requested a texture.

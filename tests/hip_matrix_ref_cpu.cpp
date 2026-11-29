@@ -1,4 +1,5 @@
 #include "at1_hip_matrix_ref.hpp"
+#include "at1_scene_fade.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -53,6 +54,10 @@ void set_path3_masked(bool) { std::abort(); }
 void scan_signals(int,const std::uint8_t *,unsigned) { std::abort(); }
 void transfer(int,const std::uint8_t *,unsigned) { std::abort(); }
 void transfer_native(const at1::native_packets::Message &) { std::abort(); }
+bool sparse_hse_ready() { unexpected(__func__); }
+bool transfer_deferred(std::span<const std::uint8_t>,std::span<const at1::deferred_enter::Operation>) { unexpected(__func__); }
+void transfer_sparse_hse(const at1::native_packets::Message &) { unexpected(__func__); }
+void transfer_fade(const std::uint8_t *,unsigned,gs::scene_fade::Receipt) { unexpected(__func__); }
 void transfer_scene(const at1_scene_provenance::Message &) { std::abort(); }
 void transfer_hse(const std::uint8_t *,unsigned,std::span<const at1_scene_capture::hse_gif::Claim>) { std::abort(); }
 void transfer_q38(const std::uint8_t *,unsigned,const q38_source::Receipt &) { std::abort(); }

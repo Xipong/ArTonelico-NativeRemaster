@@ -13,7 +13,7 @@ inline at1::native_ui::Canvas raster(const at1::native_ui::Canvas &input) {
     const int w=int(input.width)*4,h=int(input.height)*4;
     out.rgba.assign(std::size_t(w)*h,0);
     const auto kind=input.ink->mode;
-    const auto opacity=kind==ui::InkMode::speaker?128u:input.ink_opacity;
+    const auto opacity=kind==ui::OutlineMode::speaker?128u:input.ink_opacity;
     constexpr int step=384,area=step*step;
     const auto ceil=[](int x){return int(at1::ui_coordinates::source::ceil_div(x,step));};
     const auto floor=[](int x){return int(at1::ui_coordinates::source::floor_div(x,step));};
@@ -21,7 +21,7 @@ inline at1::native_ui::Canvas raster(const at1::native_ui::Canvas &input) {
         const auto texel=[&](int sx,int sy) {
             return unsigned(((*g.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u);
         };
-        if(kind==ui::InkMode::area) {
+        if(kind==ui::OutlineMode::area) {
             const int left=g.x+int(g.x0)*g.cell_x,top=g.y+int(g.y0)*g.cell_y;
             const int right=g.x+int(g.x1)*g.cell_x,bottom=g.y+int(g.y1)*g.cell_y;
             for(int y=std::max(0,floor(top));y<std::min(h,ceil(bottom));++y)
@@ -47,11 +47,11 @@ inline at1::native_ui::Canvas raster(const at1::native_ui::Canvas &input) {
                 for(int x=std::max(0,ceil(left-step/2));x<std::min(w,ceil(right-step/2));++x) {
                     const auto a=texel((x*step+step/2-g.x)/g.cell_x,(y*step+step/2-g.y)/g.cell_y);
                     auto &p=out.rgba[y*w+x];
-                    if(a)p=std::max(p,(g.rgba&0xffffffu)|(((a*opacity+7)/15)<<24));
+                    if(a)p=std::max(p,input.ink_rgb|(((a*opacity+7)/15)<<24));
                 }
         }
     }
-    if(kind==ui::InkMode::speaker) {
+    if(kind==ui::OutlineMode::speaker) {
         const auto fill=out.rgba;
         for(int y=0;y<h;++y)for(int x=0;x<w;++x) {
             const auto p=fill[y*w+x];const auto a=p>>24;

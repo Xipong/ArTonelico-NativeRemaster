@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_pc_scene_sprite_owner import RUNTIME_INCLUDE, portrait_types, scope
+from test_pc_scene_sprite_owner import RUNTIME, RUNTIME_INCLUDE, portrait_types, scope
 
 ROOT = Path(__file__).resolve().parents[1]
 GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
@@ -36,6 +36,7 @@ class Test(unittest.TestCase):
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_packets.hpp"
 #include "at1_q38_source.hpp"
+#include "at1/rgb24_title_layer.hpp"
 using WGPUTexture=void*;using WGPUTextureView=void*;
 namespace q38_source=ps2::q38_source;
 namespace battle_numbers=::at1::battle_numbers;
@@ -50,7 +51,7 @@ void scene_position(unsigned p){assert(p==0);}
 void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){
  seen=true;frozen=b.frozen_snapshot;requires_mip=mip;ordinals_valid=b.portrait_ordinals_valid;
  fringe=b.fringe?b.fringe->neighbour:~0u;
- tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42);
+ tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42&&b.input_source==43);
  party_ordinals_valid=b.party_ordinals_valid;
  party_tickets.assign(b.party.begin(),b.party.end());
  sprite_ids.clear();
@@ -72,8 +73,11 @@ struct Batch {
  std::vector<unsigned> setups=std::vector<unsigned>(kSetupWords),mips=std::vector<unsigned>(kMipWords);
  std::array<hw::ScenePortrait,hw::kScenePortraitLimit> portraits{};
  unsigned portrait_count=0;bool portrait_overflow=false;
+ std::array<hw::ScenePortrait,at1::presented_geometry::parts_capacity> pointer_parts{};
+ unsigned pointer_count=0;bool pointer_overflow=false;
  std::array<hw::ScenePartySprite,160> party{};
  unsigned party_count=0;bool party_overflow=false;
+ """+scope(s,'struct ActorTip {')+""" actor_tip;
  BatchFringe fringe;
  unsigned fbp=0,fbw=0,fpsm=0,zbp=0,zpsm=0;bool zte=false,zwrite=false,any_mip=false;
  int minx=0,miny=0,maxx=0,maxy=0;
@@ -85,8 +89,10 @@ bool scene_audit_includes(std::uint64_t){return false;}
 void revalidate_batch_fringe(Batch&,unsigned,std::size_t,unsigned,unsigned){} // actual proof covered by the fringe fixture
 unsigned lo=0,hi=0;void snapshot_batch(unsigned,unsigned&a,unsigned&z){a=lo;z=hi;}
 std::uint64_t frame_count(){return 42;}
+namespace ps2::gs { std::uint64_t input_source_frame() noexcept {return 43;} }
 struct GifWork { enum { hd, scene }; struct Scope { explicit Scope(int) {} }; };
 struct {bool batch=false; hw::TitleLayer batch_layer{};} g_title_backdrop;
+std::optional<at1::wgpu_scene::RGB24WholeLayer> title_whole_coat(){assert(!g_title_backdrop.batch);return {};}
 unsigned g_serial=0;
 unsigned title_material(unsigned){std::abort();}
 unsigned plan_hd(unsigned){return ~0u;}
@@ -103,7 +109,8 @@ void handoff(){ Batch &b = ::b;
    (p / 'handoff.cpp').write_text(code)
    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                   '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME_INCLUDE), str(p / 'handoff.cpp'), '-o', str(p / 'handoff')], check=True, timeout=90)
+                   '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME/'engine/include'),
+                   str(p / 'handoff.cpp'), '-o', str(p / 'handoff')], check=True, timeout=90)
    subprocess.run([str(p / 'handoff')], check=True, timeout=30,
                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
 

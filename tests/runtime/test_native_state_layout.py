@@ -56,11 +56,16 @@ def built_state_machine(tmp_path_factory):
     assert f'kStateVersion = {layout.CURRENT_STATE_VERSION};' in constants
     cold_boot = re.search(r'^bool native_labels_cold_boot\(\) \{.*?^\}', source, re.M | re.S)[0]
     helpers = [re.search(pattern, source, re.M | re.S)[0] for pattern in (
+        r'^enum class TimelineOperation.*?;',
+        r'^const char \*timeline_admission_error\(.*?^\}',
         r'^const char \*state_header_error\(.*?^\}',
         r'^const char \*state_envelope_error\(.*?^\}',
+        r'^void machine_state_prefix\(.*?^\}',
+        r'^void preflight_state_load\(.*?^\}',
+        r'^void retire_native_timeline\(.*?^\}',
         r'^static bool load_state_data\(.*?^\}',
     )]
-    extracted = '\n'.join((constants, *helpers[:2], cold_boot, body, helpers[2], ''))
+    extracted = '\n'.join((constants, cold_boot, *helpers[:-1], body, helpers[-1], ''))
     (root / 'production_machine_state.inc').write_text(extracted)
     exe = root / 'state-fixture'
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')

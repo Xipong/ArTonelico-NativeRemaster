@@ -142,6 +142,7 @@ def test_resuming_bank_keeps_evicted_attachment_until_submission(tmp_path):
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include "at1_dialogue_scene.hpp"
 namespace live {
 struct Gen {
     Gen(unsigned n, bool &alive) : id(n), alive(alive) { alive=true; }
@@ -149,6 +150,12 @@ struct Gen {
     unsigned id,w=458,h=458,logical_w=256,logical_h=256;
     bool &alive, widescreen=false;
     float x_scale=1.f;
+    at1::dialogue_scene::Receipt dialogue_paint;
+    struct PortraitPaint {
+        at1::dialogue_scene::PortraitLink link;
+        at1::ui_coordinates::DisplayMetrics display;
+    };
+    std::array<PortraitPaint,2> portrait_paint;
 };
 struct DeferredScene {
     std::unique_ptr<Gen> gen;
@@ -205,6 +212,7 @@ int main() {
     binary=tmp_path/'retained-bank-lifetime'
     source.write_text(code)
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20',
+                    '-I'+str(ROOT/'native'), '-I'+str(RT/'include'),
                     '-Wall','-Wextra','-Werror','-fsanitize=undefined',
                     '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
     subprocess.run([str(binary)],check=True,timeout=5)

@@ -177,8 +177,37 @@ void native_main_result(ps2::Cpu&,std::uint32_t,std::uint32_t);extern int native
 using ps2::at1_desktop_pointer::Owner;
 auto &co=ps2::at1_desktop_pointer::session();
 void clock_at(unsigned f){ps2::test_frame=ps2::test_run=f;}
-void submit(unsigned f){clock_at(f);co.on_frame_submitted(ram,f);}
-bool ack(unsigned f,bool success=true){bool r=false;std::thread render([&]{r=co.on_frame_presented(f,success);});render.join();return r;}
+namespace fixture_geometry=::at1::presented_geometry;
+desktop_input::GeometryReceipt fixture_visible_geometry;
+void submit(unsigned f){
+ // The extracted original draws stop at the controlled renderer endpoint.
+ // Their source bounds/actions are still collected by the real Coordinator;
+ // issue one completion marker only when no packet endpoint ran in this slice.
+ if(fixture_geometry::active && fixture_geometry::active.identity.source==f && !fixture_geometry::parts)
+     check(fixture_geometry::issue()==0,"controlled renderer completion marker");
+ clock_at(f);co.on_frame_submitted(ram,f);
+}
+desktop_input::GeometryReceipt rendered_geometry(unsigned scanout,::at1::dialogue_scene::Receipt side={}) {
+ const auto source=fixture_geometry::find(side.source?side.source:scanout);
+ if(!source || !source->actions || !source->parts)return {};
+ fixture_geometry::Roster roster;
+ const auto &ticket=source->ticket;
+ for(unsigned i=0;i<source->parts;++i)roster.accept(ticket.identity.source,ticket.identity.serial,ticket.packet_epoch,i);
+ if(!roster.complete(*source))return {};
+ auto scale=transport.environment().widescreen ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale;
+ if(source->dialogue_serial || side) {
+     if(!side.shown_at(scanout) || side.serial!=source->dialogue_serial || side.slot!=source->dialogue_slot)return {};
+     scale=side.x_scale;
+ }
+ return fixture_geometry::project(source,side?side.generation:1000+scanout,scale,side?side.dx:0);
+}
+bool ack(unsigned f,bool success=true){
+ const auto geometry=rendered_geometry(f);
+ bool r=false;std::thread render([&]{
+     if(success){transport.shown_scene(0,f,false,geometry);fixture_visible_geometry=geometry;}
+     r=co.on_frame_presented(f,success,true,0,{},geometry);
+ });render.join();return r;
+}
 void flush(){co.frame_boundary(ram);}
 void draw_dialogue(){ps2::Cpu c{};c.budget=1000000;c.r[17].w[0]=SLOT+16;c.r[29].w[0]=SP;c.r[13].w[0]=0x58efe0;c.r[12].w[0]=20;native_draw(c,0,0);}
 void dclick(int x=110,int y=220){auto r=transport.click(ps2::test_frame,(x*65536+639)/640,(y*65536+447)/448,false);check(r.buttons==0,"global confirm leaked");}
@@ -338,8 +367,12 @@ void shifted_dialogue_input() {
         return side::Receipt{frame,ticket.serial,SLOT,ticket.placement.shift(scale).value(),scale,100+frame,frame};
     };
     const auto complete=[&](unsigned frame,const side::Receipt &receipt,bool success=true) {
+        const auto geometry=rendered_geometry(frame,receipt);
         bool acked=false;
-        std::thread render([&]{acked=co.on_frame_presented(frame,success,true,0,receipt);});
+        std::thread render([&]{
+            if(success){transport.shown_scene(0,frame,false,geometry);fixture_visible_geometry=geometry;}
+            acked=co.on_frame_presented(frame,success,true,0,receipt,geometry);
+        });
         render.join();
         check(acked,"exact shift ACK did not reach source mailbox");
         flush();
@@ -354,8 +387,14 @@ void shifted_dialogue_input() {
     receipt=draw(14);
     check(!session().presented(),"relocated pointer was visible before the actual ACK");
     complete(14,receipt);
-    check(session().presented() && session().presented()->rect.left==102+receipt.dx,
-          "exact settled body did not move after native present");
+    // The renderer first projects the original chrome, then adds its common
+    // float displacement. Folding dx into a double source projection changes
+    // the result at non-binary aspect ratios (notably this 21:9 case).
+    const ::at1::ui_coordinates::source::HorizontalPlacement placement{1680,scale,receipt.dx};
+    const auto displayed_left=(::at1::camera::project_x(102.,640,scale)+placement.projected_delta())*65536./640.;
+    check(session().presented() && session().presented()->rect.left==102 && fixture_visible_geometry &&
+          std::abs(fixture_visible_geometry->bounds[0].left-displayed_left)<1e-6,
+          "displayed shift changed source bounds or lost rendered hit geometry");
 
     receipt=draw(15);
     complete(15,{});
@@ -371,8 +410,9 @@ void shifted_dialogue_input() {
           "retained snapshot was visible without its own scanout");
     receipt.scanout=18;
     complete(18,receipt);
-    check(session().presented() && session().presented()->frame==18 &&
-          session().presented()->side_serial==receipt.serial && session().presented()->rect.left==102+receipt.dx,
+    check(session().presented() && session().presented()->frame==17 && fixture_visible_geometry &&
+          fixture_visible_geometry->identity.source==17 && fixture_visible_geometry->image==receipt.generation &&
+          session().presented()->side_serial==receipt.serial && session().presented()->rect.left==102,
           "scanout failed to publish the exact previous painted author");
     dclick(int(std::ceil(::at1::camera::project_x(110.,640,scale))),220);
     consumer();check(ram[SLOT+95]==2,"old baseline rect consumed shifted dialogue");
@@ -414,7 +454,9 @@ int main(int argc,char **argv){try{
  {ps2::Cpu moved{};moved.r[17].w[0]=SLOT+16;moved.r[15].w[0]=0x58efe0;moved.r[29].w[0]=SP;moved.r[6].w[0]=130;moved.r[7].w[0]=203;co.before_draw(moved,ram);co.after_draw(moved,ram);}
  submit(15);ack(14);flush();
  check(session().presented()&&session().presented()->frame==14&&session().presented()->rect.left==102,"newest draw substituted for ACK");
- check(!ack(14),"duplicate ACK");ack(15,false);flush();check(!session().presented(),"failed surface retained dialogue");
+ check(!ack(14),"duplicate ACK");ack(15,false);flush();
+ check(session().presented()&&session().presented()->frame==14&&session().presented()->rect.left==102,
+       "failed surface replaced the still-visible dialogue author");
  // Named/tail body is the same proven primitive, not full-viewport confirm.
  fixture();birth();named();submit(16);ack(16);flush();check(session().presented()&&session().presented()->rect.top==179,"named final body");
  dclick(10,10);consumer();check(ram[SLOT+95]==2,"outside named body confirmed");
@@ -503,11 +545,12 @@ int main(int argc,char **argv){try{
  ps2::st32(SLOT+20,209);ps2::st32(SLOT+24,241);flush();
  check(session().presented()&&session().presented()->frame==38,"capture token aged valid two-frame ACK");
  dclick();consumer();check(ram[SLOT+95]==8&&ps2::ld32(0xadea30)==0,"two-frame original consumer rejected or leaked global confirm");
- // Retire the other outstanding ACKs before the independent age-three case.
+ // Retire the other outstanding ACKs before the independent held-image case.
  transport.publish_environment({true,true,false,8});flush();
  draw_dialogue();submit(41);draw_dialogue();submit(42);draw_dialogue();submit(43);
  check(ack(41),"age-three ACK mailbox missing");clock_at(44);flush();
- check(!session().presented(),"age-three ACK must still refuse");
+ check(session().presented()&&session().presented()->frame==41&&transport.image_current(fixture_visible_geometry),
+       "exact still-visible dialogue expired solely because its source age reached three");
  // A first ACK grants keyboard navigation for the authenticated source
  // lifetime, independently of the short-lived click image. Real advancing
  // frames and selector evaluations must not turn a held direction into pulses.
@@ -526,6 +569,7 @@ int main(int argc,char **argv){try{
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"focus regain invented main keyboard ACK");
  // Wide source ACK uses the same compressed row coordinates as its
  // authenticated cap/fill/text draw. The old uncompressed position must miss.
+ ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
  transport.publish_environment({true,true,true,10});flush();
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"wide change inherited ACK");
  check(!transport.click(165,12288,12000,false).owned,"wide change inherited pointer ACK");
@@ -645,7 +689,7 @@ int main(int argc,char **argv){try{
  transport.publish_environment({true,true,wide,wide?14u:13u});flush();
  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status focus regain invented ACK");status_ack();
  status_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();
- check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status failed presentation kept lease");status_ack();
+ check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed status Present revoked the still-visible lease");status_ack();
  // Exact Status horizontal tab consumer, actual left/right/cancel native pad bits.
  for(unsigned button:{0x80u,0x20u,0x4000u}){
   ps2::st32(ST,1|2|4|8);ps2::st32(ST+4,3);ps2::st32(ST+8,1);ps2::st32(0xadea30,button);
@@ -697,7 +741,7 @@ int main(int argc,char **argv){try{
  ps2::st32(GP-20544,SAVE);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"restored Save singleton reused ACK");save_ack();
  c.r[4].w[0]=0x1600000;c.r[29].w[0]=ES-1024;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save leaked to unknown modal");
  c.r[16].w[0]=0x1600000;c.r[29].w[0]=ES-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save unknown modal return invented ACK");save_ack();
- save_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save failed presentation retained lease");save_ack();
+ save_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Save Present revoked the still-visible lease");save_ack();
  // Original 12-slot native input handler, including real busy getter/setter.
  // Confirm returns a native result only; no save writer or filesystem is invoked.
  for(unsigned occupied:{0u,1u})for(unsigned selected=0;selected<12;++selected)for(unsigned button:{0x10u,0x40u,0x2000u,0x4000u}){
@@ -808,7 +852,7 @@ int main(int argc,char **argv){try{
  indexed_ack();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive same-object frame acquired fresh root ACK");
  c.r[16].w[0]=O;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);ps2::st32(O+1032,1);flush();
  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive return invented root ACK");indexed_ack();
- indexed_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed failed present retained lease");indexed_ack();
+ indexed_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed indexed Present revoked the still-visible lease");indexed_ack();
  ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed callback drift retained lease");ps2::st32(O+432,inp[0]);indexed_ack();
  c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C6D48(c);flush();
  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed source teardown retained lease");
@@ -853,7 +897,7 @@ int main(int argc,char **argv){try{
   if(phase){c.r[16].w[0]=O;c.r[29].w[0]=O-144;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);frame=O;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation child exit retained ACK");present();}
  }
  for(unsigned phase:{4u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation unknown phase admitted");ps2::st16(O,0);present();}
- draw();auto failed=ps2::frame_count()+1;clock_at(failed);co.on_frame_submitted(ram,failed,false);ack(failed,false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation failed present retained lease");present();
+ draw();auto failed=ps2::frame_count()+1;clock_at(failed);co.on_frame_submitted(ram,failed,false);ack(failed,false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Formation Present revoked the still-visible lease");present();
  transport.publish_environment({true,false,wide,wide?24u:23u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation focus loss retained ACK");transport.publish_environment({true,true,wide,wide?24u:23u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation focus regain invented ACK");present();
  ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation callback drift admitted");ps2::st32(O+432,inp[0]);present();
  c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C8B74(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation exit retained ACK");
@@ -885,7 +929,7 @@ int main(int argc,char **argv){try{
  c.r[16].w[0]=O;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);ps2::st32(O+1032,1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song parent return inherited ACK");present();
  transport.publish_environment({true,false,wide,wide?26u:25u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song focus loss retained ACK");transport.publish_environment({true,true,wide,wide?26u:25u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song focus return inherited ACK");present();
  ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song callback drift admitted");ps2::st32(O+432,0x2caaa0);present();
- draw();auto fail=ps2::frame_count()+1;clock_at(fail);co.on_frame_submitted(ram,fail,false);ack(fail,false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song failed present retained ACK");present();
+ draw();auto fail=ps2::frame_count()+1;clock_at(fail);co.on_frame_submitted(ram,fail,false);ack(fail,false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Song Present revoked the still-visible lease");present();
  c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002CADC0(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song exit retained ACK");
  }
  // Help heap owner, tied to original allocation/dispatch rather than RAM shape.
@@ -1258,7 +1302,7 @@ int main(int argc,char **argv){try{
    flush();check(co.owner()==Owner::reyvateil&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil separate lifetime");
    auto rp=[&](bool ok=true,bool image=true){reyv_capture=gallery_capture=true;gallery_skip_image=!image;gallery_image_packets=0;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-(ps2::ld16(O+2)==4?208u:ps2::ld16(O+2)==1?128u:48u);c.r[31].w[0]=0x13cd50;reyv_draw(c,0,0);reyv_capture=gallery_capture=false;gallery_skip_image=false;check(c.pc==0x13cd50&&gallery_image_packets==(image?1u:0u),"Reyvateil actual image path");auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
    rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil actual image ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Reyvateil invented pointer");
-   rp(false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil failed ACK");rp();rp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil skipped image");rp();
+   rp(false);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Reyvateil Present revoked the still-visible lease");rp();rp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil skipped image");rp();
    for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2522u,2528u,3612u,3616u,3624u,3632u,7076u,7136u,7152u}){auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2516?256:1));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil source drift");ps2::st32(O+off,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil repair inherited ACK");rp();}
    for(unsigned address:{0xc3ee20u,0xc3ee24u,0xc3ee28u}){auto v=ps2::ld32(address);ps2::st32(address,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil image identity/visibility drift");ps2::st32(address,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil image repair reused ACK");rp();}
    constexpr unsigned actor_ids[]={1,2,7};for(unsigned i=0;i<3;++i){const auto table=0x6f2028+4*actor_ids[i],record=O+3616+8*i,v=ps2::ld32(table);ps2::st32(table,v+4);ps2::st32(record,v+4);flush();rp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil coordinated label-table drift");ps2::st32(table,v);ps2::st32(record,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil label repair reused ACK");rp();}
@@ -1280,7 +1324,7 @@ int main(int argc,char **argv){try{
     for(unsigned tick=0;tick<16;++tick){reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=Q;c.r[29].w[0]=O-320;c.r[31].w[0]=0x765432;reyv_popup_draw(c,0,0);reyv_capture=false;}
     rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil options image ACK");
     for(unsigned address:{O-56,O-96,O+834}){const auto old=ps2::ld32(address);ps2::st32(address,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil nested return chain drift");ps2::st32(address,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil nested repair reused ACK");rp();}
-    rp(false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil options failed image ACK");rp();rp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil options missing image");rp();
+    rp(false);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Reyvateil options Present revoked the still-visible lease");rp();rp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil options missing image");rp();
     ps2::st32(0xadea28,32768);rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil options Square wrongly hides overlay");ps2::st32(0xadea28,0);
     for(unsigned off:{0u,2u,1032u,2532u,2544u,2548u,2552u,2556u,3584u,3588u,3596u,3602u,3608u,3636u,3640u,3648u,3656u}){auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==3596?256:1));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil option source drift");ps2::st32(O+off,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil option repair reused ACK");rp();}
     for(unsigned i=0;i<3;++i){const auto table=0xa3ad50+4*i,record=O+3640+8*i,v=ps2::ld32(table);ps2::st32(table,v+4);ps2::st32(record,v+4);flush();rp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil option coordinated label drift");ps2::st32(table,v);ps2::st32(record,v);rp();}
@@ -1327,7 +1371,7 @@ int main(int argc,char **argv){try{
    auto gp=[&](bool ok=true){grath_capture=true;grath_draw_calls=0;c={};c.budget=1000000;c.r[4].w[0]=0x1110000;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;grath_draw(c,0,0);grath_capture=false;check(c.pc==0x13cd50&&grath_draw_calls==7,"Grathnode incomplete original draw");auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
    c={};c.r[4].w[0]=0x1110000;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D663C(c);submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode partial draw admitted");
    gp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode missing full draw ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Grathnode invented pointer");
-   gp(false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode failed ACK");gp();
+   gp(false);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Grathnode Present revoked the still-visible lease");gp();
    for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1036u,2068u,2076u,2084u,2184u,2196u,2208u,2220u,2224u,2228u,2232u,2240u,2244u,3290u,3292u,3294u,3296u,22608u,23742u,27888u,27892u,27904u}){
     const auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2076?256:1));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode source shape drift");ps2::st32(O+off,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode repair reused ACK");gp();
    }
@@ -1373,7 +1417,7 @@ int main(int argc,char **argv){try{
     ps2::st32(0xc3ee28,0);flush();gp(true,true,28);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery invisible selected image admitted");
     ps2::st32(0xc3ee28,64);flush();gp(true,true,28);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery blended selected image missing ACK");
     ps2::st32(0xc3ee28,128);gp();
-    gp(false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery failed image presentation");gp();gp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery skipped image accepted overlay ACK");gp();
+    gp(false);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Gallery Present revoked the still-visible lease");gp();gp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery skipped image accepted overlay ACK");gp();
     for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1064u,1068u,1076u,3328u,3332u,4020u,4140u,4144u}){const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery source drift");ps2::st32(O+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery repair reused ACK");gp();}
     for(unsigned a:{0xc3ee20u,0xc3ee24u}){const auto old=ps2::ld32(a);ps2::st32(a,old+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery wrong image ID");ps2::st32(a,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery image repair reused ACK");gp();}
     for(unsigned edge:{32u,128u,1024u,2048u,16384u}) {
@@ -1489,7 +1533,7 @@ int main(int argc,char **argv){try{
  ps2::st16(SHOP,3);c.r[5].w[0]=SHOP;c.r[29].w[0]=SHOP-48;c.r[31].w[0]=0x13cd50;equipment_hook_002DBBA8(c);
  ps2::st16(SHOP,10);ps2::st32(SHOP-80+16,0x13cd50);c.r[17].w[0]=0xade9c0;equipment_hook_002DBD68(c);
  submit(ps2::frame_count()+1);ack(ps2::frame_count());flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop mixed-phase draw admitted");
- shop_ack();shop_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop failed presentation kept lease");shop_ack();
+ shop_ack();shop_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"failed Shop Present revoked the still-visible lease");shop_ack();
  for(unsigned phase:{3u,10u})for(unsigned button:{0x2000u,0x4000u}){
   ps2::st16(SHOP,phase);flush();shop_ack();
   mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+G+58);

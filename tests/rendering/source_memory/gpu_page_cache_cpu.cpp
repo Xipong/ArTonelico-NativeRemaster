@@ -104,7 +104,7 @@ void late() {
         while (!entered.load()) std::this_thread::yield();
         check(submits == before_submit && g_commands.empty(), "handoff fixture did not delay real QueueSubmit after owner clear");
     }
-    check(g_download_page.revision != revision && !g_download_page.valid, "owner admission did not invalidate before handoff");
+    check(page_key(at).revision != revision, "encoded write did not revise its page before handoff");
     release.store(true);
     post::drain();
     finish_hook = {};
@@ -133,21 +133,27 @@ void errors() {
 void writers() {
     setup(); sync_exact();
     const auto miss = [&] { const auto before = maps; sync_exact(); check(maps == before + 1, "intervening pending/submitted work reused stale bytes"); };
-    // Full/partial/depth/high-byte and unrelated writes are all conservative misses.
+    const auto hit = [&] { const auto before = maps; sync_exact(); check(maps == before, "unrelated work invalidated a retained page"); };
+    // All overlapping byte planes invalidate, independently of their format.
     for (const auto psm : {PSMCT32, PSMCT24, PSMT8H, PSMZ32}) {
         feed(state(psm, at / 256, 1, 0, 0, 1, 1), bytes(psm == PSMCT24 ? 3 : psm == PSMT8H ? 1 : 4, 42 + psm));
         check(!g_pre.empty(), "writer fixture did not leave a pending pre-op"); miss();
     }
-    feed(state(PSMCT32, 1024, 1, 0, 0, 1, 1), bytes(4, 144)); finish(); miss();
+    feed(state(PSMCT32, 1024, 1, 0, 0, 1, 1), bytes(4, 144)); finish(); hit();
     State copy{}; copy.bitbltbuf = 1024u | std::uint64_t(1) << 16 | std::uint64_t(at / 256) << 32 | std::uint64_t(1) << 48;
     copy.trxreg = 1u | std::uint64_t(1) << 32; local_copy(copy); miss();
-    reset_source_identities(); load_clut(std::uint64_t(PSMT4) << 20 | std::uint64_t(128) << 37, 0); miss();
+    reset_source_identities(); load_clut(std::uint64_t(PSMT4) << 20 | std::uint64_t(128) << 37, 0); finish(); hit();
+    // Native color/depth pages are not yet packed. A disjoint dirty plane is
+    // harmless; an overlapping one must export before a new certificate.
+    native_dirty_pages.set(200); hit();
+    native_dirty_pages.set(at / size); miss();
     // The production batch is emitted to the native scene owner at submit.
     g_pc_scene = true;
     std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
     auto &b = g_batch;
     b.prims.append(shape, kPrimWords); b.setups.assign(kSetupWords, 0); b.setups[22] = g_clut_slot;
     b.fbp = at / 256; b.fbw = 1; b.fpsm = PSMZ32; b.minx = b.miny = b.maxx = b.maxy = 0;
+    next_scene_dirty_pages.set(at / size);
     miss(); check(scene_draws == 1, "pending native draw did not execute");
     g_pc_scene = false;
     // Incomplete IMAGE bytes/lead bits cannot certify a hit after flush_all.
@@ -159,18 +165,19 @@ void writers() {
 void lifecycle() {
     setup(); sync_exact();
     const auto miss = [&] { const auto before = maps; sync_exact(); check(maps == before + 1, "lifecycle/resource change reused stale cache"); };
+    const auto hit = [&] { const auto before = maps; sync_exact(); check(maps == before, "read-only lifecycle work invalidated cached bytes"); };
     std::vector<std::uint32_t> saved, clut; unsigned scale = 0;
     read_state(saved, scale, clut);
-    check(saved.size() == kMemorySize / 4 && scale == 1 && clut.size() == kClutEntries, "full state read shape changed"); miss();
+    check(saved.size() == kMemorySize / 4 && scale == 1 && clut.size() == kClutEntries, "full state read shape changed"); hit();
     saved[at / 4] ^= 0xDEADBEEFu;
     write_state(saved, 1, clut); miss();
-    // Surface changes invalidate reuse, but a CPU transfer remains admitted.
+    // Surface-only changes preserve both immutable bytes and admitted transfers.
     std::vector<std::uint8_t> actual(kMemorySize, 0xCC);
     const auto old = expected();
     check(download_async(actual.data(), at, size, 101), "surface CPU ticket refused");
     g_video_limits.maxTextureDimension2D = 16384;
     configure_surface();
-    check(finish_download(101) && actual == old, "surface configure canceled a valid transfer"); miss();
+    check(finish_download(101) && actual == old, "surface configure canceled a valid transfer"); hit();
     // Hard reset/load cancellation drains old callback WITHOUT writing or promoting.
     for (bool cpu : {false, true}) {
         if (!cpu) reset_downloads(true); else sync_exact();
@@ -190,7 +197,7 @@ void lifecycle() {
     read_state(saved, scale, clut);
     check(scale == 4 && saved.size() == std::size_t(kMemorySize / 4) * 16 &&
           std::memcmp(saved.data(), g_vram->data(), saved.size() * 4) == 0, "save no longer reads all scaled samples");
-    miss();
+    hit();
 }
 void refusals() {
     setup(); sync_exact();
@@ -280,7 +287,7 @@ void sequence(unsigned scale, bool native_bank = false) {
         // frame taken at the start of the loop.
         const unsigned sbp = native_bank && y >= 224 ? 140 * 32 : 0;
         if (native_bank && y == 16 && x == 0) {
-            const auto revision = g_download_page.revision;
+            const auto key = page_key(0, kNativeCaptureBankBytes);
             check(g_native_capture_bank.valid, "capture not available before presentation");
             if (post::enabled()) before_surface_present = hold_host_blit;
             present_again();
@@ -296,7 +303,7 @@ void sequence(unsigned scale, bool native_bank = false) {
             before_surface_present = nullptr;
             check(!raw.empty() && !present_timed_out, "cached bank waited for the host presentation worker");
             check(pictures.size() == 1, "controlled native blit never reached the device boundary");
-            check(g_download_page.revision == revision && g_native_capture_bank.valid &&
+            check(page_key_current(key) && g_native_capture_bank.valid &&
                   std::equal(raw.begin(),raw.end(),g_vram->data()+at),
                   "a presentation-only blit invalidated captured VRAM");
         }
@@ -415,7 +422,7 @@ void capture_headless() {
     const Slice marker{bank/256,64,0};
     s.bitbltbuf=marker.color_format|marker.source_block;
     s.trxpos=64; s.trxreg=marker.extent; s.trxdir=1;
-    page_cache_admit();
+    hw::source_memory_written();
     next_map_status=WGPUMapAsyncStatus_Error;
     gs::g_native_capture_source=&marker;
     bool refused=false;
@@ -428,8 +435,7 @@ void capture_headless() {
 }
 void rollover() {
     setup(); sync_exact();
-    g_download_page.revision = std::numeric_limits<std::uint64_t>::max();
-    feed(state(PSMCT32, at / 256, 1, 0, 0, 1, 1), bytes(4, 7)); finish();
+    g_download_page.observed_epoch = std::numeric_limits<std::uint64_t>::max();
     const auto before = maps; sync_exact(); sync_exact();
     check(g_download_page.exhausted && !g_download_page.valid && maps == before + 2, "revision rollover reused an ABA identity");
 }

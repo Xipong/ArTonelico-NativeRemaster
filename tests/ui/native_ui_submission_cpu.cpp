@@ -7,6 +7,7 @@
 #include "gs/gpu/native_bank_clear.hpp"
 #endif
 #include "at1_hud_packets.hpp"
+#include "gs/gpu/at1_hd_textures.hpp"
 #include "../native_ui_samples.hpp"
 #include <array>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 namespace ps2::gs::gpu {
 struct DenseEffectTarget; // outside the extracted slice; Command only carries an empty shared_ptr here
 #include "native_ui_submit_types.inc"
@@ -262,7 +264,7 @@ int main() {
             using namespace at1::native_ui;
             auto tile=std::make_shared<HighGlyph>();tile->fill(0xff);
             auto ink=std::make_shared<InkGeometry>();
-            ink->mode=InkMode::area;
+            ink->mode=OutlineMode::area;
             ink->glyphs.push_back({tile,0,0,128,128,0,0,96,96,0x80665544});
             ink->glyphs.push_back({tile,16*1536,0,128,128,0,0,96,96,0x40776655});
             Canvas text{};text.x=2;text.y=3;text.width=32;text.height=16;
@@ -274,11 +276,11 @@ int main() {
                 check(t==tile);++uploads;offset=0;return true;
             },instances));
             check(uploads==1 && instances.size()<64);
-            check(instances[0]==2 && instances[2]==unsigned(InkMode::area));
+            check(instances[0]==2 && instances[2]==unsigned(OutlineMode::area));
             const auto payload=g_arena.size();
             const auto prior_commands=g_commands.size();
             check(draw_native_ui(state,text));
-            check(g_commands.size()==prior_commands+1 && g_param_records.back()[13]==8);
+            check(g_commands.size()==prior_commands+1 && g_param_records.back()[13]==9);
             check(g_param_records.back()[6]==payload && g_arena.size()==payload+instances.size()+1);
             text={};ink.reset();tile.reset();
             check(std::equal(instances.begin(),instances.end(),g_arena.data()+payload));

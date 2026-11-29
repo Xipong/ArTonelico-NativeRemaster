@@ -13,33 +13,26 @@
 // clean pages need one relaxed load, not a global atomic increment per store.
 // A reset/restore advances world_epoch before any new guest consumer runs.
 namespace ps2::ram_revision {
-inline constexpr unsigned page_shift=12, page_count=(32u<<20)>>page_shift;
+inline constexpr unsigned page_shift=12, page_count=ram_address::kSize>>page_shift;
 inline std::array<std::atomic<std::uint64_t>,page_count> pages{};
 inline std::atomic<std::uint64_t> serial{1};
 inline void written(std::uint32_t address,unsigned bytes) noexcept {
-    constexpr unsigned ram_size=page_count<<page_shift;
-    const auto physical=address&0x1fffffffu;
-    if(!bytes || physical>=0x10000000u)return;
-    const auto at=physical&(ram_size-1);
+    const auto at=ram_address::offset(address);
+    if(!bytes || at==ram_address::kSize)return;
+    bytes=std::min(bytes,ram_address::kSize-at);
+    const auto first=at>>page_shift,last=(at+bytes-1)>>page_shift;
     std::uint64_t revision=0;
-    const auto mark=[&](unsigned begin,unsigned count) {
-        if(!count)return;
-        const auto first=begin>>page_shift,last=(begin+count-1)>>page_shift;
-        for(auto page=first;page<=last;++page) {
-            auto old=pages[page].load(std::memory_order_relaxed);
-            if(!old)continue;
-            if(!revision)revision=serial.fetch_add(1,std::memory_order_relaxed)+1;
-            while(old<revision && !pages[page].compare_exchange_weak(old,revision,
-                std::memory_order_release,std::memory_order_relaxed)) {}
-        }
-    };
-    if(bytes>=ram_size){mark(0,ram_size);return;}
-    const auto first=std::min(bytes,ram_size-at);
-    mark(at,first);mark(0,bytes-first);
+    for(auto page=first;page<=last;++page) {
+        auto old=pages[page].load(std::memory_order_relaxed);
+        if(!old)continue;
+        if(!revision)revision=serial.fetch_add(1,std::memory_order_relaxed)+1;
+        while(old<revision && !pages[page].compare_exchange_weak(old,revision,
+            std::memory_order_release,std::memory_order_relaxed)) {}
+    }
 }
 inline std::uint64_t stamp(std::uint32_t address,std::size_t bytes,bool subscribe) noexcept {
     if(!bytes)return 1;
-    if(address>=(32u<<20) || bytes>(32u<<20)-address)return 0;
+    if(address>=ram_address::kSize || bytes>ram_address::kSize-address)return 0;
     const auto last=(address+bytes-1)>>page_shift;
     std::uint64_t result=1;
     for(auto page=address>>page_shift;page<=last;++page) {
@@ -91,13 +84,17 @@ inline void configure(bool on) {
     enabled.store(on&&!exhausted,std::memory_order_relaxed);
 }
 inline void written(std::uint32_t address,unsigned bytes) {
-    ram_revision::written(address,bytes);
-    if(scene_source::world_source_written(address,bytes))
+    const auto begin=ram_address::offset(address);
+    if(!bytes || begin==ram_address::kSize)return;
+    // Routed stores can reach the padding after RAM; it is not a wrap to the
+    // start of guest RAM. Bulk writers publish their already admitted spans.
+    if(bytes>ram_address::kSize-begin)bytes=ram_address::kSize-begin;
+    ram_revision::written(begin,bytes);
+    if(scene_source::world_source_written(begin,bytes))
         if(const auto observer=scene_source::world_write_observer.load(std::memory_order_relaxed))
-            observer(address,bytes);
-    // EE cached/uncached kernel aliases address the same physical RAM.
-    const std::uint64_t a=address&0x1fffffffu,end=a+bytes;
-    if(!bytes||a>=base+slots*4||end<=base||!enabled.load(std::memory_order_relaxed))return;
+            observer(begin,bytes);
+    const std::uint64_t a=begin,end=a+bytes;
+    if(a>=base+slots*4||end<=base||!enabled.load(std::memory_order_relaxed))return;
     for(unsigned i=0;i<slots;++i)if(a<base+(i+1)*4&&end>base+i*4){
         if(revisions[i]==std::numeric_limits<std::uint64_t>::max()){
             exhausted=true;enabled.store(false,std::memory_order_relaxed);return;

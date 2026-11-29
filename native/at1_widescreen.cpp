@@ -1441,6 +1441,32 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
 
 void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
                             std::uint64_t original) noexcept {
+    // Passive provenance for the completed source-owned pointer group. Both
+    // original XYZ lanes and all packet bytes must survive to the real draw.
+    // No coordinate or GS command is changed for input bookkeeping.
+    namespace pg=::at1::presented_geometry;
+    namespace hp=::at1::hud_packets;
+    if (pg::active && pg::active.identity.source==hp::source_frame() &&
+        address>=kScratchpadBase+64 && address<=kScratchpadBase+kScratchpadSize-16 && !(address&15)) {
+        const auto packet=address-64;
+        if (packet%hp::bank_bytes<=hp::bank_bytes-80 &&
+            ld64(packet)==hp::burst_fill_tag && ld64(packet+8)==hp::burst_fill_regs && ld64(address)==original) {
+            const auto ordinal=pg::issue();
+            if (ordinal<hp::capacity) {
+                hp::SpritePacket bytes{};
+                std::memcpy(bytes.data(),scratch_bytes(packet-kScratchpadBase,bytes.size()),bytes.size());
+                const auto stamp=scratch_revision::snapshot80(packet-kScratchpadBase);
+                hp::Vertex v{};
+                v.owner=pg::active.identity.owner;v.family=hp::Family::pointer_group;v.reserved=ordinal;
+                v.frame=pg::active.identity.source;v.epoch=pg::active.packet_epoch;
+                v.scene_invocation=pg::active.identity.serial;v.display=::at1::window_ui::display();
+                v.offset=stamp.offset+48;v.original=v.actual=ld64(packet+48);
+                const bool first=hp::stage(v,stamp,&bytes);
+                v.offset+=16;v.original=v.actual=original;
+                if (!hp::stage(v,stamp,&bytes) || !first) pg::reject();
+            }
+        }
+    }
     const auto sp=c.r[29].w[0];
     if(at1_battle_hud::panel(sp,sprite)) {
         hud_store(c,address,original,::at1::hud_packets::Family::party);return;

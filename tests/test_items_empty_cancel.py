@@ -1,6 +1,6 @@
 """Category actual packet chain plus production coordinator and native selector."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_SOURCES
+from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
 import os,shlex,tempfile,subprocess,sys
 import test_items_categories as source
 ROOT=Path(__file__).resolve().parents[1]
@@ -55,9 +55,9 @@ void show(bool rows=false,bool success=true,bool aspect=true){
  if(rows)render_items();
  ++tick;co.on_frame_submitted(ram(),tick,aspect);check(co.on_frame_presented(tick,success),"category render ACK");co.frame_boundary(ram());
 }
-void choose(int target){
+void choose(int target,unsigned event_delay=0){
  const int x=59+(target<4?42*target:168+13*(target-4))+2;
- transport.click(tick,(x*65536+639)/640,(60*65536+447)/448,false);
+ transport.click(tick,(x*65536+639)/640,(60*65536+447)/448,false);tick+=event_delay;
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=ld16(R+2556);co.items_observe(g_cpu,0x2c4ad0,ram());
 }
 void choose_wide(int target){
@@ -66,7 +66,7 @@ void choose_wide(int target){
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=ld16(R+2556);co.items_observe(g_cpu,0x2c4ad0,ram());
 }
 unsigned consume_empty(){g_cpu={};g_cpu.budget=100000;g_cpu.r[4].w[0]=R;g_cpu.r[29].w[0]=R-48;g_cpu.r[31].w[0]=0x13ccf8;items_tick(g_cpu,0,0);check(g_cpu.pc==0x13ccf8,"original Items tick");return ld32(R+29428);}
-void queue_empty(){transport.click(tick,20000,20000,true);setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=ld16(R+2556);co.items_observe(g_cpu,0x2c4ad0,ram());run_mapping();}
+void queue_empty(unsigned event_delay=0){transport.click(tick,20000,20000,true);tick+=event_delay;setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=ld16(R+2556);co.items_observe(g_cpu,0x2c4ad0,ram());run_mapping();}
 int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
  check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
@@ -78,12 +78,15 @@ int main(int argc,char **argv){try{
  }
  for(int fault=0;fault<6;++fault){prepare(0,false);show();
   if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)transport.publish_environment({true,true,false,2});
-  if(fault==2)st16(R,1);if(fault==3)st32(R+1032,2);if(fault==4)st32(0xadea30,1);if(fault==5)tick+=3;
-  const auto count=dispatch_count;choose(2);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);transport.publish_environment({true,true,false,1});
+  if(fault==2)st16(R,1);if(fault==3)st32(R+1032,2);if(fault==4)st32(0xadea30,1);
+  const auto count=dispatch_count;choose(2,fault==5?3:0);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);transport.publish_environment({true,true,false,1});
  }
  prepare(0,false);show(true);click_items();
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
  auto count=dispatch_count;run_mapping();check(dispatch_count==count+1&&ld32(R+29436)==10,"category seam lost deferred row click");check(run_input()==1,"deferred row did not confirm original selector");
+ prepare(0,false);show(true);click_items();
+ setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
+ count=dispatch_count;tick+=3;run_mapping();check(dispatch_count==count,"deferred row renewed expired event");
  prepare(0,false);show(true);transport.wheel(tick,(40*65536+639)/640,(147*65536+447)/448,-1);
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
  count=dispatch_count;run_mapping();check(dispatch_count==count+1&&ld16(G+1088)==1,"category seam lost deferred wheel");
@@ -113,15 +116,15 @@ int main(int argc,char **argv){try{
  }
  for(int cat=0;cat<8;++cat){prepare(cat,true);packet_mode=true;check(wide.begin_frame(tick+1),"empty wide frame");show();wide.finish_frame(tick);auto before=dispatch_count;queue_empty();check(before==dispatch_count,"empty cancel setter");check(consume_empty()==2,"empty original cancel");g_cpu.r[17].w[0]=R;g_cpu.r[29].w[0]=R-96;st32(R-64,0x13cd18);exit_branch(g_cpu,0,0);check(g_cpu.r[2].w[0]==1&&!ld32(0xadea30),"empty exit/global pad");}
  for(bool post:{false,true})for(int fault=0;fault<13;++fault){prepare(0,true);packet_mode=fault!=0;check(wide.begin_frame(tick+1),"empty negative frame");show(false,fault!=1,fault!=2);wide.finish_frame(tick);if(post)queue_empty();
- if(fault==3)transport.publish_environment({true,false,true,3});if(fault==4)transport.publish_environment({true,true,true,4});if(fault==5)tick+=3;if(fault==6)st32(G+24,1);if(fault==7)st16(G+1094,ld16(G+1094)&~0x400);if(fault==8){st16(R+2556,1);st32(R+29432,1);}if(fault==9)st8(SEL,1);if(fault==10)st16(R+1524+1048+8,60);if(fault==11)st16(R,1);if(fault==12){auto c=g_cpu;c.r[29].w[0]=R;co.items_observe(c,0x2c54bc,ram());}
- if(!post)queue_empty();check(consume_empty()!=2,"stale empty cancellation");transport.publish_environment({true,true,true,3});}
+ if(fault==3)transport.publish_environment({true,false,true,3});if(fault==4)transport.publish_environment({true,true,true,4});if(fault==5&&post)tick+=3;if(fault==6)st32(G+24,1);if(fault==7)st16(G+1094,ld16(G+1094)&~0x400);if(fault==8){st16(R+2556,1);st32(R+29432,1);}if(fault==9)st8(SEL,1);if(fault==10)st16(R+1524+1048+8,60);if(fault==11)st16(R,1);if(fault==12){auto c=g_cpu;c.r[29].w[0]=R;co.items_observe(c,0x2c54bc,ram());}
+ if(!post)queue_empty(fault==5?3:0);check(consume_empty()!=2,"stale empty cancellation");transport.publish_environment({true,true,true,3});}
  prepare(0,true);packet_mode=true;check(wide.begin_frame(tick+1),"empty native priority frame");show();wide.finish_frame(tick);queue_empty();st32(0xadea30,0x2000);check(consume_empty()==3,"empty original disabled confirm");st32(0xadea30,0);check(consume_empty()!=2,"empty cancellation replayed native input");
  std::cout<<"Empty Items original init/category ACK/cancel/exit and stale guards PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
  with tempfile.TemporaryDirectory() as d:
   d=Path(d);p=d/'category-desktop.cpp';exe=d/'tabs'
-  p.write_text('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end)
+  p.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true'))
 
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections',*(['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []),'-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)

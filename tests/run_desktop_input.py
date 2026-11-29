@@ -43,7 +43,10 @@ def main() -> int:
     # Preserve legacy runtime fixtures; bind the new adjacent dependency only
     # when this selected transport actually includes the extracted protocol.
     if '#include "native_input_protocol.hpp"' in (runtime / 'host/desktop_pointer.hpp').read_text():
-        sources.append(runtime / 'host/native_input_protocol.hpp')
+        protocol=runtime / 'host/native_input_protocol.hpp'
+        sources.append(protocol)
+        if '#include "../runtime/include/native_input_geometry.hpp"' in protocol.read_text():
+            sources.append(runtime / 'runtime/include/native_input_geometry.hpp')
     if any('#include "native_input_coordinates.hpp"' in (runtime / 'host' / name).read_text()
            for name in ('desktop_input.hpp', 'desktop_pointer.hpp')):
         sources.append(runtime / 'host/native_input_coordinates.hpp')

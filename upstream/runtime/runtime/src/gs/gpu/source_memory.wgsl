@@ -321,14 +321,23 @@ const CLUT_NONE: u32 = 0xFFFFFFFFu;
 @compute @workgroup_size(256)
 fn load_clut(@builtin(local_invocation_index) k: u32, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     if (!NATIVE_CLUT && prm(2u) != 0u) {
-        // The bounded packed batch writes the low 256 entries of each
-        // distinct slot. Its logical parents all share one immutable upper
-        // half, including when a load inherited a non-adjacent older slot.
+        // Independent slots inherit untouched entries from the resolved
+        // ancestor outside the batch. No workgroup reads another group's output.
         if (wid.x < prm(1u)) {
             let r = prm(3u + wid.x);
             let dst = data[r + 1u] * CLUT_ENTRIES;
-            clut[dst + k] = clut_read(r, k);
-            clut[dst + k + 256u] = clut[prm(0u) * CLUT_ENTRIES + k + 256u];
+            let parent = prm(19u + wid.x) * CLUT_ENTRIES;
+            if (prm(2u)==1u) {
+                clut[dst + k] = clut_read(r,k);
+                clut[dst + k + 256u] = clut[parent + k + 256u];
+            } else {
+                let band=data[r+10u];
+                for (var j=k;j<CLUT_ENTRIES;j+=256u) {
+                    let entry=clut_entry(band,j);
+                    if (entry<(band>>16u)) {clut[dst+j]=clut_read(r,entry);}
+                    else {clut[dst+j]=clut[parent+j];}
+                }
+            }
         }
         return;
     }
@@ -492,6 +501,47 @@ fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
     }
     if (alpha == 0u) { return 0u; }
     return 0x00ffffffu | (alpha << 24u);
+}
+
+// Immutable text coverage uses the same four-sample canvas and filtering as
+// dense RGBA. Only its small placement/colour descriptors change on a redraw.
+// Resolve integer alpha before selecting overlapping ink, exactly as the CPU
+// painter does; multiplying a rounded alpha would change coverage and ties.
+fn native_ui_ink_at(sample: vec2<u32>) -> u32 {
+    let base=prm(6u);
+    let tile=4u+((sample.y/64u)*data[base]+sample.x/64u)*2u;
+    let refs=data[base+tile];
+    let count=data[base+tile+1u];
+    var pixel=0u;
+    for(var i=0u;i<count;i+=1u) {
+        let q=base+data[base+1u]+data[base+refs+i]*8u;
+        let p=vec2<i32>(sample)-bitcast<vec2<i32>>(vec2<u32>(data[q],data[q+1u]));
+        let size=vec2<u32>(data[q+2u],data[q+3u]);
+        if(any(p<vec2<i32>(0)) || any(p>=vec2<i32>(size))) {continue;}
+        let coverage=data[base+data[q+4u]+u32(p.y)*size.x+u32(p.x)];
+        let rgba=data[q+6u];
+        let opacity=rgba>>24u;
+        if(coverage==0u || opacity==0u) {continue;}
+        var rgb=rgba&0xffffffu;
+        var alpha=0u;
+        let mode=data[q+5u];
+        if(mode==0u) {
+            alpha=(coverage*opacity+7u)/15u;
+        } else if(mode==2u) {
+            alpha=(coverage*opacity+1105920u)/2211840u;
+        } else {
+            let bound=coverage>>8u;
+            let fill=coverage&255u;
+            if(bound==0u) {continue;}
+            rgb=0u;
+            for(var shift=0u;shift<24u;shift+=8u) {
+                rgb|=((((rgba>>shift)&255u)*fill+255u*(bound-fill)+bound/2u)/bound)<<shift;
+            }
+            alpha=(bound*opacity+64u)/128u;
+        }
+        if(alpha!=0u && alpha>=pixel>>24u) {pixel=rgb|(alpha<<24u);}
+    }
+    return pixel;
 }
 
 // Source cells are 7/48 logical pixels wide/high (14px quad / 96px atlas).
@@ -669,8 +719,10 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
             let wx = min(upper.x, f32(sx + 1u)) - max(lower.x, f32(sx));
             let p = vec2<u32>(sx, sy);
             var src: u32;
-            if (mode == 8u) {
+            if (mode == 9u) {
                 src = resident_ink_at(p);
+            } else if (mode == 8u) {
+                src = native_ui_ink_at(p);
             } else if (mode >= 2u) {
                 src = native_ui_glyph_at(p / density, p % density);
             } else {

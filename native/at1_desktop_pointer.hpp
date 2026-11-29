@@ -19,6 +19,9 @@
 #include "at1_system_menu.hpp"
 #include "at1_presentation_exchange.hpp"
 #include "at1_presented_history.hpp"
+#include "at1_hud_packets.hpp"
+
+namespace desktop_input { struct Surface; }
 
 namespace ps2::at1_desktop_pointer {
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
@@ -68,7 +71,7 @@ public:
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success,
                             bool source_viewport_matches = true, std::uint32_t timeline = 0,
-                            ::at1::dialogue_scene::Receipt side = {});
+                            ::at1::dialogue_scene::Receipt side = {}, desktop_input::GeometryReceipt geometry = {});
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
@@ -102,13 +105,14 @@ private:
     struct Submitted {
         std::uint64_t frame{}, epoch{};
         Owner owner{};
-        bool valid{}, acknowledged{}, success{}, viewport_matches{true}, list_packet_proven{};
+        bool valid{}, acknowledged{}, success{}, viewport_matches{true};
         bool pc_submitted_viewport_matches{}, battle_submitted_viewport_matches{};
         at1_field_pointer::Image field{};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
-        at1_dialogue_pointer::Snapshot dialogue{}, previous_dialogue{};
+        at1_dialogue_pointer::Snapshot dialogue{};
         ::at1::dialogue_scene::Receipt side{};
+        desktop_input::GeometryReceipt geometry;
         at1_items_pointer::Snapshot items{};
         at1_shop_pointer::Snapshot shop{};
         bool shop_valid{};
@@ -119,8 +123,7 @@ private:
         at1_items_categories::Snapshot item_tabs{};
         at1_items_confirmation::Snapshot item_confirm{};
         at1_items_target::Snapshot item_target{};
-        bool target_packet_proven{};
-        bool items_empty_valid{}, items_list_valid{},items_tabs_valid{},category_packet_proven{};
+        bool items_empty_valid{}, items_list_valid{},items_tabs_valid{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};
@@ -129,6 +132,14 @@ private:
         ReyvateilBinding reyvateil{};
         KeyboardMenuBinding equipment{}, save{}, title{}, extra{}, music{}, movie{};
     };
+    void publish_geometry(const Submitted &);
+    static bool same_geometry_actions(const Submitted &,const Submitted &);
+    std::shared_ptr<const Submitted> geometry_author_;
+    std::uint64_t geometry_actions_revision_{};
+    void publish_surface(desktop_input::Surface);
+    bool image_fresh(std::uint64_t) const;
+    desktop_input::GeometryReceipt visible_geometry_;
+    std::uint64_t pending_input_frame_{};
     at1_shop_pointer::Binding shop_confirmation_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_quantity_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_binding(std::span<const std::uint8_t>) const;
@@ -176,16 +187,14 @@ private:
     at1_items_target::Snapshot item_target_collected_{},item_target_presented_{};
     bool item_target_collected_valid_{},item_target_presented_valid_{};
     int item_target_pending_{-1};
-    bool target_packet_proven_{};
     at1_items_confirmation::Bridge item_confirm_{""};
     at1_items_confirmation::Snapshot item_confirm_collected_{},item_confirm_presented_{};
     bool item_confirm_collected_valid_{},item_confirm_presented_valid_{};
     int item_confirm_pending_{-1};
-    bool category_packet_proven_{};
     at1_items_categories::Bridge item_tabs_{""};
     at1_items_categories::Snapshot item_tabs_collected_{},item_tabs_presented_{};
     bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
-    struct ItemDeferred { int action{},x{},y{}; bool valid{}; };
+    struct ItemDeferred { int action{},x{},y{}; bool valid{}; std::uint64_t frame{},surface{}; };
     ItemDeferred items_deferred_{};
     at1_shop_pointer::ConfirmationBridge shop_confirm_{""};
     at1_shop_pointer::ConfirmationSnapshot shop_confirm_collected_{},shop_confirm_presented_{};
@@ -203,7 +212,6 @@ private:
     at1_items_pointer::Bridge items_{""};
     at1_items_pointer::Snapshot items_collected_{}, items_presented_{};
     at1_items_pointer::Binding items_identity_{}, items_navigation_{};
-    bool items_packet_proven_{}, recipe_packet_proven_{};
     bool items_collected_valid_{}, items_presented_valid_{}, items_pending_{};
     std::uint64_t items_pending_frame_{};
     at1_recipe_pointer::Bridge recipe_{""};
@@ -288,7 +296,6 @@ private:
     bool choice_collected_valid_{}, choice_presented_valid_{};
     std::uint32_t dialogue_slot_{};
     std::uint64_t dialogue_generation_{};
-    at1_dialogue_pointer::Snapshot dialogue_author_{};
     // Bound recursion ledger: overflow permanently refuses this cold boot,
     // rather than adopting a stack address as a new lifetime.
     std::array<MenuFrame, 16> menus_{};

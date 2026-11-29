@@ -64,10 +64,25 @@ struct TextureTail {
     // Exact source REGLIST payload, owned values, no guest addresses.
     std::uint64_t tex0{}, rgbaq{}, uv0{}, uv1{}, xyz0{}, xyz1{};
 };
+// Immutable coverage at the ordinary four-sample text density. Placement,
+// colour and authored opacity belong to a draw, not to these retained bytes.
+// Keep the unrounded numerator: fading an already rounded RGBA image changes
+// thin strokes and the winner of overlapping, differently coloured glyphs.
+enum class InkMode : unsigned { label=0, outlined_label=1, placed=2 };
+struct Ink {
+    unsigned width{},height{};
+    InkMode mode{};
+    std::vector<std::uint32_t> samples;
+};
+struct InkLayer {
+    std::shared_ptr<const Ink> ink;
+    int x{},y{}; // integer logical origin; the mask owns its fractional phase
+    std::uint32_t rgba{};
+};
 // A text draw transports outlines and authored geometry, never a dense image.
  // Origins are signed 1/1536 logical pixel units; one texel occupies cell_x/y
  // units. The source 4x lattice has a step of 384 in those same units.
-enum class InkMode : unsigned { area, label, speaker };
+enum class OutlineMode : unsigned { area, label, speaker };
 struct InkGlyph {
     std::shared_ptr<const HighGlyph> tile;
     int x{},y{},cell_x{},cell_y{};
@@ -75,7 +90,7 @@ struct InkGlyph {
     std::uint32_t rgba{};
 };
 struct InkGeometry {
-    InkMode mode{};
+    OutlineMode mode{};
     std::vector<InkGlyph> glyphs;
     unsigned max_label_alpha4{};
 };
@@ -103,8 +118,10 @@ struct Canvas {
     // canvases leave this empty. The scene owner still checks its viewport and
     // scissor before applying these owned logical coordinates.
     std::optional<std::array<int,2>> wide_origin{};
+    std::vector<InkLayer> ink_layers{};
     std::shared_ptr<const InkGeometry> ink{};
     unsigned ink_opacity=128;
+    std::uint32_t ink_rgb{};
 };
 using Submit = bool (*)(const Canvas &);
 // Configure only at renderer startup, before EE execution. Tests can install
@@ -121,18 +138,18 @@ inline void install(Submit submit, Raster raster) {
 inline bool available() { return submitter.load() && rasterizer.load(); }
 inline bool high_glyphs(const Canvas &c) { return !c.glyphs.empty() && bool(c.glyphs.front().glyph.high); }
 inline bool valid_glyphs(const Canvas &c) {
-    if (!c.rgba.empty() || c.glyph_opacity > 128 || c.glyphs.size() > 540) return false;
+    if (!c.rgba.empty() || !c.ink_layers.empty() || c.ink || c.glyph_opacity > 128 || c.glyphs.size() > 540) return false;
     for (const auto &q : c.glyphs)
         if (bool(q.glyph.high) != high_glyphs(c) || !valid_quad(q,c.width,c.height)) return false;
     return true;
 }
-inline bool valid_ink(const Canvas &c) {
-    if(!c.ink || !c.rgba.empty() || !c.glyphs.empty() || c.glyph_mode ||
+inline bool valid_outline(const Canvas &c) {
+    if(!c.ink || !c.ink_layers.empty() || c.ink_rgb>0xffffffu || !c.rgba.empty() || !c.glyphs.empty() || c.glyph_mode ||
        c.sprite_state || c.textured_state || c.raster_scale!=4 ||
        c.ink_opacity>128 || c.ink->glyphs.empty() || c.ink->glyphs.size()>540 ||
-       unsigned(c.ink->mode)>unsigned(InkMode::speaker))return false;
+       unsigned(c.ink->mode)>unsigned(OutlineMode::speaker))return false;
     for(const auto &g:c.ink->glyphs)
-        if(!g.tile || g.cell_x<1 || g.cell_x>(c.ink->mode==InkMode::area?512:1536) || g.cell_y<1 || g.cell_y>(c.ink->mode==InkMode::area?512:1536) ||
+        if(!g.tile || g.cell_x<1 || g.cell_x>(c.ink->mode==OutlineMode::area?512:1536) || g.cell_y<1 || g.cell_y>(c.ink->mode==OutlineMode::area?512:1536) ||
            g.x < -7000000 || g.x > 7000000 || g.y < -7000000 || g.y > 7000000 ||
            g.x0>=g.x1 || g.y0>=g.y1 || g.x1>96 || g.y1>96 || (g.rgba>>24)>128)
             return false;
@@ -163,6 +180,19 @@ inline unsigned target_width(const Canvas &c) { return c.width; }
 // page keeps its own 432x268 layout; it does not bound other canvas producers.
 inline constexpr unsigned max_canvas_width = ui_coordinates::source::width;
 inline constexpr unsigned max_canvas_height = ui_coordinates::source::height;
+inline bool valid_ink(const Canvas &c) {
+    if(c.ink || c.glyph_mode || !c.glyphs.empty() || !c.rgba.empty() || c.raster_scale!=4 || c.ink_layers.size()>540)
+        return false;
+    for(const auto &layer:c.ink_layers) {
+        const auto &ink=layer.ink;
+        if(!ink || !ink->width || !ink->height || ink->width>max_canvas_width || ink->height>max_canvas_height ||
+           unsigned(ink->mode)>unsigned(InkMode::placed) ||
+           ink->samples.size()!=std::size_t(ink->width)*ink->height*16 ||
+           layer.x < -4096 || layer.x > 4096 || layer.y < -4096 || layer.y > 4096 || (layer.rgba>>24)>128)
+            return false;
+    }
+    return true;
+}
 inline bool valid(const Canvas &c) {
     const bool placement=!c.wide_origin || (c.width<=max_canvas_width && c.height<=max_canvas_height &&
         (*c.wide_origin)[0]>=0 && (*c.wide_origin)[1]>=0 &&
@@ -170,7 +200,96 @@ inline bool valid(const Canvas &c) {
     return placement && valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
-        (c.ink ? valid_ink(c) : c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
+        (c.ink ? valid_outline(c) : c.glyph_mode ? valid_glyphs(c) : !c.ink_layers.empty() ? valid_ink(c) :
+            (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
+}
+// CPU definition of the shader's integer ink resolution. This is also the
+// reference for the existing canvas/font tests; no layout or font lookup occurs.
+inline std::uint32_t ink_color(InkMode mode,std::uint32_t sample,std::uint32_t rgba) {
+    const auto opacity=rgba>>24;
+    if(!opacity || !sample)return 0;
+    auto rgb=rgba&0xffffffu;
+    unsigned alpha{};
+    if(mode==InkMode::label)alpha=(sample*opacity+7)/15;
+    else if(mode==InkMode::placed) {
+        constexpr unsigned area=384*384,denominator=15*area;
+        alpha=(sample*opacity+denominator/2)/denominator;
+    } else {
+        const auto bound=sample>>8,fill=sample&255u;
+        if(!bound)return 0;
+        rgb=0;
+        for(unsigned shift=0;shift<24;shift+=8)
+            rgb|=(((rgba>>shift&255u)*fill+255*(bound-fill)+bound/2)/bound)<<shift;
+        alpha=(bound*opacity+64)/128;
+    }
+    return alpha ? rgb|(alpha<<24) : 0;
+}
+inline std::uint32_t ink_pixel(const Canvas &c,unsigned x,unsigned y) {
+    std::uint32_t pixel{};
+    for(const auto &layer:c.ink_layers) {
+        const auto sx=int(x)+(c.x-layer.x)*4,sy=int(y)+(c.y-layer.y)*4;
+        if(sx<0 || sy<0 || sx>=int(layer.ink->width)*4 || sy>=int(layer.ink->height)*4)continue;
+        const auto color=ink_color(layer.ink->mode,layer.ink->samples[sy*layer.ink->width*4+sx],layer.rgba);
+        if((color>>24) && (color>>24)>=(pixel>>24))pixel=color;
+    }
+    return pixel;
+}
+// One stream in the existing native UI arena. Bucket lists bound sampling to
+// intersecting layers; payload offsets remain owned words, never host pointers.
+// Immutable ranges are recorded so the ordinary resident upload owner can
+// replace repeat host uploads with its ordered GPU copies.
+struct InkStream {
+    struct Payload {std::shared_ptr<const Ink> ink;std::uint32_t offset;};
+    // Only small draw descriptors are allocated here. Payloads copy straight
+    // into the ordinary capture arena, without a second dense staging image.
+    std::vector<std::uint32_t> words;
+    std::vector<Payload> payloads;
+    std::uint32_t total_words{};
+};
+inline bool make_ink_stream(const Canvas &c,InkStream &out) {
+    if(c.ink_layers.empty() || !valid(c))return false;
+    const unsigned columns=(c.width+15)/16,rows=(c.height+15)/16,tiles=columns*rows;
+    std::vector<unsigned> counts(tiles),cursors(tiles);
+    const auto visit=[&](const InkLayer &layer,auto fn) {
+        if(!(layer.rgba>>24))return;
+        const int left=std::max(0,layer.x-c.x),top=std::max(0,layer.y-c.y);
+        const int right=std::min(int(c.width),layer.x-c.x+int(layer.ink->width));
+        const int bottom=std::min(int(c.height),layer.y-c.y+int(layer.ink->height));
+        if(left>=right || top>=bottom)return;
+        for(unsigned y=unsigned(top)/16;y<=unsigned(bottom-1)/16;++y)
+            for(unsigned x=unsigned(left)/16;x<=unsigned(right-1)/16;++x)fn(y*columns+x);
+    };
+    for(const auto &layer:c.ink_layers)visit(layer,[&](unsigned t){++counts[t];});
+    unsigned size=4+tiles*2;
+    for(auto count:counts)size+=count;
+    InkStream next;
+    next.words.resize(size);
+    next.words[0]=columns;next.words[1]=size;
+    unsigned offset=4+tiles*2;
+    for(unsigned t=0;t<tiles;++t) {
+        next.words[4+t*2]=offset;next.words[5+t*2]=counts[t];
+        cursors[t]=offset;offset+=counts[t];
+    }
+    for(unsigned i=0;i<c.ink_layers.size();++i)
+        visit(c.ink_layers[i],[&](unsigned t){next.words[cursors[t]++]=i;});
+    next.words.resize(size+c.ink_layers.size()*8);
+    next.total_words=unsigned(next.words.size());
+    for(unsigned i=0;i<c.ink_layers.size();++i) {
+        const auto &layer=c.ink_layers[i];
+        auto found=std::find_if(next.payloads.begin(),next.payloads.end(),[&](const auto &p){return p.ink==layer.ink;});
+        unsigned payload;
+        if(found!=next.payloads.end())payload=found->offset;
+        else {
+            payload=next.total_words;
+            next.payloads.push_back({layer.ink,payload});
+            next.total_words+=unsigned(layer.ink->samples.size());
+        }
+        auto *p=next.words.data()+size+i*8;
+        p[0]=std::uint32_t((layer.x-c.x)*4);p[1]=std::uint32_t((layer.y-c.y)*4);
+        p[2]=layer.ink->width*4;p[3]=layer.ink->height*4;p[4]=payload;
+        p[5]=unsigned(layer.ink->mode);p[6]=layer.rgba;
+    }
+    out=std::move(next);return true;
 }
 // Native draw stream: each fixed-size record owns a logical pixel index followed
 // by all density*density source texels for that pixel, in local row-major order.
@@ -185,7 +304,7 @@ struct PixelStream {
 // second allocation/copy. nullopt selects dense; zero means no source ink.
 template<class Prepare, class Append>
 inline std::optional<std::uint32_t> encode_pixel_stream(const Canvas &c, Prepare prepare, Append append) {
-    if (!valid(c) || c.glyph_mode || c.ink) return std::nullopt;
+    if (!valid(c) || c.glyph_mode || c.ink || !c.ink_layers.empty()) return std::nullopt;
     const auto density = c.raster_scale, stride = c.width * density;
     const auto record_words = 1u + density * density;
     // Bounded scratch occupancy avoids a second scan of the dense RGBA image.
@@ -394,7 +513,7 @@ bool make_ink_stream(const Canvas &c,Resolve resolve,std::vector<std::uint32_t> 
     for(unsigned i=0;i<glyphs.size();++i) {
         const auto &g=glyphs[i];
         next.insert(next.end(),{unsigned(g.x),unsigned(g.y),unsigned(g.cell_x)|(unsigned(g.cell_y)<<16),
-            g.rgba,atlas[i],g.x0|(g.y0<<8)|(g.x1<<16)|(g.y1<<24),0u});
+            c.ink->mode==OutlineMode::area?g.rgba:c.ink_rgb|0x80000000u,atlas[i],g.x0|(g.y0<<8)|(g.x1<<16)|(g.y1<<24),0u});
     }
     out=std::move(next);return true;
 }

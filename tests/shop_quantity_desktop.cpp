@@ -10,7 +10,7 @@ void quantity_show(bool ok=true,bool aspect=true){
  c.r[4].w[0]=0xade9c0;c.r[5].w[0]=Q;c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=O-80;c.r[31].w[0]=0x2dbce0;
  quantity_draw(c,0,0);check(c.pc==0x2dbce0,"original quantity drawing return");
  c.r[17].w[0]=0xade9c0;c.r[29].w[0]=O-80;st32(O-64,0x13cd50);co.menu_keyboard_observe(c,0x2dbd68,ram());
- ++tick;co.on_frame_submitted(ram(),tick,aspect);check(co.on_frame_presented(tick,ok),"quantity ACK");co.frame_boundary(ram());
+ shop_wide::marker();++tick;co.on_frame_submitted(ram(),tick,aspect);check(shop_wide::acknowledge(tick,ok,aspect),"quantity ACK");co.frame_boundary(ram());
 }
 void quantity_run(unsigned phase){
  g_cpu.r[4].w[0]=O;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;g_cpu.budget=100000;
@@ -50,5 +50,23 @@ int main(int argc,char**argv){try{
  }
  quantity_setup(6);quantity_show();quantity_click(true);quantity_show();quantity_run(6);check(ld32(N+4)==6,"repeated identical ACK dropped quantity command");
  quantity_setup(6);quantity_show();quantity_click(true);auto before=std::vector<unsigned char>(g_ram+0xd26fb0,g_ram+0xd26fb0+1698);quantity_run(6);check(std::equal(before.begin(),before.end(),g_ram+0xd26fb0),"quantity adjustment transacted inventory");
+ for(float scale:{.75f,5.f/6.f,4.f/7.f})for(unsigned phase:{6u,13u})for(bool inc:{false,true}) {
+  quantity_setup(phase);shop_wide::select(scale);quantity_show();shop_wide::click(inc?290:216,185);quantity_run(phase);
+  check(ld32(N+4)==(inc?6u:4u) && ld16(O)==phase,"wide displayed quantity arrow changed wrong value");
+ }
+ quantity_setup(6);shop_wide::select(.75f);quantity_show();const auto retained=shop_wide::shown;
+ for(unsigned i=0;i<5;++i)quantity_show(false);
+ check(transport.image_current(retained),"failed quantity Present replaced retained image");
+ shop_wide::click(290,185);quantity_run(6);check(ld32(N+4)==6,"retained quantity action expired with source registry");
+ for(unsigned fault=1;fault<=4;++fault) {
+  quantity_setup(6);shop_wide::select(.75f);shop_wide::fault=fault;quantity_show();shop_wide::click(290,185);quantity_run(6);
+  check(ld32(N+4)==5,"incomplete or mismatched quantity image admitted input");
+ }
+ quantity_setup(6);shop_wide::fault=5;quantity_show();shop_wide::click(290,185);quantity_run(6);
+ check(ld32(N+4)==5,"classic bare quantity ACK admitted input without displayed geometry");
+ quantity_setup(6);shop_wide::select(.75f);quantity_show();transport.publish_environment({true,true,true,2});
+ shop_wide::click(290,185);quantity_run(6);check(ld32(N+4)==5,"old quantity image survived viewport turnover");
+ quantity_setup(6);shop_wide::select(.75f);quantity_show();st32(Q+76,26);
+ shop_wide::click(290,185);quantity_run(6);check(ld32(N+4)==5,"retained quantity image bypassed current price binding");
  std::cout<<"Shop quantity production draw/ACK/original arrow consumer PASS\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

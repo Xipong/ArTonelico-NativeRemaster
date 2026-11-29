@@ -52,6 +52,17 @@ namespace at1::native_packets {
 // are copied through the EE->VU->render queues, never pointers or pending work.
 inline constexpr unsigned kBankBytes=8192;
 inline constexpr unsigned kMaxClaims=64;
+// A typed operation is identified by its wire tag, never by a C++ sizeof.
+// The queue owns both this header and its bounded payload. Logical bytes name
+// the source GIF interval, not the compact payload's representation size.
+enum class OperationKind : std::uint32_t { coverage=1, hse_sprite=2 };
+struct OperationHeader {
+    std::uint32_t magic=0x31504f41u; // AOP1
+    OperationKind kind{};
+    std::uint32_t payload_bytes{}, logical_bytes{};
+};
+static_assert(sizeof(OperationHeader)==16 && std::is_trivially_copyable_v<OperationHeader>);
+
 struct Claim { std::uint64_t token{}; std::uint32_t offset{}, qwc{}; };
 // Coordinates remain at their original logical GIF positions. One
 // complete typed span replaces seven packed qwords with six value words.
@@ -365,20 +376,28 @@ inline bool hse_tag(const Message &m,const Claim &c) {
         hse_sprite::word<std::uint64_t>(m.packet.data()+c.offset+8)==hse_sprite::regs;
 }
 
-inline bool tag_boundaries(std::span<const std::uint8_t> packet,std::span<const CompactHse> spans) {
+template<class Range,class Extent>
+inline bool tag_boundaries(std::span<const std::uint8_t> packet,std::span<Range> spans,Extent extent) {
+    if (packet.size()&15u) return false;
     unsigned at=0;
     for (const auto &span:spans) {
+        const auto bytes=extent(span);
+        if ((span.offset&15u) || (bytes&15u) || !bytes || span.offset<at ||
+            span.offset>packet.size() || bytes>packet.size()-span.offset) return false;
         while (at<span.offset) {
             const auto tag=hse_sprite::word<std::uint64_t>(packet.data()+at);
             const unsigned loops=tag&0x7fffu, format=(tag>>58)&3u;
             const unsigned nreg=tag>>60 ? tag>>60 : 16;
             const unsigned payload=format==0 ? loops*nreg : format==1 ? (loops*nreg+1)/2 : loops;
+            if (payload>=(span.offset-at)/16) return false;
             at+=(1+payload)*16;
         }
-        if (at!=span.offset) return false;
-        at+=hse_sprite::bytes;
+        at=span.offset+bytes;
     }
     return true;
+}
+inline bool tag_boundaries(std::span<const std::uint8_t> packet,std::span<const CompactHse> spans) {
+    return tag_boundaries(packet,spans,[](const auto &){return hse_sprite::bytes;});
 }
 
 inline bool valid_hse_spans(unsigned qwc,std::span<const CompactHse> spans) {

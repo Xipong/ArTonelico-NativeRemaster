@@ -75,7 +75,7 @@ class TextureDecoder {
     };
     std::list<Key> recent_;
     std::unordered_map<Key,Entry,Hash> cache_;
-    static constexpr std::uint64_t budget_=96ull<<20;
+    std::uint64_t budget_=96ull<<20;
 
     static WGPUStringView text(const char *value) { return {value,std::strlen(value)}; }
     WGPUBuffer buffer(std::uint64_t bytes,WGPUBufferUsage usage,const void *initial=nullptr) {
@@ -152,7 +152,10 @@ public:
         pipeline_={};palette_pipeline_={};finish_pipeline_={};pipeline_layout_={};layout_={};device_={};
     }
     bool init(WGPUDevice device,WGPUBuffer memory,WGPUBuffer tables,WGPUBuffer clut,std::uint32_t scale,
-              std::span<const std::uint32_t> source_tables) {
+              std::span<const std::uint32_t> source_tables,bool discrete_adapter=false) {
+        // Battle materials alternate between more decoded images than fit in 96 MiB.
+        // Allocate on demand and keep a bounded working set on dedicated GPUs.
+        budget_=(discrete_adapter ? 256ull : 96ull)<<20;
         if(device_==device && pipeline_) {
             const auto samples=std::max(1u,scale*scale);
             if(memory_!=memory || tables_!=tables || clut_!=clut || samples_!=samples) {

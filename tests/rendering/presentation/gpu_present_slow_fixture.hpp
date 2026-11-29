@@ -72,10 +72,11 @@ private:
     unsigned x_,lifetime_,work_;
 };
 std::optional<hw::SceneMotionFrame> scene_seal;
-std::uint64_t held_transport{};
+std::uint64_t held_transport{},held_transport_last{};
 bool stage_scene(std::uint64_t source) {
     if (!slow_fixture) return false;
-    if (source==held_transport) {
+    const auto last_held=held_transport_last ? held_transport_last : held_transport;
+    if (held_transport && source>=held_transport && source<=last_held) {
         check(g_scene_texture.group && g_scene_texture.texture.color,"held test source has no previous color");
         g_scene_texture.texture.motion_candidate=0;
         return true;
@@ -92,7 +93,7 @@ bool stage_scene(std::uint64_t source) {
     const auto target=scene::HeldSceneTarget::retain({layout,127,73},source,color,depth,999);
     check(bool(target),"could not seal exact color and depth");
     scene_seal=hw::SceneMotionFrame{source,layout,scene_lifetime,target,{},{},std::make_shared<Quad>(scene_x,scene_lifetime)};
-    if (held_transport && source==held_transport+1) scene_seal->held_world_source=held_transport;
+    if (last_held && source==last_held+1) scene_seal->held_world_source=last_held;
     retire_scene_texture();
     g_scene_texture.texture.color=color;
     g_scene_texture.texture.generation=source;
@@ -764,7 +765,7 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
             service_gpu_presentation(false); post::drain();
             fake::expect_ack(count,source(frame),true);
         };
-        const bool exact=bool(pair) && pair.held_deadline==middle;
+        const bool exact=bool(pair) && pair.held_deadlines[0]==middle;
         const bool has_endpoints=test!=HeldPreparation::reserve_no_h && test!=HeldPreparation::reserve_no_b;
         check(exact==has_endpoints,"missing transport/continuity was accepted as an exact H pair");
         const bool overlay=test==HeldPreparation::reserve_h_overlay;
@@ -782,6 +783,7 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
             check(motion::output->can_record(probe),"ordinary held lookahead lost its 12 ms turn");
             probe.now_ns=motion::ns(PresentationClock::now());
             probe.reserved_held_source=true;
+            probe.rate_hz=360;
             check(motion::output->can_record(probe),"presenter refused exact reserved H at 15.9 ms");
             probe.ordinal=5;
             check(!motion::output->can_record(probe),"unrelated ordinal widened exact H lookahead");
@@ -790,8 +792,8 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
             check(!motion::output->can_record(probe),"reserved H preparation ran before A was shown");
             const auto &left=motion::output->left();
             auto short_transport=motion::output->right();
-            short_transport.held.timeline.time_ns=left.timeline.time_ns+14'000'000;
-            check(engine::reserved_held_lookahead_ns(left,short_transport,probe.deadline_ns,6)==14'000'000,
+            short_transport.held[0].timeline.time_ns=left.timeline.time_ns+14'000'000;
+            check(engine::reserved_held_lookahead_ns(left,short_transport,probe.deadline_ns,6,360)==14'000'000,
                   "reserved H lead exceeded actual EE transport");
         }
         if (overlay) g_overlay.on=true;
@@ -840,7 +842,7 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
         std::puts("reserved exact H: ordinary B and exact accounting PASS");
         return;
     }
-    check(pair.before==a && pair.after==b && pair.held_deadline==middle &&
+    check(pair.before==a && pair.after==b && pair.held_deadlines[0]==middle &&
           pending_original_frame()==h && motion::future_count==1,
           "future C evicted the held-world pair or H token");
     const auto window=hp::motion_window(360,first,pair.after_deadline,pair.shown,middle,5,middle);
@@ -1023,6 +1025,97 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
         else std::puts("held prequeue: long record, early spare submit and exact composite PASS");
     }
     std::puts("held transport: exact HUD, ordered original ACKs and future-pair isolation PASS");
+}
+
+void verify_held_chain(const ps2::gs::gpu::DisplaySource &src,unsigned hz,bool broken,bool prequeue) {
+    using namespace std::chrono;
+    using namespace ps2::gs::gpu;
+    using fake::check;
+    namespace hp=host_presentation;
+    namespace ui=at1::window_ui;
+    constexpr std::uint64_t a=3001,b=a+3,revision=9,owner=7;
+    constexpr auto period=16'666'667ns;
+    const auto first=PresentationClock::time_point(20s),origin=first-3*period;
+    const auto advance=[](PresentationClock::time_point t) {
+        const auto value=duration_cast<nanoseconds>(t.time_since_epoch()).count();
+        check(value>=fake::time_ns.load(),"held chain rewound the host clock");fake::time_ns=value;
+    };
+    const auto source=[](std::uint64_t frame){return ps2::native_pointer_source(7,frame);};
+    fake::slow_fixture=true;fake::held_transport=a+1;fake::held_transport_last=a+2;
+    auto &finish=fake::optional_finish;
+    g_shader_backend=prequeue ? "dx12" : "vulkan";
+    if(prequeue)finish.render_owner=std::this_thread::get_id();
+    hp::set_interpolation_hz(hz);hp::source_edge.configure_motion(hz,3);hp::boundary.configure(0);
+    ui::publish_display({1280,720,1280,720,revision});
+    set_scheduled_presentation(true,prequeue ? +[] {
+        auto &gate=fake::optional_finish;std::lock_guard lock(gate.mutex);
+        ++gate.wakes;gate.cv.notify_all();
+    } : nullptr);
+    set_scheduled_surface_visible(true);
+    g_window_pipeline=reinterpret_cast<WGPURenderPipeline>(82);g_live_submissions.bind_queue();
+    for(std::uint64_t frame=a;frame<=b;++frame) {
+        const auto natural=origin+period*(frame-a);advance(natural);
+        hp::source_edge.time_motion_source(hp::source_edge.motion_epoch(),frame,natural,period,hp::Clock::now());
+        if(frame>a && frame<b) {
+            auto layer=std::make_shared<WindowLayer>();
+            layer->packet.space=ui::space();layer->packet.frame=frame;layer->packet.owner_epoch=owner;
+            layer->packet.layer=ui::Layer::hud;layer->packet.draws.resize(1);
+            auto payload=std::make_shared<WindowLayer::Payload>();
+            payload->group=reinterpret_cast<WGPUBindGroup>(std::uintptr_t(84+frame-a));
+            layer->gpu=std::move(payload);check(g_window_pictures.stage(layer),"held chain HUD not staged");
+        }
+        fake::scene_x=frame==b ? 48 : 20;
+        check(present(src,source(frame),0,{},std::int64_t(frame-a)*period.count()),"held chain source not sealed");
+        post::drain();
+        if(broken && frame==a+2) {
+            if(g_picture.frame==frame)g_picture.held_world_of=0;
+            for(auto &retained:g_delayed_sources)
+                if(retained.picture.frame==frame)retained.picture.held_world_of=0;
+            check(find_retained_source(frame) && !find_retained_source(frame)->held_world_of,
+                  "unconfirmed-chain control did not remove the actual receipt");
+        }
+        check(fake::events().empty(),"held chain lookahead acknowledged a source");
+    }
+    service_gpu_presentation(false);post::drain();fake::expect_ack(1,source(a),true);
+    const auto pair=scheduled_motion_pair();
+    if(broken) {
+        check(!pair,"an unconfirmed intermediate tick formed a moving pair");
+        for(std::uint64_t frame=a+1;frame<=b;++frame) {
+            advance(first+period*(frame-a));service_gpu_presentation(false);post::drain();
+            fake::expect_ack(unsigned(frame-a+1),source(frame),true);
+        }
+    } else {
+        check(pair.before==a && pair.after==b && pair.held_deadlines[0]==first+period &&
+              pair.held_deadlines[1]==first+2*period,"two confirmed ticks lost the bounded pair");
+        unsigned consumed=0;
+        for(unsigned held=1;held<=2;++held) {
+            hp::MotionWindow window;
+            do {
+                window=hp::motion_window(hz,first,pair.after_deadline,pair.shown,PresentationClock::now(),consumed,pair.held_deadlines);
+                check(window.ordinal!=0,"held chain has no live HUD turn");consumed=window.ordinal;
+            } while(window.deadline<first+period*held);
+            const ScheduledMotionSlot slot{a,b,window.deadline,window.expires,hz,window.ordinal};
+            advance(window.deadline-(prequeue ? 10ms : 1ms));
+            if(prequeue) {
+                prepare_nominal_motion(slot);
+                check(motion::early_slot.ordinal==slot.ordinal,"non-360 held turn was not prepared");
+                std::unique_lock lock(finish.mutex);
+                check(finish.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return finish.entered>=held;}),"held chain finish did not start");
+                finish.allowed=true;finish.cv.notify_all();
+                check(finish.cv.wait_until(lock,system_clock::now()+seconds(2),[&]{return finish.wakes>=held;}),"held chain finish did not publish");
+                lock.unlock();prepare_nominal_motion(slot);
+            } else check(present_scheduled_picture(false,false,&slot)==PictureAdmission::deferred,"held chain pose did not record");
+            advance(window.deadline);
+            check(present_scheduled_picture(false,false,&slot)==PictureAdmission::completed,"held chain pose did not present");
+            fake::expect_ack(held+1,source(a+held),false);
+            check(ui::presented(a+held,revision,owner,ui::Layer::hud) && pending_original_frame()==a+held+1,
+                  "held HUD receipt skipped, rewound or acknowledged the wrong tick");
+        }
+        advance(pair.after_deadline);service_gpu_presentation(false);post::drain();
+        fake::expect_ack(4,source(b),true);
+    }
+    set_scheduled_presentation(false);finish_motion_output();
+    std::printf("held chain hz=%u broken=%u prequeue=%u: ordered HUDs, exact B and bounded horizon PASS\n",hz,unsigned(broken),unsigned(prequeue));
 }
 
 void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_view scenario) {

@@ -75,8 +75,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return environment_;
     }
-    void publish(const Surface &surface) {
+    void publish(Surface surface,GeometryReceipt geometry={}) {
         std::lock_guard<std::mutex> lock(mutex_);
+        surface.geometry_serial=geometry ? geometry->identity.serial : 0;
+        surface.geometry_image=geometry ? geometry->image : 0;
         if(surface.space!=surface_.space) {capture_={};size_=0;++epoch_;}
         const bool same_drag=surface.drag_owner && surface.drag_owner==surface_.drag_owner &&
             surface.drag_regions==surface_.drag_regions && surface.kind==SurfaceKind::menu && surface.space==surface_.space;
@@ -93,6 +95,7 @@ public:
         if(capture_.gesture && (surface.kind!=SurfaceKind::menu || !surface.generation || surface.drag_owner!=capture_.owner ||
             surface.drag_regions!=surface_.drag_regions)) { capture_={};size_=0; }
         surface_ = surface;
+        surface_geometry_=std::move(geometry);
         // A surface is usable only in the host context in which it was
         // published. Regaining focus or restoring a viewport cannot revive the
         // previous presentation; the native owner must publish it again.
@@ -102,23 +105,43 @@ public:
     void clear() {
         std::lock_guard<std::mutex> lock(mutex_);
         surface_ = {};
+        surface_geometry_.reset();
         size_ = 0; capture_={};surface_admitted_=false;++epoch_;
     }
     // The presenter owns the visible image; only EE publishes its input
     // surface. A mixed motion image has no complete field camera receipt.
     // Do not enqueue a new world click against the last original. Cancel and
     // already queued source clicks retain their original input authority.
-    void shown_scene(std::uint32_t timeline, std::uint64_t source, bool mixed_motion) {
+    void shown_scene(std::uint32_t timeline, std::uint64_t source, bool mixed_motion,GeometryReceipt geometry={}) {
         std::lock_guard lock(mutex_);
         if (!source || timeline!=scene_timeline_ || source<shown_scene_) return;
         shown_scene_=source;
         mixed_scene_=mixed_motion;
+        shown_geometry_=std::move(geometry);
+    }
+    // Actual optional display, with no new source acknowledgement. It may
+    // show an older retained original or a mixed world with unchanged UI.
+    void shown_optional_scene(std::uint32_t timeline,std::uint64_t source,bool mixed_motion,GeometryReceipt geometry={}) {
+        std::lock_guard lock(mutex_);
+        if (!source || timeline!=scene_timeline_) return;
+        shown_scene_=source;mixed_scene_=mixed_motion;shown_geometry_=std::move(geometry);
     }
     void reset_scene_timeline(std::uint32_t timeline) {
         std::lock_guard lock(mutex_);
         scene_timeline_=timeline;
         shown_scene_=0;
         mixed_scene_=false;
+        shown_geometry_.reset();
+    }
+    void forget_scene() {std::lock_guard lock(mutex_);shown_geometry_.reset();surface_admitted_=false;size_=0;capture_={};++epoch_;}
+    bool image_current(const GeometryReceipt &image) {
+        std::lock_guard lock(mutex_);
+        return image && (image==shown_geometry_ || same_visible_ui(image,shown_geometry_)) && allowed() &&
+            image->identity.viewport==environment_.viewport_revision;
+    }
+    bool image_fresh(std::uint64_t frame,std::uint64_t source) {
+        std::lock_guard lock(mutex_);
+        return surface_.frame==source && fresh(frame);
     }
     void cancel_drag() { std::lock_guard lock(mutex_);cancel_drag_locked(); }
     // Normalize under the same lock that selects the live surface. A source
@@ -169,6 +192,7 @@ private:
         if (!fresh(frame)) return {surface_.kind != SurfaceKind::none, 0, 0};
         PointerResult result{true, 0, surface_.generation};
         if (x < 0 || y < 0 || x >= 65536 || y >= 65536) return result;
+        if (!right && surface_geometry_ && !contains_geometry(x,y)) return result;
         if (!right && surface_.world_pick &&
             (mixed_scene_ || (shown_scene_ && surface_.frame!=shown_scene_))) return result;
         if(!right && surface_.kind==SurfaceKind::menu && surface_.drag_owner && allowed()) {
@@ -261,7 +285,17 @@ private:
     }
     bool fresh(std::uint64_t frame) const {
         return surface_admitted_ && allowed() && space_available() && surface_.kind != SurfaceKind::none && surface_.generation &&
-            frame >= surface_.frame && frame - surface_.frame <= 2;
+            frame >= surface_.frame && (surface_geometry_ ?
+                surface_.geometry_serial==surface_geometry_->identity.serial && surface_.geometry_image==surface_geometry_->image &&
+                (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
+                surface_geometry_->identity.viewport==environment_.viewport_revision &&
+                surface_geometry_->identity.source==surface_.frame : frame-surface_.frame<=2);
+    }
+    bool contains_geometry(int x,int y) const {
+        const auto &g=*surface_geometry_;
+        if (!g.count || g.count>g.bounds.size()) return false;
+        for(unsigned i=0;i<g.count;++i) if(g.bounds[i].contains(x,y)) return true;
+        return false;
     }
     std::mutex mutex_;
     std::function<void(const PointerDispatch &)> event_sink_;
@@ -270,6 +304,8 @@ private:
     std::uint32_t scene_timeline_{};
     std::uint64_t shown_scene_{};
     bool mixed_scene_{};
+    GeometryReceipt shown_geometry_;
+    GeometryReceipt surface_geometry_;
     bool surface_admitted_{};
     std::array<PointerCommand, 16> commands_{};
     unsigned size_{};

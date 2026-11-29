@@ -143,17 +143,17 @@ static void verify_motion_cap_phase_skew() {
                 assert(window.ordinal==i);
                 const auto legal=cap.deadline();
                 assert(window.deadline<legal && legal<window.expires);
-                assert(cap.preview_motion(window.deadline,window.expires,original,true)==legal);
+                assert(cap.preview_motion(window.deadline,window.expires,original,360)==legal);
                 assert(cap.deadline()==legal && !cap.ready(legal-1ns)); // preview cannot spend or open the cap
                 if (i==slots) assert(!cap.spare_before(legal,original));
                 now=legal+100ns;
-                assert(cap.preview_motion(now,window.expires,original,true)==now);
+                assert(cap.preview_motion(now,window.expires,original,360)==now);
                 assert(cap.begin(now));
             }
             const auto next=cap.deadline();
             assert(next>original && next<original+hp::motion_grid(360));
             assert(!cap.ready(original) && cap.ready(next));
-            assert(cap.preview_motion(original,next+1ms,original,true)==hp::Clock::time_point{});
+            assert(cap.preview_motion(original,next+1ms,original,360)==hp::Clock::time_point{});
             assert(cap.begin(next)); // B's first legal cap turn
         }
     }
@@ -161,11 +161,11 @@ static void verify_motion_cap_phase_skew() {
     hp::Boundary cap;
     cap.configure(360);
     assert(cap.begin(first));
-    assert(cap.preview_motion(first+6ms,first+7ms,first+7ms,true)==hp::Clock::time_point{}); // missed phase
-    assert(cap.preview_motion(first+2ms,first+2'777'777ns,first+8ms,true)==hp::Clock::time_point{}); // exact expiry
+    assert(cap.preview_motion(first+6ms,first+7ms,first+7ms,360)==hp::Clock::time_point{}); // missed phase
+    assert(cap.preview_motion(first+2ms,first+2'777'777ns,first+8ms,360)==hp::Clock::time_point{}); // exact expiry
     cap.configure(240);
     assert(cap.begin(first));
-    assert(cap.preview_motion(first+4ms,first+7ms,first+7ms,true)==hp::Clock::time_point{});
+    assert(cap.preview_motion(first+4ms,first+7ms,first+7ms,360)==hp::Clock::time_point{});
 }
 
 static void verify_held_world_windows() {
@@ -200,6 +200,34 @@ static void verify_held_world_windows() {
     const auto at_360=hp::motion_window(360,first,next,first,held,0,held);
     assert(at_360.ordinal==6 && at_360.deadline==held);
     assert(hp::motion_window(360,first,next,first,held,0).ordinal==0); // ordinary source track stays bounded
+
+    const auto period=16'666'667ns;
+    const std::array holds{first+period,first+2*period};
+    const auto third=first+3*period; // exactly the rounded 50 ms horizon
+    for (const unsigned hz:{120,144,165,200,240,360}) {
+        unsigned consumed=0,seen=0;
+        auto last=first;
+        for (;;) {
+            const auto window=hp::motion_window(hz,first,third,first,last,consumed,holds);
+            if(!window.ordinal)break;
+            assert(window.ordinal==consumed+1 && last<window.deadline && window.deadline<third && window.expires<=third);
+            if(hz%60==0 && window.ordinal==hz/60)assert(window.deadline==holds[0]);
+            if(hz%60==0 && window.ordinal==hz/30)assert(window.deadline==holds[1]);
+            seen|=window.deadline>=holds[0] ? 1u:0u;seen|=window.deadline>=holds[1] ? 2u:0u;
+            consumed=window.ordinal;last=window.deadline;
+        }
+        assert(seen==3 && consumed<=at1::scene_motion::max_interior_slots);
+        assert(!hp::motion_window(hz,first,third+1ns,first,first,0,holds).ordinal);
+        auto missing=holds;missing[0]={};
+        assert(!hp::motion_window(hz,first,third,first,first,0,missing).ordinal);
+        auto reversed=holds;std::swap(reversed[0],reversed[1]);
+        assert(!hp::motion_window(hz,first,third,first,first,0,reversed).ordinal);
+        hp::SourceEdge pressure;
+        pressure.configure_motion(hz,3);
+        pressure.time_motion_source(pressure.motion_epoch(),1,first,period,first+9ms);
+        assert(!pressure.producer_ready_for_motion(first+9ms));
+        assert(pressure.producer_ready_for_motion(first+259ms));
+    }
 
     hp::SourceEdge edge;
     constexpr auto tick=16'666'666ns;

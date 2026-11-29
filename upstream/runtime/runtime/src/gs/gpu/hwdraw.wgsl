@@ -188,88 +188,10 @@ fn model_color(value: vec4f) -> vec4f {
     let fixed=vec4u(model_fixed(value.x,0u),model_fixed(value.y,0u),model_fixed(value.z,0u),model_fixed(value.w,0u));
     return vec4f(fixed&vec4u(255u))/255.0;
 }
-// Particle extents and rotation cross EE and VU arithmetic before FTOI4.
-// Preserve their source truncation on the GPU, including the EE multiplier's
-// low product correction. The camera/model matrix is composed on dirty state.
-fn particle_add(a: f32,b: f32) -> f32 {
-    var wa=bitcast<u32>(a);var wb=bitcast<u32>(b);
-    var ea=i32((wa>>23u)&255u);var eb=i32((wb>>23u)&255u);
-    var ma=select(0u,(wa&0x7fffffu)|0x800000u,ea!=0);
-    var mb=select(0u,(wb&0x7fffffu)|0x800000u,eb!=0);
-    if(mb==0u) {return select(bitcast<f32>((wa&wb)&0x80000000u),a,ma!=0u);}
-    if(ma==0u) {return b;}
-    if(eb>ea || (eb==ea && mb>ma)) {
-        let tw=wa;wa=wb;wb=tw;let te=ea;ea=eb;eb=te;let tm=ma;ma=mb;mb=tm;
-    }
-    let difference=ea-eb;
-    ma=ma<<1u;
-    mb=select((mb<<1u)>>u32(min(difference,31)),0u,difference>25);
-    if(((wa^wb)&0x80000000u)!=0u) {
-        ma=ma-mb;if(ma==0u) {return 0.0;}
-        let shift=countLeadingZeros(ma)-7u;ma=ma<<shift;ea=ea-i32(shift);
-    } else {
-        ma=ma+mb;if((ma&0x2000000u)!=0u) {ma=ma>>1u;ea=ea+1;}
-    }
-    let sign=wa&0x80000000u;
-    if(ea<=0) {return bitcast<f32>(sign);}
-    if(ea>255) {return bitcast<f32>(sign|0x7fffffffu);}
-    return bitcast<f32>(sign|(u32(ea)<<23u)|((ma>>1u)&0x7fffffu));
-}
-fn particle_mul(a: f32,b: f32,ee: bool) -> f32 {
-    let wa=bitcast<u32>(a);let wb=bitcast<u32>(b);
-    let ea=(wa>>23u)&255u;let eb=(wb>>23u)&255u;
-    let sign=(wa^wb)&0x80000000u;
-    if(ea==0u || eb==0u) {return bitcast<f32>(sign);}
-    let ma=(wa&0x7fffffu)|0x800000u;let mb=(wb&0x7fffffu)|0x800000u;
-    let low=(ma&65535u)*(mb&65535u);
-    let middle=(ma>>16u)*(mb&65535u)+(ma&65535u)*(mb>>16u);
-    var lo=low+(middle<<16u);
-    var hi=(ma>>16u)*(mb>>16u)+(middle>>16u)+select(0u,1u,lo<low);
-    let correction=select(0u,(mb>>1u)&1u,ee);hi-=select(0u,1u,lo<correction);lo-=correction;
-    let large=(hi&0x8000u)!=0u;let shift=select(23u,24u,large);
-    let mantissa=(lo>>shift)|(hi<<(32u-shift));
-    let exponent=i32(ea)+i32(eb)-127+select(0,1,large);
-    if(exponent<=0) {return bitcast<f32>(sign);}
-    if(exponent>255) {return bitcast<f32>(sign|0x7fffffffu);}
-    return bitcast<f32>(sign|(u32(exponent)<<23u)|(mantissa&0x7fffffu));
-}
-fn particle_reciprocal(value: f32) -> f32 {
-    let raw=bitcast<u32>(value);let sign=raw&0x80000000u;let exponent=(raw>>23u)&255u;
-    if(exponent==0u) {return bitcast<f32>(sign|0x7fffffffu);}
-    let divisor=(raw&0x7fffffu)|0x800000u;
-    if(divisor==0x800000u) {return bitcast<f32>(sign|((254u-exponent)<<23u));}
-    var remainder=0x800000u;var quotient=0u;
-    for(var i=0u;i<24u;i++) {
-        remainder=remainder<<1u;quotient=quotient<<1u;
-        if(remainder>=divisor) {remainder-=divisor;quotient|=1u;}
-    }
-    let e=253-i32(exponent);
-    if(e<=0) {return bitcast<f32>(sign);}
-    return bitcast<f32>(sign|(u32(e)<<23u)|(quotient&0x7fffffu));
-}
+// Each dirty particle pose packs the four corners with original EE/VU rounding.
 fn particle_clip(local: vec4f) -> vec4f {
-    let point=world_view.billboard[3];let matrix=world_view.model;
-    var clip=vec4f(0.0);
-    for(var row=0u;row<4u;row++) {
-        var value=particle_mul(matrix[0][row],point.x,false);
-        value=particle_add(value,particle_mul(matrix[1][row],point.y,false));
-        value=particle_add(value,particle_mul(matrix[2][row],point.z,false));
-        clip[row]=particle_add(value,particle_mul(matrix[3][row],point.w,false));
-    }
-    let q=particle_reciprocal(clip.w);
-    let parameters=world_view.billboard[0];
-    let hx=particle_mul(parameters.x,q,false);let hy=particle_mul(parameters.y,q,false);
-    if(world_view.xy_kind.w==1.0) {
-        return vec4f(particle_add(particle_mul(clip.x,q,false),select(-hx,hx,local.x>0.0)),
-            particle_add(particle_mul(clip.y,q,false),select(-hy,hy,local.y>0.0)),
-            particle_mul(clip.z,q,false),1.0);
-    }
-    let cx=particle_mul(parameters.z,hx,true);let cy=particle_mul(parameters.z,hy,true);
-    let sx=particle_mul(parameters.w,hx,true);let sy=particle_mul(parameters.w,hy,true);
-    let dx=particle_add(select(-cx,cx,local.x>0.0),select(sy,-sy,local.y>0.0));
-    let dy=particle_add(select(-sx,sx,local.x>0.0),select(-cy,cy,local.y>0.0));
-    return vec4f(particle_add(particle_mul(clip.x,q,false),dx),
-        particle_add(particle_mul(clip.y,q,false),dy),particle_mul(clip.z,q,false),1.0);
+    let corner=select(0u,1u,local.x>0.0) | select(0u,2u,local.y>0.0);
+    return world_view.billboard[corner];
 }
 fn model_light_basis(normal: mat4x4f,p: ModelParameters) -> mat3x3f {
     let light=mat3x3f(p.lights[0].xyz,p.lights[1].xyz,p.lights[2].xyz);

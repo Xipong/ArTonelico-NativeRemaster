@@ -36,7 +36,7 @@ bool decode_adx_pair(Cpu &c) {
     const bool first_clip=first_raw<-32768 || first_raw>32767;
     const bool second_clip=second_raw<-32768 || second_raw>32767;
     const auto sample=std::int16_t(first);
-    ram_revision::written(output,static_cast<unsigned>(sizeof sample));std::memcpy(PS2_RAM+output,&sample,sizeof sample);
+    copy_to_ram(output,&sample,sizeof sample);
     // Architectural scratch registers and both multiply pipelines survive the
     // shortcut exactly, not merely the ABI return value or generated PCM.
     const auto hilo=[&](unsigned pipe,std::int64_t product) {
@@ -104,8 +104,8 @@ bool decode_adx_stereo_pair(Cpu &c) {
     const auto r2prediction=shift12(sum(c1*r1,c2*rh1));
     const auto r2raw=sum(r2prediction,table[rb&15]*rs);
     const auto lsample=std::int16_t(l1), rsample=std::int16_t(r1);
-    ram_revision::written(left,static_cast<unsigned>(2));std::memcpy(PS2_RAM+left,&lsample,2);
-    ram_revision::written(right,static_cast<unsigned>(2));std::memcpy(PS2_RAM+right,&rsample,2);
+    copy_to_ram(left,&lsample,2);
+    copy_to_ram(right,&rsample,2);
     const auto set=[&](unsigned r,std::int32_t v){c.r[r].sd[0]=v;};
     const auto hilo=[&](unsigned pipe,std::int64_t product) {
         const auto bits=std::uint64_t(product);
@@ -176,8 +176,8 @@ bool decode_adx_mono_block(Cpu &c) {
     const auto block=decode_block(std::span<const std::uint8_t,16>(PS2_RAM+input+2,16),header.scale,coefficients,
         {std::int16_t(c.r[5].sd[0]),std::int16_t(c.r[14].sd[0])});
     // All validation and computation complete before the first guest mutation.
-    ram_revision::written(seed_address,static_cast<unsigned>(2));std::memcpy(PS2_RAM+seed_address,&header.next_seed,2);
-    ram_revision::written(output,static_cast<unsigned>(64));std::memcpy(PS2_RAM+output,block.pcm.data(),64);
+    copy_to_ram(seed_address,&header.next_seed,2);
+    copy_to_ram(output,block.pcm.data(),64);
     const auto &last=block.final_pair;
     const auto signed32=[](std::uint32_t v){return std::bit_cast<std::int32_t>(v);};
     const auto set=[&](unsigned r,std::int32_t v){c.r[r].sd[0]=v;};
@@ -252,9 +252,9 @@ bool decode_adx_stereo_block(Cpu &c) {
     const auto r=decode_block(std::span<const std::uint8_t,16>(PS2_RAM+input+20,16),rh.scale,coefficients,
         {std::int16_t(c.r[14].sd[0]),std::int16_t(c.r[16].sd[0])});
     const unsigned left_low=PS2_RAM[input+17]&15, right_low=PS2_RAM[input+35]&15;
-    ram_revision::written(seed_address,static_cast<unsigned>(2));std::memcpy(PS2_RAM+seed_address,&rh.next_seed,2);
-    ram_revision::written(left,static_cast<unsigned>(64));std::memcpy(PS2_RAM+left,l.pcm.data(),64);
-    ram_revision::written(right,static_cast<unsigned>(64));std::memcpy(PS2_RAM+right,r.pcm.data(),64);
+    copy_to_ram(seed_address,&rh.next_seed,2);
+    copy_to_ram(left,l.pcm.data(),64);
+    copy_to_ram(right,r.pcm.data(),64);
     const auto &last=r.final_pair;
     const auto signed32=[](std::uint32_t v){return std::bit_cast<std::int32_t>(v);};
     const auto set=[&](unsigned reg,std::int32_t v){c.r[reg].sd[0]=v;};

@@ -4,7 +4,7 @@ Use this path for a retail string that is measured or drawn in Japanese when a R
 
 ## Native text command ownership
 
-Admitted outline text is an immutable list of positioned glyph instances, not a dense CPU canvas. The render owner resolves outline identities into the existing resident GPU cache. Mode 8 of the scene canvas shader integrates area coverage on the authored 4× source lattice, applies label/speaker fill and opacity, and computes the speaker halo. Only instance metadata crosses the submit arena; immutable outline tiles are uploaded on cache misses.
+Admitted outline text is an immutable list of positioned glyph instances, not a dense CPU canvas. The render owner resolves outline identities into the existing resident GPU cache. Mode 9 of the scene canvas shader integrates area coverage on the authored 4× source lattice, applies label/speaker fill and opacity, and computes the speaker halo. Only instance metadata crosses the submit arena; immutable outline tiles are uploaded on cache misses.
 
 The original chrome flush and FIFO ordering still apply. Native ink requests transfer their ownership to the render queue; the EE does not wait for a per-draw render receipt. Once admitted, the native request is mandatory: a render rejection is fatal, not an instruction to replay the old glyph writer. Unsupported sources and failed admission before native ownership retain their original semantics. Other dense sprite/caption producers are outside this migration.
 
@@ -56,7 +56,7 @@ The ordinary style-0 speaker uses the live name record at `0x417810`, selected T
 
 Native queue admission suppresses the translated name's previous eight outline batches plus fill. After admission the draw is mandatory; a foreign caller or absent translation keeps the original image before admission. The AOT regression runs both paths with the real producer and compares the surrounding chrome/tail packets; Linux controls the outline source and final receipt. In a Windows PLAYER, follow the same left/right speaker through the field/Items card and the balloon, including fade, dialogue advance and slot reuse, in 4:3 and 16:9. Compare 1:1 PNG crops against the Japanese composition at matching presented sources. Check that `[at1-name]` reports native receipts and no compatibility layers for the admitted invocations; match actual displayed sources, not app present counts.
 
-Opaque names using the bundled face now share the existing bounded EE label cache. Its key covers the decoded text, ink role, fixed-point origin, clip and tint; font initialization retires the entries. A hit reuses immutable instance geometry; fades change only the opacity parameter. External outline providers are copied into an immutable lease before publication. The [`speaker-ink` fixture](../../../tests/ui/test_native_dialogue_ink.py) compares placement and RGBA with that uncached path, including edits and a font rebind. On the WSL CPU fixture (600 warm prepares of one name, GCC `-O2`), the `speaker-bench` scenario went from 0.50–0.84 ms to below 0.1 µs per prepare; it excludes submission and is not a PLAYER frame-time result.
+Names, menu labels and inventory translations share the bounded EE instance cache keyed by decoded text, ink role, cell metrics, fractional pen phase and font generation. Integer origin, tint and opacity remain current draw parameters; every invocation revalidates the complete bounds against the current clip. Both positive and negative glyph lookups have bounded eviction; font rebind retires cache admission, while previously queued draws retain their immutable outline leases. The [speaker-ink and coverage-parameters fixtures](../../../tests/ui/test_native_dialogue_ink.py) compare the instance geometry against the CPU painter at all 128 nonzero opacity values, with edits, clipping and font rebind.
 
 Historically, this receipt was on the critical path in the Windows RU route. In `at1-main-ee-20709-8f573e94b8df4a89a5b67ee0489938f2/kept/out/public-probe.zip`, **23.697 ms** of the **27.691 ms** gap 20708→20709 elapsed before the next source enqueue. Eleven of twelve EE samples at 20709 were blocked in `draw_high → submit_native_ui → WaitOnAddress`, spread over 20 ms. Five earlier 64 KiB GIF messages each took over 2 ms on the render owner; their 11.957 ms are part of the same timeline, not an additional EE cost. Seal took 0.988 ms and native `Present` 0.171 ms. The mandatory ordered native ink request removes this per-draw wait without introducing translated replay. Measure the new route separately. Sampled wait is established; the cost of individual writes inside the preceding GIF messages is not.
 
@@ -93,6 +93,14 @@ in the active viewport chart. The source-space text wrap and canonical canvas
 coordinates follow the original layout. A relocated click target becomes active
 after the successful present of the same source, dialogue slot and draw serial.
 
+The source coordinate owner supplies one horizontal placement for native canvas
+bounds, padded destination-copy spans and indexed sampling phase. Dialogue groups
+and authenticated party HUD groups share these calculations; portrait snapshots
+use the same physical-span rule. Canvas scratch reserves the phase-dependent extra
+sample before publication, including a 30-to-31-pixel move without a portrait link.
+All group handles, source dependencies and storage extents are checked before the
+first edit. An incomplete or foreign group keeps its original composition.
+
 For a balloon anchored to an actor, the body and tail can have distinct
 horizontal placements. The actor's projected point controls the tail.
 The renderer applies the placement after it receives the matching scope,
@@ -113,6 +121,8 @@ has 88 samples per axis; the old centre lookup skipped entire outline rows
 and columns. The fixture compares every sample of a fine cross against an
 area oracle at 22px, fractional anchors, unequal axes and unity. This does
 not change the original pen advance, wrapping, reveal counter or fade.
+
+The native outline shader integrates unrounded coverage from immutable alpha4 tiles at the authored cell size and fractional pen phase, before choosing maximum-alpha ink in author order. Changing reveal, integer position, tint or opacity does not upload the same outline again. Precomputed coverage commands remain a separate typed input to the common canvas owner, not a refusal fallback for native outline text.
 
 Admission keeps the unmeasured `CR` row-metric writer on the original path: it must not publish its arrays twice during recovery. Entire bodies with inline icons, Hymmnos or other unsupported controls also retain the old raster. For the next migration, use one shaped line plan for measuring and drawing the confirmed type-16 body. Preserve reveal, slot replacement, and hard line breaks; an apparent `CR` inserted inside a protected `#1…` ASCII run is not a break. Type-17 is known for centered System values, not for all five-slot bodies; don't include it by relaxing the type check.
 

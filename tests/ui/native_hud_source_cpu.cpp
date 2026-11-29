@@ -190,6 +190,60 @@ void reject(Source source,unsigned address=kScratchpadBase+48,const std::source_
 }
 struct Hook {void(*run)(Cpu&);Kind kind;unsigned base,offset,value,sprite_register,pc;};
 /* GENERATED_HUD_HOOKS */
+void pointer_group_source() {
+    namespace pg=at1::presented_geometry;
+    for(unsigned rewrite=0;rewrite<3;++rewrite) {
+        begin(true);pg::cancel();pg::begin({42,90,7,0,13},hud::epoch.load());
+        Cpu c=registers(0x120000);c.r[17].w[0]=0x411480;c.r[13].w[0]=kScratchpadBase;
+        for(unsigned offset=0;offset<80;offset+=8)st64(kScratchpadBase+offset,0);
+        st64(kScratchpadBase,hud::burst_fill_tag);st64(kScratchpadBase+8,hud::burst_fill_regs);
+        // Execute the production transformer's actual two XYZ store seams.
+        // The fixture owns source arguments, not a fabricated packet claim.
+        for(unsigned i=0;i<2;++i) {
+            c.r[14].d[0]=std::uint64_t((1728+(i?110:10))*16)|(std::uint64_t((1824+(i?70:20))*16)<<16);
+            const auto hook=std::find_if(hooks.begin(),hooks.end(),[i](const auto &h){return h.pc==(i?0x114a00u:0x1149acu);});
+            check(hook!=hooks.end());const auto before=c;hook->run(c);check(std::memcmp(&before,&c,sizeof c)==0);
+        }
+        check(pg::parts==1 && !pg::refused);
+        pg::Source authored;authored.ticket=pg::active;authored.actions=std::make_shared<const int>(1234);
+        authored.actions_revision=pg::active.identity.serial;pg::add(authored,{10,20,110,70});
+        check(pg::publish(authored));const auto source=pg::find(42);check(source && source->parts==1);
+        if(rewrite==1)st64(kScratchpadBase+40,ld64(kScratchpadBase+40)); // identical UV write revokes whole packet
+        if(rewrite==2)hud::reset();
+        const auto claims=hud::seal(0,{g_spr,80});pg::Roster admitted;
+        if(!rewrite) {
+            check(claims.count==2 && hud::accept(claims,80));hud::Walker walk(g_spr,claims);
+            walk.begin_tag(g_spr,5,hud::burst_fill_tag,hud::burst_fill_regs);
+            check(!walk.endpoint(g_spr+48,ld64(kScratchpadBase+48),true));
+            const auto pair=walk.endpoint(g_spr+64,ld64(kScratchpadBase+64),false);check(bool(pair));
+            {hud::Scope scope(&*pair);check(hud::active_pointer && !hud::active);const auto &p=hud::active_pointer->first;
+                admitted.accept(p.frame,p.scene_invocation,p.epoch,p.reserved);}
+            check(!hud::active_pointer && admitted.complete(*source));
+            auto duplicate=admitted;const auto &t=source->ticket;
+            duplicate.accept(t.identity.source,t.identity.serial,t.packet_epoch,0);check(!duplicate.complete(*source));
+            auto foreign=*source;++foreign.ticket.identity.serial;check(!admitted.complete(foreign));
+            for(const float scale:{1.f,0.75f,0.8333333f,0.5714286f}) {
+                const auto image=pg::project(source,700,scale);check(bool(image));
+                check(image->identity==source->ticket.identity && image->actions==source->actions && image->count==1);
+                const auto &r=image->bounds[0];check(r.contains((r.left+r.right)/2,(r.top+r.bottom)/2) && r.contains(r.left,r.top));
+                check(!r.contains(r.right,(r.top+r.bottom)/2) && !r.contains((r.left+r.right)/2,r.bottom));
+            }
+            const auto held=pg::project(source,701,0.75f);
+            // Party consumption shares the existing frame slot, but cannot
+            // consume input's immutable payload before native color sealing.
+            const hud::ScenePartyTicket party{111,42,hud::epoch.load(),window_ui::display()};
+            check(hud::begin_party(party));hud::publish_party(party,1);
+            check(hud::take_party(42).count==1 && pg::find(42)==source);
+            for(unsigned frame=43;frame<49;++frame) {
+                pg::begin({frame,90,7,0,13},hud::epoch.load());auto next=authored;next.ticket=pg::active;check(pg::publish(next));
+            }
+            check(!pg::find(42) && *std::static_pointer_cast<const int>(held->actions)==1234);
+            hud::reset();check(!pg::find(48) && held->identity.source==42);
+        } else {check(claims.count==0 && !admitted.complete(*source));if(rewrite==2)check(!pg::find(42));}
+        pg::cancel();
+    }
+    std::cout<<"pointer source geometry PASS: real post-store -> Claims/Walker -> complete roster, rewrite/reset and held author\n";
+}
 }
 
 int main() try {
@@ -358,6 +412,7 @@ int main() try {
     begin();{auto s=panel(hp,2);st64(kScratchpadBase+48,xyz(0));
         callback(s,kScratchpadBase+48,xyz(0));st64(kScratchpadBase+48,xyz(0));
         check(hud::seal(0,{g_spr,80}).count==0);}
+    pointer_group_source();
     std::cout<<"native HUD source PASS: "<<primitives<<" primitive pairs, "<<rejections<<" refusals, "<<hooks.size()
         <<" actual instrumented store seams; "<<checks<<" checks; CPU/RAM unchanged, owned original/actual XYZ\n";
     std::cout<<"dialogue advance source PASS: six phases, identity XYZ at both display aspects, complete caller chain and12 actual store invocations\n";

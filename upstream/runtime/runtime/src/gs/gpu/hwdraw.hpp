@@ -31,6 +31,7 @@ struct Context {
     bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
     bool localized_title_rgba8 = false;
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
+    bool discrete_adapter = false;
 };
 
 inline constexpr unsigned kScenePortraitLimit = at1::hud_packets::capacity / 2;
@@ -137,6 +138,9 @@ struct SceneBatch {
     std::uint32_t actor_tip_ordinal=~0u;
     std::uint64_t actor_tip_source{}, actor_tip_serial{};
     std::uint32_t actor_tip_slot{};
+    std::span<const ScenePortrait> pointer_parts{}; // passive source group, no draw suppression
+    bool pointer_ordinals_valid=true;
+    std::uint64_t input_source{}; // ordered GS source token, independent of EE progress
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -262,6 +266,7 @@ struct SceneTexture {
     std::uint64_t motion_candidate{};
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
+    desktop_input::GeometryReceipt geometry;
     explicit operator bool() const { return view && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
@@ -306,7 +311,7 @@ struct SceneMotionFrame {
     ::at1::effect_author::Group group;
     std::vector<::at1::wgpu_scene::AuthoredPart> parts;
     ::at1::wgpu_scene::MotionScene::Lease scene;
-    std::uint64_t held_world_source{}; // exact intervening scanout of the previous world's color
+    std::uint64_t held_world_source{}; // last tick in the contiguous confirmed hold of the previous world's color
 };
 // Render owner only. Capture never changes canonical draw admission, and
 // defaults to off. A seal is consumable once, after its command is recorded.

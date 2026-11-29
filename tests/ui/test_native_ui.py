@@ -35,7 +35,8 @@ def test_native_ui_refuses_held_or_partial_gif_streams():
     output = Path(os.environ['AGENT_OBJ_DIR']) / 'native-ui-gif'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
-               '-I' + str(RUNTIME / 'engine/include'), '-I' + str(RUNTIME / 'runtime/include'), '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(ROOT/'native'),
+               '-I' + str(RUNTIME / 'engine/include'),
+               '-I' + str(RUNTIME / 'runtime/include'), '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(ROOT/'native'),
                str(ROOT / 'tests/ui/native_ui_gif_cpu.cpp'), '-o', str(output)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
@@ -84,6 +85,9 @@ def test_native_ui_owned_dense_submission():
         types += next(line for line in source.splitlines() if line.startswith('constexpr bool g_source_identity =')) + '\n'
         types += scope(source, 'struct Command {') + ';\n'
         types += scope(source, 'struct Arena {') + ' g_arena;\n'
+        types += scope(source, 'struct ResidentTransfer {') + ';\n'
+        types += scope(source, 'struct ResidentTextures {') + ' g_texture_resident;\n'
+        types += next(line for line in source.splitlines() if line.startswith('std::uint64_t g_serial =')) + '\n'
         types += 'std::vector<Command> g_commands;\nstd::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;\n'
         functions = '\n'.join(scope(source, signature) for signature in [
             'std::uint32_t push_params(', 'void dispatch_linear(',

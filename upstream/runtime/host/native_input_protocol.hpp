@@ -3,6 +3,8 @@
 // Host and native consumers share this value protocol and are rebuilt together.
 #include <array>
 #include <cstdint>
+#include <memory>
+#include "../runtime/include/native_input_geometry.hpp"
 
 namespace desktop_input {
 enum class SurfaceKind { none, dialogue, menu };
@@ -21,6 +23,7 @@ struct Surface {
     std::array<DragRegion,2> drag_regions{};
     PointerSpace space{PointerSpace::source_scene};
     bool world_pick{}; // requires the camera of the actual displayed scene
+    std::uint64_t geometry_serial{}, geometry_image{}; // receipt owned by PointerBridge, not this value ABI
 };
 struct PointerCommand {
     PointerAction action{};

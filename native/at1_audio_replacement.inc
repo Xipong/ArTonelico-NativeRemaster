@@ -264,7 +264,7 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
         ReplacementRequest req{ReplacementPhase::Pcm,b.archive,b.member,48000,b.total,b.looping?mapped.source_frame:b.next,{},
             {replacement_left.data(),static_cast<std::size_t>(frames)},{replacement_right.data(),static_cast<std::size_t>(frames)},b.looping?b.mapper.start:0,b.looping?b.mapper.end:0};
         if(!invoke_provider(req)){reject(b);continue;}
-        ram_revision::written(l,static_cast<unsigned>(bytes));std::memcpy(PS2_RAM+l,replacement_left.data(),bytes);ram_revision::written(r,static_cast<unsigned>(bytes));std::memcpy(PS2_RAM+r,replacement_right.data(),bytes);
+        copy_to_ram(l,replacement_left.data(),bytes);copy_to_ram(r,replacement_right.data(),bytes);
         if(!b.looping)b.next+=static_cast<std::uint32_t>(frames);
         ++replacement_counters.blocks;replacement_counters.frames+=frames;
     }

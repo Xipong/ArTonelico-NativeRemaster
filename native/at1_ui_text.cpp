@@ -1448,9 +1448,10 @@ struct DialogueInk {
         std::array<Glyph,max_dialogue_glyphs> glyphs;
         unsigned count{},cell_x{},cell_y{};
         ui::LabelRaster raster{};
+        std::uint64_t font_generation{};
         std::span<const Glyph> used() const { return std::span(glyphs).first(count); }
         bool matches(const Key &other) const {
-            return raster==other.raster && cell_x==other.cell_x && cell_y==other.cell_y &&
+            return raster==other.raster && font_generation==other.font_generation && cell_x==other.cell_x && cell_y==other.cell_y &&
                    std::ranges::equal(used(),other.used());
         }
     };
@@ -1462,6 +1463,7 @@ struct DialogueSourceProof {
     std::array<std::uint8_t,translated_dialogue_bound> bytes{};
     std::size_t size{};
     ui::LabelRaster raster{};
+    std::uint64_t font_generation{};
 };
 struct DialogueCache {
     std::shared_ptr<const DialogueInk> ink;
@@ -1470,12 +1472,12 @@ struct DialogueCache {
 thread_local DialogueCache dialogue_cache;
 thread_local std::uint64_t dialogue_ink_font_epoch{};
 
-bool immutable_dialogue_face(ui::LabelRaster raster) {
-    if(raster==bundled_label_glyph && label_renderer.ready())return true;
+std::uint64_t immutable_dialogue_face(ui::LabelRaster raster) {
+    if(raster==bundled_label_glyph && label_renderer.ready())return label_renderer.generation();
 #ifdef _WIN32
-    if(raster==selected_dialogue_glyph && dialogue_renderer.ready())return true;
+    if(raster==selected_dialogue_glyph && dialogue_renderer.ready())return dialogue_renderer.generation();
 #endif
-    return false;
+    return 0;
 }
 
 bool admit_dialogue_tokens(unsigned slot,std::span<const std::uint8_t> bytes,
@@ -1485,15 +1487,17 @@ bool admit_dialogue_tokens(unsigned slot,std::span<const std::uint8_t> bytes,
     // on the original preflight. The caller still authenticates the live slot
     // and published layout before this proof, even after slot reuse or RAM
     // restore. Proofs cover content only, never a guest pointer or draw state.
-    auto *proof=translated && translated_dialogue_font && immutable_dialogue_face(raster)
+    const auto font_generation=immutable_dialogue_face(raster);
+    auto *proof=translated && translated_dialogue_font && font_generation
         ? &dialogue_cache.sources[(slot-copy_base)/copy_stride] : nullptr;
-    if(proof && proof->raster==raster && proof->size && proof->size<=bytes.size() &&
+    if(proof && proof->raster==raster && proof->font_generation==font_generation && proof->size && proof->size<=bytes.size() &&
        std::memcmp(proof->bytes.data(),bytes.data(),proof->size)==0) return true;
     const auto size=dialogue_tokens(bytes,pairs,translated,raster);
     if(proof && size) {
         std::copy_n(bytes.begin(),size,proof->bytes.begin());
         proof->size=size;
         proof->raster=raster;
+        proof->font_generation=font_generation;
     }
     return size!=0;
 }
@@ -1506,10 +1510,10 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
     if(count>max_dialogue_glyphs)return false;
     const auto font_epoch=dialogue_ink_font_epoch;
     DialogueInk::Key key;
-    key.raster=raster;
+    key.raster=raster;key.font_generation=immutable_dialogue_face(raster);
     key.cell_x=ld16(text+22);
     key.cell_y=ld16(text+24);
-    bool reusable=immutable_dialogue_face(raster);
+    bool reusable=key.font_generation!=0;
     for(unsigned i=0;i<count;++i) {
         const auto entry=frame+64+i*10;
         const auto rgba=std::uint32_t(ld16(entry))|(std::uint32_t(ld16(entry+2))<<16);
@@ -1554,15 +1558,12 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
 struct PreparedLabel {
     std::u32string text;
     ui::LabelRole role;
-    int x16,y16,cell16;
-    coordinates::Rect clip;
-    std::uint32_t rgb;
-    ui::Canvas canvas;
-    bool matches(std::u32string_view value, ui::LabelRole r,int x,int y,int cell,
-                 coordinates::Rect bounds,std::uint32_t color) const {
-        return role==r && x16==x && y16==y && cell16==cell && rgb==color &&
-            clip.left==bounds.left && clip.top==bounds.top &&
-            clip.right==bounds.right && clip.bottom==bounds.bottom && text==value;
+    int phase_x,phase_y,cell16;
+    ui::Canvas local;
+    std::uint64_t font_generation{};
+    bool matches(std::u32string_view value,ui::LabelRole r,int x,int y,int cell) const {
+        return role==r && phase_x==x && phase_y==y && cell16==cell && text==value &&
+            font_generation==label_renderer.generation();
     }
 };
 thread_local std::list<PreparedLabel> prepared_labels;
@@ -1570,35 +1571,39 @@ thread_local std::list<PreparedLabel> prepared_labels;
 const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
                                 ui::Canvas &scratch,int cell=0) {
-    if(!opacity || opacity>128)return nullptr;
+    if(color>0xffffffu || !opacity || opacity>128)return nullptr;
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
-    // Geometry and outline allocations are independent of fade; the shader
-    // applies opacity to the authored alpha4 samples/finished speaker halo.
-    const auto fade=[&](const ui::Canvas &full)->const ui::Canvas * {
-        if(!full.ink || !full.ink->max_label_alpha4)return nullptr;
-        const auto a=full.ink->max_label_alpha4;
-        const auto visible=full.ink->mode==ui::InkMode::speaker?
-            (((a*128+7)/15)*opacity+64)/128:(a*opacity+7)/15;
-        if(!visible)return nullptr;
-        if(opacity==128)return &full;
-        if(&full!=&scratch)scratch=full;
-        scratch.ink_opacity=opacity;return &scratch;
+    const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
+    const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
+    const auto visible=[&]{
+        if(!scratch.ink || !scratch.ink->max_label_alpha4 ||
+           scratch.x<clip.left || scratch.y<clip.top ||
+           scratch.x+int(scratch.width)>clip.right || scratch.y+int(scratch.height)>clip.bottom)return false;
+        const auto a=scratch.ink->max_label_alpha4;
+        return (scratch.ink->mode==ui::OutlineMode::speaker?
+            (((a*128+7)/15)*opacity+64)/128:(a*opacity+7)/15)!=0;
     };
     if(reusable) {
         const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
-            return entry.matches(text,role,x,y,cell,clip,color);
+            return entry.matches(text,role,phase_x,phase_y,cell);
         });
         if(found!=prepared_labels.end()) {
+            scratch=found->local;scratch.x+=origin_x;scratch.y+=origin_y;
+            scratch.ink_rgb=color;scratch.ink_opacity=opacity;
             prepared_labels.splice(prepared_labels.begin(),prepared_labels,found);
-            return fade(found->canvas);
+            return visible()?&scratch:nullptr;
         }
     }
     if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable) ||
-       !scratch.ink || !scratch.ink->max_label_alpha4)return nullptr;
-    if(!reusable)return fade(scratch);
-    prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,x,y,cell,clip,color,std::move(scratch)});
-    while(prepared_labels.size()>32)prepared_labels.pop_back();
-    return fade(prepared_labels.front().canvas);
+       !visible())return nullptr;
+    scratch.ink_opacity=opacity;
+    if(reusable) {
+        auto local=scratch;local.x-=origin_x;local.y-=origin_y;local.ink_rgb=0;local.ink_opacity=128;
+        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell,
+            std::move(local),label_renderer.generation()});
+        while(prepared_labels.size()>32)prepared_labels.pop_back();
+    }
+    return &scratch;
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,

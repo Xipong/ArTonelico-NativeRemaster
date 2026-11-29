@@ -142,6 +142,7 @@ def test_actual_hud_source_and_store_callbacks(tmp_path, transformed):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "16 actual instrumented store seams" in result.stdout
     assert "CPU/RAM unchanged, owned original/actual XYZ" in result.stdout
+    assert "pointer source geometry PASS: real post-store -> Claims/Walker -> complete roster" in result.stdout
     assert "dialogue advance source PASS: six phases, identity XYZ at both display aspects" in result.stdout
     print(result.stdout)
 
