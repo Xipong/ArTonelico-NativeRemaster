@@ -373,9 +373,7 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     const auto depth=ld32(0xa7a798);
     // Every authenticated prompt uses the same authored raster contract.
     // Geometry admission retains exact coverage and terminal source registers.
-    if (scratch && !g_watch_on &&
-        (it->source ? it->source->pointer : it->certified_pointer)==source &&
-        ::at1::native_ui::packet_consumer::consume.load()) try {
+    if (scratch && !g_watch_on && ::at1::native_ui::packet_consumer::consume.load()) try {
         if (::at1::deferred_enter::reserve(offset,{x,y,w,h,depth,unsigned(c.r[2].d[0]>>24)&255,rects})) {
             st32(queue,packet+qwords*16);st32(queue+48,used+qwords);++stats.replacements;++stats.staged_draws;
             c.pc=0x13342c;return true;
