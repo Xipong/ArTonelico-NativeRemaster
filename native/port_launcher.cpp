@@ -254,8 +254,6 @@ struct Diagnostics {
     std::vector<W> presses;
     std::set<uint64_t> present_frames;
     bool silent = false;
-    bool qa_fmv_original = false;
-    bool qa_title_original = false, qa_title_unclamped = false;
     bool qa_require_native_adx = false;
     bool no_limit = false;
     bool textures_override = false;
@@ -726,15 +724,12 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         if (diagnostics.qa_clut_observe)
             p.environment[L"PS2_CLUT_OBSERVE_REUSE"] = L"1";
     }
-    if (diagnostics.qa_fmv_original) p.environment[L"PS2_AT1_FMV_MODE"] = L"original";
     const auto gpu_backend = settings.find(L"gpu_backend");
     if (gpu_backend != settings.end()) {
         const auto &value = gpu_backend->second;
         require(value == L"auto" || value == L"dx12" || value == L"vulkan", "--gpu-backend must be auto, dx12 or vulkan");
         if (value != L"auto") p.environment[L"PS2_GPU_BACKEND"] = value;
     }
-    if (diagnostics.qa_title_original || diagnostics.qa_title_unclamped)
-        p.environment[L"PS2_AT1_TITLE_ORIGINAL"] = diagnostics.qa_title_unclamped ? L"unclamped" : L"1";
     if (!diagnostics.qa_original_music_cue.empty()) {
         auto pack = p.environment.find(L"AT1_LOSSLESS_MUSIC");
         require(pack == p.environment.end() || pack->second.empty(),
@@ -1008,7 +1003,6 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--frame-timing PATH : per-refresh timing to a new .txt inside user-data; requires --frames\n"
     "--hitch-ms 40..1000 : log the source of long stalls in a bounded --frame-timing run\n"
     "--qa-clut-observe : count palette reuse opportunities without skipping loads; requires --hitch-ms\n"
-    "--qa-fmv-original : use original FMV strips for comparison; requires --frames 1..36000\n"
     "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
@@ -1041,9 +1035,6 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--frontend") fail("--frontend was removed; open System > PC settings in the game");
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
-        else if (arg == L"--qa-fmv-original") diagnostics.qa_fmv_original = true;
-        else if (arg == L"--qa-title-original") diagnostics.qa_title_original = true;
-        else if (arg == L"--qa-title-unclamped") diagnostics.qa_title_unclamped = true;
         else if (arg == L"--qa-clut-observe") diagnostics.qa_clut_observe = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
@@ -1107,17 +1098,6 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         decimal(diagnostics.frames, 2, 36000, "--frames for --hitch-ms");
     }
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
-    if (diagnostics.qa_fmv_original) {
-        require(!diagnostics.frames.empty(), "movie QA mode requires --frames");
-        decimal(diagnostics.frames, 1, 36000, "--frames for movie QA mode");
-    }
-    if (diagnostics.qa_title_original || diagnostics.qa_title_unclamped) {
-        require(!(diagnostics.qa_title_original && diagnostics.qa_title_unclamped), "select only one title QA mode");
-        require(!diagnostics.frames.empty(), "title QA mode requires --frames");
-        decimal(diagnostics.frames, 1, 36000, "--frames for title QA mode");
-        require(!diagnostics.qa_title_unclamped || !diagnostics.present_frames.empty(),
-                "--qa-title-unclamped requires --present-frame");
-    }
     require(diagnostics.present_dir.empty() == diagnostics.present_frames.empty(),
             "--present-frame and --present-dir must be used together");
     if (!diagnostics.present_frames.empty()) {

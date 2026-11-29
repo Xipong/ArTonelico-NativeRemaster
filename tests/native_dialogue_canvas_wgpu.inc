@@ -20,6 +20,7 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
     SC.color_pages=scene_pages(0,10,1,view);SC.depth_pages.reset();
     constexpr unsigned panel_rgb=0x004e3029,tip_rgb=0x00a053d2;
     const bool blend_chrome=side>0;
+    const bool freeze_chrome=actor && blend_chrome;
     constexpr unsigned background=0x5d9f4c1e,replay_background=0xa8327fbc;
     std::vector<unsigned> initial(f.width*f.height,background);
     auto target=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;target.texture=SC.gen->color;
@@ -85,28 +86,60 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
         setup[0]=2048u|(blend_chrome ? 8u : 0u);setup[2]=10;setup[3]=1;
         if (blend_chrome)setup[7]=0x44u<<12;
         setup[10]=639u<<16;setup[11]=447u<<16;
-        const SceneBatch geometry{rect.data(),1,setup.data(),1,0,10,1,0,0,false,false,
+        if (freeze_chrome) {
+            // Exact packed CT32 texel. DECAL RGB makes the frozen texture
+            // distinguishable from the original vertex tint.
+            constexpr unsigned texture_block=0x3f00, texel=0x80000000u|panel_rgb;
+            setup[0]|=2u|16u;setup[7]|=1u<<20;rect[13]=0x40fafafau;
+            setup[12]=texture_block;setup[13]=1;
+            setup[25]=texture_block*256;setup[26]=1;setup[28]=6u|(5u<<4);setup[29]=~0u;
+            wgpuQueueWriteBuffer(f.gpu.queue,f.vram,std::uint64_t(setup[25])*f.scale*f.scale,&texel,sizeof texel);
+            SC.gen->memory_layout={SC.fbp,SC.fbw,SC.fpsm,SC.zbp,SC.zpsm,SC.logical_w,SC.logical_h,
+                SC.width,SC.height,f.scale,scene_x_projection(scale),true,false};
+        }
+        SceneBatch geometry{rect.data(),1,setup.data(),1,0,10,1,0,0,false,false,
             panel_left,panel_top,panel_right-1,panel_bottom-1,nullptr,0,7};
+        geometry.frozen_snapshot=freeze_chrome;
         scene_batch(geometry,false,~0u,{});
-        check(LV.ops.size()==(blend_chrome ? 2u:1u) && LV.ops.back().kind==LOp::Draw &&
-              (!blend_chrome || LV.ops.front().kind==LOp::Copy),
-              "ordinary chrome and its source-over copy did not enter the ordered tape");
+        check(LV.ops.size()==(blend_chrome ? 2u:1u)+unsigned(freeze_chrome) &&
+              LV.ops.back().kind==LOp::Draw &&
+              (!blend_chrome || LV.ops[unsigned(freeze_chrome)].kind==LOp::Copy) &&
+              (!freeze_chrome || LV.ops.front().kind==LOp::TextureFreeze),
+              "ordinary chrome and its exact snapshots did not enter the ordered tape");
         if (actor) {
             rect[4]=std::bit_cast<unsigned>(float(tip_left));rect[5]=std::bit_cast<unsigned>(float(tip_top));
             rect[6]=std::bit_cast<unsigned>(float(tip_right-tip_left));rect[7]=std::bit_cast<unsigned>(float(tip_bottom-tip_top));
             rect[13]=0x80000000u|tip_rgb;
             setup[0]=2048u;setup[7]=0;
+            if (freeze_chrome) {
+                // Like the live even bank, the late actor-tip texture
+                // overlaps the CT24 target's packed pages. Its indices use
+                // T4HL; a separate CLUT entry supplies the expected color.
+                constexpr unsigned texture_block=1024, index=3;
+                constexpr unsigned word=(index<<24)|0x00fefdfcu, palette=0x80000000u|tip_rgb;
+                setup[0]|=2u|8u|16u;setup[7]=(0x44u<<12)|(1u<<20);rect[13]=0x80fafafau;
+                setup[12]=texture_block;setup[13]=4;setup[14]=0x24u;
+                setup[25]=texture_block*256;setup[26]=4;setup[28]=6u|(5u<<4)|(24u<<11);setup[29]=0xfu;
+                check((scene_pages(texture_block,4,0x24u,{0,0,0,0})&SC.color_pages).any(),
+                      "actor-tip fixture lost the packed page alias");
+                wgpuQueueWriteBuffer(f.gpu.queue,f.vram,std::uint64_t(setup[25])*f.scale*f.scale,&word,sizeof word);
+                wgpuQueueWriteBuffer(f.gpu.queue,f.clut,index*sizeof palette,&palette,sizeof palette);
+                scene_position(2);
+            }
             SceneBatch tip{rect.data(),1,setup.data(),1,0,10,1,0,0,false,false,
                 tip_left,tip_top,tip_right-1,tip_bottom-1,nullptr,0,7};
             tip.actor_tip_ordinal=0;tip.actor_tip_source=ticket.source;
             tip.actor_tip_serial=ticket.serial;tip.actor_tip_slot=ticket.slot;
+            tip.frozen_snapshot=freeze_chrome;
             scene_batch(tip,false,~0u,{});
             check(scene_dialogue.actor_tips==1,"authenticated actor primitive reached native scene");
         }
         chrome_ops=unsigned(LV.ops.size());
     }
+    const auto canvas_frontier=freeze_chrome ? 3u : 1u;
+    scene_position(canvas_frontier);
     const auto clip=scene_canvas(admitted,canvas,0);
-    check(clip.width && clip.height && LV.ops.size()==chrome_ops+1 && LV.ops.back().after==1 &&
+    check(clip.width && clip.height && LV.ops.size()==chrome_ops+1 && LV.ops.back().after==canvas_frontier &&
           LV.ops.back().g->id==destination_id,
           "captured dialogue lost its native target or ordering");
     if(use_retained_target) {
@@ -144,8 +177,67 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
             check(!scene_dialogue_end(ticket,{&parameters,1}) && parameters==original,
                   "unproven actor intent must leave canonical layout");
         }
+        if (freeze_chrome) {
+            auto &freeze=LV.ops[proven.first];
+            auto &copy=LV.ops[proven.first+1];
+            auto &draw=LV.ops[proven.first+2];
+            check(freeze.after==copy.after && copy.after==draw.after &&
+                  source_needs_decode(LV.setups.data(),false),"leading freeze has no real material dependency");
+            const auto refused=[&](const char *reason,SceneDialogueNativeCommands commands={1,4}) {
+                scene_dialogue=proven;
+                check(!scene_dialogue_end(ticket,{&parameters,1},commands) && parameters==original &&
+                      std::equal(LV.vertices.begin(),LV.vertices.end(),original_vertices.begin(),
+                          [](const auto &a,const auto &b){return a.x==b.x;}),reason);
+            };
+            const auto first=LV.ops.begin()+proven.first;
+            std::rotate(first,first+1,first+3); // first relocated destination copy and draw precede the freeze
+            refused("freeze after relocation entered the group");
+            std::rotate(first,first+2,first+3);
+            const auto source=freeze.g;
+            freeze.g=replay.get();
+            refused("freeze from another generation entered the group");
+            freeze.g=source;
+            ++freeze.memory_layout.width;
+            refused("freeze from another target layout entered the group");
+            --freeze.memory_layout.width;
+            copy.kind=LOp::SourceCopy;
+            refused("color feedback dependency entered the group");
+            copy.kind=LOp::Copy;
+            ++copy.after;
+            refused("dependency crossed the material freeze command");
+            --copy.after;
+
+            const auto late=proven.first+3;
+            check(LV.ops[late].kind==LOp::TextureFreeze && LV.ops[late+1].kind==LOp::Copy &&
+                  LV.ops[late+2].kind==LOp::Draw && LV.ops[late+2].after==2,
+                  "late tip did not preserve its frozen material and destination snapshot");
+            const auto tip_setup=std::size_t(LV.vertices[proven.actor_tip_first].si&0x3fffffffu)*kHwSetup;
+            auto *tip_words=LV.setups.data()+tip_setup;
+            check(source_needs_decode(tip_words,false) && tip_words[14]==0x24u && !(tip_words[41]&128u),
+                  "late freeze has no actual high-lane latched read");
+            refused("missing native command proof accepted a late CLUT read",{});
+            refused("packed or palette command entered the proven prefix",{2,4});
+            refused("freeze outside the native command proof was accepted",{1,2});
+            tip_words[14]=0;
+            refused("late RGB texels depended on moved color");
+            tip_words[14]=0x24u;
+            tip_words[41]|=128u;
+            refused("late unlatched palette depended on moved color");
+            tip_words[41]&=~128u;
+            draw.memory_layout.depth=true;
+            refused("earlier depth write escaped the color lane proof");
+            draw.memory_layout.depth=false;
+            --LV.ops.back().after;
+            refused("unknown reader joined the late freeze frontier");
+            ++LV.ops.back().after;
+        }
+        const auto original_setups=freeze_chrome ? LV.setups : std::vector<std::uint32_t>{};
         scene_dialogue=proven;
-        const auto moved=scene_dialogue_end(ticket,{&parameters,1});
+        const auto moved=scene_dialogue_end(ticket,{&parameters,1},freeze_chrome ? SceneDialogueNativeCommands{1,4}
+                                                                                : SceneDialogueNativeCommands{});
+        if (freeze_chrome)
+            check(LV.ops[proven.first].kind==LOp::TextureFreeze && LV.setups==original_setups,
+                  "relocation rewrote the material freeze or original packed data");
         check(moved && moved.serial==ticket.serial && moved.dx*side>0 &&
               std::equal(parameters.begin(),parameters.begin()+17,original.begin()),
               "side group upload parameters or signed shift changed");
@@ -157,6 +249,9 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
         check(!scene_dialogue_selected(),"side receipt escaped its source");
         scene_picture(scene,true);
         check(scene_dialogue_selected().dx==dx,"side receipt lost selected color owner");
+        const auto texture=scene_seal_texture();
+        check(texture && texture.dialogue.shown_at(ticket.source) && texture.dialogue.generation==texture.generation &&
+              texture.dialogue.serial==ticket.serial,"texture seal lost its actual painted balloon");
     }
     const auto param=f.gpu.buffer(256,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst,parameters.data());
     const auto data=f.gpu.buffer(canvas.rgba.size()*4,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst,canvas.rgba.data());
@@ -175,7 +270,12 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
     if (side) scene_prepare(data);
     const auto encoder=wgpuDeviceCreateCommandEncoder(f.gpu.device,nullptr);
     check(!scene_encode(encoder,0,nullptr,group) && LV.cursor==0,"dialogue scene ran before source boundary");
-    check(!scene_encode(encoder,1,nullptr,group) && LV.cursor==LV.ops.size(),"dialogue scene was not consumed once");
+    if (freeze_chrome) {
+        check(!scene_encode(encoder,1,nullptr,group) && LV.cursor==3,"first native batch crossed the late freeze");
+        check(!scene_encode(encoder,2,nullptr,group) && LV.cursor==chrome_ops,"late tip snapshot crossed the body canvas");
+    }
+    check(!scene_encode(encoder,canvas_frontier,nullptr,group) && LV.cursor==LV.ops.size(),
+          "dialogue scene was not consumed once");
     if (!side) {
         check(owner.motion && owner.motion->native->actions.size()==1,"dialogue ink lost its ordered replay");
         const auto *ink=std::get_if<OrderedSceneFrame::Canvas>(&owner.motion->native->actions.front());
@@ -272,12 +372,54 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
              <<" source="<<canvas.x<<','<<canvas.y<<' '
              <<canvas.width<<'x'<<canvas.height<<" physical="<<f.width<<'x'<<f.height<<" wide="<<f.wide
              <<" checked="<<f.width*f.height<<" changed="<<changed<<" untouched="<<untouched
-             <<" shift="<<dx<<" ink_outside_4_3="<<outside<<" fixed_actor_pixels="<<actor_pixels<<" max_rgb_lsb="<<max_error<<'\n';
+             <<" shift="<<dx<<" ink_outside_4_3="<<outside<<" fixed_actor_pixels="<<actor_pixels
+             <<" high_lane_freeze="<<freeze_chrome<<" max_rgb_lsb="<<max_error<<'\n';
     scene_submitted();
     scene_motion_capture(false);
     wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);wgpuBufferRelease(readback);
     wgpuBindGroupRelease(group);wgpuBufferRelease(param);wgpuBufferRelease(data);
     for(const auto buffer:dummy)wgpuBufferRelease(buffer);
+}
+
+void dialogue_receipt_banks(Fixture &f) {
+    using namespace live;
+    scene_reset();
+    const auto scale=::at1::camera::x_scale({int(f.width),int(f.height)});
+    scene_extent(f.width,f.height,640,448,true,scale);
+    const auto paint=[&](unsigned fbp,unsigned source,unsigned serial) {
+        SC.gen=make_gen(f.width,f.height,640,448,false);
+        check(bool(SC.gen),"dialogue receipt fixture attachment");
+        SC.gen->widescreen=true;SC.gen->x_scale=scale;
+        SC.fbp=fbp;SC.fbw=10;SC.fpsm=1;SC.valid=true;
+        SC.gen->dialogue_paint={source,serial,0xc3fb98,102,scale,SC.gen->id};
+        return SC.gen->id;
+    };
+    const auto bank_a=paint(0,19,101);
+    scene_retain_work(true,true);
+    const auto bank_b=paint(0x1180,20,102);
+    scene_retain_work(true,true);
+    const auto scanout=[&](unsigned fbp,unsigned frame,bool non_movie=true) {
+        scene_picture({fbp,10,1,0,0,640,448,0,false,false,frame},non_movie);
+        return scene_seal_texture();
+    };
+    const auto a=scanout(0,20);
+    check(a && a.generation==bank_a && a.dialogue.shown_at(20) &&
+          a.dialogue.source==19 && a.dialogue.serial==101,"first retained bank lost its own paint");
+    const auto b=scanout(0x1180,21);
+    check(b && b.generation==bank_b && b.dialogue.shown_at(21) &&
+          b.dialogue.source==20 && b.dialogue.serial==102,"second retained bank inherited first paint");
+    check(!scanout(0,21).dialogue,"stale retained author escaped");
+    auto *selected=SC.selection;
+    selected->dialogue_paint=b.dialogue;
+    check(!scanout(0,20).dialogue,"wrong color generation accepted");
+    check(!scanout(0x1180,21).dialogue,"already selected bank minted a second adjacent receipt");
+    check(!scanout(0x1180,20,false).dialogue,"movie admitted a dialogue receipt");
+    scene_dialogue_retire();
+    check(!scanout(0x1180,20).dialogue && a.dialogue.shown_at(20) && b.dialogue.shown_at(21),
+          "a lifecycle cut must retire unsealed proof and preserve already leased values");
+    scene_reset();
+    scene_submitted();
+    std::cout<<"PASS retained dialogue paint and scanout identities\n";
 }
 
 void dialogue_canvases(Fixture &fixture,const char *path) {
@@ -304,4 +446,5 @@ void dialogue_canvases(Fixture &fixture,const char *path) {
         }
     }
     check(input.peek()==std::ifstream::traits_type::eof(),"trailing dialogue capture data");
+    if (fixture.wide) dialogue_receipt_banks(fixture);
 }

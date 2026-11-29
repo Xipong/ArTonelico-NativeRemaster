@@ -1038,7 +1038,7 @@ void capture_root_packet(const PageBinding &,unsigned slot,std::uint32_t packet,
     const std::uint8_t *bytes=nullptr;
     if(read<std::uint32_t>(root_draw.context)!=packet+80)return;
     if(span(packet,80))bytes=PS2_RAM+packet;
-    else if(packet>=kScratchpadBase && packet-kScratchpadBase<=kScratchpadSize-80)bytes=g_spr+(packet-kScratchpadBase);
+    else if(packet>=kScratchpadBase && packet-kScratchpadBase<=kScratchpadSize-80)bytes=scratch_bytes(packet-kScratchpadBase,80);
     if(!bytes)return;
     const auto word=[&](unsigned off){return ps2::load<std::uint64_t>(bytes+off);};
     // Exact original sprite packet, not cached widget dimensions or a guessed

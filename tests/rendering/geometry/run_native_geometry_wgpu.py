@@ -6,7 +6,7 @@ import hashlib,json,os,shlex,subprocess,sys
 from pathlib import Path
 # Keep the shared scene harness at its current owner; use it from the nested runner.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from run_pc_scene_wgpu import G,R,ROOT,painter_sources
+from wgpu_test_support import G,R,ROOT,painter_sources
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -25,7 +25,7 @@ def main():
         # projection, clipping or shader operation is changed in this fixture.
         native=source.replace(needle,'else order.push_back({WGPUInstanceBackend_GL, "test OpenGL adapter"});')
     (obj/'geometry_gpu.cpp').write_text(native)
-    sources=[Path(__file__).resolve().with_name('native_geometry_wgpu.cpp'),*painter_sources(obj)[1:],G/'authored_painter.cpp',
+    sources=[Path(__file__).resolve().with_name('native_geometry_wgpu.cpp'),*painter_sources(obj),G/'authored_painter.cpp',
         *(R.parent/'engine'/name for name in ('wgpu_scene.cpp','material_pipeline.cpp','texture_resource_manager.cpp','wgpu_effect.cpp','scene_renderer.cpp','hse_geometry.cpp'))]
     cxx=shlex.split(os.getenv('CXX','clang++'))
     flags=['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',

@@ -219,6 +219,7 @@ def test_title_aot_gif_commit_and_fallback(tmp_path, elf):
     assert name
     raw = (Path(name) / 'unit_000D.cpp').read_text()
     title = menu.bind_whole_backdrop(menu.bind_title_backdrop(menu.transform_unit('unit_000D.cpp', raw)))
+    title = menu.bind_new_game_transition('unit_000D.cpp', title)
     for pc in (0x1345e8, 0x1348a4):
         hook = f'    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x{pc:08X}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
         assert title.count(hook) == 1
@@ -238,8 +239,8 @@ def test_title_aot_gif_commit_and_fallback(tmp_path, elf):
 
     funcs = []
     for unit, spans, entries, other in (
-        ('000D', [('00134590', '001348D0'), ('00134DE8', '0013520C')],
-         ['00134590', '001345E8', '00134DE8', '00135040', '00135098', '001350D4', '001350EC',
+        ('000D', [('00134590', '001348D0'), ('00134C34', '00134CD0'), ('00134DE8', '0013520C')],
+         ['00134590', '001345E8', '00134C34', '00134DE8', '00135040', '00135098', '001350D4', '001350EC',
           '00135120', '00135158', '00135184', '001351AC'], ''),
         ('0001', [('0010694C', '00106A0C')], ['0010694C'], ''),
         ('0003', [('0010DE48', '0010DED4'), ('0010DF5C', '0010E02C')], ['0010DE48', '0010DF5C'],

@@ -59,7 +59,7 @@ def ps_quote(value):
 
 
 def gs_tables(gs):
-    # Same renderer-only projection as run_pc_scene_wgpu.painter_sources:
+    # Same renderer-only projection as wgpu_test_support.painter_sources:
     # MinGW retains exported GS entrypoints if the whole scheduler TU is linked.
     def function(signature):
         start = gs.index(signature)

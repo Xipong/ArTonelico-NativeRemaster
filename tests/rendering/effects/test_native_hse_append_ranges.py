@@ -41,7 +41,7 @@ unsigned dma_regs[9]{};''')
  dma_write(0x1000a010,mode=="partial"?at+16:at);dma_write(0x1000a020,mode=="partial"?6:7);dma_write(0x1000a000,257);return 0;
  }if(argc==2)''')
     cpp=tmp_path/'ranges.cpp';cpp.write_text(s);exe=tmp_path/'ranges'
-    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests/rendering/effects'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe),str(tmp_path/'B01_01INI.hse'),os.environ['AT1_ELF'],str(tmp_path),str(tmp_path)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
     assert [(tmp_path/f'hse-{x}.gif').read_bytes() for x in (320,321,322)]==expected
     guards={'unfinished':'!appending','partial':'r.address>=at','stale':'r.generation==range_generation','palette':'source_kind==SourceKind::hse_packet','overlap':'r.address+112<=at','capacity':'awaiting.size()<64'}

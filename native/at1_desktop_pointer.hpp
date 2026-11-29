@@ -107,7 +107,7 @@ private:
         at1_field_pointer::Image field{};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
-        at1_dialogue_pointer::Snapshot dialogue{};
+        at1_dialogue_pointer::Snapshot dialogue{}, previous_dialogue{};
         ::at1::dialogue_scene::Receipt side{};
         at1_items_pointer::Snapshot items{};
         at1_shop_pointer::Snapshot shop{};
@@ -288,6 +288,7 @@ private:
     bool choice_collected_valid_{}, choice_presented_valid_{};
     std::uint32_t dialogue_slot_{};
     std::uint64_t dialogue_generation_{};
+    at1_dialogue_pointer::Snapshot dialogue_author_{};
     // Bound recursion ledger: overflow permanently refuses this cold boot,
     // rather than adopting a stack address as a new lifetime.
     std::array<MenuFrame, 16> menus_{};

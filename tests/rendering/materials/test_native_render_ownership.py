@@ -18,7 +18,10 @@ def test_player_build_contains_one_geometry_renderer_and_source_memory_kernels()
     memory = (SHADERS / 'source_memory.wgsl').read_text()
     compute = re.findall(r'@compute\s+@workgroup_size\([^)]*\)\s*fn\s+(\w+)', memory)
     assert len(compute) == memory.count('@compute')
-    assert set(compute) == {'upload', 'copy_read', 'copy_write', 'load_clut', 'display', 'resolve', 'pc_scene_canvas'}
+    assert set(compute) == {
+        'upload', 'copy_read', 'copy_write', 'load_clut', 'display', 'resolve',
+        'pc_scene_canvas', 'pc_scene_canvas_capture', 'pc_scene_canvas_replay',
+    }
     assert '@fragment' not in memory and '@vertex' not in memory
     native = (SHADERS / 'hwdraw.wgsl').read_text()
     assert '@vertex' in native and '@fragment' in native

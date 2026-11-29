@@ -13,8 +13,10 @@ std::span<const std::uint8_t> packet_memory(std::span<const std::uint8_t> ram,
     const auto end=std::uint64_t(p)+n;
     if(p && end<=kRamSize && end<=ram.size())return ram.subspan(p,n);
     if(p>=kScratchpadBase){const auto off=std::uint64_t(p)-kScratchpadBase;
-        if(off<=kScratchpadSize && n<=kScratchpadSize-off && off+n<=scratch.size())
-            return scratch.subspan(static_cast<std::size_t>(off),n);}
+        if(off<=kScratchpadSize && n<=kScratchpadSize-off && off+n<=scratch.size()) {
+            scratch_revision::before_access(scratch.data(),static_cast<unsigned>(off),n);
+            return scratch.subspan(static_cast<std::size_t>(off),n);
+        }}
     return {};
 }
 }

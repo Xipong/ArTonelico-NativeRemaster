@@ -48,6 +48,6 @@ def test_hse_source_motion(tmp_path):
  std::cout<<"actual source motion 320->321->322; countdown2->1->0 and terminal clamp PASS\\n";
 '''+marker)
     cpp=tmp_path/'source-motion.cpp';cpp.write_text(source+main);exe=tmp_path/'source-motion'
-    subprocess.run(['g++','-std=c++20','-mavx2','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-std=c++20','-mavx2','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests/rendering/effects'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
     env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','AT1_PRIVATE_HSE_HOOKS':'1'}
     subprocess.run([str(exe),str(tmp_path/'B01_01INI.hse'),os.environ['AT1_ELF'],str(tmp_path),str(tmp_path)],check=True,env=env)

@@ -76,13 +76,13 @@ struct Session { bool enabled() { return false; } }; Session &session() { static
 }
 
 constexpr char kStateMagic[8]{};
-constexpr std::uint32_t kStateVersion=15;
+constexpr std::uint32_t kStateVersion=16;
+const char *state_header_error(const char *, std::uint32_t) { return nullptr; }
 namespace state { struct Stream {
     bool read;
     bool loading() const { return read; }
     void bytes(char *, std::size_t) {}
     void pod(std::uint32_t &) {}
-    void set_version(std::uint32_t) {}
     void tag(const char *) {}
 }; }
 namespace at1_native_resources {

@@ -132,14 +132,14 @@ int main(int argc,char **argv){try{
         try {session().configure(blobpath,kElfSha256,error);}catch(const std::runtime_error&){rejected=true;}
         check(rejected && session().pending_count()==1,"pending reconfigure not refused");
         if(mode=="loose-unwind") {
-            state::Writer w;w.set_version(12);session().state(w);
+            state::Writer w;session().state(w);
             Session unavailable;
             bool refused=false;
-            try {state::Reader r(w.out.data(),w.out.size());r.set_version(12);unavailable.state(r);}
+            try {state::Reader r(w.out.data(),w.out.size());unavailable.state(r);}
             catch (const std::runtime_error &) {refused=true;}
             check(refused,"loose pending state accepted without exact installed roots");
             session().reset();
-            state::Reader r(w.out.data(),w.out.size());r.set_version(12);session().state(r);
+            state::Reader r(w.out.data(),w.out.size());session().state(r);
             check(session().pending_count()==1,"loose pending frame not restored");
         }
     }

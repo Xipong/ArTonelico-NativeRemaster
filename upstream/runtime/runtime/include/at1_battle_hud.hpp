@@ -205,7 +205,7 @@ inline void packet(BurstFills &p,packets::Family family,std::uint64_t addr,std::
         p={}; return;
     }
     packets::SpritePacket bytes{};
-    std::memcpy(bytes.data(),PS2_SPR+offset,size);
+    std::memcpy(bytes.data(),scratch_bytes(offset,size),size);
     auto stamp=scratch_revision::snapshot80(offset);
     if (bar) stamp.offset=offset;
     packets::Vertex v{};

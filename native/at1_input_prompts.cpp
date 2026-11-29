@@ -1,5 +1,6 @@
 #include "at1_input_prompts.hpp"
 #include "at1_native_packets.hpp"
+#include "at1_deferred_enter.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <mutex>
@@ -195,7 +196,7 @@ Bitmap raster(const Label &l) {
     }
     return b;
 }
-struct Rect {int x0,y0,x1,y1;};
+using Rect=::at1::deferred_enter::Rect;
 std::vector<Rect> rectangles(const Label &l) {
     auto b=raster(l);std::vector<Rect> result;
     for(int y=0;y<22;++y)for(int x=0;x<raster_width;){if(!b[y][x]){++x;continue;}int start=x;while(x<raster_width&&b[y][x])++x;result.push_back({start,y,x,y+1});}
@@ -370,6 +371,16 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     }
     if(scratch && bytes>at1::native_packets::kBankBytes-offset%at1::native_packets::kBankBytes)return false;
     const auto depth=ld32(0xa7a798);
+    // Only the original System footer's authenticated confirm action. The
+    // exact same qualified scopes translated by the ELF UI owner may use it.
+    if (scratch && !g_watch_on && id==0 && legend.mark==Mark::enter &&
+        (it->source ? it->source->pointer : it->certified_pointer)==source &&
+        ::at1::native_ui::packet_consumer::consume.load()) try {
+        if (::at1::deferred_enter::reserve(offset,{x,y,w,h,depth,unsigned(c.r[2].d[0]>>24)&255,rects})) {
+            st32(queue,packet+qwords*16);st32(queue+48,used+qwords);++stats.replacements;++stats.staged_draws;
+            c.pc=0x13342c;return true;
+        }
+    } catch (const std::bad_alloc &) {} // no logical bytes reserved on failure
     const auto xy=[&](int xx,int yy){return std::uint64_t(std::uint16_t(xx))|
         (std::uint64_t(std::uint16_t(yy))<<16)|(std::uint64_t(depth)<<32);};
     const auto alpha=c.r[2].d[0]&0xff000000ull;
@@ -388,7 +399,7 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     if(scratch && at1::native_ui::packet_consumer::consume.load()) try {
         at1::native_ui::Canvas canvas;
         if(native_canvas(rects,x,y,w,h,unsigned(alpha>>24),depth,canvas) &&
-           at1::native_packets::stage(offset,{g_spr+offset,bytes},std::move(canvas)))
+           at1::native_packets::stage(offset,{scratch_bytes(offset,bytes),bytes},std::move(canvas)))
             ++stats.staged_draws;
     } catch(const std::bad_alloc &) {} // GS still receives the exact emitted packet
     st32(queue,packet+qwords*16);st32(queue+48,used+qwords);++stats.replacements;

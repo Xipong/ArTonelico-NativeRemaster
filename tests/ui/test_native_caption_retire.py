@@ -45,13 +45,19 @@ void packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){th
 void image(const std::uint8_t*,unsigned){throw std::runtime_error("unexpected IMAGE");}
 };
 '''
-    gif_body += 'struct NativeSink:Sink { const std::uint8_t *native_batch=nullptr; std::span<const at1::native_packets::Claim> native_claims{};\n'+scope(gif,'unsigned native_packet(const std::uint8_t *data,')+'\n};\n'
+    gif_body += '''struct NativeSink : Sink {
+    const std::uint8_t *native_batch = nullptr;
+    std::span<const at1::native_packets::Claim> native_claims{};
+    const std::uint8_t *fade_at = nullptr;
+'''
+    gif_body += scope(gif, 'unsigned native_packet(const std::uint8_t *data,') + '\n};\n'
     gif_body += 'template<typename Sink>\n' + scope(gif, 'void walk(Path &p,') + '\n'
     (obj / 'native_caption_gif.inc').write_text(gif_body)
     binary = obj / 'native-caption-retire'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
                '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'native'), '-I' + str(obj),
                '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
+               '-I' + str(RUNTIME.parent / 'engine/include'),
                str(ROOT / 'tests/ui/native_caption_retire_cpu.cpp'), '-o', str(binary)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']

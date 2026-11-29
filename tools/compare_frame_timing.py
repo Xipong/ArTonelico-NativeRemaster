@@ -66,12 +66,15 @@ def summarize(rows: dict[int, dict], start: int, end: int) -> dict:
         'wall_median_ms': statistics.median(wall),
         'wall_p95_ms': wall[math.ceil(count*.95)-1],
         'wall_p99_ms': wall[math.ceil(count*.99)-1],
+        'wall_p999_ms': wall[math.ceil(count*.999)-1],
         'wall_max_ms': wall[-1],
         'wall_total_ms': sum(wall),
         'process_cpu_total_ms': sum(row['cpu_ms'] for row in selected),
         'wait_window_total_ms': sum(row['wait_window_ms'] for row in selected),
         'wait_sound_total_ms': sum(row['wait_sound_ms'] for row in selected),
         'over_20_ms': sum(ms > 20 for ms in wall),
+        'over_25_ms': sum(ms > 25 for ms in wall),
+        'at_least_33_ms': sum(ms >= 33 for ms in wall),
         'over_33_33_ms': sum(ms > 1000/30 for ms in wall),
         'over_50_ms': sum(ms > 50 for ms in wall),
         'over_100_ms': sum(ms > 100 for ms in wall),
@@ -212,6 +215,9 @@ def summarize_motion_presents(source_trace: tuple[list[tuple[int, int]], bool, s
     n = len(gaps)
     span = markers[last] - markers[first] if complete else None
     source_span = max(sources.values()) - min(sources.values()) if complete and len(sources) >= 2 else None
+    source_cadence = summarize_source_acks(list(markers.items()), first, last) if complete else None
+    if source_cadence is not None:
+        source_cadence['scope'] = 'successful application source presents and exact held-source receipts'
 
     def low(fraction: float) -> float | None:
         return 1000./statistics.mean(gaps[-math.ceil(n*fraction):]) if n else None
@@ -223,13 +229,17 @@ def summarize_motion_presents(source_trace: tuple[list[tuple[int, int]], bool, s
         'motion_logged_route': len(events), 'motion_reported_route': total,
         'source_presents': len(sources), 'motion_presents': len(samples),
         'held_source_receipts': len(held_in_range), 'accounted_source_tokens': len(markers),
+        'source_cadence': source_cadence,
         'missing_motion_endpoint_ack': missing_pair,
         'source_hz': (len(sources)-1)*1e9/source_span if source_span else None,
         'distinct_hz': n*1e9/span if span else None,
         'p50_ms': statistics.median(gaps) if n else None,
         'p95_ms': gaps[math.ceil(n*.95)-1] if n else None,
         'p99_ms': gaps[math.ceil(n*.99)-1] if n else None,
+        'p999_ms': gaps[math.ceil(n*.999)-1] if n else None,
         'max_ms': gaps[-1] if n else None,
+        'over_25_ms': sum(ms > 25 for ms in gaps),
+        'at_least_33_ms': sum(ms >= 33 for ms in gaps),
         'one_percent_low_hz': low(.01),
         'point_one_percent_low_hz': low(.001),
     }
@@ -271,7 +281,10 @@ def summarize_source_acks(events: list[tuple[int, int]], first: int, last: int) 
         'both_endpoints_covered': first in seen and last in seen,
         'intervals': n, 'median_ms': statistics.median(gaps) if n else None,
         'p95_ms': gaps[math.ceil(n*.95)-1] if n else None, 'p99_ms': gaps[math.ceil(n*.99)-1] if n else None,
+        'p999_ms': gaps[math.ceil(n*.999)-1] if n else None,
         'max_ms': gaps[-1] if n else None, 'over_20_ms': sum(ms > 20 for ms in gaps),
+        'over_25_ms': sum(ms > 25 for ms in gaps),
+        'at_least_33_ms': sum(ms >= 33 for ms in gaps),
         'over_50_ms': sum(ms > 50 for ms in gaps),
         'worst_intervals': [
             {'previous': fa, 'next': fb, 'gap_ms': ns / NS_PER_MS, 'unseen_sources': fb-fa-1}

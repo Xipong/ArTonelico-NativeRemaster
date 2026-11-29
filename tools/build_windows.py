@@ -125,6 +125,7 @@ RECIPE_DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.RECIPE_DESKTOP_NATIVE_SOURCES
 TEXT_NATIVE_SOURCES = _NATIVE_SOURCES.TEXT_NATIVE_SOURCES
 RU_NATIVE_SOURCES = _NATIVE_SOURCES.RU_NATIVE_SOURCES
 SYSTEM_NATIVE_SOURCES = _NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES
+UI_INSTRUMENTATION_SOURCES = _NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES
 NAME_NATIVE_SOURCES = _NATIVE_SOURCES.NAME_NATIVE_SOURCES
 TEXTURE_LABEL_NATIVE_SOURCES = _NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES
 BATTLE_NATIVE_SOURCES = _NATIVE_SOURCES.BATTLE_NATIVE_SOURCES
@@ -1480,20 +1481,17 @@ def main() -> int:
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
                 if mode in ('ui_text', 'name_text', 'texture_label'):
                     transformed = json.loads((result / result_name).read_text())
-                    owners = (('at1_ui_text', 'at1_input_prompts', 'at1_system_menu') if mode == 'ui_text'
-                              else ('at1_texture_labels',) if mode == 'texture_label' else ('at1_name_text',))
-                    sources = ({**RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES} if mode == 'ui_text' else
-                               {**TEXTURE_LABEL_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES} if mode == 'texture_label' else NAME_NATIVE_SOURCES)
-                    expected = {'native/'+owner+ext: canonical_sources['native/'+owner+ext]
-                                for owner in owners for ext in ('.hpp', '.cpp')}
-                    if mode in ('ui_text', 'texture_label'):
-                        expected['native/at1_native_ui.hpp'] = canonical_sources['native/at1_native_ui.hpp']
-                    if mode == 'texture_label':
-                        expected.update({name: canonical_sources[name] for name in TEXTURE_LABEL_NATIVE_SOURCES})
                     if mode == 'ui_text':
-                        for header in ('native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
-                            expected[header] = canonical_sources[header]
-                        expected.update({name: canonical_sources[name] for name in SYSTEM_NATIVE_SOURCES if name!='native/at1_native_ui_bridge.hpp'})
+                        sources = UI_INSTRUMENTATION_SOURCES
+                        expected = {name: canonical_sources[name] for name in sources}
+                    elif mode == 'texture_label':
+                        sources = {**TEXTURE_LABEL_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES}
+                        expected = {name: canonical_sources[name] for name in (
+                            'native/at1_native_ui.hpp', *TEXTURE_LABEL_NATIVE_SOURCES,
+                        )}
+                    else:
+                        sources = NAME_NATIVE_SOURCES
+                        expected = {name: canonical_sources[name] for name in sources}
                     same_binding(transformed.get('module_sources', {}), expected,
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {

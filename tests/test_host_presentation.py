@@ -98,6 +98,45 @@ class HostPresentation(unittest.TestCase):
         self.assertNotIn('service_gpu_presentation();', callback)
         self.assertIn('present();\n    pace();', callback)
 
+    def test_native_display_readback_refusal_clears_capture(self):
+        from cpp_source import scope
+        gpu = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+        display = scope(gpu, 'bool display(const DisplaySource &src,')
+        fixture = r"""
+#include <cassert>
+#include <cstdint>
+#include <vector>
+struct DisplaySource { unsigned width, height; };
+constexpr unsigned g_scale=1, g_scratch=4;
+bool ready=true;
+unsigned phase=0;
+void flush_all() { assert(phase++==0); }
+unsigned display_params(const DisplaySource &,unsigned mode) { assert(phase++==1 && !mode); return 19; }
+void push_display(const DisplaySource &,unsigned param) { assert(phase++==2 && param==19); }
+void submit() { assert(phase++==3); }
+bool read_back(unsigned src,unsigned bytes,void *out) {
+    assert(phase++==4 && src==g_scratch && bytes==24);
+    if (!ready) return false;
+    for (unsigned i=0;i<6;++i) static_cast<unsigned *>(out)[i]=i+1;
+    return true;
+}
+""" + display + r"""
+int main() {
+    std::vector<std::uint32_t> pixels;
+    std::uint32_t w=0,h=0;
+    assert(display({3,2},pixels,w,h) && phase==5 && w==3 && h==2 && pixels.back()==6);
+    ready=false;phase=0;
+    assert(!display({3,2},pixels,w,h) && phase==5 && !w && !h && pixels.empty());
+}
+"""
+        unit = self.out / 'native-display-readback.cpp'
+        binary = self.out / 'native-display-readback'
+        unit.write_text(fixture)
+        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        subprocess.run(compiler + ['-std=c++20','-Wall','-Wextra','-Werror',str(unit),'-o',str(binary)],
+                       check=True,timeout=30)
+        subprocess.run([str(binary)],check=True,timeout=10)
+
     def test_close_clocked_original_uses_a_bounded_precise_timer_slice(self):
         from cpp_source import scope
         host = (ROOT / 'upstream/runtime/host/window.cpp').read_text()

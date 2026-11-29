@@ -391,7 +391,7 @@ def test_campaign_limits_do_not_extend_ordinary_or_unbounded_probes(public_probe
 
 
 @pytest.mark.parametrize('args', [('--non-interactive',), ('--qa-gpu-backend', 'vulkan'),
-                                  ('--qa-fmv-whole',), ('--qa-native-encounter-only',)])
+                                  ('--qa-fmv-whole',), ('--qa-fmv-original',), ('--qa-native-encounter-only',)])
 def test_probe_rejects_removed_flags_before_preparing_launch(public_probe, capsys, args):
     with pytest.raises(SystemExit) as error:
         public_probe(*args)
@@ -400,21 +400,19 @@ def test_probe_rejects_removed_flags_before_preparing_launch(public_probe, capsy
     assert not (Path(module.os.environ['AGENT_RUN_DIR'])/'isolated-user-data').exists()
 
 
-@pytest.mark.parametrize('requested,log_backend,actual,frames,original,expected_code', [
-    ('vulkan', 'Vulkan', 'vulkan', 60000, False, 0),
-    ('dx12', 'Direct3D 12', 'dx12', 36000, True, 0),
-    ('dx12', 'Vulkan', 'vulkan', 600, False, 2),
+@pytest.mark.parametrize('requested,log_backend,actual,frames,expected_code', [
+    ('vulkan', 'Vulkan', 'vulkan', 60000, 0),
+    ('dx12', 'Direct3D 12', 'dx12', 36000, 0),
+    ('dx12', 'Vulkan', 'vulkan', 600, 2),
 ])
 def test_probe_forwards_canonical_flags_and_checks_backend(
-        public_probe, requested, log_backend, actual, frames, original, expected_code):
+        public_probe, requested, log_backend, actual, frames, expected_code):
     dry_run = []
     args = ('--route', '--frames', str(frames), '--gpu-backend', requested)
-    code, report = public_probe(*args, *(('--qa-fmv-original',) if original else ()),
-                                extra_log=f'[gpu] graphics API: {log_backend}\n', dry_run_args=dry_run)
+    code, report = public_probe(*args, extra_log=f'[gpu] graphics API: {log_backend}\n', dry_run_args=dry_run)
     assert code == expected_code
     assert report['gpu_backend'] == {'requested':requested, 'actual':actual}
     assert report['observed_frames'] == frames
-    assert ('--qa-fmv-original' in dry_run) == original
     ix = dry_run.index('--gpu-backend')
     assert dry_run[ix+1] == requested
     ix = dry_run.index('--frames')

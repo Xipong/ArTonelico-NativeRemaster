@@ -16,6 +16,7 @@ import struct
 from compile_native_text_overlay import BINDING, load_json, exact_keys
 from instrument_text_units import inventory
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
+from native_sources import UI_INSTRUMENTATION_SOURCES
 
 PROFILE = load_profile()
 if PROFILE.elf_sha256 != BINDING['elf_sha256'] or PROFILE.serial != BINDING['serial']:
@@ -1431,14 +1432,8 @@ def instrument(folder, output, elf, binding, *, profile=None):
                'source_profile': {'id': profile.name, 'sha256': profile.profile_sha256,
                                   'path': UI_PROFILE_PATH.relative_to(project).as_posix(),
                                   'validator_sha256': sha((project/'tools/game_source_bindings.py').read_bytes())},
-               'module_sources': {n: sha((project/n).read_bytes()) for n in
-                                  ('native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
-                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp', 'native/at1_ui_coordinates.hpp',
-                                   'native/at1_window_ui.hpp', 'native/at1_encounter_hud_carry.hpp',
-                                   'native/at1_dialogue_scene.hpp', 'native/at1_dialogue_anchor_intent.hpp',
-                                   'native/at1_pc_settings_model.hpp', 'native/at1_text_renderer.hpp',
-                                   'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp',
-                                   'native/at1_battle_numbers_source.hpp')},
+               'module_sources': {name: sha((project/name).read_bytes())
+                                  for name in UI_INSTRUMENTATION_SOURCES},
                'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',
                                'continuation': '00132E24', 'aot_sha256': LAYOUT_AOT_SHA},
                'battle_numbers': {'unit': 'unit_0005.cpp', 'entry': '001163E4',

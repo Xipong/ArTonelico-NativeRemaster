@@ -352,13 +352,18 @@ class ExportTests(unittest.TestCase):
                 self.native_receipt[mode + '_hooks'] = original_hook
                 put(self.project, 'tools/instrument_' + mode + '_units.py', original_script)
 
-    def test_desktop_canonical_module_drift_refused_for_source_export(self):
-        for ext, sub in (('.hpp', 'include'), ('.cpp', 'src')):
-            put(self.project, 'native/at1_desktop_pointer' + ext, 'reviewed adapter\n')
-            put(self.runtime, 'runtime/' + sub + '/at1_desktop_pointer' + ext, 'reviewed adapter\n')
-        self.bind_source(self.runtime, 'runtime-text-binding')
-        (self.project/'native/at1_desktop_pointer.cpp').write_text('changed canonical adapter\n')
-        self.refused('canonical native/runtime source mismatch', source=True)
+    def test_desktop_retired_runtime_mirror_refused_for_source_export(self):
+        for name, staged in (('at1_desktop_pointer.hpp', 'runtime/include/at1_desktop_pointer.hpp'),
+                             ('at1_desktop_pointer.cpp', 'runtime/src/at1_desktop_pointer.cpp')):
+            with self.subTest(staged=staged):
+                public = 'native/' + name
+                self.assertEqual(port.runtime_native_path(name), public)
+                mirror = put(self.runtime, staged, (self.project / public).read_bytes())
+                self.bind_source(self.runtime, 'runtime-text-binding')
+                try:
+                    self.refused('retired native runtime mirror in source binding: ' + public, source=True)
+                finally:
+                    mirror.unlink()
 
     def test_source_ui_layout_requires_authoring_inputs_and_matching_headers(self):
         self.call(source=True)
@@ -387,12 +392,13 @@ class ExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'archive UI layout generated header mismatch'):
             port.verify_archive(replacement)
         header=helper.render_header(profile).encode();sha=hashlib.sha256(header).hexdigest()
-        public,member=helper.HEADERS;staged=member.removeprefix('upstream/runtime/')
+        public, = helper.HEADERS
+        self.assertEqual(port.runtime_native_path(Path(public).name), public)
+
         def rebind(manifest):
-            manifest['provenance']['canonical_native_sources'][public]=sha
-            manifest['provenance']['runtime_source']['source_files'][staged]=sha
-            rebind_archive_runtime(manifest)
-        replacement=self.rewrite_archive({public:header,member:header},rebind)
+            manifest['provenance']['canonical_native_sources'][public] = sha
+
+        replacement = self.rewrite_archive({public: header}, rebind)
         with self.assertRaisesRegex(ValueError,'archive UI layout generated header mismatch'):
             port.verify_archive(replacement)
         for content in (b'{"format":"at1-ui-layout-v1","format":"at1-ui-layout-v1"}',
@@ -462,9 +468,11 @@ class ExportTests(unittest.TestCase):
         for member in (public, staged, 'native/at1_widescreen.cpp', 'native/at1_scene_lists.hpp',
                        'native/at1_fmv_subtitles.hpp', 'native/at1_geometry.hpp',
                        'native/at1_text_bootstrap.cpp', 'native/at1_text_overlay.cpp'):
-            replacement = self.rewrite_archive({member: b'changed but rehashed'})
-            with self.assertRaisesRegex(ValueError, 'archive (direct native|canonical native) source binding mismatch'):
-                port.verify_archive(replacement)
+            with self.subTest(member=member):
+                replacement = self.rewrite_archive({member: b'changed but rehashed'})
+                owner = 'complete runtime' if member == staged else 'direct native'
+                with self.assertRaisesRegex(ValueError, f'archive {owner} source binding mismatch'):
+                    port.verify_archive(replacement)
         replacement = self.rewrite_archive({'tools/native_sources.py': None})
         with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
             port.verify_archive(replacement)
@@ -639,7 +647,7 @@ class ExportTests(unittest.TestCase):
             port.verify_archive(self.destination)
 
     def test_runtime_only_qmap_owner_in_source_and_player(self):
-        self.check_runtime_only_scene_owner('at1_qmap_atlas.hpp', '0015CAB8')
+        self.check_runtime_only_scene_owner('at1_qmap_atlas.hpp', '0015CAD0')
 
     def test_runtime_only_camera_owner_in_source_and_player(self):
         self.check_runtime_only_scene_owner('at1_field_camera.hpp', '001A350C')
@@ -668,7 +676,7 @@ class ExportTests(unittest.TestCase):
                         del manifest['provenance']['runtime_source']['source_files'][staged]
                         rebind_archive_runtime(manifest)
                     bad = self.rewrite_archive({}, remove_owner)
-                    error = 'native slice archive transform receipt mismatch: resource'
+                    error = 'archive producer runtime source binding missing: ' + staged
                 with self.assertRaisesRegex(ValueError, error):
                     port.verify_archive(bad)
                 self.destination.unlink()
@@ -1264,7 +1272,9 @@ class ExportTests(unittest.TestCase):
 
     def test_system_modules_are_required_without_bundling_russian_payload(self):
         self.assertEqual(port.SYSTEM_UI_FILES, ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp',
-                         'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp'))
+                         'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp', 'at1_window_ui.hpp',
+                         'at1_encounter_hud_carry.hpp', 'at1_pc_settings_model.hpp', 'at1_dialogue_scene.hpp',
+                         'at1_dialogue_anchor_intent.hpp'))
         self.assertEqual(port.runtime_native_path('at1_native_ui_bridge.hpp'), 'native/at1_native_ui_bridge.hpp')
         for source in (False, True):
             with self.subTest(source=source):
@@ -1302,10 +1312,9 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(player['provenance']['system_menu_hooks'], {'staged_module_sources': expected})
         with zipfile.ZipFile(self.destination) as archive:
             record = json.loads(archive.read('diagnostics/build/at1-ui-instrumentation.json'))
-        self.assertEqual(set(record['module_sources']), {'native/' + n for n in (
-            'at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp', 'at1_text_layout.hpp',
-            'at1_help_layout.hpp',
-            *port.SYSTEM_UI_FILES)})
+        canonical = player['provenance']['canonical_native_sources']
+        expected_modules = {name: canonical[name] for name in port._NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES}
+        self.assertEqual(record['module_sources'], expected_modules)
         bridge = 'native/at1_native_ui_bridge.hpp'
         self.assertIn(bridge, player['provenance']['canonical_native_sources'])
         self.assertNotIn(bridge, record['module_sources'])
@@ -1488,11 +1497,17 @@ class ExportTests(unittest.TestCase):
         member = 'diagnostics/build/at1-ui-instrumentation.json'
         with zipfile.ZipFile(self.destination) as archive:
             record = json.loads(archive.read(member))
+        def rebind(modified):
+            return self.rewrite_archive({member: json.dumps(modified).encode()},
+                lambda m: m['provenance']['native_pipeline']['ui_text'].update(receipt=m['files'][member]))
+
+        drifted = {**record, 'module_sources': {**record['module_sources'],
+                                                'native/at1_deferred_enter.hpp': '0' * 64}}
+        with self.assertRaisesRegex(ValueError, 'UI instrumentation module source binding mismatch'):
+            port.verify_archive(rebind(drifted))
         record.pop('system_widgets')
-        replacement = self.rewrite_archive({member: json.dumps(record).encode()},
-            lambda m: m['provenance']['native_pipeline']['ui_text'].update(receipt=m['files'][member]))
         with self.assertRaisesRegex(ValueError, 'System UI producer module inventory mismatch'):
-            port.verify_archive(replacement)
+            port.verify_archive(rebind(record))
 
     def test_name_source_and_player_exports_bind_the_current_modules_and_hooks(self):
         self.name_sources(hooks=True)

@@ -250,15 +250,17 @@ void acknowledge_present(std::uint64_t frame,bool success,WindowReceipts receipt
     }
     host_presentation::completed(success,frame);
     at1::window_ui::commit_presented(receipts,success);
+    const auto scanout=native_pointer_source_frame(source);
+    if (!side.shown_at(scanout)) side={};
     if (source) {
         native_pointer_presented(source,success,source_viewport_matches,side);
-        source_ledger.record(success ? "ack-shown" : "ack-failed",native_pointer_source_frame(source),frame);
+        source_ledger.record(success ? "ack-shown" : "ack-failed",scanout,frame);
     }
-    if (success && source && source_viewport_matches && side &&
-        native_pointer_source_frame(source)==side.source && tail_trace::includes(side.source)) {
-        std::fprintf(stderr,"[dialogue-side-present] timeline=%llu source=%llu slot=%x serial=%llu dx=%d x_scale=%.8f\n",
+    if (success && source_viewport_matches && side && tail_trace::includes(scanout)) {
+        std::fprintf(stderr,"[dialogue-side-present] timeline=%llu source=%llu paint=%llu generation=%llu slot=%x serial=%llu dx=%d x_scale=%.8f\n",
             static_cast<unsigned long long>(native_pointer_source_timeline(source)),
-            static_cast<unsigned long long>(side.source),unsigned(side.slot),
+            static_cast<unsigned long long>(scanout),static_cast<unsigned long long>(side.source),
+            static_cast<unsigned long long>(side.generation),unsigned(side.slot),
             static_cast<unsigned long long>(side.serial),side.dx,double(side.x_scale));
     }
 }
@@ -3046,8 +3048,8 @@ struct DownloadPage {
     std::thread::id owner;
 } g_download_page;
 
-// Immutable read from an explicitly owned CT24 capture source. The active
-// GS transfer borrows its page until it consumes or retires the tile.
+// Immutable bank snapshot for the explicitly owned CT24 capture source.
+// The render owner packs each 768-byte tile before the next bank request.
 constexpr std::uint32_t kNativeCaptureBankBytes = 140 * kDownloadPageBytes;
 struct NativeCaptureBank {
     PageKey key;
@@ -3079,13 +3081,16 @@ void page_cache_resource_changed() { page_cache_advance(g_download_page.resource
 PageKey page_key(std::uint32_t offset) {
     return {g_download_page.lifecycle, g_download_page.resource, g_download_page.revision, g_scale, offset, g_vram};
 }
-bool page_cache_scope(std::uint32_t offset, std::uint32_t bytes) {
-    return page_cache_enabled() && !g_download_page.exhausted &&
+bool readback_page_scope(std::uint32_t offset, std::uint32_t bytes) {
+    return !g_download_page.exhausted &&
         g_download_page.owner == std::this_thread::get_id() &&
         g_mode == Mode::primary && g_device && g_queue && g_vram && g_scratch &&
         !g_device_lost.load(std::memory_order_acquire) && g_scale >= 1 &&
         bytes == kDownloadPageBytes && offset % kDownloadPageBytes == 0 &&
         static_cast<std::uint64_t>(offset) + bytes <= kMemorySize;
+}
+bool page_cache_scope(std::uint32_t offset, std::uint32_t bytes) {
+    return page_cache_enabled() && readback_page_scope(offset, bytes);
 }
 bool page_cache_empty_work() {
     return !hw::scene_pending() && g_commands.empty() && g_pre.empty() && g_batch.prims.empty() &&
@@ -3792,9 +3797,17 @@ struct FinishCost {
         return materially_less(pixels,other.pixels) || materially_less(work,other.work);
     }
 };
-bool parallel_finish_enabled() {
-    static const bool enabled=os::env("AT1_MOTION_PARALLEL_FINISH_QA")=="1";
-    return enabled;
+bool held_reservation_allowed() {
+    static const auto setting=os::env("AT1_MOTION_RESERVE_HELD_QA");
+    return setting.empty() || setting=="1";
+}
+
+bool parallel_finish_enabled(bool exact_held_scene=false) {
+    static const auto setting=os::env("AT1_MOTION_PARALLEL_FINISH_QA");
+    // Only the certified DX12 360 Hz held path has both producer pressure
+    // gates and an exact intervening-source reservation.
+    return setting=="1" || (setting.empty() && exact_held_scene && held_reservation_allowed() &&
+        std::strcmp(g_shader_backend,"dx12")==0 && post::mode()==2);
 }
 class OptionalFinish {
     using Encoder=SceneMotionOutput::Encoder;
@@ -3818,10 +3831,10 @@ public:
         wake_.notify_all();
         for (auto &worker:workers_) if (worker.joinable()) worker.join();
     }
-    bool start() {
-        if (!tried_) {
-            tried_=true;
-            const auto count=parallel_finish_enabled() ? max_chunks : 1u;
+    unsigned start(bool parallel) {
+        const auto count=parallel ? max_chunks : 1u;
+        if (count>tried_lanes_) {
+            tried_lanes_=count;
             try {
                 for (;worker_count_<count;++worker_count_) {
                     const auto lane=worker_count_;
@@ -3829,9 +3842,8 @@ public:
                 }
             } catch (const std::system_error &) { /* fewer workers can still finish one pose */ }
         }
-        return worker_count_!=0;
+        return std::min(count,worker_count_);
     }
-    unsigned capacity() const {return worker_count_;}
     bool idle() const noexcept { return !occupied_.load(std::memory_order_acquire); }
     bool ready_to_submit(const FinishKey &key) {
         std::lock_guard lock(mutex_);
@@ -4017,8 +4029,8 @@ private:
     std::array<std::thread,max_chunks> workers_;
     PresentationClock::time_point first_finish_{};
     std::uint64_t finish_cpu_ticks_{};
-    unsigned worker_count_{},count_{},remaining_{};
-    bool tried_{},stop_{},cancelled_{},ready_{};
+    unsigned worker_count_{},tried_lanes_{},count_{},remaining_{};
+    bool stop_{},cancelled_{},ready_{};
     void (*ready_wake_)(){};
 } optional_finish;
 // Only an immutable native replay may cross this finish-only boundary.
@@ -4256,11 +4268,15 @@ void publish() try {
         const bool paired=output->paired();
         totals.paired+=paired;
         if (!paired) held_world={};
-        const bool reserve=paired && PresentationClock::now()<deadline && (!async_finish ||
-            (optional_finish.can_prepare(g_live_submissions.epoch,record_cost,PresentationClock::now()) && optional_finish.start()));
-        const auto published=PresentationClock::now();
         const auto hz=hp::source_edge.motion_hz();
         const auto middle_deadline=held_world.picture.motion_deadline;
+        const auto can_warm=[&] {
+            const bool parallel=parallel_finish_enabled(hz==360 && middle_deadline!=PresentationClock::time_point{});
+            return optional_finish.can_prepare(g_live_submissions.epoch,record_cost,PresentationClock::now()) &&
+                optional_finish.start(parallel);
+        };
+        const bool reserve=paired && PresentationClock::now()<deadline && (!async_finish || can_warm());
+        const auto published=PresentationClock::now();
         midpoint={};
         const auto &a=output->left();
         const bool shown=paired && g_last_native_source==a.token && right.picture.frame==a.token;
@@ -4320,9 +4336,8 @@ bool owns_held_source(std::uint64_t token,PresentationClock::time_point now) {
         hp::motion_grid(hp::source_edge.motion_hz());
 }
 
-bool reserve_held_source(const ScheduledMotionPair &pair) {
-    static const bool reserve_held_qa=os::env("AT1_MOTION_RESERVE_HELD_QA")=="1";
-    return reserve_held_qa && parallel_finish_enabled() && pair.held_deadline!=PresentationClock::time_point{} &&
+bool reserve_held_source(const ScheduledMotionPair &pair,bool parallel) {
+    return parallel && held_reservation_allowed() && pair.held_deadline!=PresentationClock::time_point{} &&
         !last_interior.binding() && pending_original_frame()==held_world.picture.frame;
 }
 } // namespace motion
@@ -4528,11 +4543,6 @@ unsigned cover_direct_clut_loads() {
     }
     g_clut_dispatches_covered += covered;
     return covered;
-}
-
-static bool original_rgb24_pair_requested() {
-    static const auto mode=os::env("PS2_AT1_TITLE_ORIGINAL");
-    return mode=="1" || mode=="unclamped";
 }
 
 std::uint64_t g_clut_export_deferred{}, g_clut_source_native{}, g_upload_export_deferred{}, g_copy_export_deferred{}, g_copy_source_native{}, g_copy_resident{};
@@ -5820,10 +5830,10 @@ static bool surface_capabilities(WGPUAdapter adapter, WGPUSurfaceCapabilities &c
     return false;
 }
 
-// One try at starting a graphics API: an instance, an optional surface, an adapter and a device. On failure everything made is released again and false comes
-// back, so the next API can be tried. A software adapter (Direct3D's WARP) is only taken when software_ok: a real graphics chip on
-// another API is better.
-static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *name, bool software_ok, [[maybe_unused]] const std::string &dxc_dll, const SurfaceTarget *target = nullptr) {
+// A failed graphics API candidate releases all of its startup resources.
+// Headless renderer tests can explicitly request a CPU WGPU device.
+static bool open_backend(std::uint32_t backends, const char *name, const std::string &dxc_dll, const SurfaceTarget *target = nullptr) {
+    const bool software_probe = !target && std::getenv("PS2_GPU_FALLBACK") != nullptr;
     WGPUInstanceExtras extras = {};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
     extras.backends = backends;
@@ -5870,7 +5880,7 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     bool adapter_done = false;
     WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
     options.powerPreference = std::getenv("PS2_GPU_LOW_POWER") ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
-    options.forceFallbackAdapter = std::getenv("PS2_GPU_FALLBACK") != nullptr;
+    options.forceFallbackAdapter = software_probe;
     options.compatibleSurface = g_surface;
     WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
     acb.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -5908,12 +5918,13 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
         const char *api = info.backendType == WGPUBackendType_Vulkan ? "Vulkan" : info.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : info.backendType == WGPUBackendType_Metal ? "Metal" : "other";
         g_shader_backend = info.backendType == WGPUBackendType_Vulkan ? "vulkan" : selected_dx12 ? "dx12" : info.backendType == WGPUBackendType_Metal ? "metal" : "other";
         const bool software = info.adapterType == WGPUAdapterType_CPU;
-        if (software && !software_ok)
-            std::fprintf(stderr, "[gpu] %s has only a software adapter (%.*s): looking for a real graphics chip on another API first\n", name, static_cast<int>(info.device.length), info.device.data);
+        if (software && !software_probe)
+            std::fprintf(stderr, "[gpu] %s CPU adapter refused (%.*s): native graphics requires a hardware adapter\n",
+                name, static_cast<int>(info.device.length), info.device.data);
         else
             std::fprintf(stderr, "[gpu] %.*s (%.*s) on %s%s\n", static_cast<int>(info.device.length), info.device.data, static_cast<int>(info.description.length), info.description.data, api, software ? " (software adapter)" : "");
         wgpuAdapterInfoFreeMembers(info);
-        if (software && !software_ok) return give_up();
+        if (software && !software_probe) return give_up();
     }
     if (g_surface) {
         WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
@@ -5969,47 +5980,33 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
 
 static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *target = nullptr) {
     std::vector<BackendTry> order;
-    bool forced = false;
     const std::string requested_backend = os::env("PS2_GPU_BACKEND");
-    forced = !requested_backend.empty();
+    const bool forced = !requested_backend.empty();
     if (!backend_order(requested_backend, windows, order)) {
         std::fprintf(stderr, "[gpu] invalid PS2_GPU_BACKEND=%s: expected vulkan, dx12 or d3d12; refusing implicit backend\n", requested_backend.c_str());
         return false;
     }
-    // First round: real graphics chips only; second round (when there is more than one API to try): software adapters too.
     const BackendTry *chosen = nullptr;
-    std::string dxc, precompiled;
-    bool dxc_checked = false;
-    for (int round = 0; round < 2 && !chosen; ++round) {
-        for (const BackendTry &t : order) {
-            const bool dx12 = (t.backends & WGPUInstanceBackend_DX12) != 0;
-            // Do not inspect/load a Windows HLSL compiler on a working Vulkan route.
-            if (dx12 && !dxc_checked) {
-                dxc = find_dxc();
-                precompiled = qualified_dxc(dxc);
-                dxc_checked = true;
-            }
-            // DXC where Direct3D 12 may run; if that cannot start with it, the same API is tried again with FXC before the next API.
-            const bool software_ok = std::getenv("PS2_GPU_FALLBACK") || (!forced && (round == 1 || order.size() == 1));
-            bool opened = dx12 && !precompiled.empty() && open_backend(t.backends, t.name, software_ok, precompiled, target);
-            if (opened) std::fprintf(stderr, "[gpu] DX12 startup uses the private precompiled DXIL helper\n");
-            if (!opened && dx12 && !dxc.empty())
-                opened = open_backend(t.backends, t.name, software_ok, dxc, target);
-            if (!opened) {
-                if (dx12 && !dxc.empty()) std::fprintf(stderr, "[gpu] Direct3D 12 could not start with DXC: trying FXC\n");
-                opened = open_backend(t.backends, t.name, software_ok, std::string(), target);
-            }
-            if (opened) {
-                chosen = &t;
-                break;
-            }
+    for (const BackendTry &candidate : order) {
+        const bool dx12 = (candidate.backends & WGPUInstanceBackend_DX12) != 0;
+        // A compatible Vulkan adapter needs no Windows HLSL compiler.
+        const auto dxc = dx12 ? find_dxc() : std::string{};
+        const auto precompiled = dx12 ? qualified_dxc(dxc) : std::string{};
+        bool opened = !precompiled.empty() && open_backend(candidate.backends,candidate.name,precompiled,target);
+        if (opened) std::fprintf(stderr, "[gpu] DX12 startup uses the private precompiled DXIL helper\n");
+        if (!opened && !dxc.empty())
+            opened = open_backend(candidate.backends,candidate.name,dxc,target);
+        if (!opened) {
+            if (!dxc.empty()) std::fprintf(stderr, "[gpu] Direct3D 12 could not start with DXC: trying FXC\n");
+            opened = open_backend(candidate.backends,candidate.name,{},target);
         }
-        if (order.size() == 1) break;
+        if (opened) {
+            chosen = &candidate;
+            break;
+        }
     }
     if (!chosen) {
-        if (forced) {
-            std::fprintf(stderr, "[gpu] requested PS2_GPU_BACKEND=%s is unavailable; refusing another API or software GS\n", order[0].name);
-        }
+        if (forced) std::fprintf(stderr, "[gpu] requested PS2_GPU_BACKEND=%s is unavailable\n", order[0].name);
         return false;
     }
     if (forced) std::fprintf(stderr, "[gpu] graphics API: %s (asked for by PS2_GPU_BACKEND)\n", chosen->name);
@@ -6132,9 +6129,8 @@ bool init(Mode m, const SurfaceTarget *target) {
     const bool windows = false;
 #endif
     if (!select_backend(windows, target)) {
-        if (g_render_percent) {
-            std::fprintf(stderr, "[video] native PC scene requires a surface-compatible GPU; refusing software GS fallback\n");
-        }
+        std::fprintf(stderr, "[video] native PC scene could not select a %s WGPU adapter\n",
+            target ? "surface-compatible hardware" : "headless");
         return false;
     }
     if (target && (!target->width || !target->height)) {
@@ -6379,7 +6375,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         const auto authored_ready=hw::authored_scene_init(g_device,g_queue);
         if (!authored_errors.finish() || !authored_ready)
             throw std::runtime_error("native scene material pipeline initialization failed");
-        if (g_scale==1 && !original_rgb24_pair_requested()) {
+        if (g_scale==1) {
             ShaderStartupScopes pair_errors;
             auto &pair=g_ordered_rgb24.painter;
             bool ready=false;
@@ -6442,7 +6438,16 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
     }
     flush_all();
     if (edge==Edge::begin)return hw::scene_dialogue_begin(ticket);
-    return bool(hw::scene_dialogue_end(ticket,g_param_records));
+    hw::SceneDialogueNativeCommands commands;
+    if (ticket.actor_tip || ticket.portrait) {
+        const auto end=g_commands.size();
+        auto first=end;
+        while (first && native_command(g_commands[first-1].pipeline)) --first;
+        for (const auto &item:std::span(g_ordered_rgb24.items).first(g_ordered_rgb24.size))
+            first=std::max(first,item.before+1);
+        commands={static_cast<std::uint32_t>(first),static_cast<std::uint32_t>(end)};
+    }
+    return bool(hw::scene_dialogue_end(ticket,g_param_records,commands));
 }
 
 namespace {bool draw_hud_caption(const State &,const at1::native_ui::Canvas &,const char **);}
@@ -6799,7 +6804,7 @@ struct Window {
 // effective setup, not whether the canonical tile raster has any samples.
 // Call after prior conflicting uploads/draws have been ordered in either route.
 static void mark_scene_static_material(const std::uint32_t *setup,std::uint32_t *rec,
-                                       const Vertex *v,int count) {
+                                       int count) {
     if (!g_pc_scene) return;
     const auto flags=setup[0];
     // AF can leave the original texel footprint. Prove the entire stock
@@ -6810,22 +6815,7 @@ static void mark_scene_static_material(const std::uint32_t *setup,std::uint32_t 
                                 (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
         if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
     }
-    if (count>=2 && scene_static_sprite_texture(setup,rec)) {
-        // Bounded QA negative control: discard only the old title-strip
-        // mitigation. Leave certified sampling for all other sprite shapes.
-        bool unclamped_strip = false;
-        if (setup[14] == PSMCT24 && setup[15] == (10u | 5u<<8) &&
-            v[0].u == 8 && v[0].v == 8 && v[1].u == 640*16+8 && v[1].v == 32*16+8) {
-            static const bool unclamped = [] {
-                const auto *mode = std::getenv("PS2_AT1_TITLE_ORIGINAL");
-                if (!mode || std::strcmp(mode,"unclamped")) return false;
-                std::fputs("[native-title] QA restored unmitigated 640x32 CT24 sampling\n",stderr);
-                return true;
-            }();
-            unclamped_strip = unclamped;
-        }
-        if (!unclamped_strip) rec[1]|=hw::kSceneStaticSprite;
-    }
+    if (count>=2 && scene_static_sprite_texture(setup,rec)) rec[1]|=hw::kSceneStaticSprite;
 }
 
 static unsigned scene_battle_caption(const at1::hd::Request &request,
@@ -6887,7 +6877,7 @@ static bool draw_native_unclipped(const State &st, std::uint64_t attr, const Set
         if (battle::active)
             b.battle_caption.push_back(scene_battle_caption(request,s,vertices,vertex_count,unsigned(st.prim&7u)));
     }
-    mark_scene_static_material(s,record,vertices,vertex_count);
+    mark_scene_static_material(s,record,vertex_count);
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
     b.prims.append(record,kPrimWords);
 
@@ -7259,7 +7249,7 @@ static bool draw_impl(const State &st, const Vertex *v, int count) {
             }
         }
     }
-    mark_scene_static_material(setup,rec,v,count);
+    mark_scene_static_material(setup,rec,count);
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
@@ -8180,14 +8170,9 @@ void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
 }
 
 std::span<const std::uint8_t> native_capture_page(std::uint32_t bank_offset, std::uint32_t page_offset) {
-    static const bool enabled = [] {
-        const char *v = std::getenv("AT1_NATIVE_CAPTURE_BANK");
-        return !v || std::strcmp(v, "1") == 0;
-    }();
-    if (!enabled || (bank_offset != 0 && bank_offset != kNativeCaptureBankBytes) ||
+    if ((bank_offset != 0 && bank_offset != kNativeCaptureBankBytes) ||
         page_offset < bank_offset || page_offset - bank_offset >= kNativeCaptureBankBytes ||
-        g_scale != 1 || !g_readback || g_pending.busy ||
-        !page_cache_scope(page_offset, kDownloadPageBytes)) return {};
+        !g_readback || !readback_page_scope(page_offset, kDownloadPageBytes)) return {};
     auto &bank = g_native_capture_bank;
     flush_all();
     const auto profile = rb::render_token();
@@ -8202,10 +8187,17 @@ std::span<const std::uint8_t> native_capture_page(std::uint32_t bank_offset, std
         bank.valid = false;
         // Completion may pump notifications, but never borrow a newer layout
         // or device identity for a copy already recorded into the command queue.
-        const bool copied = read_back(g_vram, kNativeCaptureBankBytes, bank.bytes.get(), bank_offset, true,
+        // The headless scaled layout uses the same sample-zero resolve as
+        // physical readback. Its asynchronous map has an independent buffer.
+        if (g_scale != 1) {
+            dispatch_linear(kResolve, kNativeCaptureBankBytes / 4, push_params({bank_offset / 4}));
+            rb::add(profile, rb::resolve_words, kNativeCaptureBankBytes / 4);
+        }
+        const bool copied = read_back(g_scale == 1 ? g_vram : g_scratch,
+                                      kNativeCaptureBankBytes, bank.bytes.get(), bank_offset, true,
                                       profile, &key.revision);
         if (!copied || !(key == page_key(bank_offset)) ||
-            !(page_cache_scope(page_offset, kDownloadPageBytes) && page_cache_empty_work())) return {};
+            !(readback_page_scope(page_offset, kDownloadPageBytes) && page_cache_empty_work())) return {};
         bank.key = key;
         bank.valid = true;
         bank.maps.fetch_add(1, std::memory_order_relaxed);
@@ -8460,31 +8452,23 @@ static bool prepare_surface(const SurfaceTarget &target) {
     return true;
 }
 
-static bool surface_attach_failed() {
-    if (g_render_percent) {
-        std::fprintf(stderr, "[video] output-driven raster cannot present to this surface; refusing SDL/software fallback\n");
-        std::exit(EXIT_FAILURE);
-    }
-    if (!os::env("PS2_GPU_BACKEND").empty()) {
-        std::fprintf(stderr, "[gpu] requested PS2_GPU_BACKEND cannot present to this surface; refusing SDL/software fallback\n");
-        std::exit(EXIT_FAILURE);
-    }
-    return false;
-}
-
 bool attach_surface(const SurfaceTarget &target) {
     if (g_mode != Mode::primary || !g_device) {
         std::fprintf(stderr, "[gpu] surface attach refused: mode=%d device=%s\n", int(g_mode), g_device ? "ready" : "absent");
         return false;
     }
+    if (!g_surface) {
+        std::fprintf(stderr, "[gpu] surface attach refused: native window was not selected during adapter startup\n");
+        return false;
+    }
     post::drain();
-    if (!prepare_surface(target)) return surface_attach_failed();
+    if (!prepare_surface(target)) return false;
     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
     if (!surface_capabilities(g_adapter, caps)) {
         wgpuSurfaceCapabilitiesFreeMembers(caps);
         wgpuSurfaceRelease(g_surface);
         g_surface = nullptr;
-        return surface_attach_failed();
+        return false;
     }
     g_surface_format = caps.formats[0];
     for (std::size_t i = 0; i < caps.formatCount; ++i)
@@ -8508,7 +8492,7 @@ bool attach_surface(const SurfaceTarget &target) {
         wgpuSurfaceCapabilitiesFreeMembers(caps);
         wgpuSurfaceRelease(g_surface);
         g_surface = nullptr;
-        return surface_attach_failed();
+        return false;
     }
     const auto latency_request = os::env("PS2_FRAME_LATENCY");
     g_frame_latency = latency_request.size() == 1 && latency_request[0] >= '0' && latency_request[0] <= '8'
@@ -8584,7 +8568,7 @@ bool attach_surface(const SurfaceTarget &target) {
     g_blit_group = g_blit_dummy_view ? make_blit_group(g_scratch) : nullptr;
     if (!g_blit || !g_blit_group) {
         std::fprintf(stderr, "[gpu] surface attach refused: blit pipeline creation failed\n");
-        return surface_attach_failed();
+        return false;
     }
     // The first authored HUD must not compile shaders inside a queue message.
     // Resolve the attachment format and prepare both window compositors here.
@@ -8920,8 +8904,8 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
             }, &group);
             if (owned) {
                 retire_scene_texture();
+                g_picture.side_balloon=owned.dialogue;
                 g_scene_texture = {std::move(owned),group};
-                g_picture.side_balloon=hw::scene_dialogue_selected();
                 texture = true;
             } else if (group) wgpuBindGroupRelease(group);
         }
@@ -9798,7 +9782,8 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         return PictureAdmission::no_work;
     auto lead=hp::Clock::duration(adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead);
     if (pass==MotionPass::prepare) lead=hp::motion_grid(requested.hz);
-    const bool reserved_held=prequeue && requested.deadline==pair.held_deadline && motion::reserve_held_source(pair);
+    const bool parallel=motion::parallel_finish_enabled(held_360);
+    const bool reserved_held=prequeue && requested.deadline==pair.held_deadline && motion::reserve_held_source(pair,parallel);
     if (prequeue) lead=std::chrono::nanoseconds(reserved_held
         ? ::at1::wgpu_scene::reserved_held_lookahead_ns(motion::output->left(),motion::output->right(),
                                                        motion::ns(requested.deadline),requested.ordinal)
@@ -9887,7 +9872,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
             // After an actual interior, a later warm recording must still
             // leave room for the exact intervening source that owns the FIFO.
             // Already prepared or queued draws have passed this new-work gate.
-            if (held_360 && motion::parallel_finish_enabled() && motion::last_interior.binding() &&
+            if (held_360 && parallel && motion::last_interior.binding() &&
                 pending_original_frame()==motion::held_world.picture.frame) {
                 const auto cost=finish.preparation_cost(key.epoch,motion::record_cost,now);
                 const auto held_runway=pair.held_deadline-now;
@@ -9897,13 +9882,14 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
                     return PictureAdmission::deferred;
                 }
             }
-            if (!motion::output->can_record(slot) || !finish.start()) {
+            const auto encoders=motion::output->can_record(slot) ? finish.start(parallel) : 0u;
+            if (!encoders) {
                 if (prequeue) report(motion::PreparationResult::unavailable,now);
                 return PictureAdmission::deferred;
             }
             ++motion::totals.record_attempted;
             const auto begin=PresentationClock::now();
-            auto recording=motion::output->prepare(slot,hw::scene_motion_renderer(),finish.capacity());
+            auto recording=motion::output->prepare(slot,hw::scene_motion_renderer(),encoders);
             const auto end=PresentationClock::now();
             if (tail_trace::includes(pair.after))
                 tail_trace::event("motion-record",pair.after,requested.ordinal,motion::ns(requested.expires),begin,end);
@@ -10063,7 +10049,8 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
             // The completed exact draw above may still use its existing
             // queue turn. Do not start new optional CPU work over an already
             // pending native world atom or a measured producer stall.
-            if (motion::parallel_finish_enabled()) {
+            const bool parallel=motion::parallel_finish_enabled(/*exact_held_scene=*/true);
+            if (parallel) {
                 if (!hp::source_edge.producer_ready_for_motion(now)) {
                     report(motion::PreparationResult::producer_pressure);
                     return;
@@ -10079,7 +10066,7 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
                 report(motion::PreparationResult::cost_limit,0,cost);
                 return;
             }
-            const bool reserve_held=motion::reserve_held_source(pair);
+            const bool reserve_held=motion::reserve_held_source(pair,parallel);
             unsigned skipped=slot.ordinal-1;
             for (;;) {
                 const auto candidate=hp::motion_window(slot.hz,pair.before_deadline,pair.after_deadline,
@@ -10244,78 +10231,6 @@ double busy_ms() {
     return static_cast<double>(g_measured_ns) / static_cast<double>(g_measured) * static_cast<double>(g_total_passes) / 1e6;
 }
 
-struct Copy {
-    WGPUBuffer buffer = nullptr;
-    std::uint64_t size = 0, order = 0;
-    std::uint32_t width = 0, height = 0;
-    bool busy = false, ready = false;
-};
-Copy g_copies[3];
-std::uint64_t g_copy_order = 0;
-
-bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
-    post::drain();
-    wgpuDevicePoll(g_device, false, nullptr);
-    Copy *newest = nullptr;
-    for (Copy &c : g_copies)
-        if (c.ready && (!newest || c.order > newest->order)) newest = &c;
-    if (newest) {
-        const std::uint64_t bytes = static_cast<std::uint64_t>(newest->width) * newest->height * 4;
-        const void *mapped = wgpuBufferGetConstMappedRange(newest->buffer, 0, bytes);
-        if (mapped) {
-            rgba.resize(static_cast<std::size_t>(newest->width) * newest->height);
-            std::memcpy(rgba.data(), mapped, bytes);
-            width = newest->width;
-            height = newest->height;
-        }
-        for (Copy &c : g_copies)
-            if (c.ready && c.order <= newest->order) {
-                wgpuBufferUnmap(c.buffer);
-                c.ready = c.busy = false;
-            }
-        if (!mapped) newest = nullptr;
-    }
-    Copy *slot = nullptr;
-    for (Copy &c : g_copies)
-        if (!c.busy) slot = &c;
-    if (slot) {
-        const std::uint64_t bytes = static_cast<std::uint64_t>(src.width) * src.height * g_scale * g_scale * 4;
-        if (slot->size < bytes) {
-            if (slot->buffer) wgpuBufferRelease(slot->buffer);
-            slot->size = bytes;
-            slot->buffer = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
-        }
-        flush_all();
-        const std::uint32_t param = display_params(src, 0);
-        push_display(src, param);
-        submit();
-        post::drain(); // order display compute and its CPU handoff before the copy
-        g_live_submissions.admit();
-        WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
-        wgpuCommandEncoderCopyBufferToBuffer(enc, g_scratch, 0, slot->buffer, 0, bytes);
-        WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
-        require_live_device();
-        page_cache_admit();
-        g_live_submissions.submit(cmd);
-        wgpuCommandBufferRelease(cmd);
-        wgpuCommandEncoderRelease(enc);
-        slot->busy = true;
-        slot->order = ++g_copy_order;
-        slot->width = src.width * g_scale;
-        slot->height = src.height * g_scale;
-        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_AllowProcessEvents;
-        cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *copy, void *) {
-            Copy &c = *static_cast<Copy *>(copy);
-            if (status == WGPUMapAsyncStatus_Success) c.ready = true;
-            else c.busy = false;
-        };
-        cb.userdata1 = slot;
-        wgpuBufferMapAsync(slot->buffer, WGPUMapMode_Read, 0, bytes, cb);
-    }
-    return newest != nullptr;
-}
-
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     flush_all();
     const std::uint32_t param = display_params(src, 0);
@@ -10324,8 +10239,10 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
     width = src.width * g_scale;
     height = src.height * g_scale;
     rgba.resize(static_cast<std::size_t>(width) * height);
-    read_back(g_scratch, rgba.size() * 4, rgba.data());
-    return true;
+    if (read_back(g_scratch, rgba.size() * 4, rgba.data())) return true;
+    rgba.clear();
+    width = height = 0;
+    return false;
 }
 
 }

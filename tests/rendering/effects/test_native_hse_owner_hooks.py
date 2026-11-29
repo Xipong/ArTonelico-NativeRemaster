@@ -46,7 +46,7 @@ def test_hse_owner_hooks(tmp_path):
  std::cout<<"actual source hooks: mode="<<hook_on<<" source bytes and state preserved PASS\\n";
 ''')
     cpp=tmp_path/'owner-hooks.cpp';cpp.write_text(source);exe=tmp_path/'owner-hooks'
-    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests/rendering/effects'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
     for active in (False,True):
         env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'};env.pop('AT1_PRIVATE_HSE_HOOKS',None)
         if active:env['AT1_PRIVATE_HSE_HOOKS']='1'

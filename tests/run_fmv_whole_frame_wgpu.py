@@ -12,7 +12,7 @@ import sys
 
 import numpy as np
 
-from gs_date24_native import function
+from wgpu_test_support import function
 
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / 'upstream/runtime/runtime'
@@ -140,7 +140,7 @@ def build(args):
         marker=b'int requested_scale = 1;'
         assert bound[gpu].count(marker)==1
         local(gpu).write_bytes(bound[gpu].replace(marker,f'int requested_scale = {scale};'.encode()))
-    bindings=(TEST/'tim1_gs_gpu_boundaries.cpp').read_text().split('// Experimental hardware raster route')[0]
+    bindings=(TEST/'native_wgpu_boundaries.cpp').read_text()
     bindings+='\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n'
     (obj/'boundaries.cpp').write_text(bindings)
     gs=bound[G.parent/'gs.cpp'].decode()

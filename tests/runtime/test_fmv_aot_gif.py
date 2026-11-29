@@ -99,6 +99,8 @@ def test_fmv_aot_to_gif(tmp_path):
                      + 'default: std::abort(); }\n' + body + '\nstd::abort();\n}\n')
     funcs.append('void vm_poll(Cpu &c, unsigned depth) {\n' +
                  unit_slice(units['0026'], '001987E0', '00198848') + '\nstd::abort();\n}\n')
+    funcs.append('void blocking_poll(Cpu &c, unsigned depth) {\n' +
+                 unit_slice(units['0013'], '0014D02C', '0014D034') + '}\n')
     def sdk_source(unit, spans):
         raw = units[unit]
         cases = ' '.join(re.findall(rf'^    case \d+u: goto L_{a};$', raw, re.M)[0] for a, _ in spans)
@@ -110,17 +112,24 @@ def test_fmv_aot_to_gif(tmp_path):
     import instrument_effect_asset_units as effects
     effects.authenticate_elf(raw)
     tim2_author=effects.instrument_tim2_submit(units['0002'])
+    tim2_manager=effects.instrument_tim2_manager(units['0003'])
     sdk=units['008F']
     (_table,)=re.findall(r'^const std::uint16_t entries_008F\[4096\] = \{.*?^\};',sdk,re.M|re.S)
     sdk_slice=unit_slice(sdk,'0033E018','0033E200')+'\nstd::abort();\n'+unit_slice(sdk,'0033E340','0033E4C0')+'\nstd::abort();\n'
-    cases=' '.join(case.strip() for case in re.findall(r'^ *case \d+u: goto L_(?:0033E018|0033E084|0033E0B0|0033E340);$',sdk,re.M))
+    cases=' '.join(case.strip() for case in re.findall(r'^ *case \d+u: goto L_(?:0033E018|0033E084|0033E0A4|0033E0B0|0033E0BC|0033E340);$',sdk,re.M))
     (_table_header,)=re.findall(r'^\s*const std::uint16_t entries_008F\[4096\]',_table,re.M)
     (tmp_path/'tim2_sdk_boundary.inc').write_text(
         _table+'\nvoid tim2_sdk(Cpu &c, unsigned entry, unsigned depth) {\ndispatch_entry:\nswitch(entry) { '+cases+
         ' default:std::abort(); }\n'+sdk_slice+'\n}\n'+
-        'void tim2_publish(Cpu &c,bool palette,unsigned depth) {\nif(palette) goto L_0010A62C;goto L_0010A6F4;\n'+
-        unit_slice(tim2_author,'0010A62C','0010A638')+'\nreturn;\n'+
-        unit_slice(tim2_author,'0010A6F4','0010A700')+'\n}\n')
+        ''.join(f'void {name}(Cpu &c,bool palette,unsigned depth) {{\n'
+                f'if(palette) goto L_{clut};goto L_{image};\n'
+                + unit_slice(unit,clut,clut_end)+'\nreturn;\n'
+                + unit_slice(unit,image,image_end)+'\n}\n'
+                for name,unit,clut,clut_end,image,image_end in (
+                    ('tim2_publish',tim2_author,'0010A62C','0010A638','0010A6F4','0010A700'),
+                    ('tim2_publish_stock',units['0002'],'0010A62C','0010A638','0010A6F4','0010A700'),
+                    ('tim2_publish_manager',tim2_manager,'0010CEF4','0010CF14','0010CD4C','0010CD58'),
+                    ('tim2_publish_manager_stock',units['0003'],'0010CEF4','0010CF14','0010CD4C','0010CD58'))))
     generated = tmp_path / 'fmv_bound_aot.inc'
     generated.write_text('\n'.join(funcs))
 
@@ -135,7 +144,37 @@ def test_fmv_aot_to_gif(tmp_path):
         chunks.extend(((addr, elf.read(addr, 20)), (key_address, elf.cstring(key_address, 64))))
     chunks.extend((a, elf.read(a, n)) for a, n in (
         (0xa77a74, 12), (0x94b530, 16), (0x94b2e0, 16), (0x9910e0, 16),
-        (0xa63d50, 4), (0xa63d9c, 4)))
+        (0xa63d50, 4), (0xa63d58, 4), (0xa63d9c, 4), (0xa63dbc, 4), (0xa63de0, 4)))
+    rpk = os.environ.get('AT1_RPK')
+    if rpk:
+        import artonelico_resources as resources
+        import asset_registry as registry
+        from resource_profile import load_profile
+
+        pack_path = Path(rpk)
+        roots = resources.read_elf_index(raw, pack_path.stat().st_size)
+        tables = {row[1].name: row for row in registry.fp_tables(raw, roots, load_profile())}
+        manager_sources = (
+            ('fpack/status.fp', 2269, 9, 'res/TIM/status/MOYOU.tim.lzr', 0x1800000,
+             '7eaf30ae3d296192b9a0adf68d9278405a4ffb0df2c34970fb1bd656ee741e2c',
+             '046b83b7ab5c0be48bd006f1a45565870716172bd4939ca2553b8f3c34f5babf'),
+            ('fpack/battle.fp', 2355, 11, 'res/TIM/battle/AT_BATTLE.tm2.lzr', 0x1810000,
+             '2274371ef3cb1ed2f320950b87552738709c7bd284e5c0a2dce9097a8590a15e',
+             '26ad39b9aec4b37b82a0bcdc2634e6e3a7bc44e8105af8e689f7af94b135469a'),
+        )
+        with pack_path.open('rb') as stream:
+            for pack_name, root_expected, member_index, member_name, address, packed_sha, decoded_sha in manager_sources:
+                root_index, pack, _, _, members = tables[pack_name]
+                member = members[member_index]
+                assert root_index == root_expected and member.name == member_name
+                stream.seek(pack.offset + member.offset)
+                extent = stream.read(member.size)
+                assert hashlib.sha256(extent).hexdigest() == packed_sha
+                texture = resources.decompress_lzr(extent, maximum_size=1 << 16)
+                assert hashlib.sha256(texture).hexdigest() == decoded_sha
+                chunks.extend((address+i, texture[i:i+64]) for i in range(0, len(texture), 64))
+        chunks.extend((addr, elf.read(addr, size)) for addr, size in (
+            (0x40f458, 12), (0x94bc60, 25), (0x49c370, 12), (0x951470, 29)))
     blob.write_bytes(b''.join(struct.pack('<II', addr, len(data)) + data for addr, data in chunks))
     exe = tmp_path / 'fmv-aot-gif'
     subprocess.run([os.environ.get('AT1_FMV_CXX', 'clang++'), '-std=c++20', '-O1', '-g', '-DPS2_GPU',
@@ -150,6 +189,18 @@ def test_fmv_aot_to_gif(tmp_path):
         assert result.returncode==0
         hashes.append(re.findall(r'GIF state ([0-9a-f]+)',result.stdout))
     assert len(hashes[0])==1 and hashes[0]==hashes[1]==hashes[3]==hashes[4]
+    if rpk:
+        for variant in ('moyou', 'battle8', 'battle8h'):
+            manager_hashes = {}
+            for mode in ('control', 'native', 'masked', 'mid-mask', 'selector', 'owner', 'mixed-control', 'mixed-native'):
+                result = subprocess.run([str(exe),str(blob),f'tim2-sdk-manager-{variant}-{mode}'],
+                                        capture_output=True,text=True,timeout=30)
+                print(result.stdout+result.stderr)
+                assert result.returncode == 0
+                manager_hashes[mode] = re.findall(r'GIF state ([0-9a-f]+)',result.stdout)
+                assert len(manager_hashes[mode]) == 1
+            assert len({tuple(v) for name,v in manager_hashes.items() if not name.startswith('mixed-')}) == 1
+            assert manager_hashes['mixed-control'] == manager_hashes['mixed-native']
     for mode in ('player', 'original'):
         subprocess.run([str(exe), str(blob), mode], check=True, timeout=30)
     if os.environ.get('AT1_FMV_SUBTITLE_WITNESSES'):

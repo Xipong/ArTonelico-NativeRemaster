@@ -567,7 +567,6 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     ps2::g_options.on_vblank = [] { ps2::post_present(); };
     const std::string pictures = ps2::g_options.frames_dir;
     ps2::g_options.frames_dir.clear();  // the emulation thread must not read the picture back itself
-    ps2::g_options.sync_pictures = true;
     ps2::start_render_thread();
     if (!std::getenv("PS2_NO_VU_THREAD")) {
         ps2::start_vu_thread();

@@ -13,6 +13,7 @@ from pathlib import Path
 import struct
 from typing import BinaryIO, NamedTuple
 
+CURRENT_STATE_VERSION = 16
 RAM_SIZE = 32 * 1024 * 1024
 SCRATCHPAD_SIZE = 16384
 CPU_SIZE = 1456
@@ -42,6 +43,7 @@ class Layout(NamedTuple):
                     resource_active=self.resource_active,
                     resource_pending_count=self.resource_pending_count,
                     resource_package_sha256=RESOURCE_BLOB_SHA256 if self.resource_active else None,
+                    runtime_version_matches=self.version == CURRENT_STATE_VERSION,
                     resource_package_verified=False, native_load_validated=False,
                     validation_scope='header/resource-prefix structural preflight only; '
                                      'native reader owns full machine/package validation')
@@ -101,10 +103,9 @@ def read_layout(stream: BinaryIO) -> Layout:
     if header[:8] != b'PS2STATE':
         raise ValueError('not production PS2STATE')
     version = struct.unpack_from('<I', header, 8)[0]
-    # Versions 14 and 15 change later graphics sections. The inspected
-    # header, resource prefix, EE offsets and end tag use the same layout.
-    if not 11 <= version <= 15:
-        raise ValueError('only production state versions 11 through 15 supported')
+    # Archived versions are inspectable through this metadata reader only.
+    if not 11 <= version <= CURRENT_STATE_VERSION:
+        raise ValueError(f'checkpoint metadata requires a version from 11 to {CURRENT_STATE_VERSION}')
     active, pending = _resource_prefix(stream) if version >= 12 else (False, 0)
     if _exact(stream, 8) != b'ee\0\0\0\0\0\0':
         raise ValueError('production state section mismatch at ee')
@@ -137,6 +138,8 @@ def prepare_qa_resume(state: Path, source_card: Path, run: Path, stop_frame: int
         raise ValueError('explicit distinct QA state and nonempty QA card required')
     with state.open('rb') as f:
         layout = read_layout(f)
+    if layout.version != CURRENT_STATE_VERSION:
+        raise ValueError(f'v{layout.version} is inspection-only; QA resume requires v{CURRENT_STATE_VERSION}')
     loaded_frame = layout.frame
     if stop_frame <= loaded_frame:
         raise ValueError('absolute --frames must exceed checkpoint frame')

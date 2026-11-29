@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from run_pc_scene_wgpu import G, R, ROOT, painter_sources
+from wgpu_test_support import G, R, ROOT, painter_sources
 
 
 def main():
@@ -15,7 +15,7 @@ def main():
                               '/home/xipong/agent-work-main/toolchains/ps2-native-deps/linux-x64/wgpu-native-v29.0.1.1'))
     lib = (sdk/'lib/libwgpu_native.so').resolve(strict=True)
     engine = ROOT/'upstream/runtime/engine'
-    sources = [ROOT/'tests/native_ct16_consumer_wgpu.cpp', *painter_sources(obj)[1:], G/'authored_painter.cpp',
+    sources = [ROOT/'tests/native_ct16_consumer_wgpu.cpp', *painter_sources(obj), G/'authored_painter.cpp',
                *(engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
     flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',

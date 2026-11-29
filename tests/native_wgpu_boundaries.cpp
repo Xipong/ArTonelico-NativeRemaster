@@ -27,6 +27,3 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool viewport, 
 }
 }
 namespace ps2::crash {void enter_thread(Thread){}}
-// Experimental hardware raster route is OFF. These are deliberately invalid if
-// unexpectedly reached; the tested compute painter uses the complete gs.wgsl.
-extern const char kHwShader[]="UNREACHABLE_TEST_HARDWARE_ROUTE";

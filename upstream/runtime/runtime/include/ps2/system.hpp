@@ -47,7 +47,6 @@ struct Options {
     std::string frames_dir;
     std::uint32_t frame_every = 60;
     std::vector<std::uint64_t> frame_capture_frames; // additional exact frames requested by --frame-at
-    bool sync_pictures = false;  // render_pending reads each picture back at once instead of a picture or two later (headless runs with threads)
     std::vector<Press> presses;
     std::vector<AxisPress> axis_presses;
     std::function<void()> on_vblank;
@@ -152,7 +151,6 @@ void wait_render_work(int timeout_ms);
 std::uint32_t render_wake_ticket();
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake);
 void wake_render_thread();
-bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
 double gpu_busy_ms();

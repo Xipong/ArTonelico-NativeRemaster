@@ -4,12 +4,16 @@
 
 namespace ps2::gs::at1_fmv {
 
-// The opening, the blocking 320x224 rolls and M000_010 share the
-// 0x14D3D0 CT32 CNT/CNT/REFE writer. M000_010 enters through the VM poll.
+// The opening, the 320x224 rolls and the 640x448 looping openings share
+// the 0x14D3D0 CT32 CNT/CNT/REFE writer. M000_010 enters through the VM poll.
 struct MovieColumnDma {
     static constexpr unsigned extent=160, first_roll=85, last_roll=source::vm_record;
+    static constexpr unsigned first_loop=97, last_loop=98;
+    static constexpr bool looping(unsigned record) {
+        return record>=first_loop && record<=last_loop;
+    }
     static constexpr bool supports(unsigned record) {
-        return record==35 || (record>=first_roll && record<=last_roll);
+        return record==35 || (record>=first_roll && record<=last_roll) || looping(record);
     }
     static constexpr unsigned payload_bytes(unsigned record) { return geometry(record).strip_size(); }
     static constexpr unsigned qwc(unsigned record) { return payload_bytes(record)/16; }
@@ -57,16 +61,6 @@ struct MovieColumnDma {
         return ram.subspan(ref,bytes);
     }
 
-    template<class Emit>
-    static void replay(Source source,std::span<const std::uint8_t> pixels,Emit emit) {
-        const auto q=[](std::uint64_t lo,std::uint64_t hi) {Reg128 r{};r.d[0]=lo;r.d[1]=hi;return r;};
-        const std::array first{q(0x1000000000000002ull,0xe),q(buf(source.block),0x50),q(reg(source.record),0x52)};
-        const auto count=qwc(source.record);
-        const std::array second{q(0x1000000000000002ull,0xe),q(0,0x51),q(0,0x53),q(image_tag(count),0)};
-        emit(reinterpret_cast<const std::uint8_t *>(first.data()),3u);
-        emit(reinterpret_cast<const std::uint8_t *>(second.data()),4u);
-        emit(pixels.data(),count);
-    }
 };
 class RollDmaScope {
     bool armed_{};
@@ -84,18 +78,11 @@ void arm(const Cpu &cpu);
 void ready(const Cpu &cpu);
 void finish(const Cpu &cpu);
 
-enum class Playback { player, original };
-
-constexpr bool use_whole_frame(unsigned record, Playback playback) {
-    const auto *movie=retail_movie(record);
-    return playback != Playback::original && movie && !movie->subtitle_only;
-}
-
-inline unsigned first_upload_candidate(std::span<const std::uint8_t> ram, const Cpu &cpu, Playback playback) {
+inline unsigned first_upload_candidate(std::span<const std::uint8_t> ram, const Cpu &cpu) {
     using namespace source;
     const auto loop = physical(cpu.r[30].w[0]);
     const auto object = physical(cpu.r[19].w[0]);
-    if (playback == Playback::original || cpu.r[17].w[0] || !loop || !object || ((loop|object)&15u) ||
+    if (cpu.r[17].w[0] || !loop || !object || ((loop|object)&15u) ||
         std::uint64_t(loop)+208u > ram.size() || std::uint64_t(object)+420u > ram.size()) return 0;
     const auto word = [&](std::uint32_t addr) {
         std::uint32_t result;

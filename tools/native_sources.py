@@ -47,7 +47,7 @@ RU_NATIVE_SOURCES = {
     for name in (
         'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
         'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-        'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
+        'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_deferred_enter.hpp', 'at1_text_layout.hpp',
     )
 }
 
@@ -60,6 +60,15 @@ SYSTEM_NATIVE_SOURCES = {
     )
 }
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'native/at1_native_ui_bridge.hpp'
+
+UI_INSTRUMENTATION_SOURCES = {
+    'native/' + name: RU_NATIVE_SOURCES['native/' + name]
+    for name in ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp',
+                 'at1_deferred_enter.hpp', 'at1_text_layout.hpp', 'at1_help_layout.hpp')
+}
+UI_INSTRUMENTATION_SOURCES.update({
+    name: staged for name, staged in SYSTEM_NATIVE_SOURCES.items() if name != 'native/at1_native_ui_bridge.hpp'
+})
 
 NAME_NATIVE_SOURCES = {
     'native/at1_name_text.hpp': 'native/at1_name_text.hpp',

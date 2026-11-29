@@ -137,6 +137,8 @@ void end(const Cpu&){}
 // the real renderer's admission boundary; the gallery packets still execute.
 void arm_strips(Cpu&,std::uint32_t){}
 void end_strips(const Cpu&,bool){}
+StripDmaScope::StripDmaScope(const Cpu&,unsigned,unsigned){}
+StripDmaScope::~StripDmaScope(){if(armed_)std::abort();}
 }
 namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected vector MMIO");} }
 '''

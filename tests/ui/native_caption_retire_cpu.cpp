@@ -3,6 +3,7 @@
 #include "../gs_retire_draw_fixture.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_caption_transport.hpp"
+#include "at1_scene_fade.hpp"
 
 #include "at1_native_ui_bridge.hpp"
 #include <array>
@@ -45,7 +46,11 @@ bool draw_native_ui(const State &s,const at1::native_ui::Canvas&canvas,const cha
 #include "native_caption_render.inc"
 #undef PS2_GPU
 }
+namespace ps2::gs::scene_fade {
+bool render() { throw std::runtime_error("unexpected scene fade"); }
+}
 namespace ps2::gif {
+namespace fade = gs::scene_fade;
 #include "native_caption_gif.inc"
 }
 int main(){try{

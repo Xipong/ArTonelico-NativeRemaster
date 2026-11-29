@@ -293,18 +293,12 @@ void retained_parameters() {
             check(bool(hip_scene::binding.uv.sample(28+phase,1)->source),"UV continuation address was refused");
     };
     verify();
-    state::Writer saved;saved.set_version(15);hip_scene::source_state(saved);
+    state::Writer saved;hip_scene::source_state(saved);
     scene_source::world_epoch.fetch_add(1);hip_scene::reset_source(false);
-    state::Reader restored(saved.out.data(),saved.out.size());restored.set_version(15);hip_scene::source_state(restored);
+    state::Reader restored(saved.out.data(),saved.out.size());hip_scene::source_state(restored);
     check(hip_scene::binding.epoch==scene_source::world_epoch.load(),"source state retained an old epoch");
     verify();
-    std::array<std::array<std::uint32_t,4>,1024> words{};
-    std::memcpy(words.data()+16,g_ram+common_source,832);
-    std::memcpy(words.data()+72,blends.data(),sizeof blends);
-    std::memcpy(words.data()+103,transformed.data(),sizeof transformed);
-    hip_scene::reset_source(false);hip_scene::restore_legacy_parameters(words,true);
-    check(hip_scene::binding.input_side,"legacy source input side was not restored");select(8);
-    state::Reader legacy(nullptr,0);legacy.set_version(14);hip_scene::source_state(legacy);verify();
+
 }
 void resident_models() {
     for(unsigned kind=0;kind<=6;++kind)
@@ -359,9 +353,9 @@ void resident_models() {
     store(g_ram+0xa83740,1u);yield_upload=true;
     hip_scene::submission<resident_sdk>(c,hip_scene::DrawEntry::begin,0);
     check(c.pc==(0x337dc4|kUnwind)&&resident_draws.empty()&&resident_uploads==1,"source upload continuation");
-    state::Writer snapshot;snapshot.set_version(15);hip_scene::source_state(snapshot);
+    state::Writer snapshot;hip_scene::source_state(snapshot);
     scene_source::world_epoch.fetch_add(1);hip_scene::reset_source(false);
-    state::Reader resume(snapshot.out.data(),snapshot.out.size());resume.set_version(15);hip_scene::source_state(resume);
+    state::Reader resume(snapshot.out.data(),snapshot.out.size());hip_scene::source_state(resume);
     hip_scene::submission<resident_sdk>(c,hip_scene::DrawEntry::uploads_started,0);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&resident_waits==1&&!resident_draws.empty(),"persistent source resume after state load");
     const auto before=hip_scene::prepare_part(shape_state,0);const auto immutable=before->meshes[0].geometry;

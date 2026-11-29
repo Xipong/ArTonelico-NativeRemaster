@@ -84,6 +84,7 @@ void image(const std::uint8_t*,unsigned){throw std::runtime_error("unexpected IM
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
                '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'native'), '-I' + str(obj),
                '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
+               '-I' + str(RUNTIME.parent / 'engine/include'),
                str(ROOT / 'tests/ui/native_prompt_retire_cpu.cpp'), '-o', str(binary)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']

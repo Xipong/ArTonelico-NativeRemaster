@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
+#include "ps2/scratch_revision.hpp"
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -43,6 +44,9 @@ public:
         const auto b = bytes(addr, sizeof v);
         if (!b.empty()) std::memcpy(&v, b.data(), sizeof v);
         return v;
+    }
+    void note_read(std::uint32_t addr,unsigned n) const {
+        ps2::scratch_revision::before_access(ram_.data(),addr,n);
     }
     auto word(std::uint32_t addr) const { return read<std::uint32_t>(addr); }
     auto qword_half(std::uint32_t addr) const { return read<std::uint64_t>(addr); }
@@ -331,6 +335,7 @@ public:
         PairPacket packet{kick, qwc, begin};
         if (ram.word(cursors + 4 * bank) != begin ||
             ram.word(cursors + 8 + 4 * bank) != packet.dma_source()) return {};
+        spr.note_read(begin - 0x70000000u, qwc * 16);
         const auto bytes = spr.bytes(begin - 0x70000000u, qwc * 16);
         if (bytes.empty()) return {};
         std::memcpy(packet.words.data(), bytes.data(), bytes.size());

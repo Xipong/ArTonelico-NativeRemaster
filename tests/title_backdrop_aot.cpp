@@ -9,6 +9,7 @@
 using namespace ps2;
 using namespace ps2::gs;
 namespace title = ps2::gs::at1_title_backdrop;
+namespace ng = ps2::gs::at1_new_game_transition;
 namespace {
 constexpr unsigned base=0x200000, packet=0x700000, sp=0x710000, returned=0x134ca0;
 constexpr unsigned back=base+0x6b640, front=base+0x183640, globals=0xc3ee20;
@@ -27,18 +28,48 @@ bool prove_compact_upload;
 unsigned compact_bands, typed_stages, compact_irqs, compact_posts, sdk_waits, sdk_reads, texflushes;
 bool typed_commit;
 bool wrong_strip, wrong_owner, changed_image;
+std::uint8_t changed_final_byte;
 constexpr unsigned changed_strip=6;
 bool compact_vu, compact_masked, compact_full, compact_alias;
+enum class NewGameTrial { off, raw, whole, changed, interrupted, blocked };
+NewGameTrial new_game_trial{};
+unsigned new_game_images, resident_uploads, new_game_commits, new_game_cluts, new_game_page;
+State new_game_upload;
+std::vector<std::uint8_t> new_game_vram;
 constexpr unsigned source_depth(unsigned strip, bool second) { return 0x11220000u + strip*37 + (second ? 11 : 0); }
 void deliver(unsigned path,const std::uint8_t *p,unsigned n) {
     const queue::Header h{queue::kGif,n*16,path,n};
+    std::array<std::uint8_t,ng::tile_bytes> changed;
+    if (new_game_trial!=NewGameTrial::off && path==3 && n==ng::image_qwc) {
+        ++new_game_images;
+        if (new_game_trial==NewGameTrial::changed && new_game_images==ng::tiles) {
+            std::memcpy(changed.data(),p,changed.size());
+            changed.back()^=0x80;
+            p=changed.data();
+        }
+        if (new_game_trial==NewGameTrial::interrupted && new_game_images==ng::tiles/2+1) {
+            assert(!stage_new_game_gif({queue::kVblank,0,0,0},nullptr));
+            assert(!g_new_game_capture.id && uploads==ng::tiles/2);
+        }
+    }
     if (g_new_game_scratch.image && stage_new_game_scratch(h,p)) return;
+    if (g_new_game_capture.id && stage_new_game_gif(h,p)) return;
     if (!stage_title_gif(h,p)) gif::render(path,p,n);
 }
 void retail_dma(Cpu &,unsigned,unsigned);
 void chain(Cpu &c,unsigned entry,unsigned depth) {
     auto addr=c.r[5].w[0];
     ++game_dma;
+    if (new_game_trial!=NewGameTrial::off) {
+        constexpr unsigned dma=0x1000a000u;
+        const auto end=addr+(4+6*ng::tiles)*16;
+        retail_dma(c,entry,depth);
+        assert(compact_irqs==1 && dmac::read(dma)==0x70000005u &&
+               dmac::read(dma+0x10)==end+16 && !dmac::read(dma+0x20) && dmac::read(dma+0x30)==end);
+        assert(g_shadow.buf==ng::ct24 && g_shadow.reg==(16ull|(16ull<<32)) &&
+               g_shadow.pos==ng::tile_position(ng::tiles-1,new_game_page) && !g_shadow.offset);
+        return;
+    }
     if (prove_compact_upload) {
         constexpr unsigned dma=0x1000a000u;
         const auto irq=compact_irqs;
@@ -46,22 +77,26 @@ void chain(Cpu &c,unsigned entry,unsigned depth) {
         // The ordinary DMAC resolves these RAM aliases to the same bytes.
         // The scoped descriptor verifier deliberately requires the retail REF.
         auto &ref=fast<Reg128>(addr+9*16)->d[0];
-        if (compact_alias) ref^=std::uint64_t(kRamSize)<<32;
+        const bool alias=compact_alias && game_dma==changed_strip+1;
+        if (alias) ref^=std::uint64_t(kRamSize)<<32;
         const bool change=changed_image && game_dma==changed_strip+1;
         auto &last=PS2_RAM[scratch_source+(changed_strip+1)*title::CompactBandDma::byte_count-1];
-        if (change) last^=0x80;
+        if (change) {
+            last^=0x80;
+            changed_final_byte=last;
+        }
         retail_dma(c,entry,depth);
         if (change) last^=0x80;
-        if (compact_alias) ref^=std::uint64_t(kRamSize)<<32;
-        assert(compact_bands==prior+unsigned(!compact_masked && !compact_full && !compact_alias) && compact_irqs==irq+1);
-        if (compact_masked) {
+        if (alias) ref^=std::uint64_t(kRamSize)<<32;
+        assert(compact_bands==prior+unsigned(!compact_masked && !compact_full && !alias) && compact_irqs==irq+1);
+        if (compact_masked && game_dma>1) {
             const auto before=g_title_capture.used;
             assert(g_title_capture.id);
             queue::role()=queue::Role::Vu;
             gif::set_path3_masked(false);
             gif::vif1_idle();
             queue::role()=queue::Role::Emulation;
-            assert(g_title_capture.used==before+3+80*(4+48));
+            assert(compact_bands==prior+1 && g_title_capture.used==before);
         }
         assert(dmac::read(dma)==0x70000005u && dmac::read(dma+0x10)==addr+7760u &&
             !dmac::read(dma+0x20) && dmac::read(dma+0x30)==addr+7744u);
@@ -148,7 +183,19 @@ void unit_008F(Cpu &c,unsigned entry,unsigned depth) {
             assert(!g_title_capture.id && ordinary==13 && uploads==1120 && !whole);
         }
         if (strips_run && authored==7 && mutation==8) c.budget=-1;
-        if (mutation==11 || (strips_run && !mutation && authored%2==0)) {
+        if (compact_masked && authored==1) {
+            queue::role()=queue::Role::Vu;
+            gif::transfer(3,fast<std::uint8_t>(rr),n);
+            assert(!compact_bands && !g_title_capture.used);
+            gif::set_path3_masked(false);
+            assert(compact_bands==1 && !g_title_capture.used); // The held band is one EOP.
+            gif::set_path3_masked(true);
+            gif::set_path3_masked(false);
+            assert(g_title_capture.used==2); // TEXFLUSH is the next original EOP.
+            gif::vif1_idle();
+            assert(g_title_capture.used==title::strip_tail_qwc);
+            queue::role()=queue::Role::Emulation;
+        } else if (mutation==11 || (strips_run && !mutation && authored%2==0)) {
             deliver(3,fast<std::uint8_t>(rr),n-5);
             for (unsigned q=n-5; q<n; ++q) deliver(3,fast<std::uint8_t>(rr+q*16),1);
         } else if (!(strips_run && authored==14 && mutation==9)) deliver(3,fast<std::uint8_t>(rr),n);
@@ -197,7 +244,11 @@ void schedule(int,std::uint64_t,std::function<void()>){std::abort();}
 std::uint64_t frame_count(){return 0;}
 }
 namespace ps2::os { FILE *open(const char *path,const char *mode){return std::fopen(path,mode);} }
-namespace ps2::kernel { bool in_handler(){return false;} int current_thread(){return 0;} }
+namespace ps2::kernel {
+bool in_handler(){return false;}
+int current_thread(){return 0;}
+Incarnation current_incarnation() noexcept { return {1,1}; }
+}
 namespace ps2::hw {
 void intc_raise(unsigned){std::abort();}
 void dmac_raise(unsigned ch){assert(ch==2); ++compact_irqs;}
@@ -250,16 +301,23 @@ void post(Type type,std::uint32_t arg0,std::uint32_t arg1,const void *payload,st
             if (wrong_owner) ++band.source.owner;
             render_scratch_upload({type,n,arg0,arg1},reinterpret_cast<const std::uint8_t *>(&band));
         } else render_scratch_upload({type,n,arg0,arg1},bytes);
-        if (g_title_capture.typed_bands==prior+1) {
-            ++typed_stages;
-            assert(!g_title_capture.used && !g_title_capture.messages);
-        }
+        if (g_title_capture.typed_bands==prior+1 &&
+            g_title_capture.bands[prior].keyed) ++typed_stages;
         return;
     }
     assert(type==kNativeUi && !arg0 && !arg1 && n==sizeof(std::uintptr_t));
     std::uintptr_t ptr;
     std::memcpy(&ptr,payload,n);
     auto *req=reinterpret_cast<NativeUiRequest *>(ptr);
+    if (req->new_game_op!=NewGameOp::none) {
+        assert(!stage_new_game_gif({type,n,0,0},static_cast<const std::uint8_t *>(payload)));
+        const bool finish=req->new_game_op==NewGameOp::finish;
+        if (finish && g_new_game_capture.id) assert(g_new_game_capture.used==ng::stream_qwc && !uploads);
+        req->accepted=render_new_game(*req,finish && new_game_trial==NewGameTrial::blocked);
+        if (finish && req->accepted) ++new_game_commits;
+        req->done.store(1);
+        return;
+    }
     assert(!stage_title_gif({type,n,0,0},static_cast<const std::uint8_t *>(payload)));
     const bool blocked=mutation==4 && req->title_op==TitleOp::finish;
     req->accepted=render_title(*req,blocked);
@@ -284,6 +342,10 @@ bool Ring::try_post(Type type,std::uint32_t a,std::uint32_t b,const void *p,std:
     } else ps2::gs::queue::post(type,a,b,p,n);
     return true;
 }
+bool Ring::try_post_split(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,
+                          const void*,std::uint32_t) noexcept {
+    std::abort(); // FMV uploads are outside this title fixture.
+}
 void Ring::publish(){std::abort();}
 }
 namespace ps2::gs::gpu {
@@ -297,8 +359,9 @@ bool prepare_title(const State &,const title::Plan &p) {
     assert(!accepted_id && !ordinary && !uploads);
     if (strips_run) {
         assert(p.draw_only && p.count==1 && p.layers[0].rgb.front()==expected_rgb);
-        typed_commit=g_title_capture.typed_bands==title::strips;
-        assert(!typed_commit || (!g_title_capture.used && !g_title_capture.messages));
+        typed_commit=g_title_capture.typed_bands==title::strips &&
+            std::ranges::all_of(g_title_capture.bands,&TitleCapture::StagedBand::keyed);
+        assert(!typed_commit || g_title_capture.used==title::strips*title::strip_tail_qwc);
         assert(p.layers[0].rgb.data()!=PS2_RAM+front && p.layers[0].rgb.data()!=PS2_RAM+back);
     }
     if (p.direct) {
@@ -315,8 +378,34 @@ void consume_title_sprite(const State &s,const Vertex *v) {
     whole_rgba[whole++]=v[0].r|(unsigned(v[0].g)<<8)|(unsigned(v[0].b)<<16)|(unsigned(v[0].a)<<24);
     --accepted_id;
 }
-void image_begin(const State &s) { assert(s.trxdir==0 && s.trxreg==(16ull|(16ull<<32))); }
+void image_begin(const State &s) {
+    assert(s.trxdir==0);
+    if (new_game_trial!=NewGameTrial::off) {
+        assert(s.bitbltbuf==ng::ct24);
+        new_game_upload=s;
+    } else {
+        assert(s.trxreg==(16ull|(16ull<<32)));
+    }
+}
+void record_new_game_upload(const std::uint8_t *data,std::size_t bytes,unsigned w,unsigned h) {
+    const auto x=unsigned(new_game_upload.trxpos>>32)&2047u, y=unsigned(new_game_upload.trxpos>>48)&2047u;
+    assert(new_game_upload.trxreg==(w|(std::uint64_t(h)<<32)) && bytes==w*h*3 &&
+           x+w<=ng::width && y>=unsigned(new_game_page!=0)*ng::height &&
+           y+h<=(unsigned(new_game_page!=0)+1)*ng::height);
+    for (unsigned row=0;row<h;++row)
+        std::memcpy(new_game_vram.data()+((y+row)*ng::width+x)*3,data+row*w*3,w*3);
+    ++uploads;
+}
+void image_data_resident(const std::uint8_t *data,std::size_t bytes) {
+    assert(new_game_trial==NewGameTrial::whole && !uploads);
+    record_new_game_upload(data,bytes,ng::width,ng::height);
+    ++resident_uploads;
+}
 void image_data(const std::uint8_t *data,std::size_t bytes) {
+    if (new_game_trial!=NewGameTrial::off) {
+        record_new_game_upload(data,bytes,ng::tile,ng::tile);
+        return;
+    }
     assert(bytes==title::CompactBandDma::tile_bytes);
     if (changed_image || scratch_refusal==7) {
         const unsigned start=(changed_image ? 0 : changed_strip*title::CompactBandDma::byte_count)+uploads*bytes;
@@ -324,7 +413,7 @@ void image_data(const std::uint8_t *data,std::size_t bytes) {
         const bool changed_tile=changed_image &&
             start+bytes==(changed_strip+1)*title::CompactBandDma::byte_count;
         assert(!std::memcmp(data,expected,bytes-unsigned(changed_tile)));
-        if (changed_tile) assert(data[bytes-1]==(expected[bytes-1]^0x80));
+        if (changed_tile) assert(data[bytes-1]==changed_final_byte);
     }
     ++uploads;
 }
@@ -344,6 +433,12 @@ void flush(){}
 void wait_idle(){}
 void local_copy(const State &){std::abort();}
 void load_clut(std::uint64_t tex0,std::uint64_t){
+    if (new_game_trial!=NewGameTrial::off) {
+        assert(tex0==(ng::pair_tex0|bp) && uploads && !gif::busy(3) &&
+               new_game_vram[new_game_page ? ng::rgb_bytes : 0]==PS2_RAM[base+ng::current_offset]);
+        ++new_game_cluts;
+        return;
+    }
     assert(strips_run && tex0==(title::strip_tex0|bp) && texflushes==palette+1);
     ++palette;
 }
@@ -507,13 +602,13 @@ int main(int argc,char **argv) {
         const bool admitted=trial<2 || trial==8 || trial==9 || (trial>=11 && trial<15) || trial==17 || trial==18;
         const unsigned replaced=admitted && native_scratch ? (trial==9 ? 13u : 14u) : 0u;
         assert(scratch_commits==replaced && scratch_calls==(replaced ? 14u : 0u));
-        assert(compact_posts==(prove_compact_upload && !compact_full && !compact_alias ? posted : 0u));
-        assert(compact_bands==(prove_compact_upload && !compact_masked && !compact_full && !compact_alias ? posted : 0u));
+        const unsigned expected_typed=prove_compact_upload && !compact_full ? posted-unsigned(compact_alias) : 0u;
+        assert(compact_posts==expected_typed && compact_bands==expected_typed && compact_irqs==unsigned(prove_compact_upload)*posted);
         assert(!prove_compact_upload || (sdk_waits==posted*2 && sdk_reads==posted*5));
-        const unsigned expected_stages=trial==19 ? 7 :
-            changed_image || wrong_strip || wrong_owner ? changed_strip : compact_bands;
+        const unsigned expected_stages=trial==19 ? 7 : changed_image ? changed_strip :
+            compact_bands-unsigned(wrong_strip || wrong_owner);
         assert(typed_stages==expected_stages);
-        assert(typed_commit==(trial==8 || trial==9 || trial==11));
+        assert(typed_commit==(trial==8 || trial==9 || trial==11 || trial==12));
         assert(texflushes==palette && texflushes==kicked);
         if (prove_compact_upload) {
             const auto bytes=std::span<const std::uint8_t>(PS2_RAM+src,title::CompactBandDma::byte_count);
@@ -542,4 +637,79 @@ int main(int argc,char **argv) {
                     trial,expected_rgb,authored,uploads,scratch_commits,palette,ordinary,whole);
     }
     std::puts("PASS shared retail CT24 AOT producer: two payloads, both banks, CLUT alias, PATH1, unwind, late REF, incomplete GIF");
+
+    prove_compact_upload=true; compact_vu=false; strips_run=false;
+    gif::reset_scan(); gif::render_reset();
+    ps2::state::Writer initial;
+    gif::state(initial);
+    for (const unsigned page : {0u,140u}) {
+        new_game_page=page;
+        const auto bank=unsigned(page!=0);
+        const auto current=base+ng::current_offset;
+        const auto addr=base+bank*ng::chain_stride;
+        build(addr,current,ng::height,ng::height*bank,0);
+        std::vector<std::uint8_t> oracle;
+        std::vector<std::uint8_t> final_gif;
+        for (const auto trial : {NewGameTrial::raw,NewGameTrial::whole,NewGameTrial::changed,
+                                 NewGameTrial::interrupted,NewGameTrial::blocked}) {
+            new_game_trial=trial;
+            ps2::state::Reader reset(initial.out.data(),initial.out.size());
+            gif::state(reset);
+            gs::g_state=State{};
+            gs::g_state.q=0.5f;
+            inherited();
+            g_transfer=Transfer{true,15,27,4,0xbeef};
+            g_carried=3;
+            constexpr std::array<std::uint8_t,4> carry{0x82,0x3b,0x99,0xff};
+            std::ranges::copy(carry,g_carry);
+            new_game_vram.assign(2*ng::rgb_bytes,0x9c);
+            g_shadow={};
+            dmac::reset();
+            dmac::write(0x1000e000,1);
+            dmac::write(0x1000a000,0x70000001u);
+            game_dma=uploads=new_game_images=resident_uploads=new_game_commits=new_game_cluts=compact_irqs=0;
+            const auto setup_before=g_setup_generation;
+            const std::array writes_before{g_writes[0x50],g_writes[0x51],g_writes[0x52],g_writes[0x53]};
+
+            Cpu c{}; c.budget=1000000; set32(c.r[29],sp); set32(c.r[17],ng::packet_owner);
+            set32(c.r[4],ng::packet_owner); set32(c.r[31],0x2cdd34); set32(c.r[28],gp);
+            st64(sp+64,0x2d3c7c);
+            st32(ng::packet_owner+32,bank); st32(ng::packet_owner+48,0);
+            st32(globals,4096); st32(globals+4,4096);
+            st32(globals+8,128); st32(globals+12,0); st32(globals+16,0x808080);
+            st32(globals+20,0); st32(globals+24,0);
+            if (trial!=NewGameTrial::raw) ng::freeze(c);
+            gen::unit_000D(c,91,0);
+            ng::end(c);
+            assert(c.pc==0x2cdd34 && c.r[29].w[0]==sp && !g_new_game_capture.id &&
+                   game_dma==1 && new_game_images==ng::tiles && compact_irqs==1);
+            const auto replaced=trial==NewGameTrial::whole;
+            assert(resident_uploads==unsigned(replaced) && new_game_commits==unsigned(replaced) &&
+                   uploads==(replaced ? 1u : ng::tiles));
+            assert(g_state.bitbltbuf==ng::ct24 && !g_state.trxdir &&
+                   g_state.trxreg==(16ull|(16ull<<32)) && g_state.trxpos==ng::tile_position(ng::tiles-1,page) &&
+                   g_state.q==1.0f && g_state.st==0x400000003fc00000ull && g_state.fog==(std::uint64_t{91}<<56));
+            assert(g_transfer.active && !g_transfer.x && !g_transfer.y && !g_transfer.pending_bits &&
+                   !g_transfer.pending && !g_carried && std::ranges::equal(carry,g_carry));
+            assert(g_setup_generation-setup_before==2+2*ng::tiles &&
+                   g_writes[0x50]-writes_before[0]==1 && g_writes[0x51]-writes_before[1]==ng::tiles &&
+                   g_writes[0x52]-writes_before[2]==1 && g_writes[0x53]-writes_before[3]==ng::tiles);
+            ps2::state::Writer settled;
+            gif::state(settled);
+            if (trial==NewGameTrial::raw) {
+                oracle=new_game_vram;
+                final_gif=settled.out;
+                assert(std::ranges::all_of(std::span(oracle).subspan((1-bank)*ng::rgb_bytes,ng::rgb_bytes),
+                                          [](auto value) { return value==0x9c; }));
+            } else {
+                if (trial==NewGameTrial::changed) oracle[(bank+1)*ng::rgb_bytes-1]^=0x80;
+                assert(new_game_vram==oracle && settled.out==final_gif);
+                if (trial==NewGameTrial::changed) oracle[(bank+1)*ng::rgb_bytes-1]^=0x80;
+            }
+            const Reg128 cld[]{ {.d={0x1000000000008001ull,0xe}}, {.d={ng::pair_tex0|bp,0x06}} };
+            deliver(2,reinterpret_cast<const std::uint8_t *>(cld),2);
+            assert(new_game_cluts==1);
+        }
+        std::printf("PASS New Game FRAME=%u CODEC=CT24 original/accepted/interrupted/changed/blocked, exact GIF/GS state and CLD\n",page);
+    }
 }

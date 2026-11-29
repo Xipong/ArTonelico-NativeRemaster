@@ -15,6 +15,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <tuple>
+#include <variant>
 #include <source_location>
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
@@ -28,7 +29,7 @@ void render_reset();bool native_packet_render_ready(bool);bool native_ui_render_
 void end_runaway_kick(unsigned){throw std::runtime_error("unexpected runaway");}
 }
 namespace gs {
-struct State {float q=0;std::uint64_t prim=0,prmode=0,prmodecont=0,fog=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
+struct State {float q=0;std::uint64_t prim=0,prmode=0,prmodecont=0,fog=0,rgbaq=0,uv=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
 unsigned native_draws=0,image_qwords=0;bool reject_gpu=false,trace=false;
 std::vector<std::pair<unsigned,std::uint64_t>> writes;
 std::vector<std::size_t> native_positions;
@@ -52,7 +53,17 @@ void write(unsigned reg,std::uint64_t value){
   if(g_state.count>=needed)g_state.count=prim==2?1:(prim==4 || prim==5)?2:0;
  }
 }
-void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
+void write_packed(unsigned reg,const Reg128&q){write(reg==0xe?(q.d[1]&255u):reg,q.d[0]);}
+const char *g_gsseq=nullptr;
+bool consume_hse_sprite(const ::at1::hse_sprite::Sprite &) { return false; }
+std::vector<std::size_t> hse_positions;
+std::vector<std::tuple<unsigned,unsigned,unsigned,unsigned,std::uint64_t,std::uint64_t>> hse_values;
+void vertex(unsigned x,unsigned y,unsigned z,unsigned fog,bool draw) {
+ if(!draw)std::abort();
+ hse_positions.push_back(writes.size());
+ hse_values.emplace_back(x,y,z,fog,g_state.rgbaq,g_state.uv);
+ write(4,x|(std::uint64_t(y)<<16)|(std::uint64_t(z)<<32)|(std::uint64_t(fog)<<56));
+}
 void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsigned nreg,unsigned reg){
  for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
 }
@@ -104,7 +115,6 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
 bool native_sprite_ready(){return !trace;}
 struct CaptureFlag {unsigned id{};bool image{};};
 CaptureFlag g_title_capture,g_new_game_scratch,g_new_game_band,g_new_game_capture,g_fmv_capture;
-bool g_new_game_pair_capture{};
 namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c,const char ** = nullptr){if(reject_gpu||!at1::native_ui::valid(c))return false;if(at1::hud_packets::active)caption_hud.push_back(*at1::hud_packets::active);native_positions.push_back(writes.size());++native_draws;return true;}}
 void retire_native_texture(const at1::native_ui::Canvas&c){
  // Production retires with XYZ3 (draw=false), then accounts these as the two
@@ -116,6 +126,7 @@ void retire_native_texture(const at1::native_ui::Canvas&c){
 // production sprite retirement is extracted by the Python fixture.
 std::uint64_t g_writes[128]{},g_primitives=0;
 std::uint32_t g_setup_generation=0;
+/* ACTUAL_HSE_RETIRE */
 /* ACTUAL_SPRITE_RETIRE */
 std::uint64_t g_native_ui_accepted=0,g_native_packets_rendered=0,g_native_prompts_rendered=0;
 /* ACTUAL_CONSUME */
@@ -158,7 +169,7 @@ void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
  ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;
  ps2::gs::g_title_capture={};ps2::gs::g_new_game_scratch={};ps2::gs::g_new_game_band={};
- ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};ps2::gs::g_new_game_pair_capture=false;
+ ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::vu_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
  ps2::gs::queue::vu_messages.clear();ps2::gs::queue::render_messages.clear();
  for(auto&p:ps2::gif::g_paths)p={};
@@ -176,9 +187,27 @@ void drain(bool vu){
  auto item=std::move(q.front());q.pop_front();
  if(item.type==ps2::gs::queue::kGifNative){
   using namespace ps2;
-  const struct {unsigned arg1,bytes;} h{item.arg1,unsigned(item.bytes.size())};
+  const struct {unsigned arg0,arg1,bytes;} h{item.arg0,item.arg1,unsigned(item.bytes.size())};
   const auto *payload=item.bytes.data();
   if(vu){/* ACTUAL_VU_READER */}else{/* ACTUAL_GS_READER */}
+ }
+ else if(item.type==ps2::gs::queue::kScratchUpload){
+  namespace gif=ps2::gif;
+  const auto *data=item.bytes.data();
+  if(item.arg1==ps2::gs::queue::movie_upload){
+   if(vu)gif::hold_upload({{},unsigned(item.bytes.size()/16),ps2::gs::queue::movie_upload},data);
+   else {check(item.bytes.front()==55);ps2::gs::writes.emplace_back(127,55);}
+  } else if(item.arg1==ps2::gs::queue::tim2_setup){
+   ps2::at1_tim2_transfer::Setup setup{};
+   check(item.bytes.size()==sizeof setup);std::memcpy(&setup,data,sizeof setup);check(setup.valid());
+   if(vu)gif::hold_upload({setup,0,{}},nullptr);
+   else gif::render_tim2_image_begin(setup.buf,setup.rect,setup.qwc);
+  }else{
+   check(item.arg1==ps2::gs::queue::tim2_pixels && item.bytes.size()%16==0);
+   const auto qwc=unsigned(item.bytes.size()/16);
+   if(vu)gif::hold_upload({{},qwc,{}},data);
+   else gif::render_tim2_image_data(data,qwc);
+  }
  }
  else if(item.type==ps2::gs::queue::kGifScene){check(item.bytes.size()==sizeof(ps2::at1_scene_provenance::Message));ps2::at1_scene_provenance::Message m;std::memcpy(&m,item.bytes.data(),sizeof m);
  if(vu)ps2::gif::transfer_scene(m);else ps2::gif::render_scene(m);}
@@ -193,37 +222,24 @@ std::vector<std::pair<unsigned,std::uint64_t>> expected(const std::array<std::ui
 }
 }
 #ifndef AT1_PACKET_TRANSPORT_HELPERS_ONLY
-static void retired_geometry_state() {
+static void gif_state_continuation() {
  using namespace ps2;
  using namespace ps2::gif;
- constexpr std::uint64_t old_geometry_regs=0x41543147454f4d0full;
- g_paths[3]={true,5,2,1,0,0,old_geometry_regs,true,false};
- state::Writer original;original.set_version(13);
- gif::state(original);
- for(unsigned version:{14u,15u}) {
-  state::Reader initial(original.out.data(),original.out.size());initial.set_version(13);
-  gif::state(initial);
-  state::Writer current;current.set_version(version);
-  gif::state(current);
-  const auto prefix=original.out.size();
-  check(current.out.size()==prefix+8*sizeof(std::uint32_t));
-  check(std::equal(original.out.begin(),original.out.end(),current.out.begin()));
-  check(std::all_of(current.out.begin()+prefix,current.out.end(),[](auto n){return n==0;}));
-  store<std::uint32_t>(current.out.data()+prefix+24,5);
-  store<std::uint32_t>(current.out.data()+prefix+28,2);
-  current.out.resize(current.out.size()+32,0x7f); // already received payload
-  current.tag("following");
-  state::Reader loaded(current.out.data(),current.out.size());loaded.set_version(version);
-  gif::state(loaded);
-  loaded.tag("following");
-  check(g_paths[3].active && g_paths[3].loop==2);
-  // Finish the old NOP and then process the next original PACKED tag.
-  const std::array<std::uint64_t,10> path_tail{0,0,0,0,0,0,0x1000000000008001ull,10,0x80,0};
-  gs::writes.clear();
-  render(3,reinterpret_cast<const std::uint8_t *>(path_tail.data()),5);
-  check(!g_paths[3].active);
-  check(gs::writes==std::vector<std::pair<unsigned,std::uint64_t>>{{15,0},{15,0},{15,0},{10,0x80}});
- }
+ g_paths[3]={true,5,2,1,0,0,15,true,false};
+ state::Writer saved;
+ gif::state(saved);
+ check(saved.out.size()==8+sizeof g_paths+sizeof g_stat+sizeof g_tags+sizeof g_scan);
+ saved.tag("following");
+ render_reset();
+ state::Reader loaded(saved.out.data(),saved.out.size());
+ gif::state(loaded);
+ loaded.tag("following");
+ check(g_paths[3].active && g_paths[3].loop==2);
+ const std::array<std::uint64_t,10> path_tail{0,0,0,0,0,0,0x1000000000008001ull,10,0x80,0};
+ gs::writes.clear();
+ render(3,reinterpret_cast<const std::uint8_t *>(path_tail.data()),5);
+ check(!g_paths[3].active);
+ check(gs::writes==std::vector<std::pair<unsigned,std::uint64_t>>{{15,0},{15,0},{15,0},{10,0x80}});
  render_reset();
  gs::writes.clear();
  gs::hud_writes.clear();
@@ -268,11 +284,171 @@ static void ordered_frame_fade() {
  std::cout<<"Ordered frame fade: duplicate tag, masked VU, interposed PATH1, ABA and late refusal preserve PATH3 writes.\n";
 }
 
+void compact_hse_pair() {
+ namespace np=at1::native_packets;
+ namespace hse=at1::hse_sprite;
+ const auto sprite=[](unsigned x,unsigned alpha) {
+  const std::array<std::uint64_t,14> q{
+   hse::tag,hse::regs,hse::tex0,0,0x0000008000000080ull,(std::uint64_t(alpha)<<32)|0x80,
+   0x0000005000000040ull,0,0x0000820000000000ull|x,0x00000ff00ffffff0ull,
+   0x0000015000000140ull,0,0x0000830000000000ull|(x+128),0x00000ff00ffffff0ull};
+  std::array<std::uint8_t,hse::bytes> bytes{};
+  std::memcpy(bytes.data(),q.data(),bytes.size());
+  return bytes;
+ };
+ const auto p=packet(88), p2=packet(89);
+ const auto a=sprite(0x6e00,143), b=sprite(0x7000,144);
+ const std::array<std::uint64_t,4> middle{0x1000000000000001ull,0xeull,77,0x1aull}; // no EOP
+ constexpr unsigned first=80, second=first+hse::bytes+sizeof middle;
+ constexpr unsigned last=second+hse::bytes, size=last+80;
+ for(unsigned mode:{1u,2u})for(unsigned base:{0u,8192u})for(bool stale:{false,true}) {
+  fresh(mode);
+  ps2::gs::hse_positions.clear();ps2::gs::hse_values.clear();
+  auto *scratch=ps2::g_spr+base;
+  ps2::scratch_revision::written(base,size);
+  std::memcpy(scratch+first,a.data(),a.size());
+  std::memcpy(scratch+first+a.size(),middle.data(),sizeof middle);
+  std::memcpy(scratch+second,b.data(),b.size());
+  stage(base,p);stage(base+last,p2);
+  np::stage_hse(base+first,{scratch+first,a.size()});
+  np::stage_hse(base+second,{scratch+second,b.size()});
+  if(stale) {
+   ps2::scratch_revision::written(base+first,1);
+   ps2::scratch_revision::written(base+second,1);
+  }
+  ps2::dma_fixture::deliver(2,0x80000000u|base,size/16);
+  if(mode==2) {
+   const auto &vu=ps2::gs::queue::vu_messages;
+   check(vu.size()==1 && vu.front().arg0==3 && vu.front().arg1==size/16);
+   check(std::equal(scratch,scratch+size,vu.front().bytes.data()));
+   std::memset(scratch,0xfe,size);
+   drain(true);
+  }
+  const auto &render=ps2::gs::queue::render_messages;
+  check(render.size()==1 && render.front().type==ps2::gs::queue::kGifNative && render.front().arg1==size/16);
+  check(render.front().arg0==(stale?3:np::kCompactPath3));
+  const auto &wire=render.front().bytes;
+  if(!stale) {
+   constexpr unsigned original=size+sizeof(np::WireClaims)+4*sizeof(np::Claim);
+   check(wire.size()==original-172);
+   check(std::search(wire.begin(),wire.end(),a.begin(),a.end())==wire.end());
+   check(std::search(wire.begin(),wire.end(),b.begin(),b.end())==wire.end());
+   Message decoded;
+   check(np::decode_compact(size/16,wire,decoded));
+   check(decoded.hse_count==2 && decoded.hse[0].offset==first && decoded.hse[1].offset==second);
+   check(decoded.claim_count==4 && decoded.claims[0].offset==0 && decoded.claims[3].offset==last);
+   check(std::equal(p.begin(),p.end(),decoded.packet.begin()));
+   check(std::equal(p2.begin(),p2.end(),decoded.packet.begin()+last));
+   auto corrupt=wire;
+   corrupt[sizeof(std::uint32_t)]-=16; // overlaps the prior real GIF tag
+   corrupt[sizeof(std::uint32_t)+sizeof(np::CompactHse)]-=16; // maintain byte order
+   check(!np::decode_compact(size/16,corrupt,decoded));
+   corrupt=wire;
+   corrupt[sizeof(std::uint32_t)+2*sizeof(np::CompactHse)]=2; // clean framing, predecessor swallows hole
+   check(!np::decode_compact(size/16,corrupt,decoded));
+  }
+  std::memset(scratch,0xfe,size);
+  if (mode==2 && base==8192 && !stale) ps2::gs::g_gsseq="1";
+  flush();
+  ps2::gs::g_gsseq=nullptr;
+  check(ps2::gs::native_draws==2);
+  if(stale) {check(ps2::gs::hse_values.empty());continue;}
+  const auto &values=ps2::gs::hse_values;
+  check(values.size()==4);
+  for(unsigned i=0;i<4;++i) {
+   const unsigned x=(i<2?0x6e00:0x7000)+(i%2)*128;
+   const unsigned y=0x8200+(i%2)*256;
+   const auto rgba=(0x3f800000ull<<32)|0x808080ull|(std::uint64_t(143+i/2)<<24);
+   const auto uv=(i%2)?0x1500140ull:0x500040ull;
+   check(values[i]==std::tuple{x,y,0xffffffu,255u,rgba,uv});
+  }
+  const auto &pos=ps2::gs::hse_positions;
+  check(ps2::gs::native_positions.front()<pos.front() && pos.back()<ps2::gs::native_positions.back());
+  check(ps2::gs::writes[pos[0]-1]==std::pair<unsigned,std::uint64_t>{6,hse::tex0});
+  check(ps2::gs::writes[pos[2]-3]==std::pair<unsigned,std::uint64_t>{0x1a,77});
+  check(ps2::gs::writes[pos[2]-1]==std::pair<unsigned,std::uint64_t>{6,hse::tex0});
+  check(!ps2::gif::g_paths[3].active && !ps2::gif::g_held.mid_packet);
+ }
+}
+
+void mixed_enter_tim2() {
+ using namespace ps2;
+ namespace q=ps2::gs::queue;
+ namespace enter=at1::deferred_enter;
+ enter::Geometry shape{1728*16+19,1824*16+23,320,352,0x123456,64,{}};
+ for(int y=0;y<15;++y)for(int x:{1,5,9})shape.spans.push_back({x,y,x+2,y+1});
+ const auto a=enter::draw(shape);check(bool(a));
+ bool mixed_id_refused=false;
+ try {
+  gif::render_native_queued(reinterpret_cast<const std::uint8_t *>(&*a),0,sizeof(*a),true);
+ } catch(const std::logic_error &) {mixed_id_refused=true;}
+ check(mixed_id_refused);
+ const auto bytes=enter::Lease::max_bytes;
+ std::array<std::uint8_t,bytes> original{};
+ shape.write(original.data());
+ auto other=shape;
+ other.x+=32;
+ const auto b=enter::draw(other);check(bool(b));
+ fresh(0);
+ gif::render(3,original.data(),91);
+ const auto stock=gs::writes;
+
+ fresh(2);
+ const auto mask=[](bool value){q::who=q::Role::Vu;gif::set_path3_masked(value);q::who=q::Role::Emulation;};
+ const auto one=[&] {mask(false);mask(true);drain(false);q::who=q::Role::Emulation;};
+ mask(true);
+ check(gif::transfer_deferred({},*a,{}));
+ const at1_tim2_transfer::Setup setup{0x0201001000000000ull,8ull|(2ull<<32),2};
+ std::array<std::uint8_t,32> pixels{};
+ q::post(q::kScratchUpload,3,q::tim2_setup,&setup,sizeof setup);
+ q::post(q::kScratchUpload,3,q::tim2_pixels,pixels.data(),pixels.size());
+ check(gif::transfer_deferred({},*b,{}));
+ std::array<std::uint8_t,48> movie{};
+ movie.front()=55;
+ q::post(q::kScratchUpload,3,q::movie_upload,movie.data(),movie.size());
+ const std::array<std::uint64_t,4> raw{0x1400000000008001ull,1,71,0};
+ gif::transfer(3,reinterpret_cast<const std::uint8_t *>(raw.data()),2);
+ drain(true);q::who=q::Role::Emulation;
+ const auto &held=gif::g_held;
+ check(held.uploads.size()==5 && held.uploads[0].offset==0 && held.uploads[1].offset==0 &&
+       held.uploads[2].offset==0 && held.uploads[3].offset==pixels.size() &&
+       held.uploads[4].offset==pixels.size());
+ one();check(gs::writes==stock && gs::image_qwords==0);
+ one();check(gs::writes.size()==stock.size()+4 && gs::image_qwords==2);
+ one();check(gs::writes.size()==2*stock.size()+4 && gs::image_qwords==2);
+ one();check(gs::writes.back()==std::pair<unsigned,std::uint64_t>{127,55} && gs::image_qwords==2);
+ one();check(gs::writes.back()==std::pair<unsigned,std::uint64_t>{1,71} && held.empty());
+
+ // A partial predecessor cannot publish Enter. A real one-byte read copies
+ // only that byte. An overlapping store revokes splicing, preserving other
+ // logical bytes until a real read and preserving the store itself.
+ fresh(0);
+ constexpr unsigned offset=64;
+ std::fill_n(g_spr+offset,bytes,0xa5);
+ check(enter::reserve(offset,shape));
+ const auto before=scratch_revision::snapshot64(offset);
+ check(ld8(kScratchpadBase+offset)==original[0] && g_spr[offset+1]==0xa5);
+ check(scratch_revision::snapshot64(offset).revision==before.revision);
+ scratch_revision::written(offset+8,1);
+ g_spr[offset+8]=0xd7;
+ check(!enter::complete_bank(0x80000000u,offset+bytes) && g_spr[offset+9]==0xa5);
+ check(*scratch_bytes(offset+8,1)==0xd7 && g_spr[offset+9]==0xa5);
+ check(*scratch_bytes(offset+9,1)==original[9] && g_spr[offset+8]==0xd7);
+ const auto *tag=reinterpret_cast<const std::uint8_t *>(raw.data());
+ check(!gif::transfer_deferred({tag,16},*a,{}) && gs::writes.empty());
+ scratch_revision::before_overwrite(0,kScratchpadSize);
+ check(std::ranges::all_of(enter::banks,[](const auto &bank) {
+     return std::ranges::none_of(bank,[](const auto &entry){return bool(entry);});
+ }));
+}
+
 int main(){try{
+ mixed_enter_tim2();
  ordered_frame_fade();
- retired_geometry_state();
+ gif_state_continuation();
  at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
  at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
+ compact_hse_pair();
  for(unsigned mode=0;mode<3;++mode)for(unsigned offset:{0u,8192u})for(unsigned seed=0;seed<16;++seed){
   fresh(mode);auto p=packet(seed);stage(offset,p);ps2::dma_fixture::deliver(2,0x80000000|offset,5);
   const auto native_held_before_pump=held_state();

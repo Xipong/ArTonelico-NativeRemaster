@@ -899,9 +899,8 @@ class LauncherTests(unittest.TestCase):
         help_result = run([self.exe, '--help'], env=self.winenv)
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         self.assertIn('--gpu-backend', help_result.stdout)
-        self.assertIn('--qa-fmv-original', help_result.stdout)
         for option, *values in [('--non-interactive',), ('--qa-gpu-backend', 'vulkan'),
-                                ('--qa-fmv-whole',), ('--qa-native-encounter-only',)]:
+                                ('--qa-fmv-whole',), ('--qa-fmv-original',), ('--qa-native-encounter-only',)]:
             with self.subTest(option=option):
                 result, payload = self.call('--dry-run', '--frames', '600', option, *values)
                 self.assertEqual(result.returncode, 2, payload)
@@ -913,21 +912,6 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(payload['error'], '--frontend was removed; open System > PC settings in the game')
         self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
-
-    def test_original_strips_require_bounded_frames_and_leave_normal_fmv_unset(self):
-        result, payload = self.call('--dry-run', '--frames', '600')
-        self.assertEqual(result.returncode, 0, payload)
-        key = 'PS2_AT1_FMV_MODE'
-        self.assertNotIn(key, payload['environment'])
-        option = '--qa-fmv-original'
-        for frames in ('1', '36000'):
-            result, payload = self.call('--dry-run', '--frames', frames, option)
-            self.assertEqual(result.returncode, 0, payload)
-            self.assertEqual(payload['environment'][key], 'original')
-        for frames in [(), ('--frames', '36001')]:
-            result, payload = self.call('--dry-run', option, *frames)
-            self.assertEqual(result.returncode, 2, payload)
-            self.assertIn('--frames', payload['error'])
 
     def test_game_backend_selection_with_a_frame_limit(self):
         key, opt = 'PS2_GPU_BACKEND', '--gpu-backend'
@@ -961,26 +945,11 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(ret.returncode, 2, receipt)
             self.assertIn('gpu-backend', receipt['error'])
 
-    def test_unclamped_title_control_requires_bounded_capture(self):
-        key = 'PS2_AT1_TITLE_ORIGINAL'
-        opt = '--qa-title-unclamped'
-        data = self.root / 'title samples'
-        data.mkdir()
-        args = ('--dry-run', '--user-data', builder.winpath(data), '--frames', '1700')
-        result, payload = self.call(*args, '--qa-title-original')
-        self.assertEqual(result.returncode, 0, payload)
-        self.assertEqual(payload['environment'][key], '1')
-        result, payload = self.call(*args, opt)
-        self.assertEqual(result.returncode, 2, payload)
-        self.assertIn('requires --present-frame', payload['error'])
-        capture = ('--present-dir', builder.winpath(data), '--present-frame', '1530')
-        result, payload = self.call(*args, *capture, opt)
-        self.assertEqual(result.returncode, 0, payload)
-        self.assertEqual(payload['environment'][key], 'unclamped')
-        result, payload = self.call(*args, *capture, opt, '--qa-title-original')
-        self.assertEqual(result.returncode, 2, payload)
-        self.assertIn('one title QA mode', payload['error'])
-        self.assertFalse(list(data.iterdir()))
+    def test_title_legacy_controls_are_rejected(self):
+        for option in ('--qa-title-original', '--qa-title-unclamped'):
+            result, payload = self.call('--dry-run', option)
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn(option, payload['error'])
 
     def test_frame_timing_is_explicit_and_cannot_overwrite(self):
         data = self.root / 'timing данные'

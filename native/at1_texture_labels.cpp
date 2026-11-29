@@ -972,7 +972,7 @@ bool draw_packet(Cpu &c, const Binding &b) {
     if((base!=kScratchpadBase && base!=kScratchpadBase+8192) || end!=base+used*16 ||
        c.r[13].d[0]!=end-80)return false;
     const auto packet_offset=end-80-kScratchpadBase;
-    const auto *packet=PS2_SPR+packet_offset;
+    const auto *packet=scratch_bytes(packet_offset,80);
     const auto word=[&](unsigned offset){return ps2::load<std::uint64_t>(packet+offset);};
     if(word(0)!=0x8400000000008001ull || word(8)!=0xf5353160ull || word(16)!=0x156)return false;
     const auto widget=read<std::uint64_t>(unsigned(sp)+40);

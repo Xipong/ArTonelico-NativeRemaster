@@ -102,6 +102,7 @@ else()
         "${AT1_NATIVE_SOURCE_DIR}/at1_rodin_pc_font.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.cpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_prompts.hpp"
+        "${AT1_NATIVE_SOURCE_DIR}/at1_deferred_enter.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_events.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_input_lifecycle.hpp"
         "${AT1_NATIVE_SOURCE_DIR}/at1_utf8.hpp"

@@ -90,8 +90,7 @@ inline bool write_ppm(const std::filesystem::path &path, const std::vector<std::
     return ok;
 }
 // Call on the SDL/render owner only, after EE join and queue drain and BEFORE
-// graphics teardown. display_frame is synchronous native GPU readback;
-// copy_frame is async/previous-frame and is deliberately not used here.
+// graphics teardown. display_frame reads this source synchronously.
 template<class ReadFrame>
 bool capture(const std::string &utf8, ReadFrame read_frame, std::string &error,
              std::uint32_t &width, std::uint32_t &height) {

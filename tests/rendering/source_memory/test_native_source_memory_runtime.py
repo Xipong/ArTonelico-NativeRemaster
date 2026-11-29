@@ -33,7 +33,7 @@ def native_runtime(tmp_path_factory):
     obj = tmp_path_factory.mktemp('source-memory-runtime')
     bound = obj / 'bound'
     test_dir = Path('tests')
-    inputs = [test_dir / 'native_source_memory_runtime_wgpu.cpp', test_dir / 'tim1_gs_gpu_boundaries.cpp']
+    inputs = [test_dir / 'native_source_memory_runtime_wgpu.cpp', test_dir / 'native_wgpu_boundaries.cpp']
     for directory in (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine', RUNTIME / 'host', Path('native')):
         inputs.extend(p.relative_to(ROOT) for p in (ROOT / directory).rglob('*')
                       if p.suffix in ('.cpp', '.h', '.hpp', '.inc', '.wgsl') and p.is_file())
@@ -53,7 +53,7 @@ def native_runtime(tmp_path_factory):
     shaders.write_text('\n'.join(f'extern const char {symbol}[]=R"AT1({snapshot[GPU / name].decode()})AT1";'
                                  for symbol, name in SHADERS.items()))
     bounds = obj / 'boundaries.cpp'
-    bounds.write_text(snapshot[test_dir / 'tim1_gs_gpu_boundaries.cpp'].decode().split('// Experimental hardware raster route')[0]
+    bounds.write_text(snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
                       + '\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     # The table builder is internal to gs.cpp. Run it, but don't start the
     # unrelated EE/GS scheduler or initialize the renderer twice through gs::init.

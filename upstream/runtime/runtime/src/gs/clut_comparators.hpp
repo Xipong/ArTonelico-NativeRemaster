@@ -11,7 +11,6 @@ namespace ps2::gs {
 // Two internal CBP registers of the GS CLUT. They are not the current TEX0
 // or palette source: unconditional CLD1 leaves them untouched.
 struct ClutComparators {
-    static constexpr std::uint32_t unknown = ~0u;
     std::array<std::uint32_t, 2> cbp{}; // both zero after GS reset
 
     bool load(std::uint32_t cld, std::uint32_t base) noexcept {
@@ -27,18 +26,11 @@ struct ClutComparators {
     }
 
     void state(ps2::state::Stream &s) {
-        if (s.version() >= 13) {
-            auto saved=cbp;
-            s.pod(saved);
-            for (const auto base:saved)
-                if (base>0x3fffu && base!=unknown) throw std::runtime_error("invalid GS CLUT comparator");
-            if (s.loading()) cbp=saved;
-        } else if (s.loading()) {
-            // v4..v12 saved the actual palette, not these comparators.
-            // Preserve those palette bytes; the next conditional load in
-            // each bank establishes an unambiguous comparison value.
-            cbp={unknown,unknown};
-        }
+        auto saved=cbp;
+        s.pod(saved);
+        for (const auto base:saved)
+            if (base>0x3fffu) throw std::runtime_error("invalid GS CLUT comparator");
+        if (s.loading()) cbp=saved;
     }
 };
 

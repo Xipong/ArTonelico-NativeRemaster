@@ -15,6 +15,7 @@ REGISTRY = "config/code-owners.json"
 MAP = "docs/PROJECT_MAP.md"
 ROLES = ("owners", "adapters", "consumers")
 ROLE_NAMES = {"owners": "Owner", "adapters": "Source adapter", "consumers": "Consumer"}
+PATH_ROLES = dict(ROLE_NAMES, contracts="Contract", tests="Test")
 SOURCE_SCOPES = (
     "native", "src", "upstream/runtime/engine", "upstream/runtime/host",
     "upstream/runtime/runtime/include", "upstream/runtime/runtime/src",
@@ -50,6 +51,22 @@ def iter_entries(domain):
     for role in ROLES:
         for entry in domain[role]:
             yield role, entry
+
+
+def path_routes(root, domains, value):
+    target = (root / value).resolve().relative_to(root.resolve()).as_posix()
+    if target == ".":
+        raise ValueError("--path expects a repository file or subdirectory")
+    for domain in domains:
+        entries = [(role, entry["path"]) for role, entry in iter_entries(domain)]
+        entries.extend((role, path) for role in ("contracts", "tests") for path in domain[role])
+        matches = [
+            (role, path) for role, path in entries
+            if target == path.rstrip("/") or path.startswith(target + "/")
+            or (path.endswith("/") and target.startswith(path))
+        ]
+        if matches:
+            yield domain, matches
 
 
 def routes(domains, query, *, symbols_only=False):
@@ -98,7 +115,8 @@ def generate_map(domains):
     lines = [
         "# Карта Ar tonelico Native Remaster",
         "",
-        "[Направление проекта](../PROJECT_DIRECTION.md) · [Release scope](RELEASE_SCOPE.md) · "
+        "[Инструкции для агентов](../AGENTS.md) · [Направление проекта](../PROJECT_DIRECTION.md) · "
+        "[Условия релиза](RELEASE_SCOPE.md) · "
         "[Сборка](../SOURCE-BUILD.md) · [Проверки](testing/portable-validation.md)",
         "",
         "## Что исполняется",
@@ -113,19 +131,23 @@ def generate_map(domains):
         "",
         "## Найти владельца",
         "",
-        "Локально, без сборки/сети: `python tools/locate.py render`, `python tools/locate.py \"мерцание трава\"`, "
-        "`python tools/locate.py --symbol LiveSubmissions`, `python tools/locate.py --tests presentation`.",
-        "Реестр [config/code-owners.json](../config/code-owners.json) хранит RU/EN aliases, "
-        "канонические entry points, адаптеры, потребителей, контракты и ближайшие проверки.",
-        "Эта карта генерируется: правь реестр, затем `python tools/locate.py --write-map` и "
-        "`python tools/locate.py --check`. Номера строк не являются контрактом.",
-        "Native-адаптеры подключаются напрямую; `tools/native_sources.py` проверяет отсутствие дубликатов.",
-        "Windows CI вызывает штатный build driver; workflow в `.github/workflows/` входит в Git, не в SOURCE ZIP.",
+        "- Список доменов — `python tools/locate.py`.",
+        "- От симптома к владельцу — `python tools/locate.py \"мерцает худ\"`.",
+        "- От символа к определению — `python tools/locate.py --symbol scene_dialogue_end`.",
+        "- От файла или каталога к домену — `python tools/locate.py --path native/at1_dialogue_scene.hpp`.",
+        "- Ближайшие проверки — `python tools/locate.py --tests presentation`.",
+        "",
+        "Маршруты хранятся в [config/code-owners.json](../config/code-owners.json). После изменения реестра "
+        "обнови карту через `python tools/locate.py --write-map` и проверь её через `python tools/locate.py --check`.",
         "",
         "<!-- Generated from config/code-owners.json. Do not edit owner routes manually. -->",
+        "",
+        "## Домены",
+        "",
     ]
+    lines.extend(f"- [`{domain['id']}`](#{domain['id']}) — {domain['label']}" for domain in domains)
     for domain in domains:
-        lines += ["", f"### {domain['id']} — {domain['label']}", ""]
+        lines += ["", f"<a id=\"{domain['id']}\"></a>", "", f"### {domain['label']}", ""]
         for role, title in zip(ROLES, ("Владельцы", "Адаптеры", "Потребители")):
             if domain[role]:
                 lines.append(f"- **{title}:** " + "; ".join(
@@ -135,17 +157,12 @@ def generate_map(domains):
         lines.append("- **Проверки:** " + "; ".join(link(p, from_docs_directory=True) for p in domain["tests"]) + ".")
     lines += [
         "",
-        "## Где НЕ искать владельца",
+        "## Размещение исходников",
         "",
-        "- Generated AOT, private captures, retail inputs, сборки, исторические recovery "
-        "и private runtime snapshots — не канонические исходники. Для AOT меняй source transform "
-        "и соблюдай порядок `NATIVE_TRANSFORMS`.",
-        "- Native-адаптеры редактируй в `native/`, runtime-only код host/engine/render/audio — на месте. "
-        "Не восстанавливай удалённые runtime-копии.",
-        "- Vendor и тестовые reference implementations/fixtures — не production owners. "
-        "Не изменяй их вместо исправления реально исполняемого потребителя.",
-        "- Не считай пропуск retail/SDK fixtures успешным тестом; Windows PLAYER и игровой "
-        "прогон остаются отдельной проверкой. Полные receipts и история принадлежат Git/PR или private storage.",
+        "- `native/` — адаптеры и нативные подсистемы игры.",
+        "- `upstream/runtime/host/` — окно, ввод, настройки, часы и вывод; `upstream/runtime/engine/` — сцена и материалы.",
+        "- `upstream/runtime/runtime/` — исполнение исходной логики, транспорт данных и GPU-потребители.",
+        "- `tools/` — сборка, преобразования AOT и импорт ресурсов; `tests/` — проверки и эталонные реализации.",
         "",
     ]
     return "\n".join(lines)
@@ -398,14 +415,14 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--symbol", metavar="NAME", help="find exact symbol definitions and references")
     mode.add_argument("--tests", metavar="DOMAIN", help="show closest test suites")
+    mode.add_argument("--path", metavar="PATH", help="find domains for a repository file or directory")
+    mode.add_argument("--list", action="store_true", help="list available domains (default)")
     mode.add_argument("--check", action="store_true", help="validate routes, generated map and source ownership")
     mode.add_argument("--write-map", action="store_true", help="regenerate docs/PROJECT_MAP.md")
     parser.add_argument("query", nargs="*", help="domain, RU/EN symptoms or registered symbol")
     args = parser.parse_args(argv)
-    if args.query and (args.symbol or args.tests or args.check or args.write_map):
+    if args.query and (args.symbol or args.tests or args.path or args.list or args.check or args.write_map):
         parser.error("choose a query or one option")
-    if not (args.query or args.symbol or args.tests or args.check or args.write_map):
-        parser.error("provide a domain, symptom or option")
     if args.symbol and not SYMBOL.fullmatch(args.symbol):
         parser.error("--symbol expects an identifier, optionally qualified with ::")
     try:
@@ -419,6 +436,20 @@ def main(argv=None):
             return 0
         if args.write_map:
             (ROOT / MAP).write_text(generate_map(domains), encoding="utf-8", newline="\n")
+            return 0
+        if args.path:
+            matches = list(path_routes(ROOT, domains, args.path))
+            for domain, entries in matches:
+                print(f"Domain: {domain['id']} — {domain['label']}")
+                for role, path in entries:
+                    print(f"  {PATH_ROLES[role]}: {path}")
+            if not matches:
+                print(f"No registered domain for {args.path}; try --list or --symbol.", file=sys.stderr)
+                return 1
+            return 0
+        if args.list or not (args.query or args.symbol or args.tests):
+            for domain in domains:
+                print(f"{domain['id']:14} {domain['label']}")
             return 0
         query = args.symbol or args.tests or " ".join(args.query)
         matched = routes(domains, query, symbols_only=bool(args.symbol))

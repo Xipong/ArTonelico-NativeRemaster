@@ -5,10 +5,9 @@
 существующая граница публикации принимает его целиком. Отказ не подтверждает
 показ кадра и не разрешает пропустить исходного автора.
 
-Поиск production-файлов и тестов — в
-[карте проекта](../PROJECT_MAP.md); реальные API/dispatch — в
-[карте extension seams](native-extension-map.md). Здесь — только
-инварианты на стыке producer, owner и consumer.
+Исполняемые файлы, API и ближайшие проверки находятся в
+[карте проекта](../PROJECT_MAP.md). Здесь описано время жизни на стыке
+источника, нативного владельца и потребителя.
 
 ## Границы и время жизни
 
@@ -68,19 +67,6 @@ offscreen, экранные и видео draw идут в один нативн
 
 ## Проверка
 
-В `rendering-components.yml` существующие задания включают проверки этих
-владельцев: source-free text/canvas, input dispatch и source export,
-simulation clock, material color/depth и texture lifecycle на Vulkan,
-scene/motion, retail HSE recipe и полную composition AOT.
-
-Основные точечные модули: `tests/ui/test_native_ui_owners.py`,
-`tests/ui/test_native_dialogue_ink.py`, `tests/ui/test_hud_canvas.py`, `tests/input/test_native_action_queue.py`,
-`tests/input/test_host_input_lifecycle.py`, `tests/rendering/presentation/test_simulation_clock.py`,
-`tests/rendering/materials/test_engine_scene_material_wgpu.py`, `tests/rendering/effects/test_effect_renderer_wgpu.py`,
-`tests/rendering/presentation/test_engine_scene_motion.py`, `tests/rendering/effects/test_effect_recipe.py` и
-`test_instrumentation_composition.py`. Runtime CMake и самостоятельные WGPU
-стенды линкуют одни и те же новые реализации.
-
-Обычный Windows PLAYER и игровой маршрут проверяются по
-[правилам приёмки](../testing/portable-validation.md). CPU/source и
-offscreen Vulkan не заменяют этот этап.
+Найдите ближайший набор тестов через `python tools/locate.py --tests DOMAIN`.
+Порядок сборки, AOT и упаковка описаны в [контракте PLAYER](native-only-pipeline.md).
+Игровой результат проверяется в [обычном Windows PLAYER](../testing/native-player-baseline.md).

@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_dialogue_scene.hpp"
 #include <algorithm>
+#include "ps2/scratch_revision.hpp"
 #include <array>
 #include <cstring>
 #include <span>
@@ -145,6 +146,7 @@ public:
             std::uint64_t(r.cursor)!=std::uint64_t(first->cursor)+packed_bytes ||
             r.pending!=first->pending+5 || first->cursor<mapped_base || r.cursor-mapped_base>ram.size()) {revoke();return false;}
 
+        ps2::scratch_revision::before_access(ram.data(),first->cursor-mapped_base,packed_bytes);
         const auto packet=ram.subspan(first->cursor-mapped_base,packed_bytes);
         const auto read=[&](unsigned at,unsigned size) {
             std::uint64_t value=0;

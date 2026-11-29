@@ -31,7 +31,8 @@ def scope(source: str, marker: str) -> str:
     start = source.index(marker)
     opening = source.index('{', start)
     # Ignore comments and literals while balancing the C++ scope. Preserve offsets.
-    masked = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+    # An apostrophe following a digit or identifier can be a numeric separator.
+    masked = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|(?<!\w)(?:u8|[uUL])?\'(?:\\.|[^\'\\])*\'',
                     lambda m: ' ' * len(m.group()), source[opening:], flags=re.S)
     depth = 0
     for n, char in enumerate(masked):
@@ -208,7 +209,8 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
             ('held-prequeue-owner', 'native owner releases before exact ready wake and submit PASS'),
         ):
             with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE': '2001:2004'}):
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004',
+                                            'AT1_MOTION_PARALLEL_FINISH_QA':'0'}):
                     proc = self.run_case(self.binary, 2, scenario)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn(f'held prequeue: {receipt}', proc.stdout)
@@ -221,7 +223,9 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
     def test_parallel_motion_leaves_room_for_mandatory_sources(self):
         for scenario, reason in (('held-producer-pressure','producer-pressure'),('held-native-pressure','native-pressure')):
             with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE': '2001:2004', 'AT1_MOTION_PARALLEL_FINISH_QA': '1'}):
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004'}):
+                    os.environ.pop('AT1_MOTION_PARALLEL_FINISH_QA',None)
+                    os.environ.pop('AT1_MOTION_RESERVE_HELD_QA',None)
                     proc = self.run_case(self.binary, 2, scenario)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('source priorities and both exact originals PASS', proc.stdout)
@@ -230,7 +234,8 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
     def test_parallel_followup_preserves_intervening_source_runway(self):
         for scenario, receipt in (('held-source-pressure','declined warm follow-up'),('held-source-room','two interiors')):
             with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004','AT1_MOTION_PARALLEL_FINISH_QA':'1'}):
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004','AT1_MOTION_PARALLEL_FINISH_QA':'1',
+                                            'AT1_MOTION_RESERVE_HELD_QA':'0'}):
                     proc = self.run_case(self.binary, 2, scenario)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn(f'held source runway: {receipt} and exact B PASS', proc.stdout)
@@ -243,7 +248,8 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         for scenario, reason in (('held-source-pressure','retire-successor-due'),
                                  ('held-source-room','retire-held-composite')):
             with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_HELD_SOURCE_LEDGER':'2001:2003','AT1_MOTION_PARALLEL_FINISH_QA':'1'}):
+                with patch.dict(os.environ, {'AT1_HELD_SOURCE_LEDGER':'2001:2003','AT1_MOTION_PARALLEL_FINISH_QA':'1',
+                                            'AT1_MOTION_RESERVE_HELD_QA':'0'}):
                     proc = self.run_case(self.binary, 2, scenario)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn(f'[source-ledger] frame=2002 phase={reason} related=2003', proc.stderr)
@@ -259,8 +265,9 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                    'reserve-native-pressure','held-source-room')
         for scenario in scenarios:
             with self.subTest(scenario=scenario):
-                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004','AT1_MOTION_PARALLEL_FINISH_QA':'1',
-                                            'AT1_MOTION_RESERVE_HELD_QA':'1'}):
+                with patch.dict(os.environ, {'AT1_MOTION_PRESENT_TRACE':'2001:2004'}):
+                    os.environ.pop('AT1_MOTION_PARALLEL_FINISH_QA',None)
+                    os.environ.pop('AT1_MOTION_RESERVE_HELD_QA',None)
                     proc = self.run_case(self.binary, 2, scenario)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 if scenario=='held-source-room':
@@ -274,6 +281,15 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertIn('[motion-output] held=2002 before=2001 after=2003 slot=6',proc.stderr)
                 else:
                     self.assertNotIn('[motion-output] held=2002',proc.stderr)
+
+    def test_default_held_parallel_stays_in_dx12_post_mode_two(self):
+        for mode,backend,enabled in ((0,'dx12',False),(1,'dx12',False),(2,'dx12',True),(2,'vulkan',False)):
+            with self.subTest(mode=mode,backend=backend):
+                with patch.dict(os.environ, {}):
+                    os.environ.pop('AT1_MOTION_PARALLEL_FINISH_QA',None)
+                    os.environ.pop('AT1_MOTION_RESERVE_HELD_QA',None)
+                    proc = self.run_case(self.binary, mode, 'default-held-parallel',backend,str(int(enabled)))
+                self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
 
     def test_motion_without_typed_author_keeps_fused_source(self):
         for scenario in ('motion-no-candidate', 'clocked-fused'):

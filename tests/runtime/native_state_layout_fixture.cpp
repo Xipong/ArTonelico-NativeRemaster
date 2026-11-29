@@ -5,7 +5,8 @@
 #include "gs/clut_comparators.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
-#include <array>
+#include <atomic>
+#include <cstdio>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -70,15 +71,8 @@ void state(state::Stream &s) { s.pod(palette); comparators.state(s); }
 }
 #define BOUNDARY(N) namespace N { void state(state::Stream &) {} }
 BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vu)
-namespace vif {
-void state(state::Stream &) {}
-unsigned read(unsigned,unsigned) { return 0; }
-}
-std::uint8_t g_vu1_mem[sizeof(std::array<std::array<std::uint32_t,4>,1024>)]{};
-namespace hip_scene {
-void restore_legacy_parameters(const std::array<std::array<std::uint32_t,4>,1024> &,bool) {}
-void source_state(state::Stream &) {}
-}
+BOUNDARY(vif)
+namespace hip_scene { void source_state(state::Stream &) {} }
 BOUNDARY(ipu) BOUNDARY(gif) BOUNDARY(iop) BOUNDARY(sif)
 void sync_vu_thread() {}
 struct Event { int id; std::uint64_t at; std::function<void()> action; };
@@ -87,6 +81,20 @@ std::function<void()> event_action(int,std::uint64_t) { throw std::runtime_error
 struct { bool rate_forced=false, pal=false; } g_options;
 std::uint64_t g_base=0x1122334455667788ull, g_frames=0x100000002ull, g_iop_synced=0xabcdef01;
 std::int64_t g_given=-12345;
+bool g_resumed{};
+unsigned restore_invalidations{};
+namespace at1_effect_graph_cut { void cancel() { ++restore_invalidations; } }
+namespace hip_scene { void reset_source(bool) { ++restore_invalidations; } }
+namespace at1_geometry {
+struct Resources { void clear() { ++restore_invalidations; } } world_resources;
+std::atomic<void (*)(std::uint32_t,std::uint32_t)> world_retire{+[](std::uint32_t,std::uint32_t) { ++restore_invalidations; }};
+}
+namespace at1_native_effect_assets { auto &session() { static struct Owner { void reset() { ++restore_invalidations; } } owner; return owner; } }
+namespace iop::spu2 { void output_discontinuity() { ++restore_invalidations; } }
+namespace at1_native_music {
+void invalidate_replacement_bindings() { ++restore_invalidations; }
+void invalidate_loop_capture_owners() { ++restore_invalidations; }
+}
 // Generated verbatim from actual runtime source, constants included.
 #include "production_machine_state.inc"
 
@@ -113,7 +121,8 @@ int main(int argc,char **argv) { try {
         std::ifstream f(argv[3],std::ios::binary);
         std::vector<std::uint8_t> b(12+8+4+64+64*24); f.read(reinterpret_cast<char*>(b.data()),b.size()); b.resize(f.gcount());
         try {
-            state::Reader r(b.data(),b.size()); char magic[8]; r.bytes(magic,8); std::uint32_t v{}; r.pod(v); r.set_version(v);
+            state::Reader r(b.data(),b.size()); char magic[8]; r.bytes(magic,8); std::uint32_t v{}; r.pod(v);
+            if (const auto *error = state_header_error(magic, v)) throw std::runtime_error(error);
             at1_native_resources::session().state(r); std::cout<<"accepted\n";
         } catch(const std::exception &) { std::cout<<"refused\n"; }
         return 0;
@@ -123,7 +132,9 @@ int main(int argc,char **argv) { try {
             if (gs::comparators.load(cld,cbp)) gs::palette=palette;
         };
         auto load = [](const auto &bytes) {
-            state::Reader reader(bytes.data(),bytes.size()); machine_state(reader);
+            bool started = false;
+            check(load_state_data(bytes.data(), bytes.size(), started), "current checkpoint refused");
+            check(started, "restore must invalidate the old owners");
         };
         g_frames=10;select(2,11,0x1111);select(3,21,0x2211);
         Capture past;machine_state(past);
@@ -140,17 +151,21 @@ int main(int argc,char **argv) { try {
         // Same sequencing as quick F8: a tail short read mutates EE/GS, then
         // backup import must create a second timeline and restore both banks.
         load(future.out);
-        auto partial=past.out;partial.resize(partial.size()-2);
-        bool failed=false;
-        try { load(partial); } catch(const std::runtime_error &) { failed=true; }
-        check(failed && g_frames==10 && pointer.timeline==3,"partial restore did not retire pointer epoch");
+        auto partial=past.out;
+        partial.erase(partial.end()-10, partial.end()-8); // preserve the valid envelope
+        bool started = false;
+        check(!load_state_data(partial.data(), partial.size(), started) && started &&
+              g_frames==10 && pointer.timeline==3,"partial restore did not retire pointer epoch");
         load(future.out);
         check(g_frames==99 && pointer.timeline==4 && gs::palette==0x2222,"rollback");
         select(4,12,0xbad);select(5,22,0xbad);
         check(gs::palette==0x2222,"rollback did not restore both comparators");
         load(future.out);
         check(pointer.timeline==5 && input_resets==5,"repeated load must not reuse host generation");
-        const auto guarded=[&]{try{load(past.out);}catch(const std::runtime_error &){return true;}return false;};
+        const auto guarded=[&] {
+            started = false;
+            return !load_state_data(past.out.data(), past.out.size(), started);
+        };
         at1_widescreen::session().active=true;
         check(guarded(),"wide state guards removed");
         at1_widescreen::session().active=false;
@@ -158,13 +173,29 @@ int main(int argc,char **argv) { try {
         check(guarded(),"native text state guards removed");
         at1_text::cold_boot_required=false;
         check(pointer.timeline==5 && input_resets==5,"refused load changed live pointer timeline");
-        // Old bytes contain an exact palette but no CBP comparator evidence.
-        auto legacy=future.out;legacy.erase(legacy.end()-16,legacy.end()-8);
-        const std::uint32_t version=12;std::memcpy(legacy.data()+8,&version,4);
-        load(legacy);
-        check(gs::palette==0x2222 && pointer.timeline==6,"legacy palette/timeline");
-        select(4,12,0x5555);check(gs::palette==0x5555,"legacy CBP0 inherited future state");
-        select(5,22,0x6666);check(gs::palette==0x6666,"legacy CBP1 inherited future state");
+        const auto invalidations = restore_invalidations;
+        const auto windows = window_invalidations;
+        const auto epoch = scene_source::world_epoch.load();
+        const auto refuse = [&](const auto &bytes) {
+            started = false;
+            check(!load_state_data(bytes.data(), bytes.size(), started) && !started, "invalid envelope began restore");
+            check(restore_invalidations==invalidations && window_invalidations==windows &&
+                  scene_source::world_epoch==epoch && pointer.timeline==5 && input_resets==5 &&
+                  g_frames==99 && gs::palette==0x2222,"invalid envelope touched live owners");
+        };
+        auto invalid=past.out;
+        at1_fastboot::session().active=true;
+        for (std::uint32_t version : {4u, 10u, 12u, 14u, 15u, 17u}) {
+            std::memcpy(invalid.data()+8, &version, sizeof version);
+            refuse(invalid);
+        }
+        check(at1_fastboot::session().active, "stale checkpoint canceled fastboot");
+        const std::uint32_t current=kStateVersion;
+        std::memcpy(invalid.data()+8, &current, sizeof current);
+        invalid.back()=1;
+        refuse(invalid);
+        invalid.resize(12);
+        refuse(invalid);
         std::cout<<"state timeline, CLD4/5 and recovery PASS\n";
         return 0;
     }
@@ -210,7 +241,11 @@ int main(int argc,char **argv) { try {
     std::cout<<"],\"states\":[";
     for(unsigned count: {0u,2u,64u,65u}) {
         at1_native_resources::session().reset();
-        if(count==65) { state::Reader legacy(nullptr,0); legacy.set_version(11); at1_native_resources::session().state(legacy); }
+        if(count==65) {
+            at1_native_resources::Session inactive;
+            state::Writer w; inactive.state(w);
+            state::Reader r(w.out.data(), w.out.size()); at1_native_resources::session().state(r);
+        }
         g_cpu.pc=0x10243c;
         for(auto [p,v]: {std::pair{0x102298u,0x27bdfed0u},{0x100388u,0x27bdfff0u},{0x10243cu,0x0040882du},{0x1024d8u,0xdfb00110u}}) st32(p,v);
         for(unsigned i=0;i<count && count!=65;++i) {
@@ -232,38 +267,6 @@ int main(int argc,char **argv) { try {
         const auto name="v"+std::to_string(kStateVersion)+"-"+std::to_string(count==65?0:count)+(count==65?"-inactive":"")+".state";
         write(out/name,w.out);
         std::cout<<(count?",":"")<<"{\"file\":\""<<name<<"\",\"cpu_offset\":"<<w.cpu<<",\"ram_offset\":"<<w.ram<<",\"frame_offset\":"<<w.frame<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":"<<(count==65?0:count)<<",\"active\":"<<(count!=65)<<"}";
-        if(count==65) {
-            // The preflight fixture stubs later GIF and HiP sections. The
-            // three versions have the same inspected prefix and CLUT data.
-            for(const std::uint32_t version:{13u,14u}) {
-                auto earlier=w.out;std::memcpy(earlier.data()+8,&version,4);
-                const auto name="v"+std::to_string(version)+".state";
-                write(out/name,earlier);
-                std::cout<<",{\"file\":\""<<name<<"\",\"cpu_offset\":"<<w.cpu<<",\"ram_offset\":"<<w.ram<<",\"frame_offset\":"<<w.frame<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":0,\"active\":0}";
-            }
-            // v12 lacks the comparators; v11 additionally lacks the resource prefix.
-            const auto prefix=w.cpu-20;
-            auto legacy=w.out;legacy.erase(legacy.end()-16,legacy.end()-8);
-            const std::uint32_t v12=12;std::memcpy(legacy.data()+8,&v12,4);
-            write(out/"v12.state",legacy);
-            std::cout<<",{\"file\":\"v12.state\",\"cpu_offset\":"<<w.cpu<<",\"ram_offset\":"<<w.ram<<",\"frame_offset\":"<<w.frame<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":0,\"active\":0}";
-            legacy.erase(legacy.begin()+12,legacy.begin()+12+prefix);
-            const std::uint32_t version=11; std::memcpy(legacy.data()+8,&version,4);
-            // Even a partial load that reaches the CPU but cannot restore RAM
-            // must invalidate old window matches. A subsequent valid load does
-            // so independently, and restores the production writer's state.
-            state::Reader partial(legacy.data(), w.ram-prefix);
-            bool truncated = false;
-            try { machine_state(partial); }
-            catch (const std::runtime_error &e) { truncated = std::string_view(e.what()) == "state file is truncated"; }
-            check(truncated && window_invalidations == invalidations+1, "partial load kept old code window matches");
-            g_frames=0; g_cpu.pc=0;
-            state::Reader r(legacy.data(),legacy.size()); machine_state(r);
-            check(window_invalidations == invalidations+2, "legacy load kept old code window matches");
-            check(g_frames==0x100000002ull && g_cpu.pc==0x10243c,"legacy actual reader");
-            write(out/"v11.state",legacy);
-            std::cout<<",{\"file\":\"v11.state\",\"cpu_offset\":"<<w.cpu-prefix<<",\"ram_offset\":"<<w.ram-prefix<<",\"frame_offset\":"<<w.frame-prefix<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":0,\"active\":0}";
-        }
     }
     std::cout<<"]}\n"; return 0;
 } catch(const std::exception &e) { std::cerr<<e.what()<<"\n"; return 1; } }

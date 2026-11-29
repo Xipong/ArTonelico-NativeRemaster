@@ -236,7 +236,7 @@ void world_field_clear_fixture() {
          "one ordered dispatch zeros both words at the start, middle and end of the sample arena");
 }
 
-void world_z16_replay_fixture(bool camera_fixture=false) {
+void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
@@ -440,6 +440,76 @@ void world_z16_replay_fixture(bool camera_fixture=false) {
         wgpuBufferRelease(read);
         return pixels;
     };
+    if (fused_wave_fixture) {
+        const auto prepare=[&](bool barrier,unsigned tail=16) {
+            frame.actions.clear(); frame.world_nodes.clear(); frame.geometry.reset();
+            add(stamp(900,65543,0x80704020u,1,0x30));
+            for (unsigned i=0;i<16;++i) {
+                auto n=stamp(901+i,8+i,0x60406090u+i*0x00050303u,2,0x3a,true,i==2 ? 145u : 50u);
+                n->scissor={4,4,42,3};
+                add(n);
+            }
+            if (barrier) {
+                auto n=stamp(932,23,0x60603357u,2,0x3a,true);
+                n->scissor={4,5,3,3};
+                add(n);
+            }
+            for (unsigned i=0;i<tail;++i) {
+                // GEQUAL must see preceding-wave depth. The last zero-alpha
+                // write still changes Z at reference zero, with no RGB change.
+                const bool last=i+1==tail;
+                const auto color=last ? 0x0042815au : 0x6042815au-i*0x00010103u;
+                const auto z=tail==16 ? 17+i : 22+2*i;
+                auto n=stamp(940+i,z,color,2,0x3a,true,last ? 0u : (i==11 ? 150u : 60u));
+                n->scissor={4,5,3,20};
+                add(n);
+            }
+        };
+        prepare(false);
+        setenv("AT1_WORLD_FIELD_FUSED_WAVES_QA","0",1);
+        const auto first=world_direct_resolves;
+        const auto split=run(0,0,1,4);
+        need(world_direct_resolves-first==2,"two separate full field waves must each resolve");
+        const auto second=world_direct_resolves;
+        unsetenv("AT1_WORLD_FIELD_FUSED_WAVES_QA");
+        const auto joined=run(0,0,1,2);
+        need(world_direct_resolves-second==1,"fused full waves must share one ordered resolve");
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        need(joined==split && joined==run(32,32,33),"fused overlap differs in RGBA, raw or float Z");
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        constexpr unsigned plane=width*height;
+        need(joined[plane+5*width+5]==32 && joined[plane+5*width+12]==23 &&
+             joined[plane+20*width+5]==32 && joined[plane+20*width+12]==65543 &&
+             joined[5*width+5]!=joined[5*width+12],
+             "fused readback must cover overlap, first-only, second-only and untouched samples");
+        prepare(true);
+        const auto refused=run(1,1,2,4);
+        setenv("AT1_WORLD_FIELD_FUSED_WAVES_QA","0",1);
+        need(refused==run(1,1,2,4),"unsupported World material must close the fused frontier");
+        std::cout<<"Fused adjacent 16+16 World waves: 4 -> 2 field render passes, 2 -> 1 resolves, "
+                   "exact RGBA/raw Z16S/float Z and an ineligible ordered boundary.\n";
+        unsetenv("AT1_WORLD_FIELD_FUSED_WAVES_QA");
+        prepare(false,3);
+        setenv("AT1_WORLD_FIELD_RESIDUAL_QA","0",1);
+        const auto baseline=run(3,3,4,2);
+        const auto before_residual=world_direct_resolves;
+        unsetenv("AT1_WORLD_FIELD_RESIDUAL_QA");
+        const auto residual=run(0,0,1,2);
+        need(world_direct_resolves-before_residual==1,"residual snapshots must share the existing field resolve");
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        need(residual==baseline && residual==run(19,19,20),"adopting residual snapshots changed RGBA, raw or float Z");
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        need(residual[plane+5*width+5]==26 && residual[plane+5*width+12]==23 &&
+             residual[plane+20*width+5]==26 && residual[plane+20*width+12]==65543,
+             "residual readback must cover overlap, first-only, second-only and untouched depths");
+        prepare(true,3);
+        const auto blocked=run(4,4,5,2);
+        setenv("AT1_WORLD_FIELD_RESIDUAL_QA","0",1);
+        need(blocked==run(4,4,5,2),"ineligible material blocks short residual adoption");
+        std::cout<<"Three overlapping residual World draws: 3 -> 0 copies per plane, 5 -> 2 World passes "
+                   "after the Z32 prefix, one resolve retained; exact RGBA/raw Z16S/float Z.\n";
+        return;
+    }
     if (camera_fixture) {
         using namespace live;
         const auto pose=[&](auto &source,unsigned sample,float x,float y) {
@@ -1486,7 +1556,7 @@ void split_z16s_seed_fixture() {
     std::puts("split Z16S seed: exact unknown/pair/raw transitions, unclaimed old endpoints and CT24 alpha");
 }
 
-void seed_pool_fixture() {
+void seed_pool_fixture(bool recycled_motion_only=false) {
     hw::scene_motion_capture(true);
     const auto submit=[](WGPUCommandEncoder encoder) {
         const auto command=wgpuCommandEncoderFinish(encoder,nullptr);
@@ -1495,7 +1565,7 @@ void seed_pool_fixture() {
         wgpuCommandEncoderRelease(encoder);
         hw::scene_submitted();
     };
-    const auto capture=[&](WGPUCommandEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
+    const auto begin_prefix=[&](WGPUCommandEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
         auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         WGPURenderPassColorAttachment cs[]{WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         cs[0].view=g.color_view; cs[0].clearValue={double(token&255)/255,0,0,1};
@@ -1511,8 +1581,6 @@ void seed_pool_fixture() {
         op.g=&g; op.after=1; op.picture=token; op.picture_layout=layout;
         op.motion_epoch=live::LV.motion_epoch; op.texture_seal=true;
         g.motion_clean_color=g.depth_owner->motion_clean_z={op.motion_epoch,layout};
-        const auto lease=std::make_shared<int>();
-        g.sealed_color=lease;
         measure_seed=true;
         live::motion_prefix_before_draw(encoder,op,true);
         measure_seed=false;
@@ -1526,6 +1594,12 @@ void seed_pool_fixture() {
         instance->source.object.lifetime=1;
         instance->source.object.source.camera.identity=1;
         t.world_nodes.emplace(OrderedSceneFrame::WorldKey{1,1},std::move(instance));
+        return op;
+    };
+    const auto capture=[&](WGPUCommandEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
+        const auto lease=std::make_shared<int>();
+        g.sealed_color=lease;
+        const auto op=begin_prefix(encoder,g,token,layout);
         live::seal_motion(encoder,op,true);
         auto frame=hw::take_scene_motion(token,layout);
         need(frame && frame->scene && frame->target,"real sealed native endpoint");
@@ -1534,6 +1608,70 @@ void seed_pool_fixture() {
     const auto seed=[](const auto &frame) -> const OrderedSceneFrame::Seed & {
         return *static_cast<const OrderedSceneFrame &>(*frame.scene).seed;
     };
+    {
+        using namespace live;
+        constexpr unsigned w=64,h=8,words=w*h;
+        hw::scene_extent(w,h,w,h);
+        auto abandoned=make_gen(w,h,w,h), retained=make_gen(w,h,w,h);
+        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        begin_prefix(encoder,*abandoned,17,51);
+        motion_track_depth(*abandoned);
+        auto &history=*abandoned->motion;
+        need(bool(history.depth_claim),"abandoned prefix owns a depth claim");
+        history.depth_claim->frozen=motion_copy_depth(encoder,*abandoned);
+        need(bool(history.depth_claim->frozen),"abandoned exact frozen depth");
+        const std::weak_ptr old_seed=history.native->seed;
+        const std::weak_ptr old_claim=history.depth_claim;
+        const auto sealed=capture(encoder,*retained,18,52); // move the seed pool to the next chart
+        need(old_seed.use_count()==1 && old_claim.use_count()==1,"only the retired history owns the old planes");
+
+        constexpr unsigned plane_bytes=words*sizeof(unsigned);
+        const auto read=gpu::make_buffer(6ull*plane_bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        unsigned plane=0;
+        const auto read_plane=[&](WGPUTexture texture,WGPUTextureAspect aspect=WGPUTextureAspect_All) {
+            auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            src.texture=texture; src.aspect=aspect;
+            auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            dst.buffer=read; dst.layout={std::uint64_t(plane_bytes)*plane++,w*4,h};
+            const WGPUExtent3D extent{w,h,1};
+            wgpuCommandEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+        };
+        const auto read_seed=[&](const OrderedSceneFrame::Seed &value) {
+            read_plane(value.color);
+            read_plane(value.exact);
+            read_plane(value.depth,WGPUTextureAspect_DepthOnly);
+        };
+        read_seed(*history.native->seed);
+        const auto color=abandoned->color;
+        const auto depth=abandoned->depth_owner.get();
+        LV.retired.push_back(std::move(abandoned));
+        // Match async source handoff: end the host tape before finishing the
+        // queued encoder. Its commands have already bound the old planes.
+        hw::scene_submitted();
+        need(old_seed.expired() && old_claim.expired(),"recycled generation retains dead motion history");
+        const auto reused=make_gen(w,h,w,h);
+        need(reused && reused->color==color && reused->depth_owner.get()==depth,
+             "motion retirement preserves recycled color and depth backing");
+        // The presentation consumer can take or record the independently
+        // sealed recipe after recycling the abandoned generation.
+        read_seed(seed(sealed));
+        submit(encoder);
+
+        std::array<unsigned,6*words> pixels{};
+        need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read motion planes across recycle handoff");
+        const std::array expected{0xff000011u,17u,std::bit_cast<unsigned>(1.f/16),
+                                  0xff000012u,18u,std::bit_cast<unsigned>(2.f/16)};
+        for (unsigned i=0;i<expected.size();++i)
+            need(std::ranges::all_of(std::span(pixels).subspan(i*words,words),
+                [&](unsigned value) { return value==expected[i]; }),"recycled motion planes changed pixels");
+        wgpuBufferRelease(read);
+        std::cout<<"recycled motion history released "<<4*plane_bytes
+                 <<" logical bytes; all old and independently sealed RGBA/raw/float Z pixels exact\n";
+    }
+    if (recycled_motion_only) {
+        hw::scene_motion_capture(false);
+        return;
+    }
     {
         auto a=live::make_gen(64,8,64,8), b=live::make_gen(64,8,64,8), c=live::make_gen(64,8,64,8);
         auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
@@ -1618,8 +1756,16 @@ int main(int argc,char **argv) try {
     using namespace ps2::gs::gpu;
     ps2::gs::build_tables();
     need(init(Mode::primary) && g_pc_scene,"headless renderer initialization");
+    if(argc==2 && std::string_view(argv[1])=="fused-world-field-waves") {
+        hw::world_z16_replay_fixture(false,true);
+        return 0;
+    }
     if(argc==2 && std::string_view(argv[1])=="camera-phase") {
         hw::world_z16_replay_fixture(true);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="recycled-motion-history") {
+        hw::seed_pool_fixture(true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="split-z16s-seed") {

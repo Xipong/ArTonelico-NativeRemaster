@@ -69,6 +69,16 @@ Options g_options;
 std::uint64_t frame_count() { return 77; }
 std::uint64_t frames_run() { return frame_count(); }
 }
+namespace ps2::gif {
+bool authored_path3_boundary() {
+    throw std::runtime_error("startup must register, not execute, the PATH3 prefix callback");
+}
+}
+namespace ps2::dmac {
+std::uint32_t read(std::uint32_t) {
+    throw std::runtime_error("startup must register, not execute, the DMA prefix callback");
+}
+}
 namespace ps2::at1_scene_capture {
 void configure(bool, decltype(&ps2::frames_run)) {}
 }
@@ -333,7 +343,7 @@ class ShaderStartupCPU(unittest.TestCase):
     def test_explicit_unavailable_backend_has_no_software_or_other_api_fallback(self):
         proc = self.run_case('unavailable')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('refusing another API or software GS', proc.stderr)
+        self.assertIn('requested PS2_GPU_BACKEND=Vulkan is unavailable', proc.stderr)
         self.assertNotIn('Direct3D', proc.stderr)
         self.assertIn('startup refusal returned to caller', proc.stderr)
 
@@ -342,19 +352,20 @@ class ShaderStartupCPU(unittest.TestCase):
             with self.subTest(mode=mode):
                 proc = self.run_case(mode)
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertIn('refusing another API or software GS', proc.stderr)
+                self.assertIn('requested PS2_GPU_BACKEND=Vulkan is unavailable', proc.stderr)
                 self.assertIn('forced surface refusal cleanup: PASS', proc.stderr)
                 self.assertNotIn('Direct3D', proc.stderr)
                 self.assertNotIn('graphics API:', proc.stderr)
                 self.assertIn('startup refusal returned to caller', proc.stderr)
 
-    def test_explicit_backend_never_silently_enters_sdl_on_late_attach_failure(self):
+    def test_late_surface_attach_failure_returns_to_host(self):
         proc = self.run_case('surface-late-failure')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('refusing SDL/software fallback', proc.stderr)
+        self.assertIn('surface incompatible', proc.stderr)
+        self.assertIn('startup refusal returned to caller', proc.stderr)
 
     def test_explicit_backend_does_not_silently_accept_software_adapter(self):
-        self.assert_refusal('software-only', 'refusing another API or software GS')
+        self.assert_refusal('software-only', 'requested PS2_GPU_BACKEND=Vulkan is unavailable')
 
     def test_missing_required_source_conversion_refuses_renderer(self):
         proc = self.run_case('init-source-null')

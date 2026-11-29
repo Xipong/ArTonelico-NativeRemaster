@@ -20,7 +20,8 @@ def run_fixture(tmp_path, name, extra=()):
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
                '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-pthread',
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-               *('-I' + str(p) for p in (tmp_path, ROOT / 'native', GPU, RT / 'include', RT / 'src')),
+               *('-I' + str(p) for p in (tmp_path, ROOT / 'native', GPU, RT / 'include', RT / 'src',
+                                         RT.parent / 'engine/include')),
                str(ROOT / 'tests' / (name + '.cpp')), *map(str, extra), '-o', str(binary)]
     built = subprocess.run(command, text=True, capture_output=True, timeout=180)
     assert built.returncode == 0, built.stdout + built.stderr

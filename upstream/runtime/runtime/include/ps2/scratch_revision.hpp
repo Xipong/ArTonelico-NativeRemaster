@@ -3,11 +3,29 @@
 // These counters are host-only, never serialized. Render must receive owned
 // command data at DMA copy time, not access this tracker or guest pointers.
 #include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 
 namespace ps2::scratch_revision {
 inline constexpr unsigned size = 16u << 10;
+// Optional EE-owned deferred scratch data. The observer can materialize
+// logical bytes before a raw read or overwrite. Keep it unset until the
+// transport owns every refusal and serialization path.
+using BeforeAccess = void (*)(unsigned,std::size_t) noexcept;
+struct AccessOwner { const std::uint8_t *base; BeforeAccess read,write; };
+inline std::atomic<const AccessOwner *> access_owner{};
+inline void before_access(unsigned offset,std::size_t bytes) noexcept {
+    if (const auto owner=access_owner.load(std::memory_order_acquire)) owner->read(offset,bytes);
+}
+inline void before_access(const std::uint8_t *base,unsigned offset,std::size_t bytes) noexcept {
+    if (const auto owner=access_owner.load(std::memory_order_acquire); owner && owner->base==base)
+        owner->read(offset,bytes);
+}
+inline void before_overwrite(unsigned offset,std::size_t bytes) noexcept {
+    if (const auto owner=access_owner.load(std::memory_order_acquire)) owner->write(offset,bytes);
+}
 struct Snapshot {
     unsigned offset = 0;
     std::uint64_t epoch = 0;
@@ -35,7 +53,8 @@ inline void invalidate() noexcept {
         ++detail::epoch;
     }
 }
-inline void written(unsigned offset, unsigned bytes) noexcept {
+// The deferred owner uses this only after it materializes the logical bytes.
+inline void physical_write(unsigned offset, unsigned bytes) noexcept {
     if (!bytes || detail::exhausted) return;
     if (offset >= size || bytes > size - offset) {
         invalidate(); // invalid/wrapping ranges cannot retain any pending claim
@@ -58,6 +77,10 @@ inline void written(unsigned offset, unsigned bytes) noexcept {
         }
         ++revision;
     }
+}
+inline void written(unsigned offset,unsigned bytes) noexcept {
+    before_overwrite(offset,bytes);
+    physical_write(offset,bytes);
 }
 inline LaneSnapshot snapshot64(unsigned offset) noexcept {
     if (detail::exhausted || (offset&7u) || offset>size-8) return {};
