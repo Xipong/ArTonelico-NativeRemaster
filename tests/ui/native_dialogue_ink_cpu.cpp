@@ -328,9 +328,10 @@ int main(int argc,char **argv) { try {
         check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.rgba.data() &&
               labels::dialogue_cache.ink==first,"identical dialogue did not resubmit the exact immutable canvas");
         ui::install(refuse,nullptr);
-        check(draw(20,128)==3 && submitted==3 && labels::dialogue_cache.ink==first &&
-              ld32(frame+labels::dialogue_mark)==labels::dialogue_replay,
-              "cached ink bypassed the live receipt or the original replay");
+        bool rejected=false;try {(void)draw(20,128);}catch(const std::runtime_error &){rejected=true;}
+        check(rejected && submitted==3 && labels::dialogue_cache.ink==first &&
+              ld32(frame+labels::dialogue_mark)==0,
+              "cached ink refusal did not fail the admitted owner explicitly");
         ui::install(submit,nullptr);
         check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.rgba.data() &&
               labels::dialogue_cache.ink==first,"faded ink reused or evicted the opaque canvas");
@@ -451,12 +452,13 @@ int main(int argc,char **argv) { try {
         if(allocation) labels::label_font=allocation_refusal;
         st8(text+19,72);st16(text+20,2); // Original loop advanced fade before receipt.
         const auto expected_submissions=allocation?0u:1u;
-        check(labels::finish_dialogue(cpu,false,codec)==3 && submitted==expected_submissions &&
-              ld8(text+19)==64 && ld16(text+20)==3 && cpu.r[4].w[0]==source,
-              "rejected full-size canvas failed to restore the original writer's inputs");
-        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+labels::dialogue_mark)==0 &&
-              !labels::finish_dialogue(cpu,false,codec) && submitted==expected_submissions,
-              "replay did not bypass native capture exactly once");
+        bool rejected=false;
+        try {(void)labels::finish_dialogue(cpu,false,codec);}
+        catch(const std::exception &){rejected=true;}
+        check(rejected && submitted==expected_submissions && ld32(frame+labels::dialogue_mark)==0 &&
+              ld8(text+19)==72 && ld16(text+20)==2,
+              "admitted ink failure replayed the retired writer");
+
     } else throw std::runtime_error("unknown scenario");
     std::cout<<"native dialogue ink "<<scenario<<" PASS\n";
     return 0;
