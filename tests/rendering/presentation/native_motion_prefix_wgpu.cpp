@@ -243,7 +243,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPass
         WGPURenderPassDepthStencilAttachment &depth,WGPURenderPassDescriptor &pass,bool import_only);
 
 void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false,
-        bool storage_fixture=false,bool shared_import_fixture=false) {
+        bool storage_fixture=false,bool shared_import_fixture=false,bool floor_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
@@ -452,6 +452,50 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         wgpuBufferRelease(read);
         return pixels;
     };
+    if (floor_fixture) {
+        // Compare an authored rectangle cut by two source planes against
+        // independently constructed, already-clipped geometry. All three
+        // attachments must agree, not merely the covered color pixels.
+        const auto polygon=[&](bool clipped) {
+            auto node=stamp(712,65535,0x80808080u,1,0x3a);
+            auto &object=node->source.object;
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+            mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
+            const float x=clipped ? 4.f : 24.f,y=clipped ? 4.f : 12.f;
+            const std::array<scene_source::Vector,4> corners{{
+                {x,y,65535.f,1.f},{52.f,y,65535.f,1.f},
+                {52.f,28.f,65535.f,1.f},{x,28.f,65535.f,1.f}}};
+            for(unsigned i=0;i<4;++i) {
+                mesh->vertices[i].local=corners[i];
+                mesh->vertices[i].rgba=0x80808080u;
+            }
+            object.geometry=mesh;
+            if(clipped) {
+                object.floor_plane_count=2;
+                object.floor_planes[0]={1,0,0,-24};
+                object.floor_planes[1]={0,1,0,-12};
+            }
+            node->mesh=resident_mesh(object);
+            node->state=world_uniform(node->source,*g,*node->mesh);
+            node->uniform=upload_world_parameters(node->state);
+            need(node->state.floor_info[0]==(clipped ? 2u : 0u),"floor half-plane qualification");
+            return node;
+        };
+        add(polygon(true));
+        const auto actual=run(0,0);
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        need(actual==run(0,0),"authored floor matches serial composition");
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
+        add(polygon(false));
+        const auto expected=run(0,0);
+        constexpr unsigned inside=18*width+32, outside=8*width+12,plane=width*height;
+        need(actual==expected && actual[inside]!=actual[outside] &&
+             actual[inside+plane]==65535u && actual[outside+plane]==65534u,
+             "authored floor clipping preserves coverage, RGBA and both Z planes");
+        std::puts("Authored floor clip matches independent geometry and ordered composition.");
+        return;
+    }
     if (snapshot_reuse_fixture) {
         constexpr unsigned spot=6*width+6,plane=width*height;
         const auto reader=[&](unsigned id,unsigned z,unsigned color) {
@@ -1908,6 +1952,10 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "retained-pointer-geometry") {
         hw::retained_pointer_geometry_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {
+        hw::world_z16_replay_fixture(false,false,false,false,false,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-depth-snapshot-reuse") {
