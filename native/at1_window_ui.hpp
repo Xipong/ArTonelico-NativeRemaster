@@ -216,30 +216,17 @@ inline bool encode(const Canvas &c,Packet &out) {
                 hud_anchor_bits(q.hud_anchor)|q.width,offset,q.height,
             float(uv.left),float(uv.top),float(uv.right),float(uv.bottom)});
     }
-    struct Tile {const native_ui::Glyph *glyph;unsigned offset;std::uint64_t hint;};
-    std::vector<Tile> tiles;
+    native_ui::GlyphIndex interner(c.glyphs.size());
+    std::vector<unsigned> offsets;
+    offsets.reserve(c.glyphs.size());
     for(const auto &q:c.glyphs) {
         const bool high=bool(q.glyph.high);
-        // Identity is cheap for catalog glyphs. Check the content hint only
-        // once on a miss; it rejects candidates but cannot authorize sharing.
-        auto it=tiles.end();
-        std::uint64_t hint=0;
-        if(high) it=std::find_if(tiles.begin(),tiles.end(),[&](const Tile &t) {
-            return t.glyph->high==q.glyph.high;
-        });
-        if(it==tiles.end()) {
-            if(high)hint=native_ui::high_glyph_hint(*q.glyph.high);
-            it=std::find_if(tiles.begin(),tiles.end(),[&](const Tile &t) {
-                if(bool(t.glyph->high)!=high)return false;
-                return high ? t.hint==hint && *t.glyph->high==*q.glyph.high : t.glyph->alpha4==q.glyph.alpha4;
-            });
-        }
-        unsigned offset;
-        if(it!=tiles.end())offset=it->offset;
-        else {
-            offset=unsigned(next.atlas.size());tiles.push_back({&q.glyph,offset,hint});
+        const auto index=interner.intern(q.glyph);
+        if(index==offsets.size()) {
+            offsets.push_back(unsigned(next.atlas.size()));
             native_ui::append_glyph_words(next.atlas,q.glyph);
         }
+        const auto offset=offsets[index];
         const auto side=high?96u:24u;
         next.draws.push_back({float(q.x),float(q.y),float(q.x+q.tile_size),float(q.y+q.tile_size),
             q.rgba,side,offset,0,0,0,float(side),float(side)});
