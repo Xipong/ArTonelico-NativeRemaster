@@ -1,5 +1,6 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
+#include "ordered_scene_queue.hpp"
 #include "at1/effect_trig.hpp"
 #include "at1/wgpu_rgb24_compositor.hpp"
 #include "scene_bank_copy.hpp"
@@ -2781,7 +2782,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
             if (g->view_buf) {
                 const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
                                      logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
-                wgpuQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
+                ordered_scene_queue::write_buffer(c.queue, g->view_buf, 0, wh, sizeof wh);
             }
         }
         return g->view_buf != nullptr;
@@ -5031,6 +5032,7 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
     const auto command=wgpuCommandEncoderFinish(encoder,&command_descriptor);
     wgpuCommandEncoderRelease(encoder);
     if(!command)return false;
+    ordered_scene_queue::PrefixBoundary::before_mutation(LV.ctx.queue);
     wgpuQueueSubmit(LV.ctx.queue,1,&command);wgpuCommandBufferRelease(command);
     struct Mapped {std::atomic<bool> done{};bool success{};} mapped;
     auto callback=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
@@ -6827,8 +6829,8 @@ void scene_prepare(WGPUBuffer scene_arena) {
     if (vb || sb || scene_pending()) scene_portrait_close(true);
     if (vb || sb || scene_pending()) scene_commit_party(true);
     if (g_memlog) memlog::S.upload_bytes += vb + sb, memlog::S.sub_upload += vb + sb;
-    if (vb) wgpuQueueWriteBuffer(c.queue, LV.vbuf, 0, LV.vertices.data(), vb);
-    if (sb) wgpuQueueWriteBuffer(c.queue, LV.sbuf, 0, LV.setups.data(), sb);
+    if (vb) ordered_scene_queue::write_buffer(c.queue, LV.vbuf, 0, LV.vertices.data(), vb);
+    if (sb) ordered_scene_queue::write_buffer(c.queue, LV.sbuf, 0, LV.setups.data(), sb);
 }
 
 namespace {

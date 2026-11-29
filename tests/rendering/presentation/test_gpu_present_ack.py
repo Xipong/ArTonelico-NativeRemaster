@@ -56,7 +56,8 @@ def presentation_scopes(source: str) -> str:
     post::g_presented_async = false;
     const bool measure = false, post_writes = post::mode() == 1;
     // No native prefix is recorded, so only the final owner can upload.
-    const struct { bool deferred_upload; } chunk_state{post_writes};
+    constexpr bool overlap_prefixes = false;
+    const struct { bool deferred_upload; unsigned submitted; } chunk_state{post_writes,0};
     SceneMotionOutput::Commands finished_suffix;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
