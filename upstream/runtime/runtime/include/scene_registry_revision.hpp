@@ -17,18 +17,25 @@ inline constexpr unsigned page_shift=12, page_count=(32u<<20)>>page_shift;
 inline std::array<std::atomic<std::uint64_t>,page_count> pages{};
 inline std::atomic<std::uint64_t> serial{1};
 inline void written(std::uint32_t address,unsigned bytes) noexcept {
-    const auto first=(address&0x1fffffffu)>>page_shift;
-    if(!bytes || first>=page_count)return;
-    const auto last=std::min<std::uint64_t>(page_count-1,
-        (std::uint64_t(address&0x1fffffffu)+bytes-1)>>page_shift);
+    constexpr unsigned ram_size=page_count<<page_shift;
+    const auto physical=address&0x1fffffffu;
+    if(!bytes || physical>=0x10000000u)return;
+    const auto at=physical&(ram_size-1);
     std::uint64_t revision=0;
-    for(auto page=first;page<=last;++page) {
-        auto old=pages[page].load(std::memory_order_relaxed);
-        if(!old)continue;
-        if(!revision)revision=serial.fetch_add(1,std::memory_order_relaxed)+1;
-        while(old<revision && !pages[page].compare_exchange_weak(old,revision,
-            std::memory_order_release,std::memory_order_relaxed)) {}
-    }
+    const auto mark=[&](unsigned begin,unsigned count) {
+        if(!count)return;
+        const auto first=begin>>page_shift,last=(begin+count-1)>>page_shift;
+        for(auto page=first;page<=last;++page) {
+            auto old=pages[page].load(std::memory_order_relaxed);
+            if(!old)continue;
+            if(!revision)revision=serial.fetch_add(1,std::memory_order_relaxed)+1;
+            while(old<revision && !pages[page].compare_exchange_weak(old,revision,
+                std::memory_order_release,std::memory_order_relaxed)) {}
+        }
+    };
+    if(bytes>=ram_size){mark(0,ram_size);return;}
+    const auto first=std::min(bytes,ram_size-at);
+    mark(at,first);mark(0,bytes-first);
 }
 inline std::uint64_t stamp(std::uint32_t address,std::size_t bytes,bool subscribe) noexcept {
     if(!bytes)return 1;
