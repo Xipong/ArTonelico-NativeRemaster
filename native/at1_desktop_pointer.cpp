@@ -2608,8 +2608,11 @@ void Coordinator::before_draw(Cpu &c, std::span<const std::uint8_t> ram) {
     if (!enabled_)return;
     constexpr auto base=at1_dialogue_pointer::base;
     const auto record=c.r[17].w[0];
-    // Only a source balloon can establish a dialogue context for a new draw interval.
-    if (owner_!=Owner::dialogue || record!=dialogue_slot_+16 || collection_token_!=ps2::frame_count()+1) {
+    // Only a source balloon can establish the context and geometry ticket.
+    // A new frame or mailbox revocation can leave the previous owner set.
+    const auto &ticket=::at1::presented_geometry::active;
+    if (owner_!=Owner::dialogue || record!=dialogue_slot_+16 || collection_token_!=ps2::frame_count()+1 ||
+        !ticket || ticket.identity.source!=collection_token_) {
         const auto index=u16(ram,base+2400);
         if(index<5) {
             const auto slot=base+index*at1_dialogue_pointer::stride;

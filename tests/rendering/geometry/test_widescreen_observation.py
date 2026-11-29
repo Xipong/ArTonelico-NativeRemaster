@@ -1,13 +1,14 @@
 """Read-only widescreen source contract using a clearly synthetic ELF identity.
 
-The full production implementation is compiled; only the expected ELF digest in
-its temporary header is rebound to invented input. Retail source/instruction
-acceptance and real visibility are not claimed by this test.
+The production binding and observation implementation is compiled with the
+temporary ELF digest and actor hashes rebound to invented input. Retail
+source acceptance and real visibility are outside this fixture.
 """
 from pathlib import Path
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -26,7 +27,24 @@ def test_binding_and_projection_observations_never_mutate_source(tmp_path):
     header=(ROOT/'native/at1_widescreen.hpp').read_text()
     assert header.count(wide.ELF_SHA256)==1
     (tmp_path/'at1_widescreen.hpp').write_text(header.replace(wide.ELF_SHA256,hashlib.sha256(raw).hexdigest()))
-    (tmp_path/'at1_widescreen.cpp').write_bytes((ROOT/'native/at1_widescreen.cpp').read_bytes())
+    source=(ROOT/'native/at1_widescreen.cpp').read_text()
+    start=source.index('constexpr ModelSource actor_projector_spans[]{')
+    end=source.index('};',start)
+
+    def synthetic_actor_span(match):
+        address,size=(int(value,16) for value in match.groups())
+        offset=address-0xff000
+        code=raw[offset:offset+size]
+        assert len(code)==size
+        digest=2166136261
+        for byte in code:
+            digest=((digest ^ byte)*16777619)&0xffffffff
+        return f'{{0x{address:x},0x{size:x},0x{digest:08x}}}'
+
+    actor_spans,count=re.subn(r'\{(0x[0-9a-f]+),(0x[0-9a-f]+),0x[0-9a-f]+\}',
+                              synthetic_actor_span,source[start:end])
+    assert count==5
+    (tmp_path/'at1_widescreen.cpp').write_text(source[:start]+actor_spans+source[end:])
     (tmp_path/'test.cpp').write_bytes((ROOT/'tests/rendering/geometry/widescreen_observation_cpu.cpp').read_bytes())
     cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
     assert cxx,'existing C++20 compiler required'

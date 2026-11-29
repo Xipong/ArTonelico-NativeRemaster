@@ -191,10 +191,13 @@ int main() {
     SC.gen=std::make_unique<Gen>(2,current);SC.valid=true;
     DeferredScene bank;
     bank.gen=std::make_unique<Gen>(3,other);
-    bank.gen->dialogue_paint=bank.gen->portrait_paint=true;
+    bank.gen->dialogue_paint={11,2,3,4,0.75f,12,13};
+    bank.gen->portrait_paint[0].link={1,11,2,1};
+    bank.gen->portrait_paint[1].link={1,11,2,2};
     auto *pending_source=same_color_bank.gen.get();
     assert(scene_resume_retained(&bank));
-    assert(!SC.gen->dialogue_paint && !SC.gen->portrait_paint);
+    assert(!SC.gen->dialogue_paint);
+    assert(!SC.gen->portrait_paint[0].link && !SC.gen->portrait_paint[1].link);
     assert(earlier && current && other);
     assert(SC.gen->id==3 && same_color_bank.gen->id==2);
     assert(LV.retired.size()==1 && LV.retired.front().get()==pending_source);
