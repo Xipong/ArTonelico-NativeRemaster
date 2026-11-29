@@ -5,7 +5,9 @@ namespace ps2 {std::uint64_t now(){throw std::runtime_error("unexpected schedule
 namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpected interrupt");}}
 namespace ps2::vu {unsigned g_trace_vu1_pc=0;void trace_dump(const char*){throw std::runtime_error("unexpected VU trace");}}
 namespace ps2::gs::queue {bool active(){return false;}}
+#ifndef AT1_NATIVE_WGPU_WITH_GS
 namespace ps2::gs {std::uint64_t input_source_frame() noexcept {return 1;}}
+#endif
 namespace ps2 {Options g_options;}
 #include "gs/queue.hpp"
 #include "ps2/crash.hpp"

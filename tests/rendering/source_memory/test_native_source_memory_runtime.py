@@ -53,7 +53,8 @@ def native_runtime(tmp_path_factory):
     shaders.write_text('\n'.join(f'extern const char {symbol}[]=R"AT1({snapshot[GPU / name].decode()})AT1";'
                                  for symbol, name in SHADERS.items()))
     bounds = obj / 'boundaries.cpp'
-    bounds.write_text(snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
+    # gs.cpp below owns the source frame; do not also supply the renderer-only stub.
+    bounds.write_text('#define AT1_NATIVE_WGPU_WITH_GS\n' + snapshot[test_dir / 'native_wgpu_boundaries.cpp'].decode()
                       + '\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
     # The table builder is internal to gs.cpp. Run it, but don't start the
     # unrelated EE/GS scheduler or initialize the renderer twice through gs::init.
