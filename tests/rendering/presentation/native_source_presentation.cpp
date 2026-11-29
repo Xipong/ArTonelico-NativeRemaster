@@ -2,6 +2,7 @@
 // Source stamps and the queue endpoint are controlled; no patched camera or
 // retail executable is needed to exercise the actual presentation lifecycle.
 #include "at1_widescreen.hpp"
+#include "at1_dialogue_scene.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
 #include <atomic>
@@ -212,7 +213,11 @@ int main(int argc,char **argv) {
         ps2::current_frame=99;ps2::gs::post_present();
         assert(ps2::gs::queue::messages.back().timeline==0);
         source::session().movie_packet();
+        auto &portrait_writers = at1::dialogue_scene::producer::portraits;
+        portrait_writers[0].art=3;
+        portrait_writers[1].art=7;
         assert(ps2::gs::reset_source_timeline(1)==1 && source::opened_frame==1);
+        assert(portrait_writers[0].art==0 && portrait_writers[1].art==0);
         stamp(1,DisplayAspect::hor_plus_16_9); // no prior 4:3 movie in this timeline
         ps2::current_frame=1;ps2::gs::post_present();
         assert(ps2::gs::queue::messages.back().aspect==2);

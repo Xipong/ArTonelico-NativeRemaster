@@ -36,6 +36,7 @@ def test_native_ui_refuses_held_or_partial_gif_streams():
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
                '-I' + str(RUNTIME / 'runtime/include'), '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(ROOT/'native'),
+               '-I' + str(RUNTIME / 'engine/include'),
                str(ROOT / 'tests/ui/native_ui_gif_cpu.cpp'), '-o', str(output)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
