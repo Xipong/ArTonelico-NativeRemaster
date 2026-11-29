@@ -1,3 +1,4 @@
+#include "native_ink_reference.hpp"
 #include "../native/at1_text_renderer.hpp"
 // CPU-only native observer: actual generated instruction slices, controlled
 // memory/font/cache/packet state. No game launch, fake native success or GS ack.
@@ -71,7 +72,7 @@ native::Canvas presented;
 std::u32string rasterized;
 bool submit(const native::Canvas &canvas) {
     check(native::valid(canvas),"invalid native menu canvas");
-    ++draws;presented=canvas;
+    ++draws;presented=ink_reference::raster(canvas);
     if(!accept)native_refusal_observed=true;
     return accept;
 }
