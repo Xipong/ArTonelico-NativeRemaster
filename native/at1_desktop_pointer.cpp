@@ -1291,6 +1291,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     } else dialogue_.set_context({});
 }
 void Coordinator::flush(std::span<const std::uint8_t> ram) {
+    if(!presentation_.has_acknowledged())return;
     auto ready=presentation_.drain_acknowledged();
     std::sort(ready.begin(),ready.end(),[](const auto &a,const auto &b){return a.frame<b.frame;});
     for (const auto &s:ready) {
@@ -1751,7 +1752,11 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
             battle_setup_sp_=battle_setup_owner_=0;
         }
     }
-    frame_boundary(ram);
+    // Collection-only seams cannot change input ownership or consume a click.
+    // The setup/draw-begin, navigation and seal boundaries refresh the owner.
+    if(seam!=Seam::body_enter && seam!=Seam::body_renderer && seam!=Seam::body_drawn &&
+       seam!=Seam::icon_enter && seam!=Seam::primitive_drawn && seam!=Seam::colored_primitive)
+        frame_boundary(ram);
     if (owner_!=Owner::battle) return;
     const auto b=battle_identity_; const auto w=b.owner+bp::ring_offset;
     if (seam==Seam::target_draw_begin && b.stage==bp::Stage::target) {
@@ -1856,7 +1861,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         recipe_.lifetime(0x313558,c.r[19].w[0],c.r[14].sw[0]);
         recipe_.cancel(); recipe_pending_=false; // end of this evaluation, even -1
     }
-    frame_boundary(ram);
+    if(seam!=Seam::row_rendered)frame_boundary(ram);
     if(owner_==Owner::shop) {
         if(seam==Seam::row_rendered && c.r[21].w[0]==0x417c90)shop_confirm_.row(ram,c.r[29].w[0],c.r[21].w[0]);
         const auto b=shop_binding(ram);const auto g=b.owner+2224,sp=c.r[29].w[0];
@@ -1962,7 +1967,6 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
 void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     if(pc==0x11715c && enabled_) {
         if(!range(ram,pc,4)||u32(ram,pc)!=0x100007a1){cancel();return;}
-        frame_boundary(ram);
         if(owner_==Owner::shop) {
             const auto record=c.r[21].w[0];
             if(record==0x4284c0)quantity_.row(ram,c.r[29].w[0],record);
@@ -1979,7 +1983,7 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
         const bool intended=parent.active&&std::uint64_t(sp)+55072==parent.owner;
         if(!item_target_.lifetime(ram,parent,pc,sp)&&intended){cancel();return;}
     }
-    frame_boundary(ram);
+    if(pc!=0x11715c && pc!=0x2c1014)frame_boundary(ram);
     if(owner_!=Owner::items_target)return;
     const auto b=item_target_.binding();
     if(pc==0x2c22a4){
