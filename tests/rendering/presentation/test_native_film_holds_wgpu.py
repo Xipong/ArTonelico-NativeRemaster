@@ -71,6 +71,7 @@ def test_native_film_seals_and_bank_holds(tmp_path, movie_scale):
         assert 'PASS FMV entry repeated exact prior wide RGBA' in result.stdout
         assert 'PASS exact classic hold across unrelated writes' in result.stdout
     assert 'PASS native UI at reduced target density' in result.stdout
+    assert 'PASS FMV exact output reuse and extent/filter/color invalidation' in result.stdout
 
     # Packed display is a subsequent reader of the native draw, not a raster
     # fallback. Both producers must match the independent YUV/CSC oracle.

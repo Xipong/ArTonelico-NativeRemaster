@@ -718,6 +718,12 @@ private:
 // Values 0..3 mirror WORLD_PATH in hwdraw.wgsl. Keep the ordinary GS
 // vertex layout separate from every native world pipeline.
 enum class WorldPath : unsigned { field, model, particle, particle_model, none };
+constexpr std::array pipeline_path_names{"field", "model", "particle", "particle_model", "gs"};
+
+auto &pipeline_cache(WorldPath path) {
+    return path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
+}
+
 enum class FieldPipeline { none, gather, color, depth, commit_color, commit_depth, world_gather };
 WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   std::uint32_t key, const PipelineSite *site, PipelineUse use,
@@ -870,17 +876,19 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     if (count_miss) {
         tail_trace::event("scene-pipeline-miss", frame, key, valid && p, start, validated);
         tail_trace::event("scene-pipeline-validation", frame, key, polls, created, validated);
+        if (world) tail_trace::event("scene-pipeline-world-path", frame, key, static_cast<unsigned>(path), start, validated);
     }
     if (trace) {
         const auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
         const PipelineSite s = site ? *site : PipelineSite{};
         const char *phase = use != PipelineUse::Draw ? "startup" : site ? "admit" : "encode";
         std::fprintf(stderr, "[hw-pipeline] site=%s frame=%llu command=%u primitive=%u setup=%u fbp=%u key=0x%08x "
-                     "entry=%s depth=%u alpha=%u bmode=%.0f rgba8=%u pabe=%u "
+                     "entry=%s depth=%u alpha=%u bmode=%.0f rgba8=%u pabe=%u world_path=%s "
                      "create_ms=%.3f pop_ms=%.3f poll_ms=%.3f polls=%u result=%s\n",
                      phase, static_cast<unsigned long long>(s.frame), s.command, s.primitive, s.setup, s.fbp, key,
                      fragment, unsigned(depth_only), unsigned(alpha_only), k[2].value,
-                     unsigned(l.scene_rgba8), l.pabe_pass, ms(created - start), ms(popped - created), ms(validated - popped),
+                     unsigned(l.scene_rgba8), l.pabe_pass, pipeline_path_names[static_cast<unsigned>(path)],
+                     ms(created - start), ms(popped - created), ms(validated - popped),
                      polls, p ? (use == PipelineUse::StartupBatch ? "pending_batch_validation" : "ok") : "failed");
     }
     return p;
@@ -889,7 +897,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
 WGPURenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only, const PipelineSite *site = nullptr,
                                 PipelineUse use=PipelineUse::Draw,WorldPath path=WorldPath::none) {
     const auto key = pipe_key(l, depth_only, alpha_only);
-    auto &pipelines=path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
+    auto &pipelines = pipeline_cache(path);
     if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second;
     const auto pipeline = build_pipeline(l, depth_only, alpha_only, key, site, use, FieldPipeline::none, path);
     // An optional startup failure must not foreclose the normal draw attempt.
@@ -3552,10 +3560,8 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     wgpuShaderModuleRelease(module);
 }
 
-// Optional cold-key replay: capture scene-pipeline-miss in a bounded tail
-// trace, then prewarm those exact keys on the next launch. It is deliberately
-// not a driver blob or a correctness dependency. Unknown/rejected keys use
-// the ordinary synchronous checked admission if they are actually needed.
+// Optional cold-key replay uses the material key and vertex path recorded
+// in the frame trace. Bare keys retain the ordinary GS path.
 static bool warm_pipeline_key(std::uint32_t key, Look &l, bool &depth_only, bool &alpha_only) {
     l.ok=true;
     l.blend=(key&1u)!=0;
@@ -3591,6 +3597,7 @@ static void prepare_scene_pipelines(bool parallel) {
         Blend blend; Source source; Depth depth;
         WriteZ write = WriteZ::Masked;
         DepthPlane plane = DepthPlane::Flat;
+        WorldPath path = WorldPath::none;
     };
     static constexpr Material profile[] = {
         {Blend::SourceOver, Source::Stock, Depth::Always},
@@ -3606,17 +3613,24 @@ static void prepare_scene_pipelines(bool parallel) {
         // First sloped CT24 draws at the campaign transitions (DX12).
         {Blend::SourceOver, Source::Stock, Depth::Always, WriteZ::Masked, DepthPlane::Sloped},
         {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly, DepthPlane::Sloped},
+        // Viola's first World draw needs both the color and depth passes.
+        {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly, DepthPlane::Sloped, WorldPath::field},
     };
-    struct Job { Look look; bool depth_only, alpha_only; std::uint32_t key; };
+    struct Job { Look look; bool depth_only, alpha_only; WorldPath path; std::uint32_t key; };
     constexpr std::size_t profile_capacity=std::size(profile)*3+32;
     std::array<Job,profile_capacity> jobs{};
     std::size_t count = 0;
-    const auto add = [&](const Look &look, bool depth_only, bool alpha_only=false) {
+    const auto add = [&](const Look &look, WorldPath path, bool depth_only, bool alpha_only=false) {
         if (count==jobs.size()) return;
         const auto key = pipe_key(look, depth_only, alpha_only);
-        if (g_gpu.pipelines.contains(key) || std::any_of(jobs.begin(), jobs.begin() + count,
-                [key](const Job &j) { return j.key == key; })) return;
-        jobs[count++] = {look, depth_only, alpha_only, key};
+        if (pipeline_cache(path).contains(key) || std::any_of(jobs.begin(), jobs.begin() + count,
+                [path, key](const Job &j) { return j.path == path && j.key == key; })) return;
+        jobs[count++] = {look, depth_only, alpha_only, path, key};
+    };
+    const auto report_world_job = [](const Job &job, bool ready) {
+        if (job.path==WorldPath::none) return;
+        std::fprintf(stderr, "[hw-world-pipeline-startup] world_path=%s key=0x%08x result=%s\n",
+                     pipeline_path_names[static_cast<unsigned>(job.path)], job.key, ready ? "ready" : "failed");
     };
     for (const auto &m : profile) {
         if (m.source == Source::LocalizedTitleRgba8 && !g_gpu.ctx->localized_title_rgba8) continue;
@@ -3636,11 +3650,11 @@ static void prepare_scene_pipelines(bool parallel) {
         look.scene_rgba8 = m.source != Source::Stock;
         look.sloped_depth = m.plane == DepthPlane::Sloped;
         if (m.source == Source::SnapshotRgba8) use_gs_source_over(look);
-        add(look, false);
-        if (look.two_pass) add(look, true);
+        add(look, m.path, false);
+        if (look.two_pass) add(look, m.path, true);
         if (m.blend == Blend::AddSource && m.source == Source::Stock) {
             look.storage_depth = true;
-            add(look, false);
+            add(look, m.path, false);
         }
     }
     if (const auto *extra=std::getenv("AT1_RENDER_WARM_KEYS")) {
@@ -3649,15 +3663,23 @@ static void prepare_scene_pipelines(bool parallel) {
         while (!keys.empty() && remaining-- && count<jobs.size()) {
             const auto comma=keys.find(',');
             auto token=keys.substr(0,comma);
+            std::optional<WorldPath> path = WorldPath::none;
+            if (const auto colon=token.find(':'); colon!=token.npos) {
+                const auto name=token.substr(0,colon);
+                const auto it=std::ranges::find(pipeline_path_names,name);
+                if (it!=pipeline_path_names.end()) path=static_cast<WorldPath>(it-pipeline_path_names.begin());
+                else path.reset();
+                token.remove_prefix(colon+1);
+            }
             int base=10;
             if (token.starts_with("0x")) { token.remove_prefix(2);base=16; }
             std::uint32_t key{};
             const auto [end,error]=std::from_chars(token.data(),token.data()+token.size(),key,base);
             Look look;
             bool depth_only=false,alpha_only=false;
-            if (error==std::errc{} && end==token.data()+token.size() &&
+            if (path && error==std::errc{} && end==token.data()+token.size() &&
                 warm_pipeline_key(key,look,depth_only,alpha_only))
-                add(look,depth_only,alpha_only);
+                add(look,*path,depth_only,alpha_only);
             if (comma==keys.npos) break;
             keys.remove_prefix(comma+1);
         }
@@ -3679,7 +3701,8 @@ static void prepare_scene_pipelines(bool parallel) {
             for (auto i = next.fetch_add(1, std::memory_order_relaxed); i < count;
                  i = next.fetch_add(1, std::memory_order_relaxed)) {
                 const auto &j = jobs[i];
-                results.handles[i] = build_pipeline(j.look, j.depth_only, j.alpha_only, j.key, nullptr, PipelineUse::StartupBatch);
+                results.handles[i] = build_pipeline(j.look, j.depth_only, j.alpha_only, j.key, nullptr,
+                                                    PipelineUse::StartupBatch, FieldPipeline::none, j.path);
             }
         };
         const auto start = std::chrono::steady_clock::now();
@@ -3700,13 +3723,18 @@ static void prepare_scene_pipelines(bool parallel) {
             ready ? "ready" : "retry_serial");
         if (ready) {
             for (std::size_t i = 0; i < count; ++i) {
-                if (g_gpu.pipelines.emplace(jobs[i].key, results.handles[i]).second) results.handles[i] = nullptr;
+                const auto &job = jobs[i];
+                if (pipeline_cache(job.path).emplace(job.key, results.handles[i]).second) results.handles[i] = nullptr;
+                report_world_job(job, true);
             }
             return;
         }
     }
-    for (std::size_t i = 0; i < count; ++i)
-        pipeline_for(jobs[i].look, jobs[i].depth_only, jobs[i].alpha_only, nullptr, PipelineUse::Startup);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto &job = jobs[i];
+        const auto handle = pipeline_for(job.look, job.depth_only, job.alpha_only, nullptr, PipelineUse::Startup, job.path);
+        report_world_job(job, handle!=nullptr);
+    }
 }
 
 static bool init_scene(Context &ctx) {
@@ -4577,14 +4605,18 @@ static void scene_bind_target(const SceneBatch &b) {
     const auto refuse=[](const char *reason) { throw std::runtime_error(std::string("Native target: ")+reason); };
     const std::uint32_t logical_w=std::min(2048u,b.fbw*64u);
     std::uint32_t logical_h=std::min(2048u,std::uint32_t(std::max(1,b.maxy+1)));
-    for(std::uint32_t i=0;i<b.setup_count;++i) {
-        const auto *s=b.setups+i*kSetupWords;
-        const auto bottom=std::min(2048u,(s[11]>>16)+1u);
-        logical_h=std::max(logical_h,std::min(bottom,scene_output.logical_h ? scene_output.logical_h : bottom));
-    }
     const bool display_chart=logical_w==scene_output.logical_w && b.fpsm<=1 &&
         logical_h<=scene_output.logical_h;
-    if(display_chart) logical_h=scene_output.logical_h;
+    if(display_chart) {
+        // Setup bottoms cannot extend beyond the display chart's height.
+        logical_h=scene_output.logical_h;
+    } else {
+        for(std::uint32_t i=0;i<b.setup_count;++i) {
+            const auto *s=b.setups+i*kSetupWords;
+            const auto bottom=std::min(2048u,(s[11]>>16)+1u);
+            logical_h=std::max(logical_h,std::min(bottom,scene_output.logical_h ? scene_output.logical_h : bottom));
+        }
+    }
     const bool wide=display_chart && scene_output.widescreen;
     const float x_scale=display_chart ? scene_output.x_scale : ::at1::camera::classic_x_scale;
     bool same=SC.valid && SC.gen && b.fbp==SC.fbp && b.fbw==SC.fbw && b.fpsm==SC.fpsm &&
@@ -4653,13 +4685,13 @@ static void scene_bind_target(const SceneBatch &b) {
         SC.triangles=SC.rgba8_draws=SC.sprites=SC.canvases=SC.ct16_effects=0;
         SC.title_open=SC.classic_title=SC.title_fresh=SC.title_unshown=false;
         SC.classic_overwrite=SC.wide_clear=false;SC.feedback_apron={};
+        // An existing bank already owns the masks for its actual GS extent.
+        // Resuming a retained bank restores its masks with its layout.
+        Rect view;
+        view.add(0,0,SC.logical_w-1,SC.logical_h-1);
+        SC.color_pages=scene_pages(b.fbp,b.fbw,b.fpsm,view);
+        SC.depth_pages=scene_pages(b.zbp,b.fbw,b.zpsm,view);
     }
-    Rect view;
-    view.add(0,0,SC.logical_w-1,SC.logical_h-1);
-
-    SC.color_pages=scene_pages(b.fbp,b.fbw,b.fpsm,view);
-    SC.depth_pages=scene_pages(b.zbp,b.fbw,b.zpsm,view);
-
 }
 
 namespace {
@@ -4901,6 +4933,8 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
 std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDraw &object) {
     using namespace live;
     const auto &geometry=*object.geometry;
+    const auto source_frame=tail_trace::source_frame+1;
+    const tail_trace::Scope prepare("world-mesh-prepare",source_frame,geometry.count);
     auto mesh=std::make_shared<WorldMesh>();
     mesh->source=object.geometry;
     mesh->normal_prefix=std::ranges::any_of(std::span(geometry.vertices).first(geometry.count),[](const auto &v) {
@@ -4975,8 +5009,14 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
     } else for(unsigned i=2;i<geometry.count;++i) {
         primitive(geometry.topology==scene_source::WorldTopology::fan ? 0u : i-2,i-1,i,3);
     }
-    mesh->vertices=resident_buffer(std::span<const std::uint32_t>(vertices),WGPUBufferUsage_Vertex,"world mesh vertices");
-    mesh->local=resident_buffer(std::span<const std::uint32_t>(words),WGPUBufferUsage_Storage,"world mesh local");
+    {
+        const tail_trace::Scope upload("world-mesh-vertices",source_frame,geometry.count,vertices.size()*sizeof(vertices.front()));
+        mesh->vertices=resident_buffer(std::span<const std::uint32_t>(vertices),WGPUBufferUsage_Vertex,"world mesh vertices");
+    }
+    {
+        const tail_trace::Scope upload("world-mesh-local",source_frame,geometry.count,words.size()*sizeof(words.front()));
+        mesh->local=resident_buffer(std::span<const std::uint32_t>(words),WGPUBufferUsage_Storage,"world mesh local");
+    }
     mesh->count=static_cast<std::uint32_t>(vertices.size());
     return mesh;
 }
@@ -5082,7 +5122,9 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     const auto *setup=draw.setup.data();
     auto look=classify(setup,decodable_of(setup));
     if (!look.ok) throw std::runtime_error(std::string("World material: ")+look.why);
-    if (look.skip || scene_no_attachment_write(setup)) return;
+    if (look.skip) return;
+    const auto access=scene_attachment_writes(setup);
+    if (!access.any()) return;
     SceneBatch target{};
     target.setups=setup; target.setup_count=1;
     target.fbp=setup[1]; target.fbw=setup[2]; target.fpsm=setup[3];
@@ -5090,7 +5132,6 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     target.maxy=int(setup[11]>>16); target.frame=object.frame;
     scene_bind_target(target);
     if (!writable_scene(SC.gen.get())) throw std::runtime_error("World target lease allocation failed");
-    const auto access=scene_attachment_writes(setup);
     SC.gen->memory_layout.color=access.color; SC.gen->memory_layout.depth=access.depth;
     const auto written=(access.color ? SC.color_pages : Pg{})|(access.depth ? SC.depth_pages : Pg{});
     for(auto *bank:retained_scenes()) if(bank->owned() && bank->gen.get()!=SC.gen.get()) {
@@ -5204,12 +5245,11 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     if (!instance->scissor[2] || !instance->scissor[3]) return;
     auto &op=push_op(LOp::World,SC.gen.get());
     op.world=std::move(instance);
-    const auto writes=scene_attachment_writes(setup);
-    op.memory_layout.color=writes.color; op.memory_layout.depth=writes.depth;
+    op.memory_layout.color=access.color; op.memory_layout.depth=access.depth;
     op.motion_marked=op.motion_owner_written=true;
     op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
     op.g->last_motion_op=LV.ops.size();
-    if (writes.color && (object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
+    if (access.color && (object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
         object.source.version==scene_source::qmap_version)
         op.g->encounter_field=object.source.camera.generation;
     SC.triangles+=resource.mesh->count/3;
@@ -5367,6 +5407,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             frozen_source_copied=true;
         }
     }
+    const std::uint32_t *last_classified_setup = nullptr;
+    Look classified;
     for (std::uint32_t i = first; i < b.prim_count; ++i) {
         const auto *portrait = portraits.at(i);
         const auto *part = party.at(i);
@@ -5384,7 +5426,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // A proven non-writer needs no texture, depth attachment, pipeline or
         // replacement table even when its effective material is supported.
         if (ordinary && scene_no_attachment_write(s)) { SC.feedback_apron = {}; continue; }
-        Look l = classify(s, decodable_of(s));
+        if (s != last_classified_setup) {
+            classified = classify(s, decodable_of(s));
+            last_classified_setup = s;
+        }
+        // Reuse the source setup result and keep per-shape changes local.
+        Look l = classified;
         if (!l.ok) return fail(l.why);
         if (l.skip) { SC.feedback_apron = {}; continue; }
         std::span<const std::uint32_t> rgba8;
@@ -10277,10 +10324,16 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         [](const auto &plane,std::uint64_t revision){return plane.revision==revision;});
                 if (!material.texture || material.texture_epoch!=texture_import::epoch ||
                     material.packed_revision!=revision || material.palette!=palette || !overlay_same) {
-                    close_world();
-                    check_world();
+                    bool miss=false;
                     auto texture=native_texture_decoder.decode(enc,setup.data(),texture_import::epoch,planes,
-                        [&](std::uint64_t steps){charge(steps);},revision,palette);
+                        [&](std::uint64_t steps) {
+                            // A cache hit supplies an immutable texture without recording commands.
+                            miss=true;
+                            close_world();
+                            check_world();
+                            charge(steps);
+                        },revision,palette);
+                    if (trace_copies) { import_hits+=!miss; import_misses+=miss; }
                     if (material.texture!=texture) {
                         material.bindings.reset();
                         material.field_binding.reset();

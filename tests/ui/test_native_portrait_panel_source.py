@@ -151,7 +151,7 @@ def test_retail_portrait_panel_packets(tmp_path, monkeypatch):
     subprocess.run([os.environ.get('CXX','g++'), '-std=c++20', '-mavx2', '-O1', '-g', '-DPS2_GPU',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', '-Wno-attributes',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    *['-I'+str(p) for p in (tmp_path, ROOT/'native',RT/'include',RT/'src')],
+                    *['-I'+str(p) for p in (tmp_path, ROOT/'native', RT/'include', RT/'src', RT.parent/'engine/include')],
                     str(ROOT/'tests/ui/native_portrait_panel_packets.cpp'), str(ROOT/'native/at1_widescreen.cpp'),
                     '-o', str(binary)], check=True, timeout=110)
     subprocess.run([str(binary),str(elf)], check=True, timeout=30,

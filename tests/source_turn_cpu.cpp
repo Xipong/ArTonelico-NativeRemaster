@@ -62,6 +62,8 @@ bool scheduled_picture_needs_present(){return g_pending_present_frame.load()!=0;
 bool scheduled_repeat_due(){return false;}
 bool midpoint_drawable=false;
 bool pending_midpoint_turn(){return std::exchange(midpoint_drawable,false);}
+bool canonical_worker_wait=false;
+bool hold_for_canonical_present(){return canonical_worker_wait;}
 void suspend_presentation(){assert(false);}
 ScheduledMotionPair scheduled_motion_pair(){return {};}
 hp::Clock::time_point scheduled_source_deadline(){
@@ -112,7 +114,7 @@ struct Fixture {
         hp::boundary.configure(0);hp::boundary.configure(cap);
         gpu::g_scheduled_presentation=gpu::g_scheduled_window_visible=gpu::g_surface=gpu::allow_submit=true;
         gpu::g_device_lost=gpu::g_present_inflight=false;
-        gpu::g_picture={};gpu::g_pending_present_frame=0;gpu::midpoint_drawable=false;
+        gpu::g_picture={};gpu::g_pending_present_frame=0;gpu::midpoint_drawable=false;gpu::canonical_worker_wait=false;
         gpu::g_motion_shown_successor_revision=0;
         shown.clear();retired.clear();q::ring={};gs::g_presented=0;
         assert(hp::boundary.begin(now)); // f9 uses the slot before f10 is sealed
@@ -355,5 +357,18 @@ int main(){
         const auto begin=now;
         assert(gs::render_turn(f.source_turn,.25)==Rendered::busy);
         assert(now-begin==300us && q::ring.pending.size()==4);
+    }
+    {
+        Fixture f;
+        assert(hp::source_edge.release(11)); // the old source-turn rule can no longer hold it
+        q::ring.pending.push_front({q::kGif,0});
+        gpu::canonical_worker_wait=true;
+        assert(f.render()==Rendered::busy && q::ring.pops==2 && q::ring.wakes==1);
+        assert(q::ring.pending.size()==1 && q::ring.pending.front().arg0==11);
+        assert(shown.empty() && retired.empty() && gpu::g_pending_present_frame==10);
+        gpu::canonical_worker_wait=false;
+        now=std::max(now,hp::boundary.deadline());
+        service_gpu_presentation(false);
+        assert(shown==Frames{10} && f.render()==Rendered::presented && q::ring.pending.empty());
     }
 }

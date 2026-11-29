@@ -6,7 +6,11 @@ unsigned g_carried{};
 static bool gpu_on(){return true;}
 bool g_title_skip_uploads=false;
 const at1_new_game_transition::OldBand *g_new_game_band_kick{};
-void report_new_game_band(const char *, unsigned) { std::abort(); }
+void report_new_game_band(const char *) { std::abort(); }
+std::optional<unsigned> g_native_capture_tile;
+static bool select_packed_trace();
+bool consume_hse_sprite(const ::at1::hse_sprite::Sprite &) { return false; }
+namespace scene_fade { bool render() { std::abort(); } }
 static bool trace_display(){return false;}
 void load_clut(std::uint64_t){}
 void feed_image(const std::uint8_t*,unsigned){}

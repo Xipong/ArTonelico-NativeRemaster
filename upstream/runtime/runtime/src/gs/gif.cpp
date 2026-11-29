@@ -980,9 +980,11 @@ static void post_native(const at1::native_packets::Message &message, std::span<c
         gs::queue::post(gs::queue::kGifNative, 3, message.qwc, wire.data(), wire.size());
         return;
     }
-    at1::native_packets::WireBuffer storage;
-    const auto encoded=at1::native_packets::encode(message,storage);
-    gs::queue::post(gs::queue::kGifNative, 3, message.qwc, encoded.data(), encoded.size());
+    at1::native_packets::TrailerBuffer storage;
+    const auto metadata=at1::native_packets::encode_metadata(message,storage);
+    if (!gs::queue::outbox().post_split(gs::queue::kGifNative,3,message.qwc,
+        message.packet.data(),message.packet.size(),metadata.data(),metadata.size()))
+        throw std::logic_error("could not publish native PATH3 bank");
 }
 [[gnu::noinline]] static bool post_compact_native(const at1::native_packets::Message &message) {
     at1::native_packets::WireBuffer storage;
@@ -994,7 +996,8 @@ static void post_native(const at1::native_packets::Message &message, std::span<c
 static void transfer_native_impl(const at1::native_packets::Message &message, std::span<const std::uint8_t> wire) {
     if (!at1::native_packets::valid_message(message)) {
         at1::native_packets::drop_message(message);
-        if(message.qwc<=at1::native_packets::kBankBytes/16) transfer(3,message.packet.data(),message.qwc);
+        if (!at1::native_packets::original_bytes(message.qwc,message.packet).empty())
+            transfer(3,message.packet.data(),message.qwc);
         return;
     }
     if (!hold_here()) {
@@ -1078,7 +1081,8 @@ void transfer_native_queued(const std::uint8_t *payload,std::uint32_t qwc,std::u
     const std::span<const std::uint8_t> wire(payload,bytes);
     at1::native_packets::Message message;
     if (compact) {
-        if (!at1::native_packets::decode_compact(qwc,wire,message))
+        std::array<std::uint8_t,at1::native_packets::kBankBytes> storage;
+        if (!at1::native_packets::decode_compact(qwc,wire,storage,message))
             throw std::logic_error("invalid typed PATH3 bank");
         transfer_sparse_hse_impl(message,wire);
         return;
@@ -1117,7 +1121,8 @@ void render_native(const at1::native_packets::Message &message) {
     if (!at1::native_packets::valid_message(message)) {
         at1::native_packets::drop_message(message);
         if (message.hse_count) throw std::logic_error("invalid sparse HSE bank");
-        if(message.qwc<=at1::native_packets::kBankBytes/16) render(3,message.packet.data(),message.qwc);
+        if (!at1::native_packets::original_bytes(message.qwc,message.packet).empty())
+            render(3,message.packet.data(),message.qwc);
         return;
     }
 
@@ -1145,7 +1150,8 @@ void render_native_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uin
     const std::span<const std::uint8_t> wire(payload,bytes);
     at1::native_packets::Message message;
     if (compact) {
-        if (!at1::native_packets::decode_compact(qwc,wire,message))
+        std::array<std::uint8_t,at1::native_packets::kBankBytes> storage;
+        if (!at1::native_packets::decode_compact(qwc,wire,storage,message))
             throw std::logic_error("invalid typed PATH3 bank");
         render_native(message);
         return;

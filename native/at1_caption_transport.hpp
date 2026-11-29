@@ -14,9 +14,12 @@ inline void discard_dma_range(unsigned offset, std::size_t bytes) {
         discard_pending();
         return;
     }
+    const auto first=offset/kBankBytes;
+    const auto last=unsigned((offset+bytes-1)/kBankBytes);
+    const auto mask=(1u<<first)|(1u<<last);
+    if (!(staged_banks.load(std::memory_order_acquire)&mask)) return;
     std::lock_guard lock(mutex);
-    const auto last = (offset + bytes - 1)/kBankBytes;
-    for (auto i = offset/kBankBytes; i <= last; ++i)
-        pending[i].clear();
+    for (auto i=first;i<=last;++i) pending[i].clear();
+    staged_banks.fetch_and(~mask,std::memory_order_release);
 }
 }

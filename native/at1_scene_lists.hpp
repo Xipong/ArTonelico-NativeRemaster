@@ -178,7 +178,6 @@ inline void transform(Cpu &c,unsigned source) {
 
 inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigned record) {
     if(!field_camera::span(record,352))return {};
-    at1_geometry::observe_world_resources();
     return at1_geometry::world_resources.get(record+16,321,
         [=]{return std::span<const std::uint8_t>{PS2_RAM+record+16,321};},
         [](scene_source::WorldGeometry &geometry,std::span<const std::uint8_t> bytes) {
@@ -522,7 +521,7 @@ inline bool init_depth_buckets(Cpu &c) {
         if(!g_watch_on && !(base&3u) && base<=kRamSize-32768 && c.budget>=16) {
             const auto end=index+std::min(linked-index,unsigned(c.budget)/8);
             const auto first=base+8*index;
-            note_scratch_write(first,8*(end-index));
+            scene_registry_revision::written_ram(first,8*(end-index));
             auto *dst=g_ram+first;
             for(auto i=index;i<end;++i,dst+=8)
                 store(dst,std::uint64_t(base+8*(i+1)));
@@ -1115,7 +1114,6 @@ inline void clip_field_plane(Cpu &c,unsigned pc,unsigned) { bad_entry(c,pc); }
 // floor resource; fixed-UV strips use their authored signed 10.4 UV words.
 inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(unsigned record) {
     if(!field_camera::span(record,148))return {};
-    at1_geometry::observe_world_resources();
     return at1_geometry::world_resources.get(record+16,128,
         [=]{return std::span<const std::uint8_t>(PS2_RAM+record+16,128);},
         [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> bytes) {

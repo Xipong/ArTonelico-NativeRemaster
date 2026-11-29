@@ -117,6 +117,8 @@ void set_scheduled_surface_visible(bool visible);
 // Render owner: an unreleased successor would replace one eligible, exact
 // unsubmitted predecessor. No submission, timing or capture-policy change.
 bool pending_source_precedes(std::uint64_t next_source,bool *exact_original=nullptr);
+// Leave a successor marker queued while the due source owns the next worker turn.
+bool hold_for_canonical_present();
 std::size_t pending_world_draws();
 bool scheduled_picture_available();
 // With an available retained picture, can a busy source queue defer its repeat?

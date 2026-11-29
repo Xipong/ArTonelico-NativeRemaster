@@ -36,6 +36,7 @@ bool decode_adx_pair(Cpu &c) {
     const bool first_clip=first_raw<-32768 || first_raw>32767;
     const bool second_clip=second_raw<-32768 || second_raw>32767;
     const auto sample=std::int16_t(first);
+    ps2::scene_registry_revision::written_ram(static_cast<unsigned>(output),sizeof sample);
     std::memcpy(PS2_RAM+output,&sample,sizeof sample);
     // Architectural scratch registers and both multiply pipelines survive the
     // shortcut exactly, not merely the ABI return value or generated PCM.
@@ -104,7 +105,9 @@ bool decode_adx_stereo_pair(Cpu &c) {
     const auto r2prediction=shift12(sum(c1*r1,c2*rh1));
     const auto r2raw=sum(r2prediction,table[rb&15]*rs);
     const auto lsample=std::int16_t(l1), rsample=std::int16_t(r1);
+    ps2::scene_registry_revision::written_ram(static_cast<unsigned>(left),2);
     std::memcpy(PS2_RAM+left,&lsample,2);
+    ps2::scene_registry_revision::written_ram(static_cast<unsigned>(right),2);
     std::memcpy(PS2_RAM+right,&rsample,2);
     const auto set=[&](unsigned r,std::int32_t v){c.r[r].sd[0]=v;};
     const auto hilo=[&](unsigned pipe,std::int64_t product) {
@@ -176,7 +179,9 @@ bool decode_adx_mono_block(Cpu &c) {
     const auto block=decode_block(std::span<const std::uint8_t,16>(PS2_RAM+input+2,16),header.scale,coefficients,
         {std::int16_t(c.r[5].sd[0]),std::int16_t(c.r[14].sd[0])});
     // All validation and computation complete before the first guest mutation.
+    ps2::scene_registry_revision::written_ram(static_cast<unsigned>(seed_address),2);
     std::memcpy(PS2_RAM+seed_address,&header.next_seed,2);
+    ps2::scene_registry_revision::written_ram(static_cast<unsigned>(output),64);
     std::memcpy(PS2_RAM+output,block.pcm.data(),64);
     const auto &last=block.final_pair;
     const auto signed32=[](std::uint32_t v){return std::bit_cast<std::int32_t>(v);};
@@ -252,8 +257,11 @@ bool decode_adx_stereo_block(Cpu &c) {
     const auto r=decode_block(std::span<const std::uint8_t,16>(PS2_RAM+input+20,16),rh.scale,coefficients,
         {std::int16_t(c.r[14].sd[0]),std::int16_t(c.r[16].sd[0])});
     const unsigned left_low=PS2_RAM[input+17]&15, right_low=PS2_RAM[input+35]&15;
+    ps2::scene_registry_revision::written_ram(static_cast<unsigned>(seed_address),2);
     std::memcpy(PS2_RAM+seed_address,&rh.next_seed,2);
+    ps2::scene_registry_revision::written_ram(static_cast<unsigned>(left),64);
     std::memcpy(PS2_RAM+left,l.pcm.data(),64);
+    ps2::scene_registry_revision::written_ram(static_cast<unsigned>(right),64);
     std::memcpy(PS2_RAM+right,r.pcm.data(),64);
     const auto &last=r.final_pair;
     const auto signed32=[](std::uint32_t v){return std::bit_cast<std::int32_t>(v);};

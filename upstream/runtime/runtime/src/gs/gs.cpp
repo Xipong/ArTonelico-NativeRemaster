@@ -96,9 +96,13 @@ constexpr bool gpu_on() { return false; }
 // The ordinary ordered bus owns these leases until the render thread consumes
 // their marker. Geometry itself remains shared with the persistent scene; a
 // source/visual frame only contributes the instance state and material binding.
-using WorldWork=std::variant<scene_source::WorldDraw,std::shared_ptr<scene_source::WorldUvValue>,
-                             scene_source::WorldMeshResource>;
-authored_scene::transport::WorkPool<256,WorldWork> g_world_work;
+using WorldWork=scene_source::WorldDraw;
+using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource>;
+// A field transition can prepare hundreds of resources while the preceding
+// frame is rendering. Give those preparations their own space and allow two
+// source bursts of draws. Both pools deliver through the same ordered bus.
+authored_scene::transport::WorkPool<512,WorldWork> g_world_draws;
+authored_scene::transport::WorkPool<1024,WorldPreparation> g_world_preparations;
 std::atomic<std::uint32_t> g_world_consumed{};
 void apply_world_material(const scene_source::WorldMaterial &);
 void apply_world_tail(const scene_source::MaterialTail &);
@@ -109,15 +113,15 @@ authored_scene::transport::Stamp world_stamp(unsigned kind) {
         authored_scene::source_stamp(scene_source::world_epoch.load(std::memory_order_acquire));
 }
 
-bool submit_world_work(WorldWork &&owned) {
-    const auto kind=static_cast<unsigned>(owned.index());
+template<std::size_t Capacity,class Work>
+bool submit_world_work(authored_scene::transport::WorkPool<Capacity,Work> &pool,unsigned kind,Work &&owned) {
     if (queue::role()!=queue::Role::Emulation || (!kind && !gif::authored_path3_boundary())) return false;
     // Resource preparation and source UV values own no render target and
     // consume no GS state; an unfinished compatibility packet cannot block them.
     const auto stamp=world_stamp(kind);
     for (;;) {
         const auto seen=g_world_consumed.load(std::memory_order_acquire);
-        const auto status=g_world_work.try_publish(stamp,std::move(owned),[kind](const auto &ticket) noexcept {
+        const auto status=pool.try_publish(stamp,std::move(owned),[kind](const auto &ticket) noexcept {
             try {
                 queue::outbox().post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
                 return true;
@@ -128,6 +132,7 @@ bool submit_world_work(WorldWork &&owned) {
             throw std::runtime_error("persistent scene publication failed");
         // Required scene work has backpressure, never an optional-work drop.
         // Publish before waiting: the consumer must be able to retire a lease.
+        const tail_trace::Scope stall("ee-world-lease-wait", frame_count(),kind);
         queue::outbox().flush();
         queue::wait(g_world_consumed,seen);
     }
@@ -140,7 +145,7 @@ bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source)
         draw_world(source);
         return true;
     }
-    return submit_world_work(WorldWork{source});
+    return submit_world_work(g_world_draws,0,WorldWork{source});
 #else
     (void)source;
     return false;
@@ -151,7 +156,7 @@ bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUv
 #ifdef PS2_GPU
     if (!gpu_on() || !value) return false;
     if (!queue::active()) { gpu::prepare_world_uv(value); return true; }
-    return submit_world_work(WorldWork{value});
+    return submit_world_work(g_world_preparations,1,WorldPreparation{value});
 #else
     (void)value;
     return false;
@@ -163,7 +168,7 @@ bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
     if (!gpu_on() || !source.resource || !source.lifetime || !source.geometry ||
         !scene_source::valid_lease(*source.geometry)) return false;
     if (!queue::active()) { gpu::prepare_world_geometry(source); return true; }
-    return submit_world_work(WorldWork{source});
+    return submit_world_work(g_world_preparations,2,WorldPreparation{source});
 #else
     (void)source;
     return false;
@@ -184,17 +189,22 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
     // A resize can revoke the raster target without undoing ordered GS
     // material writes. A different world epoch revokes both.
     const auto stamp=world_stamp(header.arg1);
-    const auto status=g_world_work.consume(ticket,header.arg0 ? Stamp{} : stamp,
-        [&](const auto &work) {
-            if (work.group.index()!=header.arg1) throw std::logic_error("world scene marker type mismatch");
+    const auto current=header.arg0 ? Stamp{} : stamp;
+    const auto status=header.arg1==0
+        ? g_world_draws.consume(ticket,current,[&](const auto &work) {
 #ifdef PS2_GPU
-            if (const auto *source=std::get_if<scene_source::WorldDraw>(&work.group)) {
-                draw_world(*source,work.stamp.layout==stamp.layout);
-            } else if (const auto *value=std::get_if<std::shared_ptr<scene_source::WorldUvValue>>(&work.group))
-                gpu::prepare_world_uv(*value);
-            else gpu::prepare_world_geometry(std::get<scene_source::WorldMeshResource>(work.group));
+            draw_world(work.group,work.stamp.layout==stamp.layout);
 #else
             (void)work;
+#endif
+        },StampScope::source)
+        : g_world_preparations.consume(ticket,current,[&](const auto &work) {
+            if (work.group.index()+1!=header.arg1) throw std::logic_error("world scene marker type mismatch");
+#ifdef PS2_GPU
+            if (const auto *value=std::get_if<std::shared_ptr<scene_source::WorldUvValue>>(&work.group))
+                gpu::prepare_world_uv(*value);
+            else
+                gpu::prepare_world_geometry(std::get<scene_source::WorldMeshResource>(work.group));
 #endif
         },StampScope::source);
     if (status==Delivery::unknown_ticket)
@@ -3516,6 +3526,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         // Always make progress, then return between complete FIFO messages.
         if (n > 1 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() >= budget_ms) return Rendered::busy;
 #ifdef PS2_GPU
+        if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;
         // Keep the future marker at the head, before GS seal can replace the
         // eligible predecessor. Return to the normal host pump, not an EE
         // fence, capture hold, sleep or new presentation slot.
@@ -3750,8 +3761,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         }
         if (message_begin != tail_trace::Clock::time_point{}) {
             const auto end = tail_trace::Clock::now();
-            if (end - message_begin >= std::chrono::milliseconds(2))
+            if (end - message_begin >= std::chrono::milliseconds(2)) {
                 tail_trace::event("render-message", next_seal, h.type, h.bytes, message_begin, end);
+                if (h.type==queue::kWorldScene)
+                    tail_trace::event("render-world-work",next_seal,h.arg1,0,message_begin,end);
+            }
         }
         if (hitch_on) {
             const double ms = hitch::ms_since(step_start);

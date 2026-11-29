@@ -10,6 +10,7 @@
 #include "ps2/memory.hpp"
 
 #include <cstring>
+#include <map>
 #include <type_traits>
 #include <unordered_map>
 
@@ -250,7 +251,6 @@ struct Resources {
         // use the same selective write/free owner as Qmap and HiP. Warm draws
         // only acquire their existing leases and select a cel; source scans,
         // byte copies and part decoding occur after actual resource changes.
-        at1_geometry::observe_world_resources();
         auto &resources=at1_geometry::world_resources;
         const auto n=read<std::uint16_t>(owner+16);
         const auto arena=read<std::uint32_t>(owner+8), allocations=read<std::uint32_t>(owner+12);

@@ -40,6 +40,56 @@ int main(){
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),str(source),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
 
+def test_tracked_signature_drift(tmp_path):
+    source = tmp_path / 'tracked.cpp'
+    source.write_text(r'''
+#include "at1_hse_owner_hooks.hpp"
+#include "scene_registry_revision.hpp"
+#include <cassert>
+#include <vector>
+
+namespace owner = ps2::at1_hse_owner_hooks;
+namespace proofs = ps2::source_memory_revision;
+namespace signatures = at1::hse_source_signatures;
+constexpr unsigned address = signatures::dma_spans[1].address;
+constexpr signatures::Span sample[] = {{address, 1, 0x050c5d1fu}};
+
+int main() {
+    constexpr unsigned ram_size = 32u << 20;
+    std::vector<std::uint8_t> ram(ram_size), foreign(ram_size);
+    const auto matches = owner::tracked_source_matches<proofs::Proof::hse_dma, sample>;
+    const auto view = at1::hse_owner_layout::MemoryView{ram.data(), ram.size()};
+    proofs::replace_ram(view.data);
+    assert(matches(view));
+
+    const auto old_dma = proofs::revision(view.data, proofs::Proof::hse_dma);
+    const auto old_owner = proofs::revision(view.data, proofs::Proof::hse_owner);
+    ps2::scene_registry_revision::written_ram(signatures::owner_spans[0].address, 1);
+    assert(proofs::revision(view.data, proofs::Proof::hse_owner) == old_owner + 1);
+    assert(proofs::revision(view.data, proofs::Proof::hse_dma) == old_dma);
+    assert(matches(view));
+
+    ps2::scene_registry_revision::written_ram(address - 1, 2);
+    ram[address] = 1;
+    assert(!matches(view));
+    ps2::scene_registry_revision::written_ram(address, 1);
+    ram[address] = 0;
+    assert(matches(view));
+
+    foreign[address] = 1;
+    assert(!matches({foreign.data(), foreign.size()}));
+    proofs::replace_ram(foreign.data());
+    assert(!matches({foreign.data(), foreign.size()}));
+    assert(matches(view)); // Former tracked memory is now a live borrowed view.
+    assert(!matches({foreign.data(), address}));
+}
+''')
+    exe = tmp_path / 'tracked'
+    subprocess.run(['g++', '-std=c++20', '-O1', '-fsanitize=address,undefined',
+                    '-fno-sanitize-recover=all', '-no-pie', '-I'+str(ROOT/'native'),
+                    '-I'+str(ROOT/'upstream/runtime/runtime/include'), str(source), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+
 def test_delivery_inventory():
     name='at1_hse_source_signatures.hpp'
     from native_header_delivery import check_resource_header

@@ -664,7 +664,10 @@ void machine_state(state::Stream &s) {
     // syscall. Cached window matches can otherwise point at the future image
     // when its entry word is unchanged. Discard matches before any EE mutation,
     // including a later partial-read failure; keep compiled modules available.
-    if (s.loading()) invalidate_window_instances();
+    if (s.loading()) {
+        invalidate_window_instances();
+        source_memory_revision::replace_ram(g_ram);
+    }
     s.pod(g_cpu);
     s.bytes(g_ram, kRamSize);
     if (s.loading()) scratch_revision::before_overwrite(0,kScratchpadSize);
@@ -805,6 +808,7 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     // Like a state load, this replaces instruction RAM without FlushCache.
     // Drop matches before the first write, including on a later partial failure.
     invalidate_window_instances();
+    source_memory_revision::replace_ram(g_ram);
     const auto u32 = [&](std::size_t o) { std::uint32_t v; std::memcpy(&v, data.data() + o, 4); return v; };
     const auto u16 = [&](std::size_t o) { std::uint16_t v; std::memcpy(&v, data.data() + o, 2); return v; };
     entry = u32(24);

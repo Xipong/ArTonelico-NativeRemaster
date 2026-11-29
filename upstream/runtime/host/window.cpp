@@ -3596,6 +3596,7 @@ int run_window(const std::function<int()> &emulate) {
 #endif
     g_cursor.release();
     if (g_card.state.load() == 0) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
+    ps2::tail_trace::finish_events(stderr);
     if (present_trace) present_trace->finish(stderr);
     if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
     host_presentation::finish_source_ack_route();

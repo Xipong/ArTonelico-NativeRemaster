@@ -95,6 +95,18 @@ int main(){
     const auto changed=at1_scene_lists::detail::floor_draw(floor,record);
     assert(changed.geometry!=first.geometry && first.geometry->vertices[0].local[0]==-8.f);
 
+    // The resident renderer receives the authored fan count. An unused
+    // fourth corner cannot enter the triangle's local geometry.
+    st32(record+176+3*16,0x7fc00000u);
+    st8(record+336,3);
+    const auto triangle=at1_scene_lists::detail::floor_draw(floor,record);
+    assert(triangle.geometry && triangle.geometry->count==3 &&
+           triangle.geometry->topology==scene_source::WorldTopology::fan);
+    assert(triangle.geometry->vertices[0].local[0]==-9.f &&
+           triangle.geometry->vertices[1].local==corners[1] &&
+           triangle.geometry->vertices[2].local==corners[2] &&
+           triangle.geometry->vertices[3].local[0]==0.f);
+
     using namespace at1_field_pointer;
     constexpr unsigned stack=0x160000;
     set32(c.r[29],stack);

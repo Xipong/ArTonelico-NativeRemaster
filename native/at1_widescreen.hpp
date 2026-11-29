@@ -2,6 +2,7 @@
 
 #include "ps2/cpu.hpp"
 #include "ps2/scratch_revision.hpp"
+#include "source_memory_revision.hpp"
 #include "at1_ui_coordinates.hpp"
 #include "at1_scene_visibility.hpp"
 #include "at1_encounter_gauge.hpp"
@@ -96,9 +97,6 @@ public:
     bool bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     bool enabled() const noexcept { return enabled_; }
     bool native_ui_active() const noexcept { return compose_ui(); }
-    // Aperture choice only. The native cutter owns both ordinary and wide
-    // geometry, including its real-budget continuation; there is no replay.
-    std::uint32_t scene_clip_aperture(const Cpu &, float x_scale) noexcept;
     // Resolve both outcomes of the authenticated decorative-list aperture
     // before the unchanged GIF writer. Unavailable proof preserves stock.
     std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
@@ -202,6 +200,16 @@ public:
     }
 
 private:
+    std::uint64_t panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
+                            std::uint32_t sprite,std::uint64_t xyz) noexcept;
+    std::uint64_t category_panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
+                                     std::uint32_t sprite,std::uint64_t xyz) noexcept;
+
+    source_memory_revision::CachedCheck shop_list_proof_{}, shop_preview_proof_{}, shop_footer_proof_{};
+    bool shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept;
+    bool shop_preview_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept;
+    bool shop_footer_descriptor(std::uint32_t sp,std::uint32_t d) noexcept;
+
     struct PortraitInput {
         const Cpu *cpu{};
         std::uint64_t invocation{}, frame{}, epoch{};
@@ -234,8 +242,8 @@ private:
     std::uint64_t native_encounter_packet_tails_{}, native_encounter_type0_layouts_{};
     std::uint64_t native_encounter_tints_{};
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
-    bool prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
-                                std::uint64_t &xyz) const noexcept;
+    bool prepared_encounter_pair(std::uint32_t stack,std::uint32_t sprite,
+                                 std::uint64_t first,std::uint64_t second) const noexcept;
     struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
     std::array<EndpointPair,9> shop_endpoints_{};
     std::uint32_t shop_owner_{},shop_recording_{},shop_rows_{};
@@ -246,10 +254,12 @@ private:
     bool party_failed_{};
     std::array<EndpointPair,9> list_endpoints_{};
     std::array<EndpointPair,3> category_endpoints_{};
-    // Exact original actor projector/visibility spans pinned at cold boot.
-    // The live check remains per dispatch; no RAM mutability assumption.
+    // Exact ELF bytes anchor the actor check across writes to its retail code.
     std::array<std::uint8_t,0x1158> actor_code_{};
     bool actor_code_valid_{};
+    bool actor_code_matches() noexcept;
+    source_memory_revision::CachedCheck actor_code_match_, portrait_code_match_,
+        encounter_tint_match_, encounter_layout_match_, encounter_packet_match_;
     bool enabled_{};
     bool movie_observed_{};
     std::uint64_t hits_3d_{}, hits_2d_{};

@@ -16,7 +16,7 @@ def test_actual_inline_stores(tmp_path):
 #include "at1_hse_write_revisions.hpp"
 #include <cassert>
 #include <cstring>
-namespace ps2 {union Reg128 {unsigned w[4];unsigned long long d[2];long long sd[2];}; inline at1::hse_write_revisions::Ledger revisions;}
+namespace ps2 {union Reg128 {unsigned w[4];unsigned long long d[2];long long sd[2];}; inline at1::hse_write_revisions::Ledger revisions;namespace scratch_revision {void before_access(unsigned,std::size_t){}}}
 #include "memory.hpp"
 namespace ps2 {
 unsigned char g_ram[kRamSize+64]{},g_spr[kScratchpadSize]{};bool g_watch_on=false;unsigned g_watch_base=0,g_watch_end=0;

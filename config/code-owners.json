@@ -8,17 +8,17 @@
       "adapters": [{"path": "tools/instrument_widescreen_units.py"}, {"path": "tools/instrument_scene_units.py"}, {"path": "upstream/runtime/runtime/include/at1_scene_source.hpp", "symbols": ["WorldDraw"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}],
       "contracts": ["docs/rendering/native-render-ownership.md", "docs/rendering/widescreen/native-scene-side-clip.md"],
-      "tests": ["tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/rendering/geometry/test_native_scene_side_clip.py", "tests/rendering/geometry/test_native_actor_visibility.py", "tests/run_qmap_apron_wgpu.py"]
+      "tests": ["tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/geometry/test_native_geometry_contract.py", "tests/rendering/geometry/test_native_scene_side_clip.py", "tests/rendering/geometry/test_native_actor_visibility.py", "tests/test_scene_transport.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "render",
       "label": "Материалы, alpha, depth и порядок рисования",
       "aliases": ["renderer", "materials", "depth", "blend", "alpha", "pabe", "date", "fbmsk", "z", "draw order", "pixel", "рендер", "материал", "глубина", "прозрачность", "смешивание", "альфа", "порядок рисования"],
-      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw", "scene_batch", "pipeline_for"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp"}, {"path": "upstream/runtime/engine/material_pipeline.cpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile"]}],
+      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw", "scene_batch", "pipeline_for", "prepare_scene_pipelines"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp"}, {"path": "upstream/runtime/engine/material_pipeline.cpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile"]}],
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry", "record_scene_input"]}],
-      "contracts": ["docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/rendering/materials/test_native_render_ownership.py", "tests/rendering/source_memory/test_native_snapshot_planes.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py"]
+      "contracts": ["docs/rendering/native-render-ownership.md", "docs/rendering/scene/shader-startup.md"],
+      "tests": ["tests/rendering/materials/test_world_pso_warmup.py", "tests/rendering/materials/test_native_render_ownership.py", "tests/rendering/source_memory/test_native_snapshot_planes.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py"]
     },
     {
       "id": "textures",
@@ -75,10 +75,10 @@
       "label": "HSE, VFX, боевые частицы, mode 5/17 и волны",
       "aliases": ["hse", "vfx", "effect", "effects", "mode 5", "mode 17", "wave", "эффект", "эффекты", "волна", "волны"],
       "owners": [{"path": "native/at1_scene_capture.hpp", "symbols": ["battle_body::prepare", "battle_body::submit"]}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve_hse", "complete_bank"]}, {"path": "upstream/runtime/engine/include/at1/effect_recipe_compiler.hpp", "symbols": ["Compiler"]}, {"path": "upstream/runtime/engine/effect_wave.cpp", "symbols": ["compose"]}, {"path": "upstream/runtime/engine/hse_geometry.cpp"}, {"path": "upstream/runtime/runtime/src/gs/battle_particle_ingress.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}],
-      "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "tools/instrument_authored_effect_units.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}],
+      "adapters": [{"path": "tools/hse_effect_inventory.py"}, {"path": "tools/instrument_authored_effect_units.py"}, {"path": "upstream/runtime/runtime/include/at1_effect_recipe_binding.hpp"}, {"path": "native/at1_hse_source_adapter.hpp"}, {"path": "native/at1_hse_dma_hooks.hpp"}],
       "consumers": [{"path": "upstream/runtime/engine/scene_renderer.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/rendering/hse/effect-mode-inventory.md", "docs/rendering/hse/ordered-pose-handoff.md", "docs/rendering/hse/native-plain-layers.md"],
-      "tests": ["tests/rendering/effects/test_battle_hse_packets.py", "tests/rendering/effects/test_instrument_authored_effect.py", "tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_battle_particle_source.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/run_qmap_apron_wgpu.py"]
+      "tests": ["tests/rendering/effects/test_battle_hse_packets.py", "tests/rendering/effects/test_instrument_authored_effect.py", "tests/rendering/effects/test_hse_source_signatures.py", "tests/rendering/effects/test_effect_recipe.py", "tests/rendering/effects/test_battle_particle_source.py", "tests/rendering/effects/test_effect_hse_geometry.py", "tests/rendering/effects/test_effect_plain_family_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/run_qmap_apron_wgpu.py"]
     },
     {
       "id": "ui",
@@ -134,11 +134,11 @@
       "id": "runtime",
       "label": "EE/VU, AOT, RAM, guest scheduling и сохранения",
       "aliases": ["ee", "vu", "aot", "ram", "guest scheduling", "save", "state", "dispatch", "recomp", "сохранение", "сохранения", "эмуляция", "симуляция", "перекомпиляция", "оперативная память"],
-      "owners": [{"path": "upstream/runtime/runtime/src/dispatch.cpp", "symbols": ["dispatch"]}, {"path": "upstream/runtime/runtime/src/system.cpp"}, {"path": "upstream/runtime/runtime/src/vu_micro.cpp"}, {"path": "native/at1_native_memory.cpp"}, {"path": "upstream/runtime/recomp/"}],
+      "owners": [{"path": "upstream/runtime/runtime/src/dispatch.cpp", "symbols": ["dispatch"]}, {"path": "upstream/runtime/runtime/src/system.cpp"}, {"path": "upstream/runtime/runtime/src/vu_micro.cpp"}, {"path": "native/at1_native_memory.cpp"}, {"path": "upstream/runtime/runtime/include/source_memory_revision.hpp", "symbols": ["CachedCheck", "replace_ram"]}, {"path": "upstream/runtime/recomp/"}],
       "adapters": [{"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp"}, {"path": "upstream/runtime/host/main.cpp"}],
       "contracts": ["docs/build/native-only-pipeline.md", "docs/runtime/native-iop-memory.md"],
-      "tests": ["tests/runtime/test_static_dispatch.py", "tests/runtime/test_native_state_layout.py", "tests/test_instrumentation_composition.py"]
+      "tests": ["tests/runtime/test_static_dispatch.py", "tests/runtime/test_native_state_layout.py", "tests/runtime/test_bulk_write_sources.py", "tests/test_instrumentation_composition.py"]
     },
     {
       "id": "resources",

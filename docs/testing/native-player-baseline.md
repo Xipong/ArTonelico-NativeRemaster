@@ -218,7 +218,9 @@ compare only matched ranges and leave dropped source IDs visible.
 | `motion-record`, `motion-finish` | optional slot ordinal | slot expiry in steady-clock nanoseconds |
 
 An optional startup `AT1_RENDER_WARM_KEYS` comma-separated list of up to
-32 successful decimal/hex keys isolates a PSO cold miss from ongoing work.
+32 entries isolates a PSO cold miss from ongoing work. Bare decimal or hex
+keys select the GS cache. For World, pair the key with its recorded path,
+for example `field:0x30017a03`.
 Keep ordinary cold and warmed traces separate.
 
 For a same-executable dense CLUT/native-draw encoder-cut diagnostic,

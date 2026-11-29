@@ -188,6 +188,11 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertIn(f"overlapping seals: {scenario} cannot take successor's turn PASS", proc.stdout)
 
+    def test_due_canonical_worker_turn_preserves_the_exact_source(self):
+        proc = self.run_case(self.binary, 2, 'canonical-worker-turn')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('canonical worker turn: nonblocking ingress, wake, exact ACK PASS', proc.stdout)
+
     def test_clocked_originals_keep_their_deadlines_and_fifo(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):

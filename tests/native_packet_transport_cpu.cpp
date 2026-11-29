@@ -93,6 +93,11 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  struct Outbox {
  void post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { queue::post(type,a,b,data,bytes); }
  bool try_post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { post(type,a,b,data,bytes); return true; }
+ bool post_split(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
+  if (!data || !bytes || !trailer || !n || std::uint64_t(bytes)+n>UINT32_MAX) return false;
+  post_with_trailer(type,a,b,data,bytes,trailer,n);
+  return true;
+ }
  bool try_post_split(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
   if (!data || !bytes || !trailer || !n || std::uint64_t(bytes)+n>UINT32_MAX) return false;
   post_with_trailer(type,a,b,data,bytes,trailer,n);
@@ -334,7 +339,8 @@ void compact_hse_pair() {
    check(std::search(wire.begin(),wire.end(),a.begin(),a.end())==wire.end());
    check(std::search(wire.begin(),wire.end(),b.begin(),b.end())==wire.end());
    Message decoded;
-   check(np::decode_compact(size/16,wire,decoded));
+   std::array<std::uint8_t,np::kBankBytes> storage;
+   check(np::decode_compact(size/16,wire,storage,decoded));
    check(decoded.hse_count==2 && decoded.hse[0].offset==first && decoded.hse[1].offset==second);
    check(decoded.claim_count==4 && decoded.claims[0].offset==0 && decoded.claims[3].offset==last);
    check(std::equal(p.begin(),p.end(),decoded.packet.begin()));
@@ -342,10 +348,10 @@ void compact_hse_pair() {
    auto corrupt=wire;
    corrupt[sizeof(std::uint32_t)]-=16; // overlaps the prior real GIF tag
    corrupt[sizeof(std::uint32_t)+sizeof(np::CompactHse)]-=16; // maintain byte order
-   check(!np::decode_compact(size/16,corrupt,decoded));
+   check(!np::decode_compact(size/16,corrupt,storage,decoded));
    corrupt=wire;
    corrupt[sizeof(std::uint32_t)+2*sizeof(np::CompactHse)]=2; // clean framing, predecessor swallows hole
-   check(!np::decode_compact(size/16,corrupt,decoded));
+   check(!np::decode_compact(size/16,corrupt,storage,decoded));
   }
   std::memset(scratch,0xfe,size);
   if (mode==2 && base==8192 && !stale) ps2::gs::g_gsseq="1";
@@ -666,7 +672,8 @@ int main(){try{
  for(unsigned i=0;i<64;++i){stage(0,p);Message m;check(at1::native_packets::seal(0,p,m));messages.push_back(m);}
  stage(0,p);Message extra;check(!at1::native_packets::seal(0,p,extra));
  ps2::gif::render_native(messages[0]);check(ps2::gs::native_draws==1);ps2::gif::render_native(messages[0]);check(ps2::gs::native_draws==1);
- auto bad=messages[1];bad.packet[24]^=1;ps2::gif::render_native(bad);ps2::gif::render_native(messages[1]);check(ps2::gs::native_draws==1);
+ auto bad=messages[1];auto corrupt=p;corrupt[24]^=1;bad.packet=corrupt;
+ ps2::gif::render_native(bad);ps2::gif::render_native(messages[1]);check(ps2::gs::native_draws==1);
  at1::native_packets::reset();ps2::gif::render_native(messages[2]);check(ps2::gs::native_draws==1);
  // Generation ABA and explicit yield/discard invalidate native claims.
  for(unsigned why=0;why<2;++why){fresh(0);stage(0,p);
