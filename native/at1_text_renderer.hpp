@@ -97,6 +97,55 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
     return true;
 }
 
+// Freeze any external outline provider at publication. The internal GlyphCache
+// already publishes an immutable allocation with a stable resource identity.
+inline std::shared_ptr<const native_ui::HighGlyph> owned_outline(const native_ui::LabelGlyph &g,bool immutable) {
+    return immutable?g.tile:std::make_shared<const native_ui::HighGlyph>(*g.tile);
+}
+inline bool make_label_ink(std::u32string_view text,native_ui::LabelRole role,int x16,int y16,
+    ui_coordinates::source::Rect clip,std::uint32_t rgb,native_ui::LabelRaster raster,
+    native_ui::Canvas &out,int fixed_cell16,bool immutable) {
+    namespace ui=native_ui;
+    namespace source=ui_coordinates::source;
+    ui::LabelLayout layout;
+    if(rgb>0xffffff || !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16))return false;
+    if(!layout.count){out={};return true;}
+    auto b=layout.bounds;
+    const bool speaker=role==ui::LabelRole::speaker_name;
+    if(speaker) {
+        if(b.left-1<clip.left || b.top-1<clip.top || b.right+1>clip.right || b.bottom+1>clip.bottom)return false;
+        --b.left;--b.top;++b.right;++b.bottom;
+    }
+    auto geometry=std::make_shared<ui::InkGeometry>();
+    geometry->mode=speaker?ui::InkMode::speaker:ui::InkMode::label;
+    geometry->glyphs.reserve(layout.count);
+    for(unsigned i=0;i<layout.count;++i) {
+        const auto &p=layout.glyphs[i];const auto &ink=p.glyph.ink;
+        const int x=(p.x+(layout.bounds.left-b.left)*96)*16;
+        const int y=(p.y+(layout.bounds.top-b.top)*96)*16;
+        const int cell=layout.cell*16;
+        geometry->glyphs.push_back({owned_outline(p.glyph,immutable),x,y,cell,cell,
+            unsigned(ink.x0),unsigned(ink.y0),unsigned(ink.x1),unsigned(ink.y1),rgb|0x80000000u});
+        // Only admission needs the highest visible sample (e.g. a one-texel
+        // mark can miss every sample center). This is performed once per
+        // immutable label, stops at full coverage, and never paints a canvas.
+        if(geometry->max_label_alpha4==15)continue;
+        const auto first=[&](int origin,int edge){return int(source::ceil_div(origin+edge*cell-192,384));};
+        for(int row=first(y,ink.y0);row<first(y,ink.y1) && geometry->max_label_alpha4<15;++row) {
+            const int sy=(row*384+192-y)/cell;
+            for(int col=first(x,ink.x0);col<first(x,ink.x1) && geometry->max_label_alpha4<15;++col) {
+                const int sx=(col*384+192-x)/cell;
+                const unsigned alpha=((*p.glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
+                geometry->max_label_alpha4=std::max(geometry->max_label_alpha4,alpha);
+            }
+        }
+    }
+    ui::Canvas next{b.left,b.top,unsigned(b.right-b.left),unsigned(b.bottom-b.top),{},4};
+    next.ink=std::move(geometry);
+    if(!ui::valid(next))return false;
+    out=std::move(next);return true;
+}
+
 inline bool paint_label(std::u32string_view text, native_ui::LabelRole role, int x16, int y16, ui_coordinates::source::Rect clip,
                         std::uint32_t rgb, unsigned opacity, native_ui::LabelRaster raster, native_ui::Canvas &out, int fixed_cell16=0) {
     namespace source=ui_coordinates::source;
@@ -220,6 +269,44 @@ struct PlacedGlyph {
     int x16{},y16{}; // Logical coordinates in 1/16 pixel, relative to the UI.
     std::uint32_t rgba{}; // Straight RGB, source UI opacity in [0,128].
 };
+
+// Generate instance geometry with the same authored clip and ink bounds as
+// the independent CPU oracle. The GPU integrates each source texel against
+// the 4x sample cell and resolves author-order max coverage.
+inline bool make_dialogue_ink(std::span<const PlacedGlyph> glyphs,int cell_x,int cell_y,
+    ui_coordinates::source::Rect clip,native_ui::Canvas &out,bool immutable) {
+    namespace ui=native_ui;
+    namespace coordinates=ui_coordinates::source;
+    constexpr int unit=96;
+    if(cell_x<=0 || cell_x>512 || cell_y<=0 || cell_y>512 || glyphs.size()>540 ||
+       clip.left<0 || clip.top<0 || clip.left>=clip.right || clip.top>=clip.bottom ||
+       clip.right>coordinates::width || clip.bottom>coordinates::height)return false;
+    int left=clip.right*unit,top=clip.bottom*unit,right=clip.left*unit,bottom=clip.top*unit;
+    auto geometry=std::make_shared<ui::InkGeometry>();
+    geometry->mode=ui::InkMode::area;geometry->glyphs.reserve(glyphs.size());
+    for(const auto &placed:glyphs) {
+        if(!(placed.rgba>>24))continue;
+        if((placed.rgba>>24)>128 || !placed.glyph.tile ||
+           placed.x16 < -65535 || placed.x16 > 65535 || placed.y16 < -65535 || placed.y16 > 65535)return false;
+        const auto &b=placed.glyph.ink;
+        if(b.x0>=b.x1 || b.y0>=b.y1)continue;
+        if(b.x0<0 || b.x1>unit || b.y0<0 || b.y1>unit)return false;
+        const int x=placed.x16*6,y=placed.y16*6;
+        left=std::max(clip.left*unit,std::min(left,x+b.x0*cell_x/16));
+        top=std::max(clip.top*unit,std::min(top,y+b.y0*cell_y/16));
+        right=std::min(clip.right*unit,std::max(right,x+int(coordinates::ceil_div(b.x1*cell_x,16))));
+        bottom=std::min(clip.bottom*unit,std::max(bottom,y+int(coordinates::ceil_div(b.y1*cell_y,16))));
+        geometry->glyphs.push_back({owned_outline(placed.glyph,immutable),x*16,y*16,cell_x,cell_y,
+            unsigned(b.x0),unsigned(b.y0),unsigned(b.x1),unsigned(b.y1),placed.rgba});
+    }
+    if(geometry->glyphs.empty() || left>=right || top>=bottom){out={};return true;}
+    ui::Canvas next{left/unit,top/unit,unsigned(coordinates::ceil_div(right,unit)-left/unit),
+        unsigned(coordinates::ceil_div(bottom,unit)-top/unit),{},4};
+    for(auto &g:geometry->glyphs){g.x-=next.x*1536;g.y-=next.y*1536;}
+    next.ink=std::move(geometry);
+    if(!ui::valid(next))return false;
+    out=std::move(next);return true;
+}
 
 // A coverage tile is independent of the current typewriter prefix, color,
 // opacity and canvas crop. Keep the exact integer area integral per font tile,
