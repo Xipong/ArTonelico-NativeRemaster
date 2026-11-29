@@ -55,11 +55,14 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 #include "iop/sio2.hpp"
 namespace fixture {
 bool fail_snapshot{};
+bool text_cold_boot{};
+unsigned snapshots{};
 unsigned input_timeline_audio_resets{}, music_bindings_resets{}, music_loop_resets{};
 }
 namespace ps2::at1_native_resources {
 Session& session(){static Session s;return s;}
-void Session::state(ps2::state::Stream& s){
+void Session::state(ps2::state::Stream& s,bool){
+    if(s.saving())++fixture::snapshots;
     if (s.saving() && fixture::fail_snapshot) throw std::runtime_error("fixture: cannot snapshot");
     s.tag("fixture-resource");
 }
@@ -73,15 +76,19 @@ namespace ps2::at1_desktop_pointer {
 Coordinator::Coordinator(desktop_input::PointerBridge& t,at1_pointer::Runtime& c,at1_dialogue_pointer::Bridge& d):transport_(t),choice_(c),dialogue_(d){}
 Coordinator& session(){static desktop_input::PointerBridge t;static at1_pointer::Runtime c(t);static at1_dialogue_pointer::Bridge d;static Coordinator s(t,c,d);return s;}
 void Coordinator::cancel(){}
+void Coordinator::reset_timeline(std::uint32_t){}
 }
 namespace ps2::at1_fastboot {
 SkipOpening& session() noexcept {static SkipOpening s;return s;}
 void SkipOpening::cancel() noexcept {}
 }
 namespace ps2::at1_widescreen {Patch& session() noexcept {static Patch s;return s;}}
-namespace ps2::at1_text {bool state_requires_cold_boot(){return false;}}
+namespace ps2::at1_text {bool state_requires_cold_boot(){return fixture::text_cold_boot;}}
 namespace ps2::at1_texture_labels {bool state_requires_cold_boot(){return false;}}
 namespace ps2::gs::external {bool selected(){return false;}}
+namespace ps2::gs {
+std::uint32_t reset_source_timeline(std::uint64_t){static std::uint32_t generation{};return ++generation;}
+}
 namespace ps2::gs::queue {
 bool vu_active(){return false;}
 Ring& vu(){std::abort();}

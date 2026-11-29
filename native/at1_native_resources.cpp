@@ -114,7 +114,7 @@ std::array<char,64> Session::state_binding(std::uint32_t mask) const {
     }
     return result;
 }
-void Session::state(ps2::state::Stream &s) {
+void Session::state(ps2::state::Stream &s, bool restore) {
     s.tag("at1res");
     std::uint32_t active=active_;
     s.pod(active);
@@ -146,7 +146,7 @@ void Session::state(ps2::state::Stream &s) {
         for(std::size_t j=0;j<i;++j) if(pending[j].frame==p.frame)
             throw std::runtime_error("AT1RES duplicate pending state");
     }
-    if(s.loading()) { pending_=pending; active_=active; }
+    if(s.loading() && restore) { pending_=pending; active_=active; }
 }
 std::uint32_t Session::prepare(Cpu &c) {
     if(!ready()) return 0;

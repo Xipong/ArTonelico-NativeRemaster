@@ -20,6 +20,7 @@ def test_ee_hotload(tmp_path):
     bound = sources + [seam, Path(__file__), runtime / 'host/desktop_pointer.hpp']
     bound += list((runtime / 'runtime/include').rglob('*.hpp')) + list((runtime / 'runtime/src').rglob('*.hpp'))
     bound += list((project / 'native').glob('*.hpp'))
+    bound += list((runtime / 'engine/include').rglob('*.hpp'))
     bound += [runtime / 'runtime/src/quick_keys.inc']
     # Preserve legacy runtime fixtures; bind the new adjacent dependency only
     # when this selected transport actually includes the extracted protocol.
@@ -29,6 +30,7 @@ def test_ee_hotload(tmp_path):
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
     command = [*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
                '-include', str(seam), '-I' + str(runtime / 'host'),
+               '-I' + str(runtime / 'engine/include'),
                '-I' + str(runtime / 'runtime/include'), '-I' + str(project / 'native'), '-I' + str(runtime / 'runtime/src'),
                *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)]
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}

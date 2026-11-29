@@ -628,15 +628,19 @@ void load() {
     }
     const fs::path file = all.back();
     std::vector<std::uint8_t> data;
-    const char *error = read_whole(file, data)
-        ? state_envelope_error(data.data(), data.size()) : "cannot read the file";
-    if (error) {
+    std::string error;
+    if (!read_whole(file, data)) error = "cannot read the file";
+    else {
+        try { preflight_state_load(data.data(), data.size()); }
+        catch (const std::exception &e) { error = e.what(); }
+    }
+    if (!error.empty()) {
         g_tries[1] = 0;
         notice(4, "Could not load " + os::utf8(file.filename()) + ": " + error);
         return;
     }
-    // The header check cannot detect a failure after machine_state starts
-    // restoring RAM. Keep a complete rollback image before attempting a load.
+    // Admission is read-only. Only an admitted load needs a rollback image;
+    // failures in the later subsystem payload can still partly restore RAM.
     state::Writer before;
     std::string why;
     const Serialized snapshot = serialize(before, why);
@@ -647,7 +651,12 @@ void load() {
         return;
     }
     const bool was_resumed = g_resumed;
-    if (!ps2::load_state(data.data(), data.size())) {
+    bool restore_started = false;
+    if (!load_state_data(data.data(), data.size(), restore_started)) {
+        if (!restore_started) {
+            notice(4, "Could not load the quick save; the game goes on where it was");
+            return;
+        }
         if (ps2::load_state(before.out.data(), before.out.size())) {
             g_resumed = was_resumed;
             notice(4, "Could not load the quick save; the game goes on where it was");
