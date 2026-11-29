@@ -6293,7 +6293,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
                 op.param/sizeof(ScenePartyParam)>=params.size()) return {};
             const auto &p=params[op.param/sizeof(ScenePartyParam)];
             if (p[0]!=SC.fbp || p[1]!=SC.fbw || p[11]!=SC.fpsm ||
-                (p[13]!=0 && p[13]!=2 && p[13]!=4 && p[13]!=6 && p[13]!=8) || p[7]!=0 ||
+                (p[13]!=0 && p[13]!=2 && p[13]!=4 && p[13]!=6 && p[13]!=8 && p[13]!=9) || p[7]!=0 ||
                 p[8]<width-1 || p[17]!=width || p[18]!=height ||
                 p[23]!=scene_x_projection(ticket.x_scale) || p[24]!=0 || p[27]!=1 ||
                 p[19]!=op.rect[0] || p[20]!=op.rect[1] || p[21]!=op.rect[2] || p[22]!=op.rect[3] ||
