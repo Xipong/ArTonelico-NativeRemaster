@@ -3013,14 +3013,6 @@ unsigned scene_static_sprite_scale(const std::uint32_t *s, const std::uint32_t *
     return (scene_pages(s[12],s[13],s[14],footprint)&writes).any() ? 0u : scale;
 }
 
-std::uint32_t scene_point_span(float origin, float size, float uv0, float uv1) {
-    const auto texel = [](float uv) { return static_cast<std::uint32_t>(std::floor(uv / 16.0f)); };
-    const float begin = std::ceil(std::min(origin, origin + size));
-    const float end = std::ceil(std::max(origin, origin + size)) - 1.0f;
-    const auto sample = [&](float pixel) { return texel(uv0 + (uv1 - uv0) * ((pixel - origin) / size)); };
-    const auto first = sample(begin), last = sample(end);
-    return std::min(first, last) | (std::max(first, last) << 16);
-}
 
 // Discrete native lines own their step interpolation. Quantize each byte once
 // before expanding its logical cell to two native triangles.
@@ -5107,26 +5099,17 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     std::ranges::copy(draw.mipmaps,words.begin()+52);
     if(object.atlas_cell && !draw.mipmaps[0]) {
         const auto &cell=*object.atlas_cell;
-        const auto tw=words[15]&255u,th=words[15]>>8;
-        const auto wrap=(words[7]>>24)&3u;
-        // The original type-50 atlas contract bounds horizontal bilinear
-        // taps; vertical wrap remains the authored texture's choice.
-        if((words[0]&(2u|16u|16384u))==(2u|16u|16384u) && words[14]==0x13u &&
-            tw<=10 && th<=10 && cell[0]>=0 && cell[1]>=0 && cell[0]<=cell[2] && cell[1]<=cell[3] &&
-            cell[2]<std::min(1023,1<<tw) && cell[3]<std::min(1023,1<<th) && wrap!=3 &&
-            (wrap!=2 || (int(words[18]&65535u)<=cell[0] && int(words[18]>>16)>=cell[2]))) {
-            words[7]=(words[7]&~(3u<<24))|(2u<<24);
-            words[18]=std::uint32_t(cell[0])|(std::uint32_t(cell[2])<<16);
-        }
+        std::uint32_t bounds{};
+        // Only the author-certified U cell is bounded; V keeps its sampler.
+        if(native_sprite_sampling::atlas_u_bounds(words.data(),{cell[0],cell[1],cell[2],cell[3]},bounds))
+            native_sprite_sampling::apply_atlas_u(words.data(),bounds);
     }
     if (object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {
-        words[41]=4u|262144u;
         const auto &a=object.geometry->vertices[0].uv,&b=object.geometry->vertices[1].uv;
-        for (unsigned axis=0;axis<2;++axis) {
-            const auto low=std::clamp(int(std::floor(std::min(a[axis],b[axis]))),0,65535);
-            const auto high=std::clamp(int(std::ceil(std::max(a[axis],b[axis])))-1,low,65535);
-            words[42+axis]=std::uint32_t(low)|(std::uint32_t(high)<<16);
-        }
+        const native_sprite_sampling::Footprint footprint{
+            {native_sprite_sampling::continuous_span(a[0],b[0]),native_sprite_sampling::continuous_span(a[1],b[1])},
+            native_sprite_sampling::Chart::continuous_uv};
+        footprint.apply(words.data());
     }
     if(draw.replacement) {look.scene_rgba8=true;words[41]|=524288u;words[42]=0;}
     if(object.geometry->topology==scene_source::WorldTopology::triangles ||
@@ -5613,43 +5596,35 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             std::memcpy(w+44,effect.shift,sizeof effect.shift);
             pending_native_effect |= native_effect;
         } else if (atlas_bounds) {
-            w[41] = 4u; // original indexed sprite footprint in words 42 and 43
-            if (indexed_cells) {
-                w[41] |= 64u; // sample the owning GS cell, not the adjacent half-texel
-                if (cell_mirror_u) w[41] |= native_sprite_sampling::kSceneIndexedMirrorU;
-                w[42] = sprite_bounds[0]; w[43] = sprite_bounds[1];
-                w[44] = std::bit_cast<std::uint32_t>(cell_offset[0]);
-                w[45] = std::bit_cast<std::uint32_t>(cell_offset[1]);
-                w[46] = SC.width; w[47] = std::uint32_t(w[50]!=0u);
+            using namespace native_sprite_sampling;
+            Footprint footprint;
+            if(indexed_cells) {
+                footprint={sprite_bounds,Chart::source_cells,cell_offset,unsigned(cell_mirror_u)};
             } else {
-                w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]));
-                w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]));
+                footprint.bounds={point_span(f(r[4]),f(r[6]),f(r[15]),f(r[18])),
+                                  point_span(f(r[5]),f(r[7]),f(r[16]),f(r[19]))};
             }
+            footprint.apply(w,0,SC.width);
         } else if (static_sprite_scale && (static_sprite_scale==1 || !mipmapped)) {
-            // Linear art retains the continuous phase between bounded
-            // centers. Point art selects the texel of the owning source
-            // cell, not the next half-texel (e.g. the 16-wide film strips).
-            w[41] = 32u;
-            w[42] = sprite_bounds[0];
-            w[43] = sprite_bounds[1];
+            using namespace native_sprite_sampling;
+            Footprint footprint{sprite_bounds,Chart::linear_centers};
             if (!(s[0]&16384u) && !mipmapped) {
-                w[41] = 4u | 64u | (static_sprite_scale==2 ? 16384u : 0u);
-                for (unsigned axis=0;axis<2;++axis) {
+                footprint.chart=Chart::source_cells;footprint.scale=static_sprite_scale;
+                for(unsigned axis=0;axis<2;++axis) {
                     const auto start=f(r[4+axis]),end=start+f(r[6+axis]);
                     const bool reverse=(f(r[18+axis])<f(r[15+axis]))!=(end<start);
-                    if (reverse) w[41] |= axis==0 ? native_sprite_sampling::kSceneIndexedMirrorU : 8192u;
+                    if(reverse)footprint.mirror_axes|=1u<<axis;
                     const auto origin=static_cast<std::int32_t>(std::min(start,end));
                     const auto bound=static_cast<std::int32_t>((reverse ? sprite_bounds[axis]>>16 : sprite_bounds[axis]&65535u)*static_sprite_scale);
-                    w[44+axis]=std::bit_cast<std::uint32_t>(reverse ? bound+origin : bound-origin);
+                    footprint.offset[axis]=reverse ? bound+origin : bound-origin;
                 }
-                w[46]=SC.width;
-                w[47]=std::uint32_t(w[50]!=0u);
             }
+            footprint.apply(w,0,SC.width);
         } else if (replacement_bounds) {
-            w[41] = 4u;
-            w[42] = record;
-            w[43] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]));
-            w[44] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]));
+            using namespace native_sprite_sampling;
+            const Footprint footprint{{point_span(f(r[4]),f(r[6]),f(r[15]),f(r[18])),
+                                       point_span(f(r[5]),f(r[7]),f(r[16]),f(r[19]))},Chart::replacement_samples};
+            footprint.apply(w,record);
         } else {
             w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
         }
