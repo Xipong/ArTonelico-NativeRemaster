@@ -3731,7 +3731,7 @@ static bool init_scene(Context &ctx) {
     if (!(allow_direct && build_depth_sync(true)) && !build_depth_sync(false)) return false;
     std::vector<std::uint32_t> import_tables;
     ps2::gs::swizzle_tables(import_tables);
-    if (!native_texture_decoder.init(ctx.device,ctx.vram,ctx.tables,ctx.clut,ctx.scale,import_tables)) return false;
+    if (!native_texture_decoder.init(ctx.device,ctx.vram,ctx.tables,ctx.clut,ctx.scale,import_tables,ctx.discrete_adapter)) return false;
     make_scene_canvas_pipeline(ctx);
     if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;
     LV.dummy_buf = make_buffer(ctx, 256, WGPUBufferUsage_Storage);
@@ -4681,15 +4681,19 @@ live::SceneBuffer resident_buffer(std::span<const T> bytes,WGPUBufferUsage usage
     return buffer;
 }
 
-scene_source::Matrix world_matrix_product(const scene_source::Matrix &a,const scene_source::Matrix &b) {
-    scene_source::Matrix result;
-    for(unsigned column=0;column<4;++column)for(unsigned row=0;row<4;++row) {
-        auto value=fp::mul(std::bit_cast<std::uint32_t>(a[0][row]),std::bit_cast<std::uint32_t>(b[column][0]));
-        for(unsigned axis=1;axis<4;++axis)value=fp::add(value,
-            fp::mul(std::bit_cast<std::uint32_t>(a[axis][row]),std::bit_cast<std::uint32_t>(b[column][axis])));
-        result[column][row]=std::bit_cast<float>(value);
+scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,const scene_source::Vector &v) {
+    scene_source::Vector result;
+    for(unsigned row=0;row<4;++row) {
+        auto value=fp::mul(std::bit_cast<unsigned>(matrix[0][row]),std::bit_cast<unsigned>(v[0]));
+        for(unsigned axis=1;axis<4;++axis)
+            value=fp::add(value,fp::mul(std::bit_cast<unsigned>(matrix[axis][row]),std::bit_cast<unsigned>(v[axis])));
+        result[row]=std::bit_cast<float>(value);
     }
     return result;
+}
+
+scene_source::Matrix world_matrix_product(const scene_source::Matrix &a,const scene_source::Matrix &b) {
+    return {world_matrix_vector(a,b[0]),world_matrix_vector(a,b[1]),world_matrix_vector(a,b[2]),world_matrix_vector(a,b[3])};
 }
 
 live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::Gen &target,const live::WorldMesh &mesh) {
@@ -4738,6 +4742,32 @@ live::WorldUniform pack_world_particle_parameters(const live::WorldDrawParameter
     const scene_source::Matrix translation{{{1,0,0,0},{0,1,0,0},{0,0,1,0},state.billboard[1]}};
     packed.model=world_matrix_product(world_matrix_product(world_matrix_product(camera.projection,camera.view),
                                        translation),state.model);
+    // A particle has one projected anchor and four signed corners for the
+    // entire draw. Pack them into its existing billboard uniform once per pose.
+    const auto clip=std::bit_cast<std::array<unsigned,4>>(world_matrix_vector(packed.model,state.billboard[3]));
+    const auto ex=fp::exponent(clip[3]);
+    // Retain the particle divider's exact power-of-two and zero encodings.
+    const auto inverse=ex && fp::mantissa(clip[3])==0x800000u ?
+        ((clip[3]&fp::kSign)|((254u-ex)<<23u)) : fp::div(fp::kOne,clip[3]).value;
+    const auto x=fp::mul(clip[0],inverse),y=fp::mul(clip[1],inverse),z=fp::mul(clip[2],inverse);
+    const auto size=std::bit_cast<std::array<unsigned,4>>(state.billboard[0]);
+    const auto hx=fp::mul(size[0],inverse),hy=fp::mul(size[1],inverse);
+    unsigned cx=hx,cy=hy,sx=0,sy=0,status=0;
+    const bool rotated=state.xy_kind[3]!=1.f;
+    if(rotated) {
+        cx=fp::ee::mul(status,size[2],hx); cy=fp::ee::mul(status,size[2],hy);
+        sx=fp::ee::mul(status,size[3],hx); sy=fp::ee::mul(status,size[3],hy);
+    }
+    for(unsigned corner=0;corner<4;++corner) {
+        auto dx=cx^((corner&1u) ? 0u : fp::kSign);
+        auto dy=cy^((corner&2u) ? 0u : fp::kSign);
+        if(rotated) {
+            dx=fp::add(dx,sy^((corner&2u) ? fp::kSign : 0u));
+            dy=fp::add(sx^((corner&1u) ? 0u : fp::kSign),dy);
+        }
+        packed.billboard[corner]=std::bit_cast<scene_source::Vector>(
+            std::array{fp::add(x,dx),fp::add(y,dy),z,fp::kOne});
+    }
     return packed;
 }
 
@@ -5385,11 +5415,16 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SceneEffect effect;
         const char *effect_refusal = nullptr;
         Gen *bank_copy = charted_source && !feedback ? native_source : nullptr;
-        if (!charted_source && !feedback && (s[0] & (2u|16u)) == (2u|16u) && s[14] == 1 && s[12] != b.fbp) {
+        bool physical_bank_copy=false;
+        // A full CT24 identity copy preserves every physical texel, including
+        // the wide side bands. General UV sampling maps into the source chart.
+        if (!feedback && (r[1]&~hw::kSceneRenderedTexture)==1 && (s[0] & (2u|16u)) == (2u|16u) &&
+            s[14] == 1 && s[12] != b.fbp) {
             const scene_bank_copy::Chart chart{SC.logical_w, SC.logical_h, SC.width, SC.height, SC.widescreen,SC.x_scale};
             DeferredScene *best = nullptr;
             for (auto *retained : retained_scenes()) {
                 if (!retained->owned() || !retained->non_movie_source || !retained->gen ||
+                    (native_source && native_source!=retained->gen.get()) ||
                     retained->gen.get() == SC.gen.get() || retained->fbp != s[12] || retained->fbw != s[13] || retained->fpsm != s[14] ||
                     retained->gen->w != int(SC.width) || retained->gen->h != int(SC.height) ||
                     retained->color_pages != scene_pages(s[12],s[13],s[14],view)) continue;
@@ -5402,7 +5437,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
             // This exact source is read at LV.at, before any later reuse of
             // its texture; same-submit rendering is already GPU-ordered.
-            if (best) bank_copy=best->gen.get();
+            if (best) {bank_copy=best->gen.get();physical_bank_copy=true;}
         }
         const bool disjoint_effect = !feedback && !bank_copy && scene_disjoint_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
         std::array<std::uint32_t,2> sprite_bounds{};
@@ -5592,7 +5627,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         w[51]=backdrop_draw || depth_snapshot_only; // native compose needs no old RGBA
         if(b.mipmaps.size()>=std::size_t(b.setup_count)*8)
             std::copy_n(b.mipmaps.data()+std::size_t(r[0])*8,8,w+52);
-        if (charted_source) {
+        if (charted_source && !physical_bank_copy) {
             w[41]=4096u;
             w[44]=native_source->logical_w;
             w[45]=native_source->logical_h;
@@ -7354,6 +7389,37 @@ void record_split_shapes(const Run &run,const Look &look,std::uint32_t at,Draw &
     }
 }
 
+scene_snapshot_batch::Rect clamp_world_sample_bounds(scene_snapshot_batch::Rect box,const WorldUniform &state,
+        const std::array<float,2> &lo,const std::array<float,2> &hi) {
+    auto values=std::array{box.x,box.y,box.w,box.h};
+    for (unsigned axis=0;axis<2;++axis) {
+        const auto density=axis ? double(state.rect[2])/state.rect[1] : double(state.parameters[1])/state.rect[0];
+        const auto first=std::max(double(values[axis]),std::floor(double(lo[axis])*density)-3);
+        const auto last=std::min(double(values[axis])+values[axis+2],std::ceil(double(hi[axis])*density)+3);
+        if (last<=first) return {};
+        values[axis]=static_cast<std::uint32_t>(first);
+        values[axis+2]=static_cast<std::uint32_t>(last-first);
+    }
+    return {values[0],values[1],values[2],values[3]};
+}
+
+scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box,const WorldUniform &packed) {
+    std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
+    for(const auto &corner:packed.billboard) {
+        if(!scene_source::finite(corner)) return box;
+        for(unsigned axis=0;axis<2;++axis) {
+            const auto fixed=fp::to_fixed(std::bit_cast<std::uint32_t>(corner[axis]),4)&65535u;
+            float value=(float(fixed)-packed.xy_kind[axis])/16.f;
+            if(axis==0 && packed.rect[3]!=1.f) {
+                const float center=packed.rect[0]*0.5f;
+                value=std::fma(value-center,packed.rect[3],center);
+            }
+            lo[axis]=std::min(lo[axis],value);hi[axis]=std::max(hi[axis],value);
+        }
+    }
+    return clamp_world_sample_bounds(box,packed,lo,hi);
+}
+
 // Only the immutable resource's bounding box is projected on the CPU to
 // limit ordered destination snapshots. Actual vertices are transformed,
 // clipped and rasterized by vs_world for both source and visual samples.
@@ -7383,16 +7449,7 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
             lo[axis]=std::min(lo[axis],value); hi[axis]=std::max(hi[axis],value);
         }
     }
-    auto values=std::array{box.x,box.y,box.w,box.h};
-    for (unsigned axis=0;axis<2;++axis) {
-        const auto density=axis ? double(state.rect[2])/state.rect[1] : double(state.parameters[1])/state.rect[0];
-        const auto first=std::max(double(values[axis]),std::floor(double(lo[axis])*density)-3);
-        const auto last=std::min(double(values[axis])+values[axis+2],std::ceil(double(hi[axis])*density)+3);
-        if (last<=first) return {};
-        values[axis]=static_cast<std::uint32_t>(first);
-        values[axis+2]=static_cast<std::uint32_t>(last-first);
-    }
-    return {values[0],values[1],values[2],values[3]};
+    return clamp_world_sample_bounds(box,state,lo,hi);
 }
 
 enum class WorldStripProof { shape, chart, raster, accepted };
@@ -8289,9 +8346,16 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     const bool destination=(look.native_compose && !node.material->setup[51]) || look.gs_source_over;
     const bool exact=scene_copy_exact_depth(look) && !look.hardware_z;
     const auto &sc=node.scissor;
-    const auto bounds=(destination || exact) && !state.parameters[2] && !program.info[1] &&
-        !(unsigned(state.xy_kind[2])&4u) && state.xy_kind[3]<2.f ? world_sample_bounds(node,state,sample_camera) :
-        scene_snapshot_batch::Rect{sc[0],sc[1],sc[2],sc[3]};
+    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
+    std::optional<WorldUniform> packed_particle;
+    const auto pose=[&]() -> const WorldUniform & {
+        if (!particle) return state;
+        if (!packed_particle) packed_particle=pack_world_particle_parameters(state);
+        return *packed_particle;
+    };
+    scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
+    if ((destination || exact) && !state.parameters[2] && !program.info[1] && state.xy_kind[3]<2.f)
+        bounds=particle ? particle_sample_bounds(bounds,pose()) : world_sample_bounds(node,state,sample_camera);
     if (!bounds.area()) return true;
     auto uniform=node.uniform.slice;
     auto program_uniform=node.program_uniform.slice;
@@ -8300,16 +8364,14 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     if (replay_dirty) {
         if (!replay->poses.started() && !world_pass.close()) return false;
         if (!replay->start_poses()) return false;
-        if (dirty_state) uniform=(unsigned(state.xy_kind[2])&4u) ?
-            replay->poses.append(pack_world_particle_parameters(state)) :
-            replay->poses.append(static_cast<const WorldUniform &>(state));
+        if (dirty_state) uniform=replay->poses.append(pose());
         if (dirty_program) program_uniform=replay->poses.append(program);
         if (!uniform.buffer || !program_uniform.buffer) return false;
     } else {
         if (dirty_state) {
             if (!node.sampled_uniform || node.sampled_state!=state) {
                 node.sampled_state=state;
-                node.sampled_uniform=upload_world_parameters(state);
+                node.sampled_uniform=upload_world_parameters(pose());
             }
             uniform=node.sampled_uniform.slice;
         }
@@ -8361,7 +8423,6 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
         else paint.pipelines[pipeline_count++]=pipeline;
     };
     Run run{};run.look=look;run.vertices=step;run.shapes=1;
-    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle)
                              : (program.info[1] ? WorldPath::model : WorldPath::field);
     if (split_draws(look)) record_split_shapes(run,look,0,prepare,path);
@@ -9685,8 +9746,15 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             frozen_boundary=~0u;
         }
     };
+    std::uint32_t source_frontier=~0u;
     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
         const LOp &op = LV.ops[LV.cursor++];
+        if (op.after!=source_frontier) {
+            // Frozen decodes belong to the original primitive batch even
+            // when neighboring scene markers share a command encoder.
+            frozen_sources.clear();frozen_batch.clear();frozen_boundary=~0u;
+            source_frontier=op.after;
+        }
         latch_before(op.after);
         if (op.kind!=LOp::World) { close_world(); check_world(); }
         if (LV.motion_capture && op.g) switch (op.kind) {

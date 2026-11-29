@@ -31,6 +31,7 @@ struct Context {
     bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
     bool localized_title_rgba8 = false;
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
+    bool discrete_adapter = false;
 };
 
 inline constexpr unsigned kScenePortraitLimit = at1::hud_packets::capacity / 2;

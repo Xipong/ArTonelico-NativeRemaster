@@ -76,7 +76,7 @@ unsigned scene_at = 0;
 bool observe_scene_palettes = false;
 std::uint64_t test_motion_seal{};
 bool scene_prepared = false, scene_closed = false, force_scene_chunk = false;
-int scene_draws = 0;
+int scene_draws = 0, scene_encode_calls = 0;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
 std::vector<Picture> pictures;
 std::vector<std::pair<std::uint64_t, bool>> acknowledgements;
@@ -1327,20 +1327,23 @@ void scene_post(bool chunk = false, bool trace = false) {
     emit_pre();
     auto &b = g_batch;
     std::uint32_t point[kPrimWords]{}; point[1] = 3;
-    b.prims.append(point, kPrimWords);
-    b.setups.assign(kSetupWords, 0);
-    b.fbp = 1024; b.fbw = 1; b.fpsm = PSMCT32;
-    b.minx = b.maxx = b.miny = b.maxy = 0;
     scene_draw_observer = [] {
         check(read_pixel(PSMCT32,128,1,0,0) == before_pixel,
               "native draw was not encoded between the two source-memory writes");
     };
-    flush_batch();
+    const unsigned draws=chunk ? 1u : 3u;
+    for (unsigned i=0;i<draws;++i) {
+        b.prims.append(point, kPrimWords);
+        b.setups.assign(kSetupWords, 0);
+        b.fbp = 1024; b.fbw = 1; b.fpsm = PSMCT32;
+        b.minx = b.maxx = b.miny = b.maxy = 0;
+        flush_batch();
+    }
     feed(image, {0x10, 0x32, 0x54, 0x76});
     flush_all();
     const auto staged_before = arena_upload_bytes;
     const auto staging_bytes = g_arena.size() * sizeof(std::uint32_t);
-    check(staging_bytes > 0 && g_shapes.begin == kPrimWords, "mix must retain a CPU shape and stage source data");
+    check(staging_bytes > 0 && g_shapes.begin == draws*kPrimWords, "mix must retain a CPU shape and stage source data");
     const auto owner = std::this_thread::get_id();
     const bool posting = post::enabled();
     force_scene_chunk = chunk;
@@ -1351,10 +1354,13 @@ void scene_post(bool chunk = false, bool trace = false) {
         if (trace) std::this_thread::sleep_for(std::chrono::milliseconds(4));
     };
     submit(); post::drain();
-    check(scene_closed && scene_draws == 1 && uploads == 2 && submits == (chunk ? 2 : 1),
+    check(scene_closed && scene_draws == int(draws) && uploads == 2 && submits == (chunk ? 2 : 1),
           "mixed source work was lost or replayed");
     check(arena_upload_bytes == staged_before + staging_bytes, "mixed submit must stage the arena once without its CPU shape records");
-    check(executed == std::vector<Pipeline>{kUpload,kSceneDraw,kUpload} &&
+    std::vector<Pipeline> order{kUpload};
+    order.insert(order.end(),draws,kSceneDraw);order.push_back(kUpload);
+    check(scene_encode_calls==1,"empty native markers split adjacent draws before the next upload");
+    check(executed == order &&
           read_pixel(PSMCT32,128,1,0,0) == after_pixel,
           "mixed source submission order or final bytes changed");
     check(!hw::scene_pending(), "mixed scene leaked its recording into the next submit");
@@ -1640,6 +1646,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after
                                    std::span<const ScenePaletteLatch> latches) {
     fake::check(latches.empty(), "ordered packed palette lives in the real WGPU fixture");
     fake::check(fake::scene_prepared, "native scene work encoded before preparation");
+    if (scene_before(after)) ++fake::scene_encode_calls;
     if (scene_before(after) && pass) {
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);

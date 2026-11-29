@@ -85,7 +85,7 @@ def native_runtime(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize('boundary', ('clean', 'world', 'alias', 'partial', 'wrap'))
+@pytest.mark.parametrize('boundary', ('clean', 'world', 'alias', 'partial', 'wrap', 'middle', 'nibble'))
 def test_packed_clut_front(native_runtime, tmp_path, boundary):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
@@ -103,7 +103,7 @@ def test_packed_clut_front(native_runtime, tmp_path, boundary):
                                 capture_output=True, text=True, timeout=120)
         log = result.stdout + result.stderr
         assert result.returncode == 0 and f'PASS {case}' in log and 'Validation Error' not in log, log
-        want = 2 if boundary in ('clean', 'world') else 12
+        want = 3 if boundary == 'middle' else 2 if boundary in ('clean', 'world', 'nibble') else 12
         summary = re.search(rf'packed CLUT boundary={boundary} dispatches={want} slots=13 hash=([0-9a-f]{{16}})', log)
         assert summary, log
         if want == 2:
@@ -115,7 +115,14 @@ def test_packed_clut_front(native_runtime, tmp_path, boundary):
         print(summary[0], 'scene_calls=', scene_calls[-1], 'world_passes=', world_passes[-1])
         summaries.append(summary[1])
     assert summaries[0] == summaries[1]
-    if boundary in ('clean', 'world'):
+    if boundary in ('middle', 'nibble'):
+        scalar = subprocess.run([native_runtime, case], env=env | {'AT1_PACKED_CLUT_FRONT_QA': '0'},
+                                capture_output=True, text=True, timeout=120)
+        assert scalar.returncode == 0, scalar.stdout + scalar.stderr
+        assert f'dispatches=12 slots=13 hash={summaries[0]}' in scalar.stdout
+    if boundary == 'middle':
+        assert scene_calls[1] < scene_calls[0]
+    elif boundary in ('clean', 'world', 'nibble'):
         assert scene_calls[1] == scene_calls[0]-9
         if boundary == 'world':
             assert 0 < world_passes[1] < world_passes[0]
