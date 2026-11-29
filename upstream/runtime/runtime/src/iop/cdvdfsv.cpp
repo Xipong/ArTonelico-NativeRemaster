@@ -49,7 +49,7 @@ std::string ee_text(std::uint32_t a, std::size_t limit) {
 }
 
 std::uint32_t ee32(std::uint32_t a) { return load<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1))); }
-void set_ee32(std::uint32_t a, std::uint32_t v) { store<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1)), v); }
+void set_ee32(std::uint32_t a, std::uint32_t v) { const auto at=a & (ps2::kRamSize - 1); ps2::ram_revision::written(at,4); store<std::uint32_t>(ps2::g_ram + at, v); }
 
 std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
 
@@ -77,7 +77,11 @@ void read_to_ee(const Job &job) {
     const auto admitted = std::min<std::size_t>(bytes, ps2::kRamSize - at);
     const ps2::at1_bulk_write_epoch::Write mutation(admitted != 0);
     const auto publish = [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
-        if (offset < admitted) std::memcpy(ps2::g_ram + at + offset, data, std::min(n, admitted - offset));
+        if (offset < admitted) {
+            const auto count=std::min(n,admitted-offset);
+            ps2::ram_revision::written(at+static_cast<unsigned>(offset),static_cast<unsigned>(count));
+            std::memcpy(ps2::g_ram + at + offset,data,count);
+        }
     };
     // The retail SFD reader still supplies LSN packets. Resolve their movie
     // payload to held, named files without changing the RPC/job/decoder ABI.
@@ -121,6 +125,7 @@ void install_cdvdfsv() {
             const std::time_t t = static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
             const std::tm *tm = std::gmtime(&t);
             set_ee32(ret, 1);
+            ps2::ram_revision::written(ret+4,8);
             std::uint8_t *clock = ps2::g_ram + ret + 4;
             clock[0] = 0;
             clock[1] = bcd(tm->tm_sec);
