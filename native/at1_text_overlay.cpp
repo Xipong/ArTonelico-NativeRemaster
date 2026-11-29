@@ -121,10 +121,11 @@ struct Config {
     std::array<Tile,kGlyphCount> tiles{}; std::array<NativeGlyphMetrics,kGlyphCount> metrics{}; NativeGlyphMetrics blank{};
     std::uint32_t guest_blob{}; bool heap_declined{},proportional{},virtual_ascii{};
     std::vector<std::pair<std::uint32_t,std::uint32_t>> external_ranges;
+    ram_revision::Proof font_proof,blob_proof;
 };
 Config config; Counters stats; bool attempted{}, cold_only{}, nemo_arrival_reported{};
 struct Pending {bool used{};std::uint32_t event{},desc{},raw{},sp{};std::uint64_t generation{};};
-struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{};};
+struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{}; mutable ram_revision::Proof raw_proof,desc_proof,records_proof; mutable bool checked_choices{};};
 void retire(Active &value){if(value.used)at1_ui_text::unbind_external(value.generation);value={};}
 std::array<Pending,16> pending{}; std::array<Active,16> active{}; std::uint64_t generation{};
 struct Selection {bool used{};std::size_t target{};Active source{};std::uint32_t sp{};};
@@ -136,15 +137,16 @@ struct Slot {
     std::vector<std::uint32_t> offsets,advances;
     // Run starts keyed by ordinary-operation index (stable through CR insertion).
     std::vector<std::pair<std::size_t,std::uint16_t>> local_scales;
+    mutable ram_revision::Proof layout_proof;
 };
 std::array<Slot,5> slots{};
 bool span(std::uint32_t a,std::size_t n){return a>=0x100000 && a<kRamSize && n<=kRamSize-a;}
 bool overlap(std::uint32_t a,std::size_t n,std::uint32_t b,std::size_t m){return std::uint64_t(a)<std::uint64_t(b)+m && std::uint64_t(b)<std::uint64_t(a)+n;}
 bool equal_guest(std::uint32_t p,std::span<const std::uint8_t> b){
-    // The complete span is direct EE RAM, with no scratchpad/MMIO or wrap.
-    // Keep checking every byte on every call, but let the host compare whole
-    // words instead of repeating guest address decoding for each font byte.
     return span(p,b.size()) && std::equal(b.begin(),b.end(),PS2_RAM+p);
+}
+bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std::uint8_t> b) {
+    return span(p,b.size()) && proof.check(p,b.size(),[&]{return equal_guest(p,b);});
 }
 constexpr auto &kKinsoku=::at1::text_flow::stock_closing_pairs;
 auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,unsigned version) {
@@ -412,11 +414,15 @@ bool guest_binding(const Cpu &c) {
     return ld32(0x58ddb0+60)==0;
 }
 bool descriptor(const Active &p,const EventSource &c) {
-    if(!span(p.desc,0x332)||!equal_guest(p.raw,c.evd)||!span(p.records,c.records.size()*24)||ld32(p.desc)!=c.records.size()||ld32(p.desc+4)!=p.records)return false;
+    if(!span(p.desc,0x332)||!equal_owned(p.raw_proof,p.raw,c.evd)||!span(p.records,c.records.size()*24)||ld32(p.desc)!=c.records.size()||ld32(p.desc+4)!=p.records)return false;
     if(overlap(p.raw,c.evd.size(),p.desc,0x332)||overlap(p.raw,c.evd.size(),p.records,c.records.size()*24)||overlap(p.desc,0x332,p.records,c.records.size()*24))return false;
+    if(!p.records_proof.check(p.records,c.records.size()*24,[&]{
     for(std::size_t i=0;i<c.records.size();++i){auto &r=c.records[i];auto a=p.records+std::uint32_t(i)*24;
         if(ld16(a)!=std::uint16_t(r.h[0])||ld32(a+4)!=r.h[1]||ld32(a+8)!=r.h[2]||ld32(a+12)!=r.h[3]||ld16(a+16)!=std::uint16_t(r.h[4])||ld8(a+18)!=std::uint8_t(r.h[4]>>16)||ld32(a+20)!=p.raw+r.offset)return false;
     }
+    return true;}))return false;
+    if(p.checked_choices!=p.translated_choices)p.desc_proof={};
+    const bool valid=p.desc_proof.check(p.desc,0x332,[&]{
     for(int i=0;i<2;++i)if(ld32(p.desc+8+i*4)!=p.raw+c.vm[i])return false;
     if(ld16(p.desc+0x330)!=c.choice_counts.size())return false;
     for(auto &v:c.choices){
@@ -426,7 +432,9 @@ bool descriptor(const Active &p,const EventSource &c) {
         if(ld32(p.desc+16+v.group*40+v.option*4)!=expected)return false;
     }
     for(std::size_t g=0;g<c.choice_counts.size();++g)if(ld32(p.desc+16+std::uint32_t(g)*40+c.choice_counts[g]*4)!=0)return false;
-    return true;
+    return true;});
+    if(valid)p.checked_choices=p.translated_choices;
+    return valid;
 }
 Slot plan_layout(const Target &target,std::uint32_t text) {
     Slot s;s.metric=true;s.d=ld16(text+22);s.h=ld16(text+24);s.v=ld16(text+28);
@@ -525,7 +533,8 @@ bool metric_advance(Cpu &c,std::uint32_t pc) {
     auto pointer=ld32(context+36);
     require(pointer>=s.pointer,"proportional current pointer underflow");auto offset=pointer-s.pointer;
     auto at=std::lower_bound(s.offsets.begin(),s.offsets.end(),offset);
-    require(at!=s.offsets.end()&&*at==offset&&equal_guest(s.pointer,s.layout),"proportional slot generation/token/blob drift; terminate session");
+    require(at!=s.offsets.end()&&*at==offset&&equal_owned(s.layout_proof,s.pointer,s.layout),"proportional slot generation/token/blob drift; terminate session");
+    require(offset+1<s.layout.size() && ld8(pointer)==s.layout[offset] && ld8(pointer+1)==s.layout[offset+1],"published metric token changed");
     const auto ordinary=std::size_t(at-s.offsets.begin());
     auto run=std::upper_bound(s.local_scales.begin(),s.local_scales.end(),ordinary,
         [](std::size_t index,const auto &start){return index<start.first;});
@@ -683,7 +692,7 @@ bool fit_dialogue_balloon(Cpu &c) {
     if(!span(sp,176)||ld32(sp+120)!=0x13e864||c.r[19].w[0]!=sp+160||
        ld8(state+2)!=0||ld16(state+12)!=100||c.r[15].w[0]!=0x58efe0)return false;
     require(guest_binding(c)&&ld32(0x1401e0)==0x02c0202d&&ld32(0x58efe0)==0x4177b0&&
-            equal_guest(owned.pointer,owned.layout),"published dialogue safe-area binding drift; terminate session");
+            equal_owned(owned.layout_proof,owned.pointer,owned.layout),"published dialogue safe-area binding drift; terminate session");
     constexpr unsigned frame=0x4177b0;
     const int w=int(ld32(sp+16)),h=int(ld32(sp+20));
     require(w>0&&w<=640&&h>0&&h<=448&&ld32(frame+16)==unsigned(w)&&ld32(frame+20)==unsigned(h)&&
@@ -1002,7 +1011,7 @@ bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t pointer) {
     const auto index=(slot-0xc3fb98)/480;
     if(index>=slots.size() || config.mode!=Mode::present || !pointer) return false;
     const auto &s=slots[index];
-    return s.pointer==pointer && s.metric && equal_guest(pointer,s.layout);
+    return s.pointer==pointer && s.metric && equal_owned(s.layout_proof,pointer,s.layout);
 }
 bool reserve_external_text_blob(std::span<const std::uint8_t> bytes,std::uint32_t &offset,std::string &error){
     offset=0;error.clear();
@@ -1025,7 +1034,8 @@ bool ensure_external_text_blob(Cpu &c,std::uint32_t pc,std::string &error){
     }
     require(span(base,config.blob.size())&&(base&15)==0,"checked heap returned invalid blob");
     for(std::size_t i=0;i<config.blob.size();++i)st8(base+std::uint32_t(i),config.blob[i]);
-    config.guest_blob=base;return true;
+    config.guest_blob=base;config.blob_proof={};
+    require(equal_owned(config.blob_proof,base,config.blob),"immutable text pool publication drift");return true;
 }
 std::uint32_t external_text_address(std::uint32_t offset,std::size_t bytes){
     if(!config.guest_blob||!bytes)return 0;
@@ -1055,7 +1065,7 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
     catch(const std::exception &e){error=e.what();return false;}
     // From this point, never catch a fatal partial allocator execution.
     if(!ensure_external_text_blob(c,0x13f2e8,error))return false;
-    require(equal_guest(config.guest_blob,config.blob),"immutable UI dialogue pool drift; cold process restart required");
+    require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable UI dialogue pool drift; cold process restart required");
     const auto index=(slot-0xc3fb98)/480;
     const auto pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
     require(span(pointer,kLayoutStride),"derived UI slot span bound");
@@ -1118,7 +1128,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
             Active a{true,witness.event,witness.desc,witness.raw,span(witness.desc,8)?ld32(witness.desc+4):0,witness.generation};
             for(auto &old:active)if(old.used){const auto &bound=config.events.at(old.event);
                 if(overlap(a.records,t.records.size()*24,old.desc,0x332)||overlap(a.records,t.records.size()*24,old.raw,bound.evd.size())||overlap(a.records,t.records.size()*24,old.records,bound.records.size()*24))retire(old);}
-            if(!guest_binding(c)||!equal_guest(0x644ef0,config.font)||!descriptor(a,t)){++stats.refusals;return false;}
+            if(!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||!descriptor(a,t)){++stats.refusals;return false;}
             for(auto &v:active)if(!v.used){v=a;++stats.source_matches;return false;}
             ++stats.refusals;return false;
         }
@@ -1134,7 +1144,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
             if(!descriptor(a,source)){retire(a);++stats.refusals;return false;}
             if(a.translated_choices||!span(a.desc,1111)||ld8(a.desc+1110)!=0||source.choice_targets.empty())return false;
             std::string error;if(!ensure_external_text_blob(c,pc,error)){++stats.refusals;return false;}
-            require(equal_guest(config.guest_blob,config.blob),"immutable choice text blob drift; cold process restart required");
+            require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable choice text blob drift; cold process restart required");
             if(at1_ui_text::state_requires_cold_boot())for(auto index:source.choice_targets){
                 const auto &t=config.targets[index];
                 require(at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,config.guest_blob+t.blob_offset,t.replacement,error),error.c_str());
@@ -1165,9 +1175,9 @@ bool observe(Cpu &c,std::uint32_t pc) {
         auto slot=c.r[17].w[0];
         auto selection=selected;selected={};if(!selection.used||config.mode!=Mode::present)return false;
         auto &t=config.targets[selection.target];
-        bool live=std::any_of(active.begin(),active.end(),[&](auto &v){return v.used&&v.desc==selection.source.desc&&v.generation==selection.source.generation;});
+        auto live=std::find_if(active.begin(),active.end(),[&](auto &v){return v.used&&v.desc==selection.source.desc&&v.generation==selection.source.generation;});
         // 13f444 frame32 + setup frame112 (verified generated prologues).
-        if(!live||!guest_binding(c)||!descriptor(selection.source,config.events.at(t.event))||c.r[30].w[0]!=selection.source.raw+t.offset||
+        if(live==active.end()||!guest_binding(c)||!descriptor(*live,config.events.at(t.event))||c.r[30].w[0]!=selection.source.raw+t.offset||
            slot<0xc3fb98||slot>=0xc404f8||(slot-0xc3fb98)%480||c.r[16].w[0]!=slot+244||
            !span(c.r[29].w[0],112)||std::uint64_t(c.r[29].w[0])+144!=selection.sp||
            !equal_guest(slot+244,t.original)){++stats.refusals;return false;}
@@ -1176,7 +1186,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
         if(config.heap_declined)return false;
         if(!config.guest_blob){std::string error;if(!ensure_external_text_blob(c,0x13f2e8,error)){
             ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}
-        require(equal_guest(config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
+        require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
         auto index=(slot-0xc3fb98)/480;auto pointer=config.guest_blob+t.blob_offset;
         if(config.proportional){
             pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
@@ -1202,7 +1212,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     auto pair=std::uint16_t(ld8(c.r[4].w[0])*256+ld8(c.r[4].w[0]+1));
     auto owned=glyph_index(pair);if(owned<0||(owned>=kRussianCount&&!config.virtual_ascii))return false;
     auto slot=c.r[5].w[0],ra=c.r[31].w[0];
-    if(slot>=210||!guest_binding(c)||!equal_guest(0x644ef0,config.font)||ra!=0x1313c4){++stats.refusals;return false;}
+    if(slot>=210||!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||ra!=0x1313c4){++stats.refusals;return false;}
     const auto &tile=config.tiles[owned];
     const auto dst=kCache+0x100+(slot/21)*24*256+(slot%21)*12;
     if(!span(dst,23*256+12)){++stats.refusals;return false;}
