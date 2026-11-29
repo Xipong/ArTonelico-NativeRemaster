@@ -46,7 +46,7 @@ python3 tests/rendering/geometry/run_native_geometry_wgpu.py --work-dir "$result
 `tests/audio/` содержит пары Python/C++ для SPU2 DMA/PCM/ADPCM/reverb и очереди, часов, смены режима и восстановления устройства:
 
 ```sh
-python3 tests/run_portable.py --suite tests/audio/test_native_spu2_pcm.py \
+python3 tests/run_portable.py --suite tests/audio/test_native_spu2_contracts.py \
   --suite tests/audio/test_audio_clock.py \
   --suite tests/audio/test_audio_output_recovery.py
 ```

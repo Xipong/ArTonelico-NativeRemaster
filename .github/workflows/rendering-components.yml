@@ -111,7 +111,7 @@ jobs:
             --suite tests/ui/test_system_advanced_settings.py --suite tests/ui/test_system_audio_settings.py \
             --suite tests/ui/test_content_pack_settings.py --suite tests/ui/test_settings_recovery.py \
             --suite tests/ui/test_native_pc_settings_model.py --suite tests/ui/test_pc_settings_text.py \
-            --suite tests/audio/test_audio_trace_modules.py --suite tests/audio/test_native_music_loop_capture.py \
+            --suite tests/audio/test_audio_trace_modules.py --suite tests/audio/test_native_music_loop.py \
             --suite tests/test_menu_registry_components.py \
             --output "$RUNNER_TEMP/at1-native-boundaries"
       - name: Exercise native save publication and offline disc import
