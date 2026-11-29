@@ -1189,6 +1189,7 @@ void reset() {
     unsigned language = g_options.language & 31u;
     if (const char *text = std::getenv("PS2_LANGUAGE"); text && !language) language = static_cast<unsigned>(std::strtoul(text, nullptr, 10)) & 31u;
     g_osd_config = (g_options.widescreen ? 2u << 1 : 0u) | (language ? (1u << 4) | (2u << 13) | (language << 16) : 0u);
+    ram_revision::written(kSyscallTable,0x400);
     std::memset(g_ram + kSyscallTable, 0, 0x400);
 }
 
