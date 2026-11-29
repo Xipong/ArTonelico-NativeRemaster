@@ -321,14 +321,23 @@ const CLUT_NONE: u32 = 0xFFFFFFFFu;
 @compute @workgroup_size(256)
 fn load_clut(@builtin(local_invocation_index) k: u32, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     if (!NATIVE_CLUT && prm(2u) != 0u) {
-        // The bounded packed batch writes the low 256 entries of each
-        // distinct slot. Its logical parents all share one immutable upper
-        // half, including when a load inherited a non-adjacent older slot.
+        // Independent slots inherit untouched entries from the resolved
+        // ancestor outside the batch. No workgroup reads another group's output.
         if (wid.x < prm(1u)) {
             let r = prm(3u + wid.x);
             let dst = data[r + 1u] * CLUT_ENTRIES;
-            clut[dst + k] = clut_read(r, k);
-            clut[dst + k + 256u] = clut[prm(0u) * CLUT_ENTRIES + k + 256u];
+            let parent = prm(19u + wid.x) * CLUT_ENTRIES;
+            if (prm(2u)==1u) {
+                clut[dst + k] = clut_read(r,k);
+                clut[dst + k + 256u] = clut[parent + k + 256u];
+            } else {
+                let band=data[r+10u];
+                for (var j=k;j<CLUT_ENTRIES;j+=256u) {
+                    let entry=clut_entry(band,j);
+                    if (entry<(band>>16u)) {clut[dst+j]=clut_read(r,entry);}
+                    else {clut[dst+j]=clut[parent+j];}
+                }
+            }
         }
         return;
     }

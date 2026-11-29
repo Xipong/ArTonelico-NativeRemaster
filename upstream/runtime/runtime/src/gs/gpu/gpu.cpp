@@ -492,6 +492,7 @@ std::uint32_t g_sharp_2d = 1;
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
 
 bool g_timestamps = false;
+bool g_discrete_adapter = false;
 std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
 WGPUQuerySet g_queries = nullptr;
 WGPUBuffer g_query_resolve = nullptr, g_query_read = nullptr;
@@ -4688,48 +4689,58 @@ struct PackedClutBatch {
     hw::texture_import::Pages reads;
 };
 
-static PackedClutBatch plan_packed_clut_batch() {
-    static const bool enabled=os::env("AT1_PACKED_CLUT_FRONT_QA")!="0";
-    static const bool eager=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
-    if (!enabled || eager || !hw::scene_pending() || g_commands.size()>96 ||
-        g_ordered_rgb24.size || g_fmv_seal.group || hse::raster_count ||
-        at1_scene_provenance::enabled.load(std::memory_order_relaxed)) return {};
-
-    // Start after the last canonical non-palette command. It and its scene
-    // mirror will already have been serviced when we try the packed batch.
-    const unsigned end=static_cast<unsigned>(g_commands.size());
-    unsigned first=end;
-    while (first && g_commands[first-1].pipeline==kLoadClut) --first;
+static PackedClutBatch plan_packed_clut_batch(unsigned first,unsigned end) {
     const unsigned count=end-first;
     if (count<2 || count>PackedClutBatch::max_loads) return {};
-
     PackedClutBatch batch{first,end,static_cast<unsigned>(g_param_records.size()),{}};
     std::array<std::uint32_t,kParamStride/4> params{};
-    static_assert(3+PackedClutBatch::max_loads<=params.size());
+    constexpr unsigned roots=3+PackedClutBatch::max_loads;
+    static_assert(roots+PackedClutBatch::max_loads<=params.size());
     params[1]=count;
-    params[2]=1; // immutable packed indexed-8 mode in source_memory.wgsl
-    unsigned first_out=0;
+    unsigned first_out=0,band=0;
     for (unsigned i=0;i<count;++i) {
         const auto &c=g_commands[first+i];
         const auto &p=g_param_records[c.param];
         if (c.covered_clut || p[1]!=1 || p[0]>g_arena.size() || g_arena.size()-p[0]<12) return {};
         const auto *r=g_arena.data()+p[0];
-        if (r[2]>0x3fffu || r[3]!=PSMCT32 || r[4] || r[6]!=1 || r[10]!=(256u<<16)) return {};
+        if (r[2]>0x3fffu || r[3]!=PSMCT32 || r[4] || (r[10]&65535u)>=512 ||
+            (r[10]>>16)!=(r[6] ? 256u : 16u)) return {};
         if (!i) {
-            params[0]=r[0]; // every slot must inherit the same upper half
-            first_out=r[1];
-            if (!first_out || first_out>kClutSlots-count || params[0]>=kClutSlots ||
-                (params[0]>=first_out && params[0]<first_out+count)) return {};
+            first_out=r[1];band=r[10];
+            if (!first_out || first_out>kClutSlots-count) return {};
+            params[2]=band==(256u<<16) ? 1u : 2u;
         }
-        if (r[1]!=first_out+i ||
-            (r[0]!=params[0] && (r[0]<first_out || r[0]>=first_out+i))) return {};
-        params[3+i]=p[0];
+        if (r[1]!=first_out+i || r[10]!=band || r[0]>=kClutSlots) return {};
+        // Every load in this group replaces the same entries. Trace the
+        // untouched entries to the first ancestor outside the output slots.
+        unsigned root=r[0];
+        if (root>=first_out && root<first_out+count) {
+            if (root>=first_out+i) return {};
+            root=params[roots+root-first_out];
+        }
+        params[roots+i]=root;params[3+i]=p[0];
         batch.reads|=palette_read_pages(c);
     }
-    // Append just one dynamic parameter record before growing or uploading
-    // the source buffers. The ordinary arena layout and command indices stay.
     g_param_records.push_back(params);
     return batch;
+}
+
+static std::vector<PackedClutBatch> plan_packed_clut_batches() {
+    static const bool enabled=os::env("AT1_PACKED_CLUT_FRONT_QA")!="0";
+    static const bool eager=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
+    std::vector<PackedClutBatch> batches;
+    if (!enabled || eager || g_clut_loads<2 || !hw::scene_pending() || g_ordered_rgb24.size ||
+        g_fmv_seal.group || hse::raster_count || at1_scene_provenance::enabled.load(std::memory_order_relaxed))
+        return batches;
+    const unsigned size=static_cast<unsigned>(g_commands.size());
+    for (unsigned first=0;first<size;) {
+        if (g_commands[first].pipeline!=kLoadClut) {++first;continue;}
+        unsigned end=first+1;
+        while (end<size && end-first<PackedClutBatch::max_loads && g_commands[end].pipeline==kLoadClut) ++end;
+        if (auto batch=plan_packed_clut_batch(first,end);batch.end) batches.push_back(batch);
+        first=end;
+    }
+    return batches;
 }
 
 // Opt-in CPU wall-clock census for at most three adjacent GS source markers.
@@ -4866,7 +4877,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             [](const Command &c){return c.pipeline==kSceneDraw;});
     if (!present_view) post::g_blit_pending = false; // the sealed tuple lives in g_picture, not in the GPU uniform
     const auto covered_cluts = cover_direct_clut_loads();
-    const auto packed_cluts=plan_packed_clut_batch();
+    const auto palette_batches=plan_packed_clut_batches();
     bool card_work;
     {
         const GifWork::Scope detail(GifWork::buffer);
@@ -5080,7 +5091,8 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     };
     static const bool join_palette_scene=os::env("AT1_PACKED_CLUT_SCENE_QA")!="0";
     std::uint32_t resident_write_index=0;
-    bool packed_cluts_recorded=false, palette_scene_encoded=false;
+    std::size_t next_palette_batch=0;
+    unsigned palette_recorded_end=0,scene_encoded_end=0;
     const auto publish_palette=[](const Command &c) {
         const auto &p=g_param_records[c.param];
         for (unsigned i=0;i<p[1];++i)
@@ -5088,9 +5100,18 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     };
     for (const Command &c : g_commands) {
         if (trace) ++trace->records[c.pipeline];
-        if (palette_scene_encoded) { ++command_index; continue; }
-        if (card_work && hw::scene_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
-            record_scene(command_index);
+        if (command_index<scene_encoded_end) { ++command_index; continue; }
+        if (card_work && hw::scene_before(command_index)) {
+            // A native marker has no packed GPU dispatch. Let the scene
+            // renderer keep its pass across adjacent markers, up to the first
+            // real transfer or separately ordered RGB24 operation.
+            auto frontier=command_index;
+            const auto rgb_frontier=next_rgb24<g_ordered_rgb24.size ?
+                g_ordered_rgb24.items[next_rgb24].before : g_commands.size();
+            while (frontier<rgb_frontier && frontier<g_commands.size() &&
+                   frontier-command_index<32 && native_command(g_commands[frontier].pipeline))
+                ++frontier;
+            record_scene(frontier);
             current = kPipelines;
         }
         record_rgb24();
@@ -5101,43 +5122,44 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
         if (native_command(c.pipeline)) continue;
         if (c.covered_clut) continue; // still service native operations at this index
-        if (packed_cluts.end && command_index==packed_cluts.first+1 &&
-            !hw::dirty_surfaces_touch(packed_cluts.reads) &&
-            hw::scene_palette_batch_disjoint(packed_cluts.end-1,packed_cluts.reads)) {
-            const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::dispatch);
-            if (!pass) open_transfer_pass();
-            if (current!=kLoadClut) wgpuComputePassEncoderSetPipeline(pass,g_pipelines[kLoadClut]);
-            current=kLoadClut;
-            current_mip=false;
-            const std::uint32_t offset=packed_cluts.param*kParamStride;
-            const auto loads=packed_cluts.end-packed_cluts.first;
-            wgpuComputePassEncoderSetBindGroup(pass,0,g_group,1,&offset);
-            wgpuComputePassEncoderDispatchWorkgroups(pass,loads,1,1);
-            ++g_dispatches[kLoadClut];
-            if (trace) ++trace->transfers[kLoadClut];
-            packed_cluts_recorded=true;
-            if (tail_trace::includes(trace_frame))
-                std::fprintf(stderr,"[packed-clut-batch] frame=%llu first=%u end=%u loads=%u\n",
-                             static_cast<unsigned long long>(trace_frame),packed_cluts.first,packed_cluts.end,loads);
+        if (next_palette_batch<palette_batches.size() && palette_batches[next_palette_batch].first+1==command_index) {
+            const auto &packed_cluts=palette_batches[next_palette_batch++];
+            if (!hw::dirty_surfaces_touch(packed_cluts.reads) &&
+                hw::scene_palette_batch_disjoint(packed_cluts.end-1,packed_cluts.reads)) {
+                const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::dispatch);
+                if (!pass) open_transfer_pass();
+                if (current!=kLoadClut) wgpuComputePassEncoderSetPipeline(pass,g_pipelines[kLoadClut]);
+                current=kLoadClut;
+                current_mip=false;
+                const std::uint32_t offset=packed_cluts.param*kParamStride;
+                const auto loads=packed_cluts.end-packed_cluts.first;
+                wgpuComputePassEncoderSetBindGroup(pass,0,g_group,1,&offset);
+                wgpuComputePassEncoderDispatchWorkgroups(pass,loads,1,1);
+                ++g_dispatches[kLoadClut];
+                if (trace) ++trace->transfers[kLoadClut];
+                palette_recorded_end=packed_cluts.end;
+                if (tail_trace::includes(trace_frame))
+                    std::fprintf(stderr,"[packed-clut-batch] frame=%llu first=%u end=%u loads=%u\n",
+                                 static_cast<unsigned long long>(trace_frame),packed_cluts.first,packed_cluts.end,loads);
+            }
         }
-        if (packed_cluts_recorded && command_index<=packed_cluts.end) {
+        if (command_index<=palette_recorded_end) {
             {
                 const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::publish);
                 publish_palette(c);
             }
             if (join_palette_scene) {
                 std::array<hw::ScenePaletteLatch,PackedClutBatch::max_loads-1> latches{};
-                const unsigned count=packed_cluts.end-command_index;
+                const unsigned count=palette_recorded_end-command_index;
                 for (unsigned i=0;i<count;++i) {
                     const unsigned frontier=command_index+i;
                     const auto &p=g_param_records[g_commands[frontier].param];
                     latches[i]={frontier,g_arena.data()+p[0]};
                 }
-                // Only the already materialized CLUT suffix can reach here.
-                // Keep the final native suffix/seal in the ordinary call.
-                record_scene(packed_cluts.end-1,std::span(latches).first(count));
+                // Replay original palette revisions at each intervening scene frontier.
+                record_scene(palette_recorded_end-1,std::span(latches).first(count));
                 current=kPipelines;
-                palette_scene_encoded=true;
+                scene_encoded_end=palette_recorded_end;
             }
             continue;
         }
@@ -6000,6 +6022,7 @@ static bool open_backend(std::uint32_t backends, const char *name, const std::st
         }
         selected_dx12 = info.backendType == WGPUBackendType_D3D12;
         g_vendor_id = info.vendorID;
+        g_discrete_adapter = info.adapterType == WGPUAdapterType_DiscreteGPU;
         const char *api = info.backendType == WGPUBackendType_Vulkan ? "Vulkan" : info.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : info.backendType == WGPUBackendType_Metal ? "Metal" : "other";
         g_shader_backend = info.backendType == WGPUBackendType_Vulkan ? "vulkan" : selected_dx12 ? "dx12" : info.backendType == WGPUBackendType_Metal ? "metal" : "other";
         const bool software = info.adapterType == WGPUAdapterType_CPU;
@@ -6453,7 +6476,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         // plan startup; draw admission still verifies live texels and CLUT.
         const auto *title_locale=g_hd.override_source("6a18a63fd2d34991-4d389934a77c9229-00001e24");
         const bool localized_title=title_locale && title_locale->layer==at1::hd::OverrideLayer::localization;
-        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kSourceMemoryShader, vulkan, localized_title, post::drain};
+        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kSourceMemoryShader, vulkan, localized_title, post::drain, g_discrete_adapter};
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         ShaderStartupScopes authored_errors;

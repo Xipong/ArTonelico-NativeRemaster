@@ -259,6 +259,33 @@ void wide_clear_scanout() {
     const auto imported=capture(0,7);
     need((imported[at(8,8)]&0xffffffu)==front_rgb && (imported[at(32,8)]&0xffffffu)==tail_rgb,
          "physical CT24 upload did not update the retained native bank exactly");
+    // Encounter entry copies the previous CT24 bank before drawing its two
+    // textured triangles. Compare physical pixels across the whole wide image.
+    reset(); draw(0,bg_rgb);
+    apron_solid(apron_state(0),unsigned(-90),64,60,80,200,front_rgb);
+    apron_solid(apron_state(0),176,128,8,120,200,tail_rgb);
+    flush_all();
+    const auto prior=capture(0,8);
+    draw(0x8c,tail_rgb);
+    auto copy=apron_state(0x8c);
+    copy.prim=6|16|256;
+    auto &ctx=copy.ctx[0];
+    ctx.test=0x30000;ctx.zbuf|=1ull<<32;
+    ctx.tex0=(10ull<<14)|(1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
+    ctx.tex1=0;ctx.clamp=0;
+    Vertex corners[2]{};
+    for(unsigned i=0;i<2;++i) {
+        auto &v=corners[i];
+        v.x=27648+640*16*i;v.y=29184+448*16*i;
+        v.u=8+640*16*i;v.v=8+448*16*i;
+        v.r=v.g=v.b=v.a=128;
+    }
+    ++g_setup_generation;ps2::gs::gpu::draw(copy,corners,2);flush_all();
+    const auto copied=capture(0x1180,9);
+    for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
+        const auto pixel=y*(pitch/4)+x;
+        need(((copied[pixel]^prior[pixel])&0xffffffu)==0,"identity CT24 bank copy distorted a native texel");
+    }
     std::cout<<"Wide clear: partial import and retained upload pixels; cropped/overlay selection refused; wide edges exact\n";
 }
 
