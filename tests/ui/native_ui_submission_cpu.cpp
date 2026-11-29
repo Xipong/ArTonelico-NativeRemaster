@@ -256,6 +256,33 @@ int main() {
         c.glyphs.back().glyph.high.reset();events.clear();check(!draw_native_ui(state,c));check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.glyphs[0].x=-1;
         events.clear(); check(!draw_native_ui(state,c)); check(events.empty());
+        // Two placed glyphs share one resident tile; only instance metadata
+        // crosses the command arena, including after the producer dies.
+        {
+            using namespace at1::native_ui;
+            auto tile=std::make_shared<HighGlyph>();tile->fill(0xff);
+            auto ink=std::make_shared<InkGeometry>();
+            ink->mode=InkMode::area;
+            ink->glyphs.push_back({tile,0,0,128,128,0,0,96,96,0x80665544});
+            ink->glyphs.push_back({tile,16*1536,0,128,128,0,0,96,96,0x40776655});
+            Canvas text{};text.x=2;text.y=3;text.width=32;text.height=16;
+            text.raster_scale=4;text.ink=ink;
+            check(valid(text) && text.rgba.empty());
+            unsigned uploads=0;
+            std::vector<std::uint32_t> instances;
+            check(make_ink_stream(text,[&](const auto &t,unsigned &offset){
+                check(t==tile);++uploads;offset=0;return true;
+            },instances));
+            check(uploads==1 && instances.size()<64);
+            check(instances[0]==2 && instances[2]==unsigned(InkMode::area));
+            const auto payload=g_arena.size();
+            const auto prior_commands=g_commands.size();
+            check(draw_native_ui(state,text));
+            check(g_commands.size()==prior_commands+1 && g_param_records.back()[13]==8);
+            check(g_param_records.back()[6]==payload && g_arena.size()==payload+instances.size()+1);
+            text={};ink.reset();tile.reset();
+            check(std::equal(instances.begin(),instances.end(),g_arena.data()+payload));
+        }
         std::cout << "{\"checks\":" << checks << ",\"gpu_executed\":false}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
