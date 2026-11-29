@@ -360,6 +360,12 @@ void verify_parallel_finish() {
     using namespace ps2::gs::gpu;
     using namespace std::chrono_literals;
     using fake::check;
+    const motion::FinishCost previous{1000,1000};
+    check(motion::FinishCost{750,1000}.cheaper_than(previous) &&
+          motion::FinishCost{1000,750}.cheaper_than(previous),"materially cheaper work did not reset its cost class");
+    check(!motion::FinishCost{750,1500}.cheaper_than(previous) &&
+          !motion::FinishCost{1500,750}.cheaper_than(previous) &&
+          !motion::FinishCost{900,900}.cheaper_than(previous),"mixed or insignificant cost change bypassed overrun backoff");
     setenv("AT1_MOTION_PARALLEL_FINISH_QA","1",1);
     motion::OptionalFinish finish;
     check(finish.start(false)==1,"ordinary optional work uses one Finish lane");
@@ -505,6 +511,10 @@ int main(int argc, char **argv) {
             if (std::string_view(argv[1]) == "field-history") { verify_field_history(src); return 0; }
             if (std::string_view(argv[1]) == "clocked-originals") { verify_clocked_originals(src); return 0; }
             if (std::string_view(argv[1]) == "held-transport") { verify_held_transport(src); return 0; }
+            if (std::string_view(argv[1]) == "held-chain") {
+                check(argc==5,"held chain arguments missing");
+                verify_held_chain(src,unsigned(std::atoi(argv[2])),std::atoi(argv[3])!=0,std::atoi(argv[4])!=0);return 0;
+            }
             if (std::string_view(argv[1]) == "held-prequeue") { verify_held_transport(src,HeldPreparation::prequeue); return 0; }
             if (std::string_view(argv[1]) == "held-prequeue-short") { verify_held_transport(src,HeldPreparation::short_runway); return 0; }
             if (std::string_view(argv[1]) == "held-producer-pressure") { verify_held_transport(src,HeldPreparation::producer_pressure); return 0; }

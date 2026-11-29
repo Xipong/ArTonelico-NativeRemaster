@@ -2507,7 +2507,9 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
     const auto color=g.sealed_color.lock();
     const bool same_chart=op.motion_epoch==LV.motion_epoch && op.picture_layout==LV.motion_layout;
     if (op.texture_seal && previous_native && previous_color && previous_color==color && same_chart &&
-        !history && !held && previous && op.picture>previous && op.picture-previous==1) {
+        !history && previous && op.picture>previous &&
+        op.picture-previous<=::at1::scene_motion::max_held_sources &&
+        op.picture-(held ? held : previous)==1) {
         // The current texture is the very same immutable color lease. The
         // source tick can have its own window layers, but has no new 3D pose.
         LV.previous_native_motion=previous_native;
@@ -2541,7 +2543,8 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
     struct Owner { std::shared_ptr<const void> color; scene::HeldSceneTarget::Lease target; };
     auto owned=std::make_shared<const Owner>(Owner{color,target});
     const bool continuous=previous && op.picture>previous && same_chart &&
-        (held ? op.picture-previous==2 && held==op.picture-1 && bool(previous_native) && bool(history->native)
+        (held ? op.picture-previous<=::at1::scene_motion::max_held_sources+1 && held==op.picture-1 &&
+                bool(previous_native) && bool(history->native)
               : op.picture-previous==1);
     if (!continuous) {
         if (LV.motion_continuity==UINT64_MAX) return;

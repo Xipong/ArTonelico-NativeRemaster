@@ -3833,7 +3833,8 @@ struct FinishCost {
         const auto materially_less=[](auto next,auto previous) {
             return next && previous && next<previous && next<=previous-previous/4;
         };
-        return materially_less(pixels,other.pixels) || materially_less(work,other.work);
+        return pixels<=other.pixels && work<=other.work &&
+            (materially_less(pixels,other.pixels) || materially_less(work,other.work));
     }
 };
 bool held_reservation_allowed() {
@@ -3843,7 +3844,7 @@ bool held_reservation_allowed() {
 
 bool parallel_finish_enabled(bool exact_held_scene=false) {
     static const auto setting=os::env("AT1_MOTION_PARALLEL_FINISH_QA");
-    // Only the certified DX12 360 Hz held path has both producer pressure
+    // Only the certified DX12 held path has both producer pressure
     // gates and an exact intervening-source reservation.
     return setting=="1" || (setting.empty() && exact_held_scene && held_reservation_allowed() &&
         std::strcmp(g_shader_backend,"dx12")==0 && post::mode()==2);
@@ -4103,7 +4104,25 @@ struct Blit {
     RetainedPicture picture{};
     std::unique_ptr<std::remove_pointer_t<WGPUBindGroup>,decltype(&wgpuBindGroupRelease)> group{nullptr,wgpuBindGroupRelease};
     WGPUBindGroup binding() const { return group.get(); }
-} left, right, held_world, last_interior;
+} left, right, last_interior;
+struct HeldPictures {
+    std::array<RetainedPicture,::at1::scene_motion::max_held_sources> pictures{};
+    std::array<PresentationClock::time_point,::at1::scene_motion::max_held_sources> deadlines() const {
+        std::array<PresentationClock::time_point,::at1::scene_motion::max_held_sources> result{};
+        for (unsigned i=0;i<pictures.size();++i) result[i]=pictures[i].motion_deadline;
+        return result;
+    }
+    const RetainedPicture *find(std::uint64_t token) const {
+        if (token) for (const auto &picture:pictures) if (picture.frame==token) return &picture;
+        return nullptr;
+    }
+    const RetainedPicture *at(PresentationClock::time_point deadline) const {
+        const RetainedPicture *latest=nullptr;
+        for (const auto &picture:pictures)
+            if (picture.frame && picture.motion_deadline<=deadline) latest=&picture;
+        return latest;
+    }
+} held_world;
 struct Certificate {
     hw::SceneMotionFrame sealed;
     Blit blit;
@@ -4265,22 +4284,32 @@ void publish() try {
         held_world={};
         last_interior={};
         last_interior_target.reset();
-        ::at1::wgpu_scene::HeldWorldSource transport;
+        std::array<::at1::wgpu_scene::HeldWorldSource,::at1::scene_motion::max_held_sources> transport{};
         const auto display=at1::window_ui::display();
-        const auto *middle=find_retained_source(sealed.held_world_source);
         const char *held_proof=nullptr;
         if (sealed.held_world_source) {
-            if (!middle) held_proof="no-retained-transport";
-            else if (!output->right().target || middle->held_world_of!=right.picture.frame ||
-                     middle->held_world_color!=output->right().target->color()) held_proof="world-color";
-            else if (hp::source_edge.motion_deadline(middle->frame)!=middle->motion_deadline) held_proof="transport-deadline";
-            else if (!motion_window_aperture(right.picture,*middle,display) ||
-                     !motion_window_aperture(*middle,picture,display)) held_proof="window-layer";
-            else {
-                transport={middle->frame,ns(middle->motion_deadline),middle->motion_timeline,middle->held_world_color};
-                held_world.picture=*middle;
-                held_proof="matched";
+            held_proof="transport-gap";
+            const auto first=right.picture.frame;
+            if (output->right().target && first && sealed.held_world_source>first &&
+                sealed.held_world_source-first<=transport.size() && sealed.held_world_source==sealed.picture-1) {
+                const RetainedPicture *preceding=&right.picture;
+                held_proof=nullptr;
+                for (unsigned i=0;i<sealed.held_world_source-first;++i) {
+                    const auto *middle=find_retained_source(first+i+1);
+                    if (!middle) held_proof="no-retained-transport";
+                    else if (middle->held_world_of!=preceding->frame ||
+                             middle->held_world_color!=output->right().target->color()) held_proof="world-color";
+                    else if (hp::source_edge.motion_deadline(middle->frame)!=middle->motion_deadline) held_proof="transport-deadline";
+                    else if (!motion_window_aperture(*preceding,*middle,display)) held_proof="window-layer";
+                    if (held_proof) break;
+                    transport[i]={middle->frame,ns(middle->motion_deadline),middle->motion_timeline,middle->held_world_color};
+                    held_world.pictures[i]=*middle;
+                    preceding=middle;
+                }
+                if (!held_proof && !motion_window_aperture(*preceding,picture,display)) held_proof="window-layer";
             }
+            if (held_proof) { transport={};held_world={}; }
+            else held_proof="matched";
         }
         const ::at1::wgpu_scene::MotionSource source{sealed.picture,ns(deadline),next.fence,sealed.target,
             ns(next.produced),picture.motion_timeline,transport};
@@ -4290,9 +4319,9 @@ void publish() try {
                 " host=%lld/%lld/%lld ee=%lld/%lld/%lld epoch=%llu/%llu/%llu non_alias=%u\n",
                 (unsigned long long)previous.token,(unsigned long long)sealed.held_world_source,
                 (unsigned long long)source.token,held_proof,(unsigned long long)pending_original_frame(),
-                (long long)previous.deadline_ns,(long long)transport.deadline_ns,(long long)source.deadline_ns,
-                (long long)previous.timeline.time_ns,(long long)transport.timeline.time_ns,(long long)source.timeline.time_ns,
-                (unsigned long long)previous.timeline.epoch,(unsigned long long)transport.timeline.epoch,
+                (long long)previous.deadline_ns,(long long)transport[0].deadline_ns,(long long)source.deadline_ns,
+                (long long)previous.timeline.time_ns,(long long)transport[0].timeline.time_ns,(long long)source.timeline.time_ns,
+                (unsigned long long)previous.timeline.epoch,(unsigned long long)transport[0].timeline.epoch,
                 (unsigned long long)source.timeline.epoch,unsigned(previous.target && previous.target->disjoint(*source.target)));
         }
         const ::at1::wgpu_scene::AuthoredPose pose{source.token,sealed.continuity,source.timeline.time_ns,source.target->layout(),
@@ -4308,9 +4337,9 @@ void publish() try {
         totals.paired+=paired;
         if (!paired) held_world={};
         const auto hz=hp::source_edge.motion_hz();
-        const auto middle_deadline=held_world.picture.motion_deadline;
+        const auto middle_deadlines=held_world.deadlines();
         const auto can_warm=[&] {
-            const bool parallel=parallel_finish_enabled(hz==360 && middle_deadline!=PresentationClock::time_point{});
+            const bool parallel=parallel_finish_enabled(middle_deadlines[0]!=PresentationClock::time_point{});
             return optional_finish.can_prepare(g_live_submissions.epoch,record_cost,PresentationClock::now()) &&
                 optional_finish.start(parallel);
         };
@@ -4320,9 +4349,9 @@ void publish() try {
         const auto &a=output->left();
         const bool shown=paired && g_last_native_source==a.token && right.picture.frame==a.token;
         const bool missed=paired && !hp::nominal_motion_room(hz,right.picture.motion_deadline,deadline,published,
-            shown ? g_last_native_shown : right.picture.motion_deadline,middle_deadline);
+            shown ? g_last_native_shown : right.picture.motion_deadline,middle_deadlines);
         totals.missed_natural+=missed;
-        if (missed && reserve && shown && !transport && pending_original_frame()==sealed.picture &&
+        if (missed && reserve && shown && !transport[0] && pending_original_frame()==sealed.picture &&
             motion_window_pair(right.picture,picture,display)) {
             const auto plan=hp::pair_midpoint(hz,timing.nominal_period,time(a.produced_ns),next.produced,
                 g_last_native_shown,published,deadline,hp::boundary.deadline());
@@ -4340,7 +4369,7 @@ void publish() try {
                 const auto now=std::max(PresentationClock::now(),show);
                 unsigned ordinal=0;
                 for (;;) {
-                    const auto window=hp::motion_window(hz,first,deadline,show,now,ordinal,middle_deadline);
+                    const auto window=hp::motion_window(hz,first,deadline,show,now,ordinal,middle_deadlines);
                     if (!window.ordinal) break;
                     ordinal=window.ordinal;
                     ordinals|=1u<<(ordinal-1);
@@ -4363,21 +4392,22 @@ void publish() try {
 } catch (const std::bad_alloc &) { ++refused; clear(); }
 
 bool owns_held_source(std::uint64_t token,PresentationClock::time_point now) {
-    if (!token || token!=held_world.picture.frame || !output || !output->paired() ||
+    const auto *middle=held_world.find(token);
+    if (!middle || !output || !output->paired() ||
         g_last_native_source!=left.picture.frame || !held(right.picture,now) ||
         !motion_window_pair(left.picture,right.picture,at1::window_ui::display()) ||
-        !motion_window_aperture(left.picture,held_world.picture,at1::window_ui::display())) return false;
+        !motion_window_aperture(left.picture,*middle,at1::window_ui::display())) return false;
     // Never rewind a moving world to a transport hold. Before any motion
     // actually shows, offer the exact held original if its first grid turn
     // expired before a composite could be shown.
     namespace hp=host_presentation;
-    return last_interior.binding() || now<held_world.picture.motion_deadline+
+    return last_interior.binding() || now<middle->motion_deadline+
         hp::motion_grid(hp::source_edge.motion_hz());
 }
 
 bool reserve_held_source(const ScheduledMotionPair &pair,bool parallel) {
-    return parallel && held_reservation_allowed() && pair.held_deadline!=PresentationClock::time_point{} &&
-        !last_interior.binding() && pending_original_frame()==held_world.picture.frame;
+    const auto *middle=held_world.find(pending_original_frame());
+    return parallel && held_reservation_allowed() && middle && middle->motion_deadline<pair.after_deadline;
 }
 } // namespace motion
 
@@ -9832,25 +9862,27 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     if (adaptive && (requested.ordinal!=1 || requested.deadline!=pair.midpoint || requested.expires!=pair.midpoint_expires))
         return PictureAdmission::no_work;
     namespace hp=host_presentation;
-    const bool held_360=motion::async_finish && !adaptive && requested.hz==360 &&
-        pair.held_deadline!=PresentationClock::time_point{};
-    if ((prequeue && !held_360) ||
+    const bool held_interval=motion::async_finish && !adaptive &&
+        pair.held_deadlines[0]!=PresentationClock::time_point{};
+    const auto *pending_hold=motion::held_world.find(pending_original_frame());
+    if ((prequeue && !held_interval) ||
         (pass==MotionPass::prepare && (adaptive || now+hp::motion_record_lead>=requested.deadline)))
         return PictureAdmission::no_work;
     auto lead=hp::Clock::duration(adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead);
     if (pass==MotionPass::prepare) lead=hp::motion_grid(requested.hz);
-    const bool parallel=motion::parallel_finish_enabled(held_360);
-    const bool reserved_held=prequeue && requested.deadline==pair.held_deadline && motion::reserve_held_source(pair,parallel);
+    const bool parallel=motion::parallel_finish_enabled(held_interval);
+    const bool reserved_held=prequeue && pending_hold && requested.deadline==pending_hold->motion_deadline &&
+        motion::reserve_held_source(pair,parallel);
     if (prequeue) lead=std::chrono::nanoseconds(reserved_held
         ? ::at1::wgpu_scene::reserved_held_lookahead_ns(motion::output->left(),motion::output->right(),
-                                                       motion::ns(requested.deadline),requested.ordinal)
+                                                       motion::ns(requested.deadline),requested.ordinal,requested.hz)
         : ::at1::wgpu_scene::held_record_limit_ns);
     const auto count=[&](motion::ReceiptTotals::Turn why) { motion::totals.turn(pair.after,requested.ordinal,why); };
     count(motion::ReceiptTotals::offered_turn);
     auto &cap=hp::boundary;
     const auto preview=[&](PresentationClock::time_point at) {
         return cap.preview_motion(std::max(at,requested.deadline),requested.expires,
-                                  pair.after_deadline,!adaptive && requested.hz==360);
+                                  pair.after_deadline,adaptive ? 0u : requested.hz);
     };
     if (preview(now)==PresentationClock::time_point{}) {
         count(motion::ReceiptTotals::cap_blocked);
@@ -9862,7 +9894,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     const bool spare=check_credit && g_live_submissions.try_spare(/*refresh_completion=*/true);
     ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
         motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,
-        std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count(),prequeue,reserved_held};
+        std::chrono::duration_cast<std::chrono::nanoseconds>(lead).count(),prequeue,reserved_held,requested.hz};
     const bool sources_ready=motion::output->left().sealed.reached_by(slot.completed) &&
         motion::output->right().sealed.reached_by(slot.completed);
     const auto queue_report=[&](motion::PreparationResult result,std::uint64_t observed=0,std::uint64_t required=0) {
@@ -9915,7 +9947,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
         // its fence here serialized both costs inside the short optional slot.
         // Bank reuse still checks its last reader. Only the guarded take above
         // may submit, retaining the mandatory source's queue credit.
-        const bool record_turn=held_360 ? prequeue : early;
+        const bool record_turn=held_interval ? prequeue : early;
         if (record_turn) {
             const auto report=[&](motion::PreparationResult result,PresentationClock::time_point at,
                                   PresentationClock::duration cost={}) {
@@ -9929,10 +9961,9 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
             // After an actual interior, a later warm recording must still
             // leave room for the exact intervening source that owns the FIFO.
             // Already prepared or queued draws have passed this new-work gate.
-            if (held_360 && parallel && motion::last_interior.binding() &&
-                pending_original_frame()==motion::held_world.picture.frame) {
+            if (held_interval && parallel && motion::last_interior.binding() && pending_hold) {
                 const auto cost=finish.preparation_cost(key.epoch,motion::record_cost,now);
-                const auto held_runway=pair.held_deadline-now;
+                const auto held_runway=pending_hold->motion_deadline-now;
                 if (cost>held_runway) {
                     motion::preparation_journal.add(motion::PreparationResult::held_source_pressure,
                         pair.before,pair.after,requested.ordinal,now,held_runway,cost);
@@ -9998,14 +10029,17 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
     now=PresentationClock::now();
     slot.now_ns=motion::ns(now);
     const auto pending=pending_original_frame();
-    const bool middle_due=pending==motion::held_world.picture.frame &&
+    const auto *pending_middle=motion::held_world.find(pending);
+    const bool middle_due=pending_middle &&
         motion::owns_held_source(pending,now);
     const auto &right=motion::right.picture;
     slot.spare=motion::held(right,now) && preview(now)==now &&
         (pending==pair.after || middle_due);
     const auto &left=motion::left.picture;
-    const auto *middle=pair.held_deadline!=PresentationClock::time_point{} && requested.deadline>=pair.held_deadline
-        ? &motion::held_world.picture : nullptr;
+    auto *middle=motion::held_world.at(requested.deadline);
+    // Retire the exact FIFO source at most once. A late grid turn cannot skip
+    // an older held HUD and attest a newer overlay out of source order.
+    if (middle && pending_middle && middle->frame>pending_middle->frame) middle=pending_middle;
     // A successful acquisition has to complete its swapchain lifecycle.
     // After expiry close it with the last shown original, not stale motion
     // and not an early first ACK of the held successor.
@@ -10083,10 +10117,10 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested,MotionPass 
 void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
     if (!slot.ordinal || !motion::async_finish || scheduled_picture_available()) return;
     namespace hp=host_presentation;
-    if (slot.hz==360) {
+    {
         const auto pair=scheduled_motion_pair();
         if (pair && pair.before==slot.before && pair.after==slot.after &&
-            pair.held_deadline!=PresentationClock::time_point{}) {
+            pair.held_deadlines[0]!=PresentationClock::time_point{}) {
             const auto now=PresentationClock::now();
             auto &existing=motion::early_slot;
             if (existing.ordinal && now<existing.expires) {
@@ -10094,7 +10128,9 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
                 return;
             }
             existing={};
-            const auto last_due=motion::last_interior.binding() ? pair.after_deadline : pair.held_deadline;
+            const auto *pending=motion::held_world.find(pending_original_frame());
+            const auto held_deadline=pending ? pending->motion_deadline : PresentationClock::time_point{};
+            const auto last_due=pending ? held_deadline : pair.after_deadline;
             const auto report=[&](motion::PreparationResult result,unsigned ordinal=0,
                                   PresentationClock::duration cost={}) {
                 motion::preparation_journal.add(result,pair.before,pair.after,ordinal,now,last_due-now,cost);
@@ -10118,6 +10154,11 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
                 }
             }
             const auto cost=motion::optional_finish.preparation_cost(g_live_submissions.epoch,motion::record_cost,now);
+            if (parallel && motion::last_interior.binding() && pending && cost>held_deadline-now) {
+                motion::preparation_journal.add(motion::PreparationResult::held_source_pressure,
+                    pair.before,pair.after,slot.ordinal,now,held_deadline-now,cost);
+                return;
+            }
             const auto cost_limit=std::chrono::nanoseconds(::at1::wgpu_scene::held_record_limit_ns);
             if (cost>cost_limit) {
                 report(motion::PreparationResult::cost_limit,0,cost);
@@ -10127,7 +10168,7 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
             unsigned skipped=slot.ordinal-1;
             for (;;) {
                 const auto candidate=hp::motion_window(slot.hz,pair.before_deadline,pair.after_deadline,
-                                                       pair.shown,now,skipped,pair.held_deadline);
+                                                       pair.shown,now,skipped,pair.held_deadlines);
                 // A later slot cannot keep H's exact HUD alive when
                 // nothing has shown yet in the certified pair.
                 if (!candidate.ordinal || candidate.deadline>last_due) {
@@ -10135,22 +10176,22 @@ void prepare_nominal_motion(const ScheduledMotionSlot &slot) {
                     return;
                 }
                 skipped=candidate.ordinal;
-                const auto lead=reserve_held && candidate.deadline==pair.held_deadline
+                const auto lead=reserve_held && candidate.deadline==held_deadline
                     ? std::chrono::nanoseconds(::at1::wgpu_scene::reserved_held_lookahead_ns(
-                        motion::output->left(),motion::output->right(),motion::ns(candidate.deadline),candidate.ordinal))
+                        motion::output->left(),motion::output->right(),motion::ns(candidate.deadline),candidate.ordinal,slot.hz))
                     : cost_limit;
                 if (candidate.deadline-now>lead) {
-                    if (reserve_held && candidate.deadline<pair.held_deadline) continue;
+                    if (reserve_held && candidate.deadline<held_deadline) continue;
                     report(motion::PreparationResult::no_runway,0,cost);
                     return;
                 }
-                const auto legal=hp::boundary.preview_motion(candidate.deadline,candidate.expires,pair.after_deadline,true);
+                const auto legal=hp::boundary.preview_motion(candidate.deadline,candidate.expires,pair.after_deadline,slot.hz);
                 if (legal==PresentationClock::time_point{} || legal-now<cost) continue;
                 // If the first legal interior would leave too little time
                 // to record and finish H's own pose, save that worker turn
                 // for exact H. An actual earlier pose is still allowed
                 // when two preparations fit inside the original grid.
-                if (reserve_held && candidate.deadline<pair.held_deadline && pair.held_deadline-legal<cost) {
+                if (reserve_held && candidate.deadline<held_deadline && held_deadline-legal<cost) {
                     report(motion::PreparationResult::held_slot_reserved,candidate.ordinal,cost);
                     continue;
                 }
@@ -10197,7 +10238,7 @@ ScheduledMotionPair scheduled_motion_pair() {
                 turn.plan.due,turn.plan.expires};
     }
     return {a.token,b.token,left.motion_deadline,right.motion_deadline,g_last_native_shown,{},{},
-            motion::held_world.picture.motion_deadline};
+            motion::held_world.deadlines()};
 }
 
 

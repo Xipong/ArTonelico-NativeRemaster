@@ -1510,13 +1510,15 @@ MotionWork next_motion_work(host_presentation::Clock::time_point now) {
     if (!pair.before || !pair.after ||
         hp::source_edge.motion_deadline(pair.before) != pair.before_deadline ||
         hp::source_edge.motion_deadline(pair.after) != pair.after_deadline ||
-        (pair.held_deadline!=hp::Clock::time_point{} && hp::source_edge.motion_deadline(pair.before+1)!=pair.held_deadline) ||
         now >= pair.after_deadline) return {};
+    for (unsigned i=0;i<pair.held_deadlines.size();++i)
+        if (pair.held_deadlines[i]!=hp::Clock::time_point{} &&
+            hp::source_edge.motion_deadline(pair.before+i+1)!=pair.held_deadlines[i]) return {};
     auto &turn = g_window_motion;
     if (pair.before != turn.before || pair.after != turn.after) turn = {pair.before,pair.after};
     const auto window = adaptive ? (!turn.consumed && now<pair.midpoint_expires ?
         hp::MotionWindow{pair.midpoint,pair.midpoint_expires,1} : hp::MotionWindow{}) :
-        hp::motion_window(hz,pair.before_deadline,pair.after_deadline,pair.shown,now,turn.consumed,pair.held_deadline);
+        hp::motion_window(hz,pair.before_deadline,pair.after_deadline,pair.shown,now,turn.consumed,pair.held_deadlines);
     if (!window.ordinal) return {{},{},true};
     const auto lead = adaptive ? hp::slow_motion_record_lead : hp::motion_record_lead;
     return {{pair.before, pair.after, window.deadline, window.expires, static_cast<unsigned>(hz), window.ordinal},

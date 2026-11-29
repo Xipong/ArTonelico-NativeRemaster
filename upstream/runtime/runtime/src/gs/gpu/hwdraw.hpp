@@ -306,7 +306,7 @@ struct SceneMotionFrame {
     ::at1::effect_author::Group group;
     std::vector<::at1::wgpu_scene::AuthoredPart> parts;
     ::at1::wgpu_scene::MotionScene::Lease scene;
-    std::uint64_t held_world_source{}; // exact intervening scanout of the previous world's color
+    std::uint64_t held_world_source{}; // last tick in the contiguous confirmed hold of the previous world's color
 };
 // Render owner only. Capture never changes canonical draw admission, and
 // defaults to off. A seal is consumable once, after its command is recorded.
