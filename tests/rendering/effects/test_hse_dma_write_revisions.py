@@ -10,10 +10,12 @@ def function(source,signature):
 def test_actual_dma_writers(tmp_path):
     source=(ROOT/'upstream/runtime/runtime/src/dmac.cpp').read_text()
     selected='\n'.join(function(source,s) for s in ['std::uint8_t *vu_window(', 'std::uint8_t *target(', 'bool ipu_push(', 'std::size_t ipu_push_many('])
-    # Test-only taps at resolved RAM target and actual fast bulk bypass.
+    memory=(ROOT/'upstream/runtime/runtime/include/ps2/memory.hpp').read_text()
+    selected=function(memory,'inline void copy_to_ram(')+'\n'+selected
+    # Test-only taps at resolved RAM target and the common actual bulk writer.
     for anchor,extra in [
-        ('scene_registry_revision::written(address & (kRamSize - 16),16);','if(observe)revisions.written(address & (kRamSize - 16),16);'),
-        ('scene_registry_revision::written(c.madr & (kRamSize - 16),unsigned(n * 16));','if(observe)revisions.written(c.madr & (kRamSize - 16),unsigned(n * 16));')]:
+        ('if (bytes) scene_registry_revision::written(address & (kRamSize - 16),bytes);','if(observe && bytes)revisions.written(address & (kRamSize - 16),bytes);'),
+        ('scene_registry_revision::written(at, static_cast<unsigned>(bytes));','if(observe)revisions.written(at,static_cast<unsigned>(bytes));')]:
         assert selected.count(anchor)==1
         selected=selected.replace(anchor,anchor+'\n'+extra)
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
@@ -38,6 +40,7 @@ int main(){using at1::hse_write_revisions::Stamp;Stamp stamp{};constexpr unsigne
  // Identical source functions with observer off/on: byte output and channel accounting agree.
  for(bool watched:{false,true}){std::array<std::uint8_t,48> reference{};for(bool on:{false,true}){observe=on;g_watch_on=watched;std::memset(g_ram+at,0,48);finishes=0;g_ch[3]={0x100,3,at};arm(at+16,16);assert(ipu_push_many(data.data(),4)==3);assert(g_ch[3].madr==at+48&&g_ch[3].qwc==0&&finishes==1);assert(revisions.unchanged(stamp)==!on);if(!on)std::memcpy(reference.data(),g_ram+at,48);else assert(!std::memcmp(reference.data(),g_ram+at,48));}}
  observe=true;g_watch_on=false;
+ arm(at,16);assert(target(at,0)==g_ram+at && revisions.unchanged(stamp));
  // DMA bit31 targets SPR, NOT the EE cached RAM alias at the same numeric address.
  arm(at,16);g_ch[3]={0x100,1,0x80000000u|at};assert(ipu_push(data.data()));assert(revisions.unchanged(stamp)&&!std::memcmp(g_spr,data.data(),16));
  // VU DMA window must not be mistaken for its RAM mirror.

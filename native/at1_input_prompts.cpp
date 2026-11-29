@@ -371,9 +371,9 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     }
     if(scratch && bytes>at1::native_packets::kBankBytes-offset%at1::native_packets::kBankBytes)return false;
     const auto depth=ld32(0xa7a798);
-    // Only the original System footer's authenticated confirm action. The
-    // exact same qualified scopes translated by the ELF UI owner may use it.
-    if (scratch && !g_watch_on && id==0 && legend.mark==Mark::enter &&
+    // Every authenticated prompt uses the same authored raster contract.
+    // Geometry admission retains exact coverage and terminal source registers.
+    if (scratch && !g_watch_on &&
         (it->source ? it->source->pointer : it->certified_pointer)==source &&
         ::at1::native_ui::packet_consumer::consume.load()) try {
         if (::at1::deferred_enter::reserve(offset,{x,y,w,h,depth,unsigned(c.r[2].d[0]>>24)&255,rects})) {

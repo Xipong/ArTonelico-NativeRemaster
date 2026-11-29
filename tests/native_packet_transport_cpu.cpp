@@ -19,7 +19,13 @@
 #include <source_location>
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-bool g_watch_on=false;
+bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
+void watch_hit(std::uint32_t,std::uint32_t,const char*){std::abort();}
+std::uint16_t slow_ld16(std::uint32_t){std::abort();}
+std::uint32_t slow_ld32(std::uint32_t){std::abort();}
+std::uint64_t slow_ld64(std::uint32_t){std::abort();}
+void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
+void slow_st32(std::uint32_t,std::uint32_t){std::abort();}
 namespace gif {
 bool try_tim2_upload(unsigned,const std::uint8_t*,unsigned) { return false; }
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);
@@ -76,7 +82,8 @@ bool render() {
  return true;
 }
 }
-void write_image(const std::uint8_t*,unsigned n){image_qwords+=n;}
+std::vector<std::uint8_t> image_bytes;
+void write_image(const std::uint8_t *data,unsigned n){image_qwords+=n;image_bytes.insert(image_bytes.end(),data,data+n*16);}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
 namespace queue {
 /* ACTUAL_QUEUE_TYPES */
@@ -167,7 +174,7 @@ auto held_state(){
 }
 void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
- ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;
+ ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::image_bytes.clear();ps2::gs::reject_gpu=false;ps2::gs::trace=false;
  ps2::gs::g_title_capture={};ps2::gs::g_new_game_scratch={};ps2::gs::g_new_game_band={};
  ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::vu_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
@@ -378,12 +385,22 @@ void mixed_enter_tim2() {
  enter::Geometry shape{1728*16+19,1824*16+23,320,352,0x123456,64,{}};
  for(int y=0;y<15;++y)for(int x:{1,5,9})shape.spans.push_back({x,y,x+2,y+1});
  const auto a=enter::draw(shape);check(bool(a));
+ const auto submit=[](std::span<const std::uint8_t> before,const enter::Draw &draw,
+                       std::span<const std::uint8_t> after) {
+  std::array<std::uint8_t,8192> packet{};
+  const auto logical=(1+2*draw.tail.spans)*16;
+  std::copy(before.begin(),before.end(),packet.begin());
+  std::copy(after.begin(),after.end(),packet.begin()+before.size()+logical);
+  const enter::Operation op{unsigned(before.size()),logical,draw};
+  return gif::transfer_deferred(std::span(packet).first(before.size()+logical+after.size()),{&op,1});
+ };
+
  bool mixed_id_refused=false;
  try {
   gif::render_native_queued(reinterpret_cast<const std::uint8_t *>(&*a),0,sizeof(*a),true);
  } catch(const std::logic_error &) {mixed_id_refused=true;}
  check(mixed_id_refused);
- const auto bytes=enter::Lease::max_bytes;
+ constexpr unsigned bytes=91*16;
  std::array<std::uint8_t,bytes> original{};
  shape.write(original.data());
  auto other=shape;
@@ -397,12 +414,12 @@ void mixed_enter_tim2() {
  const auto mask=[](bool value){q::who=q::Role::Vu;gif::set_path3_masked(value);q::who=q::Role::Emulation;};
  const auto one=[&] {mask(false);mask(true);drain(false);q::who=q::Role::Emulation;};
  mask(true);
- check(gif::transfer_deferred({},*a,{}));
+ check(submit({},*a,{}));
  const at1_tim2_transfer::Setup setup{0x0201001000000000ull,8ull|(2ull<<32),2};
  std::array<std::uint8_t,32> pixels{};
  q::post(q::kScratchUpload,3,q::tim2_setup,&setup,sizeof setup);
  q::post(q::kScratchUpload,3,q::tim2_pixels,pixels.data(),pixels.size());
- check(gif::transfer_deferred({},*b,{}));
+ check(submit({},*b,{}));
  std::array<std::uint8_t,48> movie{};
  movie.front()=55;
  q::post(q::kScratchUpload,3,q::movie_upload,movie.data(),movie.size());
@@ -435,14 +452,91 @@ void mixed_enter_tim2() {
  check(*scratch_bytes(offset+8,1)==0xd7 && g_spr[offset+9]==0xa5);
  check(*scratch_bytes(offset+9,1)==original[9] && g_spr[offset+8]==0xd7);
  const auto *tag=reinterpret_cast<const std::uint8_t *>(raw.data());
- check(!gif::transfer_deferred({tag,16},*a,{}) && gs::writes.empty());
+ check(!submit({tag,16},*a,{}) && gs::writes.empty());
  scratch_revision::before_overwrite(0,kScratchpadSize);
  check(std::ranges::all_of(enter::banks,[](const auto &bank) {
      return std::ranges::none_of(bank,[](const auto &entry){return bool(entry);});
  }));
 }
 
+void mixed_deferred_ranges() {
+ using namespace ps2;
+ namespace enter=at1::deferred_enter;
+ namespace q=gs::queue;
+ enter::Geometry ink{1728*16+19,1824*16+23,320,352,0x123456,64,{{1,0,3,1},{5,0,7,1},{2,2,8,3}}};
+ const auto draw=enter::draw(ink);check(draw && draw->tail.spans==3);
+ enter::HseSource source{{128,129,130,131},{0x8100,0x8200},{0x8200,0x8300},{0x40,0x140},{0x50,0x150},0xfffffff0,0xff0};
+ constexpr unsigned ink_at=32,hse_at=32+112+32,total=hse_at+112;
+ const std::array<std::uint64_t,4> raw{0x1000000000008001ull,0xe,77,0x1a};
+ for (unsigned mode:{0u,1u,2u}) {
+  fresh(mode);scratch_revision::before_overwrite(0,kScratchpadSize);
+  dma_fixture::g_ch[2].chcr=0x101;
+  std::fill_n(g_spr,kScratchpadSize,0xa5);
+  std::memcpy(g_spr,raw.data(),sizeof raw);std::memcpy(g_spr+ink_at+112,raw.data(),sizeof raw);
+  std::array<std::uint8_t,total> logical;std::copy_n(g_spr,total,logical.data());
+  ink.write(logical.data()+ink_at);source.write(logical.data()+hse_at);
+  check(enter::reserve(ink_at,ink));
+  auto *sprite=enter::reserve_hse(hse_at);check(sprite);*sprite=source;
+  check(enter::complete_bank(0x80000000,total).count==2);
+  const auto rev=scratch_revision::snapshot64(ink_at);
+  check(ld8(kScratchpadBase+ink_at)==logical[ink_at] && g_spr[ink_at+1]==0xa5);
+  check(scratch_revision::matches64(rev));
+  check(ld64(kScratchpadBase+hse_at+24)==0xa5a5a5a5a5a5a5a5ull);
+  const auto hse_before=gs::hse_values.size();
+  dma_fixture::deliver(2,0x80000000,total/16);
+  // DMA owns compact values; it has not turned the bank into a raw read.
+  check(g_spr[ink_at+1]==0xa5 && g_spr[hse_at+32]==0xa5);
+  if (mode) flush();
+  check(gs::hse_values.size()==hse_before+2 && !gif::g_paths[3].active);
+  check(gs::writes.front()==std::pair<unsigned,std::uint64_t>{0x1a,77});
+  check(std::ranges::equal(std::span(scratch_bytes(0,total),total),logical));
+  check(scratch_revision::matches64(rev));
+  // Published intervals are readable, but cannot be published a second time.
+  check(!enter::complete_bank(0x80000000,total));
+  scratch_revision::written(hse_at+33,1);g_spr[hse_at+33]=0xd7;logical[hse_at+33]=0xd7;
+  check(std::ranges::equal(std::span(scratch_bytes(0,total),total),logical));
+ }
+ // Two independent coverage authors fit the unchanged two-slot bank bound.
+ fresh(0);scratch_revision::before_overwrite(0,kScratchpadSize);
+ check(enter::reserve(0,ink) && enter::reserve(128,ink));
+ const auto third_revision=scratch_revision::snapshot64(256);
+ check(!enter::reserve(256,ink) && scratch_revision::matches64(third_revision));
+ auto complete=enter::complete_bank(0x80000000,240);check(complete.count==2);
+ // Replacing a full-write prompt by a sparse writer preserves the prompt's
+ // three unwritten lanes, even when its other bytes were never read.
+ complete.leases[0]->detached=true;
+ std::array<std::uint8_t,112> old{},expected{};ink.write(old.data());expected=old;source.write(expected.data());
+ auto *replacement=enter::reserve_hse(0);check(replacement);*replacement=source;
+ check(std::ranges::equal(std::span(scratch_bytes(0,112),112),expected));
+ scratch_revision::invalidate();check(!enter::complete_bank(0x80000000,240));
+ std::array<std::uint8_t,112> second{};ink.write(second.data());
+ check(std::ranges::equal(std::span(scratch_bytes(128,112),112),second));
+ // Wrapped reads and stores retain both banks' logical bytes.
+ scratch_revision::before_overwrite(0,kScratchpadSize);
+ check(enter::reserve(0,ink));replacement=enter::reserve_hse(kScratchpadSize-112);check(replacement);*replacement=source;
+ scratch_revision::before_access(kScratchpadSize-8,24);
+ check(g_spr[0]==old[0] && g_spr[15]==old[15]);
+ scratch_revision::written(kScratchpadSize-8,24);
+ check(!enter::complete_bank(0x80000000,112));
+ // An invalid later interval refuses the entire batch before its first draw.
+ fresh(2);std::array<std::uint8_t,256> packet{};
+ const std::array<enter::Operation,2> bad{{{0,112,*draw},{96,112,*draw}}};
+ check(!gif::transfer_deferred(packet,bad) && q::vu_messages.empty() && q::render_messages.empty() && gs::writes.empty());
+ const std::array<enter::Operation,2> good{{{0,112,*draw},{112,112,*draw}}};
+ check(gif::transfer_deferred(std::span(packet).first(224),good));
+ check(q::vu_messages.size()==2);
+ auto damaged=q::vu_messages.front().bytes;
+ at1::native_packets::OperationHeader header;std::memcpy(&header,damaged.data(),sizeof header);
+ check(header.kind==at1::native_packets::OperationKind::coverage && header.logical_bytes==112);
+ header.kind=static_cast<at1::native_packets::OperationKind>(99);std::memcpy(damaged.data(),&header,sizeof header);
+ bool rejected=false;try {gif::decode_deferred(damaged.data(),damaged.size());} catch(const std::logic_error &){rejected=true;}
+ check(rejected);flush();
+ dma_fixture::g_ch[2].chcr=1;
+ scratch_revision::before_overwrite(0,kScratchpadSize);
+}
+
 int main(){try{
+ mixed_deferred_ranges();
  mixed_enter_tim2();
  ordered_frame_fade();
  gif_state_continuation();
