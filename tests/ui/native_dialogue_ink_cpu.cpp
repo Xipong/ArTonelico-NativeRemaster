@@ -1,3 +1,4 @@
+#include "../native_ink_reference.hpp"
 // Production dialogue painter with controlled guest RAM and font/output boundaries.
 // No game, GDI or GPU is executed: this checks real canvas admission and RAM continuation.
 #include "../../native/at1_ui_text.cpp"
@@ -36,12 +37,12 @@ namespace {
 constexpr unsigned frame=0x1700000,slot=0xc3fb98,text=slot+64,ctx=0x1720000,source=slot+244;
 constexpr labels::MenuCodepoint codec[]{{0x8341,U'ア'},{0x8343,U'イ'}};
 unsigned submitted{};
-const std::uint32_t *last_pixels{};
+const ui::InkGeometry *last_pixels{};
 ui::Canvas captured;
 void check(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
 bool submit(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid submitted dialogue");
-    ++submitted;last_pixels=canvas.rgba.data();captured=canvas;return true;
+    ++submitted;last_pixels=canvas.ink.get();captured=ink_reference::raster(canvas);return true;
 }
 bool refuse(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid rejected dialogue");
@@ -253,7 +254,7 @@ int main(int argc,char **argv) { try {
         ui::Canvas first,second;
         const auto *a=labels::prepare_speaker_name(1,name,x,y,tint,128,first);
         const auto *b=labels::prepare_speaker_name(1,name,x,y,tint,128,second);
-        check(a && a==b && b->rgba.data()==last_pixels && first.rgba.empty() && second.rgba.empty(),
+        check(a && a==b && b->ink.get()==last_pixels && first.rgba.empty() && second.rgba.empty(),
               "steady speaker reallocated and repainted native ink");
         for(const auto &[text,x16,y16,rgb,opacity]:std::array<std::tuple<std::u32string_view,int,int,unsigned,unsigned>,4>{{
                 {U"Лайнер",x,y,tint,64}, {U"Лайнер",x+21,y+2,tint,128},
@@ -322,7 +323,7 @@ int main(int argc,char **argv) { try {
             ui::Canvas scratch;
             const auto *canvas=labels::prepare_speaker_name(1,name,200*16+3,75*16+5,0x4060c0,128,scratch);
             check(canvas,"benchmark ink refused");
-            sum+=canvas->rgba.size();
+            sum+=canvas->ink->glyphs.size();
         };
         prepare_name();
         const auto start=std::chrono::steady_clock::now();
@@ -342,8 +343,8 @@ int main(int argc,char **argv) { try {
         };
         check(draw(20,128)==2 && submitted==1,"initial ink did not submit");
         const auto first=labels::dialogue_cache.ink;
-        check(first && first->canvas.rgba.data()==last_pixels,"first ink buffer was copied instead of retained");
-        check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.rgba.data() &&
+        check(first && first->canvas.ink.get()==last_pixels,"first ink buffer was copied instead of retained");
+        check(draw(20,128)==2 && submitted==2 && last_pixels==first->canvas.ink.get() &&
               labels::dialogue_cache.ink==first,"identical dialogue did not resubmit the exact immutable canvas");
         ui::install(refuse,nullptr);
         bool rejected=false;try {(void)draw(20,128);}catch(const std::runtime_error &){rejected=true;}
@@ -351,7 +352,7 @@ int main(int argc,char **argv) { try {
               ld32(frame+labels::dialogue_mark)==0,
               "cached ink refusal did not fail the admitted owner explicitly");
         ui::install(submit,nullptr);
-        check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.rgba.data() &&
+        check(draw(20,64)==2 && submitted==4 && last_pixels!=first->canvas.ink.get() &&
               labels::dialogue_cache.ink==first,"faded ink reused or evicted the opaque canvas");
         check(draw(21,128)==2 && submitted==5 && labels::dialogue_cache.ink!=first && captured.x==21,
               "changed geometry reused the stale canvas");
