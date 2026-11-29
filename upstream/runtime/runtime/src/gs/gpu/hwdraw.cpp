@@ -1727,7 +1727,11 @@ struct SceneWork {
     struct WorldResource {
         std::shared_ptr<const WorldMesh> mesh;
     };
-    std::map<std::pair<std::uint64_t,std::uint64_t>,WorldResource> world_resources;
+    struct WorldResourceKey {
+        std::uint64_t lifetime{},resource{},variant{};
+        auto operator<=>(const WorldResourceKey &) const = default;
+    };
+    std::map<WorldResourceKey,WorldResource> world_resources;
     struct WorldState {
         std::uint64_t resource{};
         WorldDrawParameters state;WorldParameters uniform;
@@ -5004,7 +5008,7 @@ void scene_world_prepare(const scene_source::WorldMeshResource &source) {
     using namespace live;
     if(!source.resource || !source.lifetime || !source.geometry || !scene_source::valid_lease(*source.geometry))
         throw std::runtime_error("Invalid resident world resource preparation");
-    auto &resource=LV.world_resources[{source.lifetime,source.resource}];
+    auto &resource=LV.world_resources[{source.lifetime,source.resource,source.geometry->variant}];
     if(resource.mesh && resource.mesh->source==source.geometry)return;
     const auto existing=std::ranges::find_if(LV.world_resources,[&](const auto &entry) {
         return entry.second.mesh && entry.second.mesh->source==source.geometry;
@@ -5015,14 +5019,14 @@ void scene_world_prepare(const scene_source::WorldMeshResource &source) {
 }
 
 void scene_world_retire(std::uint64_t lifetime) {
-    std::erase_if(live::LV.world_resources,[=](const auto &entry) { return entry.first.first==lifetime; });
+    std::erase_if(live::LV.world_resources,[=](const auto &entry) { return entry.first.lifetime==lifetime; });
     std::erase_if(live::LV.world_states,[=](const auto &entry) { return entry.first.first==lifetime; });
 }
 
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes) {
     const auto end=std::uint64_t(begin)+bytes;
     std::erase_if(live::LV.world_resources,[=](const auto &entry) {
-        const auto address=std::uint32_t(entry.first.second);
+        const auto address=std::uint32_t(entry.first.resource);
         return address>=begin && std::uint64_t(address)<end;
     });
     std::erase_if(live::LV.world_states,[=](const auto &entry) {
@@ -5067,7 +5071,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         if((bank->color_pages&written).any()) bank->invalidate();
         else if((bank->depth_pages&written).any() && bank->gen->depth_owner!=SC.gen->depth_owner) bank->depth=false;
     }
-    auto &resource=LV.world_resources[{object.lifetime,object.resource}];
+    auto &resource=LV.world_resources[{object.lifetime,object.resource,object.geometry->variant}];
     auto &parameters=LV.world_states[{object.lifetime,object.instance}];
     parameters.resource=object.resource;
     if (!resource.mesh || resource.mesh->source!=object.geometry) {
@@ -7124,7 +7128,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(WGPUCommandEncoder encoder
     object.geometry=expression.geometry;object.program=expression.program;
     // A full source list may contain a non-raster tail. It owns a separate
     // lease while sharing the same real allocation address for retirement.
-    const auto key=std::pair{expression.lifetime,expression.resource^0x0080000000000000ull};
+    const auto key=SceneWork::WorldResourceKey{expression.lifetime,
+        expression.resource^0x0080000000000000ull,expression.geometry->variant};
     auto &resource=LV.world_resources[key];
     if(!resource.mesh || resource.mesh->source!=object.geometry) {
         const auto existing=std::ranges::find_if(LV.world_resources,[&](const auto &entry) {

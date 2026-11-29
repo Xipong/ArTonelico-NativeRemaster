@@ -125,6 +125,7 @@ struct WorldVertex {
 };
 struct WorldGeometry {
     std::uint64_t revision{};
+    std::uint64_t variant{}; // preparation inputs, independent of source-byte revision
     std::uint32_t count{};
     WorldTopology topology{};
     std::vector<WorldVertex> vertices=std::vector<WorldVertex>(world_vertex_capacity);
