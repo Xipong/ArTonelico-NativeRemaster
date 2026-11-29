@@ -139,8 +139,11 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
     data, segments, read = retail
     footers = {0x92de00: 0x2c2b68, 0x92e508: 0x2c8440, 0x92e598: 0x2c880c,
                0x942580: 0x30deb0, 0x9425b0: 0x30e644, 0x9426d0: 0x30f2c0,
-               0x942720: 0x30fa64, 0x942758: 0x30fca0, 0x942928: 0x311bf0,
+               0x942720: 0x30fa64, 0x942758: 0x30fca0, 0x942868: 0x310194,
+               0x942898: 0x310e10, 0x9428c8: 0x3113a0, 0x9428f0: 0x3116d4,
+               0x942928: 0x311bf0,
                0x9616b8: 0x328000}
+    shared_footers = {0x942898: 0x31126c, 0x9428c8: 0x311620, 0x9428f0: 0x3118d8}
     names = {0x8a8a50: 0x6ebac0, 0x8b47f0: 0x6f3de0}
     expected = {
         0x9425e8: ('装備変更', 'Сменить экипировку'),
@@ -153,7 +156,7 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
         0x960dd8: ('装備を外す', 'Снять снаряжение'),
         0x960de8: ('グラスノ結晶を外す', 'Извлечь кристалл грасно'),
     }
-    for off, pc in footers.items():
+    for off, pc in (*footers.items(), *shared_footers.items()):
         high, setter, low = read(pc, '<3I')
         assert high >> 16 == 0x3c05 and setter == 0x0c0b1555 and low >> 16 == 0x24a5
         addr = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
@@ -163,6 +166,8 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
         assert controls[-2:] == ['IM00', 'IM01']
         if off == 0x942928:
             assert controls == ['IM06', 'IM00', 'IM01']
+        if off in (0x942868, 0x942898, 0x9428c8, 0x9428f0):
+            assert controls[:-2] == (['IM04', 'IM05'] if off == 0x9428f0 else ['IM04'])
         parts = authored['targets'][key(off)]['parts']
         assert parts[-3:] == ['　Подтвердить', '　Назад', '']
         expected[off] = source, ''.join(p+t for p, t in zip(parts, [*controls, ''], strict=True))
@@ -192,6 +197,7 @@ def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, 
     expected = {
         # Cards item use effect and monster appearance/trophy headings.
         0x92e230: ('使用効果', 'Эффект', [(0x2c5f44, 0x2c5f50)]),
+        0x92e240: ('装備効果', 'Эффект экипировки', [(0x2c5f90, 0x2c5f94)]),
         0x92e2d8: ('出現場所', 'Где встречается', [(0x2c7a00, 0x2c7a04)]),
         0x92e2e8: ('ドロップアイテム', 'Трофеи', [(0x2c7b38, 0x2c7b3c)]),
         # Upgrade and crafting confirmation lists.
@@ -202,6 +208,7 @@ def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, 
         0x960da8: ('コスチューム', 'Костюмы', [(0x319be0, 0x319be4)]),
         0x960eb0: ('始めは歌わない', 'Не петь в начале', [(0x31c54c, 0x31c550)]),
         0x960f08: ('グラスノ結晶', 'Кристалл грасно', [(0x31f530, 0x31f534)]),
+        0x960f28: ('新しいアイテム', 'Новый предмет', [(0x31fe48, 0x31fe4c)]),
         0x960f38: ('古いアイテム', 'Прежний предмет', [(0x31fe50, 0x31fe54)]),
     }
     selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
@@ -227,6 +234,12 @@ def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, 
             assert pointer == ui.guest_address(segments, off, ns)
         emitted.add(off)
     assert emitted == expected.keys() and cursor == len(payload)
+
+    # Both effect labels reach one item-card slot. The comparison panel
+    # switches the same descriptor between the new and previous item.
+    assert read(0x2c5f98, '<I') == (0xadcf02e8,)
+    assert read(0x31fee0, '<I') == (0xae350078,)
+    assert read(0x31ff00, '<I') == (0xae360078,)
 
     # Both cards forward their descriptors. The shared list stores the
     # option's pointer in the widget, then renders through the same draw path.

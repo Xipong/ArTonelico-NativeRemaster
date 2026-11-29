@@ -127,6 +127,7 @@
     "SLPS_256.04:ui/cstr/0092e128": {"source_sha256": "41a568d8bbcf0c40eb90faca81d7e38d21f64b4213a905a4344b02601d39e12f", "parts": ["Использование [", "]"]},
     "SLPS_256.04:ui/cstr/0092e138": {"source_sha256": "30e1c1d8e05e181c460e6e9d537c50519994ffad4b7a8db32aed1f85fbc130ec", "parts": ["Оружие"]},
     "SLPS_256.04:ui/cstr/0092e148": {"source_sha256": "907a6ab434edb32627ffc0fb7c811789990ad94592c3ae40c62685b8b3b9bacb", "parts": ["Кристалл грасно"]},
+    "SLPS_256.04:ui/cstr/0092e240": {"source_sha256": "c829767c5c40cc6f6138f1207c43287e360eaaefd808b2d1f32864af27bb0fca", "parts": ["Эффект экипировки"]},
     "SLPS_256.04:ui/cstr/0092e230": {"source_sha256": "7ffec9d2c897447ee54978cc719430377e691e265f682966738821a00c432f90", "parts": ["Эффект"]},
     "SLPS_256.04:ui/cstr/0092e250": {"source_sha256": "2de51f7f3bbc90e56c001ba72267117c50610216b0b561bbb841ab9754bd762f", "parts": ["Предметы"]},
     "SLPS_256.04:ui/cstr/0092e260": {"source_sha256": "259a6a11253445262198df5b942a3652d472d9531f58821cbfc21cd3d415ed41", "parts": ["Монстры"]},
@@ -1369,6 +1370,10 @@
     "SLPS_256.04:ui/cstr/0092e550": {"source_sha256": "473ba0c40a714ecef407d0f5af8594b9c5a2429c8bc364504cf2c1efad26a4b9", "parts": ["Кого переставить?　　　　Выбор", "　Подтвердить", "　Назад", ""]},
     "SLPS_256.04:ui/cstr/0093c620": {"source_sha256": "bf162795885f89c1ba78e94dca0b51f5113edf94f83cf7f99fdfe31151eb92c6", "parts": ["　　　　　　　　　　　　　　　　　　Выбор", "　Слушать", "　Назад", ""]},
     "SLPS_256.04:ui/cstr/0093c8d0": {"source_sha256": "a2ef9cbc9175d6cb41093e916a57ca8212d13bab49630e4704349a827cd6120a", "parts": ["　　　　　　　　　　　　　　　　　Выбор", "　Смотреть", "　Назад", ""]},
+    "SLPS_256.04:ui/cstr/00942868": {"source_sha256": "7de3a3efe27b1219924269a14448a97f773ec23ab0ad8446a049b1a2998dbb7b", "parts": ["Выбор костюма", "　Подтвердить", "　Назад", ""]},
+    "SLPS_256.04:ui/cstr/00942898": {"source_sha256": "550645461a8b481f8ccaa5563a72f56ebeb8b9b1f647a8bec93ffb457a67ae3f", "parts": ["Выбор героя", "　Подтвердить", "　Назад", ""]},
+    "SLPS_256.04:ui/cstr/009428c8": {"source_sha256": "a5bc18e506a83ec324b6d0cfe4b39e436a8a5558d925c3e245e7535f5d038afe", "parts": ["Выбор песни", "　Подтвердить", "　Назад", ""]},
+    "SLPS_256.04:ui/cstr/009428f0": {"source_sha256": "35fb06e4f72753dde164a48ac61fd921af0aaf741c949ea5f9dfb53c7a2b4bf8", "parts": ["Уровень", "　Смена песни", "　Подтвердить", "　Назад", ""]},
     "SLPS_256.04:ui/cstr/00942928": {"source_sha256": "a94e3785b8505e9b60264396df7c311cf1509ba6c895ef22961b91a8b69da77d", "parts": ["Выбор кристалла грасно", "　Подтвердить", "　Назад", ""]},
     "SLPS_256.04:ui/cstr/00960980": {"source_sha256": "2f644e42d4a5adab3e6d04ac040bc6e9d81f0bd0050b846edc61b1732c3bbbca", "parts": ["Предмет", "　Выбрать", "　Назад", ""]},
     "SLPS_256.04:ui/cstr/00960a18": {"source_sha256": "8cf16d422d19b8ad9f99bf0f944b73975b08138f9d88bb4e9334b14cc39e7138", "parts": ["Количество", "　Принять", "　Назад", ""]},
@@ -7287,6 +7292,7 @@
     "SLPS_256.04:ui/cstr/00960ee8": {"source_sha256": "eb7370b53a812cc8204c75e9de10ad9d1abe1d12d6701faf9b83425f6ae50bd0", "parts": ["Создание: ", ""]},
     "SLPS_256.04:ui/cstr/00960ef8": {"source_sha256": "eb7370b53a812cc8204c75e9de10ad9d1abe1d12d6701faf9b83425f6ae50bd0", "parts": ["Создание: ", ""]},
     "SLPS_256.04:ui/cstr/00960f18": {"source_sha256": "eb7370b53a812cc8204c75e9de10ad9d1abe1d12d6701faf9b83425f6ae50bd0", "parts": ["Создание: ", ""]},
+    "SLPS_256.04:ui/cstr/00960f28": {"source_sha256": "f98d67d45bc2b77a379b6257948ea73e6bd53fead9865f3e90e5a1cb639ce0a0", "parts": ["Новый предмет"]},
     "SLPS_256.04:ui/cstr/00960f38": {"source_sha256": "7496bcaf6b6766ca478ac9f8277b25b049687897f80d357e2fd9829bfcbb3c87", "parts": ["Прежний предмет"]},
     "SLPS_256.04:ui/cstr/009616b8": {"source_sha256": "18ab9449a4688461154f1cf5924091dcabe05d68fdfe1086da8bc3d83d8f8d3e", "parts": ["Выбор героя", "　Подтвердить", "　Назад", ""]}
   }
