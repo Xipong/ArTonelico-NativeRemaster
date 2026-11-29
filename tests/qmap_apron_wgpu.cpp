@@ -45,7 +45,7 @@ extern "C" WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice dev,const WGPUBuf
     return buffer;
 }
 extern "C" void __wrap_wgpuQueueWriteBuffer(WGPUQueue queue,WGPUBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
-    if(const auto it=parameter_pages.find(buffer);it!=parameter_pages.end() && it->second==ParameterPage::immediate && bytes==208) {
+    if(const auto it=parameter_pages.find(buffer);it!=parameter_pages.end() && it->second==ParameterPage::immediate && bytes==ps2::gs::gpu::hw::kWorldUniformBytes) {
         ++world_parameter_writes;world_parameter_bytes+=bytes;
     }
     if(const auto it=parameter_pages.find(buffer);it!=parameter_pages.end() && it->second==ParameterPage::immediate && bytes==128)

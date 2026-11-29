@@ -1390,7 +1390,7 @@ struct WorldUniform {
     std::array<scene_source::Vector,scene_source::floor_clip_capacity> floor_planes{};
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
-static_assert(sizeof(WorldUniform)==352);
+static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
 NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),WGPUBufferUsage_Uniform> world_parameters;
 struct WorldCameraUniform {
     scene_source::Matrix view{},projection{};
@@ -7430,12 +7430,22 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(WGPUCommandEncoder
     return result;
 }
 
+std::shared_ptr<const WorldUvResident> retained_world_uv_value(
+        const std::shared_ptr<scene_source::WorldUvValue> &value) {
+    if(!value)return {};
+    std::lock_guard lock(value->mutex);
+    const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident);
+    if(!resident || resident->device!=LV.ctx.device)
+        throw std::runtime_error("Optional motion UV endpoint not resident");
+    return resident;
+}
+
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(WGPUCommandEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &left,
         const std::shared_ptr<scene_source::WorldUvValue> &right,double alpha) {
-    const auto a=resolve_world_uv_value(encoder,left);
+    const auto a=retained_world_uv_value(left);
     if(!a || alpha<=0 || !right)return a;
-    const auto b=resolve_world_uv_value(encoder,right);
+    const auto b=retained_world_uv_value(right);
     if(alpha>=1)return b;
     if(a==b)return a;
     if(a->sampled_result && a->sampled_right.lock()==b && a->sampled_alpha==alpha)return a->sampled_result;
@@ -7463,7 +7473,13 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(WGPUCommandEncoder 
         const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha);
         result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency);
     }
-    a->sampled_right=b;a->sampled_alpha=alpha;a->sampled_result=result;
+    // A compute result belongs to this optional encoder until submission.
+    // Publishing it on the endpoint would let a cancelled recording poison
+    // future samples. Only CPU literals (written directly to the queue) can
+    // be safely interned across optional encoders.
+    if(x->kind==scene_source::WorldUvExpression::Kind::constant) {
+        a->sampled_right=b;a->sampled_alpha=alpha;a->sampled_result=result;
+    }
     return result;
 }
 
@@ -8520,12 +8536,14 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     const auto &sample_camera=phase_camera ? phase_camera->camera : sample.object.source.camera;
     auto program=sampled_program ? *sampled_program : node.program_state;
     if (!sampled_uv && sample.object.program && sample.object.program->uv && !world_pass.close()) return false;
-    const auto uv=sampled_uv ? sampled_uv : sample.object.program ? resolve_world_uv_value(encoder,sample.object.program->uv) : nullptr;
+    const auto uv=sampled_uv ? sampled_uv : sample.object.program ?
+        (replay ? retained_world_uv_value(sample.object.program->uv) :
+                  resolve_world_uv_value(encoder,sample.object.program->uv)) : nullptr;
     if(uv) {
         program.info[2]=unsigned(uv->value.slice.offset/16);
         program.info[3]=0x80000000u|program.info[2];program.eye[3]=0;
     }
-    if(!sampled_program && uv) {
+    if(!replay && !sampled_program && uv) {
         const auto found=LV.world_states.find({node.source.object.lifetime,node.source.object.instance});
         if(found!=LV.world_states.end() && found->second.resource==node.source.object.resource) {
             auto &original=found->second;
@@ -8602,7 +8620,8 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     WorldPaint paint;
     const bool clipped=state.floor_info[0]!=0;
     if (clipped && !node.mesh->clipped_vertices) return false;
-    const auto draw_count=clipped ? node.mesh->clipped_count : node.mesh->count;
+    const auto draw_count=clipped ? (state.floor_info[1]+state.floor_info[0]-2u)*3u : node.mesh->count;
+    if (clipped && draw_count>node.mesh->clipped_count) return false;
     paint.vertices=clipped ? node.mesh->clipped_vertices.get() : node.mesh->vertices.get();
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();

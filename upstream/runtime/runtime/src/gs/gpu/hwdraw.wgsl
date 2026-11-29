@@ -574,6 +574,13 @@ fn floor_clip_vertex(vertex_index: u32) -> VOut {
     let chart=model_compose(world_camera.projection,world_camera.view);
     let clip=model_product(chart,p.position);
     let first=model_product(chart,polygon[0].position);
+    let second=model_product(chart,polygon[triangle+1u].position);
+    let third=model_product(chart,polygon[triangle+2u].position);
+    // Invalid near-plane vertices must not produce a triangle spanning the
+    // target from the offscreen sentinel. Reject the entire unqualified fan triangle.
+    if(first.w<=0.0 || second.w<=0.0 || third.w<=0.0) {
+        out.pos=vec4f(-2.0,-2.0,-1.0,1.0);return out;
+    }
     let origin=world_depth(first);
     var pose: VIn;
     pose.pos=world_xy(clip);pose.z=f32(i32(world_depth(clip))-i32(origin));
@@ -585,7 +592,6 @@ fn floor_clip_vertex(vertex_index: u32) -> VOut {
     pose.si=select(0u,MATERIAL_AF,(setups[41u]&1048576u)!=0u);
     out=vertex_in_rect(pose,0.5,world_view.rect.xy);
     out.world_depth_origin_plus_one=origin+1u;
-    if(clip.w<=0.0) {out.pos=vec4f(-2.0,-2.0,-1.0,1.0);}
     return out;
 }
 
