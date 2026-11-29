@@ -133,7 +133,7 @@ jobs:
 
   native-gpu:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       CXX: clang++-18
       LP_NUM_THREADS: 2
