@@ -98,6 +98,32 @@ void native_z_only_snapshot_order() {
         Result result;
         result.rgba=seal_read(image);
         need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256),"ordered triangle Z32 readback");
+
+        // A new Z-only draw must not detach the still-published color or
+        // copy its destination RGBA, even when exact Z32 needs a snapshot.
+        auto depth_only=text;
+        depth_only.ctx[0].frame|=0xffffffffull<<32;
+        emit(depth_only,56,2,base+2,0);
+        hw::scene_position(position+1);
+        need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,653},true).width==w,
+             "depth-only writer retains the selected color");
+        const auto later=hw::scene_seal_texture();
+        need(later && later.color==image.color,"depth-only write must not detach published color");
+        hw::scene_prepare(nullptr);
+        const auto depth_encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto color_copies=seal_copy_planes[0];
+        count_seal_work=true;
+        if(auto pass=hw::scene_encode(depth_encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        count_seal_work=false;
+        need(seal_copy_planes[0]==color_copies,"depth-only write must not snapshot destination RGBA");
+        hw::export_dirty_surfaces(depth_encoder);
+        const auto depth_commands=at1HalEncoderFinish(depth_encoder,nullptr);
+        at1HalSubmit(g_queue,1,&depth_commands);
+        at1HalCommandBufferRelease(depth_commands);at1HalEncoderRelease(depth_encoder);
+        hw::scene_submitted();
+        need(seal_read(later)==result.rgba && seal_read(image)==result.rgba,"depth-only write changed a published pixel");
+        need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256) &&
+             result.depth[g_offz32[3][57]/4]==base+2,"masked draw must still write exact Z");
         for (unsigned i=0;i<2;++i) {
             result.copies[i]=seal_copy_planes[i]-before_copies[i];
             result.bytes[i]=seal_copy_plane_bytes[i]-before_bytes[i];

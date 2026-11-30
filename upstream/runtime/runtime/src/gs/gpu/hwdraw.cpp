@@ -490,6 +490,10 @@ Look classify(const std::uint32_t *s, bool decodable) {
     result.ok=true;result.native_compose=true;
     result.blend=(flags&8u)!=0;
     result.mask=format==1 ? 7u : 15u;
+    // A fully protected byte-color attachment is a real zero write mask,
+    // not a shader read/merge/rewrite of its existing pixels.
+    if (s[3]<=1 && (s[4]&(s[3] ? 0xffffffu : ~0u))==(s[3] ? 0xffffffu : ~0u))
+        result.mask=0;
     result.zwrite=(flags&(512u|32u))==512u;
     if (flags&512u) {
         const auto test=(modes>>8)&3u;
@@ -4135,7 +4139,10 @@ void scene_import_transfer(const std::shared_ptr<const native_memory::Coverage> 
     const auto import=[&](Gen *original,const Pg &color,const Pg &depth) {
         const bool color_write=(writes&color).any(),depth_write=(writes&depth).any();
         if(!original || (!color_write && !depth_write)) return;
-        auto *g=writable_scene(original);
+        // A depth-only import cannot modify the published color. Keep the
+        // motion-capture generation boundary until its held-pose contract
+        // is independently certified for depth-only updates.
+        auto *g=(color_write || LV.motion_capture) ? writable_scene(original) : original;
         if(!g) throw std::bad_alloc();
         auto &op=push_op(LOp::MemoryImport,g);
         op.memory_layout.color=color_write;op.memory_layout.depth=depth_write;
@@ -5328,7 +5335,8 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     target.zbp=setup[5]; target.zpsm=setup[6];
     target.maxy=int(setup[11]>>16); target.frame=object.frame;
     scene_bind_target(target);
-    if (!writable_scene(SC.gen.get())) throw std::runtime_error("World target lease allocation failed");
+    if ((access.color || LV.motion_capture) && !writable_scene(SC.gen.get()))
+        throw std::runtime_error("World target lease allocation failed");
     SC.gen->memory_layout.color=access.color; SC.gen->memory_layout.depth=access.depth;
     const auto written=(access.color ? SC.color_pages : Pg{})|(access.depth ? SC.depth_pages : Pg{});
     for(auto *bank:retained_scenes()) if(bank->owned() && bank->gen.get()!=SC.gen.get()) {
@@ -5367,6 +5375,9 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     }
     constexpr auto dependencies=8u|64u|128u|1024u|4096u|65536u;
     if (look.native_compose && setup[3]==0 && !setup[4] && !(setup[0]&dependencies)) words[51]=1;
+    // With no writable color channels and DATE disabled, old RGBA cannot
+    // affect coverage or Z. Retain the exact-Z dependency independently.
+    if (look.native_compose && !look.mask && !(setup[0]&128u)) words[51]=1;
     words[50]=scene_x_projection(SC.x_scale);
     std::ranges::copy(draw.mipmaps,words.begin()+52);
     if(object.atlas_cell && !draw.mipmaps[0]) {
@@ -5505,7 +5516,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     // Stage an ordinary preserving fork first: intake can still roll back
     // the entire batch, including the solid draw, on any subsequent refusal.
     const auto fork_at=LV.ops.size();
-    if(!writable_scene(SC.gen.get())) {refuse("sealed color allocation");return;}
+    const bool color_fork=effects.color || LV.motion_capture || b.wide_only || b.surface_strips ||
+        b.frozen_snapshot || !b.pointer_parts.empty() || b.native_effect.view;
+    if(color_fork && !writable_scene(SC.gen.get())) {refuse("sealed color allocation");return;}
     if (effects.color) pointer_color_write(*SC.gen,b.input_source);
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
     SC.gen->memory_layout.color=effects.color;
@@ -5720,7 +5733,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // A depth writer must already output sample_depth explicitly. A
         // read-only compare may use it without altering any stored Z.
         const bool flat_z16s=compare_candidate && s[6]==0x3au && s[23]==0xffffu && (l.sloped_depth || !l.zwrite);
-        bool depth_snapshot_only=false;
+        // No color output can affect Z; DATE is the only destination
+        // color test that remains when every channel is masked.
+        bool depth_snapshot_only=plain_material && l.native_compose && !l.mask && !(s[0]&128u);
         const auto modes=s[7];
         const auto a=(modes>>12)&3u,b_op=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
         const bool source_rgb=!(s[0]&8u) || (a<3u && b_op<3u && c<3u && d==0u &&

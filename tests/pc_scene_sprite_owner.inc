@@ -90,8 +90,26 @@ static void test_invalid_bank_retires_after_selection() {
     assert(native_targets.size() == 1 && native_targets.begin()->second.gen->id == 12);
 }
 
+static void test_depth_only_transfer_keeps_published_color() {
+    for (auto *bank:retained_scenes()) bank->invalidate();
+    SC.gen=std::make_unique<Gen>(Gen{101});
+    SC.valid=true;
+    SC.color_pages.reset();SC.color_pages.set(1);
+    SC.depth_pages.reset();SC.depth_pages.set(2);
+    const auto held=std::make_shared<int>(1);
+    SC.gen->sealed_color=held;
+    auto coverage=std::make_shared<native_memory::Coverage>();
+    coverage->range(2*8192,2*8192+4,0);
+    scene_import_transfer(coverage,true);
+    assert(LV.ops.size()==2 && LV.ops.back().kind==LOp::MemoryImport);
+    assert(LV.ops.back().g==SC.gen.get() && !LV.ops.back().memory_layout.color &&
+           LV.ops.back().memory_layout.depth);
+    scene_submitted();
+}
+
 int main() {
     test_wrapped_copy_to_retained_scene();
+    test_depth_only_transfer_keeps_published_color();
     test_invalid_bank_retires_after_selection();
     std::puts("PASS wrapped local copy, retained scene and attachment pool");
 }
