@@ -1430,6 +1430,25 @@ void persistent_world_source_fixture() {
     hw::scene_reset(true);
     hw::scene_motion_capture(false);
     hw::scene_extent(width,height,width,height);
+    // A replacement may be held by an old frame without any current
+    // WorldState. It must still be found without reimporting its GPU bytes.
+    {
+        auto source=std::make_shared<::at1::hd::Image>();
+        source->width=source->height=2;source->format=4;
+        source->blocks=std::vector<std::uint32_t>(4,0x80808080u);
+        SceneWorldDraw draw;
+        draw.replacement=source;draw.replacement_rect={0,0,2,2};draw.replacement_generation=1;
+        auto held=resident_world_image(draw);
+        need(held && held->storage && resident_world_image(draw)==held,"held HD image shares GPU storage");
+        draw.replacement_generation=2;
+        auto newer=resident_world_image(draw);
+        need(newer && newer->storage && newer!=held,"changed HD generation imports independently");
+        draw.replacement_generation=1;
+        need(resident_world_image(draw)==held,"old HD generation stays resident while leased");
+        std::weak_ptr<const WorldImage> weak=held;
+        held.reset();
+        need(weak.expired(),"HD index does not keep retired GPU resources alive");
+    }
     const std::array<unsigned,8192/sizeof(unsigned)> zero{};
     at1HalQueueWriteBuffer(g_queue,g_vram,0,zero.data(),sizeof zero);
     at1HalQueueWriteBuffer(g_queue,g_vram,0x80u*8192,zero.data(),sizeof zero);

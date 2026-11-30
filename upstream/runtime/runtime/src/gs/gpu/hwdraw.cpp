@@ -1733,6 +1733,16 @@ struct SceneWork {
         std::map<std::uint64_t,WorldUvCalculation> uv_values;
     };
     std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
+    // Index immutable replacements independently of mutable world instances.
+    // Only actual material/history leases keep their GPU allocations alive.
+    struct WorldImageKey {
+        std::uintptr_t image{};
+        std::array<std::uint32_t,4> rect{};
+        std::uint64_t generation{};
+        auto operator<=>(const WorldImageKey &) const = default;
+    };
+    std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
+    WorldImageKey world_image_cursor{};
     SceneBuffer world_sample_pose_page;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;
@@ -3807,6 +3817,7 @@ static bool init_scene(Context &ctx) {
     LV.shadows.clear();
     LV.replay_scratch={};
     LV.world_sample_pose_page.reset();
+    LV.world_images.clear();LV.world_image_cursor={};
     LV.ctx = ctx;
     g_gpu.ctx = &LV.ctx;
     // Integer Z is a second native color attachment on every material draw.
@@ -3894,6 +3905,7 @@ void scene_reset(bool source_replaced) {
     if(source_replaced) {
         live::native_memory_bridge.forget_sources();
         live::LV.world_resources.clear();live::LV.world_states.clear();
+        live::LV.world_images.clear();live::LV.world_image_cursor={};
         live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
         live::LV.world_sample_pose_page.reset();
         world_field_params.reset();
@@ -5022,10 +5034,19 @@ live::WorldModelUniform sample_world_model(const scene_source::WorldDraw &left,c
 std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw) {
     using namespace live;
     if(!draw.replacement)return {};
-    for(const auto &[_,state]:LV.world_states) if(state.material && state.material->replacement) {
-        const auto &image=state.material->replacement;
-        if(image->image==draw.replacement && image->rect==draw.replacement_rect &&
-            image->generation==draw.replacement_generation)return image;
+    const SceneWork::WorldImageKey key{reinterpret_cast<std::uintptr_t>(draw.replacement.get()),
+        draw.replacement_rect,draw.replacement_generation};
+    if(auto it=LV.world_images.find(key);it!=LV.world_images.end()) {
+        if(auto image=it->second.lock())return image;
+        LV.world_images.erase(it);
+    }
+    // Sweep expired receipts incrementally on cold admission only. Never
+    // evict a live entry: retained frames may still own the same replacement.
+    for(unsigned i=0;i<8 && !LV.world_images.empty();++i) {
+        auto old=LV.world_images.upper_bound(LV.world_image_cursor);
+        if(old==LV.world_images.end())old=LV.world_images.begin();
+        LV.world_image_cursor=old->first;
+        if(old->second.expired())LV.world_images.erase(old);
     }
     const auto &source=*draw.replacement;
     const auto &rect=draw.replacement_rect;
@@ -5037,6 +5058,7 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
     auto image=std::make_shared<WorldImage>();
     image->image=draw.replacement;image->rect=rect;image->generation=draw.replacement_generation;
     image->storage=resident_buffer(std::span<const std::uint32_t>(words),At1HalBufferUsage_Storage,"world texture replacement");
+    LV.world_images.emplace(key,image);
     return image;
 }
 
@@ -5338,7 +5360,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         auto material=std::make_shared<WorldMaterial>();
         material->setup=words; material->look=look;
         material->buffer=resident_world_material(words);
-        material->replacement=resident_world_image(draw);
+        material->replacement=same_image() ? parameters.material->replacement : resident_world_image(draw);
         parameters.material=std::move(material);
     }
     std::shared_ptr<WorldInstance> instance;
