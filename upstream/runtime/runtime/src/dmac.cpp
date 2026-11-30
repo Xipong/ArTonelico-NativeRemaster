@@ -216,10 +216,6 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
                 scene.emplace();
                 if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),false,&*scene))scene.reset();
             }
-#ifdef PS2_GPU
-            if (!scene && hse.empty() && !fringe.invocation && (g_ch[2].chcr&0xffffu)==0x101u &&
-                gif::try_tim2_upload(address,data,qwc)) return;
-#endif
             if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
                 // Seal makes its own bank terminal, even when no claim matches.
                 const auto offset=address & 0x3fffu;

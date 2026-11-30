@@ -474,7 +474,6 @@ void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1:
 void image_begin(const State &s) {
     assert((s.trxdir&3)==0 && s.trxreg==(strip_width|(std::uint64_t(shape.decoded_height())<<32)));
 }
-void image_source(const at1_tim2_transfer::SourceIdentity &) {std::abort();}
 void image_data(const std::uint8_t *data,std::size_t bytes) {
     assert(bytes==shape.strip_size());
     const auto column=terminal_only() ? texflushes : uploads;

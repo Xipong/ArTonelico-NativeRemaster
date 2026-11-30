@@ -80,7 +80,6 @@ bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
 void image_begin(const State &s);
-void image_source(const at1_tim2_transfer::SourceIdentity &);
 void publish_image(const at1_tim2_transfer::Upload &);
 void retire_images(std::uint64_t object);
 void publish_display(const ::at1::display_resources::Turn &);

@@ -965,7 +965,6 @@ struct Image {
     bool authored_scratch = false;
     std::uint32_t dbp = 0, dbw = 0, dpsm = 0, dsax = 0, dsay = 0, rrw = 0, total = 0, done = 0, bpp = 32, lead_bits = 0, id = 0;
     std::vector<std::uint8_t> pending;
-    at1_tim2_transfer::SourceIdentity source;
 } g_image;
 std::uint32_t g_image_ids = 0;
 
@@ -1024,7 +1023,6 @@ std::uint64_t native_display_color(unsigned bp,unsigned bw,unsigned format) {
 void materialize_images(const Range &range={0,kMemorySize},bool revoke=false);
 void materialize_palette();
 void reset_native_images();
-bool accept_native_image(const std::uint8_t *,std::size_t);
 bool load_native_palette(std::uint64_t,std::uint64_t);
 void invalidate_native_palette(const std::uint32_t *);
 owned_image::TextureLease bind_native_image(const std::uint32_t *,const std::uint32_t *,scene_source::ImageSource={},
@@ -7693,7 +7691,6 @@ void image_begin(const State &s) {
 void image_data(const std::uint8_t *data, std::size_t bytes) {
     Image &im = g_image;
     if (!im.active) return;
-    if(accept_native_image(data,bytes)) {finish_image_if_done();return;}
     if (im.pending.empty() && !im.lead_bits) {
         const std::uint64_t used = queue_upload(data, bytes, 0);
         const std::size_t whole = static_cast<std::size_t>(used / 8);
@@ -7961,10 +7958,6 @@ namespace {
 #include "native_image_ingress.inc"
 }
 
-void image_source(const at1_tim2_transfer::SourceIdentity &source) {
-    if(g_image.active && !g_image.done && g_image.pending.empty() && source.valid())g_image.source=source;
-}
-
 void publish_image(const at1_tim2_transfer::Upload &source) {
     if(!source.valid())throw std::logic_error("invalid authored image resource");
     flush_all();
@@ -7983,7 +7976,7 @@ void publish_image(const at1_tim2_transfer::Upload &source) {
         return;
     }
     if(!record_native_image(source.source,source.width,source.height,source.format,
-                            source.block,source.pitch/64,source.pixels,true))
+                            source.block,source.pitch/64,source.pixels))
         throw std::runtime_error("Cannot publish authored image resource");
 }
 

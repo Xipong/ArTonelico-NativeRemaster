@@ -457,8 +457,6 @@ struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 std::uint64_t g_native_packets_rendered = 0, g_native_prompts_rendered = 0;
 std::atomic<std::uint64_t> g_native_hse_sprites{};
-std::atomic<unsigned> g_native_tim2_formats[64]{};
-std::atomic<unsigned> g_native_tim2_completed{};
 bool native_sprite_ready();
 void render_title_band(unsigned block,std::span<const std::uint8_t> tiled);
 #ifdef PS2_GPU
@@ -2942,27 +2940,6 @@ void render_title_band(unsigned block,std::span<const std::uint8_t> tiled) {
 
 void render_scratch_upload(const queue::Header &header,const std::uint8_t *payload) {
     using Band=at1_title_backdrop::CompactBandDma;
-    if (header.arg1==queue::tim2_setup || header.arg1==queue::tim2_pixels) {
-        // A typed atlas transfer is an ordered frontier for these other
-        // capture owners. They must drain any earlier staged prefix first.
-        scratch_upload_frontier(header,payload);
-        if (header.arg1==queue::tim2_setup) {
-            at1_tim2_transfer::Setup setup;
-            if (header.bytes!=sizeof setup) throw std::logic_error("invalid TIM2 setup size");
-            std::memcpy(&setup,payload,sizeof setup);
-            if (!setup.valid()) throw std::logic_error("invalid TIM2 setup");
-            gif::render_tim2_image_begin(setup.buf,setup.rect,setup.qwc);
-#ifdef PS2_GPU
-            if (gpu_on()) gpu::image_source(setup.source);
-#endif
-            g_native_tim2_formats[(setup.buf>>56)&0x3f].fetch_add(1,std::memory_order_relaxed);
-        } else {
-            if (!at1_tim2_transfer::valid_payload(header.bytes)) throw std::logic_error("invalid TIM2 image size");
-            gif::render_tim2_image_data(payload,header.bytes/16);
-            g_native_tim2_completed.fetch_add(1,std::memory_order_relaxed);
-        }
-        return;
-    }
     using Column=at1_fmv::MovieColumnDma;
     if (header.arg1==queue::movie_upload) {
         const auto source=Column::metadata(payload,header.bytes);
@@ -4098,14 +4075,6 @@ void dump_raw(const char *path) {
 void stats() {
     if (const auto count=g_native_hse_sprites.load(std::memory_order_relaxed))
         std::fprintf(stderr,"[native-hse-sprites] consumed=%llu\n",static_cast<unsigned long long>(count));
-    if (const auto completed=g_native_tim2_completed.load(std::memory_order_relaxed)) {
-        std::fprintf(stderr,"[native-tim2] completed=%u",completed);
-        for (unsigned format=0; format<64; ++format) {
-            if (const auto count=g_native_tim2_formats[format].load(std::memory_order_relaxed))
-                std::fprintf(stderr," psm%02x=%u",format,count);
-        }
-        std::fputc('\n',stderr);
-    }
     using namespace at1::native_packets;
     const auto staged = staged_count.load(std::memory_order_relaxed);
     if (staged) {

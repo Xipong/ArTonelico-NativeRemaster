@@ -44,10 +44,6 @@ void complete_packed_image_sprite();
 // Settle the ordered GIF state of one authenticated New Game scratch band.
 void complete_rgb24_upload(unsigned tile_count);
 void complete_movie_scratch_upload(unsigned qwc);
-// Two events at the SDK's original normal DMA completions. The first leaves
-// PATH3 active until the matching IMAGE payload or an ordinary fragment.
-void render_tim2_image_begin(std::uint64_t buf,std::uint64_t rect,unsigned qwc);
-void render_tim2_image_data(const std::uint8_t *pixels,unsigned qwc);
 void render_reset();
 void transfer_scene(const at1_scene_provenance::Message &message);
 void render_scene(const at1_scene_provenance::Message &message);
@@ -79,7 +75,6 @@ bool native_ui_transfer_ready(); // GIF transfer owner (EE or ingress)
 bool native_ui_render_ready();   // render owner only
 bool try_title_upload(const gs::at1_title_backdrop::CompactBandDma &);
 bool try_movie_upload(const void *source,std::span<const std::uint8_t> pixels);
-bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc);
 void transfer_title_upload_queued(const std::uint8_t *payload,std::uint32_t bytes,unsigned source=0);
 void transfer_fade(const std::uint8_t *,std::uint32_t,gs::scene_fade::Receipt);
 bool authored_path3_boundary();  // EE before a directly submitted Path3 packet

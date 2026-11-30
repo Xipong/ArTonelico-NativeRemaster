@@ -3,7 +3,6 @@
 #include "at1_fmv_hooks.hpp"
 #include "gif.hpp"
 #include "at1_deferred_enter.hpp"
-#include "at1_tim2_transfer.hpp"
 #include <stdexcept>
 #include "at1_q38_source.hpp"
 #include "at1_scene_fade.hpp"
@@ -443,9 +442,8 @@ struct Held {
     std::uint64_t left = 0;
     bool eop = false;
     struct Upload {
-        at1_tim2_transfer::Setup setup;
-        unsigned qwords; // Stored bytes, including any typed receipt.
-        std::optional<gs::queue::ScratchUpload> complete{};
+        unsigned qwords; // Stored bytes, including the typed receipt.
+        gs::queue::ScratchUpload source;
     };
     struct Marker {
         std::size_t offset;
@@ -672,26 +670,10 @@ std::uint32_t packet_length(const std::uint8_t *data, std::uint32_t qwc) {
 }
 
 void publish_upload(Held &h,const Held::Upload &upload,const std::uint8_t *data) {
-    using namespace gs::queue;
-    if (upload.complete) {
-        if (h.left) throw std::logic_error("typed scratch upload split a held PATH3 tag");
-        h.eop=true;
-        h.mid_packet=false;
-        post(kScratchUpload,3,*upload.complete,data,upload.qwords*16);
-    } else if (upload.qwords) {
-        if (!h.mid_packet || !h.eop || h.left!=upload.qwords)
-            throw std::logic_error("out of order PATH3 TIM2 pixels");
-        h.left=0;
-        h.mid_packet=false;
-        post(kScratchUpload,3,tim2_pixels,data,upload.qwords*16);
-    } else {
-        if (h.left) throw std::logic_error("out of order PATH3 TIM2 setup");
-        // The setup consists of a complete A+D tag followed by an open
-        // IMAGE with EOP. That IMAGE can complete under a raised mask.
-        h.left=upload.setup.qwc;
-        h.mid_packet=h.eop=true;
-        post(kScratchUpload,3,tim2_setup,&upload.setup,sizeof upload.setup);
-    }
+    if (h.left) throw std::logic_error("typed scratch upload split a held PATH3 tag");
+    h.eop=true;
+    h.mid_packet=false;
+    gs::queue::post(gs::queue::kScratchUpload,3,upload.source,data,upload.qwords*16);
 }
 
 // Lets held data out while PATH3 may run; with only_one, just the next packet.
@@ -704,7 +686,7 @@ void release(bool only_one) {
         if (typed < h.uploads.size() && done==next) {
             const auto &item=h.uploads[typed++].item;
             if (const auto *upload=std::get_if<Held::Upload>(&item)) {
-                publish_upload(h,*upload,upload->qwords ? h.data.data()+done*16 : nullptr);
+                publish_upload(h,*upload,h.data.data()+done*16);
                 done+=upload->qwords;
             } else {
                 publish_deferred(h,std::get<at1::deferred_enter::DrawEvent>(item));
@@ -814,69 +796,18 @@ bool try_movie_upload(const void *source,std::span<const std::uint8_t> pixels) {
     return true;
 }
 
-bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
-    using namespace ps2::gs::queue;
-    auto *const owner=at1_tim2_transfer::active;
-    if (!owner || !active() || role()!=Role::Emulation) return false;
-    auto &path=g_scan[3];
-    const auto &setup=owner->setup;
-    const bool local_hold=hold_here();
-    if (!owner->header_sent) {
-        if (local_hold) {
-            release_before_transfer(g_held);
-            // Without an ingress queue the ordinary scanner has not seen held
-            // bytes yet. Establish the source boundary before admission.
-            if (!native_ui_transfer_ready()) return false;
-        }
-        if (qwc!=6 || ram_address::offset(address)!=owner->descriptor_packet || path.active) return false;
-        const auto expected=setup.wire();
-        if (std::memcmp(data,expected.data(),sizeof expected)) return false;
-        // The admitted wire's only synchronous effects are these four A+D
-        // writes. Its last tag opens an IMAGE that the next STR completes.
-        gs::note_transfer(0x50,setup.buf);
-        gs::note_transfer(0x51,0);
-        gs::note_transfer(0x52,setup.rect);
-        gs::note_transfer(0x53,0);
-        path={.active=true,.nloop=setup.qwc,.nreg=16,.flg=2,.eop=path.eop};
-        if (local_hold) hold_upload({setup,0},nullptr);
-        else post(kScratchUpload,3,tim2_setup,&setup,sizeof setup);
-        owner->header_sent=true;
-        return true;
-    }
-    if (qwc!=setup.qwc || ram_address::offset(address)!=owner->pixels || !path.active ||
-        path.flg!=2 || path.loop || path.nloop!=qwc) return false;
-    path.loop=qwc;
-    path.active=false;
-    if (local_hold) hold_upload({{},qwc},data);
-    else post(kScratchUpload,3,tim2_pixels,data,qwc*16);
-    return true;
-}
-
 void transfer_title_upload_queued(const std::uint8_t *payload,std::uint32_t bytes,unsigned source) {
     using namespace ps2::gs::queue;
-    if (source==tim2_setup) {
-        at1_tim2_transfer::Setup setup;
-        if (bytes!=sizeof setup) throw std::logic_error("invalid TIM2 setup size");
-        std::memcpy(&setup,payload,sizeof setup);
-        if (!setup.valid()) throw std::logic_error("invalid TIM2 setup");
-        hold_upload({setup,0},nullptr);
-        return;
-    }
-    if (source==tim2_pixels) {
-        if (!at1_tim2_transfer::valid_payload(bytes)) throw std::logic_error("invalid TIM2 image size");
-        hold_upload({{},bytes/16},payload);
-        return;
-    }
     using Band=gs::at1_title_backdrop::CompactBandDma;
     using Column=gs::at1_fmv::MovieColumnDma;
     if (source==movie_upload) {
         if (!Column::metadata(payload,bytes)) throw std::logic_error("invalid movie column size");
-        hold_upload({{},bytes/16,movie_upload},payload);
+        hold_upload({bytes/16,movie_upload},payload);
         return;
     }
     if (source!=title_upload || bytes!=sizeof(Band))
         throw std::logic_error("invalid native scratch upload size");
-    hold_upload({{},bytes/16,title_upload},payload);
+    hold_upload({bytes/16,title_upload},payload);
 }
 
 bool authored_path3_boundary() {
@@ -958,37 +889,6 @@ void complete_rgb24_upload(unsigned tile_count) {
 
 void complete_movie_scratch_upload(unsigned qwc) {
     complete_scratch_upload(qwc,2,1,gs::at1_fmv::MovieColumnDma::image_tag(qwc));
-}
-
-void render_tim2_image_begin(std::uint64_t buf,std::uint64_t rect,unsigned qwc) {
-    auto &path=g_paths[3];
-    if (path.active) throw std::logic_error("out of order renderer TIM2 setup");
-    gs::g_state.q=1.0f;
-    gs::write(0x50,buf);
-    gs::write(0x51,0);
-    gs::write(0x52,rect);
-    gs::write(0x53,0);
-    path.active=true;
-    path.nloop=qwc;
-    path.loop=0;
-    path.nreg=16;
-    path.reg=0;
-    path.flg=2;
-    path.regs=0;
-    path.eop=true;
-    ++g_tags[3][0];
-    ++g_tags[3][2];
-    g_last_tag[3][0]=(2ull<<58)|0x8000u|qwc;
-    g_last_tag[3][1]=0;
-}
-
-void render_tim2_image_data(const std::uint8_t *pixels,unsigned qwc) {
-    auto &path=g_paths[3];
-    if (!path.active || path.flg!=2 || path.loop || qwc!=path.nloop || !path.eop)
-        throw std::logic_error("out of order renderer TIM2 pixels");
-    gs::write_image(pixels,qwc);
-    path.loop=qwc;
-    path.active=false;
 }
 
 // The metadata message never enters Held: a masked/incomplete stream downgrades
