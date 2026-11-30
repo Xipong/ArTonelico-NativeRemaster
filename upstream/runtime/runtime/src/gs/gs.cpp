@@ -2858,7 +2858,7 @@ void retire_fmv_strip(const at1_fmv::PreparedFrame &frame, unsigned strip) {
     retire_packed_image_sprite(frame.tex0,rgba,frame.strip_vertices(strip),!strip,
         [&](const State &state, const Vertex *vertices) {
             const auto whole = at1_fmv::whole_draw(state,vertices,frame.geometry);
-            gpu::draw_fmv(whole.state,whole.vertices,frame.image);
+            gpu::draw_fmv(whole.state,whole.vertices,frame.image,frame.native_presentation);
         });
 }
 #endif

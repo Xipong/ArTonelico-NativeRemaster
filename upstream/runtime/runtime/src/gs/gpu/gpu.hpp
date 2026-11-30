@@ -60,7 +60,8 @@ bool draw_title_sprite(const State &, const Vertex *, int);
 // Only the fully validated, immutable title GIF replay may consume this.
 void consume_title_sprite(const State &, const Vertex *);
 bool can_draw_fmv();
-void draw_fmv(const State &, const Vertex (&)[2], std::shared_ptr<const ::at1::hd::Image>);
+void draw_fmv(const State &, const Vertex (&)[2], std::shared_ptr<const ::at1::hd::Image>,
+              bool native_presentation);
 void reset_title();
 // Append an already authored group to this native scene position. This
 // returns staging success, not permission to replace calls to the old author.

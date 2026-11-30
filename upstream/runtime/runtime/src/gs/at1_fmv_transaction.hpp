@@ -127,6 +127,7 @@ struct PreparedFrame {
     Geometry geometry;
     std::uint64_t tex0;
     std::array<Vertex, 2> first;
+    bool native_presentation;
 
     std::array<Vertex, 2> strip_vertices(unsigned strip) const {
         auto vertices = first;
@@ -152,7 +153,8 @@ inline std::optional<PreparedFrame> prepare_witness(const PacketWitness &packet,
     }
     if (why) why->stage = "material";
     if (auto image = materials.take(frame))
-        return PreparedFrame{std::move(image),geometry(frame.record),packet.tex0,packet.first};
+        return PreparedFrame{std::move(image),geometry(frame.record),packet.tex0,packet.first,
+                             frame.record!=avan_record || frame.subtitle_track!=nullptr};
     return {};
 }
 

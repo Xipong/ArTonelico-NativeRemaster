@@ -7720,13 +7720,16 @@ bool can_draw_fmv() {
         !g_title_backdrop.count && !g_title_backdrop.batch && !g_image.active;
 }
 
-void draw_fmv(const State &s, const Vertex (&v)[2], std::shared_ptr<const ::at1::hd::Image> image) {
+void draw_fmv(const State &s, const Vertex (&v)[2], std::shared_ptr<const ::at1::hd::Image> image,
+              bool native_presentation) {
     emit_title(s,v,image,hw::TitleLayer::none,hw::kOwnedFmvRgba);
     const auto &c=s.ctx[0];
     const auto bp=(c.frame&511u)*32u;
     if(auto *bank=fmv_bank(bp);bank && g_pc_scene) {
         const char *stage=nullptr;
-        *bank=certify_fmv_picture(s,v,image,stage);
+        // The stock AVAN frame keeps the classic GS raster and the normal
+        // presentation sampling. The decoded image still feeds one draw.
+        *bank=native_presentation ? certify_fmv_picture(s,v,image,stage) : FmvPicture{};
         if(bank->image && g_raster_seal.wide)bank->after_wide_seal=g_raster_seal.frame;
     }
     g_fmv_native_draws.fetch_add(1,std::memory_order_relaxed);

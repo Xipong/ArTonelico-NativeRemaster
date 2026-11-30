@@ -451,7 +451,9 @@ void draw(const State &s,const Vertex *v,int count) {
     ++strips;
 }
 bool can_draw_fmv(){return !original_playback && (trial!=backend || sent<40);}
-void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1::hd::Image> image) {
+void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1::hd::Image> image,
+              bool native_presentation) {
+    if (source_record==avan_record && !subtitle_batch) assert(!native_presentation);
     ++whole_draws;
     assert(texflushes==1 && uploads==unsigned(!terminal_only()) && cluts==unsigned(opening_clut()) && !strips && !kicks);
     const auto w=shape.decoded_width(), h=shape.decoded_height();

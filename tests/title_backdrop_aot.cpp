@@ -455,7 +455,7 @@ bool download_async(std::uint8_t*,unsigned,unsigned,unsigned){std::abort();}
 std::span<const std::uint8_t> native_capture_page(unsigned,unsigned){std::abort();}
 void reset_title(){std::abort();}
 void reset_downloads(bool){std::abort();}
-void draw_fmv(const State &,const Vertex (&)[2],std::shared_ptr<const at1::hd::Image>){std::abort();}
+void draw_fmv(const State &,const Vertex (&)[2],std::shared_ptr<const at1::hd::Image>,bool){std::abort();}
 // The separate new-game RGB24-band route is outside this title witness.
 bool draw_authored_rgb24_band(const State &,const Vertex *,std::span<const std::uint8_t>,bool){std::abort();}
 }
