@@ -9977,6 +9977,57 @@ struct SnapshotCensus {
         rows.clear(); dropped=unpaired=rgb=depth=0;
     }
 };
+
+// Scene counters all span the enclosing encode. Attribute actual CPU work
+// separately without writing from the active draw loop. Each event's span
+// is its longest call, and b is the sum of all calls in this encode.
+class SceneEncodeTime {
+    using Clock=tail_trace::Clock;
+public:
+    enum Phase { texture_proof, texture_cache, texture_import, material_bind, raster,
+                 memory_import, snapshot, publish, phase_count };
+private:
+    struct Measure {
+        Clock::duration total{}, longest{};
+        Clock::time_point begin{}, end{};
+        unsigned calls{};
+    };
+    std::array<Measure,phase_count> phases_{};
+public:
+    static Clock::time_point now(const SceneEncodeTime *owner) { return owner ? Clock::now() : Clock::time_point{}; }
+    void add(Phase phase,Clock::time_point begin,Clock::time_point end) {
+        auto &m=phases_[phase];
+        const auto elapsed=end-begin;
+        ++m.calls;
+        m.total+=elapsed;
+        if (m.calls==1 || elapsed>m.longest) {
+            m.longest=elapsed;
+            m.begin=begin;
+            m.end=end;
+        }
+    }
+    class Scope {
+        SceneEncodeTime *const owner_;
+        const Phase phase_;
+        const Clock::time_point begin_;
+    public:
+        Scope(SceneEncodeTime *owner,Phase phase) : owner_(owner),phase_(phase),begin_(now(owner)) {}
+        ~Scope() {
+            if (owner_) owner_->add(phase_,begin_,Clock::now());
+        }
+        Scope(const Scope &)=delete;
+    };
+    void report(std::uint64_t frame) const {
+        constexpr const char *names[]{"scene-host-texture-proof","scene-host-texture-cache","scene-host-texture-import",
+            "scene-host-material-bind","scene-host-raster","scene-host-memory-import","scene-host-snapshot","scene-host-publish"};
+        static_assert(std::size(names)==phase_count);
+        for (unsigned i=0;i<phase_count;++i) {
+            const auto &m=phases_[i];
+            if (m.calls) tail_trace::event(names[i],frame,m.calls,
+                std::chrono::duration_cast<std::chrono::nanoseconds>(m.total).count(),m.begin,m.end);
+        }
+    }
+};
 } // namespace
 
 At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComputePass pass,
@@ -10011,6 +10062,8 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     std::uint32_t frozen_boundary=~0u;
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
+    std::optional<SceneEncodeTime> timings;
+    auto *const scene_time=trace_copies ? &timings.emplace() : nullptr;
     world_pass.strip_census=WorldStripCensus::for_frame(trace_frame);
     auto *snapshot_census=trace_copies ? SnapshotCensus::for_frame(trace_frame) : nullptr;
     const auto import_usage_before=trace_copies ? native_texture_decoder.cache_usage() : TextureDecoder::CacheUsage{};
@@ -10029,6 +10082,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     // overlay list's storage for this encoding, never its prior contents.
     std::vector<native_memory::NativePlane> planes;
     const auto decode_source=[&](const std::uint32_t *setup,const Pg *known=nullptr) {
+        const auto proof_begin=SceneEncodeTime::now(scene_time);
         // Reuse the same full import footprint used to select native
         // overlays; a UV/sprite bound would miss decoded mip or palette data.
         Pg measured;
@@ -10045,11 +10099,20 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         const auto revision=texture_import::versions.revision(reads);
         const auto palette=latched ? texture_import::versions.palette(setup[22],
             (psm==0x13u || psm==0x1bu) && setup[16]==0) : texture_import::PaletteIdentity{};
+        const auto cache_begin=SceneEncodeTime::now(scene_time);
+        tail_trace::Clock::time_point import_begin{};
         bool miss = false;
         auto texture=native_texture_decoder.decode(enc,setup,texture_import::epoch,planes,[&] {
+            import_begin=SceneEncodeTime::now(scene_time);
             miss = true;
         },revision,palette,trace_copies);
-        if (trace_copies) { import_hits+=!miss; import_misses+=miss; }
+        if (trace_copies) {
+            const auto end=tail_trace::Clock::now();
+            scene_time->add(SceneEncodeTime::texture_proof,proof_begin,cache_begin);
+            scene_time->add(SceneEncodeTime::texture_cache,cache_begin,miss ? import_begin : end);
+            if (miss) scene_time->add(SceneEncodeTime::texture_import,import_begin,end);
+            import_hits+=!miss; import_misses+=miss;
+        }
         return texture;
     };
     const auto texture_setup=[](const Run &run) {
@@ -10151,6 +10214,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             break;
         }
         case LOp::MemoryImport: {
+            const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::memory_import);
             close();
             const auto &layout=op.memory_layout;
             const auto *coverage=op.memory_coverage.get();
@@ -10291,6 +10355,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 return batch::Rect{copy.rect[0],copy.rect[1],copy.rect[2],copy.rect[3]};
             };
             const auto emit_copy=[&](batch::Rect r, unsigned plane) {
+                const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
                 auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
                 from.texture=plane==2 ? op.g->depth_owner->integer : op.g->color;
                 if (plane==1) {
@@ -10777,7 +10842,10 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                         texture ? texture->pixels : LV.dummy_buf,texture ? texture->levels : LV.dummy_buf,
                         source ? source : LV.dummy_view,shadow ? shadow->view : LV.dummy_view,
                         g.depth_owner->snapshot_view};
-                    const auto create=[&] { return create_scene_material_group(key); };
+                    const auto create=[&] {
+                        const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::material_bind);
+                        return create_scene_material_group(key);
+                    };
                     auto *slot=previous && *previous==key ? nullptr : batch_slot(key);
                     if (previous && *previous==key && items[prepared-2].group) {
                         // The preceding item chain pins this group until the
@@ -10832,6 +10900,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
             rd.depthStencilAttachment = op.storage_depth ? nullptr : &depth;
             if (op.clear && !op.storage_depth) g.depth_owner->exact_float_view=g.depth_owner->z16_range=true;
             if (field.first==&op) {
+                const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
                 record_ordered_field(enc,rd,field,LV.vbuf,nullptr,g_gpu.field_pipelines[0],run_count,
                     [&](unsigned i) {
                         const auto &item=items[i];
@@ -10841,6 +10910,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
                 field.reset();
                 if (trace_copies) { render_passes+=2; batched_ops+=op_count; draw_calls+=run_count+2; }
             } else {
+            const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
             At1HalRenderPass rp = memlog::begin_render(enc, &rd);
             NativePassCommands commands(rp);
             commands.vertices(0,LV.vbuf);
@@ -11008,6 +11078,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
         }
         }
         if(op.g && op.g->depth_owner && (op.kind==LOp::Draw || op.kind==LOp::World || op.kind==LOp::Authored || op.kind==LOp::SceneCanvas || op.kind==LOp::TitleWhole)) {
+            const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::publish);
             auto layout=op.memory_layout;
             // Every published attachment began with an ordered source import;
             // publishing a complete plane preserves unmodified native cells.
@@ -11054,6 +11125,7 @@ At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto, At1HalComp
     // and ends any pass still open at the end of the source command stream.
     if (trace_copies) {
         const auto end=tail_trace::Clock::now();
+        scene_time->report(trace_frame);
         constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy",
                                       "scene-masked-import-copy","scene-authored-z-copy","scene-fork-copy"};
         for (unsigned i=0;i<std::size(names);++i)

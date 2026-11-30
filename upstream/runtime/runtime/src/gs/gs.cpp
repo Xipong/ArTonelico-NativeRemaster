@@ -3521,6 +3521,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     // ordinary deadline pump before later GIF/UI/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
     static host_presentation::SourceTurn source_turn; // one render owner
+    std::optional<gpu::PreparedOriginal> original_before_gif;
 #endif
     queue::Header h;
     const std::uint8_t *payload = nullptr;
@@ -3535,9 +3536,23 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         // One native item can consume the entire host slice. Checking only
         // every eighth message let six more expensive items cross a source
         // or motion deadline before the host could present its ready image.
-        // Always make progress, then return between complete FIFO messages.
-        if (n > 1 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() >= budget_ms) return Rendered::busy;
+        // Once the first item starts, return only between complete FIFO messages.
+        const auto now = n == 1 ? start : std::chrono::steady_clock::now();
+        if (n > 1 && std::chrono::duration<double, std::milli>(now - start).count() >= budget_ms) return Rendered::busy;
 #ifdef PS2_GPU
+        // A GIF message is atomic, even when it is the first in the slice.
+        // Keep it queued while a prepared original takes its presentation turn.
+        if (h.type == queue::kGif && host_presentation::source_edge.original_clocked()) {
+            if (!original_before_gif) original_before_gif = gpu::prepared_original();
+            const auto &original = *original_before_gif;
+            if (original.token) {
+                using Turn = host_presentation::SourceTurn::GifTurn;
+                const auto turn = source_turn.before_gif(original.token, original.deadline, now,
+                    queue::render().producer_waiting_for_space());
+                if (turn == Turn::wait) return Rendered::source_turn;
+                if (turn == Turn::present) return Rendered::busy;
+            }
+        }
         if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;
         // Keep the future marker at the head, before GS seal can replace the
         // eligible predecessor. Return to the normal host pump, not an EE
@@ -3627,16 +3642,28 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
             break;
         case queue::kGif: {
-            if (hitch_on) gif_work.emplace();
-            hitch::GifWork::Message sample(gif_work ? &*gif_work : nullptr,step_start);
-#ifdef PS2_GPU
-            if (band) {
-                render_ordered_gif(original, payload, &*band);
-            }
-            else
-#endif
+            const bool trace_gif=message_begin!=tail_trace::Clock::time_point{};
+            if (hitch_on || trace_gif) gif_work.emplace();
             {
-                gif::render_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes);
+                hitch::GifWork::Message sample(gif_work ? &*gif_work : nullptr,trace_gif ? message_begin : step_start);
+#ifdef PS2_GPU
+                if (band) {
+                    render_ordered_gif(original, payload, &*band);
+                } else
+#endif
+                {
+                    gif::render_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes);
+                }
+            }
+            if (trace_gif) {
+                const auto end=tail_trace::Clock::now();
+                if (end-message_begin>=std::chrono::milliseconds(2)) {
+                    tail_trace::event("render-gif-packet",next_seal,h.arg0,h.arg1,message_begin,end);
+                    for (unsigned i=0;i<hitch::GifWork::count;++i) {
+                        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(gif_work->times[i]).count();
+                        if (ns) tail_trace::event("render-gif-stage",next_seal,i,ns,message_begin,end);
+                    }
+                }
             }
             break;
         }
@@ -3680,20 +3707,23 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
-            motion_ingress::gs.seal(h.arg0);
             const tail_trace::Scope seal("gs-seal", h.arg0, g_presented.load(std::memory_order_relaxed)+1);
             QueuedPicture picture;
-            std::memcpy(&picture, payload, sizeof picture);
-            g_next_scene_aspect = picture.next_scene_aspect;
-            g_present_frame = h.arg0;
-            g_present_pointer_source = native_pointer_source(picture.timeline, h.arg0);
-            g_present_ee_time_ns = picture.ee_time_ns;
-            const auto aspect = h.arg1 & 3u;
-            g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
-            g_present_movie = (h.arg1 & 4u) != 0;
+            {
+                const tail_trace::Scope prepare("gs-seal-prepare",h.arg0);
+                motion_ingress::gs.seal(h.arg0);
+                std::memcpy(&picture, payload, sizeof picture);
+                g_next_scene_aspect = picture.next_scene_aspect;
+                g_present_frame = h.arg0;
+                g_present_pointer_source = native_pointer_source(picture.timeline, h.arg0);
+                g_present_ee_time_ns = picture.ee_time_ns;
+                const auto aspect = h.arg1 & 3u;
+                g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
+                g_present_movie = (h.arg1 & 4u) != 0;
 #ifdef PS2_GPU
-            if (gpu::title_pending) gpu::reset_title();
+                if (gpu::title_pending) gpu::reset_title();
 #endif
+            }
 #ifdef PS2_GPU
             const auto seal_begin=world_draws>=128 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 #endif

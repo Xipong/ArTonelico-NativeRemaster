@@ -406,6 +406,7 @@ int main(){
         shim = r'''
 namespace ps2::gs {
 Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget_ms=8.0) {
+    [[maybe_unused]] std::optional<gpu::PreparedOriginal> original_before_gif;
     queue::Header h{};
     const std::uint8_t *payload=nullptr;
     const auto start=::now;
@@ -415,7 +416,9 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
         ::now+=queue::render().message_cost;
         if (presented) gpu::seal(h.arg0);
 '''
-        gpu_owner = 'namespace ps2::gs::gpu {\n' + scope(gpu,'bool clocked_original(') + '\n' + scope(gpu,'bool pending_source_precedes(') + '\n}\n'
+        gpu_owner = 'namespace ps2::gs::gpu {\n' + '\n'.join(scope(gpu, name) for name in (
+            'bool clocked_original(', 'PresentationClock::time_point original_surface_deadline(',
+            'bool pending_source_precedes(', 'PreparedOriginal prepared_original(')) + '\n}\n'
         host_owner = motion_slice(host) + '\n' + scope(host,'void service_gpu_presentation(').replace(
             'boundary.ready()', 'boundary.ready(now)').replace(
             'host_presentation::Clock::now() >= original_due', 'now >= original_due')
@@ -423,12 +426,16 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         old_ingress, removed = re.subn(r'#ifdef PS2_GPU\n.*?\n#endif\n', '', ingress, flags=re.S)
         self.assertEqual(removed,1)  # original peek → dispatch path, no presentation guard
-        for guarded, batched_budget, expected in ((False,False,1),(True,False,0),(True,True,2)):
-            with self.subTest(guarded=guarded, batched_budget=batched_budget):
+        for guarded, batched_budget, protect_gif, expected in (
+            (False,False,False,1),(True,False,True,0),(True,True,True,2),(True,False,False,3)
+        ):
+            with self.subTest(guarded=guarded, batched_budget=batched_budget, protect_gif=protect_gif):
                 observed = (ingress if guarded else old_ingress).replace('std::chrono::steady_clock::now()', '::now')
                 if batched_budget:
                     observed, replacements = re.subn(r'n > 1 &&', '!(n & 7u) &&', observed)
                     self.assertEqual(replacements,1)
+                if guarded and not protect_gif:
+                    observed = observed.replace(scope(observed, 'if (h.type == queue::kGif &&'), '')
                 slice_file.write_text(gpu_owner + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
@@ -442,6 +449,8 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn, double budget
                     self.assertEqual(result.stderr, 'source 10 replaced before its first legal present slot\n')
                 if batched_budget:
                     self.assertEqual(result.stderr, 'render slice crossed its budget before returning to the presenter\n')
+                if guarded and not protect_gif:
+                    self.assertEqual(result.stderr, "next GIF crossed the prepared original's presentation deadline\n")
 
     def test_clock_edge_publishes_the_source_without_changing_diagnostic_order(self):
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()

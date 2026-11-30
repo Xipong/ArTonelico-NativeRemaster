@@ -49,7 +49,9 @@ unsigned g_surface_width=1,g_surface_height=1;
 std::atomic<bool> g_device_lost{false},g_present_inflight{false};
 std::atomic<std::uint64_t> g_pending_present_source{0};
 auto &g_pending_present_frame=g_pending_present_source;
+std::uint64_t g_canonical_worker_source{};
 std::size_t pending_world_draws(){return queue::render().world_draws;}
+std::uint64_t pending_original_token(){return g_pending_present_source.load();}
 std::uint64_t pending_original_frame(){return g_pending_present_frame.load();}
 std::uint64_t native_pointer_source_frame(std::uint64_t token){return token;}
 struct RetainedPicture {
@@ -57,6 +59,7 @@ struct RetainedPicture {
     std::uint64_t frame{},revision{};
     hp::SourceEdge::MotionTiming original_timing;
 } g_picture{};
+const RetainedPicture &scheduled_picture(){return g_picture;}
 std::uint64_t g_motion_shown_successor_revision{};
 bool scheduled_picture_needs_present(){return g_pending_present_frame.load()!=0;}
 bool scheduled_repeat_due(){return false;}
@@ -370,5 +373,63 @@ int main(){
         now=std::max(now,hp::boundary.deadline());
         service_gpu_presentation(false);
         assert(shown==Frames{10} && f.render()==Rendered::presented && q::ring.pending.empty());
+    }
+    {
+        Fixture f(60);
+        const auto due=hp::boundary.deadline();
+        now=due-292us;
+        f.stamp_predecessor(due-10ms,16666666ns);
+        q::ring.pending.push_front({q::kGif,0});
+        q::ring.message_cost=31ms;
+
+        // A whole next GIF can take 31 ms, even as the first item of a short slice.
+        if (gs::render_turn(f.source_turn,.292)!=Rendered::source_turn || now!=due-292us ||
+            q::ring.pending.front().type!=q::kGif) {
+            std::cerr<<"next GIF crossed the prepared original's presentation deadline\n";
+            return 3;
+        }
+        service_gpu_presentation(false);
+        assert(shown.empty());
+
+        now=due;
+        assert(gs::render_turn(f.source_turn,.292)==Rendered::busy);
+        assert(now==due && q::ring.pending.front().type==q::kGif);
+        service_gpu_presentation(false);
+        assert(shown==Frames{10} && retired.empty());
+
+        assert(gs::render_turn(f.source_turn,.292)==Rendered::busy);
+        assert(now==due+31ms && q::ring.pending.front().arg0==11);
+        assert(shown==Frames{10} && retired.empty());
+    }
+    for (bool pressure : {false,true}) {
+        Fixture f(60);
+        const auto due=hp::boundary.deadline();
+        now=due;
+        f.stamp_predecessor(due-10ms,16666666ns);
+        q::ring.pending.push_front({q::kGif,0});
+        q::ring.message_cost=31ms;
+        q::ring.pressure=pressure;
+        gpu::allow_submit=false;
+
+        assert(gs::render_turn(f.source_turn,.292)==Rendered::busy);
+        assert(now==due && q::ring.pending.front().type==q::kGif);
+        service_gpu_presentation(false);
+        assert(shown.empty());
+        assert(gs::render_turn(f.source_turn,.292)==Rendered::busy);
+        assert(now==due+31ms && q::ring.pending.front().arg0==11);
+        assert(shown.empty() && retired.empty());
+    }
+    {
+        Fixture f(60);
+        const auto due=hp::boundary.deadline();
+        now=due-292us;
+        f.stamp_predecessor(due-10ms,16666666ns);
+        q::ring.pending.push_front({q::kGif,0});
+        q::ring.message_cost=31ms;
+        q::ring.pressure=true;
+
+        assert(gs::render_turn(f.source_turn,.292)==Rendered::busy);
+        assert(now==due-292us+31ms && q::ring.pending.front().arg0==11);
+        assert(shown.empty() && retired.empty());
     }
 }

@@ -1299,12 +1299,21 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     core_sample(Who::Render);
     crash::test_poll(crash::Thread::Gpu);
     return gs::render_pending([&](const gs::DisplayRegs &regs) {
-        quick::on_present(regs);  // the picture for an F9 report is taken here, on the thread that may read the GPU
-        if (before_present) before_present();
+        const auto source=tail_trace::source_frame;
+        {
+            const tail_trace::Scope capture("gs-seal-capture",source);
+            quick::on_present(regs); // F9 reads the picture on the GPU owner.
+        }
+        if (before_present) {
+            const tail_trace::Scope prepare("gs-seal-before-present",source);
+            before_present();
+        }
         if (surface) {
+            const tail_trace::Scope present("gs-seal-present",source);
             gs::present(regs);
             if (!copy) return;
         }
+        const tail_trace::Scope finish("gs-seal-copy",copy ? source : 0);
         std::uint32_t width = 0, height = 0;
         const bool copied = copy && gs::display(regs, frame, width, height);
         if (copied) copy(frame.data(), width, height);

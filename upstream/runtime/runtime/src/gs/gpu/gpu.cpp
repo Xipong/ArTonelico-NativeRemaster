@@ -421,9 +421,12 @@ const RetainedPicture *find_retained_source(std::uint64_t frame) {
     }
     return nullptr;
 }
-std::uint64_t pending_original_frame() {
+std::uint64_t pending_original_token() {
     const auto &pending=g_delayed_count ? g_delayed_tokens[g_delayed_head] : g_pending_present_source;
-    return native_pointer_source_frame(pending.load(std::memory_order_acquire));
+    return pending.load(std::memory_order_acquire);
+}
+std::uint64_t pending_original_frame() {
+    return native_pointer_source_frame(pending_original_token());
 }
 bool clocked_original(const RetainedPicture &picture) {
     const auto &timing=picture.original_timing;
@@ -9417,6 +9420,18 @@ void refresh_motion_receipt() {
     }
 }
 }
+PreparedOriginal prepared_original() {
+    if (!g_scheduled_presentation || !g_picture.available || !g_surface ||
+        g_present_inflight.load(std::memory_order_acquire) || g_device_lost.load(std::memory_order_acquire))
+        return {};
+    const auto &picture = scheduled_picture();
+    const auto token = pending_original_token();
+    if (!token || token == g_canonical_worker_source ||
+        native_pointer_source_frame(token) != picture.frame || !clocked_original(picture))
+        return {};
+    return {token, original_surface_deadline(picture)};
+}
+
 bool scheduled_picture_available() {
     if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return false;
