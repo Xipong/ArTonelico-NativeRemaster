@@ -13,7 +13,7 @@ ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
 def test_effect_renderer_warmup(tmp_path):
     sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
     if not sdk_root:
-        return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for Vulkan readback')
+        pytest.skip('set AT1_LINUX_WGPU_ROOT to the HAL SDK for Vulkan readback')
     sdk = Path(sdk_root).resolve()
     library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
     binary = tmp_path / 'effect-renderer'
@@ -21,10 +21,11 @@ def test_effect_renderer_warmup(tmp_path):
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/rendering/effects' / 'effect_renderer_wgpu.cpp',
         *(ENGINE / name for name in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
-        *(f'-Wl,--wrap=wgpu{name}' for name in ('DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'TextureCreateView', 'QueueWriteTexture',
-                                               'CommandEncoderBeginRenderPass', 'DeviceCreateBuffer',
-                                               'QueueWriteBuffer', 'RenderPassEncoderSetVertexBuffer',
-                                               'DeviceCreateBindGroup', 'DeviceGetLimits', 'BufferGetSize')),
+        *(f'-Wl,--wrap=at1Hal{name}' for name in (
+            'DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'TextureCreateView', 'QueueWriteTexture',
+            'EncoderBeginRenderPass', 'DeviceCreateBuffer', 'QueueWriteBuffer', 'RenderPassSetVertexBuffer',
+            'DeviceCreateBindGroup', 'DeviceGetLimits', 'BufferGetSize',
+        )),
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=90)
     runtime = tmp_path / 'runtime'
