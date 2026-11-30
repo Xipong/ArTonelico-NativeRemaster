@@ -46,6 +46,8 @@ struct TextureSource {
     std::uint64_t tex0{};
     ps2::scene_source::ImageSource image{};
     ps2::scene_source::PaletteSource palette{};
+    std::uint64_t surface{};
+    explicit operator bool() const noexcept { return bool(image) || surface!=0; }
     bool operator==(const TextureSource &) const = default;
 };
 struct Vertex {
@@ -152,7 +154,7 @@ inline bool valid(const Vertex &v,unsigned bytes) {
     if (scene_dialogue_tip(v.family))
         return v.scene_invocation && !v.reserved && v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.family==Family::source_sprite)
-        return v.texture.image && !v.scene_invocation && !v.reserved &&
+        return bool(v.texture) && !v.scene_invocation && !v.reserved &&
             v.portrait==PortraitTicket{} && v.original==v.actual;
     if (v.family==Family::source_tile)
         return v.texture.image && !v.scene_invocation && !(v.reserved&15u) &&
