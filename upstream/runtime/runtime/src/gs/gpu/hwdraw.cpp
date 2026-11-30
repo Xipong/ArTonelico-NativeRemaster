@@ -1582,11 +1582,12 @@ struct SceneShadow {
     std::uint64_t recording{};
     SceneShadow() = default;
     SceneShadow(const SceneShadow &) = delete;
-    ~SceneShadow() {
-        if (view) at1HalTextureViewRelease(view);
-        if (texture) memlog::del_texture(texture);
-        g_scene_shadow_bytes-=bytes;
+    void reset() {
+        if (view) at1HalTextureViewRelease(std::exchange(view,nullptr));
+        if (texture) memlog::del_texture(std::exchange(texture,nullptr));
+        g_scene_shadow_bytes-=std::exchange(bytes,0);
     }
+    ~SceneShadow() { reset(); }
 };
 
 struct Gen {
@@ -1705,6 +1706,13 @@ struct SceneWork {
     ShadowExtent last_shadow_extent{};
     SceneShadow *last_shadow{};
     std::uint64_t shadow_recording{1};
+    // Free frozen-source storage, independent of presentation/Gen ownership.
+    // Different banks can still hold distinct snapshots on the same tape.
+    struct FrozenSourceSlot {
+        int w{},h{};
+        SceneShadow storage;
+    };
+    std::array<FrozenSourceSlot,4> free_sources;
     std::vector<std::unique_ptr<Gen>> retired;
     std::array<std::unique_ptr<Gen>,4> recycled;
     std::vector<Vtx> vertices;
@@ -2877,6 +2885,27 @@ bool create_shadow(SceneShadow &shadow,int width,int height) {
     return shadow.view != nullptr;
 }
 
+void release_idle_source_snapshots() {
+    for (auto &slot:LV.free_sources) slot.storage.reset();
+}
+
+// Called only after the entire source tape has been handed off. HAL retains
+// encoded views, and the next source is ordered behind that handoff. No
+// published color, decoded texture or motion recipe owns the scratch pixels.
+void recycle_source_snapshot(Gen *g) {
+    if (!g || !g->source_snapshot_bytes) return;
+    if (!g->obsolete_extent && g->source_snapshot_view && g_scene_shadow_bytes<=LV.cap_bytes) {
+        for (auto &slot:LV.free_sources) if (!slot.storage.texture) {
+            slot.w=g->w;slot.h=g->h;
+            slot.storage.texture=std::exchange(g->source_snapshot,nullptr);
+            slot.storage.view=std::exchange(g->source_snapshot_view,nullptr);
+            slot.storage.bytes=std::exchange(g->source_snapshot_bytes,0);
+            return;
+        }
+    }
+    g->release_source_snapshot();
+}
+
 void retire_idle_shadows(SceneWork::ShadowExtent drawable) {
     for (auto it=LV.shadows.begin();it!=LV.shadows.end();) {
         if (it->first==drawable || it->second.recording==LV.shadow_recording) { ++it; continue; }
@@ -2901,6 +2930,7 @@ const SceneShadow *scene_shadow(const Gen &g,bool acquire=true,const char **fail
                 return g_scene_shadow_bytes>LV.cap_bytes || bytes>LV.cap_bytes-g_scene_shadow_bytes;
             };
             if (over_budget()) {
+                release_idle_source_snapshots();
                 retire_idle_shadows({scene_output.width,scene_output.height});
                 if (over_budget()) {
                     if (failure) *failure="scene snapshot memory budget";
@@ -2982,6 +3012,13 @@ bool record_native_import(At1HalEncoder enc,Gen &g,At1HalTexture color,At1HalTex
 
 void make_source_snapshot(Gen &g,bool canonical_budget=true) {
     if(g.source_snapshot) return;
+    if (canonical_budget) for (auto &slot:LV.free_sources) {
+        if (!slot.storage.texture || slot.w!=g.w || slot.h!=g.h) continue;
+        g.source_snapshot=std::exchange(slot.storage.texture,nullptr);
+        g.source_snapshot_view=std::exchange(slot.storage.view,nullptr);
+        g.source_snapshot_bytes=std::exchange(slot.storage.bytes,0);
+        return;
+    }
     auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     td.size={static_cast<std::uint32_t>(g.w),static_cast<std::uint32_t>(g.h),1};
     td.mipLevelCount=td.sampleCount=1;td.format=At1HalTextureFormat_RGBA8Unorm;
@@ -3815,6 +3852,7 @@ static bool init_scene(Context &ctx) {
     if (SC.on) return LV.ctx.device == ctx.device;
     LV.last_shadow=nullptr;
     LV.shadows.clear();
+    release_idle_source_snapshots();
     LV.replay_scratch={};
     LV.world_sample_pose_page.reset();
     LV.world_images.clear();LV.world_image_cursor={};
@@ -4065,6 +4103,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     native_targets.clear();
     if (scene_output.width!=width || scene_output.height!=height) {
         retire_idle_shadows({width,height});
+        release_idle_source_snapshots();
         // Pending work still names these attachments until scene_submitted.
         // A past drawable extent cannot warm the new bank, and a held
         // picture or alias has its own WGPU references for later readers.
@@ -11026,6 +11065,11 @@ void scene_submitted() {
         memlog::del_group(op.canvas_group);
         at1HalTextureRelease(op.canvas_scratch);
     }
+    // All recorded SourceCopy/Draw pairs are complete. Scratch is not part
+    // of a sealed color lease; keep its allocation even if that Gen retires.
+    recycle_source_snapshot(SC.gen.get());
+    for (auto *bank:retained_scenes()) recycle_source_snapshot(bank->gen.get());
+    for (auto &old:LV.retired) recycle_source_snapshot(old.get());
     LV.ops.clear();
     LV.authored.clear();
     LV.title_coats.clear();
@@ -11065,7 +11109,6 @@ void scene_submitted() {
             // Only color, view parameters and eligible depth are reused.
             // Sealed motion frames and encoded commands own their resources.
             retired->motion.reset();
-            retired->release_source_snapshot();
             *slot=std::move(retired);
         }
     }

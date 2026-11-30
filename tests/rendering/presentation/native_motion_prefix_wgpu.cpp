@@ -1694,9 +1694,16 @@ fn pack(x: vec4f) -> u32 {
     need(bool(next),"native color target admitted after retirement");
     seed(*next,{rgb2,rgb0},raw_z+2);
     encoder=at1HalBeginEncoding(g_device,nullptr);
-    const auto c=record(encoder,*next,nullptr);
+    if(two_snapshots) {
+        make_source_snapshot(*next);
+        need(next->source_snapshot_view,"new frozen source uses handed-off storage");
+        auto &copy=push_op(LOp::SourceCopy,next.get());
+        copy.rect[0]=1;copy.rect[2]=copy.rect[3]=1;
+    }
+    const auto c=record(encoder,*next,next->source_snapshot_view);
     submit(encoder);
     measure_scene_shadow=false;
+    need(scene_shadow_allocations==1,"only the first destination shadow needs allocation; the next frozen source reuses its storage");
 
     at1HalBindGroupLayoutRelease(layout);
     at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);

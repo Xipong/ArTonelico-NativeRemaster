@@ -119,6 +119,8 @@ struct {
     struct { std::array<CanvasSlot, 24> slots{}; } motion_canvases;
 } LV;
 void retire_idle_shadows(std::pair<std::uint32_t,std::uint32_t>) {} // No GPU scratch in this fixture.
+void release_idle_source_snapshots() {}
+void recycle_source_snapshot(Gen *) {}
 ''',
         *(scope(cpp, sig) for sig in ('void pointer_color_revoke(', 'LOp &push_op(', 'void scene_refuse(', 'void scene_import_transfer(')),
         '} // namespace live',
