@@ -309,8 +309,9 @@ inline void record_party_sprite(const Cpu &c,bool stretch) noexcept {
     const auto sp=c.r[29].w[0], sprite=c.r[17].w[0];
     if (c.r[29].d[0]!=sp || !stack(sp,2704)) return;
     const auto addr=c.r[stretch?12:13].d[0];
-    const auto texture=!stretch && addr>=kScratchpadBase && addr<=kScratchpadBase+kScratchpadSize-80 ?
-        at1_ui_texture_source::capture(c.r[18].w[0],ld64(unsigned(addr)+24)) : packets::TextureSource{};
+    const auto texture=addr>=kScratchpadBase && addr<=kScratchpadBase+kScratchpadSize-80 ?
+        at1_ui_texture_source::capture(c.r[stretch?21:18].w[0],ld64(unsigned(addr)+24),
+            stretch ? at1_ui_texture_source::Writer::stretched : at1_ui_texture_source::Writer::sprite) : packets::TextureSource{};
     const auto d=ld32(sp+40);
     const auto ra=ld64(sp+80);
     if (p.phase==1 && !stretch && ld64(sp+48)==0x114a70 && ra==0x118b90 &&
