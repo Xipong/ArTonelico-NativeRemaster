@@ -171,6 +171,7 @@ struct SceneDisplay {
 struct SceneSurfaceBinding {
     std::uint64_t color{},depth{};
     std::uint32_t bp{},bw{},psm{},zbp{},zpsm{};
+    std::uint32_t width{},height{}; // native logical extent, independent of the legacy row pitch
 };
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &);
 std::array<SceneSurfaceBinding,2> scene_surface_bindings();

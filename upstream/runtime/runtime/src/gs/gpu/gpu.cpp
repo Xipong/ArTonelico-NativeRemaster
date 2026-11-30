@@ -8040,7 +8040,8 @@ void restore_display(const ::at1::display_resources::Turn *turn) {
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     if(turn)for(unsigned bank=0;bank<2;++bank)
         bindings[bank]={turn->resources->colors[bank].value,turn->resources->depth.value,
-            bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S};
+            bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S,
+            turn->resources->spec.width,turn->resources->spec.height};
     hw::scene_surface_bindings(bindings);
 }
 
@@ -8057,7 +8058,8 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     for(unsigned bank=0;bank<2;++bank)
         bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
-            bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S};
+            bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S,
+            turn.resources->spec.width,turn.resources->spec.height};
     hw::scene_surface_bindings(bindings);
     const auto &target=bindings[turn.draw_bank];
     hw::SceneBatch clear{};

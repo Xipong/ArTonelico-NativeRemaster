@@ -1932,6 +1932,12 @@ struct DeferredScene {
     }
 } SD, SD2;
 std::map<std::array<std::uint64_t,4>,DeferredScene> native_targets;
+std::array<std::uint64_t,4> target_key(std::uint64_t resource,unsigned bp,unsigned bw,unsigned psm) {
+    // Address placement is only a key for an unmigrated author. Native
+    // surfaces retain one value across source layout and bank changes.
+    return resource ? std::array<std::uint64_t,4>{resource,0,0,0} :
+        std::array<std::uint64_t,4>{0,bp,bw,psm};
+}
 std::array<SceneSurfaceBinding,2> source_surfaces;
 // A drawable extent is host presentation state. Changing it cannot retire
 // an authored surface before the next writer publishes its replacement.
@@ -1986,8 +1992,27 @@ void publish_shared_depth() {
     if (!SC.valid || !SC.depth || !SC.gen || !SC.gen->depth_owner) return;
     for (auto *bank:retained_scenes())
         if (bank->owned() && bank->gen && bank->gen->depth_owner==SC.gen->depth_owner &&
-            same_depth_layout(*bank,SC.fbw,SC.zbp,SC.zpsm) && bank->depth_pages==SC.depth_pages)
+            (SC.gen->depth_owner->resource ||
+             (same_depth_layout(*bank,SC.fbw,SC.zbp,SC.zpsm) && bank->depth_pages==SC.depth_pages)))
             bank->depth=true;
+}
+
+// Native resources have independent color/depth identities. Only a remaining
+// address consumer can observe physical aliasing with another attachment.
+void invalidate_alias_targets(bool color,bool depth) {
+    const auto &writer=*SC.gen;
+    const auto depth_resource=writer.depth_owner ? writer.depth_owner->resource : 0;
+    const auto written=(color ? SC.color_pages : Pg{})|(depth ? SC.depth_pages : Pg{});
+    for(auto *bank:retained_scenes()) if(bank->owned() && bank->gen.get()!=&writer) {
+        const auto &other=*bank->gen;
+        if(writer.color_resource && depth_resource && other.color_resource &&
+           other.depth_owner && other.depth_owner->resource) {
+            if(color && other.color_resource==writer.color_resource) bank->invalidate();
+            else if(depth && other.depth_owner->resource==depth_resource &&
+                    other.depth_owner!=writer.depth_owner) bank->depth=false;
+        } else if((bank->color_pages&written).any()) bank->invalidate();
+        else if((bank->depth_pages&written).any() && other.depth_owner!=writer.depth_owner) bank->depth=false;
+    }
 }
 
 // Handles index the still-mutable scene recording; the original values stay
@@ -4041,7 +4066,7 @@ static void scene_retain_work(bool reusable, bool awaiting_source = false, bool 
                               live::DeferredScene *preferred = nullptr) {
     using namespace live;
     (void)preferred;
-    auto *slot = &native_targets[{SC.gen ? SC.gen->color_resource : 0,SC.fbp,SC.fbw,SC.fpsm}];
+    auto *slot = &native_targets[target_key(SC.gen ? SC.gen->color_resource : 0,SC.fbp,SC.fbw,SC.fpsm)];
     // The evicted slot's texture may immediately become SC.gen again. Its
     // old retained proof cannot follow it into that new use of the storage.
     scene_portrait_forget_retained(*slot);
@@ -4086,7 +4111,7 @@ static void scene_retain_work(bool reusable, bool awaiting_source = false, bool 
 // retain their Gen; writable_scene will fork RGB if a present leases it.
 static live::DeferredScene *scene_retained_target(SceneColorTarget color,std::uint32_t zbp,std::uint32_t zpsm,
                                                   bool needs_depth,bool require_current_wide_chart=true,
-                                                  std::uint64_t resource=0) {
+                                                  std::uint64_t resource=0,std::uint64_t depth_resource=0) {
     using namespace live;
     // Target-bound authored effects only name GS buffers. A different chart
     // must not switch the working attachment before the effect is admitted.
@@ -4095,20 +4120,23 @@ static live::DeferredScene *scene_retained_target(SceneColorTarget color,std::ui
     DeferredScene *target=nullptr;
     for (auto *bank:retained_scenes()) {
         if (!bank->owned() || !bank->gen ||
-            (resource && bank->gen->color_resource!=resource) ||
-            color!=SceneColorTarget{bank->fbp,bank->fbw,bank->fpsm} ||
+            (resource ? bank->gen->color_resource!=resource :
+             color!=SceneColorTarget{bank->fbp,bank->fbw,bank->fpsm}) ||
             bank->gen->scale!=LV.ctx.scale) continue;
         if (require_current_wide_chart &&
             (bank->gen->w!=int(SC.width) || bank->gen->h!=int(SC.height) ||
              bank->gen->logical_w!=SC.logical_w || bank->gen->logical_h!=SC.logical_h ||
              !bank->gen->widescreen || bank->gen->x_scale!=SC.x_scale)) continue;
-        // A live pair is always disjoint; arbitrary overlaps are not a
-        // bank flip. The ordinary compatibility alias handling remains.
-        if (SC.valid && (SC.color_pages & bank->color_pages).any()) continue;
-        if (needs_depth && (!bank->depth || !same_depth_layout(*bank,color.bw,zbp,zpsm) ||
-                            !bank->gen->depth_owner || !bank->gen->depth_view ||
-                            (bank->color_pages & bank->depth_pages).any() ||
-                            (SC.valid && (SC.color_pages & bank->depth_pages).any()))) continue;
+        // Distinct native objects cannot alias through an obsolete placement.
+        // Unidentified address consumers still need the physical alias proof.
+        const bool native=resource && bank->gen->color_resource &&
+            (!SC.valid || (SC.gen && SC.gen->color_resource));
+        if (!native && SC.valid && (SC.color_pages & bank->color_pages).any()) continue;
+        if (needs_depth && (!bank->depth || !bank->gen->depth_owner || !bank->gen->depth_view ||
+            (depth_resource ? bank->gen->depth_owner->resource!=depth_resource :
+             !same_depth_layout(*bank,color.bw,zbp,zpsm)))) continue;
+        if (needs_depth && !native && ((bank->color_pages & bank->depth_pages).any() ||
+            (SC.valid && (SC.color_pages & bank->depth_pages).any()))) continue;
         if (!target || target->boundary<bank->boundary) target=bank;
     }
     return target;
@@ -4789,12 +4817,13 @@ static bool scene_full_ct32_backdrop(const live::Gen &g, const std::uint32_t *r,
 static bool scene_color_fork_compatible(const live::Gen *g, SceneColorTarget source,
                                        SceneColorTarget target, std::uint32_t logical_w,
                                        std::uint32_t logical_h, bool wide, float x_scale,
-                                       std::uint32_t width, std::uint32_t height) {
+                                       std::uint32_t width, std::uint32_t height,std::uint64_t resource) {
     const bool format=source.psm==target.psm ||
         ((source.psm&~1u)==(target.psm&~1u) && (source.psm&15u)<=1u);
-    // The same GS chart can be sampled at different drawable or offscreen
-    // extents. In that case import ordered GS memory instead of copying it.
-    return g && source.bp==target.bp && source.bw==target.bw && format &&
+    // Identified surfaces own their color independently of transfer placement.
+    // Projection and physical extent still determine whether a direct copy fits.
+    return g && (resource ? g->color_resource==resource :
+        source.bp==target.bp && source.bw==target.bw && format) &&
         g->logical_w==logical_w && g->logical_h==logical_h &&
         g->widescreen==wide && g->x_scale==x_scale &&
         g->w==int(width) && g->h==int(height);
@@ -4802,6 +4831,9 @@ static bool scene_color_fork_compatible(const live::Gen *g, SceneColorTarget sou
 
 std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &b) {
     using namespace live;
+    if(b.color_resource)for(const auto &surface:source_surfaces)
+        if(surface.color==b.color_resource && surface.width && surface.height)
+            return {surface.width,surface.height};
     const std::uint32_t logical_w=std::min(2048u,b.fbw*64u);
     std::uint32_t logical_h=std::min(2048u,std::uint32_t(std::max(1,b.maxy+1)));
     const bool display_chart=logical_w==scene_output.logical_w && b.fpsm<=1 &&
@@ -4845,12 +4877,12 @@ static void scene_bind_target(const SceneBatch &b) {
     const float x_scale=display_chart ? scene_output.x_scale : ::at1::camera::classic_x_scale;
     bool same=SC.valid && SC.gen && SC.gen->color_resource==color_resource &&
         (!depth_resource || SC.gen->depth_owner->resource==depth_resource) &&
-        b.fbp==SC.fbp && b.fbw==SC.fbw && b.fpsm==SC.fpsm &&
-        b.zbp==SC.zbp && b.zpsm==SC.zpsm && SC.logical_w==logical_w && SC.logical_h>=logical_h &&
+        (color_resource || (b.fbp==SC.fbp && b.fbw==SC.fbw && b.fpsm==SC.fpsm &&
+         b.zbp==SC.zbp && b.zpsm==SC.zpsm)) && SC.logical_w==logical_w && SC.logical_h>=logical_h &&
         SC.widescreen==wide && SC.x_scale==x_scale;
     if(!same) {
         const SceneColorTarget target{b.fbp,b.fbw,b.fpsm};
-        if(auto *retained=scene_retained_target(target,b.zbp,b.zpsm,true,false,color_resource);
+        if(auto *retained=scene_retained_target(target,b.zbp,b.zpsm,true,false,color_resource,depth_resource);
            retained && retained->gen->logical_w==logical_w && retained->gen->logical_h>=logical_h &&
            retained->gen->widescreen==wide && retained->gen->x_scale==x_scale)
             same=scene_resume_retained(retained);
@@ -4862,7 +4894,7 @@ static void scene_bind_target(const SceneBatch &b) {
         Gen *color_source=nullptr;
         const auto matching_color=[&](const Gen *g,SceneColorTarget source) {
             return g && g->color_resource==color_resource && scene_color_fork_compatible(g,source,{b.fbp,b.fbw,b.fpsm},
-                logical_w,logical_h,wide,x_scale,width,height);
+                logical_w,logical_h,wide,x_scale,width,height,color_resource);
         };
         if(SC.valid && matching_color(SC.gen.get(),{SC.fbp,SC.fbw,SC.fpsm})) color_source=SC.gen.get();
         for(const auto *bank:retained_scenes())
@@ -5476,11 +5508,8 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     if ((access.color || LV.motion_capture) && !writable_scene(SC.gen.get()))
         throw std::runtime_error("World target lease allocation failed");
     SC.gen->memory_layout.color=access.color; SC.gen->memory_layout.depth=access.depth;
+    invalidate_alias_targets(access.color,access.depth);
     const auto written=(access.color ? SC.color_pages : Pg{})|(access.depth ? SC.depth_pages : Pg{});
-    for(auto *bank:retained_scenes()) if(bank->owned() && bank->gen.get()!=SC.gen.get()) {
-        if((bank->color_pages&written).any()) bank->invalidate();
-        else if((bank->depth_pages&written).any() && bank->gen->depth_owner!=SC.gen->depth_owner) bank->depth=false;
-    }
     auto &resource=LV.world_resources[{object.lifetime,object.resource,object.geometry->variant}];
     auto &parameters=LV.world_states[{object.lifetime,object.instance}];
     parameters.resource=object.resource;
@@ -5664,11 +5693,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     SC.gen->memory_layout.color=effects.color;
     SC.gen->memory_layout.depth=effects.depth;
     const auto material_writes=(effects.color ? SC.color_pages : Pg{}) | (effects.depth ? SC.depth_pages : Pg{});
-    for(auto *bank:retained_scenes()) if(bank->owned() && bank->gen.get()!=SC.gen.get()) {
-        if((bank->color_pages&material_writes).any()) bank->invalidate();
-        else if((bank->depth_pages&material_writes).any() &&
-                bank->gen->depth_owner!=SC.gen->depth_owner) bank->depth=false;
-    }
+    invalidate_alias_targets(effects.color,effects.depth);
     const auto title_direct=[&](const std::uint32_t *r,const std::uint32_t *s) {
         if(hd_table==~0u || s[14]!=1 || (s[0]&(2u|4u|8u|16u|64u|8192u))!=(2u|16u) ||
            ((s[7]>>20)&3u)!=1u) return false;
@@ -6460,8 +6485,9 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     using namespace live;
     SC.feedback_apron={};
     const auto compatible=[&](std::uint32_t bp,std::uint32_t bw,std::uint32_t psm,const Gen *g) {
-        return g && g->color_view && (!d.color_resource || g->color_resource==d.color_resource) && bp==d.fbp && bw==d.fbw &&
-            (psm==d.psm || (psm<=1 && d.psm<=1)) && !d.dbx && !d.dby && !d.halved && !d.overlay &&
+        return g && g->color_view && (d.color_resource ? g->color_resource==d.color_resource :
+            bp==d.fbp && bw==d.fbw && (psm==d.psm || (psm<=1 && d.psm<=1))) &&
+            !d.dbx && !d.dby && !d.halved && !d.overlay &&
             d.width==g->logical_w && d.height==g->logical_h;
     };
     DeferredScene *bank=nullptr;
@@ -6878,7 +6904,7 @@ void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
             value.x_scale!=output.x_scale || bool(value.widescreen)!=output.widescreen || value.scale!=LV.ctx.scale);
         auto &op=push_op(LOp::SurfaceRestore,&g);
         op.surface=std::make_shared<const SceneSurfaceValue>(std::move(value));
-        auto &bank=native_targets[{g.color_resource,binding->bp,binding->bw,binding->psm}];
+        auto &bank=native_targets[target_key(g.color_resource,binding->bp,binding->bw,binding->psm)];
         bank.gen=std::move(generation);bank.depth=bank.awaiting_source=bank.prepared_color=true;
         bank.fbp=binding->bp;bank.fbw=binding->bw;bank.fpsm=binding->psm;
         bank.zbp=binding->zbp;bank.zpsm=binding->zpsm;
