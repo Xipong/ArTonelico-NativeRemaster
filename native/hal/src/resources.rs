@@ -290,8 +290,17 @@ pub unsafe extern "C" fn at1HalDeviceCreateTexture(
         return ptr::null_mut();
     }
     let label = label_view(d.label);
-    let mut usage = convert::texture_uses(d.usage, format);
-    if d.sampleCount == 1 {
+    let scratch = d.usage & At1HalTextureUsage_ScratchWriteBeforeRead != 0;
+    let declared_usage = d.usage & !At1HalTextureUsage_ScratchWriteBeforeRead;
+    if scratch && (declared_usage != (At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc)
+        || format != wgt::TextureFormat::Rgba8Unorm || d.sampleCount != 1
+        || d.mipLevelCount != 1 || size.depth_or_array_layers != 1)
+    {
+        device.report_error(At1HalErrorType_Validation, "invalid write-before-read scratch texture");
+        return ptr::null_mut();
+    }
+    let mut usage = convert::texture_uses(declared_usage, format);
+    if d.sampleCount == 1 && !scratch {
         usage |= wgt::TextureUses::COPY_DST;
     }
     // Depth and multisample resources are initialized by a clear attachment.
@@ -331,8 +340,12 @@ pub unsafe extern "C" fn at1HalDeviceCreateTexture(
                 mip_count: d.mipLevelCount,
                 sample_count: d.sampleCount,
                 format,
-                usage: d.usage,
-                states: UnsafeCell::new(vec![TextureState::NEW; count]),
+                usage: declared_usage,
+                states: UnsafeCell::new(vec![if scratch {
+                    // Waive only the software zero-content guarantee. The
+                    // initial native layout/state transition remains required.
+                    TextureState { initialized: hal::FormatAspects::COLOR, ..TextureState::NEW }
+                } else { TextureState::NEW }; count]),
             }))
         }
         Err(e) => {

@@ -4314,7 +4314,12 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
         td.size = {std::max(required_width, SC.canvas_w), std::max(height, SC.canvas_h), 1};
         td.mipLevelCount = td.sampleCount = 1;
         td.format = At1HalTextureFormat_RGBA8Unorm;
-        td.usage = At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc;
+        // pc_scene_canvas, capture and replay write every invocation within
+        // the op's bounds, including transparent/CT24 cases. Each dispatch
+        // precedes a copy of exactly that origin-zero rectangle; capacity
+        // reserved for future larger canvases is never read.
+        td.usage = At1HalTextureUsage_StorageBinding | At1HalTextureUsage_CopySrc |
+                   At1HalTextureUsage_ScratchWriteBeforeRead;
         const auto scratch = memlog::new_texture(ctx.device, &td);
         const auto view = scratch ? at1HalTextureCreateView(scratch, nullptr) : nullptr;
         if (!view) {

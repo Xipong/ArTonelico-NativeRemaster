@@ -541,6 +541,12 @@ static const At1HalTextureUsage At1HalTextureUsage_StorageBinding = 0x0000000000
 
 static const At1HalTextureUsage At1HalTextureUsage_RenderAttachment = 0x0000000000000010;
 
+// Private renderer contract, not a WebGPU usage: each copy from this RGBA8
+// storage scratch reads only texels written by an earlier ordered dispatch.
+// Contents outside the written rectangle are unspecified. Never bind a
+// published color plane or a sampled texture with this flag.
+static const At1HalTextureUsage At1HalTextureUsage_ScratchWriteBeforeRead = 0x0000000000000020;
+
 typedef void (*At1HalBufferMapCallback)(At1HalMapAsyncStatus status, At1HalStringView message, void* userdata1);
 
 typedef void (*At1HalDeviceLostCallback)(At1HalDevice const * device, At1HalDeviceLostReason reason, At1HalStringView message, void* userdata1);
