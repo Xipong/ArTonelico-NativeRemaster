@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""Offscreen production blit WGSL regression. Requires official wgpu-py + numpy.
+"""Offscreen production blit WGSL regression on the game's HAL SDK.
 Optional --names DIR consumes private 256x72 RGBA GS-alpha (0..128) captures.
-No retail assets are bundled. This is not a live-game or texture-upload test.
 """
-import argparse, hashlib, json, os, struct
+import argparse
+import ctypes
+import hashlib
+import json
+import os
 from pathlib import Path
+import shlex
+import subprocess
+
+from hal_test_support import HEADERS, ROOT, library_path
+
 os.environ.setdefault('XDG_RUNTIME_DIR', '/tmp')
 os.environ.setdefault('MESA_SHADER_CACHE_DIR', '/tmp/at1-mesa-cache')
 import numpy as np
@@ -47,43 +55,56 @@ def fixture(w,h,names):
     return a
 
 
-def main():
-    import wgpu
+class HalBlit:
+    Params = ctypes.c_uint32 * 8
+    Scissor = ctypes.c_uint32 * 4
 
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--names',type=Path);p.add_argument('--out',type=Path,default=Path('/tmp/at1-blit-test'));args=p.parse_args();args.out.mkdir(parents=True,exist_ok=True)
-    source=Path(__file__).resolve().parents[1]/'upstream/runtime/runtime/src/gs/gpu/blit.wgsl'
-    shader=source.read_text()
-    # Exact pre-change algorithm reconstructed by removing only the new branch.
-    start=shader.index('    if (all(footprint >=')
-    end=shader.index('    let n = vec2<i32>',start)
-    legacy=shader[:start]+shader[end:]
-    adapter=wgpu.gpu.request_adapter_sync(power_preference='low-power')
-    device=adapter.request_device_sync(required_limits={'max-storage-buffer-binding-size':128*1024*1024,'max-buffer-size':128*1024*1024})
-    pipelines=[]
-    for code in [shader,legacy]:
-        module=device.create_shader_module(code=code)
-        pipelines.append(device.create_render_pipeline(layout='auto',vertex={'module':module,'entry_point':'vs'},fragment={'module':module,'entry_point':'fs','targets':[{'format':'rgba8unorm'}]},primitive={'topology':'triangle-list'}))
-    dummy=device.create_texture(size=(1,1,1),format='rgba8unorm',usage=wgpu.TextureUsage.TEXTURE_BINDING)
-    def render(a,w,h,blend=0,old=False,scissor=None,texture=False):
-        # A distinct previous field verifies that field addressing/blending survives.
-        prev=a.copy();prev[:,:,:3]=255-prev[:,:,:3]
-        storage=device.create_buffer_with_data(data=np.concatenate((a,prev)).tobytes(),usage=wgpu.BufferUsage.STORAGE)
-        uniform=device.create_buffer_with_data(data=struct.pack('<8I',a.shape[1],a.shape[0],0,a.shape[0]*a.shape[1],blend,w,h,0x20000000 if texture else 0),usage=wgpu.BufferUsage.UNIFORM)
-        native=dummy
-        if texture:
-            assert not blend
-            native=device.create_texture(size=(a.shape[1],a.shape[0],1),format='rgba8unorm',usage=wgpu.TextureUsage.TEXTURE_BINDING|wgpu.TextureUsage.COPY_DST)
-            device.queue.write_texture({'texture':native},a.tobytes(),{'bytes_per_row':a.shape[1]*4,'rows_per_image':a.shape[0]},(a.shape[1],a.shape[0],1))
-        pipe=pipelines[int(old)]
-        group=device.create_bind_group(layout=pipe.get_bind_group_layout(0),entries=[{'binding':0,'resource':{'buffer':storage}},{'binding':1,'resource':{'buffer':uniform}},{'binding':2,'resource':native.create_view()}])
-        tex=device.create_texture(size=(w,h,1),format='rgba8unorm',usage=wgpu.TextureUsage.RENDER_ATTACHMENT|wgpu.TextureUsage.COPY_SRC)
-        enc=device.create_command_encoder();rp=enc.begin_render_pass(color_attachments=[{'view':tex.create_view(),'resolve_target':None,'clear_value':(0,0,0,0),'load_op':'clear','store_op':'store'}]);rp.set_pipeline(pipe);rp.set_bind_group(0,group)
-        if scissor: rp.set_scissor_rect(*scissor)
-        rp.draw(3);rp.end();device.queue.submit([enc.finish()])
-        raw=device.queue.read_texture({'texture':tex},{'bytes_per_row':w*4,'rows_per_image':h},(w,h,1))
-        out=np.frombuffer(raw,np.uint8).reshape(h,w,4).copy();storage.destroy();uniform.destroy();tex.destroy()
-        if texture: native.destroy()
-        return out
+    def __init__(self, out, shader, reference_shader):
+        hal = library_path()
+        fixture_library = out / 'native-blit.so'
+        source = ROOT / 'tests/native_blit_hal.cpp'
+        subprocess.run([
+            *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
+            '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+            '-I', str(HEADERS), str(source), str(hal), f'-Wl,-rpath,{hal.parent}',
+            '-o', str(fixture_library),
+        ], check=True, timeout=90)
+        lib = ctypes.CDLL(str(fixture_library))
+        lib.blit_open.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        lib.blit_open.restype = ctypes.c_void_p
+        lib.blit_close.argtypes = [ctypes.c_void_p]
+        lib.blit_close.restype = None
+        lib.blit_adapter.argtypes = [ctypes.c_void_p]
+        lib.blit_adapter.restype = ctypes.c_char_p
+        lib.blit_error.restype = ctypes.c_char_p
+        lib.blit_read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(self.Params),
+                                  ctypes.c_int, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+        lib.blit_read.restype = ctypes.c_int
+        self.lib = lib
+        self.handle = lib.blit_open(shader.encode(), reference_shader.encode())
+        if not self.handle:
+            raise RuntimeError(lib.blit_error().decode())
+        self.adapter = {'device': lib.blit_adapter(self.handle).decode(), 'backend_type': 'Vulkan'}
+
+    def close(self):
+        self.lib.blit_close(self.handle)
+
+    def __call__(self, a, w, h, blend=0, old=False, scissor=None, texture=False):
+        # The distinct prior field checks field addressing as well as blending.
+        previous = a.copy()
+        previous[:, :, :3] = 255 - a[:, :, :3]
+        fields = np.concatenate((a, previous))
+        sh, sw, _ = a.shape
+        params = self.Params(sw, sh, 0, sw * sh, blend, w, h, 0x20000000 if texture else 0)
+        crop = self.Scissor(*scissor) if scissor else None
+        pixels = np.empty((h, w, 4), dtype=np.uint8)
+        if not self.lib.blit_read(self.handle, fields.ctypes.data, ctypes.byref(params), int(old), crop,
+                                  pixels.ctypes.data):
+            raise RuntimeError(self.lib.blit_error().decode())
+        return pixels
+
+
+def check_pixels(render, args):
     records=[]
     a=fixture(3840,2688,args.names)
     for w,h in [(2560,1440),(3840,2160)]:
@@ -120,6 +141,24 @@ def main():
         else: assert np.array_equal(got,render(a,w,h,old=True))
         crop=render(a,w,h,scissor=(1,1,w-2,h-2));assert np.array_equal(crop[1:-1,1:-1],got[1:-1,1:-1]);assert np.all(crop[0]==0) and np.all(crop[-1]==0)
         records.append({'source':[sw,sh],'output':[w,h],'area':area,'scissor':'PASS'})
-    report={'adapter':dict(adapter.info),'shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'legacy':'same production shader with new exact-area branch removed; not an independently fetched historic file','private_names':bool(args.names),'results':records,'native_texture':'all pixels equal to the packed source path for each unblended case','scope':'Offscreen full production vertex/fragment only; not live game'}
+    return records
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--names', type=Path)
+    parser.add_argument('--out', type=Path, default=Path('/tmp/at1-blit-test'))
+    args = parser.parse_args()
+    args.out = args.out.resolve()
+    args.out.mkdir(parents=True, exist_ok=True)
+    shader = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/blit.wgsl').read_text()
+    start = shader.index('    if (all(footprint >=')
+    end = shader.index('    let n = vec2<i32>', start)
+    render = HalBlit(args.out, shader, shader[:start] + shader[end:])
+    try:
+        records = check_pixels(render, args)
+    finally:
+        render.close()
+    report={'adapter':render.adapter,'graphics':'direct-wgpu-hal','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'legacy':'production shader with the exact-area branch removed','private_names':bool(args.names),'results':records,'native_texture':'all pixels equal to the packed source path for each unblended case','scope':'Offscreen production vertex and fragment shaders'}
     (args.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

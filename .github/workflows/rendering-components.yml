@@ -153,7 +153,7 @@ jobs:
           python-version: '3.12'
       - name: Build direct HAL and prepare software Vulkan
         run: |
-          python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6' 'wgpu==0.33.0'
+          python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
           sudo apt-get update -qq
           sudo apt-get install -y mesa-vulkan-drivers libclang-dev libx11-dev xvfb xauth
           rustup toolchain install 1.93.0 --profile minimal
@@ -236,6 +236,7 @@ jobs:
             ${{ runner.temp }}/native-effect-gpu.xml
             ${{ runner.temp }}/native-hd-alias.xml
             ${{ runner.temp }}/native-blit/report.json
+            ${{ runner.temp }}/hal-hud/report.json
           if-no-files-found: warn
           retention-days: 7
 

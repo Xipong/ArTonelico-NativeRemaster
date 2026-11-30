@@ -15,14 +15,13 @@ def main():
     a=p.parse_args();obj=a.work_dir.resolve();obj.mkdir(parents=True,exist_ok=True)
     from hal_test_support import library_path, HEADERS
     lib=library_path();resources=lib.parent
-    include=HEADERS/'webgpu'
     source=(G/'gpu.cpp').read_text();native=source
     (obj/'geometry_gpu.cpp').write_text(native)
     sources=[Path(__file__).resolve().with_name('native_geometry_wgpu.cpp'),*painter_sources(obj),G/'authored_painter.cpp',
         *(R.parent/'engine'/name for name in ('wgpu_scene.cpp','material_pipeline.cpp','texture_resource_manager.cpp','wgpu_effect.cpp','scene_renderer.cpp','hse_geometry.cpp'))]
     cxx=shlex.split(os.getenv('CXX','clang++'))
     flags=['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',
-        *('-I'+str(q) for q in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',include.parent))]
+        *('-I'+str(q) for q in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',HEADERS))]
     def compile(src):
         dest=obj/(src.stem+'.o')
         subprocess.run([*cxx,*flags,'-c',str(src),'-o',str(dest)],check=True,timeout=180)
