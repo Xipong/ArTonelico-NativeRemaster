@@ -30,10 +30,12 @@ def main():
     for name in ("dxcompiler.dll", "dxil.dll"):
         copy2(args.dxc_dir / name, work / name)
     for mode, library in libraries.items():
+        binary = work / f"{mode}.exe"
         run([cxx, "-O3", "-DNDEBUG", "-std=c++20", "-I", windows(sdk / "include"),
              "-static-libgcc", "-static-libstdc++", windows(source), windows(library),
              "-lws2_32", "-luserenv", "-lntdll", "-ldbghelp", "-lsynchronization",
-             "-o", windows(work / f"{mode}.exe")], check=True)
+             "-o", windows(binary)], check=True)
+        binary.chmod(0o755)
     results = {}
     for backend in ("dx12", "vulkan"):
         samples = {mode: [] for mode in libraries}
