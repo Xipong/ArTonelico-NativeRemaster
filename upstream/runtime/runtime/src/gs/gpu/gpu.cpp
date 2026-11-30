@@ -6102,7 +6102,13 @@ bool init(Mode m, const SurfaceTarget *target) {
         if(!native_command(static_cast<Pipeline>(i)))jobs[job_count++]=i;
     std::atomic<int> next_job{0};
     const auto compile = [&] {
-        for (int n; (n = next_job.fetch_add(1, std::memory_order_relaxed)) < job_count;) {
+        for (int n; (n = next_job.fetch_add(1, std::memory_order_relaxed)) < job_count+1;) {
+            // The final independent CLUT variant need not wait for all
+            // Vulkan workers to join. DXC still compiles on the owner thread.
+            if (n==job_count) {
+                pending.native_clut=make_pipeline(kLoadClut,true);
+                continue;
+            }
             const int entry = jobs[n];
             pending.handles[entry]=make_pipeline(entry);
         }
@@ -6127,7 +6133,6 @@ bool init(Mode m, const SurfaceTarget *target) {
         }
         compile();
     }
-    pending.native_clut=make_pipeline(kLoadClut,true);
     const auto has_pipeline = [&](int entry) { return pending.handles[entry] != nullptr; };
     if (!pending.native_clut || !std::all_of(jobs.begin(), jobs.begin() + job_count, has_pipeline))
         throw std::runtime_error("Required source conversion shader compilation failed");

@@ -5658,16 +5658,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     std::uint32_t rgba8_draws = 0, ct16_effects = 0;
     bool color_initialized = !opened;
     bool frozen_source_copied=false;
+    std::size_t frozen_source_at=~std::size_t(0);
     std::bitset<at1::presented_geometry::parts_capacity> pointer_recorded;
     if(b.frozen_snapshot) {
         push_op(LOp::TextureFreeze,SC.gen.get());
-        for(unsigned i=0;i<b.setup_count && !frozen_source_copied;++i) {
+        for(unsigned i=0;i<b.setup_count;++i) {
             if(scene_native_source(b.setups+i*kSetupWords,false)!=SC.gen.get()) continue;
-            make_source_snapshot(*SC.gen);
-            if(!SC.gen->source_snapshot_view) return fail("native source snapshot allocation");
-            auto &copy=push_op(LOp::SourceCopy,SC.gen.get());
-            copy.rect[0]=copy.rect[1]=0;copy.rect[2]=SC.width;copy.rect[3]=SC.height;
-            frozen_source_copied=true;
+            // Keep the original batch-start boundary, but a declared setup
+            // may be clipped, masked or replaced by HD artwork. Allocate and
+            // turn this slot into a real copy only on admitted feedback.
+            frozen_source_at=LV.ops.size();
+            push_op(LOp::Absorbed,SC.gen.get());
+            break;
         }
     }
     const std::uint32_t *last_classified_setup = nullptr;
@@ -5899,7 +5901,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             if(feedback && (!b.frozen_snapshot || !frozen_source_copied)) {
                 make_source_snapshot(*SC.gen);
                 if(!SC.gen->source_snapshot_view) return fail("native source snapshot allocation");
-                auto &source_copy=push_op(LOp::SourceCopy,SC.gen.get());
+                auto &source_copy=frozen_source_at!=~std::size_t(0)
+                    ? LV.ops[frozen_source_at] : push_op(LOp::SourceCopy,SC.gen.get());
+                source_copy.kind=LOp::SourceCopy;
                 source_copy.rect[0]=source_copy.rect[1]=0;
                 source_copy.rect[2]=SC.width;source_copy.rect[3]=SC.height;
                 frozen_source_copied=true;
