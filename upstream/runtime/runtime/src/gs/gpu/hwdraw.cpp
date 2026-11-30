@@ -463,6 +463,36 @@ bool exact_unit_blend(const std::uint32_t *s, Look &l) {
     return true;
 }
 
+// The ordinary byte source has RGB/alpha in [0,255]. For unit coefficients,
+// or a source-only product followed by +/- destination, native UNORM blend
+// can exactly do the final ordered operation. Preclamping a nonnegative
+// product at 255 is equivalent to clamping Cs*C+Cd or Cd-Cs*C at the end.
+// Other GS equations (including fractional destination factors) still need
+// their exact integer destination read.
+unsigned native_attachment_blend(const std::uint32_t *s,Look &l) {
+    constexpr unsigned excluded=4u|64u|128u|1024u|65536u; // fog/ATE/DATE/PABE/DIMX
+    if (!l.native_compose || !l.blend || !l.mask || l.storage_depth || s[3]>1 ||
+        !(s[0]&2048u) || (s[0]&excluded)) return 0;
+    unsigned channels=0;
+    for (unsigned i=0;i<(s[3] ? 3u : 4u);++i) {
+        const auto mask=(s[4]>>(8*i))&255u;
+        if (mask!=0 && mask!=255) return 0;
+        if (!mask) channels|=1u<<i;
+    }
+    Look unit;
+    if (exact_unit_blend(s,unit)) {
+        l.src=unit.src;l.dst=unit.dst;l.op=unit.op;l.blend=unit.blend;
+        l.mask&=channels;
+        return 2; // shader emits unblended source
+    }
+    const auto a=(s[7]>>12)&3u,b=(s[7]>>14)&3u,c=(s[7]>>16)&3u,d=(s[7]>>18)&3u;
+    if (d!=1 || (c!=0 && c!=2) || !((a==0 && b==2) || (a==2 && b==0))) return 0;
+    const bool reverse=a==2;
+    l.src=l.dst=kOne;l.op=reverse ? 2u : 0u;l.premul=reverse ? 2u : 1u;
+    l.mask&=channels;
+    return reverse ? 4u : 3u; // floor(+product) / ceil(-product magnitude)
+}
+
 // All valid material states have one native owner. The fixed-function path
 // remains a specialization; states requiring destination bits use the same
 // geometry and native attachments with an ordered integer composition pass.
@@ -718,7 +748,11 @@ At1HalRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_o
     bs.alpha.dstFactor = At1HalBlendFactor_Zero;
     At1HalColorTargetState ct = AT1_HAL_COLOR_TARGET_STATE_INIT;
     ct.format = At1HalTextureFormat_RGBA8Unorm;
-    ct.blend = (l.blend && !l.native_compose && !depth_only && !alpha_only) ? &bs : nullptr;
+    // Native integer-Z shaders can emit an exact source contribution and
+    // use the ordinary attachment blend. Software composition retains its
+    // default (One,Zero,Add) factors and never enables a second blend.
+    const bool attachment_blend=!l.native_compose || l.src!=kOne || l.dst!=kZero || l.op!=0;
+    ct.blend = (l.blend && attachment_blend && !depth_only && !alpha_only) ? &bs : nullptr;
     ct.writeMask = depth_only ? 0 : alpha_only ? 8 : l.mask;
     At1HalColorTargetState integer_depth = AT1_HAL_COLOR_TARGET_STATE_INIT;
     integer_depth.format = At1HalTextureFormat_R32Uint;
@@ -5755,6 +5789,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
             if (whole_bytes) { l.mask &= channels; depth_snapshot_only=true; }
         }
+        const unsigned attachment_color=plain_material && (triangle || primitive_kind==1) && !force_snapshot_z()
+            ? native_attachment_blend(s,l) : 0;
+        depth_snapshot_only |= attachment_color!=0;
         // Integer color composition is not itself a read dependency. The
         // attachment mask above can eliminate old RGBA while ZTST=ALWAYS needs
         // no exact-depth snapshot. Do not split their render pass with an
@@ -5889,7 +5926,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         w[48]=r[24];
         w[49]=l.sloped_depth;
         w[50]=scene_x_projection(SC.x_scale);
-        w[51]=backdrop_draw || depth_snapshot_only; // native compose needs no old RGBA
+        w[51]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
         if(b.mipmaps.size()>=std::size_t(b.setup_count)*8)
             std::copy_n(b.mipmaps.data()+std::size_t(r[0])*8,8,w+52);
         if (charted_source && !physical_bank_copy) {

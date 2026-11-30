@@ -66,8 +66,18 @@ void native_z_only_snapshot_order() {
         emit(date,12,2,base+1,1);
         auto blend=text;
         blend.prim|=0x40u;
+        auto unit=blend;
+        unit.ctx[0].alpha=0x68u|(128ull<<32); // ordered Cs + Cd
+        emit(unit,18,2,base+1,0);
+        emit(unit,18,2,base+2,1); // same pixels, later draw must see the first
         blend.ctx[0].alpha=0x68u|(64ull<<32); // Cd + floor(Cs/2)
         emit(blend,24,2,base+1,0);
+        auto reverse=blend;
+        reverse.ctx[0].alpha=0x62u|(64ull<<32); // Cd - ceil(Cs/2)
+        emit(reverse,30,2,base+1,0);
+        auto overbright=blend;
+        overbright.ctx[0].alpha=0x68u|(255ull<<32); // contribution can exceed 255
+        emit(overbright,42,2,base+1,1);
         auto partial=text;
         partial.ctx[0].frame|=0x0f000000ull<<32; // bit mask, not a whole byte
         emit(partial,36,2,base+1,0);
@@ -140,6 +150,9 @@ void native_z_only_snapshot_order() {
          "exact Z oracle missed a newly written depth or the one-ULP rejection");
     need(rgb(3,3)==(bg&0xff000000u)+(sources[0]&0xffffffu) && rgb(13,3)==sources[1] && rgb(25,3)==0x984d2f2d,
          "masked alpha, DATE and blend must preserve the actual destination RGBA");
+    need(rgb(19,3)==0xc0ffa876u && z(19,3)==base+2 &&
+         rgb(31,3)==0x98110700u && rgb(43,3)==0xc0ffe45eu,
+         "ordered unit/add/reverse-subtract attachment blends must match exact integer GS color");
     need(rgb(37,3)==((bg&0x0f000000u)|(sources[0]&~0x0f000000u)) &&
          rgb(49,3)==((bg&0x0000ff00u)|(sources[1]&~0x0000ff00u)),
          "partial-bit merge or native whole-byte source-only blend lost destination lanes");
