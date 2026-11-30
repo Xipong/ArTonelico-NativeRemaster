@@ -265,7 +265,10 @@ public:
     const OverrideSource *override_source(const std::string &key) const { return overrides_.resolve(key); }
     void report() const;
 private:
-    struct Palette { std::array<std::uint32_t,512> value{}, valid{}; };
+    struct Palette {
+        std::array<std::uint32_t,512> value{}, valid{};
+        std::uint64_t revision{}; // actual latched values and validity, not live VRAM
+    };
     struct Cached;
     // Cache residency belongs to immutable bytes, not a filename or layer.
     // Entry addresses are stable in unordered_map; Cached removes its own
@@ -301,7 +304,13 @@ private:
     class Worker;
     struct Memo { std::string key; std::uint64_t revision = 0; };
     struct RequestHash { std::size_t operator()(const Request &) const noexcept; };
-    struct MatchMemo { std::uint64_t revision = 0; SourceMatch match; };
+    struct MatchPage { std::uint32_t page, mask; std::uint64_t revision; };
+    struct MatchMemo {
+        std::uint64_t revision{};
+        SourceMatch match;
+        std::uint64_t palette_revision{};
+        std::vector<MatchPage> pages;
+    };
     struct SourceKey {
         std::uint64_t layout;
         std::uint32_t x, y, width, height;

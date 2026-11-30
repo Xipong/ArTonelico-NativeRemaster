@@ -872,7 +872,10 @@ void Consumer::local_copy(const std::uint32_t *from, const std::uint32_t *to) {
 void Consumer::palette_load(const std::uint32_t *r) {
     if (!tracking()) return;
     if (r[3]!=0 && r[3]!=1 && r[3]!=2 && r[3]!=10) {
-        palettes_[r[1]%slots]={}; advance_revision(); return;
+        auto &destination=palettes_[r[1]%slots];
+        destination={};
+        destination.revision=revision_+1;
+        advance_revision(); return;
     }
     auto next=palettes_[r[0]%slots];
     const auto count=r[6]?256u:16u, start=r[4]?(r[5]*16u)&511u:r[6]?0u:(r[5]&15u)*16u;
@@ -883,7 +886,12 @@ void Consumer::palette_load(const std::uint32_t *r) {
         const auto l=locate_(r[3],r[2],r[4]?r[7]:1u,x,y); bool ok=true;
         const auto j=(start+k)&511u; next.value[j]=read(l,ok); next.valid[j]=ok?1u:0u;
     }
-    palettes_[r[1]%slots]=next; advance_revision();
+    auto &destination=palettes_[r[1]%slots];
+    // Inherited entries are part of the latched palette as well. Loading
+    // identical values/validity must not invalidate an unchanged asset proof.
+    next.revision=(next.value==destination.value && next.valid==destination.valid)
+        ? destination.revision : revision_+1;
+    destination=next; advance_revision();
 }
 std::size_t Consumer::RequestHash::operator()(const Request &r) const noexcept {
     // Hash named fields only: Request has padding, which is not part of its
@@ -1302,10 +1310,30 @@ SourceMatch Consumer::source_match(const Request &r) {
     const auto region=stream::source_region(r.tex0,r.clamp);
     if (region.x || region.y || region.width || region.height) return {}; // no inferred crop
     auto it=matches_.find(r);
-    if (it!=matches_.end() && it->second.revision==revision_) return it->second.match;
+    const auto palette_revision=(four || eight) ? palettes_[r.slot%slots].revision : 0;
+    if (!shadow_revision_exhausted_ && it!=matches_.end()) {
+        auto &memo=it->second;
+        if (memo.revision==revision_) return memo.match;
+        if (memo.palette_revision==palette_revision &&
+            std::ranges::all_of(memo.pages,[&](const MatchPage &p) {
+                return p.revision==source_revision(p.page,p.mask);
+            })) {
+            memo.revision=revision_;
+            return memo.match;
+        }
+    }
     SourceMatch result;
+    // The shortlist and every compared texel are the proof, including
+    // unknown bits or an early mismatch in a negative/ambiguous result.
+    // Bind only their actual physical pages and bitplanes on a cold search.
+    std::array<std::uint32_t,memory_words/page_words> observed{};
     const auto width=1u<<tw, height=1u<<th, bits=four?4u:eight?8u:color16?16u:psm==1?24u:32u;
     const auto bp=std::uint32_t(r.tex0&16383), bw=std::uint32_t((r.tex0>>14)&63);
+    const auto observe=[&](unsigned x,unsigned y,bool &known) {
+        const auto l=locate_(psm,bp,bw,x,y);
+        observed[(l.word&(memory_words-1))/page_words]|=l.mask<<l.shift;
+        return read(l,known);
+    };
     const auto bucket=source_shapes_.find(tim2_shape(tim2_psm_class(psm),tw,th));
     // Shape and a handful of texels only shortlist candidates. Full bytes
     // and the latched CLUT remain the proof at the same shadow revision.
@@ -1313,7 +1341,7 @@ SourceMatch Consumer::source_match(const Request &r) {
     if (bucket!=source_shapes_.end()) {
         bool known=true;
         const auto probe=tim2_probe(width*height,[&](unsigned pixel) {
-            return read(locate_(psm,bp,bw,pixel%width,pixel/width),known);
+            return observe(pixel%width,pixel/width,known);
         });
         const auto content=known?bucket->second.find(probe):bucket->second.end();
         if (content!=bucket->second.end()) candidates=&content->second;
@@ -1326,7 +1354,7 @@ SourceMatch Consumer::source_match(const Request &r) {
             // palette-expanded RGBA or TEXA-dependent display colour.
             const auto expected=tim2_pixel(candidate.image,pixel,bits);
             bool known=true;
-            same=read(locate_(psm,bp,bw,x,y),known)==expected && known;
+            same=observe(x,y,known)==expected && known;
         }
         const auto &palette=palettes_[r.slot%slots];
         const unsigned csa=(r.tex0>>56)&15u;
@@ -1343,8 +1371,14 @@ SourceMatch Consumer::source_match(const Request &r) {
         }
     }
     try {
-        if (matches_.size()>=2048) matches_.clear();
-        matches_.insert_or_assign(r,MatchMemo{revision_,result});
+        if (!shadow_revision_exhausted_) {
+            MatchMemo memo{revision_,result,palette_revision,{}};
+            for (std::uint32_t page=0;page<observed.size();++page)
+                if (const auto mask=observed[page])
+                    memo.pages.push_back({page,mask,source_revision(page,mask)});
+            if (it==matches_.end() && matches_.size()>=2048) matches_.clear();
+            matches_.insert_or_assign(r,std::move(memo));
+        }
     } catch (const std::bad_alloc &) {} // diagnostic memo is never a draw requirement
     return result;
 }

@@ -20,7 +20,9 @@ A tim(std::string id,unsigned psm,const Bytes& image,const Bytes& clut,unsigned 
     return a;
 }
 int main() {
-    at1::hd::Consumer c([](auto psm,auto bp,auto,auto x,auto y) {
+    std::size_t located=0;
+    at1::hd::Consumer c([&](auto psm,auto bp,auto,auto x,auto y) {
+        ++located;
         return at1::hd::Location{bp*1024+y*64+x,0u,psm==0?~0u:15u};
     });
     Bytes rgba(64), clut(64), idx{0x12,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0};
@@ -36,6 +38,16 @@ int main() {
     c.upload(r,rgba);c.upload(irec,idx);c.upload(crec,clut);c.palette_load(pal);
     assert(c.source_match(orig).asset==&catalog->assets[1]);
     assert(c.source_match(ind).asset==&catalog->assets[2]);
+    // An unrelated page update changes the global shadow revision but not
+    // either asset's evidence. No per-texel locator may run on these hits.
+    const unsigned unrelated[11]={32,1,0,0,0,4,0,16,0,0,32};
+    c.upload(unrelated,rgba); located=0;
+    assert(c.source_match(orig).asset==&catalog->assets[1]);
+    assert(c.source_match(ind).asset==&catalog->assets[2]);
+    assert(located==0);
+    // Repeating the exact latched palette also leaves both proofs valid.
+    c.palette_load(pal); located=0;
+    assert(c.source_match(ind).asset==&catalog->assets[2] && located==0);
     auto dup=std::make_shared<C>(*catalog);dup->assets.push_back(tim("duplicate",0,rgba,{}));
     c.bind_sources(dup);
     assert(c.source_match(orig).status==Status::ambiguous);
@@ -43,11 +55,15 @@ int main() {
     assert(c.source_match(orig).asset==&catalog->assets[1]);
     c.invalidate((4*1024+64+3)*4,(4*1024+64+4)*4); // invalidates non-probed index 7
     assert(c.source_match(orig).status==Status::unresolved);
+    auto unrelated_data=rgba; unrelated_data[0]^=1;
+    c.upload(unrelated,unrelated_data); located=0;
+    assert(c.source_match(orig).status==Status::unresolved && located==0);
     c.upload(r,conflict);
     assert(c.source_match(orig).asset==&catalog->assets[0]);
-    clut[37]^=1;c.upload(crec,clut);
-    assert(c.source_match(ind).asset==&catalog->assets[2]); // latched, not live VRAM
-    c.palette_load(pal);assert(c.source_match(ind).status==Status::unresolved);
+    clut[37]^=1;c.upload(crec,clut); located=0;
+    assert(c.source_match(ind).asset==&catalog->assets[2] && located==0); // latched, not live VRAM
+    c.palette_load(pal); located=0;
+    assert(c.source_match(ind).status==Status::unresolved && located>0);
     c.bind_sources({});assert(c.source_match(orig).status==Status::unresolved);
     std::puts("TIM2 exact CPU: alignment, shortlist collision, unknown texel, duplicated content, latched palette, rebind");
 }
