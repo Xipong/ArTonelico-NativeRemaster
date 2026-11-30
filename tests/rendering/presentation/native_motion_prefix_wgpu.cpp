@@ -10,6 +10,8 @@
 namespace {
 bool measure_seed{};
 unsigned seed_allocations{},seed_copies{};
+bool measure_scene_shadow{};
+unsigned scene_shadow_allocations{};
 bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
@@ -132,6 +134,8 @@ extern "C" void __wrap_at1HalEncoderCopyBufferToBuffer(At1HalEncoder encoder,At1
 }
 extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
     seed_allocations+=measure_seed && desc->usage==(At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
+    scene_shadow_allocations+=measure_scene_shadow && desc->format==At1HalTextureFormat_RGBA8Unorm &&
+        desc->usage==(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
     return source_field_create_texture(d,desc);
 }
 
@@ -1573,37 +1577,27 @@ void persistent_world_source_fixture() {
 
 void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snapshots) {
     using namespace live;
-    constexpr unsigned rgb0=0x4f32a175, rgb1=0xc84d12e9, raw_z=0x9ab34121;
+    constexpr unsigned rgb0=0x4f32a175, rgb1=0xc84d12e9, rgb2=0x8276df13;
+    constexpr unsigned raw_z=0x9ab34121;
     constexpr unsigned logical_w=640,logical_h=448;
     hw::scene_reset(true);
     hw::scene_extent(width,height,logical_w,logical_h,true);
-    const auto starting_bytes=g_scene_shadow_bytes;
     auto gen=make_gen(width,height,logical_w,logical_h);
-    need(gen && gen->depth_owner,"native backing for recycle fixture");
-    make_shadow(*gen);
+    auto other=make_gen(width,height,logical_w,logical_h);
+    need(gen && gen->depth_owner && other && other->depth_owner,"native backing for recycle fixture");
     if(two_snapshots) make_source_snapshot(*gen);
-    need(gen->shadow_view && (!two_snapshots || gen->source_snapshot_view),"native color scratches");
-    const auto scratch_bytes=std::uint64_t(width)*height*(two_snapshots ? 8 : 4);
-
-
-    auto write=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-    auto row=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    const std::array<unsigned,2> colors{rgb0,rgb1};
-    const At1HalExtent3D row_size{2,1,1},pixel_size{1,1,1};
-    write.texture=gen->color;
-    row.bytesPerRow=sizeof colors;row.rowsPerImage=1;
-    at1HalQueueWriteTexture(g_queue,&write,colors.data(),sizeof colors,&row,&row_size);
-    write.texture=gen->depth_owner->integer;
-    row.bytesPerRow=sizeof raw_z;
-    at1HalQueueWriteTexture(g_queue,&write,&raw_z,sizeof raw_z,&row,&pixel_size);
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-    from.texture=gen->color;to.texture=gen->shadow;
-    at1HalEncoderCopyTextureToTexture(encoder,&from,&to,two_snapshots ? &pixel_size : &row_size);
-    if(two_snapshots) {
-        from.origin.x=to.origin.x=1;to.texture=gen->source_snapshot;
-        at1HalEncoderCopyTextureToTexture(encoder,&from,&to,&pixel_size);
-    }
+    need(!two_snapshots || gen->source_snapshot_view,"frozen source allocation");
+    const auto seed=[](Gen &target,std::array<unsigned,2> colors,unsigned depth) {
+        auto write=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto row=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        const At1HalExtent3D row_size{2,1,1},pixel_size{1,1,1};
+        write.texture=target.color;
+        row.bytesPerRow=sizeof colors;row.rowsPerImage=1;
+        at1HalQueueWriteTexture(g_queue,&write,colors.data(),sizeof colors,&row,&row_size);
+        write.texture=target.depth_owner->integer;
+        row.bytesPerRow=sizeof depth;
+        at1HalQueueWriteTexture(g_queue,&write,&depth,sizeof depth,&row,&pixel_size);
+    };
 
     constexpr std::string_view shader=R"WGSL(
 @group(0) @binding(0) var before: texture_2d<f32>;
@@ -1627,44 +1621,77 @@ fn pack(x: vec4f) -> u32 {
     pipeline_desc.compute.module=module;pipeline_desc.compute.entryPoint={"recycle_check",13};
     const auto pipeline=at1HalDeviceCreateComputePipeline(g_device,&pipeline_desc);
     const auto layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
-    const auto read=gpu::make_buffer(3*sizeof(unsigned),At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
-    At1HalBindGroupEntry entries[4];
-    for(unsigned i=0;i<4;++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
-    entries[0].textureView=gen->shadow_view;
-    entries[1].textureView=two_snapshots ? gen->source_snapshot_view : gen->shadow_view;
-    entries[2].textureView=gen->depth_owner->integer_view;
-    entries[3].buffer=read;entries[3].size=AT1_HAL_WHOLE_SIZE;
-    auto group_desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
-    group_desc.layout=layout;group_desc.entryCount=4;group_desc.entries=entries;
-    const auto group=at1HalDeviceCreateBindGroup(g_device,&group_desc);
-    const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
-    at1HalComputePassSetPipeline(pass,pipeline);
-    at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
-    at1HalComputePassDispatchWorkgroups(pass,1,1,1);
-    at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
-    at1HalBindGroupRelease(group);at1HalBindGroupLayoutRelease(layout);
-    at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
-    const auto commands=at1HalEncoderFinish(encoder,nullptr);
-    at1HalEncoderRelease(encoder);
+    const auto record=[&](At1HalEncoder encoder,Gen &target,At1HalTextureView frozen) {
+        auto &copy=push_op(LOp::Copy,&target);
+        copy.rect[2]=2;copy.rect[3]=1;
+        if (const auto pass=scene_encode(encoder,~0u,nullptr,nullptr)) {
+            at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        }
+        const auto *shadow=scene_shadow(target,false);
+        need(shadow,"destination copied by scene recording");
+        const auto read=gpu::make_buffer(3*sizeof(unsigned),At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
+        At1HalBindGroupEntry entries[4];
+        for(unsigned i=0;i<4;++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
+        entries[0].textureView=shadow->view;
+        entries[1].textureView=frozen ? frozen : shadow->view;
+        entries[2].textureView=target.depth_owner->integer_view;
+        entries[3].buffer=read;entries[3].size=AT1_HAL_WHOLE_SIZE;
+        auto group_desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        group_desc.layout=layout;group_desc.entryCount=4;group_desc.entries=entries;
+        const auto group=at1HalDeviceCreateBindGroup(g_device,&group_desc);
+        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
+        at1HalComputePassSetPipeline(pass,pipeline);
+        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,1,1,1);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        at1HalBindGroupRelease(group);
+        return read;
+    };
+    const auto submit=[](At1HalEncoder encoder) {
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        need(commands,"finish destination shadow commands");
+        at1HalEncoderRelease(encoder);
+        scene_submitted();
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);
+    };
 
-    const auto color=gen->color, float_depth=gen->depth, exact_depth=gen->depth_owner->integer;
-    const auto depth_snapshot=gen->depth_owner->snapshot;
+    seed(*gen,{rgb0,rgb1},raw_z);
+    seed(*other,{rgb1,rgb2},raw_z+1);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    if (two_snapshots) {
+        auto &copy=push_op(LOp::SourceCopy,gen.get());
+        copy.rect[0]=1;copy.rect[2]=copy.rect[3]=1;
+    }
+    scene_shadow_allocations=0;
+    measure_scene_shadow=true;
+    const auto a=record(encoder,*gen,gen->source_snapshot_view);
+    const auto b=record(encoder,*other,gen->source_snapshot_view);
     LV.retired.push_back(std::move(gen));
-    scene_submitted();
+    submit(encoder);
 
-    // The actual submission happens after removing the Gen's last scratch
-    // refs. Previously recorded texture copies and sampled reads own them.
-    at1HalSubmit(g_queue,1,&commands);
-    at1HalCommandBufferRelease(commands);
-    const auto next=make_gen(width,height,logical_w,logical_h);
-    need(bool(next),
-         "new native target admitted after scratch retirement");
-    std::array<unsigned,3> words{};
-    need(read_replay_buffer(read,sizeof words,words.data()) && words==std::array{rgb0,rgb1,raw_z},
-         "queued pre-retirement command changed exact color or Z");
-    at1HalBufferRelease(read);
-    std::cout<<"recycled "<<width<<"x"<<height<<" prior_scratch_bytes="<<scratch_bytes
-             <<" old_color_and_depth_reads_exact=3"<<std::endl;
+    // Queue the next publication before waiting for the previous GPU reads.
+    auto next=make_gen(width,height,logical_w,logical_h);
+    need(bool(next),"native color target admitted after retirement");
+    seed(*next,{rgb2,rgb0},raw_z+2);
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto c=record(encoder,*next,nullptr);
+    submit(encoder);
+    measure_scene_shadow=false;
+
+    at1HalBindGroupLayoutRelease(layout);
+    at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
+    const std::array buffers{a,b,c};
+    const std::array expected{std::array{rgb0,rgb1,raw_z},std::array{rgb1,two_snapshots ? rgb1 : rgb2,raw_z+1},
+                              std::array{rgb2,rgb0,raw_z+2}};
+    for (unsigned i=0;i<buffers.size();++i) {
+        std::array<unsigned,3> words{};
+        need(read_replay_buffer(buffers[i],sizeof words,words.data()) && words==expected[i],
+             "alternating targets changed destination color, frozen source color or Z");
+        at1HalBufferRelease(buffers[i]);
+    }
+    std::cout<<"recycled "<<width<<"x"<<height<<" destination_shadow_allocations="<<scene_shadow_allocations
+             <<" old_color_and_depth_reads_exact=9"<<std::endl;
 }
 
 void split_z16s_seed_fixture() {

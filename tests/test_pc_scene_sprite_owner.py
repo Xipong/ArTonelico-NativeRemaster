@@ -61,20 +61,16 @@ struct Gen {
     bool widescreen = false;
     bool obsolete_extent = false;
     At1HalTextureView color_view = nullptr;
-    At1HalTexture depth = nullptr, shadow = nullptr;
+    At1HalTexture depth = nullptr;
     bool depth_owner = false;
-    std::uint64_t scene_shadow_bytes = 0;
+    std::uint64_t source_snapshot_bytes = 0;
     ::at1::dialogue_scene::Receipt dialogue_paint{};
     ::at1::presented_geometry::Roster pointer_roster{};
     desktop_input::GeometryReceipt pointer_geometry{};
     std::uint64_t pointer_write_frame{};
     std::shared_ptr<const void> motion{};
-    void release_color_scratch() { scene_shadow_bytes = 0; }
+    void release_source_snapshot() { source_snapshot_bytes = 0; }
     std::weak_ptr<const void> sealed_color{};
-    At1HalBindGroup render_group = nullptr;
-    std::uint64_t render_gen = 0;
-    struct SrcGroup { std::uint64_t src = 0, gen = 0; At1HalBindGroup group = nullptr; };
-    SrcGroup src_groups[4]{};
     native_memory::Layout memory_layout{};
 };
 std::vector<At1HalBindGroup> released_groups;
@@ -111,6 +107,7 @@ struct {
     std::vector<unsigned> vertices, setups, runs, title_coats, title_recordings;
     unsigned cursor = 0, at = 0;
     std::uint64_t fringe_lifetime = 1;
+    std::uint64_t shadow_recording = 1;
     bool fringe_prepared = false;
     bool motion_capture = false;
     std::uint64_t motion_epoch = 1;
@@ -121,6 +118,7 @@ struct {
     struct { std::array<SeedSlot, 6> slots{}; } motion_depths;
     struct { std::array<CanvasSlot, 24> slots{}; } motion_canvases;
 } LV;
+void retire_idle_shadows(std::pair<std::uint32_t,std::uint32_t>) {} // No GPU scratch in this fixture.
 ''',
         *(scope(cpp, sig) for sig in ('void pointer_color_revoke(', 'LOp &push_op(', 'void scene_refuse(', 'void scene_import_transfer(')),
         '} // namespace live',

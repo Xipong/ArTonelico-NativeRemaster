@@ -74,56 +74,24 @@ static void test_wrapped_copy_to_retained_scene() {
     scene_submitted();
 }
 
-static void test_pool_releases_cached_groups() {
-    for (auto &spare : LV.recycled) spare.reset();
-    unsigned handles[3]{};
-    const auto group = [&](unsigned i) { return reinterpret_cast<At1HalBindGroup>(&handles[i]); };
-    auto pooled = std::make_unique<Gen>(Gen{777});
-    pooled->w = 64; pooled->h = 48;
-    pooled->render_group = group(0); pooled->render_gen = 9;
-    pooled->src_groups[0] = {123, 9, group(1)};
-    pooled->src_groups[3] = {456, 9, group(2)};
-    LV.retired.push_back(std::move(pooled));
-    released_groups.clear();
-    scene_submitted();
-    const std::vector<At1HalBindGroup> expected{group(0), group(1), group(2)};
-    assert(std::is_permutation(released_groups.begin(), released_groups.end(), expected.begin(), expected.end()));
-    assert(LV.retired.empty());
-    const auto &recycled = LV.recycled.front();
-    assert(recycled && recycled->id == 777 && !recycled->render_group && !recycled->render_gen);
-    for (const auto &source : recycled->src_groups)
-        assert(!source.group && !source.src && !source.gen);
-    scene_submitted();
-    assert(released_groups.size() == expected.size());
-}
-
-static void test_pruned_bank_releases_source_group() {
+static void test_invalid_bank_retires_after_selection() {
     native_targets.clear();
     SC.gen = std::make_unique<Gen>(Gen{99});
-    unsigned handles[2]{};
-    const auto stale = reinterpret_cast<At1HalBindGroup>(handles);
-    const auto live = reinterpret_cast<At1HalBindGroup>(handles + 1);
     auto &dead = native_targets[{32,1,0}];
     dead.gen = std::make_unique<Gen>(Gen{11});
     auto &kept = native_targets[{64,1,0}];
     kept.gen = std::make_unique<Gen>(Gen{12});
     kept.awaiting_source = true;
-    SC.gen->src_groups[0] = {2*dead.gen->id+1, 9, stale};
-    SC.gen->src_groups[1] = {2*kept.gen->id, 9, live};
     SC.selection = dead.gen.get();
-    released_groups.clear();
     scene_submitted();
-    assert(native_targets.size() == 2 && released_groups.empty());
+    assert(native_targets.size() == 2);
     SC.selection = nullptr;
     scene_submitted();
     assert(native_targets.size() == 1 && native_targets.begin()->second.gen->id == 12);
-    assert(!SC.gen->src_groups[0].group && SC.gen->src_groups[1].group == live);
-    assert(released_groups == std::vector<At1HalBindGroup>{stale});
 }
 
 int main() {
     test_wrapped_copy_to_retained_scene();
-    test_pool_releases_cached_groups();
-    test_pruned_bank_releases_source_group();
+    test_invalid_bank_retires_after_selection();
     std::puts("PASS wrapped local copy, retained scene and attachment pool");
 }
