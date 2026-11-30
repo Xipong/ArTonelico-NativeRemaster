@@ -40,11 +40,11 @@ def test_retail_tim_loader_ingress(tmp_path):
             inputs[-1].write_bytes(tim)
 
     original = {name:(aot/name).read_text() for name in (*SITES,'unit_0027.cpp')}
-    hooked = {name:instrument_unit(name, source) for name,source in original.items()}
+    hooked = {name:instrument_unit(name, source, elf) for name,source in original.items()}
     with pytest.raises(ValueError, match='body drift'):
         instrument_unit('unit_0002.cpp',original['unit_0002.cpp'].replace(
             'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 96u);',
-            'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 80u);',1))
+            'L_0010A3A8:\n    set32(c.r[29], c.r[29].w[0] - 80u);',1),elf)
     # Keep all producer instructions, including delay slots and original
     # branches. Substitute only a callee dispatcher at direct calls.
     slices = []

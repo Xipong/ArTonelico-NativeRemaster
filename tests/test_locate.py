@@ -151,8 +151,8 @@ class NavigatorTests(unittest.TestCase):
         capture = io.StringIO()
         with redirect_stdout(capture):
             locate.show_route(route, tests_only=True)
-        self.assertIn("Tests: ", capture.getvalue())
-        self.assertIn("tests/rendering/presentation/test_gpu_present_ack.py", capture.getvalue())
+        test_routes = next(line for line in capture.getvalue().splitlines() if line.startswith("Tests: "))
+        self.assertIn("tests/rendering/presentation/test_gpu_present_ack.py", test_routes[7:].split(", "))
         self.assertNotIn("Owner:", capture.getvalue())
 
     def test_symbol_definition_precedes_general_owner_routes(self):

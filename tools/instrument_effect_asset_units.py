@@ -39,6 +39,7 @@ ELF_WORDS = {
 # The source publisher owns these complete upload tails. Their original
 # loader and lifetime bodies establish descriptor dimensions and reuse.
 SOURCE_IMAGE_BODIES = (
+    (0x10A534,0x10A720,'cff4d8641460c115604af77fae68f9406618fe965a2fe7bdf29b3366ffe04350'),
     (0x10CBD4,0x10CF40,'e0956f9b538cd0787ccacc03349c0e08b0cf0a3af8360e43558c663e93558ca3'),
     (0x10A7C8,0x10A804,'864b42c42d9aead286e93c78ef90f26cb9a7b3bd24112e912239f2ab83571021'),
     (0x10C5D8,0x10C638,'8ccc07c612558a79e42d8499289860fa20aaaef6ae73434f25ea211eb4321b61'),
@@ -85,25 +86,52 @@ def body(text, lo, hi):
     return text[start:end]
 
 
-def instrument_tim2_sites(text, sites):
-    # The original delay-slot source read precedes the scope. A call through
-    # the AOT trampoline still follows the ordinary SDK route.
-    for lo, hi, pin, palette in sites:
-        old = body(text, lo, hi)
-        if sha256(old.encode('ascii')).hexdigest() != pin:
-            raise ValueError(f'TIM2 AOT submit drift: {lo:#x}')
-        call = 'unit_008F(c, 158u, depth + 1u);'
-        assert old.count(call) == 1
-        scoped = '{ ps2::at1_tim2_transfer::Scope receipt(c, '+str(palette).lower()+'); '+call+' }'
-        text = text.replace(old, old.replace(call, scoped), 1)
-    return '#include "at1_tim2_transfer.hpp"\n'+text
+def upload_prefix(elf):
+    image=authenticate_elf(elf)
+    code=image.read(0x10A534,0x10A7C8-0x10A534)
+    return ('#include "at1_texture_manager.hpp"\nnamespace {\n'
+            'constexpr std::uint8_t at1_texture_upload_code[]={'+','.join(map(str,code))+'};\n'
+            'constexpr ps2::at1_texture_manager::UploadBinding at1_texture_upload_binding'
+            '{0x10a534u,at1_texture_upload_code};\n}\n')
 
 
-def instrument_tim2_submit(text):
-    return instrument_tim2_sites(text, (
-        (0x10A62C,0x10A638,'1ffd4a39c756f901f7ae033898bc28dabdee35900792d4767b737a008051f02b',True),
-        (0x10A6F4,0x10A700,'94e2ee7c9d29f2581f94937a413383d70eaa8403d8a82cedd8961a6401e32697',False),
-    ))
+def instrument_tim2_submit(text,elf):
+    import re
+    original=body(text,0x10A534,0x10A720)
+    if sha256(original.encode('ascii')).hexdigest()!='ad500d74d3457d91f9e0170e75ec785b0524b856fb200505f4f55036504ddbbf':
+        raise ValueError('native texture-preload complete body drift')
+    for lo,hi,palette in ((0x10A5A0,0x10A638,True),(0x10A690,0x10A700,False)):
+        old=body(text,lo,hi)
+        labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
+        replacement=(f'\nL_{lo:08X}:\n'
+            f'    ps2::at1_texture_manager::preload(c, {str(palette).lower()}, at1_texture_upload_binding);\n'
+            f'    goto L_{hi:08X};\n')
+        if len(labels)>1:
+            replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
+            replacement+='    throw std::runtime_error("Retired texture-preload graphics continuation");\n'
+        text=text.replace(old,replacement,1)
+    return upload_prefix(elf)+text
+
+
+def instrument_tim2_normalize(text):
+    import re
+    original=body(text,0x10A720,0x10A7C8)
+    if sha256(original.encode('ascii')).hexdigest()!='78aa2f53c3a8b5ddfef740fd0a85a665145520adbb9cea75341545c5cb78c0da':
+        raise ValueError('native palette-normalization complete body drift')
+    old=body(text,0x10A720,0x10A7A4)
+    labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
+    replacement=('\nL_0010A720:\n'
+        '    set32(c.r[29], c.r[29].w[0] - 32u);\n'
+        '    st64(c.r[29].w[0], c.r[16].d[0]);\n'
+        '    st64(c.r[29].w[0] + 8u, c.r[17].d[0]);\n'
+        '    st64(c.r[29].w[0] + 16u, c.r[31].d[0]);\n'
+        '    c.r[16].d[0] = c.r[4].d[0]; c.budget -= 5;\n'
+        '    ps2::at1_texture_manager::normalize_palette(c, at1_texture_upload_binding);\n'
+        '    c.r[15].d[0] = ld64(c.r[16].w[0] + 32u);\n'
+        '    goto L_0010A7A4;\n')
+    replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
+    replacement+='    throw std::runtime_error("Retired palette-normalization graphics continuation");\n'
+    return text.replace(old,replacement,1)
 
 
 def instrument_tim2_manager(text):
@@ -135,7 +163,7 @@ def instrument_tim2_lifetimes(text,name):
     return '#include "at1_texture_manager.hpp"\n'+text
 
 
-def instrument_unit(name, text):
+def instrument_unit(name, text, elf):
     """Call only after authenticate_elf; text in/out for NATIVE_TRANSFORMS."""
     if name not in SITES:
         return text
@@ -152,7 +180,8 @@ def instrument_unit(name, text):
             assert old.count(finish) == 1 # already covered by the authenticated body
             text = text.replace(finish, finish+'    ps2::at1_native_effect_assets::finish_tim2(c);\n', 1)
     if name=='unit_0002.cpp':
-        text=instrument_tim2_submit(text)
+        text=instrument_tim2_submit(text,elf)
+        text=instrument_tim2_normalize(text)
     if name=='unit_0003.cpp':
         text=instrument_tim2_manager(text)
     return '#include "at1_native_effect_assets.hpp"\n' + text

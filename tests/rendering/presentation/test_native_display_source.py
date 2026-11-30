@@ -36,7 +36,9 @@ def extract(raw, elf, out):
         entries = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
         dispatch = 'switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in entries)
         dispatch += 'default:throw std::runtime_error("unexpected oracle entry");}'
-        lines += [f'void {name}(Cpu&c,unsigned pc){{[[maybe_unused]]const unsigned depth=0;', dispatch, body, '}']
+        # The extracted generated body can tail-call another AOT unit. Match
+        # its three-parameter signature while keeping the PC-based entry.
+        lines += [f'void {name}(Cpu&c,unsigned pc,[[maybe_unused]] unsigned depth=0){{', dispatch, body, '}']
     lines += ['}', 'namespace proof {', 'unsigned sdk_pc(unsigned entry) {switch(entry){']
     for entry, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', sdk):
         if f'L_{pc}:\n' in original:
