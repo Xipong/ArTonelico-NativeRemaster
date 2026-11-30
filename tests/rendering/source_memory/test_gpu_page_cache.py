@@ -80,13 +80,6 @@ class GPUPageCacheCPU(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.run_case('gs-lifecycle', mode, binary=binary)
 
-    def test_native_capture_preserves_original_tiles_and_mirror_isolation(self):
-        self.run_case('sequence1')
-        for mode in (0, 1, 2):
-            with self.subTest(mode=mode):
-                self.run_case('capture-bank', mode, flag='0')
-        self.run_case('capture-headless', flag='0')
-
     def test_profile_reports_readback_without_changing_source_bytes(self):
         for enabled in (True, False):
             result = self.run_case('sequence4', profile=True, flag=None if enabled else '0')

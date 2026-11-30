@@ -34,7 +34,9 @@ def native_runtime(tmp_path_factory):
     bound = obj / 'bound'
     test_dir = Path('tests')
     inputs = [test_dir / 'native_source_memory_runtime_wgpu.cpp', test_dir / 'native_wgpu_boundaries.cpp',
-              test_dir / 'rendering/materials/native_pabe_pixels.inc']
+              test_dir / 'rendering/materials/native_pabe_pixels.inc',
+              test_dir / 'rendering/textures/native_image_resource_pixels.inc',
+              test_dir / 'rendering/textures/native_image_identity_pixels.inc']
     for directory in (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine', RUNTIME / 'host', Path('native')):
         inputs.extend(p.relative_to(ROOT) for p in (ROOT / directory).rglob('*')
                       if p.suffix in ('.cpp', '.h', '.hpp', '.inc', '.wgsl') and p.is_file())
@@ -197,7 +199,9 @@ def test_local_copy_preserves_color_depth_and_packed_source_pixels(native_runtim
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
                                  'packed-texture-import', 'mip-chain', 'complete-import', 'scoped-texture-reuse', 'latched-palette-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
                                  'render-pass-materials', 'circular-materials', 'render-pass-alias', 'exact-blend',
-                                 'exact-blend-clipped', 'exact-blend-depth', 'pabe-materials'))
+                                 'exact-blend-clipped', 'exact-blend-depth', 'pabe-materials',
+                                 'native-image-formats', 'native-image-palettes',
+                                 'native-image-lifetime', 'native-image-materialization', 'native-image-identity'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

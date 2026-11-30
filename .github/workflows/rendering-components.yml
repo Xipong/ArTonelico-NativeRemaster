@@ -67,6 +67,7 @@ jobs:
             --suite tests/rendering/source_memory/test_pc_scene_ct24_batch.py --suite tests/ui/test_native_portrait_aspect.py \
             --suite tests/ui/test_native_prompt_canvas.py --suite tests/ui/test_native_prompt_icons.py \
             --suite tests/rendering/textures/test_texture_overrides.py \
+            --suite tests/rendering/textures/test_native_image_resources.py \
             --suite tests/rendering/textures/test_native_dds_codec.py --suite tests/rendering/textures/test_lossless_dds.py \
             --output "$RUNNER_TEMP/at1-rendering-components"
       - name: Preserve component results
@@ -101,6 +102,7 @@ jobs:
             --suite tests/runtime/test_static_dispatch.py --suite tests/test_native_packet_transport.py \
             --suite tests/rendering/geometry/test_native_geometry_contract.py \
             --suite tests/test_scene_transport.py --suite tests/test_host_presentation.py \
+            --suite tests/rendering/presentation/test_native_display_control.py \
             --suite tests/rendering/presentation/test_compare_frame_timing.py \
             --suite tests/rendering/materials/test_native_parameter_arena.py \
             --suite tests/test_native_source_mapping.py --suite tests/test_run_portable.py \
@@ -190,18 +192,15 @@ jobs:
             tests/rendering/presentation/test_native_film_holds_wgpu.py \
             tests/rendering/presentation/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
-          mkdir -p "$RUNNER_TEMP/at1-capture-cache"
-          AGENT_OUT_DIR="$RUNNER_TEMP/at1-capture-cache" python -m pytest -q \
-            tests/rendering/source_memory/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_mirror_isolation \
-            --junitxml="$RUNNER_TEMP/native-capture-cache.xml"
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue world-persistent-source world-depth-snapshot-reuse world-storage-frontier world-floor-clip split-z16s-seed recycled-motion-history recycled-color-scratch
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue world-persistent-source world-native-images native-display-surfaces world-source-images native-surface-capture native-surface-capture-2x world-depth-snapshot-reuse world-storage-frontier world-floor-clip split-z16s-seed recycled-motion-history recycled-color-scratch
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-hd-alias" python -m pytest -q \
             tests/test_native_hd.py::NativeHD::test_resident_dds_reuse_across_submits \
             tests/test_native_hd.py::NativeHD::test_gpu_residency_does_not_pin_cpu_cache_or_reuse_expired_identity \
+            tests/test_native_hd.py::NativeHD::test_native_owned_images_and_palettes_preserve_compatible_keys_without_shadow \
             --junitxml="$RUNNER_TEMP/native-hd-alias.xml"
           python tests/run_native_blit_linux.py --out "$RUNNER_TEMP/native-blit"
       - name: Generate authenticated source for effect pixel comparisons
@@ -232,7 +231,6 @@ jobs:
           name: native-gpu-${{ github.sha }}
           path: |
             ${{ runner.temp }}/native-gpu.xml
-            ${{ runner.temp }}/native-capture-cache.xml
             ${{ runner.temp }}/native-effect-gpu.xml
             ${{ runner.temp }}/native-hd-alias.xml
             ${{ runner.temp }}/native-blit/report.json
@@ -264,8 +262,10 @@ jobs:
             --suite tests/test_native_slice_pipeline.py --suite tests/resources/test_resource_archive_hook_count.py \
             --suite tests/rendering/geometry/test_native_geometry_contract.py \
             --suite tests/rendering/geometry/test_native_model_visibility.py --suite tests/rendering/geometry/test_native_actor_visibility.py \
+            --suite tests/rendering/textures/test_native_texture_manager.py --suite tests/rendering/textures/test_native_hip_textures.py \
+            --suite tests/rendering/presentation/test_native_display_source.py \
             --suite tests/test_hip_matrix_ref.py \
-            --suite tests/test_new_game_readback_source.py --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
+            --suite tests/test_new_game_native_capture.py --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/ui/test_native_help_layout.py \
             --suite tests/rendering/geometry/test_native_fog_callbacks.py \
             --suite tests/test_native_items_pointer.py --suite tests/input/test_native_recipe_pointer.py \

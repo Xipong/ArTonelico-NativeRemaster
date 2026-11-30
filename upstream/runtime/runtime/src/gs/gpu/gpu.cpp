@@ -12,6 +12,11 @@
 #include "scene_motion_output.hpp"
 #include "scene_motion_witness.hpp"
 #include "native_texture_versions.hpp"
+#include "native_image_binding.hpp"
+#include "at1_tim2_transfer.hpp"
+#include "at1_display_resources.hpp"
+#include "at1_native_capture.hpp"
+#include "ps2/state.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
 #include "native_shape_buffer.hpp"
@@ -960,6 +965,7 @@ struct Image {
     bool authored_scratch = false;
     std::uint32_t dbp = 0, dbw = 0, dpsm = 0, dsax = 0, dsay = 0, rrw = 0, total = 0, done = 0, bpp = 32, lead_bits = 0, id = 0;
     std::vector<std::uint8_t> pending;
+    at1_tim2_transfer::SourceIdentity source;
 } g_image;
 std::uint32_t g_image_ids = 0;
 
@@ -981,6 +987,50 @@ bool vram_overlaps(const Range &a, const Range &b) {
     constexpr auto mask=std::uint64_t(kMemorySize-1);
     return ((b.lo-a.lo)&mask)<na || ((a.lo-b.lo)&mask)<nb;
 }
+
+namespace owned_image=hw::native_image;
+// Only the ingress adapter knows where an old guest handle currently names
+// an asset. Native materials retain the immutable value, not this placement.
+struct ImagePlacement {
+    owned_image::SourceKey key;
+    std::shared_ptr<const owned_image::Image> image;
+    std::uint32_t bp{},bw{};
+    Range range;
+    std::vector<std::uint8_t> payload;
+    bool packed{};
+};
+owned_image::Registry g_native_images;
+std::vector<ImagePlacement> g_image_placements;
+std::map<owned_image::Texture::Key,std::weak_ptr<const owned_image::Texture>> g_image_bindings;
+using PaletteViewKey=std::array<std::uint64_t,7>;
+std::map<PaletteViewKey,std::weak_ptr<const owned_image::Palette>> g_palette_views;
+std::optional<PaletteViewKey> g_palette_selection;
+unsigned g_image_publications{};
+std::shared_ptr<const owned_image::Palette> g_image_palette;
+bool g_image_palette_dirty{},g_image_materializing{};
+std::optional<::at1::display_resources::Turn> g_native_display;
+struct SurfaceReadback {
+    hw::SceneColorRead image;
+    std::vector<std::uint32_t> pixels;
+};
+std::array<SurfaceReadback,2> g_surface_readbacks;
+
+std::uint64_t native_display_color(unsigned bp,unsigned bw,unsigned format) {
+    if(!g_native_display || bw!=10 || format>1)return 0;
+    if(bp==140*32)return g_native_display->resources->colors[0].value;
+    if(!bp)return g_native_display->resources->colors[1].value;
+    return 0;
+}
+void materialize_images(const Range &range={0,kMemorySize},bool revoke=false);
+void materialize_palette();
+void reset_native_images();
+bool accept_native_image(const std::uint8_t *,std::size_t);
+bool load_native_palette(std::uint64_t,std::uint64_t);
+void invalidate_native_palette(const std::uint32_t *);
+owned_image::TextureLease bind_native_image(const std::uint32_t *,const std::uint32_t *,scene_source::ImageSource={},
+                                          const scene_source::PaletteSource & = {},
+                                          std::span<const scene_source::ImageSource> = {});
+void prepare_image_reader(const std::uint32_t *,const std::uint32_t *);
 
 // One authenticated movie generation per physical bank. The guest can scan
 // the previous bank while the next complete kick writes the other bank.
@@ -2435,6 +2485,15 @@ static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t
     batch.input_source=ps2::gs::input_source_frame();
     batch.audit_wide=batch.wide_only && scene_audit_includes(batch.frame);
     batch.mipmaps={b.mips.data(),b.mips.size()};
+    static std::vector<owned_image::TextureLease> images;
+    images.clear();
+    if(!g_image_placements.empty()) {
+        images.reserve(batch.setup_count);
+        for(unsigned i=0;i<batch.setup_count;++i)
+            images.push_back(bind_native_image(batch.setups+i*kSetupWords,
+                b.mips.size()>=(i+1)*kMipWords ? b.mips.data()+i*kMipWords : nullptr));
+        batch.native_images=images;
+    }
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
     hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
 }
@@ -2444,6 +2503,25 @@ void flush_batch() {
     if (b.prims.empty()) {
         b.key = ~0ull;
         return;
+    }
+    // Targets may acquire a previously uploaded asset's address. Resolve the
+    // entire initial attachment contents before the new surface takes over.
+    if(!g_image_placements.empty()) {
+        auto target=scene_input(b,b.prims.data(),unsigned(b.prims.size()/kPrimWords));
+        const auto extent=hw::scene_target_extent(target);
+        materialize_images(pages(b.fbp,b.fbw,b.fpsm,0,0,int(extent[0])-1,int(extent[1])-1),true);
+        materialize_images(pages(b.zbp,b.fbw,b.zpsm,0,0,int(extent[0])-1,int(extent[1])-1),true);
+    }
+    for(unsigned i=0;i<b.setups.size()/kSetupWords;++i)
+        prepare_image_reader(b.setups.data()+i*kSetupWords,
+            b.mips.size()>=(i+1)*kMipWords ? b.mips.data()+i*kMipWords : nullptr);
+    if(b.fringe.present) {
+        // The recovered border reads its own unlatched palette. Resolve
+        // these two inputs even if its neighbour already owns a native lease.
+        const auto &c=b.fringe.scene.candidate;
+        const auto *s=c.setup.data();
+        materialize_images(pages(s[12],s[13],s[14],0,0,(1u<<(s[15]&255u))-1,(1u<<(s[15]>>8))-1));
+        materialize_images(pages(unsigned(c.current.tex0>>37)&16383u,1,PSMCT32,0,0,7,1));
     }
     std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
     const auto original_prims=prims;
@@ -2708,6 +2786,11 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     const std::uint64_t used = lead_bits + static_cast<std::uint64_t>(pixels) * im.bpp;
     PreOp op;
     const auto n = static_cast<std::size_t>((used + 7) / 8);
+    if(!g_image_materializing && !g_image_placements.empty()) {
+        emit_all();
+        materialize_images(pages(im.dbp,im.dbw,im.dpsm,int(im.dsax),int(im.dsay),
+            int(im.dsax+im.rrw-1),int(im.dsay+(im.total-1)/im.rrw)),true);
+    }
     std::uint32_t offset = 0, source = 0;
     g_cache_entry = nullptr;
     if (n >= kCacheMinBytes) {
@@ -2998,16 +3081,6 @@ struct DownloadPage {
     std::thread::id owner;
 } g_download_page;
 
-// Immutable bank snapshot for the explicitly owned CT24 capture source.
-// The render owner packs each 768-byte tile before the next bank request.
-constexpr std::uint32_t kNativeCaptureBankBytes = 140 * kDownloadPageBytes;
-struct NativeCaptureBank {
-    PageKey key;
-    std::unique_ptr<std::uint8_t[]> bytes;
-    bool valid{};
-    std::atomic<std::uint64_t> maps{}, pages{};
-} g_native_capture_bank;
-
 bool page_cache_enabled() {
     static const bool enabled = [] {
         const char *v = std::getenv("PS2_READBACK_PAGE_CACHE");
@@ -3020,7 +3093,6 @@ bool page_cache_enabled() {
 }
 void page_cache_advance(std::uint64_t &value) {
     g_download_page.valid = false;
-    g_native_capture_bank.valid = false;
     // Never wrap any identity, including a ticket's captured revision. Exhaustion
     // permanently refuses reuse for this process rather than introducing ABA.
     if (value == std::numeric_limits<std::uint64_t>::max()) g_download_page.exhausted = true;
@@ -3040,7 +3112,7 @@ PageKey page_key(std::uint32_t offset, std::uint32_t bytes = kDownloadPageBytes)
     // permanently if even that epoch wraps, just as for lifecycle identities.
     if (epoch < g_download_page.observed_epoch) {
         g_download_page.exhausted = true;
-        g_download_page.valid = g_native_capture_bank.valid = false;
+        g_download_page.valid = false;
     }
     g_download_page.observed_epoch = epoch;
     return {g_download_page.lifecycle, g_download_page.resource, epoch,
@@ -4492,6 +4564,7 @@ unsigned cover_direct_clut_loads() {
         if (c.pipeline != kLoadClut) continue;
         const auto &p = g_param_records[c.param];
         auto *next = g_arena.data() + p[0];
+        if(next[3]&0x80000000u) {previous=nullptr;continue;}
         if (previous) {
             const auto *old = g_arena.data() + g_param_records[previous->param][0];
             if (old[1] == next[0] && old[10] == next[10] && g_clut_use[old[1]] == clut_direct) {
@@ -4550,6 +4623,7 @@ hw::texture_import::Pages palette_read_pages(const Command &c) {
     const auto &p=g_param_records[c.param];
     const auto *r=g_arena.data()+p[0];
     for (unsigned i=0;i<p[1];++i,r+=12) {
+        if(r[3]&0x80000000u)continue; // immutable host palette has no memory footprint
         switch (r[3]) {
         case PSMCT32: case PSMCT24: case PSMCT16: case PSMCT16S: break;
         default: return reads.set();
@@ -4953,6 +5027,10 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
         std::optional<hw::texture_import::Pages> required;
         bool needs_export = [&] {
             const EncodeFrontierTrace::Scope frontier_span(trace,EncodeFrontierTrace::proof);
+            if(c.pipeline==kLoadClut) {
+                const auto &p=g_param_records[c.param];
+                if(p[1]==1 && (g_arena[p[0]+3]&0x80000000u))return false;
+            }
             if (c.pipeline==kUpload || c.pipeline==kCopyWrite) writes=transfer_write_pages(c);
             if (!hw::has_dirty_surfaces()) return false;
             static const bool eager_reference=os::env("AT1_PACKED_EXPORT_EAGER_QA")=="1";
@@ -5181,6 +5259,10 @@ bool log_slow_readback(double ms) {
 }
 
 bool read_back(At1HalBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0, bool pending_commands = false, rb::Token profile = {}, PageKey *copy_key = nullptr) {
+    if(source==g_vram) {
+        materialize_images({offset,offset+bytes});
+        pending_commands |= !g_commands.empty() || hw::scene_pending();
+    }
     { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
     const bool diagnose = readback_log_enabled();
     const auto started = diagnose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -5865,6 +5947,9 @@ bool init(Mode m, const SurfaceTarget *target) {
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
     scene_rgb_reset();
+    reset_native_images();
+    g_native_display.reset();hw::scene_surface_bindings({});
+    g_surface_readbacks={};
     g_ordered_rgb24.reset_device();
     struct Startup {
         bool completed = false;
@@ -6303,6 +6388,9 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto x = at1::native_ui::target_x(canvas);
     const auto width = at1::native_ui::target_width(canvas);
     flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
+    native_ui_bridge::for_each_write_page_run(target,writes,[&](auto lo,auto hi) {
+        materialize_images({lo,hi},true);
+    });
     if(canvas.ink) {
         try {if(!resident_ink_stream(canvas,glyph_words))return refuse("resident-ink-atlas-capacity");}
         catch(const std::bad_alloc &){return refuse("resident-ink-allocation");}
@@ -7168,6 +7256,32 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
     const auto &material=state.ctx[(attr>>9)&1u];
     make_setup(state,attr,draw.setup.data(),&material);
     make_mip(state,attr,draw.mipmaps.data(),&material);
+    draw.color_resource=native_display_color(draw.setup[1],draw.setup[2],draw.setup[3]);
+    if(draw.color_resource && draw.setup[5]==280*32 && draw.setup[6]==PSMZ16S)
+        draw.depth_resource=g_native_display->resources->depth.value;
+    {
+        hw::SceneBatch target{};
+        const auto *s=draw.setup.data();target.setups=s;target.setup_count=1;
+        target.fbp=s[1];target.fbw=s[2];target.fpsm=s[3];target.zbp=s[5];target.zpsm=s[6];target.maxy=s[11]>>16;
+        if(!g_image_placements.empty()) {
+            const auto extent=hw::scene_target_extent(target);
+            materialize_images(pages(s[1],s[2],s[3],0,0,int(extent[0])-1,int(extent[1])-1),true);
+            materialize_images(pages(s[5],s[2],s[6],0,0,int(extent[0])-1,int(extent[1])-1),true);
+        }
+        const auto image=source.image_source ? source.image_source :
+            source.material ? source.material->image_source : scene_source::ImageSource{};
+        const auto palette=source.palette_source ? source.palette_source :
+            source.material ? source.material->palette_source : scene_source::PaletteSource{};
+        const auto &mips=source.image_source ? source.mip_sources :
+            source.material ? source.material->mip_sources : source.mip_sources;
+        draw.native_image=bind_native_image(s,draw.mipmaps.data(),image,palette,mips);
+        if(!draw.native_image && (s[0]&2u)) {
+            // The explicit owner's view may have been refused above. Trying
+            // again without that identity could accept a foreign placement
+            // and leave packed memory uninitialized for this address reader.
+            materialize_images();materialize_palette();
+        }
+    }
     draw.xy_offset={std::uint32_t(material.xyoffset)&65535u,
                     std::uint32_t(material.xyoffset>>32)&65535u};
     note_clut_setup(draw.setup.data());
@@ -7177,9 +7291,12 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
          source.geometry->topology==scene_source::WorldTopology::fan) &&
         (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
         ((draw.setup[7]>>8)&2u) && (draw.setup[14]<=2 || draw.setup[14]==0x0au)) {
-        const auto texture=pages(draw.setup[12],draw.setup[13],draw.setup[14],0,0,
-            (1u<<(draw.setup[15]&255u))-1,(1u<<(draw.setup[15]>>8))-1);
-        draw.static_texture=texture.lo<texture.hi && texture.hi<=kMemorySize && !rendered(texture);
+        if(draw.native_image)draw.static_texture=true;
+        else {
+            const auto texture=pages(draw.setup[12],draw.setup[13],draw.setup[14],0,0,
+                (1u<<(draw.setup[15]&255u))-1,(1u<<(draw.setup[15]>>8))-1);
+            draw.static_texture=texture.lo<texture.hi && texture.hi<=kMemorySize && !rendered(texture);
+        }
     }
     if ((attr&16u) && g_hd.enabled()) try {
         hd_bind_sources();
@@ -7188,8 +7305,10 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         const auto region=replacement::source_region(request.tex0,request.clamp);
         const auto width=region.width?region.width:1u<<((request.tex0>>26)&15u);
         const auto height=region.height?region.height:1u<<((request.tex0>>30)&15u);
-        const auto &w=draw.setup;
-        const auto texture=pages(w[12],w[13],w[14],int(region.x),int(region.y),
+        const bool feedback=[&] {
+          if(draw.native_image)return false;
+          const auto &w=draw.setup;
+          const auto texture=pages(w[12],w[13],w[14],int(region.x),int(region.y),
             int(region.x+width-1),int(region.y+height-1));
         const auto color=pages(w[1],w[2],w[3],int(w[10]&65535u),int(w[11]&65535u),
             int(w[10]>>16),int(w[11]>>16));
@@ -7198,11 +7317,12 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &sourc
         const auto invalid=[](const Range &r){return r.lo>=r.hi || r.hi>kMemorySize;};
         const bool writes_depth=(w[0]&(512u|32u))==512u;
         const auto read_mask=hd_read_mask(w[14]);
-        const bool feedback=invalid(texture) || invalid(color) || (writes_depth && invalid(depth)) ||
+          return invalid(texture) || invalid(color) || (writes_depth && invalid(depth)) ||
             (texture.overlaps(color.lo,color.hi) && (read_mask&hd_write_mask(w[3]))) ||
             (writes_depth && texture.overlaps(depth.lo,depth.hi) && (read_mask&hd_write_mask(w[6])));
+        }();
         if (feedback) g_hd.refuse();
-        else if (auto image=g_hd.lookup(request)) {
+        else if (auto image=draw.native_image ? g_hd.lookup_native(request,*draw.native_image) : g_hd.lookup(request)) {
             if (image->width<width || image->height<height || image->width%width || image->height%height)
                 g_hd.refuse();
             else {
@@ -7545,6 +7665,7 @@ void image_begin(const State &s) {
 void image_data(const std::uint8_t *data, std::size_t bytes) {
     Image &im = g_image;
     if (!im.active) return;
+    if(accept_native_image(data,bytes)) {finish_image_if_done();return;}
     if (im.pending.empty() && !im.lead_bits) {
         const std::uint64_t used = queue_upload(data, bytes, 0);
         const std::size_t whole = static_cast<std::size_t>(used / 8);
@@ -7577,11 +7698,13 @@ void local_copy(const State &s) {
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
     const std::uint32_t w = static_cast<std::uint32_t>(reg) & 0xFFFu, h = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
     if (!w || !h) return;
+    materialize_images();
     const auto dbp = std::uint32_t(buf >> 32) & 0x3FFFu, dbw = std::uint32_t(buf >> 48) & 0x3Fu,
                dpsm = std::uint32_t(buf >> 56) & 0x3Fu;
     const auto dx = std::uint32_t(pos >> 32) & 0x7FFu, dy = std::uint32_t(pos >> 48) & 0x7FFu;
     if (stat::g_on) stat::local_copy(dbp, dbw, dpsm, dx, dy, w, h);
     const auto destination = [&](auto visit) { for_each_copy_write_range(dbp, dbw, dpsm, dx, dy, w, h, visit); };
+    destination([&](const Range &to){materialize_images(to,true);});
     destination([&](const Range &to) {
         mark_rendered(to);
     });
@@ -7674,6 +7797,16 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     const bool locale_reuse = !observe && !clut_batch_reference() && g_hd.locale_only_palette_tracking();
     const bool pending_image = observe && g_image.active;
     flush_image();
+    if(load_native_palette(tex0,texclut))return;
+    if(g_image_palette_dirty || !g_image_placements.empty()) {
+        emit_all();
+        materialize_palette();
+        const auto bp=unsigned(tex0>>37)&16383u,format=unsigned(tex0>>51)&15u;
+        const bool csm=(tex0>>55)&1u;
+        const auto x=csm ? unsigned(texclut>>6&63u)*16 : 0u,y=csm ? unsigned(texclut>>12)&1023u : 0u;
+        materialize_images(pages(bp,csm ? unsigned(texclut)&63u : 1u,format,int(x),int(y),
+            int(x+(csm?255u:15u)),int(y+(csm?0u:15u))));
+    }
     const std::uint32_t psm = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
     const std::uint32_t cpsm = (static_cast<std::uint32_t>(tex0 >> 51) & 0xFu) == 0 ? PSMCT32 : static_cast<std::uint32_t>(tex0 >> 51) & 0xFu;
     const std::uint32_t next = (g_clut_cursor + 1) % kClutSlots;
@@ -7783,6 +7916,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     }
     g_hd.palette_load(op.rec);
     if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
+    invalidate_native_palette(op.rec);
     remember_current_clut(op.rec, observe || locale_reuse);  // after queue_pre flushed any pending source writer
     // Even a wrapping write must cross 256 before wrapping at 512. Unknown
     // CPSM can reset a CPU shadow even when the GPU preserves the upper half.
@@ -7793,6 +7927,147 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     g_clut_use[next] = clut_unseen;
     g_clut_slot = g_clut_cursor = next;
     ++g_clut_loads;
+}
+
+namespace {
+#include "native_image_ingress.inc"
+}
+
+void image_source(const at1_tim2_transfer::SourceIdentity &source) {
+    if(g_image.active && !g_image.done && g_image.pending.empty() && source.valid())g_image.source=source;
+}
+
+void publish_image(const at1_tim2_transfer::Upload &source) {
+    if(!source.valid())throw std::logic_error("invalid authored image resource");
+    flush_all();
+    if(!source.placement) {
+        // This author supplies resource identity and complete linear samples.
+        // It has no packed-memory shadow, page revisions or address alias.
+        if(!g_pc_scene || source.width>2048 || source.height>2048 ||
+           !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
+                                   {source.width,source.height,source.format},source.pixels))
+            throw std::runtime_error("Cannot publish native image resource");
+        if(++g_image_publications==64) {
+            std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
+            std::erase_if(g_palette_views,[](const auto &entry){return entry.second.expired();});
+            g_image_publications=0;
+        }
+        return;
+    }
+    if(!record_native_image(source.source,source.width,source.height,source.format,
+                            source.block,source.pitch/64,source.pixels,true))
+        throw std::runtime_error("Cannot publish authored image resource");
+}
+
+void retire_images(std::uint64_t object) {
+    // Queued draws capture their immutable leases before the source slot can
+    // be reused. Address consumers retain their old placement until a write.
+    flush_all();
+    if(object)g_native_images.release_object(object);
+    else g_native_images.release_if([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);});
+    std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
+}
+
+bool select_palette(const scene_source::PaletteSource &source) {
+    if(!source)return false;
+    const auto &key=source.image;
+    const auto image=g_native_images.find({key.object,key.part,key.bank});
+    if(!image)return false;
+    const auto identity=palette_view_key(*image,source);
+    if(g_palette_selection==identity)return true;
+    auto palette=g_native_images.load_palette(g_image_palette,*image,palette_patch(source));
+    if(!palette)return false;
+    if(palette!=g_image_palette) {
+        emit_all();g_image_palette=std::move(palette);g_image_palette_dirty=true;
+    }
+    g_palette_selection=identity;
+    const auto placement=std::find_if(g_image_placements.begin(),g_image_placements.end(),[&](const auto &entry) {
+        return entry.key==owned_image::SourceKey{key.object,key.part,key.bank} && entry.image==image;
+    });
+    if(placement!=g_image_placements.end()) {
+        const bool linear=source.order==scene_source::PaletteSource::Order::linear;
+        const std::uint32_t record[]{g_clut_slot,g_clut_slot,placement->bp,image->format,unsigned(linear),
+            source.first/16,unsigned(source.count==256),placement->bw,source.column/16,source.row,
+            source.first|(source.count<<16)};
+        hd_bind_sources();g_hd.palette_load(record);
+        if(g_battle_probe.tracking())g_battle_probe.palette_load(record);
+    }
+    g_current_clut.valid=false;g_native_clut_latches={};
+    return true;
+}
+
+void image_state(ps2::state::Stream &state) {
+    auto images=state.saving() ? g_native_images.snapshot() : std::vector<owned_image::SavedImage>{};
+    state.tag("images");
+    state.vec(images,[&](auto &image) {
+        state.pod(image.source);state.pod(image.layout);state.vec(image.pixels);
+        const at1_tim2_transfer::SourceIdentity key{image.source.object,image.source.part,image.source.bank};
+        const auto bits=owned_image::bits_per_sample(image.layout.format);
+        if(!key || !key.valid() || !bits || !image.layout.width || !image.layout.height ||
+           image.layout.width>2048 || image.layout.height>2048 ||
+           (std::uint64_t(image.layout.width)*image.layout.height*bits+7)/8!=image.pixels.size())
+            throw std::runtime_error("invalid native image snapshot");
+    });
+    if(state.loading()) {
+        g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();g_palette_selection.reset();
+    }
+}
+
+void restore_display(const ::at1::display_resources::Turn *turn) {
+    g_native_display=turn ? std::optional{*turn} : std::nullopt;
+    std::array<hw::SceneSurfaceBinding,2> bindings{};
+    if(turn)for(unsigned bank=0;bank<2;++bank)
+        bindings[bank]={turn->resources->colors[bank].value,turn->resources->depth.value,
+            bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S};
+    hw::scene_surface_bindings(bindings);
+}
+
+void publish_display(const ::at1::display_resources::Turn &turn) {
+    namespace source=::at1::display_resources;
+    if(!turn.resources || turn.draw_bank>1 || turn.present_bank!=(turn.draw_bank^1u) ||
+       turn.resources->spec!=source::SurfaceSpec{640,448,source::ColorFormat::rgb8,source::DepthFormat::unsigned16} ||
+       turn.viewport!=source::Viewport{0,0,640,448})
+        throw std::logic_error("invalid authored display resource");
+    flush_all();
+    restore_display(&turn);
+    // The pinned display constructor's two legacy views are boundary aliases
+    // of these objects. Allocation, retention and sharing use the resource IDs.
+    std::array<hw::SceneSurfaceBinding,2> bindings{};
+    for(unsigned bank=0;bank<2;++bank)
+        bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
+            bank ? 0u : 140u*32u,10,PSMCT24,280*32,PSMZ16S};
+    hw::scene_surface_bindings(bindings);
+    const auto &target=bindings[turn.draw_bank];
+    hw::SceneBatch clear{};
+    std::array<std::uint32_t,kSetupWords> setup{};
+    std::array<std::uint32_t,kPrimWords> rectangle{};
+    setup[0]=512u|2048u; // depth write, clamped unblended color
+    setup[1]=target.bp;setup[2]=target.bw;setup[3]=target.psm;
+    setup[5]=target.zbp;setup[6]=target.zpsm;setup[7]=1u<<8; // always pass depth
+    setup[10]=639u<<16;setup[11]=447u<<16;setup[23]=65535u;setup[24]=~0u;
+    fmt_words(setup[3],setup[1],setup[2],setup.data()+30);
+    fmt_words(setup[6],setup[5],setup[2],setup.data()+35);
+    rectangle[1]=1;rectangle[3]=639u|(447u<<16);
+    rectangle[6]=f2u(640.0f);rectangle[7]=f2u(448.0f);
+    rectangle[11]=255u<<8;rectangle[13]=turn.clear.rgba;
+    rectangle[20]=f2u(1.0f);rectangle[24]=turn.clear.depth;
+    clear.prims=rectangle.data();clear.prim_count=turn.clear.enabled ? 1 : 0;
+    clear.setups=setup.data();clear.setup_count=1;
+    clear.fbp=target.bp;clear.fbw=10;clear.fpsm=PSMCT24;clear.zbp=target.zbp;clear.zpsm=PSMZ16S;
+    clear.zte=clear.zwrite=true;clear.maxx=639;clear.maxy=447;
+    clear.frame=frame_count();clear.input_source=ps2::gs::input_source_frame();
+    clear.color_resource=target.color;clear.depth_resource=target.depth;
+    clear.initialize_surfaces=turn.initializing;
+    for(const auto &[bp,format]:{std::pair{target.bp,target.psm},std::pair{target.zbp,target.zpsm}})
+        materialize_images(pages(bp,10,format,0,0,639,447),true);
+    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    hw::scene_display_target(clear);
+    if(!turn.clear.enabled)return;
+    hw::scene_batch(clear,false);
+    for(const auto &[bp,format]:{std::pair{target.bp,target.psm},std::pair{target.zbp,target.zpsm}}) {
+        const auto written=pages(bp,10,format,0,0,639,447);
+        hd_written(written,format);mark_rendered(written);stamp_pages(written);
+    }
 }
 
 void texflush() { ++g_texflushes; }
@@ -7911,6 +8186,7 @@ bool collect_download() {
 }
 
 void reset_downloads(bool cancel_pending) {
+    g_surface_readbacks={};
     g_current_clut.valid = false;
     g_native_clut_latches = {};
     reset_presentation(); // hard/soft GS reset and load invalidate fields as well as the source token
@@ -7937,6 +8213,7 @@ bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t by
     if (profile) rb::add(profile, rb::submit_mode, post::mode());
     const auto prepare_from = rb::clock_ns(profile);
     flush_all();
+    materialize_images({offset,std::uint64_t(offset)+bytes});
     if (page_cache_lookup(offset, bytes, profile)) {
         g_pending.memory = memory;
         g_pending.offset = offset;
@@ -8017,6 +8294,7 @@ void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
     if (profile) rb::add(profile, rb::submit_mode, post::mode());
     const auto prepare_from = rb::clock_ns(profile);
     flush_all();
+    materialize_images({offset,std::uint64_t(offset)+bytes});
     if (!g_pending.busy && page_cache_lookup(offset, bytes, profile)) {
         std::memcpy(memory + offset, g_download_page.bytes.data(), kDownloadPageBytes);
         rb::add(profile, rb::page_cache_hit_sync);
@@ -8033,45 +8311,11 @@ void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
     if (candidate && copied) page_cache_promote(copy_key, memory + offset, profile);
 }
 
-std::span<const std::uint8_t> native_capture_page(std::uint32_t bank_offset, std::uint32_t page_offset) {
-    if ((bank_offset != 0 && bank_offset != kNativeCaptureBankBytes) ||
-        page_offset < bank_offset || page_offset - bank_offset >= kNativeCaptureBankBytes ||
-        !g_readback || !readback_page_scope(page_offset, kDownloadPageBytes)) return {};
-    auto &bank = g_native_capture_bank;
-    flush_all();
-    const auto profile = rb::render_token();
-    auto key = page_key(bank_offset, kNativeCaptureBankBytes);
-    if (!(bank.valid && bank.key == key && page_key_current(key) && page_cache_empty_work())) {
-        // A cache hit already completed the copy of this exact revision. Each
-        // overlapping write changes its page revisions before handoff, so hits
-        // need not wait for a presentation-only job still in Finish or Present.
-        { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
-        if (!bank.bytes) bank.bytes.reset(new (std::nothrow) std::uint8_t[kNativeCaptureBankBytes]);
-        if (!bank.bytes) return {};
-        bank.valid = false;
-        // Completion may pump notifications, but never borrow a newer layout
-        // or device identity for a copy already recorded into the command queue.
-        // The headless scaled layout uses the same sample-zero resolve as
-        // physical readback. Its asynchronous map has an independent buffer.
-        if (g_scale != 1) {
-            dispatch_linear(kResolve, kNativeCaptureBankBytes / 4, push_params({bank_offset / 4}));
-            rb::add(profile, rb::resolve_words, kNativeCaptureBankBytes / 4);
-        }
-        const bool copied = read_back(g_scale == 1 ? g_vram : g_scratch,
-                                      kNativeCaptureBankBytes, bank.bytes.get(), bank_offset, true,
-                                      profile, &key);
-        if (!copied || !page_key_current(key) ||
-            !(readback_page_scope(page_offset, kDownloadPageBytes) && page_cache_empty_work())) return {};
-        bank.key = key;
-        bank.valid = true;
-        bank.maps.fetch_add(1, std::memory_order_relaxed);
-    }
-    bank.pages.fetch_add(1, std::memory_order_relaxed);
-    return {bank.bytes.get() + (page_offset - bank_offset), kDownloadPageBytes};
-}
+#include "native_surface_capture.inc"
 
 void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vector<std::uint32_t> &clut) {
     flush_all();
+    materialize_images();materialize_palette();
     submit();
     scale = g_scale;
     vram.resize(static_cast<std::size_t>(kMemorySize / 4) * g_scale * g_scale);
@@ -8084,6 +8328,11 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     reset_downloads(true); // before direct queue writes; canceled maps cannot deliver/promote
     wait_idle();
     scene_rgb_reset();
+    reset_native_images();
+    if(clut.size()>=512) {
+        std::array<std::uint32_t,512> palette;std::copy_n(clut.data(),512,palette.data());
+        g_image_palette=g_native_images.intern_palette(palette,std::bitset<512>{}.set());
+    }
     if (stat::g_on) stat::state_loaded();
     reset_source_writes();  // memory and palette are new: nothing kept is valid
     g_hd.reset(); // states retain native pixels, but do not certify uploaded-only source materials
@@ -8121,8 +8370,6 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 void stats() {
     const auto load = [](const auto &value) { return static_cast<unsigned long long>(value.load(std::memory_order_relaxed)); };
     const auto whole_hits=load(g_whole_upload_hits), whole_fills=load(g_whole_upload_fills), whole_fallbacks=load(g_whole_upload_fallbacks);
-    if (const auto pages=load(g_native_capture_bank.pages))
-        std::fprintf(stderr,"[native-capture-bank] pages=%llu bank_maps=%llu\n",pages,load(g_native_capture_bank.maps));
     if (const auto movies=load(g_fmv_native_draws))
         std::fprintf(stderr,"[native-fmv-render] admitted=%llu\n",movies);
     if (whole_hits || whole_fills || whole_fallbacks)
@@ -8571,7 +8818,12 @@ struct FakeStatus {
 // rectangle of the second read circuit that goes over it (all zero when there is none).
 // Read scanout from canonical graphics memory.
 void push_display(const DisplaySource &src, std::uint32_t param) {
-
+    materialize_images(pages(src.fbp,src.fbw,src.psm,src.dbx,src.dby,
+        src.dbx+src.width-1,src.dby+src.height-1));
+    if(src.overlay.active) {
+        const auto &o=src.overlay;
+        materialize_images(pages(o.fbp,o.fbw,o.psm,o.dbx,o.dby,o.dbx+o.width-1,o.dby+o.height-1));
+    }
     g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (src.height * g_scale + 7) / 8, param});
 }
 
@@ -8711,7 +8963,8 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     // Retire working-scene continuity normally. The held seal needs no
     // live attachment; losing its working depth is not a scanout refusal.
     const auto scene = hw::scene_picture({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, 0,
-                                         src.halved, src.overlay.active, source_frame, src.movie_observed, classic_gameplay, classic_raster},
+                                         src.halved, src.overlay.active, source_frame, src.movie_observed, classic_gameplay, classic_raster,
+                                         src.native_color ? src.native_color : native_display_color(src.fbp,src.fbw,src.psm)},
                                          non_movie_source, audit && !movie_hold);
     const bool movie_waiting=audit && movie_layout && !movie && std::any_of(g_fmv_banks.begin(),g_fmv_banks.end(),
                                 [](const FmvPicture &p) { return bool(p.image); });

@@ -1,4 +1,6 @@
 // Real WebGPU prefix copies and the renderer's retained endpoint leases.
+#include "at1_display_resources.hpp"
+#include "at1_native_capture.hpp"
 #define AT1_NATIVE_AFAIL_HELPERS
 #define __wrap_at1HalDeviceCreateTexture source_field_create_texture
 #define __wrap_at1HalEncoderBeginRenderPass source_field_begin_pass
@@ -27,6 +29,48 @@ unsigned field_parameter_copies{},queued_field_metadata{};
 unsigned pose_page_allocations{},queued_pose_writes{};
 unsigned wide_field_uploads{},wide_field_page_starts{},world_direct_resolves{},world_texture_imports{};
 std::uint64_t field_parameter_copy_bytes{};
+bool measure_display_imports{};
+unsigned display_memory_imports{};
+std::vector<At1HalRenderPipeline> packed_import_renderers;
+std::vector<At1HalComputePipeline> packed_import_computes;
+bool measure_native_capture{};
+unsigned native_capture_exports{},native_capture_packed_copies{};
+std::vector<At1HalComputePipeline> packed_export_computes;
+}
+
+extern "C" At1HalRenderPipeline __real_at1HalDeviceCreateRenderPipeline(At1HalDevice,const At1HalRenderPipelineDescriptor *);
+extern "C" At1HalRenderPipeline __wrap_at1HalDeviceCreateRenderPipeline(At1HalDevice device,const At1HalRenderPipelineDescriptor *desc) {
+    const auto pipeline=__real_at1HalDeviceCreateRenderPipeline(device,desc);
+    if(desc && desc->fragment) {
+        const auto &entry=desc->fragment->entryPoint;
+        if(entry.data && std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ? std::strlen(entry.data) : entry.length)=="import_complete")
+            packed_import_renderers.push_back(pipeline);
+    }
+    return pipeline;
+}
+extern "C" At1HalComputePipeline __real_at1HalDeviceCreateComputePipeline(At1HalDevice,const At1HalComputePipelineDescriptor *);
+extern "C" At1HalComputePipeline __wrap_at1HalDeviceCreateComputePipeline(At1HalDevice device,const At1HalComputePipelineDescriptor *desc) {
+    const auto pipeline=__real_at1HalDeviceCreateComputePipeline(device,desc);
+    if(desc) {
+        const auto &entry=desc->compute.entryPoint;
+        const auto name=entry.data ? std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ?
+            std::strlen(entry.data) : entry.length) : std::string_view{};
+        if(name=="import_surface" || name=="import_source_texels" || name=="import_source_palette" || name=="finish_native_texture")
+            packed_import_computes.push_back(pipeline);
+        if(name=="export_surface")packed_export_computes.push_back(pipeline);
+    }
+    return pipeline;
+}
+extern "C" void __real_at1HalRenderPassSetPipeline(At1HalRenderPass,At1HalRenderPipeline);
+extern "C" void __wrap_at1HalRenderPassSetPipeline(At1HalRenderPass pass,At1HalRenderPipeline pipeline) {
+    display_memory_imports+=measure_display_imports && std::ranges::find(packed_import_renderers,pipeline)!=packed_import_renderers.end();
+    __real_at1HalRenderPassSetPipeline(pass,pipeline);
+}
+extern "C" void __real_at1HalComputePassSetPipeline(At1HalComputePass,At1HalComputePipeline);
+extern "C" void __wrap_at1HalComputePassSetPipeline(At1HalComputePass pass,At1HalComputePipeline pipeline) {
+    display_memory_imports+=measure_display_imports && std::ranges::find(packed_import_computes,pipeline)!=packed_import_computes.end();
+    native_capture_exports+=measure_native_capture && std::ranges::find(packed_export_computes,pipeline)!=packed_export_computes.end();
+    __real_at1HalComputePassSetPipeline(pass,pipeline);
 }
 
 extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
@@ -130,6 +174,7 @@ extern "C" void __wrap_at1HalEncoderCopyBufferToBuffer(At1HalEncoder encoder,At1
         ++field_parameter_copies;
         field_parameter_copy_bytes+=size;
     }
+    native_capture_packed_copies+=measure_native_capture && (from==ps2::gs::gpu::g_vram || to==ps2::gs::gpu::g_vram);
     __real_at1HalEncoderCopyBufferToBuffer(encoder,from,src_offset,to,dst_offset,size);
 }
 extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
@@ -1423,7 +1468,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
     verify_import();
 }
 
-void persistent_world_source_fixture() {
+void persistent_world_source_fixture(bool native_images=false) {
     using namespace live;
     constexpr unsigned width=64,height=32,plane=width*height;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -1521,6 +1566,116 @@ void persistent_world_source_fixture() {
         need(world.close(),"finish retained source draw");
         return read(encoder,*target);
     };
+    if(native_images) {
+        // Exercise the source-resource receiver and WorldMaterial encoder.
+        // Packed source memory stays zero and TEX0 names another address;
+        // only the native source ID can supply these distinct pixel values.
+        constexpr unsigned image_bp=320u*32u,palette_bp=328u*32u;
+        constexpr unsigned original=0x80315273u,updated=0x806b2517u;
+        constexpr unsigned left=6*width+6,right=6*width+30;
+        const auto upload=[&](unsigned bp,unsigned format,unsigned w,unsigned h,
+                              const void *bytes,std::size_t count,unsigned part,unsigned bank=0) {
+            gpu::publish_image({{0xadeae0,part,bank},w,h,format,bp,64,
+                {static_cast<const std::uint8_t *>(bytes),count}});
+        };
+        for(bool indexed:{false,true}) {
+            gpu::write_state(std::vector<unsigned>(kMemorySize/4),1,std::vector<unsigned>(512));
+            hw::scene_extent(width,height,width,height);
+            state.ctx[0].tex0=(image_bp+32u)|(1ull<<14)|(std::uint64_t(indexed?PSMT8:PSMCT32)<<20)|
+                (1ull<<26)|(1ull<<30)|(1ull<<34)|(std::uint64_t(palette_bp+32u)<<37);
+            state.prim=source.prim=3u|16u;
+            source.image_source={0xadeae0,0,0};
+            source.palette_source={};
+            source.frame=1;source.model=identity;source.tint=0x80808080u;
+            source.source.camera.view=source.source.camera.projection=identity;
+            source.source.camera.sample=1;
+            const auto replace=[&](unsigned color,unsigned bank) {
+                if(indexed) {
+                    const std::array<std::uint8_t,4> indices{};
+                    upload(image_bp,PSMT8,2,2,indices.data(),indices.size(),0);
+                    const std::array<unsigned,256> entries=[&] {
+                        std::array<unsigned,256> value{};value.fill(color);return value;
+                    }();
+                    upload(palette_bp,PSMCT32,16,16,entries.data(),sizeof entries,1,bank);
+                    source.palette_source={{0xadeae0,1,bank},0,256,0,0,
+                        scene_source::PaletteSource::Order::index8};
+                } else {
+                    const std::array<unsigned,4> texels{color,color,color,color};
+                    upload(image_bp,PSMCT32,2,2,texels.data(),sizeof texels,0);
+                }
+            };
+            const auto uploads=gpu::g_dispatches[gpu::kUpload];
+            const auto palettes=gpu::g_dispatches[gpu::kLoadClut];
+            replace(original,0);
+            if(indexed) {
+                // This other native palette becomes the mutable compatibility
+                // CLUT. The authored World material must select its own bank.
+                std::array<unsigned,256> decoy;decoy.fill(0x80e11ab7u);
+                gpu::publish_image({{0xadeae0+320u,1,0},16,16,PSMCT32,palette_bp+64u,64,
+                    {reinterpret_cast<const std::uint8_t *>(decoy.data()),sizeof decoy}});
+                const auto tex0=(state.ctx[0].tex0&~(0x3fffull<<37))|(std::uint64_t(palette_bp+64u)<<37);
+                gpu::load_clut(tex0,0);
+            }
+            measure_world=true;
+            std::vector<std::shared_ptr<const WorldInstance>> held;
+            std::vector<std::array<unsigned,plane*3>> expected;
+            for(unsigned frame=0;frame<4;++frame) {
+                source.source.camera.view[3][0]=frame%2?24.f:0.f;
+                ++source.source.camera.sample;++source.frame;
+                const auto imports=world_texture_imports;
+                gpu::draw_world_geometry(state,source);
+                held.push_back(LV.ops.back().world);
+                submitted();
+                expected.push_back(replayed(*held.back()));
+                const auto at=frame%2?right:left,away=frame%2?left:right;
+                need(expected.back()[at]==original && expected.back()[away]==0 &&
+                     expected.back()[at+plane]==32,"native world image follows its camera and exact Z");
+                if(frame)need(world_texture_imports==imports,
+                              "camera-only World update reimported an unchanged native image");
+                for(unsigned prior=0;prior+1<held.size();++prior)
+                    need(replayed(*held[prior])==expected[prior],"camera update changed a retained native World pose");
+            }
+            replace(updated,1);
+            ++source.frame;++source.source.camera.sample;
+            gpu::draw_world_geometry(state,source);
+            const auto changed=LV.ops.back().world;
+            submitted();
+            const auto current=replayed(*changed);
+            need(current[right]==updated && current[left]==0 && current[right+plane]==32,
+                 "WorldMaterial did not consume the new native image or palette revision");
+            ps2::state::Writer saved_images;
+            gpu::image_state(saved_images);
+            const auto saved_source=source;
+            gpu::retire_images(source.image_source.object);
+            hw::scene_world_retire(source.lifetime);
+            for(unsigned prior=0;prior<held.size();++prior)
+                need(replayed(*held[prior])==expected[prior],
+                     "retired World pose lost its original image, palette, raw Z or float Z");
+            need(gpu::g_dispatches[gpu::kUpload]==uploads && gpu::g_dispatches[gpu::kLoadClut]==palettes,
+                 "native World images still executed packed IMAGE/CLUT operations");
+            replace(0x80edcba9u,2);
+            // Main state loading replaces packed memory first. Restoring only
+            // the native resource section must then be enough for a new World
+            // instance with no material cache and deliberately wrong addresses.
+            gpu::write_state(std::vector<unsigned>(kMemorySize/4),1,std::vector<unsigned>(512));
+            hw::scene_reset(true);hw::scene_extent(width,height,width,height);
+            ps2::state::Reader restore_images(saved_images.out.data(),saved_images.out.size());
+            gpu::image_state(restore_images);
+            source=saved_source;source.instance+=1000;++source.frame;++source.source.camera.sample;
+            const auto restored_uploads=gpu::g_dispatches[gpu::kUpload];
+            const auto restored_palettes=gpu::g_dispatches[gpu::kLoadClut];
+            gpu::draw_world_geometry(state,source);
+            const auto restored=LV.ops.back().world;
+            submitted();
+            need(replayed(*restored)==current,"native registry restore lost the image or selected palette bank");
+            need(gpu::g_dispatches[gpu::kUpload]==restored_uploads &&
+                 gpu::g_dispatches[gpu::kLoadClut]==restored_palettes,
+                 "restored World source fell back to packed IMAGE/CLUT operations");
+            measure_world=false;
+        }
+        std::puts("Native World images: camera-only reuse, explicit palette banks, held poses and native registry restore preserve RGBA/raw/float Z.");
+        return;
+    }
     gpu::draw_world_geometry(state,source);
     const auto held=LV.ops.back().world; // An older source endpoint remains in use.
     need(bool(held),"published world draw");
@@ -2053,6 +2208,9 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
 }
 
 #include "portrait_dialogue_wgpu.inc"
+#include "native_display_resource_pixels.inc"
+#include "native_source_image_pixels.inc"
+#include "native_surface_capture_pixels.inc"
 
 } // namespace
 } // namespace ps2::gs::gpu::hw
@@ -2071,6 +2229,23 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="world-persistent-source") {
         hw::persistent_world_source_fixture();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-native-images") {
+        hw::persistent_world_source_fixture(true);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="native-display-surfaces") {
+        hw::native_display_resource_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-source-images") {
+        hw::native_source_image_pixels();
+        return 0;
+    }
+    if(argc==2 && (std::string_view(argv[1])=="native-surface-capture" ||
+                  std::string_view(argv[1])=="native-surface-capture-2x")) {
+        hw::native_surface_capture_pixels();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {
@@ -2113,7 +2288,11 @@ int main(int argc,char **argv) try {
     hw::finish_order_fixture();
     hw::world_field_clear_fixture();
     hw::world_z16_replay_fixture();
+    hw::persistent_world_source_fixture(true);
     hw::persistent_world_source_fixture();
+    hw::native_display_resource_pixels();
+    hw::native_source_image_pixels();
+    hw::native_surface_capture_pixels();
     hw::seed_pool_fixture();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

@@ -283,6 +283,13 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // The colour palette load `k` of record `r` reads from graphics memory.
 fn clut_read(r: u32, k: u32) -> u32 {
+    if ((data[r + 3u] & 0x80000000u) != 0u) {
+        let source = data[r + 2u];
+        if ((data[source + 512u + k / 32u] & (1u << (k & 31u))) != 0u) {
+            return data[source + k];
+        }
+        return clut[data[r] * CLUT_ENTRIES + k];
+    }
     if (NATIVE_CLUT) {
         return scratch[((r-prm(0u))/12u)*256u+k];
     }

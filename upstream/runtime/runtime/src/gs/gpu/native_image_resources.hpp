@@ -33,6 +33,11 @@ struct Upload {
     std::uint32_t width{}, height{}, format{};
     bool operator==(const Upload &) const = default;
 };
+struct SavedImage {
+    SourceKey source;
+    Upload layout;
+    std::vector<std::uint8_t> pixels;
+};
 
 // Sample values are linear, row-major and unexpanded. An indexed image owns
 // indices independently of the palette selected by any particular material.
@@ -116,6 +121,27 @@ public:
         return found == images_.end() ? nullptr : found->second.image;
     }
     void release(SourceKey key) { images_.erase(key); }
+    void release_object(std::uint64_t object) {
+        if(!object)images_.clear();
+        else std::erase_if(images_,[&](const auto &entry){return entry.first.object==object;});
+    }
+    template<class Predicate> void release_if(Predicate matches) {
+        std::erase_if(images_,[&](const auto &entry){return matches(entry.first);});
+    }
+    std::vector<SavedImage> snapshot() const {
+        std::vector<SavedImage> result;result.reserve(images_.size());
+        for(const auto &[key,entry]:images_) {
+            const auto &image=*entry.image;
+            result.push_back({key,{image.width,image.height,image.format},entry.payload});
+        }
+        return result;
+    }
+    void restore(std::span<const SavedImage> saved) {
+        clear();
+        for(const auto &image:saved)
+            if(!upload(image.source,image.layout,image.pixels))
+                throw std::invalid_argument("invalid saved native image");
+    }
     void clear() {
         images_.clear(); palettes_.clear(); palette_insertions_ = 0;
         // Retained consumers can outlive a reset; never reuse their IDs.

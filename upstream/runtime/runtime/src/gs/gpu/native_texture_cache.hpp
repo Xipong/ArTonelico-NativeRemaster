@@ -15,6 +15,7 @@
 #include <vector>
 #include "native_texture_overlay.hpp"
 #include "native_texture_versions.hpp"
+#include "native_image_binding.hpp"
 
 namespace ps2::gs::gpu::hw {
 
@@ -73,9 +74,16 @@ class TextureDecoder {
         // Overlay revisions are a version of a single resident image, not
         // separate assets that should compete for space in the image LRU.
         std::vector<std::uint64_t> overlays;
+        std::uint64_t used{};
     };
     std::list<Key> recent_;
     std::unordered_map<Key,Entry,Hash> cache_;
+    struct OwnedEntry {
+        std::shared_ptr<DecodedTexture> texture;
+        std::uint64_t used{};
+    };
+    std::map<native_image::Texture::Key,OwnedEntry> owned_;
+    std::uint64_t usage_clock_{},owned_bytes_{};
     std::uint64_t budget_=96ull<<20;
 
     static At1HalStringView text(const char *value) { return {value,std::strlen(value)}; }
@@ -94,6 +102,19 @@ class TextureDecoder {
     }
     void clear_cache() {
         cache_.clear();recent_.clear();bytes_=0;
+    }
+    void make_room(std::uint64_t incoming) {
+        while((!cache_.empty() || !owned_.empty()) && bytes_+owned_bytes_+incoming>budget_) {
+            const auto native=std::min_element(owned_.begin(),owned_.end(),
+                [](const auto &a,const auto &b){return a.second.used<b.second.used;});
+            const auto packed=cache_.empty() ? cache_.end() : cache_.find(recent_.back());
+            if(native!=owned_.end() && (packed==cache_.end() || native->second.used<packed->second.used)) {
+                owned_bytes_-=native->second.texture->bytes;owned_.erase(native);
+            } else {
+                bytes_-=packed->second.texture->bytes;cache_.erase(packed);recent_.pop_back();
+            }
+            ++budget_evictions_;
+        }
     }
     // Descriptors depend only on dimensions and mip count, not on source
     // address or palette generation. Cap the interned table; live textures
@@ -133,7 +154,7 @@ public:
         std::uint64_t packed_replacements, palette_replacements, overlay_replacements;
     };
     CacheUsage cache_usage() const noexcept {
-        return {bytes_, budget_evictions_, revision_replacements_,
+        return {bytes_+owned_bytes_, budget_evictions_, revision_replacements_,
                 packed_replacements_, palette_replacements_, overlay_replacements_};
     }
 
@@ -143,6 +164,7 @@ public:
     ~TextureDecoder() {reset();}
     void reset() {
         clear_cache();clear_levels();epoch_=0;
+        owned_.clear();owned_bytes_=usage_clock_=0;
         setups_.reset();overlay_.reset();
         if(latched_scratch_)at1HalBufferRelease(std::exchange(latched_scratch_,nullptr));
         if(palette_scratch_)at1HalBufferRelease(palette_scratch_);
@@ -197,6 +219,39 @@ public:
         at1HalShaderModuleRelease(module);
         return pipeline_ && palette_pipeline_ && finish_pipeline_ && queue_;
     }
+    // Source-owned texels are decoded once per immutable image/palette value.
+    // Mapped creation uploads the complete result without a packed IMAGE,
+    // swizzle dispatch, CLUT dispatch, page proof or native-overlay import.
+    std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
+        const auto key=source.key();
+        if(auto it=owned_.find(key);it!=owned_.end()) {
+            it->second.used=++usage_clock_;return it->second.texture;
+        }
+        std::array<std::uint32_t,32> levels{};
+        std::vector<std::uint32_t> pixels;
+        unsigned tiles=0;
+        for(unsigned i=0;i<source.levels;++i) {
+            const auto w=std::max(1u,(source.width+(1u<<i)-1)>>i);
+            const auto h=std::max(1u,(source.height+(1u<<i)-1)>>i);
+            auto decoded=native_image::decode(*source.images[i],source.palette.get(),
+                std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
+                source.aem,w,h,source.palette_format,source.palette_first);
+            if(!decoded)throw std::runtime_error("Incomplete native image resource");
+            tiles+=((w+7)/8)*((h+7)/8);
+            levels[i*4]=static_cast<unsigned>(pixels.size());levels[i*4+1]=w;levels[i*4+2]=h;levels[i*4+3]=tiles;
+            pixels.insert(pixels.end(),decoded->begin(),decoded->end());
+        }
+        for(unsigned i=source.levels;i<8;++i)std::copy_n(levels.data(),4,levels.data()+i*4);
+        auto value=std::make_shared<DecodedTexture>();
+        value->width=source.width;value->height=source.height;value->level_count=source.levels;
+        value->bytes=pixels.size()*4+sizeof levels;
+        value->levels=retain_levels(levels);
+        value->pixels=buffer(pixels.size()*4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc,pixels.data());
+        make_room(value->bytes);
+        owned_.emplace(key,OwnedEntry{value,++usage_clock_});owned_bytes_+=value->bytes;
+        return value;
+    }
+
     // Dedicated scratch cannot alias a live local transfer or scanout.
     // Each gather is consumed by its CLUT dispatch before the next gather.
     At1HalBuffer gather_latched(At1HalEncoder encoder,At1HalComputePass &pass,
@@ -254,6 +309,7 @@ public:
                 [](std::uint64_t revision,const auto &plane) {return revision==plane.revision;});
             if(entry.packed_revision==packed_revision && entry.palette_revision==palette.revision && same_overlays) {
                 recent_.splice(recent_.begin(),recent_,found->second.recent);
+                found->second.used=++usage_clock_;
                 return found->second.texture;
             }
             // Old images are still available to frozen and recorded draws.
@@ -291,11 +347,7 @@ public:
         const At1HalExtent3D grid{columns,(tiles+columns-1u)/columns,1};
         const std::uint64_t pixels_bytes=std::uint64_t(words)*4;
         const std::uint64_t bytes=pixels_bytes+sizeof(levels);
-        while(!cache_.empty() && bytes_+bytes>budget_) {
-            const auto victim=cache_.find(recent_.back());
-            bytes_-=victim->second.texture->bytes;cache_.erase(victim);recent_.pop_back();
-            ++budget_evictions_;
-        }
+        make_room(bytes);
         auto value=std::make_shared<DecodedTexture>();value->bytes=bytes;
         value->width=width;value->height=height;value->level_count=state[61];
         const auto descriptor=setups_.upload(device_,queue_,state);
@@ -336,7 +388,7 @@ public:
         overlays.reserve(native_sources.size());
         for(const auto &plane:native_sources)overlays.push_back(plane.revision);
         const auto recent=recent_.insert(recent_.begin(),key);
-        try {cache_.emplace(key,Entry{value,recent,packed_revision,palette.revision,std::move(overlays)});}
+        try {cache_.emplace(key,Entry{value,recent,packed_revision,palette.revision,std::move(overlays),++usage_clock_});}
         catch(...) {recent_.erase(recent);throw;}
         bytes_+=bytes;return value;
     }

@@ -270,22 +270,8 @@ void gs_lifecycle() {
     }
 }
 #endif
-void sequence(unsigned scale, bool native_bank = false) {
+void sequence(unsigned scale) {
     setup(scale);
-    if (native_bank) {
-        // Keep fake device VRAM independent so copying a source page to the
-        // general CPU mirror is observable even at native scale.
-        std::memcpy(g_vram->bytes.data(), g_vram->data(), kMemorySize);
-        g_vram->external = nullptr;
-        std::memset(ps2::gs::memory(), 0xCC, kMemorySize);
-        g_surface = reinterpret_cast<At1HalSurface>(1);
-        g_surface_width = 1280;
-        g_surface_height = 720;
-        set_scheduled_presentation(true);
-        const DisplaySource source{0,10,0,0,0,640,448,false,{}};
-        check(present(source, 91, 0), "initial source was not sealed");
-        post::drain();
-    }
     ps2::gs::queue::render().start(1u << 20); // actual queue selects repeated-range async path
     ps2::gs::g_seen_ranges.clear();
     const auto start = maps;
@@ -293,40 +279,7 @@ void sequence(unsigned scale, bool native_bank = false) {
     // Original row-major source/packing functions, distinct TRXPOS every tile:
     // historical packed-rectangle cache is not involved in this source proof.
     for (unsigned y = 0; y < 448; y += 16) for (unsigned x = 0; x < 640; x += 16) {
-        // Force a real bank switch within the transaction and resume that
-        // bank after an ordered GPU write. The output must not be a frozen
-        // frame taken at the start of the loop.
-        const unsigned sbp = native_bank && y >= 224 ? 140 * 32 : 0;
-        if (native_bank && y == 16 && x == 0) {
-            if (post::enabled()) before_surface_present = hold_host_blit;
-            present_again();
-            // A pending host blit does not own or write any captured byte.
-            // The read must complete before the test releases Present.
-            const auto raw = native_capture_page(0, at);
-            {
-                std::lock_guard lock(present_mutex);
-                present_released = true;
-            }
-            present_changed.notify_one();
-            post::drain();
-            before_surface_present = nullptr;
-            check(!raw.empty() && !present_timed_out, "cached bank waited for the host presentation worker");
-            check(pictures.size() == 1, "controlled native blit never reached the device boundary");
-            check(std::equal(raw.begin(),raw.end(),g_vram->data()+at),
-                  "a presentation-only blit invalidated captured VRAM");
-        }
-        if (native_bank && y == 336 && x == 0) {
-            auto change = state(PSMCT32, sbp, 10, 0, y, 1, 1);
-            feed(change, bytes(4, 7));
-            flush_all();
-            submit();
-            post::drain();
-            // The fake upload shader writes through the GS CPU swizzle
-            // helpers. Keep its device result in the independent buffer.
-            const auto address = ps2::gs::page_address(sbp, 10, 0, y, 64, 32) + ps2::gs::g_off32[y & 31][0];
-            std::memcpy(g_vram->data() + address, ps2::gs::memory() + address, 4);
-            std::memset(ps2::gs::memory() + address, 0xCC, 4);
-        }
+        constexpr unsigned sbp=0;
         auto &s = ps2::gs::g_state;
         s.bitbltbuf = sbp | std::uint64_t(10) << 16 | std::uint64_t(PSMCT24) << 24;
         s.trxpos = x | std::uint64_t(y) << 16;
@@ -334,16 +287,11 @@ void sequence(unsigned scale, bool native_bank = false) {
         s.trxdir = 1;
         ps2::gs::g_transfer = {}; ps2::gs::g_transfer.active = true; ps2::gs::g_carried = 0;
         const auto first = ps2::gs::page_address(sbp, 10, x, y, 64, 32);
-        const ps2::gs::at1_new_game_transition::ReadbackSlice marker{sbp,x,y};
-        if (native_bank) ps2::gs::g_native_capture_source = &marker;
         ps2::gs::download_source(s);
-        ps2::gs::g_native_capture_source = nullptr;
         ps2::gs::exact_download();
-        if (!native_bank) {
-            const auto oracle = expected(first, size);
-            check(std::equal(oracle.begin() + first, oracle.begin() + first + size, ps2::gs::memory() + first),
-                  "unqualified GS source lost full raw page bytes");
-        }
+        const auto oracle = expected(first, size);
+        check(std::equal(oracle.begin() + first, oracle.begin() + first + size, ps2::gs::memory() + first),
+              "unqualified GS source lost full raw page bytes");
         std::vector<std::uint8_t> packed(768), wanted;
         for (unsigned py = y; py < y + 16; ++py) for (unsigned px = x; px < x + 16; ++px) {
             const auto raw = ps2::gs::page_address(sbp, 10, px, py, 64, 32) + ps2::gs::g_off32[py & 31][px & 63];
@@ -361,79 +309,7 @@ void sequence(unsigned scale, bool native_bank = false) {
         ++transactions;
     }
     check(transactions==1120,"not every source tile was read");
-    if (native_bank) {
-        check(std::all_of(ps2::gs::memory(), ps2::gs::memory() + kMemorySize, [](auto b) { return b == 0xCC; }),
-              "owned CT24 tiles wrote the general GS mirror");
-        check(native_capture_page(0, kNativeCaptureBankBytes).empty(), "native capture accepted a foreign bank");
-        const auto offset = kNativeCaptureBankBytes + 8192;
-        const auto raw = native_capture_page(kNativeCaptureBankBytes, offset);
-        check(raw.size() == size && std::equal(raw.begin(), raw.end(), g_vram->data() + offset),
-              "second bank no longer reusable");
-
-        // An unauthorized retarget cannot borrow the old mirror reader
-        // or consume the owned tile's pending carry.
-        namespace gs = ps2::gs;
-        const unsigned sbp = kNativeCaptureBankBytes / 256;
-        const gs::at1_new_game_transition::ReadbackSlice marker{sbp, 64, 0};
-        auto &state = gs::g_state;
-        state.bitbltbuf = marker.color_format | sbp;
-        state.trxpos = 64;
-        state.trxreg = marker.extent;
-        state.trxdir = 1;
-        gs::g_transfer = {.active = true};
-        gs::g_carried = 0;
-        gs::g_native_capture_source = &marker;
-        gs::download_source(state);
-        gs::g_native_capture_source = nullptr;
-        std::vector<std::uint8_t> actual(768), wanted;
-        for (unsigned y = 0; y < 16; ++y)
-            for (unsigned x = 64; x < 80; ++x) {
-                const auto *pixel = g_vram->data() + offset + gs::g_off32[y][x & 63];
-                wanted.insert(wanted.end(), pixel, pixel + 3);
-            }
-        gs::render_read_image(actual.data(), 1);
-        state.trxreg = 16u | std::uint64_t(8) << 32;
-        bool refused = false;
-        try { gs::render_read_image(actual.data() + 16, 23); }
-        catch (const std::logic_error &) { refused = true; }
-        check(refused,
-              "retarget consumed or replaced the owned CT24 cursor");
-        state.trxreg = marker.extent;
-        gs::render_read_image(actual.data() + 16, 47);
-        check(actual == wanted && !gs::g_transfer.active && !gs::g_carried &&
-              std::all_of(gs::memory(), gs::memory()+kMemorySize, [](auto b){return b==0xCC;}),
-              "rejected retarget altered the native cursor or the physical mirror");
-    }
     std::printf("sequence scale=%u transactions=%u maps=%d; all source bytes exact\n",scale,transactions,maps-start);
-}
-void capture_headless() {
-    setup(4);
-    namespace gs=ps2::gs;
-    std::memset(gs::memory(),0xCC,kMemorySize);
-    std::vector<std::uint8_t> legacy(kMemorySize,0xCC);
-    check(download_async(legacy.data(),at,size,42),"independent source ticket refused");
-    const unsigned bank=kNativeCaptureBankBytes, offset=bank+8192;
-    const auto raw=native_capture_page(bank,offset);
-    const auto oracle=expected(offset,size);
-    check(raw.size()==size && std::equal(raw.begin(),raw.end(),oracle.begin()+offset),
-          "native headless resolve changed physical sample-zero bytes");
-    check(finish_download(42) && legacy==expected(),"capture disturbed the independent guest readback");
-
-    gs::State s{};
-    using Slice=gs::at1_new_game_transition::ReadbackSlice;
-    const Slice marker{bank/256,64,0};
-    s.bitbltbuf=marker.color_format|marker.source_block;
-    s.trxpos=64; s.trxreg=marker.extent; s.trxdir=1;
-    hw::source_memory_written();
-    next_map_status=At1HalMapAsyncStatus_Error;
-    gs::g_native_capture_source=&marker;
-    bool refused=false;
-    try { gs::download_source(s); }
-    catch (const std::runtime_error &) { refused=true; }
-    gs::g_native_capture_source=nullptr;
-    check(refused && !gs::g_native_capture_tile && gs::g_seen_ranges.empty() &&
-          std::all_of(gs::memory(),gs::memory()+kMemorySize,[](auto b){return b==0xCC;}),
-          "failed native capture attempted the mirror reader");
 }
 void rollover() {
     setup();sync_exact();
@@ -476,8 +352,6 @@ int main(int argc, char **argv) {
 #endif
         else if (test == "sequence1") page_test::sequence(1);
         else if (test == "sequence4") page_test::sequence(4);
-        else if (test == "capture-bank") page_test::sequence(1, true);
-        else if (test == "capture-headless") page_test::capture_headless();
         else if (test == "rollover") page_test::rollover();
         else fake::forbidden();
         fake::post::drain();

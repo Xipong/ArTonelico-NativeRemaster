@@ -283,7 +283,6 @@ bool replace_scratch(unsigned block, std::span<const std::uint8_t> rgb) {
 void image_data_resident(const std::uint8_t *, std::size_t) { require(false,"unexpected direct upload"); }
 void texflush() {}
 void consume_title_sprite(const State &, const Vertex *) { require(false,"unexpected title sprite"); }
-; }
 bool download_async(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t) { require(false,"unexpected readback"); return false; }
 void download(std::uint8_t *, std::uint32_t, std::uint32_t) { require(false,"unexpected readback"); }
 void local_copy(const State &) { require(false,"unexpected local copy"); }

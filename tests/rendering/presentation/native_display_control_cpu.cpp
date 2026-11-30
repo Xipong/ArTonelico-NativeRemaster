@@ -1,5 +1,6 @@
 #define PS2_GPU 1
 #include "at1_display_resources.hpp"
+#include "at1_tim2_transfer.hpp"
 #include "gs/gpu/gpu.hpp"
 #include "gs/clut_comparators.hpp"
 #include "gs/queue.hpp"
@@ -66,6 +67,7 @@ void publish_display(const ::at1::display_resources::Turn &turn){published=turn;
 void restore_display(const ::at1::display_resources::Turn *turn) {
     state_order.push_back(3);if(turn)restored=*turn;else restored.reset();
 }
+void surface_state(state::Stream &stream){if(stream.loading())state_order.push_back(4);}
 bool select_palette(const scene_source::PaletteSource &palette) {
     ++source_palettes;selected=palette;return allow_palette;
 }
@@ -168,6 +170,21 @@ void materials() {
     try {apply_world_tail(tail);}catch(const std::logic_error&){rejected=true;}
     assert(rejected && gpu::raw_palettes==raw);gpu::allow_palette=true;
     retire_image_binding(0);assert(!g_world_material_bindings[0].image && !g_world_material_bindings[1].image);
+
+    // Native source resources survive a reset of the independent descriptor
+    // manager. Explicit retirement still revokes their future selections.
+    const scene_source::ImageSource native{0xc800000000000101ull,0,0};
+    std::array<scene_source::ImageSource,6> mips{};
+    for(unsigned i=0;i<6;++i)mips[i]={native.object+i+1,0,0};
+    material.image_source=native;material.mip_sources=mips;
+    apply_world_material(material);retire_image_binding(0);draw_world(draw,true);
+    assert(gpu::drawn.image_source==native && gpu::drawn.mip_sources==mips);
+    scene_source::WorldMaterial mip_write;mip_write.registers={{0x35,0}};
+    apply_world_material(mip_write);draw_world(draw,true);
+    for(unsigned i=0;i<3;++i)assert(!gpu::drawn.mip_sources[i]);
+    for(unsigned i=3;i<6;++i)assert(gpu::drawn.mip_sources[i]==mips[i]);
+    apply_world_material(material);retire_image_binding(mips[4].object);draw_world(draw,true);
+    assert(!gpu::drawn.mip_sources[4] && gpu::drawn.mip_sources[3]==mips[3]);
 }
 
 void saved_state() {
@@ -175,18 +192,21 @@ void saved_state() {
     auto turn=owner.turn(1,{true,0x80817263,0});
     update_native_display_control(turn);apply_native_display(turn);
     g_world_material_bindings[0]={image_a,palette_a};g_state.ctx[0].tex0=tex0;
+    const scene_source::ImageSource mip{0xc800000000000201ull,0,0};
+    g_world_material_bindings[0].mips[2]=mip;
     g_memory[712]=203;gpu::registry_state=57;
     const auto prior=display_regs();const auto raster=g_state;const auto publications=gpu::publications;
     state::Writer output;render_state(output);
     g_native_display_control.reset();g_world_material_bindings={};g_state={};g_memory[712]=0;
     gpu::registry_state=99;gpu::state_order.clear();scene_source::world_epoch.store(42);
     state::Reader input(output.out.data(),output.out.size());render_state(input);
-    assert((gpu::state_order==std::vector<unsigned>{1,2,3}));
+    assert((gpu::state_order==std::vector<unsigned>{1,2,3,4}));
     assert(gpu::publications==publications && gpu::restored && gpu::registry_state==57);
     assert(gpu::restored->resources->epoch==42 && gpu::restored->present_color()==turn.present_color());
     assert(display_regs().native_color==prior.native_color && g_memory[712]==203);
     assert(!std::memcmp(&g_state,&raster,sizeof raster));
     assert(g_world_material_bindings[0].image==image_a && g_world_material_bindings[0].palette==palette_a);
+    assert(g_world_material_bindings[0].mips[2]==mip);
     write_privileged(0x12000000,g_pmode);assert(!g_native_display_control);
     state::Writer inactive;render_state(inactive);
     update_native_display_control(turn);gpu::state_order.clear();

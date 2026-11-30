@@ -9,6 +9,8 @@
 
 namespace ps2::at1_tim2_transfer {
 
+inline constexpr std::uint64_t kNativeSourceBit=std::uint64_t{1}<<63;
+
 // The authenticated descriptor is the source object's handle, independent of
 // its current GS upload destination. A descriptor can be reused by the game:
 // this identifies the owner, never certifies unchanged bytes or their lifetime.
@@ -18,10 +20,12 @@ struct SourceIdentity {
     std::uint64_t object{};
     std::uint32_t part{}, bank{}; // image=0, palette=1; selected palette bank
     bool operator==(const SourceIdentity &) const = default;
+    bool native() const { return (object&kNativeSourceBit)!=0; }
     bool valid() const {
         if (!object) return !part && !bank;
-        return !(object & 15u) && object <= kRamSize-320u &&
-            part <= 1u && bank <= 0xffffu && (part || !bank);
+        const bool owner=native() ? (object&~kNativeSourceBit)!=0 :
+            !(object&15u) && object<=kRamSize-320u;
+        return owner && part<=1u && bank<=0xffffu && (part || !bank);
     }
     explicit operator bool() const { return object != 0; }
 };
@@ -51,11 +55,15 @@ struct Upload {
     std::uint32_t width{},height{},format{};
     std::uint32_t block{},pitch{};
     std::span<const std::uint8_t> pixels;
+    // Native source owners publish no emulated address or placement. The
+    // default retains the manager's temporary address-consumer boundary.
+    bool placement{true};
     bool valid() const {
         const auto bits=transfer_bits(format);
         const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
         return source && source.valid() && width && height && width<=4095 && height<=4095 &&
-            bits && block<0x4000 && pitch && !(pitch&63u) && pitch<=4032 && width<=pitch &&
+            bits && (placement ? !source.native() && block<0x4000 && pitch && !(pitch&63u) &&
+                pitch<=4032 && width<=pitch : source.native()) &&
             bytes==pixels.size() && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
     }
 };
@@ -73,7 +81,7 @@ struct Setup {
     unsigned qwc{}, reserved{};
     SourceIdentity source{};
     bool valid() const {
-        if (reserved || !source.valid() || (buf & ~0x3f3f3fff00000000ull) || (rect & ~0xfff00000fffull) ||
+        if (reserved || !source.valid() || source.native() || (buf & ~0x3f3f3fff00000000ull) || (rect & ~0xfff00000fffull) ||
             !valid_payload(qwc*16) || qwc>0x7fffu) return false;
         const auto width=unsigned(rect&0xfffu),height=unsigned((rect>>32)&0xfffu);
         const auto pitch=unsigned((buf>>48)&0x3fu)*64;

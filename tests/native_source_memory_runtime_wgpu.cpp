@@ -2031,6 +2031,8 @@ void render_pass_alias() {
 }
 
 #include "rendering/materials/native_pabe_pixels.inc"
+#include "rendering/textures/native_image_resource_pixels.inc"
+#include "rendering/textures/native_image_identity_pixels.inc"
 
 void exact_blend() {
     ps2::tail_trace::source_frame=1;
@@ -2187,6 +2189,11 @@ int main(int argc, char **argv) {
         else if (name == "circular-materials") circular_materials();
         else if (name == "render-pass-alias") render_pass_alias();
         else if (name == "pabe-materials") pabe_material_pixels();
+        else if (name == "native-image-formats") native_image_pixels::formats();
+        else if (name == "native-image-palettes") native_image_pixels::palettes();
+        else if (name == "native-image-lifetime") native_image_pixels::lifetime();
+        else if (name == "native-image-materialization") native_image_pixels::materialization();
+        else if (name == "native-image-identity") native_image_identity_pixels();
         else if (name == "exact-blend") exact_blend();
         else if (name == "exact-blend-clipped") exact_blend_clipped();
         else if (name == "exact-blend-depth") exact_blend_depth();

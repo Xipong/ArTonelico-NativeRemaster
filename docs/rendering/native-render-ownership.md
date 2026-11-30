@@ -15,7 +15,10 @@
 | GPU-геометрия | `hwdraw.cpp`, `hwdraw.wgsl` | Постоянные локальные атрибуты и индексы, GPU-трансформация, проекция, source clipping, integer depth и материалы |
 | HSE, спрайты и волны | `engine/scene_renderer.cpp`, `wgpu_scene.cpp`, `material_pipeline.cpp` | Общие постоянные quad/strip meshes, исходные параметры позы и эффекта, обновление только изменившихся uniform ranges |
 | Промежуточные кадры | `OrderedSceneFrame`, `MotionScene`, `MotionPresenter` | Удерживаемая упорядоченная сцена, выборка камеры и динамического состояния, отдельные color/depth targets и сроки показа |
-| Текстуры | `native_texture_cache.hpp`, `native_texture_overlay.hpp`, `TextureResourceManager` | Исходные texel/CLUT/TEXA, resident stock/HD images, ревизии реальных записей и leases записанных кадров |
+| Текстуры | `at1_texture_manager.hpp`, `at1_hip_textures.hpp`, `native_image_resources.hpp`, `native_image_binding.hpp`, `native_texture_cache.hpp` | Исходные image/mip/palette IDs, неизменяемые revisions, resident stock/HD images и leases записанных кадров |
+| Основной дисплей | `at1_display_resources.hpp`, `at1_display_source.hpp` | Две цветовые Surface ID, общая Depth ID, исходный bank switch и типизированная очистка |
+| Захват перехода | `at1_native_capture_source.hpp`, `native_surface_capture.inc` | Исходный выбор SurfaceId для каждого тайла, линейный RGB, immutable color lease и независимость от packed VRAM |
+| Смена размера поверхностей | `native_surface_resample.hpp` | Прямой перенос нативного цвета, integer depth и float depth с сохранением проекции |
 
 ## Подготовка и передача исходного кадра
 
@@ -53,12 +56,19 @@ owned payload и прежние PATH3/EOP/IMAGE правила. Поддержи
 DMA/GIF на смешанных авторах, capacity, wrap, частичных перезаписях, смене эпохи,
 повторном чтении и отказе до первой публикации.
 
-### TIM2 и выбранная палитра
+### Исходные ресурсы и отложенный TIM2
+
+Загрузочные хвосты Texture Manager передают типизированные images и
+палитры непосредственно в нативную очередь. Qmap, actor, battle body и
+материальные хвосты HSE сохраняют исходные resource/bank/row selectors.
+У этих авторов удалена генерация BITBLT/TRX/GIF и SDK upload. Полный контракт
+и границы оставшегося адресного адаптера:
+[исходные изображения и палитры](scene/native-image-resources.md).
 
 `at1_tim2_transfer.hpp::Scope` допускает исходный image/CLUT submit по самому
 дескриптору: формат, extent, pitch, destination, полный setup-пакет, qword count
-и адрес выбранного банка проверяются вместе. Texture Manager дополнительно
-подтверждает индекс своей таблицы и исходную SDK-точку вызова. Имена ресурсов,
+и адрес выбранного банка проверяются вместе. Этот Scope обслуживает
+оставшийся deferred SDK, отдельно от нативного менеджера. Имена ресурсов,
 фиксированные номера MOYOU/AT_BATTLE и их вызывающие сцены транспортом не
 используются. Для CLUT сохраняется исходный `selector × bank stride`; другой
 кэшированный selector не подменяет выбранный источник.

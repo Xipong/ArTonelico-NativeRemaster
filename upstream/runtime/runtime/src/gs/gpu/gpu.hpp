@@ -17,6 +17,9 @@
 #include "../../../../engine/include/at1/scene_motion.hpp"
 
 namespace at1::hd { struct Image; }
+namespace ps2::at1_tim2_transfer { struct SourceIdentity; struct Upload; }
+namespace at1::display_resources { struct Turn; struct CaptureTile; }
+namespace ps2::state { class Stream; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
 
@@ -30,6 +33,7 @@ struct DisplaySource {
     DisplayOverlay overlay;
     bool movie_observed = false;
     bool gs_scanout = false; // actual GS display circuit, not an offscreen/synthetic source
+    std::uint64_t native_color{};
 };
 
 struct SurfaceTarget {
@@ -76,6 +80,15 @@ bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
 void image_begin(const State &s);
+void image_source(const at1_tim2_transfer::SourceIdentity &);
+void publish_image(const at1_tim2_transfer::Upload &);
+void retire_images(std::uint64_t object);
+void publish_display(const ::at1::display_resources::Turn &);
+void restore_display(const ::at1::display_resources::Turn *);
+bool capture_tile(const ::at1::display_resources::CaptureTile &,std::span<std::uint8_t,768>);
+bool select_palette(const scene_source::PaletteSource &);
+void image_state(ps2::state::Stream &);
+void surface_state(ps2::state::Stream &);
 void image_data(const std::uint8_t *data, std::size_t bytes);
 // The complete, source-certified CT24 image may enter the existing upload cache
 // on its first use. Destination writes still happen on every invocation.
@@ -89,8 +102,6 @@ void flush();
 void texflush();
 void wait_idle();
 void download(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t bytes = kMemorySize);
-// Render-owner borrow. Pack the tile before the next capture-page request.
-std::span<const std::uint8_t> native_capture_page(std::uint32_t bank_offset, std::uint32_t page_offset);
 bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, std::uint32_t serial);
 bool finish_download(std::uint32_t serial);
 // Render owner only. Hard reset/load cancel the existing ticket; soft reset
