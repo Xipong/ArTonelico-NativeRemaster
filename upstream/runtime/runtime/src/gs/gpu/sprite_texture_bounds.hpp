@@ -72,7 +72,7 @@ namespace detail {
 // here. Exact rendered-source modes still cannot use this sampling contract.
 inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
                                std::array<std::uint32_t,2> &bounds,
-                               bool repeat_u_period = false) noexcept {
+                               unsigned repeat_axes = 0) noexcept {
     const auto geometry=r[1]&~0x100u;
     if ((geometry&0x7ffu)!=1 || (s[0]&(2u|16u))!=(2u|16u)) return false;
     const unsigned exponent[2]={s[15]&255u,s[15]>>8};
@@ -92,10 +92,10 @@ inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
         double lo=std::min(first,last),hi=std::max(first,last);
         const unsigned mode=(s[7]>>(24+2*axis))&3u;
         const double extent=double(1u<<exponent[axis]);
-        // The mirrored writer can add a whole texture width to both ends.
+        // The mirrored writer can add a whole texture extent to both ends.
         // Normalize a shared repeat period of the covered centers only;
         // a sprite that actually crosses the wrap is not a bounded span.
-        if (axis==0 && repeat_u_period && mode==0 && lo>=extent) {
+        if ((repeat_axes&(1u<<axis)) && mode==0 && lo>=extent) {
             const double period=std::floor(lo/extent)*extent;
             lo-=period; hi-=period;
         }
@@ -140,23 +140,24 @@ inline bool doubled_point_texel_centers(const std::uint32_t *s, const std::uint3
 // of raster interpolation rounding, even for an opaque DECAL. Recover the
 // cell from the destination sample instead. Blend, palette format and depth
 // control the result after sampling and cannot change this coordinate rule.
-// Type-3 portraits also mirror U without changing geometry or V.
-inline constexpr unsigned kSceneIndexedMirrorU = 1024u; // native setup word 41
-inline bool indexed_point_cells(const std::uint32_t *s, const std::uint32_t *r,
+// Type-3 sprites can mirror either axis without changing their geometry.
+inline bool point_cells(const std::uint32_t *s, const std::uint32_t *r,
                                     std::array<std::uint32_t,2> &bounds,
-                                    std::array<std::int32_t,2> &offset, bool &mirror_u) noexcept {
+                                    std::array<std::int32_t,2> &offset, unsigned &mirror_axes) noexcept {
     constexpr unsigned required=2u|16u, bilinear=16384u;
     if ((s[0]&(required|bilinear))!=required ||
-        (s[14]!=0x13u && s[14]!=0x14u && s[14]!=0x1bu && s[14]!=0x24u && s[14]!=0x2cu)) return false;
+        (s[14]!=0 && s[14]!=1 && s[14]!=2 && s[14]!=0xau &&
+         s[14]!=0x13u && s[14]!=0x14u && s[14]!=0x1bu && s[14]!=0x24u && s[14]!=0x2cu)) return false;
     const auto f=[](std::uint32_t u){return std::bit_cast<float>(u);};
-    const bool mirrored=f(r[18])<f(r[15]);
-    if (!(f(r[6])>0 && f(r[7])>0 && f(r[19])>f(r[16])) ||
+    const unsigned mirrored=unsigned(f(r[18])<f(r[15]))|(unsigned(f(r[19])<f(r[16]))<<1);
+    if (!(f(r[6])>0 && f(r[7])>0) ||
         !detail::unit_texel_centers(s,r,bounds,mirrored)) return false;
-    mirror_u=mirrored;
+    mirror_axes=mirrored;
     const auto x=static_cast<std::int32_t>(f(r[4])), y=static_cast<std::int32_t>(f(r[5]));
-    offset[0]=mirror_u ? static_cast<std::int32_t>(bounds[0]>>16)+x :
-                         static_cast<std::int32_t>(bounds[0]&65535u)-x;
-    offset[1]=static_cast<std::int32_t>(bounds[1]&65535u)-y;
+    offset[0]=(mirrored&1u) ? static_cast<std::int32_t>(bounds[0]>>16)+x :
+                            static_cast<std::int32_t>(bounds[0]&65535u)-x;
+    offset[1]=(mirrored&2u) ? static_cast<std::int32_t>(bounds[1]>>16)+y :
+                            static_cast<std::int32_t>(bounds[1]&65535u)-y;
     return true;
 }
 
