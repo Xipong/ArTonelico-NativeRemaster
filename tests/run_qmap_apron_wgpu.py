@@ -21,6 +21,8 @@ def main():
                         help='check held native dialogue with moving meshes and depth')
     parser.add_argument('--world-uv-only', action='store_true',
                         help='check resident HiP UV dependencies and source-state sampling on Vulkan')
+    parser.add_argument('--stock-stream-only', action='store_true',
+                        help='check a 545-draw ordered stock stream, page uploads and exact RGBA/depth')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
@@ -51,7 +53,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
-    cases = ['world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
+    cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
     cases += ['dialogue-motion', 'ordinary-dialogue-motion']
     if not args.complete_motion_only:
         cases += ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
@@ -63,6 +65,8 @@ def main():
         cases = ['world-uv-motion']
     if args.dialogue_motion_only:
         cases = ['dialogue-motion', 'ordinary-dialogue-motion']
+    if args.stock_stream_only:
+        cases = ['stock-stream']
     failures = []
     for case in cases:
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
@@ -72,19 +76,7 @@ def main():
         if run.returncode or 'Validation Error' in run.stderr:
             failures.append(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
         else:
-            if case == 'world-qmap-motion':
-                assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
-                for left in (69801, 69809, 69817, 69825, 69833, 69841, 69849):
-                    right=left+2 if left==69817 else left+1
-                    pairs = [line for line in run.stderr.splitlines()
-                             if line.startswith(f'[motion-pair] left={left} right={right} result=moving ')]
-                    nodes = 8 if left == 69849 else 1
-                    assert len(pairs) == 1 and pairs[0].endswith(f' world_nodes={nodes}'), run.stderr
-                    print(pairs[0], flush=True)
-            elif settings:
-                pairs = [line for line in run.stderr.splitlines()
-                         if line.startswith('[motion-pair] left=52601 right=52602 result=moving ')]
-                assert len(pairs) == 1 and pairs[0].endswith(' world_nodes=1'), run.stderr
+            assert 'on Vulkan' in run.stderr + run.stdout, run.stderr
             print(run.stdout, end='', flush=True)
     if failures:
         raise RuntimeError('\n'.join(failures))

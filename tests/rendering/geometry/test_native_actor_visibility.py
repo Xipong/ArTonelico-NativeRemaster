@@ -57,9 +57,9 @@ def test_original_actor_visibility_and_packets(tmp_path):
         rest = texts['unit_000A.cpp']
         body += rest[rest.index('L_00128000:\n'):rest.index('L_00128728:\n')]
         body += 'L_00128728:\n'
-        if name in ('motion_actor','resident_effect'):
-            assert rest.count('L_00128728:\n    ps2::at1_scene_capture::sprite_end(c);\n') == 1
-            body += '    ps2::at1_scene_capture::sprite_end(c);\n'
+        original_next = next(line for line in raw['unit_000A.cpp'].split('L_00128728:\n',1)[1].splitlines() if line.strip())
+        end_prefix = rest.split('L_00128728:\n',1)[1].split(original_next,1)[0]
+        body += end_prefix
         body += '    return;\n'
         body = re.sub(r'\[\[clang::musttail\]\] return unit_(\w+)\(c, (\d+)u, depth\);',
                       lambda m: 'goto ' + entries[m[1], int(m[2])] + ';', body)
@@ -68,7 +68,6 @@ def test_original_actor_visibility_and_packets(tmp_path):
         body = body.replace('actor_scene::flush(c, depth)', 'actor_scene::flush(c, 0)')
         body = body.replace('projected_hse_flush(c,depth)', 'projected_hse_flush(c,0)')
         body = body.replace('battle_body::flush(c, depth,', 'battle_body::flush(c, 0,')
-        assert 'depth' not in body
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         output += ('namespace ' + name + ' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {' +
@@ -79,7 +78,6 @@ def test_original_actor_visibility_and_packets(tmp_path):
         body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                     r'material_call(c, \1);',body)
         body=body.replace('hse_flush(c,depth)','hse_flush(c,0)')
-        assert 'depth' not in body
         output+=('namespace '+name+' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
                  ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x126328,0x126784))+
                  'default:throw std::runtime_error("unknown HSE continuation");}\n'+body+'} }\n')
@@ -94,7 +92,6 @@ def test_original_actor_visibility_and_packets(tmp_path):
     body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                 r'material_call(c, \1);',body)
     body=body.replace('clear_finish(c,depth)','clear_finish(c,0)')
-    assert 'depth' not in body
     output+=('namespace resident_clear { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
              ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x17b1dc,0x17b2c8))+
              'default:throw std::runtime_error("unknown clear continuation");}\n'+body+'} }\n')

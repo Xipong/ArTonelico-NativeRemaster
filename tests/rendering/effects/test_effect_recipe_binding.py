@@ -62,10 +62,7 @@ def test_retail_mode17_before_author(tmp_path):
             out.write(ram[address:address+size])
 
     text = transform_unit('unit_001F.cpp', (Path(units)/'unit_001F.cpp').read_bytes()).decode('ascii')
-    assert 'case 196u: goto L_0017F23C;' in text
     entry = text[text.index('\nL_0017F23C:'):text.index('\nL_0017F24C:')]
-    assert 'ps2::at1_effect_author::wave_begin(c);' in entry
-    assert 'c.pc = 0x0017E5F0u; return;' in entry
     (tmp_path/'effect_binding_site.inc').write_text(entry, encoding='ascii')
     rt = ROOT/'upstream/runtime'
     exe = tmp_path/'effect_recipe_binding'

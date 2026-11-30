@@ -1,64 +1,76 @@
-"""CPU-free owning package declaration, exact class layout and source delivery."""
-
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import hashlib
+"""Resource values remain usable after copy, move, input changes and reload."""
+import json
 import os
+from pathlib import Path
 import shlex
 import shutil
 import subprocess
-import tempfile
-import unittest
-ROOT=Path(__file__).resolve().parents[2]
-PIN='0e4384241ea080c804f03a806e1a9f78898553ec97af05381abb6c5142366b8c'
+import sys
 
-def declaration():
-    data=(ROOT/'native/at1_resource_package.hpp').read_text()
-    return data[data.index('class Package {'):data.rfind('}\n')]
+import pytest
 
-class PackageBoundaryTests(unittest.TestCase):
-    def test_exact_class(self):
-        block=declaration()
-        self.assertEqual(hashlib.sha256(block.encode()).hexdigest(),PIN)
-        old=(ROOT/'native/at1_native_resources.hpp').read_text()
-        self.assertNotIn('class Package {',old)
-        self.assertIn('#include "at1_resource_package.hpp"',old)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_header_delivery import source_export, include_flags
+from test_native_resource_manifest import package_fixture
 
-    def test_standalone_without_guest_headers_and_layout_parity(self):
-        compiler=shlex.split(os.environ.get('CXX','c++'))
-        if not shutil.which(compiler[0]):self.skipTest('C++ compiler unavailable')
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d)
-            for name in ('at1_resource_package.hpp','at1_resource_manifest.hpp','at1_resource_identity.hpp','at1_resource_provider.hpp'):
-                (root/name).write_bytes((ROOT/'native'/name).read_bytes())
-            original=declaration().replace('class Package {','class OriginalPackage {',1)
-            source='''#include "at1_resource_package.hpp"
-#include <type_traits>
+
+def test_package_values_survive_copy_move_and_input_lifetime(tmp_path):
+    blob, receipt, *_ = package_fixture(tmp_path / 'assets', 2)
+    (tmp_path / 'package.bin').write_bytes(blob)
+    fields = [*(json.dumps(receipt[k]) for k in ('elf_sha256', 'blob_sha256', 'pack_sha256')),
+              *(str(receipt[k]) + 'u' for k in ('blob_bytes', 'asset_count', 'root_ordinal',
+                                               'root_sector', 'root_size', 'inner_elf_offset')),
+              json.dumps(receipt['root_name'])]
+    driver = r'''
+#include "at1_resource_package.hpp"
+#include <cassert>
+#include <fstream>
+#include <iterator>
 #include <utility>
-namespace ps2::at1_native_resources {
-'''+original+'''
-static_assert(sizeof(Package)==sizeof(OriginalPackage));
-static_assert(alignof(Package)==alignof(OriginalPackage));
-static_assert(std::is_copy_constructible_v<Package>==std::is_copy_constructible_v<OriginalPackage>);
-static_assert(std::is_nothrow_move_constructible_v<Package>==std::is_nothrow_move_constructible_v<OriginalPackage>);
-static_assert(std::is_same_v<decltype(&Package::load), bool(Package::*)(std::span<const std::uint8_t>,std::string&,const PackageBinding&)>);
+using namespace ps2::at1_native_resources;
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    std::ifstream input(argv[1], std::ios::binary);
+    assert(input);
+    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)), {});
+    const PackageBinding binding = BINDING;
+    std::string error;
+    Package original;
+    assert(!original.ready() && original.payload(0).empty());
+    assert(original.load(bytes, error, binding) && error.empty());
+    const auto payload = original.payload(0);
+    const std::vector<std::uint8_t> expected(payload.begin(), payload.end());
+    const auto published = original.source_catalog();
+    assert(published && published->assets.size() == 2);
+    Package copied = original;
+    Package moved = std::move(original);
+    bytes.assign(bytes.size(), 0);
+    // None of these results depends on the layout, allocator or class size.
+    for (const auto *package : {&copied, &moved}) {
+        assert(package->ready());
+        const auto actual = package->payload(0);
+        assert(std::vector<std::uint8_t>(actual.begin(), actual.end()) == expected);
+        assert(package->find("res/TIM/test/asset-000.tm2"));
+        assert(!package->find("missing") && package->payload(999).empty());
+    }
+    assert(!moved.load(bytes, error, binding));
+    assert(!moved.ready() && !error.empty());
+    assert(copied.ready() && published->assets[0].tim2 == expected);
+    const auto remaining = copied.payload(0);
+    assert(std::vector<std::uint8_t>(remaining.begin(), remaining.end()) == expected);
 }
-int main(){ps2::at1_native_resources::Package a; auto b=std::move(a); return b.ready()?1:0;}
-'''.replace('>==','> ==')
-            (root/'probe.cpp').write_text(source)
-            run=subprocess.run([*compiler,'-std=c++20','-Wall','-Wextra','-Werror','-I'+str(root),str(root/'probe.cpp'),'-o',str(root/'probe')],capture_output=True,text=True)
-            self.assertEqual(run.returncode,0,run.stderr)
-            self.assertEqual(subprocess.run([str(root/'probe')]).returncode,0)
-
-    def test_delivery_inventories(self):
-        from native_header_delivery import check_resource_header
-        import runpy
-        build = runpy.run_path(str(ROOT/'tools/build_windows.py'))
-        profile = build['resource_profile'](ROOT)
-        for name in ('at1_native_resources.hpp','at1_resource_package.hpp','at1_resource_provider.hpp'):
-            with self.subTest(header=name):
-                check_resource_header(name)
-                if name != 'at1_native_resources.hpp':
-                    self.assertIn('native/'+name, profile.BUILD_INPUTS)
+'''.replace('BINDING', '{' + ','.join(fields) + '}')
+    cpp = tmp_path / 'consumer.cpp'
+    cpp.write_text(driver)
+    compiler = shlex.split(os.environ.get('CXX', 'c++'))
+    if not compiler or not shutil.which(compiler[0]):
+        pytest.skip('C++20 compiler unavailable')
+    delivered = source_export()
+    binary = tmp_path / 'consumer'
+    build = subprocess.run([*compiler, '-std=c++20', '-O1', *include_flags(delivered),
+                            str(cpp), str(delivered / 'native/at1_resource_package.cpp'),
+                            '-o', str(binary)], capture_output=True, text=True, timeout=120)
+    assert build.returncode == 0, build.stdout + build.stderr
+    result = subprocess.run([str(binary), str(tmp_path / 'package.bin')],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

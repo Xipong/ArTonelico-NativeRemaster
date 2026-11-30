@@ -118,6 +118,7 @@ struct {
     struct SeedSlot { std::shared_ptr<const void> storage; bool handed_off{}; };
     struct CanvasSlot { std::shared_ptr<const void> ink; bool handed_off{}; };
     struct { std::array<SeedSlot, 3> slots{}; } motion_seeds;
+    struct { std::array<SeedSlot, 6> slots{}; } motion_depths;
     struct { std::array<CanvasSlot, 24> slots{}; } motion_canvases;
 } LV;
 ''',
@@ -143,12 +144,12 @@ enum Pipeline { kPriorWork, kCopyRead, kCopyWrite };
 struct Command { Pipeline pipeline; unsigned x, y, param; };
 std::vector<Command> g_commands;
 unsigned g_why, g_scale = 1;
-bool g_pc_scene = true, g_source_identity = true;
+bool g_pc_scene = true;
 constexpr unsigned kMemorySize = 4u << 20, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 std::bitset<512> render_writes, identity_writes;
 void flush_all() {}
 void mark_rendered(const Range &r) { render_writes |= hw::pages_bytes(r.lo, r.hi); }
-void stamp_pages(const Range &r, bool draw) { assert(draw); identity_writes |= hw::pages_bytes(r.lo, r.hi); }
+void stamp_pages(const Range &r) { identity_writes |= hw::pages_bytes(r.lo, r.hi); }
 namespace stat { constexpr bool g_on = false; void local_copy(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned) {} }
 bool hd_tracking() { return false; }
 struct NoHD {

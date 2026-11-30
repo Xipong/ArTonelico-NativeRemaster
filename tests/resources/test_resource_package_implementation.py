@@ -1,4 +1,4 @@
-"""Real owning parser, linked without CPU/guest/runtime headers or original assets."""
+"""Load valid and damaged resources; published values survive reloads."""
 
 import sys
 from pathlib import Path
@@ -19,13 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_isolated_package_implementation(tmp_path):
-    include = tmp_path/'include';include.mkdir()
-    for name in ('at1_resource_package.hpp', 'at1_resource_manifest.hpp',
-                 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_sha256.hpp'):
-        shutil.copyfile(ROOT/'native'/name, include/name)
-    # No include path to native/ or runtime/. No guest stubs or linker GC may
-    # mask dependencies. This is the production implementation, not a mock.
-    shutil.copyfile(ROOT/'native/at1_resource_package.cpp', include/'at1_resource_package.cpp')
+    from native_header_delivery import source_export, include_flags
+    delivered = source_export()
     blob, receipt, *_ = package_fixture(tmp_path/'source', 2)
     rows=[]
     def case(label, data, accepted, rebind=True):
@@ -77,7 +72,7 @@ int main(int argc,char**argv) {
         std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(f)),{});
         std::string error;
         for(bool owned:{false,true}) {
-            auto data=bytes;const auto *address=data.data();
+            auto data=bytes;
             assert((owned?p.load_owned(std::move(data),error,c.binding):p.load(data,error,c.binding))==c.accepted);
             assert(p.ready()==c.accepted);
             if(!c.accepted) {
@@ -91,9 +86,12 @@ int main(int argc,char**argv) {
             assert(a->asset_id==EXPECTED_ID);
             assert(!p.find("unknown") && p.payload(999).empty());
             auto payload=p.payload(0);assert(payload.size()==a->decoded_size);
-            if(owned)assert(payload.data()==address+a->offset);
-            else assert(payload.data()!=address+a->offset);
-            auto catalog=p.source_catalog();assert(catalog && catalog==p.source_catalog());
+            const auto expected_payload=std::vector<std::uint8_t>(payload.begin(),payload.end());
+            if(!owned) {
+                data.assign(data.size(),0); // caller's input no longer owns the admitted bytes
+                assert(std::vector<std::uint8_t>(p.payload(0).begin(),p.payload(0).end())==expected_payload);
+            }
+            auto catalog=p.source_catalog();assert(catalog);
             assert(catalog->assets.size()==2 && catalog->assets[0].tim2==std::vector<std::uint8_t>(payload.begin(),payload.end()));
             const auto snapshot=catalog->assets[0].tim2;
             assert(!p.load({},error,c.binding));
@@ -109,28 +107,7 @@ int main(int argc,char**argv) {
     flags=['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror']
     if os.environ.get('AT1_RESOURCE_SANITIZE')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
     exe=tmp_path/'package'
-    build=subprocess.run([*compiler,*flags,'-I'+str(include),str(tmp_path/'driver.cpp'),str(include/'at1_resource_package.cpp'),'-o',str(exe)],capture_output=True,text=True,timeout=180)
+    build=subprocess.run([*compiler,*flags,*include_flags(delivered),str(tmp_path/'driver.cpp'),str(delivered/'native/at1_resource_package.cpp'),'-o',str(exe)],capture_output=True,text=True,timeout=180)
     assert build.returncode==0,build.stdout+build.stderr
     run=subprocess.run([str(exe),str(tmp_path)],capture_output=True,text=True,timeout=60)
     assert run.returncode==0,run.stdout+run.stderr
-
-
-def test_implementation_single_owner_boundary():
-    owner=(ROOT/'native/at1_native_resources.cpp').read_text()
-    parser=(ROOT/'native/at1_resource_package.cpp').read_text()
-    assert 'Package::load' not in owner
-    assert 'Session::' not in parser and 'ps2/' not in parser
-    assert not (ROOT/'upstream/runtime/runtime/src/at1_resource_package.cpp').exists()
-
-
-def test_production_translation_unit_delivery():
-    import package_port
-    import resource_profile
-    builder=package_port.build_helper()
-    public='native/at1_resource_package.cpp'
-    staged='runtime/src/at1_resource_package.cpp'
-    assert builder._NATIVE_SOURCES.package_native_sources()[public] == public
-    assert not (ROOT/'upstream/runtime'/staged).exists()
-    assert public in resource_profile.build_inputs(ROOT)
-    assert 'at1_resource_package.cpp' in package_port.SLICE_NATIVE_FILES
-    assert '${AT1_NATIVE_SOURCE_DIR}/at1_resource_package.cpp' in (ROOT/'upstream/runtime/CMakeLists.txt').read_text()

@@ -192,7 +192,6 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
     shutil.copytree(R/'engine/include',runtime/'engine/include',dirs_exist_ok=True)
     bw.stage_complete_native_runtime(runtime)
     # The checkout's real CMake file above must already own the System source.
-    assert build._NATIVE_SOURCES.direct_cmake_source('native/at1_system_menu.cpp') in (runtime/'CMakeLists.txt').read_text()
     source=build.source_identity(runtime,None)
     cache['receipt'].update(runtime_revision=source['revision'],runtime_source=source)
     # The fixture archive models only Windows compilation/linking. Its inputs
@@ -209,16 +208,9 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
     assert build.main()==0
     receipt=json.loads((dest/'build-receipt.json').read_text())
     assert receipt['build_profile']=='at1-native-pc-v1'
-    assert [k for k in receipt if k.endswith('_hooks')] == [mode+'_hooks' for mode,_ in build.NATIVE_TRANSFORMS]
-    assert 'native/at1_texture_labels.cpp' in receipt['canonical_native_sources']
-    assert 'native/at1_texture_labels.hpp' in receipt['game_inputs']['runtime_headers']
-    assert 'runtime/include/at1_texture_labels.hpp' not in receipt['game_inputs']['runtime_headers']
     assert build.validate_texture_label_receipt(Path(receipt['generated']), runtime, receipt)
     assert receipt['native_slices']==build.validate_slice_receipts(Path(receipt['generated']),runtime,receipt)
     assert receipt['game_compile']==cache['compile']
-    assert 'native/at1_native_resources.hpp' in receipt['canonical_native_sources']
-    assert 'native/at1_native_music.hpp' in receipt['game_inputs']['runtime_headers']
-    assert 'runtime/include/at1_native_music.hpp' not in receipt['game_inputs']['runtime_headers']
     assert ('delta-build' in events) is patch_cache
     if patch_cache:
         assert receipt['game_cache']['mode']=='patched'

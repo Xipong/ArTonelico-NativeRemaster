@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from ui_native_ownership import assert_direct_native_sources
+from ui_native_ownership import assert_exported_native_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -30,8 +30,8 @@ class NativePromptIcons(unittest.TestCase):
             subprocess.run(command, check=True, timeout=90)
             subprocess.run([binary, str(elf)], check=True, timeout=30)
 
-    def test_canonical_prompt_producer(self):
-        assert_direct_native_sources(ROOT, 'at1_input_prompts.cpp', 'at1_input_prompts.hpp')
+    def test_exported_prompt_producer(self):
+        assert_exported_native_sources('at1_input_prompts.cpp', 'at1_input_prompts.hpp')
 
 
 if __name__ == "__main__":

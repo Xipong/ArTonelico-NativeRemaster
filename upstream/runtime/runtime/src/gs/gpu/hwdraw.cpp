@@ -1246,6 +1246,14 @@ bool build_layouts(Context &c) {
 
 } // namespace
 
+bool try_motion_allocation(const std::function<bool()> &allocate) {
+    if (!g_gpu.ctx || (g_gpu.ctx->motion_allocation_idle && !g_gpu.ctx->motion_allocation_idle())) return false;
+    SceneAllocationErrors errors(*g_gpu.ctx);
+    const bool created=allocate();
+    const bool valid=errors.finish();
+    return created && valid;
+}
+
 namespace live {
 using Pg = std::bitset<512>;
 std::uint64_t g_scene_shadow_bytes = 0;
@@ -1342,8 +1350,9 @@ using SceneBuffer=std::shared_ptr<std::remove_pointer_t<WGPUBuffer>>;
 
 struct WorldMesh {
     std::shared_ptr<const scene_source::WorldGeometry> source;
-    SceneBuffer vertices, local;
-    std::uint32_t count{};
+    SceneBuffer vertices, local, clipped_vertices;
+    std::uint32_t count{},clipped_count{};
+    bool unit_w=true;
     std::uint32_t arity{3};
     std::uint32_t metadata_words{};
     bool normal_prefix{};
@@ -1371,16 +1380,26 @@ struct WorldMaterial {
     std::shared_ptr<WorldFieldBinding> field_binding, sample_field_binding;
     std::shared_ptr<const WorldImage> replacement;
 };
+// Material descriptors are immutable GPU resources. Instances still own
+// their decoded texture, palette revision and binding caches independently.
+// A weak index cannot keep an old scene/device alive.
+using WorldMaterialWords=std::array<std::uint32_t,kHwSetup>;
+std::map<WorldMaterialWords,std::weak_ptr<std::remove_pointer_t<WGPUBuffer>>> world_material_buffers;
+WorldMaterialWords world_material_cursor{};
+WGPUDevice world_material_device{};
 struct WorldUniform {
     std::array<float,4> rect{};
     scene_source::Matrix model{},billboard{};
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
     std::uint32_t metadata_words{};
+    std::array<std::uint32_t,4> floor_info{}; // active planes, original polygon corners
+    std::array<scene_source::Vector,scene_source::floor_clip_capacity> floor_planes{};
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
-static_assert(sizeof(WorldUniform)==208);
-NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),WGPUBufferUsage_Uniform> world_parameters;
+static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
+NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),WGPUBufferUsage_Uniform,true>
+    world_parameters{"world pose parameters"};
 struct WorldCameraUniform {
     scene_source::Matrix view{},projection{};
     bool operator==(const WorldCameraUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
@@ -1390,7 +1409,8 @@ struct WorldDrawParameters : WorldUniform {
     WorldCameraUniform particle_camera;
     bool operator==(const WorldDrawParameters &) const = default;
 };
-NativeParameterArena<sizeof(WorldCameraUniform)/sizeof(std::uint32_t),WGPUBufferUsage_Uniform> world_cameras;
+NativeParameterArena<sizeof(WorldCameraUniform)/sizeof(std::uint32_t),WGPUBufferUsage_Uniform,true>
+    world_cameras{"world camera parameters"};
 struct WorldCameraLease {
     WorldCameraUniform state;
     NativeBufferSlice slice;
@@ -1409,7 +1429,11 @@ struct WorldModelUniform {
     bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldModelUniform)==640);
-NativeParameterArena<sizeof(WorldModelUniform)/sizeof(std::uint32_t),WGPUBufferUsage_Uniform> world_models;
+NativeParameterArena<sizeof(WorldModelUniform)/sizeof(std::uint32_t),WGPUBufferUsage_Uniform,true>
+    world_models{"world model parameters"};
+void flush_world_parameters() {
+    world_parameters.flush();world_models.flush();world_cameras.flush();
+}
 std::array<NativeParameterArena<4,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc>,2> world_uv_values;
 NativeParameterArena<4,WGPUBufferUsage_Uniform> world_uv_operations;
 struct WorldParameters {
@@ -1575,11 +1599,15 @@ struct OrderedSceneFrame final : ::at1::wgpu_scene::MotionScene {
                 return Texture{missing ? wgpuDeviceCreateTexture(device,&desc) : nullptr,wgpuTextureRelease};
             };
             const bool copy_exact=!known,copy_depth=!known || !known->float_known;
-            auto next_color=allocate(!color,WGPUTextureFormat_RGBA8Unorm);
-            auto next_exact=allocate(copy_exact && !exact,WGPUTextureFormat_R32Uint);
-            auto next_depth=allocate(copy_depth && !depth,WGPUTextureFormat_Depth32Float);
-            if ((!color && !next_color) || (copy_exact && !exact && !next_exact) ||
-                (copy_depth && !depth && !next_depth)) return false;
+            Texture next_color(nullptr,wgpuTextureRelease),next_exact(nullptr,wgpuTextureRelease),next_depth(nullptr,wgpuTextureRelease);
+            if ((!color || (copy_exact && !exact) || (copy_depth && !depth)) &&
+                !try_motion_allocation([&] {
+                    next_color=allocate(!color,WGPUTextureFormat_RGBA8Unorm);
+                    next_exact=allocate(copy_exact && !exact,WGPUTextureFormat_R32Uint);
+                    next_depth=allocate(copy_depth && !depth,WGPUTextureFormat_Depth32Float);
+                    return (color || next_color) && (!copy_exact || exact || next_exact) &&
+                        (!copy_depth || depth || next_depth);
+                })) return false;
             if(next_color) color=next_color.release();
             if(next_exact) exact=next_exact.release();
             if(next_depth) depth=next_depth.release();
@@ -1794,13 +1822,24 @@ struct SceneWork {
         struct Slot {
             std::shared_ptr<OrderedSceneFrame::Seed> storage;
             bool handed_off{};
+            std::uint32_t width{},height{};
             bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
+            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*12 : 0; }
         };
-        std::array<Slot,3> slots; // room for the presenter pair and the next source
+        std::array<Slot,3> slots;
         WGPUDevice device{};
-        std::uint64_t epoch{},layout{};
-        std::uint32_t width{},height{};
     } motion_seeds;
+    struct MotionDepthPool {
+        struct Slot {
+            MotionDepthTexture storage;
+            bool handed_off{};
+            std::uint32_t width{},height{};
+            bool reusable() const noexcept { return handed_off && storage.use_count()==1; }
+            std::uint64_t bytes() const noexcept { return storage ? std::uint64_t(width)*height*4 : 0; }
+        };
+        std::array<Slot,6> slots;
+        WGPUDevice device{};
+    } motion_depths;
     struct MotionCanvases {
         struct Slot {
             std::shared_ptr<HeldCanvasInk> ink;
@@ -2252,7 +2291,7 @@ void reset_motion_proof() noexcept {
     LV.previous_native_motion.reset();
     LV.previous_motion_color.reset();
     LV.motion_held_source=0;
-    LV.motion_seeds={};
+    // Keep leased slots across cuts; a new epoch cannot allocate over the budget.
     LV.motion_picture=0;
     if (LV.motion_epoch!=UINT64_MAX) ++LV.motion_epoch;
     if (SC.gen) SC.gen->motion.reset();
@@ -2319,11 +2358,35 @@ MotionDepthTexture motion_copy_depth(WGPUCommandEncoder encoder,const Gen &g) {
     td.format=WGPUTextureFormat_Depth32Float;
     td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopyDst|WGPUTextureUsage_TextureBinding;
     td.size={static_cast<std::uint32_t>(g.w),static_cast<std::uint32_t>(g.h),1};
-    const auto texture=wgpuDeviceCreateTexture(LV.ctx.device,&td);
-    if (!texture) return {};
-    MotionDepthTexture result(texture,wgpuTextureRelease);
+    auto &pool=LV.motion_depths;
+    if (pool.device!=LV.ctx.device) { pool={}; pool.device=LV.ctx.device; }
+    SceneWork::MotionDepthPool::Slot *slot=nullptr;
+    for (auto &candidate:pool.slots) {
+        if (candidate.reusable() && candidate.width==td.size.width && candidate.height==td.size.height) {
+            slot=&candidate; break;
+        }
+    }
+    if (!slot) {
+        std::uint64_t live_bytes=0;
+        for (auto &candidate:pool.slots) {
+            if (candidate.reusable()) candidate={};
+            live_bytes+=candidate.bytes();
+            if (!slot && !candidate.storage) slot=&candidate;
+        }
+        constexpr std::uint64_t pool_limit=128ull<<20;
+        if (!slot || live_bytes+std::uint64_t(td.size.width)*td.size.height*4>pool_limit) return {};
+        MotionDepthTexture fresh;
+        if (!try_motion_allocation([&] {
+            const auto texture=wgpuDeviceCreateTexture(LV.ctx.device,&td);
+            if (texture) fresh=MotionDepthTexture(texture,wgpuTextureRelease);
+            return bool(fresh);
+        })) return {};
+        *slot={std::move(fresh),false,td.size.width,td.size.height};
+    }
+    slot->handed_off=false;
+    const auto result=slot->storage;
     auto source=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, destination=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-    source.texture=g.depth; destination.texture=texture;
+    source.texture=g.depth; destination.texture=result.get();
     source.aspect=destination.aspect=WGPUTextureAspect_DepthOnly;
     wgpuCommandEncoderCopyTextureToTexture(encoder,&source,&destination,&td.size);
     return result;
@@ -2389,26 +2452,29 @@ bool motion_snapshot_seed(WGPUCommandEncoder enc,Gen &g) {
     const auto pixels=std::uint64_t(replay.width)*replay.height;
     if (!pixels || pixels>seed_limit/12) return false;
     auto &pool=LV.motion_seeds;
-    if (pool.device!=replay.device || pool.epoch!=g.motion->epoch || pool.layout!=g.motion->layout ||
-        pool.width!=replay.width || pool.height!=replay.height) {
-        pool={};
-        pool.device=replay.device;
-        pool.epoch=g.motion->epoch; pool.layout=g.motion->layout;
-        pool.width=replay.width; pool.height=replay.height;
-    }
+    if (pool.device!=replay.device) { pool={}; pool.device=replay.device; }
     constexpr auto pool_limit=224ull<<20;
-    const auto capacity=std::min<std::uint64_t>(pool.slots.size(),pool_limit/(pixels*12));
     SceneWork::MotionSeeds::Slot *slot=nullptr;
-    for (auto &candidate:std::span(pool.slots).first(capacity)) {
-        if (candidate.reusable()) { slot=&candidate; break; }
-        if (!slot && !candidate.storage) slot=&candidate;
+    for (auto &candidate:pool.slots) {
+        if (candidate.reusable() && candidate.width==replay.width && candidate.height==replay.height) {
+            slot=&candidate; break;
+        }
     }
-    auto seed=slot && slot->storage ? slot->storage : std::make_shared<OrderedSceneFrame::Seed>();
+    if (!slot) {
+        std::uint64_t live_bytes=0;
+        for (auto &candidate:pool.slots) {
+            if (candidate.reusable()) candidate={};
+            live_bytes+=candidate.bytes();
+            if (!slot && !candidate.storage) slot=&candidate;
+        }
+        if (!slot || live_bytes+pixels*12>pool_limit) return false;
+    }
+    auto seed=slot->storage ? slot->storage : std::make_shared<OrderedSceneFrame::Seed>();
     const auto &z=*g.depth_owner;
     const auto known=z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
     const WGPUExtent3D extent{replay.width,replay.height,1};
     if(!seed->prepare(replay.device,extent,known)) return false;
-    if(slot) *slot={seed,false};
+    *slot={seed,false,replay.width,replay.height};
     copy_seed_plane(enc,g.color,seed->color,extent);
     if(seed->exact) copy_seed_plane(enc,z.integer,seed->exact,extent);
     if(seed->depth) copy_seed_plane(enc,g.depth,seed->depth,extent,WGPUTextureAspect_DepthOnly);
@@ -2563,8 +2629,12 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
     if (!target) { audit("target-retention"); return; }
     // Make the public target lease own the existing color COW token too.
     // Either canonical presentation or motion can outlive the other.
-    struct Owner { std::shared_ptr<const void> color; scene::HeldSceneTarget::Lease target; };
-    auto owned=std::make_shared<const Owner>(Owner{color,target});
+    struct Owner {
+        std::shared_ptr<const void> color;
+        MotionDepthTexture depth; // keep the pool slot leased as long as the view
+        scene::HeldSceneTarget::Lease target;
+    };
+    auto owned=std::make_shared<const Owner>(Owner{color,depth,target});
     const bool continuous=previous && op.picture>previous && same_chart &&
         (held ? op.picture-previous<=::at1::scene_motion::max_held_sources+1 && held==op.picture-1 &&
                 bool(previous_native) && bool(history->native)
@@ -3851,6 +3921,7 @@ void scene_reset(bool source_replaced) {
     if(source_replaced) {
         live::native_memory_bridge.forget_sources();
         live::LV.world_resources.clear();live::LV.world_states.clear();
+        live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
         live::LV.world_sample_pose_page.reset();
         world_field_params.reset();
         live::world_parameters.reset();
@@ -3996,7 +4067,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     SC.selection=nullptr;
     if(scene_output==next) return;
     scene_dialogue_cancel();
-    LV.motion_seeds={};
+    // The optional pools retain outstanding leases even across extent changes.
     if (LV.replay_scratch.width!=width || LV.replay_scratch.height!=height) LV.replay_scratch={};
     authored_scene::invalidate_layout();
     scene_portrait_discard(PortraitDiscard::Unsealed);
@@ -4734,6 +4805,34 @@ live::SceneBuffer resident_buffer(std::span<const T> bytes,WGPUBufferUsage usage
     return buffer;
 }
 
+live::SceneBuffer resident_world_material(const live::WorldMaterialWords &words) {
+    using namespace live;
+    if(world_material_device!=LV.ctx.device) {
+        world_material_buffers.clear();world_material_cursor={};
+        world_material_device=LV.ctx.device;
+    }
+    if(const auto found=world_material_buffers.find(words);found!=world_material_buffers.end())
+        if(auto buffer=found->second.lock())return buffer;
+    auto buffer=resident_buffer(std::span<const std::uint32_t>(words),WGPUBufferUsage_Storage);
+    // New/revised material activation amortizes retirement. Unchanged
+    // instance draws do not hash, allocate, or probe this index at all.
+    for(unsigned i=0;i<8 && !world_material_buffers.empty();++i) {
+        auto old=world_material_buffers.upper_bound(world_material_cursor);
+        if(old==world_material_buffers.end())old=world_material_buffers.begin();
+        world_material_cursor=old->first;
+        if(old->second.expired())world_material_buffers.erase(old);
+    }
+    constexpr std::size_t key_limit=1024;
+    if(world_material_buffers.size()>=key_limit) {
+        auto victim=world_material_buffers.upper_bound(world_material_cursor);
+        if(victim==world_material_buffers.end())victim=world_material_buffers.begin();
+        world_material_cursor=victim->first;
+        world_material_buffers.erase(victim); // instances/bindings retain their independent resource owners
+    }
+    world_material_buffers[words]=buffer;
+    return buffer;
+}
+
 scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,const scene_source::Vector &v) {
     scene_source::Vector result;
     for(unsigned row=0;row<4;++row) {
@@ -4778,6 +4877,28 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={object.fog/255.f,float(target.w),float(extend)};
     state.metadata_words=mesh.metadata_words;
+    if (object.floor_plane_count) {
+        state.floor_info[1]=object.geometry->count;
+        for (unsigned i=0;i<object.floor_plane_count;++i) {
+            const auto &p=object.floor_planes[i];
+            // Prove the entire immutable AABB is inside, with a conservative
+            // error margin for the model transform. Only intersecting or
+            // unproven planes need the GPU polygon clipping path.
+            double low=p[3],magnitude=std::abs(double(p[3]));
+            for (unsigned col=0;col<4;++col) {
+                double coefficient=0,absolute=0;
+                for (unsigned row=0;row<3;++row) {
+                    const double term=double(p[row])*state.model[col][row];
+                    coefficient+=term;absolute+=std::abs(term);
+                }
+                const double a=col==3 ? 1. : mesh.bounds[0][col],b=col==3 ? 1. : mesh.bounds[1][col];
+                low+=std::min(coefficient*a,coefficient*b);
+                magnitude+=absolute*std::max(std::abs(a),std::abs(b));
+            }
+            if (!mesh.unit_w || !(low>magnitude*0x1p-16+0x1p-20))
+                state.floor_planes[state.floor_info[0]++]=p;
+        }
+    }
     return state;
 }
 
@@ -4970,6 +5091,7 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
             a[0]<b[0] && a[1]<c[1] &&
             a[3]==1.f && b[3]==1.f && c[3]==1.f && d[3]==1.f;
     }
+    mesh->unit_w=std::ranges::all_of(std::span(geometry.vertices).first(geometry.count),[](const auto &v){return v.local[3]==1.f;});
     mesh->bounds.fill(geometry.vertices[0].local);
     for (unsigned i=1;i<geometry.count;++i) for (unsigned axis=0;axis<3;++axis) {
         mesh->bounds[0][axis]=std::min(mesh->bounds[0][axis],geometry.vertices[i].local[axis]);
@@ -5039,6 +5161,14 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(const scene_source::WorldDr
         mesh->local=resident_buffer(std::span<const std::uint32_t>(words),WGPUBufferUsage_Storage,"world mesh local");
     }
     mesh->count=static_cast<std::uint32_t>(vertices.size());
+    if (geometry.topology==scene_source::WorldTopology::fan && geometry.count<=scene_source::floor_corner_capacity) {
+        // A convex polygon gains at most one corner per clipping plane.
+        // This static index stream is prepared once, not rebuilt on camera moves.
+        mesh->clipped_count=(geometry.count+scene_source::floor_clip_capacity-2)*3;
+        std::array<std::uint32_t,(scene_source::floor_corner_capacity+scene_source::floor_clip_capacity-2)*3> indices{};
+        for (unsigned i=0;i<mesh->clipped_count;++i) indices[i]=i;
+        mesh->clipped_vertices=resident_buffer(std::span<const std::uint32_t>(indices).first(mesh->clipped_count),WGPUBufferUsage_Vertex,"floor clip fan indices");
+    }
     return mesh;
 }
 }
@@ -5068,6 +5198,7 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
         wgpuCommandEncoderCopyBufferToBuffer(encoder,value->value.slice.buffer,value->value.slice.offset,
             readback.get(),i*8,8);
     }
+    flush_world_parameters();
     auto command_descriptor=WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT;
     const auto command=wgpuCommandEncoderFinish(encoder,&command_descriptor);
     wgpuCommandEncoderRelease(encoder);
@@ -5228,7 +5359,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     if (!parameters.material || parameters.material->setup!=words || !same_image()) {
         auto material=std::make_shared<WorldMaterial>();
         material->setup=words; material->look=look;
-        material->buffer=resident_buffer(std::span<const std::uint32_t>(words),WGPUBufferUsage_Storage);
+        material->buffer=resident_world_material(words);
         material->replacement=resident_world_image(draw);
         parameters.material=std::move(material);
     }
@@ -7342,12 +7473,22 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(WGPUCommandEncoder
     return result;
 }
 
+std::shared_ptr<const WorldUvResident> retained_world_uv_value(
+        const std::shared_ptr<scene_source::WorldUvValue> &value) {
+    if(!value)return {};
+    std::lock_guard lock(value->mutex);
+    const auto resident=std::dynamic_pointer_cast<const WorldUvResident>(value->resident);
+    if(!resident || resident->device!=LV.ctx.device)
+        throw std::runtime_error("Optional motion UV endpoint not resident");
+    return resident;
+}
+
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(WGPUCommandEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &left,
         const std::shared_ptr<scene_source::WorldUvValue> &right,double alpha) {
-    const auto a=resolve_world_uv_value(encoder,left);
+    const auto a=retained_world_uv_value(left);
     if(!a || alpha<=0 || !right)return a;
-    const auto b=resolve_world_uv_value(encoder,right);
+    const auto b=retained_world_uv_value(right);
     if(alpha>=1)return b;
     if(a==b)return a;
     if(a->sampled_result && a->sampled_right.lock()==b && a->sampled_alpha==alpha)return a->sampled_result;
@@ -7375,7 +7516,13 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(WGPUCommandEncoder 
         const auto dependency=sample_world_uv_value(encoder,x->program->uv,y->program->uv,alpha);
         result=materialize_world_uv(encoder,*x,sample_world_model(first,last,alpha),*model,dependency);
     }
-    a->sampled_right=b;a->sampled_alpha=alpha;a->sampled_result=result;
+    // A compute result belongs to this optional encoder until submission.
+    // Publishing it on the endpoint would let a cancelled recording poison
+    // future samples. Only CPU literals (written directly to the queue) can
+    // be safely interned across optional encoders.
+    if(x->kind==scene_source::WorldUvExpression::Kind::constant) {
+        a->sampled_right=b;a->sampled_alpha=alpha;a->sampled_result=result;
+    }
     return result;
 }
 
@@ -7421,6 +7568,7 @@ bool OrderedSceneFrame::moves_to(const MotionScene &other) const noexcept try {
         changed+=a.source.camera.view!=b.source.camera.view || a.source.camera.projection!=b.source.camera.projection ||
             a.source.anchor!=b.source.anchor || a.source.billboard!=b.source.billboard ||
             a.model!=b.model || a.tint!=b.tint || a.fog!=b.fog || a.particle!=b.particle ||
+            a.floor_plane_count!=b.floor_plane_count || a.floor_planes!=b.floor_planes ||
             !same_world_program(a,b);
     }
     for(const auto &[key,node]:authored_nodes) {
@@ -8000,7 +8148,6 @@ class WorldRenderPass {
     WGPUCommandEncoder pass_encoder_{};
     NativePassCommands commands_;
     std::array<WGPUTextureView,3> views_{};
-    unsigned draws_{};
     WGPUCommandEncoder encoder_{};
     WorldAttachments attachments_{};
     std::array<WorldPaint,draw_limit> pending_;
@@ -8028,7 +8175,6 @@ class WorldRenderPass {
         wgpuRenderPassEncoderRelease(std::exchange(pass_,nullptr));
         commands_.reset();
         pass_encoder_=nullptr;
-        draws_=0;
     }
     void release_prefix(unsigned count) {
         if (!count) return;
@@ -8076,7 +8222,10 @@ class WorldRenderPass {
     }
     bool begin(WGPUCommandEncoder encoder,const WorldAttachments &target) {
         const std::array views{target.color_view,target.exact_view,target.depth_view};
-        if (pass_encoder_!=encoder || views_!=views || draws_==draw_limit) end_pass();
+        // Lookahead is bounded by draw_limit, but a dependency-free pass is
+        // not. Only an attachment/encoder change or a real read/write frontier
+        // ends it; an arbitrary draw count discards all cached GPU state.
+        if (pass_encoder_!=encoder || views_!=views) end_pass();
         if (!pass_) {
             std::array<WGPURenderPassColorAttachment,2> colors{
                 WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -8089,7 +8238,6 @@ class WorldRenderPass {
             commands_.reset(pass_);
             ++pass_count;
         }
-        ++draws_;
         ++draw_count;
         return true;
     }
@@ -8431,12 +8579,14 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     const auto &sample_camera=phase_camera ? phase_camera->camera : sample.object.source.camera;
     auto program=sampled_program ? *sampled_program : node.program_state;
     if (!sampled_uv && sample.object.program && sample.object.program->uv && !world_pass.close()) return false;
-    const auto uv=sampled_uv ? sampled_uv : sample.object.program ? resolve_world_uv_value(encoder,sample.object.program->uv) : nullptr;
+    const auto uv=sampled_uv ? sampled_uv : sample.object.program ?
+        (replay ? retained_world_uv_value(sample.object.program->uv) :
+                  resolve_world_uv_value(encoder,sample.object.program->uv)) : nullptr;
     if(uv) {
         program.info[2]=unsigned(uv->value.slice.offset/16);
         program.info[3]=0x80000000u|program.info[2];program.eye[3]=0;
     }
-    if(!sampled_program && uv) {
+    if(!replay && !sampled_program && uv) {
         const auto found=LV.world_states.find({node.source.object.lifetime,node.source.object.instance});
         if(found!=LV.world_states.end() && found->second.resource==node.source.object.resource) {
             auto &original=found->second;
@@ -8511,7 +8661,11 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     const WorldAttachments attachments{color,z.integer,target.shadow,z.snapshot,color_view,z.integer_view,
         look.storage_depth ? nullptr : depth_view,target.shadow_view,z.snapshot_view};
     WorldPaint paint;
-    paint.vertices=node.mesh->vertices.get();
+    const bool clipped=state.floor_info[0]!=0;
+    if (clipped && !node.mesh->clipped_vertices) return false;
+    const auto draw_count=clipped ? (state.floor_info[1]+state.floor_info[0]-2u)*3u : node.mesh->count;
+    if (clipped && draw_count>node.mesh->clipped_count) return false;
+    paint.vertices=clipped ? node.mesh->clipped_vertices.get() : node.mesh->vertices.get();
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();
     paint.camera_slice=camera->slice;
@@ -8522,7 +8676,7 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     paint.blend_constant=look.constant;
     // A source rectangle has one depth/sample owner across both triangles.
     // General strips/fans retain original triangle order for composition.
-    const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : node.mesh->count;
+    const auto step=(destination || exact || split_draws(look)) ? node.mesh->arity : draw_count;
     paint.count=step;
     unsigned pipeline_count=0;
     bool valid=true;
@@ -8541,7 +8695,7 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
     else prepare(pipeline_for(look,false,false,nullptr,PipelineUse::Draw,path),look,false,false,0,step);
     if (!valid) return false;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f);
-    const auto run_count=instances*(node.mesh->count/step);
+    const auto run_count=instances*(draw_count/step);
     world_pass.storage_runs+=look.storage_depth ? run_count : 0;
     world_pass.hardware_z_runs+=look.hardware_z ? run_count : 0;
     const auto *setup=node.material->setup.data();
@@ -8554,7 +8708,7 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
         (node.mesh->byte_fog && sample.object.fog>=0.f && sample.object.fog<=255.f);
     constexpr unsigned sprite_chart=4u|262144u;
     const bool sprite=node.mesh->source->topology==scene_source::WorldTopology::rectangle;
-    const bool field_material=destination && exact && !look.storage_depth && instances==1 &&
+    const bool field_material=!clipped && destination && exact && !look.storage_depth && instances==1 &&
         !program.info[1] && !(unsigned(state.xy_kind[2])&4u) &&
         !node.material->replacement && node.texture && (setup[0]&modulated_rgba)==modulated_rgba && byte_fog &&
         field_capture_material(look,setup,sprite ? sprite_chart : 0u);
@@ -8612,7 +8766,7 @@ bool record_world_instance(WGPUCommandEncoder encoder,WorldRenderPass &world_pas
         material_lease(paint.material,wgpuBindGroupRelease);
     if (world_pass.census) world_pass.census->add(node,run_count,eligible_field);
     for (paint.instance=0;paint.instance<instances;++paint.instance)
-    for (paint.first=0;paint.first<node.mesh->count;paint.first+=paint.count)
+    for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
         if (!world_pass.record(encoder,attachments,paint)) return false;
     return true;
 }
@@ -8799,7 +8953,7 @@ static bool shared_world_camera_only(const WorldInstance &node,const WorldInstan
     const auto same_bits=[](const auto &left,const auto &right) {
         return std::memcmp(&left,&right,sizeof left)==0;
     };
-    return !a.program && !b.program && a.space!=scene_source::WorldSpace::particle && !a.extend_left &&
+    return !a.program && !b.program && !a.floor_plane_count && !b.floor_plane_count && a.space!=scene_source::WorldSpace::particle && !a.extend_left &&
         x.version && x.version==y.version && x.kind==y.kind && x.anchor[3]==1.f && y.anchor[3]==1.f &&
         same_bits(x.anchor,y.anchor) && same_bits(x.billboard,y.billboard) && same_bits(a.model,b.model) &&
         a.tint==b.tint && same_bits(a.fog,b.fog) && scene_source::valid(x) && scene_source::valid(y) &&
@@ -9260,6 +9414,10 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
                     pose.object.tint=tint;
                 }
                 pose.object.fog=std::lerp(pose.object.fog,end.fog,float(alpha));
+                if (pose.object.floor_plane_count==end.floor_plane_count)
+                    for (unsigned i=0;i<pose.object.floor_plane_count;++i)
+                        for (unsigned j=0;j<4;++j)
+                            pose.object.floor_planes[i][j]=std::lerp(pose.object.floor_planes[i][j],end.floor_planes[i][j],alpha);
                 if(pose.object.space==scene_source::WorldSpace::particle) {
                     auto &p=pose.object.particle;
                     const auto &q=end.particle;
@@ -9414,8 +9572,12 @@ bool OrderedSceneFrame::record_sample(const MotionScene &other,::at1::scene_moti
         world_pass.binding_audit.trace("sample",picture);
         world_pass.trace_field_strips("sample",picture);
     }
+    flush_world_parameters();
     return true;
-} catch (const std::bad_alloc &) { return false; }
+} catch (const std::exception &error) {
+    std::fprintf(stderr,"[motion-replay] refused: %s\n",error.what());
+    return false;
+}
 
 WGPUBindGroup src_group_of(Gen &g, Gen &src, bool frozen = false, const DecodedTexture *texture = nullptr) {
     if(texture) return render_group_of(g,g.view_buf,
@@ -9768,6 +9930,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             close();
             close_world();
             check_world();
+            flush_world_parameters();
             chunks->split(chunks->context,enc);
             world_pass.reset_field_domain();
             chunks->work=0;
@@ -10887,6 +11050,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     }
     if (snapshot_census && upto==~0u) snapshot_census->finish();
     if (chunks) chunks->world_field_tag=world_pass.field_domain();
+    flush_world_parameters();
     return cp;
 }
 
@@ -10898,6 +11062,7 @@ void scene_submitted() {
     // tape is still leased. Once the pool is sole owner, a later overwrite
     // is therefore ordered after all earlier GPU uses, without a GPU wait.
     for (auto &slot:LV.motion_seeds.slots) if (slot.storage) slot.handed_off=true;
+    for (auto &slot:LV.motion_depths.slots) if (slot.storage) slot.handed_off=true;
     for (auto &slot:LV.motion_canvases.slots) if (slot.ink) slot.handed_off=true;
     SC.feedback_apron = {};
     SC.completed_aprons.clear();

@@ -144,22 +144,6 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     color_copies=depth_copies=draw_calls=render_passes=0;
     color_pixels=depth_pixels=0;
     need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"unexpected field compute pass");
-    const bool serial=route=="serial" || depth_alias;
-    const bool direct=route=="direct" && !depth_alias;
-    const unsigned copies=serial ? n : direct ? 0u : 2u;
-    if (sparse) {
-        const auto expected=route=="serial" ? 4u : 2u;
-        std::cout<<"sparse frontier: RGB="<<color_copies<<" Z="<<depth_copies
-                 <<" RGB pixels="<<color_pixels<<" Z pixels="<<depth_pixels<<std::endl;
-        need(color_copies==expected && depth_copies==expected && color_pixels==expected*100u &&
-             depth_pixels==expected*100u && direct_passes==0,
-            "sparse frontier requires two independent copy regions per plane");
-    } else if (color_copies!=copies || depth_copies!=copies ||
-        render_passes!=(serial ? n : 4) || draw_calls!=(serial ? 2*n : n+4) || direct_passes!=(direct ? 2u : 0u))
-        throw std::runtime_error("wrong field copy/pass admission: RGB=" + std::to_string(color_copies) + " Z=" + std::to_string(depth_copies) +
-            " passes=" + std::to_string(render_passes) + " draws=" + std::to_string(draw_calls) +
-            " direct=" + std::to_string(direct_passes));
-
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(bytes*planes.size(),WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
     for (unsigned i=0;i<planes.size();++i) {

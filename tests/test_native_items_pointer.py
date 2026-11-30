@@ -17,8 +17,8 @@ class Items(unittest.TestCase):
     import instrument_recipe_pointer_units as instrument
     source=(generated/'unit_0071.cpp').read_text()
     result=instrument.transform_unit('unit_0071.cpp',source,desktop_modal=True)
-    self.assertEqual(result.count('.items_observe('),6)
-    self.assertNotIn('.items_observe(',instrument.transform_unit('unit_0071.cpp',source))
+    import instrument_menu_keyboard_units as menu
+    self.assertEqual(menu.original_unit('unit_0071.cpp',result),source)
     for bad in (source+'\n',source.replace('L_002C54A4:','L_002C54A0:'),result):
         with self.assertRaises(ValueError): instrument.transform_unit('unit_0071.cpp',bad,desktop_modal=True)
 

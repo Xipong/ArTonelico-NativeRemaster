@@ -13,6 +13,10 @@ def test_scene_transport_cpu(tmp_path):
     run_cpu(tmp_path, 'scene_transport_cpu')
 
 
+def test_required_world_stream_credits_and_order(tmp_path):
+    run_cpu(tmp_path, 'world_stream_cpu')
+
+
 def run_cpu(tmp_path, fixture, source=None):
     out = tmp_path / fixture
     gs = RUNTIME / 'runtime/src/gs'

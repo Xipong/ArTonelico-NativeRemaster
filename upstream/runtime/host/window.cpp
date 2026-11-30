@@ -2313,22 +2313,22 @@ void wait_until(std::uint64_t target) {
                                                SDL_Delay, std::this_thread::yield);
 }
 
-#if defined(PS2_GPU) && defined(_WIN32)
+#ifdef PS2_GPU
 bool wait_for_original_deadline(bool held_marker, std::uint32_t observed_wake) {
     namespace hp = host_presentation;
     using namespace std::chrono_literals;
     if (!hp::source_edge.original_clocked() || ps2::render_wake_ticket()!=observed_wake) return false;
     const auto deadline=ps2::gs::gpu::scheduled_source_deadline();
-    const auto counter=SDL_GetPerformanceCounter();
-    const auto remaining=deadline-hp::Clock::now();
+    const auto now=hp::Clock::now();
+    const auto remaining=deadline-now;
     // Switch before the short millisecond ring wait can overshoot an exact
     // original. A queued marker needs short slices even when further away.
     if (remaining<=hp::Clock::duration{} || (!held_marker && remaining>6ms) ||
         ps2::render_wake_ticket()!=observed_wake) return false;
     const auto slice=std::min(remaining,std::chrono::duration_cast<hp::Clock::duration>(2ms));
-    const auto ticks=std::chrono::duration<double>(slice).count()*SDL_GetPerformanceFrequency();
-    wait_until(counter+static_cast<std::uint64_t>(ticks));
-    return true;
+    // A finished GPU job or a released source must interrupt this wait. A
+    // second, unrelated SDL timer previously hid those wakes for up to 2 ms.
+    return ps2::wait_render_deadline(now+slice,observed_wake,held_marker);
 }
 #endif
 
@@ -3535,7 +3535,7 @@ int run_window(const std::function<int()> &emulate) {
         if (idle || held_marker) {
             window_stage("waiting for source work or the native presentation deadline");
             const auto wait_begin = trace_slow || trace_marker ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-#if defined(PS2_GPU) && defined(_WIN32)
+#ifdef PS2_GPU
             const bool timed=wait_for_original_deadline(held_marker,observed_wake);
 #else
             constexpr bool timed=false;

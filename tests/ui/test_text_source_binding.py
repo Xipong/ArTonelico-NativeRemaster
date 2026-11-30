@@ -156,15 +156,3 @@ def test_compact_v4_source_and_layout_guards(build):
         result = subprocess.run([build / 'normal', mode, path, build / 'normal.elf', build / 'event'],
                                 check=True, text=True, capture_output=True, timeout=10)
         assert result.stdout.strip() == 'PASS ' + mode
-
-
-def test_shipping_text_source_ownership():
-    name = 'at1_text_source.hpp'
-    assert (NATIVE / name).is_file()
-    assert not (RUNTIME / 'include' / name).exists()
-    cmake = (RUNTIME.parent / 'CMakeLists.txt').read_text()
-    assert '${AT1_NATIVE_SOURCE_DIR}/' + name in cmake
-    for name in ('at1_text_overlay.cpp', 'at1_text_bootstrap.cpp'):
-        assert (NATIVE / name).is_file()
-        assert not (RUNTIME / 'src' / name).exists()
-        assert '${AT1_NATIVE_SOURCE_DIR}/' + name in cmake

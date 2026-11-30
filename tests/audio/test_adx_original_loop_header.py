@@ -61,7 +61,8 @@ int main(){std::string hex;unsigned available;while(std::cin>>available>>hex){ra
   with tempfile.TemporaryDirectory() as t:
    p=pathlib.Path(t);(p/'test.cpp').write_text(body)
    subprocess.run(['g++','-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer',str(p/'test.cpp'),'-o',str(p/'test')],check=True)
-   result=subprocess.run([str(p/'test')],input='\n'.join(cases)+'\n',text=True,capture_output=True,check=True)
+   result=subprocess.run([str(p/'test')],input='\n'.join(cases)+'\n',text=True,capture_output=True)
+   self.assertEqual(result.returncode,0,result.stdout+result.stderr)
    actual=[[int(x) for x in line.split()] for line in result.stdout.splitlines()]
    self.assertEqual(actual,expected)
 if __name__=='__main__':unittest.main()

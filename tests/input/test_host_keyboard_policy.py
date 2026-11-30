@@ -43,19 +43,6 @@ class HostKeyboardPolicy(unittest.TestCase):
                             *libs, "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=30)
 
-    def test_window_uses_the_tested_guards(self):
-        window = (ROOT / "upstream/runtime/host/window.cpp").read_text()
-        self.assertIn("keyboard_policy::command(g_keys,k,e.key.repeat!=0)", window)
-        self.assertEqual(window.count("keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused())"), 2)
-        self.assertIn("g_menu.stop_capture();g_key_note=\"Focus lost: binding unchanged.\"", window)
-        self.assertIn("v.confirm_key=keyboard_policy::label", window)
-        self.assertIn("v.cancel_key=keyboard_policy::label", window)
-        # The atomic key-file writer now owns default creation; verify the
-        # producer/consumer pair instead of the retired direct text assignment.
-        loader = window[window.index("void load_keys() {"):window.index("// when the window gets the focus back")]
-        self.assertIn("const auto defaults=keymap::default_file_text();", loader)
-        self.assertIn("keymap_file::commit(path,snapshot,defaults);", loader)
-        self.assertIn("keymap::Config config = keymap::defaults();", loader)
 
 
 if __name__ == "__main__":

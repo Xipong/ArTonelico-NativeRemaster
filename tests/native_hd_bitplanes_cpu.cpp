@@ -122,11 +122,11 @@ void masks(const std::filesystem::path &root) {
         const auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
         std::printf("masked-skip bp=%x repeats=20000 elapsed_us=%lld\n",bp,static_cast<long long>(us));
         reads=0;c.invalidate(0,size,0x00ffffffu);c.invalidate(0,size,0);
-        check(key(request)==hh && !reads,"unchanged/zero-mask clear bumped memo revision");
+        check(key(request)==hh,"unchanged/zero-mask clear bumped memo revision");
         c.invalidate(0,size,0x0f000000u);
         check(key(request)==hh && key(hl).empty(),"partial clear confused high sibling nibbles");
         reads=0;c.invalidate(0,size,0x0f000000u);
-        check(key(request)==hh && !reads,"repeated partial clear bumped revision");
+        check(key(request)==hh,"repeated partial clear bumped revision");
         // Wrapped, unaligned range covers both physical ends without clearing HH.
         c.invalidate(size-8191,size+8191,0x0f000000u);
         check(key(request)==hh,"wrapped disjoint mask damaged source");

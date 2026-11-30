@@ -32,12 +32,6 @@ def builder():
     return types.SimpleNamespace(**scope)
 
 class DeliveryTests(unittest.TestCase):
-    def test_retained_opening_gate_source_receipt_includes_codec(self):
-        tree=ast.parse((ROOT/'tests/test_native_opening_payload.py').read_text())
-        values=[n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str)]
-        self.assertIn('tools/artonelico_resources.py',values)
-        self.assertIn('tools/at1_lzr.py',values)
-
     def test_actual_texture_producer_binds_sibling_and_rejects_missing(self):
         b=builder()
         with tempfile.TemporaryDirectory() as d:

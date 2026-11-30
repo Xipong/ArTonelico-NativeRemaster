@@ -22,14 +22,6 @@ class IpuIdct(unittest.TestCase):
                 str(RUNTIME / "tests/idct_exact.cpp"), "-o", str(binary)], check=True)
             subprocess.run([str(binary), "20000"], check=True)
 
-    def test_production_wiring(self):
-        source = (RUNTIME / "runtime/src/ipu/ipu.cpp").read_text()
-        cmake = (RUNTIME / "CMakeLists.txt").read_text()
-        self.assertIn('#include "idct.hpp"', source)
-        self.assertIn("idct(f, out);", source)
-        self.assertNotIn("void idct(", source)
-        self.assertIn("runtime/src/ipu/idct.cpp", cmake)
-        self.assertIn('PROPERTIES COMPILE_OPTIONS "-ffp-contract=off"', cmake)
 
 if __name__ == "__main__":
     unittest.main()

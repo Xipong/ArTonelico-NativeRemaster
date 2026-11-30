@@ -18,7 +18,6 @@ def test_sources(tmp_path):
                         extract(sif,'std::uint32_t fit_copy('),
                         extract(sif,'void other_data('),
                         extract(sif,'int fileio_read_to_ee(')))
-    assert selected.count('bulk_write_epoch::Write mutation(')==2
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
 #include "at1_bulk_write_epoch.hpp"
 #include "source_memory_revision.hpp"

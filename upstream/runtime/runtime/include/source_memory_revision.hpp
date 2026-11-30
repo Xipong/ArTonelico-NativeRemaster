@@ -14,13 +14,15 @@ struct Range {
 };
 enum class Proof : unsigned {
     actor, portrait, encounter_tint, encounter_layout, encounter_packet, hse_owner, hse_dma,
-    shop_list, shop_preview, shop_footer, count,
+    shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
+    adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, count,
 };
-struct CodeRange {
+static_assert(static_cast<unsigned>(Proof::count) <= 32);
+struct BoundRange {
     Range span;
     Proof proof;
 };
-inline constexpr CodeRange code_ranges[] = {
+inline constexpr BoundRange code_ranges[] = {
     {{0x10694c, 0x106a0c}, Proof::hse_dma},
     {{0x114914, 0x114a04}, Proof::encounter_packet},
     {{0x11660c, 0x116668}, Proof::encounter_tint},
@@ -33,9 +35,32 @@ inline constexpr CodeRange code_ranges[] = {
     {{0x1af380, 0x1af3ec}, Proof::actor},
     {{0x1b5034, 0x1b52c0}, Proof::actor},
     {{0x1db6e8, 0x1db800}, Proof::hse_owner},
+    {{0x3bfe58, 0x3bff7c}, Proof::adx_mono_block},
+    {{0x3bfeb8, 0x3bff68}, Proof::adx_pair},
+    {{0x3c04e8, 0x3c0658}, Proof::adx_stereo_pair},
+    {{0x3c0418, 0x3c0674}, Proof::adx_stereo_block},
 };
 inline constexpr bool covers_code(Proof proof, unsigned address, unsigned bytes) noexcept {
     for (const auto &range : code_ranges)
+        if (range.proof == proof && range.span.begin <= address &&
+            std::uint64_t(address) + bytes <= range.span.end) return true;
+    return false;
+}
+
+// Exact immutable data bytes used by a native owner. Keep mutable font fields,
+// scales, audio histories and output buffers out of these subscriptions.
+inline constexpr BoundRange data_ranges[] = {
+    {{0x40bee0, 0x40bef2}, Proof::battle_stats_font},
+    {{0x40bee0, 0x40bef2}, Proof::battle_burst_font},
+    {{0x49d6d8, 0x49d7b4}, Proof::battle_burst_font},
+    {{0x49da60, 0x49db3c}, Proof::battle_stats_font},
+    {{0xa736c8, 0xa73708}, Proof::adx_pair},
+    {{0xa736c8, 0xa73708}, Proof::adx_stereo_pair},
+    {{0xa736c8, 0xa73708}, Proof::adx_mono_block},
+    {{0xa736c8, 0xa73708}, Proof::adx_stereo_block},
+};
+inline constexpr bool covers_data(Proof proof, unsigned address, unsigned bytes) noexcept {
+    for (const auto &range : data_ranges)
         if (range.proof == proof && range.span.begin <= address &&
             std::uint64_t(address) + bytes <= range.span.end) return true;
     return false;
@@ -71,6 +96,8 @@ inline constexpr bool watches_page(unsigned page) noexcept {
     const auto first = page << 12, last = first + 4096;
     for (const auto range : code_ranges)
         if (range.span.overlaps(first, last)) return true;
+    for (const auto range : data_ranges)
+        if (range.span.overlaps(first, last)) return true;
     for (const auto table : descriptor_tables)
         if (table.span().overlaps(first, last)) return true;
     return false;
@@ -100,6 +127,11 @@ inline void written(unsigned address, unsigned bytes) noexcept {
     unsigned touched = 0;
     if (Range{code_ranges[0].span.begin, code_ranges[std::size(code_ranges)-1].span.end}.overlaps(address, last)) {
         for (const auto &range : code_ranges)
+            if (range.span.overlaps(address, last))
+                touched |= 1u << static_cast<unsigned>(range.proof);
+    }
+    if (Range{data_ranges[0].span.begin, data_ranges[std::size(data_ranges)-1].span.end}.overlaps(address, last)) {
+        for (const auto &range : data_ranges)
             if (range.span.overlaps(address, last))
                 touched |= 1u << static_cast<unsigned>(range.proof);
     }

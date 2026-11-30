@@ -358,9 +358,6 @@ def test_sparse_component_across_4_gib(executable, tmp_path):
     witness(executable, 'large', layout, part)
 
 
-def test_runtime_uses_canonical_layout():
-    assert (ROOT / 'native/at1_game_data_layout.hpp').is_file()
-    assert not (RUNTIME / 'include/at1_game_data_layout.hpp').exists()
-    assert '${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.hpp' in (RUNTIME.parent / 'CMakeLists.txt').read_text()
-    assert not (RUNTIME / 'src/at1_game_data_layout.cpp').exists()
-    assert '${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp' in (RUNTIME.parent / 'CMakeLists.txt').read_text()
+def test_exported_layout_compiles():
+    from native_header_delivery import check_resource_header
+    check_resource_header('at1_game_data_layout.hpp')

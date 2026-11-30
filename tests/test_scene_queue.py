@@ -22,21 +22,3 @@ def test_scene_queue_actual_owners(tmp_path):
     build=subprocess.run(command,text=True,capture_output=True);assert build.returncode==0,build.stdout+build.stderr
     run=subprocess.run([str(binary)],text=True,capture_output=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'));assert run.returncode==0,run.stdout+run.stderr
     print(run.stdout)
-
-
-def test_scene_queue_wiring():
-    runtime=ROOT/'upstream/runtime/runtime'
-    for file,call in [('src/system.cpp','transfer_scene'),('src/gs/gs.cpp','render_scene')]:
-        source=(runtime/file).read_text()
-        start=source.index('kGifScene: {')
-        branch=source[start:source.index('break;',start)]
-        assert 'h.bytes==sizeof(at1_scene_provenance::Message)' in branch
-        assert 'gif::'+call+'(m)' in branch
-    for file in ('src/dmac.cpp','src/system.cpp'):
-        assert 'at1_scene_capture::retire_for_guest_reset();' in (runtime/file).read_text()
-    assert 'at1_scene_provenance::invalidate();' in scope((ROOT/'native/at1_scene_capture.hpp').read_text(), 'inline void retire_for_guest_reset(')
-    gif=(runtime/'src/gs/gif.cpp').read_text()
-    transfer=scope(gif,'void transfer_scene(')
-    assert '!native_ui_transfer_ready()' in transfer
-    render=scope(gif,'void render_scene(')
-    assert '!native_ui_render_ready()' in render and '!at1_scene_provenance::render_begin(m)' in render

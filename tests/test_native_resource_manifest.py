@@ -221,9 +221,7 @@ class NativeResourceManifest(unittest.TestCase):
         profile.validate_manifest(ROOT)
         from native_header_delivery import check_resource_header
         check_resource_header('at1_resource_manifest.hpp')
-        self.assertFalse((ROOT/'upstream/runtime/runtime/src/at1_native_resources.cpp').exists())
-        self.assertIn('${AT1_NATIVE_SOURCE_DIR}/at1_native_resources.cpp',
-                      (ROOT/'upstream/runtime/CMakeLists.txt').read_text())
+        check_resource_header('at1_native_resources.cpp')
 
     def test_independent_literal_source_and_selected_original_ordinals(self):
         blob, receipt, members, pack, source, references, expected = self.many

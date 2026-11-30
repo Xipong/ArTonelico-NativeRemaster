@@ -17,19 +17,10 @@ import instrument_recipe_pointer_units as recipe
 import instrument_save_backgrounds_units as save
 
 
-def test_profile_and_source_ownership():
-    stages=dict(build.NATIVE_TRANSFORMS)
-    assert stages['save_backgrounds']==save.RECEIPT
-    order=list(stages)
-    assert order.index('menu_keyboard') < order.index('save_backgrounds') == order.index('resource') - 1
-    assert build.native_profile_sources()[save.HEADER]==save.HEADER
-    runtime=ROOT/'upstream/runtime'
-    assert not (runtime/'runtime/include'/Path(save.HEADER).name).exists()
-    assert build._NATIVE_SOURCES.direct_native_source(ROOT,runtime,
-        (runtime/'CMakeLists.txt').read_text(),save.HEADER)==ROOT/save.HEADER
-    a='at1_resource_selection.hpp'
-    assert (ROOT/'native'/a).is_file()
-    assert not (ROOT/'upstream/runtime/runtime/include'/a).exists()
+def test_exported_save_sources_compile():
+    from native_header_delivery import check_resource_header
+    check_resource_header(Path(save.HEADER).name)
+    check_resource_header('at1_resource_selection.hpp')
 
 
 def test_exact_retail_predecessor_and_one_site(tmp_path,desktop_text_inputs):
@@ -49,7 +40,8 @@ def test_exact_retail_predecessor_and_one_site(tmp_path,desktop_text_inputs):
     assert (prior/save.UNIT).read_bytes()==(new/save.UNIT).read_bytes().removeprefix(save.INCLUDE).replace(
         b'    ps2::at1_save_phase_art::before_pack(c);\n',b'',1)
     assert {*new.iterdir()}=={new/name for name in (*receipt['output'],save.RECEIPT)}
-    assert receipt['module_sources']=={save.HEADER:save.sha((ROOT/save.HEADER).read_bytes())}
+    for name,digest in receipt['module_sources'].items():
+        assert digest==save.sha((ROOT/name).read_bytes())
     assert receipt['elf']['owners']==[f'res/IPU/SAVE_BG{i}.ipu' for i in (1,2,3)]
     no=tmp_path/'refused'
     with pytest.raises(ValueError,match='already applied'):

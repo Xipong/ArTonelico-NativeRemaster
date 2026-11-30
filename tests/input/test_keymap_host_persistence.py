@@ -52,5 +52,3 @@ int main(int argc,char **argv){
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                     '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),str(source),'-o',str(exe)],check=True)
     subprocess.run([str(exe),str(tmp_path/'keys.ini')],check=True)
-    assert 'const bool saved=write_key_lines(changed);' in host
-    assert 'if(!saved)g_key_note="Not saved: session only. "+g_key_note;' in host

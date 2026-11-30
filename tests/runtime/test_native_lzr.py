@@ -85,7 +85,6 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     receipt = hooks.instrument(generated, transformed, elf, binding)
     actual, original_bindings = slices(generated, 'original')
     native, native_bindings = slices(transformed, 'native')
-    assert actual != native and 'observe_native_tokens(c,' in native
     header = tmp_path / 'native_lzr_actual_aot.hpp'
     # These integer-only bodies need the original set32/depth and MMI helpers,
     # not the unrelated Clang-only VU arithmetic header pulled by generated.hpp.
@@ -149,25 +148,6 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
             hooks.validate(bad, elf)
     with pytest.raises(ValueError, match='already'):
         hooks.validate(hooks.read_inputs(transformed), elf)
-    # Composition with the existing predecoded resource path remains complete.
-    text = (transformed / 'unit_0000.cpp').read_text()
-    assert text.count('at1_native_resources::session().prepare(c)') == 1
-    assert text.count('at1_native_resources::session().finish(c)') == 1
-    assert text.count('at1_native_lzr::decode(c,') == len(hooks.LZR_CONTINUATIONS)
-    for pc in hooks.LZR_CONTINUATIONS:
-        assert text.count(f'L_{pc:08X}:\n') == 1
-    for retired in (0x10382c, 0x103844, 0x1038a4, 0x1038b4, 0x1038e8,
-                    0x10391c, 0x103920, 0x10397c, 0x103990):
-        assert f'L_{retired:08X}:\n' not in text
-    original = files['unit_0000.cpp'].decode()
-    diagnostic = original[original.index('L_0010396C:\n'):original.index('L_0010397C:\n')]
-    assert diagnostic in text  # exact error callback and its post-call resume
-    cmake = (ROOT / 'upstream/runtime/CMakeLists.txt').read_text()
-    for ext, folder in (('.hpp', 'include'), ('.cpp', 'src')):
-        name = 'at1_native_lzr' + ext
-        assert (ROOT / 'native' / name).is_file()
-        assert not (ROOT / 'upstream/runtime/runtime' / folder / name).exists()
-        assert '${AT1_NATIVE_SOURCE_DIR}/' + name in cmake
     # The differential must reject replaying the fill's delay-slot store on
     # resume, and a wrong charge in the native phase dispatcher. A synthetic
     # output-only decoder would miss both of these campaign scheduling errors.

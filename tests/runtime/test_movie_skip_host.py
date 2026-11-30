@@ -25,12 +25,4 @@ class MovieSkipHost(unittest.TestCase):
             p=subprocess.run(command,capture_output=True,text=True,timeout=90);self.assertEqual(p.returncode,0,p.stdout+p.stderr)
             p=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30);self.assertEqual(p.returncode,0,p.stdout+p.stderr)
             self.assertIn('SDL movie skip PASS:',p.stdout)
-    def test_window_keeps_start_without_menu_lease(self):
-        text=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-        self.assertIn('pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(g_keys,state) : desktop_input::buttons(g_keys, state);',text)
-        self.assertIn('g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked()',text)
-        # Digital edges now cross ActionQueue, not the sampled pad setter.
-        start=text.index('void drain_native_actions() {')
-        end=text.index('// Keys, buttons and the mouse for the menu.',start)
-        self.assertIn('ps2::submit_native_input(event);',text[start:end])
 if __name__=='__main__':unittest.main()

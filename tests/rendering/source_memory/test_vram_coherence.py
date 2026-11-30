@@ -1,25 +1,43 @@
-"""Production cache identity versus the CPU GS byte oracle, without a GPU SDK.
-
-Inspired by Grandia3-OpenSkies' explicit block ownership and differential
-renderer checks. No Grandia source is copied. Extracted code stays production
-code, not a separately maintained implementation of the cache algorithm.
-"""
-
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
+"""Production transfers and CLUT consumers against ordered source-byte oracles."""
 import hashlib
 import json
 import os
+from pathlib import Path
 import shlex
 import subprocess
+import sys
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 GPU = RUNTIME / 'src/gs/gpu'
+
+
+def test_production_vram_coherence(tmp_path):
+    binary = tmp_path / 'vram-coherence'
+    sdk = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'tests/vendor/wgpu-native'))
+    flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
+             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+             '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
+    if os.environ.get('AT1_UI_SANITIZE') == '1':
+        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
+    includes = [RUNTIME / 'src', RUNTIME / 'include', RUNTIME.parent / 'engine/include',
+                ROOT / 'native', sdk / 'include']
+    command = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
+               *['-I' + str(path) for path in includes],
+               str(Path(__file__).with_name('vram_coherence_cpu.cpp')), str(GPU / 'at1_hd_textures.cpp'),
+               '-o', str(binary)]
+    subprocess.run(command, check=True, timeout=180)
+    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
+    for mode in (0, 1, 2):
+        result = subprocess.run([str(binary)], env=env | {'PS2_GPU_SUBMIT_THREAD': str(mode)},
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert 'inherited bytes PASS' in result.stdout
+        print(result.stdout.strip())
 
 
 def source_slice():
@@ -33,11 +51,10 @@ def source_slice():
     chunks += ['template<typename T>\n' + scope(gs, sig) for sig in ('T get(', 'void put(')]
     chunks += [scope(gs, sig) for sig in ('std::uint32_t bits_per_pixel(', 'std::uint32_t page_address(', 'std::uint32_t read_pixel(', 'void write_pixel(')]
     chunks += [scope(gpu, 'struct Range {') + ';']
-    chunks += [scope(gpu, sig) for sig in ('void page_size(', 'Range pages(', 'void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out) {', 'std::uint32_t word_at(', 'std::uint64_t mix64(')]
-    chunks += [scope(gpu, 'struct Identities {') + ' g_id;']
-    chunks += [scope(gpu, sig) for sig in ('std::uint64_t fresh_id()', 'inline std::uint64_t block_id(', 'void stamp_pages(')]
+    chunks += [scope(gpu, sig) for sig in ('void page_size(', 'Range pages(', 'void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out) {', 'std::uint32_t word_at(')]
+    chunks += [scope(gpu, 'struct SourceWrites {') + ' g_source_writes;']
     chunks += ['template<typename Fn>\n' + scope(gpu, 'void for_cells(')]
-    chunks += [scope(gpu, sig) for sig in ('void everything_fresh()', 'void id_upload(', 'void id_clut(')]
+    chunks += [scope(gpu, sig) for sig in ('void stamp_pages(', 'void stamp_upload(', 'void reset_source_writes(')]
     chunks += [scope(gpu, 'struct CurrentClut {') + ' g_current_clut;']
     chunks += [scope(gpu, sig) for sig in (
         'bool clut_source_trackable(', 'bool clut_pages_unchanged(', 'bool current_clut_source_unchanged(',
@@ -47,20 +64,18 @@ def source_slice():
 
 
 MUTATIONS = {
-    'upload_stamp': ('g_id.touched[b >> 5] = g_id.block_write[b >> 5] = g_id.seq;',
-                     'g_id.block_write[b >> 5] = g_id.seq;', 'stale palette accepted after source upload'),
-    'draw_stamp': ('g_id.page_seq[p] = g_id.touched[p] = ++g_id.seq;',
-                   'g_id.page_seq[p] = ++g_id.seq;', 'changed page not stamped'),
+    'upload_stamp': ('g_source_writes.touched[block >> 5] = seq;',
+                     '(void)(block + seq);', 'changed VRAM bytes retained stale page epoch'),
+    'draw_stamp': ('g_source_writes.touched[q & 511u] = seq;',
+                   '(void)(q + seq);', 'changed VRAM bytes retained stale page epoch'),
     'pending_batch': (' || contains_page(fb, p) || contains_page(z, p)',
                       ' || (false && contains_page(fb, p)) || (false && contains_page(z, p))',
                       'open framebuffer batch ignored'),
-    'palette_history': ('std::array<std::uint64_t, 32> next = g_id.slot[rec[0] % kClutSlots];',
-                        'std::array<std::uint64_t, 32> next = {};', 'CLUT inheritance or wrap mismatch'),
 }
 
 
 @pytest.mark.parametrize('mutation', ['baseline', *MUTATIONS])
-def test_production_vram_coherence(tmp_path, mutation):
+def test_source_write_epochs(tmp_path, mutation):
     source = source_slice()
     expected_error = None
     if mutation != 'baseline':
@@ -68,10 +83,10 @@ def test_production_vram_coherence(tmp_path, mutation):
         assert source.count(old) == 1
         source = source.replace(old, new)
     (tmp_path / 'vram_coherence.inc').write_text(source)
-    binary = tmp_path / 'vram-coherence'
+    binary = tmp_path / 'source-write-epochs'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                '-I' + str(tmp_path), '-I' + str(GPU), '-I' + str(RUNTIME / 'include'), '-I' + str(ROOT / 'native'),
-               str(ROOT / 'tests/rendering/source_memory/vram_coherence_cpu.cpp'), '-o', str(binary)]
+               str(ROOT / 'tests/rendering/source_memory/source_write_epochs_cpu.cpp'), '-o', str(binary)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
     build = subprocess.run(command, capture_output=True, text=True, timeout=90)

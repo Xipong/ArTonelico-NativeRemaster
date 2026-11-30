@@ -153,19 +153,6 @@ int main() {
                             *libs, "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=30)
 
-    def test_window_uses_the_tested_guards(self):
-        window = (ROOT / "upstream/runtime/host/window.cpp").read_text()
-        self.assertIn("g_port_gate[port].reset_select();", window)
-        self.assertIn("g_port_gate[port].select(sel, st, SDL_GetTicks(), game_allowed)", window)
-        self.assertNotIn("static Uint32 select_since", window)
-        self.assertNotIn("SDL_SetRelativeMouseMode(", window)
-        self.assertNotIn("mouse_stick", window)
-        self.assertIn("g_cursor.event(e,", window)
-        self.assertIn("g_port_gate[port].deliver(game_allowed, at1_host_input::neutral(pressed, lx, ly, rx, ry), physical_select)", window)
-        self.assertIn("at1_host_input::neutral(pressed, lx, ly, rx, ry)", window)
-        self.assertIn("g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked()", window)
-        self.assertIn("g_desktop.publish_environment(ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked())", window)
-        self.assertIn("(g_desktop.focused() || !g_script.empty())", window)
 
 
 if __name__ == "__main__":

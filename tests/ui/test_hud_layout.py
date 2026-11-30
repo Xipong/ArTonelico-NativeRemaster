@@ -86,9 +86,3 @@ def test_edited_artwork_and_caption_render_consumers(tmp_path):
         assert result.returncode==0,result.stdout+result.stderr
         assert 'NATIVE_HUD_'+mode.upper()+'_LAYOUT PASS' in result.stdout
         print(result.stdout.strip())
-
-
-def test_hud_layout_source_ownership():
-    for name in ('at1_hud_layout.hpp','at1_hud_canvas.hpp','at1_ui_canvas.hpp','at1_window_ui.hpp'):
-        assert (ROOT/'native'/name).is_file()
-        assert not (ROOT/'upstream/runtime/runtime/include'/name).exists()

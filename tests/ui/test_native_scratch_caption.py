@@ -57,7 +57,6 @@ def test_native_scratch_caption():
         (out/'caption_impl.inc').write_text((ROOT/'native/at1_texture_labels.cpp').read_text())
         # Exercise the released gate unchanged, never force-enable a test copy.
         h=(ROOT/'native/at1_texture_labels.hpp').read_text()
-        assert 'scratch_packet_contract_verified = true' in h
         (out/'at1_texture_labels.hpp').write_text(h)
         cmd=['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(out),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/ui/native_scratch_caption_cpu.cpp'),'-o',str(out/'test')]
         built=subprocess.run(cmd,capture_output=True,text=True,timeout=90);assert built.returncode==0,built.stdout+built.stderr

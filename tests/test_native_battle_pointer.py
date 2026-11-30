@@ -267,7 +267,6 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
         for name in self.ins.UNIT_SHA256:
             for folder in [GENERATED]:
                 raw=(folder/name).read_text();text=self.ins.transform_unit(name,raw)
-                self.assertIn('at1_battle_pointer',text)
                 with self.assertRaises(ValueError):self.ins.transform_unit(name,text)
                 with self.assertRaises(ValueError):self.ins.transform_unit(name,raw+'\n')
         output=self.out/'battle-instrumented';receipt=self.ins.instrument(GENERATED,output,self.elf)

@@ -1,6 +1,7 @@
 #include "at1_native_packets.hpp"
 #include "at1_scene_capture.hpp"
 #include "ps2/cpu.hpp"
+#include "at1_scene_fade.hpp"
 #include <array>
 #include <cstring>
 #include <iostream>
@@ -30,7 +31,9 @@ struct Original {
     void packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){throw std::runtime_error("unexpected run");}
     void image(const std::uint8_t*,unsigned n){result.images+=n;}
 };
-struct Native:Original { const std::uint8_t *native_batch=nullptr; std::span<const at1::native_packets::Claim> native_claims{};const void *scene_claim=nullptr;at1::hud_packets::Walker hud{};/* ACTUAL_CLAIM */};
+namespace fade=ps2::gs::scene_fade;
+bool ps2::gs::scene_fade::render(){throw std::runtime_error("unexpected unrelated fade packet");}
+struct Native:Original { const std::uint8_t *fade_at=nullptr; const std::uint8_t *native_batch=nullptr; std::span<const at1::native_packets::Claim> native_claims{};const void *scene_claim=nullptr;at1::hud_packets::Walker hud{};/* ACTUAL_CLAIM */};
 Native* current=nullptr;
 unsigned accepted=0, attempts=0, invalidations=0;
 bool reject=false;

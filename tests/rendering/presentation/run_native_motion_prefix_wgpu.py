@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run native prefix retention and QHD allocation A/B on headless Vulkan."""
+"""Run native prefix retention and independent attachment pixel oracles on headless Vulkan."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path

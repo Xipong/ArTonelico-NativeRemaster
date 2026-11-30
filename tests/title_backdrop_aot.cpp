@@ -342,6 +342,14 @@ bool Ring::try_post(Type type,std::uint32_t a,std::uint32_t b,const void *p,std:
     } else ps2::gs::queue::post(type,a,b,p,n);
     return true;
 }
+bool Ring::post_split(Type type,std::uint32_t a,std::uint32_t b,const void *head,std::uint32_t head_size,
+                      const void *tail,std::uint32_t tail_size) {
+    std::vector<std::uint8_t> joined(head_size+tail_size);
+    if(head_size)std::memcpy(joined.data(),head,head_size);
+    if(tail_size)std::memcpy(joined.data()+head_size,tail,tail_size);
+    post(type,a,b,joined.data(),static_cast<std::uint32_t>(joined.size()));
+    return true;
+}
 bool Ring::try_post_split(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,
                           const void*,std::uint32_t) noexcept {
     std::abort(); // FMV uploads are outside this title fixture.

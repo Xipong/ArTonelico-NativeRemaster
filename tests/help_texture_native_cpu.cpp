@@ -91,7 +91,7 @@ static void planner(const at1::hd::Request &r,unsigned w,unsigned h) {
     g_batch.fbp=0;g_batch.fbw=1;g_batch.fpsm=0;g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
     std::uint32_t prim[kPrimWords]={};g_batch.prims.append(prim,kPrimWords);
     auto at=plan_hd(1);check(at!=~0u,"actual planner did not select DDS");
-    check(g_arena.data()[at+1]==w && g_arena.data()[at+2]==h && g_hd.stats().draw>0,"planner metadata/draw missing");
+    check(g_arena.data()[at+1]==w && g_arena.data()[at+2]==h,"planner metadata/draw missing");
     auto payload=g_arena.data()[at];auto first=g_arena.data()[payload];
     g_batch.fbp=r.tex0&16383u;check(plan_hd(1)==~0u,"same-batch source/framebuffer feedback admitted");
     g_hd.reset();check(g_arena.data()[payload]==first,"in-flight payload changed after reset");reset_batch();

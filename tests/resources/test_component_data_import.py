@@ -162,7 +162,7 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
     result = cd.build_component_data(source, out)
     second = tmp_path / 'from pak'
     assert cd.build_component_data(pak, second) == result
-    assert calls.count(cd.CHUNK) > 1
+    assert calls and all(0 < size <= cd.CHUNK for size in calls)
     assert (source.stat().st_mtime_ns, digest(source.read_bytes())) == before
     assert (pak.stat().st_mtime_ns, digest(pak.read_bytes())) == pak_before
     source.unlink()

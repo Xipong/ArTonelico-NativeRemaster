@@ -424,22 +424,38 @@ class UvHistory {
     mutable std::array<Literal,1024> literals_{};
     bool initial_zero_{};
     void replace(Range next) {
-        std::vector<Range> ranges;ranges.reserve(ranges_.size()+2);
-        bool inserted=false;
-        for(const auto &old:ranges_) {
-            if(old.end<=next.begin){ranges.push_back(old);continue;}
-            if(!inserted) {
-                if(old.begin<next.begin){auto left=old;left.end=next.begin;ranges.push_back(std::move(left));}
-                ranges.push_back(next);inserted=true;
-            }
-            if(old.begin>=next.end){ranges.push_back(old);continue;}
-            if(old.end>next.end) {
-                auto right=old;right.offset+=next.end-old.begin;right.begin=next.end;
-                ranges.push_back(std::move(right));
-            }
+        // Only the overwritten interval changes ownership. Rebuilding the
+        // entire history here allocates and copies every unrelated mesh lease
+        // for each parameter write, although their source values never changed.
+        const auto first=std::lower_bound(ranges_.begin(),ranges_.end(),next.begin,
+            [](const Range &range,unsigned at){return range.end<=at;});
+        const auto last=std::lower_bound(first,ranges_.end(),next.end,
+            [](const Range &range,unsigned at){return range.begin<at;});
+        const auto begin=std::size_t(first-ranges_.begin()),end=std::size_t(last-ranges_.begin());
+        const bool left=begin<end && ranges_[begin].begin<next.begin;
+        const bool right=begin<end && ranges_[end-1].end>next.end;
+        Range tail;
+        if(right) {
+            tail=ranges_[end-1];
+            tail.offset+=next.end-tail.begin;tail.begin=next.end;
         }
-        if(!inserted)ranges.push_back(std::move(next));
-        ranges_=std::move(ranges);
+        const auto at=begin+unsigned(left);
+        const auto added=1u+unsigned(right);
+        const auto old_size=ranges_.size(),new_size=old_size-(end-at)+added;
+        // Grow before changing any range so an allocation failure leaves the
+        // existing history intact. Ordinary replacements reuse this capacity.
+        if(new_size>ranges_.capacity())
+            ranges_.reserve(std::max(new_size,std::max(std::size_t{8},2*ranges_.capacity())));
+        if(left)ranges_[begin].end=next.begin;
+        if(new_size>old_size) {
+            ranges_.resize(new_size);
+            std::move_backward(ranges_.begin()+end,ranges_.begin()+old_size,ranges_.end());
+        } else if(new_size<old_size) {
+            std::move(ranges_.begin()+end,ranges_.end(),ranges_.begin()+at+added);
+            ranges_.resize(new_size);
+        }
+        ranges_[at]=std::move(next);
+        if(right)ranges_[at+1]=std::move(tail);
     }
     void assign(unsigned at,unsigned count,Range value) {
         while(count) {
@@ -709,7 +725,7 @@ inline scene_source::Camera model_camera(unsigned common) {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     return *field_camera::hold_matrices(common,combined,identity);
 }
-inline scene_source::WorldModelState model_state(unsigned record,unsigned,
+inline scene_source::WorldModelState model_state(unsigned record,
         const std::array<unsigned,4> &coefficients) {
     scene_source::WorldModelState result;
     result.program=program_index(binding.program);
@@ -726,6 +742,29 @@ inline scene_source::WorldModelState model_state(unsigned record,unsigned,
     else if(result.program==5)throw std::runtime_error("HiP weighted model has no restored blend parameters");
     return result;
 }
+// One source hierarchy instance owns its matrices, lighting and blend state
+// for the whole native submission. No guest callbacks execute between meshes.
+// Publish these parameters once per coefficient/UV binding, sharing that
+// immutable lease across all its meshes. A later instance starts a new owner,
+// so same-address RAM updates are always sampled again at the source boundary.
+class InstanceParameters {
+    unsigned record_;
+    std::array<unsigned,4> coefficients_{};
+    std::shared_ptr<const scene_source::WorldModelState> current_;
+public:
+    explicit InstanceParameters(unsigned record) noexcept : record_(record) {}
+    std::shared_ptr<const scene_source::WorldModelState> get(
+            const std::array<unsigned,4> &coefficients,
+            const std::shared_ptr<scene_source::WorldUvValue> &uv) {
+        if(current_ && coefficients_==coefficients && current_->uv==uv)return current_;
+        auto value=current_ ? std::make_shared<scene_source::WorldModelState>(*current_) :
+            std::make_shared<scene_source::WorldModelState>(model_state(record_,coefficients));
+        if(current_)for(unsigned i=0;i<coefficients.size();++i)
+            if(coefficients[i]!=coefficients_[i])value->coefficients[i]=read<scene_source::Vector>(coefficients[i]);
+        value->uv=uv;coefficients_=coefficients;current_=std::move(value);
+        return current_;
+    }
+};
 inline void draw(Cpu &c,unsigned state) {
     begin_binding(state);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
@@ -749,6 +788,8 @@ inline void draw(Cpu &c,unsigned state) {
         const auto inherited=binding.coefficients;
         const auto model=read<scene_source::Matrix>(record+16);
         const auto capacity=read<std::uint32_t>(state+16);
+        const auto common_attributes=read<std::uint32_t>(binding.common+216);
+        InstanceParameters parameters(record);
         unsigned instance=0,input_base=0;
         const UvWords *input_words=nullptr;
         std::shared_ptr<scene_source::WorldUvValue> uv;
@@ -776,7 +817,6 @@ inline void draw(Cpu &c,unsigned state) {
             item.lifetime=at1_geometry::world_resources.lifetime(resource);
             item.frame=camera.sample;
             if(mesh.section_first)item.material=mesh_material(state,mesh);
-            const auto common_attributes=read<std::uint32_t>(binding.common+216);
             const auto primitive=(mesh.flags&7u)|mesh.attributes|common_attributes;
             if(mesh.has_primitive) {
                 tail.mask|=scene_source::material_prim|scene_source::material_prmode;
@@ -784,8 +824,7 @@ inline void draw(Cpu &c,unsigned state) {
             }
             std::shared_ptr<const scene_source::WorldModelState> program;
             if(mesh.source_geometry) {
-                auto parameters=std::make_shared<scene_source::WorldModelState>(model_state(record,mesh.buffer,coefficients));
-                parameters->uv=uv;program=std::move(parameters);
+                program=parameters.get(coefficients,uv);
                 auto output=std::make_shared<UvOutput>();
                 output->headers={binding.headers[0],UvWord{mesh.flags&7u,0},
                     UvWord{(common_attributes&65535u)|mesh.attributes,0},UvWord{mesh.count_word&65535u,binding.headers[1][1]}};

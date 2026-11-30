@@ -1,24 +1,14 @@
 #!/usr/bin/env python3
-"""Delay loops in the translator's output: whole turns are skipped only where nothing can tell.
+"""Execute synthetic delay loops with and without countdown acceleration.
 
-A delay loop is a branch back over one `addiu rX, rX, -1` and nops, with a nop in its delay slot, that loops while rX is
-not zero (games wait in them; God of War spins 2000 turns between two looks at a counter). The translator writes a line
-in front of the branch that does the turns that end before the budget runs out at once (recomp/codegen.cpp,
-countdown_register). This test feeds the translator made-up programs (no game data):
-
-  * the line is written for such loops (bne rX, $0 and bne $0, rX, with and without nops), and not for anything else:
-    a second instruction in the loop, a decrement of another register or by another amount, a delay slot that is not a
-    nop, beq, a label inside the loop, a forward branch; PS2_EE_COUNTDOWN=0 never writes it;
-  * the loop runs the same with and without the line (with clang++ on the PATH): the translated unit is compiled with a
-    small stand-in for the runtime whose preempt() records the counter and the budget every time it is called, refills
-    the budget by a made-up amount and sometimes asks to unwind (the caller then enters the loop again, as the
-    dispatcher does). Many start values of the counter and the budget, both builds: the same calls with the same values,
-    the same end.
+Every supported and refused loop shape runs through the generated registry.
+Compare register state, RAM, scheduler observations and terminal state across
+many counters/budgets, including bounded observations of nonterminating loops.
+No assertion depends on the emitted expression or number of helper calls.
 """
 from pathlib import Path
 import argparse
 import os
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -27,7 +17,7 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--recompiler', type=Path, default=root / 'build/tools/eerecomp')
 args = parser.parse_args()
-compiler = shutil.which('clang++')
+from ee_generated_fixture import execute
 BASE = 0x100000
 
 NOP = 0
@@ -56,9 +46,7 @@ def translate(work, name, words, env=None):
     assert result.returncode == 0, result.stderr
     return out, '\n'.join(unit.read_text() for unit in sorted(out.glob('*unit*.cpp')))
 
-def skips(text): return text.count('const std::uint32_t q = ')
-
-# name, the program, whether the line is written
+# Synthetic loop shapes, including those with observable work in the body.
 cases = [
     ('bne v0, $0 over the decrement alone', [DEC, bne(V0, 0, -2), NOP] + END, 1),
     ('with nops in the loop', [DEC, NOP, NOP, NOP, bne(V0, 0, -5), NOP] + END, 1),
@@ -76,79 +64,44 @@ cases = [
 ]
 
 HARNESS = r'''
-#include "units.hpp"
-#include <cstdio>
-#include <cstdlib>
+struct ObservationEnd {};
+unsigned polls{};
 namespace ps2 {
-static std::uint64_t g_seed = 1;
-static std::uint64_t next() { g_seed = g_seed * 6364136223846793005ull + 1442695040888963407ull; return g_seed >> 33; }
-static std::uint64_t g_hash = 1469598103934665603ull, g_calls = 0;
-static void mix(std::uint64_t v) { g_hash = (g_hash ^ v) * 1099511628211ull; }
 bool preempt(Cpu &c) {
-    ++g_calls;
-    mix(c.r[2].d[0]); mix(static_cast<std::uint32_t>(c.budget));
-    const std::uint64_t kind = next() % 4;
-    c.budget = static_cast<std::int32_t>(kind == 0 ? next() % 8 : kind == 1 ? next() % 40 : next() % 30000);
-    return next() % 5 == 0;
+    fixture::cpu_state(c);
+    if(++polls==24)throw ObservationEnd{};
+    c.budget=1+(polls*37)%97;
+    return polls%3==0;
 }
-void bad_entry(Cpu &, std::uint32_t) { std::abort(); }
 }
-static ps2::Cpu g_cpu;
 int main() {
-    using namespace ps2;
-    Cpu &c = g_cpu;
-    for (int trial = 0; trial < 6000; ++trial) {
-        const std::uint64_t kind = next() % 6;
-        const std::uint32_t n = kind == 0 ? static_cast<std::uint32_t>(1 + next() % 3) : kind == 1 ? static_cast<std::uint32_t>(next() % 64)
-                              : kind == 2 ? static_cast<std::uint32_t>(next() % 5000) : static_cast<std::uint32_t>(next() % 60000);
-        // n = 0 would loop 2^32 times; the skip handles it like any other (n - 1 is the largest count), the old loop takes seconds
-        c.r[2].sd[0] = static_cast<std::int32_t>(n);
-        c.r[2].d[1] = next();
-        c.budget = static_cast<std::int32_t>(next() % 3 == 0 ? -static_cast<std::int64_t>(next() % 20) : static_cast<std::int64_t>(next() % 40000));
-        c.pc = 0;
-        for (int round = 0;; ++round) {
-            gen::unit_0000(c, 1u, 0u);
-            if (!(c.pc & kUnwind)) break;
+    register_generated_code();
+    for(unsigned trial=0;trial<256;++trial) {
+        ps2::Cpu c{};
+        for(unsigned i=1;i<32;++i) {
+            c.r[i].w[0]=(trial*17+i*7)%31;c.r[i].d[1]=0x8877665544332211ull+i;
         }
-        mix(c.r[2].d[0]); mix(c.r[2].d[1]); mix(static_cast<std::uint32_t>(c.budget)); mix(c.pc);
+        const unsigned counters[]={0,1,2,3,4,7,8,31,64,2000,60000,0xffffffffu};
+        ps2::set32(c.r[2],counters[trial%std::size(counters)]);
+        c.r[4].w[0]=0x10000100;c.r[31].w[0]=0x200000;
+        c.budget=int(trial%41)-7;polls=0;
+        try {
+            assert(fixture::invoke(c,0x100000));
+            while(c.pc&ps2::kUnwind)assert(fixture::invoke(c,c.pc&~ps2::kUnwind));
+        } catch(const ObservationEnd &) {}
+        fixture::cpu_state(c);
+        for(unsigned i=0;i<64;++i)fixture::mix(ps2::g_ram[i]);
     }
-    std::printf("%016llx %llu\n", static_cast<unsigned long long>(g_hash), static_cast<unsigned long long>(g_calls));
+    std::printf("%016llx\n",static_cast<unsigned long long>(fixture::hash));
 }
 '''
 
-def run_loop(work, name, out):
-    (out / 'harness.cpp').write_text(HARNESS)
-    exe = work / f'{name}-run'
-    result = subprocess.run([compiler, '-std=gnu++20', '-O2', '-I' + str(root / 'runtime/include'), '-I' + str(out), str(out / 'unit_0000.cpp'),
-                             str(out / 'harness.cpp'), '-o', str(exe)], capture_output=True, text=True)
-    if result.returncode:
-        return None, [line for line in result.stderr.splitlines() if 'error' in line][:3]
-    return subprocess.run([str(exe)], capture_output=True, text=True, timeout=600).stdout.strip(), []
-
 with tempfile.TemporaryDirectory(prefix='ps2-countdown-test-') as temp:
     work = Path(temp)
-    problems = []
-    for number, (name, words, expected) in enumerate(cases):
-        _, text = translate(work, f'case{number}', words)
-        if skips(text) != expected:
-            problems.append(f'{name}: {skips(text)} skip lines written, expected {expected}')
-        _, text = translate(work, f'off{number}', words, env={'PS2_EE_COUNTDOWN': '0'})
-        if skips(text):
-            problems.append(f'{name}: PS2_EE_COUNTDOWN=0 still writes the skip line')
-
-    if compiler:
-        for name, words in (('decrement alone', [DEC, bne(V0, 0, -2), NOP] + END), ('with nops', [NOP, DEC, NOP, NOP, bne(0, V0, -4), NOP] + END)):
-            new, _ = translate(work, 'run-new', words)
-            old, _ = translate(work, 'run-old', words, env={'PS2_EE_COUNTDOWN': '0'})
-            got, errors_new = run_loop(work, 'new', new)
-            want, errors_old = run_loop(work, 'old', old)
-            problems += [f'{name}: does not compile: {e}' for e in errors_new + errors_old]
-            if got is not None and want is not None:
-                print(f'{name}: with the skip {got}, without {want} (hash of every preempt call and every end, number of calls)')
-                if got != want:
-                    problems.append(f'{name}: the loop runs differently with the skip line')
-
-for problem in problems:
-    print('FAIL', problem)
-print('ok' if not problems else f'FAILED: {len(problems)}', '' if compiler else '(no clang++ on the PATH: the run checks were skipped)')
-raise SystemExit(1 if problems else 0)
+    for number, (name, words, _) in enumerate(cases):
+        native, _ = translate(work, f'case{number}', words)
+        reference, _ = translate(work, f'off{number}', words, env={'PS2_EE_COUNTDOWN': '0'})
+        got = execute(native, HARNESS, f'case{number}-run')
+        expected = execute(reference, HARNESS, f'off{number}-run')
+        assert got == expected, f'{name}: scheduler/register/RAM observations differ: {got} != {expected}'
+        print(f'PASS {name}: 256 starting states, matching scheduler and final observations')

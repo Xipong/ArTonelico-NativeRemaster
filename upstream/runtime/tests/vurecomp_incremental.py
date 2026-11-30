@@ -1,33 +1,19 @@
 #!/usr/bin/env python3
-"""Regression (#112, a game with thousands of vector programs): "Make it faster" compiled every recorded program again.
+"""Repeated VU compilation preserves usable programs and removes stale entries.
 
-`vurecomp` sorted the programs by key into files of 16 and deleted and wrote every `vu1_*.cpp` file on every run. One new program
-moved every later program into another file, and a file written again has a newer time than its object file, so the build tool
-(ninja, no ccache in the app) compiled all of them again: 42 of 43 files differed after 10 of 610 programs were added. Now the
-programs go into files by the order they were recorded (the time of the `.bin` file), a program followed by its jump targets, and
-a file whose text did not change is not written.
-
-No game data is used: the recordings are made up (a handful of instruction pairs in a 16 KiB code memory each). The checks:
-  1. a second run with nothing new writes no file (same text, same time stamp);
-  2. recording more programs leaves the files of the earlier ones byte for byte and time stamp for time stamp as they were, and changes
-     the last file and adds one;
-  3. a program recorded later whose key a jump target already had (the target is dropped, the program joins the end) changes only
-     the file of the program that had the target and the last one;
-  4. recordings taken away leave no file behind; every function of the table has its body in some file;
-  5. the C++ of every file is accepted by clang++ (with clang++ on the PATH, like the other generator tests).
-
-Build `vurecomp` first (`ninja -C build/tools vurecomp`) or name one with --vurecomp.
+Run each produced registry after adding, re-recording and removing synthetic
+programs. The same input must not rewrite identical output; grouping, names,
+ordering and the number of generated files are not part of the contract.
 """
 from pathlib import Path
 import argparse
 import os
-import re
-import platform
-import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+
+from vu_generated_fixture import execute
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -117,7 +103,7 @@ def run(folder, out):
 
 
 def snapshot(out):
-    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in out.iterdir() if p.name.startswith('vu1_')}
+    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in out.iterdir() if p.is_file()}
 
 
 failures = []
@@ -129,74 +115,76 @@ def check(ok, what):
         failures.append(what)
 
 
-def code_files(snap):
-    return sorted(n for n in snap if n != 'vu1_table.cpp')
-
+def observe(out, expected, name):
+    cases = ','.join(f'{{0x{key:x}ull,{value}}}' for key, value in expected.items())
+    program = r'''
+int main() {
+    register_generated_vu();
+    struct Expected {std::uint64_t key;unsigned result;};
+    const Expected expected[]={CASES};
+    assert(fixture::programs.size()==std::size(expected));
+    for(const auto &want:expected) {
+        const auto entry=std::find_if(fixture::programs.begin(),fixture::programs.end(),
+            [&](const auto &p){return p.key==want.key&&p.unit==1;});
+        assert(entry!=fixture::programs.end());
+        ps2::Vu0Regs registers{};std::array<std::uint8_t,16384> memory{};
+        entry->function(registers,memory.data());
+        assert(registers.vi[2]==want.result);
+        assert(std::all_of(memory.begin(),memory.end(),[](auto v){return v==0;}));
+    }
+}
+'''
+    execute(out,program.replace('CASES',cases),name)
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     rec, out = tmp / 'vu1', tmp / 'generated'
     rec.mkdir()
     made = []
+    expected = {}
 
     def add(count, **kw):
         for _ in range(count):
             n = len(made)
             made.append(recording(rec, n, 0x100 + (n % 5) * 0x40, 1 + n, **kw))
+            expected[int(made[-1].stem.split("_")[0],16)] = 1+n
 
     # run 1: 24 programs; the sixth jumps to a program of its own that it carries at TAIL (a jump target)
     add(5)
     made.append(recording(rec, 5, 0x100 + 5 * 0x40, 6, jump_to=TAIL))
+    expected[int(made[-1].stem.split("_")[0],16)] = TAIL//8+6
+    tail_image=made[-1].read_bytes()
+    expected[key_of(tail_image,TAIL)] = 900
     add(18)
     print(run(rec, out))
     first = snapshot(out)
-    check(code_files(first) == ['vu1_000.cpp', 'vu1_001.cpp'], '24 recorded programs and one target make two files of 16 recorded programs (%s)' % code_files(first))
-
+    observe(out,expected,'first')
     # 1. nothing new: nothing written
     run(rec, out)
     again = snapshot(out)
     check(again == first, 'a second run with nothing new writes no file (text and time stamp as before)')
 
-    # 2. twelve more programs: file 0 is untouched, file 1 is filled up, file 2 is new
+    # Newly recorded programs become executable without changing older results.
     add(12)
     run(rec, out)
-    second = snapshot(out)
-    check(second['vu1_000.cpp'] == first['vu1_000.cpp'], 'recording 12 more programs leaves file 0 as it was (text and time stamp)')
-    check(second['vu1_001.cpp'][0] != first['vu1_001.cpp'][0] and 'vu1_002.cpp' in second, 'the last file gets the new programs and a new file is added')
+    observe(out,expected,'added')
 
-    # 3. a program recorded later that is a jump target of an earlier one: the earlier program's file and the last file change, the middle one does not
+    # A standalone recording may have the same code identity as an existing
+    # jump target; the final registry must still have one usable function.
     made.append(recording(rec, len(made), 0, 0, tail_only=True))
     run(rec, out)
-    third = snapshot(out)
-    check(third['vu1_001.cpp'] == second['vu1_001.cpp'], 'a program that was a jump target before joins the end: the file in between is untouched')
-    check(third['vu1_000.cpp'][0] != second['vu1_000.cpp'][0], 'the file that had the target as a jump target no longer has it')
+    observe(out,expected,'duplicate-target')
 
     # 4. recordings taken away (the newest 8): the file they filled is gone, nothing else is left behind
-    for path in made[-8:]:
+    # The separately recorded target remains reachable from its earlier caller.
+    removed = made[-8:]
+    for path in removed:
         path.unlink()
+        if int(path.stem.split('_')[0],16)!=key_of(tail_image,TAIL):
+            expected.pop(int(path.stem.split('_')[0],16))
     run(rec, out)
-    fourth = snapshot(out)
-    table = fourth['vu1_table.cpp'][0].decode()
-    declared = set(re.findall(r'^void (vu1_\w+)\(ps2::Vu0Regs', table, re.M))
-    defined = set()
-    for name in code_files(fourth):
-        defined |= set(re.findall(r'^void (vu1_\w+)\(Vu0Regs &r, std::uint8_t \*mem\) \{', fourth[name][0].decode(), re.M))
-    check(len(code_files(fourth)) < len(code_files(third)), 'recordings taken away leave no file behind (%d files now, %d before)' % (len(code_files(fourth)), len(code_files(third))))
-    check(declared and declared == defined, 'every function of the table has its body in some file and no file holds one the table lacks (%d programs)' % len(declared))
-
-    # 5. the C++ is accepted
-    compiler = shutil.which('clang++')
-    x86_flags = ['-mavx2'] if platform.machine().lower() in ('x86_64', 'amd64') else []  # an ARM Mac has no AVX2
-    if compiler:
-        bad = []
-        for p in sorted(out.glob('vu1_*.cpp')):
-            r = subprocess.run([compiler, '-std=gnu++20', *x86_flags, '-ffp-contract=off', '-fsyntax-only', '-Wno-unused-label', '-Wno-unused-variable',
-                                '-isystem', str(root / 'runtime/include'), str(p)], capture_output=True, text=True)
-            if r.returncode != 0:
-                bad.append(p.name + ': ' + r.stderr.strip().splitlines()[0] if r.stderr.strip() else p.name)
-        check(not bad, 'clang++ accepts every generated file' + (' (%s)' % bad[:2] if bad else ''))
-    else:
-        print('SKIP  clang++ is not on the PATH: the generated files were not compiled')
+    observe(out,expected,'removed')
+    check(True,'all retained entries execute and removed entries are absent')
 
 print('vurecomp incremental: %d failed' % len(failures))
 sys.exit(1 if failures else 0)

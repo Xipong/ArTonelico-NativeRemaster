@@ -41,10 +41,10 @@ void setup_cpu(){
  g_cpu.r[31].sd[0]=0x313154;g_cpu.r[15].sd[0]=static_cast<std::int16_t>(ld16(G+1088));
  g_cpu.pc=0x313154;g_cpu.cop0[12]=0x70010c01;g_cpu.budget=192;
 }
-void birth_recipe(int mode=4,int scroll=0){
+void birth_recipe(int mode=4,int scroll=0,bool admitted=true){
  fixture(mode,16,scroll);setup_cpu();g_cpu.r[16].w[0]=R;seam_317488(g_cpu);
  check(!co.recipe_binding().active,"allocation activated recipe");g_cpu.r[4].w[0]=R;seam_312ec8(g_cpu);
- check(co.owner()==dp::Owner::recipe,"registered recipe owner");
+ check((co.owner()==dp::Owner::recipe)==admitted,"registered recipe owner");
 }
 void render_recipe(){
  Cpu c{};c.budget=1000000;c.r[4].w[0]=0x100;c.r[5].w[0]=G;c.r[29].w[0]=SP;c.r[31].w[0]=0x14278c;
@@ -67,10 +67,32 @@ unsigned run_input(int mutation=0){
  input_native(c,0,0);return c.r[2].w[0];
 }
 int main(int argc,char **argv){try{
- check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
+ check(argc==2||argc==3,"ELF and optional source fault");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  check(co.bind_cold_boot(rp::retail_sha256),"cold boot binding");
  transport.publish_environment({true,true,false,1}); // no manual set_environment
+ if(argc==3) {
+  struct SourceCase {rp::Seam seam;unsigned pc;};
+  const SourceCase cases[]{
+   {rp::Seam::allocation_ready,0x317488},{rp::Seam::recipe_enter,0x312ec8},
+   {rp::Seam::recipe_return,0x313558},{rp::Seam::allocation_retire,0x317490},
+   {rp::Seam::list_begin,0x142338},{rp::Seam::row_rendered,0x117e68},
+   {rp::Seam::list_rendered,0x142704},{rp::Seam::before_mapping,0x3132e8},
+  };
+  const auto index=std::stoul(argv[2]);check(index<std::size(cases),"source case");
+  birth_recipe();present_recipe();click_recipe();
+  const auto site=cases[index];const auto instruction=ld32(site.pc);st32(site.pc,instruction^1u);
+  const auto cpu=g_cpu;const auto memory=std::vector<unsigned char>(g_ram,g_ram+kRamSize);
+  const auto dispatches=dispatch_count;
+  co.recipe_observe(g_cpu,site.seam,ram());
+  check(!std::memcmp(&g_cpu,&cpu,sizeof cpu)&&std::equal(memory.begin(),memory.end(),g_ram),"invalid recipe source mutated game state");
+  check(dispatch_count==dispatches&&!co.recipe_binding().active,"invalid recipe source dispatched or retained owner");
+  check(!transport.click(tick,5000,5000,false).owned,"invalid recipe source retained clickable pixels");
+  st32(site.pc,instruction);birth_recipe(4,0,false);
+  check(!co.recipe_binding().active,"repair silently restored cancelled recipe source");
+  return 0;
+ }
+
  // Exact native bounded call: all clicked slots, both modes, both getter routes.
  // Every success compares the ENTIRE CPU and charged native budget, including
  // vector/FPU/COP0/hi/lo/upper lanes, PC/RA and the previously latched r15.

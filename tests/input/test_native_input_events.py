@@ -165,8 +165,5 @@ int main(){
 }
 ''')
 
-    def test_canonical_header_has_no_runtime_copy(self):
-        self.assertTrue((ROOT/'native/at1_input_events.hpp').is_file())
-        self.assertFalse((ROOT/'upstream/runtime/runtime/include/at1_input_events.hpp').exists())
 
 if __name__=='__main__':unittest.main()

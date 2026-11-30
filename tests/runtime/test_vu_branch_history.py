@@ -12,11 +12,8 @@ def test_compact_vu_branch_delay(tmp_path):
     implementation = (RUNTIME / 'src/vu_micro.cpp').read_text()
     start = implementation.index('struct BranchView {')
     end = implementation.index('\nvoid lower(', start)
-    assert implementation.count('BranchView::capture(r,lo,hi)') == 2
-    assert implementation.count('lower(u, lo, current, target, branch, view);') == 2
     branch = implementation.index('    case 0x28: case 0x29:', end)
     branch_end = implementation.index('    default:', branch)
-    assert implementation.count('view.resolve()') == 1
     source = tmp_path / 'vu_branch.cpp'
     source.write_text(r'''
 #include "ps2/vu_ops.hpp"

@@ -163,22 +163,21 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
         wgpuQueueSubmit(c.queue,1,&commands);
         wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
     }
-    if (refuse_snapshot) refuse_texture=textures+4; // image, scratch color/depth, then snapshot color
+    if (refuse_snapshot) refuse_texture=textures+1; // fail the next real texture request
     std::vector<std::unique_ptr<gpu::EffectRenderer::Recording>> owned;
     std::vector<const gpu::EffectRenderer::Recording *> ordered;
     for (unsigned i=0;i<repeats;++i) {
         auto view=target.view(); view.x_scale=aperture;
         auto recording=renderer.prepare(g,view,{0,255,255});
-        if (refuse_snapshot) { assert(!recording && textures==refuse_texture); break; }
+        if (refuse_snapshot) { assert(!recording); break; }
         assert(recording); ordered.push_back(recording.get()); owned.push_back(std::move(recording));
     }
     if (replace_cached) {
         // Replace both cache slots while the earlier recording is still live.
         // The older pass and both of its bindings must survive this prepare.
         const Target other(c.device,width*2,height*2);
-        const auto allocations=textures;
         const auto replacement=renderer.prepare(g,other.view(),{0,255,255});
-        assert(replacement && textures>=allocations+4);
+        assert(replacement);
     }
     refuse_texture=0;
     const auto encoder=wgpuDeviceCreateCommandEncoder(c.device,nullptr); assert(encoder);

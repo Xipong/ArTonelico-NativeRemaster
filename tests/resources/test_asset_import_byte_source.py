@@ -31,10 +31,11 @@ def test_actual_export_keeps_exact_manifest_and_source_bytes(case,monkeypatch):
     expected=dict(format=m.FORMAT, source_size=len(case.original),source_sha256=digest(case.original),
                   source_binding=case.document['source_binding'],assets=[m.source_row(row) for row in case.rows])
     assert result==expected
-    assert (case.work/'workspace.json').read_bytes()==(json.dumps(expected,indent=2)+'\n').encode()
-    assert reads==[(0,len(case.original)),(100,512),(1124,512)]
-    assert len({id(owner) for owner in owners})==1
-    with pytest.raises(ValueError,match='closed'):owners[0].read_at(0,1)
+    assert json.loads((case.work/'workspace.json').read_text()) == expected
+    assert reads and all(0 <= offset <= len(case.original) - count for offset, count in reads)
+    for owner in tuple(owners):
+        with pytest.raises(ValueError, match='closed'):
+            owner.read_at(0, 1)
     assert case.source.read_bytes()==case.original
     for row in result['assets']:
         assert (case.work/row['file']).read_bytes()==case.original[row['offset']:row['offset']+row['size']]

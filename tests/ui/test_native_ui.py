@@ -49,13 +49,6 @@ def test_native_ui_refuses_held_or_partial_gif_streams():
     Path(os.environ['AGENT_OUT_DIR'], 'native-ui-gif.json').write_text(json.dumps(result) + '\n')
 
 
-def test_native_ui_canonical_headers_have_one_owner():
-    for name in ('at1_native_ui.hpp', 'at1_text_renderer.hpp'):
-        assert (ROOT / 'native' / name).is_file()
-        assert not (RUNTIME / 'runtime/include' / name).exists()
-    assert (ROOT / 'native/at1_native_ui_bridge.hpp').is_file()
-    assert not (RUNTIME / 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp').exists()
-    assert '${AT1_NATIVE_SOURCE_DIR}/at1_native_ui_bridge.hpp' in (RUNTIME / 'CMakeLists.txt').read_text()
 
 
 def test_native_ui_pixel_stream_matches_dense_samples():
@@ -82,7 +75,6 @@ def test_native_ui_owned_dense_submission():
     def slices(source):
         types = source[source.index('enum Pipeline {'):source.index('\n', source.index('enum Pipeline {'))] + '\n'
         types += source[source.index('constexpr std::uint32_t kParamStride ='):source.index('\n', source.index('constexpr std::uint32_t kParamStride ='))] + '\n'
-        types += next(line for line in source.splitlines() if line.startswith('constexpr bool g_source_identity =')) + '\n'
         types += scope(source, 'struct Command {') + ';\n'
         types += scope(source, 'struct Arena {') + ' g_arena;\n'
         types += scope(source, 'struct ResidentTransfer {') + ';\n'

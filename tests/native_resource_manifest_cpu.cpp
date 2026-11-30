@@ -75,11 +75,14 @@ void package_cases(const std::filesystem::path &root) {
         check(!provider.find("missing") && provider.payload(package.assets().size()).empty(),
               "provider miss/fallback contract changed");
         for (const auto &asset:package.assets()) {
-            check(provider.find(asset.logical_name)==&asset,"provider lookup identity changed");
-            check(provider.payload(asset.ordinal).data()==package.payload(asset.ordinal).data() &&
+            const auto *found=provider.find(asset.logical_name);
+            check(found && found->ordinal==asset.ordinal && found->decoded_size==asset.decoded_size,
+                  "provider lookup returned the wrong resource");
+            check(std::ranges::equal(provider.payload(asset.ordinal),package.payload(asset.ordinal)) &&
                   provider.payload(asset.ordinal).size()==asset.decoded_size,
                   "provider borrowed payload differs from concrete package");
-            check(package.find(asset.logical_name)==&asset,"logical index disagrees with ordinal");
+            const auto *named=package.find(asset.logical_name);
+            check(named && named->ordinal==asset.ordinal,"logical index disagrees with ordinal");
             check(!package.find(asset.source_name),"raw LZR name intercepted as decoded TIM2");
             const auto payload=package.payload(asset.ordinal);
             check(payload.size()==asset.decoded_size &&

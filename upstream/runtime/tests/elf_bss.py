@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+from ee_generated_fixture import execute
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -26,5 +27,12 @@ with tempfile.TemporaryDirectory(prefix='ps2-bss-test-') as temp:
     result = subprocess.run([str(args.recompiler.resolve()), str(work / 'input.elf'),
                              '--entries', str(work / 'entries.txt'), '--out', str(work / 'generated')],
                             check=True, capture_output=True, text=True)
-    assert 'code 2 instructions' in result.stdout, result.stdout
+    execute(work/'generated', r'''
+namespace ps2 {bool preempt(Cpu &){return false;}}
+int main(){
+ register_generated_code();ps2::Cpu c{};c.budget=100;c.r[31].w[0]=0x200000;
+ assert(fixture::invoke(c,0x100000)&&c.pc==0x200000);
+ for(unsigned pc=0x100008;pc<0x101000;pc+=4)assert(!fixture::find(pc));
+}
+''')
 print('Executable BSS regression passed')

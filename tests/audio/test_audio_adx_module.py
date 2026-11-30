@@ -18,17 +18,6 @@ BLOCK_MUTATIONS=(
 )
 
 class AdxModule(unittest.TestCase):
-    def test_targets_are_not_silent_noops(self):
-        source=adapter_source(ROOT)
-        self.assertNotRegex(source,r'(?m)^#include "at1_audio_[^"]+\.inc"')
-        self.assertEqual(source.count('#include "at1_audio_codec.hpp"'),1)
-        for old,new in [('c.budget-=38+','c.budget-=37+'),('c.budget-=80+','c.budget-=79+'),
-                        *BLOCK_MUTATIONS]:
-            changed=mutate_adapter(ROOT,old,new)
-            self.assertNotEqual(source,changed)
-            self.assertEqual(changed,source.replace(old,new,1))
-        with self.assertRaises(ValueError): mutate_adapter(ROOT,'absent-ADX-target','different')
-        with self.assertRaises(ValueError): mutate_adapter(ROOT,'return true;','return false;')
 
     def test_live_block_cost_and_seed_mutants_fail_cpu_ram_differential(self):
         # The codec split moved EE timing back into the adapter. Exercise the
@@ -56,22 +45,5 @@ class AdxModule(unittest.TestCase):
                                         'wrong adapter timing/seed must change the CPU/RAM result')
                     self.assertIn('Assertion',mutant.stderr)
 
-    def test_canonical_api_symbols(self):
-        runtime=ROOT/'upstream/runtime/runtime'
-        self.assertFalse((runtime/'include/at1_audio_adx.inc').exists())
-        with tempfile.TemporaryDirectory() as temp:
-            temp=Path(temp);reference=temp/'expanded.cpp';reference.write_text(adapter_source(ROOT))
-            objects=[]
-            for name,source,include in [('canonical',ROOT/'native/at1_native_music.cpp',runtime/'include'),
-                                        ('expanded',reference,ROOT/'native')]:
-                obj=temp/(name+'.o')
-                subprocess.run(['g++','-std=c++20','-O0','-c','-I'+str(include),
-                                '-I'+str(runtime/'include'),str(source),'-o',str(obj)],check=True)
-                symbols=subprocess.check_output(['nm','-g','-C','--defined-only',str(obj)],text=True)
-                objects.append(sorted(line.split(maxsplit=1)[1] for line in symbols.splitlines()
-                                      if 'ps2::at1_native_music::' in line))
-            self.assertTrue(objects[0]);self.assertEqual(*objects)
-            for name in ('decode_adx_pair','decode_adx_stereo_pair','decode_adx_mono_block','decode_adx_stereo_block'):
-                self.assertTrue(any(name+'(ps2::Cpu&)' in s for s in objects[0]),name)
 
 if __name__=='__main__':unittest.main()

@@ -100,10 +100,10 @@ using WorldWork=scene_source::WorldDraw;
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource>;
 // A field transition can prepare hundreds of resources while the preceding
 // frame is rendering. Give those preparations their own space and allow two
-// source bursts of draws. Both pools deliver through the same ordered bus.
-authored_scene::transport::WorkPool<512,WorldWork> g_world_draws;
-authored_scene::transport::WorkPool<1024,WorldPreparation> g_world_preparations;
-std::atomic<std::uint32_t> g_world_consumed{};
+// source bursts of draws. Both streams deliver through the same ordered bus;
+// only exhaustion wakes the author, on the exact credit it is waiting for.
+authored_scene::transport::WorkStream<512,WorldWork> g_world_draws{queue::notify};
+authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparations{queue::notify};
 void apply_world_material(const scene_source::WorldMaterial &);
 void apply_world_tail(const scene_source::MaterialTail &);
 void draw_world(const scene_source::WorldDraw &, bool raster=true);
@@ -114,14 +114,13 @@ authored_scene::transport::Stamp world_stamp(unsigned kind) {
 }
 
 template<std::size_t Capacity,class Work>
-bool submit_world_work(authored_scene::transport::WorkPool<Capacity,Work> &pool,unsigned kind,Work &&owned) {
+bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &stream,unsigned kind,Work &&owned) {
     if (queue::role()!=queue::Role::Emulation || (!kind && !gif::authored_path3_boundary())) return false;
     // Resource preparation and source UV values own no render target and
     // consume no GS state; an unfinished compatibility packet cannot block them.
     const auto stamp=world_stamp(kind);
     for (;;) {
-        const auto seen=g_world_consumed.load(std::memory_order_acquire);
-        const auto status=pool.try_publish(stamp,std::move(owned),[kind](const auto &ticket) noexcept {
+        const auto status=stream.try_publish(stamp,std::move(owned),[kind](const auto &ticket) noexcept {
             try {
                 queue::outbox().post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
                 return true;
@@ -134,7 +133,7 @@ bool submit_world_work(authored_scene::transport::WorkPool<Capacity,Work> &pool,
         // Publish before waiting: the consumer must be able to retire a lease.
         const tail_trace::Scope stall("ee-world-lease-wait", frame_count(),kind);
         queue::outbox().flush();
-        queue::wait(g_world_consumed,seen);
+        stream.wait_for_space(queue::wait);
     }
 }
 
@@ -180,12 +179,6 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
     if (header.bytes!=sizeof(Ticket) || header.arg1>2) throw std::logic_error("invalid world scene marker");
     Ticket ticket;
     std::memcpy(&ticket,payload,sizeof ticket);
-    struct Retired {
-        ~Retired() {
-            g_world_consumed.fetch_add(1,std::memory_order_release);
-            queue::notify(g_world_consumed);
-        }
-    } retired;
     // A resize can revoke the raster target without undoing ordered GS
     // material writes. A different world epoch revokes both.
     const auto stamp=world_stamp(header.arg1);

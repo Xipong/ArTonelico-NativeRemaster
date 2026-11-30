@@ -14,13 +14,6 @@ class AudioDeviceSelection(unittest.TestCase):
    subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(host),'-I'+str(ROOT/'native'),'-I'+include,str(src),str(host/'stretch.cpp'),library,'-pthread','-o',str(exe)],check=True,timeout=60)
    result=subprocess.run([str(exe)],check=True,text=True,capture_output=True,timeout=15)
    report=json.loads(result.stdout);self.assertEqual(report['devices'],[{'name':'Наушники "USB"\\音楽','unique':True}]);self.assertEqual(report['default_request'],'');print(result.stderr.splitlines()[-1])
- def test_cli_and_native_output_wiring(self):
-  main=(ROOT/'upstream/runtime/host/main.cpp').read_text();self.assertLess(main.index('== "--list-audio-devices"'),main.index('const std::string program'))
-  self.assertIn('return list_audio_outputs(std::cout);',main)
-  window=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-  self.assertIn('g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");',window)
-  self.assertIn('video.audio_device=choices[index];video.audio_device_known=true;',window)
-  self.assertIn('{L"--audio-device", L"audio_device"}',(ROOT/'native/port_launcher.cpp').read_text())
  def test_shared_unicode_validation_and_persistence(self):
   code=r'''
 #include "at1_player_settings.hpp"

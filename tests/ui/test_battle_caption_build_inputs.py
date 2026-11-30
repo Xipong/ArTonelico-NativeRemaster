@@ -10,23 +10,7 @@ def module(name):
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 class CaptionBuildInputs(unittest.TestCase):
-    def test_builder_and_exporter_inventory(self):
-        b=module('build_windows');p=module('package_port')
-        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_rodin_pc_font.hpp',
-                       'at1_caption_transport.hpp','at1_ui_layout_data.hpp'):
-            self.assertIn(header,p.TEXTURE_LABEL_NATIVE_FILES)
-            public='native/'+header
-            self.assertEqual(b.TEXTURE_LABEL_NATIVE_SOURCES[public],public)
 
-    def test_material_support_header_follows_gpu_consumer(self):
-        b=module('build_windows')
-        with tempfile.TemporaryDirectory() as tmp:
-            runtime=Path(tmp)
-            consumer=runtime/'runtime/src/gs/gpu/gpu.cpp'
-            consumer.parent.mkdir(parents=True)
-            consumer.write_text('#include "at1_battle_materials.hpp"\n')
-            self.assertEqual(b.host_support_sources(runtime),
-                             {'native/at1_battle_materials.hpp':'native/at1_battle_materials.hpp'})
 
     def test_actual_build_admission_rejects_missing_or_drifted_header(self):
         b=module('build_windows')

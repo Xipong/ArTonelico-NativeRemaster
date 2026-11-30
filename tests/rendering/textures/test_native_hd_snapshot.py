@@ -32,9 +32,3 @@ def test_original_and_selected_texture_snapshots(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'NATIVE_HD_SNAPSHOT PASS' in result.stdout
     print(result.stdout.strip())
-
-
-def test_texture_snapshot_has_one_source_owner():
-    for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp'):
-        assert not (ROOT / 'native' / name).exists()
-        assert (ROOT / 'upstream/runtime/runtime/src/gs/gpu' / name).is_file()

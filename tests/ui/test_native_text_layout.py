@@ -46,16 +46,3 @@ def test_native_text_layout_actual_aot(tmp_path):
     result=json.loads(run.stdout);assert result['cases']>=880 and result['native_reductions']>100
     print(run.stdout)
     if out:=os.environ.get('AGENT_OUT_DIR'):Path(out,'native-text-layout.json').write_text(json.dumps(result)+'\n')
-
-
-def test_native_text_layout_delivery_inventory():
-    sys.path.insert(0,str(ROOT/'tools'))
-    import build_windows as build
-    import package_port as package
-    public='native/at1_text_layout.hpp'
-    assert build.RU_NATIVE_SOURCES[public]==public
-    assert 'at1_text_layout.hpp' in package.RU_NATIVE_FILES
-    runtime=ROOT/'upstream/runtime'
-    assert not (runtime/'runtime/include/at1_text_layout.hpp').exists()
-    assert build._NATIVE_SOURCES.direct_native_source(ROOT,runtime,
-        (runtime/'CMakeLists.txt').read_text(),public)==ROOT/public

@@ -176,10 +176,12 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,directory_in
 def test_selected_build_and_source_delivery(baseline,tmp_path):
     import shutil
     import package_port
+    from native_header_delivery import source_export
     _,evidence,header=rebind(baseline,[(0,resized())])
-    project=tmp_path/'project';project.mkdir()
-    for subdir in ('tools','native','config'):
-        shutil.copytree(ROOT/subdir,project/subdir)
+    # Bind the edited package in an actual relocated SOURCE export. Selecting
+    # only today's adapter directories hides missing transitive dependencies.
+    project=tmp_path/'project'
+    shutil.copytree(source_export(),project)
     evidence['resource_profile_sha256']=edit.digest((project/'config/native-resource-profile.json').read_bytes())
     (project/'config/native-resource-package.json').write_bytes(edit.json_bytes(evidence))
     (project/'native/at1_resource_manifest.hpp').write_bytes(header)

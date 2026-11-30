@@ -96,11 +96,25 @@ class WorldResources {
             return it!=views.end() && !(key<it->first) ? it->second.get() : nullptr;
         }
     };
-    using PageEntry=std::pair<std::uint32_t,std::shared_ptr<Entry>>;
-    // Each sorted page indexes all overlapping leases. The source page also
-    // serves exact address lookups. Stable entries survive nested decoders
-    // that register mesh and material leases while preparing a model part.
-    std::array<std::vector<PageEntry>,scene_source::world_page_count> pages_;
+    struct PageEntry {
+        std::uint32_t source{};
+        std::shared_ptr<Entry> entry;
+    };
+    static constexpr unsigned cell_shift=8;
+    static constexpr unsigned cells_per_page=1u<<(scene_source::world_page_shift-cell_shift);
+    struct CellIndex {
+        std::array<unsigned,cells_per_page+1> offsets{};
+        std::vector<unsigned> members;
+    };
+    struct Page {
+        std::vector<PageEntry> entries;
+        std::unique_ptr<CellIndex> index;
+    };
+    // Sorted entries retain exact source lookup. A cold-built cell index lets
+    // small stores visit only local candidates, including long enclosing parts,
+    // without walking unrelated meshes or allocating on the notification path.
+    // Stable entries survive nested decoders registering child resources.
+    std::array<Page,scene_source::world_page_count> pages_;
     const scene_source::WorldWriteObserver observer_;
     std::uint64_t epoch_{}, revision_{}, lifetime_{};
 
@@ -109,18 +123,45 @@ class WorldResources {
     }
     static auto position(auto &page,std::uint32_t address) {
         return std::lower_bound(page.begin(),page.end(),address,
-            [](const PageEntry &item,std::uint32_t key){return item.first<key;});
+            [](const PageEntry &item,std::uint32_t key){return item.source<key;});
+    }
+    static void reindex(Page &page,unsigned number) noexcept {
+        if(!page.index)return;
+        auto &index=*page.index;
+        index.offsets.fill(0);
+        const auto begin=number<<scene_source::world_page_shift;
+        const auto end=begin+(1u<<scene_source::world_page_shift);
+        const auto cells=[&](const PageEntry &entry) {
+            return std::pair{(std::max(begin,entry.source)-begin)>>cell_shift,
+                (std::min(end,entry.source+entry.entry->bytes)-1-begin)>>cell_shift};
+        };
+        for(const auto &entry:page.entries) {
+            const auto [first,last]=cells(entry);
+            for(auto cell=first;cell<=last;++cell)++index.offsets[cell+1];
+        }
+        for(unsigned cell=1;cell<index.offsets.size();++cell)index.offsets[cell]+=index.offsets[cell-1];
+        // Membership capacity is reserved before changing source ownership.
+        index.members.resize(index.offsets.back());
+        auto cursor=index.offsets;
+        for(unsigned i=0;i<page.entries.size();++i) {
+            const auto [first,last]=cells(page.entries[i]);
+            for(auto cell=first;cell<=last;++cell)index.members[cursor[cell]++]=i;
+        }
     }
     Entry *find(std::uint32_t address) const noexcept {
         if(page_at(address)>=pages_.size())return nullptr;
-        const auto &page=pages_[page_at(address)];
+        const auto &page=pages_[page_at(address)].entries;
         const auto it=position(page,address);
-        return it!=page.end() && it->first==address ? it->second.get() : nullptr;
+        return it!=page.end() && it->source==address ? it->entry.get() : nullptr;
     }
     void remove_page(unsigned page,std::uint32_t address) noexcept {
-        auto &leases=pages_[page];
+        auto &owner=pages_[page];
+        auto &leases=owner.entries;
         const auto it=position(leases,address);
-        if(it!=leases.end() && it->first==address)leases.erase(it);
+        if(it!=leases.end() && it->source==address) {
+            leases.erase(it);
+            reindex(owner,page);
+        }
         if(observer_ && leases.empty())scene_registry_revision::watch_world_page(page,false);
     }
 public:
@@ -132,8 +173,10 @@ public:
     }
     void clear() noexcept {
         for(unsigned page=0;page<pages_.size();++page) {
-            if(pages_[page].empty())continue;
-            pages_[page].clear();
+            auto &owner=pages_[page];
+            if(owner.entries.empty())continue;
+            owner.entries.clear();
+            if(owner.index){owner.index->members.clear();owner.index->offsets.fill(0);}
             if(observer_)scene_registry_revision::watch_world_page(page,false);
         }
         epoch_=world_epoch.load(std::memory_order_acquire);
@@ -143,12 +186,15 @@ public:
         const auto end=std::min(std::uint64_t(begin)+bytes,std::uint64_t(ram_address::kSize));
         if(!bytes || begin>=end)return;
         const auto first=page_at(begin),last=page_at(unsigned(end-1));
-        for(auto page=first;page<=last;++page)
-            for(const auto &[source,ptr]:pages_[page]) {
-                if(source>=end)break;
-                auto &entry=*ptr;
+        for(auto page=first;page<=last;++page) {
+            const auto &owner=pages_[page];
+            const auto &leases=owner.entries;
+            if(leases.empty())continue;
+            auto visit=[&](const PageEntry &at) {
+                const auto source=at.source;
+                auto &entry=*at.entry;
                 // A bulk write meets each lease at most once.
-                if(source+entry.bytes<=begin || (page!=first && page_at(source)!=page))continue;
+                if(page!=first && page_at(source)!=page)return;
                 for(const auto &[_,value]:entry.views) {
                     auto &view=*value;
                     const auto lo=std::max(begin,source);
@@ -162,7 +208,28 @@ public:
                         if(from<to)view.mark_dirty(from-source,unsigned(to-source));
                     }
                 }
+            };
+            const auto page_begin=page<<scene_source::world_page_shift;
+            const auto cell_first=(std::max(begin,page_begin)-page_begin)>>cell_shift;
+            const auto cell_last=(std::min(unsigned(end),page_begin+(1u<<scene_source::world_page_shift))-1-page_begin)>>cell_shift;
+            if(cell_last-cell_first>1) {
+                // Bulk DMA sees each page lease once; walking cell membership
+                // would revisit large model parts in every covered cell.
+                for(const auto &item:leases) {
+                    if(item.source>=end)break;
+                    if(item.source+item.entry->bytes>begin)visit(item);
+                }
+            } else for(auto cell=cell_first;cell<=cell_last;++cell) {
+                const auto &index=*owner.index;
+                for(auto i=index.offsets[cell];i<index.offsets[cell+1];++i) {
+                    const auto &item=leases[index.members[i]];
+                    if(item.source>=end)break;
+                    if(item.source+item.entry->bytes<=begin ||
+                       (cell!=cell_first && item.source<page_begin+(cell<<cell_shift)))continue;
+                    visit(item);
+                }
             }
+        }
     }
     template<class T> void geometry_ranges(std::uint32_t source,
             std::vector<std::pair<std::uint32_t,unsigned>> ranges,std::uint64_t context=0) {
@@ -177,17 +244,30 @@ public:
         if(const auto retire=world_retire.load(std::memory_order_acquire))retire(begin,bytes);
         const auto end=begin+bytes;
         const auto first=page_at(begin),last=page_at(unsigned(end-1));
+        auto owner_first=first,owner_last=last;
+        auto extent=[&](const PageEntry &lease) {
+            owner_first=std::min(owner_first,page_at(lease.source));
+            owner_last=std::max(owner_last,page_at(lease.source+lease.entry->bytes-1));
+        };
         for(auto page=first;page<=last;++page) {
-            auto &leases=pages_[page];
-            for(std::size_t i=0;i<leases.size();) {
-                const auto source=leases[i].first;
-                const auto source_end=source+leases[i].second->bytes;
-                if(source>=end)break;
-                if(source_end<=begin){++i;continue;}
-                // Removing this lease also removes its references on other
-                // pages, including any start page before the released block.
-                for(auto owner=page_at(source);owner<=page_at(source_end-1);++owner)
-                    remove_page(owner,source);
+            const auto &leases=pages_[page].entries;
+            for(const auto &lease:leases) {
+                if(lease.source>=end)break;
+                if(lease.source+lease.entry->bytes>begin)extent(lease);
+            }
+        }
+        // Retire a source allocation as one index transaction. Long parent
+        // resources may begin before or end after the freed block; the exact
+        // overlap predicate removes all their page references. Compact and
+        // rebuild each affected page once, not once for every child mesh.
+        for(auto page=owner_first;page<=owner_last;++page) {
+            auto &owner=pages_[page];
+            auto &leases=owner.entries;
+            if(std::erase_if(leases,[&](const PageEntry &lease) {
+                return lease.source<end && begin<lease.source+lease.entry->bytes;
+            })) {
+                reindex(owner,page);
+                if(observer_ && leases.empty())scene_registry_revision::watch_world_page(page,false);
             }
         }
     }
@@ -278,13 +358,13 @@ private:
         if(!bytes || address==ram_address::kSize || bytes>ram_address::kSize-address)return {};
         if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
         const auto first=page_at(address);
-        auto &page=pages_[first];
+        auto &page=pages_[first].entries;
         const auto it=position(page,address);
-        const bool known=it!=page.end() && it->first==address;
-        auto *view=known ? it->second->find(id) : nullptr;
-        if(view && view->bytes==bytes)return {view,it->second->lifetime};
+        const bool known=it!=page.end() && it->source==address;
+        auto *view=known ? it->entry->find(id) : nullptr;
+        if(view && view->bytes==bytes)return {view,it->entry->lifetime};
 
-        const auto entry=known ? it->second : std::make_shared<Entry>();
+        const auto entry=known ? it->entry : std::make_shared<Entry>();
         auto extent=std::max(bytes,entry->bytes);
         if(view && view->bytes==entry->bytes && bytes<entry->bytes) {
             extent=bytes;
@@ -296,9 +376,15 @@ private:
 
         // Reserve before changing membership so allocation failure retains the
         // old extent. Heap-owned views remain stable across nested decoders.
-        for(auto page_index=known ? prior_last+1 : first;page_index<=last;++page_index) {
-            auto &leases=pages_[page_index];
-            if(leases.size()==leases.capacity())leases.reserve(2*leases.capacity()+1);
+        for(auto page_index=first;page_index<=last;++page_index) {
+            auto &owner=pages_[page_index];
+            auto &leases=owner.entries;
+            if((!known || page_index>prior_last) && leases.size()==leases.capacity())
+                leases.reserve(2*leases.capacity()+1);
+            if(!owner.index)owner.index=std::make_unique<CellIndex>();
+            auto &members=owner.index->members;
+            if(members.size()+cells_per_page>members.capacity())
+                members.reserve(2*members.capacity()+cells_per_page);
         }
         if(!view) {
             auto value=std::make_unique<View>();
@@ -306,19 +392,28 @@ private:
             entry->views.emplace(entry->position(id),id,std::move(value));
         }
         const auto insert=[&](unsigned page_index) {
-            auto &leases=pages_[page_index];
+            auto &owner=pages_[page_index];
+            auto &leases=owner.entries;
             const bool untracked=leases.empty();
-            leases.emplace(position(leases,address),address,entry);
+            const auto at=position(leases,address);
+            leases.insert(at,PageEntry{address,entry});
+            reindex(owner,page_index);
             if(observer_ && untracked)scene_registry_revision::watch_world_page(page_index,true);
         };
+        // All potentially throwing reservations and view allocation completed
+        // above. Refresh every retained page as well as newly covered pages:
+        // growth/shrink within one page also changes its interval bound.
+        entry->bytes=extent;
         if(!known) {
             entry->lifetime=++lifetime_;
             if(observer_)scene_source::world_write_observer.store(observer_,std::memory_order_relaxed);
             insert(first);
         }
+        if(known)for(auto page_index=first;page_index<=std::min(last,prior_last);++page_index) {
+            reindex(pages_[page_index],page_index);
+        }
         for(auto page_index=prior_last+1;page_index<=last;++page_index)insert(page_index);
         for(auto page_index=last+1;page_index<=prior_last;++page_index)remove_page(page_index,address);
-        entry->bytes=extent;
         view->bytes=bytes;
         view->dirty_first=0;
         view->dirty_last=bytes;

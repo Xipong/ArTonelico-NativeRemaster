@@ -168,7 +168,7 @@ int main() {
         std::snprintf(view.note.data(),view.note.size(),"Revert in %u s: keep / cancel",seconds);
         for(unsigned selected=0;selected<7;++selected) {
             const auto result=model::build(view,selected);
-            assert(result.note==view.note.data());
+            assert(result.note==std::string_view(view.note.data()));
             assert(model::russian_line(8,result.note,text)&&text.size()<=model::source_line_glyphs);
             assert(model::build(view,selected,true).note=="Waiting for host...");
         }

@@ -18,18 +18,17 @@ def load(name):
 builder, exporter = (load(n) for n in ('build_windows', 'package_port'))
 
 
-def test_optional_battle_build_requires_canonical_pair(tmp_path):
+def test_optional_battle_build_requires_complete_selected_sources(tmp_path):
     assert builder.validate_native_sources(tmp_path) == {}
     sources = builder.BATTLE_NATIVE_SOURCES
-    assert all(public == staged for public, staged in sources.items())
     direct = [builder._NATIVE_SOURCES.direct_cmake_source(public) for public in sources]
     cmake = tmp_path / 'CMakeLists.txt'
     cmake.write_text('\n'.join(direct) + '\n')
     expected = {name: builder.digest(ROOT / name) for name in sources}
     assert builder.validate_native_sources(tmp_path, battle_pointer_hooks=True) == expected
-    cmake.write_text(direct[0] + '\n')
+    cmake.write_text('\n'.join(direct[:-1]) + '\n')
     with pytest.raises(ValueError, match='absent from runtime CMake consumer'):
-        builder.validate_native_sources(tmp_path)
+        builder.validate_native_sources(tmp_path, battle_pointer_hooks=True)
     cmake.write_text('\n'.join(direct) + '\n')
     public = next(iter(sources))
     mirror = tmp_path / builder._NATIVE_SOURCES.native_mirrors(Path(public).name)[public]

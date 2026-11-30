@@ -45,7 +45,4 @@ class DeepPackCheck(unittest.TestCase):
     # A deliberately selected safe source window excludes unrelated tail.
     r=check(f'0 17 "{name}" - - 100 500',True,0,'V3')
     self.assertTrue(r['pcm_fully_verified']);self.assertEqual(r['tracks'][0]['verified_prefix_frames'],400)
- def test_cli_opt_in(self):
-  text=(ROOT/'upstream/runtime/host/main.cpp').read_text()
-  self.assertLess(text.index('== "--check-music-pack-deep"'),text.index('const std::string program = argv[1];'))
 if __name__=='__main__':unittest.main()

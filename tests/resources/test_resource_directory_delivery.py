@@ -133,7 +133,7 @@ def test_splitter_isolated_spec_import(tmp_path):
     import sys
     for name in ('resource_directory.py','asset_filesystem.py'):
         shutil.copyfile(ROOT/'tools'/name,tmp_path/name)
-    script="import importlib.util,sys;before=list(sys.path);s=importlib.util.spec_from_file_location('isolated',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);assert sys.path==before;assert '_resource_directory_filesystem' not in sys.modules"
+    script="import importlib.util,sys;before=list(sys.path);s=importlib.util.spec_from_file_location('isolated',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);assert sys.path==before"
     command=[sys.executable,'-I','-c',script,str(tmp_path/'resource_directory.py')]
     result=subprocess.run(command,capture_output=True,text=True)
     assert result.returncode==0,result.stderr

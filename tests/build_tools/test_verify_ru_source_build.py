@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import textwrap
 import tempfile
 import unittest
@@ -25,17 +27,41 @@ class SourceVerificationGuards(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def test_batch_keeps_spaced_configure_and_build_in_one_mapping(self):
-        text = runner.batch_text(r'\\wsl.localhost\Ubuntu\Owned Build', [
-            [r'C:\SDK Space\cmake.exe', '-B', '.', '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB='],
-            [r'C:\SDK Space\cmake.exe', '--build', '.', '--parallel', '4']],
-            r'\\wsl.localhost\Ubuntu\Private Temp')
-        self.assertEqual(text.count('pushd '), 1)
-        self.assertIn('pushd "\\\\wsl.localhost\\Ubuntu\\Owned Build"\r\n', text)
-        self.assertEqual(text.count('"C:\\SDK Space\\cmake.exe"'), 2)
-        self.assertIn('-DPS2_GAME_LIB= -DPS2_RUNTIME_LIB=', text)
-        self.assertLess(text.index('--build'), text.rindex('popd'))
-        self.assertIn('set "TMP=%TEMP%"', text)
+    @unittest.skipUnless(os.name == 'nt', 'Executing Windows batch commands requires cmd.exe')
+    def test_batch_delivers_arguments_directory_and_temp_to_each_child(self):
+        work=self.root/'Owned Build';work.mkdir()
+        temporary=self.root/'Private Temp';temporary.mkdir()
+        recorder=self.root/'record child.py'
+        recorder.write_text('''import json, os, pathlib, sys
+with pathlib.Path('observed.jsonl').open('a') as out:
+    out.write(json.dumps([sys.argv[1:], os.getcwd(), os.environ['TEMP'], os.environ['TMP']])+'\\n')
+''')
+        arguments=[['configure','-DNAME=two words','-DPS2_GAME_LIB='],
+                   ['build','--parallel','4']]
+        batch=self.root/'run.cmd'
+        batch.write_bytes(runner.batch_text(work,
+            [[sys.executable,str(recorder),*args] for args in arguments],temporary).encode())
+        subprocess.run(['cmd.exe','/d','/c',str(batch)],cwd=self.root,
+                       check=True,capture_output=True,timeout=30)
+        rows=[json.loads(line) for line in (work/'observed.jsonl').read_text().splitlines()]
+        self.assertEqual([row[0] for row in rows],arguments)
+        for _,directory,temp,tmp in rows:
+            self.assertEqual(Path(directory),work)
+            self.assertEqual(Path(temp),temporary)
+            self.assertEqual(Path(tmp),temporary)
+
+    @unittest.skipUnless(os.name == 'nt', 'Executing Windows batch commands requires cmd.exe')
+    def test_batch_reports_child_failure_and_stops_following_actions(self):
+        failed=self.root/'fail.py';failed.write_text('raise SystemExit(7)\n')
+        following=self.root/'following.py'
+        following.write_text("from pathlib import Path\nPath('should-not-exist').touch()\n")
+        batch=self.root/'run.cmd'
+        batch.write_bytes(runner.batch_text(self.root,
+            [[sys.executable,str(failed)],[sys.executable,str(following)]],self.root).encode())
+        result=subprocess.run(['cmd.exe','/d','/c',str(batch)],cwd=self.root,
+                              capture_output=True,timeout=30)
+        self.assertEqual(result.returncode,7)
+        self.assertFalse((self.root/'should-not-exist').exists())
 
     def test_batch_refuses_expanding_or_control_characters(self):
         for value in ('x%TEMP%', 'x!RC!', 'x&exit', 'x\nexit', 'x^y'):
