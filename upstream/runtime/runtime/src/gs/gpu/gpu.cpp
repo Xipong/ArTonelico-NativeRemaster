@@ -5032,6 +5032,8 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     writes.beginningOfPassWriteIndex = 0;
     writes.endOfPassWriteIndex = 1;
     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    // The AT1 HAL archive records eligible buffer-only transfer streams in-place.
+    cd.label = view("AT1 packed source transfers");
     if (measure) cd.timestampWrites = &writes;
     WGPUComputePassEncoder pass = nullptr;
     const auto open_transfer_pass = [&] {
