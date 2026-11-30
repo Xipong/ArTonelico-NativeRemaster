@@ -3,10 +3,31 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_scene_source.hpp"
 #include "ps2/generated.hpp"
+#include "source_memory_revision.hpp"
 #include <stdexcept>
 
 namespace ps2::at1_texture_manager {
 inline constexpr unsigned descriptors=0xadeae0,stride=320;
+
+struct UploadBinding {
+    unsigned address{};
+    std::span<const std::uint8_t> code;
+};
+inline void require_upload_source(const UploadBinding &binding) {
+    static source_memory_revision::CachedCheck check;
+    static const std::uint8_t *identity{};
+    static unsigned address{};
+    static std::size_t bytes{};
+    if(identity!=binding.code.data() || address!=binding.address || bytes!=binding.code.size()) {
+        check={};identity=binding.code.data();address=binding.address;bytes=binding.code.size();
+    }
+    constexpr auto proof=source_memory_revision::Proof::texture_upload;
+    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[&] {
+        return !binding.code.empty() && binding.code.size()<=kRamSize && source_memory_revision::covers_code(
+            proof,binding.address,binding.code.size()) &&
+            !std::memcmp(PS2_RAM+binding.address,binding.code.data(),binding.code.size());
+    }))throw std::runtime_error("Native texture upload source changed");
+}
 
 inline bool span(unsigned address,std::uint64_t bytes) noexcept {
     return address && address<=kRamSize && bytes<=kRamSize-address;
@@ -43,10 +64,10 @@ inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t
     return source;
 }
 
-inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
+inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned bank) {
     using namespace at1_tim2_transfer;
     Upload upload;
-    upload.source={address,unsigned(palette),palette ? unsigned(ld16(address+304)) : 0u};
+    upload.source={address,unsigned(palette),palette ? bank : 0u};
     upload.format=ld16(address+(palette ? 10 : 8));
     upload.block=ld32(address+(palette ? 4 : 0));
     upload.pitch=palette ? 64 : unsigned(ld16(address+14))*64;
@@ -77,6 +98,38 @@ inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
     upload.pixels={PS2_RAM+unsigned(pixels),std::size_t(bytes)};
     if(!upload.valid())throw std::runtime_error("Invalid source texture-manager image");
     return upload;
+}
+inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
+    return image(address,palette,palette ? unsigned(ld16(address+304)) : 0u);
+}
+
+// 10A534 preloads bank zero after its original allocator/eviction result.
+// Its removed 10CA18 call only emits TEXFLUSH; it does not flush a display
+// object. Publication therefore occupies this same position in the native
+// queue, after prior submissions and before later display work.
+inline void preload(Cpu &c,bool palette,const UploadBinding &binding) {
+    require_upload_source(binding);
+    const auto address=descriptor(c,false); // both source paths retain the index in s1
+    if(palette) {
+        const auto block=ld32(address+4),base=ld32(0xa7a748);
+        if(block<base || block-base>=256)
+            throw std::runtime_error("Invalid source preload palette residency");
+        st32(0xc25520+4*(block-base),c.r[17].w[0]);
+        st64(address+32,(ld64(address+32)&ld64(0xa76d00))|
+            (std::uint64_t(block)<<37)|(std::uint64_t(ld16(address+10))<<51));
+        c.budget-=22;
+    } else {
+        c.budget-=2;
+        if(c.r[15].sd[0]<0) {c.pc=0x10a700;return;}
+        st64(address+32,(ld64(address+32)&0xfffffffffc0fc000ull)|
+            std::uint64_t(ld32(address))|(std::uint64_t(ld16(address+8))<<20));
+        c.budget-=10;
+    }
+    const auto value=image(address,palette,0);
+    const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
+    if(!consume || !consume(c,0,value))
+        throw std::runtime_error("Source texture preload publication failed");
+    c.pc=palette ? 0x10a638u : 0x10a700u;
 }
 
 // Enter after the original loader/allocator/eviction result. Preserve source

@@ -1,0 +1,185 @@
+#include "at1_texture_manager.hpp"
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+#include "preload_binding.inc"
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on{};unsigned g_watch_base{},g_watch_end{};
+bool preempt(Cpu&){return false;}
+void watch_hit(unsigned,unsigned,const char*){std::abort();}
+#define LOAD(N,T) T slow_ld##N(unsigned){std::abort();}
+LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
+#define STORE(N,T) void slow_st##N(unsigned,T){std::abort();}
+STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+void slow_ld128(unsigned,Reg128&){std::abort();}
+void slow_st128(unsigned,const Reg128&){std::abort();}
+void bad_entry(Cpu&,unsigned){std::abort();}
+void breakpoint(Cpu&,unsigned){std::abort();}
+void dispatch(Cpu&,unsigned,unsigned){std::abort();}
+void call(Cpu&,unsigned,unsigned){std::abort();}
+}
+using namespace ps2;
+namespace {
+constexpr unsigned texture=785,descriptor=0xadeae0+320*texture;
+constexpr unsigned pixels=0x1820000,palettes=0x1830000,stack=0x1f00000;
+constexpr unsigned returned=0x12345678,paused=0x87654321;
+constexpr unsigned image_block=0x2000,palette_block=0x2807;
+struct Image {
+    at1_tim2_transfer::SourceIdentity source;
+    unsigned width,height,format,block,pitch;
+    std::vector<std::uint8_t> pixels;
+    bool operator==(const Image&)const=default;
+};
+std::vector<Image> images;
+std::vector<std::string> events;
+unsigned graphics_calls{},image_attempts{},pause_call{},calls{};
+bool native_execution{},palette_retry{},image_retry{},image_failed{};
+void callee(Cpu&,unsigned,unsigned,unsigned);
+void retail_residency(Cpu&,unsigned,unsigned);
+bool publish(Cpu&,unsigned display,const at1_tim2_transfer::Upload &value) {
+    assert(!display && value.valid());
+    images.push_back({value.source,value.width,value.height,value.format,value.block,value.pitch,
+        {value.pixels.begin(),value.pixels.end()}});
+    events.push_back(value.source.part ? "palette" : "image");return true;
+}
+#include "texture_preload_oracle.inc"
+
+void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
+    bool can_pause=true;
+    if(unit==0 && entry==156) {
+        events.push_back("palette allocate");set32(c.r[2],palette_retry ? ~0u : palette_block);
+    } else if(unit==3 && entry==186) {
+        events.push_back("palette reclaim");set32(c.r[2],palette_block);
+    } else if(unit==3 && entry==120) {
+        events.push_back("image allocate");
+        const auto block=(image_failed || (image_retry && !image_attempts++)) ? ~0u : image_block;
+        st32(descriptor,block);set32(c.r[2],block);
+    } else if(unit==3 && entry==177) {
+        events.push_back("image reclaim");
+    } else if(unit==3 && entry==61) {
+        events.push_back("residency");retail_residency(c,0x10c808,depth);
+    } else if(unit==0x8f && entry==158) {
+        assert(!native_execution);++graphics_calls;can_pause=false;
+        const auto header=c.r[4].w[0];
+        const auto buf=ld64(header+16),rect=ld64(header+48);
+        const auto width=unsigned(rect&0xfff),height=unsigned((rect>>32)&0xfff),format=unsigned(buf>>56);
+        const auto count=std::size_t(ld64(header+80)&0x7fff)*16;
+        const bool palette=header==descriptor+208;
+        images.push_back({{descriptor,unsigned(palette),0},width,height,format,
+            unsigned(buf>>32)&0x3fff,(unsigned(buf>>48)&0x3f)*64,
+            {PS2_RAM+c.r[5].w[0],PS2_RAM+c.r[5].w[0]+count}});
+        events.push_back(palette ? "palette" : "image");set32(c.r[2],0);
+    } else if((unit==3 && entry==72) || (unit==0x90 && entry==314) ||
+              (unit==0x8f && entry==132)) {
+        assert(!native_execution);++graphics_calls;can_pause=false;set32(c.r[2],0);
+    } else std::abort();
+    c.pc=can_pause && ++calls==pause_call ? paused : c.r[31].w[0];
+}
+struct Case {unsigned format,width,height,palette_format,count;bool linear;};
+Cpu seed(const Case &test,unsigned flags,bool resident) {
+    std::fill(PS2_RAM+descriptor,PS2_RAM+descriptor+320,0);
+    st32(descriptor,resident ? image_block : ~0u);st32(descriptor+4,resident ? palette_block : ~0u);
+    st16(descriptor+8,test.format);st16(descriptor+10,test.palette_format);
+    st16(descriptor+14,(test.width+63)/64);st16(descriptor+16,test.count);
+    st16(descriptor+22,test.width);st16(descriptor+24,test.height);
+    st16(descriptor+26,32);st16(descriptor+28,4);st16(descriptor+80,1);st16(descriptor+82,1);
+    // Preload always publishes the base palette, even with a different later request.
+    st16(descriptor+304,3);st16(descriptor+306,2);
+    st64(descriptor+32,0x200000040000c000ull|(std::uint64_t(test.linear)<<55));
+    st32(descriptor+96,pixels);st32(descriptor+100,palettes);
+    for(unsigned i=0;i<16384;++i) {
+        PS2_RAM[pixels+i]=std::uint8_t(i*17+texture);PS2_RAM[palettes+i]=std::uint8_t(i*29+texture);
+    }
+    const auto setup=[&](bool clut) {
+        Cpu c{};set32(c.r[29],stack-1024);set32(c.r[31],returned);c.budget=100000;
+        set32(c.r[4],descriptor+(clut ? 208 : 112));set32(c.r[5],0);
+        set32(c.r[6],clut ? 1 : (test.width+63)/64);set32(c.r[7],clut ? test.palette_format : test.format);
+        const bool eight=test.format==0x13 || test.format==0x1b;
+        set32(c.r[10],clut ? (test.linear ? 16 : eight ? 16 : 8) : test.width);
+        set32(c.r[11],clut ? (test.linear ? test.count : eight ? 16 : 2) : test.height);
+        retail_setup(c,0x33e018);assert(c.pc==returned);
+    };
+    setup(false);setup(true);
+    st32(0xa7a748,0x2800);st32(0xa7a738,0);
+    std::fill(PS2_RAM+0xc25520,PS2_RAM+0xc26120,0xff);
+    Cpu c{};for(unsigned i=1;i<32;++i)c.r[i].d[0]=0x1234000000000000ull+i;
+    set32(c.r[29],stack);set32(c.r[31],returned);set32(c.r[4],texture);set32(c.r[5],flags);
+    c.budget=1000000;images.clear();events={"prior display"};graphics_calls=image_attempts=calls=0;
+    return c;
+}
+void run(Cpu &c,bool native) {
+    native_execution=native;
+    const auto owner=native ? native_preload : retail_preload;
+    owner(c,0x10a534,0);
+    while(c.pc==paused)owner(c,c.r[31].w[0],0);
+    assert(c.pc==returned && c.r[29].w[0]==stack);
+    events.push_back("later display");
+}
+void exercise(const Case &test,unsigned flags,bool resident,unsigned pause=0) {
+    pause_call=pause;
+    auto old=seed(test,flags,resident);run(old,false);
+    const auto expected=images;
+    const auto expected_events=events;
+    std::array<std::uint8_t,320> desc;std::memcpy(desc.data(),PS2_RAM+descriptor,desc.size());
+    std::array<std::uint8_t,3072> residency;std::memcpy(residency.data(),PS2_RAM+0xc25520,residency.size());
+    auto next=seed(test,flags,resident);
+    // Generated transfer headers have no native reader. Their discarded
+    // writes are the only descriptor bytes excluded from the source result.
+    std::memcpy(desc.data()+128,PS2_RAM+descriptor+128,8);
+    std::memcpy(desc.data()+224,PS2_RAM+descriptor+224,8);
+    run(next,true);
+    assert(!graphics_calls && images==expected && events==expected_events);
+    assert(!std::memcmp(desc.data(),PS2_RAM+descriptor,desc.size()));
+    assert(!std::memcmp(residency.data(),PS2_RAM+0xc25520,residency.size()));
+    for(unsigned i=16;i<=23;++i)assert(next.r[i].d[0]==old.r[i].d[0]);
+    const auto retained=images;PS2_RAM[pixels]^=0xff;PS2_RAM[palettes]^=0xff;assert(images==retained);
+}
+void guards() {
+    const Case test{0x13,64,16,0,1,false};
+    exercise(test,0,false); // warm the actual source proof before a watched code write
+    auto c=seed(test,0,false);
+    const auto byte=ld8(0x10a5a0);st8(0x10a5a0,byte^1);
+    bool refused=false;
+    try {run(c,true);}catch(const std::runtime_error&){refused=true;}
+    assert(refused && images.empty());st8(0x10a5a0,byte);
+    exercise(test,0,false);
+    source_memory_revision::replace_ram(PS2_RAM);
+    PS2_RAM[0x10a5a0]^=1; // a replacement RAM image also revokes the prior proof
+    c=seed(test,0,false);refused=false;
+    try {run(c,true);}catch(const std::runtime_error&){refused=true;}
+    assert(refused && images.empty());st8(0x10a5a0,byte);
+    c=seed(test,0,false);st16(descriptor+82,0);refused=false;
+    try {run(c,true);}catch(const std::runtime_error&){refused=true;}
+    assert(refused && images.empty());
+    c=seed({1,17,7,0,0,false},0,false);refused=false;
+    try {run(c,true);}catch(const std::runtime_error&){refused=true;}
+    assert(refused && images.empty());
+}
+}
+int main(int argc,char **argv) {
+    assert(argc==3);std::ifstream elf(argv[1],std::ios::binary);
+    elf.seekg(0x1000);elf.read(reinterpret_cast<char*>(PS2_RAM+0x100000),9938616);assert(elf);
+    source_memory_revision::replace_ram(PS2_RAM);at1_tim2_transfer::submit.store(publish);
+    const std::string mode=argv[2];
+    const Case indexed{0x13,64,16,0,4,false};
+    if(mode=="payloads")for(const auto &test:std::array{
+        Case{0,32,8,0,0,false},Case{1,16,8,0,0,false},Case{2,32,8,0,0,false},
+        indexed,Case{0x1b,32,16,2,1,false},Case{0x14,32,16,0,4,false},
+        Case{0x24,64,16,2,1,false},Case{0x2c,64,16,2,4,true},Case{0x13,64,16,2,8,true}})
+        exercise(test,0,false);
+    else if(mode=="allocation")for(bool palette:{false,true})for(bool image:{false,true})for(bool failed:{false,true}) {
+        palette_retry=palette;image_retry=image;image_failed=failed;exercise(indexed,0,false);
+    } else if(mode=="residency")for(unsigned flags=0;flags<4;++flags)for(bool resident:{false,true})
+        exercise(indexed,flags,resident);
+    else if(mode=="yield")for(unsigned pause=1;pause<=8;++pause) {
+        palette_retry=image_retry=true;exercise(indexed,0,false,pause);
+    } else if(mode=="guards")guards();
+    else std::abort();
+    std::printf("PASS %s: native preload preserves source images, allocation, residency and publication order\n",argv[2]);
+}

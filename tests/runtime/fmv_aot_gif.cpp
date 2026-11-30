@@ -30,12 +30,6 @@ enum Trial { good, repeat, foreign, depth, path1, path2, external_present, alpha
              loop_owner_changed };
 Trial trial;
 bool real_roll_sdk, original_playback;
-bool tim2_sdk_test{},tim2_masked{},tim2_mid_mask{};
-unsigned tim2_source{},tim2_render{},tim2_raw{};
-std::array<unsigned,4> tim2_str_qwc{};
-std::array<unsigned,4> tim2_str_madr{};
-std::vector<std::uint8_t> tim2_upload;
-State tim2_state{};
 unsigned roll_ee, roll_render, roll_irq, roll_waits, roll_reads;
 constexpr unsigned gif_dma=0x1000a000u;
 Geometry shape{1};
@@ -147,7 +141,6 @@ void real_roll_call(Cpu &c,unsigned entry,unsigned depth) {
 void real_roll_dma(Cpu &c,unsigned entry,unsigned depth) {
 #include "fmv_sdk_dma.inc"
 }
-#include "tim2_sdk_boundary.inc"
 void unit_000D(Cpu &c,unsigned entry,unsigned depth) {
     assert(entry==131 && c.r[31].w[0]==0x14d51c);
     if (real_roll_sdk) {
@@ -166,10 +159,6 @@ void unit_0020(Cpu &c,unsigned entry,unsigned) {
     c.pc=c.r[31].w[0];
 }
 void unit_008F(Cpu &c,unsigned entry,unsigned depth) {
-    if (tim2_sdk_test && entry==158) {
-        tim2_sdk(c,entry,depth);
-        return;
-    }
     if (real_roll_sdk && entry==236) {
         const auto tadr=c.r[5].w[0];
         auto &tag=fast<Reg128>(source::physical(tadr)+144)->d[0];
@@ -269,7 +258,7 @@ std::uint8_t *aliased_ram(unsigned a) {
     assert((a>>28)==2 && p); return p;
 }
 std::uint32_t slow_ld32(unsigned a) {
-    if ((real_roll_sdk || tim2_sdk_test) && (a==gif_dma || a==gif_dma+0x30)) {
+    if (real_roll_sdk && (a==gif_dma || a==gif_dma+0x30)) {
         ++roll_reads;
         return dmac::read(a);
     }
@@ -279,12 +268,7 @@ std::uint64_t slow_ld64(unsigned a) {return load<std::uint64_t>(aliased_ram(a));
 void slow_ld128(unsigned,Reg128&) {std::abort();}
 void slow_st16(unsigned,std::uint16_t) {std::abort();}
 void slow_st32(unsigned a,unsigned v) {
-    if ((real_roll_sdk || tim2_sdk_test) && (a==gif_dma || a==gif_dma+0x10 || a==gif_dma+0x20 || a==gif_dma+0x30)) {
-        if (tim2_sdk_test && a==gif_dma && v==0x101u) {
-            assert(roll_irq<tim2_str_qwc.size());
-            tim2_str_qwc[roll_irq]=dmac::read(gif_dma+0x20);
-            tim2_str_madr[roll_irq]=dmac::read(gif_dma+0x10);
-        }
+    if (real_roll_sdk && (a==gif_dma || a==gif_dma+0x10 || a==gif_dma+0x20 || a==gif_dma+0x30)) {
         dmac::write(a,v);
     }
     else store(aliased_ram(a),v);
@@ -304,11 +288,6 @@ void intc_raise(unsigned){std::abort();}
 void dmac_raise(unsigned channel){
     assert(channel==2);
     ++roll_irq;
-    if (tim2_mid_mask) {
-        queue::role()=queue::Role::Ingress;
-        gif::set_path3_masked(bool(roll_irq&1u));
-        queue::role()=queue::Role::Emulation;
-    }
 }
 unsigned read32(unsigned){std::abort();}
 }
@@ -326,7 +305,7 @@ void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::u
     std::abort(); // HSE observation is not armed in this fixture
 }
 bool active(){return true;}
-bool ingress_active(){return tim2_sdk_test || (real_roll_sdk && trial==roll_masked);}
+bool ingress_active(){return real_roll_sdk && trial==roll_masked;}
 Role &role(){static Role value=Role::Emulation; return value;}
 Ring &outbox(){static Ring ring; return ring;}
 Ring &ingress(){return outbox();}
@@ -369,21 +348,6 @@ bool Ring::try_post_split(Type type,std::uint32_t a,std::uint32_t b,const void *
     return true;
 }
 void post(Type type,std::uint32_t arg0,std::uint32_t arg1,const void *data,std::uint32_t bytes) {
-    if (tim2_sdk_test && type==kGif && role()==Role::Ingress) ++tim2_raw;
-    if (tim2_sdk_test && type==kScratchUpload) {
-        assert(arg0==3 && (arg1==tim2_setup || arg1==tim2_pixels));
-        const auto *p=static_cast<const std::uint8_t *>(data);
-        if (role()==Role::Emulation) {
-            ++tim2_source;
-            role()=Role::Ingress;
-            gif::transfer_title_upload_queued(p,bytes,arg1);
-            role()=Role::Emulation;
-        } else {
-            ++tim2_render;
-            render_scratch_upload({type,bytes,arg0,arg1},p);
-        }
-        return;
-    }
     if (type==kScratchUpload) {
         assert(arg1==movie_upload && bytes==sizeof(MovieColumnDma::Source)+shape.strip_size());
         ++roll_render;
@@ -508,14 +472,10 @@ void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1:
     if(trial==new_content) assert(image!=first_image && image->blocks.back()==0x81000027u);
 }
 void image_begin(const State &s) {
-    if (tim2_sdk_test) { tim2_state=s; return; }
     assert((s.trxdir&3)==0 && s.trxreg==(strip_width|(std::uint64_t(shape.decoded_height())<<32)));
 }
-void image_source(const at1_tim2_transfer::SourceIdentity &source) {
-    assert(tim2_sdk_test && source && source.valid());
-}
+void image_source(const at1_tim2_transfer::SourceIdentity &) {std::abort();}
 void image_data(const std::uint8_t *data,std::size_t bytes) {
-    if (tim2_sdk_test) { tim2_upload.insert(tim2_upload.end(),data,data+bytes); return; }
     assert(bytes==shape.strip_size());
     const auto column=terminal_only() ? texflushes : uploads;
     if (terminal_only()) assert(column+1==shape.strips());
@@ -575,76 +535,10 @@ namespace ps2 {
 void dispatch(Cpu &,std::uint32_t,std::uint32_t) { std::abort(); }
 }
 
-static void check_tim2(const bool refused,const bool original) {
-    tim2_sdk_test=true;
-    roll_irq=roll_reads=tim2_source=tim2_render=tim2_raw=0;
-    tim2_upload.clear();
-    constexpr unsigned descriptor=0xadeae0+785*320;
-    constexpr unsigned image=0x1400000,palette=image+32768;
-    for (unsigned i=0;i<32768+1024;++i) PS2_RAM[image+i]=std::uint8_t((i*53u)^(i>>7));
-    st16(descriptor+8,19);
-    st16(descriptor+10,0);
-    st16(descriptor+22,256);
-    st16(descriptor+24,128);
-    st16(descriptor+82,1);
-    st32(descriptor+96,image);
-    st32(descriptor+100,palette);
-    const auto build=[&](unsigned packet,unsigned base,unsigned bw,unsigned psm,unsigned w,unsigned h) {
-        Cpu c{};
-        c.r[29].w[0]=0x1e20000;
-        c.r[31].w[0]=0xf00d;
-        c.r[4].w[0]=descriptor+packet;c.r[5].w[0]=base;c.r[6].w[0]=bw;c.r[7].w[0]=psm;
-        c.r[10].w[0]=w;c.r[11].w[0]=h;c.budget=20000;
-        gen::tim2_sdk(c,149u,0);
-        assert(c.pc==0xf00d && c.r[2].w[0]==6 && c.r[29].w[0]==0x1e20000);
-    };
-    build(208,0x3100,1,PSMCT32,16,16);
-    build(112,0x3000,4,PSMT8,256,128);
-    if (refused) st64(descriptor+112+80,ld64(descriptor+112+80)|(1ull<<58));
-    if (tim2_masked) {
-        queue::role()=queue::Role::Ingress;
-        gif::set_path3_masked(true);
-        queue::role()=queue::Role::Emulation;
-    }
-    const auto submit=[&](bool clut) {
-        Cpu c{};
-        c.r[29].w[0]=0x1e20000;c.r[16].w[0]=descriptor;c.budget=20000;
-        (original ? gen::tim2_publish_stock : gen::tim2_publish)(c,clut,0);
-        assert(c.pc==(clut?0x10a638u:0x10a700u) && c.r[29].w[0]==0x1e20000 && !c.r[2].w[0]);
-        assert(!dmac::read(gif_dma+0x20) && dmac::read(gif_dma)==1u);
-        const unsigned payload=clut?palette:image;
-        assert(dmac::read(gif_dma+0x10)==payload+(clut?1024:32768));
-        assert(g_shadow.buf==((std::uint64_t(clut?0x3100u:0x3000u)<<32)|
-            (std::uint64_t(clut?1u:4u)<<48)|(std::uint64_t(clut?PSMCT32:PSMT8)<<56)));
-        if (!tim2_masked) assert(tim2_state.bitbltbuf==g_shadow.buf && tim2_state.trxreg==g_shadow.reg &&
-               tim2_state.trxpos==g_shadow.pos && !tim2_state.trxdir);
-    };
-    submit(true);
-    if (!tim2_masked) assert(tim2_upload.size()==1024);
-    submit(false);
-    if (tim2_masked) {
-        assert(tim2_upload.empty() && tim2_render==0);
-        queue::role()=queue::Role::Ingress;
-        gif::set_path3_masked(false);
-        gif::vif1_idle();
-        queue::role()=queue::Role::Emulation;
-    }
-    assert(tim2_upload.size()==32768+1024 && !std::memcmp(tim2_upload.data(),PS2_RAM+palette,1024) &&
-           !std::memcmp(tim2_upload.data()+1024,PS2_RAM+image,32768));
-    assert((tim2_str_qwc==std::array<unsigned,4>{6,64,6,2048}));
-    assert((tim2_str_madr==std::array<unsigned,4>{descriptor+208,palette,descriptor+112,image}));
-    const unsigned expected=original ? 0u : refused ? 2u : 4u;
-    assert(roll_irq==4 && roll_reads==4 && tim2_source==expected && tim2_render==expected);
-    if (tim2_masked) assert(!tim2_raw);
-    std::fprintf(stderr,"TIM2 deferred submit EE=%u render=%u raw=%u setup/data=6/64,6/2048 bytes=33792 IRQ=%u reads=%u\n",
-                 tim2_source,tim2_render,tim2_raw,roll_irq,roll_reads);
-}
-
-
 int main(int argc,char **argv) {
     assert(argc==3 || argc==5 || argc>7);
     const std::string_view mode=argv[2];
-    assert(mode=="original" || mode=="player" || mode=="subtitles" || mode=="subtitle-wrong-sfd" || mode=="subtitle-no-manifest" || mode=="subtitle-composed" || mode.starts_with("tim2-sdk-"));
+    assert(mode=="original" || mode=="player" || mode=="subtitles" || mode=="subtitle-wrong-sfd" || mode=="subtitle-no-manifest" || mode=="subtitle-composed");
     if (argc>=5) {
         subtitle_witnesses=argv[3]; subtitle_sfd=argv[4];
         subtitle_size=std::filesystem::file_size(subtitle_sfd);
@@ -670,17 +564,6 @@ int main(int argc,char **argv) {
         assert(elf && header[0]<kRamSize && header[1] && header[1]<=64 && header[1]<=kRamSize-header[0]);
         elf.read(reinterpret_cast<char*>(PS2_RAM+header[0]),header[1]);
         assert(elf);
-    }
-    if (mode.starts_with("tim2-sdk-")) {
-        tim2_mid_mask=mode.ends_with("-mid-mask");
-        tim2_masked=!tim2_mid_mask && (mode.ends_with("-masked") || mode.find("-mixed-")!=mode.npos);
-        check_tim2(mode=="tim2-sdk-refused",mode=="tim2-sdk-control");
-        state::Writer saved;
-        gif::state(saved);
-        auto hash=0xcbf29ce484222325ull;
-        for (const auto byte:saved.out) hash=(hash^byte)*0x100000001b3ull;
-        std::printf("GIF state %016llx\n",static_cast<unsigned long long>(hash));
-        return 0;
     }
     st32(gp-32408,bank0); st32(gp-32404,bank1);
     st32(gp-32400,bank0); st32(gp-32396,bank1);

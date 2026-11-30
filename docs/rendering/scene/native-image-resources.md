@@ -20,9 +20,12 @@ bookkeeping остаются у менеджера. Его загрузочны�
 
 Неполный последний qword нельзя объявлять целым изображением: исходный SDK
 усекает такой transfer. Автор принимает только полностью опубликованный
-extent, с точной длиной meaningful bytes. Deferred TIM2 SDK имеет отдельный
-контракт: его setup/IMAGE, DMA completion и PATH3 mask ещё принадлежат
-`at1_tim2_transfer::Scope`.
+extent, с точной длиной meaningful bytes. Preload `0x10a534` также публикует
+изображение и нулевой банк палитры напрямую. Исходные allocator, eviction,
+residency и флаги пропуска сохраняются; удалены его TEXFLUSH, SDK waits и
+IMAGE DMA. Публикация остаётся на исходном месте между соседними командами.
+Исходный код проверяется при первой активации; запись в его диапазон или
+замена RAM сбрасывает проверку.
 
 ## HiP без размещения в VRAM
 
@@ -140,6 +143,9 @@ descriptors продолжают считаться загруженными, с
 - `test_native_texture_manager.py` исполняет оригинальные retail AOT функции
   и заменённые хвосты: CPU/RAM side effects, allocator, palette banks,
   yield, retirement и отсутствие прежних graphics calls.
+- `test_native_texture_preload.py` сравнивает preload с retail AOT: payload,
+  порядок публикаций, allocator/reclaim, residency, флаги, yield и отказ
+  при изменении исходного кода; старый graphics SDK не вызывается.
 - `test_native_image_resources.py` проверяет lifetime, meaningful padding,
   decoded color, TEXA/AEM, palette permutation и inheritance.
 - `test_scene_transport.py` проверяет реальные очереди, owned payload,

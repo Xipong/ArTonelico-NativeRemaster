@@ -27,7 +27,6 @@ UNITS = {
     '000D': '014759f42a844b1411b339f67d662afd51b8edc9cee649ff7a67ae793d24497e',
     '008F': '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53',
     '0001': '06abfed48c662a9581a01357bb1438de9cd09e7cd3c10ece8559f9b9ef123883',
-    '0002': '14e4a1d45e66ec1df1aef4c3e7e66c874e1c5160f15ec4a9a070a81eac49acc5',
     '0003': '388d3bed0cf590d7bade1a6025fd7628878939064b85e02234017ca4eda6548b',
     '0004': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
     '0026': '53106ecfb500faed7449154091949ea020188ee4150cb0fd4e0172d0f8a44651',
@@ -109,24 +108,6 @@ def test_fmv_aot_to_gif(tmp_path):
     (tmp_path/'fmv_sdk_call.inc').write_text(sdk_source('000D', (('001351AC','0013520C'),)))
     (tmp_path/'fmv_sdk_dma.inc').write_text(sdk_source('008F', (('0033FA78','0033FAB0'),
         ('0033F350','0033F3C0'),('0033F448','0033F470'),('0033F7D8','0033F840'))))
-    import instrument_effect_asset_units as effects
-    effects.authenticate_elf(raw)
-    tim2_author=effects.instrument_tim2_submit(units['0002'])
-    sdk=units['008F']
-    (_table,)=re.findall(r'^const std::uint16_t entries_008F\[4096\] = \{.*?^\};',sdk,re.M|re.S)
-    sdk_slice=unit_slice(sdk,'0033E018','0033E200')+'\nstd::abort();\n'+unit_slice(sdk,'0033E340','0033E4C0')+'\nstd::abort();\n'
-    cases=' '.join(case.strip() for case in re.findall(r'^ *case \d+u: goto L_(?:0033E018|0033E084|0033E0A4|0033E0B0|0033E0BC|0033E340);$',sdk,re.M))
-    (_table_header,)=re.findall(r'^\s*const std::uint16_t entries_008F\[4096\]',_table,re.M)
-    (tmp_path/'tim2_sdk_boundary.inc').write_text(
-        _table+'\nvoid tim2_sdk(Cpu &c, unsigned entry, unsigned depth) {\ndispatch_entry:\nswitch(entry) { '+cases+
-        ' default:std::abort(); }\n'+sdk_slice+'\n}\n'+
-        ''.join(f'void {name}(Cpu &c,bool palette,unsigned depth) {{\n'
-                f'if(palette) goto L_{clut};goto L_{image};\n'
-                + unit_slice(unit,clut,clut_end)+'\nreturn;\n'
-                + unit_slice(unit,image,image_end)+'\n}\n'
-                for name,unit,clut,clut_end,image,image_end in (
-                    ('tim2_publish',tim2_author,'0010A62C','0010A638','0010A6F4','0010A700'),
-                    ('tim2_publish_stock',units['0002'],'0010A62C','0010A638','0010A6F4','0010A700'))))
     generated = tmp_path / 'fmv_bound_aot.inc'
     generated.write_text('\n'.join(funcs))
 
@@ -149,13 +130,6 @@ def test_fmv_aot_to_gif(tmp_path):
                     *['-I'+str(p) for p in (tmp_path, RT/'include', RT/'src', ROOT/'native', RT.parent/'engine/include')],
                     str(ROOT/'tests/runtime/fmv_aot_gif.cpp'),
                     str(RT/'src/gs/gif.cpp'), str(RT/'src/dmac.cpp'), '-o', str(exe)], check=True, timeout=120)
-    hashes=[]
-    for mode in ('tim2-sdk-control','tim2-sdk-native','tim2-sdk-refused','tim2-sdk-masked','tim2-sdk-mid-mask'):
-        result=subprocess.run([str(exe),str(blob),mode],capture_output=True,text=True,timeout=30)
-        print(result.stdout+result.stderr)
-        assert result.returncode==0
-        hashes.append(re.findall(r'GIF state ([0-9a-f]+)',result.stdout))
-    assert len(hashes[0])==1 and hashes[0]==hashes[1]==hashes[3]==hashes[4]
     for mode in ('player', 'original'):
         subprocess.run([str(exe), str(blob), mode], check=True, timeout=30)
     if os.environ.get('AT1_FMV_SUBTITLE_WITNESSES'):

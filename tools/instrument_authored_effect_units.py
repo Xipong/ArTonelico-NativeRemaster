@@ -618,7 +618,7 @@ def plan(source, elf, *, profile=PRODUCTION):
             raise ValueError('authored effect AOT unit missing or symlinked: '+name)
         before=path.read_bytes()
         text=before.decode('ascii')
-        after=(graph_unit(name,text,profile) if name in SCOPES else instrument_unit(name,text)).encode('ascii')
+        after=(graph_unit(name,text,profile) if name in SCOPES else instrument_unit(name,text,raw)).encode('ascii')
         files[name]=(before,after)
     return {'format':FORMAT,'slice':profile,'elf_sha256':digest(raw),
             'units':{n:{'before':digest(b),'after':digest(a)} for n,(b,a) in files.items()}},files
