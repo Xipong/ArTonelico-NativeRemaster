@@ -258,7 +258,6 @@ namespace ps2::ipu { void dma_started(int){std::abort();} }
 namespace ps2::vif {
 void transfer(int,const std::uint8_t *,unsigned){std::abort();}
 void transfer_words(int,const unsigned *,unsigned){std::abort();}
-void transfer_capture_setup(const std::uint8_t *,const ps2::gs::at1_new_game_transition::ReadbackSlice &){std::abort();}
 bool stalled(int){return false;}
 }
 namespace ps2 { alignas(64) std::uint8_t g_vu0_code[4096],g_vu0_mem[4096]; }
@@ -394,6 +393,7 @@ void image_begin(const State &s) {
         assert(s.trxreg==(16ull|(16ull<<32)));
     }
 }
+void image_source(const at1_tim2_transfer::SourceIdentity &) { std::abort(); }
 void record_new_game_upload(const std::uint8_t *data,std::size_t bytes,unsigned w,unsigned h) {
     const auto x=unsigned(new_game_upload.trxpos>>32)&2047u, y=unsigned(new_game_upload.trxpos>>48)&2047u;
     assert(new_game_upload.trxreg==(w|(std::uint64_t(h)<<32)) && bytes==w*h*3 &&
@@ -451,7 +451,7 @@ void load_clut(std::uint64_t tex0,std::uint64_t){
 }
 void download(std::uint8_t*,unsigned,unsigned){std::abort();}
 bool download_async(std::uint8_t*,unsigned,unsigned,unsigned){std::abort();}
-std::span<const std::uint8_t> native_capture_page(unsigned,unsigned){std::abort();}
+
 void reset_title(){std::abort();}
 void reset_downloads(bool){std::abort();}
 void draw_fmv(const State &,const Vertex (&)[2],std::shared_ptr<const at1::hd::Image>,bool){std::abort();}

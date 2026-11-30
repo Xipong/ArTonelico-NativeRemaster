@@ -46,9 +46,11 @@ def built_state_machine(tmp_path_factory):
         'at1_native_resources.cpp', 'at1_resource_package.cpp', 'at1_resource_file.cpp',
         'at1_native_lzr.cpp', 'at1_native_strings.cpp'))]
     inputs = [R / 'src/system.cpp', R / 'include/ps2/state.hpp', R / 'include/ps2/cpu.hpp',
-              R / 'include/ps2/memory.hpp', *(P / 'native' / name for name in (
+              R / 'include/ps2/memory.hpp', R / 'include/at1_display_source.hpp',
+              R / 'include/at1_hip_textures.hpp', R / 'include/at1_tim2_transfer.hpp',
+              R / 'include/source_memory_revision.hpp', *(P / 'native' / name for name in (
                   'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
-                  'at1_native_strings.hpp')), R / 'src/gs/clut_comparators.hpp', *sources]
+                  'at1_native_strings.hpp', 'at1_display_resources.hpp')), R / 'src/gs/clut_comparators.hpp', *sources]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     source = inputs[0].read_text()
     body = re.search(r'^void machine_state\(state::Stream &s\) \{.*?^\}', source, re.M | re.S)[0]
@@ -105,7 +107,7 @@ def production(built_state_machine):
     return root, exe, info
 
 
-@pytest.mark.parametrize('filename', ['v17-0.state', 'v17-2.state', 'v17-64.state', 'v17-0-inactive.state'])
+@pytest.mark.parametrize('filename', [f'v{layout.CURRENT_STATE_VERSION}-{suffix}.state' for suffix in ('0','2','64','0-inactive')])
 def test_actual_writer_offsets_and_both_diagnostic_consumers(production, tmp_path, filename):
     root, exe, info = production
     expected = next(x for x in info['states'] if x['file'] == filename)
@@ -141,7 +143,7 @@ def test_actual_writer_offsets_and_both_diagnostic_consumers(production, tmp_pat
 # subsystem tail is deliberately sparse; these controls assert preflight only.
 def envelope(production, tmp_path, prefix=None):
     root, _, info = production
-    expected = next(x for x in info['states'] if x['file'] == 'v17-2.state')
+    expected = next(x for x in info['states'] if x['file'] == f'v{layout.CURRENT_STATE_VERSION}-2.state')
     source = root / expected['file']
     with source.open('rb') as f:
         header = bytearray(f.read(expected['ram_offset']))
@@ -203,7 +205,7 @@ def test_hostile_prefix_matches_actual_native_structural_guards(production, tmp_
 
 @pytest.mark.parametrize('size', [0, 7, 8, 11, 12, 19, 20, 23, 24, 87, 88, 111, 1623, 1624, 1631, 1632, 3087])
 def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_path, size):
-    with (production[0]/'v17-2.state').open('rb') as f:
+    with (production[0]/f'v{layout.CURRENT_STATE_VERSION}-2.state').open('rb') as f:
         truncated = f.read(size)
     with pytest.raises(ValueError, match='truncated'):
         layout.read_layout(io.BytesIO(truncated))
@@ -219,7 +221,8 @@ def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_pa
     assert not tuple(owned.iterdir())
 
 
-@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', 'version18', 'end', 'frame-short', 'overlapping-end'])
+@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10',
+                                  f'version{layout.CURRENT_STATE_VERSION+1}', 'end', 'frame-short', 'overlapping-end'])
 def test_wrong_headers_versions_and_truncated_frame_envelope(production, tmp_path, damage):
     path, data, expected = envelope(production, tmp_path)
     ee = expected['cpu_offset']-8
@@ -240,7 +243,7 @@ def test_wrong_headers_versions_and_truncated_frame_envelope(production, tmp_pat
 
 
 def test_active_prefix_inspection_is_not_verified_package_load(production):
-    path = production[0]/'v17-2.state'
+    path = production[0]/f'v{layout.CURRENT_STATE_VERSION}-2.state'
     with path.open('rb') as f: result = layout.read_layout(f)
     assert result.resource_active and not result.metadata()['resource_package_verified']
     assert run([production[1], 'prefix', BLOB, path]).strip() == 'accepted'

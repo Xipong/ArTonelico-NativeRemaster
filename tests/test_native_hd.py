@@ -89,6 +89,11 @@ class NativeHD(unittest.TestCase):
         p = self.run_binary(binary, [self.out/'source-cache'])
         self.assertIn('NATIVE_HD_SOURCE_CACHE PASS', p.stdout)
 
+    def test_native_owned_images_and_palettes_preserve_compatible_keys_without_shadow(self):
+        binary = self.compile(P/'tests/native_hd_owned_source_cpu.cpp', 'hd-owned-source')
+        p = self.run_binary(binary, [self.out/'owned-source'])
+        self.assertIn('NATIVE_HD_OWNED_SOURCE PASS', p.stdout)
+
     def test_bitplane_hazard_and_write_coherence(self):
         binary = self.compile(P/'tests/native_hd_bitplanes_cpu.cpp', 'hd-bitplanes')
         for phase in ('planner', 'writes', 'masks'):

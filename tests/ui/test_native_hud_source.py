@@ -77,7 +77,8 @@ def transformed(tmp_path, monkeypatch):
             kind, register = sprite, 0
         else:
             expression = f"{wide.SESSION}.party_panel_xyz(c, {sprite}, {original})"
-            expected = f"{wide.SESSION}.hud_panel_store(c, {sprite}, {address}, {original});"
+            texture = ", c.r[18].w[0]" if pc in (0x1149AC, 0x114A00) else ""
+            expected = f"{wide.SESSION}.hud_panel_store(c, {sprite}, {address}, {original}{texture});"
             match = re.fullmatch(r"c\.r\[(\d+)\]\.w\[0\]", sprite)
             kind, register = ("panel", int(match[1])) if match else ("frame", 0)
         # Check every original byte when undoing these exact witness calls.

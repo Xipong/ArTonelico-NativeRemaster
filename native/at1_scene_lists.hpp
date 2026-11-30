@@ -3,6 +3,7 @@
 #include "at1_scene_visibility.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_geometry.hpp"
+#include "at1_texture_manager.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_battle_pointer.hpp"
@@ -1276,7 +1277,12 @@ submit: {
         for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
         const auto ctx=ld8(record+context_at);
         if(ctx>1)throw std::runtime_error("Invalid environment material context");
-        draw.tex0=ld64(table()+32);
+        const auto texture=table();
+        if(std::int16_t(ld16(record+handle_at))<0 || !field_camera::span(texture,320))
+            throw std::runtime_error("Invalid environment texture descriptor");
+        draw.tex0=ld64(texture+32);
+        draw.image_source={texture,0,0};
+        draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         draw.prim=unsigned((ld64(flow.tag+16*ctx)>>47)&0x7ff);
         const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
         if(!consumer || !consumer(c,r[flow.display_reg].w[0],draw))
@@ -1374,7 +1380,11 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         const auto texture=detail::field_texture(c,slot);
         const auto context=ld8(record+338);
         if(context>1)throw std::runtime_error("Native floor has invalid material context");
+        if(slot<0 || !field_camera::span(texture,320))
+            throw std::runtime_error("Invalid floor texture descriptor");
         draw.tex0=ld64(texture+32);
+        draw.image_source={texture,0,0};
+        draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         draw.prim=unsigned((ld64(0x992a00+16*context)>>47)&0x7ffu);
         const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
         if(!submit || !submit(c,c.r[21].w[0],draw))

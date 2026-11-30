@@ -97,10 +97,14 @@ HD_NATIVE_SOURCES = {
 HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 # World scene/camera producers owned by the runtime, not project adapters.
 SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
+                        'runtime/include/at1_display_source.hpp',
+                        'runtime/include/at1_native_capture_source.hpp',
+                        'runtime/include/at1_ui_texture_source.hpp',
                         'runtime/include/at1_field_camera.hpp',
                         'runtime/include/at1_scene_source.hpp',
                         'runtime/include/at1_scene_camera.hpp',
-                        'runtime/include/at1_hip_scene.hpp')
+                        'runtime/include/at1_hip_scene.hpp',
+                        'runtime/include/at1_hip_textures.hpp')
 RETIRED_PROJECT_MIRRORS = ('native/at1_hd_sampling.wgsl', 'native/at1_scene_source.hpp',
                            'native/at1_hip_scene.hpp')
 SLICE_NATIVE_SOURCES = {
@@ -115,7 +119,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp',
     'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
     'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
-    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_display_resources.hpp', 'at1_native_capture.hpp',
     'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp',
     'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp',
     'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp',

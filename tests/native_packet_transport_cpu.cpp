@@ -83,6 +83,7 @@ bool render() {
 }
 }
 std::vector<std::uint8_t> image_bytes;
+std::vector<at1_tim2_transfer::SourceIdentity> image_sources;
 void write_image(const std::uint8_t *data,unsigned n){image_qwords+=n;image_bytes.insert(image_bytes.end(),data,data+n*16);}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
 namespace queue {
@@ -179,7 +180,7 @@ auto held_state(){
 }
 void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
- ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::image_bytes.clear();ps2::gs::reject_gpu=false;ps2::gs::trace=false;
+ ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::image_bytes.clear();ps2::gs::image_sources.clear();ps2::gs::reject_gpu=false;ps2::gs::trace=false;
  ps2::gs::g_title_capture={};ps2::gs::g_new_game_scratch={};ps2::gs::g_new_game_band={};
  ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::ingress_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
@@ -213,7 +214,10 @@ void drain(bool ingress){
    ps2::at1_tim2_transfer::Setup setup{};
    check(item.bytes.size()==sizeof setup);std::memcpy(&setup,data,sizeof setup);check(setup.valid());
    if(ingress)gif::hold_upload({setup,0,{}},nullptr);
-   else gif::render_tim2_image_begin(setup.buf,setup.rect,setup.qwc);
+   else {
+    gif::render_tim2_image_begin(setup.buf,setup.rect,setup.qwc);
+    ps2::gs::image_sources.push_back(setup.source);
+   }
   }else{
    check(item.arg1==ps2::gs::queue::tim2_pixels && item.bytes.size()%16==0);
    const auto qwc=unsigned(item.bytes.size()/16);
@@ -438,6 +442,7 @@ void mixed_enter_tim2() {
        held.uploads[4].offset==pixels.size());
  one();check(gs::writes==stock && gs::image_qwords==0);
  one();check(gs::writes.size()==stock.size()+4 && gs::image_qwords==2);
+ check(gs::image_sources==std::vector<at1_tim2_transfer::SourceIdentity>{{}});
  one();check(gs::writes.size()==2*stock.size()+4 && gs::image_qwords==2);
  one();check(gs::writes.back()==std::pair<unsigned,std::uint64_t>{127,55} && gs::image_qwords==2);
  one();check(gs::writes.back()==std::pair<unsigned,std::uint64_t>{1,71} && held.empty());
@@ -556,18 +561,18 @@ void generic_tim2_descriptors() {
   std::fill_n(g_ram+desc,320,0);
   const auto format=palette?2u:r.format,width=palette?8u:r.width,height=palette?2u:r.height,pitch=palette?1u:r.pitch;
   const unsigned qwc=(width*height*tim::transfer_bits(format)+127)/128;
-  const tim::Setup setup{(std::uint64_t(format)<<56)|(std::uint64_t(pitch)<<48)|(0x2000ull<<32),
+  const unsigned destination=0x2000u-selector*32u; // relocation does not rename the source object
+  const tim::Setup setup{(std::uint64_t(format)<<56)|(std::uint64_t(pitch)<<48)|(std::uint64_t(destination)<<32),
                          width|(std::uint64_t(height)<<32),qwc};
   check(setup.valid());packet(header,setup);
   st16(desc+8,r.format);st16(desc+10,2);st16(desc+22,r.width);st16(desc+24,r.height);st16(desc+82,1);
   st16(desc+304,selector);st16(desc+306,7); // other cached selector is not the submitted bank
-  st32(desc+(palette?4:0),0x2000);st32(desc+(palette?100:96),base);
-  const auto pixels=base+(palette?selector*qwc*16:0);
+  const auto pixels=base+selector*qwc*16;
+  st32(desc+(palette?4:0),destination);st32(desc+(palette?100:96),pixels);
   for(unsigned i=0;i<qwc*16;++i)g_ram[pixels+i]=std::uint8_t(i*53+selector);
   Cpu c{};c.r[16].w[0]=0x30000000u|desc;c.r[4].w[0]=0x20000000u|header;c.r[5].w[0]=0x30000000u|pixels;
-  c.r[palette?18:17].w[0]=r.id;c.r[31].w[0]=palette?0x10cf14:0x10cd58;c.r[14].w[0]=qwc*16;
   {
-   tim::Scope scope(c,palette,tim::Source::texture_manager);check(tim::active && !tim::active->header_sent);
+   tim::Scope scope(c,palette);check(tim::active && !tim::active->header_sent);
    check(!gif::try_tim2_upload(header+16,g_ram+header,6) && q::ingress_messages.empty() && q::render_messages.empty());
    check(gif::try_tim2_upload(header,g_ram+header,6) && tim::active->header_sent);
    check(!gif::try_tim2_upload(pixels+16,g_ram+pixels,qwc));
@@ -576,12 +581,14 @@ void generic_tim2_descriptors() {
   check(!tim::active);
   const std::vector<std::uint8_t> expected(g_ram+pixels,g_ram+pixels+qwc*16);
   std::fill_n(g_ram+pixels,qwc*16,0xff); // the queue owns the submitted palette/image
+  st16(desc+304,selector+1); // queued identity also survives source mutation
   flush();check(gs::image_bytes==expected);
+  check(gs::image_sources==std::vector<tim::SourceIdentity>{{desc,unsigned(palette),0}});
   check(gs::image_qwords==qwc && !gif::g_paths[3].active && gif::g_paths[3].loop==qwc);
   check(gs::writes.size()==4 && gs::writes[0]==std::pair<unsigned,std::uint64_t>{0x50,setup.buf} &&
         gs::writes[2]==std::pair<unsigned,std::uint64_t>{0x52,setup.rect});
-  c.r[palette?18:17].w[0]=r.id+1;
-  {tim::Scope wrong_descriptor(c,palette,tim::Source::texture_manager);check(!tim::active);}
+  c.r[16].w[0]=desc+320;
+  {tim::Scope wrong_descriptor(c,palette);check(!tim::active);}
  }
  // Split IMAGE uses the same open transfer. Native admission can refuse the
  // fragment without losing the admitted setup or repeating its GS writes.
@@ -603,12 +610,15 @@ void generic_tim2_descriptors() {
   std::fill_n(g_ram+pixels,128,0xee);drain(true);
   if(masked){check(gs::image_bytes.empty());gif::set_path3_masked(false);}
   drain(false);check(gs::image_bytes==expected && !gif::g_paths[3].active && gs::writes.size()==4);
+  check(gs::image_sources==std::vector<tim::SourceIdentity>{{desc,0,0}});
  }
  // Extent, format, pitch, payload size and unexpected setup operations refuse.
  check(!tim::Setup{0x1304000000000000ull,256ull|(128ull<<32),2047}.valid());
  check(!tim::Setup{0x1301000000000000ull,256ull|(128ull<<32),2048}.valid());
  check(!tim::Setup{0x3f04000000000000ull,256ull|(128ull<<32),2048}.valid());
  check(!tim::valid_payload(0) && !tim::valid_payload(17) && !tim::valid_payload(0x80000));
+ check(!tim::SourceIdentity{0,1,0}.valid() && !tim::SourceIdentity{16,0,1}.valid());
+ check(!tim::SourceIdentity{17,1,0}.valid() && !tim::SourceIdentity{kRamSize,1,0}.valid());
 }
 
 int main(){try{

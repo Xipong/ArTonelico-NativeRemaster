@@ -58,7 +58,9 @@ def test_numeric_gif_retirement(tmp_path):
     write = write[:write.index('    case 0x14:')] + alpha + '\n    default: break;\n    }\n}'
     signatures = ('void load_clut(std::uint64_t tex0) {', 'static inline void kick(',
                   'static inline void vertex(')
-    bodies = '\n'.join(scope(source, s) for s in signatures) + '\n' + write + '\n'
+    bodies = scope(source, 'struct WorldMaterialBinding {') + ';\n' + \
+        'std::array<WorldMaterialBinding,2> g_world_material_bindings{};\n' + \
+        '\n'.join(scope(source, s) for s in signatures) + '\n' + write + '\n'
     bodies += scope(source, 'void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {')
     (tmp_path / 'number_retirement.inc').write_text(bodies)
     gif = (RT / 'src/gs/gif.cpp').read_text()

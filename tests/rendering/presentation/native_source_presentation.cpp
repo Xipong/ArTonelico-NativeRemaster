@@ -3,6 +3,7 @@
 // retail executable is needed to exercise the actual presentation lifecycle.
 #include "at1_widescreen.hpp"
 #include "at1_dialogue_scene.hpp"
+#include "at1_display_resources.hpp"
 #include "at1_scene_source.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
@@ -62,6 +63,7 @@ std::uint32_t g_published_sources=0;
 scene_source::Frame g_source_frame;
 /*PRODUCTION_SOURCE_STATE*/
 bool g_present_movie=false;
+std::optional<::at1::display_resources::Turn> g_native_display_control;
 at1::camera::AspectRatio g_next_scene_aspect=at1::camera::classic_aspect;
 std::atomic<std::uint32_t> g_received_sources{0};
 std::uint64_t g_pmode{},g_smode1{},g_smode2{},g_srfsh{},g_synch1{},g_synch2{},g_syncv{},

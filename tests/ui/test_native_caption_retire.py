@@ -25,7 +25,9 @@ def test_native_caption_gs_state_retirement():
     write = write[:write.index('    case 0x14:')] + nop
     body = '\n'.join(scope(source, signature) for signature in (
         'static inline void kick(', 'static inline void vertex('))
-    body = scope(source, 'void load_clut(std::uint64_t tex0) {') + '\n' + body
+    body = scope(source, 'struct WorldMaterialBinding {') + ';\n' + \
+        'std::array<WorldMaterialBinding,2> g_world_material_bindings{};\n' + \
+        scope(source, 'void load_clut(std::uint64_t tex0) {') + '\n' + body
     body += '\n' + write + '\n' + '\n'.join(scope(source, signature) for signature in (
         'bool native_sprite_ready() {', 'void retire_native_sprite(const at1::native_ui::Canvas &canvas) {',
         'void retire_native_texture(const at1::native_ui::Canvas &canvas) {'))

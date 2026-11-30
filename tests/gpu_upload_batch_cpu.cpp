@@ -1349,6 +1349,17 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui:
                          std::uint32_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool, float) {}
+std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &) { fake::forbidden();return {}; }
+bool scene_scratch_write_isolated(std::uint64_t,std::uint64_t) { fake::forbidden();return false; }
+void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &bindings) {
+    for(const auto &binding:bindings)fake::check(!binding.color && !binding.depth,"CPU transfer fixture acquired native display surfaces");
+}
+std::array<SceneSurfaceBinding,2> scene_surface_bindings() { return {}; }
+SceneSurfaceRead scene_read_surface(std::uint64_t) { fake::forbidden();return {}; }
+void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
+    fake::check(values.empty(),"CPU transfer fixture restored native display pixels");
+}
+void scene_restore_surfaces() {} // this fixture has no native display resources
 bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, const char **reason) {
     if (reason) *reason = "fixture";
     return false;

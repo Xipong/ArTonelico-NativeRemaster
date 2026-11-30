@@ -22,6 +22,7 @@ namespace at1::hd { struct Image; }
 namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
 
 namespace ps2::gs::gpu::hw {
+namespace native_image { struct Texture; }
 struct Context {
     At1HalDevice device;
     At1HalQueue queue;
@@ -149,6 +150,9 @@ struct SceneBatch {
     std::span<const ScenePortrait> pointer_parts{}; // passive source group, no draw suppression
     bool pointer_ordinals_valid=true;
     std::uint64_t input_source{}; // ordered GS source token, independent of EE progress
+    std::span<const std::shared_ptr<const native_image::Texture>> native_images;
+    std::uint64_t color_resource{},depth_resource{};
+    bool initialize_surfaces{};
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -160,7 +164,17 @@ struct SceneDisplay {
     bool movie_observed = false;
     bool classic_gameplay = false; // ordinary 4:3 source, not an aspect override or a certified FMV
     bool classic_raster = false; // eligible actual scanout; the exact bank must still prove its raster
+    std::uint64_t color_resource{};
 };
+// Only the remaining address-based authors use this boundary. Native draws
+// and scanout name their surfaces directly; the stored owners use these IDs.
+struct SceneSurfaceBinding {
+    std::uint64_t color{},depth{};
+    std::uint32_t bp{},bw{},psm{},zbp{},zpsm{};
+    std::uint32_t width{},height{}; // native logical extent, independent of the legacy row pitch
+};
+void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &);
+std::array<SceneSurfaceBinding,2> scene_surface_bindings();
 // Sole raster owner, also used offscreen. Source-memory conversion keeps its
 // separate transfer/scanout ABI and never draws a primitive.
 bool scene_init(Context &ctx);
@@ -189,6 +203,8 @@ FringePosition scene_fringe_position(const FringeMaterial &material, const std::
 // planner has already authenticated the uploaded source and chosen the DDS.
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
                  std::span<const std::uint32_t> arena = {});
+std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
+void scene_display_target(const SceneBatch &);
 
 // Direct source-resource submission. Local geometry belongs to the location,
 // independently of camera samples and presentation targets. Material words are
@@ -202,6 +218,8 @@ struct SceneWorldDraw {
     std::array<std::uint32_t,4> replacement_rect{};
     std::uint64_t replacement_generation{};
     bool static_texture{};
+    std::shared_ptr<const native_image::Texture> native_image;
+    std::uint64_t color_resource{},depth_resource{};
 };
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
@@ -282,6 +300,37 @@ struct SceneTexture {
 // A refused destination must not publish a seal or consume one-shot layers.
 using SceneTextureDestination = bool (*)(At1HalTextureView, void *);
 SceneTexture scene_seal_texture(SceneTextureDestination destination = nullptr, void *context = nullptr);
+// Read-only resource value at the caller's ordered position. It does not
+// select scanout, resume a target, record presentation or grant write access.
+struct SceneColorRead {
+    At1HalTexture color{};
+    At1HalTextureView view{};
+    std::shared_ptr<const void> owner;
+    std::uint64_t resource{},generation{};
+    std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
+    float x_scale{1};
+    explicit operator bool() const { return color && view && owner && resource && generation; }
+};
+SceneColorRead scene_read_color(std::uint64_t resource);
+struct SceneSurfaceRead {
+    SceneColorRead color;
+    At1HalTexture integer{},depth{};
+    std::shared_ptr<const void> depth_owner;
+    std::uint64_t depth_resource{};
+    bool exact_float{},widescreen{};
+    explicit operator bool() const { return color && integer && depth && depth_owner && depth_resource; }
+};
+SceneSurfaceRead scene_read_surface(std::uint64_t resource);
+struct SceneSurfaceValue {
+    std::uint64_t color_resource{},depth_resource{};
+    std::uint32_t width{},height{},logical_w{},logical_h{},scale{},exact_float{},widescreen{};
+    float x_scale{1};
+    std::vector<std::uint32_t> color,integer,depth;
+};
+void scene_restore_surface_values(std::vector<SceneSurfaceValue>);
+// Re-establish the published resources at a state/extent boundary, before
+// another writer or reader can address them. Never called by capture.
+void scene_restore_surfaces();
 void scene_reset(bool source_replaced = false);
 
 void scene_position(std::uint32_t commands);

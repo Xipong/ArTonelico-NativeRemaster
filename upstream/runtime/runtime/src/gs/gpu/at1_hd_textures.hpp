@@ -14,6 +14,8 @@
 #include <vector>
 #include "at1_resource_identity.hpp"
 
+namespace ps2::gs::gpu::hw::native_image { struct Image; struct Palette; struct Texture; }
+
 namespace at1::hd {
 struct Location { std::uint32_t word, shift, mask; };
 using Locate = std::function<Location(std::uint32_t, std::uint32_t, std::uint32_t,
@@ -177,6 +179,7 @@ public:
     void bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>);
     // Pointer valid until bind_sources; never cached in a replacement Image.
     SourceMatch source_match(const Request &);
+    SourceMatch source_match_native(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
     // Read-only comparison for a typed native owner with an already validated
     // T8 atlas. CLD=1 observes the prospective CSM1/CT32 load from shadow VRAM;
     // CLD=0 observes the current latched slot. No binding, palette load, memo,
@@ -242,6 +245,11 @@ public:
     // computed_key is the legacy GS key, possibly empty even on a source-named
     // success. The selected file's stable key is returned in Image::key.
     std::shared_ptr<const Image> lookup(const Request &, std::string *computed_key = nullptr);
+    // Source-owned materials carry their own immutable pixels and selected
+    // palette. Their replacement lookup never reads the address shadow or a
+    // mutable CLUT slot; Request supplies only sampling/format interpretation.
+    std::shared_ptr<const Image> lookup_native(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, std::string *computed_key = nullptr);
     // Draw planning consumes both the evidence and its selected replacement.
     std::shared_ptr<const Image> lookup_observed(const Request &, SourceMatch &);
     // Owner-thread operation, like upload/lookup. No readback and no snapshot
@@ -259,6 +267,13 @@ public:
     // Only required source texels/CLUT entries need to be known. The existing
     // replacement-key resolver may independently require a wider known region.
     std::shared_ptr<const TextureSnapshot> snapshot(const Request &, TextureRect required, SnapshotStatus * = nullptr);
+    // The source lease supplies all pixels, palette selection and TEXA. This
+    // route works without a shadow allocation and retains the same DDS crop,
+    // raw-alpha and explicit replacement-refusal contract as snapshot().
+    std::shared_ptr<const TextureSnapshot> snapshot_native(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, SnapshotStatus * = nullptr);
+    std::shared_ptr<const TextureSnapshot> snapshot_native(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, TextureRect required, SnapshotStatus * = nullptr);
     void count_draw(std::uint64_t n) { stats_.draw += n; }
     void refuse() { ++stats_.reject; }
     const Stats &stats() const { return stats_; }
@@ -321,6 +336,23 @@ private:
     struct SourceHash { std::size_t operator()(const SourceKey &) const noexcept; };
     struct SourcePage { std::uint32_t page; std::uint64_t revision; };
     struct SourceMemo { std::uint64_t digest = 0; std::vector<SourcePage> pages; };
+    using NativeKey = std::array<std::uint64_t,23>;
+    using NativeSourceKey = std::array<std::uint64_t,4>;
+    struct NativeHash {
+        std::size_t operator()(const NativeKey &) const noexcept;
+        std::size_t operator()(const NativeSourceKey &) const noexcept;
+    };
+    struct NativeMemo {
+        std::weak_ptr<const ps2::gs::gpu::hw::native_image::Image> image;
+        std::weak_ptr<const ps2::gs::gpu::hw::native_image::Palette> palette;
+        std::string key, source_key;
+        SourceMatch match;
+        bool compatible_ready{}, source_ready{};
+    };
+    struct NativeSourceMemo {
+        std::weak_ptr<const ps2::gs::gpu::hw::native_image::Image> image;
+        std::uint64_t digest{};
+    };
     Locate locate_;
     bool enabled_ = false, original_tracking_ = false;
     const std::size_t budget_, locale_cap_;
@@ -362,6 +394,11 @@ private:
     // At most 2048 source descriptors, each with at most 512 physical pages.
     // Palette/TEXA/TCC/slot/file availability do not own source byte lifetime.
     std::unordered_map<SourceKey,SourceMemo,SourceHash> sources_;
+    // No strong image/CLUT references: queued draws own their lifetimes.
+    // Pixel digests survive palette changes; complete selections also cache
+    // negative and ambiguous source-catalogue evidence for the same leases.
+    std::unordered_map<NativeKey,NativeMemo,NativeHash> native_memo_;
+    std::unordered_map<NativeSourceKey,NativeSourceMemo,NativeHash> native_sources_;
     Stats stats_;
     void advance_revision();
     void touch_page(std::uint32_t page, std::uint32_t changed_bits);
@@ -370,10 +407,18 @@ private:
     std::uint32_t read(Location l, bool &ok) const;
     std::string hash(const Request &);
     const std::string &compatible_key(const Request &);
+    std::string native_hash(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
+    SourceMatch native_source_match(const Request &, const ps2::gs::gpu::hw::native_image::Texture &) const;
+    NativeMemo &native_memo(const Request &, const ps2::gs::gpu::hw::native_image::Texture &);
     bool ensure_tracking();
     void clear_tracking();
     std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused, const SourceMatch *observed = nullptr);
+    std::shared_ptr<const Image> lookup_native_selected(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, std::string *, bool *refused);
+    std::shared_ptr<const Image> lookup_resolved(const std::string &, const std::string &, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
+    std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
+        const ps2::gs::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);
     static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static std::shared_ptr<Payload> retain_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static void attach_payload(Cached &, std::shared_ptr<Payload>, std::shared_ptr<Image>);

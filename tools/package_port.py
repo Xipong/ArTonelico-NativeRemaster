@@ -105,7 +105,7 @@ SLICE_OPTIONAL_GROUPS = (
 )
 SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
-SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -1578,6 +1578,7 @@ def archive_slice_adapters(mode, source_pins, tools, resource_inputs):
         runtime_sources, inputs = (), ()
     elif mode == 'resource':
         modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+                   'at1_display_resources.hpp', 'at1_native_capture.hpp',
                    'at1_scene_provenance.hpp', 'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp',
                    'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp',
                    'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp',

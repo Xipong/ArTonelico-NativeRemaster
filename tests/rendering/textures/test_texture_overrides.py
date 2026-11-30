@@ -48,6 +48,12 @@ class TextureOverrides(unittest.TestCase):
     def test_all_source_layer_combinations_and_lazy_lookup(self):
         self.run_case('precedence')
 
+    def test_native_image_ownership_ignores_foreign_shadow_and_preserves_layer_selection(self):
+        self.run_case('native-owned')
+
+    def test_native_snapshots_own_pixels_palette_and_dds_crop_without_shadow(self):
+        self.run_case('native-snapshots')
+
     def test_user_hd_streaming_preserves_draws_priorities_and_frame_publication(self):
         self.run_case('background')
 

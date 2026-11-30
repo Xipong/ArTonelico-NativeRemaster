@@ -2,6 +2,8 @@
 // Later subsystems and unrelated cold-boot policies are controlled boundaries.
 // No game boot, AOT, graphics, device, input, original saves, or package writes.
 #include "at1_native_resources.hpp"
+#include "at1_display_source.hpp"
+#include "at1_hip_textures.hpp"
 #include "gs/clut_comparators.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
@@ -67,7 +69,12 @@ std::uint32_t timeline{};
 std::uint32_t reset_source_timeline(std::uint64_t) { return ++timeline; }
 ClutComparators comparators;
 std::uint32_t palette{};
-void state(state::Stream &s) { s.pod(palette); comparators.state(s); }
+void state(state::Stream &s) {
+    if (s.loading() && at1_display_source::owner.current())
+        check(at1_display_source::owner.current()->epoch==scene_source::world_epoch.load(),
+              "display source must restore before graphics state");
+    s.pod(palette); comparators.state(s);
+}
 }
 #define BOUNDARY(N) namespace N { void state(state::Stream &) {} }
 BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vu)
@@ -129,6 +136,10 @@ int main(int argc,char **argv) { try {
         return 0;
     }
     if (mode=="timeline") {
+        namespace display=::at1::display_resources;
+        auto &display_owner=at1_display_source::owner;
+        const display::SurfaceSpec display_spec{640,448,display::ColorFormat::rgb8,display::DepthFormat::unsigned16};
+        const display::Scanout scanout{640,448,true,false};
         auto select = [](std::uint32_t cld, std::uint32_t cbp, std::uint32_t palette) {
             if (gs::comparators.load(cld,cbp)) gs::palette=palette;
         };
@@ -142,13 +153,25 @@ int main(int argc,char **argv) { try {
                   "admitted restore must retire each owner once");
         };
         g_frames=10;select(2,11,0x1111);select(3,21,0x2211);
+        const auto past_display=display_owner.initialize(0xade9c0,scene_source::world_epoch.load(),display_spec,scanout);
+        display_owner.turn(0,{true,0x80332211,0});
         Capture past;machine_state(past);
         g_frames=99;select(4,12,0x1212);select(5,22,0x2222);
+        const auto future_display=display_owner.initialize(0xade9c0,scene_source::world_epoch.load(),display_spec,scanout);
+        display_owner.turn(99,{true,0x80665544,0});
         Capture future;machine_state(future);
+        const auto check_display=[&](const display::Lease &expected,std::uint32_t color) {
+            const auto &actual=display_owner.current();
+            check(actual && actual->colors==expected->colors && actual->depth==expected->depth &&
+                  actual->lifetime==expected->lifetime && actual->epoch==scene_source::world_epoch.load() &&
+                  at1_display_source::snapshot().last_clear.rgba==color,
+                  "display resources or persistent clear changed on timeline restore");
+        };
         // The first restore reuses old guest time but does not serialize host generation.
         auto &pointer=at1_desktop_pointer::session();
         load(past.out);
         check(g_frames==10 && gs::palette==0x2211 && pointer.timeline==1,"rewind");
+        check_display(past_display,0x80332211);
         select(4,11,0xbad);select(5,21,0xbad);
         check(gs::palette==0x2211,"CLD4/5 equal comparator changed the restored palette");
         select(4,12,0x3333);check(gs::palette==0x3333,"future CBP0 suppressed needed CLD4");
@@ -156,13 +179,16 @@ int main(int argc,char **argv) { try {
         // Same sequencing as quick F8: a tail short read mutates EE/GS, then
         // backup import must create a second timeline and restore both banks.
         load(future.out);
+        check_display(future_display,0x80665544);
         auto partial=past.out;
         partial.erase(partial.end()-10, partial.end()-8); // preserve the valid envelope
         bool started = false;
         check(!load_state_data(partial.data(), partial.size(), started) && started &&
               g_frames==10 && pointer.timeline==3,"partial restore did not retire pointer epoch");
+        check_display(past_display,0x80332211);
         load(future.out);
         check(g_frames==99 && pointer.timeline==4 && gs::palette==0x2222,"rollback");
+        check_display(future_display,0x80665544);
         select(4,12,0xbad);select(5,22,0xbad);
         check(gs::palette==0x2222,"rollback did not restore both comparators");
         load(future.out);
@@ -206,7 +232,7 @@ int main(int argc,char **argv) { try {
         }
         auto invalid=past.out;
         at1_fastboot::session().active=true;
-        for (std::uint32_t version : {4u, 10u, 12u, 14u, 15u, 16u, 18u}) {
+        for (std::uint32_t version : {4u, 10u, 12u, 14u, 15u, kStateVersion-1, kStateVersion+1}) {
             std::memcpy(invalid.data()+8, &version, sizeof version);
             refuse(invalid);
         }
@@ -217,6 +243,12 @@ int main(int argc,char **argv) { try {
         refuse(invalid);
         invalid.resize(12);
         refuse(invalid);
+        check_display(future_display,0x80665544);
+        const auto held_display=display_owner.current();
+        retire_native_timeline(true);
+        check(!display_owner.current() && held_display->colors==future_display->colors &&
+              past_display->colors!=future_display->colors,
+              "ELF retirement changed a retained display or kept its active owner");
         std::cout<<"state timeline, CLD4/5 and recovery PASS\n";
         return 0;
     }

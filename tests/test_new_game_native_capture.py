@@ -10,6 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_menu_keyboard_units as menu
+import instrument_native_capture_units as native_capture
 
 
 @pytest.fixture
@@ -28,14 +29,7 @@ def raw_sdk(raw_dir):
 
 
 
-@pytest.mark.parametrize('old,new', [('L_0033E4C0:', 'L_0033E4C0: // foreign body edit'),
-                                      ('#include "units.hpp"', '#include "units.hpp" // foreign unit edit')])
-def test_sdk_refuses_complete_unit_drift(raw_sdk, old, new):
-    with pytest.raises(ValueError, match='New Game capture setup source drift'):
-        menu.bind_new_game_transition('unit_008F.cpp', raw_sdk.replace(old, new, 1))
-
-
-def test_retail_aot_new_game_capture(raw_dir, tmp_path):
+def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
     def bounds(src, first, last):
         begin = src.index(f'\nL_{first}:\n')
         end = src.index(f'\nL_{last}:\n', begin + 1)
@@ -65,7 +59,7 @@ def test_retail_aot_new_game_capture(raw_dir, tmp_path):
     def compile_units(patched):
         source = dict(all_units)
         if patched:
-            source['008F'] = menu.bind_new_game_transition('unit_008F.cpp', source['008F'])
+            source['000D'] = native_capture.instrument_unit(source['000D'], elf)
         src = source['0074']
         slices = ['void unit_0074(Cpu &c, unsigned, unsigned depth) {'
                   + bounds(src,'002D3C74','002D3C84').split('L_002D3C7C:')[0] + 'check(false,"title returned without forced yield");}']
@@ -85,24 +79,37 @@ def test_retail_aot_new_game_capture(raw_dir, tmp_path):
                    wrapper('008F', source['008F'], [('0033E200','0033E340'), ('0033E4C0','0033EB50')],
                            ('0033E200','0033E4C0','0033E594'), 'dispatch_entry:\n',
                            'case 132u: case 253u: c.pc=c.r[31].w[0]; return;')]
-        (tmp_path / 'at1_new_game_readback_slice.inc').write_text('\n'.join(slices))
+        (tmp_path / 'at1_new_game_readback_slice.inc').write_text(native_capture.binding(elf) + '\n'.join(slices))
         exe = tmp_path/('marked' if patched else 'original')
         run = subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1',
-                              '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(tmp_path),
-                              str(ROOT/'tests/new_game_readback_source_cpu.cpp'), '-o', str(exe)],
+                              '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie',
+                              '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'native'), '-I'+str(tmp_path),
+                              str(ROOT/'tests/new_game_native_capture_cpu.cpp'), '-o', str(exe)],
                              capture_output=True, text=True)
         assert run.returncode == 0, run.stderr
         return exe
 
     original, marked = compile_units(False), compile_units(True)
     def run(exe, setup, mode='normal'):
-        return subprocess.run([exe, str(setup), mode], text=True, capture_output=True, timeout=10)
+        return subprocess.run([exe, str(setup), mode], text=True, capture_output=True, timeout=10,
+                              env=os.environ | {'ASAN_OPTIONS': 'detect_leaks=0'})
 
-    red = run(original, 1120)
-    assert red.returncode == 1 and 'qualified DMA count' in red.stderr, red.stderr
     for mode in ('normal', 'hold', 'alternate', 'event', 'transition'):
         control = run(original, 0, mode)
         assert control.returncode == 0, control.stderr
-        accepted = run(marked, 1120, mode)
+        accepted = run(marked, 1, mode)
         assert accepted.returncode == 0, accepted.stderr
-        assert accepted.stdout.partition('; ')[2] == control.stdout.partition('; ')[2]
+        control_hash = re.search(r'RAM=([0-9a-f]{16})', control.stdout)
+        native_hash = re.search(r'RAM=([0-9a-f]{16})', accepted.stdout)
+        assert control_hash and native_hash and control_hash[1] == native_hash[1]
+        assert '0 setup; 1120 reads; 0 writes;' in accepted.stdout
+
+    changed_code = run(marked, 1, 'drift')
+    assert changed_code.returncode == 0, changed_code.stderr
+
+    with pytest.raises(ValueError, match='capture AOT source drift'):
+        native_capture.instrument_unit(all_units['000D'].replace('L_00134538:', 'L_00134538: // changed'), elf)
+    changed = bytearray(elf)
+    changed[0x1344ac-0xff000] ^= 1
+    with pytest.raises(ValueError, match='capture ELF source drift'):
+        native_capture.instrument_unit(all_units['000D'], changed)

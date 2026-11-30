@@ -139,9 +139,33 @@ struct WorldMaterialRegister {
     std::uint64_t value{};
     bool operator==(const WorldMaterialRegister &) const = default;
 };
+// Authored image owner, independent of its current GS upload destination.
+// This handle selects the immutable upload revision at the ordered render
+// boundary; it never certifies that a reused source allocation is unchanged.
+// Zero means the source author has not supplied an image owner.
+struct ImageSource {
+    std::uint64_t object{};
+    std::uint32_t part{},bank{};
+    bool operator==(const ImageSource &) const = default;
+    explicit operator bool() const { return object!=0; }
+};
+// A material selects both an uploaded palette asset and its source layout.
+// Values are captured by its author before queueing; retained draws never
+// consult a mutable CLUT slot or the source descriptor again.
+struct PaletteSource {
+    enum class Order : std::uint32_t { linear,index4,index8 };
+    ImageSource image{};
+    std::uint32_t first{},count{},row{},column{};
+    Order order{Order::linear};
+    bool operator==(const PaletteSource &) const = default;
+    explicit operator bool() const { return bool(image); }
+};
 struct WorldMaterial {
     std::uint64_t revision{};
     std::vector<WorldMaterialRegister> registers;
+    ImageSource image_source{};
+    PaletteSource palette_source{};
+    std::array<ImageSource,6> mip_sources{};
 };
 // Original HiP programs expressed as native vertex parameters. All values
 // come from source matrices, light owners and material coefficients; no VU
@@ -207,6 +231,8 @@ struct MaterialTail {
     std::uint32_t fog{};
     std::uint32_t prmode{},prmodecont{};
     std::uint64_t test{};
+    ImageSource image_source{};
+    PaletteSource palette_source{};
 };
 
 inline constexpr unsigned floor_clip_capacity=8;
@@ -222,6 +248,9 @@ struct WorldDraw {
     // Explicit source write before sampling. Models with a material record
     // inherit its TEX0/CLUT instead of supplying a separate write.
     std::optional<std::uint64_t> tex0;
+    ImageSource image_source{};
+    PaletteSource palette_source{};
+    std::array<ImageSource,6> mip_sources{};
     // Atlas ownership follows the source material selected by this placement.
     std::optional<std::array<std::int32_t,4>> atlas_cell;
     std::uint32_t prim{};

@@ -55,7 +55,6 @@ void transfer_fade(const std::uint8_t *,unsigned,gs::scene_fade::Receipt) { unex
 void transfer_scene(const at1_scene_provenance::Message &) { unexpected(); }
 void transfer_hse(const std::uint8_t *,unsigned,std::span<const at1_scene_capture::hse_gif::Claim>) { unexpected(); }
 void transfer_q38(const std::uint8_t *,unsigned,const q38_source::Receipt &) { unexpected(); }
-void transfer_native_capture(const std::uint8_t *,unsigned,const gs::at1_new_game_transition::ReadbackSlice &) { unexpected(); }
 }
 
 void unit_008B(Cpu &,unsigned,unsigned) { unexpected(); }

@@ -258,23 +258,12 @@ def bind_old_band_dma(source):
 
 
 def bind_new_game_transition(name, source):
-    # Bind only the forward VIF1 setup STR. Reverse DMA, polling, and all
-    # guest instructions stay under the original owner.
+    # The complete SDK pin also authenticates the separate old-band GIF seam.
+    # The 134420 capture author itself is replaced by native surface reads.
     if name == 'unit_008F.cpp':
         if sha(source.encode()) != '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53':
             raise ValueError('New Game capture setup source drift')
-        store = '    st32((c.r[2].w[0]), c.r[4].w[0]);\n'
-        anchor = ('L_0033E774:\n'
-                  '    st32((c.r[3].w[0]), c.r[2].w[0]);\n'
-                  '    c.r[2].sd[0] = static_cast<std::int32_t>(0x10000000u);\n'
-                  '    set32(c.r[4], 0u + 257u);\n'
-                  '    c.r[2].d[0] = c.r[2].d[0] | 36864ull;\n')
-        if source.count(anchor + store) != 1:
-            raise ValueError('missing/duplicate New Game capture setup')
-        scope = ('    { const auto source = ps2::gs::at1_new_game_transition::capture_setup(c, {ps2::PS2_RAM, ps2::kRamSize});\n'
-                 '      ' + store.strip() + ' }\n')
-        source = source.replace(anchor + store, anchor + scope, 1)
-        return '#include "at1_new_game_transition.hpp"\n' + source
+        return source
 
     # After the full-unit pins. The original calls and separate fade at
     # 2CDD38 keep their authored order and continuation.
@@ -309,6 +298,8 @@ def instrument(folder, output, elf):
     result['unit_000D.cpp'] = bind_whole_backdrop(bind_title_backdrop(result['unit_000D.cpp'].decode())).encode()
     for name in ('unit_0073.cpp', 'unit_000D.cpp', 'unit_008F.cpp'):
         result[name] = bind_new_game_transition(name, result[name].decode()).encode()
+    from instrument_native_capture_units import instrument_unit as native_capture
+    result['unit_000D.cpp'] = native_capture(result['unit_000D.cpp'].decode(), data).encode()
     # The SDK source pin above covers the separate, disjoint normal-mode GIF STR.
     result['unit_008F.cpp'] = bind_old_band_dma(result['unit_008F.cpp'].decode()).encode()
     project=Path(__file__).resolve().parents[1]

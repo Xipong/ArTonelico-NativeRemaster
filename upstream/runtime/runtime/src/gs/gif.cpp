@@ -824,7 +824,7 @@ bool try_tim2_upload(unsigned address,const std::uint8_t *data,unsigned qwc) {
     if (!owner->header_sent) {
         if (local_hold) {
             release_before_transfer(g_held);
-            // Without a VU queue the ordinary scanner has not seen held
+            // Without an ingress queue the ordinary scanner has not seen held
             // bytes yet. Establish the source boundary before admission.
             if (!native_ui_transfer_ready()) return false;
         }
@@ -1254,20 +1254,6 @@ static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,st
 void transfer(int path,const std::uint8_t *data,std::uint32_t qwc) {
     transfer_impl(path,data,qwc,{});
 }
-void transfer_native_capture(const std::uint8_t *data, std::uint32_t qwc,
-                             const gs::at1_new_game_transition::ReadbackSlice &slice) {
-    // Match the ordinary Path2 handoff; an in-progress Path3 stream must go
-    // through the normal release path before any new native capture can own it.
-    // MSKPATH3 is set by this very VIF1 transfer; an empty masked path
-    // does not block its DIRECT. Refuse deferred work, not the mask itself.
-    if (qwc!=6 || !gs::queue::active() || !hold_here() || g_held.mid_packet ||
-        g_held.left || g_held.flowing || !g_held.empty()) {
-        transfer_impl(2,data,qwc,{});
-        return;
-    }
-    if (gs::queue::role()!=gs::queue::Role::Ingress) scan(g_scan[2],data,qwc);
-    gs::queue::outbox().post_with_trailer(gs::queue::kGif,2,qwc,data,qwc*16,&slice,sizeof slice);
-}
 void transfer_hse(const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims) {transfer_impl(3,data,qwc,claims);}
 void transfer_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r) {transfer_impl(3,data,qwc,{},&r);}
 
@@ -1293,7 +1279,6 @@ static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
     return static_cast<unsigned>(extra/sizeof(hse::Claim));
 }
 std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
-    if (path==2 && qwc==6 && bytes==qwc*16+sizeof(gs::at1_new_game_transition::ReadbackSlice)) return qwc*16;
     return (fade_trailer(path,qwc,bytes)||q38_trailer(path,qwc,bytes)||trailer_count(path,qwc,bytes))?qwc*16:bytes;
 }
 
@@ -1318,12 +1303,6 @@ void transfer_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::ui
     else transfer(path,data,qwc);
 }
 void render_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
-    if (path==2 && qwc==6 && bytes==qwc*16+sizeof(gs::at1_new_game_transition::ReadbackSlice) &&
-        native_ui_render_ready()) {
-        gs::at1_new_game_transition::ReadbackSlice slice;
-        std::memcpy(&slice,data+qwc*16,sizeof slice);
-        return gs::at1_new_game_transition::render_capture_setup(data,qwc,slice);
-    }
     if(fade_trailer(path,qwc,bytes))render_fade(data,qwc,fade::read<fade::Receipt>(data+qwc*16));
     else if(q38_trailer(path,qwc,bytes))render_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
     else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(false,data,qwc,count);

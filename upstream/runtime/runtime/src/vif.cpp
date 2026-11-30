@@ -1,6 +1,5 @@
 #include "vif.hpp"
 
-#include "at1_new_game_transition.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "gs/queue.hpp"
@@ -23,9 +22,6 @@
 namespace ps2::vif {
 
 namespace {
-
-using gs::at1_new_game_transition::ReadbackSlice;
-constexpr std::uint32_t kCaptureSetupWords = 7 * 4;
 
 struct Unit {
     std::uint32_t stat = 0, err = 0, mark = 0, cycle = 0, mode = 0, num = 0, mask = 0, code = 0;
@@ -462,7 +458,7 @@ std::uint32_t data_words(std::uint32_t cmd, const Unit &u) {
     }
 }
 
-void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c, const ReadbackSlice *capture = nullptr) {
+void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
     const std::uint32_t op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu, num = (cmd >> 16) & 0xFFu;
     u.code = cmd;
@@ -537,7 +533,6 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
     }
     case 0x50: case 0x51:
         if (c.dry) gif::scan_signals(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
-        else if (capture) gif::transfer_native_capture(reinterpret_cast<const std::uint8_t *>(data), imm, *capture);
         else gif::transfer(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
         break;
     default:
@@ -591,22 +586,6 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
         pos = start + need;
     }
     return pos;
-}
-
-void retire_capture_setup(const std::uint32_t *words, const ReadbackSlice &slice) {
-    const Ctx c{state(1), on_ingress_thread(), shadow(1)};
-    auto &h = g_hist[hist_index(1)];
-    const auto base = h.received;
-    h.received += kCaptureSetupWords;
-    // The DMA owner authenticated this complete VIF sequence. Execute its
-    // state and DIRECT effects in the same original order.
-    for (unsigned i = 0; i < 3; ++i) {
-        h.last[h.head++ & 7u] = {words[i], 0, base + i};
-        execute(1, words[i], nullptr, c);
-    }
-    const std::uint32_t direct = words[3];
-    h.last[h.head++ & 7u] = {direct, kCaptureSetupWords - 4, base + 3};
-    execute(1, direct, words + 4, c, &slice);
 }
 
 void process(int unit) {
@@ -685,30 +664,9 @@ void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
     transfer_local_words(unit, words, count);
 }
 
-void transfer_capture_setup(const std::uint8_t *data, const ReadbackSlice &slice) {
-    const auto *words = reinterpret_cast<const std::uint32_t *>(data);
-    // The ingress receiver needs the original words if its FIFO cannot take the
-    // complete capture. Both byte ranges belong to this required message.
-    if (shadow(1) && !gs::queue::ingress().post_split(gs::queue::kVif1Capture, 0, 0,
-            words, kCaptureSetupWords * 4, &slice, sizeof slice))
-        throw std::logic_error("native VIF capture publication failed");
-    const auto &u = state(1);
-    if (u.stalled || !u.pending.empty()) transfer_local_words(1, words, kCaptureSetupWords);
-    else retire_capture_setup(words, slice);
-}
-
 void transfer_queued(std::uint32_t count, const std::uint8_t *data, std::uint32_t bytes) {
     if (count > bytes / 4) return;
     transfer_words(1, reinterpret_cast<const std::uint32_t *>(data), count);
-}
-
-void transfer_queued_capture(const std::uint8_t *data, std::uint32_t bytes) {
-    constexpr auto packet_bytes = kCaptureSetupWords * 4;
-    if (bytes != packet_bytes + sizeof(ReadbackSlice))
-        throw std::logic_error("invalid native VIF capture message");
-    ReadbackSlice slice;
-    std::memcpy(&slice, data + packet_bytes, sizeof slice);
-    transfer_capture_setup(data, slice);
 }
 
 void transfer(int unit, const std::uint8_t *data, std::uint32_t qwc) {

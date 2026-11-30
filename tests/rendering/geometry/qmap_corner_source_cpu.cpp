@@ -48,7 +48,15 @@ void material(Cpu &c,unsigned target) {
         st8(c.r[4].w[0]+3,197);break;
     case 0x10e02c:
         observed[1]=c.r[5].w[0];observed[2]=c.r[6].w[0];observed[3]=c.r[7].w[0];break;
-    case 0x10e194: case 0x10d954: case 0x10cd80: case 0x10cbd4:
+    case 0x10e194:
+        observed[1]=c.r[4].w[0];observed[2]=c.r[5].w[0];
+        st32(0xc26534,c.r[5].w[0]);break;
+    case 0x10cd80: {
+        observed[1]=c.r[4].w[0];observed[2]=c.r[5].w[0];
+        const auto texture=0xadeae0+320*c.r[5].w[0];
+        st16(texture+306,ld16(texture+304));break;
+    }
+    case 0x10d954: case 0x10cbd4:
         observed[1]=c.r[4].w[0];observed[2]=c.r[5].w[0];break;
     case 0x10694c:
         // The resident owner flushes pending material bytes before the typed
@@ -169,6 +177,11 @@ template<unsigned Kind> static void exercise() {
     check(std::memcmp(&untouched,&cpu.vu0,sizeof untouched)==0,"native geometry does no VU work");
     check(calls==expected_calls,"original ordered material and fog side effects");
     const auto first=draws.front();check(first.geometry->count==count,"source vertex count");
+    check(first.image_source==scene_source::ImageSource{0xadeae0+320*7,0,0},"source image owner matches the texture-manager descriptor");
+    check(first.palette_source.image==scene_source::ImageSource{0xadeae0+320*7,1,1} &&
+          first.palette_source.count==256 && first.palette_source.first==0 &&
+          first.palette_source.order==scene_source::PaletteSource::Order::index8,
+          "Qmap material owns its completed palette bank and index layout");
     check(first.tint==expected_tint && first.fog==float(expected_fog),"source tint and fog");
     const auto &tail=tails.front();
     const auto final_uv=std::uint64_t(std::int32_t(expected_uv.back()[0]*16.f)&0x3fff)|
@@ -208,7 +221,23 @@ template<unsigned Kind> static void exercise() {
     cpu=seed(Kind);st32(context+80+48,std::bit_cast<unsigned>(6.f));
     st32(0xc265d0,77);native<Kind>(cpu);
     check(draws.front().geometry==first.geometry,"camera/tint update preserves mesh");
+    check(draws.front().image_source==first.image_source,"camera/tint update preserves source image owner");
     check(draws.front().tint!=first.tint,"instance tint dirty update");
+    cpu=seed(Kind);st64(0xadeae0+320*7+32,*first.tex0^0x155u);native<Kind>(cpu);
+    check(draws.front().image_source==first.image_source && draws.front().tex0!=first.tex0,
+          "texture relocation keeps the authored image owner");
+    constexpr unsigned texture=0xadeae0+320*7;
+    cpu=seed(Kind);
+    const auto linear_tex0=(*first.tex0&~((63ull<<20)|(15ull<<51)|(31ull<<56)))|
+        (0x14ull<<20)|(2ull<<51)|(1ull<<55)|(3ull<<56);
+    st64(texture+32,linear_tex0);st16(texture+16,8);st16(texture+304,4);native<Kind>(cpu);
+    const auto selected=draws.front().palette_source;
+    check(selected.image==scene_source::ImageSource{texture,1,4} && selected.count==16 && selected.first==48 &&
+          selected.row==3 && !selected.column && selected.order==scene_source::PaletteSource::Order::linear,
+          "Qmap carries its authored CSM2 row and newly committed bank");
+    st16(texture+306,7);st32(0xc26534,6);
+    check(selected.image.bank==4 && selected.row==3 && first.palette_source.image.bank==1,
+          "retained Qmap palette selection does not consult the next source latch");
     check(first.atlas_cell==std::array{8,12,40,44},"type-50 material owns its atlas cell");
     cpu=seed(Kind);st32(descriptor+12,51);native<Kind>(cpu);
     check(draws.front().geometry==first.geometry && !draws.front().atlas_cell,

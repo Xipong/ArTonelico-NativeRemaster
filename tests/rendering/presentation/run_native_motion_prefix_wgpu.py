@@ -36,7 +36,9 @@ def main():
     wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
              'at1HalDeviceCreateBindGroup', 'at1HalEncoderClearBuffer', 'at1HalDeviceCreateBuffer',
              'at1HalQueueWriteBuffer', 'at1HalEncoderCopyBufferToBuffer',
-             'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass')
+             'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass',
+             'at1HalDeviceCreateRenderPipeline', 'at1HalDeviceCreateComputePipeline',
+             'at1HalRenderPassSetPipeline', 'at1HalComputePassSetPipeline')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
@@ -44,7 +46,8 @@ def main():
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0')
     for fixture in (sys.argv[1:] or [None]):
         args = [binary, fixture] if fixture is not None else [binary]
-        run = subprocess.run(args, env=env, capture_output=True, text=True, timeout=120)
+        selected = env | {'PS2_SCALE': '2'} if fixture == 'native-surface-capture-2x' else env
+        run = subprocess.run(args, env=selected, capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr or 'on Vulkan' not in run.stdout + run.stderr:
             raise RuntimeError(f'prefix ({fixture or "all"}) exit {run.returncode}\n{run.stdout}{run.stderr}')
         print(run.stdout, end='', flush=True)

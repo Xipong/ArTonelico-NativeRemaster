@@ -1,4 +1,5 @@
 #include "at1_geometry.hpp"
+#include "at1_display_source.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_effect_graph_cut.hpp"
 #include "at1_hip_scene.hpp"
@@ -597,7 +598,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 17;
+constexpr std::uint32_t kStateVersion = 20;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -679,6 +680,8 @@ void retire_native_timeline(bool replacing_elf) {
     scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
     // ELF and state loads may replace RAM without going through guest stores.
     source_memory_revision::replace_ram(g_ram);
+    if (replacing_elf) at1_display_source::owner.reset();
+    if (replacing_elf) hip_textures::reset();
     hip_scene::reset_source(replacing_elf);
     at1_geometry::world_resources.clear();
     if (const auto retire=at1_geometry::world_retire.load(std::memory_order_acquire))
@@ -732,6 +735,8 @@ void machine_state(state::Stream &s) {
     vif::state(s);
     vu::state(s);
     hip_scene::source_state(s);
+    at1_display_source::state(s);
+    hip_textures::source_state(s);
     ipu::state(s);
     gs::state(s);
     gif::state(s);
@@ -1195,12 +1200,11 @@ void run_ingress_thread() {
             // trace, tag them with the next expected marker, not a display ID.
             const auto next_marker = last_present + 1;
             const bool instrument = trace_ingress && last_present && tail_trace::includes(next_marker) &&
-                (h.type == gs::queue::kVif1 || h.type == gs::queue::kVif1Capture || h.type == gs::queue::kVif1Write ||
+                (h.type == gs::queue::kVif1 || h.type == gs::queue::kVif1Write ||
                  h.type == gs::queue::kPath3Idle || h.type == gs::queue::kIngressFence);
             const auto work_begin = instrument ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
             switch (h.type) {
             case gs::queue::kVif1: vif::transfer_queued(h.arg0, payload, h.bytes); break;
-            case gs::queue::kVif1Capture: vif::transfer_queued_capture(payload, h.bytes); break;
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes); break;
             case gs::queue::kGifScene: {
@@ -1219,13 +1223,17 @@ void run_ingress_thread() {
                 break;
             case gs::queue::kWorldScene:
                 // Immutable resources and source-only UV preparation do not
-                // depend on a compatibility packet or a GS material boundary.
-                out.post(gs::queue::kWorldScene,h.arg0 || (!h.arg1 && !gif::native_ui_transfer_ready()),h.arg1,payload,h.bytes);
+                // depend on a compatibility packet. Draws and display clears
+                // both require the completed material boundary.
+                out.post(gs::queue::kWorldScene,h.arg0 || ((h.arg1==0 || h.arg1==5) && !gif::native_ui_transfer_ready()),h.arg1,payload,h.bytes);
                 break;
             case gs::queue::kWorldMaterial:
                 // Relay only. No VIF, VU or GIF geometry work belongs to an
                 // already-authored world object; preserve prior material order.
                 out.post(static_cast<gs::queue::Type>(h.type),h.arg0 || !gif::native_ui_transfer_ready(),h.arg1,payload,h.bytes);
+                break;
+            case gs::queue::kNativeCapture:
+                out.post(gs::queue::kNativeCapture,h.arg0 || !gif::native_ui_transfer_ready(),h.arg1,payload,h.bytes);
                 break;
             case gs::queue::kWorldRetire:
                 out.post(gs::queue::kWorldRetire,h.arg0,h.arg1,payload,h.bytes);
@@ -1262,7 +1270,7 @@ void run_ingress_thread() {
                     tail_trace::event("ingress-message",next_marker,h.type,h.bytes,work_begin,end);
             }
             in.pop(h);
-            if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Capture && h.type != gs::queue::kVif1Write &&
+            if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write &&
                 h.type != gs::queue::kGif && h.type != gs::queue::kScratchUpload && h.type != gs::queue::kPath3Idle)) {
                 out.flush();
                 if (batch) out.hold();

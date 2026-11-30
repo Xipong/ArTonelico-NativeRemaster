@@ -135,19 +135,19 @@ inline bool doubled_point_texel_centers(const std::uint32_t *s, const std::uint3
     return true;
 }
 
-// In a source-over pair such as Lyner's cutout and expression, the opaque
-// GS cell ends where the next starts. Continuous v+0.5 reads the transparent
-// texel early, before the adjacent expression quad begins. Type-3 portraits
-// mirror U without changing geometry or V. Admit only proven unit-scale,
-// point-sampled CT32-CLUT layers with the complete cell span in the page.
+// Every proven unit-scale point sprite samples one source texel per cell.
+// Interpolating its half-texel endpoints can cross an integer boundary because
+// of raster interpolation rounding, even for an opaque DECAL. Recover the
+// cell from the destination sample instead. Blend, palette format and depth
+// control the result after sampling and cannot change this coordinate rule.
+// Type-3 portraits also mirror U without changing geometry or V.
 inline constexpr unsigned kSceneIndexedMirrorU = 1024u; // native setup word 41
-inline bool indexed_composite_cells(const std::uint32_t *s, const std::uint32_t *r,
+inline bool indexed_point_cells(const std::uint32_t *s, const std::uint32_t *r,
                                     std::array<std::uint32_t,2> &bounds,
                                     std::array<std::int32_t,2> &offset, bool &mirror_u) noexcept {
-    constexpr unsigned required=2u|8u|16u|8192u, unsupported=4u|64u|128u|1024u|16384u;
-    if ((s[0]&(required|unsupported))!=required || s[3]!=1 || s[16]!=0 ||
-        (s[14]!=0x13 && s[14]!=0x1b) || ((s[7]>>12)&0xffu)!=0x44u ||
-        ((s[7]>>20)&3u)>1 || ((s[0]&512u) && (((s[7]>>8)&3u)!=1 || !(s[0]&32u)))) return false;
+    constexpr unsigned required=2u|16u, bilinear=16384u;
+    if ((s[0]&(required|bilinear))!=required ||
+        (s[14]!=0x13u && s[14]!=0x14u && s[14]!=0x1bu && s[14]!=0x24u && s[14]!=0x2cu)) return false;
     const auto f=[](std::uint32_t u){return std::bit_cast<float>(u);};
     const bool mirrored=f(r[18])<f(r[15]);
     if (!(f(r[6])>0 && f(r[7])>0 && f(r[19])>f(r[16])) ||

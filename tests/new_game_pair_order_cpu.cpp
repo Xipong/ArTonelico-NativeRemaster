@@ -283,7 +283,6 @@ bool replace_scratch(unsigned block, std::span<const std::uint8_t> rgb) {
 void image_data_resident(const std::uint8_t *, std::size_t) { require(false,"unexpected direct upload"); }
 void texflush() {}
 void consume_title_sprite(const State &, const Vertex *) { require(false,"unexpected title sprite"); }
-std::span<const std::uint8_t> native_capture_page(std::uint32_t, std::uint32_t) { require(false,"unexpected readback"); return {}; }
 bool download_async(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t) { require(false,"unexpected readback"); return false; }
 void download(std::uint8_t *, std::uint32_t, std::uint32_t) { require(false,"unexpected readback"); }
 void local_copy(const State &) { require(false,"unexpected local copy"); }
@@ -401,7 +400,7 @@ namespace vu { void code_changed() { require(false,"VU0 code upload"); } void co
 namespace ipu { void dma_started(int) { require(false,"IPU"); } }
 namespace vif { void transfer_words(int,const unsigned *,unsigned) { require(false,"VIF words"); }
 void transfer(int,const std::uint8_t *,unsigned) { require(false,"VIF transfer"); } bool stalled(int) { return false; }
-void transfer_capture_setup(const std::uint8_t *,const ng::ReadbackSlice &) { require(false,"foreign VIF capture"); } }
+ }
 }
 
 namespace {

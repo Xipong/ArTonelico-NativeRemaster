@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_scene_source.hpp"
 // UI retirement tests record the WGPU submission boundary, not raster pixels.
 #include "gs/gs.hpp"
 #include "gs/clut_comparators.hpp"

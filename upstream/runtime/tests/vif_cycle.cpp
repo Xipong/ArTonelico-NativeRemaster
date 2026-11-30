@@ -1,6 +1,5 @@
 // No game data: an UNPACK while CYCLE is 0 (the state after power-on, before any STCYCL, or STCYCL 0) takes all its data, so the
 // commands behind it are still read as commands; with CL 0 and WL above 0 (Tekken 5) it takes none. Build and run: ninja ps2viftest && build/<dir>/ps2viftest
-#include "at1_new_game_transition.hpp"
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
@@ -127,27 +126,24 @@ void run(int unit) {
     in_step(unit, "normal write CL 4 WL 4", 0x0404, true, 8, 8);
 }
 
-void capture_setup() {
+void direct_transfer_setup() {
     using namespace ps2;
-    using gs::at1_new_game_transition::ReadbackSlice;
     namespace queue = gs::queue;
-    constexpr ReadbackSlice slice{gs::at1_new_game_transition::second_source_block, 32, 48};
-    constexpr std::uint64_t buf = ReadbackSlice::color_format | slice.source_block;
-    constexpr std::uint64_t pos = slice.x | (std::uint64_t(slice.y) << 16);
+    constexpr std::uint64_t buf = (1ull << 24) | (10ull << 16) | (140u * 32u);
+    constexpr std::uint64_t pos = 32u | (48ull << 16);
+    constexpr std::uint64_t extent = 16u | (16ull << 32);
     constexpr std::uint64_t wire[]{
         0x0600800000000000ull, 0x5000000613000000ull,
         0x1000000000008005ull, 0xe,
-        buf, 0x50, pos, 0x51, ReadbackSlice::extent, 0x52, 0, 0x61, 1, 0x53,
+        buf, 0x50, pos, 0x51, extent, 0x52, 0, 0x61, 1, 0x53,
     };
     std::uint32_t packet[7 * 4];
     static_assert(sizeof packet == sizeof wire);
     std::memcpy(packet, wire, sizeof wire);
     const auto *const bytes = reinterpret_cast<const std::uint8_t *>(packet);
-    check(gs::at1_new_game_transition::qualify_capture_setup(slice, {bytes, sizeof packet}),
-          "StoreImage setup matches the authored DMA contract", 1);
 
-    // The small ingress ring also exercises ownership when the receipt and payload
-    // spill together. The fixture pumps each real ring in source order.
+    // The small ingress ring retains ordinary VIF DIRECT bytes. The native
+    // capture author bypasses this compatibility transport entirely.
     queue::ingress().start(512);
     queue::render().start(1024);
     const auto drain_ingress = [] {
@@ -156,7 +152,6 @@ void capture_setup() {
         const std::uint8_t *payload;
         while (queue::ingress().peek(h, payload)) {
             if (h.type == queue::kIngressReset) vif::reset_ingress();
-            else if (h.type == queue::kVif1Capture) vif::transfer_queued_capture(payload, h.bytes);
             else if (h.type == queue::kVif1) vif::transfer_queued(h.arg0, payload, h.bytes);
             else check(false, "unexpected message while delivering StoreImage to ingress", 1);
             queue::ingress().pop(h);
@@ -169,7 +164,7 @@ void capture_setup() {
     };
     vif::reset();
     vif::transfer_words(1, &partial_direct, 1);
-    vif::transfer_capture_setup(bytes, slice);
+    vif::transfer(1, bytes, 7);
     check_pending_direct();
     drain_ingress();
     check_pending_direct();
@@ -178,7 +173,7 @@ void capture_setup() {
 
     queue::role() = queue::Role::Emulation;
     vif::reset();
-    vif::transfer_capture_setup(bytes, slice);
+    vif::transfer(1, bytes, 7);
     check((gif::read(0x20) & 2u) != 0 && vif::read(1, 0x80) == 0x50000006,
           "the EE observes PATH3 masked and DIRECT retired", 1);
     check(scheduled_at(hw::kEventGsFinish) != UINT64_MAX,
@@ -194,7 +189,8 @@ void capture_setup() {
         gif::render_queued(h.arg0, payload, h.arg1, h.bytes);
         queue::render().pop(h);
     }
-    check(slice.matches(gs::g_state.bitbltbuf, gs::g_state.trxpos, gs::g_state.trxreg, gs::g_state.trxdir, 0),
+    check(gs::g_state.bitbltbuf == buf && gs::g_state.trxpos == pos &&
+          gs::g_state.trxreg == extent && gs::g_state.trxdir == 1,
           "the ordered renderer sees the StoreImage source bank, tile and direction", 1);
     queue::role() = queue::Role::Emulation;
 }
@@ -202,7 +198,7 @@ void capture_setup() {
 
 int main() {
     run(0);
-    capture_setup();
+    direct_transfer_setup();
     if (failed) { std::fprintf(stderr, "%d checks failed\n", failed); return 1; }
     std::puts("vif cycle: all checks passed");
     return 0;

@@ -49,10 +49,7 @@ void transfer(int path, const std::uint8_t *bytes, std::uint32_t qwc) {
 void scan_signals(int, const std::uint8_t *, std::uint32_t) {
     throw std::runtime_error("unexpected scan-only transfer");
 }
-void transfer_native_capture(const std::uint8_t *, std::uint32_t,
-        const gs::at1_new_game_transition::ReadbackSlice &) {
-    throw std::runtime_error("unexpected screenshot transfer");
-}
+
 }
 }
 

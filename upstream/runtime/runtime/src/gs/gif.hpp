@@ -18,10 +18,6 @@ class Stream;
 namespace ps2::at1_scene_capture::hse_gif { struct Claim; }
 namespace ps2::q38_source { struct Receipt; }
 namespace ps2::gs::scene_fade { struct Receipt; }
-namespace ps2::gs::at1_new_game_transition {
-struct ReadbackSlice;
-void render_capture_setup(const std::uint8_t *data, std::uint32_t qwc, const ReadbackSlice &);
-}
 
 namespace ps2::gs::at1_title_backdrop { struct CompactBandDma; }
 namespace ps2::gs::at1_fmv { struct MovieColumnDma; }
@@ -33,7 +29,6 @@ void state(ps2::state::Stream &s);
 void reset();
 void stats();
 void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
-void transfer_native_capture(const std::uint8_t *data, std::uint32_t qwc, const gs::at1_new_game_transition::ReadbackSlice &);
 void transfer_hse(const std::uint8_t *data, std::uint32_t qwc, std::span<const at1_scene_capture::hse_gif::Claim>);
 void transfer_q38(const std::uint8_t *data, std::uint32_t qwc, const q38_source::Receipt &);
 void transfer_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);

@@ -1,7 +1,7 @@
 // Runs the authenticated New Game, event and scene-transition callsites, common
 // capture, old-copy and SDK StoreImage. Only MMIO/library leaves and the GPU byte
 // provider are test boundaries; each source retains its original continuation.
-#include "at1_new_game_transition.hpp"
+#include "at1_native_capture_source.hpp"
 #include "ps2/generated.hpp"
 
 #include <array>
@@ -19,6 +19,8 @@ static std::uint64_t buf, pos, reg;
 static unsigned direction;
 static std::uint64_t checksum, mmio;
 static Cpu *running;
+static unsigned return_sp;
+static std::array<std::uint64_t,7> saved_registers;
 
 static void check(bool okay, const char *why) {
     if (!okay) { std::fprintf(stderr,"%s at tile %u\n",why,reads); std::exit(1); }
@@ -29,7 +31,13 @@ static std::uint8_t value(unsigned bank, unsigned x, unsigned y, unsigned channe
 static void trace_write(unsigned address, std::uint64_t value) {
     mmio=(mmio*131+address)*131+value;
 }
+static void capture_continuation(unsigned frame) {
+    if(reads)return;
+    return_sp=frame+176;
+    for(unsigned i=0;i<saved_registers.size();++i)saved_registers[i]=ld64(frame+112+8*i);
+}
 static void publish() {
+    capture_continuation(running->r[29].w[0]+144);
     auto *dest = g_ram+madr;
     check(qwc==48 && madr==current+reads*768 && fdr && busdir,"ordered reverse DMA");
     const unsigned x=pos&0x7ff, y=(pos>>16)&0x7ff, bank=(buf&0x3fff)!=0;
@@ -40,6 +48,23 @@ static void publish() {
         checksum=checksum*33+byte;
     }
     if (++reads==560) running->budget=-1;
+}
+
+static bool native_capture(Cpu &,const at1::display_resources::CaptureTile &request,
+                           std::span<std::uint8_t,ng::tile_bytes> destination) {
+    capture_continuation(running->r[29].w[0]);
+    check(request.valid(),"typed native capture request");
+    const auto bank=unsigned(reads>=560);
+    check(request.resources==ps2::at1_display_source::owner.current() &&
+          request.color==request.resources->colors[bank] &&
+          request.x==reads%40*16 && request.y==reads/40*16,"native per-tile source selection");
+    unsigned offset=0;
+    for(unsigned row=0;row<16;++row)for(unsigned col=0;col<16;++col)for(unsigned channel=0;channel<3;++channel) {
+        const auto byte=value(bank,request.x+col,request.y+row,channel);
+        destination[offset++]=byte;checksum=checksum*33+byte;
+    }
+    if(++reads==560)running->budget=-1;
+    return true;
 }
 
 namespace ps2 {
@@ -80,42 +105,7 @@ void slow_st32(std::uint32_t a, std::uint32_t v) {
     if (v==0x101) {
         check(qwc==7,"original StoreImage setup packet");
         buf=ld64(madr+32);pos=ld64(madr+48);reg=ld64(madr+64);direction=ld32(madr+96);
-        const auto source=ng::SetupDma::current({g_ram+madr, qwc*16});
-        if (ng::SetupDma::current()) check(bool(source),"SDK forward packet rejected");
-        if (source) {
-            if (!reads) {
-                // Another StoreImage call must not gain this capture's lease
-                // from similar packet bytes. Nested refusal restores the
-                // original scope before its actual forward DMA is delivered.
-                {
-                    Cpu unrelated = *running;
-                    unrelated.r[20].w[0] += 16;
-                    const auto rejected = ng::capture_setup(unrelated, {g_ram, kRamSize});
-                    check(!ng::SetupDma::current(), "foreign SDK packet owner admitted");
-                }
-                const auto saved_return = ld32(running->r[29].w[0] + 128);
-                st32(running->r[29].w[0] + 128, saved_return ^ 4);
-                {
-                    const auto rejected = ng::capture_setup(*running, {g_ram, kRamSize});
-                    check(!ng::SetupDma::current(), "foreign capture return admitted");
-                }
-                st32(running->r[29].w[0] + 128, saved_return);
-                check(bool(ng::SetupDma::current()), "nested refusal lost source scope");
-                std::array<std::uint8_t, 112> tampered;
-                std::memcpy(tampered.data(),g_ram+madr,tampered.size());
-                check(source->matches(buf,pos,reg,direction,0),"bad render-owner transfer identity");
-                check(!source->matches(buf ^ 0x1180,pos,reg,direction,0),"wrong VRAM bank admitted");
-                check(!source->matches(buf,pos,reg,direction,16),"foreign transfer cursor admitted");
-                check(!ng::SetupDma::current(tampered),"equal bytes at a different DMA address admitted");
-                for (auto &byte:tampered) {
-                    byte^=1;
-                    check(!ng::qualify_capture_setup(*source,tampered),"mismatched forwarded setup accepted");
-                    byte^=1;
-                }
-                check(!ng::qualify_capture_setup(*source,std::span(tampered).first(111)),"truncated forwarded setup accepted");
-            }
-            ++setup_tags;
-        }
+        ++setup_tags;
         return;
     }
     if (hold && reads==380) { deferred=true; return; }
@@ -145,12 +135,21 @@ inline std::uint16_t entries_008F[4096]{};
 }
 
 int main(int argc,char **argv) {
-    check(argc==3,"ARGS: SETUP normal|hold|alternate|event|transition");
-    const auto expected_setup=unsigned(std::strtoul(argv[1],nullptr,10));
+    check(argc==3,"ARGS: NATIVE normal|hold|alternate|event|transition");
+    const bool native=std::strtoul(argv[1],nullptr,10)!=0;
+    const auto expected_setup=native?0u:1120u;
     const std::string_view mode(argv[2]);
     const bool alternate=mode=="alternate";
     hold=mode=="hold";
     st32(saved,base);
+    std::memcpy(g_ram+0x134420,gen::native_capture_code,sizeof(gen::native_capture_code));
+    ps2::source_memory_revision::replace_ram(g_ram);
+    if(native) {
+        ps2::at1_display_source::owner.initialize(ng::packet_owner,
+            ps2::scene_source::world_epoch.load(),{640,448,at1::display_resources::ColorFormat::rgb8,
+            at1::display_resources::DepthFormat::unsigned16},{640,448,true,false});
+        ng::capture.store(native_capture);
+    }
     st64(0xade670+96,0x140000ull); // FRAME table, display bank 0 in bit 0..8
     st64(0xade670+464,0x14008cull); // display bank 1 (140 pages)
     st32(0xa63f64,0x0033e594); // authenticated PSMCT24 SDK jump table slot
@@ -168,11 +167,21 @@ int main(int argc,char **argv) {
     check(flips==1 && reads==560 && c.pc==(0x1344ac|kUnwind),"real AOT preemption at bank-switch boundary");
     st32(0xade9e0,1);
     c.budget=1'000'000;
+    if(native && mode=="drift") {
+        const auto word=ld32(0x1344ac);st32(0x1344ac,word^4u);
+        bool refused=false;
+        try {gen::unit_000D(c,36,0);}catch(const std::runtime_error &) {refused=true;}
+        check(refused && reads==560,"changed capture code was accepted or partially published");
+        st32(0x1344ac,word);
+    }
     gen::unit_000D(c,36,0);
-    check(c.pc==capture_return && reads==1120 && finishes==1120 && !fdr && !busdir,"continued capture and original DMA cleanup");
+    check(c.pc==capture_return && reads==1120 && finishes==(native?0u:1120u) && !fdr && !busdir,"continued capture and original DMA cleanup");
     check(ld32(0xc3ee20)==4096 && ld32(0xc3ee24)==4096,"original capture side effects");
+    check(c.r[29].w[0]==return_sp && !c.r[2].d[0],"capture stack and success return changed");
+    for(unsigned i=0;i<saved_registers.size();++i)
+        check(c.r[16+i].d[0]==saved_registers[i],"capture callee-saved register changed");
     check(setup_tags==expected_setup,"qualified DMA count");
-    check(!ng::SetupDma::current(),"scope leaked after CHCR");
+    if(native)check(!writes && !finishes && !mmio,"native author still issued graphics MMIO");
     for (unsigned i=0;i<ng::rgb_bytes;++i) {
         check(g_ram[old+i]==std::uint8_t(i*13+5),"old consumed previous current bytes");
         const unsigned tile=i/768, p=(i%768)/3;
