@@ -64,6 +64,9 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
         events.push_back("image reclaim");
     } else if(unit==3 && entry==61) {
         events.push_back("residency");retail_residency(c,0x10c808,depth);
+    } else if(unit==0x8f && entry==149) {
+        assert(!native_execution);++graphics_calls;can_pause=false;
+        retail_setup(c,0x33e018,depth);
     } else if(unit==0x8f && entry==158) {
         assert(!native_execution);++graphics_calls;can_pause=false;
         const auto header=c.r[4].w[0];
@@ -161,6 +164,31 @@ void guards() {
     try {run(c,true);}catch(const std::runtime_error&){refused=true;}
     assert(refused && images.empty());
 }
+void normalization() {
+    for(unsigned format:{0x13u,0x14u,0x2cu})for(unsigned count:{2u,4u,8u,32u})
+        for(bool resident:{false,true})for(bool linear:{false,true}) {
+            const Case test{format,32,16,2,count,linear};
+            auto old=seed(test,0,resident);set32(old.r[4],descriptor);native_execution=false;
+            retail_normalize(old,0x10a720);
+            const auto expected=images;
+            std::array<std::uint8_t,320> desc;std::memcpy(desc.data(),PS2_RAM+descriptor,desc.size());
+            auto next=seed(test,0,resident);set32(next.r[4],descriptor);native_execution=true;
+            std::memcpy(desc.data()+208,PS2_RAM+descriptor+208,96); // retired SDK setup packet
+            native_normalize(next,0x10a720);
+            assert(!graphics_calls && images==expected && next.r[2].d[0]==old.r[2].d[0]);
+            assert(!std::memcmp(desc.data(),PS2_RAM+descriptor,desc.size()));
+            assert(next.pc==returned && next.r[29].w[0]==stack);
+            for(unsigned i=16;i<=23;++i)assert(next.r[i].d[0]==old.r[i].d[0]);
+            assert(bool(ld64(descriptor+32)&(1ull<<55)));
+            if(resident)assert(images.size()==1 && images[0].width==16 && images[0].height==count);
+            else assert(images.empty());
+        }
+    auto c=seed({0x13,32,16,2,4,false},0,true);set32(c.r[4],descriptor);
+    const auto byte=ld8(0x10a720);st8(0x10a720,byte^1);
+    bool refused=false;
+    try {native_normalize(c,0x10a720);}catch(const std::runtime_error&){refused=true;}
+    assert(refused && images.empty());st8(0x10a720,byte);
+}
 }
 int main(int argc,char **argv) {
     assert(argc==3);std::ifstream elf(argv[1],std::ios::binary);
@@ -180,6 +208,7 @@ int main(int argc,char **argv) {
     else if(mode=="yield")for(unsigned pause=1;pause<=8;++pause) {
         palette_retry=image_retry=true;exercise(indexed,0,false,pause);
     } else if(mode=="guards")guards();
+    else if(mode=="normalize")normalization();
     else std::abort();
     std::printf("PASS %s: native preload preserves source images, allocation, residency and publication order\n",argv[2]);
 }

@@ -23,9 +23,14 @@ def preload(tmp_path_factory):
     effects.authenticate_elf(data)
     units={u:(raw/f'unit_{u}.cpp').read_text() for u in ('0002','0003','008F')}
     native=effects.instrument_tim2_submit(units['0002'],data)
+    native=effects.instrument_tim2_normalize(native)
     with pytest.raises(ValueError,match='complete body drift'):
         effects.instrument_tim2_submit(units['0002'].replace(
             'c.r[18].d[0] & 1ull','c.r[18].d[0] & 3ull',1),data)
+    with pytest.raises(ValueError,match='complete body drift'):
+        original=effects.body(units['0002'],0x10A720,0x10A7C8)
+        effects.instrument_tim2_normalize(units['0002'].replace(original,original.replace(
+            'c.r[4].w[0] + 208u','c.r[4].w[0] + 224u',1),1))
 
     def wrap(name,text,lo,hi):
         source=effects.body(text,lo,hi)
@@ -44,7 +49,9 @@ def preload(tmp_path_factory):
         wrap('retail_preload',units['0002'],0x10A534,0x10A720)+
         wrap('native_preload',native,0x10A534,0x10A720)+
         wrap('retail_residency',units['0003'],0x10C808,0x10C8A0)+
-        wrap('retail_setup',units['008F'],0x33E018,0x33E200))
+        wrap('retail_setup',units['008F'],0x33E018,0x33E200)+
+        wrap('retail_normalize',units['0002'],0x10A720,0x10A7C8)+
+        wrap('native_normalize',native,0x10A720,0x10A7C8))
     binary=out/'texture-preload'
     subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),
         '-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
@@ -54,7 +61,7 @@ def preload(tmp_path_factory):
     return binary,elf
 
 
-@pytest.mark.parametrize('case',['payloads','allocation','residency','yield','guards'])
+@pytest.mark.parametrize('case',['payloads','allocation','residency','yield','guards','normalize'])
 def test_native_preload_matches_source(preload,case):
     binary,elf=preload
     result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=45)

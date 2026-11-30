@@ -132,6 +132,29 @@ inline void preload(Cpu &c,bool palette,const UploadBinding &binding) {
     c.pc=palette ? 0x10a638u : 0x10a700u;
 }
 
+// 10A720 changes a loaded CT16 palette from banked CSM1 to its complete
+// 16-wide source. The caller sets CSM2 only after this publication, so that
+// later selector cannot be used to infer the image being published here.
+inline void normalize_palette(Cpu &c,const UploadBinding &binding) {
+    require_upload_source(binding);
+    const auto address=ram_address::offset(c.r[16].w[0]);
+    if(address<descriptors || (address-descriptors)%stride || !span(address,stride) ||
+       ld16(address+82)!=1 || ld16(address+10)!=2)
+        throw std::runtime_error("Invalid source CT16 palette normalization");
+    const auto block=ld32(address+4);
+    if(std::int32_t(block)<0) {set32(c.r[2],6);return;}
+    const auto pixels=ram_address::offset(ld32(address+100));
+    const auto height=ld16(address+16);
+    const auto bytes=std::size_t(height)*32;
+    if(!span(pixels,bytes))throw std::runtime_error("Source normalized palette exceeds RAM");
+    const at1_tim2_transfer::Upload value{{address,1,0},16,height,2,block,64,
+        {PS2_RAM+pixels,bytes}};
+    const auto consume=at1_tim2_transfer::submit.load(std::memory_order_acquire);
+    if(!value.valid() || !consume || !consume(c,0,value))
+        throw std::runtime_error("Source normalized palette publication failed");
+    set32(c.r[2],0);
+}
+
 // Enter after the original loader/allocator/eviction result. Preserve source
 // descriptor and residency effects, then submit an owned image after pending
 // display work. The original guest continuation survives a yielding flush.

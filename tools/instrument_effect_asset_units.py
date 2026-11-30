@@ -88,7 +88,7 @@ def body(text, lo, hi):
 
 def upload_prefix(elf):
     image=authenticate_elf(elf)
-    code=image.read(0x10A534,0x10A720-0x10A534)
+    code=image.read(0x10A534,0x10A7C8-0x10A534)
     return ('#include "at1_texture_manager.hpp"\nnamespace {\n'
             'constexpr std::uint8_t at1_texture_upload_code[]={'+','.join(map(str,code))+'};\n'
             'constexpr ps2::at1_texture_manager::UploadBinding at1_texture_upload_binding'
@@ -111,6 +111,27 @@ def instrument_tim2_submit(text,elf):
             replacement+='    throw std::runtime_error("Retired texture-preload graphics continuation");\n'
         text=text.replace(old,replacement,1)
     return upload_prefix(elf)+text
+
+
+def instrument_tim2_normalize(text):
+    import re
+    original=body(text,0x10A720,0x10A7C8)
+    if sha256(original.encode('ascii')).hexdigest()!='78aa2f53c3a8b5ddfef740fd0a85a665145520adbb9cea75341545c5cb78c0da':
+        raise ValueError('native palette-normalization complete body drift')
+    old=body(text,0x10A720,0x10A7A4)
+    labels=re.findall(r'^L_([0-9A-F]{8}):$',old,re.M)
+    replacement=('\nL_0010A720:\n'
+        '    set32(c.r[29], c.r[29].w[0] - 32u);\n'
+        '    st64(c.r[29].w[0], c.r[16].d[0]);\n'
+        '    st64(c.r[29].w[0] + 8u, c.r[17].d[0]);\n'
+        '    st64(c.r[29].w[0] + 16u, c.r[31].d[0]);\n'
+        '    c.r[16].d[0] = c.r[4].d[0]; c.budget -= 5;\n'
+        '    ps2::at1_texture_manager::normalize_palette(c, at1_texture_upload_binding);\n'
+        '    c.r[15].d[0] = ld64(c.r[16].w[0] + 32u);\n'
+        '    goto L_0010A7A4;\n')
+    replacement+=''.join(f'\nL_{label}:\n' for label in labels[1:])
+    replacement+='    throw std::runtime_error("Retired palette-normalization graphics continuation");\n'
+    return text.replace(old,replacement,1)
 
 
 def instrument_tim2_manager(text):
@@ -160,6 +181,7 @@ def instrument_unit(name, text, elf):
             text = text.replace(finish, finish+'    ps2::at1_native_effect_assets::finish_tim2(c);\n', 1)
     if name=='unit_0002.cpp':
         text=instrument_tim2_submit(text,elf)
+        text=instrument_tim2_normalize(text)
     if name=='unit_0003.cpp':
         text=instrument_tim2_manager(text)
     return '#include "at1_native_effect_assets.hpp"\n' + text
