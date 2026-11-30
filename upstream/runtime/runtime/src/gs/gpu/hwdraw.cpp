@@ -9987,7 +9987,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             // Only a real miss can trigger an indexed-fence wait.
             miss = true;
             charge(steps);
-        },revision,palette);
+        },revision,palette,trace_copies);
         if (trace_copies) { import_hits+=!miss; import_misses+=miss; }
         return texture;
     };
@@ -10560,7 +10560,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                             close_world();
                             check_world();
                             charge(steps);
-                        },revision,palette);
+                        },revision,palette,trace_copies);
                     if (trace_copies) { import_hits+=!miss; import_misses+=miss; }
                     if (material.texture!=texture) {
                         material.bindings.reset();
@@ -11041,9 +11041,15 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             tail_trace::event("scene-texture-import",trace_frame,import_misses,import_hits,trace_start,end);
             tail_trace::event("scene-texture-residency",trace_frame,usage.bytes,
                 usage.budget_evictions-import_usage_before.budget_evictions,trace_start,end);
-            if (usage.revision_replacements!=import_usage_before.revision_replacements)
+            if (usage.revision_replacements!=import_usage_before.revision_replacements) {
                 tail_trace::event("scene-texture-revised",trace_frame,
                     usage.revision_replacements-import_usage_before.revision_replacements,0,trace_start,end);
+                tail_trace::event("scene-texture-revised-packed-palette",trace_frame,
+                    usage.packed_replacements-import_usage_before.packed_replacements,
+                    usage.palette_replacements-import_usage_before.palette_replacements,trace_start,end);
+                tail_trace::event("scene-texture-revised-overlay",trace_frame,
+                    usage.overlay_replacements-import_usage_before.overlay_replacements,0,trace_start,end);
+            }
         }
         if (partial_z_passes)
             tail_trace::event("scene-masked-import-z",trace_frame,partial_z_passes,partial_z_pixels,trace_start,end);

@@ -1,0 +1,146 @@
+--- a/src/command/compute.rs
++++ b/src/command/compute.rs
+@@ -513,6 +513,10 @@
+     mut base: BasePass<ArcComputeCommand, Infallible>,
+     mut timestamp_writes: Option<ArcPassTimestampWrites>,
+ ) -> Result<(), ComputePassError> {
++    if timestamp_writes.is_none() && encode_single_dispatch(parent_state, &base)? {
++        return Ok(());
++    }
++
+     let pass_scope = PassErrorScope::Pass;
+
+     let device = parent_state.device;
+@@ -787,6 +791,71 @@
+     Ok(())
+ }
+
++// The pipeline and its one bind group provide the complete dependency set
++// before HAL recording begins. Keep clears, barriers and the dispatch in
++// submission order in the current native command buffer.
++fn encode_single_dispatch(
++    state: &mut EncodingState<InnerCommandEncoder>,
++    base: &BasePass<ArcComputeCommand, Infallible>,
++) -> Result<bool, ComputePassError> {
++    let [ArcComputeCommand::SetPipeline(pipeline),
++        ArcComputeCommand::SetBindGroup { index: 0, num_dynamic_offsets, bind_group: Some(group) },
++        ArcComputeCommand::Dispatch(groups)] = base.commands.as_slice()
++    else {
++        return Ok(false);
++    };
++    if pipeline.layout.immediate_size != 0
++        || *num_dynamic_offsets != base.dynamic_offsets.len()
++        || !matches!(pipeline.layout.bind_group_layouts.as_slice(),
++            [Some(layout)] if Arc::ptr_eq(layout, &group.layout))
++    {
++        return Ok(false);
++    }
++    let device = state.device;
++    let pass_scope = PassErrorScope::Pass;
++    let dispatch_scope = PassErrorScope::Dispatch { indirect: false };
++    let pipeline_scope = PassErrorScope::SetPipelineCompute;
++    let group_scope = PassErrorScope::SetBindGroup;
++    pipeline.same_device(device).map_pass_err(pipeline_scope)?;
++    group.same_device(device).map_pass_err(group_scope)?;
++    group.validate_dynamic_bindings(0, &base.dynamic_offsets)
++        .map_err(ComputePassErrorInner::from).map_pass_err(group_scope)?;
++    let mut binder = Binder::new();
++    binder.assign_group(0, group, &base.dynamic_offsets);
++    binder.change_pipeline_layout(&pipeline.layout, &pipeline.late_sized_buffer_groups);
++    binder.check_late_buffer_bindings()
++        .map_err(DispatchError::from).map_pass_err(dispatch_scope)?;
++    let limit = device.limits.max_compute_workgroups_per_dimension;
++    if groups.iter().any(|&g| g > limit) {
++        return Err(DispatchError::InvalidGroupSize { current: *groups, limit }
++            .map_pass_err(dispatch_scope));
++    }
++
++    let raw_group = group.try_raw(state.snatch_guard).map_pass_err(dispatch_scope)?;
++    let mut scope = device.new_usage_scope();
++    unsafe { scope.merge_bind_group(&group.used) }.map_pass_err(dispatch_scope)?;
++    state.tracker.compute_pipelines.insert_single(pipeline.clone());
++    state.tracker.bind_groups.insert_single(group.clone());
++    let mut fixups = SurfacesInDiscardState::new();
++    pass::register_bind_group_uses(state, &mut fixups, group);
++    let raw = state.raw_encoder.open().map_pass_err(pass_scope)?;
++    fixup_discarded_surfaces(
++        fixups.into_iter(), raw, &mut state.tracker.textures, device, state.snatch_guard,
++    );
++    CommandEncoder::insert_barriers_from_scope(raw, state.tracker, &scope, state.snatch_guard);
++    unsafe {
++        raw.begin_compute_pass(&hal::ComputePassDescriptor {
++            label: hal_label(base.label.as_deref(), device.instance_flags),
++            timestamp_writes: None,
++        });
++        raw.set_compute_pipeline(pipeline.raw());
++        raw.set_bind_group(pipeline.layout.raw(), 0, raw_group, &base.dynamic_offsets);
++        raw.dispatch(*groups);
++        raw.end_compute_pass();
++    }
++    Ok(true)
++}
++
+ fn set_pipeline(
+     state: &mut State,
+     device: &Arc<Device>,
+--- a/src/command/pass.rs
++++ b/src/command/pass.rs
+@@ -147,31 +147,7 @@
+     let pipeline_layout = state.binder.pipeline_layout.as_ref().unwrap();
+
+     for (i, bind_group, dynamic_offsets) in entries {
+-        state.base.buffer_memory_init_actions.extend(
+-            bind_group.used_buffer_ranges.iter().filter_map(|action| {
+-                action
+-                    .buffer
+-                    .initialization_status
+-                    .read()
+-                    .check_action(action)
+-            }),
+-        );
+-        for action in bind_group.used_texture_ranges.iter() {
+-            state.pending_discard_init_fixups.extend(
+-                state
+-                    .base
+-                    .texture_memory_actions
+-                    .register_init_action(action),
+-            );
+-        }
+-
+-        let used_resource = bind_group
+-            .used
+-            .acceleration_structures
+-            .into_iter()
+-            .map(|tlas| crate::ray_tracing::AsAction::UseTlas(tlas.clone()));
+-
+-        state.base.as_actions.extend(used_resource);
++        register_bind_group_uses(&mut state.base, &mut state.pending_discard_init_fixups, bind_group);
+
+         let raw_bg = bind_group.try_raw(state.base.snatch_guard)?;
+         unsafe {
+@@ -187,6 +163,25 @@
+     Ok(())
+ }
+
++pub(super) fn register_bind_group_uses<E: ?Sized>(
++    state: &mut EncodingState<E>,
++    discard_fixups: &mut SurfacesInDiscardState,
++    bind_group: &BindGroup,
++) {
++    state.buffer_memory_init_actions.extend(
++        bind_group.used_buffer_ranges.iter().filter_map(|action| {
++            action.buffer.initialization_status.read().check_action(action)
++        }),
++    );
++    for action in &bind_group.used_texture_ranges {
++        discard_fixups.extend(state.texture_memory_actions.register_init_action(action));
++    }
++    state.as_actions.extend(
++        bind_group.used.acceleration_structures.into_iter()
++            .map(|tlas| crate::ray_tracing::AsAction::UseTlas(tlas.clone()))
++    );
++}
++
+ pub(super) fn change_pipeline_layout<E, F: FnOnce()>(
+     state: &mut PassState,
+     pipeline_layout: &Arc<binding_model::PipelineLayout>,

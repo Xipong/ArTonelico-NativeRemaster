@@ -38,7 +38,7 @@
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native", "transfer_deferred", "hold_operation"]}, {"path": "upstream/runtime/runtime/src/dmac.cpp", "symbols": ["deliver", "target"]}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve_source", "complete_bank"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp"}],
       "contracts": ["docs/rendering/scene/vram-coherence.md", "docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/rendering/source_memory/test_native_source_memory_runtime.py", "tests/rendering/source_memory/test_scratch_revision.py", "tests/rendering/effects/test_hse_dma_write_revisions.py", "tests/test_native_packet_transport.py", "tests/rendering/source_memory/test_gpu_page_cache.py", "tests/rendering/source_memory/test_vram_coherence.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/source_memory/test_gpu_pipeline_upload_coverage.py"]
+      "tests": ["tests/rendering/source_memory/run_wgpu_compute_order.py", "tests/rendering/source_memory/test_native_source_memory_runtime.py", "tests/rendering/source_memory/test_scratch_revision.py", "tests/rendering/effects/test_hse_dma_write_revisions.py", "tests/test_native_packet_transport.py", "tests/rendering/source_memory/test_gpu_page_cache.py", "tests/rendering/source_memory/test_vram_coherence.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/source_memory/test_gpu_pipeline_upload_coverage.py"]
     },
     {
       "id": "presentation",
@@ -164,7 +164,7 @@
       "id": "build",
       "label": "Build, SOURCE, PLAYER, hooks, mirrors",
       "aliases": ["package", "source", "player", "mirror", "mirrors", "hooks", "cmake", "ci", "сборка", "пакет", "упаковка", "зеркало", "зеркала", "компиляция"],
-      "owners": [{"path": "tools/build_local_translator.py"}, {"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS", "native_profile_sources", "validate_native_sources"]}, {"path": "tools/native_sources.py", "symbols": ["tracked_mirrors"]}, {"path": "tools/package_port.py"}, {"path": "tools/ci_windows_runtime.py"}, {"path": "upstream/runtime/CMakeLists.txt"}],
+      "owners": [{"path": "tools/build_local_translator.py"}, {"path": "tools/build_wgpu_at1.sh"}, {"path": "third_party/wgpu_at1/single-dispatch.patch"}, {"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS", "native_profile_sources", "validate_native_sources"]}, {"path": "tools/native_sources.py", "symbols": ["tracked_mirrors"]}, {"path": "tools/package_port.py"}, {"path": "tools/ci_windows_runtime.py"}, {"path": "upstream/runtime/CMakeLists.txt"}],
       "adapters": [],
       "consumers": [],
       "contracts": ["SOURCE-BUILD.md", "docs/build/portable-package.md", "docs/build/windows-runtime-ci.md", "docs/testing/portable-validation.md"],

@@ -65,6 +65,7 @@ class TextureDecoder {
     NativeTextureOverlay overlay_;
     std::uint32_t samples_=1;
     std::uint64_t epoch_{},bytes_{},budget_evictions_{},revision_replacements_{};
+    std::uint64_t packed_replacements_{},palette_replacements_{},overlay_replacements_{};
     struct Entry {
         std::shared_ptr<DecodedTexture> texture;
         std::list<Key>::iterator recent;
@@ -129,8 +130,12 @@ public:
     // still hold an evicted texture through their immutable references.
     struct CacheUsage {
         std::uint64_t bytes, budget_evictions, revision_replacements;
+        std::uint64_t packed_replacements, palette_replacements, overlay_replacements;
     };
-    CacheUsage cache_usage() const noexcept { return {bytes_,budget_evictions_,revision_replacements_}; }
+    CacheUsage cache_usage() const noexcept {
+        return {bytes_, budget_evictions_, revision_replacements_,
+                packed_replacements_, palette_replacements_, overlay_replacements_};
+    }
 
     TextureDecoder()=default;
     TextureDecoder(const TextureDecoder &)=delete;
@@ -217,7 +222,8 @@ public:
     template<class BeforeImport>
     std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder &enc,const std::uint32_t *setup,std::uint64_t epoch,
                                          std::span<const native_memory::NativePlane> native_sources,BeforeImport before_import,
-                                         std::uint64_t packed_revision=0,texture_import::PaletteIdentity palette={}) {
+                                         std::uint64_t packed_revision=0,texture_import::PaletteIdentity palette={},
+                                         bool trace_replacements=false) {
         if(!pipeline_ || !setup)throw std::runtime_error("Native texture importer is not initialized");
         if(epoch_!=epoch) {clear_cache();epoch_=epoch;}
         // Key the immutable RGBA import, not the material which draws it. In
@@ -253,6 +259,11 @@ public:
             }
             // Old images are still available to frozen and recorded draws.
             // The next live lookup names the currently ordered source only.
+            if (trace_replacements) {
+                packed_replacements_ += entry.packed_revision != packed_revision;
+                palette_replacements_ += entry.palette_revision != palette.revision;
+                overlay_replacements_ += !same_overlays;
+            }
             bytes_-=found->second.texture->bytes;
             recent_.erase(found->second.recent);
             cache_.erase(found);
