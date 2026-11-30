@@ -926,6 +926,7 @@ struct MovieColumnCapture {
 struct MovieCounters {
     using Column=at1_fmv::MovieColumnDma;
     unsigned accepted{}, refused{}, opening{}, ending{}, roll{}, roll_refused{}, opening_ct32{};
+    unsigned avan{}, avan_refused{}, avan_ct32{};
     std::array<unsigned,Column::last_roll-Column::first_roll+1> roll_ct32{};
     std::array<unsigned,Column::last_loop-Column::first_loop+1> loop_ct32{};
 };
@@ -963,6 +964,7 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
     auto &counts = g_fmv_counts;
     const auto *movie = at1_fmv::retail_movie(record);
     const bool roll = movie && movie->family == at1_fmv::MovieFamily::roll;
+    const bool avan = record == at1_fmv::avan_record;
     const bool log_refusal = (roll ? counts.roll_refused : counts.refused) < 4;
     at1_fmv::Refusal why;
     const auto before = g_state.ctx[0];
@@ -977,11 +979,12 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
                 using Column=at1_fmv::MovieColumnDma;
                 const auto typed_columns=g_movie_columns.used;
                 const auto strips=prepared->geometry.strips();
-                // Record 35's validated whole draw only needs the last scratch
-                // image when every upload is proved and the reader is isolated.
-                g_movie_columns.deliver(&*prepared,std::span(draws).first(strips),record==35 && typed_columns==strips);
+                // Both 1x producers only need the final scratch image after
+                // their whole frame proves every upload and excludes aliasing.
+                g_movie_columns.deliver(&*prepared,std::span(draws).first(strips),
+                                        Column::terminal_upload_only(record) && typed_columns==strips);
                 if (typed_columns==strips) {
-                    auto &typed=record==35 ? counts.opening_ct32 :
+                    auto &typed=avan ? counts.avan_ct32 : record==35 ? counts.opening_ct32 :
                         Column::looping(record) ? counts.loop_ct32[record-Column::first_loop] :
                         counts.roll_ct32[record-Column::first_roll];
                     if (++typed==1)
@@ -996,11 +999,13 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
     }
     if (committed) {
         ++counts.accepted;
+        if (avan) ++counts.avan;
         if (movie && movie->family == at1_fmv::MovieFamily::opening) ++counts.opening;
         else if (movie && movie->family == at1_fmv::MovieFamily::ending) ++counts.ending;
         else if (roll) ++counts.roll;
     } else {
         ++counts.refused;
+        if (avan) ++counts.avan_refused;
         if (roll) ++counts.roll_refused;
     }
     if (committed ? (roll ? counts.roll : counts.accepted) <= 4 : log_refusal)
@@ -3909,6 +3914,9 @@ void stats() {
     if (g_fmv_counts.accepted || g_fmv_counts.refused)
         std::fprintf(stderr,"[native-fmv-summary] whole=%u fallback=%u opening35=%u ending94=%u\n",
                      g_fmv_counts.accepted,g_fmv_counts.refused,g_fmv_counts.opening,g_fmv_counts.ending);
+    if (g_fmv_counts.avan || g_fmv_counts.avan_refused)
+        std::fprintf(stderr,"[native-fmv-avan-summary] record=93 whole=%u fallback=%u typed_ct32=%u\n",
+                     g_fmv_counts.avan,g_fmv_counts.avan_refused,g_fmv_counts.avan_ct32);
     if (g_fmv_counts.roll || g_fmv_counts.roll_refused)
         std::fprintf(stderr,"[native-fmv-roll-summary] record=85 whole=%u fallback=%u typed_ct32=%u\n",
                      g_fmv_counts.roll,g_fmv_counts.roll_refused,g_fmv_counts.roll_ct32.front());

@@ -12,8 +12,11 @@ struct MovieColumnDma {
     static constexpr bool looping(unsigned record) {
         return record>=first_loop && record<=last_loop;
     }
+    static constexpr bool terminal_upload_only(unsigned record) {
+        return record==35 || record==avan_record;
+    }
     static constexpr bool supports(unsigned record) {
-        return record==35 || (record>=first_roll && record<=last_roll) || looping(record);
+        return terminal_upload_only(record) || (record>=first_roll && record<=last_roll) || looping(record);
     }
     static constexpr unsigned payload_bytes(unsigned record) { return geometry(record).strip_size(); }
     static constexpr unsigned qwc(unsigned record) { return payload_bytes(record)/16; }
