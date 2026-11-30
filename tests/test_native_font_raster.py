@@ -132,7 +132,7 @@ WINDOWS_PROBE = r"""
 #include <thread>
 #include <vector>
 using namespace ps2::at1_text;
-struct Counts{unsigned registrations{},removals{},dcs{},font_data{},file_reads{},file_opens{};} counts;
+struct Counts{unsigned registrations{},removals{},dcs{},font_data{},file_reads{},file_opens{},glyph_indices{};} counts;
 bool missing_glyph=false,wrong_font_data=false;
 HANDLE WINAPI traced_add_memory(PVOID p,DWORD n,PVOID r,DWORD *c){++counts.registrations;return AddFontMemResourceEx(p,n,r,c);}
 int WINAPI traced_add_file(LPCWSTR p,DWORD f,PVOID r){++counts.registrations;return AddFontResourceExW(p,f,r);}
@@ -140,7 +140,7 @@ BOOL WINAPI traced_remove_memory(HANDLE h){++counts.removals;return RemoveFontMe
 BOOL WINAPI traced_remove_file(LPCWSTR p,DWORD f,PVOID r){++counts.removals;return RemoveFontResourceExW(p,f,r);}
 HDC WINAPI traced_dc(HDC h){++counts.dcs;return CreateCompatibleDC(h);}
 DWORD WINAPI traced_data(HDC h,DWORD t,DWORD o,PVOID p,DWORD n){++counts.font_data;auto result=GetFontData(h,t,o,p,n);if(wrong_font_data&&p&&n)static_cast<unsigned char*>(p)[0]^=1;return result;}
-DWORD WINAPI traced_indices(HDC h,LPCWSTR p,int n,LPWORD g,DWORD f){auto result=GetGlyphIndicesW(h,p,n,g,f);if(missing_glyph&&n)g[0]=0xffff;return result;}
+DWORD WINAPI traced_indices(HDC h,LPCWSTR p,int n,LPWORD g,DWORD f){++counts.glyph_indices;auto result=GetGlyphIndicesW(h,p,n,g,f);if(missing_glyph&&n)g[0]=0xffff;return result;}
 BOOL WINAPI traced_read(HANDLE h,LPVOID p,DWORD n,LPDWORD done,LPOVERLAPPED o){++counts.file_reads;return ReadFile(h,p,n,done,o);}
 HANDLE WINAPI traced_open(LPCWSTR p,DWORD a,DWORD s,LPSECURITY_ATTRIBUTES sa,DWORD c,DWORD f,HANDLE t){++counts.file_opens;return CreateFileW(p,a,s,sa,c,f,t);}
 #define AddFontMemResourceEx traced_add_memory
@@ -224,6 +224,32 @@ int main(int argc,char **argv){try{
         // UNC file-private may be unsupported by GDI; preserve the exact refusal.
         compare(U'А',bad,1);compare(U'А',font,1);
         std::cout<<"pixel/metrics/66 identity/fixed/proportional/pen0+1/space/crop/missing/face/weight/em/baseline/file-private PASS\n";
+    }else if(mode=="cold"){
+        const std::array chars{U'А',U'Ё',U'ё',U'A',U'j',U' '};
+        std::array<Tile,chars.size()> pixels;
+        std::array<NativeGlyphMetrics,chars.size()> metrics;
+        std::string why;
+        {
+            font_backend::Session direct;
+            direct.config=font;
+            direct.source=std::make_unique<font_backend::SourceFile>();
+            check(direct.source->open(font.file,why)&&direct.initialize(font_backend::wide(font.face),why),why.c_str());
+            for(std::size_t i=0;i<chars.size();++i){
+                pixels[i].fill(0);
+                check(direct.glyph<1>(chars[i],pixels[i],why,&metrics[i],1),why.c_str());
+            }
+        }
+        counts={};
+        font_backend::ColdRasterScope scope;
+        for(int pass=0;pass<3;++pass)for(std::size_t i=0;i<chars.size();++i){
+            Tile tile;NativeGlyphMetrics metric;
+            check(font_backend::rasterize(chars[i],font,tile,why,&metric,1),why.c_str());
+            check(tile==pixels[i]&&metric.advance==metrics[i].advance&&metric.ink_right==metrics[i].ink_right,"cold raster changed pixels/metrics");
+        }
+        check(counts.file_opens==1&&counts.file_reads==1&&counts.registrations==1&&counts.dcs==1&&counts.glyph_indices==chars.size(),"cold batch repeated font or glyph work");
+        check(scope.finish(why),why.c_str());
+        check(counts.file_opens==2&&counts.removals==1,"cold batch did not revalidate and release face");
+        std::cout<<"cold raster: exact pixels and one glyph evaluation PASS\n";
     }else if(mode=="labels"){
         const std::array chars{U' ',U'　',U'A',U'j',U'Ё',U'ё',U'…',U'新',U'名',U'？'};
         std::array<font_backend::LabelTile,chars.size()> pixels;
@@ -343,6 +369,7 @@ class FontRasterTests(unittest.TestCase):
         self.assertEqual((new['file_reads'],old['file_reads']), (1,322))
         result=command([exe, 'contracts', winpath(self.font)], env=env)
         self.assertIn('file-private PASS',result.stdout)
+        self.assertIn('one glyph evaluation PASS', command([exe, 'cold', winpath(self.font)], env=env).stdout)
         self.assertIn('no live TTF opens PASS', command([exe, 'labels', winpath(self.font)], env=env).stdout)
         # Invalidation uses only a disposable copied font, never the bundled TTF.
         copied=self.out/'mutable.ttf'

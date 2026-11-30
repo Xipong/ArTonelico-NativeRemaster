@@ -1009,7 +1009,11 @@ const std::string &Consumer::compatible_key(const Request &r) {
 std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *computed_key) {
     return lookup_selected(r,computed_key,nullptr);
 }
-std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::string *computed_key,bool *refused) {
+std::shared_ptr<const Image> Consumer::lookup_observed(const Request &r,SourceMatch &observed) {
+    observed=source_match(r);
+    return lookup_selected(r,nullptr,nullptr,&observed);
+}
+std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::string *computed_key,bool *refused,const SourceMatch *observed) {
     if (refused) *refused=false;
     if (computed_key) computed_key->clear();
     if (!enabled_) return {};
@@ -1025,7 +1029,7 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
     if (computed_key) *computed_key=key;
     std::string source_key;
     if (try_source) try {
-        const auto source=source_match(r);
+        const auto source=observed?*observed:source_match(r);
         if (source.status==SourceMatch::Status::unique_package_content)
             source_key="asset-"+source.asset->asset_id.substr(4);
     } catch (const std::bad_alloc &) {

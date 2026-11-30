@@ -242,6 +242,8 @@ public:
     // computed_key is the legacy GS key, possibly empty even on a source-named
     // success. The selected file's stable key is returned in Image::key.
     std::shared_ptr<const Image> lookup(const Request &, std::string *computed_key = nullptr);
+    // Draw planning consumes both the evidence and its selected replacement.
+    std::shared_ptr<const Image> lookup_observed(const Request &, SourceMatch &);
     // Owner-thread operation, like upload/lookup. No readback and no snapshot
     // cache: every call revalidates source bits/latched entries. A selected DDS
     // is decoded by the existing codec; failed selection never falls through to
@@ -370,7 +372,7 @@ private:
     const std::string &compatible_key(const Request &);
     bool ensure_tracking();
     void clear_tracking();
-    std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused);
+    std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused, const SourceMatch *observed = nullptr);
     std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
     static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static std::shared_ptr<Payload> retain_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
