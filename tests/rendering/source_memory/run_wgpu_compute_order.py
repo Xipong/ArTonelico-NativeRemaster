@@ -1,4 +1,4 @@
-"""A/B single-dispatch compute on Windows hardware, invoked from WSL."""
+"""A/B single and grouped ordered compute on Windows hardware, invoked from WSL."""
 import argparse
 import json
 import os
@@ -38,19 +38,28 @@ def main():
         binary.chmod(0o755)
     results = {}
     for backend in ("dx12", "vulkan"):
-        samples = {mode: [] for mode in libraries}
-        for round_index in range(args.rounds):
-            for mode in tuple(libraries)[::(-1 if round_index % 2 else 1)]:
-                label = f"{backend}-{mode}-{round_index + 1}"
-                with (out / f"{label}.csv").open("w") as data, (out / f"{label}.log").open("w") as log:
-                    run([work / f"{mode}.exe", backend], cwd=work, stdout=data, stderr=log, check=True)
-                rows = (out / f"{label}.csv").read_text().splitlines()
-                if len(rows) != 120:
-                    raise RuntimeError(f"{label}: expected 120 checked readbacks")
-                samples[mode].extend(int(row.split(",")[1]) / 1e6 for row in rows[20:])
-        results[backend] = {mode: {"samples": len(values), "p50_ms": median(values),
-                                   "p95_ms": quantiles(values, n=100)[94]}
-                            for mode, values in samples.items()}
+        results[backend] = {}
+        for case in ("split", "grouped", "debug"):
+            samples = {mode: [] for mode in libraries}
+            for round_index in range(args.rounds):
+                for mode in tuple(libraries)[::(-1 if round_index % 2 else 1)]:
+                    label = f"{backend}-{case}-{mode}-{round_index + 1}"
+                    argv = [work / f"{mode}.exe", backend]
+                    if case != "split":
+                        argv.append(case)
+                    with (out / f"{label}.csv").open("w") as data, (out / f"{label}.log").open("w") as log:
+                        run(argv, cwd=work, stdout=data, stderr=log, check=True)
+                    rows = (out / f"{label}.csv").read_text().splitlines()
+                    if len(rows) != 120:
+                        raise RuntimeError(f"{label}: expected 120 checked readbacks")
+                    samples[mode].extend(int(row.split(",")[1]) / 1e6 for row in rows[20:])
+            stats = {mode: {"samples": len(values), "p50_ms": median(values),
+                            "p95_ms": quantiles(values, n=100)[94]}
+                     for mode, values in samples.items()}
+            if case == "split":
+                results[backend].update(stats)
+            else:
+                results[backend][case] = stats
     (out / "compute-order.json").write_text(json.dumps(results, indent=2) + "\n")
     print(json.dumps(results, indent=2))
 

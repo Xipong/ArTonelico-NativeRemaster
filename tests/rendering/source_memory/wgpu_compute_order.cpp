@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,7 +10,10 @@
 WGPUStringView text(const char *s) { return {s, std::strlen(s)}; }
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
+    const bool grouped = argc == 3 && (std::strcmp(argv[2], "grouped") == 0 || std::strcmp(argv[2], "debug") == 0);
+    const bool debug = grouped && std::strcmp(argv[2], "debug") == 0;
+    if (argc == 3 && !grouped) return 2;
     const bool dx12 = std::strcmp(argv[1], "dx12") == 0;
     auto extras = WGPUInstanceExtras{};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
@@ -53,7 +57,17 @@ int main(int argc, char **argv) {
     if (!device) return 5;
     auto queue = wgpuDeviceGetQueue(device);
     auto source = WGPU_SHADER_SOURCE_WGSL_INIT;
-    source.code = text(R"(
+    source.code = text(grouped ? R"(
+@group(0) @binding(0) var<storage, read> a: array<u32>;
+@group(0) @binding(1) var<storage, read_write> b: array<u32>;
+@group(0) @binding(2) var<uniform> delta: u32;
+@compute @workgroup_size(64) fn step(@builtin(global_invocation_id) id: vec3u) {
+    b[id.x] = a[id.x] + delta;
+}
+@compute @workgroup_size(64) fn twice(@builtin(global_invocation_id) id: vec3u) {
+    b[id.x] = a[id.x] + 2u * delta;
+}
+)" : R"(
 @group(0) @binding(0) var<storage, read> a: array<u32>;
 @group(0) @binding(1) var<storage, read_write> b: array<u32>;
 @compute @workgroup_size(64) fn step(@builtin(global_invocation_id) id: vec3u) {
@@ -66,42 +80,108 @@ int main(int argc, char **argv) {
     auto pipeline_desc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module = shader;
     pipeline_desc.compute.entryPoint = text("step");
+    WGPUBindGroupLayout layout{};
+    WGPUPipelineLayout pipeline_layout{};
+    if (grouped) {
+        std::array entries{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+                           WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+        const WGPUBufferBindingType types[] = {WGPUBufferBindingType_ReadOnlyStorage,
+            WGPUBufferBindingType_Storage, WGPUBufferBindingType_Uniform};
+        for (unsigned i = 0; i < entries.size(); ++i) {
+            entries[i].binding = i;
+            entries[i].visibility = WGPUShaderStage_Compute;
+            entries[i].buffer.type = types[i];
+        }
+        entries[2].buffer.hasDynamicOffset = true;
+        entries[2].buffer.minBindingSize = 4;
+        auto desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        desc.entryCount = entries.size();
+        desc.entries = entries.data();
+        layout = wgpuDeviceCreateBindGroupLayout(device, &desc);
+        auto pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        pld.bindGroupLayoutCount = 1;
+        pld.bindGroupLayouts = &layout;
+        pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &pld);
+        pipeline_desc.layout = pipeline_layout;
+    }
     auto pipeline = wgpuDeviceCreateComputePipeline(device, &pipeline_desc);
-    auto layout = wgpuComputePipelineGetBindGroupLayout(pipeline, 0);
-    constexpr unsigned words = 4096, steps = 82;
+    WGPUComputePipeline twice{};
+    if (grouped) {
+        pipeline_desc.compute.entryPoint = text("twice");
+        twice = wgpuDeviceCreateComputePipeline(device, &pipeline_desc);
+    } else {
+        layout = wgpuComputePipelineGetBindGroupLayout(pipeline, 0);
+    }
+    constexpr unsigned words = 4096, steps = 82, checkpoint = 40;
+    constexpr std::uint64_t data_bytes = words * 4;
+    constexpr std::uint32_t stride = 256;
     auto buffer_desc = WGPU_BUFFER_DESCRIPTOR_INIT;
     buffer_desc.size = words * 4;
     buffer_desc.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
     std::array buffers{wgpuDeviceCreateBuffer(device, &buffer_desc), wgpuDeviceCreateBuffer(device, &buffer_desc)};
     buffer_desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+    buffer_desc.size = grouped ? 2 * data_bytes : data_bytes;
     auto readback = wgpuDeviceCreateBuffer(device, &buffer_desc);
+    const auto readback_bytes = buffer_desc.size;
+    WGPUBuffer params{};
+    if (grouped) {
+        buffer_desc.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+        buffer_desc.size = 2 * stride;
+        params = wgpuDeviceCreateBuffer(device, &buffer_desc);
+        const std::uint32_t one = 1, three = 3;
+        wgpuQueueWriteBuffer(queue, params, 0, &one, sizeof(one));
+        wgpuQueueWriteBuffer(queue, params, stride, &three, sizeof(three));
+    }
     std::array<WGPUBindGroup, 2> groups{};
     for (unsigned i = 0; i < 2; ++i) {
-        std::array entries{WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        std::array entries{WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+                           WGPU_BIND_GROUP_ENTRY_INIT};
         for (unsigned j = 0; j < 2; ++j) {
             entries[j].binding = j;
             entries[j].buffer = buffers[i ^ j];
-            entries[j].size = buffer_desc.size;
+            entries[j].size = data_bytes;
+        }
+        if (grouped) {
+            entries[2].binding = 2;
+            entries[2].buffer = params;
+            entries[2].size = 4;
         }
         auto desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         desc.layout = layout;
-        desc.entryCount = entries.size();
+        desc.entryCount = grouped ? 3 : 2;
         desc.entries = entries.data();
         groups[i] = wgpuDeviceCreateBindGroup(device, &desc);
     }
     using Clock = std::chrono::steady_clock;
     for (unsigned trial = 0; trial < 120; ++trial) {
         auto enc = wgpuDeviceCreateCommandEncoder(device, nullptr);
-        wgpuCommandEncoderClearBuffer(enc, buffers[0], 0, buffer_desc.size);
+        wgpuCommandEncoderClearBuffer(enc, buffers[0], 0, data_bytes);
+        WGPUComputePassEncoder pass{};
+        unsigned expected = 0, expected_checkpoint = 0;
         for (unsigned i = 0; i < steps; ++i) {
-            auto pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
-            wgpuComputePassEncoderSetPipeline(pass, pipeline);
-            wgpuComputePassEncoderSetBindGroup(pass, 0, groups[i & 1], 0, nullptr);
+            if (!pass) {
+                pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
+                if (debug) wgpuComputePassEncoderInsertDebugMarker(pass, text("general encoder"));
+            }
+            const bool double_delta = grouped && ((i / 7) & 1);
+            const std::uint32_t offset = ((i / 2) & 1) * stride;
+            wgpuComputePassEncoderSetPipeline(pass, double_delta ? twice : pipeline);
+            wgpuComputePassEncoderSetBindGroup(pass, 0, groups[i & 1],
+                                              grouped ? 1 : 0, grouped ? &offset : nullptr);
             wgpuComputePassEncoderDispatchWorkgroups(pass, words / 64, 1, 1);
-            wgpuComputePassEncoderEnd(pass);
-            wgpuComputePassEncoderRelease(pass);
+            expected += grouped ? (offset ? 3 : 1) * (double_delta ? 2 : 1) : 1;
+            if (!grouped || i + 1 == checkpoint || i + 1 == steps) {
+                wgpuComputePassEncoderEnd(pass);
+                wgpuComputePassEncoderRelease(pass);
+                pass = nullptr;
+            }
+            if (grouped && i + 1 == checkpoint) {
+                expected_checkpoint = expected;
+                wgpuCommandEncoderCopyBufferToBuffer(enc, buffers[0], 0, readback, 0, data_bytes);
+            }
         }
-        wgpuCommandEncoderCopyBufferToBuffer(enc, buffers[0], 0, readback, 0, buffer_desc.size);
+        wgpuCommandEncoderCopyBufferToBuffer(enc, buffers[0], 0, readback,
+                                           grouped ? data_bytes : 0, data_bytes);
         auto start = Clock::now();
         auto cmd = wgpuCommandEncoderFinish(enc, nullptr);
         auto finish = Clock::now();
@@ -113,14 +193,15 @@ int main(int argc, char **argv) {
         map_cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *out, void *) {
             *static_cast<bool *>(out) = status == WGPUMapAsyncStatus_Success;
         };
-        wgpuBufferMapAsync(readback, WGPUMapMode_Read, 0, buffer_desc.size, map_cb);
+        wgpuBufferMapAsync(readback, WGPUMapMode_Read, 0, readback_bytes, map_cb);
         wgpuDevicePoll(device, true, nullptr);
         if (!mapped) return 6;
-        const auto *pixels = static_cast<const unsigned *>(wgpuBufferGetConstMappedRange(readback, 0, buffer_desc.size));
+        const auto *pixels = static_cast<const unsigned *>(wgpuBufferGetConstMappedRange(readback, 0, readback_bytes));
         if (!pixels) return 7;
-        for (unsigned i = 0; i < words; ++i) {
-            if (pixels[i] != steps) {
-                std::fprintf(stderr, "trial %u word %u expected %u got %u\n", trial, i, steps, pixels[i]);
+        for (unsigned i = 0; i < readback_bytes / sizeof(unsigned); ++i) {
+            const unsigned want = grouped && i < words ? expected_checkpoint : expected;
+            if (pixels[i] != want) {
+                std::fprintf(stderr, "trial %u word %u expected %u got %u\n", trial, i, want, pixels[i]);
                 return 8;
             }
         }
@@ -132,7 +213,10 @@ int main(int argc, char **argv) {
     }
     for (auto g : groups) wgpuBindGroupRelease(g);
     wgpuBufferRelease(readback);
+    if (params) wgpuBufferRelease(params);
     for (auto b : buffers) wgpuBufferRelease(b);
+    if (twice) wgpuComputePipelineRelease(twice);
+    if (pipeline_layout) wgpuPipelineLayoutRelease(pipeline_layout);
     wgpuBindGroupLayoutRelease(layout);
     wgpuComputePipelineRelease(pipeline);
     wgpuShaderModuleRelease(shader);
