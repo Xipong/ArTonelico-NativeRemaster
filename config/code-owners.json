@@ -28,7 +28,7 @@
       "adapters": [{"path": "upstream/runtime/runtime/include/at1_qmap_atlas.hpp", "symbols": ["render_world"]}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native"]}, {"path": "tools/instrument_effect_asset_units.py", "symbols": ["instrument_tim2_sites"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"}],
       "contracts": ["docs/content/textures/hd-textures.md", "docs/rendering/widescreen/battle-atlas-sampling.md"],
-      "tests": ["tests/rendering/textures/test_native_texture_versions.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/textures/test_native_hd_sources.py", "tests/rendering/textures/test_native_hd_upload.py", "tests/test_native_packet_transport.py", "tests/runtime/test_fmv_aot_gif.py", "tests/test_static_sprite_sampling.py", "tests/rendering/textures/test_hd_quality.py"]
+      "tests": ["tests/rendering/textures/test_native_texture_versions.py", "tests/rendering/geometry/test_qmap_atlas_transport.py", "tests/rendering/textures/test_native_hd_sources.py", "tests/rendering/textures/test_native_hd_upload.py", "tests/test_native_packet_transport.py", "tests/runtime/test_fmv_aot_gif.py", "tests/test_static_sprite_sampling.py", "tests/rendering/textures/test_hd_quality.py", "tests/test_native_hd.py"]
     },
     {
       "id": "memory",
@@ -38,7 +38,7 @@
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native", "transfer_deferred", "hold_operation"]}, {"path": "upstream/runtime/runtime/src/dmac.cpp", "symbols": ["deliver", "target"]}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve_source", "complete_bank"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp"}],
       "contracts": ["docs/rendering/scene/vram-coherence.md", "docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/rendering/source_memory/test_native_source_memory_runtime.py", "tests/rendering/source_memory/test_native_snapshot_planes.py", "tests/rendering/source_memory/test_scratch_revision.py", "tests/rendering/effects/test_hse_dma_write_revisions.py", "tests/test_native_packet_transport.py", "tests/rendering/source_memory/test_gpu_page_cache.py", "tests/rendering/source_memory/test_vram_coherence.py", "tests/rendering/source_memory/test_gpu_upload_batch.py"]
+      "tests": ["tests/rendering/source_memory/test_native_source_memory_runtime.py", "tests/rendering/source_memory/test_native_snapshot_planes.py", "tests/rendering/source_memory/test_scratch_revision.py", "tests/rendering/effects/test_hse_dma_write_revisions.py", "tests/test_native_packet_transport.py", "tests/rendering/source_memory/test_gpu_page_cache.py", "tests/rendering/source_memory/test_vram_coherence.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/source_memory/test_gpu_pipeline_upload_coverage.py"]
     },
     {
       "id": "presentation",

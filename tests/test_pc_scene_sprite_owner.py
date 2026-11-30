@@ -118,6 +118,7 @@ struct {
     struct SeedSlot { std::shared_ptr<const void> storage; bool handed_off{}; };
     struct CanvasSlot { std::shared_ptr<const void> ink; bool handed_off{}; };
     struct { std::array<SeedSlot, 3> slots{}; } motion_seeds;
+    struct { std::array<SeedSlot, 6> slots{}; } motion_depths;
     struct { std::array<CanvasSlot, 24> slots{}; } motion_canvases;
 } LV;
 ''',

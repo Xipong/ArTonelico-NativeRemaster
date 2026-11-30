@@ -115,6 +115,9 @@ bool g_memlog = false;
 std::size_t pending_world_draws() {return fake::world_pending_draws;}
 bool scene_pending() { return false; }
 void scene_reset(bool) {} // no native scene state in this presentation-only fixture
+// Hardware allocation is a controlled boundary here. Execute each requested
+// create/bind callback and preserve its refusal instead of inventing success.
+bool try_motion_allocation(const std::function<bool()> &allocate) { return allocate(); }
 void scene_dialogue_retire() {}
 void scene_motion_capture(bool) noexcept {}
 void scene_motion_audit(std::uint64_t) noexcept {}

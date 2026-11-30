@@ -110,7 +110,7 @@ class NativeHD(unittest.TestCase):
         # Literal mechanical lowering of this bounded snippet, not a WGSL parser
         # or proof of backend acceptance. No hand-copied BC decoder under test.
         text = re.sub(r'//[^\n]*', '', (G/'hwdraw.wgsl').read_text())
-        names = ('unpack', 'pc_hd_wrap', 'pc_hd_rgb565', 'pc_hd_decode', 'pc_hd_tap',
+        names = ('unpack', 'pc_hd_wrap', 'pc_image_word', 'pc_image_length', 'pc_hd_rgb565', 'pc_hd_decode', 'pc_hd_tap',
                  'pc_hd_texture', 'pc_hd_linear', 'pc_round_sample', 'pc_hd_sample')
         # Top-level closing braces own their own line in the shipped shader.
         def definition(start):
@@ -121,6 +121,9 @@ class NativeHD(unittest.TestCase):
         definitions = [definition(r'struct SceneTexture \{')+';']
         definitions += [definition(rf'fn {name}\(') for name in names]
         text = '\n'.join(definitions).replace('vec3<u32>', 'U3')
+        text = text.replace('vec2i', 'vec2<i32>').replace('vec4f', 'vec4<f32>')
+        text = text.replace('world_bounds.xy', 'vec2<f32>(world_bounds.x,world_bounds.y)')
+        text = text.replace('world_bounds.zw', 'vec2<f32>(world_bounds.z,world_bounds.w)')
         text = re.sub(r'(?m)^(\s+)(\w+): ([\w<>]+),$', r'\1\3 \2;', text)
         def function(m):
             params = re.sub(r'(\w+): ([\w<>]+)', r'\2 \1', m[2])
@@ -172,10 +175,11 @@ class NativeHD(unittest.TestCase):
         self.assertIn('override PC_SCENE_RGBA8: bool = false;', shader)
         self.assertRegex(hwdraw, r'k\[6\].key = sv\("PC_SCENE_RGBA8"\);\s*k\[6\].value = l.scene_rgba8 \? 1.0 : 0.0;')
         sample = shader[shader.index('} else if (PC_SCENE_RGBA8) {'):]
-        self.assertRegex(sample, r'let image = setups\[b \+ 42u\];\s*let format = scene_arena\[image\+7u\];\s*'
+        self.assertRegex(sample, r'let image = setups\[b \+ 42u\];\s*let resident=\(source&524288u\)!=0u;\s*'
+                                 r'let format=pc_image_word\(resident,image\+7u\);\s*'
                                  r'if \(format == 0x204u \|\| format == 0x404u\) \{[\s\S]+?t = pc_owned_sample\('
                                  r'[\s\S]+?\} else if \(material[^\n]+\{\s*t = pc_hd_material\('
-                                 r'[^\n]+\s*\} else \{\s*t = pc_hd_sample\([^\n]+\s*\}\s*'
+                                 r'[^\n]+\s*\} else \{\s*t = pc_hd_sample\(b,vec2<f32>\(u,vv\),linear,in\.world_uv_bounds\);\s*\}\s*'
                                  r'\} else if \(\(flags & F_BILINEAR\) == 0u\)')
         self.assertIn('if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u', shader)
         gpu = (G/'gpu.cpp').read_text()
