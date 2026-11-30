@@ -3755,15 +3755,20 @@ static void prepare_scene_pipelines(bool parallel) {
         WriteZ write = WriteZ::Masked;
         DepthPlane plane = DepthPlane::Flat;
         WorldPath path = WorldPath::none;
+        bool attachment_blend = false;
     };
     static constexpr Material profile[] = {
         {Blend::SourceOver, Source::Stock, Depth::Always},
         {Blend::SourceOver, Source::Rgba8, Depth::Always},
         {Blend::SourceOver, Source::SnapshotRgba8, Depth::Always},
         {Blend::AddSource, Source::Stock, Depth::Always},
+        {.blend=Blend::AddSource, .source=Source::Stock, .depth=Depth::Always, .attachment_blend=true}, // boot logo
         {Blend::AddFix, Source::Stock, Depth::GreaterEqual},      // EE 30529
         {Blend::ReverseSource, Source::Stock, Depth::GreaterEqual}, // DX12 admit 24502
         {Blend::Opaque, Source::Stock, Depth::Always, WriteZ::Always},
+        {Blend::Opaque, Source::Rgba8, Depth::Always, WriteZ::Always}, // stock AVAN
+        {Blend::SourceOver, Source::Stock, Depth::Always, WriteZ::Always}, // new-game exit
+        {Blend::SourceOver, Source::Rgba8, Depth::Always, WriteZ::Always}, // native canvas on CT24 before OP01
         {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly},
         {Blend::ReverseFix, Source::Stock, Depth::GreaterEqual}, // FIX subtractive material; live DX12 cold miss
         {Blend::AddSource, Source::LocalizedTitleRgba8, Depth::Always}, // first localized title sprite
@@ -3806,6 +3811,10 @@ static void prepare_scene_pipelines(bool parallel) {
         if (!look.ok || look.skip) continue;
         look.scene_rgba8 = m.source != Source::Stock;
         look.sloped_depth = m.plane == DepthPlane::Sloped;
+        if (m.attachment_blend) {
+            if (native_attachment_blend(setup, look)) add(look, m.path, false);
+            continue;
+        }
         if (m.source == Source::SnapshotRgba8) use_gs_source_over(look);
         add(look, m.path, false);
         if (look.two_pass) add(look, m.path, true);
