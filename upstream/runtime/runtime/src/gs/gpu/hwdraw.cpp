@@ -3332,17 +3332,45 @@ bool scene_replacement_payload(std::span<const std::uint32_t> h, std::uint32_t e
 
 // A compatible source view samples its native image directly. Other aliases
 // use the typed decoder at the same ordered source boundary.
-Gen *scene_native_source(const std::uint32_t *s, bool replacement) {
+Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t resource=0) {
     if(replacement || !(s[0]&2u) || (s[14]!=0 && s[14]!=1 && s[14]!=2 && s[14]!=0x0au &&
        s[14]!=0x30u && s[14]!=0x31u && s[14]!=0x32u && s[14]!=0x3au)) return nullptr;
     const auto matches=[&](std::uint32_t bp,std::uint32_t bw,std::uint32_t psm,Gen *g) {
         const bool format=psm==s[14] || ((psm&~1u)==(s[14]&~1u) && (psm&15u)<=1u);
-        return g && g->color_view && bp==s[12] && bw==s[13] && format;
+        return g && g->color_view && format &&
+            (resource ? g->color_resource==resource : bp==s[12] && bw==s[13]);
     };
     if(SC.valid && matches(SC.fbp,SC.fbw,SC.fpsm,SC.gen.get())) return SC.gen.get();
     for(const auto *bank:retained_scenes())
         if(bank->owned() && matches(bank->fbp,bank->fbw,bank->fpsm,bank->gen.get())) return bank->gen.get();
     return nullptr;
+}
+
+inline constexpr unsigned kSurfaceOnlySource=2097152u;
+bool scene_surface_only_source(const std::uint32_t *s,const std::uint32_t *r,
+                               const Gen &source,bool mip_selection,
+                               const std::array<std::uint32_t,2> *cells) {
+    // Convex FST sprite coordinates stay inside this resource at every
+    // covered sample. Leave views that can wrap/LOD into another object with
+    // their still-addressed author. No page footprint is needed for this proof.
+    if(mip_selection || (r[1]&255u)!=1 || (s[0]&(2u|16u))!=(2u|16u))return false;
+    const auto linear=(s[0]&16384u)!=0;
+    const double logical[]{double(source.logical_w),double(source.logical_h)};
+    const double pixels[]{double(source.w)*source.x_scale,double(source.h)};
+    for(unsigned axis=0;axis<2;++axis) {
+        const auto power=(s[15]>>(8*axis))&255u,mode=(s[7]>>(24+2*axis))&3u;
+        if(power>11 || mode>1 || pixels[axis]<=0)return false;
+        const auto limit=std::min(logical[axis],double(1u<<power));
+        if(cells) {
+            if(double((*cells)[axis]>>16)>=limit)return false;
+            continue;
+        }
+        const auto margin=linear ? std::max(.5,2.*logical[axis]/pixels[axis]) : .5;
+        const double a=f(r[15+axis])/16.,b=f(r[18+axis])/16.;
+        if(!std::isfinite(a) || !std::isfinite(b) ||
+           std::min(a,b)<margin || std::max(a,b)>limit-margin)return false;
+    }
+    return true;
 }
 
 bool scene_identity_feedback(const std::uint32_t *s, const std::uint32_t *r, bool replacement) {
@@ -5787,7 +5815,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         push_op(LOp::TextureFreeze,SC.gen.get());
         for(unsigned i=0;i<b.setup_count;++i) {
             if(i<b.native_images.size() && b.native_images[i])continue;
-            if(scene_native_source(b.setups+i*kSetupWords,false)!=SC.gen.get()) continue;
+            const auto resource=i<b.surface_sources.size() ? b.surface_sources[i] : 0;
+            if(scene_native_source(b.setups+i*kSetupWords,false,resource)!=SC.gen.get()) continue;
             // Keep the original batch-start boundary, but a declared setup
             // may be clipped, masked or replaced by HD artwork. Allocate and
             // turn this slot into a real copy only on admitted feedback.
@@ -5804,6 +5833,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto *r = b.prims + i * kPrimWords;
         const auto *s = setup(r);
         const auto owned_image=r[0]<b.native_images.size() ? b.native_images[r[0]] : native_image::TextureLease{};
+        const auto surface_source=!owned_image && r[0]<b.surface_sources.size() ? b.surface_sources[r[0]] : 0;
         const bool backdrop_draw = i==0 && backdrop;
         // A draw with no physical samples cannot read or write the native
         // attachments. Refuse only a material that could affect the picture.
@@ -5841,10 +5871,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto primitive_kind=r[1]&255u;
         l.sloped_depth=(s[0]&512u) && (s[6]==0x30u || r[24]>s[23] ||
             (triangle && (f(r[25])!=0 || f(r[26])!=0)) || (primitive_kind==2 && f(r[25])!=0));
-        if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
+        if ((l.ztest || l.zwrite) && (!SC.depth || (b.depth_resource ?
+            !SC.gen->depth_owner || SC.gen->depth_owner->resource!=b.depth_resource :
+            SC.zbp != b.zbp || SC.zpsm != b.zpsm))) return fail("unowned depth");
         std::int32_t feedback_offset[2]{};
         std::uint32_t feedback_phase[2]{};
-        Gen *native_source=owned_image ? nullptr : scene_native_source(s,!rgba8.empty());
+        Gen *native_source=owned_image ? nullptr : scene_native_source(s,!rgba8.empty(),surface_source);
+        if(surface_source && rgba8.empty() && !native_source)return fail("native surface source unavailable");
         const bool charted_source=native_source!=nullptr;
         const bool feedback = !owned_image && (charted_source ? native_source==SC.gen.get() :
             scene_translated_feedback(s,r,!rgba8.empty(),feedback_offset) ||
@@ -5856,20 +5889,24 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // A full CT24 identity copy preserves every physical texel, including
         // the wide side bands. General UV sampling maps into the source chart.
         if (!owned_image && !feedback && (r[1]&~hw::kSceneRenderedTexture)==1 && (s[0] & (2u|16u)) == (2u|16u) &&
-            s[14] == 1 && s[12] != b.fbp) {
+            s[14] == 1 && (surface_source ? surface_source!=SC.gen->color_resource : s[12] != b.fbp)) {
             const scene_bank_copy::Chart chart{SC.logical_w, SC.logical_h, SC.width, SC.height, SC.widescreen,SC.x_scale};
             DeferredScene *best = nullptr;
             for (auto *retained : retained_scenes()) {
                 if (!retained->owned() || !retained->non_movie_source || !retained->gen ||
                     (native_source && native_source!=retained->gen.get()) ||
-                    retained->gen.get() == SC.gen.get() || retained->fbp != s[12] || retained->fbw != s[13] || retained->fpsm != s[14] ||
+                    retained->gen.get() == SC.gen.get() ||
+                    (!surface_source && (retained->fbp != s[12] || retained->fbw != s[13])) || retained->fpsm != s[14] ||
                     retained->gen->w != int(SC.width) || retained->gen->h != int(SC.height) ||
-                    retained->color_pages != scene_pages(s[12],s[13],s[14],view)) continue;
+                    (!surface_source && retained->color_pages != scene_pages(s[12],s[13],s[14],view))) continue;
                 const auto &g=*retained->gen;
                 const scene_bank_copy::Chart source_chart{g.logical_w,g.logical_h,unsigned(g.w),unsigned(g.h),g.widescreen,g.x_scale};
                 const scene_bank_copy::Source owned{retained->fbp, retained->fbw, retained->fpsm, source_chart, true,
-                    !(retained->color_pages & material_writes).any()};
-                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture,l.native_compose || (s[0]&8u)).admit) continue;
+                    surface_source ? surface_source!=SC.gen->color_resource &&
+                        (!effects.depth || !SC.gen->depth_owner || surface_source!=SC.gen->depth_owner->resource) :
+                        !(retained->color_pages & material_writes).any(),surface_source};
+                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,
+                    hw::kSceneRenderedTexture,l.native_compose || (s[0]&8u),SC.gen->color_resource).admit) continue;
                 if (!best || retained->boundary > best->boundary) best = retained;
             }
             // This exact source is read at LV.at, before any later reuse of
@@ -5877,6 +5914,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             if (best) {bank_copy=best->gen.get();physical_bank_copy=true;}
         }
         const bool disjoint_effect = !owned_image && !feedback && !bank_copy && scene_disjoint_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
+        std::array<std::uint32_t,2> surface_cells{};
+        const bool surface_cell_centers=surface_source && charted_source && !physical_bank_copy &&
+            !mipmapped && !(s[0]&16384u) && native_sprite_sampling::unit_texel_centers(s,r,surface_cells);
         std::array<std::uint32_t,2> sprite_bounds{};
         const unsigned static_sprite_scale = feedback || disjoint_effect ? 0u :
             scene_static_sprite_scale(s,r,l.scene_rgba8,owned_image ? Pg{} : material_writes,sprite_bounds);
@@ -6071,6 +6111,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             std::copy_n(b.mipmaps.data()+std::size_t(r[0])*8,8,w+52);
         if (charted_source && !physical_bank_copy) {
             w[41]=4096u;
+            if(surface_source && scene_surface_only_source(s,r,*native_source,mipmapped,
+                surface_cell_centers ? &surface_cells : nullptr))w[41]|=kSurfaceOnlySource;
             w[44]=native_source->logical_w;
             w[45]=native_source->logical_h;
             w[46]=scene_x_projection(native_source->x_scale);
@@ -6140,6 +6182,17 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             constexpr auto kMaterialAf = 0x80000000u;
             scene_shape_vertices(r, si | (varying_test_alpha ? kTruncateTestAlpha : 0u) |
                 (!feedback && scene_material_af(s,r,rgba8,material_writes) ? kMaterialAf : 0u),l.sloped_depth);
+        }
+        if(surface_cell_centers) {
+            // These authored UVs name the original integer sample centers.
+            // Move their edge field by half a logical cell before modern
+            // center sampling. Keep the native image's physical detail instead
+            // of quantizing the source back to one texel per guest cell.
+            const float du=.5f*(f(r[18])-f(r[15]))/f(r[6]);
+            const float dv=.5f*(f(r[19])-f(r[16]))/f(r[7]);
+            for(auto at=vertex_begin;at<LV.vertices.size();++at) {
+                LV.vertices[at].s-=du;LV.vertices[at].t-=dv;
+            }
         }
         if (LV.vertices.size()==vertex_begin) {
             LV.runs.pop_back();
@@ -9973,6 +10026,7 @@ void source_palette_written(const std::uint32_t *record) { texture_import::versi
 static bool source_needs_decode(const std::uint32_t *setup,bool replacement) {
     if(!(setup[0]&2u) || replacement) return false;
     const auto mode=setup[41];
+    if((mode&(4096u|live::kSurfaceOnlySource))==(4096u|live::kSurfaceOnlySource))return false;
     if((mode&(8u|256u)) && !setup[52]) return false;
     if((mode&4096u) && !((setup[52]>>1)&7u)) {
         const auto extent=source_texture_extent(setup);

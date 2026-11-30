@@ -19,6 +19,7 @@ struct Source {
     Chart chart{};
     bool color_owned{};
     bool write_disjoint{}; // actual RGB/Z writers, including a frozen batch
+    std::uint64_t resource{}; // explicit native color identity, zero for an address consumer
 };
 struct Plan {
     bool admit{};
@@ -28,7 +29,7 @@ struct Plan {
 inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
                  const Source &source, bool existing_color, bool mip_selection,
                  bool replacement, unsigned compatibility_scale, std::uint32_t native_rendered_tag = 0,
-                 bool exact_material = false) noexcept {
+                 bool exact_material = false,std::uint64_t target_resource = 0) noexcept {
     using U = std::uint32_t;
     const auto f = [](U bits) { return std::bit_cast<float>(bits); };
     constexpr U textured = 2u, fog = 4u, alpha_blend = 8u, fst = 16u;
@@ -43,9 +44,12 @@ inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
         (!exact_material && ((flags & conflicting) || (modes >> 28) ||
          ((modes >> 20) & 3u) != 0u || (s[4] & 0x00ffffffu))) ||
         s[24] != ~0u ||
-        s[3] != 1 || s[14] != 1 || source.psm != 1 || source.bp != s[12] || source.bw != s[13] ||
-        source.bp == s[1] || (source.bp & 31u) || (s[1] & 31u) ||
-        s[2] != source.bw || source.bw * 64u != target.logical_w) return {};
+        s[3] != 1 || s[14] != 1 || source.psm != 1) return {};
+    if(source.resource && target_resource) {
+        if(source.resource==target_resource)return {};
+    } else if(source.bp != s[12] || source.bw != s[13] || source.bp == s[1] ||
+        (source.bp & 31u) || (s[1] & 31u) || s[2] != source.bw ||
+        source.bw * 64u != target.logical_w) return {};
     const U w = target.logical_w, h = target.logical_h;
     if (r[2] || r[3] != ((h - 1) << 16 | (w - 1)) ||
         f(r[4]) != 0 || f(r[5]) != 0 || f(r[6]) != float(w) || f(r[7]) != float(h) ||

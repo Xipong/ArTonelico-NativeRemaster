@@ -227,6 +227,73 @@ void native_display_resource_pixels() {
     need(std::ranges::all_of(preserved,[](unsigned pixel){return pixel==0x315273u;}),
          "native object reuse changed an immutable color lease");
     need(display_memory_imports==0,"native identity draw imported a packed-memory alias");
+
+    struct Sample {unsigned x,y,w,h,u,v;};
+    const auto copy=[&](unsigned destination,unsigned source,std::span<const Sample> samples,bool frozen) {
+        hw::scene_extent(width,height,width,height);
+        std::array<unsigned,kSetupWords> setup{};
+        auto state=gpu::state(0,PSMCT24);
+        state.prim=0x116;state.texa=0x8000000080ull;
+        state.ctx[0].frame=10ull<<16 | std::uint64_t(PSMCT24)<<24;
+        state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
+        state.ctx[0].scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
+        // The source is selected exclusively by its object. These unused
+        // legacy fields name neither native color's historical placement.
+        state.ctx[0].tex0=0x70ull|(1ull<<14)|(1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
+        gpu::make_setup(state,state.prim,setup.data());
+        std::vector<std::array<unsigned,kPrimWords>> rectangles(samples.size());
+        for(unsigned i=0;i<samples.size();++i) {
+            const auto &p=samples[i];auto &r=rectangles[i];
+            r[1]=1;r[2]=p.x|(p.y<<16);r[3]=(p.x+p.w-1)|((p.y+p.h-1)<<16);
+            for(unsigned axis=0;axis<2;++axis) {
+                r[4+axis]=std::bit_cast<unsigned>(float(axis?p.y:p.x));
+                r[6+axis]=std::bit_cast<unsigned>(float(axis?p.h:p.w));
+                r[15+axis]=std::bit_cast<unsigned>(float((axis?p.v:p.u)*16+8));
+                r[18+axis]=std::bit_cast<unsigned>(float(((axis?p.v:p.u)+(axis?p.h:p.w))*16+8));
+            }
+            r[11]=255u<<8;r[13]=0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
+        }
+        const std::array source_ids{resources->colors[source].value};
+        SceneBatch draw{};
+        draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
+        draw.setups=setup.data();draw.setup_count=1;draw.fbw=10;draw.fpsm=PSMCT24;
+        draw.zbp=depth_block;draw.zpsm=PSMZ16S;draw.maxx=width-1;draw.maxy=height-1;
+        draw.color_resource=resources->colors[destination].value;draw.depth_resource=resources->depth.value;
+        draw.surface_sources=source_ids;draw.frozen_snapshot=frozen;
+        hw::scene_batch(draw,false);
+    };
+    const std::array patch{Sample{16,16,64,64,0,0}};
+    copy(1,0,patch,false);
+    auto sampled=current();
+    Pixels wanted_color(plane,0x29a4d3u);
+    for(unsigned y=16;y<80;++y)for(unsigned x=16;x<80;++x)wanted_color[y*width+x]=0x6b2517u;
+    need(std::equal(wanted_color.begin(),wanted_color.end(),sampled.begin()),
+         "named surface sampling used a different legacy source or target");
+    const auto before_feedback=hw::scene_read_color(resources->colors[1].value);
+    need(bool(before_feedback),"retain source before native self-feedback");
+    const auto held_feedback=wanted_color;
+    const std::array swap{Sample{16,16,64,64,80,16},Sample{80,16,64,64,16,16}};
+    copy(1,1,swap,true);sampled=current();
+    for(unsigned y=16;y<80;++y)for(unsigned x=16;x<144;++x)
+        wanted_color[y*width+x]=x<80 ? 0x29a4d3u : 0x6b2517u;
+    if(!std::equal(wanted_color.begin(),wanted_color.end(),sampled.begin())) {
+        const auto mismatch=std::mismatch(wanted_color.begin(),wanted_color.end(),sampled.begin());
+        std::cerr<<"surface feedback sample "<<(mismatch.first-wanted_color.begin())<<" expected "
+            <<std::hex<<*mismatch.first<<" got "<<*mismatch.second<<std::dec<<'\n';
+    }
+    need(std::equal(wanted_color.begin(),wanted_color.end(),sampled.begin()),
+         "frozen native feedback did not read the batch-start surface version");
+    need(read(before_feedback.color)==held_feedback,"feedback changed a retained native source image");
+    const std::array whole{Sample{0,0,width,height,0,0}};
+    copy(1,0,whole,false);sampled=current();
+    need(std::ranges::all_of(std::span(sampled).first(plane),[](unsigned pixel){return pixel==0x6b2517u;}),
+         "whole native surface copy used obsolete address placement");
+    for(unsigned lane=1;lane<3;++lane) {
+        const auto depth=lane==1 ? 0x9abcu : std::bit_cast<unsigned>(float(0x9abc)/16777216.f);
+        need(std::ranges::all_of(std::span(sampled).subspan(lane*plane,plane),
+             [&](unsigned pixel){return pixel==depth;}),"native surface sampling changed shared depth");
+    }
+    need(display_memory_imports==0,"native surface feedback decoded packed memory instead of its resource");
     measure_display_imports=false;
     std::puts("Native display surfaces: both banks, shared exact Z, disabled clears, delayed colors and new lifetimes match original RGBA/raw/float planes.");
 }
