@@ -21,6 +21,7 @@ import instrument_hse_owner_units as hse_owner
 import instrument_hse_dma_units as hse_dma
 import instrument_model_resource_units as model_resource
 import instrument_display_units as display_source
+import instrument_hip_texture_units as hip_textures
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
 PROFILE = profiles.load_profile()
@@ -230,6 +231,7 @@ def validate(files, elf):
     validate_item_effects(files, image)
     validate_event_vm(files, image)
     display_source.validate(files, data)
+    hip_textures.validate(files, data)
     event_source = files['unit_0025.cpp'].decode()
     for lo, hi, digest in (
         (0x195d4c, 0x195d74, 'cf760ff391493e21319de72e48611a16a19386eea89f536dd68fc9eb5923c414'),
@@ -348,6 +350,8 @@ def validate(files, elf):
         hse_dma={f'{v[0]:08X}': {'aot_sha256':v[2], 'elf_sha256':v[3]} for v in hse_dma.SPANS.values()},
         display_source={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                         for _,lo,_,aot,code in display_source.SPANS},
+        hip_textures={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
+                      for _,lo,_,aot,code in hip_textures.SPANS},
         scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
         event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                   for lo, _, _, _, aot, code in EVENT_VM_BODIES},
@@ -427,6 +431,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     transformed[LOOK_AT_CAMERA_OWNER]=instrument_look_at_camera(files[LOOK_AT_CAMERA_OWNER].decode()).encode()
     transformed[display_source.OWNER]=display_source.instrument_unit(
         files[display_source.OWNER].decode(),resources.bound_elf(elf)).encode()
+    for owner in hip_textures.OWNERS:
+        transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,resources.bound_elf(elf)).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     for owner in hse_owner.SPANS:

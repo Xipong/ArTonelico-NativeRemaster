@@ -5,6 +5,7 @@
 // until the existing RAM write boundary marks their allocation dirty.
 #include "at1_geometry.hpp"
 #include "at1_field_camera.hpp"
+#include "at1_hip_textures.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
@@ -138,18 +139,27 @@ inline std::shared_ptr<const scene_source::WorldMaterial> material(unsigned addr
     const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
     if(!loops && !((tag>>46)&1))return parent;
     source(address,bytes);
+    const auto binding=hip_textures::material(address);
     return at1_geometry::world_resources.get_material(address,bytes,
-        [=]{return source(address,bytes);},decode_material,std::move(parent));
+        [=]{return source(address,bytes);},
+        [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
+            if(!decode_material(out,input))return false;
+            if(binding)hip_textures::apply(*binding,out);
+            return true;
+        },std::move(parent),binding ? binding->revision : 0);
 }
 inline std::shared_ptr<const scene_source::WorldMaterial> texture_material(unsigned address,
         std::shared_ptr<const scene_source::WorldMaterial> parent={}) {
     address=physical(address);source(address,16);
+    const auto binding=hip_textures::material(address);
     return at1_geometry::world_resources.get_material(address,16,
         [=]{return source(address,16);},
-        [](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
+        [=](scene_source::WorldMaterial &out,std::span<const std::uint8_t> input) {
             std::uint64_t value,reg;std::memcpy(&value,input.data(),8);std::memcpy(&reg,input.data()+8,8);
-            register_value(out,unsigned(reg),value);return true;
-        },std::move(parent),1);
+            register_value(out,binding && binding->plain_record ? 6u : unsigned(reg),value);
+            if(binding)hip_textures::apply(*binding,out);
+            return true;
+        },std::move(parent),binding ? binding->revision : 1);
 }
 struct TextureIndex {bool packet{};std::vector<unsigned> records;};
 inline unsigned indexed_texture(unsigned chunk,unsigned index,bool packet) {
@@ -871,15 +881,15 @@ inline void submission(Cpu &c,DrawEntry entry,unsigned depth) {
         for(unsigned reg=16;reg<=20;++reg)st64(r[29].w[0]+16*(reg-16),r[reg].d[0]);
         st64(r[29].w[0]+80,r[31].d[0]);r[17].d[0]=r[4].d[0];
         begin_binding(physical(r[17].w[0]));
-        // Only real texture/material calls can remain in this SDK queue.
-        // Retain its actual yielding upload barrier before the ordered scene
-        // marker. A source-only frame performs neither SDK call.
-        if(read<std::uint32_t>(0xa83740)) {
+        // The source texture owner captures REF payloads at the original
+        // upload frontier. A native upload has no DMA channel to wait for.
+        set32(r[16],read<std::uint32_t>(0xa83740)!=0);
+        if(r[16].w[0] || hip_textures::has_pending()) {
             if(!call(111,0x32d5b8,0x337dc4))return;
             entry=DrawEntry::uploads_started;
         } else entry=DrawEntry::uploads_complete;
     }
-    if(entry==DrawEntry::uploads_started) {
+    if(entry==DrawEntry::uploads_started && r[16].w[0]) {
         if(!call(123,0x32d808,0x337e08))return;
     }
     draw(c,physical(r[17].w[0]));

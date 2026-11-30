@@ -3,6 +3,7 @@
 // No game boot, AOT, graphics, device, input, original saves, or package writes.
 #include "at1_native_resources.hpp"
 #include "at1_display_source.hpp"
+#include "at1_hip_textures.hpp"
 #include "gs/clut_comparators.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"

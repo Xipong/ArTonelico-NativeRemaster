@@ -15,7 +15,7 @@ struct Range {
 enum class Proof : unsigned {
     actor, portrait, encounter_tint, encounter_layout, encounter_packet, hse_owner, hse_dma,
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
-    adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, count,
+    adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, hip_textures, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 32);
 struct BoundRange {
@@ -37,6 +37,12 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x1af380, 0x1af3ec}, Proof::actor},
     {{0x1b5034, 0x1b52c0}, Proof::actor},
     {{0x1db6e8, 0x1db800}, Proof::hse_owner},
+    {{0x32d5b8, 0x32d808}, Proof::hip_textures},
+    {{0x32f710, 0x32fa58}, Proof::hip_textures},
+    {{0x336480, 0x337098}, Proof::hip_textures},
+    {{0x33a060, 0x33b1f0}, Proof::hip_textures},
+    {{0x33b238, 0x33b7a8}, Proof::hip_textures},
+    {{0x33b9f8, 0x33bba0}, Proof::hip_textures},
     {{0x33cff0, 0x33d190}, Proof::display_source},
     {{0x33d2a8, 0x33d9d0}, Proof::display_source},
     {{0x33ec78, 0x33f350}, Proof::display_source},
@@ -59,6 +65,11 @@ inline constexpr BoundRange data_ranges[] = {
     {{0x40bee0, 0x40bef2}, Proof::battle_burst_font},
     {{0x49d6d8, 0x49d7b4}, Proof::battle_burst_font},
     {{0x49da60, 0x49db3c}, Proof::battle_stats_font},
+    {{0x592cd0, 0x592cf0}, Proof::hip_textures},
+    {{0xa62f40, 0xa62f50}, Proof::hip_textures},
+    {{0xa63030, 0xa63050}, Proof::hip_textures},
+    {{0xa634b0, 0xa634d4}, Proof::hip_textures},
+    {{0xa636b0, 0xa638ac}, Proof::hip_textures},
     {{0xa736c8, 0xa73708}, Proof::adx_pair},
     {{0xa736c8, 0xa73708}, Proof::adx_stereo_pair},
     {{0xa736c8, 0xa73708}, Proof::adx_mono_block},

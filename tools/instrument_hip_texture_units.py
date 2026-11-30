@@ -1,0 +1,168 @@
+"""Replace both retail HiP texture list authors with native asset ownership.
+
+Composed by the resource stage. The game retains its small plugin state and
+allocator/error ABI; image preparation, list construction, queue submission and
+retirement belong to at1_hip_textures. No graphics packet is synthesized there.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import struct
+
+ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+SPANS = (
+    ('unit_008B.cpp', 0x32d5b8, 0x32d808,
+     '6aaf72f353e830d2371f58de6570047669c6b837b81ad4866bf26cbcc33b7685',
+     'b97325d4c864b1da83e82236dc9a6b77caf1752867e33c064e32226bb4de8ac6'),
+    ('unit_008B.cpp', 0x32f710, 0x32fa58,
+     'fec1b51580aadd4c086ac32778c200e3220dbc0dc8dd0ba7396bc928430120b4',
+     '2391e6d0f88c495b6950a3a293aed99480c521147c25849b64618e214088c2b2'),
+    ('unit_008D.cpp', 0x336480, 0x337098,
+     '67a8432e308c96ca079ce23f3d72e5972f176808da1232f40bccc808c0e306fd',
+     'a5a2c42499c01d8f4f7ca9f2e6a07b94f3ee0da3ec627a6a9590d97ee6df33f2'),
+    ('unit_008E.cpp', 0x33a060, 0x33b1f0,
+     'c640bbae9a443ad209bce5bcdd345e178a533d4904f5721154bb26c2153f569d',
+     '6f420e51ab2561c21c9825b6c4ab4b87f8f9125c41f3d065aad523f25ab5e3c0'),
+    ('unit_008E.cpp', 0x33b238, 0x33b7a8,
+     'ca03f48888986b42ba0c6ffcff319fcca915323f39327ae71a1e6ff8d71b85df',
+     '0bf7afecc289623af6ce4624e48a4a10db374ff7e5a3bc5b9ece264e55293ffc'),
+    ('unit_008E.cpp', 0x33b9f8, 0x33bba0,
+     '908a2d9ed464a4dc8a7c182314beaf306cd9b804137394d364244c7854944be1',
+     '49fe07714778d701e35fbf1e12602ba7ed9fc8f4e1b15524f9fb5021a77ce95a'),
+)
+DATA = (
+    (0x592cd0, 0x592cf0, 'b3b6c5bec739eecd113067bea40db1b2d1485e7eefe9865de98f339a3d0cd063'),
+    (0xa62f40, 0xa62f50, 'b134792908b0c7882cca1d9ed13549006d0acda1042c462e4a0ce464d57afab7'),
+    (0xa63030, 0xa63050, '1b23c20aec3d054e860940cd0dab39544870ca0252d428e4e285a44199a0e137'),
+    (0xa634b0, 0xa634d4, 'df4d59044b823397ca46f5765e752f2a076cd24294446d2b357b2c983d353714'),
+    (0xa636b0, 0xa638ac, '9a055ab7231d8d13a8e8e86a6f77bd9fd22cd7261f39dcf886c7389b24910666'),
+)
+CALLERS = {
+    0x3364d0: (0x336e94,), 0x336c30: (0x336ea8,), 0x336f88: (0x336e58,),
+    0x33a1e8: (0x33a654, 0x33a824, 0x33aca4, 0x33ad00),
+    0x33a4b0: (0x33af80,), 0x33aa98: (0x33af94,), 0x33ae38: (0x33b0d0,),
+    0x33b360: (), 0x336d70: (), 0x33afe8: (),
+}
+OWNERS = tuple(sorted({row[0] for row in SPANS}))
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def block(source, first, last):
+    a, b = f'L_{first:08X}:\n', f'L_{last:08X}:\n'
+    if source.count(a) != 1 or source.count(b) != 1 or source.index(a) >= source.index(b):
+        raise ValueError('HiP texture author boundaries changed')
+    return source[source.index(a):source.index(b)]
+
+
+def validate_elf(data):
+    if len(data) != 9974324 or sha(data) != ELF_SHA256:
+        raise ValueError('native HiP textures require the pinned retail ELF')
+    for _, first, last, _, expected in SPANS:
+        if sha(data[first-0xff000:last-0xff000]) != expected:
+            raise ValueError('HiP texture instruction proof changed')
+    for first, last, expected in DATA:
+        if sha(data[first-0xff000:last-0xff000]) != expected:
+            raise ValueError('HiP texture static source table changed')
+    callers = {entry: [] for entry in CALLERS}
+    pointers = {entry: [] for entry in CALLERS}
+    for i, (word,) in enumerate(struct.iter_unpack('<I', data[0x1000:len(data)//4*4])):
+        address = 0x100000+i*4
+        if word >> 26 == 3 and ((word & 0x3ffffff) << 2) in callers:
+            callers[(word & 0x3ffffff) << 2].append(address)
+        if word in pointers:
+            pointers[word].append(address)
+    for entry, expected in CALLERS.items():
+        if tuple(callers[entry]) != expected:
+            raise ValueError('HiP texture source caller census changed')
+        registered = {0x336d70: [0x592cd8], 0x33afe8: [0x592ce8]}.get(entry, [])
+        if pointers[entry] != registered:
+            raise ValueError('HiP texture source indirect owner changed')
+
+
+def validate(files, data):
+    validate_elf(data)
+    for name, first, last, expected, _ in SPANS:
+        source = files[name].decode() if isinstance(files[name], bytes) else files[name]
+        if 'hip_textures::' in source or sha(block(source, first, last).encode()) != expected:
+            raise ValueError(f'HiP complete texture author changed at {first:08X}')
+
+
+def prefix(data):
+    lines = ['#include "at1_hip_textures.hpp"', 'namespace {']
+    spans = [(a, b) for _, a, b, _, _ in SPANS] + [(a, b) for a, b, _ in DATA]
+    for i, (first, last) in enumerate(spans):
+        lines.append(f'constexpr std::uint8_t at1_hip_texture_guard_{i}[]={{' +
+                     ','.join(str(byte) for byte in data[first-0xff000:last-0xff000]) + '};')
+    lines.append('constexpr ps2::hip_textures::Guard at1_hip_texture_guards[]={')
+    lines.extend(f'{{0x{first:x}u,at1_hip_texture_guard_{i}}},' for i, (first, _) in enumerate(spans))
+    lines.extend(['};', 'constexpr ps2::hip_textures::Binding at1_hip_texture_binding{at1_hip_texture_guards};', '}'])
+    return '\n'.join(lines)+'\n'
+
+
+def replace(source, first, last, handlers):
+    original = block(source, first, last)
+    labels = re.findall(r'^L_([0-9A-F]{8}):$', original, re.M)
+    if any(f'{entry:08X}' not in labels for entry in handlers):
+        raise ValueError('HiP texture native entry is missing')
+    owned = ''.join(f'L_{entry:08X}:\n    {code}\n' for entry, code in handlers.items())
+    retired = [label for label in labels if int(label, 16) not in handlers]
+    if retired:
+        owned += ''.join(f'L_{label}:\n' for label in retired)
+        owned += '    ps2::hip_textures::retired_continuation();\n'
+    return source.replace(original, owned, 1)
+
+
+def enqueue(source, resume, reg):
+    pattern = (r'^    \{ c\.r\[31\]\.sd\[0\] = static_cast<std::int32_t>\(0x' + f'{resume:08X}' +
+               r'u\); set32\(c\.r\[4\], ld32\(\(c\.r\['+str(reg)+r'\]\.w\[0\] \+ 8u\)\)\);.*0x0032D230u;.*\}\n')
+    matches = re.findall(pattern, source, re.M)
+    if len(matches) != 1:
+        raise ValueError('HiP texture enqueue caller changed')
+    native = (f'    set32(c.r[4],ld32(c.r[{reg}].w[0]+8));\n'
+              '    ps2::hip_textures::enqueue(c,c.r[4].w[0],at1_hip_texture_binding);\n'
+              f'    set32(c.r[31],0x{resume:x}u);c.pc=0x{resume:x}u;\n')
+    return source.replace(matches[0], native, 1)
+
+
+def instrument_unit(source, name, data):
+    if name not in OWNERS or 'hip_textures::' in source:
+        raise ValueError('HiP texture owner is invalid or already instrumented')
+    for owner, first, last, expected, _ in SPANS:
+        if owner == name and sha(block(source, first, last).encode()) != expected:
+            raise ValueError('HiP texture source body changed before instrumentation')
+    if name == 'unit_008B.cpp':
+        for pc in (0x32d5b8, 0x32d6e0):
+            label = f'L_{pc:08X}:\n'
+            source = source.replace(label, label+'    ps2::hip_textures::flush(c,at1_hip_texture_binding);\n', 1)
+    elif name == 'unit_008D.cpp':
+        source = replace(source, 0x3364d0, 0x336d70, {
+            0x3364d0: 'ps2::hip_textures::prepare_embedded(c,at1_hip_texture_binding);return;',
+            0x336c30: 'ps2::hip_textures::embedded_handle(c,at1_hip_texture_binding);return;',
+        })
+        source = replace(source, 0x336e40, 0x336e88, {
+            0x336e40: 'st32(c.r[17].w[0]+12,0);goto L_00336E88;',
+        })
+        for resume in (0x336ee0, 0x336efc):
+            source = enqueue(source, resume, 17)
+        source = replace(source, 0x336f20, 0x336f50, {
+            0x336f20: 'ps2::hip_textures::release(c,c.r[17].w[0],at1_hip_texture_binding);\n'
+                      '    set32(c.r[16],0x0fffffffu);goto L_00336F50;',
+        })
+        source = replace(source, 0x336f88, 0x337098, {})
+    else:
+        source = replace(source, 0x33a1e8, 0x33afe8, {
+            0x33ae38: 'ps2::hip_textures::prepare_tim2(c,at1_hip_texture_binding);return;',
+        })
+        for resume in (0x33b10c, 0x33b130):
+            source = enqueue(source, resume, 16)
+        source = replace(source, 0x33b15c, 0x33b178, {
+            0x33b15c: 'ps2::hip_textures::release(c,c.r[16].w[0],at1_hip_texture_binding);goto L_0033B178;',
+        })
+        source = replace(source, 0x33b2f0, 0x33b7a8, {
+            0x33b360: 'ps2::hip_textures::select_picture(c,at1_hip_texture_binding);return;',
+        })
+    return prefix(data)+source

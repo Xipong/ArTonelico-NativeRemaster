@@ -47,6 +47,7 @@ def built_state_machine(tmp_path_factory):
         'at1_native_lzr.cpp', 'at1_native_strings.cpp'))]
     inputs = [R / 'src/system.cpp', R / 'include/ps2/state.hpp', R / 'include/ps2/cpu.hpp',
               R / 'include/ps2/memory.hpp', R / 'include/at1_display_source.hpp',
+              R / 'include/at1_hip_textures.hpp', R / 'include/at1_tim2_transfer.hpp',
               R / 'include/source_memory_revision.hpp', *(P / 'native' / name for name in (
                   'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
                   'at1_native_strings.hpp', 'at1_display_resources.hpp')), R / 'src/gs/clut_comparators.hpp', *sources]

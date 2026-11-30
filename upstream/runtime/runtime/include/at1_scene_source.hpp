@@ -157,6 +157,7 @@ struct WorldMaterial {
     std::vector<WorldMaterialRegister> registers;
     ImageSource image_source{};
     PaletteSource palette_source{};
+    std::array<ImageSource,6> mip_sources{};
 };
 // Original HiP programs expressed as native vertex parameters. All values
 // come from source matrices, light owners and material coefficients; no VU
@@ -241,6 +242,7 @@ struct WorldDraw {
     std::optional<std::uint64_t> tex0;
     ImageSource image_source{};
     PaletteSource palette_source{};
+    std::array<ImageSource,6> mip_sources{};
     // Atlas ownership follows the source material selected by this placement.
     std::optional<std::array<std::int32_t,4>> atlas_cell;
     std::uint32_t prim{};

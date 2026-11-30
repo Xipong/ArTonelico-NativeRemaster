@@ -318,13 +318,21 @@ public:
             }
             view.mark_clean();
         }
-        if(!parent || parent->registers.empty())return view.material;
+        if(!parent || (parent->registers.empty() && !parent->image_source && !parent->palette_source))return view.material;
         for(const auto &[key,value]:view.material_variants)
             if(!key.owner_before(parent) && !parent.owner_before(key))return value;
         std::erase_if(view.material_variants,[](const auto &variant){return variant.first.expired();});
         auto merged=std::make_shared<scene_source::WorldMaterial>();
         merged->registers=parent->registers;
         merged->registers.insert(merged->registers.end(),view.material->registers.begin(),view.material->registers.end());
+        const bool replaces_image=std::any_of(view.material->registers.begin(),view.material->registers.end(),
+            [](const auto &field){return field.reg==6 || field.reg==7;});
+        merged->image_source=view.material->image_source ? view.material->image_source :
+            replaces_image ? scene_source::ImageSource{} : parent->image_source;
+        merged->palette_source=view.material->palette_source ? view.material->palette_source :
+            replaces_image ? scene_source::PaletteSource{} : parent->palette_source;
+        merged->mip_sources=(view.material->image_source || replaces_image) ?
+            view.material->mip_sources : parent->mip_sources;
         merged->revision=++revision_;
         view.material_variants.emplace_back(parent,merged);
         return merged;
