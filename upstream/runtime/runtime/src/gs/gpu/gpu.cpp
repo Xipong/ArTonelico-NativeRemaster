@@ -2506,6 +2506,18 @@ static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t
         }
         batch.native_images=images;
     }
+    static std::vector<std::uint64_t> surfaces;
+    surfaces.assign(batch.setup_count,0);
+    if(g_native_display) {
+        for(unsigned i=0;i<batch.setup_count;++i) {
+            // Asset identity has priority even when an explicit view refuses.
+            // Only the ingress adapter translates legacy display handles.
+            if((i<b.images.size() && b.images[i].image) || (i<images.size() && images[i]))continue;
+            const auto *s=batch.setups+i*kSetupWords;
+            if(s[0]&2u)surfaces[i]=native_display_color(s[12],s[13],s[14]);
+        }
+    }
+    batch.surface_sources=surfaces;
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
     hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
 }
