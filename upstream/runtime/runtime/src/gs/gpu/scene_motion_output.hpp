@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <functional>
+#include <cstdio>
+#include <exception>
 
 namespace ps2::gs::gpu {
 // Render-owner consumer of the exact, already submitted native seals. A bank
@@ -62,7 +65,8 @@ public:
     }
     // Warm a physical pool for the available logical windows. An output
     // allocation or fence miss cannot revoke either exact source endpoint.
-    void warm_banks(unsigned ordinals, Fence completed, auto &&make_group) {
+    void warm_banks(unsigned ordinals, Fence completed, auto &&make_group,
+                    bool (*guard)(const std::function<bool()> &)=nullptr) {
         if (!right_.target) return;
         const auto layout=right_.target->layout();
         const auto views=right_.target->views();
@@ -80,22 +84,29 @@ public:
             desc.format=::at1::wgpu_scene::Painter::color_format;
             desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|
                 WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
-            const auto color=wgpuDeviceCreateTexture(device_,&desc);
-            desc.format=::at1::wgpu_scene::Painter::depth_format;
-            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
-            const auto depth=wgpuDeviceCreateTexture(device_,&desc);
-            if (color && depth && next_generation_) {
-                bank.target=Target::retain(layout,next_generation_--,color,depth,views.depth_max,views.x_scale);
+            using Texture=std::unique_ptr<std::remove_pointer_t<WGPUTexture>,decltype(&wgpuTextureRelease)>;
+            Texture color(nullptr,wgpuTextureRelease),depth(nullptr,wgpuTextureRelease);
+            const auto create=[&] {
+                color.reset(wgpuDeviceCreateTexture(device_,&desc));
+                desc.format=::at1::wgpu_scene::Painter::depth_format;
+                desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
+                depth.reset(wgpuDeviceCreateTexture(device_,&desc));
+                return bool(color) && bool(depth);
+            };
+            // Check non-null WGPU error handles before querying properties.
+            if (!(guard ? guard(create) : create())) break;
+            const auto bind=[&] {
+                if (!next_generation_) return false;
+                bank.target=Target::retain(layout,next_generation_--,color.get(),depth.get(),views.depth_max,views.x_scale);
                 if (bank.target) bank.group=make_group(bank.target->views().color);
-            }
-            if (depth) wgpuTextureRelease(depth);
-            if (color) wgpuTextureRelease(color);
-            if (!bank.group) { bank.clear(); break; }
+                return bank.group!=nullptr;
+            };
+            if (!(guard ? guard(bind) : bind())) { bank.clear(); break; }
             --needed;
         }
     }
     bool can_record(const Slot &slot) const noexcept { return available(slot)!=nullptr; }
-    Recording prepare(const Slot &slot, const Renderer &renderer,unsigned max_encoders=1) {
+    Recording prepare(const Slot &slot, const Renderer &renderer,unsigned max_encoders=1) try {
         const auto *bank=available(slot);
         if (!bank) return {};
         attempted_[slot.ordinal-1]=true;
@@ -114,6 +125,9 @@ public:
                                                    recording.target,recording.count);
         for (unsigned i=recording.count;i<available;++i) recording.encoders[i].reset();
         return recording;
+    } catch (const std::exception &error) {
+        std::fprintf(stderr,"[motion-output] optional recording refused: %s\n",error.what());
+        return {};
     }
     bool submitted(const Lease &target,Receipt receipt,Fence queued) {
         // Account for any command that actually reached the GPU, even if its

@@ -22,8 +22,9 @@ std::uint64_t world_mesh_allocations{},world_mesh_bytes{},world_material_allocat
 std::uint64_t world_texture_allocations{};
 std::uint64_t world_parameter_writes{},world_parameter_bytes{},world_model_writes{},world_camera_writes{};
 std::uint64_t world_uv_writes{},world_uv_dispatches{};
-enum class ParameterPage { other, immediate, replay };
+enum class ParameterPage { other, immediate, replay, world, model, camera };
 std::unordered_map<WGPUBuffer,ParameterPage> parameter_pages;
+std::uint64_t native_parameter_queue_writes{},native_parameter_queue_bytes{};
 std::uint64_t replay_uniform_copies{},replay_uniform_bytes{};
 bool capture_replay_uniform{};
 WGPUBuffer captured_replay_uniform{};
@@ -41,18 +42,26 @@ extern "C" WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice dev,const WGPUBuf
     if(label=="world material") ++world_material_allocations;
     if(label=="world texture replacement") ++world_texture_allocations;
     parameter_pages[buffer]=replay ? ParameterPage::replay :
+        label=="world pose parameters" ? ParameterPage::world :
+        label=="world model parameters" ? ParameterPage::model :
+        label=="world camera parameters" ? ParameterPage::camera :
         label=="native parameter arena" ? ParameterPage::immediate : ParameterPage::other;
     return buffer;
 }
 extern "C" void __wrap_wgpuQueueWriteBuffer(WGPUQueue queue,WGPUBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
-    if(const auto it=parameter_pages.find(buffer);it!=parameter_pages.end() && it->second==ParameterPage::immediate && bytes==208) {
+    const auto it=parameter_pages.find(buffer);
+    const auto kind=it!=parameter_pages.end() ? it->second : ParameterPage::other;
+    if(kind==ParameterPage::immediate || kind==ParameterPage::world || kind==ParameterPage::model || kind==ParameterPage::camera) {
+        ++native_parameter_queue_writes;native_parameter_queue_bytes+=bytes;
+    }
+    if(kind==ParameterPage::world || (kind==ParameterPage::immediate && bytes==ps2::gs::gpu::hw::kWorldUniformBytes)) {
         ++world_parameter_writes;world_parameter_bytes+=bytes;
     }
-    if(const auto it=parameter_pages.find(buffer);it!=parameter_pages.end() && it->second==ParameterPage::immediate && bytes==128)
+    if(kind==ParameterPage::camera || (kind==ParameterPage::immediate && bytes==128))
         ++world_camera_writes;
-    if(const auto it=parameter_pages.find(buffer);it!=parameter_pages.end() && it->second==ParameterPage::immediate && bytes==640)
+    if(kind==ParameterPage::model || (kind==ParameterPage::immediate && bytes==640))
         ++world_model_writes;
-    if(const auto it=parameter_pages.find(buffer);it!=parameter_pages.end() && it->second==ParameterPage::immediate && bytes==16)
+    if(kind==ParameterPage::immediate && bytes==16)
         ++world_uv_writes;
     __real_wgpuQueueWriteBuffer(queue,buffer,offset,data,bytes);
 }
@@ -1690,8 +1699,8 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         return std::pair{std::move(motion),std::move(pixels)};
     };
     if (dialogue) {
-        const auto [left,left_rgb]=frame(52601,18.25f,1,part,life,6,8,1);
-        const auto [right,right_rgb]=frame(52602,24.25f,2,part,life,6,8,2);
+        auto [left,left_rgb]=frame(52601,18.25f,1,part,life,6,8,1);
+        auto [right,right_rgb]=frame(52602,24.25f,2,part,life,6,8,2);
         need(left->scene->moves_to(*right->scene),"dialogue or changed reveal broke the moving world pair");
         const auto pixel=[&](const auto &rgb,unsigned x,unsigned y){return rgb[y*w+x]&0xffffffu;};
         need(pixel(left_rgb,18,14)!=(left_ink&0xffffffu) && pixel(left_rgb,21,14)==(front&0xffffffu),
@@ -1728,9 +1737,12 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         }
         need(read_color(left->target->color())==left_rgb && read_color(right->target->color())==right_rgb,
              "replay modified an immutable source endpoint");
-        const auto open_before=frame(52609,18.25f,1,part,life).first;
-        const auto opens=frame(52610,24.25f,1,part,life,6,8,1).first;
-        const auto closes=frame(52611,18.25f,1,part,life).first;
+        // The presenter holds a pair and the next source, not every source
+        // tested since process start. Release this pair after its last reader.
+        left.reset();right.reset();
+        auto open_before=frame(52609,18.25f,1,part,life).first;
+        auto opens=frame(52610,24.25f,1,part,life,6,8,1).first;
+        auto closes=frame(52611,18.25f,1,part,life).first;
         need(open_before->scene->moves_to(*opens->scene) && opens->scene->moves_to(*closes->scene),
              "opening or closing the canvas broke a moving world pair");
         record(open_before,opens,3);
@@ -1741,6 +1753,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         const auto still_ink=frame(52613,21.25f,1,0,0,6,8,1).second;
         need(before_open==no_ink && before_close==still_ink && no_ink!=still_ink,
              "a dialogue open or close escaped its source boundary");
+        open_before.reset();opens.reset();closes.reset();
 
         hw::scene_motion_capture(false);
         hw::scene_motion_capture(true); // no compatible ink lease for the forced failed allocation
@@ -1754,20 +1767,10 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
                  <<": five exact interior poses, held reveal and open/close, depth/foreground order, unchanged endpoints and refusal\n";
         return;
     }
-    const auto [left,left_rgb]=frame(52601,18.25f,1,part,life);
-    const auto [right,right_rgb]=frame(52602,22.25f,2,part,life);
+    auto [left,left_rgb]=frame(52601,18.25f,1,part,life);
+    auto [right,right_rgb]=frame(52602,22.25f,2,part,life);
     need(left->scene->moves_to(*right->scene),"same actor cannot move through a decoded cel replacement");
-    const auto [cut,cut_rgb]=frame(52603,18.25f,1,part,life+1);
-    need(!right->scene->moves_to(*cut->scene),"recycled actor lifetime admitted");
-    const auto [other,other_rgb]=frame(52604,22.25f,2,part+4,life+1);
-    need(!cut->scene->moves_to(*other->scene),"different actor part admitted");
-    const auto [resized,resized_rgb]=frame(52605,18.25f,1,part+4,life+1,5);
-    need(other->scene->moves_to(*resized->scene),"actor scale must sample instance transform without replacing the mesh");
-    const auto [jump,jump_rgb]=frame(52606,40.25f,2,part+4,life+1,5);
-    need(resized->scene->moves_to(*jump->scene),"world actor translation must not depend on screen-space bounds");
-    const auto [changed_uv,uv_rgb]=frame(52607,38.25f,1,part+4,life+1,5,24);
-    need(jump->scene->moves_to(*changed_uv->scene),"actor UV updates retain the resident mesh and discrete source cel");
-    const auto [unmarked,reference]=frame(52608,20.25f,1,0,0);
+    const auto [unmarked,reference]=frame(52603,20.25f,1,0,0);
     const auto pixel=[](const auto &rgb,unsigned x,unsigned y){return rgb[y*w+x]&0xffffffu;};
     need(pixel(left_rgb,18,13)==(left_ink&0xffffffu) && pixel(right_rgb,22,13)==(right_ink&0xffffffu),
          "actor original endpoints lack distinct cel colors");
@@ -1794,6 +1797,24 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
     need(read_color(out)==reference,"midpoint does not match independently drawn left cel at the new origin");
     wgpuTextureRelease(depth);wgpuTextureRelease(out);
+    // Keep each actual pair through its final assertion, then return its seed
+    // lease before the next source. Cuts cannot reset the bounded pool while
+    // its prior endpoints are still owned.
+    left.reset();
+    auto cut=frame(52604,18.25f,1,part,life+1).first;
+    need(!right->scene->moves_to(*cut->scene),"recycled actor lifetime admitted");
+    right.reset();
+    auto other=frame(52605,22.25f,2,part+4,life+1).first;
+    need(!cut->scene->moves_to(*other->scene),"different actor part admitted");
+    cut.reset();
+    auto resized=frame(52606,18.25f,1,part+4,life+1,5).first;
+    need(other->scene->moves_to(*resized->scene),"actor scale must sample instance transform without replacing the mesh");
+    other.reset();
+    auto jump=frame(52607,40.25f,2,part+4,life+1,5).first;
+    need(resized->scene->moves_to(*jump->scene),"world actor translation must not depend on screen-space bounds");
+    resized.reset();
+    const auto changed_uv=frame(52608,38.25f,1,part+4,life+1,5,24).first;
+    need(jump->scene->moves_to(*changed_uv->scene),"actor UV updates retain the resident mesh and discrete source cel");
     hw::scene_motion_capture(false);
     std::cout<<(ordinary ? "Ordinary bilinear field" : "Point atlas")
         <<" actor world scene: immutable mesh/cels, sampled transforms, vacated coverage, nearer occluder, allocation/part cuts\n";
@@ -1857,9 +1878,9 @@ void world_uv_history_regression() {
         "raw NaN/negative-zero bits; unchanged new publications: 0 uploads, 0 dispatches.\n";
 }
 
-void world_pass_join_regression() {
+void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=1800,bool reference=false,
+                                bool alternate_material=false) {
     using namespace scene_source;
-    constexpr unsigned w=3200,h=1800,draws=34;
     constexpr unsigned background=0x302010;
     auto geometry=std::make_shared<WorldGeometry>();
     geometry->revision=1;geometry->count=2;geometry->topology=WorldTopology::rectangle;
@@ -1880,24 +1901,31 @@ void world_pass_join_regression() {
     ground.ctx[0].test=0x30000u;
     auto material=ground;
     material.ctx[0].test=0x50000u;
-    struct Result { std::vector<unsigned> rgba,depth; unsigned passes{}; };
+    auto alternate=material;
+    alternate.ctx[0].frame|=std::uint64_t(255)<<32; // a distinct, live red-channel write mask
+    struct Result { std::vector<unsigned> rgba,depth; unsigned passes{}; std::uint64_t writes{},bytes{},materials{}; };
     const auto run=[&](bool separate) {
         hw::scene_reset(true);
         hw::scene_extent(w,h,width,height,true);
         queue_state(ground,make_sprite({0,0,width,height},background),0);submit();
         Result result;
         const auto before=render_passes;
+        const auto writes=native_parameter_queue_writes,bytes=native_parameter_queue_bytes;
+        const auto materials=world_material_allocations;
         for(unsigned i=0;i<draws;++i) {
             object.frame=separate ? 8001 : 8002;object.instance=i+1;
             // Overlapping, deliberately unsorted source Z writes exercise
             // ordered occlusion rather than a list of disjoint rectangles.
             object.source.anchor={float(18+i%7),float(15+i%5),float(20+(i*13)%37),1};
             object.tint=0x80000000u | (11u+i*2)<<16 | (89u-i*2)<<8 | (41u+i);
-            draw_world_geometry(material,object);
+            draw_world_geometry(alternate_material && i%2 ? alternate : material,object);
             if(separate)submit();
         }
         submit();
         result.passes=render_passes-before;
+        result.writes=native_parameter_queue_writes-writes;
+        result.bytes=native_parameter_queue_bytes-bytes;
+        result.materials=world_material_allocations-materials;
         const auto depth=hw::scene_attachment().depth;
         need(depth!=nullptr,"joined world fixture has no authoritative depth");
         const auto pic=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,object.frame},true);
@@ -1912,12 +1940,21 @@ void world_pass_join_regression() {
         return result;
     };
     const auto serial=run(true), batched=run(false);
-    need(serial.passes==draws && batched.passes==2,"world passes were not joined with the 32-draw limit");
+    const auto bounded_passes=(draws+169)/170; // three charged work units per World draw
+    std::cout<<w<<'x'<<h<<" resident world draws="<<draws<<" render passes: "<<serial.passes<<" -> "<<batched.passes
+             <<", parameter writes: "<<serial.writes<<" -> "<<batched.writes
+             <<", bytes: "<<serial.bytes<<" -> "<<batched.bytes
+             <<", material buffers: "<<serial.materials<<'/'<<batched.materials<<std::endl;
+    need(serial.passes==draws && (reference ? batched.passes>=bounded_passes : batched.passes==bounded_passes),
+         "dependency-free world stream did not keep its ordered render pass");
+    if(!reference) need(batched.writes<=(draws+127)/128+2,
+        "world uniforms were not uploaded in immutable pages");
+    if(!reference)need(serial.materials==1u+alternate_material && batched.materials==1u+alternate_material,
+        "identical immutable descriptors were allocated per world instance");
     need(serial.rgba==batched.rgba && serial.depth==batched.depth,"joining world passes changed RGBA or depth");
     need(std::ranges::any_of(batched.rgba,[](auto p) { return (p&0xffffffu)!=background; }) &&
          std::ranges::any_of(batched.depth,[](auto z) { return z!=0; }),"world joins exercised no raster coverage");
-    std::cout<<"QHD/125 resident world render passes: "<<serial.passes<<" -> "<<batched.passes
-             <<", overlapping native color and depth exact\n";
+    std::cout<<"Overlapping native color and depth exact\n";
 }
 
 int field_regression(std::string_view test) {
@@ -1928,6 +1965,11 @@ int field_regression(std::string_view test) {
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }
     if (test=="target-pressure") { retained_target_pressure(); return 0; }
+    if (test=="stock-stream" || test=="stock-stream-reference") {
+        const bool reference=test=="stock-stream-reference";
+        world_pass_join_regression(545,640,448,reference);
+        world_pass_join_regression(34,640,448,reference,true);return 0;
+    }
     if (test=="complete-motion") { complete_motion_regression(); return 0; }
     if(test=="world-uv-motion") {
         world_uv_history_regression();

@@ -38,7 +38,7 @@ class NativeHD(unittest.TestCase):
                          'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_gpu.inc',
                          'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'hwdraw.wgsl'):
                 shutil.copyfile(P/'upstream/runtime/runtime/src/gs/gpu'/name, G/name)
-        cls.flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
+        cls.flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-DAT1_FIXTURE_REAL_QUEUE', '-ffp-contract=off', '-pthread',
                      '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                      '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
@@ -50,7 +50,8 @@ class NativeHD(unittest.TestCase):
     def compile(cls, fixture, name):
         binary = cls.out/name
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *cls.flags, *cls.includes,
-               str(fixture), str(G/'at1_hd_textures.cpp'), '-o', str(binary)]
+               str(fixture), str(G/'at1_hd_textures.cpp'),
+               str(R/'runtime/src/gs/queue.cpp'), '-o', str(binary)]
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if p.returncode:
             raise RuntimeError(p.stdout+p.stderr)

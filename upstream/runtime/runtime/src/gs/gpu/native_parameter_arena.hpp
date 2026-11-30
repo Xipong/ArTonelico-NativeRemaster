@@ -4,8 +4,11 @@
 #include <webgpu/webgpu.h>
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
+#include <vector>
 
 namespace ps2::gs::gpu::hw {
 struct NativeBufferSlice {
@@ -16,7 +19,7 @@ struct NativeBufferSlice {
     }
 };
 
-template<std::size_t Words,WGPUBufferUsage Usage>
+template<std::size_t Words,WGPUBufferUsage Usage,bool Buffered=false>
 class NativeParameterArena {
     using Values=std::array<std::uint32_t,Words>;
     static constexpr std::uint64_t slots_=128;
@@ -24,15 +27,34 @@ class NativeParameterArena {
     std::uint64_t stride_{},next_{};
     Values last_{};
     bool last_written_{};
+    const char *label_;
+    // Only append-only CPU-owned parameters opt into buffering. GPU-written
+    // slices (UV results, for example) retain their original immediate path.
+    WGPUQueue queue_{};
+    std::vector<std::byte> staging_;
+    std::uint64_t dirty_begin_{},dirty_end_{};
 
 public:
-    NativeParameterArena()=default;
+    explicit NativeParameterArena(const char *label="native parameter arena") : label_(label) {}
     NativeParameterArena(const NativeParameterArena &)=delete;
     NativeParameterArena &operator=(const NativeParameterArena &)=delete;
     ~NativeParameterArena() {reset();}
     void reset() {
         if(page_)wgpuBufferRelease(page_);
         page_=nullptr;next_=stride_=0;last_written_=false;
+        queue_=nullptr;dirty_begin_=dirty_end_=0;staging_.clear();
+    }
+
+    // Publish the current immutable suffix before its encoder is handed off.
+    // Existing slices are never written again, including when a previous
+    // prefix is still finishing/submitting on the worker. The small amount of
+    // alignment padding belongs to these new slots only.
+    void flush() {
+        if constexpr(Buffered) {
+            if(dirty_begin_==dirty_end_)return;
+            wgpuQueueWriteBuffer(queue_,page_,dirty_begin_,staging_.data()+dirty_begin_,dirty_end_-dirty_begin_);
+            dirty_begin_=dirty_end_=0;
+        }
     }
 
     // The caller creates bindings before the next upload (or retains the buffer
@@ -40,6 +62,7 @@ public:
     // over. No synchronous fence, frame-index assumption, or queue reuse needed.
     NativeBufferSlice reserve(WGPUDevice device) {
         if(!page_ || next_==slots_) {
+            flush();
             if(!stride_) {
                 auto limits=WGPU_LIMITS_INIT;
                 if(wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success)
@@ -55,8 +78,9 @@ public:
                     throw std::runtime_error("Native parameter arena exceeds buffer limit");
             }
             auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
-            desc.label={"native parameter arena",22};
+            desc.label={label_,std::strlen(label_)};
             desc.size=stride_*slots_;desc.usage=Usage|WGPUBufferUsage_CopyDst;
+            if constexpr(Buffered) staging_.resize(desc.size);
             const auto page=wgpuDeviceCreateBuffer(device,&desc);
             if(!page)throw std::runtime_error("Cannot allocate native parameter arena");
             if(page_)wgpuBufferRelease(page_);
@@ -69,8 +93,16 @@ public:
 
     NativeBufferSlice upload(WGPUDevice device,WGPUQueue queue,const Values &values) {
         if(last_written_ && next_ && values==last_)return {page_,(next_-1)*stride_,sizeof(values)};
+        if constexpr(Buffered) {
+            if(queue_ && queue_!=queue)flush();
+            queue_=queue;
+        }
         const auto slice=reserve(device);
-        wgpuQueueWriteBuffer(queue,slice.buffer,slice.offset,values.data(),sizeof(values));
+        if constexpr(Buffered) {
+            if(dirty_begin_==dirty_end_)dirty_begin_=slice.offset;
+            std::memcpy(staging_.data()+slice.offset,values.data(),sizeof(values));
+            dirty_end_=slice.offset+sizeof(values);
+        } else wgpuQueueWriteBuffer(queue,slice.buffer,slice.offset,values.data(),sizeof(values));
         last_=values;last_written_=true;
         return slice;
     }

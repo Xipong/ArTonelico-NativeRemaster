@@ -304,6 +304,68 @@ class CompareFrameTiming(unittest.TestCase):
             self.assertIn('frame identities differ', result.stderr)
             self.assertFalse(output.exists())
 
+    def test_stock_60_gate_checks_throughput_configuration_and_full_source_evidence(self):
+        with tempfile.TemporaryDirectory(prefix='stock-60-') as folder:
+            directory=Path(folder)
+            before,after,output=(directory/name for name in ('before.zip','after.zip','result.json'))
+            settings={
+                'presentation_settings': {'requested_cap':60,'requested_motion_hz':0,'motion_grid_hz':0},
+                'interpolation_hz': {'planned':0},'speed_limiter':'enabled',
+                'audio_output': {'requested':'normal','driver':'wasapi'},
+                'hd_disabled':True,'resource_pack':None,'renderer':'native','exit_code':0,
+                'gpu_backend': {'actual':'Vulkan'},
+                'surface_presentation': {'actual_mode':'FIFO','actual_latency_hint':2},
+                'language':'japanese',
+            }
+            count=timing.STOCK_MIN_INTERVALS+1
+
+            def write(path,step=16_666_666,*,updates=None,raster=100,missing=None,receipt=True):
+                report=settings|dict(updates or {})
+                log=f'[video] native PC scene: render {raster}%, fitted 1920x1080, raster target 1920x1080\n'
+                events=[f'[native-source-ack] frame={i} nanoseconds={i*step}\n'
+                        for i in range(1,count+1) if i!=missing]
+                log+='[native-source-ack-route] begin\n'+''.join(events)
+                log+=f'[native-source-ack-route] end records={len(events)}\n'
+                rows=' '.join(timing.COLUMNS)+'\n'+''.join(
+                    f'{i} 16.666 3 1 1 100 0 90\n' for i in range(1,count+1))
+                with ZipFile(path,'w') as archive:
+                    archive.writestr('frame-timing.txt',rows)
+                    archive.writestr('native.log',log)
+                    if receipt:
+                        archive.writestr('public-probe.json',json.dumps(report))
+
+            def compare(expected,last=None):
+                result=subprocess.run([sys.executable,str(TOOL),'--before',str(before),'--after',str(after),
+                    '--output',str(output),'--source-acks','--range',f'1:{last or count}','--require-stock-60'],
+                    capture_output=True,text=True,timeout=30)
+                self.assertEqual(result.returncode,int(expected!='passed'),result.stderr)
+                window=json.loads(output.read_text())['ranges'][f'1:{last or count}']
+                self.assertEqual(window['stock_budget']['status'],expected)
+                return window
+
+            write(before)
+            write(after)
+            self.assertGreaterEqual(compare('passed')['source_acks']['after']['source_hz'],60)
+            # Smooth but too slow: p99 alone would accept 59.74 original sources/s.
+            write(after,16_740_000)
+            window=compare('over_budget')
+            self.assertEqual(window['app_budget']['after']['status'],'passed')
+            write(after,16_750_001)
+            compare('over_budget')
+            for details in (
+                {'receipt':False},{'missing':500},{'raster':75},
+                {'updates': {'interpolation_hz': {'planned':240}}},
+                {'updates': {'hd_disabled':False}},
+                {'updates': {'capture': {'path':'frame.png'}}},
+                {'updates': {'audio_output': {'requested':'dummy','driver':'dummy'}}},
+                {'updates': {'gpu_backend': {'actual':'DX12'}}},
+            ):
+                with self.subTest(details=details):
+                    write(after,**details)
+                    compare('incomplete')
+            write(after)
+            compare('incomplete',last=100)
+
 
 class StrictSourceAckRoute(unittest.TestCase):
     def setUp(self):

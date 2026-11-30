@@ -3,6 +3,7 @@
 #include "queue.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../../engine/include/at1/scene_transport.hpp"
+#include "../../../engine/include/at1/scene_stream.hpp"
 
 namespace ps2::gif { bool native_ui_transfer_ready(); }
 

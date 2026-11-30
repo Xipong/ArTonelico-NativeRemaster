@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -24,6 +25,10 @@ struct Header {
 // operations: one locked instruction per publish, none per pop).
 class Ring {
 public:
+#ifdef _WIN32
+    Ring();
+    ~Ring();
+#endif
     void start(std::size_t capacity);
     bool active() const { return capacity_ != 0; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
@@ -61,6 +66,11 @@ public:
     bool producer_waiting_for_space() const { return producer_waiting_.load(std::memory_order_acquire)!=0; }
     void wait_for_work(int timeout_ms);
     void wait_for_work(int timeout_ms, std::uint32_t observed_wake);
+    // One precise render-owner wait, interrupted by the same wake ticket as
+    // ordinary work. A held marker may stay in the ring until its source turn.
+    // False means no precise native wait is available; no message is consumed.
+    bool wait_for_deadline(std::chrono::steady_clock::time_point deadline,
+                           std::uint32_t observed_wake, bool held_marker);
     void wake();
 
     static constexpr std::uint64_t kBatchBytes = 16u << 10;
@@ -80,6 +90,11 @@ private:
     void publish();
     void wait_for_space(std::uint64_t until_tail);
     void wake_producer();
+    void notify_consumer(std::uint32_t waiting);
+#ifdef _WIN32
+    struct DeadlineWait;
+    std::unique_ptr<DeadlineWait> deadline_wait_;
+#endif
 
     std::unique_ptr<std::uint8_t[]> buffer_;
     std::uint64_t capacity_ = 0, mask_ = 0, spill_above_ = 0;
@@ -91,7 +106,8 @@ private:
     std::uint8_t *spilled_ = nullptr;   // the heap copy of the message peek() returned last, freed by pop()
     alignas(64) std::atomic<std::uint64_t> head_{0};
     alignas(64) std::atomic<std::uint64_t> tail_{0};
-    // the consumer's sleep: it sleeps on posted_ after setting consumer_waiting_; read by the producer after each publish
+    // The consumer's sleep: 1 selects the ordinary ticket wait, 2 a precise
+    // deadline/event wait. Both use the same posted_ ticket and wake protocol.
     alignas(64) std::atomic<std::uint32_t> posted_{0}, consumer_waiting_{0};
     // the producer's sleep when the ring is full: on freed_ after setting producer_waiting_; read by the consumer after each pop
     alignas(64) std::atomic<std::uint32_t> freed_{0}, producer_waiting_{0};

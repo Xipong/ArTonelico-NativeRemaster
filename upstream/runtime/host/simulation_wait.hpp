@@ -18,10 +18,11 @@ namespace host_simulation {
 // deadline remains authoritative; timer delivery and scheduling can be late.
 constexpr double kFinalWait100ns = 2500.0;
 
-template <typename Counter, typename Block, typename Relax>
+template <typename Counter, typename Block, typename Relax, typename Interrupted>
 bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
-                           Counter counter, Block block, Relax relax) {
+                           Counter counter, Block block, Relax relax, Interrupted interrupted) {
     for (;;) {
+        if (interrupted()) return true;
         const auto now = counter();
         if (now >= target) return true;
         const double remaining = static_cast<double>(target - now) * 10'000'000.0 / frequency;
@@ -35,6 +36,12 @@ bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
             if (!block(duration)) return false;
         }
     }
+}
+
+template <typename Counter, typename Block, typename Relax>
+bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
+                           Counter counter, Block block, Relax relax) {
+    return try_wait_for_deadline(target, frequency, counter, block, relax, [] { return false; });
 }
 
 // The original SDL-style wait, used on other platforms or if the native
@@ -61,12 +68,22 @@ public:
     DeadlineTimer& operator=(const DeadlineTimer&) = delete;
     ~DeadlineTimer() { if (handle_) CloseHandle(handle_); }
 
-    bool block(std::int64_t duration_100ns) {
+    bool available() const noexcept { return handle_ != nullptr; }
+
+    bool block(std::int64_t duration_100ns, HANDLE wake = nullptr) {
         if (!handle_) return false;
         LARGE_INTEGER due;
         due.QuadPart = -duration_100ns;
-        if (SetWaitableTimer(handle_, &due, 0, nullptr, nullptr, FALSE) &&
-            WaitForSingleObject(handle_, INFINITE) == WAIT_OBJECT_0) return true;
+        if (SetWaitableTimer(handle_, &due, 0, nullptr, nullptr, FALSE)) {
+            if (!wake && WaitForSingleObject(handle_, INFINITE) == WAIT_OBJECT_0) return true;
+            if (wake) {
+                // Wake first: a source/worker signal takes priority when both
+                // objects become ready before the render owner is scheduled.
+                const HANDLE waits[]{wake,handle_};
+                const auto result = WaitForMultipleObjects(2,waits,FALSE,INFINITE);
+                if (result == WAIT_OBJECT_0 || result == WAIT_OBJECT_0+1) return true;
+            }
+        }
         // On failure stop retrying this backend on this thread.
         CloseHandle(handle_);
         handle_ = nullptr;

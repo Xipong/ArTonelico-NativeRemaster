@@ -181,7 +181,7 @@ void init() {
     for (int k = 0; k < kPipelines; ++k)
         if (!native_command(static_cast<Pipeline>(k)))
             g_pipelines[k] = reinterpret_cast<WGPUComputePipeline>(std::uintptr_t(k + 1));
-    reset_source_identities();
+    reset_source_writes();
 }
 void finish() { flush_all(); submit(); post::drain(); }
 State state(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h) {
@@ -487,7 +487,7 @@ void resident_images() {
     const auto restored=uploads;
     feed(target,payload);finish();
     check(uploads==restored,"restored texture was not resident");
-    reset_source_identities();
+    reset_source_writes();
     feed(target,payload);finish();
     check(uploads==restored+1,"reset reused an expired texture destination");
 }
@@ -739,7 +739,7 @@ void readback(bool profile) {
         assert_copy(before, scale == 1 ? g_vram : g_scratch, g_readback, offset, size, "sync resolve and copy used more than one QueueSubmit");
 
         // Real pending pre-op, not just a resolve-only command stream.
-        reset_source_identities();
+        reset_source_writes();
         load_clut(std::uint64_t(PSMT4) << 20 | std::uint64_t(128) << 37, 0);
         const auto commands_before = executed.size();
         before = submits;
@@ -872,7 +872,7 @@ void clut_reuse() {
     // A -> B -> A does not reuse a stale partial palette (the untouched tail matters).
     oracle(t, 0); load_clut(t, 0); finish(); exact();
     const auto n = cluts;
-    reset_source_identities(); load_clut(t, 0); finish(); exact();
+    reset_source_writes(); load_clut(t, 0); finish(); exact();
     check(cluts == n + 1, "state/reset generation incorrectly retained a CLUT certificate");
 
     // Real local-copy owner stamps the destination before the following load.
@@ -1001,7 +1001,7 @@ void clut_locale_observe() {
     sample(g_hd, b, true, (read_pixel(PSMCT32, 256, 1, 32, 4) & 0xff000000u) |
                           image[0] | unsigned(image[1]) << 8 | unsigned(image[2]) << 16);
     call(b, tc, true);
-    reset_source_identities(); call(b, tc, false);
+    reset_source_writes(); call(b, tc, false);
     g_battle_probe.reset(); call(b, tc, false);
 
     g_pc_scene = true;
@@ -1016,7 +1016,7 @@ void clut_locale_observe() {
     }
     finish();
 
-    reset_source_identities();
+    reset_source_writes();
     const auto epoch = g_serial;
     const auto records = observed_cluts.size();
     for (std::uint32_t i = 0; i < 512; ++i) call(b, tc, i != 0);
@@ -1678,6 +1678,7 @@ namespace ps2::gs { std::uint64_t input_source_frame() noexcept {return 2;} }
 #endif
 #ifndef AT1_FIXTURE_REAL_QUEUE
 namespace ps2::hitch { double thread_cpu_ms() { return 0; } }
+namespace ps2::gs::queue { void notify(std::atomic<unsigned> &) { fake::forbidden(); } }
 #endif
 namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) { fake::acknowledgements.push_back({frame, success}); }

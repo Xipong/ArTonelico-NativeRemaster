@@ -201,6 +201,8 @@ struct MaterialTail {
     std::uint64_t test{};
 };
 
+inline constexpr unsigned floor_clip_capacity=8;
+inline constexpr unsigned floor_corner_capacity=10;
 struct WorldDraw {
     std::uint64_t resource{}, instance{}, lifetime{}, frame{};
     std::shared_ptr<const WorldGeometry> geometry;
@@ -221,6 +223,9 @@ struct WorldDraw {
     float fog{255.f};
     Vector uv_transform{1,1,0,0}; // local UV scale XY and offset ZW
     bool extend_left{}; // authored panorama coverage policy, evaluated by the GPU
+    // Inward source-space half-planes, after the floor's model transform.
+    std::array<Vector,floor_clip_capacity> floor_planes{};
+    unsigned floor_plane_count{};
 };
 inline bool valid_lease(const WorldGeometry &geometry) noexcept {
     if(!geometry.revision || !geometry.count || geometry.count>geometry.vertices.size() ||
@@ -251,6 +256,10 @@ inline bool valid(const WorldGeometry &geometry) noexcept {
 inline bool valid(const WorldDraw &draw) noexcept {
     if(draw.material_only)
         return draw.resource && draw.instance && draw.lifetime && draw.material && !draw.geometry && !draw.program && !draw.tex0;
+    if (draw.floor_plane_count>draw.floor_planes.size() ||
+        (draw.floor_plane_count && (!draw.geometry || draw.geometry->topology!=WorldTopology::fan ||
+         draw.geometry->count>floor_corner_capacity || draw.space!=WorldSpace::world))) return false;
+    for (unsigned i=0;i<draw.floor_plane_count;++i) if (!finite(draw.floor_planes[i])) return false;
     return draw.resource && draw.instance && draw.lifetime && draw.geometry && valid_lease(*draw.geometry) &&
         draw.source.version && valid(draw.source) && finite(draw.model) && finite(draw.uv_transform) &&
         std::isfinite(draw.fog) && draw.fog>=0 && draw.fog<=255 &&

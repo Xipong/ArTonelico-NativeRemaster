@@ -332,6 +332,9 @@ void resident_models() {
     check(resident_draws.size()==original->meshes.size()&&resident_draws[0].geometry==first,"persistent Shape source geometry");
     for(unsigned i=0;i<resident_draws.size();++i)
         check(std::uint32_t(resident_draws[i].instance)==i+1,"source mesh placements share an instance identity");
+    for(const auto &draw:resident_draws)
+        check(draw.program==resident_draws[0].program,
+              "one source instance republished identical parameters for each mesh");
     check(!resident_uploads&&!resident_waits,"unchanged model invoked the legacy graphics queue");
     check(resident_tails.back().mask==(scene_source::material_prim|scene_source::material_prmode|scene_source::material_prmodecont),"exact source terminal material fields");
     check(resident_tails.back().prim==4&&resident_tails.back().prmode==8&&resident_tails.back().prmodecont==1,"source PRIM/PRMODE bracket");

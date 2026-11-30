@@ -243,7 +243,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPass
         WGPURenderPassDepthStencilAttachment &depth,WGPURenderPassDescriptor &pass,bool import_only);
 
 void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false,
-        bool storage_fixture=false,bool shared_import_fixture=false) {
+        bool storage_fixture=false,bool shared_import_fixture=false,bool floor_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
@@ -452,6 +452,50 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         wgpuBufferRelease(read);
         return pixels;
     };
+    if (floor_fixture) {
+        // Compare an authored rectangle cut by two source planes against
+        // independently constructed, already-clipped geometry. All three
+        // attachments must agree, not merely the covered color pixels.
+        const auto polygon=[&](bool clipped) {
+            auto node=stamp(712,65535,0x80808080u,1,0x3a);
+            auto &object=node->source.object;
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+            mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
+            const float x=clipped ? 4.f : 24.f,y=clipped ? 4.f : 12.f;
+            const std::array<scene_source::Vector,4> corners{{
+                {x,y,65535.f,1.f},{52.f,y,65535.f,1.f},
+                {52.f,28.f,65535.f,1.f},{x,28.f,65535.f,1.f}}};
+            for(unsigned i=0;i<4;++i) {
+                mesh->vertices[i].local=corners[i];
+                mesh->vertices[i].rgba=0x80808080u;
+            }
+            object.geometry=mesh;
+            if(clipped) {
+                object.floor_plane_count=2;
+                object.floor_planes[0]={1,0,0,-24};
+                object.floor_planes[1]={0,1,0,-12};
+            }
+            node->mesh=resident_mesh(object);
+            node->state=world_uniform(node->source,*g,*node->mesh);
+            node->uniform=upload_world_parameters(node->state);
+            need(node->state.floor_info[0]==(clipped ? 2u : 0u),"floor half-plane qualification");
+            return node;
+        };
+        add(polygon(true));
+        const auto actual=run(0,0);
+        setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
+        need(actual==run(0,0),"authored floor matches serial composition");
+        unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
+        frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
+        add(polygon(false));
+        const auto expected=run(0,0);
+        constexpr unsigned inside=18*width+32, outside=8*width+12,plane=width*height;
+        need(actual==expected && actual[inside]!=actual[outside] &&
+             actual[inside+plane]==65535u && actual[outside+plane]==65534u,
+             "authored floor clipping preserves coverage, RGBA and both Z planes");
+        std::puts("Authored floor clip matches independent geometry and ordered composition.");
+        return;
+    }
     if (snapshot_reuse_fixture) {
         constexpr unsigned spot=6*width+6,plane=width*height;
         const auto reader=[&](unsigned id,unsigned z,unsigned color) {
@@ -1595,7 +1639,7 @@ void split_z16s_seed_fixture() {
         std::shared_ptr<OrderedSceneFrame::Seed> seed;
         Image rgba,raw,depth;
     };
-    const auto capture=[&](unsigned tag,std::optional<SeedDepthValue> known,bool stale=false) {
+    const auto capture=[&](unsigned tag,std::optional<SeedDepthValue> known,bool stale=false,bool admitted=true) {
         Captured c;
         const auto raw=known ? known->raw : 342u;
         // Deliberately keep independent fixed-function float Z in raw-only
@@ -1628,8 +1672,14 @@ void split_z16s_seed_fixture() {
         motion_begin_native(*source,draw);
         const auto before=seed_copies;
         measure_seed=true;
-        need(motion_snapshot_seed(enc,*source),"capture seed");
+        const bool captured=motion_snapshot_seed(enc,*source);
         measure_seed=false;
+        need(captured==admitted,"bounded seed capture");
+        if (!captured) {
+            need(seed_copies==before,"refused seed cannot copy");
+            submit(enc);
+            return c;
+        }
         c.seed=std::exchange(source->motion->native->seed,{});
         const auto planes=known && !stale ? known->float_known ? 1u : 2u : 3u;
         need(seed_copies-before==planes && c.seed->color &&
@@ -1663,13 +1713,14 @@ void split_z16s_seed_fixture() {
     const auto endpoint=capture(2,SeedDepthValue{517,true});
     const auto unused=capture(3,SeedDepthValue{109,false});
     const auto original=unknown.seed->color;
-    const auto overflow=capture(4,SeedDepthValue{63,true},true);
-    need(overflow.seed->color!=original && overflow.seed->color!=endpoint.seed->color &&
-        overflow.seed->color!=unused.seed->color,"leased seeds and stale proof cannot alter existing owners");
+    const auto before_overflow=seed_allocations;
+    const auto overflow=capture(4,SeedDepthValue{63,true},true,false);
+    need(!overflow.seed && seed_allocations==before_overflow,
+        "leased seeds exhaust the pool without overflow allocations");
     replay(unknown,3,0); replay(endpoint,1,1);
     // This endpoint had no reader before the pool filled; its first reader
     // still sees the original raw and independently copied float Z.
-    replay(unused,2,1); replay(overflow,3,0);
+    replay(unused,2,1);
     unknown.seed.reset();
     auto pair=capture(5,SeedDepthValue{0,true});
     need(pair.seed->color==original,"unknown to pair reused only color");
@@ -1696,7 +1747,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         wgpuCommandEncoderRelease(encoder);
         hw::scene_submitted();
     };
-    const auto begin_prefix=[&](WGPUCommandEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
+    const auto begin_prefix=[&](WGPUCommandEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout,bool admitted=true) {
         auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
         WGPURenderPassColorAttachment cs[]{WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         cs[0].view=g.color_view; cs[0].clearValue={double(token&255)/255,0,0,1};
@@ -1715,7 +1766,9 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         measure_seed=true;
         live::motion_prefix_before_draw(encoder,op,true);
         measure_seed=false;
-        need(g.motion && g.motion->native && g.motion->native->seed,"retained production prefix");
+        const bool captured=g.motion && g.motion->native && g.motion->native->seed;
+        need(captured==admitted,"bounded production prefix");
+        if (!captured) return op;
         auto &t=*g.motion->native;
         // Prefix ownership is independent of the legacy raster command
         // stream. A stable world instance admits the source; this fixture
@@ -1754,7 +1807,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         const std::weak_ptr old_seed=history.native->seed;
         const std::weak_ptr old_claim=history.depth_claim;
         const auto sealed=capture(encoder,*retained,18,52); // move the seed pool to the next chart
-        need(old_seed.use_count()==1 && old_claim.use_count()==1,"only the retired history owns the old planes");
+        need(old_seed.use_count()==2 && old_claim.use_count()==1,"pool and retired history retain the old planes");
 
         constexpr unsigned plane_bytes=words*sizeof(unsigned);
         const auto read=gpu::make_buffer(6ull*plane_bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
@@ -1779,7 +1832,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         // Match async source handoff: end the host tape before finishing the
         // queued encoder. Its commands have already bound the old planes.
         hw::scene_submitted();
-        need(old_seed.expired() && old_claim.expired(),"recycled generation retains dead motion history");
+        need(old_seed.use_count()==1 && old_claim.expired(),"recycled generation releases motion history; only pool backing remains");
         const auto reused=make_gen(w,h,w,h);
         need(reused && reused->color==color && reused->depth_owner.get()==depth,
              "motion retirement preserves recycled color and depth backing");
@@ -1836,20 +1889,24 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         fourth.reset();
         // This capture has not reached scene_submitted: even without a CPU
         // lease its encoder may still need this storage. All slots are busy.
-        const auto overflow=capture(enc,*a,21,53);
-        need(seed(overflow).color!=pending && seed(overflow).color!=seed(right).color &&
-             seed(overflow).color!=seed(*third).color,"pending and leased seeds never reused");
+        const auto before_alloc=seed_allocations,before_copy=seed_copies;
+        const auto refused=begin_prefix(enc,*a,21,53,false);
+        live::seal_motion(enc,refused,true);
+        need(!hw::take_scene_motion(21,53) && seed_allocations==before_alloc &&
+             seed_copies==before_copy,"pending and leased seeds refuse without allocation or copy");
         submit(enc);
         std::array<unsigned,64*8*3> pixels{};
         need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read exact old prefix");
         need(pixels[0]==0xff000011 && pixels[64*8]==17 && pixels[64*8*2]==std::bit_cast<unsigned>(1.f/16),
              "old RGBA, integer Z and float Z remain exact across reuse");
         wgpuBufferRelease(read);
+        const auto freed=seed(*third).color;
         third.reset();
         enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
         const auto other_layout=capture(enc,*c,22,54);
-        need(seed(other_layout).color!=pending && seed(other_layout).color!=seed(right).color,
-             "other chart does not borrow free or live old-chart storage");
+        need((seed(other_layout).color==pending || seed(other_layout).color==freed) &&
+             seed(other_layout).color!=seed(right).color,
+             "same-extent chart change reuses only handed-off unleased backing");
         submit(enc);
         wgpuTextureRelease(pending);
     }
@@ -1895,6 +1952,10 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "retained-pointer-geometry") {
         hw::retained_pointer_geometry_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {
+        hw::world_z16_replay_fixture(false,false,false,false,false,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-depth-snapshot-reuse") {
