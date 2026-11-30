@@ -690,6 +690,7 @@ def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]', *, pc=0
         sprite = expression[len('party_panel_xyz(c, '):expression.rfind(', ')]
         texture = (', c.r[18].w[0]' if pc in (0x1149ac, 0x114a00) else
                    ', c.r[21].w[0], 1u' if pc in (0x114e98, 0x114f14) else
+                   ', c.r[18].w[0], 6u' if pc in (0x115c58, 0x115c8c) else
                    ', ~0u, 3u' if pc in (0x120590,0x1205c0) else
                    ', ~0u, 4u' if pc in (0x1209c8,0x1209d0) else
                    ', ~0u, 5u' if pc in (0x120c90,0x120c98) else '')

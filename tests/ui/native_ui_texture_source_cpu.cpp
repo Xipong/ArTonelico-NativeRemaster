@@ -86,12 +86,13 @@ Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,
     st32(0xa7a784,mirror);st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     calls.clear();defer=variant==1;suspended=false;
     Cpu c{};c.budget=100000;c.pc=writer==Writer::sprite?0x1147e8:writer==Writer::stretched?0x114ccc:
-        writer==Writer::mirrored?0x113e98:0x11fdd0;
+        writer==Writer::mirrored?0x113e98:writer==Writer::burst?0x115a28:0x11fdd0;
     for (unsigned i=1;i<32;++i) {c.r[i].d[0]=0x1234567800000000ull+i;c.r[i].d[1]=0x9876543200000000ull+i;}
     c.r[4].d[0]=context;c.r[5].d[0]=sprite;c.r[6].d[0]=0x6d20;c.r[7].d[0]=0x7330;
     c.r[29].d[0]=stack;c.r[31].d[0]=0x180024;
     c.r[8].d[0]=8*16;c.r[9].d[0]=9*16;
     if(writer==Writer::mirrored){c.r[6].d[0]=100;c.r[7].d[0]=90;c.r[8].d[0]=c.r[9].d[0]=0x10203040;}
+    if(writer==Writer::burst){c.r[7].d[0]=0x6d20;c.r[8].d[0]=0x7330;c.r[9].d[0]=8;c.r[10].d[0]=9;}
     if(writer==Writer::tiled) {
         constexpr unsigned object=sprite+0x200;
         for(unsigned i=0;i<9;++i) {
@@ -105,8 +106,8 @@ Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,
     return c;
 }
 using Author=void(*)(Cpu&,unsigned);
-constexpr std::array originals{original_sprite,original_stretched,original_mirrored,original_tiled};
-constexpr std::array observers{observed_sprite,observed_stretched,observed_mirrored,observed_tiled};
+constexpr std::array originals{original_sprite,original_stretched,original_mirrored,original_tiled,original_burst};
+constexpr std::array observers{observed_sprite,observed_stretched,observed_mirrored,observed_tiled,observed_burst};
 void execute(Author author,Cpu &c) {
     author(c,0);
     if (c.pc==0x10cd80) {
@@ -231,7 +232,7 @@ void tiled_case(unsigned variant) {
     check(!seal_tiles(variant).claims.count,"tiled source code mutation retained its cold proof");
 }
 void invalidation() {
-    for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored}) {
+    for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst}) {
         const auto i=static_cast<unsigned>(writer),pc=at1_ui_texture_source::sources[i].first+4;
         auto c=prepare(0,0,writer);execute(observers[i],c);check(seal(0).claims.count==2,"cold source proof failed");
         c=prepare(0,0,writer);st32(pc,ld32(pc)^1);execute(observers[i],c);
@@ -247,12 +248,12 @@ int main(int argc,char **argv) {
         check(argc==2,"retail ELF path required");std::ifstream input(argv[1],std::ios::binary);
         input.seekg(0x113e98-0xff000);input.read(reinterpret_cast<char*>(source_code.data()),source_code.size());
         check(input.good(),"retail code read failed");
-        for (const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored})
+        for (const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst})
             for (unsigned variant=0;variant<4;++variant) source_case(writer,variant);
         for (unsigned mirror=1;mirror<4;++mirror) source_case(Writer::mirrored,0,mirror);
         for(unsigned variant=0;variant<4;++variant)tiled_case(variant);
         invalidation();
-        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,11449c,11fdd0 variants=19 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
+        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,11449c,11fdd0,115a28 variants=23 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
         return 0;
     } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL %s\n",error.what());return 1;}
 }

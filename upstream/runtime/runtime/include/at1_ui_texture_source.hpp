@@ -6,13 +6,14 @@
 #include "source_memory_revision.hpp"
 
 namespace ps2::at1_ui_texture_source {
-enum class Writer : unsigned { sprite, stretched, mirrored, tiled };
+enum class Writer : unsigned { sprite, stretched, mirrored, tiled, burst };
 struct Source {unsigned first,bytes,hash;source_memory_revision::Proof proof;};
 inline constexpr Source sources[]{
     {0x1147e8,0x240,0xed6e6f28,source_memory_revision::Proof::ui_texture},
     {0x114ccc,0x278,0x65ff0902,source_memory_revision::Proof::ui_stretched_texture},
     {0x11449c,0x284,0x73396676,source_memory_revision::Proof::ui_mirrored_texture},
     {0x11fdd0,0x1154,0x49d34a2e,source_memory_revision::Proof::ui_tiled_texture},
+    {0x115a28,0x294,0xb90b1810,source_memory_revision::Proof::ui_burst_texture},
 };
 static_assert([] {for (const auto &s:sources) if (!source_memory_revision::covers_code(s.proof,s.first,s.bytes)) return false;return true;}());
 // Every writer owns its material/residency calls and complete sprite stores.

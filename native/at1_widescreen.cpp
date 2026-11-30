@@ -1388,17 +1388,20 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
     namespace pg=::at1::presented_geometry;
     namespace hp=::at1::hud_packets;
     hp::TextureSource texture{};
-    const auto source_tile=texture_writer>=3 ? at1_ui_texture_source::tile(c,texture_writer) : at1_ui_texture_source::Tile{};
+    const auto source_tile=texture_writer>=3 && texture_writer<=5 ?
+        at1_ui_texture_source::tile(c,texture_writer) : at1_ui_texture_source::Tile{};
     if(address==source_tile.tuple+8 || address==source_tile.tuple+24)texture=source_tile.texture;
     const bool stretched=texture_writer==1;
-    const auto source_packet=c.r[stretched?12:13].w[0];
-    if (texture_writer<=1 && texture_index==c.r[stretched?21:18].w[0] && sprite==c.r[17].w[0] &&
+    const bool burst=texture_writer==6;
+    const auto source_packet=c.r[burst?11:stretched?12:13].w[0];
+    if ((texture_writer<=1 || burst) && texture_index==c.r[stretched?21:18].w[0] && sprite==c.r[burst?16:17].w[0] &&
         source_packet>=kScratchpadBase && source_packet<=kScratchpadBase+kScratchpadSize-80 &&
         !(source_packet&15) && source_packet%hp::bank_bytes<=hp::bank_bytes-80 &&
         (address==source_packet+48 || address==source_packet+64) &&
         ld64(source_packet)==hp::burst_fill_tag && ld64(source_packet+8)==hp::burst_fill_regs &&
         ld64(source_packet+16)==0x156)
         texture=at1_ui_texture_source::capture(texture_index,ld64(source_packet+24),
+            burst ? at1_ui_texture_source::Writer::burst :
             stretched ? at1_ui_texture_source::Writer::stretched : at1_ui_texture_source::Writer::sprite);
     if (pg::active && pg::active.identity.source==hp::source_frame() &&
         address>=kScratchpadBase+64 && address<=kScratchpadBase+kScratchpadSize-16 && !(address&15)) {

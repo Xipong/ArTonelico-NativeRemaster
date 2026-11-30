@@ -250,7 +250,11 @@ inline void record_burst_fill(const Cpu &c) noexcept {
     const auto list=sp+list_depth;
     const auto d=burst_sign-4*48+48*p.next;
     if (ld64(sp+2224)!=d || ld64(sp+40)!=d || !burst_row(p,list,d) || c.r[16].d[0]!=ld32(d)) return;
-    packet(p,packets::Family::party_burst_fill,c.r[11].d[0],c.r[17].d[0]);
+    const auto addr=c.r[11].d[0];
+    const auto texture=addr>=kScratchpadBase && addr<=kScratchpadBase+kScratchpadSize-80 ?
+        at1_ui_texture_source::capture(c.r[18].w[0],ld64(unsigned(addr)+24),at1_ui_texture_source::Writer::burst) :
+        packets::TextureSource{};
+    packet(p,packets::Family::party_burst_fill,addr,c.r[17].d[0],texture);
 }
 
 inline void begin_party_cards(const Cpu &c) noexcept {

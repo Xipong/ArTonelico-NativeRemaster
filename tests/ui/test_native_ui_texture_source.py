@@ -34,6 +34,7 @@ def test_retail_sprite_material_keeps_owned_image_and_palette(wide_stage, tmp_pa
         unit=contents['unit_0005.cpp'].decode()
         authors.append(author(role+'_sprite',unit,0x1147e8,0x114a28))
         authors.append(author(role+'_stretched',unit,0x114ccc,0x114f44))
+        authors.append(author(role+'_burst',unit,0x115a28,0x115cbc))
         prefix=files['unit_0004.cpp'].decode()
         prefix=prefix[prefix.index('L_00113E98:\n'):prefix.index('L_00113F54:\n')]
         prefix=prefix.replace('[[clang::musttail]] return unit_0005(c, 19u, depth);','goto L_00114720;')

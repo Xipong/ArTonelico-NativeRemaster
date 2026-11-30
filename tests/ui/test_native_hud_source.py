@@ -79,6 +79,7 @@ def transformed(tmp_path, monkeypatch):
             expression = f"{wide.SESSION}.party_panel_xyz(c, {sprite}, {original})"
             texture = (", c.r[18].w[0]" if pc in (0x1149AC, 0x114A00) else
                        ", c.r[21].w[0], 1u" if pc in (0x114E98, 0x114F14) else
+                       ", c.r[18].w[0], 6u" if pc in (0x115C58, 0x115C8C) else
                        ", ~0u, 3u" if pc in (0x120590,0x1205C0) else
                        ", ~0u, 4u" if pc in (0x1209C8,0x1209D0) else
                        ", ~0u, 5u" if pc in (0x120C90,0x120C98) else "")
