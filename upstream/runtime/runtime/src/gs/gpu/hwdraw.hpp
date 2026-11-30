@@ -153,6 +153,9 @@ struct SceneBatch {
     std::span<const std::shared_ptr<const native_image::Texture>> native_images;
     std::uint64_t color_resource{},depth_resource{};
     bool initialize_surfaces{};
+    // Per-setup source color identity, resolved by the source resource owner.
+    // An owned image takes precedence; zero retains an unmigrated address view.
+    std::span<const std::uint64_t> surface_sources;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
