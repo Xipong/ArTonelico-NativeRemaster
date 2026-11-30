@@ -7,8 +7,8 @@ struct DrawCallCensus {
 DrawCallCensus *draw_call_census{};
 unsigned native_draw_calls{};
 }
-extern "C" void __real_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
-extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder pass,std::uint32_t n,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
+extern "C" void __real_at1HalRenderPassDraw(At1HalRenderPass,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_at1HalRenderPassDraw(At1HalRenderPass pass,std::uint32_t n,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
     ++native_draw_calls;
     if (auto *c=draw_call_census) {
         c->joined_calls+=n>6;
@@ -17,13 +17,13 @@ extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder pass,std:
             // restore separate triangle draws without introducing a barrier.
             for (auto off=0u;off<n;off+=3) {
                 ++c->physical_calls;
-                __real_wgpuRenderPassEncoderDraw(pass,std::min(3u,n-off),instances,first+off,instance);
+                __real_at1HalRenderPassDraw(pass,std::min(3u,n-off),instances,first+off,instance);
             }
             return;
         }
         ++c->physical_calls;
     }
-    __real_wgpuRenderPassEncoderDraw(pass,n,instances,first,instance);
+    __real_at1HalRenderPassDraw(pass,n,instances,first,instance);
 }
 
 namespace ps2::gs { extern std::uint32_t g_offz32[32][64]; }
@@ -42,8 +42,8 @@ void native_draw_join_order() {
     const auto run=[&](bool control) {
         hw::scene_reset(true);
         hw::scene_extent(draw_w,draw_h,width,height);
-        wgpuQueueWriteBuffer(g_queue,g_vram,tex_a*256,&colors[0],4);
-        wgpuQueueWriteBuffer(g_queue,g_vram,tex_b*256,&colors[1],4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,tex_a*256,&colors[0],4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,tex_b*256,&colors[1],4);
         hw::source_memory_written();
         auto seed=state(0,PSMCT24);
         seed.ctx[0].zbuf=0x01000080u; // Z24 writes to a disjoint packed plane
@@ -97,19 +97,19 @@ void native_draw_join_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"joined replay did not seal color");
         hw::scene_prepare(nullptr);
-        auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device,nullptr);
         Result out{};
         out.dense.split_for_control=out.mixed.split_for_control=control;
         draw_call_census=&out.dense;
-        if(auto pass=hw::scene_encode(enc,1,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(enc,1,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         draw_call_census=&out.mixed;
-        if(auto pass=hw::scene_encode(enc,~0u,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(enc,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         draw_call_census=nullptr;
         hw::export_dirty_surfaces(enc);
-        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);
-        wgpuCommandEncoderRelease(enc);
+        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);
+        at1HalEncoderRelease(enc);
         hw::scene_submitted();
         out.pixels=seal_read(image);
         need(read_back(g_vram,depth_bytes,out.depth.data(),zbp*256),"packed exact-Z replay readback");

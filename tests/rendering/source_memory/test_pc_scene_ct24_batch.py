@@ -19,7 +19,7 @@ def coverage_probe(tmp_path_factory):
     binary = tmp_path_factory.mktemp('ct24-coverage') / 'probe'
     fixture = ROOT / 'tests/rendering/source_memory/pc_scene_ct24_batch.inc'
     includes = (RUNTIME / 'src', RUNTIME / 'include', RUNTIME.parent / 'engine/include',
-                ROOT / 'native', ROOT / 'tests/vendor/wgpu-native/include')
+                ROOT / 'native', ROOT / 'native/hal/include')
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',

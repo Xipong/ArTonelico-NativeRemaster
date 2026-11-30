@@ -1,7 +1,7 @@
 #pragma once
 // Immutable parameter slices for native compute operations. Queue writes never
 // overwrite an encoded slice, even when command buffers have not been submitted.
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -12,25 +12,25 @@
 
 namespace ps2::gs::gpu::hw {
 struct NativeBufferSlice {
-    WGPUBuffer buffer{};
+    At1HalBuffer buffer{};
     std::uint64_t offset{},size{};
-    void bind(WGPUBindGroupEntry &entry) const {
+    void bind(At1HalBindGroupEntry &entry) const {
         entry.buffer=buffer;entry.offset=offset;entry.size=size;
     }
 };
 
-template<std::size_t Words,WGPUBufferUsage Usage,bool Buffered=false>
+template<std::size_t Words,At1HalBufferUsage Usage,bool Buffered=false>
 class NativeParameterArena {
     using Values=std::array<std::uint32_t,Words>;
     static constexpr std::uint64_t slots_=128;
-    WGPUBuffer page_{};
+    At1HalBuffer page_{};
     std::uint64_t stride_{},next_{};
     Values last_{};
     bool last_written_{};
     const char *label_;
     // Only append-only CPU-owned parameters opt into buffering. GPU-written
     // slices (UV results, for example) retain their original immediate path.
-    WGPUQueue queue_{};
+    At1HalQueue queue_{};
     std::vector<std::byte> staging_;
     std::uint64_t dirty_begin_{},dirty_end_{};
 
@@ -40,7 +40,7 @@ public:
     NativeParameterArena &operator=(const NativeParameterArena &)=delete;
     ~NativeParameterArena() {reset();}
     void reset() {
-        if(page_)wgpuBufferRelease(page_);
+        if(page_)at1HalBufferRelease(page_);
         page_=nullptr;next_=stride_=0;last_written_=false;
         queue_=nullptr;dirty_begin_=dirty_end_=0;staging_.clear();
     }
@@ -52,7 +52,7 @@ public:
     void flush() {
         if constexpr(Buffered) {
             if(dirty_begin_==dirty_end_)return;
-            wgpuQueueWriteBuffer(queue_,page_,dirty_begin_,staging_.data()+dirty_begin_,dirty_end_-dirty_begin_);
+            at1HalQueueWriteBuffer(queue_,page_,dirty_begin_,staging_.data()+dirty_begin_,dirty_end_-dirty_begin_);
             dirty_begin_=dirty_end_=0;
         }
     }
@@ -60,16 +60,16 @@ public:
     // The caller creates bindings before the next upload (or retains the buffer
     // handle itself). Encoders/bind groups own older pages when the arena rolls
     // over. No synchronous fence, frame-index assumption, or queue reuse needed.
-    NativeBufferSlice reserve(WGPUDevice device) {
+    NativeBufferSlice reserve(At1HalDevice device) {
         if(!page_ || next_==slots_) {
             flush();
             if(!stride_) {
-                auto limits=WGPU_LIMITS_INIT;
-                if(wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success)
+                auto limits=AT1_HAL_LIMITS_INIT;
+                if(at1HalDeviceGetLimits(device,&limits)!=At1HalStatus_Success)
                     throw std::runtime_error("Cannot query native parameter buffer alignment");
-                const auto alignment=std::uint64_t((Usage&WGPUBufferUsage_Uniform)!=0 ?
+                const auto alignment=std::uint64_t((Usage&At1HalBufferUsage_Uniform)!=0 ?
                     limits.minUniformBufferOffsetAlignment : limits.minStorageBufferOffsetAlignment);
-                if(!alignment || alignment==WGPU_LIMIT_U32_UNDEFINED)
+                if(!alignment || alignment==AT1_HAL_LIMIT_U32_UNDEFINED)
                     throw std::runtime_error("Invalid native parameter buffer alignment");
                 stride_=((sizeof(Values)+alignment-1)/alignment)*alignment;
                 // An unusual adapter may have a smaller limit. In that case,
@@ -77,13 +77,13 @@ public:
                 if(stride_>limits.maxBufferSize/slots_)
                     throw std::runtime_error("Native parameter arena exceeds buffer limit");
             }
-            auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+            auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
             desc.label={label_,std::strlen(label_)};
-            desc.size=stride_*slots_;desc.usage=Usage|WGPUBufferUsage_CopyDst;
+            desc.size=stride_*slots_;desc.usage=Usage|At1HalBufferUsage_CopyDst;
             if constexpr(Buffered) staging_.resize(desc.size);
-            const auto page=wgpuDeviceCreateBuffer(device,&desc);
+            const auto page=at1HalDeviceCreateBuffer(device,&desc);
             if(!page)throw std::runtime_error("Cannot allocate native parameter arena");
-            if(page_)wgpuBufferRelease(page_);
+            if(page_)at1HalBufferRelease(page_);
             page_=page;next_=0;
         }
         const auto offset=next_++*stride_;
@@ -91,7 +91,7 @@ public:
         return {page_,offset,sizeof(Values)};
     }
 
-    NativeBufferSlice upload(WGPUDevice device,WGPUQueue queue,const Values &values) {
+    NativeBufferSlice upload(At1HalDevice device,At1HalQueue queue,const Values &values) {
         if(last_written_ && next_ && values==last_)return {page_,(next_-1)*stride_,sizeof(values)};
         if constexpr(Buffered) {
             if(queue_ && queue_!=queue)flush();
@@ -102,7 +102,7 @@ public:
             if(dirty_begin_==dirty_end_)dirty_begin_=slice.offset;
             std::memcpy(staging_.data()+slice.offset,values.data(),sizeof(values));
             dirty_end_=slice.offset+sizeof(values);
-        } else wgpuQueueWriteBuffer(queue,slice.buffer,slice.offset,values.data(),sizeof(values));
+        } else at1HalQueueWriteBuffer(queue,slice.buffer,slice.offset,values.data(),sizeof(values));
         last_=values;last_written_=true;
         return slice;
     }

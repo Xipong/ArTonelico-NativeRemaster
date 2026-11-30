@@ -926,6 +926,7 @@ struct MovieColumnCapture {
 struct MovieCounters {
     using Column=at1_fmv::MovieColumnDma;
     unsigned accepted{}, refused{}, opening{}, ending{}, roll{}, roll_refused{}, opening_ct32{};
+    unsigned avan{}, avan_refused{}, avan_ct32{};
     std::array<unsigned,Column::last_roll-Column::first_roll+1> roll_ct32{};
     std::array<unsigned,Column::last_loop-Column::first_loop+1> loop_ct32{};
 };
@@ -963,6 +964,7 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
     auto &counts = g_fmv_counts;
     const auto *movie = at1_fmv::retail_movie(record);
     const bool roll = movie && movie->family == at1_fmv::MovieFamily::roll;
+    const bool avan = record == at1_fmv::avan_record;
     const bool log_refusal = (roll ? counts.roll_refused : counts.refused) < 4;
     at1_fmv::Refusal why;
     const auto before = g_state.ctx[0];
@@ -977,11 +979,12 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
                 using Column=at1_fmv::MovieColumnDma;
                 const auto typed_columns=g_movie_columns.used;
                 const auto strips=prepared->geometry.strips();
-                // Record 35's validated whole draw only needs the last scratch
-                // image when every upload is proved and the reader is isolated.
-                g_movie_columns.deliver(&*prepared,std::span(draws).first(strips),record==35 && typed_columns==strips);
+                // Both 1x producers only need the final scratch image after
+                // their whole frame proves every upload and excludes aliasing.
+                g_movie_columns.deliver(&*prepared,std::span(draws).first(strips),
+                                        Column::terminal_upload_only(record) && typed_columns==strips);
                 if (typed_columns==strips) {
-                    auto &typed=record==35 ? counts.opening_ct32 :
+                    auto &typed=avan ? counts.avan_ct32 : record==35 ? counts.opening_ct32 :
                         Column::looping(record) ? counts.loop_ct32[record-Column::first_loop] :
                         counts.roll_ct32[record-Column::first_roll];
                     if (++typed==1)
@@ -996,11 +999,13 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
     }
     if (committed) {
         ++counts.accepted;
+        if (avan) ++counts.avan;
         if (movie && movie->family == at1_fmv::MovieFamily::opening) ++counts.opening;
         else if (movie && movie->family == at1_fmv::MovieFamily::ending) ++counts.ending;
         else if (roll) ++counts.roll;
     } else {
         ++counts.refused;
+        if (avan) ++counts.avan_refused;
         if (roll) ++counts.roll_refused;
     }
     if (committed ? (roll ? counts.roll : counts.accepted) <= 4 : log_refusal)
@@ -2853,7 +2858,7 @@ void retire_fmv_strip(const at1_fmv::PreparedFrame &frame, unsigned strip) {
     retire_packed_image_sprite(frame.tex0,rgba,frame.strip_vertices(strip),!strip,
         [&](const State &state, const Vertex *vertices) {
             const auto whole = at1_fmv::whole_draw(state,vertices,frame.geometry);
-            gpu::draw_fmv(whole.state,whole.vertices,frame.image);
+            gpu::draw_fmv(whole.state,whole.vertices,frame.image,frame.native_presentation);
         });
 }
 #endif
@@ -3516,6 +3521,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     // ordinary deadline pump before later GIF/UI/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
     static host_presentation::SourceTurn source_turn; // one render owner
+    std::optional<gpu::PreparedOriginal> original_before_gif;
 #endif
     queue::Header h;
     const std::uint8_t *payload = nullptr;
@@ -3530,9 +3536,23 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         // One native item can consume the entire host slice. Checking only
         // every eighth message let six more expensive items cross a source
         // or motion deadline before the host could present its ready image.
-        // Always make progress, then return between complete FIFO messages.
-        if (n > 1 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() >= budget_ms) return Rendered::busy;
+        // Once the first item starts, return only between complete FIFO messages.
+        const auto now = n == 1 ? start : std::chrono::steady_clock::now();
+        if (n > 1 && std::chrono::duration<double, std::milli>(now - start).count() >= budget_ms) return Rendered::busy;
 #ifdef PS2_GPU
+        // A GIF message is atomic, even when it is the first in the slice.
+        // Keep it queued while a prepared original takes its presentation turn.
+        if (h.type == queue::kGif && host_presentation::source_edge.original_clocked()) {
+            if (!original_before_gif) original_before_gif = gpu::prepared_original();
+            const auto &original = *original_before_gif;
+            if (original.token) {
+                using Turn = host_presentation::SourceTurn::GifTurn;
+                const auto turn = source_turn.before_gif(original.token, original.deadline, now,
+                    queue::render().producer_waiting_for_space());
+                if (turn == Turn::wait) return Rendered::source_turn;
+                if (turn == Turn::present) return Rendered::busy;
+            }
+        }
         if (h.type == queue::kPresent && gpu::hold_for_canonical_present()) return Rendered::busy;
         // Keep the future marker at the head, before GS seal can replace the
         // eligible predecessor. Return to the normal host pump, not an EE
@@ -3622,16 +3642,28 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
             break;
         case queue::kGif: {
-            if (hitch_on) gif_work.emplace();
-            hitch::GifWork::Message sample(gif_work ? &*gif_work : nullptr,step_start);
-#ifdef PS2_GPU
-            if (band) {
-                render_ordered_gif(original, payload, &*band);
-            }
-            else
-#endif
+            const bool trace_gif=message_begin!=tail_trace::Clock::time_point{};
+            if (hitch_on || trace_gif) gif_work.emplace();
             {
-                gif::render_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes);
+                hitch::GifWork::Message sample(gif_work ? &*gif_work : nullptr,trace_gif ? message_begin : step_start);
+#ifdef PS2_GPU
+                if (band) {
+                    render_ordered_gif(original, payload, &*band);
+                } else
+#endif
+                {
+                    gif::render_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes);
+                }
+            }
+            if (trace_gif) {
+                const auto end=tail_trace::Clock::now();
+                if (end-message_begin>=std::chrono::milliseconds(2)) {
+                    tail_trace::event("render-gif-packet",next_seal,h.arg0,h.arg1,message_begin,end);
+                    for (unsigned i=0;i<hitch::GifWork::count;++i) {
+                        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(gif_work->times[i]).count();
+                        if (ns) tail_trace::event("render-gif-stage",next_seal,i,ns,message_begin,end);
+                    }
+                }
             }
             break;
         }
@@ -3675,20 +3707,23 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
-            motion_ingress::gs.seal(h.arg0);
             const tail_trace::Scope seal("gs-seal", h.arg0, g_presented.load(std::memory_order_relaxed)+1);
             QueuedPicture picture;
-            std::memcpy(&picture, payload, sizeof picture);
-            g_next_scene_aspect = picture.next_scene_aspect;
-            g_present_frame = h.arg0;
-            g_present_pointer_source = native_pointer_source(picture.timeline, h.arg0);
-            g_present_ee_time_ns = picture.ee_time_ns;
-            const auto aspect = h.arg1 & 3u;
-            g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
-            g_present_movie = (h.arg1 & 4u) != 0;
+            {
+                const tail_trace::Scope prepare("gs-seal-prepare",h.arg0);
+                motion_ingress::gs.seal(h.arg0);
+                std::memcpy(&picture, payload, sizeof picture);
+                g_next_scene_aspect = picture.next_scene_aspect;
+                g_present_frame = h.arg0;
+                g_present_pointer_source = native_pointer_source(picture.timeline, h.arg0);
+                g_present_ee_time_ns = picture.ee_time_ns;
+                const auto aspect = h.arg1 & 3u;
+                g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
+                g_present_movie = (h.arg1 & 4u) != 0;
 #ifdef PS2_GPU
-            if (gpu::title_pending) gpu::reset_title();
+                if (gpu::title_pending) gpu::reset_title();
 #endif
+            }
 #ifdef PS2_GPU
             const auto seal_begin=world_draws>=128 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 #endif
@@ -3909,6 +3944,9 @@ void stats() {
     if (g_fmv_counts.accepted || g_fmv_counts.refused)
         std::fprintf(stderr,"[native-fmv-summary] whole=%u fallback=%u opening35=%u ending94=%u\n",
                      g_fmv_counts.accepted,g_fmv_counts.refused,g_fmv_counts.opening,g_fmv_counts.ending);
+    if (g_fmv_counts.avan || g_fmv_counts.avan_refused)
+        std::fprintf(stderr,"[native-fmv-avan-summary] record=93 whole=%u fallback=%u typed_ct32=%u\n",
+                     g_fmv_counts.avan,g_fmv_counts.avan_refused,g_fmv_counts.avan_ct32);
     if (g_fmv_counts.roll || g_fmv_counts.roll_refused)
         std::fprintf(stderr,"[native-fmv-roll-summary] record=85 whole=%u fallback=%u typed_ct32=%u\n",
                      g_fmv_counts.roll,g_fmv_counts.roll_refused,g_fmv_counts.roll_ct32.front());

@@ -162,7 +162,7 @@ public:
         if (now >= next) return std::min(maximum, 0.25);
         return std::min(maximum, std::max(0.25, std::chrono::duration<double, std::milli>(next - now).count()));
     }
-    // Call immediately BEFORE the actual SDL_RenderPresent/wgpuSurfacePresent.
+    // Call immediately BEFORE the actual SDL_RenderPresent/at1HalSurfacePresent.
     // No sleep or source-clock change. Keep phase across normal source jitter,
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {
@@ -546,10 +546,25 @@ inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_p
     return motion_window(hz,first,next,shown,now,consumed,std::span(&held_deadline,1));
 }
 
-// The render ring keeps one already queued marker in place, not another
-// retained picture. Never re-arm an expired turn for that same marker.
+// Presentation turns leave the next GS item in the ring. An expired
+// marker turn or an attempted GIF handoff must let the queue progress.
 class SourceTurn {
 public:
+    enum class GifTurn { proceed, wait, present };
+
+    GifTurn before_gif(std::uint64_t token, Clock::time_point deadline,
+                       Clock::time_point now, bool producer_waiting) {
+        if (!token || token == gif_turn_) return GifTurn::proceed;
+        if (now >= deadline) {
+            // A refused admission must leave the GIF queue able to progress.
+            gif_turn_ = token;
+            return GifTurn::present;
+        }
+        if (!producer_waiting && deadline - now <= std::chrono::milliseconds(2))
+            return GifTurn::wait;
+        return GifTurn::proceed;
+    }
+
     void observe_world_seal(std::uint64_t source,std::size_t draws,Clock::duration wall) {
         const auto timing=source_edge.original_timing(source);
         if (timing.epoch && draws>=128) measured_={source,timing.epoch,draws,wall};
@@ -591,6 +606,7 @@ public:
 private:
     static constexpr auto retry_grace=std::chrono::microseconds(250);
     std::uint64_t source_{}, timing_epoch_{};
+    std::uint64_t gif_turn_{};
     Clock::time_point deadline_{};
     struct WorldSeal {
         std::uint64_t source{}, epoch{};

@@ -18,22 +18,22 @@ namespace ps2::gs::queue {
 void notify(std::atomic<std::uint32_t> &) { std::abort(); }
 }
 
-struct WGPUBufferImpl {
+struct At1HalBufferImpl {
     std::vector<std::uint32_t> words;
 };
 
-extern "C" WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *d) {
+extern "C" At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *d) {
     assert(d->size % sizeof(std::uint32_t) == 0);
-    return new WGPUBufferImpl{std::vector<std::uint32_t>(d->size / sizeof(std::uint32_t))};
+    return new At1HalBufferImpl{std::vector<std::uint32_t>(d->size / sizeof(std::uint32_t))};
 }
 
-extern "C" void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer buffer, std::uint64_t offset,
+extern "C" void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer buffer, std::uint64_t offset,
                                     const void *data, std::size_t size) {
     assert(offset == 0 && size == buffer->words.size() * sizeof(std::uint32_t));
     std::memcpy(buffer->words.data(), data, size);
 }
 
-extern "C" void wgpuBufferRelease(WGPUBuffer buffer) { delete buffer; }
+extern "C" void at1HalBufferRelease(At1HalBuffer buffer) { delete buffer; }
 
 namespace {
 namespace gs = ps2::gs;

@@ -242,6 +242,8 @@ public:
     // computed_key is the legacy GS key, possibly empty even on a source-named
     // success. The selected file's stable key is returned in Image::key.
     std::shared_ptr<const Image> lookup(const Request &, std::string *computed_key = nullptr);
+    // Draw planning consumes both the evidence and its selected replacement.
+    std::shared_ptr<const Image> lookup_observed(const Request &, SourceMatch &);
     // Owner-thread operation, like upload/lookup. No readback and no snapshot
     // cache: every call revalidates source bits/latched entries. A selected DDS
     // is decoded by the existing codec; failed selection never falls through to
@@ -265,7 +267,10 @@ public:
     const OverrideSource *override_source(const std::string &key) const { return overrides_.resolve(key); }
     void report() const;
 private:
-    struct Palette { std::array<std::uint32_t,512> value{}, valid{}; };
+    struct Palette {
+        std::array<std::uint32_t,512> value{}, valid{};
+        std::uint64_t revision{}; // actual latched values and validity, not live VRAM
+    };
     struct Cached;
     // Cache residency belongs to immutable bytes, not a filename or layer.
     // Entry addresses are stable in unordered_map; Cached removes its own
@@ -301,7 +306,13 @@ private:
     class Worker;
     struct Memo { std::string key; std::uint64_t revision = 0; };
     struct RequestHash { std::size_t operator()(const Request &) const noexcept; };
-    struct MatchMemo { std::uint64_t revision = 0; SourceMatch match; };
+    struct MatchPage { std::uint32_t page, mask; std::uint64_t revision; };
+    struct MatchMemo {
+        std::uint64_t revision{};
+        SourceMatch match;
+        std::uint64_t palette_revision{};
+        std::vector<MatchPage> pages;
+    };
     struct SourceKey {
         std::uint64_t layout;
         std::uint32_t x, y, width, height;
@@ -361,7 +372,7 @@ private:
     const std::string &compatible_key(const Request &);
     bool ensure_tracking();
     void clear_tracking();
-    std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused);
+    std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused, const SourceMatch *observed = nullptr);
     std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
     static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static std::shared_ptr<Payload> retain_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);

@@ -1,25 +1,27 @@
 // Real WebGPU prefix copies and the renderer's retained endpoint leases.
 #define AT1_NATIVE_AFAIL_HELPERS
-#define __wrap_wgpuDeviceCreateTexture source_field_create_texture
-#define __wrap_wgpuCommandEncoderBeginRenderPass source_field_begin_pass
+#define __wrap_at1HalDeviceCreateTexture source_field_create_texture
+#define __wrap_at1HalEncoderBeginRenderPass source_field_begin_pass
 #include "../../native_afail_wgpu.cpp"
-#undef __wrap_wgpuDeviceCreateTexture
-#undef __wrap_wgpuCommandEncoderBeginRenderPass
+#undef __wrap_at1HalDeviceCreateTexture
+#undef __wrap_at1HalEncoderBeginRenderPass
 #include "gs/gpu/hwdraw.cpp"
 
 namespace {
 bool measure_seed{};
 unsigned seed_allocations{},seed_copies{};
+bool measure_scene_shadow{};
+unsigned scene_shadow_allocations{};
 bool measure_seed_init{};
 unsigned seed_init_copies{},seed_init_clears{};
 bool measure_world{};
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{},world_material_groups{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
-WGPUBindGroupLayout watched_world_layout{};
-WGPUBuffer watched_field_buffer{};
+At1HalBindGroupLayout watched_world_layout{};
+At1HalBuffer watched_field_buffer{};
 unsigned field_clear_calls{},field_compute_clears{},world_compute_dispatches{};
 std::uint64_t field_clear_bytes{};
-WGPUBuffer field_parameter_page{},captured_field_page{};
+At1HalBuffer field_parameter_page{},captured_field_page{};
 bool capture_field_page{};
 unsigned field_parameter_copies{},queued_field_metadata{};
 unsigned pose_page_allocations{},queued_pose_writes{};
@@ -27,54 +29,54 @@ unsigned wide_field_uploads{},wide_field_page_starts{},world_direct_resolves{},w
 std::uint64_t field_parameter_copy_bytes{};
 }
 
-extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,
-    const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
-extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,
-    const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
-    seed_copies+=measure_seed && wgpuTextureGetUsage(b->texture)==(WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst);
+extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
+    const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
+extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,
+    const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
+    seed_copies+=measure_seed && at1HalTextureGetUsage(b->texture)==(At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
     seed_init_copies+=measure_seed_init;
-    if (measure_world && wgpuTextureGetUsage(b->texture)==(WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst)) {
-        const auto format=wgpuTextureGetFormat(b->texture);
+    if (measure_world && at1HalTextureGetUsage(b->texture)==(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst)) {
+        const auto format=at1HalTextureGetFormat(b->texture);
         const auto bytes=std::uint64_t(n->width)*n->height*4;
-        if (format==WGPUTextureFormat_RGBA8Unorm) { ++world_color_copies; world_color_copy_bytes+=bytes; }
-        if (format==WGPUTextureFormat_R32Uint) { ++world_depth_copies; world_depth_copy_bytes+=bytes; }
+        if (format==At1HalTextureFormat_RGBA8Unorm) { ++world_color_copies; world_color_copy_bytes+=bytes; }
+        if (format==At1HalTextureFormat_R32Uint) { ++world_depth_copies; world_depth_copy_bytes+=bytes; }
     }
-    __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
+    __real_at1HalEncoderCopyTextureToTexture(e,a,b,n);
 }
-extern "C" WGPURenderPassEncoder __wrap_wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder encoder,
-        const WGPURenderPassDescriptor *desc) {
+extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder encoder,
+        const At1HalRenderPassDescriptor *desc) {
     if (measure_world && desc && desc->label.data) {
         const auto &label=desc->label;
-        const auto name=label.length==WGPU_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
+        const auto name=label.length==AT1_HAL_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve";
     }
     if (measure_seed_init && desc && desc->colorAttachmentCount==1 &&
-        desc->colorAttachments[0].loadOp==WGPULoadOp_Clear) ++seed_init_clears;
+        desc->colorAttachments[0].loadOp==At1HalLoadOp_Clear) ++seed_init_clears;
     return source_field_begin_pass(encoder,desc);
 }
-extern "C" WGPUBindGroup __real_wgpuDeviceCreateBindGroup(WGPUDevice,const WGPUBindGroupDescriptor *);
-extern "C" WGPUBindGroup __wrap_wgpuDeviceCreateBindGroup(WGPUDevice device,const WGPUBindGroupDescriptor *desc) {
+extern "C" At1HalBindGroup __real_at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *);
+extern "C" At1HalBindGroup __wrap_at1HalDeviceCreateBindGroup(At1HalDevice device,const At1HalBindGroupDescriptor *desc) {
     world_material_groups+=measure_world && desc && desc->layout==watched_world_layout;
-    return __real_wgpuDeviceCreateBindGroup(device,desc);
+    return __real_at1HalDeviceCreateBindGroup(device,desc);
 }
-extern "C" void __real_wgpuCommandEncoderClearBuffer(WGPUCommandEncoder,WGPUBuffer,std::uint64_t,std::uint64_t);
-extern "C" void __wrap_wgpuCommandEncoderClearBuffer(WGPUCommandEncoder encoder,WGPUBuffer buffer,
+extern "C" void __real_at1HalEncoderClearBuffer(At1HalEncoder,At1HalBuffer,std::uint64_t,std::uint64_t);
+extern "C" void __wrap_at1HalEncoderClearBuffer(At1HalEncoder encoder,At1HalBuffer buffer,
         std::uint64_t offset,std::uint64_t bytes) {
     if (measure_world && buffer==watched_field_buffer) { ++field_clear_calls; field_clear_bytes+=bytes; }
-    __real_wgpuCommandEncoderClearBuffer(encoder,buffer,offset,bytes);
+    __real_at1HalEncoderClearBuffer(encoder,buffer,offset,bytes);
 }
-extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder,const WGPUComputePassDescriptor *);
-extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder enc,
-        const WGPUComputePassDescriptor *desc) {
+extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
+extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder enc,
+        const At1HalComputePassDescriptor *desc) {
     if (measure_world && desc && desc->label.data &&
-        std::string_view(desc->label.data,desc->label.length==WGPU_STRLEN ? std::strlen(desc->label.data) : desc->label.length)=="native field direct resolve")
+        std::string_view(desc->label.data,desc->label.length==AT1_HAL_STRLEN ? std::strlen(desc->label.data) : desc->label.length)=="native field direct resolve")
         ++world_direct_resolves;
-    return __real_wgpuCommandEncoderBeginComputePass(enc,desc);
+    return __real_at1HalEncoderBeginComputePass(enc,desc);
 }
-extern "C" void __real_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder,
+extern "C" void __real_at1HalComputePassDispatchWorkgroups(At1HalComputePass,
         std::uint32_t,std::uint32_t,std::uint32_t);
-extern "C" void __wrap_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder pass,
+extern "C" void __wrap_at1HalComputePassDispatchWorkgroups(At1HalComputePass pass,
         std::uint32_t x,std::uint32_t y,std::uint32_t z) {
     world_compute_dispatches+=measure_world;
     if (measure_world && x==ps2::gs::gpu::hw::world_field_clear_workgroups && y==1 && z==1) {
@@ -82,35 +84,35 @@ extern "C" void __wrap_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassE
         ++field_compute_clears;
         field_clear_bytes+=ps2::gs::gpu::hw::field_sample_bytes;
     }
-    __real_wgpuComputePassEncoderDispatchWorkgroups(pass,x,y,z);
+    __real_at1HalComputePassDispatchWorkgroups(pass,x,y,z);
 }
-extern "C" WGPUBuffer __real_wgpuDeviceCreateBuffer(WGPUDevice,const WGPUBufferDescriptor *);
-extern "C" WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice device,const WGPUBufferDescriptor *desc) {
+extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
+extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device,const At1HalBufferDescriptor *desc) {
     auto allocation=*desc;
     if (desc->size==ps2::gs::gpu::hw::field_sample_bytes &&
-        desc->usage==(WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst)) allocation.usage|=WGPUBufferUsage_CopySrc;
+        desc->usage==(At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst)) allocation.usage|=At1HalBufferUsage_CopySrc;
     const auto &label=desc->label;
-    const auto name=label.data ? std::string_view(label.data,label.length==WGPU_STRLEN ?
+    const auto name=label.data ? std::string_view(label.data,label.length==AT1_HAL_STRLEN ?
         std::strlen(label.data) : label.length) : std::string_view{};
     world_texture_imports+=measure_world && name=="native decoded texture" &&
-        desc->usage==(WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
+        desc->usage==(At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
     if (measure_world && name=="replay world field metadata") {
-        if (capture_field_page) allocation.usage|=WGPUBufferUsage_CopySrc;
-        field_parameter_page=__real_wgpuDeviceCreateBuffer(device,&allocation);
+        if (capture_field_page) allocation.usage|=At1HalBufferUsage_CopySrc;
+        field_parameter_page=__real_at1HalDeviceCreateBuffer(device,&allocation);
         if (capture_field_page && field_parameter_page) {
-            wgpuBufferAddRef(field_parameter_page);
+            at1HalBufferAddRef(field_parameter_page);
             captured_field_page=field_parameter_page;
         }
         return field_parameter_page;
     }
     if (measure_world && name=="replay world uniform") {
         ++pose_page_allocations;
-        allocation.usage|=WGPUBufferUsage_CopySrc;
+        allocation.usage|=At1HalBufferUsage_CopySrc;
     }
-    return __real_wgpuDeviceCreateBuffer(device,&allocation);
+    return __real_at1HalDeviceCreateBuffer(device,&allocation);
 }
-extern "C" void __real_wgpuQueueWriteBuffer(WGPUQueue,WGPUBuffer,std::uint64_t,const void *,std::size_t);
-extern "C" void __wrap_wgpuQueueWriteBuffer(WGPUQueue queue,WGPUBuffer buffer,std::uint64_t offset,
+extern "C" void __real_at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" void __wrap_at1HalQueueWriteBuffer(At1HalQueue queue,At1HalBuffer buffer,std::uint64_t offset,
         const void *data,std::size_t bytes) {
     if (measure_world && bytes==136*sizeof(unsigned)) ++queued_field_metadata;
     if (measure_world && bytes==sizeof(ps2::gs::gpu::hw::WideWorldFieldMetadata)) {
@@ -118,20 +120,22 @@ extern "C" void __wrap_wgpuQueueWriteBuffer(WGPUQueue queue,WGPUBuffer buffer,st
         wide_field_page_starts+=offset==0;
     }
     if (measure_world && bytes==sizeof(ps2::gs::gpu::hw::live::WorldUniform)) ++queued_pose_writes;
-    __real_wgpuQueueWriteBuffer(queue,buffer,offset,data,bytes);
+    __real_at1HalQueueWriteBuffer(queue,buffer,offset,data,bytes);
 }
-extern "C" void __real_wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder,WGPUBuffer,std::uint64_t,
-    WGPUBuffer,std::uint64_t,std::uint64_t);
-extern "C" void __wrap_wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder encoder,WGPUBuffer from,
-        std::uint64_t src_offset,WGPUBuffer to,std::uint64_t dst_offset,std::uint64_t size) {
+extern "C" void __real_at1HalEncoderCopyBufferToBuffer(At1HalEncoder,At1HalBuffer,std::uint64_t,
+    At1HalBuffer,std::uint64_t,std::uint64_t);
+extern "C" void __wrap_at1HalEncoderCopyBufferToBuffer(At1HalEncoder encoder,At1HalBuffer from,
+        std::uint64_t src_offset,At1HalBuffer to,std::uint64_t dst_offset,std::uint64_t size) {
     if (measure_world && to==field_parameter_page) {
         ++field_parameter_copies;
         field_parameter_copy_bytes+=size;
     }
-    __real_wgpuCommandEncoderCopyBufferToBuffer(encoder,from,src_offset,to,dst_offset,size);
+    __real_at1HalEncoderCopyBufferToBuffer(encoder,from,src_offset,to,dst_offset,size);
 }
-extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
-    seed_allocations+=measure_seed && desc->usage==(WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst);
+extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
+    seed_allocations+=measure_seed && desc->usage==(At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
+    scene_shadow_allocations+=measure_scene_shadow && desc->format==At1HalTextureFormat_RGBA8Unorm &&
+        desc->usage==(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
     return source_field_create_texture(d,desc);
 }
 
@@ -194,27 +198,27 @@ void world_field_clear_fixture() {
     const auto samples=g_gpu.field_samples;
     constexpr std::array sample{0x7f85e1c2u,0xb0025bacu};
     constexpr std::array<std::uint64_t,3> offsets{0,field_sample_bytes/2,field_sample_bytes-sizeof sample};
-    for (const auto offset:offsets) wgpuQueueWriteBuffer(g_queue,samples,offset,sample.data(),sizeof sample);
+    for (const auto offset:offsets) at1HalQueueWriteBuffer(g_queue,samples,offset,sample.data(),sizeof sample);
 
     // Queue writes stay visible when a recorded clear is discarded.
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
     need(record_world_field_clear(encoder),"encode an abandoned field clear");
-    wgpuCommandEncoderRelease(encoder);
+    at1HalEncoderRelease(encoder);
 
     const auto read=[&](bool clear) {
-        auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device,nullptr);
         if (clear) need(record_world_field_clear(enc),"encode the submitted field clear");
         std::array<std::array<unsigned,2>,offsets.size()> actual{};
-        auto output=gpu::make_buffer(sizeof actual,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        auto output=gpu::make_buffer(sizeof actual,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         for (unsigned i=0;i<offsets.size();++i)
-            wgpuCommandEncoderCopyBufferToBuffer(enc,samples,offsets[i],output,i*sizeof sample,sizeof sample);
-        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+            at1HalEncoderCopyBufferToBuffer(enc,samples,offsets[i],output,i*sizeof sample,sizeof sample);
+        const auto cmd=at1HalEncoderFinish(enc,nullptr);
         need(cmd,"finish field clear check");
-        wgpuQueueSubmit(g_queue,1,&cmd);
-        wgpuCommandBufferRelease(cmd);
-        wgpuCommandEncoderRelease(enc);
+        at1HalSubmit(g_queue,1,&cmd);
+        at1HalCommandBufferRelease(cmd);
+        at1HalEncoderRelease(enc);
         need(read_replay_buffer(output,sizeof actual,actual.data()),"read field range sentinels");
-        wgpuBufferRelease(output);
+        at1HalBufferRelease(output);
         return actual;
     };
     need(read(false)==std::array{sample,sample,sample},"canceled encoder leaves all nonzero field words");
@@ -223,38 +227,38 @@ void world_field_clear_fixture() {
 }
 
 template<unsigned width,unsigned height>
-void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPassColorAttachment (&colors)[2],
-        WGPURenderPassDepthStencilAttachment &depth,WGPURenderPassDescriptor &pass,bool import_only);
+void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPassColorAttachment (&colors)[2],
+        At1HalRenderPassDepthStencilAttachment &depth,At1HalRenderPassDescriptor &pass,bool import_only);
 
 void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=false,bool snapshot_reuse_fixture=false,
         bool storage_fixture=false,bool shared_import_fixture=false,bool floor_fixture=false) {
     constexpr unsigned width=64,height=32;
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     auto g=live::make_gen(width,height,width,height);
-    const auto submit=[](WGPUCommandEncoder encoder) {
-        const auto work=wgpuCommandEncoderFinish(encoder,nullptr);
+    const auto submit=[](At1HalEncoder encoder) {
+        const auto work=at1HalEncoderFinish(encoder,nullptr);
         need(work,"finish world depth fixture");
-        wgpuQueueSubmit(g_queue,1,&work);
-        wgpuCommandBufferRelease(work);
-        wgpuCommandEncoderRelease(encoder);
+        at1HalSubmit(g_queue,1,&work);
+        at1HalCommandBufferRelease(work);
+        at1HalEncoderRelease(encoder);
     };
     // One immutable decoded indexed material. Its modulate texel leaves
     // authored alpha intact and the retail fog stage still affects RGB.
     const auto field_texture=std::make_shared<DecodedTexture>();
     const std::array field_texel{0x80808080u};
     const std::array field_level{0u,1u,1u,0u};
-    field_texture->pixels=gpu::make_buffer(4,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
-    field_texture->levels=gpu::make_buffer(sizeof field_level,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
-    wgpuQueueWriteBuffer(g_queue,field_texture->pixels,0,field_texel.data(),sizeof field_texel);
-    wgpuQueueWriteBuffer(g_queue,field_texture->levels,0,field_level.data(),sizeof field_level);
+    field_texture->pixels=gpu::make_buffer(4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
+    field_texture->levels=gpu::make_buffer(sizeof field_level,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(g_queue,field_texture->pixels,0,field_texel.data(),sizeof field_texel);
+    at1HalQueueWriteBuffer(g_queue,field_texture->levels,0,field_level.data(),sizeof field_level);
     auto sprite_texture=std::make_shared<DecodedTexture>();
     const std::array samples{0x00101080u,0x20401080u,0x40804010u,0x80902040u,
                              0x20008090u,0x60001070u,0x80206010u,0x80607080u};
     const std::array sprite_level{0u,4u,2u,0u};
-    sprite_texture->pixels=gpu::make_buffer(sizeof samples,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
-    sprite_texture->levels=gpu::make_buffer(sizeof sprite_level,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
-    wgpuQueueWriteBuffer(g_queue,sprite_texture->pixels,0,samples.data(),sizeof samples);
-    wgpuQueueWriteBuffer(g_queue,sprite_texture->levels,0,sprite_level.data(),sizeof sprite_level);
+    sprite_texture->pixels=gpu::make_buffer(sizeof samples,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
+    sprite_texture->levels=gpu::make_buffer(sizeof sprite_level,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(g_queue,sprite_texture->pixels,0,samples.data(),sizeof samples);
+    at1HalQueueWriteBuffer(g_queue,sprite_texture->levels,0,sprite_level.data(),sizeof sprite_level);
     const auto stamp=[&](unsigned id,unsigned depth,unsigned color,unsigned compare,unsigned format,
             bool blend=false,std::optional<unsigned> field_ref=std::nullopt,bool opposite=false,unsigned strips=0,bool sprite=false) {
         auto node=std::make_shared<live::WorldInstance>();
@@ -321,7 +325,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         if (sprite) material->setup[41]=4u|262144u;
         material->setup[49]=1;
         material->setup[51]=!blend; // CT24 whole-byte source write if (A-B)=0.
-        material->buffer=resident_buffer(std::span<const unsigned>(material->setup),WGPUBufferUsage_Storage);
+        material->buffer=resident_buffer(std::span<const unsigned>(material->setup),At1HalBufferUsage_Storage);
         node->material=std::move(material);
         node->mesh=resident_mesh(source);
         node->state=world_uniform(draw,*g,*node->mesh);
@@ -330,24 +334,24 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         node->scissor={0,0,width,height};
         return node;
     };
-    const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     live::LOp draw{};
     draw.picture_layout=77; draw.motion_clear=std::array<std::uint8_t,4>{2,3,7,154};
     live::motion_begin_native(*g,draw);
     auto &frame=*g->motion->native;
 
     // Freeze the real paired seed at the last two distinct Z16 codes.
-    WGPURenderPassColorAttachment colors[]{WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view=g->color_view; colors[0].clearValue={2./255,3./255,7./255,154./255};
     colors[1].view=g->depth_owner->integer_view; colors[1].clearValue={65534,0,0,0};
-    for (auto &color:colors) { color.loadOp=WGPULoadOp_Clear; color.storeOp=WGPUStoreOp_Store; }
-    auto depth=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-    depth.view=g->depth_view; depth.depthLoadOp=WGPULoadOp_Clear; depth.depthStoreOp=WGPUStoreOp_Store;
+    for (auto &color:colors) { color.loadOp=At1HalLoadOp_Clear; color.storeOp=At1HalStoreOp_Store; }
+    auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    depth.view=g->depth_view; depth.depthLoadOp=At1HalLoadOp_Clear; depth.depthStoreOp=At1HalStoreOp_Store;
     depth.depthClearValue=65534.f/16777216.f;
-    auto pass=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    auto pass=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
     pass.colorAttachmentCount=2; pass.colorAttachments=colors; pass.depthStencilAttachment=&depth;
-    auto clear=wgpuCommandEncoderBeginRenderPass(encoder,&pass);
-    wgpuRenderPassEncoderEnd(clear); wgpuRenderPassEncoderRelease(clear);
+    auto clear=at1HalEncoderBeginRenderPass(encoder,&pass);
+    at1HalRenderPassEnd(clear); at1HalRenderPassRelease(clear);
     g->depth_owner->exact_float_view=g->depth_owner->z16_range=true;
     need(live::motion_snapshot_seed(encoder,*g),"seed owns certified R32 and float Z16");
     submit(encoder);
@@ -357,33 +361,33 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         return;
     }
 
-    auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};
-    desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst;
-    desc.format=WGPUTextureFormat_RGBA8Unorm;
-    const auto out_color=wgpuDeviceCreateTexture(g_device,&desc);
-    desc.format=WGPUTextureFormat_Depth32Float;
-    const auto out_depth=wgpuDeviceCreateTexture(g_device,&desc);
+    desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst;
+    desc.format=At1HalTextureFormat_RGBA8Unorm;
+    const auto out_color=at1HalDeviceCreateTexture(g_device,&desc);
+    desc.format=At1HalTextureFormat_Depth32Float;
+    const auto out_depth=at1HalDeviceCreateTexture(g_device,&desc);
     const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({77,width,height},77,out_color,out_depth,0xffffffu);
-    wgpuTextureRelease(out_color); wgpuTextureRelease(out_depth);
+    at1HalTextureRelease(out_color); at1HalTextureRelease(out_depth);
     need(bool(output),"exclusive world replay sample output");
     const auto add=[&](auto node) {
         frame.world_nodes.emplace(OrderedSceneFrame::WorldKey{1,node->source.object.instance},node);
         frame.actions.emplace_back(OrderedSceneFrame::World(node));
     };
     struct Encoders {
-        std::array<WGPUCommandEncoder,4> values{};
-        ~Encoders() { for (auto encoder:values) if (encoder) wgpuCommandEncoderRelease(encoder); }
+        std::array<At1HalEncoder,4> values{};
+        ~Encoders() { for (auto encoder:values) if (encoder) at1HalEncoderRelease(encoder); }
     };
     struct SealedCommands {
-        std::array<WGPUCommandBuffer,4> values{};
-        ~SealedCommands() { for (auto command:values) if (command) wgpuCommandBufferRelease(command); }
+        std::array<At1HalCommandBuffer,4> values{};
+        ~SealedCommands() { for (auto command:values) if (command) at1HalCommandBufferRelease(command); }
     };
     const auto run=[&](unsigned pieces=1,bool concurrent=false,
             const OrderedSceneFrame *other=nullptr,::at1::scene_motion::Sample time={1,2}) {
         Encoders encoders;
         for (auto &encoder:std::span(encoders.values).first(pieces))
-            encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto enc=encoders.values[0];
         const auto &right=other ? *other : frame;
         need(frame.prepare_pair(right,enc),"prepare world depth replay");
@@ -405,31 +409,31 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
 
 
         std::array<unsigned,width*height*3> pixels{};
-        const auto read=gpu::make_buffer(sizeof pixels,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-        const WGPUExtent3D extent{width,height,1};
+        const auto read=gpu::make_buffer(sizeof pixels,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const At1HalExtent3D extent{width,height,1};
         unsigned plane=0;
         for (auto tex:{output->color(),live::native_replay_scratch(width,height)->depth_owner->integer,output->depth()}) {
-            auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=tex;
-            if (plane==2) src.aspect=WGPUTextureAspect_DepthOnly;
-            auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=read;
+            auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=tex;
+            if (plane==2) src.aspect=At1HalTextureAspect_DepthOnly;
+            auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=read;
             dst.layout={width*height*4ull*plane++,width*4,height};
-            wgpuCommandEncoderCopyTextureToBuffer(encoders.values[used-1],&src,&dst,&extent);
+            at1HalEncoderCopyTextureToBuffer(encoders.values[used-1],&src,&dst,&extent);
         }
         const auto before=queue_submits;
         SealedCommands commands;
         const auto ordered=std::span(commands.values).first(used);
-        const auto finish=[&](unsigned i) { return wgpuCommandEncoderFinish(encoders.values[i],nullptr); };
+        const auto finish=[&](unsigned i) { return at1HalEncoderFinish(encoders.values[i],nullptr); };
         const auto started=std::chrono::steady_clock::now();
         if (concurrent) need(finish_sealed(ordered,finish),"every chunk finished on the bounded workers");
         else for (unsigned i=0;i<ordered.size();++i) need(ordered[i]=finish(i),"finish ordered replay");
         need(queue_submits==before,"no Finish worker submits a partial pose");
-        const auto fence=wgpuQueueSubmitForIndex(g_queue,ordered.size(),ordered.data());
+        const auto fence=at1HalSubmit(g_queue,ordered.size(),ordered.data());
         need(fence && queue_submits==before+1,"all chunks consume one queue index");
         if (pieces>1)
             std::cout<<(concurrent ? "Parallel" : "Serial")<<" Finish of "<<pieces<<" chunks: "
                      <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()<<" ms including submit.\n";
         need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read all three replay attachments");
-        wgpuBufferRelease(read);
+        at1HalBufferRelease(read);
         return pixels;
     };
     if (floor_fixture) {
@@ -477,15 +481,19 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         return;
     }
     if (snapshot_reuse_fixture) {
-        constexpr unsigned spot=6*width+6,plane=width*height;
+        constexpr unsigned spot=6*width+6,right=6*width+20,plane=width*height;
         const auto reader=[&](unsigned id,unsigned z,unsigned color) {
             auto n=stamp(id,z,color,2,0x30);
             n->material->look.storage_depth=true;
             n->material->look.sloped_depth=false;
             n->material->look.zwrite=false;
+            n->scissor={0,0,16,height};
             return n;
         };
         add(reader(1,65534,0x80112233u));
+        auto disjoint=stamp(5,65537,0x80332211u,1,0x30);
+        disjoint->scissor={16,0,width-16,height};
+        add(disjoint);
         add(reader(2,65535,0x80445566u));
         const auto read_only=run();
         setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
@@ -493,14 +501,19 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
         need(read_only[spot]==0x9a445566u && read_only[spot+plane]==65534u &&
             read_only[spot+2*plane]==std::bit_cast<unsigned>(65534.f/16777216.f),
-            "overlapping read-only World draws reuse one exact Z snapshot");
-        add(stamp(3,65536,0x80778899u,1,0x30));
+            "read-only World draws preserve exact Z across a disjoint writer");
+        need(read_only[right+plane]==65537u &&
+            read_only[right+2*plane]==std::bit_cast<unsigned>(65537.f/16777216.f),
+            "disjoint writer must still update both of its depth planes");
+        auto overlapping=stamp(3,65536,0x80778899u,1,0x30);
+        overlapping->scissor={0,0,16,height};
+        add(overlapping);
         add(reader(4,65535,0x80ffffffu)); // Must see Z = 65536, not the stale seed.
         const auto after_write=run();
         need(after_write[spot]==0x9a778899u && after_write[spot+plane]==65536u &&
             after_write[spot+2*plane]==std::bit_cast<unsigned>(65536.f/16777216.f),
             "depth writer invalidates the snapshot before the next reader");
-        std::cout<<"World depth snapshots: overlapping readers and "
+        std::cout<<"World depth snapshots: disjoint writers, overlapping readers and "
                     "post-write readers preserve expected color/raw/float pixels.\n";
         return;
     }
@@ -636,7 +649,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
             incoming.world_nodes.emplace(OrderedSceneFrame::WorldKey{1,i+1},std::move(right));
         }
         Encoders owner;
-        owner.values[0]=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        owner.values[0]=at1HalBeginEncoding(g_device,nullptr);
         need(frame.prepare_pair(incoming,owner.values[0]),"prepare shared camera pair");
         const auto endpoints=frame.world_endpoints;
         const auto limit=OrderedSceneFrame::camera_pair_limit;
@@ -680,7 +693,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         next.world_nodes.at({1,2})=cut;
         next.world_nodes.erase({1,3});
         Encoders encoders;
-        const auto enc=encoders.values[0]=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto enc=encoders.values[0]=at1HalBeginEncoding(g_device,nullptr);
         need(frame.prepare_pair(next,enc), "publish matching native endpoints in source order");
         const auto held=run(1,false,&next,{0,1});
         need(held==paired,"successor matching changed the left endpoint pixels");
@@ -841,14 +854,14 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         {
             Encoders abandoned;
             const auto encoders=std::span(abandoned.values).first(3);
-            for (auto &enc:encoders) enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            for (auto &enc:encoders) enc=at1HalBeginEncoding(g_device,nullptr);
             capture_field_page=measure_world=true;
             const auto used=frame.record_ordered(frame,{1,2},encoders,*output);
             need(used>0 && used<=encoders.size(),"record disposable widened work");
             capture_field_page=measure_world=false;
             SealedCommands commands;
             need(finish_sealed(std::span(commands.values).first(used),[&](unsigned i) {
-                return wgpuCommandEncoderFinish(encoders[i],nullptr);
+                return at1HalEncoderFinish(encoders[i],nullptr);
             }),"fully finish the unsubmitted widened span");
         }
         std::array<unsigned,4> metadata{};
@@ -856,7 +869,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
              read_replay_buffer(captured_field_page,sizeof metadata,metadata.data()) &&
              std::ranges::all_of(metadata,[](auto word) { return word==0; }),
              "discarding a widened span cannot publish its field metadata");
-        wgpuBufferRelease(std::exchange(captured_field_page,nullptr));
+        at1HalBufferRelease(std::exchange(captured_field_page,nullptr));
         unsetenv("AT1_WORLD_FIELD_WIDE_QA");
     }
     std::cout<<"Widened World chunks preserve exact snapshots and RGBA/raw Z/float Z.\n";
@@ -914,7 +927,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
     need(direct_field==serial_field,"resident gather and direct resolve match all serial color and depth pixels");
 
-    const auto discarded=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto discarded=at1HalBeginEncoding(g_device,nullptr);
     capture_field_page=measure_world=true;
     field_parameter_page=nullptr;
     field_parameter_copies=queued_field_metadata=0;
@@ -922,19 +935,19 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     capture_field_page=measure_world=false;
     need(captured_field_page,
          "abandoned field replay owns exactly one copy");
-    wgpuCommandEncoderRelease(discarded);
+    at1HalEncoderRelease(discarded);
     std::array<unsigned,4> metadata{};
     need(read_replay_buffer(captured_field_page,sizeof(metadata),metadata.data()) &&
         std::ranges::all_of(metadata,[](auto word) {return word==0;}),
         "abandoned field replay cannot upload metadata on the next queue submission");
-    wgpuBufferRelease(std::exchange(captured_field_page,nullptr));
+    at1HalBufferRelease(std::exchange(captured_field_page,nullptr));
 
     capture_field_page=true;
     need(direct_field==run(),"field color and depth survive cancellation");
     capture_field_page=false;
     need(captured_field_page && read_replay_buffer(captured_field_page,sizeof(metadata),metadata.data()) &&
         std::ranges::any_of(metadata,[](auto word) {return word!=0;}),"submitted field copies the exact shape count and first tag");
-    wgpuBufferRelease(std::exchange(captured_field_page,nullptr));
+    at1HalBufferRelease(std::exchange(captured_field_page,nullptr));
     std::cout<<"Resident World field staging: submitted parameters visible, canceled parameters untouched.\n";
     need(direct_field[spot]==0x9a806e1cu && direct_field[spot+plane]==9u &&
          direct_field[spot+2*plane]==std::bit_cast<unsigned>(9.f/16777216.f),
@@ -1061,14 +1074,14 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         return data;
     };
     const auto first_slot=copy_page();
-    const auto abandoned_pose=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto abandoned_pose=at1HalBeginEncoding(g_device,nullptr);
     measure_world=true;
     need(frame.record_sample(moved,{1,2},abandoned_pose,*output),"record a distinct pose before abandoning it");
     measure_world=false;
-    const auto abandoned_work=wgpuCommandEncoderFinish(abandoned_pose,nullptr);
+    const auto abandoned_work=at1HalEncoderFinish(abandoned_pose,nullptr);
     need(abandoned_work,"finish abandoned pose without submit");
-    wgpuCommandBufferRelease(abandoned_work);
-    wgpuCommandEncoderRelease(abandoned_pose);
+    at1HalCommandBufferRelease(abandoned_work);
+    at1HalEncoderRelease(abandoned_pose);
     need(copy_page()==first_slot,"an abandoned pose does not change the shared page");
     need(run(1,false,&moved,{3,4})==reference_b,
          "another time sample reuses every warm group with exact packed color and both depth planes");
@@ -1109,7 +1122,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     {
         Encoders abandoned;
         for (auto &encoder:std::span(abandoned.values).first(3))
-            encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            encoder=at1HalBeginEncoding(g_device,nullptr);
         OrderedSceneFrame::ChunkProof chunks{std::span(abandoned.values).subspan(1,2)};
         const auto before=queue_submits;
         capture_field_page=measure_world=true;
@@ -1118,7 +1131,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         capture_field_page=measure_world=false;
         {
             SealedCommands discarded;
-            const auto finish=[&](unsigned i) { return wgpuCommandEncoderFinish(abandoned.values[i],nullptr); };
+            const auto finish=[&](unsigned i) { return at1HalEncoderFinish(abandoned.values[i],nullptr); };
             need(finish_sealed(std::span(discarded.values).first(chunks.used+1),finish),"finish abandoned chunks in parallel");
         }
         need(queue_submits==before,"discarding a fully finished batch submits no prefix");
@@ -1126,7 +1139,7 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         need(captured_field_page && read_replay_buffer(captured_field_page,sizeof(words),words.data()) &&
              std::ranges::all_of(words,[](auto word){return word==0;}),
              "later queue work cannot flush metadata from the canceled pose");
-        wgpuBufferRelease(std::exchange(captured_field_page,nullptr));
+        at1HalBufferRelease(std::exchange(captured_field_page,nullptr));
     }
     need(frame.geometry->fields[0].batches.size()==1 && frame.geometry->fields[1].batches.size()==1,"retained field arena ownership ends at World");
     // Put programless World consumers on both sides of the second
@@ -1150,8 +1163,8 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     const auto extra_pose_allocations=pose_page_allocations;
     need(run(3,true,&mixed_right,{1,4})==private_a,
          "three queue-ordered chunks match the private page oracle on the existing pose page");
-    auto limits=WGPU_LIMITS_INIT;
-    need(wgpuDeviceGetLimits(g_device,&limits)==WGPUStatus_Success,"pose page alignment");
+    auto limits=AT1_HAL_LIMITS_INIT;
+    need(at1HalDeviceGetLimits(g_device,&limits)==At1HalStatus_Success,"pose page alignment");
     const auto alignment=limits.minUniformBufferOffsetAlignment;
     const auto stride=(sizeof(live::WorldUniform)+alignment-1)/alignment*alignment;
     const auto read_mixed_page=[&] {
@@ -1163,13 +1176,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
     {
         Encoders abandoned;
         const auto encoders=std::span(abandoned.values).first(3);
-        for (auto &enc:encoders) enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        for (auto &enc:encoders) enc=at1HalBeginEncoding(g_device,nullptr);
         const auto before=queue_submits;
         const auto used=frame.record_ordered(mixed_right,{1,2},encoders,*output);
         need(used>0 && used<=encoders.size(),"record disposable dirty World chunks");
         SealedCommands commands;
         need(finish_sealed(std::span(commands.values).first(used),[&](unsigned i) {
-            return wgpuCommandEncoderFinish(encoders[i],nullptr);
+            return at1HalEncoderFinish(encoders[i],nullptr);
         }),"finish all disposable dirty World chunks in parallel");
         need(queue_submits==before,"abandoned dirty chunks never submit a prefix");
     }
@@ -1198,8 +1211,8 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
 }
 
 template<unsigned width,unsigned height>
-void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPassColorAttachment (&colors)[2],
-        WGPURenderPassDepthStencilAttachment &depth,WGPURenderPassDescriptor &pass,bool import_only) {
+void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPassColorAttachment (&colors)[2],
+        At1HalRenderPassDepthStencilAttachment &depth,At1HalRenderPassDescriptor &pass,bool import_only) {
     // Exercise actual IMAGE/CLUT source commands. Reuse a material across
     // its two captured latch positions in one canonical World tape.
     constexpr unsigned bp=0x3300,pal0=0x3340,pal1=0x3380;
@@ -1228,35 +1241,35 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPass
     }
     {
         std::array<unsigned,2> first_entries{};
-        const auto read=gpu::make_buffer(sizeof first_entries,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto read=gpu::make_buffer(sizeof first_entries,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const auto enc=at1HalBeginEncoding(g_device,nullptr);
         for (unsigned i=0;i<2;++i)
-            wgpuCommandEncoderCopyBufferToBuffer(enc,g_clut,slots[i]*kClutEntries*4ull,read,i*4,4);
+            at1HalEncoderCopyBufferToBuffer(enc,g_clut,slots[i]*kClutEntries*4ull,read,i*4,4);
         submit(enc);
         need(read_replay_buffer(read,sizeof first_entries,first_entries.data()),"read both actual source CLUTs");
-        wgpuBufferRelease(read);
+        at1HalBufferRelease(read);
         need(first_entries==std::array{0x800000ffu,0x8000ff00u},"production palette loads preserve both source slots");
     }
     struct SourceResult {
         std::array<unsigned,width*height*3> pixels{};
-        unsigned passes{},dispatches{},draws{},color_copies{},depth_copies{},prefixes{},uploads{},pages{};
+        unsigned passes{},dispatches{},draws{},color_copies{},depth_copies{},uploads{},pages{};
         unsigned clears{},compute_clears{},imports{};
         std::uint64_t clear_bytes{};
     };
-    enum class Domain { single_call, carried, isolated, split, wrap, shared_import, palette_import };
+    enum class Domain { single_call, carried, isolated, wrap, shared_import, palette_import };
     const auto source_run=[&](bool wide,bool wrap,bool serial=false,Domain domain=Domain::single_call) -> SourceResult {
         if (wide) setenv("AT1_WORLD_SOURCE_FIELD_WIDE_QA","1",1);
         if (serial) setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
         need(live::LV.ops.empty(),"source fixture begins a fresh tape");
         auto target=live::make_gen(width,height,width,height);
-        const auto init=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto init=at1HalBeginEncoding(g_device,nullptr);
         colors[0].view=target->color_view;
         colors[1].view=target->depth_owner->integer_view;
         colors[1].clearValue.r=65543;
         depth.view=target->depth_view;
         depth.depthClearValue=65543.f/16777216.f;
-        auto initialize=wgpuCommandEncoderBeginRenderPass(init,&pass);
-        wgpuRenderPassEncoderEnd(initialize);wgpuRenderPassEncoderRelease(initialize);
+        auto initialize=at1HalEncoderBeginRenderPass(init,&pass);
+        at1HalRenderPassEnd(initialize);at1HalRenderPassRelease(initialize);
         submit(init);
         // Distinct immutable parameter pages stay leased by native WGPU
         // commands even when the source arena rolls or explicitly resets.
@@ -1268,7 +1281,7 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPass
             auto &words=node->material->setup;
             words[12]=bp; words[13]=1; words[15]=3u|(3u<<8);
             fmt_words(PSMT8,bp,1,words.data()+25);
-            node->material->buffer=resident_buffer(std::span<const unsigned>(words),WGPUBufferUsage_Storage);
+            node->material->buffer=resident_buffer(std::span<const unsigned>(words),At1HalBufferUsage_Storage);
         };
         auto a=stamp(4000,19,0x80808080,2,0x3a,true,64u,false,3);
         auto b=std::make_shared<live::WorldInstance>(*a);
@@ -1309,30 +1322,17 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPass
         } else {
             for (const auto &node:{a,b}) for (unsigned i=0;i<32;++i) on_tape(node);
         }
-        struct Closed {
-            std::vector<WGPUCommandBuffer> commands;
-            ~Closed() { for (const auto cmd:commands) wgpuCommandBufferRelease(cmd); }
-            void finish(WGPUCommandEncoder enc) {
-                const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
-                need(cmd,"close required source prefix");
-                commands.push_back(cmd);
-                wgpuCommandEncoderRelease(enc);
-            }
-        } closed;
-        hw::SceneEncodeChunks chunks{&closed,[](void *data,WGPUCommandEncoder &enc) {
-            static_cast<Closed *>(data)->finish(enc);
-            enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-        }};
-        auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device,nullptr);
         world_color_copies=world_depth_copies=world_passes=world_field_passes=world_compute_dispatches=0;
         wide_field_uploads=wide_field_page_starts=world_direct_resolves=world_texture_imports=0;
         field_clear_calls=field_compute_clears=0;
         field_clear_bytes=0;
         watched_field_buffer=g_gpu.field_samples;
+        unsigned world_field_tag=0;
         const auto initial_draws=draw_calls;
         measure_world=true;
         if (multi_call) {
-            need(!hw::scene_encode(enc,1,nullptr,nullptr,&chunks),
+            need(!hw::scene_encode(enc,1,nullptr,nullptr,&world_field_tag),
                  "fresh canonical domain starts with tag 2");
             // Give another writer the same arena and actual tag-1 shader on
             // the same encoder. Its partial clear cannot resurrect tag 2.
@@ -1340,40 +1340,38 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPass
             need(!hw::scene_encode(enc,2,nullptr,nullptr),"independent tag 1 writer");
             unsetenv("AT1_WORLD_FIELD_CLEAR_QA");
 
-            if (domain==Domain::isolated) chunks.world_field_tag=0;
-            if (domain==Domain::split) chunks.work=512;
-            if (domain==Domain::wrap) chunks.world_field_tag=255;
-            need(!hw::scene_encode(enc,3,nullptr,nullptr,&chunks),"third ordered scene frontier");
-            const auto expected=domain==Domain::wrap ? 256u :
-                domain==Domain::carried ? 4u : 3u;
-
-            if (domain==Domain::isolated) chunks.world_field_tag=0;
+            if (domain==Domain::isolated) world_field_tag=0;
+            if (domain==Domain::wrap) world_field_tag=255;
+            need(!hw::scene_encode(enc,3,nullptr,nullptr,&world_field_tag),"third ordered scene frontier");
+            if (domain==Domain::isolated) world_field_tag=0;
         }
-        need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&chunks),"canonical World source closes all passes");
+        need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&world_field_tag),"canonical World source closes all passes");
         measure_world=false;
         SourceResult result;
         result.passes=world_field_passes; result.dispatches=world_direct_resolves;
         result.draws=draw_calls-initial_draws; result.color_copies=world_color_copies; result.depth_copies=world_depth_copies;
-        result.prefixes=static_cast<unsigned>(closed.commands.size());
         result.uploads=wide_field_uploads;result.pages=wide_field_page_starts;
         result.imports=world_texture_imports;
         result.clears=field_clear_calls; result.compute_clears=field_compute_clears; result.clear_bytes=field_clear_bytes;
-        const auto read=gpu::make_buffer(sizeof result.pixels,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-        const WGPUExtent3D area{width,height,1};
+        const auto read=gpu::make_buffer(sizeof result.pixels,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const At1HalExtent3D area{width,height,1};
         unsigned lane=0;
         for (auto texture:{target->color,target->depth_owner->integer,target->depth}) {
-            auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=texture;
-            if (lane==2) src.aspect=WGPUTextureAspect_DepthOnly;
-            auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;
+            auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=texture;
+            if (lane==2) src.aspect=At1HalTextureAspect_DepthOnly;
+            auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;
             dst.layout={width*height*4ull*lane++,width*4,height};
-            wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&area);
+            at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&area);
         }
-        closed.finish(enc);
+        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        at1HalEncoderRelease(enc);
+        need(commands,"finish canonical World source");
         hw::scene_submitted();
         if (wrap) hw::scene_reset(true);
-        need(wgpuQueueSubmitForIndex(g_queue,closed.commands.size(),closed.commands.data())!=0,"submit exact source prefix span");
+        need(at1HalSubmit(g_queue,1,&commands)!=0,"submit exact canonical World source");
+        at1HalCommandBufferRelease(commands);
         need(read_replay_buffer(read,sizeof result.pixels,result.pixels.data()),"read canonical exact color and both depth planes");
-        wgpuBufferRelease(read);
+        at1HalBufferRelease(read);
         unsetenv("AT1_WORLD_SOURCE_FIELD_WIDE_QA");
         unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
         return result;
@@ -1414,51 +1412,211 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,WGPURenderPass
     std::cout<<"Canonical Qmap recording options preserve real CLUT changes; retained prefixes survive metadata rollover and reset.\n";
     const auto carried=source_run(false,false,false,Domain::carried);
     const auto isolated=source_run(false,false,false,Domain::isolated);
-    const auto split=source_run(false,false,false,Domain::split);
     const auto forced_wrap=source_run(false,false,false,Domain::wrap);
     const auto restarted=source_run(false,false,false,Domain::carried);
-    need(carried.pixels==isolated.pixels && carried.pixels==split.pixels &&
+    need(carried.pixels==isolated.pixels &&
          carried.pixels==forced_wrap.pixels && carried.pixels==restarted.pixels,
-         "same-encoder tags, tag 1 writer, split, wrap and fresh submit preserve all pixels and both Z planes");
+         "same-encoder tags, tag 1 writer, wrap and fresh submit preserve all pixels and both Z planes");
 
 
-    std::cout<<"Canonical field domain: repeated calls, partial writers, split and wrapped recordings preserve exact color/raw/float depth.\n";
+    std::cout<<"Canonical field domain: repeated calls, partial writers and wrapped recordings preserve exact color/raw/float depth.\n";
     verify_import();
+}
+
+void persistent_world_source_fixture() {
+    using namespace live;
+    constexpr unsigned width=64,height=32,plane=width*height;
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    hw::scene_reset(true);
+    hw::scene_motion_capture(false);
+    hw::scene_extent(width,height,width,height);
+    // A replacement may be held by an old frame without any current
+    // WorldState. It must still be found without reimporting its GPU bytes.
+    {
+        auto source=std::make_shared<::at1::hd::Image>();
+        source->width=source->height=2;source->format=4;
+        source->blocks=std::vector<std::uint32_t>(4,0x80808080u);
+        SceneWorldDraw draw;
+        draw.replacement=source;draw.replacement_rect={0,0,2,2};draw.replacement_generation=1;
+        auto held=resident_world_image(draw);
+        need(held && held->storage && resident_world_image(draw)==held,"held HD image shares GPU storage");
+        draw.replacement_generation=2;
+        auto newer=resident_world_image(draw);
+        need(newer && newer->storage && newer!=held,"changed HD generation imports independently");
+        draw.replacement_generation=1;
+        need(resident_world_image(draw)==held,"old HD generation stays resident while leased");
+        std::weak_ptr<const WorldImage> weak=held;
+        held.reset();
+        need(weak.expired(),"HD index does not keep retired GPU resources alive");
+    }
+    const std::array<unsigned,8192/sizeof(unsigned)> zero{};
+    at1HalQueueWriteBuffer(g_queue,g_vram,0,zero.data(),sizeof zero);
+    at1HalQueueWriteBuffer(g_queue,g_vram,0x80u*8192,zero.data(),sizeof zero);
+    hw::source_memory_written();
+    auto state=gpu::state(0,PSMCT32);
+    state.prim=3;
+    state.ctx[0].zbuf=0x80;
+    state.ctx[0].test=0x50000; // Always Z; no blend, alpha test or texture.
+    state.ctx[0].scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
+    for(unsigned i=0;i<3;++i) {
+        geometry->vertices[i].local={i==1 ? 20.f : 2.f,i==2 ? 20.f : 2.f,32.f,1.f};
+        geometry->vertices[i].rgba=0x80808080u;
+    }
+    scene_source::WorldDraw source;
+    source.instance=source.resource=77;source.lifetime=55;source.frame=1;
+    source.geometry=geometry;source.prim=3;source.space=scene_source::WorldSpace::world;
+    source.source.version=scene_source::qmap_version;source.source.kind=scene_source::actor_strip;
+    source.source.camera.identity=source.source.camera.generation=source.source.camera.sample=1;
+    source.source.camera.view=source.source.camera.projection=identity;
+    source.tint=0x80000080u;
+
+    const auto read=[&](At1HalEncoder encoder,const Gen &target) {
+        std::array<unsigned,plane*3> pixels{};
+        const auto output=gpu::make_buffer(sizeof pixels,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        unsigned lane=0;
+        for(const auto texture:{target.color,target.depth_owner->integer,target.depth}) {
+            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+            if(lane==2)from.aspect=At1HalTextureAspect_DepthOnly;
+            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
+            to.layout={plane*4ull*lane++,width*4,height};
+            const At1HalExtent3D size{width,height,1};
+            at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        }
+        flush_world_parameters();
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        need(commands,"finish persistent source pixels");
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        hw::scene_submitted();
+        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read persistent source color and both Z planes");
+        at1HalBufferRelease(output);
+        return pixels;
+    };
+    const auto submitted=[&] {
+        hw::scene_prepare(nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
+            at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+        }
+        return read(encoder,*SC.gen);
+    };
+    const auto replayed=[&](const WorldInstance &node) {
+        auto target=make_gen(width,height,width,height);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        colors[0].view=target->color_view;colors[1].view=target->depth_owner->integer_view;
+        for(auto &color:colors) {color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;}
+        auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view=target->depth_view;depth.depthLoadOp=At1HalLoadOp_Clear;depth.depthStoreOp=At1HalStoreOp_Store;
+        auto pass=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
+        const auto clear=at1HalEncoderBeginRenderPass(encoder,&pass);
+        at1HalRenderPassEnd(clear);at1HalRenderPassRelease(clear);
+        WorldRenderPass world;
+        SceneBindings bindings;
+        need(record_world_instance(encoder,world,bindings,node,node.source,*target,
+                target->color,target->color_view,target->depth_view,false),"render a retained source pose");
+        need(world.close(),"finish retained source draw");
+        return read(encoder,*target);
+    };
+    gpu::draw_world_geometry(state,source);
+    const auto held=LV.ops.back().world; // An older source endpoint remains in use.
+    need(bool(held),"published world draw");
+    source.model[3][0]=24;source.tint=0x80008000u;++source.frame;
+    gpu::draw_world_geometry(state,source);
+    const auto first=submitted();
+    constexpr unsigned left=6*width+6,right=6*width+30;
+    need(first[left]==0x80000080u && first[right]==0x80008000u &&
+         first[left+plane]==32 && first[right+plane]==32,
+         "two queued poses of one instance preserve both colors and depths");
+    source.tint=0x80800000u;++source.frame;
+    gpu::draw_world_geometry(state,source);
+    const auto changed=submitted();
+    need(changed[left]==first[left] && changed[right]==0x80800000u,
+         "a later instance update changes only its current pose");
+    for(unsigned frame=0;frame<3;++frame) {
+        ++source.frame;
+        gpu::draw_world_geometry(state,source);
+        need(submitted()==changed,"unchanged resident source preserves every attachment pixel");
+    }
+    source.tint=0x80808080u;++source.frame;
+    state.ctx[0].frame|=0xffull<<32; // New material preserves the previous red channel.
+    gpu::draw_world_geometry(state,source);
+    const auto material_changed=submitted();
+    need(material_changed[right]==0x80808000u && material_changed[left]==first[left],
+         "resident material revision preserves its channel mask and unrelated pixels");
+
+    // The presenter retains both endpoints while the next source is
+    // admitted. Keep that overlap through several retirements, plus the
+    // independently held first pose above, and replay every old endpoint.
+    hw::scene_motion_capture(true);
+    std::array<std::shared_ptr<const OrderedSceneFrame>,2> endpoints;
+    std::array<std::array<unsigned,plane*3>,2> endpoint_pixels{};
+    const OrderedSceneFrame::WorldKey key{source.lifetime,source.instance};
+    constexpr std::array tints{0x80000080u,0x80008000u,0x80800000u,0x80808080u};
+    for(unsigned frame=0;frame<12;++frame) {
+        source.resource=frame<6 ? 177 : 178;
+        source.model[3][0]=frame%2 ? 24 : 0;
+        source.tint=tints[frame%tints.size()];
+        ++source.frame;
+        const auto mask=frame%3==1 ? 0xffu : 0u;
+        state.ctx[0].frame=(state.ctx[0].frame&0xffffffffull)|(std::uint64_t(mask)<<32);
+        gpu::draw_world_geometry(state,source);
+        // Establish the same ordered native tape that a source-owned clear
+        // starts. The real encoder captures this admitted World action.
+        auto &draw=LV.ops.back();
+        draw.picture_layout=77;
+        motion_begin_native(*draw.g,draw);
+        submitted();
+        need(SC.gen->motion && SC.gen->motion->native,"source captured its native motion tape");
+        std::shared_ptr<const OrderedSceneFrame> next=std::move(SC.gen->motion->native);
+        SC.gen->motion.reset();
+        const auto current=replayed(*next->world_nodes.at(key));
+        const auto at=frame%2 ? right : left,away=frame%2 ? left : right;
+        need(current[at]==(source.tint&~mask) && current[away]==0 &&
+             current[at+plane]==32 && current[at+2*plane]==first[left+2*plane],
+             "captured pose uses its current transform, material and both depths");
+        if(frame==6) hw::scene_world_retire_range(177,1);
+        for(unsigned endpoint=0;endpoint<endpoints.size();++endpoint) if(endpoints[endpoint])
+            need(replayed(*endpoints[endpoint]->world_nodes.at(key))==endpoint_pixels[endpoint],
+                 "both retained endpoints stay pixel exact across reuse, material replacement and resource retirement");
+        endpoints[frame%endpoints.size()]=std::move(next);
+        endpoint_pixels[frame%endpoints.size()]=current;
+    }
+    hw::scene_motion_capture(false);
+    hw::scene_world_retire(source.lifetime);
+    const auto old=replayed(*held);
+    need(old[left]==first[left] && old[left+plane]==first[left+plane] &&
+         old[left+2*plane]==first[left+2*plane] && old[right]==0,
+         "held pose keeps its original pixels and GPU resources after later draws and retirement");
+    std::puts("Persistent World source: queued poses, cycling captured endpoints and an older held pose preserve exact color/raw/float depth.");
 }
 
 void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snapshots) {
     using namespace live;
-    constexpr unsigned rgb0=0x4f32a175, rgb1=0xc84d12e9, raw_z=0x9ab34121;
+    constexpr unsigned rgb0=0x4f32a175, rgb1=0xc84d12e9, rgb2=0x8276df13;
+    constexpr unsigned raw_z=0x9ab34121;
     constexpr unsigned logical_w=640,logical_h=448;
     hw::scene_reset(true);
     hw::scene_extent(width,height,logical_w,logical_h,true);
-    const auto starting_bytes=g_scene_shadow_bytes;
     auto gen=make_gen(width,height,logical_w,logical_h);
-    need(gen && gen->depth_owner,"native backing for recycle fixture");
-    make_shadow(*gen);
+    auto other=make_gen(width,height,logical_w,logical_h);
+    need(gen && gen->depth_owner && other && other->depth_owner,"native backing for recycle fixture");
     if(two_snapshots) make_source_snapshot(*gen);
-    need(gen->shadow_view && (!two_snapshots || gen->source_snapshot_view),"native color scratches");
-    const auto scratch_bytes=std::uint64_t(width)*height*(two_snapshots ? 8 : 4);
-
-
-    auto write=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-    auto row=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    const std::array<unsigned,2> colors{rgb0,rgb1};
-    const WGPUExtent3D row_size{2,1,1},pixel_size{1,1,1};
-    write.texture=gen->color;
-    row.bytesPerRow=sizeof colors;row.rowsPerImage=1;
-    wgpuQueueWriteTexture(g_queue,&write,colors.data(),sizeof colors,&row,&row_size);
-    write.texture=gen->depth_owner->integer;
-    row.bytesPerRow=sizeof raw_z;
-    wgpuQueueWriteTexture(g_queue,&write,&raw_z,sizeof raw_z,&row,&pixel_size);
-    const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-    from.texture=gen->color;to.texture=gen->shadow;
-    wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,two_snapshots ? &pixel_size : &row_size);
-    if(two_snapshots) {
-        from.origin.x=to.origin.x=1;to.texture=gen->source_snapshot;
-        wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&pixel_size);
-    }
+    need(!two_snapshots || gen->source_snapshot_view,"frozen source allocation");
+    const auto seed=[](Gen &target,std::array<unsigned,2> colors,unsigned depth) {
+        auto write=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto row=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        const At1HalExtent3D row_size{2,1,1},pixel_size{1,1,1};
+        write.texture=target.color;
+        row.bytesPerRow=sizeof colors;row.rowsPerImage=1;
+        at1HalQueueWriteTexture(g_queue,&write,colors.data(),sizeof colors,&row,&row_size);
+        write.texture=target.depth_owner->integer;
+        row.bytesPerRow=sizeof depth;
+        at1HalQueueWriteTexture(g_queue,&write,&depth,sizeof depth,&row,&pixel_size);
+    };
 
     constexpr std::string_view shader=R"WGSL(
 @group(0) @binding(0) var before: texture_2d<f32>;
@@ -1475,53 +1633,91 @@ fn pack(x: vec4f) -> u32 {
     words[2]=textureLoad(depth,vec2i(0,0),0).x;
 }
 )WGSL";
-    auto wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code={shader.data(),shader.size()};
-    auto module_desc=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    module_desc.nextInChain=&wgsl.chain;
-    const auto module=wgpuDeviceCreateShaderModule(g_device,&module_desc);
-    auto pipeline_desc=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    auto module_desc=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    module_desc.code = {shader.data(),shader.size()};
+    const auto module=at1HalCompileShader(g_device,&module_desc);
+    auto pipeline_desc=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module=module;pipeline_desc.compute.entryPoint={"recycle_check",13};
-    const auto pipeline=wgpuDeviceCreateComputePipeline(g_device,&pipeline_desc);
-    const auto layout=wgpuComputePipelineGetBindGroupLayout(pipeline,0);
-    const auto read=gpu::make_buffer(3*sizeof(unsigned),WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
-    WGPUBindGroupEntry entries[4];
-    for(unsigned i=0;i<4;++i) {entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
-    entries[0].textureView=gen->shadow_view;
-    entries[1].textureView=two_snapshots ? gen->source_snapshot_view : gen->shadow_view;
-    entries[2].textureView=gen->depth_owner->integer_view;
-    entries[3].buffer=read;entries[3].size=WGPU_WHOLE_SIZE;
-    auto group_desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    group_desc.layout=layout;group_desc.entryCount=4;group_desc.entries=entries;
-    const auto group=wgpuDeviceCreateBindGroup(g_device,&group_desc);
-    const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
-    wgpuComputePassEncoderSetPipeline(pass,pipeline);
-    wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-    wgpuComputePassEncoderDispatchWorkgroups(pass,1,1,1);
-    wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
-    wgpuBindGroupRelease(group);wgpuBindGroupLayoutRelease(layout);
-    wgpuComputePipelineRelease(pipeline);wgpuShaderModuleRelease(module);
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuCommandEncoderRelease(encoder);
+    const auto pipeline=at1HalDeviceCreateComputePipeline(g_device,&pipeline_desc);
+    const auto layout=at1HalComputePipelineGetBindGroupLayout(pipeline,0);
+    const auto record=[&](At1HalEncoder encoder,Gen &target,At1HalTextureView frozen) {
+        auto &copy=push_op(LOp::Copy,&target);
+        copy.rect[2]=2;copy.rect[3]=1;
+        if (const auto pass=scene_encode(encoder,~0u,nullptr,nullptr)) {
+            at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        }
+        const auto *shadow=scene_shadow(target,false);
+        need(shadow,"destination copied by scene recording");
+        const auto read=gpu::make_buffer(3*sizeof(unsigned),At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
+        At1HalBindGroupEntry entries[4];
+        for(unsigned i=0;i<4;++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;}
+        entries[0].textureView=shadow->view;
+        entries[1].textureView=frozen ? frozen : shadow->view;
+        entries[2].textureView=target.depth_owner->integer_view;
+        entries[3].buffer=read;entries[3].size=AT1_HAL_WHOLE_SIZE;
+        auto group_desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        group_desc.layout=layout;group_desc.entryCount=4;group_desc.entries=entries;
+        const auto group=at1HalDeviceCreateBindGroup(g_device,&group_desc);
+        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
+        at1HalComputePassSetPipeline(pass,pipeline);
+        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,1,1,1);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        at1HalBindGroupRelease(group);
+        return read;
+    };
+    const auto submit=[](At1HalEncoder encoder) {
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        need(commands,"finish destination shadow commands");
+        at1HalEncoderRelease(encoder);
+        scene_submitted();
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);
+    };
 
-    const auto color=gen->color, float_depth=gen->depth, exact_depth=gen->depth_owner->integer;
-    const auto depth_snapshot=gen->depth_owner->snapshot;
+    seed(*gen,{rgb0,rgb1},raw_z);
+    seed(*other,{rgb1,rgb2},raw_z+1);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    if (two_snapshots) {
+        auto &copy=push_op(LOp::SourceCopy,gen.get());
+        copy.rect[0]=1;copy.rect[2]=copy.rect[3]=1;
+    }
+    scene_shadow_allocations=0;
+    measure_scene_shadow=true;
+    const auto a=record(encoder,*gen,gen->source_snapshot_view);
+    const auto b=record(encoder,*other,gen->source_snapshot_view);
     LV.retired.push_back(std::move(gen));
-    scene_submitted();
+    submit(encoder);
 
-    // The actual submission happens after removing the Gen's last scratch
-    // refs. Previously recorded texture copies and sampled reads own them.
-    wgpuQueueSubmit(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands);
-    const auto next=make_gen(width,height,logical_w,logical_h);
-    need(bool(next),
-         "new native target admitted after scratch retirement");
-    std::array<unsigned,3> words{};
-    need(read_replay_buffer(read,sizeof words,words.data()) && words==std::array{rgb0,rgb1,raw_z},
-         "queued pre-retirement command changed exact color or Z");
-    wgpuBufferRelease(read);
-    std::cout<<"recycled "<<width<<"x"<<height<<" prior_scratch_bytes="<<scratch_bytes
-             <<" old_color_and_depth_reads_exact=3"<<std::endl;
+    // Queue the next publication before waiting for the previous GPU reads.
+    auto next=make_gen(width,height,logical_w,logical_h);
+    need(bool(next),"native color target admitted after retirement");
+    seed(*next,{rgb2,rgb0},raw_z+2);
+    encoder=at1HalBeginEncoding(g_device,nullptr);
+    if(two_snapshots) {
+        make_source_snapshot(*next);
+        need(next->source_snapshot_view,"new frozen source uses handed-off storage");
+        auto &copy=push_op(LOp::SourceCopy,next.get());
+        copy.rect[0]=1;copy.rect[2]=copy.rect[3]=1;
+    }
+    const auto c=record(encoder,*next,next->source_snapshot_view);
+    submit(encoder);
+    measure_scene_shadow=false;
+    need(scene_shadow_allocations==1,"only the first destination shadow needs allocation; the next frozen source reuses its storage");
+
+    at1HalBindGroupLayoutRelease(layout);
+    at1HalComputePipelineRelease(pipeline);at1HalShaderModuleRelease(module);
+    const std::array buffers{a,b,c};
+    const std::array expected{std::array{rgb0,rgb1,raw_z},std::array{rgb1,two_snapshots ? rgb1 : rgb2,raw_z+1},
+                              std::array{rgb2,rgb0,raw_z+2}};
+    for (unsigned i=0;i<buffers.size();++i) {
+        std::array<unsigned,3> words{};
+        need(read_replay_buffer(buffers[i],sizeof words,words.data()) && words==expected[i],
+             "alternating targets changed destination color, frozen source color or Z");
+        at1HalBufferRelease(buffers[i]);
+    }
+    std::cout<<"recycled "<<width<<"x"<<height<<" destination_shadow_allocations="<<scene_shadow_allocations
+             <<" old_color_and_depth_reads_exact=9"<<std::endl;
 }
 
 void split_z16s_seed_fixture() {
@@ -1529,28 +1725,28 @@ void split_z16s_seed_fixture() {
     constexpr unsigned w=64,h=8,layout=411;
     constexpr unsigned pixels=w*h,color_bytes=pixels*4;
     using Target=::at1::wgpu_scene::HeldSceneTarget;
-    const WGPUExtent3D extent{w,h,1};
+    const At1HalExtent3D extent{w,h,1};
     hw::scene_reset(true);
     hw::scene_extent(w,h,w,h);
     hw::scene_motion_capture(true);
     auto source=make_gen(w,h,w,h);
     auto &z=*source->depth_owner;
-    const auto texture=[&](WGPUTextureFormat format,WGPUTextureUsage usage) {
-        auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
-        desc.dimension=WGPUTextureDimension_2D;desc.size=extent;desc.format=format;desc.usage=usage;
-        return std::shared_ptr<std::remove_pointer_t<WGPUTexture>>(wgpuDeviceCreateTexture(g_device,&desc),wgpuTextureRelease);
+    const auto texture=[&](At1HalTextureFormat format,At1HalTextureUsage usage) {
+        auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+        desc.size=extent;desc.format=format;desc.usage=usage;
+        return std::shared_ptr<std::remove_pointer_t<At1HalTexture>>(at1HalDeviceCreateTexture(g_device,&desc),at1HalTextureRelease);
     };
-    const auto output_color=texture(WGPUTextureFormat_RGBA8Unorm,
-        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst|WGPUTextureUsage_TextureBinding);
-    const auto output_depth=texture(WGPUTextureFormat_Depth32Float,
-        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst);
+    const auto output_color=texture(At1HalTextureFormat_RGBA8Unorm,
+        At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_TextureBinding);
+    const auto output_depth=texture(At1HalTextureFormat_Depth32Float,
+        At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
     const auto output=Target::retain({layout,w,h},991,output_color.get(),output_depth.get(),0xffffff,source->x_scale);
     const auto scratch=native_replay_scratch(w,h);
     need(bool(output) && scratch,"exclusive replay target");
-    const auto submit=[&](WGPUCommandEncoder enc,bool handoff=true) {
-        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
-        wgpuQueueSubmit(g_queue,1,&cmd);
-        wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+    const auto submit=[&](At1HalEncoder enc,bool handoff=true) {
+        const auto cmd=at1HalEncoderFinish(enc,nullptr);
+        at1HalSubmit(g_queue,1,&cmd);
+        at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
         if(handoff) scene_submitted();
     };
     using Image=std::array<unsigned,pixels>;
@@ -1571,19 +1767,19 @@ void split_z16s_seed_fixture() {
             c.raw[i]=known ? raw : raw+i;
             c.depth[i]=std::bit_cast<unsigned>(float_z);
         }
-        const auto write=[&](WGPUTexture dst,const Image &data) {
-            auto to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=dst;
-            auto rows=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=w*4;rows.rowsPerImage=h;
-            wgpuQueueWriteTexture(g_queue,&to,data.data(),sizeof data,&rows,&extent);
+        const auto write=[&](At1HalTexture dst,const Image &data) {
+            auto to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=dst;
+            auto rows=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=w*4;rows.rowsPerImage=h;
+            at1HalQueueWriteTexture(g_queue,&to,data.data(),sizeof data,&rows,&extent);
         };
         write(source->color,c.rgba);write(z.integer,c.raw);
-        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-        auto depth=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=z.view;depth.depthLoadOp=WGPULoadOp_Clear;depth.depthStoreOp=WGPUStoreOp_Store;
+        const auto enc=at1HalBeginEncoding(g_device,nullptr);
+        auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view=z.view;depth.depthLoadOp=At1HalLoadOp_Clear;depth.depthStoreOp=At1HalStoreOp_Store;
         depth.depthClearValue=float_z;
-        auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;desc.depthStencilAttachment=&depth;
-        const auto pass=wgpuCommandEncoderBeginRenderPass(enc,&desc);
-        wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
+        auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.depthStencilAttachment=&depth;
+        const auto pass=at1HalEncoderBeginRenderPass(enc,&desc);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
 
         LOp draw{};draw.picture_layout=layout;draw.motion_epoch=LV.motion_epoch;
         ++z.motion_revision;
@@ -1606,24 +1802,24 @@ void split_z16s_seed_fixture() {
         return c;
     };
     const auto replay=[&](const Captured &c) {
-        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto enc=at1HalBeginEncoding(g_device,nullptr);
         seed_init_copies=seed_init_clears=0;
         measure_seed_init=true;
         need(record_motion_seed(enc,*c.seed,*output,*scratch->depth_owner),"record exact split seed");
         measure_seed_init=false;
-        const auto values=gpu::make_buffer(3ull*color_bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto values=gpu::make_buffer(3ull*color_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         const std::array planes{output->color(),scratch->depth_owner->integer,output->depth()};
         for(unsigned i=0;i<planes.size();++i) {
-            auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=planes[i];
-            if(i==2) from.aspect=WGPUTextureAspect_DepthOnly;
-            auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=values;to.layout={std::uint64_t(i)*color_bytes,w*4,h};
-            wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=planes[i];
+            if(i==2) from.aspect=At1HalTextureAspect_DepthOnly;
+            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=values;to.layout={std::uint64_t(i)*color_bytes,w*4,h};
+            at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
         }
         submit(enc,false);
         std::array<Image,3> result{};
         need(read_replay_buffer(values,sizeof result,result.data()) &&
              result==std::array{c.rgba,c.raw,c.depth},"every replayed seed RGBA/raw/float bit exact");
-        wgpuBufferRelease(values);
+        at1HalBufferRelease(values);
     };
     auto unknown=capture(1,{});
     const auto endpoint=capture(2,SeedDepthValue{517,true});
@@ -1652,25 +1848,25 @@ void split_z16s_seed_fixture() {
 
 void seed_pool_fixture(bool recycled_motion_only=false) {
     hw::scene_motion_capture(true);
-    const auto submit=[](WGPUCommandEncoder encoder) {
-        const auto command=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuQueueSubmit(g_queue,1,&command);
-        wgpuCommandBufferRelease(command);
-        wgpuCommandEncoderRelease(encoder);
+    const auto submit=[](At1HalEncoder encoder) {
+        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        at1HalSubmit(g_queue,1,&command);
+        at1HalCommandBufferRelease(command);
+        at1HalEncoderRelease(encoder);
         hw::scene_submitted();
     };
-    const auto begin_prefix=[&](WGPUCommandEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout,bool admitted=true) {
-        auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-        WGPURenderPassColorAttachment cs[]{WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    const auto begin_prefix=[&](At1HalEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout,bool admitted=true) {
+        auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        At1HalRenderPassColorAttachment cs[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         cs[0].view=g.color_view; cs[0].clearValue={double(token&255)/255,0,0,1};
         cs[1].view=g.depth_owner->integer_view; cs[1].clearValue={double(token),0,0,0};
-        for (auto &c:cs) { c.loadOp=WGPULoadOp_Clear; c.storeOp=WGPUStoreOp_Store; }
-        auto z=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        z.view=g.depth_view; z.depthLoadOp=WGPULoadOp_Clear; z.depthStoreOp=WGPUStoreOp_Store;
+        for (auto &c:cs) { c.loadOp=At1HalLoadOp_Clear; c.storeOp=At1HalStoreOp_Store; }
+        auto z=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        z.view=g.depth_view; z.depthLoadOp=At1HalLoadOp_Clear; z.depthStoreOp=At1HalStoreOp_Store;
         z.depthClearValue=float(token&15)/16.f;
         desc.colorAttachments=cs; desc.colorAttachmentCount=2; desc.depthStencilAttachment=&z;
-        const auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
-        wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
+        const auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);
+        at1HalRenderPassEnd(pass); at1HalRenderPassRelease(pass);
         live::LOp op{};
         op.g=&g; op.after=1; op.picture=token; op.picture_layout=layout;
         op.motion_epoch=live::LV.motion_epoch; op.texture_seal=true;
@@ -1692,7 +1888,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         t.world_nodes.emplace(OrderedSceneFrame::WorldKey{1,1},std::move(instance));
         return op;
     };
-    const auto capture=[&](WGPUCommandEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
+    const auto capture=[&](At1HalEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
         const auto lease=std::make_shared<int>();
         g.sealed_color=lease;
         const auto op=begin_prefix(encoder,g,token,layout);
@@ -1709,7 +1905,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         constexpr unsigned w=64,h=8,words=w*h;
         hw::scene_extent(w,h,w,h);
         auto abandoned=make_gen(w,h,w,h), retained=make_gen(w,h,w,h);
-        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         begin_prefix(encoder,*abandoned,17,51);
         motion_track_depth(*abandoned);
         auto &history=*abandoned->motion;
@@ -1719,20 +1915,20 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         const auto sealed=capture(encoder,*retained,18,52); // move the seed pool to the next chart
 
         constexpr unsigned plane_bytes=words*sizeof(unsigned);
-        const auto read=gpu::make_buffer(6ull*plane_bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto read=gpu::make_buffer(6ull*plane_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         unsigned plane=0;
-        const auto read_plane=[&](WGPUTexture texture,WGPUTextureAspect aspect=WGPUTextureAspect_All) {
-            auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        const auto read_plane=[&](At1HalTexture texture,At1HalTextureAspect aspect=At1HalTextureAspect_All) {
+            auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             src.texture=texture; src.aspect=aspect;
-            auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
             dst.buffer=read; dst.layout={std::uint64_t(plane_bytes)*plane++,w*4,h};
-            const WGPUExtent3D extent{w,h,1};
-            wgpuCommandEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+            const At1HalExtent3D extent{w,h,1};
+            at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
         };
         const auto read_seed=[&](const OrderedSceneFrame::Seed &value) {
             read_plane(value.color);
             read_plane(value.exact);
-            read_plane(value.depth,WGPUTextureAspect_DepthOnly);
+            read_plane(value.depth,At1HalTextureAspect_DepthOnly);
         };
         read_seed(*history.native->seed);
         LV.retired.push_back(std::move(abandoned));
@@ -1754,7 +1950,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         for (unsigned i=0;i<expected.size();++i)
             need(std::ranges::all_of(std::span(pixels).subspan(i*words,words),
                 [&](unsigned value) { return value==expected[i]; }),"recycled motion planes changed pixels");
-        wgpuBufferRelease(read);
+        at1HalBufferRelease(read);
         std::cout<<"recycled motion history covered "<<4*plane_bytes
                  <<" logical bytes; all old and independently sealed RGBA/raw/float Z pixels exact\n";
     }
@@ -1764,7 +1960,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
     }
     {
         auto a=live::make_gen(64,8,64,8), b=live::make_gen(64,8,64,8), c=live::make_gen(64,8,64,8);
-        auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device,nullptr);
         std::optional left=capture(enc,*a,17,53);
         const auto right=capture(enc,*b,18,53);
         need(left->target->disjoint(*right.target),"live ends do not alias");
@@ -1772,21 +1968,21 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         // Hold the old left while a third endpoint captures, then enqueue a
         // reader of every old plane. Drop it and overwrite on the next submit
         // without waiting for GPU completion of that reader.
-        enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        enc=at1HalBeginEncoding(g_device,nullptr);
         std::optional third=capture(enc,*c,19,53);
-        const auto read=gpu::make_buffer(64*8*4*3,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto read=gpu::make_buffer(64*8*4*3,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         unsigned plane=0;
-        const WGPUExtent3D extent{64,8,1};
+        const At1HalExtent3D extent{64,8,1};
         for (auto t:{seed(*left).color,seed(*left).exact,seed(*left).depth}) {
-            auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=t;
-            if (plane==2) src.aspect=WGPUTextureAspect_DepthOnly;
-            auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=read;
+            auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=t;
+            if (plane==2) src.aspect=At1HalTextureAspect_DepthOnly;
+            auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=read;
             dst.layout={64*8*4ull*plane++,64*4,8};
-            wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+            at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
         }
         submit(enc);
         left.reset();
-        enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        enc=at1HalBeginEncoding(g_device,nullptr);
         std::optional fourth=capture(enc,*a,20,53);
 
         fourth.reset();
@@ -1800,9 +1996,9 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read exact old prefix");
         need(pixels[0]==0xff000011 && pixels[64*8]==17 && pixels[64*8*2]==std::bit_cast<unsigned>(1.f/16),
              "old RGBA, integer Z and float Z remain exact across reuse");
-        wgpuBufferRelease(read);
+        at1HalBufferRelease(read);
         third.reset();
-        enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        enc=at1HalBeginEncoding(g_device,nullptr);
         capture(enc,*c,22,54);
         submit(enc);
     }
@@ -1817,7 +2013,7 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
         for (unsigned i=0;i<12;++i) {
             if (!pool) live::LV.motion_seeds={}; // old path's allocate-per-source control
             const auto start=std::chrono::steady_clock::now();
-            auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            auto enc=at1HalBeginEncoding(g_device,nullptr);
             auto next=capture(enc,*banks[i%3],64+i,55);
             encode_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
             submit(enc);
@@ -1827,15 +2023,15 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
             const unsigned token=74u+slot;
             const auto &held=seed(*pair[slot]);
             constexpr std::uint64_t plane_bytes=std::uint64_t(pw)*ph*sizeof(unsigned);
-            const auto read=gpu::make_buffer(3*plane_bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-            const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            const auto read=gpu::make_buffer(3*plane_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
             unsigned index=0;
             for(const auto texture:{held.color,held.exact,held.depth}) {
-                auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
-                if(index==2)from.aspect=WGPUTextureAspect_DepthOnly;
-                auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout={plane_bytes*index++,pw*4,ph};
-                const WGPUExtent3D extent{pw,ph,1};
-                wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+                auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+                if(index==2)from.aspect=At1HalTextureAspect_DepthOnly;
+                auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout={plane_bytes*index++,pw*4,ph};
+                const At1HalExtent3D extent{pw,ph,1};
+                at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
             }
             submit(encoder);
             std::vector<unsigned> pixels(3*pw*ph);
@@ -1845,9 +2041,9 @@ void seed_pool_fixture(bool recycled_motion_only=false) {
                 need(std::ranges::all_of(std::span(pixels).subspan(plane*pw*ph,pw*ph),
                      [&](unsigned pixel){return pixel==expected[plane];}),
                      "repeated captures lost the newest retained color or depth");
-            wgpuBufferRelease(read);
+            at1HalBufferRelease(read);
         }
-        wgpuDevicePoll(g_device,true,nullptr);
+        at1HalDevicePoll(g_device,true,nullptr);
         const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
         std::cout<<"2560 prefix "<<(pool ? "reuse" : "allocate")<<": textures="<<seed_allocations
                  <<" copies="<<seed_copies<<" encode_ms="<<encode_ms<<" through_fence_ms="<<elapsed<<'\n';
@@ -1871,6 +2067,10 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "retained-pointer-geometry") {
         hw::retained_pointer_geometry_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-persistent-source") {
+        hw::persistent_world_source_fixture();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {
@@ -1913,6 +2113,7 @@ int main(int argc,char **argv) try {
     hw::finish_order_fixture();
     hw::world_field_clear_fixture();
     hw::world_z16_replay_fixture();
+    hw::persistent_world_source_fixture();
     hw::seed_pool_fixture();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

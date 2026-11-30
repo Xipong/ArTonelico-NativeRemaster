@@ -1,6 +1,6 @@
 // Execute production startup and material lookup with controlled driver failures.
 #include "gs/gpu/hwdraw.hpp"
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -26,10 +26,10 @@ void event(const char *,std::uint64_t,std::uint64_t,std::uint64_t,Clock::time_po
 }
 namespace ps2::gs::gpu::hw {
 namespace memlog {
-WGPURenderPipeline new_rpipe(WGPUDevice device,const WGPURenderPipelineDescriptor *desc) {
-    return wgpuDeviceCreateRenderPipeline(device,desc);
+At1HalRenderPipeline new_rpipe(At1HalDevice device,const At1HalRenderPipelineDescriptor *desc) {
+    return at1HalDeviceCreateRenderPipeline(device,desc);
 }
-void del_rpipe(WGPURenderPipeline pipeline) { wgpuRenderPipelineRelease(pipeline); }
+void del_rpipe(At1HalRenderPipeline pipeline) { at1HalRenderPipelineRelease(pipeline); }
 }
 namespace {
 constexpr float g_round=.496f;
@@ -39,19 +39,16 @@ constexpr float g_round=.496f;
 namespace {
 using namespace ps2::gs::gpu::hw;
 template<class T,unsigned Id=0> T token() { static int value;return reinterpret_cast<T>(&value); }
-const auto device=token<WGPUDevice>();
+const auto device=token<At1HalDevice>();
 std::mutex driver;
-struct Pipeline { bool rejected{},released{}; };
+struct Pipeline { bool released{}; };
 std::deque<Pipeline> resources;
-std::vector<WGPUErrorFilter> scopes;
-bool reject{},defer{};
-WGPUPopErrorScopeCallbackInfo pending=WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-WGPUErrorType pending_error{};
+bool reject{};
 
-void usable(WGPURenderPipeline handle) {
+void usable(At1HalRenderPipeline handle) {
     assert(handle);
     const auto &p=*reinterpret_cast<const Pipeline *>(handle);
-    assert(!p.released&&!p.rejected);
+    assert(!p.released);
 }
 Look material() {
     std::uint32_t setup[40]{};
@@ -75,34 +72,14 @@ void draw_materials() {
     }
 }
 }
-extern "C" void wgpuDevicePushErrorScope(WGPUDevice d,WGPUErrorFilter filter) {
-    assert(d==device);
-    std::lock_guard lock(driver);scopes.push_back(filter);
-}
-extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice d,const WGPURenderPipelineDescriptor *desc) {
+extern "C" At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice d,const At1HalRenderPipelineDescriptor *desc) {
     assert(d==device&&desc);
     std::lock_guard lock(driver);
-    resources.push_back({reject,false});
-    return reinterpret_cast<WGPURenderPipeline>(&resources.back());
+    if (reject) return nullptr;
+    resources.emplace_back();
+    return reinterpret_cast<At1HalRenderPipeline>(&resources.back());
 }
-extern "C" WGPUFuture wgpuDevicePopErrorScope(WGPUDevice d,WGPUPopErrorScopeCallbackInfo callback) {
-    assert(d==device&&callback.callback);
-    WGPUErrorFilter filter;
-    { std::lock_guard lock(driver);assert(!scopes.empty());filter=scopes.back();scopes.pop_back(); }
-    const auto error=reject&&filter==WGPUErrorFilter_Validation?WGPUErrorType_Validation:WGPUErrorType_NoError;
-    if (defer) { assert(!pending.callback);pending=callback;pending_error=error; }
-    else callback.callback(WGPUPopErrorScopeStatus_Success,error,{},callback.userdata1,callback.userdata2);
-    return {};
-}
-extern "C" WGPUBool wgpuDevicePoll(WGPUDevice d,WGPUBool,const WGPUSubmissionIndex *) {
-    assert(d==device);
-    if (pending.callback) {
-        const auto callback=pending;pending=WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-        callback.callback(WGPUPopErrorScopeStatus_Success,pending_error,{},callback.userdata1,callback.userdata2);
-    }
-    return true;
-}
-extern "C" void wgpuRenderPipelineRelease(WGPURenderPipeline handle) {
+extern "C" void at1HalRenderPipelineRelease(At1HalRenderPipeline handle) {
     assert(handle);
     std::lock_guard lock(driver);
     auto &p=*reinterpret_cast<Pipeline *>(handle);assert(!p.released);p.released=true;
@@ -113,15 +90,15 @@ int main(int argc,char **argv) {
     Context context{};context.device=device;
     context.localized_title_rgba8=mode=="localized";
     g_gpu.ctx=&context;
-    g_gpu.render_module=token<WGPUShaderModule>();
-    g_gpu.render_pl=token<WGPUPipelineLayout>();
-    g_gpu.world_pl=token<WGPUPipelineLayout,1>();
+    g_gpu.render_module=token<At1HalShaderModule>();
+    g_gpu.render_pl=token<At1HalPipelineLayout>();
+    g_gpu.world_pl=token<At1HalPipelineLayout,1>();
     if (mode=="diagnostics") {
         const PipelineSite site{1310,4,2,1,118};
         auto look=material();
-        reject=defer=true;
+        reject=true;
         assert(!pipeline_for(look,false,false,&site,PipelineUse::Startup));
-        reject=defer=false;
+        reject=false;
         usable(pipeline_for(look,false,false,&site,PipelineUse::Draw));
         // Enough distinct requests to prove logging stays bounded, without
         // depending on a particular budget, key representation or warm list.
@@ -131,9 +108,9 @@ int main(int argc,char **argv) {
             usable(pipeline_for(look,false,false,&site,PipelineUse::Draw));
         }
     } else {
-        reject=mode.ends_with("retry");defer=reject;
+        reject=mode.ends_with("retry");
         prepare_scene_pipelines(mode.starts_with("batch"));
-        reject=defer=false;
+        reject=false;
         draw_materials(); // optional startup failure must not poison real draws
         if (mode=="batch-qa") {
             const auto key=std::to_string(pipe_key(material(),false,false));
@@ -143,7 +120,5 @@ int main(int argc,char **argv) {
         prepare_scene_pipelines(mode.starts_with("batch"));
         draw_materials();
     }
-    assert(scopes.empty()&&!pending.callback);
-    for (const auto &p:resources) assert(!p.rejected||p.released);
-    std::puts("PASS startup recovery, usable material pipelines and validation cleanup");
+    std::puts("PASS startup recovery, usable material pipelines");
 }

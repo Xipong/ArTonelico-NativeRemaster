@@ -122,11 +122,14 @@ void source_override(const std::filesystem::path &dir,const Bytes &bytes,const a
     // A different VRAM allocation and transfer pitch retain source identity and
     // reuse immutable DDS bytes. No TBP/CBP/texture-number aliases are authored.
     const auto relocated=upload(bytes,768,5120);
-    check(g_hd.lookup(relocated)==image,"source identity depended on VRAM address");
+    at1::hd::SourceMatch observed;
+    check(g_hd.lookup_observed(relocated,observed)==image && observed.status==at1::hd::SourceMatch::Status::unique_package_content,
+          "combined draw lookup lost source identity or immutable DDS");
     auto duplicate=std::make_shared<at1::resources::SourceCatalog>(*catalog);
     duplicate->assets.push_back(*source.asset);duplicate->assets.back().asset_id="at1:"+std::string(64,'0');
     g_hd.bind_sources(duplicate);
-    check(!g_hd.lookup(relocated),"ambiguous source used a cached source-id replacement");
+    check(!g_hd.lookup_observed(relocated,observed) && observed.status==at1::hd::SourceMatch::Status::ambiguous,
+          "ambiguous source used a cached source-id replacement");
     g_hd.bind_sources(catalog);
     const std::uint32_t unknown[11]={0,1,0x3f,0,0,1,0,1,0,0,32};
     g_hd.upload(unknown,Bytes(4));

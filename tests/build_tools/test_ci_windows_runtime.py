@@ -68,7 +68,6 @@ class SDKCache(unittest.TestCase):
             'sdl':['SDL2-2.32.10/x86_64-w64-mingw32/bin/SDL2.dll',
                    'SDL2-2.32.10/x86_64-w64-mingw32/include/SDL2/SDL.h',
                    'SDL2-2.32.10/x86_64-w64-mingw32/lib/cmake/SDL2/sdl2-config.cmake'],
-            'wgpu':['lib/libwgpu_native.a','include/webgpu/webgpu.h'],
         }
         self.deps={}
         for name,members in files.items():
@@ -145,6 +144,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
             write(src/'upstream/runtime/LICENSE','runtime license')
             write(src/'upstream/runtime/runtime/src/ipu/NOTICE','ipu notice')
             write(src/'native/port_launcher.cpp','int launcher;\n')
+            write(src/'native/hal/Cargo.lock','HAL lock fixture')
+            write(root/'hal.a','HAL archive fixture')
             write(src/'licenses/project.txt','project license')
             subprocess.run(['git','init','-q',src],check=True)
             subprocess.run(['git','-C',src,'add','.'],check=True)
@@ -183,7 +184,9 @@ class CIWorkspaceIntegration(unittest.TestCase):
             with mock.patch.object(sys,'path',[str(ROOT/'tools'),*sys.path]):
                 import build_windows
                 import package_port
-                with mock.patch.object(ci,'run',side_effect=invoke), \
+                import build_wgpu_hal
+                with mock.patch.object(build_wgpu_hal,'build',return_value=root/'hal.a'), \
+                        mock.patch.object(ci,'run',side_effect=invoke), \
                         mock.patch.object(build_windows,'NATIVE_TRANSFORMS',()), \
                         mock.patch.object(build_windows,'bootstrap_entries',return_value={}), \
                         mock.patch.object(package_port,'pe_imports',return_value={}), \

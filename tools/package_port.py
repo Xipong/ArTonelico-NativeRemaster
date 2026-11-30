@@ -44,6 +44,8 @@ def native_source_tools():
 _NATIVE_SOURCES = native_source_tools()
 
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
+HAL_HEADER = 'native/hal/include/at1/hal.h'
+HAL_DECLARATION_LICENSES = ('licenses/hal/LICENSE.MIT', 'licenses/hal/LICENSE.BSD-3-Clause')
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 EMBEDDED_ENTRY_SOURCES = {
     'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
@@ -215,7 +217,7 @@ RU_BATTLE_FORMAT_FIELDS = {
 }
 NAMED_TEXT_PART = re.compile(r'\{\{|\}\}|\{([a-z]+)\}|[^{}]+')
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
-                   '.json', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
+                   '.json', '.toml', '.lock', '.rs', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
 FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
                       '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1text', '.at1ui', '.at1labels', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
 SHA = re.compile(r'[0-9a-f]{64}\Z')
@@ -917,7 +919,7 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
                 selected = path.suffix == '.md'  # workbook/data are deliberately private
         if not selected:
             continue
-        if any(x.casefold() in {'private', 'generated', 'overlays', 'workbook', 'packets', 'artifacts'} for x in parts):
+        if any(x.casefold() in {'private', 'generated', 'overlays', 'workbook', 'packets', 'artifacts', 'target'} for x in parts):
             continue
         if re.fullmatch(r'(?:unit_[0-9a-fA-F]{4}|table)\.cpp', path.name):
             fail('generated game C++ in project source roster: ' + name)
@@ -938,12 +940,14 @@ def add_notices(payload: Payload, args):
                      'x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt'):
             payload.file(args.mingw_root, name, 'licenses/llvm-mingw/' + name)
         payload.file(args.sdl_root, 'include/SDL2/SDL.h', 'licenses/SDL2/SDL.h')
-        # wgpu's binary release omits licensing. Require separately prepared upstream
-        # license texts AND a dependency notice inventory; never silently omit them.
+        # The HAL static archive and its dependencies ship with a notice inventory.
         for name in ('LICENSE.MIT', 'LICENSE.APACHE', 'NOTICE'):
             if contained(args.wgpu_notices, name).stat().st_size == 0:
                 fail('empty wgpu notice: ' + name)
         payload.tree(args.wgpu_notices, 'licenses/wgpu')
+    elif (args.project / HAL_HEADER).is_file():
+        for name in HAL_DECLARATION_LICENSES:
+            payload.file(args.project, name)
 
 
 def inventory_dependencies(payload: Payload) -> dict:
@@ -963,7 +967,7 @@ def inventory_dependencies(payload: Payload) -> dict:
                     fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
                 resolutions[kind + ':' + dep] = resolution
         result[name] = {**info, 'resolutions': resolutions}
-    result['dynamic_loads'] = {'wgpu': 'statically linked; no wgpu_native.dll requirement',
+    result['dynamic_loads'] = {'wgpu-hal': 'project-owned static adapter; no wgpu-core or wgpu-native runtime',
                                'live_compilers': 'EE/VU live compilation disabled at game startup',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
     return result
@@ -1526,7 +1530,7 @@ def prepare(args):
                                        'Regenerate game code privately from the matching boot.elf. The runtime uses only imported component data.\n'
                                        'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n').encode())
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
-                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'wgpu-native v29.0.1.1 static'],
+                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, direct wgpu-hal (Cargo.lock)'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',
                         'reproducibility': 'source/input provenance; not a bit-for-bit reproducible binary claim'}
     payload.add('NOTICES.md', (
@@ -2030,6 +2034,8 @@ def verify_archive(path: Path) -> dict:
             fail('missing or oversized font profile catalog')
         font_members = font_tools.members(archive.read(font_tools.CATALOG))
         required = {*font_members, *READER_FILES, 'NOTICES.md', 'licenses/runtime/LICENSE'}
+        if HAL_HEADER in names:
+            required.update(HAL_DECLARATION_LICENSES)
         present_fonts = {n: manifest['files'][n] for n in names if n.startswith('assets/fonts/')}
         if set(font_members) != set(present_fonts) or any(
                 pin is not None and present_fonts[name].get('sha256') != pin for name, pin in font_members.items()):

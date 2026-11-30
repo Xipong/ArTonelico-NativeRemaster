@@ -1,7 +1,8 @@
 #pragma once
 
 #include "native_parameter_arena.hpp"
-#include <webgpu/webgpu.h>
+#include "native_texture_versions.hpp"
+#include <at1/hal.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -51,7 +52,7 @@ struct ImportRect {
 class Coverage {
     static constexpr std::uint32_t inline_mask_min=0x00800000u;
     std::vector<std::uint32_t> words_=std::vector<std::uint32_t>(512,0);
-    mutable WGPUBuffer buffer_{};
+    mutable At1HalBuffer buffer_{};
     std::bitset<512> pages_;
     bool partial_words_{}; // conservative across overlapping writes
 
@@ -84,29 +85,50 @@ class Coverage {
         else for(unsigned i=0;i<2048;++i) dst[i]|=bits;
     }
     void discard_buffer() {
-        if(buffer_) {wgpuBufferRelease(buffer_);buffer_=nullptr;}
+        if(buffer_) {at1HalBufferRelease(buffer_);buffer_=nullptr;}
     }
 public:
     Coverage()=default;
     Coverage(const Coverage &)=delete;
     Coverage &operator=(const Coverage &)=delete;
-    ~Coverage() {if(buffer_) wgpuBufferRelease(buffer_);}
+    ~Coverage() {if(buffer_) at1HalBufferRelease(buffer_);}
     bool empty() const noexcept {return pages_.none();}
     const std::bitset<512> &pages() const noexcept {return pages_;}
     bool partial_words() const noexcept {return partial_words_;}
     bool page(unsigned page) const noexcept {return page<512 && pages_[page];}
     std::uint64_t bytes() const { return words_.size()*sizeof(std::uint32_t); }
-    void merge(const Coverage &other,const std::bitset<512> &pages) {
-        if(&other==this) return;
+    bool covers(const std::bitset<512> &pages,std::uint32_t bits) const {
+        if ((pages & ~pages_).any()) return false;
+        bool covered=true;
+        texture_import::visit_page_blocks(pages,[&](unsigned block,std::uint64_t selected) {
+            while (selected && covered) {
+                const auto entry=words_[block*64+std::countr_zero(selected)];
+                // Only an inline whole-page mask proves all contributing
+                // bits gone. Never scan a sparse page on a texture lookup.
+                covered=entry>=inline_mask_min && (entry&bits)==bits;
+                selected&=selected-1;
+            }
+        },std::make_index_sequence<8>{});
+        return covered;
+    }
+    bool merge(const Coverage &other,const std::bitset<512> &pages) {
+        if(&other==this) return false;
+        bool added=false;
         partial_words_|=other.partial_words_;
         const auto shared=pages & other.pages_;
         for(unsigned page=0;page<512;++page) if(shared[page]) {
             const auto entry=other.words_[page];
             const auto current=words_[page];
             if(current==~0u) continue;
+            if(entry==~0u) {
+                // A whole-page write supersedes even a fragmented exclusion.
+                // Keep the proof inline instead of walking 2048 stale words.
+                discard_buffer();words_[page]=~0u;pages_.set(page);added=true;
+                continue;
+            }
             if(!current || current>=inline_mask_min) {
                 if(entry>=inline_mask_min) {
-                    if(entry&~current) {discard_buffer();cover_page(page,entry);}
+                    if(entry&~current) {discard_buffer();cover_page(page,entry);added=true;}
                     continue;
                 }
                 const auto *src=other.words_.data()+entry;
@@ -116,6 +138,7 @@ public:
                 discard_buffer(); // invalidate before an allocating mutation
                 auto *dst=page_words(page);
                 for(unsigned i=0;i<2048;++i) dst[i]|=src[i];
+                added=true;
             } else {
                 auto *dst=words_.data()+current;
                 const auto *src=entry<inline_mask_min ? other.words_.data()+entry : nullptr;
@@ -127,9 +150,10 @@ public:
                 }
                 // A previous encoded draw owns its old bound copy. Retain
                 // its immutable GPU buffer if the exclusion did not change.
-                if(changed) discard_buffer();
+                if(changed) {discard_buffer();added=true;}
             }
         }
+        return added;
     }
     void mark(std::uint32_t word,std::uint32_t bits) {
         if(!bits) return;
@@ -255,12 +279,12 @@ public:
         }
         if(first<last && (last&3u)) mark(end,bits&((1u<<((last&3u)*8))-1u));
     }
-    WGPUBuffer buffer(WGPUDevice device,WGPUQueue queue) const {
+    At1HalBuffer buffer(At1HalDevice device,At1HalQueue queue) const {
         if(!buffer_) {
-            auto d=WGPU_BUFFER_DESCRIPTOR_INIT;
-            d.size=words_.size()*sizeof(std::uint32_t);d.usage=WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst;
-            buffer_=wgpuDeviceCreateBuffer(device,&d);
-            wgpuQueueWriteBuffer(queue,buffer_,0,words_.data(),d.size);
+            auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+            d.size=words_.size()*sizeof(std::uint32_t);d.usage=At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst;
+            buffer_=at1HalDeviceCreateBuffer(device,&d);
+            at1HalQueueWriteBuffer(queue,buffer_,0,words_.data(),d.size);
         }
         return buffer_;
     }
@@ -278,7 +302,7 @@ fn covered_word(word:u32)->u32 {
 
 struct NativePlane {
     Layout layout{};
-    WGPUTextureView color_view{},depth_view{};
+    At1HalTextureView color_view{},depth_view{};
     bool depth{};
     std::uint64_t revision{};
     std::shared_ptr<const Coverage> excluded;
@@ -409,8 +433,8 @@ class Bridge {
     struct Surface {
         Layout layout;
         std::bitset<512> color_pages,depth_pages;
-        WGPUTexture color{}, depth{};
-        WGPUTextureView color_view{}, depth_view{};
+        At1HalTexture color{}, depth{};
+        At1HalTextureView color_view{}, depth_view{};
         bool color_dirty{},depth_dirty{};
         std::uint64_t color_revision{},depth_revision{};
         std::uint64_t color_order{},depth_order{};
@@ -419,19 +443,19 @@ class Bridge {
         Surface(const Surface &) = delete;
         Surface &operator=(const Surface &) = delete;
         ~Surface() { release(); }
-        static void set_plane(WGPUTexture &owned,WGPUTextureView &owned_view,
-                              WGPUTexture texture,WGPUTextureView view) {
+        static void set_plane(At1HalTexture &owned,At1HalTextureView &owned_view,
+                              At1HalTexture texture,At1HalTextureView view) {
             if(owned==texture && owned_view==view) return;
-            if(texture) wgpuTextureAddRef(texture);
-            if(view) wgpuTextureViewAddRef(view);
-            if(owned_view) wgpuTextureViewRelease(owned_view);
-            if(owned) wgpuTextureRelease(owned);
+            if(texture) at1HalTextureAddRef(texture);
+            if(view) at1HalTextureViewAddRef(view);
+            if(owned_view) at1HalTextureViewRelease(owned_view);
+            if(owned) at1HalTextureRelease(owned);
             owned=texture;owned_view=view;
         }
-        void set_color(WGPUTexture texture=nullptr,WGPUTextureView view=nullptr) {
+        void set_color(At1HalTexture texture=nullptr,At1HalTextureView view=nullptr) {
             set_plane(color,color_view,texture,view);
         }
-        void set_depth(WGPUTexture texture=nullptr,WGPUTextureView view=nullptr) {
+        void set_depth(At1HalTexture texture=nullptr,At1HalTextureView view=nullptr) {
             set_plane(depth,depth_view,texture,view);
         }
         void release() { set_color();set_depth(); }
@@ -448,20 +472,20 @@ class Bridge {
             }
         return pages;
     }
-    WGPUDevice device_{};
-    WGPUBindGroupLayout layout_{};
-    WGPUBindGroupLayout import_layout_{}, depth_import_layout_{};
-    WGPUBindGroupLayout depth_sync_layout_[2]{}; // snapshot, in-place
-    WGPUComputePipeline pipeline_{}, import_pipeline_{}, copy_plane_pipeline_{};
-    WGPUComputePipeline depth_sync_pipeline_[2]{};
-    WGPURenderPipeline depth_import_pipeline_{},complete_import_pipeline_{};
-    WGPUBindGroupLayout complete_import_layout_{};
-    WGPUBuffer empty_coverage_{};
+    At1HalDevice device_{};
+    At1HalBindGroupLayout layout_{};
+    At1HalBindGroupLayout import_layout_{}, depth_import_layout_{};
+    At1HalBindGroupLayout depth_sync_layout_[2]{}; // snapshot, in-place
+    At1HalComputePipeline pipeline_{}, import_pipeline_{}, copy_plane_pipeline_{};
+    At1HalComputePipeline depth_sync_pipeline_[2]{};
+    At1HalRenderPipeline depth_import_pipeline_{},complete_import_pipeline_{};
+    At1HalBindGroupLayout complete_import_layout_{};
+    At1HalBuffer empty_coverage_{};
     // Fixed compute layouts still declare both bindings for single-plane work.
-    WGPUTextureView empty_color_{},empty_depth_{};
-    NativeParameterArena<16,WGPUBufferUsage_Uniform> params_;
+    At1HalTextureView empty_color_{},empty_depth_{};
+    NativeParameterArena<16,At1HalBufferUsage_Uniform> params_;
     std::map<std::array<std::uint32_t,5>,Surface> surfaces_;
-    WGPURenderPipeline copy_color_pipeline_[6]{},copy_sampled_depth_pipeline_[6]{};
+    At1HalRenderPipeline copy_color_pipeline_[6]{},copy_sampled_depth_pipeline_[6]{};
     std::uint64_t serial_{};
     std::size_t dirty_planes_{};
     void set_dirty(bool &slot,bool value) {
@@ -478,64 +502,63 @@ public:
         forget_sources();
         params_.reset();
         for (auto &p:copy_color_pipeline_) {
-            if(p) wgpuRenderPipelineRelease(p);
+            if(p) at1HalRenderPipelineRelease(p);
             p=nullptr;
         }
         for(auto &p:copy_sampled_depth_pipeline_) {
-            if(p) wgpuRenderPipelineRelease(p);
+            if(p) at1HalRenderPipelineRelease(p);
             p=nullptr;
         }
-        if(pipeline_) wgpuComputePipelineRelease(pipeline_);
-        if(copy_plane_pipeline_) wgpuComputePipelineRelease(copy_plane_pipeline_);
-        if(import_pipeline_) wgpuComputePipelineRelease(import_pipeline_);
+        if(pipeline_) at1HalComputePipelineRelease(pipeline_);
+        if(copy_plane_pipeline_) at1HalComputePipelineRelease(copy_plane_pipeline_);
+        if(import_pipeline_) at1HalComputePipelineRelease(import_pipeline_);
         discard_depth_sync(false);
         discard_depth_sync(true);
-        if(depth_import_pipeline_) wgpuRenderPipelineRelease(depth_import_pipeline_);
-        if(complete_import_pipeline_) wgpuRenderPipelineRelease(complete_import_pipeline_);
-        if(complete_import_layout_) wgpuBindGroupLayoutRelease(complete_import_layout_);
+        if(depth_import_pipeline_) at1HalRenderPipelineRelease(depth_import_pipeline_);
+        if(complete_import_pipeline_) at1HalRenderPipelineRelease(complete_import_pipeline_);
+        if(complete_import_layout_) at1HalBindGroupLayoutRelease(complete_import_layout_);
         complete_import_pipeline_=nullptr;complete_import_layout_=nullptr;
-        if(empty_coverage_) wgpuBufferRelease(empty_coverage_);
-        if(empty_color_) wgpuTextureViewRelease(std::exchange(empty_color_,nullptr));
-        if(empty_depth_) wgpuTextureViewRelease(std::exchange(empty_depth_,nullptr));
-        if(layout_) wgpuBindGroupLayoutRelease(layout_);
-        if(import_layout_) wgpuBindGroupLayoutRelease(import_layout_);
-        if(depth_import_layout_) wgpuBindGroupLayoutRelease(depth_import_layout_);
+        if(empty_coverage_) at1HalBufferRelease(empty_coverage_);
+        if(empty_color_) at1HalTextureViewRelease(std::exchange(empty_color_,nullptr));
+        if(empty_depth_) at1HalTextureViewRelease(std::exchange(empty_depth_,nullptr));
+        if(layout_) at1HalBindGroupLayoutRelease(layout_);
+        if(import_layout_) at1HalBindGroupLayoutRelease(import_layout_);
+        if(depth_import_layout_) at1HalBindGroupLayoutRelease(depth_import_layout_);
         pipeline_=nullptr;copy_plane_pipeline_=nullptr;import_pipeline_=nullptr;depth_import_pipeline_=nullptr;
         layout_=nullptr;import_layout_=nullptr;depth_import_layout_=nullptr;device_=nullptr;empty_coverage_=nullptr;
     }
-    bool initialize(WGPUDevice device) {
+    bool initialize(At1HalDevice device) {
         if(device_==device && pipeline_ && import_pipeline_ && complete_import_layout_ &&
            empty_coverage_ && empty_color_ && empty_depth_) return true;
         reset(); device_=device;
-        WGPUBindGroupLayoutEntry entries[5];
+        At1HalBindGroupLayoutEntry entries[5];
         for(unsigned i=0;i<5;++i) {
-            entries[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-            entries[i].binding=i;entries[i].visibility=WGPUShaderStage_Compute;
+            entries[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+            entries[i].binding=i;entries[i].visibility=At1HalShaderStage_Compute;
         }
-        entries[0].buffer.type=WGPUBufferBindingType_Storage;
-        entries[1].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
-        entries[2].texture.sampleType=WGPUTextureSampleType_UnfilterableFloat;
-        entries[2].texture.viewDimension=WGPUTextureViewDimension_2D;
-        entries[3].texture.sampleType=WGPUTextureSampleType_Uint;
-        entries[3].texture.viewDimension=WGPUTextureViewDimension_2D;
-        entries[4].buffer.type=WGPUBufferBindingType_Uniform;
-        auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        entries[0].buffer.type=At1HalBufferBindingType_Storage;
+        entries[1].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+        entries[2].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
+        entries[2].texture.viewDimension=At1HalTextureViewDimension_2D;
+        entries[3].texture.sampleType=At1HalTextureSampleType_Uint;
+        entries[3].texture.viewDimension=At1HalTextureViewDimension_2D;
+        entries[4].buffer.type=At1HalBufferBindingType_Uniform;
+        auto ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
         ld.entryCount=5;ld.entries=entries;
-        layout_=wgpuDeviceCreateBindGroupLayout(device,&ld);
-        auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        layout_=at1HalDeviceCreateBindGroupLayout(device,&ld);
+        auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
         pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&layout_;
-        const auto pl=wgpuDeviceCreatePipelineLayout(device,&pd);
-        auto source=WGPU_SHADER_SOURCE_WGSL_INIT;
-        source.code={shader,sizeof(shader)-1};
-        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&source.chain;
-        const auto module=wgpuDeviceCreateShaderModule(device,&md);
-        auto cd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        const auto pl=at1HalDeviceCreatePipelineLayout(device,&pd);
+        auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.code = {shader,sizeof(shader)-1};
+        const auto module=at1HalCompileShader(device,&md);
+        auto cd=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout=pl;cd.compute.module=module;
         cd.compute.entryPoint={"export_surface",14};
-        pipeline_=wgpuDeviceCreateComputePipeline(device,&cd);
+        pipeline_=at1HalDeviceCreateComputePipeline(device,&cd);
         cd.compute.entryPoint={"copy_native_plane",17};
-        copy_plane_pipeline_=wgpuDeviceCreateComputePipeline(device,&cd);
-        wgpuShaderModuleRelease(module);wgpuPipelineLayoutRelease(pl);
+        copy_plane_pipeline_=at1HalDeviceCreateComputePipeline(device,&cd);
+        at1HalShaderModuleRelease(module);at1HalPipelineLayoutRelease(pl);
         std::string import_code=shader;
         import_code.erase(import_code.find("fn store("));
         const auto replace=[&](const char *from,const char *to) {
@@ -654,61 +677,60 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
     if(write_depth) {textureStore(depth,vec2<i32>(id.xy),vec4<u32>(z,0u,0u,0u));}
 }
 )WGSL";
-        WGPUBindGroupLayoutEntry imports[8];
+        At1HalBindGroupLayoutEntry imports[8];
         std::copy(std::begin(entries),std::end(entries),imports);
-        imports[0].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
-        for(unsigned i=5;i<8;++i) {imports[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;imports[i].binding=i;imports[i].visibility=WGPUShaderStage_Compute;}
+        imports[0].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+        for(unsigned i=5;i<8;++i) {imports[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;imports[i].binding=i;imports[i].visibility=At1HalShaderStage_Compute;}
         imports[2].texture={};imports[3].texture={};
-        imports[2].storageTexture.access=imports[3].storageTexture.access=WGPUStorageTextureAccess_WriteOnly;
-        imports[2].storageTexture.viewDimension=imports[3].storageTexture.viewDimension=WGPUTextureViewDimension_2D;
-        imports[2].storageTexture.format=WGPUTextureFormat_RGBA8Unorm;
-        imports[3].storageTexture.format=WGPUTextureFormat_R32Uint;
-        imports[5].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
-        imports[6].texture.sampleType=WGPUTextureSampleType_UnfilterableFloat;
-        imports[7].texture.sampleType=WGPUTextureSampleType_Uint;
-        imports[6].texture.viewDimension=imports[7].texture.viewDimension=WGPUTextureViewDimension_2D;
+        imports[2].storageTexture.access=imports[3].storageTexture.access=At1HalStorageTextureAccess_WriteOnly;
+        imports[2].storageTexture.viewDimension=imports[3].storageTexture.viewDimension=At1HalTextureViewDimension_2D;
+        imports[2].storageTexture.format=At1HalTextureFormat_RGBA8Unorm;
+        imports[3].storageTexture.format=At1HalTextureFormat_R32Uint;
+        imports[5].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+        imports[6].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
+        imports[7].texture.sampleType=At1HalTextureSampleType_Uint;
+        imports[6].texture.viewDimension=imports[7].texture.viewDimension=At1HalTextureViewDimension_2D;
         ld.entries=imports;ld.entryCount=8;
-        import_layout_=wgpuDeviceCreateBindGroupLayout(device,&ld);
+        import_layout_=at1HalDeviceCreateBindGroupLayout(device,&ld);
         pd.bindGroupLayouts=&import_layout_;
-        const auto import_pl=wgpuDeviceCreatePipelineLayout(device,&pd);
-        source.code={import_code.data(),import_code.size()};
-        const auto import_module=wgpuDeviceCreateShaderModule(device,&md);
+        const auto import_pl=at1HalDeviceCreatePipelineLayout(device,&pd);
+        md.code={import_code.data(),import_code.size()};
+        const auto import_module=at1HalCompileShader(device,&md);
         cd.layout=import_pl;cd.compute.module=import_module;cd.compute.entryPoint={"import_surface",14};
-        import_pipeline_=wgpuDeviceCreateComputePipeline(device,&cd);
+        import_pipeline_=at1HalDeviceCreateComputePipeline(device,&cd);
         // Full initialization has no old lanes to preserve. All three native
         // attachments can be produced by the same fragment invocation.
-        auto rd=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto rd=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
         rd.vertex.module=import_module;rd.vertex.entryPoint={"vertex",6};
-        WGPUColorTargetState targets[]{WGPU_COLOR_TARGET_STATE_INIT,WGPU_COLOR_TARGET_STATE_INIT};
-        targets[0].format=WGPUTextureFormat_RGBA8Unorm;targets[1].format=WGPUTextureFormat_R32Uint;
-        auto fs=WGPU_FRAGMENT_STATE_INIT;fs.module=import_module;fs.entryPoint={"import_complete",15};
+        At1HalColorTargetState targets[]{AT1_HAL_COLOR_TARGET_STATE_INIT,AT1_HAL_COLOR_TARGET_STATE_INIT};
+        targets[0].format=At1HalTextureFormat_RGBA8Unorm;targets[1].format=At1HalTextureFormat_R32Uint;
+        auto fs=AT1_HAL_FRAGMENT_STATE_INIT;fs.module=import_module;fs.entryPoint={"import_complete",15};
         fs.targetCount=2;fs.targets=targets;rd.fragment=&fs;
-        auto ds=WGPU_DEPTH_STENCIL_STATE_INIT;ds.format=WGPUTextureFormat_Depth32Float;
-        ds.depthWriteEnabled=WGPUOptionalBool_True;ds.depthCompare=WGPUCompareFunction_Always;rd.depthStencil=&ds;
-        complete_import_pipeline_=wgpuDeviceCreateRenderPipeline(device,&rd);
-        if(complete_import_pipeline_) complete_import_layout_=wgpuRenderPipelineGetBindGroupLayout(complete_import_pipeline_,0);
-        wgpuShaderModuleRelease(import_module);wgpuPipelineLayoutRelease(import_pl);
-        auto empty=WGPU_BUFFER_DESCRIPTOR_INIT;empty.size=4;empty.usage=WGPUBufferUsage_Storage;
-        empty_coverage_=wgpuDeviceCreateBuffer(device,&empty);
-        auto texture=WGPU_TEXTURE_DESCRIPTOR_INIT;
-        texture.dimension=WGPUTextureDimension_2D;
+        auto ds=AT1_HAL_DEPTH_STENCIL_STATE_INIT;ds.format=At1HalTextureFormat_Depth32Float;
+        ds.depthWriteEnabled=At1HalOptionalBool_True;ds.depthCompare=At1HalCompareFunction_Always;rd.depthStencil=&ds;
+        complete_import_pipeline_=at1HalDeviceCreateRenderPipeline(device,&rd);
+        if(complete_import_pipeline_) complete_import_layout_=at1HalRenderPipelineGetBindGroupLayout(complete_import_pipeline_,0);
+        at1HalShaderModuleRelease(import_module);at1HalPipelineLayoutRelease(import_pl);
+        auto empty=AT1_HAL_BUFFER_DESCRIPTOR_INIT;empty.size=4;empty.usage=At1HalBufferUsage_Storage;
+        empty_coverage_=at1HalDeviceCreateBuffer(device,&empty);
+        auto texture=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
         texture.size={1,1,1};texture.mipLevelCount=texture.sampleCount=1;
-        texture.usage=WGPUTextureUsage_TextureBinding;
-        const auto empty_view=[&](WGPUTextureFormat format) {
+        texture.usage=At1HalTextureUsage_TextureBinding;
+        const auto empty_view=[&](At1HalTextureFormat format) {
             texture.format=format;
-            const auto plane=wgpuDeviceCreateTexture(device,&texture);
-            if(!plane) return WGPUTextureView{};
-            const auto view=wgpuTextureCreateView(plane,nullptr);
-            wgpuTextureRelease(plane);
+            const auto plane=at1HalDeviceCreateTexture(device,&texture);
+            if(!plane) return At1HalTextureView{};
+            const auto view=at1HalTextureCreateView(plane,nullptr);
+            at1HalTextureRelease(plane);
             return view;
         };
-        empty_color_=empty_view(WGPUTextureFormat_RGBA8Unorm);
-        empty_depth_=empty_view(WGPUTextureFormat_R32Uint);
+        empty_color_=empty_view(At1HalTextureFormat_RGBA8Unorm);
+        empty_depth_=empty_view(At1HalTextureFormat_R32Uint);
         return pipeline_ && layout_ && import_pipeline_ && import_layout_ && complete_import_layout_ &&
             empty_coverage_ && empty_color_ && empty_depth_;
     }
-    void record(Layout layout,WGPUTexture color,WGPUTextureView color_view,
-                WGPUTexture depth,WGPUTextureView depth_view,bool written=true) {
+    void record(Layout layout,At1HalTexture color,At1HalTextureView color_view,
+                At1HalTexture depth,At1HalTextureView depth_view,bool written=true) {
         if(!layout.valid() || !color || !color_view || !depth || !depth_view) return;
         // A masked refresh updates the render attachment, not packed-memory
         // ownership. source_write() already made the transferred bits come
@@ -758,7 +780,7 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
     std::size_t dirty_plane_count() const noexcept { return dirty_planes_; }
     void forget_sources() {surfaces_.clear();dirty_planes_=0;}
     std::uint64_t retained_bytes() const {
-        std::unordered_set<WGPUTexture> unique;
+        std::unordered_set<At1HalTexture> unique;
         std::uint64_t bytes=0;
         for(const auto &[key,s]:surfaces_) {
             const auto plane_bytes=std::uint64_t(s.layout.width)*s.layout.height*4;
@@ -773,11 +795,11 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         for(auto &[key,s]:surfaces_) {
             if(s.layout.color && (coverage.pages() & s.color_pages).any()) {
                 if(!s.color_excluded)s.color_excluded=std::make_shared<Coverage>();
-                s.color_excluded->merge(coverage,s.color_pages);s.color_revision=++serial_;
+                if(s.color_excluded->merge(coverage,s.color_pages)) s.color_revision=++serial_;
             }
             if(s.layout.depth && (coverage.pages() & s.depth_pages).any()) {
                 if(!s.depth_excluded)s.depth_excluded=std::make_shared<Coverage>();
-                s.depth_excluded->merge(coverage,s.depth_pages);s.depth_revision=++serial_;
+                if(s.depth_excluded->merge(coverage,s.depth_pages)) s.depth_revision=++serial_;
             }
         }
     }
@@ -792,11 +814,16 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
             for(unsigned depth=0;depth<2;++depth) {
                 if(!(depth?s.layout.depth:s.layout.color)) continue;
                 auto layout=s.layout;layout.color=!depth;layout.depth=depth;
-                if(reads && (*reads & (depth?s.depth_pages:s.color_pages)).none()) continue;
-                if(high_lane && ((depth ? layout.zpsm : layout.fpsm)&15u)==1u) continue;
+                const auto &pages=depth?s.depth_pages:s.color_pages;
+                const auto selected=reads ? *reads & pages : pages;
+                if(selected.none()) continue;
+                const auto bits=((depth ? layout.zpsm : layout.fpsm)&15u)==1u ? 0x00ffffffu : 0xffffffffu;
+                if(high_lane && !(bits&0xff000000u)) continue;
+                const auto &excluded=depth?s.depth_excluded:s.color_excluded;
+                if(excluded && excluded->covers(selected,high_lane ? bits&0xff000000u : bits)) continue;
                 result.push_back({layout,depth ? empty_color_ : s.color_view,
                     depth ? s.depth_view : empty_depth_,bool(depth),
-                    depth?s.depth_revision:s.color_revision,depth?s.depth_excluded:s.color_excluded,
+                    depth?s.depth_revision:s.color_revision,excluded,
                     depth?s.depth_order:s.color_order});
             }
         }
@@ -886,7 +913,7 @@ fn packed_color(rgba:vec4u,psm:u32)->u32 {
     // Color transfers with a direction or format change preserve the exact
     // source bits. A CT24 target masks alpha instead of taking a destination
     // snapshot; only aliasing the actual source requires linear scratch.
-    WGPURenderPipeline copy_color_pipeline(bool snapshot,bool from_depth,bool rgb_only) {
+    At1HalRenderPipeline copy_color_pipeline(bool snapshot,bool from_depth,bool rgb_only) {
         auto &pipeline=copy_color_pipeline_[(from_depth?4u:unsigned(snapshot)*2u)+unsigned(rgb_only)];
         if(pipeline) return pipeline;
         const auto code=std::string(attachment_raster)+encode_copy_color+R"WGSL(
@@ -925,72 +952,70 @@ fn converted(word:u32)->vec4f {
     return converted(packed_color(bytes(snapshot_rows[delta.y*plan.extent.z+delta.x]),plan.config.x));
 }
 )WGSL";
-        auto wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
-        wgsl.code={code.data(),code.size()};
-        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-        md.nextInChain=&wgsl.chain;
-        const auto module=wgpuDeviceCreateShaderModule(device_,&md);
+        auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.code = {code.data(),code.size()};
+        const auto module=at1HalCompileShader(device_,&md);
         if(!module) return nullptr;
-        auto target=WGPU_COLOR_TARGET_STATE_INIT;
-        target.format=WGPUTextureFormat_RGBA8Unorm;
-        if(rgb_only) target.writeMask=WGPUColorWriteMask_Red|WGPUColorWriteMask_Green|WGPUColorWriteMask_Blue;
-        auto fragment=WGPU_FRAGMENT_STATE_INIT;
+        auto target=AT1_HAL_COLOR_TARGET_STATE_INIT;
+        target.format=At1HalTextureFormat_RGBA8Unorm;
+        if(rgb_only) target.writeMask=At1HalColorWriteMask_Red|At1HalColorWriteMask_Green|At1HalColorWriteMask_Blue;
+        auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
         fragment.module=module;
-        fragment.entryPoint=from_depth ? WGPUStringView{"depth_source",12} :
-            snapshot ? WGPUStringView{"snapshot",8} : WGPUStringView{"direct",6};
+        fragment.entryPoint=from_depth ? At1HalStringView{"depth_source",12} :
+            snapshot ? At1HalStringView{"snapshot",8} : At1HalStringView{"direct",6};
         fragment.targetCount=1;fragment.targets=&target;
-        auto desc=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
         desc.vertex.module=module;desc.vertex.entryPoint={"vertex",6};
         desc.fragment=&fragment;
-        pipeline=wgpuDeviceCreateRenderPipeline(device_,&desc);
-        wgpuShaderModuleRelease(module);
+        pipeline=at1HalDeviceCreateRenderPipeline(device_,&desc);
+        at1HalShaderModuleRelease(module);
         return pipeline;
     }
-    bool copy_converted_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUQueue queue,
+    bool copy_converted_color(At1HalEncoder encoder,At1HalComputePass &pass,At1HalQueue queue,
                               const Surface &source,const Surface &destination,
-                              const unsigned *read,const unsigned *write,unsigned scale,WGPUExtent3D extent,
-                              WGPUBuffer scratch,unsigned stride) {
+                              const unsigned *read,const unsigned *write,unsigned scale,At1HalExtent3D extent,
+                              At1HalBuffer scratch,unsigned stride) {
         const auto depth_mask=transfer_depth_mask(read[2]);
         const bool snapshot=!depth_mask && source.color==destination.color;
         const auto pipeline=copy_color_pipeline(snapshot,depth_mask!=0,write[2]==1u);
         if(!pipeline) return false;
-        const auto layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);
-        WGPUBindGroupEntry entries[2]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+        const auto layout=at1HalRenderPipelineGetBindGroupLayout(pipeline,0);
+        At1HalBindGroupEntry entries[2]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
         entries[0].binding=depth_mask?3:snapshot?1:0;
         if(snapshot) {
             entries[0].buffer=scratch;entries[0].size=std::uint64_t(stride)*extent.height;
         } else entries[0].textureView=depth_mask?source.depth_view:source.color_view;
         entries[1].binding=2;
-        const WGPUOrigin3D from{read[3]*scale,read[4]*scale,0},to{write[3]*scale,write[4]*scale,0};
+        const At1HalOrigin3D from{read[3]*scale,read[4]*scale,0},to{write[3]*scale,write[4]*scale,0};
         const std::array<std::uint32_t,16> values{to.x,to.y,from.x,from.y,read[2],write[2],write[7],scale,
             read[5],read[6],stride/4,depth_mask};
         params_.upload(device_,queue,values).bind(entries[1]);
-        auto bd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
         bd.layout=layout;bd.entries=entries;bd.entryCount=2;
-        const auto group=wgpuDeviceCreateBindGroup(device_,&bd);
-        wgpuBindGroupLayoutRelease(layout);
+        const auto group=at1HalDeviceCreateBindGroup(device_,&bd);
+        at1HalBindGroupLayoutRelease(layout);
         if(!group) return false;
         end_transfer_pass(pass);
         if(snapshot) {
-            auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             src.texture=source.color;src.origin=from;
-            auto buffer=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            auto buffer=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
             buffer.buffer=scratch;buffer.layout={0,stride,extent.height};
-            wgpuCommandEncoderCopyTextureToBuffer(encoder,&src,&buffer,&extent);
+            at1HalEncoderCopyTextureToBuffer(encoder,&src,&buffer,&extent);
         }
-        auto attachment=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        attachment.view=destination.color_view;attachment.loadOp=WGPULoadOp_Load;attachment.storeOp=WGPUStoreOp_Store;
-        auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        auto attachment=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        attachment.view=destination.color_view;attachment.loadOp=At1HalLoadOp_Load;attachment.storeOp=At1HalStoreOp_Store;
+        auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
         desc.colorAttachmentCount=1;desc.colorAttachments=&attachment;
-        const auto render=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
-        wgpuRenderPassEncoderSetPipeline(render,pipeline);
-        wgpuRenderPassEncoderSetBindGroup(render,0,group,0,nullptr);
-        wgpuRenderPassEncoderSetScissorRect(render,to.x,to.y,extent.width,extent.height);
-        wgpuRenderPassEncoderDraw(render,3,1,0,0);
-        wgpuRenderPassEncoderEnd(render);wgpuRenderPassEncoderRelease(render);wgpuBindGroupRelease(group);
+        const auto render=at1HalEncoderBeginRenderPass(encoder,&desc);
+        at1HalRenderPassSetPipeline(render,pipeline);
+        at1HalRenderPassSetBindGroup(render,0,group,0,nullptr);
+        at1HalRenderPassSetScissorRect(render,to.x,to.y,extent.width,extent.height);
+        at1HalRenderPassDraw(render,3,1,0,0);
+        at1HalRenderPassEnd(render);at1HalRenderPassRelease(render);at1HalBindGroupRelease(group);
         return true;
     }
-    WGPURenderPipeline copy_sampled_depth_pipeline(bool same,bool from_color,bool masked) {
+    At1HalRenderPipeline copy_sampled_depth_pipeline(bool same,bool from_color,bool masked) {
         auto &pipeline=copy_sampled_depth_pipeline_[(from_color?4u:unsigned(same)*2u)+unsigned(masked)];
         if(pipeline) return pipeline;
         const auto code=std::string(attachment_raster)+encode_copy_color+R"WGSL(
@@ -1047,30 +1072,30 @@ fn color_word(at:vec2u)->u32 {
     return finished(frozen_source(vec2u(pos.xy)-plan.origins.xy));
 }
 )WGSL";
-        auto wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;wgsl.code={code.data(),code.size()};
-        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&wgsl.chain;
-        const auto module=wgpuDeviceCreateShaderModule(device_,&md);
+        auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.code = {code.data(),code.size()};
+        const auto module=at1HalCompileShader(device_,&md);
         if(!module) return nullptr;
-        auto target=WGPU_COLOR_TARGET_STATE_INIT;target.format=WGPUTextureFormat_R32Uint;
-        auto fragment=WGPU_FRAGMENT_STATE_INIT;fragment.module=module;
+        auto target=AT1_HAL_COLOR_TARGET_STATE_INIT;target.format=At1HalTextureFormat_R32Uint;
+        auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;fragment.module=module;
         fragment.entryPoint=from_color
-            ? (masked ? WGPUStringView{"color_masked",12} : WGPUStringView{"color_full",10})
-            : same ? (masked ? WGPUStringView{"snapshot_masked",15} : WGPUStringView{"snapshot_full",13})
-            : (masked ? WGPUStringView{"direct_masked",13} : WGPUStringView{"direct_full",11});
+            ? (masked ? At1HalStringView{"color_masked",12} : At1HalStringView{"color_full",10})
+            : same ? (masked ? At1HalStringView{"snapshot_masked",15} : At1HalStringView{"snapshot_full",13})
+            : (masked ? At1HalStringView{"direct_masked",13} : At1HalStringView{"direct_full",11});
         fragment.targetCount=1;fragment.targets=&target;
-        auto ds=WGPU_DEPTH_STENCIL_STATE_INIT;ds.format=WGPUTextureFormat_Depth32Float;
-        ds.depthWriteEnabled=WGPUOptionalBool_True;ds.depthCompare=WGPUCompareFunction_Always;
-        auto desc=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;desc.vertex.module=module;
+        auto ds=AT1_HAL_DEPTH_STENCIL_STATE_INIT;ds.format=At1HalTextureFormat_Depth32Float;
+        ds.depthWriteEnabled=At1HalOptionalBool_True;ds.depthCompare=At1HalCompareFunction_Always;
+        auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;desc.vertex.module=module;
         desc.vertex.entryPoint={"vertex",6};desc.fragment=&fragment;desc.depthStencil=&ds;
-        pipeline=wgpuDeviceCreateRenderPipeline(device_,&desc);
-        wgpuShaderModuleRelease(module);
+        pipeline=at1HalDeviceCreateRenderPipeline(device_,&desc);
+        at1HalShaderModuleRelease(module);
         return pipeline;
     }
     template<class BeforeWrite>
-    bool copy_sampled_depth(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
-                           const Surface &source,WGPUTexture destination,WGPUTextureView exact,WGPUTextureView hardware,
-                           WGPUQueue queue,WGPUBuffer scratch,std::uint64_t scratch_bytes,
-                           const unsigned *read,const unsigned *write,unsigned scale,WGPUExtent3D extent,
+    bool copy_sampled_depth(At1HalEncoder encoder,At1HalComputePass &pass,
+                           const Surface &source,At1HalTexture destination,At1HalTextureView exact,At1HalTextureView hardware,
+                           At1HalQueue queue,At1HalBuffer scratch,std::uint64_t scratch_bytes,
+                           const unsigned *read,const unsigned *write,unsigned scale,At1HalExtent3D extent,
                            unsigned stride,unsigned source_mask,unsigned destination_mask,BeforeWrite before_write) {
         const bool from_color=transfer_color(read[2]);
         const bool same=!from_color && source.depth==destination;
@@ -1078,18 +1103,18 @@ fn color_word(at:vec2u)->u32 {
         const std::uint64_t bytes=std::uint64_t(stride)*extent.height;
         const std::uint64_t bound=bytes*(unsigned(masked)+unsigned(same));
         if(bound && (!scratch || bound>scratch_bytes ||
-           !(wgpuTextureGetUsage(destination)&WGPUTextureUsage_CopySrc))) return false;
+           !(at1HalTextureGetUsage(destination)&At1HalTextureUsage_CopySrc))) return false;
         const auto pipeline=copy_sampled_depth_pipeline(same,from_color,masked);
         if(!pipeline) return false;
-        const auto layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);
-        WGPUBindGroupEntry entries[3]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+        const auto layout=at1HalRenderPipelineGetBindGroupLayout(pipeline,0);
+        At1HalBindGroupEntry entries[3]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
         unsigned bindings=0;
         if(bound) {
             auto &snapshot=entries[bindings++];
             snapshot.binding=1;snapshot.buffer=scratch;snapshot.size=bound;
         }
         auto &uniform=entries[bindings++];uniform.binding=2;
-        const WGPUOrigin3D from{read[3]*scale,read[4]*scale,0},to{write[3]*scale,write[4]*scale,0};
+        const At1HalOrigin3D from{read[3]*scale,read[4]*scale,0},to{write[3]*scale,write[4]*scale,0};
         const std::array<std::uint32_t,16> values{to.x,to.y,from.x,from.y,from_color?read[2]:source_mask,destination_mask,write[7],scale,
             read[5],read[6],stride/4,masked ? unsigned(bytes/4) : 0u};
         params_.upload(device_,queue,values).bind(uniform);
@@ -1097,36 +1122,36 @@ fn color_word(at:vec2u)->u32 {
             auto &input=entries[bindings++];
             input.binding=from_color?3:0;input.textureView=from_color?source.color_view:source.depth_view;
         }
-        auto bd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;bd.layout=layout;bd.entries=entries;bd.entryCount=bindings;
-        const auto group=wgpuDeviceCreateBindGroup(device_,&bd);
-        wgpuBindGroupLayoutRelease(layout);
+        auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;bd.layout=layout;bd.entries=entries;bd.entryCount=bindings;
+        const auto group=at1HalDeviceCreateBindGroup(device_,&bd);
+        at1HalBindGroupLayoutRelease(layout);
         if(!group) return false;
         end_transfer_pass(pass);
         before_write();
-        auto tex=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;tex.texture=destination;tex.origin=to;
-        auto buf=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;buf.buffer=scratch;buf.layout={0,stride,extent.height};
-        if(masked) wgpuCommandEncoderCopyTextureToBuffer(encoder,&tex,&buf,&extent);
+        auto tex=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;tex.texture=destination;tex.origin=to;
+        auto buf=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;buf.buffer=scratch;buf.layout={0,stride,extent.height};
+        if(masked) at1HalEncoderCopyTextureToBuffer(encoder,&tex,&buf,&extent);
         if(same) {
             tex.origin=from;buf.layout.offset=masked ? bytes : 0;
-            wgpuCommandEncoderCopyTextureToBuffer(encoder,&tex,&buf,&extent);
+            at1HalEncoderCopyTextureToBuffer(encoder,&tex,&buf,&extent);
         }
-        auto color=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        color.view=exact;color.loadOp=WGPULoadOp_Load;color.storeOp=WGPUStoreOp_Store;
-        auto depth=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=hardware;depth.depthLoadOp=WGPULoadOp_Load;depth.depthStoreOp=WGPUStoreOp_Store;
-        auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view=exact;color.loadOp=At1HalLoadOp_Load;color.storeOp=At1HalStoreOp_Store;
+        auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view=hardware;depth.depthLoadOp=At1HalLoadOp_Load;depth.depthStoreOp=At1HalStoreOp_Store;
+        auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
         desc.colorAttachmentCount=1;desc.colorAttachments=&color;desc.depthStencilAttachment=&depth;
-        const auto render=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
-        wgpuRenderPassEncoderSetPipeline(render,pipeline);
-        wgpuRenderPassEncoderSetBindGroup(render,0,group,0,nullptr);
-        wgpuRenderPassEncoderSetScissorRect(render,to.x,to.y,extent.width,extent.height);
-        wgpuRenderPassEncoderDraw(render,3,1,0,0);
-        wgpuRenderPassEncoderEnd(render);wgpuRenderPassEncoderRelease(render);wgpuBindGroupRelease(group);
+        const auto render=at1HalEncoderBeginRenderPass(encoder,&desc);
+        at1HalRenderPassSetPipeline(render,pipeline);
+        at1HalRenderPassSetBindGroup(render,0,group,0,nullptr);
+        at1HalRenderPassSetScissorRect(render,to.x,to.y,extent.width,extent.height);
+        at1HalRenderPassDraw(render,3,1,0,0);
+        at1HalRenderPassEnd(render);at1HalRenderPassRelease(render);at1HalBindGroupRelease(group);
         return true;
     }
-    static void end_transfer_pass(WGPUComputePassEncoder &pass) {
+    static void end_transfer_pass(At1HalComputePass &pass) {
         if(!pass) return;
-        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);pass=nullptr;
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);pass=nullptr;
     }
 public:
     // Local transfers reinterpret raw bits, including between depth and
@@ -1134,9 +1159,9 @@ public:
     // CT24 writes RGB only, leaving the destination alpha in place.
     // The same surface uses GPU scratch to preserve overlap semantics.
     // Non-identity charts can require a different sample at the destination.
-    bool copy_resident_color(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
-                             WGPUTexture destination,const Layout &dst,
-                             WGPUQueue queue,WGPUBuffer scratch,std::uint64_t scratch_bytes,
+    bool copy_resident_color(At1HalEncoder encoder,At1HalComputePass &pass,
+                             At1HalTexture destination,const Layout &dst,
+                             At1HalQueue queue,At1HalBuffer scratch,std::uint64_t scratch_bytes,
                              const unsigned *read,const unsigned *write,unsigned scale,
                              const std::bitset<512> &reads,const std::bitset<512> &writes) {
         const auto rgb5=[](unsigned psm) { return psm==2u || psm==10u; };
@@ -1152,11 +1177,11 @@ public:
         if(!identity(dst)) return false;
         const auto *source=exact_copy_source(read,scale,reads);
         if(!source || !destination || !identity(source->layout) ||
-           !(wgpuTextureGetUsage(from_depth?source->depth:source->color)&WGPUTextureUsage_CopySrc) ||
-           !(wgpuTextureGetUsage(destination)&WGPUTextureUsage_CopyDst)) return false;
+           !(at1HalTextureGetUsage(from_depth?source->depth:source->color)&At1HalTextureUsage_CopySrc) ||
+           !(at1HalTextureGetUsage(destination)&At1HalTextureUsage_CopyDst)) return false;
         const bool in_place=!from_depth && source->color==destination;
         if(!in_place && (reads&writes).any()) return false;
-        const WGPUExtent3D extent{read[5]*scale,read[6]*scale,1};
+        const At1HalExtent3D extent{read[5]*scale,read[6]*scale,1};
         // WebGPU buffer rows must be 256-byte aligned. Bound the footprint
         // to the copy region, never the scanout fields that follow it.
         const auto row_bytes=(extent.width*4u+255u)&~255u;
@@ -1177,20 +1202,20 @@ public:
         if(!byte_copy)
             return copy_converted_color(encoder,pass,queue,*source,*owned_destination,read,write,scale,extent,scratch,row_bytes);
         end_transfer_pass(pass);
-        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-        auto to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture=source->color;
         from.origin={read[3]*scale,read[4]*scale,0};
         to.texture=destination;
         to.origin={write[3]*scale,write[4]*scale,0};
         if(in_place) {
-            auto buffer=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            auto buffer=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
             buffer.buffer=scratch;
             buffer.layout={0,row_bytes,extent.height};
-            wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&buffer,&extent);
-            wgpuCommandEncoderCopyBufferToTexture(encoder,&buffer,&to,&extent);
+            at1HalEncoderCopyTextureToBuffer(encoder,&from,&buffer,&extent);
+            at1HalEncoderCopyBufferToTexture(encoder,&buffer,&to,&extent);
         } else {
-            wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
+            at1HalEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
         }
         return true;
     }
@@ -1198,9 +1223,9 @@ public:
     // copies are not portable, and hardware depth must derive from the raw
     // word actually written, including preserved lanes on masked imports.
     template<class BeforeWrite>
-    bool copy_resident_depth(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
-                           WGPUTexture destination,WGPUTextureView exact,WGPUTextureView hardware,const Layout &dst,
-                           WGPUQueue queue,WGPUBuffer tables,WGPUBuffer scratch,std::uint64_t scratch_bytes,
+    bool copy_resident_depth(At1HalEncoder encoder,At1HalComputePass &pass,
+                           At1HalTexture destination,At1HalTextureView exact,At1HalTextureView hardware,const Layout &dst,
+                           At1HalQueue queue,At1HalBuffer tables,At1HalBuffer scratch,std::uint64_t scratch_bytes,
                            const unsigned *read,const unsigned *write,unsigned scale,
                            const std::bitset<512> &reads,const std::bitset<512> &writes,BeforeWrite before_write) {
         const auto source_mask=transfer_depth_mask(read[2]),destination_mask=transfer_depth_mask(write[2]);
@@ -1215,11 +1240,11 @@ public:
         };
         const auto *source=exact_copy_source(read,scale,reads);
         if(!source || !identity(source->layout) || !identity(dst) ||
-           !(wgpuTextureGetUsage(from_color?source->color:source->depth)&WGPUTextureUsage_CopySrc) ||
-           !(wgpuTextureGetUsage(destination)&WGPUTextureUsage_CopyDst)) return false;
+           !(at1HalTextureGetUsage(from_color?source->color:source->depth)&At1HalTextureUsage_CopySrc) ||
+           !(at1HalTextureGetUsage(destination)&At1HalTextureUsage_CopyDst)) return false;
         const bool same=!from_color && source->depth==destination;
         if(!same && (reads&writes).any()) return false;
-        const WGPUExtent3D extent{read[5]*scale,read[6]*scale,1};
+        const At1HalExtent3D extent{read[5]*scale,read[6]*scale,1};
         const auto row_bytes=(extent.width*4u+255u)&~255u;
         if(same && (!scratch || std::uint64_t(row_bytes)*extent.height>scratch_bytes)) return false;
         const auto destination_pages=plane_pages(dst,true);
@@ -1243,16 +1268,16 @@ public:
                                      read,write,scale,extent,row_bytes,source_mask,destination_mask,before_write);
         end_transfer_pass(pass);
         before_write();
-        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture=source->depth;from.origin={read[3]*scale,read[4]*scale,0};
         to.texture=destination;to.origin={write[3]*scale,write[4]*scale,0};
         if(same) {
-            auto buffer=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            auto buffer=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
             buffer.buffer=scratch;buffer.layout={0,row_bytes,extent.height};
-            wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&buffer,&extent);
-            wgpuCommandEncoderCopyBufferToTexture(encoder,&buffer,&to,&extent);
+            at1HalEncoderCopyTextureToBuffer(encoder,&from,&buffer,&extent);
+            at1HalEncoderCopyBufferToTexture(encoder,&buffer,&to,&extent);
         } else {
-            wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
+            at1HalEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
         }
         auto layout=dst;layout.partial=false;
         import_float_depth(encoder,queue,tables,layout,exact,hardware,nullptr,
@@ -1262,8 +1287,8 @@ public:
     // Read one fully covered native cell into linear copy scratch. Only
     // its own color or integer-depth bits belong to this transfer.
     // Aliased producers and packed exclusions still use ordered export.
-    bool copy_plane_to_scratch(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
-                               WGPUQueue queue,WGPUBuffer scratch,WGPUBuffer tables,
+    bool copy_plane_to_scratch(At1HalEncoder encoder,At1HalComputePass &pass,
+                               At1HalQueue queue,At1HalBuffer scratch,At1HalBuffer tables,
                                const unsigned *read,unsigned samples,
                                const std::bitset<512> &pages) {
         if(!copy_plane_pipeline_) return false;
@@ -1272,27 +1297,27 @@ public:
         const auto x=read[3], y=read[4], w=read[5], h=read[6], psm=read[2];
         const auto &l=source->layout;
         const std::array<std::uint32_t,16> values{x,y,w,h,0,l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,psm};
-        WGPUBindGroupEntry e[5];
-        for(unsigned i=0;i<5;++i) {e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
+        At1HalBindGroupEntry e[5];
+        for(unsigned i=0;i<5;++i) {e[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=AT1_HAL_WHOLE_SIZE;}
         const bool depth=transfer_depth_mask(psm)!=0;
         e[0].buffer=scratch;e[1].buffer=tables;e[2].textureView=depth ? empty_color_ : source->color_view;
         e[3].textureView=depth ? source->depth_view : empty_depth_;
         params_.upload(device_,queue,values).bind(e[4]);
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entryCount=5;gd.entries=e;
-        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
+        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entryCount=5;gd.entries=e;
+        const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
         if(!group) return false;
         if(!pass) {
-            auto desc=WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+            auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
             desc.label={"copy native attachment to transfer scratch",42};
-            pass=wgpuCommandEncoderBeginComputePass(encoder,&desc);
+            pass=at1HalEncoderBeginComputePass(encoder,&desc);
         }
-        wgpuComputePassEncoderSetPipeline(pass,copy_plane_pipeline_);
-        wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,(w*samples+7)/8,(h*samples+7)/8,1);
-        wgpuBindGroupRelease(group);
+        at1HalComputePassSetPipeline(pass,copy_plane_pipeline_);
+        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,(w*samples+7)/8,(h*samples+7)/8,1);
+        at1HalBindGroupRelease(group);
         return true;
     }
-    bool export_dirty(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
+    bool export_dirty(At1HalEncoder encoder,At1HalQueue queue,At1HalBuffer memory,At1HalBuffer tables,
                       const std::bitset<512> *required_pages = nullptr,
                       std::bitset<512> *written_pages = nullptr) {
         if(!pipeline_ || !has_dirty_planes()) return false;
@@ -1329,10 +1354,10 @@ public:
         // member after intervening writers; each plane has its own frontier.
         std::sort(ordered.begin(),ordered.end(),[](const Export &a,const Export &b){return a.order<b.order;});
         if(ordered.empty())return false;
-        auto dispatch=WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+        auto dispatch=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;
         dispatch.label={"native packed memory export",27};
-        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,&dispatch);
-        wgpuComputePassEncoderSetPipeline(pass,pipeline_);
+        const auto pass=at1HalEncoderBeginComputePass(encoder,&dispatch);
+        at1HalComputePassSetPipeline(pass,pipeline_);
         for(std::size_t i=0;i<ordered.size();++i) {
             const auto &item=ordered[i];
             auto &s=*item.surface;
@@ -1346,16 +1371,16 @@ public:
             }
             const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,
                 l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth)};
-            WGPUBindGroupEntry e[5];
-            for(unsigned i=0;i<5;++i) {e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
+            At1HalBindGroupEntry e[5];
+            for(unsigned i=0;i<5;++i) {e[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=AT1_HAL_WHOLE_SIZE;}
             e[0].buffer=memory;e[1].buffer=tables;e[2].textureView=l.color ? s.color_view : empty_color_;
             e[3].textureView=l.depth ? s.depth_view : empty_depth_;
             params_.upload(device_,queue,values).bind(e[4]);
-            auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entryCount=5;gd.entries=e;
-            const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
-            wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-            wgpuComputePassEncoderDispatchWorkgroups(pass,(l.logical_w*l.scale+7)/8,(l.logical_h*l.scale+7)/8,1);
-            wgpuBindGroupRelease(group);
+            auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entryCount=5;gd.entries=e;
+            const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
+            at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+            at1HalComputePassDispatchWorkgroups(pass,(l.logical_w*l.scale+7)/8,(l.logical_h*l.scale+7)/8,1);
+            at1HalBindGroupRelease(group);
             if(written_pages) {
                 if(l.color) *written_pages |= s.color_pages;
                 if(l.depth) *written_pages |= s.depth_pages;
@@ -1363,52 +1388,52 @@ public:
             if(l.color) set_dirty(s.color_dirty,false);
             if(l.depth) set_dirty(s.depth_dirty,false);
         }
-        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
         return true;
     }
-    void import_complete(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
-                         const Layout &l,WGPUTextureView color,WGPUTextureView integer,WGPUTextureView depth) {
+    void import_complete(At1HalEncoder encoder,At1HalQueue queue,At1HalBuffer memory,At1HalBuffer tables,
+                         const Layout &l,At1HalTextureView color,At1HalTextureView integer,At1HalTextureView depth) {
         const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,l.logical_w,l.logical_h,
             l.width,l.height,l.scale,l.x_projection};
-        WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
-        entries[0].binding=0;entries[0].buffer=memory;entries[0].size=WGPU_WHOLE_SIZE;
-        entries[1].binding=1;entries[1].buffer=tables;entries[1].size=WGPU_WHOLE_SIZE;
+        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        entries[0].binding=0;entries[0].buffer=memory;entries[0].size=AT1_HAL_WHOLE_SIZE;
+        entries[1].binding=1;entries[1].buffer=tables;entries[1].size=AT1_HAL_WHOLE_SIZE;
         entries[2].binding=4;params_.upload(device_,queue,values).bind(entries[2]);
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=complete_import_layout_;gd.entryCount=3;gd.entries=entries;
-        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
-        WGPURenderPassColorAttachment colors[]{WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=complete_import_layout_;gd.entryCount=3;gd.entries=entries;
+        const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
+        At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         colors[0].view=color;colors[1].view=integer;
-        for(auto &target:colors) {target.loadOp=WGPULoadOp_Clear;target.storeOp=WGPUStoreOp_Store;}
-        auto z=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;z.view=depth;
-        z.depthLoadOp=WGPULoadOp_Clear;z.depthClearValue=0;z.depthStoreOp=WGPUStoreOp_Store;
-        auto pass_desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;pass_desc.colorAttachmentCount=2;
+        for(auto &target:colors) {target.loadOp=At1HalLoadOp_Clear;target.storeOp=At1HalStoreOp_Store;}
+        auto z=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;z.view=depth;
+        z.depthLoadOp=At1HalLoadOp_Clear;z.depthClearValue=0;z.depthStoreOp=At1HalStoreOp_Store;
+        auto pass_desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;pass_desc.colorAttachmentCount=2;
         pass_desc.colorAttachments=colors;pass_desc.depthStencilAttachment=&z;
-        const auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&pass_desc);
-        wgpuRenderPassEncoderSetPipeline(pass,complete_import_pipeline_);wgpuRenderPassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuRenderPassEncoderDraw(pass,3,1,0,0);wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
-        wgpuBindGroupRelease(group);
+        const auto pass=at1HalEncoderBeginRenderPass(encoder,&pass_desc);
+        at1HalRenderPassSetPipeline(pass,complete_import_pipeline_);at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalRenderPassDraw(pass,3,1,0,0);at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+        at1HalBindGroupRelease(group);
     }
-    void import_surface(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
-                        const Layout &l,WGPUTextureView color,WGPUTextureView depth,
-                        WGPUTextureView before_color,WGPUTextureView before_depth,const Coverage *coverage,ImportRect rect) {
+    void import_surface(At1HalEncoder encoder,At1HalQueue queue,At1HalBuffer memory,At1HalBuffer tables,
+                        const Layout &l,At1HalTextureView color,At1HalTextureView depth,
+                        At1HalTextureView before_color,At1HalTextureView before_depth,const Coverage *coverage,ImportRect rect) {
         if(!l.valid() || !import_pipeline_ || !color || !depth || !rect.width || !rect.height) return;
         const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,l.logical_w,l.logical_h,
             l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth),coverage?rect.x:l.first_byte,coverage?rect.y:l.last_byte,
             coverage?2u:unsigned(l.partial)};
-        WGPUBindGroupEntry e[8];
-        for(unsigned i=0;i<8;++i){e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
+        At1HalBindGroupEntry e[8];
+        for(unsigned i=0;i<8;++i){e[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=AT1_HAL_WHOLE_SIZE;}
         e[0].buffer=memory;e[1].buffer=tables;e[2].textureView=color;e[3].textureView=depth;params_.upload(device_,queue,values).bind(e[4]);
         e[5].buffer=coverage?coverage->buffer(device_,queue):empty_coverage_;e[6].textureView=before_color;e[7].textureView=before_depth;
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=import_layout_;gd.entryCount=8;gd.entries=e;
-        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
-        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
-        wgpuComputePassEncoderSetPipeline(pass,import_pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,(rect.width+7)/8,(rect.height+7)/8,1);
-        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
-        wgpuBindGroupRelease(group);
+        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=import_layout_;gd.entryCount=8;gd.entries=e;
+        const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
+        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
+        at1HalComputePassSetPipeline(pass,import_pipeline_);at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,(rect.width+7)/8,(rect.height+7)/8,1);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);
+        at1HalBindGroupRelease(group);
     }
-    void import_float_depth(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer tables,
-                            const Layout &l,WGPUTextureView integer,WGPUTextureView target,
+    void import_float_depth(At1HalEncoder encoder,At1HalQueue queue,At1HalBuffer tables,
+                            const Layout &l,At1HalTextureView integer,At1HalTextureView target,
                             const Coverage *coverage,ImportRect region,bool preserve_outside=false) {
         if(!region.width || !region.height)return;
         if(!depth_import_pipeline_) {
@@ -1444,32 +1469,32 @@ struct Params { a: array<vec4<u32>, 4>, }
     return hardware_depth(textureLoad(source,vec2<i32>(pxy.xy),0).x);
 }
 )WGSL";
-            std::array<WGPUBindGroupLayoutEntry,4> entries{};
+            std::array<At1HalBindGroupLayoutEntry,4> entries{};
             for(unsigned i=0;i<entries.size();++i) {
-                entries[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;entries[i].binding=i;entries[i].visibility=WGPUShaderStage_Fragment;
+                entries[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;entries[i].binding=i;entries[i].visibility=At1HalShaderStage_Fragment;
             }
-            entries[0].texture.sampleType=WGPUTextureSampleType_Uint;
-            entries[0].texture.viewDimension=WGPUTextureViewDimension_2D;
-            entries[1].buffer.type=entries[2].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
-            entries[3].buffer.type=WGPUBufferBindingType_Uniform;
-            auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=entries.size();ld.entries=entries.data();
-            depth_import_layout_=wgpuDeviceCreateBindGroupLayout(device_,&ld);
-            auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&depth_import_layout_;
-            const auto layout=wgpuDeviceCreatePipelineLayout(device_,&pd);
-            auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code={source.data(),source.size()};
-            auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&code.chain;
-            const auto module=wgpuDeviceCreateShaderModule(device_,&md);
-            auto rd=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;rd.layout=layout;
+            entries[0].texture.sampleType=At1HalTextureSampleType_Uint;
+            entries[0].texture.viewDimension=At1HalTextureViewDimension_2D;
+            entries[1].buffer.type=entries[2].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+            entries[3].buffer.type=At1HalBufferBindingType_Uniform;
+            auto ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=entries.size();ld.entries=entries.data();
+            depth_import_layout_=at1HalDeviceCreateBindGroupLayout(device_,&ld);
+            auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&depth_import_layout_;
+            const auto layout=at1HalDeviceCreatePipelineLayout(device_,&pd);
+            auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+            md.code = {source.data(),source.size()};
+            const auto module=at1HalCompileShader(device_,&md);
+            auto rd=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;rd.layout=layout;
             rd.vertex.module=module;rd.vertex.entryPoint={"vertex",6};
-            auto fragment=WGPU_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint={"fragment",8};rd.fragment=&fragment;
-            auto ds=WGPU_DEPTH_STENCIL_STATE_INIT;ds.format=WGPUTextureFormat_Depth32Float;
-            ds.depthWriteEnabled=WGPUOptionalBool_True;ds.depthCompare=WGPUCompareFunction_Always;rd.depthStencil=&ds;
-            depth_import_pipeline_=wgpuDeviceCreateRenderPipeline(device_,&rd);
-            wgpuShaderModuleRelease(module);wgpuPipelineLayoutRelease(layout);
+            auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint={"fragment",8};rd.fragment=&fragment;
+            auto ds=AT1_HAL_DEPTH_STENCIL_STATE_INIT;ds.format=At1HalTextureFormat_Depth32Float;
+            ds.depthWriteEnabled=At1HalOptionalBool_True;ds.depthCompare=At1HalCompareFunction_Always;rd.depthStencil=&ds;
+            depth_import_pipeline_=at1HalDeviceCreateRenderPipeline(device_,&rd);
+            at1HalShaderModuleRelease(module);at1HalPipelineLayoutRelease(layout);
         }
-        std::array<WGPUBindGroupEntry,4> entries{};
+        std::array<At1HalBindGroupEntry,4> entries{};
         for(unsigned i=0;i<entries.size();++i) {
-            entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].size=WGPU_WHOLE_SIZE;
+            entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].size=AT1_HAL_WHOLE_SIZE;
         }
         entries[0].textureView=integer;entries[1].buffer=tables;
         entries[2].buffer=coverage?coverage->buffer(device_,queue):empty_coverage_;
@@ -1477,17 +1502,17 @@ struct Params { a: array<vec4<u32>, 4>, }
             l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth),l.first_byte,l.last_byte,
             coverage?2u:unsigned(l.partial)};
         params_.upload(device_,queue,values).bind(entries[3]);
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_import_layout_;gd.entryCount=entries.size();gd.entries=entries.data();
-        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
-        auto d=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;d.view=target;
-        d.depthLoadOp=(coverage || l.partial || preserve_outside)?WGPULoadOp_Load:WGPULoadOp_Clear;
-        d.depthClearValue=0;d.depthStoreOp=WGPUStoreOp_Store;
-        auto rd=WGPU_RENDER_PASS_DESCRIPTOR_INIT;rd.depthStencilAttachment=&d;
-        const auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&rd);
-        wgpuRenderPassEncoderSetScissorRect(pass,region.x,region.y,region.width,region.height);
-        wgpuRenderPassEncoderSetPipeline(pass,depth_import_pipeline_);wgpuRenderPassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuRenderPassEncoderDraw(pass,3,1,0,0);wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
-        wgpuBindGroupRelease(group);
+        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_import_layout_;gd.entryCount=entries.size();gd.entries=entries.data();
+        const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
+        auto d=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;d.view=target;
+        d.depthLoadOp=(coverage || l.partial || preserve_outside)?At1HalLoadOp_Load:At1HalLoadOp_Clear;
+        d.depthClearValue=0;d.depthStoreOp=At1HalStoreOp_Store;
+        auto rd=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;rd.depthStencilAttachment=&d;
+        const auto pass=at1HalEncoderBeginRenderPass(encoder,&rd);
+        at1HalRenderPassSetScissorRect(pass,region.x,region.y,region.width,region.height);
+        at1HalRenderPassSetPipeline(pass,depth_import_pipeline_);at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalRenderPassDraw(pass,3,1,0,0);at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+        at1HalBindGroupRelease(group);
     }
     bool build_depth_sync(bool direct) {
         if (depth_sync_pipeline_[direct]) return true;
@@ -1512,33 +1537,33 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     textureStore(output_depth,at,vec4<u32>(next,0u,0u,0u));
 }
 )WGSL";
-        WGPUBindGroupLayoutEntry e[3];for(unsigned i=0;i<3;++i){e[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;e[i].binding=i;e[i].visibility=WGPUShaderStage_Compute;}
-        e[0].texture.sampleType=WGPUTextureSampleType_Depth;e[0].texture.viewDimension=WGPUTextureViewDimension_2D;
-        e[1].texture.sampleType=WGPUTextureSampleType_Uint;e[1].texture.viewDimension=WGPUTextureViewDimension_2D;
-        e[2].storageTexture.access=direct?WGPUStorageTextureAccess_ReadWrite:WGPUStorageTextureAccess_WriteOnly;
-        e[2].storageTexture.format=WGPUTextureFormat_R32Uint;e[2].storageTexture.viewDimension=WGPUTextureViewDimension_2D;
+        At1HalBindGroupLayoutEntry e[3];for(unsigned i=0;i<3;++i){e[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;e[i].binding=i;e[i].visibility=At1HalShaderStage_Compute;}
+        e[0].texture.sampleType=At1HalTextureSampleType_Depth;e[0].texture.viewDimension=At1HalTextureViewDimension_2D;
+        e[1].texture.sampleType=At1HalTextureSampleType_Uint;e[1].texture.viewDimension=At1HalTextureViewDimension_2D;
+        e[2].storageTexture.access=direct?At1HalStorageTextureAccess_ReadWrite:At1HalStorageTextureAccess_WriteOnly;
+        e[2].storageTexture.format=At1HalTextureFormat_R32Uint;e[2].storageTexture.viewDimension=At1HalTextureViewDimension_2D;
         if(direct) e[1]=e[2];
-        auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=direct?2:3;ld.entries=e;
+        auto ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=direct?2:3;ld.entries=e;
         auto &binding=depth_sync_layout_[direct];
-        binding=wgpuDeviceCreateBindGroupLayout(device_,&ld);
+        binding=at1HalDeviceCreateBindGroupLayout(device_,&ld);
         if(!binding) return false;
-        auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&binding;
-        const auto layout=wgpuDeviceCreatePipelineLayout(device_,&pd);
-        auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code={source.data(),source.size()};
-        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&code.chain;const auto module=wgpuDeviceCreateShaderModule(device_,&md);
+        auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&binding;
+        const auto layout=at1HalDeviceCreatePipelineLayout(device_,&pd);
+        auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.code = {source.data(),source.size()};const auto module=at1HalCompileShader(device_,&md);
         if(layout && module) {
-            auto cd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;cd.layout=layout;cd.compute.module=module;cd.compute.entryPoint={"main",4};
-            cd.label=direct?WGPUStringView{"native authored depth in-place",WGPU_STRLEN}:
-                            WGPUStringView{"native authored depth snapshot",WGPU_STRLEN};
-            depth_sync_pipeline_[direct]=wgpuDeviceCreateComputePipeline(device_,&cd);
+            auto cd=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;cd.layout=layout;cd.compute.module=module;cd.compute.entryPoint={"main",4};
+            cd.label=direct?At1HalStringView{"native authored depth in-place",AT1_HAL_STRLEN}:
+                            At1HalStringView{"native authored depth snapshot",AT1_HAL_STRLEN};
+            depth_sync_pipeline_[direct]=at1HalDeviceCreateComputePipeline(device_,&cd);
         }
-        if(module) wgpuShaderModuleRelease(module);
-        if(layout) wgpuPipelineLayoutRelease(layout);
+        if(module) at1HalShaderModuleRelease(module);
+        if(layout) at1HalPipelineLayoutRelease(layout);
         return depth_sync_pipeline_[direct]!=nullptr;
     }
     void discard_depth_sync(bool direct) {
-        if(depth_sync_pipeline_[direct]) wgpuComputePipelineRelease(depth_sync_pipeline_[direct]);
-        if(depth_sync_layout_[direct]) wgpuBindGroupLayoutRelease(depth_sync_layout_[direct]);
+        if(depth_sync_pipeline_[direct]) at1HalComputePipelineRelease(depth_sync_pipeline_[direct]);
+        if(depth_sync_layout_[direct]) at1HalBindGroupLayoutRelease(depth_sync_layout_[direct]);
         depth_sync_pipeline_[direct]=nullptr;
         depth_sync_layout_[direct]=nullptr;
     }
@@ -1547,22 +1572,22 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     // invocation alone owns its exact destination cell; in-place loads never
     // observe a second invocation's store. Unchanged saturated cells keep
     // the full raw integer value, including bits outside the 24-bit grid.
-    void sync_authored_depth(WGPUCommandEncoder encoder,WGPUTextureView source,WGPUTextureView before,
-                             WGPUTextureView target,std::uint32_t width,std::uint32_t height) {
+    void sync_authored_depth(At1HalEncoder encoder,At1HalTextureView source,At1HalTextureView before,
+                             At1HalTextureView target,std::uint32_t width,std::uint32_t height) {
         const bool direct=!before;
         if(!depth_sync_pipeline_[direct]) throw std::runtime_error("Native authored depth sync unavailable");
-        WGPUBindGroupEntry e[3];for(unsigned i=0;i<3;++i){e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;}
+        At1HalBindGroupEntry e[3];for(unsigned i=0;i<3;++i){e[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;e[i].binding=i;}
         e[0].textureView=source;e[1].textureView=before;e[2].textureView=target;
         if(direct) e[1]=e[2];
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_sync_layout_[direct];gd.entryCount=direct?2:3;gd.entries=e;
-        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
+        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_sync_layout_[direct];gd.entryCount=direct?2:3;gd.entries=e;
+        const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
         if(!group) throw std::runtime_error("Native authored depth bindings unavailable");
-        auto desc=WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;desc.label=direct?WGPUStringView{"native authored depth in-place",WGPU_STRLEN}:
-                                                                    WGPUStringView{"native authored depth snapshot",WGPU_STRLEN};
-        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,&desc);
-        wgpuComputePassEncoderSetPipeline(pass,depth_sync_pipeline_[direct]);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7)/8,(height+7)/8,1);
-        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
+        auto desc=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;desc.label=direct?At1HalStringView{"native authored depth in-place",AT1_HAL_STRLEN}:
+                                                                    At1HalStringView{"native authored depth snapshot",AT1_HAL_STRLEN};
+        const auto pass=at1HalEncoderBeginComputePass(encoder,&desc);
+        at1HalComputePassSetPipeline(pass,depth_sync_pipeline_[direct]);at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,(width+7)/8,(height+7)/8,1);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);at1HalBindGroupRelease(group);
     }
 };
 

@@ -6,23 +6,23 @@
 
 namespace { unsigned color_copies{}, depth_copies{}, direct_passes{};
 std::uint64_t color_pixels{},depth_pixels{}; }
-extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,
-    const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
-extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,
-    const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
+extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
+    const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
+extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,
+    const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
     const auto pixels=std::uint64_t(n->width)*n->height;
     if (a->texture==planes[0]) { ++color_copies; color_pixels+=pixels; }
     if (a->texture==planes[1]) { ++depth_copies; depth_pixels+=pixels; }
-    __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
+    __real_at1HalEncoderCopyTextureToTexture(e,a,b,n);
 }
-extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder,const WGPUComputePassDescriptor *);
-extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder e,const WGPUComputePassDescriptor *d) {
+extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
+extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder e,const At1HalComputePassDescriptor *d) {
     if (d && d->label.data) {
-        const auto label=d->label.length==WGPU_STRLEN ? std::string_view(d->label.data) :
+        const auto label=d->label.length==AT1_HAL_STRLEN ? std::string_view(d->label.data) :
             std::string_view(d->label.data,d->label.length);
         if (label=="native field direct resolve") ++direct_passes;
     }
-    return __real_wgpuCommandEncoderBeginComputePass(e,d);
+    return __real_at1HalEncoderBeginComputePass(e,d);
 }
 
 namespace ps2::gs::gpu {
@@ -60,8 +60,8 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x)
         rgba[address32(0,1,x,y)/4]=background(x,y);
     palette[atlas_index]=0x808e471fu;
-    wgpuQueueWriteBuffer(g_queue,g_clut,std::uint64_t(g_clut_slot)*sizeof(palette),palette.data(),sizeof(palette));
-    wgpuQueueWriteBuffer(g_queue,g_vram,0,rgba.data(),sizeof(rgba));
+    at1HalQueueWriteBuffer(g_queue,g_clut,std::uint64_t(g_clut_slot)*sizeof(palette),palette.data(),sizeof(palette));
+    at1HalQueueWriteBuffer(g_queue,g_vram,0,rgba.data(),sizeof(rgba));
     hw::source_memory_written();
     auto state0=state(0,PSMCT24);
     state0.ctx[0].zbuf=0x0a000000u | z_page;
@@ -78,15 +78,15 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     const auto target=hw::scene_attachment();
     need(target.generation && target.depth,"field target opened");
     hw::scene_position(1);
-    auto owner=std::make_shared<WGPUTextureView>(target.depth);
-    need(hw::scene_append(target.generation,owner,+[](WGPUCommandEncoder enc,std::span<const void *const> work) noexcept {
-        auto depth=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=*static_cast<const WGPUTextureView *>(work.front());
-        depth.depthLoadOp=WGPULoadOp_Clear; depth.depthStoreOp=WGPUStoreOp_Store;
+    auto owner=std::make_shared<At1HalTextureView>(target.depth);
+    need(hw::scene_append(target.generation,owner,+[](At1HalEncoder enc,std::span<const void *const> work) noexcept {
+        auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view=*static_cast<const At1HalTextureView *>(work.front());
+        depth.depthLoadOp=At1HalLoadOp_Clear; depth.depthStoreOp=At1HalStoreOp_Store;
         depth.depthClearValue=authored_z;
-        auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
-        auto pass=wgpuCommandEncoderBeginRenderPass(enc,&desc);
-        wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
+        auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
+        auto pass=at1HalEncoderBeginRenderPass(enc,&desc);
+        at1HalRenderPassEnd(pass); at1HalRenderPassRelease(pass);
     },hw::SceneDepthAccess::may_write),"off-grid authored depth invalidation");
 
     auto draw_state=state0;
@@ -139,27 +139,27 @@ void run_field(const char *output,std::string_view route,bool depth_alias,bool s
     }
     hw::scene_prepare(nullptr);
     ps2::tail_trace::source_frame=1;
-    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto enc=at1HalBeginEncoding(g_device,nullptr);
     need(!hw::scene_encode(enc,1,nullptr,nullptr),"unexpected seed compute pass");
     color_copies=depth_copies=draw_calls=render_passes=0;
     color_pixels=depth_pixels=0;
     need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"unexpected field compute pass");
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(bytes*planes.size(),WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+    auto buf=make_buffer(bytes*planes.size(),At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     for (unsigned i=0;i<planes.size();++i) {
-        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=planes[i];
-        if (i==2) from.aspect=WGPUTextureAspect_DepthOnly;
-        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buf; to.layout={bytes*i,w*4,h};
-        const WGPUExtent3D size{w,h,1};
-        wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&size);
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=planes[i];
+        if (i==2) from.aspect=At1HalTextureAspect_DepthOnly;
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buf; to.layout={bytes*i,w*4,h};
+        const At1HalExtent3D size{w,h,1};
+        at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&size);
     }
-    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands); hw::scene_submitted();
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(enc);
+    const auto commands=at1HalEncoderFinish(enc,nullptr);
+    at1HalSubmit(g_queue,1,&commands); hw::scene_submitted();
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
     std::array<unsigned,3*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"field three-plane readback");
-    wgpuBufferRelease(buf);
-    for (auto tex:planes) wgpuTextureRelease(tex);
+    at1HalBufferRelease(buf);
+    for (auto tex:planes) at1HalTextureRelease(tex);
     if (sparse) {
         need(actual[5*w+5]!=background(5,5) && actual[5*w+45]!=background(45,5) &&
              actual[5*w+33]==background(33,5),"sparse draw coverage");

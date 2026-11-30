@@ -2,7 +2,7 @@
 // Typed native attachment views feed aliased texture resources directly. The
 // address conversion chooses native samples; no packed framebuffer is written.
 #include "native_memory_bridge.hpp"
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -38,29 +38,29 @@ fn mip_texel(id:vec3<u32>, pitch:u32)->vec3<u32> {
 )WGSL";
 
 class NativeTextureOverlay {
-    WGPUDevice device_{};
-    WGPUQueue queue_{};
-    WGPUBuffer inverse_{},empty_{},dummy_levels_{};
-    WGPUBindGroupLayout layout_{};
-    WGPUPipelineLayout pipeline_layout_{};
-    WGPUComputePipeline pipeline_{};
-    NativeParameterArena<16,WGPUBufferUsage_Uniform> params_;
+    At1HalDevice device_{};
+    At1HalQueue queue_{};
+    At1HalBuffer inverse_{},empty_{},dummy_levels_{};
+    At1HalBindGroupLayout layout_{};
+    At1HalPipelineLayout pipeline_layout_{};
+    At1HalComputePipeline pipeline_{};
+    NativeParameterArena<16,At1HalBufferUsage_Uniform> params_;
 
-    static WGPUStringView text(const char *s) {return {s,std::strlen(s)};}
+    static At1HalStringView text(const char *s) {return {s,std::strlen(s)};}
     static constexpr std::array<std::uint32_t,8> formats_{0,1,2,10,48,49,50,58};
     static constexpr std::array<std::uint32_t,8> tables_{0,0,4096,8192,2048,2048,12288,16384};
-    WGPUBuffer buffer(std::size_t bytes,WGPUBufferUsage usage,const void *initial) {
-        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+    At1HalBuffer buffer(std::size_t bytes,At1HalBufferUsage usage,const void *initial) {
+        auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.label=text("native texture view metadata");desc.size=bytes;
         desc.usage=usage;desc.mappedAtCreation=true;
-        auto value=wgpuDeviceCreateBuffer(device_,&desc);
+        auto value=at1HalDeviceCreateBuffer(device_,&desc);
         if(!value) throw std::runtime_error("Cannot allocate native texture view metadata");
-        auto mapped=wgpuBufferGetMappedRange(value,0,bytes);
-        if(!mapped) {wgpuBufferRelease(value);throw std::runtime_error("Cannot map native texture view metadata");}
-        std::memcpy(mapped,initial,bytes);wgpuBufferUnmap(value);return value;
+        auto mapped=at1HalBufferGetMappedRange(value,0,bytes);
+        if(!mapped) {at1HalBufferRelease(value);throw std::runtime_error("Cannot map native texture view metadata");}
+        std::memcpy(mapped,initial,bytes);at1HalBufferUnmap(value);return value;
     }
-    void run(WGPUComputePassEncoder pass,WGPUBuffer tables,NativeBufferSlice setup,WGPUBuffer levels,WGPUBuffer raw,
-             const native_memory::NativePlane &plane,WGPUExtent3D grid,unsigned mode,bool &active,
+    void run(At1HalComputePass pass,At1HalBuffer tables,NativeBufferSlice setup,At1HalBuffer levels,At1HalBuffer raw,
+             const native_memory::NativePlane &plane,At1HalExtent3D grid,unsigned mode,bool &active,
              unsigned first=0,unsigned count=0,unsigned samples=1) {
         if(!pipeline_ || !setup.buffer || !levels || !raw) throw std::runtime_error("Native texture view is not initialized");
         const auto &l=plane.layout;
@@ -75,24 +75,24 @@ class NativeTextureOverlay {
             l.x_projection,std::uint32_t(plane.depth),type*4096u,mode,
             l.scale,first,count,samples};
         const auto excluded=plane.excluded ? plane.excluded->buffer(device_,queue_) : empty_;
-        const std::array<WGPUBuffer,9> buffers{nullptr,levels,tables,inverse_,raw,nullptr,nullptr,nullptr,excluded};
-        std::array<WGPUBindGroupEntry,9> entries{};
+        const std::array<At1HalBuffer,9> buffers{nullptr,levels,tables,inverse_,raw,nullptr,nullptr,nullptr,excluded};
+        std::array<At1HalBindGroupEntry,9> entries{};
         for(unsigned i=0;i<entries.size();++i) {
-            entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;
+            entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;
             if(i==6) entries[i].textureView=plane.color_view;
             else if(i==7) entries[i].textureView=plane.depth_view;
-            else {entries[i].buffer=buffers[i];entries[i].size=WGPU_WHOLE_SIZE;}
+            else {entries[i].buffer=buffers[i];entries[i].size=AT1_HAL_WHOLE_SIZE;}
         }
         setup.bind(entries[0]);
         params_.upload(device_,queue_,values).bind(entries[5]);
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;
+        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;
         gd.entries=entries.data();gd.entryCount=entries.size();
-        const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
+        const auto group=at1HalDeviceCreateBindGroup(device_,&gd);
         if(!group) throw std::runtime_error("Cannot bind native aliased texture view");
-        if(!active) {wgpuComputePassEncoderSetPipeline(pass,pipeline_);active=true;}
-        wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);
-        wgpuBindGroupRelease(group);
+        if(!active) {at1HalComputePassSetPipeline(pass,pipeline_);active=true;}
+        at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,grid.width,grid.height,1);
+        at1HalBindGroupRelease(group);
     }
 public:
     NativeTextureOverlay()=default;
@@ -101,19 +101,19 @@ public:
     ~NativeTextureOverlay() {reset();}
     void reset() {
         params_.reset();
-        if(pipeline_) wgpuComputePipelineRelease(pipeline_);
-        if(pipeline_layout_) wgpuPipelineLayoutRelease(pipeline_layout_);
-        if(layout_) wgpuBindGroupLayoutRelease(layout_);
-        if(inverse_) wgpuBufferRelease(inverse_);
-        if(empty_) wgpuBufferRelease(empty_);
-        if(dummy_levels_) wgpuBufferRelease(dummy_levels_);
-        if(queue_) wgpuQueueRelease(queue_);
+        if(pipeline_) at1HalComputePipelineRelease(pipeline_);
+        if(pipeline_layout_) at1HalPipelineLayoutRelease(pipeline_layout_);
+        if(layout_) at1HalBindGroupLayoutRelease(layout_);
+        if(inverse_) at1HalBufferRelease(inverse_);
+        if(empty_) at1HalBufferRelease(empty_);
+        if(dummy_levels_) at1HalBufferRelease(dummy_levels_);
+        if(queue_) at1HalQueueRelease(queue_);
         pipeline_=nullptr;pipeline_layout_=nullptr;layout_=nullptr;
         inverse_=empty_=dummy_levels_=nullptr;queue_=nullptr;device_=nullptr;
     }
-    bool init(WGPUDevice device,std::span<const std::uint32_t> forward_tables) {
+    bool init(At1HalDevice device,std::span<const std::uint32_t> forward_tables) {
         if(device_==device && pipeline_) return true;
-        reset();device_=device;queue_=wgpuDeviceGetQueue(device);
+        reset();device_=device;queue_=at1HalDeviceGetQueue(device);
         if(forward_tables.size()<20480) return false;
         std::vector<std::uint32_t> inverse(formats_.size()*4096,~0u);
         for(unsigned type=0;type<formats_.size();++type) {
@@ -127,35 +127,35 @@ public:
                 if(!half) inverse[at+1]=inverse[at];
             }
         }
-        inverse_=buffer(inverse.size()*sizeof(std::uint32_t),WGPUBufferUsage_Storage,inverse.data());
+        inverse_=buffer(inverse.size()*sizeof(std::uint32_t),At1HalBufferUsage_Storage,inverse.data());
         const std::array<std::uint32_t,512> empty{};
-        empty_=buffer(sizeof(empty),WGPUBufferUsage_Storage,empty.data());
+        empty_=buffer(sizeof(empty),At1HalBufferUsage_Storage,empty.data());
         const std::array<std::uint32_t,32> dummy{};
-        dummy_levels_=buffer(sizeof(dummy),WGPUBufferUsage_Storage,dummy.data());
-        std::array<WGPUBindGroupLayoutEntry,9> entries{};
+        dummy_levels_=buffer(sizeof(dummy),At1HalBufferUsage_Storage,dummy.data());
+        std::array<At1HalBindGroupLayoutEntry,9> entries{};
         for(unsigned i=0;i<entries.size();++i) {
-            entries[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;entries[i].binding=i;
-            entries[i].visibility=WGPUShaderStage_Compute;
+            entries[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;entries[i].binding=i;
+            entries[i].visibility=At1HalShaderStage_Compute;
             if(i==6 || i==7) {
-                entries[i].texture.sampleType=i==6 ? WGPUTextureSampleType_UnfilterableFloat : WGPUTextureSampleType_Uint;
-                entries[i].texture.viewDimension=WGPUTextureViewDimension_2D;
-            } else entries[i].buffer.type=i==4 ? WGPUBufferBindingType_Storage :
-                i==5 ? WGPUBufferBindingType_Uniform : WGPUBufferBindingType_ReadOnlyStorage;
+                entries[i].texture.sampleType=i==6 ? At1HalTextureSampleType_UnfilterableFloat : At1HalTextureSampleType_Uint;
+                entries[i].texture.viewDimension=At1HalTextureViewDimension_2D;
+            } else entries[i].buffer.type=i==4 ? At1HalBufferBindingType_Storage :
+                i==5 ? At1HalBufferBindingType_Uniform : At1HalBufferBindingType_ReadOnlyStorage;
         }
-        auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        ld.entries=entries.data();ld.entryCount=entries.size();layout_=wgpuDeviceCreateBindGroupLayout(device,&ld);
-        auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&layout_;
-        pipeline_layout_=wgpuDeviceCreatePipelineLayout(device,&pd);
-        auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code=text(shader());
-        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&code.chain;
-        const auto module=wgpuDeviceCreateShaderModule(device,&md);
-        auto cd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;cd.layout=pipeline_layout_;
+        auto ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        ld.entries=entries.data();ld.entryCount=entries.size();layout_=at1HalDeviceCreateBindGroupLayout(device,&ld);
+        auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&layout_;
+        pipeline_layout_=at1HalDeviceCreatePipelineLayout(device,&pd);
+        auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.code = text(shader());
+        const auto module=at1HalCompileShader(device,&md);
+        auto cd=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;cd.layout=pipeline_layout_;
         cd.compute.module=module;cd.compute.entryPoint=text("overlay_native_texture");
-        pipeline_=wgpuDeviceCreateComputePipeline(device,&cd);wgpuShaderModuleRelease(module);
+        pipeline_=at1HalDeviceCreateComputePipeline(device,&cd);at1HalShaderModuleRelease(module);
         return pipeline_!=nullptr;
     }
-    void apply(WGPUComputePassEncoder pass,WGPUBuffer tables,NativeBufferSlice setup,WGPUBuffer levels,
-               WGPUBuffer pixels,WGPUBuffer palette,std::span<const native_memory::NativePlane> planes,WGPUExtent3D grid) {
+    void apply(At1HalComputePass pass,At1HalBuffer tables,NativeBufferSlice setup,At1HalBuffer levels,
+               At1HalBuffer pixels,At1HalBuffer palette,std::span<const native_memory::NativePlane> planes,At1HalExtent3D grid) {
         bool active=false;
         for(const auto &plane:planes) {
             run(pass,tables,setup,levels,pixels,plane,grid,false,active);
@@ -165,12 +165,12 @@ public:
     // Gather only the entries named by this ordered CLUT command. The
     // same physical-address overlay used by texture imports replaces
     // dirty lanes in producer order. No native attachment is exported.
-    void gather_latched(WGPUComputePassEncoder pass,WGPUBuffer tables,WGPUBuffer records,
-                        WGPUBuffer packed,WGPUBuffer raw,unsigned first,unsigned count,unsigned samples,
+    void gather_latched(At1HalComputePass pass,At1HalBuffer tables,At1HalBuffer records,
+                        At1HalBuffer packed,At1HalBuffer raw,unsigned first,unsigned count,unsigned samples,
                         std::span<const native_memory::NativePlane> planes) {
         if(planes.empty() || !count) throw std::runtime_error("Native palette gather has no producer");
-        const NativeBufferSlice setup{records,0,WGPU_WHOLE_SIZE};
-        const WGPUExtent3D grid{32,(count+7u)/8u,1};
+        const NativeBufferSlice setup{records,0,AT1_HAL_WHOLE_SIZE};
+        const At1HalExtent3D grid{32,(count+7u)/8u,1};
         bool active=false;
         run(pass,tables,setup,packed,raw,planes.front(),grid,2,active,first,count,samples);
         for(const auto &plane:planes)

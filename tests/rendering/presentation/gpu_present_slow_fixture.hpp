@@ -16,12 +16,12 @@ namespace at1::wgpu_scene {
 // A typed replay, not the authored branch, is the controlled source.
 EffectRenderer::EffectRenderer() = default;
 EffectRenderer::~EffectRenderer() = default;
-ScenePlayback::ScenePlayback(WGPUDevice device,std::int64_t delay) : device_(device),delay_ns_(delay) {}
+ScenePlayback::ScenePlayback(At1HalDevice device,std::int64_t delay) : device_(device),delay_ns_(delay) {}
 ScenePlayback::~ScenePlayback() = default;
 void ScenePlayback::reset() noexcept {}
 ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer &,const AuthoredPose &,
     const effect_author::Group &,EffectTarget,hse_source::Opacity) { std::abort(); }
-bool ScenePlayback::record_authored_sample(const EffectRenderer &,WGPUCommandEncoder,PoseTarget,EffectTarget,
+bool ScenePlayback::record_authored_sample(const EffectRenderer &,At1HalEncoder,PoseTarget,EffectTarget,
     scene_motion::Sample) const { std::abort(); }
 }
 namespace ps2::gs::gpu::hw {
@@ -34,7 +34,7 @@ namespace ps2::gs::gpu::hw {
 namespace fake {
 using namespace ps2::gs::gpu;
 namespace scene=at1::wgpu_scene;
-std::map<WGPUTexture,WGPUTextureDescriptor> textures;
+std::map<At1HalTexture,At1HalTextureDescriptor> textures;
 std::uintptr_t next_texture=100;
 bool slow_fixture=false;
 std::vector<double> sampled_alphas;
@@ -51,7 +51,7 @@ public:
         return r && lifetime_==r->lifetime_ && x_!=r->x_;
     }
     bool record_to(const MotionScene &right,at1::scene_motion::Sample sample,
-                   WGPUCommandEncoder encoder,const scene::HeldSceneTarget &) const override {
+                   At1HalEncoder encoder,const scene::HeldSceneTarget &) const override {
         check(moves_to(right) && sample.alpha()>0 && sample.alpha()<1,
               "stationary, cut or invalid interior pose reached encoding");
         sampled_times.push_back(sample);
@@ -81,14 +81,14 @@ bool stage_scene(std::uint64_t source) {
         g_scene_texture.texture.motion_candidate=0;
         return true;
     }
-    auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    desc.size={127,73,1}; desc.dimension=WGPUTextureDimension_2D;
+    auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    desc.size={127,73,1};
     desc.mipLevelCount=desc.sampleCount=1;
-    desc.usage=WGPUTextureUsage_RenderAttachment;
+    desc.usage=At1HalTextureUsage_RenderAttachment;
     desc.format=scene::Painter::color_format;
-    const auto color=wgpuDeviceCreateTexture(g_device,&desc);
+    const auto color=at1HalDeviceCreateTexture(g_device,&desc);
     desc.format=scene::Painter::depth_format;
-    const auto depth=wgpuDeviceCreateTexture(g_device,&desc);
+    const auto depth=at1HalDeviceCreateTexture(g_device,&desc);
     const auto layout=ps2::gs::authored_scene::layout.load();
     const auto target=scene::HeldSceneTarget::retain({layout,127,73},source,color,depth,999);
     check(bool(target),"could not seal exact color and depth");
@@ -98,7 +98,7 @@ bool stage_scene(std::uint64_t source) {
     g_scene_texture.texture.color=color;
     g_scene_texture.texture.generation=source;
     g_scene_texture.texture.motion_candidate=source;
-    g_scene_texture.group=reinterpret_cast<WGPUBindGroup>(81);
+    g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(81);
     g_picture.texture_scene=true;
     return true;
 }
@@ -109,21 +109,20 @@ hw::SceneMotionFrame take_scene(std::uint64_t source,std::uint64_t layout) {
 } // namespace fake
 
 extern "C" {
-void wgpuTextureAddRef(WGPUTexture) {}
-WGPUTexture wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextureDescriptor *desc) {
-    auto tex=reinterpret_cast<WGPUTexture>(++fake::next_texture);
+void at1HalTextureAddRef(At1HalTexture) {}
+At1HalTexture at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *desc) {
+    auto tex=reinterpret_cast<At1HalTexture>(++fake::next_texture);
     fake::textures.emplace(tex,*desc);
     return tex;
 }
-bool scene_texture_fixture(WGPUTexture t) { return fake::textures.contains(t); }
-std::uint32_t wgpuTextureGetWidth(WGPUTexture t) { return fake::textures.at(t).size.width; }
-std::uint32_t wgpuTextureGetHeight(WGPUTexture t) { return fake::textures.at(t).size.height; }
-std::uint32_t wgpuTextureGetDepthOrArrayLayers(WGPUTexture t) { return fake::textures.at(t).size.depthOrArrayLayers; }
-std::uint32_t wgpuTextureGetMipLevelCount(WGPUTexture t) { return fake::textures.at(t).mipLevelCount; }
-std::uint32_t wgpuTextureGetSampleCount(WGPUTexture t) { return fake::textures.at(t).sampleCount; }
-WGPUTextureDimension wgpuTextureGetDimension(WGPUTexture t) { return fake::textures.at(t).dimension; }
-WGPUTextureFormat wgpuTextureGetFormat(WGPUTexture t) { return fake::textures.at(t).format; }
-WGPUTextureUsage wgpuTextureGetUsage(WGPUTexture t) { return fake::textures.at(t).usage; }
+bool scene_texture_fixture(At1HalTexture t) { return fake::textures.contains(t); }
+std::uint32_t at1HalTextureGetWidth(At1HalTexture t) { return fake::textures.at(t).size.width; }
+std::uint32_t at1HalTextureGetHeight(At1HalTexture t) { return fake::textures.at(t).size.height; }
+std::uint32_t at1HalTextureGetDepthOrArrayLayers(At1HalTexture t) { return fake::textures.at(t).size.depthOrArrayLayers; }
+std::uint32_t at1HalTextureGetMipLevelCount(At1HalTexture t) { return fake::textures.at(t).mipLevelCount; }
+std::uint32_t at1HalTextureGetSampleCount(At1HalTexture t) { return fake::textures.at(t).sampleCount; }
+At1HalTextureFormat at1HalTextureGetFormat(At1HalTexture t) { return fake::textures.at(t).format; }
+At1HalTextureUsage at1HalTextureGetUsage(At1HalTexture t) { return fake::textures.at(t).usage; }
 }
 
 bool g_scheduled_gpu=true, g_menu_redraw=false, g_window=true;
@@ -284,10 +283,10 @@ void verify_slow_schedule(const ps2::gs::gpu::DisplaySource &src, std::string_vi
         check(pending_original_frame()==a && fake::events().size()==count,
               "fixture did not retain two pending original sources");
         if (failed_acquire) {
-            fake::acquire=WGPUSurfaceGetCurrentTextureStatus_Timeout;
+            fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
             pump(stamp+5ms,true);
             fake::expect_ack(count+1,pending_a,false);
-            fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+            fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
             const auto acquires=fake::acquisitions;
             pump(stamp+11ms,true);
             check(fake::acquisitions==acquires,"failed older source retried ahead of its successor");
@@ -553,12 +552,12 @@ void verify_retained_visibility(const ps2::gs::gpu::DisplaySource &src, const ch
     const auto fields=g_field;
     const auto displays=fake::display_calls;
     const auto acquired=fake::acquisitions;
-    fake::acquire=WGPUSurfaceGetCurrentTextureStatus_Timeout;
+    fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
     check(present_scheduled_picture(false,false)==PictureAdmission::rejected &&
           fake::acquisitions==acquired+1 && scheduled_picture_needs_present(),
           "first source attempt did not bypass idle grace");
     fake::expect_ack(1,2001,false);
-    fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+    fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
     const auto result=present_scheduled_picture(false,false);
     check(result==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),"source retry was blocked by idle grace");
     post::drain();
@@ -713,7 +712,7 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
         gate.cv.notify_all();
     } : nullptr);
     set_scheduled_surface_visible(true);
-    g_window_pipeline=reinterpret_cast<WGPURenderPipeline>(82);
+    g_window_pipeline=reinterpret_cast<At1HalRenderPipeline>(82);
     g_live_submissions.bind_queue();
     const auto source=[](std::uint64_t frame) { return ps2::native_pointer_source(7,frame); };
     const auto submit_source=[&](std::uint64_t frame,unsigned alias,unsigned x) {
@@ -730,7 +729,7 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
             layer->packet.layer=ui::Layer::hud;
             layer->packet.draws.resize(1);
             auto gpu=std::make_shared<WindowLayer::Payload>();
-            gpu->group=reinterpret_cast<WGPUBindGroup>(std::uintptr_t(alias));
+            gpu->group=reinterpret_cast<At1HalBindGroup>(std::uintptr_t(alias));
             layer->gpu=std::move(gpu);
             check(g_window_pictures.stage(layer),"held-test HUD not staged");
         }
@@ -821,12 +820,12 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
             prepare_nominal_motion(held);
             advance(middle);
             if (test==HeldPreparation::reserve_h_retry) {
-                fake::acquire=WGPUSurfaceGetCurrentTextureStatus_Timeout;
+                fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
                 fake::missing_texture=true;
                 check(present_scheduled_picture(false,false,&held)==PictureAdmission::rejected &&
                       !motion::shown && pending_original_frame()==h && fake::events().size()==1,
                       "failed H acquire retired an original or replayed the old scene");
-                fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+                fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
                 fake::missing_texture=false;
                 original_at(middle+hp::motion_grid(360),2,h);
             } else {
@@ -958,7 +957,7 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
         auto &native=fake::native_finish;
         if (native_owner) {
             auto &job=post::slot();
-            job.enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            job.enc=at1HalBeginEncoding(g_device,nullptr);
             job.trace_route="fixture-canonical-post";
             job.trace_frame=h;
             {
@@ -1009,7 +1008,7 @@ void verify_held_transport(const ps2::gs::gpu::DisplaySource &src,HeldPreparatio
     check(present_scheduled_picture(false,false,&slot)==PictureAdmission::completed,"H did not display its pose");
     fake::expect_ack(2,source(h),false);
     check(ui::presented(h,revision,owner,ui::Layer::hud) &&
-          fake::encoded_draws.size()==2 && fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(85) &&
+          fake::encoded_draws.size()==2 && fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(85) &&
           pending_original_frame()==b && scheduled_source_deadline()==first+2*period,
           "composite misidentified the HUD or moved B's original turn");
     advance(first+2*period);
@@ -1052,7 +1051,7 @@ void verify_held_chain(const ps2::gs::gpu::DisplaySource &src,unsigned hz,bool b
         ++gate.wakes;gate.cv.notify_all();
     } : nullptr);
     set_scheduled_surface_visible(true);
-    g_window_pipeline=reinterpret_cast<WGPURenderPipeline>(82);g_live_submissions.bind_queue();
+    g_window_pipeline=reinterpret_cast<At1HalRenderPipeline>(82);g_live_submissions.bind_queue();
     for(std::uint64_t frame=a;frame<=b;++frame) {
         const auto natural=origin+period*(frame-a);advance(natural);
         hp::source_edge.time_motion_source(hp::source_edge.motion_epoch(),frame,natural,period,hp::Clock::now());
@@ -1061,7 +1060,7 @@ void verify_held_chain(const ps2::gs::gpu::DisplaySource &src,unsigned hz,bool b
             layer->packet.space=ui::space();layer->packet.frame=frame;layer->packet.owner_epoch=owner;
             layer->packet.layer=ui::Layer::hud;layer->packet.draws.resize(1);
             auto payload=std::make_shared<WindowLayer::Payload>();
-            payload->group=reinterpret_cast<WGPUBindGroup>(std::uintptr_t(84+frame-a));
+            payload->group=reinterpret_cast<At1HalBindGroup>(std::uintptr_t(84+frame-a));
             layer->gpu=std::move(payload);check(g_window_pictures.stage(layer),"held chain HUD not staged");
         }
         fake::scene_x=frame==b ? 48 : 20;
@@ -1248,7 +1247,7 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
                 std::printf("native runtime motion %.*s: PASS\n",int(scenario.size()),scenario.data());
                 return;
             }
-            if (scenario=="acquire-failure") fake::acquire=WGPUSurfaceGetCurrentTextureStatus_Timeout;
+            if (scenario=="acquire-failure") fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
             if (scenario=="acquire-expiry") fake::after_acquire=[&] { advance(request.expires); };
             if (scenario=="acquire-resize") fake::after_acquire=[] {
                 at1::window_ui::publish_display({1280,720,1280,720,2});
@@ -1263,7 +1262,7 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
                 // exact callback instead of waiting for a whole empty queue.
                 fake::complete_work(draw_fence);
                 g_live_submissions.collect();
-                fake::poll_completed_index=WGPUSubmissionIndex(fake::submissions+1);
+                fake::poll_completed_index=At1HalSubmissionIndex(fake::submissions+1);
                 fake::trace_present_completion=true;
             }
             const auto result=attempt();
@@ -1284,7 +1283,7 @@ void verify_runtime_motion(const ps2::gs::gpu::DisplaySource &src, std::string_v
             if (scenario=="acquire-failure") {
                 check(result==PictureAdmission::rejected && fake::presents==shown && motion::shown==unique,
                       "failed acquire became a successful motion present");
-                fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+                fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
             } else if (scenario=="acquire-expiry" || scenario=="acquire-resize") {
                 check(result==PictureAdmission::completed && fake::presents==shown+1 && motion::shown==unique,
                       "invalidated drawable was abandoned or counted as motion");

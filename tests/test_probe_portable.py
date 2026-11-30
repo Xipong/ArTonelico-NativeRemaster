@@ -61,13 +61,13 @@ def test_packaged_pe_without_posix_exec_bit_keeps_dry_run(monkeypatch, interop):
 
 def test_receipt_keeps_device_loss_separate_from_capture_failure():
     startup = '[gpu] adapter request failed (3): Validation Error\n'
-    fault = ('Error in wgpuTextureRelease: Validation Error\n\n'
+    fault = ('Error in at1HalTextureRelease: Validation Error\n\n'
              'Caused by:\n  Parent device is lost\n\n'
-             'stack backtrace:\n  13: 0x1 - wgpuTextureRelease\n')
+             'stack backtrace:\n  13: 0x1 - at1HalTextureRelease\n')
     assert module.native_failure_lines(startup + BASE) == []
     assert module.native_failure_lines(startup + fault) == [
-        'Error in wgpuTextureRelease: Validation Error', 'Parent device is lost']
-    assert module.native_failure_lines('Error in wgpuQueueSubmitForIndex: Validation Error\r\n'
+        'Error in at1HalTextureRelease: Validation Error', 'Parent device is lost']
+    assert module.native_failure_lines('Error in at1HalSubmit: Validation Error\r\n'
                                        '  Not enough memory left.\r\n')[-1] == 'Not enough memory left.'
     terminal = '[gpu] terminal surface present failure: route=retained frame=39645 status=2; refusing further native GPU work'
     assert module.native_failure_lines(terminal + '\n') == [terminal]

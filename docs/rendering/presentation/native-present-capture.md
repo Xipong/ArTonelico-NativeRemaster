@@ -1,6 +1,6 @@
 # Снимок финального drawable
 
-Для проверки геометрии нужен **кадр, переданный в `wgpuSurfacePresent`**, а не GS display buffer: например, при QHD `--frames-dir` и `PS2_NATIVE_SNAPSHOT` (`native-last.ppm`) могут вернуть 2560×1792 вместо фактических 2560×1440. Они не показывают финальный viewport и host overlay.
+Для проверки геометрии нужен **кадр, переданный в `at1HalSurfacePresent`**, а не GS display buffer: например, при QHD `--frames-dir` и `PS2_NATIVE_SNAPSHOT` (`native-last.ppm`) могут вернуть 2560×1792 вместо фактических 2560×1440. Они не показывают финальный viewport и host overlay.
 
 1. На изолированной карте запустите `tools/probe_portable.py` для embedded PLAYER с `--width 2560 --height 1440 --present-frame 1200 --present-frame 2400 --frames 2500`; `--press` задаёт ввод. Выбирайте номера уже открытой сцены. Проба работает на частном Win32 desktop без переключения рабочего стола пользователя; копию записанной QA-карты передавайте через `--qa-card-evidence`, не активное сохранение.
 2. В `public-probe.zip` сверяйте lossless `present_*.png` и `presented_frames`: токен источника, размер GS, viewport и drawable. `tools/probe_portable.py::present_capture_info` сверяет токен с запрошенным кадром. При переводе PPM → PNG сохраняется **`blit_flags` того же токена**: по нему различают варианты resolve. Запрошенный отсутствующий/повреждённый кадр означает отказ проверки, но остальные валидные кадры остаются в архиве.

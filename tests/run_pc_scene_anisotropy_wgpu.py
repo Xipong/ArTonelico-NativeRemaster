@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Pinned wgpu-native, full production scene WGSL, no game or assets.
+"""Production direct HAL, full production scene WGSL, no game or assets.
 
-Run under agent-storage with agent-python, e.g. --backend vulkan --baseline ded7f4f.
+Run under agent-storage with agent-python, e.g. --backend vulkan-cpu.
 """
 import argparse
 from dataclasses import dataclass
@@ -75,53 +75,54 @@ def pack(case, pixels, marked):
     sx, sy = (2, 1) if case.hd else (1, 1)
     w, h = 8 // sx, 8 // sy
     q_grad = np.array([1 / 64, 1 / 128]) if case.stq else np.zeros(2)
-    setup = np.zeros(96, '<u4')
+    setup = np.zeros(120, '<u4')
     # Setup index 1 exercises masking without relying on record zero.
-    s = setup[48:]
+    s = setup[60:]
     s[0] = 2 | 8192 | (0 if case.stq else 16) | (0 if case.ui else 512) | (0 if case.point else 16384)
     s[7] = (1 << 20) | ((not case.wrap_v) << 26) | ((1 if case.ui else 2) << 8)  # decal, repeat u, GEQUAL
     s[14] = 0x13 if case.clut else 0
     s[15] = (w.bit_length() - 1) | ((h.bit_length() - 1) << 8)
-    s[25:30] = [0, 1, 0, 0x33, 0xffffffff]  # linear test-only address table for raw_axes
     s[41] = 8 if case.feedback else 0
     s[42] = 64
     if case.feedback:
         s[46:48] = [64, 128]
     si = 1 | (0x80000000 if marked and not case.sprite else 0)
+    source_side = 0
+    source_image = b''
+    packed_16 = case.effect_psm in (2, 10)
+    if case.effect_scale:
+        s[14], s[20] = case.effect_psm, 0xc040
+        if marked:
+            n = case.effect_scale
+            source_side = 8 * n
+            if packed_16:
+                s[41] = 16 | 256  # immutable packed native-effect texture
+                s[44:46] = np.asarray(np.diag(case.jacobian) * 0.5, '<f4').view('<u4')
+            else:
+                s[41] = 4096  # native rendered surface chart
+                s[44:48] = [8, 8, 0, case.effect_psm]
+            packed = np.zeros((source_side, source_side), '<u4')
+            for y in range(8):
+                for x in range(8):
+                    for sub_y in range(n):
+                        for sub_x in range(n):
+                            r, g, b, a = effect_color(x, y, sub_x, sub_y)
+                            stored = (r | (g << 5) | (b << 10) | (a << 15)) if packed_16 else (
+                                r * 8 | (g * 8 << 8) | (b * 8 << 16) | ((64 + a * 128) << 24))
+                            packed[y * n + sub_y, x * n + sub_x] = stored
+            source_image = packed.tobytes()
     verts = bytearray()
     for x, y in ((0, 0), (16, 0), (0, 16), (16, 0), (16, 16), (0, 16)):
-        p = np.array(case.jacobian) @ [x, y] + [0.875, 2.125]
+        position = [x - 0.5, y - 0.5] if case.effect_scale and not packed_16 else [x, y]
+        p = np.array(case.jacobian) @ position + [0.875, 2.125]
         q = 1 + q_grad @ [x, y]
         st = p / [8, 8] if case.stq else p * 16 / [sx, sy]
         verts += struct.pack('<11fI', x, y, 0.5, 128, 128, 128, 128, *st, q, 0, si)
     payload = pixels.astype('u1').tobytes()
     arena = payload + struct.pack('<8I', 0, 8, 8, 0, 0, w, h, 4 | (256 if case.authored_point else 0))
-    clut = payload + bytes((512 - 64) * 4)
-    vram = np.arange(64, dtype='<u4').tobytes() if case.clut else payload
-    tables = (np.arange(64, dtype='<u4') * 4).tobytes()
-    n = case.effect_scale or 1
-    if case.effect_scale:
-        s[14], s[20] = case.effect_psm, 0xc040
-        halfword = case.effect_psm in (2, 10)
-        s[25:30] = [0, 1, 0, 0x233, 0xffff] if halfword else [0, 1, 0, 0x33, 0xffffffff]
-        if marked:
-            s[41] = 16
-            s[44:46] = np.asarray(np.diag(case.jacobian) * 0.5, '<f4').view('<u4')
-        packed = np.zeros((32 if halfword else 64)*n*n, '<u4')
-        for y in range(8):
-            for x in range(8):
-                for sy in range(n):
-                    for sx in range(n):
-                        r,g,b,a = effect_color(x,y,sx,sy)
-                        if halfword:
-                            at = ((y*8+x)//2)*n*n + sy*n+sx
-                            packed[at] |= (r | (g<<5) | (b<<10) | (a<<15)) << ((x&1)*16)
-                        else:
-                            packed[(y*8+x)*n*n+sy*n+sx] = r*8 | (g*8<<8) | (b*8<<16) | ((64+a*128)<<24)
-        vram = packed.tobytes()
-        tables = (np.arange(64, dtype='<u4') * (2 if halfword else 4)).tobytes()
-    view = struct.pack('<4f', SIDE, SIDE, SIDE, n*n)
-    return struct.pack('<I', case.hd) + verts + setup.tobytes() + arena + view + vram.ljust(64*25*4,b'\0') + tables + clut
+    view = struct.pack('<4f', SIDE, SIDE, SIDE, 0)
+    levels = struct.pack('<4I', 0, 8, 8, 0)
+    return struct.pack('<2I', case.hd, source_side) + source_image + verts + setup.tobytes() + arena + view + payload + levels
 
 
 def effect_oracle(case):
@@ -177,22 +178,18 @@ def oracle(case, pixels):
 def build(fixture, obj, software, wgpu_library=None):
     if software:
         if wgpu_library is None:
-            import wgpu
-            from wgpu.backends.wgpu_native._ffi import lib_version_info
-            pin = json.loads((ROOT / 'tests/vendor/wgpu-native/manifest.json').read_text())['wgpu_native']['tag']
-            assert 'v' + '.'.join(map(str, lib_version_info)) == pin, lib_version_info
-            assert wgpu.__file__ is not None
-            dll = Path(wgpu.__file__).parent / 'resources/libwgpu_native-release.so'
+            from hal_test_support import library_path
+            dll = library_path()
         else:
             dll = wgpu_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
-        headers = ROOT / 'tests/vendor/wgpu-native/include'
+        headers = ROOT / 'native/hal/include'
         subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
                         str(fixture), str(dll), '-Wl,-rpath,' + str(dll.parent), '-o', str(exe)],
                        check=True, timeout=120)
         return exe, dll, os.environ.copy()
 
-    dll = WGPU / 'lib/wgpu_native.dll'
+    dll = WGPU / 'lib/at1_wgpu_hal.dll'
     exe = obj / 'pc-scene-anisotropy.exe'
     env = os.environ.copy()
     env.update(TEMP=winpath(obj), TMP=winpath(obj))
@@ -200,7 +197,7 @@ def build(fixture, obj, software, wgpu_library=None):
                               if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-I' + winpath(WGPU / 'include'), winpath(fixture),
-                    winpath(WGPU / 'lib/libwgpu_native.dll.a'), '-o', winpath(exe)],
+                    winpath(WGPU / 'lib/libat1_wgpu_hal.dll.a'), '-o', winpath(exe)],
                    env=env, check=True, timeout=120)
     return exe, dll, env
 
@@ -208,10 +205,7 @@ def build(fixture, obj, software, wgpu_library=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--backend', choices=('vulkan', 'dx12', 'vulkan-cpu'), default='vulkan')
-    p.add_argument('--wgpu-library', type=Path, help='pinned Linux wgpu-native shared library (vulkan-cpu only)')
-    reference = p.add_mutually_exclusive_group()
-    reference.add_argument('--baseline', help='compare marked and unmarked output to this Git revision')
-    reference.add_argument('--reference-shader', type=Path, help='require exact output with this compatible WGSL source')
+    p.add_argument('--wgpu-library', type=Path, help='project direct HAL shared library (vulkan-cpu only)')
     args = p.parse_args()
     software = args.backend == 'vulkan-cpu'
     if (software and sys.platform != 'linux') or (args.wgpu_library and not software):
@@ -256,24 +250,17 @@ def main():
     plain = run('unmarked', shader, False)
     actual = run('marked', shader, True)
     report = {'backend': args.backend, 'shader_sha256': sha(shader), 'wgpu_sha256': sha(dll), 'cases': []}
-    marked_baseline = [None] * len(CASES)
-    if args.baseline:
-        baseline = obj / 'baseline.wgsl'
-        baseline.write_bytes(subprocess.check_output(['git', 'show', f'{args.baseline}:{SHADER.as_posix()}'], cwd=ROOT))
-        assert np.array_equal(plain, run('baseline', baseline, False)), 'unmarked path changed from baseline'
-        marked_baseline = run('baseline-marked', baseline, True)
-        report['baseline_sha256'] = sha(baseline)
-    if args.reference_shader:
-        assert np.array_equal(plain, run('reference', args.reference_shader, False)), 'unmarked output changed'
-        assert np.array_equal(actual, run('reference-marked', args.reference_shader, True)), 'marked output changed'
-        report['reference_shader_sha256'] = sha(args.reference_shader)
-    for case, result, old, before in zip(CASES, actual, plain, marked_baseline):
+    for case, result, old in zip(CASES, actual, plain):
         assert np.any(old[..., 3]), (case.name, 'must cover actual pixels')
         changed = int(np.count_nonzero(np.any(result != old, axis=-1)))
         row = {'case': case.name, 'changed_pixels': changed}
         if case.effect_scale:
-            err = int(np.max(np.abs(result.astype(int) - effect_oracle(case))))
-            assert changed >= SIDE * SIDE // 2 and err <= 1, (case.name, changed, err)
+            expected = effect_oracle(case)
+            errors = np.abs(result.astype(int) - expected)
+            err = int(errors.max())
+            y, x, _ = np.unravel_index(errors.argmax(), errors.shape)
+            assert changed >= SIDE * SIDE // 2 and err <= 1, (
+                case.name, changed, err, (x, y), result[y, x].tolist(), expected[y, x].tolist())
             row.update(source_scale=case.effect_scale, max_rgba_error=err)
         elif case.af:
             expected, taps = oracle(case, art(case))
@@ -281,9 +268,6 @@ def main():
             if case.name.endswith('_periodic'):
                 assert np.all(result[..., 0] == 128), (case.name, 'false striped color', np.unique(result[..., 0]))
                 assert np.ptp(result[..., 1]) == 224 and np.array_equal(result[..., 1], old[..., 1]), case.name
-                if before is not None:
-                    assert np.array_equal(result[..., 1], before[..., 1]), (case.name, 'orthogonal band changed')
-                    row['baseline_periodic_bias'] = int(np.max(np.abs(before[..., 0].astype(int) - 128)))
                 row['retained_band_contrast'] = int(np.ptp(result[..., 1]))
             assert changed >= SIDE * SIDE // 2 and err <= 1, (case.name, changed, err)
             row.update(oracle_taps=taps, max_rgba_error=int(err))

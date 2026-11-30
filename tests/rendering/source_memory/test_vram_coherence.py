@@ -18,7 +18,7 @@ GPU = RUNTIME / 'src/gs/gpu'
 
 def test_production_vram_coherence(tmp_path):
     binary = tmp_path / 'vram-coherence'
-    sdk = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'tests/vendor/wgpu-native'))
+    sdk = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'native/hal'))
     flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
              '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
              '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']

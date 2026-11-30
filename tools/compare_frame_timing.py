@@ -93,6 +93,82 @@ def native_log(archive: zipfile.ZipFile) -> IO[bytes]:
     return archive.open(names[0])
 
 
+def pipeline_run(path: Path, mode: str) -> tuple[dict, dict, list[tuple[int, int]]]:
+    """Verify independently measured CPU process time and opt-in GPU queue batches."""
+    with zipfile.ZipFile(path) as archive, native_log(archive) as log:
+        run = json.loads(archive.read('public-probe.json'))
+        lines = [line.rstrip() for line in log if line.startswith(b'[at1-gpu-queue]')]
+    instrument = run.get('pipeline_timing') or {}
+    private = run.get('private_launch') or {}
+    if (instrument.get('mode') != mode or not instrument.get('adapter') or run.get('exit_code') != 0 or
+            run.get('evidence_error') or
+            run.get('requested_frames') != run.get('observed_frames') or run.get('speed_limiter') != 'enabled' or
+            any(run.get(key) for key in ('capture', 'presented_frames', 'motion_witness', 'scene_audit'))):
+        raise ValueError(f'{path}: expected a completed {mode} pipeline run with paced PLAYER and no captures')
+    events, overflow, status = load_source_ack_trace(path)
+    if overflow or status != 'complete' or len(events) < 2:
+        raise ValueError(f'{path}: incomplete source ACK journal')
+    metrics = {'sha256': run['runner_sha256'], 'source_presents': len(events)}
+    if mode == 'cpu':
+        if lines or not private.get('cpu_times_valid') or private.get('cpu_seconds', 0) <= 0:
+            raise ValueError(f'{path}: ordinary path must report Windows process CPU with HAL timestamps disabled')
+        metrics.update(process_cpu_seconds=private['cpu_seconds'], process_wall_seconds=private['wall_seconds'])
+    else:
+        header = re.fullmatch(rb'\[at1-gpu-queue\] begin samples=(\d+) period_ns=([0-9.eE+-]+)', lines[0]) if lines else None
+        footer = re.fullmatch(rb'\[at1-gpu-queue\] end samples=(\d+)', lines[-1]) if lines else None
+        if (not header or not footer or not 0 < float(header[2]) < 1e6 or
+                int(header[1]) != len(lines) - 2 or int(footer[1]) != len(lines) - 2 or len(lines) <= 2):
+            raise ValueError(f'{path}: complete native timestamp journal required')
+        samples = []
+        last_submit = 0
+        for line in lines[1:-1]:
+            row = re.fullmatch(rb'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)', line)
+            if not row or int(row[1]) <= last_submit or int(row[2]) > 10**10:
+                raise ValueError(f'{path}: unordered or invalid GPU queue sample')
+            last_submit = int(row[1])
+            samples.append(int(row[2]) / NS_PER_MS)
+        count = len(samples)
+        elapsed = math.fsum(samples)
+        if elapsed <= 0:
+            raise ValueError(f'{path}: all native GPU timings were zero')
+        samples.sort()
+        metrics.update(gpu_submits=count, gpu_queue_sum_ms=elapsed,
+                       gpu_queue_ms_per_ee_frame=elapsed / run['observed_frames'],
+                       gpu_submit_p50_ms=samples[math.ceil(count * .50) - 1],
+                       gpu_submit_p95_ms=samples[math.ceil(count * .95) - 1],
+                       gpu_submit_p99_ms=samples[math.ceil(count * .99) - 1],
+                       gpu_submit_max_ms=samples[-1])
+    settings = {key: value for key, value in instrument.items() if key != 'mode'}
+    settings.update(gpu_backend=run['gpu_backend']['actual'], frames=run['observed_frames'],
+                    surface=run['surface_presentation'], presentation=run['presentation_settings'],
+                    audio=run['audio_output'], language=run['language'], hd_disabled=run['hd_disabled'],
+                    resource_pack_sha256=(run['resource_pack'] or {}).get('sha256'),
+                    qa_card_seed_sha256=run['qa_card_seed_sha256'])
+    return settings, metrics, events
+
+
+def compare_pipeline(cpu_paths: dict[str, Path], gpu_paths: dict[str, Path]) -> dict:
+    settings, runs = None, {}
+    for label, cpu in cpu_paths.items():
+        cpu_settings, cpu_metrics, cpu_events = pipeline_run(cpu, 'cpu')
+        gpu_settings, gpu_metrics, gpu_events = pipeline_run(gpu_paths[label], 'gpu')
+        if cpu_settings != gpu_settings or (settings is not None and cpu_settings != settings):
+            raise ValueError('pipeline A/B workload, adapter, or presentation settings differ')
+        if cpu_metrics['sha256'] != gpu_metrics['sha256']:
+            raise ValueError(f'{label}: CPU and GPU runs must use the very same executable')
+        settings = cpu_settings
+        runs[label] = {
+            'cpu': cpu_metrics,
+            'gpu': gpu_metrics,
+            'cpu_source_acks': summarize_source_acks(cpu_events, cpu_events[0][0], cpu_events[-1][0]),
+            'gpu_source_acks': summarize_source_acks(gpu_events, gpu_events[0][0], gpu_events[-1][0]),
+        }
+    return {'gpu_scope': 'sum of native timestamp spans over submitted uploads, work and transitions',
+            'cpu_scope': 'whole PLAYER process plus successful application source present cadence',
+            'capture_scope': 'GPU timing inserts timestamp lists; CPU and cadence acceptance use separate runs',
+            'settings': settings, 'runs': runs}
+
+
 def load_source_ack_trace(path: Path) -> tuple[list[tuple[int, int]], bool, str]:
     """Successful application presents of a tracked source, not ETW or scanout."""
     overflow = False
@@ -482,6 +558,8 @@ def main() -> int:
     p.add_argument('--before', type=Path, required=True)
     p.add_argument('--after', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--pipeline-gpu', type=Path, nargs=2, metavar=('BEFORE_GPU', 'AFTER_GPU'),
+                   help='compare two separate GPU-timestamp archives against --before/--after CPU probe runs')
     p.add_argument('--range', action='append', dest='ranges', default=[])
     p.add_argument('--source-acks', action='store_true',
                    help='compare novel application source gaps from instrumented before/after probe archives')
@@ -572,6 +650,8 @@ def main() -> int:
               'sources': {label: {'path': str(path), 'sha256': hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()}
                           for label, path in paths.items()},
               'ranges': {}}
+    if a.pipeline_gpu:
+        result['pipeline'] = compare_pipeline(paths, dict(zip(paths, a.pipeline_gpu, strict=True)))
     stock_runs = {label: stock_run_settings(path) for label, path in paths.items()} if a.require_stock_60 else {}
     if stock_runs:
         result['stock_runs'] = stock_runs

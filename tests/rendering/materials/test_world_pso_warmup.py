@@ -20,9 +20,9 @@ def world_pso_probe(tmp_path_factory):
     # Keep the production classification, descriptors, lookup and startup logic
     # together. The rest of the renderer owns GPU work outside this fixture.
     ranges = [
-        ("WGPUStringView sv(", "bool scene_overbright_source_over("),
-        ("struct Gpu {", "WGPUBuffer make_buffer("),
-        ("WGPUBlendFactor factor_of(", "WGPUBindGroupLayout make_layout("),
+        ("At1HalStringView sv(", "bool scene_overbright_source_over("),
+        ("struct Gpu {", "At1HalBuffer make_buffer("),
+        ("At1HalBlendFactor factor_of(", "At1HalBindGroupLayout make_layout("),
         ("static bool warm_pipeline_key(", "static bool init_scene("),
     ]
     (work / "world_pso_warmup_production.inc").write_text(
@@ -35,7 +35,7 @@ def world_pso_probe(tmp_path_factory):
         runtime / "runtime/include",
         runtime / "runtime/src",
         runtime / "engine/include",
-        ROOT / "tests/vendor/wgpu-native/include",
+        ROOT / "native/hal/include",
     ]
     subprocess.run(
         [
@@ -73,4 +73,4 @@ def test_pipeline_diagnostics_report_results_and_stay_bounded(world_pso_probe):
         assert all('frame=1310 command=4 primitive=2 setup=1 fbp=118 ' in row for row in rows)
         for row in rows:
             fields = dict(field.split('=', 1) for field in row.split() if '=' in field)
-            assert float(fields['create_ms']) >= 0 and float(fields['poll_ms']) >= 0
+            assert float(fields['create_ms']) >= 0

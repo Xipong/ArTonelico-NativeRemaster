@@ -1,7 +1,7 @@
 #pragma once
 
 #include "rgb24_title_layer.hpp"
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -188,12 +188,12 @@ public:
         friend class RGB24Compositor;
         Source() = default;
         std::weak_ptr<const bool> epoch_;
-        WGPUBuffer images_{};
+        At1HalBuffer images_{};
         std::uint32_t width_{}, height_{}, planes_{};
     public:
         Source(const Source &) = delete;
         Source &operator=(const Source &) = delete;
-        ~Source() { if (images_) wgpuBufferRelease(images_); }
+        ~Source() { if (images_) at1HalBufferRelease(images_); }
     };
     // Author-owned two-image backdrop. Owners must capture these immutable
     // planes at the existing draw's position, never from scene scanout.
@@ -210,26 +210,26 @@ public:
         friend class RGB24Compositor;
         Recording() = default;
         std::weak_ptr<const bool> epoch_;
-        WGPUBuffer parameters_{};
-        WGPUBindGroup bindings_{};
+        At1HalBuffer parameters_{};
+        At1HalBindGroup bindings_{};
         std::uint32_t width_{}, rows_{};
         bool recorded_{};
     public:
         Recording(const Recording &) = delete;
         Recording &operator=(const Recording &) = delete;
         ~Recording() {
-            if (bindings_) wgpuBindGroupRelease(bindings_);
-            if (parameters_) wgpuBufferRelease(parameters_);
+            if (bindings_) at1HalBindGroupRelease(bindings_);
+            if (parameters_) at1HalBufferRelease(parameters_);
         }
     };
     class SceneRecording {
         friend class RGB24Compositor;
         SceneRecording() = default;
         std::weak_ptr<const bool> epoch_;
-        WGPUBuffer parameters_{};
-        WGPUBindGroup bindings_{};
-        WGPUTextureView target_{};
-        WGPURenderPipeline pipeline_{};
+        At1HalBuffer parameters_{};
+        At1HalBindGroup bindings_{};
+        At1HalTextureView target_{};
+        At1HalRenderPipeline pipeline_{};
         std::array<std::uint32_t,4> scissor_{};
         unsigned vertices_{}, instances_{};
         mutable bool recorded_{};
@@ -237,10 +237,10 @@ public:
         SceneRecording(const SceneRecording &) = delete;
         SceneRecording &operator=(const SceneRecording &) = delete;
         ~SceneRecording() {
-            if (pipeline_) wgpuRenderPipelineRelease(pipeline_);
-            if (target_) wgpuTextureViewRelease(target_);
-            if (bindings_) wgpuBindGroupRelease(bindings_);
-            if (parameters_) wgpuBufferRelease(parameters_);
+            if (pipeline_) at1HalRenderPipelineRelease(pipeline_);
+            if (target_) at1HalTextureViewRelease(target_);
+            if (bindings_) at1HalBindGroupRelease(bindings_);
+            if (parameters_) at1HalBufferRelease(parameters_);
         }
     };
     // The render owner admits just one work item for both destinations.
@@ -250,54 +250,52 @@ public:
         BandPublication() = default;
         std::unique_ptr<Recording> packed_;
         std::unique_ptr<SceneRecording> scene_;
-        WGPUBuffer packed_target_{}; // retained by packed_'s bind group
-        WGPUComputePipeline packed_pipeline_{};
+        At1HalBuffer packed_target_{}; // retained by packed_'s bind group
+        At1HalComputePipeline packed_pipeline_{};
     public:
         BandPublication(const BandPublication &) = delete;
         BandPublication &operator=(const BandPublication &) = delete;
         ~BandPublication() {
-            if (packed_pipeline_) wgpuComputePipelineRelease(packed_pipeline_);
+            if (packed_pipeline_) at1HalComputePipelineRelease(packed_pipeline_);
         }
     };
     RGB24Compositor() = default;
     RGB24Compositor(const RGB24Compositor &) = delete;
     RGB24Compositor &operator=(const RGB24Compositor &) = delete;
     ~RGB24Compositor() { reset(); }
-    bool band_pipelines_ready(WGPUDevice device) const noexcept {
+    bool band_pipelines_ready(At1HalDevice device) const noexcept {
         return device && device_==device && pipeline_ && scene_pipeline_ && epoch_;
     }
-    bool pair_pipelines_ready(WGPUDevice device) const noexcept {
+    bool pair_pipelines_ready(At1HalDevice device) const noexcept {
         return device && device_==device && pipeline_ && pair_pipeline_ && epoch_;
     }
     void reset() noexcept {
         epoch_.reset();
         whole_images_.reset();
         whole_pixels_={};
-        if (scene_pipeline_) wgpuRenderPipelineRelease(scene_pipeline_);
+        if (scene_pipeline_) at1HalRenderPipelineRelease(scene_pipeline_);
         scene_pipeline_ = nullptr;
-        if (pair_pipeline_) wgpuRenderPipelineRelease(pair_pipeline_);
+        if (pair_pipeline_) at1HalRenderPipelineRelease(pair_pipeline_);
         pair_pipeline_ = nullptr;
-        if (whole_pipeline_) wgpuRenderPipelineRelease(whole_pipeline_);
+        if (whole_pipeline_) at1HalRenderPipelineRelease(whole_pipeline_);
         whole_pipeline_ = nullptr;
-        if (pipeline_) wgpuComputePipelineRelease(pipeline_);
+        if (pipeline_) at1HalComputePipelineRelease(pipeline_);
         pipeline_ = nullptr;
         device_ = nullptr;
     }
-    bool init(WGPUDevice device) {
+    bool init(At1HalDevice device) {
         if (pipeline_ && device_ == device) return true;
         reset();
         if (!device) return false;
-        auto text = WGPU_SHADER_SOURCE_WGSL_INIT;
-        text.code = {shader_, sizeof shader_ - 1};
-        auto md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-        md.nextInChain = &text.chain;
-        const auto module = wgpuDeviceCreateShaderModule(device, &md);
+        auto md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.code = {shader_, sizeof shader_ - 1};
+        const auto module = at1HalCompileShader(device, &md);
         if (!module) return false;
-        auto pd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        auto pd = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         pd.compute.module = module;
         pd.compute.entryPoint = {"composite", 9};
-        pipeline_ = wgpuDeviceCreateComputePipeline(device, &pd);
-        wgpuShaderModuleRelease(module);
+        pipeline_ = at1HalDeviceCreateComputePipeline(device, &pd);
+        at1HalShaderModuleRelease(module);
         if (!pipeline_) return false;
         device_ = device;
         epoch_ = std::make_shared<const bool>(true);
@@ -332,16 +330,16 @@ public:
         }
         if (recent) return whole_images_;
         auto source=std::shared_ptr<Source>(new Source);
-        auto db=WGPU_BUFFER_DESCRIPTOR_INIT;
+        auto db=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         db.size=2*count*sizeof(std::uint32_t);
-        db.usage=WGPUBufferUsage_Storage;
+        db.usage=At1HalBufferUsage_Storage;
         db.mappedAtCreation=true;
-        source->images_=wgpuDeviceCreateBuffer(device_,&db);
+        source->images_=at1HalDeviceCreateBuffer(device_,&db);
         if (!source->images_) return {};
-        auto *dst=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(source->images_,0,db.size));
+        auto *dst=static_cast<std::uint32_t *>(at1HalBufferGetMappedRange(source->images_,0,db.size));
         if (!dst) return {};
         for (unsigned i=0;i<2;++i) std::memcpy(dst+i*count,pixels[i].data.get(),count*sizeof(std::uint32_t));
-        wgpuBufferUnmap(source->images_);
+        at1HalBufferUnmap(source->images_);
         source->width_=640; source->height_=448; source->planes_=2; source->epoch_=epoch_;
         whole_pixels_=std::move(pixels);
         whole_images_=std::move(source);
@@ -354,13 +352,13 @@ private:
         const std::size_t pixels=std::size_t(w)*h, band_pixels=pixels/(bands.size()/planes);
         for (const auto band:bands) if (band.size()!=3*band_pixels) return {};
         std::unique_ptr<Source> source(new Source);
-        auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
-        bd.usage=WGPUBufferUsage_Storage;
+        auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+        bd.usage=At1HalBufferUsage_Storage;
         bd.size=planes*pixels*sizeof(std::uint32_t);
         bd.mappedAtCreation=true;
-        source->images_=wgpuDeviceCreateBuffer(device_, &bd);
+        source->images_=at1HalDeviceCreateBuffer(device_, &bd);
         if (!source->images_) return {};
-        auto *p=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(source->images_,0,bd.size));
+        auto *p=static_cast<std::uint32_t *>(at1HalBufferGetMappedRange(source->images_,0,bd.size));
         if (!p) return {};
         for (std::size_t i=0; i<bands.size(); ++i) {
             auto *dst=p+(i%planes)*pixels+(i/planes)*band_pixels;
@@ -369,7 +367,7 @@ private:
                 dst[n]=rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16);
             }
         }
-        wgpuBufferUnmap(source->images_);
+        at1HalBufferUnmap(source->images_);
         source->width_=w; source->height_=h; source->planes_=planes; source->epoch_=epoch_;
         return source;
     } catch (const std::bad_alloc &) { return {}; }
@@ -378,21 +376,21 @@ public:
     // layout must be an immutable, injective u32 destination-word map of
     // width*height in-bounds elements, certified by the attachment owner.
     std::unique_ptr<Recording> prepare(const Source &source, std::array<RGB24Coat, 2> material,
-        WGPUBuffer target, WGPUBuffer layout, unsigned first, unsigned rows, unsigned layers = 3) const try {
+        At1HalBuffer target, At1HalBuffer layout, unsigned first, unsigned rows, unsigned layers = 3) const try {
         const auto w=source.width_, h=source.height_;
         if (!pipeline_ || source.epoch_.lock()!=epoch_ || !target || !layout || target==layout ||
             !rows || first>=h || rows>h-first || !layers || layers>3 || ((layers&2u) && source.planes_<2) ||
             !material[0].supported() || !material[1].supported()) return {};
         const std::size_t pixels=std::size_t(w)*h;
-        if (wgpuBufferGetSize(layout)<pixels*sizeof(std::uint32_t)) return {};
+        if (at1HalBufferGetSize(layout)<pixels*sizeof(std::uint32_t)) return {};
         std::unique_ptr<Recording> r(new Recording);
-        auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
-        bd.usage=WGPUBufferUsage_Storage;
+        auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+        bd.usage=At1HalBufferUsage_Storage;
         bd.size=16*sizeof(std::uint32_t);
         bd.mappedAtCreation=true;
-        r->parameters_=wgpuDeviceCreateBuffer(device_,&bd);
+        r->parameters_=at1HalDeviceCreateBuffer(device_,&bd);
         if (!r->parameters_) return {};
-        auto *p=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(r->parameters_,0,bd.size));
+        auto *p=static_cast<std::uint32_t *>(at1HalBufferGetMappedRange(r->parameters_,0,bd.size));
         if (!p) return {};
         p[0]=w; p[1]=h; p[2]=first; p[3]=rows; p[4]=layers==1 && opaque_old(material[0]) ? 4u : layers; p[5]=0;
         for (unsigned i=0; i<2; ++i) {
@@ -401,21 +399,21 @@ public:
             row[0]=m.rgba; row[1]=m.alpha; row[2]=m.test; row[3]=m.mask;
             row[4]=m.texture_alpha|(unsigned(m.alpha_nonzero)<<8)|(unsigned(m.color_clamp)<<9)|(unsigned(m.per_pixel_blend)<<10);
         }
-        wgpuBufferUnmap(r->parameters_);
-        WGPUBindGroupEntry e[4]{};
-        for (auto &entry:e) entry=WGPU_BIND_GROUP_ENTRY_INIT;
+        at1HalBufferUnmap(r->parameters_);
+        At1HalBindGroupEntry e[4]{};
+        for (auto &entry:e) entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;
         // The bind group keeps the immutable images alive for recorded work.
         const auto layout_bytes=pixels*sizeof(std::uint32_t);
         e[0].buffer=source.images_; e[0].size=source.planes_*layout_bytes;
-        e[1].binding=1; e[1].buffer=target; e[1].size=WGPU_WHOLE_SIZE;
+        e[1].binding=1; e[1].buffer=target; e[1].size=AT1_HAL_WHOLE_SIZE;
         e[2].binding=2; e[2].buffer=layout; e[2].size=layout_bytes;
         e[3].binding=3; e[3].buffer=r->parameters_; e[3].size=bd.size;
-        auto d=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        d.layout=wgpuComputePipelineGetBindGroupLayout(pipeline_,0);
+        auto d=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        d.layout=at1HalComputePipelineGetBindGroupLayout(pipeline_,0);
         if (!d.layout) return {};
         d.entryCount=4; d.entries=e;
-        r->bindings_=wgpuDeviceCreateBindGroup(device_,&d);
-        wgpuBindGroupLayoutRelease(d.layout);
+        r->bindings_=at1HalDeviceCreateBindGroup(device_,&d);
+        at1HalBindGroupLayoutRelease(d.layout);
         if (!r->bindings_) return {};
         r->width_=w; r->rows_=rows; r->epoch_=epoch_;
         return r;
@@ -424,18 +422,18 @@ public:
     // A compositor job is an ordered dispatch, not a submit. A mixed
     // encoder can place it between existing compute consumers and continue
     // their pass, rebinding the next consumer's pipeline and bind groups.
-    bool record_in_pass(WGPUComputePassEncoder pass, Recording &r) const {
+    bool record_in_pass(At1HalComputePass pass, Recording &r) const {
         if (!pass || !ready(r)) return false;
         encode_packed(pass,pipeline_,r);
         return true;
     }
-    bool record(WGPUCommandEncoder encoder, Recording &r) const {
+    bool record(At1HalEncoder encoder, Recording &r) const {
         if (!encoder || !ready(r)) return false;
-        auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
+        auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
         if (!pass) return false;
         const bool recorded=record_in_pass(pass,r);
-        wgpuComputePassEncoderEnd(pass);
-        wgpuComputePassEncoderRelease(pass);
+        at1HalComputePassEnd(pass);
+        at1HalComputePassRelease(pass);
         return recorded;
     }
 
@@ -452,41 +450,39 @@ public:
     }
 
 private:
-    bool init_color_pipeline(WGPURenderPipeline &pipeline, const char *vs, const char *fs, bool blend) {
+    bool init_color_pipeline(At1HalRenderPipeline &pipeline, const char *vs, const char *fs, bool blend) {
         if (pipeline) return true;
         if (!device_) return false;
-        auto wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
-        wgsl.code={shader_, sizeof shader_-1};
-        auto sd=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-        sd.nextInChain=&wgsl.chain;
-        const auto module=wgpuDeviceCreateShaderModule(device_,&sd);
+        auto sd=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        sd.code = {shader_, sizeof shader_-1};
+        const auto module=at1HalCompileShader(device_,&sd);
         if (!module) return false;
-        auto color=WGPU_COLOR_TARGET_STATE_INIT;
-        color.format=WGPUTextureFormat_RGBA8Unorm;
-        color.writeMask=WGPUColorWriteMask_Red|WGPUColorWriteMask_Green|WGPUColorWriteMask_Blue;
-        auto source_over=WGPU_BLEND_STATE_INIT;
-        source_over.color.operation=WGPUBlendOperation_Add;
-        source_over.color.srcFactor=WGPUBlendFactor_SrcAlpha;
-        source_over.color.dstFactor=WGPUBlendFactor_OneMinusSrcAlpha;
-        source_over.alpha.operation=WGPUBlendOperation_Add;
-        source_over.alpha.srcFactor=WGPUBlendFactor_One;
-        source_over.alpha.dstFactor=WGPUBlendFactor_Zero;
+        auto color=AT1_HAL_COLOR_TARGET_STATE_INIT;
+        color.format=At1HalTextureFormat_RGBA8Unorm;
+        color.writeMask=At1HalColorWriteMask_Red|At1HalColorWriteMask_Green|At1HalColorWriteMask_Blue;
+        auto source_over=AT1_HAL_BLEND_STATE_INIT;
+        source_over.color.operation=At1HalBlendOperation_Add;
+        source_over.color.srcFactor=At1HalBlendFactor_SrcAlpha;
+        source_over.color.dstFactor=At1HalBlendFactor_OneMinusSrcAlpha;
+        source_over.alpha.operation=At1HalBlendOperation_Add;
+        source_over.alpha.srcFactor=At1HalBlendFactor_One;
+        source_over.alpha.dstFactor=At1HalBlendFactor_Zero;
         if (blend) color.blend=&source_over;
-        auto frag=WGPU_FRAGMENT_STATE_INIT;
-        frag.module=module; frag.entryPoint={fs,WGPU_STRLEN};
+        auto frag=AT1_HAL_FRAGMENT_STATE_INIT;
+        frag.module=module; frag.entryPoint={fs,AT1_HAL_STRLEN};
         frag.targetCount=1; frag.targets=&color;
-        auto pd=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        pd.vertex.module=module; pd.vertex.entryPoint={vs,WGPU_STRLEN};
+        auto pd=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        pd.vertex.module=module; pd.vertex.entryPoint={vs,AT1_HAL_STRLEN};
         pd.fragment=&frag;
-        pipeline=wgpuDeviceCreateRenderPipeline(device_,&pd);
-        wgpuShaderModuleRelease(module);
+        pipeline=at1HalDeviceCreateRenderPipeline(device_,&pd);
+        at1HalShaderModuleRelease(module);
         return bool(pipeline);
     }
 
 public:
     // Record the very same native prefix at an original tick. The owner has
     // already attested the complete, consecutive RGB-only title transaction.
-    std::unique_ptr<SceneRecording> prepare_whole_endpoint(const WholeFade &entry, WGPUTextureView target) const try {
+    std::unique_ptr<SceneRecording> prepare_whole_endpoint(const WholeFade &entry, At1HalTextureView target) const try {
         if (!whole_pipeline_ || !target || entry.linear || !entry.images || !entry.tick || !entry.continuity || !entry.layout ||
             !entry.width || !entry.height || entry.width>16384 || entry.height>16384) return {};
         const auto &source=*entry.images;
@@ -502,7 +498,7 @@ public:
     // Texture identity, state and placement must match at both endpoints;
     // only current-coat alpha may change, in the original 1/128 domain.
     std::unique_ptr<SceneRecording> prepare_whole_fade(const WholeFade &a, const WholeFade &b,
-            double fraction, WGPUTextureView target) const try {
+            double fraction, At1HalTextureView target) const try {
         if (!whole_pipeline_ || !target || !(fraction>0.0 && fraction<1.0) ||
             !a.images || a.images!=b.images || a.images.owner_before(b.images) || b.images.owner_before(a.images) ||
             !a.continuity || a.continuity!=b.continuity || !a.layout || a.layout!=b.layout ||
@@ -523,7 +519,7 @@ public:
     // source-over CT24 MODULATE/RGBA setup, masked depth, and no intermediate
     // PC observer. This does not commit or move any packed VRAM writes.
     std::unique_ptr<SceneRecording> prepare_scene(const Source &source, std::array<RGB24Coat,2> material,
-        WGPUTextureView target, RGB24SceneProjection p, unsigned strips=14) const try {
+        At1HalTextureView target, RGB24SceneProjection p, unsigned strips=14) const try {
         constexpr unsigned width=640, height=448;
         if (!strips || strips>14 || !pair_pipeline_ || source.epoch_.lock()!=epoch_ || !target || source.planes_!=2 || source.width_!=width || source.height_!=height ||
             !p.width || !p.height || p.width>16384 || p.height>16384 || p.top8 || p.bottom8!=8*p.height ||
@@ -540,7 +536,7 @@ public:
     // without reading destination color. The target owner still has to
     // verify attachment generation, aliasing and original command order.
     std::unique_ptr<SceneRecording> prepare_scene_band(const Source &source, RGB24Coat material,
-        WGPUTextureView target, RGB24SceneBand p) const try {
+        At1HalTextureView target, RGB24SceneBand p) const try {
         if (!scene_pipeline_ || source.epoch_.lock()!=epoch_ || !target || !p.width || !p.height ||
             p.width>16384 || p.height>16384 || !p.logical_width || !p.logical_height ||
             p.logical_width>2048 || p.logical_height>2048 || p.left>=p.logical_width || p.top>=p.logical_height ||
@@ -557,7 +553,7 @@ public:
     } catch (const std::bad_alloc &) { return {}; }
 
     std::unique_ptr<BandPublication> prepare_band_publication(const Source &source, RGB24Coat material,
-        WGPUBuffer packed, WGPUBuffer layout, WGPUTextureView color, RGB24SceneBand projection) const try {
+        At1HalBuffer packed, At1HalBuffer layout, At1HalTextureView color, RGB24SceneBand projection) const try {
         auto raw=prepare(source,{material,{}},packed,layout,0,source.height_,1);
         if (!raw) return {};
         auto scene=prepare_scene_band(source,material,color,projection);
@@ -566,24 +562,24 @@ public:
         work->packed_=std::move(raw);
         work->scene_=std::move(scene);
         work->packed_target_=packed;
-        wgpuComputePipelineAddRef(pipeline_);
+        at1HalComputePipelineAddRef(pipeline_);
         work->packed_pipeline_=pipeline_;
         return work;
     } catch (const std::bad_alloc &) { return {}; }
 
-    bool band_ready(const BandPublication &work,WGPUBuffer packed,WGPUTextureView color) const noexcept {
+    bool band_ready(const BandPublication &work,At1HalBuffer packed,At1HalTextureView color) const noexcept {
         return work.packed_target_==packed && ready(*work.packed_) && scene_ready(*work.scene_,color);
     }
 
-    static bool record_committed_band(WGPUCommandEncoder encoder,const BandPublication &work) noexcept {
+    static bool record_committed_band(At1HalEncoder encoder,const BandPublication &work) noexcept {
         if (!encoder || work.packed_->recorded_ || work.scene_->recorded_) return false;
         // The scene tape has ended its open pass. Both writes must happen
         // before any later scene or GS operation at this same command index.
-        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
+        const auto pass=at1HalEncoderBeginComputePass(encoder,nullptr);
         if (!pass) return false;
         encode_packed(pass,work.packed_pipeline_,*work.packed_);
-        wgpuComputePassEncoderEnd(pass);
-        wgpuComputePassEncoderRelease(pass);
+        at1HalComputePassEnd(pass);
+        at1HalComputePassRelease(pass);
         return record_committed_scene(encoder,*work.scene_);
     }
 
@@ -597,17 +593,17 @@ private:
             m.texture_alpha==128u && !m.alpha_nonzero && m.color_clamp && !m.per_pixel_blend;
     }
     std::unique_ptr<SceneRecording> prepare_scene_work(const Source &source, std::array<RGB24Coat,2> material,
-        WGPUTextureView target, std::array<std::uint32_t,4> scissor, std::array<std::uint32_t,7> projection,
-        WGPURenderPipeline pipeline, unsigned vertices, unsigned instances) const {
+        At1HalTextureView target, std::array<std::uint32_t,4> scissor, std::array<std::uint32_t,7> projection,
+        At1HalRenderPipeline pipeline, unsigned vertices, unsigned instances) const {
         if (!scissor[2] || !scissor[3]) return {};
         std::unique_ptr<SceneRecording> r(new SceneRecording);
-        auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
-        bd.usage=WGPUBufferUsage_Storage;
+        auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+        bd.usage=At1HalBufferUsage_Storage;
         bd.size=23*sizeof(std::uint32_t);
         bd.mappedAtCreation=true;
-        r->parameters_=wgpuDeviceCreateBuffer(device_,&bd);
+        r->parameters_=at1HalDeviceCreateBuffer(device_,&bd);
         if (!r->parameters_) return {};
-        auto *words=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(r->parameters_,0,bd.size));
+        auto *words=static_cast<std::uint32_t *>(at1HalBufferGetMappedRange(r->parameters_,0,bd.size));
         if (!words) return {};
         words[0]=source.width_; words[1]=source.height_;
         for (unsigned i=0; i<2; ++i) {
@@ -617,20 +613,20 @@ private:
             row[4]=m.texture_alpha|(unsigned(m.alpha_nonzero)<<8)|(unsigned(m.color_clamp)<<9)|(unsigned(m.per_pixel_blend)<<10);
         }
         for (unsigned i=0; i<projection.size(); ++i) words[16+i]=projection[i];
-        wgpuBufferUnmap(r->parameters_);
-        WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
-        entries[0].buffer=source.images_; entries[0].size=WGPU_WHOLE_SIZE;
+        at1HalBufferUnmap(r->parameters_);
+        At1HalBindGroupEntry entries[]{AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+        entries[0].buffer=source.images_; entries[0].size=AT1_HAL_WHOLE_SIZE;
         entries[1].binding=3; entries[1].buffer=r->parameters_; entries[1].size=bd.size;
-        auto bind=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        bind.layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);
+        auto bind=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+        bind.layout=at1HalRenderPipelineGetBindGroupLayout(pipeline,0);
         if (!bind.layout) return {};
         bind.entryCount=2; bind.entries=entries;
-        r->bindings_=wgpuDeviceCreateBindGroup(device_,&bind);
-        wgpuBindGroupLayoutRelease(bind.layout);
+        r->bindings_=at1HalDeviceCreateBindGroup(device_,&bind);
+        at1HalBindGroupLayoutRelease(bind.layout);
         if (!r->bindings_) return {};
-        wgpuTextureViewAddRef(target);
+        at1HalTextureViewAddRef(target);
         r->target_=target;
-        wgpuRenderPipelineAddRef(pipeline);
+        at1HalRenderPipelineAddRef(pipeline);
         r->pipeline_=pipeline;
         r->vertices_=vertices; r->instances_=instances;
         r->scissor_=scissor; r->epoch_=epoch_;
@@ -640,50 +636,50 @@ private:
 public:
     // The attachment is already initialized at this command frontier. No
     // depth attachment, snapshot, copy or queue submit is needed here.
-    bool scene_ready(const SceneRecording &r, WGPUTextureView target) const noexcept {
+    bool scene_ready(const SceneRecording &r, At1HalTextureView target) const noexcept {
         return epoch_ && r.epoch_.lock()==epoch_ && r.target_==target && !r.recorded_;
     }
-    bool record_scene(WGPUCommandEncoder encoder, SceneRecording &r) const {
+    bool record_scene(At1HalEncoder encoder, SceneRecording &r) const {
         return scene_ready(r,r.target_) && record_committed_scene(encoder,r);
     }
     // Only for the owner of a previously admitted ordered recording. Its
     // binding, pipeline and attachment outlive a painter reset.
-    static bool record_committed_scene(WGPUCommandEncoder encoder, const SceneRecording &r) noexcept {
+    static bool record_committed_scene(At1HalEncoder encoder, const SceneRecording &r) noexcept {
         if (!encoder || r.recorded_) return false;
         return encode_scene(encoder,r);
     }
 private:
-    static void encode_packed(WGPUComputePassEncoder pass,WGPUComputePipeline pipeline,Recording &r) noexcept {
-        wgpuComputePassEncoderSetPipeline(pass,pipeline);
-        wgpuComputePassEncoderSetBindGroup(pass,0,r.bindings_,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,(r.width_+7)/8,(r.rows_+7)/8,1);
+    static void encode_packed(At1HalComputePass pass,At1HalComputePipeline pipeline,Recording &r) noexcept {
+        at1HalComputePassSetPipeline(pass,pipeline);
+        at1HalComputePassSetBindGroup(pass,0,r.bindings_,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,(r.width_+7)/8,(r.rows_+7)/8,1);
         r.recorded_=true;
     }
-    static bool encode_scene(WGPUCommandEncoder encoder,const SceneRecording &r) noexcept {
-        auto color=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        color.view=r.target_; color.loadOp=WGPULoadOp_Load; color.storeOp=WGPUStoreOp_Store;
-        auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    static bool encode_scene(At1HalEncoder encoder,const SceneRecording &r) noexcept {
+        auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view=r.target_; color.loadOp=At1HalLoadOp_Load; color.storeOp=At1HalStoreOp_Store;
+        auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
         desc.colorAttachmentCount=1; desc.colorAttachments=&color;
-        const auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
+        const auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);
         if (!pass) return false;
-        wgpuRenderPassEncoderSetPipeline(pass,r.pipeline_);
-        wgpuRenderPassEncoderSetBindGroup(pass,0,r.bindings_,0,nullptr);
+        at1HalRenderPassSetPipeline(pass,r.pipeline_);
+        at1HalRenderPassSetBindGroup(pass,0,r.bindings_,0,nullptr);
         const auto s=r.scissor_;
-        wgpuRenderPassEncoderSetScissorRect(pass,s[0],s[1],s[2],s[3]);
-        wgpuRenderPassEncoderDraw(pass,r.vertices_,r.instances_,0,0);
-        wgpuRenderPassEncoderEnd(pass);
-        wgpuRenderPassEncoderRelease(pass);
+        at1HalRenderPassSetScissorRect(pass,s[0],s[1],s[2],s[3]);
+        at1HalRenderPassDraw(pass,r.vertices_,r.instances_,0,0);
+        at1HalRenderPassEnd(pass);
+        at1HalRenderPassRelease(pass);
         r.recorded_=true;
         return true;
     }
     bool ready(const Recording &r) const noexcept {
         return pipeline_ && r.epoch_.lock()==epoch_ && !r.recorded_;
     }
-    WGPUDevice device_{};
-    WGPUComputePipeline pipeline_{};
-    WGPURenderPipeline scene_pipeline_{};
-    WGPURenderPipeline whole_pipeline_{};
-    WGPURenderPipeline pair_pipeline_{};
+    At1HalDevice device_{};
+    At1HalComputePipeline pipeline_{};
+    At1HalRenderPipeline scene_pipeline_{};
+    At1HalRenderPipeline whole_pipeline_{};
+    At1HalRenderPipeline pair_pipeline_{};
     std::shared_ptr<const bool> epoch_;
     std::array<RGB24WholePixels,2> whole_pixels_;
     std::shared_ptr<const Source> whole_images_;

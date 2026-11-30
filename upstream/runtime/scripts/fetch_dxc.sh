@@ -16,7 +16,7 @@ fetch_download dxc "$target" dxc.zip "https://github.com/microsoft/DirectXShader
 got=$(fetch_sha256 "$target/dxc.zip")
 if [ "$got" != "$sha256" ]; then rm -f "$target/dxc.zip"; echo "dxc: wrong SHA-256 $got (expected $sha256)" >&2; exit 1; fi
 # curl from Git for Windows and tar.exe read their command line in the ANSI code page, so tar runs inside the folder with a plain
-# file name (see fetch_wgpu.sh). MinGit has no unzip.
+# file name. MinGit has no unzip.
 # The zip stores its paths with backslashes; unzip turns them into folders, bsdtar keeps them, so the DLLs are looked up by name.
 if command -v unzip > /dev/null; then unzip -o -q "$target/dxc.zip" -d "$target/unpacked" || true; else (mkdir -p "$target/unpacked" && cd "$target/unpacked" && tar -xf ../dxc.zip); fi
 for f in dxcompiler.dll dxil.dll; do

@@ -1,0 +1,26 @@
+[package]
+name = "at1-wgpu-hal"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+publish = false
+license = "MIT"
+
+[lib]
+name = "at1_wgpu_hal"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+wgpu-hal = { version = "=29.0.3", features = ["vulkan", "dx12", "metal"] }
+wgpu-types = { version = "=29.0.3", features = ["counters"] }
+naga = { version = "=29.0.3", features = ["wgsl-in"] }
+raw-window-handle = "0.6"
+parking_lot = "0.12"
+log = "0.4"
+
+[build-dependencies]
+bindgen = "0.72"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

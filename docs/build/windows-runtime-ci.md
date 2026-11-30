@@ -13,7 +13,7 @@ No larger runner, spending-limit change, release or repository write is requeste
 
 Dependencies are fixed official GitHub releases, checked by SHA-256 before any
 execution: llvm-mingw 20260616 UCRT x64, CMake 3.31.8, Ninja 1.13.2,
-SDL2 2.32.10 and wgpu-native 29.0.1.1. Action implementations are commit-pinned.
+SDL2 2.32.10, Rust 1.93.0, and the project-owned direct wgpu-hal adapter from `native/hal/Cargo.lock`. Action implementations are commit-pinned.
 Python 3.13.9 is selected with commit-pinned setup-python. Toolchain/dependency identities and
 the source commit are recorded in `build-receipt.json`.
 wgpu license files and a conservative full Cargo.lock dependency notice superset

@@ -13,7 +13,7 @@ from rendering.presentation.test_gpu_present_ack import scope
 
 
 def build_exe(tmp):
-    sdk = ROOT/'tests/vendor/wgpu-native'
+    sdk = ROOT/'native/hal'
     gpu = RT/'src/gs/gpu'
     transport = source().split('#include "gpu/setup.hpp"', 1)[0]
     draw_stub = scope(transport, 'void draw(')

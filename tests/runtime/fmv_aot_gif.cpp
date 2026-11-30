@@ -50,7 +50,8 @@ bool subtitle_batch{};
 constexpr std::array<unsigned,4> subtitle_edges{28,29,106,107};
 std::vector<std::uint8_t> original_rgb;
 bool terminal_only() {
-    return source_record==35 && (trial==roll || trial==roll_masked) && !original_playback;
+    return (source_record==35 || source_record==avan_record) &&
+        (trial==roll || trial==roll_masked) && !original_playback;
 }
 bool opening_clut() {
     return trial==opening || trial==opening_wrong_name || trial==roll || trial==roll_masked || trial==opening_scratch_clut;
@@ -333,9 +334,18 @@ Role &role(){static Role value=Role::Emulation; return value;}
 Ring &outbox(){static Ring ring; return ring;}
 Ring &vu(){return outbox();}
 void wait(std::atomic<std::uint32_t>&,std::uint32_t){std::abort();}
+void notify(std::atomic<std::uint32_t>&){} // the fixture dispatches synchronously
 void Ring::publish(){std::abort();}
 void Ring::post(Type type,std::uint32_t a,std::uint32_t b,const void *p,std::uint32_t n) {
     ps2::gs::queue::post(type,a,b,p,n);
+}
+bool Ring::post_split(Type type,std::uint32_t a,std::uint32_t b,const void *first,
+                      std::uint32_t first_size,const void *second,std::uint32_t second_size) {
+    std::vector<std::uint8_t> payload(std::size_t(first_size)+second_size);
+    std::memcpy(payload.data(),first,first_size);
+    std::memcpy(payload.data()+first_size,second,second_size);
+    ps2::gs::queue::post(type,a,b,payload.data(),static_cast<std::uint32_t>(payload.size()));
+    return true;
 }
 bool Ring::try_post(Type,std::uint32_t,std::uint32_t,const void *,std::uint32_t) noexcept {
     std::abort(); // no CT24 title upload is expected in this fixture
@@ -441,7 +451,9 @@ void draw(const State &s,const Vertex *v,int count) {
     ++strips;
 }
 bool can_draw_fmv(){return !original_playback && (trial!=backend || sent<40);}
-void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1::hd::Image> image) {
+void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1::hd::Image> image,
+              bool native_presentation) {
+    if (source_record==avan_record && !subtitle_batch) assert(!native_presentation);
     ++whole_draws;
     assert(texflushes==1 && uploads==unsigned(!terminal_only()) && cluts==unsigned(opening_clut()) && !strips && !kicks);
     const auto w=shape.decoded_width(), h=shape.decoded_height();
@@ -810,7 +822,8 @@ int main(int argc,char **argv) {
         for(unsigned i=388;i<=400;i+=4) st32(object+i,128);
         for(unsigned i=0;i<40;++i) st32(object+228+i*4,upload_chain);
         shape={(20<=record && record<=24) || (85<=record && record<=92) ? 2u : 1u};
-        real_roll_sdk=vm || blocking_loop || ((record==35 || (record>=85 && record<=91)) &&
+        real_roll_sdk=vm || blocking_loop || ((record==35 || record==avan_record ||
+            (record>=85 && record<=91)) &&
             (trial==roll || trial==roll_masked || trial==roll_full ||
                             trial==roll_ref_alias || trial==roll_payload || trial==roll_tail || trial==roll_vblank ||
                             trial==opening_scratch_clut));
@@ -985,8 +998,12 @@ int main(int argc,char **argv) {
     check(loop_owner_changed,97,true);
     check(roll,97,true);
     for (unsigned record=20;record<=24;++record) check(foreign,record,false);
-    for (unsigned record:{93u,100u}) check(foreign,record,false);
-    assert(g_fmv_counts.opening==(!original_playback ? 14u : 0u));
+    check(roll,avan_record,true);
+    check(roll_payload,avan_record,false);
+    check(foreign,100,false);
+    assert(g_fmv_counts.avan==unsigned(!original_playback));
+    assert(g_fmv_counts.avan_ct32==unsigned(!original_playback));
+    assert(g_fmv_counts.opening==(!original_playback ? 15u : 0u));
     assert(g_fmv_counts.ending==(!original_playback ? 5u : 0u));
     assert(g_fmv_counts.roll==(!original_playback ? 15u : 0u));
     assert(g_fmv_counts.roll_refused==(!original_playback ? 7u : 0u));

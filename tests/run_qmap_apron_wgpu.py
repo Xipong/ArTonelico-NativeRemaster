@@ -23,11 +23,13 @@ def main():
                         help='check resident HiP UV dependencies and source-state sampling on Vulkan')
     parser.add_argument('--stock-stream-only', action='store_true',
                         help='check a 545-draw ordered stock stream, page uploads and exact RGBA/depth')
+    parser.add_argument('--ordinary-pixels-only', action='store_true',
+                        help='check pixels of ordinary GS primitives and framebuffer feedback')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
-        ROOT.parents[1] / 'toolchains/ps2-native-deps/linux-x64/wgpu-native-v29.0.1.1')))
-    lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+        ROOT.parents[1] / 'toolchains/ps2-native-deps/linux-x64/at1-wgpu-hal')))
+    lib = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/qmap_apron_wgpu.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
@@ -44,10 +46,10 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'qmap-apron'
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass,--wrap=wgpuCommandEncoderBeginComputePass',
-                    '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex',
-                    '-Wl,--wrap=wgpuDeviceCreateBuffer,--wrap=wgpuQueueWriteBuffer,--wrap=wgpuCommandEncoderCopyBufferToBuffer',
-                    '-Wl,--wrap=wgpuDeviceCreateTexture,--wrap=wgpuTextureAddRef,--wrap=wgpuTextureRelease',
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass,--wrap=at1HalEncoderBeginComputePass',
+                    '-Wl,--wrap=at1HalSubmit',
+                    '-Wl,--wrap=at1HalDeviceCreateBuffer,--wrap=at1HalQueueWriteBuffer,--wrap=at1HalEncoderCopyBufferToBuffer',
+                    '-Wl,--wrap=at1HalDeviceCreateTexture,--wrap=at1HalTextureAddRef,--wrap=at1HalTextureRelease',
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
@@ -56,7 +58,7 @@ def main():
     cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
     cases += ['dialogue-motion', 'ordinary-dialogue-motion']
     if not args.complete_motion_only:
-        cases += ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
+        cases += ['center-clip', 'alpha-edge', 'depth-layers', 'ordinary-discrete', 'ordinary-feedback', 'target-pressure']
     if args.world_motion_only:
         cases = ['world-qmap-motion']
     if args.particle_motion_only:
@@ -67,6 +69,8 @@ def main():
         cases = ['dialogue-motion', 'ordinary-dialogue-motion']
     if args.stock_stream_only:
         cases = ['stock-stream']
+    if args.ordinary_pixels_only:
+        cases = ['ordinary-discrete', 'ordinary-feedback']
     failures = []
     for case in cases:
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}

@@ -12,8 +12,8 @@ from wgpu_test_support import G, R, ROOT, painter_sources
 def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT',
-                              '/home/xipong/agent-work-main/toolchains/ps2-native-deps/linux-x64/wgpu-native-v29.0.1.1'))
-    lib = (sdk/'lib/libwgpu_native.so').resolve(strict=True)
+                              '/home/xipong/agent-work-main/toolchains/ps2-native-deps/linux-x64/at1-wgpu-hal'))
+    lib = (sdk/'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = ROOT/'upstream/runtime/engine'
     sources = [ROOT/'tests/native_ct16_consumer_wgpu.cpp', *painter_sources(obj), G/'authored_painter.cpp',
                *(engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
@@ -29,8 +29,8 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj/'native-ct16-consumer'
-    subprocess.run([cxx,*objects,'-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
-                    '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex','-pthread',
+    subprocess.run([cxx,*objects,'-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass',
+                    '-Wl,--wrap=at1HalSubmit','-pthread',
                     str(lib),'-Wl,-rpath,'+str(lib.parent),'-o',binary],
                    check=True, timeout=120)
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_') and k!='AT1_AUTHORED_SCENE_EXPAND_QA'}

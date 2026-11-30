@@ -12,10 +12,6 @@ if [ "$#" -gt 0 ]; then
   exit 2
 fi
 
-if [ ! -f "$ROOT/third_party/wgpu-native/lib/libwgpu_native.a" ]; then
-  echo "== fetching wgpu-native for the native runner"
-  "$ROOT/scripts/fetch_wgpu.sh"
-fi
 
 case "$(uname -s)" in MINGW*|MSYS*)
   if [ ! -f "$ROOT/third_party/sdl2/lib/libSDL2.dll.a" ]; then
@@ -31,6 +27,6 @@ esac
 
 cxx_tools=1  # the tools get no AVX2 flags
 . "$ROOT/scripts/cxx.sh"
-cmake -S "$ROOT" -B "$ROOT/build/tools" -G Ninja -DCMAKE_BUILD_TYPE=Release "${cxx_flags[@]}" > /dev/null
+cmake -S "$ROOT" -B "$ROOT/build/tools" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2_TRANSLATOR_ONLY=ON "${cxx_flags[@]}" > /dev/null
 ninja -C "$ROOT/build/tools" eerecomp vurecomp
 echo "== ready"

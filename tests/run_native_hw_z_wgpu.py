@@ -14,7 +14,7 @@ def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     out = Path(os.environ['AGENT_OUT_DIR'])
     sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-    library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     fixture = 'native_field_snapshot_wgpu.cpp' if field else 'native_hw_z_wgpu.cpp'
     sources = [ROOT / 'tests' / fixture, *painter_sources(obj), G / 'authored_painter.cpp',
@@ -33,10 +33,9 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-hw-z'
-    wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit',
-             'wgpuQueueSubmitForIndex', 'wgpuDeviceCreateTexture', 'wgpuCommandEncoderCopyTextureToTexture')
+    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture')
     if field:
-        wraps += ('wgpuCommandEncoderBeginComputePass',)
+        wraps += ('at1HalEncoderBeginComputePass',)
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}

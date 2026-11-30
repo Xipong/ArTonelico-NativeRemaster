@@ -35,10 +35,10 @@ python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geome
 Реальный offscreen WGPU/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
 
 ```sh
-python3 tests/rendering/geometry/run_native_geometry_wgpu.py --work-dir "$results" --wgpu-root "$wgpu_package" --backend vulkan
+python3 tests/rendering/geometry/run_native_geometry_wgpu.py --work-dir "$results" --backend vulkan
 ```
 
-Нужен Linux WGPU SDK из Python-пакета `wgpu` (`$wgpu_package/resources/` содержит заголовки и библиотеку), доступный backend Vulkan или OpenGL и Clang C++20. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
+Подготовьте SDK командой `python tools/build_wgpu_hal.py --sdk build/hal-sdk` и задайте `AT1_LINUX_WGPU_ROOT` на этот каталог. Нужны Vulkan-драйвер и Clang C++20; проверка использует ту же прямую HAL-библиотеку, что и PLAYER. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
 
 ## Аудио: SPU2, SoundPipe и устройство
 
@@ -62,7 +62,7 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_gpu_pres
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
 сравнения RGBA и depth на реальном Vulkan запусти
 `python -B tests/run_qmap_apron_wgpu.py --world-motion-only` через `agent-storage run`
-с `AT1_LINUX_WGPU_ROOT` (SDK с `include/webgpu` и `lib/libwgpu_native.so`).
+с `AT1_LINUX_WGPU_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_wgpu_hal.so`).
 `--complete-motion-only` проверяет полную упорядоченную композицию,
 `--particle-motion-only` — источник частиц и промежуточные позы. Эти тесты не запускают PLAYER.
 
@@ -165,5 +165,5 @@ Runner по исходникам компилирует EE translator, пров�
 |---|---|
 | PCM, фазировка стерео, очередь при загрузке сохранения, бинарный формат состояния | `tests/audio/test_audio_cpu.py` и `tests/runtime/test_native_state_layout.py` проверяют SPU2/SoundPipe, чтение и запись v16, отказ старых снимков и повреждённых данных. CPU-тесты изолируют устройство и планировщик. Для Windows audio предусмотрены `WINDOWS_CXX` и `WINDOWS_PYTHON`. |
 | Очередь GPU, invalidation, device loss, успешный present | [`test_gpu_present_ack.py`](../../tests/rendering/presentation/test_gpu_present_ack.py) и [`test_runtime_scene_motion.py`](../../tests/rendering/presentation/test_runtime_scene_motion.py) исполняют реального владельца с подставными GPU-вызовами. [`run_qmap_apron_wgpu.py`](../../tests/run_qmap_apron_wgpu.py) `--world-motion-only` сравнивает цвет и глубину мира на Vulkan. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
-| Выполнение оконного UI-шейдера | `tests/run_window_ui_wgpu.py --work-dir <owned-output> --backend vulkan`: штатный `window_ui.wgsl`, C++ packet encoder, цветовые readback при разных размерах и DPI. Нужен `wgpu-py` с версией native SDK из [manifest](../../tests/vendor/wgpu-native/manifest.json). Это проверка окна, не бывшего GS compute canvas. |
+| Выполнение оконного UI-шейдера | `tests/run_window_ui_wgpu.py --work-dir <owned-output> --backend vulkan` проверяет штатный `window_ui.wgsl`, C++ packet encoder и пиксели при разных размерах и DPI. `tests/run_hud_layout_wgpu.py` проверяет привязку HUD и обрезку. `tests/run_native_hud_window_wgpu.py --work-dir <owned-output>` выполняет связанный путь HUD через Window UI. Все три проверки используют SDK игрового HAL. |
 | Игра, скорость, изображение, сохранения | [Обычный Windows PLAYER](../../SOURCE-BUILD.md), [изолированный прогон](native-player-baseline.md), [маршрут с русским пакетом](qa-ru-nemo-route.md). Для сравнения фиксируй данные, настройки и участок, для скорости — отдельно median/p95/p99 времени кадра, темп симуляции и показ. |

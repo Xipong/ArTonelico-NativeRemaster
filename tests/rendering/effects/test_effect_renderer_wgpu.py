@@ -13,18 +13,19 @@ ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
 def test_effect_renderer_warmup(tmp_path):
     sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
     if not sdk_root:
-        return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for Vulkan readback')
+        pytest.skip('set AT1_LINUX_WGPU_ROOT to the HAL SDK for Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
     binary = tmp_path / 'effect-renderer'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/rendering/effects' / 'effect_renderer_wgpu.cpp',
         *(ENGINE / name for name in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
-        *(f'-Wl,--wrap=wgpu{name}' for name in ('DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'TextureCreateView', 'QueueWriteTexture',
-                                               'CommandEncoderBeginRenderPass', 'DeviceCreateBuffer',
-                                               'QueueWriteBuffer', 'RenderPassEncoderSetVertexBuffer',
-                                               'DeviceCreateBindGroup', 'DeviceGetLimits', 'BufferGetSize')),
+        *(f'-Wl,--wrap=at1Hal{name}' for name in (
+            'DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'TextureCreateView', 'QueueWriteTexture',
+            'EncoderBeginRenderPass', 'DeviceCreateBuffer', 'QueueWriteBuffer', 'RenderPassSetVertexBuffer',
+            'DeviceCreateBindGroup', 'DeviceGetLimits', 'BufferGetSize',
+        )),
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=90)
     runtime = tmp_path / 'runtime'
@@ -41,7 +42,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
     from rendering.effects.test_effect_recipe import prepare_mode5_retail
     elf = prepare_mode5_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_wgpu_hal.so').resolve(strict=True)
     binary = tmp_path / 'mode5-retail-vulkan'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
@@ -53,7 +54,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
         ENGINE.parent / 'runtime/src/at1_native_effect_assets.cpp',
         *(ENGINE / name for name in ('effect_projection.cpp', 'effect_wave.cpp',
                                      'wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
-        '-Wl,--wrap=wgpuDeviceCreateTexture', '-Wl,--wrap=wgpuDeviceCreateBuffer',
+        '-Wl,--wrap=at1HalDeviceCreateTexture', '-Wl,--wrap=at1HalDeviceCreateBuffer',
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=180)
     runtime = tmp_path / 'runtime'

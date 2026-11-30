@@ -49,6 +49,16 @@ bool configure(const std::filesystem::path &package, const std::filesystem::path
 // publishes it automatically through at1_text_heap.hpp at a bound entry seam.
 std::span<const std::uint8_t> guest_blob();
 std::span<const char32_t> required_glyphs();
+// Cold name intake borrows the already validated UI rows, never reopens a
+// mutable pathname or scans the wire table again. A row is keyed by its
+// authenticated guest address, not string contents.
+bool cold_name_source(const std::filesystem::path &package, at1_text::Mode mode,
+                      const at1_text::NativeFontConfig &font);
+struct ColdNameRow {
+    std::span<const std::uint8_t> original, target;
+    unsigned format{};
+};
+std::optional<ColdNameRow> cold_name_row(std::uint32_t source);
 bool publish(std::uint32_t guest_base, std::string &error);
 bool state_requires_cold_boot();
 // Read-only trigger for the parent's early shared-heap allocation. Only the two

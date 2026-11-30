@@ -1,4 +1,4 @@
-# Shared by fetch_sdl2.sh, fetch_wgpu.sh and fetch_dxc.sh (sourced; the caller sets $here to the repo root).
+# Shared by fetch_sdl2.sh and fetch_dxc.sh (sourced; the caller sets $here to the repo root).
 # Two things on top of a plain curl call (docs/fetch-retry.md):
 #  1. A download is tried again several times with a pause, because GitHub's release servers time out now and then
 #     (HTTP 504) for some players.
@@ -15,7 +15,7 @@ fetch_sha256() {
 # fetch_download <label> <folder> <file name to write there> <url> <expected sha256>
 # Returns 0 when <folder>/<file name> exists afterwards, 1 (after a message that says what to do by hand) when not.
 # curl runs inside <folder> with a plain file name: curl from Git for Windows reads its command line in the ANSI code page
-# and cannot open a folder with letters outside it (fetch_wgpu.sh).
+# and cannot open a folder with letters outside it.
 fetch_download() {
   fd_label=$1; fd_dir=$2; fd_out=$3; fd_url=$4; fd_sha=$5
   fd_name=${fd_url##*/}

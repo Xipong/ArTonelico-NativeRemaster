@@ -1,4 +1,4 @@
-"""Shared shader-source and Windows SDK helpers for native WGPU fixtures."""
+"""Shared shader sources and direct HAL fixture SDK discovery."""
 from pathlib import Path
 import hashlib
 import os
@@ -9,7 +9,7 @@ R = ROOT / 'upstream/runtime/runtime'
 G = R / 'src/gs/gpu'
 
 WORK = Path('/home/xipong/agent-work-main')
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', WORK / 'toolchains/ps2-native-deps/windows-x64/wgpu-native'))
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', WORK / 'toolchains/ps2-native-deps/windows-x64/at1-wgpu-hal'))
 COMPILER = Path(os.environ.get('AT1_WINDOWS_CXX', WORK / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'))
 POWERSHELL = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
 

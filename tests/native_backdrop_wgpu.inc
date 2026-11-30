@@ -91,21 +91,21 @@ void native_backdrop_no_copies() {
         emit(feedback,{50+128,25,7,7,0.5,0.5,0,0},0,0,3);
         const auto selected=select(4);
         hw::scene_prepare(nullptr);
-        auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device,nullptr);
         const auto begin_copies=seal_texture_copies;
         const auto begin_bytes=seal_texture_copy_bytes;
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(enc,1,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(enc,1,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
         Result out;
         out.copies=seal_texture_copies-begin_copies;
         out.bytes=seal_texture_copy_bytes-begin_bytes;
-        if(auto pass=hw::scene_encode(enc,~0u,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(enc,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         hw::export_dirty_surfaces(enc);
-        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);
-        wgpuCommandEncoderRelease(enc);
+        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);
+        at1HalEncoderRelease(enc);
         hw::scene_submitted();
         out.held=seal_read(pinned);
         out.new_color=seal_read(selected);

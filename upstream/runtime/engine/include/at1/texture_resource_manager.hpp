@@ -33,10 +33,10 @@ public:
     ~ImageMaterial();
     ImageMaterial(const ImageMaterial &) = delete;
     ImageMaterial &operator=(const ImageMaterial &) = delete;
-    bool upload(const MaterialPipeline &materials, WGPUDevice device, WGPUQueue queue,
+    bool upload(const MaterialPipeline &materials, At1HalDevice device, At1HalQueue queue,
                 std::uint32_t width, std::uint32_t height,
                 std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply);
-    WGPUBindGroup group() const noexcept { return group_; }
+    At1HalBindGroup group() const noexcept { return group_; }
     bool supports(Paint paint) const noexcept {
         return group_ && paint<Paint::count &&
             (encoding_==Encoding::preserve_straight)==samples_straight(paint);
@@ -44,20 +44,20 @@ public:
 
 private:
     friend class TextureResourceManager;
-    bool reuse_texture(const MaterialPipeline &, WGPUDevice, const ImageMaterial &, bool linear);
-    bool upload_reusing(const MaterialPipeline &, WGPUDevice, WGPUQueue,
+    bool reuse_texture(const MaterialPipeline &, At1HalDevice, const ImageMaterial &, bool linear);
+    bool upload_reusing(const MaterialPipeline &, At1HalDevice, At1HalQueue,
                         std::uint32_t, std::uint32_t, std::span<const std::byte>,
                         bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch);
-    WGPUTextureView view_{};
-    WGPUBindGroup group_{};
+    At1HalTextureView view_{};
+    At1HalBindGroup group_{};
     Encoding encoding_=Encoding::premultiply;
 };
 
 // A sampled color/depth attachment pair, owned by the resource manager.
 // The scene owner supplies clear/order/depth interpretation separately.
 struct TextureSurface {
-    WGPUTextureView color{}, depth{};
-    WGPUBindGroup sampled{};
+    At1HalTextureView color{}, depth{};
+    At1HalBindGroup sampled{};
     TextureExtent extent{};
     TextureSurface() = default;
     ~TextureSurface();
@@ -65,7 +65,7 @@ struct TextureSurface {
     TextureSurface &operator=(const TextureSurface &) = delete;
 private:
     friend class TextureResourceManager;
-    WGPUTexture image_{}, depth_image_{};
+    At1HalTexture image_{}, depth_image_{};
 };
 
 // Owns immutable image upload, decoding, cache identity and eviction for a
@@ -79,7 +79,7 @@ public:
     static constexpr std::size_t max_surfaces = 8;
     static constexpr std::uint64_t surface_budget = 96ull << 20;
 
-    TextureResourceManager(const MaterialPipeline &, WGPUDevice, WGPUQueue);
+    TextureResourceManager(const MaterialPipeline &, At1HalDevice, At1HalQueue);
     TextureResourceManager(const TextureResourceManager &) = delete;
     TextureResourceManager &operator=(const TextureResourceManager &) = delete;
     bool ready() const noexcept { return max_extent_ != 0; }
@@ -140,8 +140,8 @@ private:
                                                std::span<const TextureExtent>) const noexcept;
     std::unique_ptr<TextureSurface> make_surface(TextureExtent) const;
     const MaterialPipeline &materials_;
-    WGPUDevice device_{};
-    WGPUQueue queue_{};
+    At1HalDevice device_{};
+    At1HalQueue queue_{};
     std::uint32_t max_extent_{};
     std::list<CachedImage> cache_; // newest first
     std::unordered_map<ImageKey,decltype(cache_)::iterator,ImageHash> image_index_;

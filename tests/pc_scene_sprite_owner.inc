@@ -11,7 +11,7 @@ static void test_wrapped_copy_to_retained_scene() {
         SC.gen->w = 2560; SC.gen->h = 1440;
         SC.gen->logical_w = 640; SC.gen->logical_h = 448;
         SC.gen->widescreen = true;
-        SC.gen->color_view = reinterpret_cast<WGPUTextureView>(&color_handles[handle]);
+        SC.gen->color_view = reinterpret_cast<At1HalTextureView>(&color_handles[handle]);
         SC.valid = true;
         SC.fbp = bp; SC.fbw = 10; SC.fpsm = 1;
         SC.sprites = 1;
@@ -74,56 +74,42 @@ static void test_wrapped_copy_to_retained_scene() {
     scene_submitted();
 }
 
-static void test_pool_releases_cached_groups() {
-    for (auto &spare : LV.recycled) spare.reset();
-    unsigned handles[3]{};
-    const auto group = [&](unsigned i) { return reinterpret_cast<WGPUBindGroup>(&handles[i]); };
-    auto pooled = std::make_unique<Gen>(Gen{777});
-    pooled->w = 64; pooled->h = 48;
-    pooled->render_group = group(0); pooled->render_gen = 9;
-    pooled->src_groups[0] = {123, 9, group(1)};
-    pooled->src_groups[3] = {456, 9, group(2)};
-    LV.retired.push_back(std::move(pooled));
-    released_groups.clear();
-    scene_submitted();
-    const std::vector<WGPUBindGroup> expected{group(0), group(1), group(2)};
-    assert(std::is_permutation(released_groups.begin(), released_groups.end(), expected.begin(), expected.end()));
-    assert(LV.retired.empty());
-    const auto &recycled = LV.recycled.front();
-    assert(recycled && recycled->id == 777 && !recycled->render_group && !recycled->render_gen);
-    for (const auto &source : recycled->src_groups)
-        assert(!source.group && !source.src && !source.gen);
-    scene_submitted();
-    assert(released_groups.size() == expected.size());
-}
-
-static void test_pruned_bank_releases_source_group() {
+static void test_invalid_bank_retires_after_selection() {
     native_targets.clear();
     SC.gen = std::make_unique<Gen>(Gen{99});
-    unsigned handles[2]{};
-    const auto stale = reinterpret_cast<WGPUBindGroup>(handles);
-    const auto live = reinterpret_cast<WGPUBindGroup>(handles + 1);
     auto &dead = native_targets[{32,1,0}];
     dead.gen = std::make_unique<Gen>(Gen{11});
     auto &kept = native_targets[{64,1,0}];
     kept.gen = std::make_unique<Gen>(Gen{12});
     kept.awaiting_source = true;
-    SC.gen->src_groups[0] = {2*dead.gen->id+1, 9, stale};
-    SC.gen->src_groups[1] = {2*kept.gen->id, 9, live};
     SC.selection = dead.gen.get();
-    released_groups.clear();
     scene_submitted();
-    assert(native_targets.size() == 2 && released_groups.empty());
+    assert(native_targets.size() == 2);
     SC.selection = nullptr;
     scene_submitted();
     assert(native_targets.size() == 1 && native_targets.begin()->second.gen->id == 12);
-    assert(!SC.gen->src_groups[0].group && SC.gen->src_groups[1].group == live);
-    assert(released_groups == std::vector<WGPUBindGroup>{stale});
+}
+
+static void test_depth_only_transfer_keeps_published_color() {
+    for (auto *bank:retained_scenes()) bank->invalidate();
+    SC.gen=std::make_unique<Gen>(Gen{101});
+    SC.valid=true;
+    SC.color_pages.reset();SC.color_pages.set(1);
+    SC.depth_pages.reset();SC.depth_pages.set(2);
+    const auto held=std::make_shared<int>(1);
+    SC.gen->sealed_color=held;
+    auto coverage=std::make_shared<native_memory::Coverage>();
+    coverage->range(2*8192,2*8192+4,0);
+    scene_import_transfer(coverage,true);
+    assert(LV.ops.size()==2 && LV.ops.back().kind==LOp::MemoryImport);
+    assert(LV.ops.back().g==SC.gen.get() && !LV.ops.back().memory_layout.color &&
+           LV.ops.back().memory_layout.depth);
+    scene_submitted();
 }
 
 int main() {
     test_wrapped_copy_to_retained_scene();
-    test_pool_releases_cached_groups();
-    test_pruned_bank_releases_source_group();
+    test_depth_only_transfer_keeps_published_color();
+    test_invalid_bank_retires_after_selection();
     std::puts("PASS wrapped local copy, retained scene and attachment pool");
 }

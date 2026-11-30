@@ -11,25 +11,17 @@ from wgpu_test_support import G,R,ROOT,painter_sources
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--work-dir',type=Path,required=True)
-    p.add_argument('--wgpu-root',type=Path,required=True,help='Python wgpu package directory')
-    p.add_argument('--backend',choices=('vulkan','opengl'),default='vulkan')
+    p.add_argument('--backend',choices=('vulkan',),default='vulkan')
     a=p.parse_args();obj=a.work_dir.resolve();obj.mkdir(parents=True,exist_ok=True)
-    resources=(a.wgpu_root/'resources').resolve();lib=resources/'libwgpu_native-release.so'
-    include=obj/'include/webgpu';include.mkdir(parents=True,exist_ok=True)
-    for name in ('wgpu.h','webgpu.h'):(include/name).write_bytes((resources/name).read_bytes())
+    from hal_test_support import library_path, HEADERS
+    lib=library_path();resources=lib.parent
     source=(G/'gpu.cpp').read_text();native=source
-    if a.backend=='opengl':
-        needle='else order.push_back({WGPUInstanceBackend_Primary, "the best API"});'
-        assert source.count(needle)==1
-        # Only the no-window test's adapter choice differs. No draw, material,
-        # projection, clipping or shader operation is changed in this fixture.
-        native=source.replace(needle,'else order.push_back({WGPUInstanceBackend_GL, "test OpenGL adapter"});')
     (obj/'geometry_gpu.cpp').write_text(native)
     sources=[Path(__file__).resolve().with_name('native_geometry_wgpu.cpp'),*painter_sources(obj),G/'authored_painter.cpp',
         *(R.parent/'engine'/name for name in ('wgpu_scene.cpp','material_pipeline.cpp','texture_resource_manager.cpp','wgpu_effect.cpp','scene_renderer.cpp','hse_geometry.cpp'))]
     cxx=shlex.split(os.getenv('CXX','clang++'))
     flags=['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',
-        *('-I'+str(q) for q in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',include.parent))]
+        *('-I'+str(q) for q in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',HEADERS))]
     def compile(src):
         dest=obj/(src.stem+'.o')
         subprocess.run([*cxx,*flags,'-c',str(src),'-o',str(dest)],check=True,timeout=180)

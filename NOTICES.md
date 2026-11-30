@@ -6,8 +6,8 @@ The Git repository includes some game/localization files as documented in `game-
 
 The runtime derives from exoteric33/ps2-native-recomp; its license and IPU attribution are retained in `licenses/runtime` and the corresponding runtime source files. Runtime xxHash and bundled audio decoder sources retain their own notices.
 
-The supported player uses the project's native WGPU renderer. The external PCSX2 GS adapter, its vendor source tree and its dependency bundle have been removed. Project-owned HD replacement naming adapters remain part of the native renderer and preserve their source comments and format attribution.
+The supported player uses the project's native renderer over direct wgpu-hal. The external PCSX2 GS adapter, its vendor source tree and its dependency bundle have been removed. Project-owned HD replacement naming adapters remain part of the native renderer and preserve their source comments and format attribution.
 
-PLAYER export includes SDL2, LLVM/MinGW, wgpu-native and dependency notices under `licenses/`. Fonts retain their SIL OFL and author notices under `assets/fonts`. Test-only WebGPU headers retain their pinned provenance and licenses under `tests/vendor`.
+PLAYER export includes SDL2, LLVM/MinGW, wgpu-hal/Naga and locked dependency notices under `licenses/`. Fonts retain their SIL OFL and author notices under `assets/fonts`. The project HAL header includes declarations derived from work by the WebGPU-Native and gfx-rs developers. Their licenses are in `licenses/hal`.
 
 Windows system libraries and GPU drivers are operating-system prerequisites. Distribute the built PLAYER with its matching SOURCE and the notices for all actually bundled dependencies.

@@ -26,29 +26,27 @@ def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
-using WGPUSubmissionIndex=std::uint64_t;
-using WGPUCommandBuffer=int;
+#include <span>
+using At1HalSubmissionIndex=std::uint64_t;
+using At1HalCommandBuffer=int;
 int g_device=1,g_queue=1;
 int polls=0,blocking_polls=0,drains=0,presents=0,idle_wakes=0;
-WGPUSubmissionIndex sequence=0;
+At1HalSubmissionIndex sequence=0;
+At1HalSubmissionIndex observed_completion=0;
 bool empty=false;
-bool wgpuDevicePoll(int,bool wait,const WGPUSubmissionIndex *) {
-    ++polls; blocking_polls+=wait; return empty;
+bool at1HalDevicePoll(int,bool wait,const At1HalSubmissionIndex *) {
+    ++polls;
+    blocking_polls+=wait;
+    if (empty) observed_completion=sequence;
+    return empty;
 }
-std::uint64_t wgpuQueueSubmitForIndex(int,int,const WGPUCommandBuffer *) {return ++sequence;}
-enum WGPUQueueWorkDoneStatus { WGPUQueueWorkDoneStatus_Success };
-using WGPUStringView=int;
-enum { WGPUCallbackMode_AllowProcessEvents };
-struct WGPUQueueWorkDoneCallbackInfo {
-    unsigned mode{};
-    void *userdata1{};
-    void (*callback)(WGPUQueueWorkDoneStatus,WGPUStringView,void *,void *){};
-};
-#define WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT {}
-// This fixture drives only the driver's empty-queue verdict. Completion
-// receipts and delayed polling are covered in the full GPU handoff fixture.
-void wgpuQueueOnSubmittedWorkDone(int,const WGPUQueueWorkDoneCallbackInfo &) {}
+std::uint64_t at1HalDeviceGetCompletedSubmissionIndex(int) {return observed_completion;}
+std::uint64_t at1HalSubmit(int,int,const At1HalCommandBuffer *) {return ++sequence;}
 void require_live_device() {}
+namespace ps2::terminal_log {
+void report(const char *,const char *,unsigned long long) { std::abort(); }
+}
+[[noreturn]] void exit_failed_presentation() { std::abort(); }
 struct LiveStep {
     enum Kind { fence, queue };
     LiveStep(Kind,const char *,std::uint64_t,std::uint64_t,unsigned) {}

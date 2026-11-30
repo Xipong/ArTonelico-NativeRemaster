@@ -99,7 +99,7 @@ def build(ref, data, args, work, bench, boundary):
     path = win if windows else str
     sdk = args.sdk
     compiler = shlex.split(args.cxx)
-    lib = sdk / ('lib/libwgpu_native.dll.a' if windows else 'lib/libwgpu_native.so')
+    lib = sdk / ('lib/libat1_wgpu_hal.dll.a' if windows else 'lib/libat1_wgpu_hal.so')
     flags = ['-std=c++20', '-DPS2_GPU', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I' + path(p) for p in (runtime / 'src', runtime / 'include', engine / 'include',
                                        bound / 'native', sdk / 'include')]]
@@ -128,7 +128,7 @@ def build(ref, data, args, work, bench, boundary):
     subprocess.run([*compiler, *runtime_flags, '-Wl,--gc-sections', *[path(obj) for _, obj in jobs],
                     path(lib), *link_flags, '-o', path(binary)], cwd=work, env=env, timeout=120, check=True)
     if windows:
-        shutil.copyfile(lib.parent / 'wgpu_native.dll', work / 'wgpu_native.dll')
+        shutil.copyfile(lib.parent / 'at1_wgpu_hal.dll', work / 'at1_wgpu_hal.dll')
     return binary
 
 
@@ -199,8 +199,8 @@ def main():
         p.error('warmup/samples must be 1..4096 and repeats 1..20')
     if 'AGENT_OBJ_DIR' not in os.environ or 'AGENT_OUT_DIR' not in os.environ:
         p.error('run under agent-storage')
-    args.sdk = (args.sdk or TOOLS / 'ps2-native-deps' / ('windows-x64/wgpu-native' if windows else
-                                                       'linux-x64/wgpu-native-v29.0.1.1')).resolve(strict=True)
+    args.sdk = (args.sdk or TOOLS / 'ps2-native-deps' / ('windows-x64/at1-wgpu-hal' if windows else
+                                                       'linux-x64/at1-wgpu-hal')).resolve(strict=True)
     args.cxx = args.cxx or (str(TOOLS / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe')
                             if windows else 'clang++')
 
@@ -224,7 +224,7 @@ def main():
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),
                   boundary_sha256=sha(boundary), source_archives_sha256={ref: sha(data) for ref, data in archives.items()},
                   compiler=read_cmd(*shlex.split(args.cxx), '--version').decode(),
-                  wgpu_sha256=sha((args.sdk / ('lib/wgpu_native.dll' if windows else 'lib/libwgpu_native.so')).read_bytes()),
+                  wgpu_sha256=sha((args.sdk / ('lib/at1_wgpu_hal.dll' if windows else 'lib/libat1_wgpu_hal.so')).read_bytes()),
                   measurements=[])
     binaries = {ref: build(ref, archives[ref], args, Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
                 for ref in revisions}

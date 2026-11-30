@@ -13,6 +13,7 @@
 
 namespace ps2::gs::at1_fmv {
 
+inline constexpr unsigned avan_record = 93;
 inline constexpr unsigned width = 640, height = 448, strip_width = 16;
 inline constexpr unsigned strip_count = width / strip_width;
 inline constexpr unsigned strip_bytes = strip_width * height * sizeof(std::uint32_t);
@@ -93,7 +94,7 @@ inline constexpr RetailMovie retail_movies[] = {
     {90, 0x00990ef8, "movie/op/OP_roll6.sfd", {2}, MovieFamily::roll},
     {91, 0x00990f10, "movie/op/OP_roll7.sfd", {2}, MovieFamily::roll},
     {92, 0x00990f28, "movie/op/M000_010.sfd", {2}, MovieFamily::roll},
-    {93, 0x00990f40, "movie/op/avan_at.sfd", {1}, MovieFamily::opening, false, true, true},
+    {avan_record, 0x00990f40, "movie/op/avan_at.sfd", {1}, MovieFamily::opening, false, false, true},
     {94, 0x00990f58, "movie/ed/ending20.sfd", {1}, MovieFamily::ending},
     {95, 0x00990f88, "movie/ed/ending31.sfd", {1}, MovieFamily::ending},
     {96, 0x00990fc0, "movie/ed/ending34.sfd", {1}, MovieFamily::ending},

@@ -60,7 +60,8 @@ bool draw_title_sprite(const State &, const Vertex *, int);
 // Only the fully validated, immutable title GIF replay may consume this.
 void consume_title_sprite(const State &, const Vertex *);
 bool can_draw_fmv();
-void draw_fmv(const State &, const Vertex (&)[2], std::shared_ptr<const ::at1::hd::Image>);
+void draw_fmv(const State &, const Vertex (&)[2], std::shared_ptr<const ::at1::hd::Image>,
+              bool native_presentation);
 void reset_title();
 // Append an already authored group to this native scene position. This
 // returns staging success, not permission to replace calls to the old author.
@@ -127,6 +128,11 @@ bool scheduled_picture_needs_present();
 bool scheduled_repeat_due(); // identical pixels only; first attempts/redraws do not wait
 enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
 using PresentationClock = std::chrono::steady_clock;
+struct PreparedOriginal {
+    std::uint64_t token{};
+    PresentationClock::time_point deadline{};
+};
+PreparedOriginal prepared_original(); // oldest retained exact source, before its admission opens
 struct ScheduledMotionPair {
     std::uint64_t before{}, after{};
     PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};

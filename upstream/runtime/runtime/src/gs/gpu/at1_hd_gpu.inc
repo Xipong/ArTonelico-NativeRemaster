@@ -235,7 +235,8 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
             }
         }
         if (!other_textures) continue;
-        const auto source=g_hd.source_match(r);
+        at1::hd::SourceMatch source;
+        const auto im=g_hd.lookup_observed(r,source);
         if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
             provenance[i]=1;
             if (g_source_messages<16) {
@@ -245,7 +246,6 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
                     static_cast<unsigned long long>(r.tex0),r.slot);
             }
         } else if (source.status==at1::hd::SourceMatch::Status::ambiguous) provenance[i]=2;
-        const auto im=g_hd.lookup(r);
         if (!im) continue;
         // The normal consumer has now admitted the exact locale replacement.
         // Reuse the same native command pixels as the catalog-backed route,

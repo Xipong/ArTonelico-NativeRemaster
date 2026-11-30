@@ -64,18 +64,18 @@ void native_snapshot_batch_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"exact composition seal");
         hw::scene_prepare(nullptr);
-        auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto before_copies=seal_copy_planes;
         const auto before_bytes=seal_copy_plane_bytes;
         const auto before_passes=render_passes,before_draws=native_draw_calls;
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
         hw::export_dirty_surfaces(encoder);
-        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);
-        wgpuCommandEncoderRelease(encoder);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);
+        at1HalEncoderRelease(encoder);
         hw::scene_submitted();
         Result result;
         result.rgba=seal_read(image);

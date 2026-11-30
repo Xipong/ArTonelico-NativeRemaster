@@ -109,6 +109,11 @@ class GPUPageCacheCPU(unittest.TestCase):
                 with self.subTest(mode=mode, case=case):
                     self.run_case(case, mode)
 
+    def test_completed_page_read_does_not_wait_for_unrelated_present(self):
+        for mode in (0,1,2):
+            with self.subTest(mode=mode):
+                self.run_case('cached-page-present',mode)
+
 
 if __name__ == '__main__':
     unittest.main()

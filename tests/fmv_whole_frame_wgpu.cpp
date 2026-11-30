@@ -54,12 +54,12 @@ void solid(State s,U x,U y,U w,U h,U rgba,U z=0) {
 // unused texture binding required by the packed-pixel blit path.
 void fixture_blit_texture() {
     if (g_blit_dummy_view) return;
-    auto d=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    d.size={1,1,1}; d.format=WGPUTextureFormat_RGBA8Unorm;
-    d.usage=WGPUTextureUsage_TextureBinding;
-    g_blit_dummy=wgpuDeviceCreateTexture(g_device,&d);
+    auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    d.size={1,1,1}; d.format=At1HalTextureFormat_RGBA8Unorm;
+    d.usage=At1HalTextureUsage_TextureBinding;
+    g_blit_dummy=at1HalDeviceCreateTexture(g_device,&d);
     require(g_blit_dummy!=nullptr,"dummy blit texture");
-    g_blit_dummy_view=wgpuTextureCreateView(g_blit_dummy,nullptr);
+    g_blit_dummy_view=at1HalTextureCreateView(g_blit_dummy,nullptr);
     require(g_blit_dummy_view!=nullptr,"dummy blit view");
 }
 
@@ -67,22 +67,22 @@ std::vector<U> read_native_pixels(native_video::SceneExtent extent) {
     const auto row=scene_copy_pitch(extent);
     const auto bytes=std::uint64_t(row)*extent.height;
     struct Temporary {
-        WGPUBuffer buffer{};
-        ~Temporary() { if (buffer) wgpuBufferRelease(buffer); }
+        At1HalBuffer buffer{};
+        ~Temporary() { if (buffer) at1HalBufferRelease(buffer); }
     } copy;
-    WGPUBuffer source=g_scene_pixels;
+    At1HalBuffer source=g_scene_pixels;
     if (g_picture.texture_scene) {
         const auto &texture=g_scene_texture.texture;
         require(texture.color && texture.width==extent.width && texture.height==extent.height,"retained scene extent");
-        source=copy.buffer=make_buffer(bytes,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
-        auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=texture.color;
-        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=source; to.layout.bytesPerRow=row;
-        const WGPUExtent3D size{extent.width,extent.height,1};
-        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-        auto command=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuQueueSubmit(g_queue,1,&command);
-        wgpuCommandBufferRelease(command); wgpuCommandEncoderRelease(encoder);
+        source=copy.buffer=make_buffer(bytes,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+        auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=texture.color;
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=source; to.layout.bytesPerRow=row;
+        const At1HalExtent3D size{extent.width,extent.height,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        auto command=at1HalEncoderFinish(encoder,nullptr);
+        at1HalSubmit(g_queue,1,&command);
+        at1HalCommandBufferRelease(command); at1HalEncoderRelease(encoder);
     }
     std::vector<U> result(bytes/4);
     constexpr std::size_t chunk=kMemorySize/4u;
@@ -97,60 +97,60 @@ void blit_4_3(const std::string &name,U w,U h, const U *sealed=nullptr) {
     const auto view_rect=native_video::fit(out_w,out_h,false);
     require(view_rect.height==out_h && view_rect.width==1022 && view_rect.x==171 && view_rect.y==0,"4:3 fit");
     const U blit[]{w,h,0,0,0,U(view_rect.width),U(view_rect.height),0};
-    auto uniform=make_buffer(sizeof blit,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
-    wgpuQueueWriteBuffer(g_queue,uniform,0,sealed ? sealed : blit,sizeof blit);
-    WGPUShaderSourceWGSL wgsl=WGPU_SHADER_SOURCE_WGSL_INIT; wgsl.code=view(kBlitShader);
-    WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT; md.nextInChain=&wgsl.chain;
-    auto module=wgpuDeviceCreateShaderModule(g_device,&md);
-    WGPUColorTargetState color=WGPU_COLOR_TARGET_STATE_INIT; color.format=WGPUTextureFormat_RGBA8Unorm;
-    WGPUFragmentState fs=WGPU_FRAGMENT_STATE_INIT;
+    auto uniform=make_buffer(sizeof blit,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(g_queue,uniform,0,sealed ? sealed : blit,sizeof blit);
+    At1HalShaderModuleDescriptor md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    md.code = view(kBlitShader);
+    auto module=at1HalCompileShader(g_device,&md);
+    At1HalColorTargetState color=AT1_HAL_COLOR_TARGET_STATE_INIT; color.format=At1HalTextureFormat_RGBA8Unorm;
+    At1HalFragmentState fs=AT1_HAL_FRAGMENT_STATE_INIT;
     fs.module=module; fs.entryPoint=view("fs"); fs.targetCount=1; fs.targets=&color;
-    WGPURenderPipelineDescriptor pd=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    At1HalRenderPipelineDescriptor pd=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     pd.vertex.module=module; pd.vertex.entryPoint=view("vs"); pd.fragment=&fs;
-    auto pipeline=wgpuDeviceCreateRenderPipeline(g_device,&pd);
-    auto layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);
+    auto pipeline=at1HalDeviceCreateRenderPipeline(g_device,&pd);
+    auto layout=at1HalRenderPipelineGetBindGroupLayout(pipeline,0);
     fixture_blit_texture();
     const bool texture_source=sealed && (sealed[7]&kBlitTexture);
-    WGPUBindGroupEntry bindings[]={WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
-    bindings[0].binding=0; bindings[0].buffer=sealed && !texture_source ? g_scene_pixels : g_scratch; bindings[0].size=WGPU_WHOLE_SIZE;
+    At1HalBindGroupEntry bindings[]={AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT,AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    bindings[0].binding=0; bindings[0].buffer=sealed && !texture_source ? g_scene_pixels : g_scratch; bindings[0].size=AT1_HAL_WHOLE_SIZE;
     bindings[1].binding=1; bindings[1].buffer=uniform; bindings[1].size=sizeof blit;
     bindings[2].binding=2; bindings[2].textureView=texture_source ? g_scene_texture.texture.view : g_blit_dummy_view;
-    WGPUBindGroupDescriptor gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    At1HalBindGroupDescriptor gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
     gd.layout=layout; gd.entryCount=std::size(bindings); gd.entries=bindings;
-    auto group=wgpuDeviceCreateBindGroup(g_device,&gd);
-    WGPUTextureDescriptor td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc;
+    auto group=at1HalDeviceCreateBindGroup(g_device,&gd);
+    At1HalTextureDescriptor td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
     td.size={out_w,out_h,1}; td.format=color.format;
-    auto texture=wgpuDeviceCreateTexture(g_device,&td);
-    auto target=wgpuTextureCreateView(texture,nullptr);
-    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    WGPURenderPassColorAttachment ca=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    ca.view=target; ca.clearValue={0,0,0,1};ca.loadOp=WGPULoadOp_Clear;ca.storeOp=WGPUStoreOp_Store;
-    WGPURenderPassDescriptor rd=WGPU_RENDER_PASS_DESCRIPTOR_INIT; rd.colorAttachmentCount=1;rd.colorAttachments=&ca;
-    auto pass=wgpuCommandEncoderBeginRenderPass(enc,&rd);
-    wgpuRenderPassEncoderSetViewport(pass,view_rect.x,view_rect.y,view_rect.width,view_rect.height,0,1);
-    wgpuRenderPassEncoderSetPipeline(pass,pipeline);
-    wgpuRenderPassEncoderSetBindGroup(pass,0,group,0,nullptr);
-    wgpuRenderPassEncoderDraw(pass,3,1,0,0);
-    wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
-    auto result=make_buffer(pitch*out_h,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
-    WGPUTexelCopyTextureInfo src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=texture;
-    WGPUTexelCopyBufferInfo dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=result; dst.layout.bytesPerRow=pitch;
-    wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&td.size);
-    auto cmd=wgpuCommandEncoderFinish(enc,nullptr); wgpuQueueSubmit(g_queue,1,&cmd);
-    WGPUMapAsyncStatus status=WGPUMapAsyncStatus_Aborted;
-    auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.mode=WGPUCallbackMode_AllowProcessEvents; cb.userdata1=&status;
-    cb.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void *) { *static_cast<WGPUMapAsyncStatus *>(p)=s; };
-    wgpuBufferMapAsync(result,WGPUMapMode_Read,0,pitch*out_h,cb);
-    wgpuDevicePoll(g_device,true,nullptr); wgpuInstanceProcessEvents(g_instance);
-    require(status==WGPUMapAsyncStatus_Success,"blit readback");
-    write_pixels(name,static_cast<const U *>(wgpuBufferGetConstMappedRange(result,0,pitch*out_h)),pitch*out_h/4);
-    wgpuBufferUnmap(result); wgpuBufferRelease(result);
-    wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(enc);
-    wgpuTextureViewRelease(target); wgpuTextureRelease(texture); wgpuBindGroupRelease(group);
-    wgpuBindGroupLayoutRelease(layout); wgpuRenderPipelineRelease(pipeline); wgpuShaderModuleRelease(module);
-    wgpuBufferRelease(uniform);
+    auto texture=at1HalDeviceCreateTexture(g_device,&td);
+    auto target=at1HalTextureCreateView(texture,nullptr);
+    auto enc=at1HalBeginEncoding(g_device,nullptr);
+    At1HalRenderPassColorAttachment ca=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca.view=target; ca.clearValue={0,0,0,1};ca.loadOp=At1HalLoadOp_Clear;ca.storeOp=At1HalStoreOp_Store;
+    At1HalRenderPassDescriptor rd=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT; rd.colorAttachmentCount=1;rd.colorAttachments=&ca;
+    auto pass=at1HalEncoderBeginRenderPass(enc,&rd);
+    at1HalRenderPassSetViewport(pass,view_rect.x,view_rect.y,view_rect.width,view_rect.height,0,1);
+    at1HalRenderPassSetPipeline(pass,pipeline);
+    at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+    at1HalRenderPassDraw(pass,3,1,0,0);
+    at1HalRenderPassEnd(pass); at1HalRenderPassRelease(pass);
+    auto result=make_buffer(pitch*out_h,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    At1HalTexelCopyTextureInfo src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=texture;
+    At1HalTexelCopyBufferInfo dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=result; dst.layout.bytesPerRow=pitch;
+    at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&td.size);
+    auto cmd=at1HalEncoderFinish(enc,nullptr); at1HalSubmit(g_queue,1,&cmd);
+    At1HalMapAsyncStatus status=At1HalMapAsyncStatus_Aborted;
+    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.userdata1=&status;
+    cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) { *static_cast<At1HalMapAsyncStatus *>(p)=s; };
+    at1HalBufferMapAsync(result,At1HalMapMode_Read,0,pitch*out_h,cb);
+    at1HalDevicePoll(g_device,true,nullptr);
+    require(status==At1HalMapAsyncStatus_Success,"blit readback");
+    write_pixels(name,static_cast<const U *>(at1HalBufferGetConstMappedRange(result,0,pitch*out_h)),pitch*out_h/4);
+    at1HalBufferUnmap(result); at1HalBufferRelease(result);
+    at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc);
+    at1HalTextureViewRelease(target); at1HalTextureRelease(texture); at1HalBindGroupRelease(group);
+    at1HalBindGroupLayoutRelease(layout); at1HalRenderPipelineRelease(pipeline); at1HalShaderModuleRelease(module);
+    at1HalBufferRelease(uniform);
 }
 
 int run(const std::string &dir,unsigned scale) {
@@ -191,7 +191,7 @@ int run(const std::string &dir,unsigned scale) {
         ps2::ipu::convert_block<false>(raw,ram.data()+decoded+i*g.strip_size()+j*1024);
     }
     build_tables(); require(init(Mode::primary),"production headless GS");
-    require(wgpuGetVersion()==0x1d000101 && g_scale==scale,"pinned WGPU / GS scale");
+    require(at1HalAbiVersion()==2 && g_scale==scale,"direct HAL / GS scale");
     require(g_pc_scene && !g_pipelines[kSceneDraw] && !g_pipelines[kNativeUi],
             "production headless graphics owner without compute draw pipelines");
     // The compatibility pixel oracle observes the same logical grid as the
@@ -246,7 +246,7 @@ int run(const std::string &dir,unsigned scale) {
             else if (!i) {
                 const auto vertices = prepared->strip_vertices(i);
                 const auto whole_frame = whole_draw(s,vertices.data(),prepared->geometry);
-                draw_fmv(whole_frame.state,whole_frame.vertices,prepared->image);
+                draw_fmv(whole_frame.state,whole_frame.vertices,prepared->image,prepared->native_presentation);
             }
         }
         if (rgba!=tint) {
@@ -272,18 +272,18 @@ int run(const std::string &dir,unsigned scale) {
     // force the first certified 4:3 picture back through GS.
 
     g_surface_width=out_w; g_surface_height=out_h;
-    g_blit_params=make_buffer(32,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
-    WGPUBindGroupLayoutEntry entries[]{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
-    entries[0].visibility=WGPUShaderStage_Fragment;
-    entries[0].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
-    entries[1].binding=1; entries[1].visibility=WGPUShaderStage_Fragment;
-    entries[1].buffer.type=WGPUBufferBindingType_Uniform;
-    entries[2].binding=2; entries[2].visibility=WGPUShaderStage_Fragment;
-    entries[2].texture.sampleType=WGPUTextureSampleType_UnfilterableFloat;
-    entries[2].texture.viewDimension=WGPUTextureViewDimension_2D;
-    auto layout=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    g_blit_params=make_buffer(32,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst);
+    At1HalBindGroupLayoutEntry entries[]{AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    entries[0].visibility=At1HalShaderStage_Fragment;
+    entries[0].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+    entries[1].binding=1; entries[1].visibility=At1HalShaderStage_Fragment;
+    entries[1].buffer.type=At1HalBufferBindingType_Uniform;
+    entries[2].binding=2; entries[2].visibility=At1HalShaderStage_Fragment;
+    entries[2].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
+    entries[2].texture.viewDimension=At1HalTextureViewDimension_2D;
+    auto layout=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     layout.entryCount=std::size(entries); layout.entries=entries;
-    g_blit_layout=wgpuDeviceCreateBindGroupLayout(g_device,&layout);
+    g_blit_layout=at1HalDeviceCreateBindGroupLayout(g_device,&layout);
     const auto fit=native_video::fit(out_w,out_h,false);
     native_scene_extent(out_w,out_h,width,height,true);
     std::uint64_t frame=0;

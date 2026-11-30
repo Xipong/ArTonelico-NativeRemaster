@@ -260,10 +260,12 @@ def retain_motion_witness(data: Path, out: Path, interval: tuple[int, int]) -> d
     return {k: value[k] for k in ('format', 'presented', 'stage', 'window_hud', *fields)} | {'rgb_sha256': digests}
 
 
-def native_failure_lines(text: str) -> list[str]:
-    """Keep the C API fatal boundary in the receipt even if captures are missing."""
-    messages = re.compile(r'^(?:\[crash\] |\[gpu\] (?:terminal device loss:|terminal surface present failure:|device lost reason=|fatal error \d+:)|'
-                          r'Error in wgpu\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
+def native_failure_lines(text: str, *, include_notices: bool = True) -> list[str]:
+    """Keep native GPU failures in the receipt even if captures are missing."""
+    notices = r'device lost reason=|' if include_notices else ''
+    messages = re.compile(r'^(?:\[crash\] |\[gpu\] (?:terminal device loss:|terminal surface present failure:|'
+                          + notices + r'fatal error \d+:)|'
+                          r'Error in (?:at1Hal|wgpu)\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
     return [line.strip()[:512] for line in text.splitlines() if messages.match(line)][-12:]
 
 
@@ -280,13 +282,13 @@ def accepted(private: dict, public: dict, text: str, frames: int, snapshot_prese
     presentation_ok=(not presentation_required or
         bool(stats and stats.get('presents',0)>=min(10,max(1,frames//120)) and
              stats.get('failed',0)-stats.get('capped',0)<=stats.get('presents',0)))
-    native_gpu = ('[window] presenting through the native WebGPU renderer' in text or
-                  '[window] presenting through WebGPU' in text)
+    native_gpu = any(f'[window] presenting through {renderer}' in text for renderer in
+                     ('the native HAL renderer', 'the native WebGPU renderer', 'WebGPU'))
     return bool(language_ok and presentation_ok and transport_code == 0 and private.get('child_exit_code') == 0 and not private.get('timed_out')
                 and public.get('launched') is True and public.get('ok') is True
                 and public.get('child_exit_code') == 0 and stopped and int(stopped[-1]) == frames
                 and not bad_halts and '[sys] unhandled' not in text and snapshot_present
-                and native_gpu and not re.search(r'^(?:\[gpu\] (?:terminal (?:device loss|surface present failure):|fatal error \d+:)|\[crash\] |Error in wgpu\w+:)', text, re.M)
+                and native_gpu and not native_failure_lines(text, include_notices=False)
                 and '[pace] PS2_NO_LIMIT is set:' not in text)
 
 
@@ -356,6 +358,8 @@ def parse_args():
     diagnostics = p.add_mutually_exclusive_group()
     diagnostics.add_argument('--present-frame', action='append', type=int, default=[], help='capture the final drawable at this exact source frame (repeatable)')
     diagnostics.add_argument('--frame-timing', action='store_true', help='save per-refresh timing instead of GPU readbacks')
+    p.add_argument('--pipeline-timing', choices=('cpu', 'gpu'),
+                   help='record an A/B route receipt with source ACKs; gpu adds HAL queue timestamps')
     diagnostics.add_argument('--qa-motion-witness', type=scene_interval, metavar='FIRST,LAST',
                              help='privately retain one actually shown interior and exact pre-window-HUD endpoints')
     p.add_argument('--scene-audit', type=scene_interval, metavar='FIRST,LAST',
@@ -391,6 +395,9 @@ def parse_args():
         p.error('a QA card fixture is incompatible with first-save creation')
     if a.frame_timing and a.frames < 2:
         p.error('frame timing requires at least two refreshes')
+    if a.pipeline_timing and (not a.frame_timing or not a.real_audio or not a.gpu_backend or
+                              not a.present_mode or a.present_mode == 'auto' or a.hitch_ms is not None):
+        p.error('--pipeline-timing requires normal audio, frame timing, exact backend/present mode, and no hitch trace')
     if a.scene_audit and (a.frame_timing or a.scene_audit[1] > a.frames):
         p.error('--scene-audit requires a range within --frames and no --frame-timing')
     if a.qa_motion_witness and (a.qa_motion_witness[0] >= a.qa_motion_witness[1] or
@@ -525,6 +532,9 @@ def main() -> int:
         config['environment']['AT1_QA_ENCOUNTER_KICKS'] = a.encounter_kicks
     if a.qa_rgb24_pair_audit:
         config['environment']['AT1_RGB24_PAIR_AUDIT'] = '1'
+    if a.pipeline_timing:
+        config['environment']['AT1_SOURCE_ACK_ROUTE'] = '1'
+        config['environment']['AT1_HAL_QUEUE_TIMING'] = '1' if a.pipeline_timing == 'gpu' else '0'
     cfg = out / 'private-launch.json'
     cfg.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
     command = ['/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-NoLogo',
@@ -609,6 +619,18 @@ def main() -> int:
         evidence_error = '; '.join(filter(None, (evidence_error, 'normal audio device not observed')))
     with launcher.open('rb') as binary:
         executable_sha = hashlib.file_digest(binary, 'sha256').hexdigest()
+    pipeline_timing = None
+    if a.pipeline_timing:
+        pipeline_timing = {
+            'mode': a.pipeline_timing,
+            'boot_manifest_sha256': hashlib.sha256((source / 'manifest.json').read_bytes()).hexdigest(),
+            'inputs': a.press,
+            'viewport': [a.width, a.height, a.render_percent, a.widescreen, a.fullscreen],
+            'pacing': [a.fps_limit, a.interpolation_hz, a.frame_latency],
+            'skip_opening': a.skip_opening,
+            'adapter': next((line for line in text.splitlines()
+                             if line.startswith('[gpu] ') and (' on Vulkan' in line or ' on Direct3D 12' in line)), None),
+        }
     report = {'scope': 'public entry -> cold boot -> private HWND -> paced frame; '
                        + ('normal audio (output muted)' if a.real_audio else 'dummy audio'),
               'audio_output': {'requested': 'normal' if a.real_audio else 'dummy', 'driver': audio_driver},
@@ -637,6 +659,7 @@ def main() -> int:
               'public_result': public, 'capture': capture, 'presented_frames': presents,
               'motion_witness': motion_witness,
               'frame_timing': timing, 'evidence_error': evidence_error, 'picture_cadence': pace,
+              'pipeline_timing': pipeline_timing,
               'scene_audit': scene_audit,
               'native_failure_lines': native_failure_lines(text),
               'speed_limiter': 'enabled' if '[pace] PS2_NO_LIMIT is set:' not in text else 'disabled', 'halt_lines': halts,

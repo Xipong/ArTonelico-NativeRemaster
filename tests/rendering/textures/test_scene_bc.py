@@ -47,7 +47,7 @@ int main() {
 }
 '''
         includes = (GPU, RUNTIME / 'runtime/include', RUNTIME / 'engine/include',
-                    ROOT / 'native', ROOT / 'tests/vendor/wgpu-native/include')
+                    ROOT / 'native', ROOT / 'native/hal/include')
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             cpp, binary = path / 'scene-bc.cpp', path / 'scene-bc'

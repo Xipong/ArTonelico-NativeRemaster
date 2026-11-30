@@ -1,4 +1,4 @@
-"""Actual gpu.cpp upload/cache/submit/readback code, fake WebGPU C API only.
+"""Actual gpu.cpp upload/cache/submit/readback code, fake HAL entrypoints only.
 
 No GPU library, game, shader compiler or window is linked/launched. The fixture
 includes the production software GS address/pixel helpers for the VRAM oracle;
@@ -17,7 +17,7 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[3]
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'native/hal'))
 
 
 class GPUUploadBatchCPU(unittest.TestCase):
@@ -62,21 +62,23 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for key in list(env):
             if key.startswith('PS2_') or key in ('AT1_GPU_LIVE_TRACE_MS', 'AT1_CLUT_SUBMIT_LOADS_QA',
                                                 'AT1_GPU_SUBMISSION_DEPTH_QA', 'AT1_PACKED_CLUT_FRONT_QA',
-                                                'AT1_PACKED_CLUT_SCENE_QA', 'AT1_SCENE_PREFIX_POST_QA',
-                                                'AT1_SCENE_ENCODER_COALESCE_QA', 'AT1_SCENE_SUFFIX_PREFINISH_QA'):
+                                                'AT1_PACKED_CLUT_SCENE_QA'):
                 del env[key]
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
         if depth is not None:
             env['AT1_GPU_SUBMISSION_DEPTH_QA'] = str(depth)
         if clut_budget is not None:
             env['AT1_CLUT_SUBMIT_LOADS_QA'] = clut_budget
-        if case in ('submission-pressure', 'scene-chunk-capture'):
+        if case in ('submission-pressure', 'scene-capture'):
             env['PS2_PRESENT_CAPTURE_DIR'] = str(self.binary.parent)
             env['PS2_PRESENT_CAPTURE_FRAMES'] = '9999'  # armed, never writes a capture in this CPU test
-        if case == 'scene-chunk':
-            env['AT1_SCENE_PREFIX_POST_QA'] = '0'
         proc = subprocess.run([str(self.binary), case], env=env,
                               capture_output=True, text=True, timeout=40)
+        if case == 'scene-finish-failed':
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn('failed scene rejected its original source', proc.stderr)
+            self.assertIn('direct HAL recording failed:', proc.stderr)
+            return
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
         print(proc.stdout.strip())
@@ -175,51 +177,16 @@ class GPUUploadBatchCPU(unittest.TestCase):
                 self.run_case('clut-budget-96', mode, clut_budget='96')
         self.run_case('clut-budget', clut_budget='96x')
 
-    def test_recording_options_preserve_draws_across_source_mutation(self):
-        base = {k: v for k, v in os.environ.items()
-                if not k.startswith('PS2_') and k not in (
-                    'AT1_SCENE_PREFIX_POST_QA', 'AT1_SCENE_ENCODER_COALESCE_QA', 'AT1_SCENE_SUFFIX_PREFINISH_QA')}
-        for mode in (0, 1, 2):
-            for option, case in (
-                ('AT1_SCENE_PREFIX_POST_QA', 'scene-prefix-post'),
-                ('AT1_SCENE_PREFIX_POST_QA', 'scene-chunk-overlap'), # packed upload and immediate mutation
-                ('AT1_SCENE_ENCODER_COALESCE_QA', 'scene-prefix-coalesced'),
-            ):
-                with self.subTest(mode=mode, option=option):
-                    proc = subprocess.run([str(self.binary), case],
-                        env=base | {'PS2_GPU_SUBMIT_THREAD': str(mode), option: '1'},
-                        capture_output=True, text=True, timeout=40)
-                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
-                    print(proc.stdout.strip())
-
     def test_delayed_or_failed_recording_keeps_source_receipts_truthful(self):
-        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')
-                and k != 'AT1_SCENE_ENCODER_COALESCE_QA'}
-        base.update(AT1_SCENE_PREFIX_POST_QA='1', AT1_SCENE_SUFFIX_PREFINISH_QA='1')
         for mode in (0, 1, 2):
-            for case in ('scene-suffix-prefinish', 'scene-suffix-null'):
-                with self.subTest(mode=mode, case=case):
-                    proc = subprocess.run([str(self.binary), case],
-                        env=base | {'PS2_GPU_SUBMIT_THREAD': str(mode)},
-                        capture_output=True, text=True, timeout=40)
-                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
-                    print(proc.stdout.strip())
+            for case in ('scene-palettes', 'scene-finish-failed'):
+                with self.subTest(submit_thread=mode, case=case):
+                    self.run_case(case, mode)
 
     def test_delayed_scene_completion_presents_exact_viewport_and_source_once(self):
-        base = {k: v for k, v in os.environ.items()
-                if not k.startswith('PS2_') and k not in
-                ('AT1_SCENE_ENCODER_COALESCE_QA', 'AT1_SCENE_PREFIX_POST_QA')}
         for mode in (1, 2):
-            for finish in (False, True):
-                case = 'scene-surface-prefinish' if finish else 'scene-surface-overlap'
-                with self.subTest(mode=mode, finish=finish):
-                    proc = subprocess.run([str(self.binary), case], env=base | {
-                        'PS2_GPU_SUBMIT_THREAD': str(mode), 'AT1_SCENE_SUFFIX_PREFINISH_QA': str(int(finish)),
-                    }, capture_output=True, text=True, timeout=40)
-                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    self.assertIn('GPU upload batching CPU: PASS', proc.stdout)
+            with self.subTest(submit_thread=mode):
+                self.run_case('scene-present', mode)
 
     def test_following_source_keeps_its_predecessor_palette_under_delayed_completion(self):
         for mode in (1, 2):
@@ -230,7 +197,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for mode in (0, 1, 2):
             for depth in (2, 3, 4):
                 with self.subTest(submit_thread=mode, depth=depth):
-                    self.run_case('scene-prefix-pressure', mode, depth=depth)
+                    self.run_case('scene-queue-pressure', mode, depth=depth)
 
     def test_mixed_native_scene_reads_the_authored_source_version(self):
         for mode in (0, 1, 2):
@@ -240,9 +207,8 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_scene_recording_preserves_shared_buffer_lifetime_and_final_pixels(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
-                self.run_case('scene-chunk', mode)
-                self.run_case('scene-chunk-overlap', mode)
-                self.run_case('scene-chunk-capture', mode)
+                self.run_case('scene-staging', mode)
+                self.run_case('scene-capture', mode)
 
     def test_alias_clut_partial_image_copy_and_readback_order(self):
         for mode in (0, 1, 2):
@@ -304,19 +270,15 @@ class GPUUploadBatchCPU(unittest.TestCase):
         self.assertRegex(proc.stderr, r'\[route-steps\] records=[1-9]\d* dropped=0')
 
     def test_live_trace_reports_native_scene_work_in_all_modes(self):
-        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_') and k not in
-                ('AT1_SOURCE_ACK_ROUTE', 'AT1_SCENE_PREFIX_POST_QA', 'AT1_SCENE_ENCODER_COALESCE_QA',
-                 'AT1_SCENE_SUFFIX_PREFINISH_QA')}
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith('PS2_') and k != 'AT1_SOURCE_ACK_ROUTE'}
         for mode in (0, 1, 2):
-            for inline in (False, True):
-                with self.subTest(submit_thread=mode, inline=inline):
-                    env = base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'PS2_GPU_SUBMIT_THREAD': str(mode)}
-                    if inline:
-                        env['AT1_SCENE_PREFIX_POST_QA'] = '0'
-                    case = 'scene-chunk-trace' if inline else 'scene-chunk-default-trace'
-                    proc = subprocess.run([str(self.binary), case], env=env, text=True, capture_output=True, timeout=40)
-                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    self.assertRegex(proc.stderr, r'\[gpu-live\] phase=finish route=\S+ context_frame=1 commands=\d+ indexed_before=\d+ ms=')
+            with self.subTest(submit_thread=mode):
+                env = base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'PS2_GPU_SUBMIT_THREAD': str(mode)}
+                proc = subprocess.run([str(self.binary), 'scene-staging'], env=env,
+                                      text=True, capture_output=True, timeout=40)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertRegex(proc.stderr, r'\[gpu-live\] phase=finish route=\S+ context_frame=1 commands=\d+ indexed_before=\d+ ms=')
 
 
 if __name__ == '__main__':

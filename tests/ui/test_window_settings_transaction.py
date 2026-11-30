@@ -166,7 +166,7 @@ def test_renderer_refuses_unsupported_preview_before_mutating_swapchain(tmp_path
     transaction = source[source.index('const char *configure_window_video('):source.index('bool has_surface()')]
     code = r'''
 #include "ps2/native_video.hpp"
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -175,11 +175,11 @@ def test_renderer_refuses_unsupported_preview_before_mutating_swapchain(tmp_path
 #include <string>
 #include <thread>
 namespace native_video=ps2::native_video;
-WGPULimits g_video_limits=WGPU_LIMITS_INIT;
+At1HalLimits g_video_limits=AT1_HAL_LIMITS_INIT;
 int g_boot_present_request=0, g_render_percent=100;
 unsigned g_surface_width=2560,g_surface_height=1440,g_frame_latency=0;
 unsigned g_raster_seal=43;
-auto g_present_mode=WGPUPresentMode_Mailbox;
+auto g_present_mode=At1HalPresentMode_Mailbox;
 bool g_surface=true,g_blit=true,g_pc_scene=true,g_adapter=true,lose_on_drain=false;
 std::atomic<bool> g_device_lost{false};
 struct { bool widescreen=true; } g_options;
@@ -188,7 +188,7 @@ namespace motion { void clear(){} }
 namespace post { void drain(){if(lose_on_drain)g_device_lost=true;} }
 struct Surface {
     unsigned width=2560,height=1440,latency=0;
-    WGPUPresentMode mode=WGPUPresentMode_Mailbox;
+    At1HalPresentMode mode=At1HalPresentMode_Mailbox;
     bool operator==(const Surface&)const=default;
 } configured;
 bool surface_called=false;
@@ -202,25 +202,25 @@ auto current_extent(){
         ::at1::camera::drawable_aspect(int(g_surface_width),int(g_surface_height),g_options.widescreen));
     return native_video::scene_extent(viewport.width,viewport.height,g_render_percent);
 }
-const char *present_mode_name(WGPUPresentMode){return "test";}
-bool surface_capabilities(bool,WGPUSurfaceCapabilities &caps){
-    static constexpr WGPUPresentMode modes[]={WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox};
+const char *present_mode_name(At1HalPresentMode){return "test";}
+bool surface_capabilities(bool,At1HalSurfaceCapabilities &caps){
+    static constexpr At1HalPresentMode modes[]={At1HalPresentMode_Fifo,At1HalPresentMode_Mailbox};
     caps.presentModes=modes;caps.presentModeCount=2;return true;
 }
-extern "C" void wgpuSurfaceCapabilitiesFreeMembers(WGPUSurfaceCapabilities){}
+extern "C" void at1HalSurfaceCapabilitiesFreeMembers(At1HalSurfaceCapabilities){}
 /*HELPERS*/
 /*TRANSACTION*/
 int main(){
-    const WGPUPresentMode modes[]={WGPUPresentMode_Immediate,WGPUPresentMode_FifoRelaxed,WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox};
-    WGPUSurfaceCapabilities caps=WGPU_SURFACE_CAPABILITIES_INIT;caps.presentModes=modes;caps.presentModeCount=3;
-    assert(choose_surface_mode(caps,0,true)==WGPUPresentMode_Fifo); // observed RX 6800 XT caps
-    assert(choose_surface_mode(caps,3,false)==WGPUPresentMode_Immediate);
-    assert(choose_surface_mode(caps,4,false)==WGPUPresentMode_FifoRelaxed);
-    assert(choose_surface_mode(caps,2,true)==WGPUPresentMode_Fifo); // unsupported stored mailbox
+    const At1HalPresentMode modes[]={At1HalPresentMode_Immediate,At1HalPresentMode_FifoRelaxed,At1HalPresentMode_Fifo,At1HalPresentMode_Mailbox};
+    At1HalSurfaceCapabilities caps=AT1_HAL_SURFACE_CAPABILITIES_INIT;caps.presentModes=modes;caps.presentModeCount=3;
+    assert(choose_surface_mode(caps,0,true)==At1HalPresentMode_Fifo); // observed RX 6800 XT caps
+    assert(choose_surface_mode(caps,3,false)==At1HalPresentMode_Immediate);
+    assert(choose_surface_mode(caps,4,false)==At1HalPresentMode_FifoRelaxed);
+    assert(choose_surface_mode(caps,2,true)==At1HalPresentMode_Fifo); // unsupported stored mailbox
     caps.presentModeCount=4;
-    assert(choose_surface_mode(caps,0,true)==WGPUPresentMode_Mailbox);
+    assert(choose_surface_mode(caps,0,true)==At1HalPresentMode_Mailbox);
     caps.presentModeCount=2;
-    assert(choose_surface_mode(caps,0,true)==WGPUPresentMode_Undefined);
+    assert(choose_surface_mode(caps,0,true)==At1HalPresentMode_Undefined);
     g_video_limits.maxTextureDimension2D=4096;
     g_video_limits.maxStorageBufferBindingSize=64u<<20;
     g_video_limits.maxBufferSize=64u<<20;
@@ -234,7 +234,7 @@ int main(){
     assert(!configure_window_video(2560,1440,125,0,0));
     assert(current_extent().width==3200 && current_extent().height==1800);
     assert(!configure_window_video(2560,1440,125,1,1));
-    assert((configured==Surface{2560,1440,1,WGPUPresentMode_Fifo}));
+    assert((configured==Surface{2560,1440,1,At1HalPresentMode_Fifo}));
     assert(current_extent().width==3200 && current_extent().height==1800);
     assert(!configure_window_video(2560,1440,100,0,0)); // restored old live settings
     assert(configured==Surface{} && current_extent().width==2560 && current_extent().height==1440);
@@ -246,12 +246,12 @@ int main(){
     lose_on_drain=false;g_device_lost=false;
     g_options.widescreen=false;
     assert(!configure_window_video(1280,720,125,1,2));
-    assert((configured==Surface{1280,720,2,WGPUPresentMode_Fifo}));
+    assert((configured==Surface{1280,720,2,At1HalPresentMode_Fifo}));
     assert(current_extent().width==1200 && current_extent().height==900);
     // Reapplying supported settings preserves the same visible configuration;
     // the implementation can reuse or rebuild its intermediate storage.
     assert(!configure_window_video(1280,720,125,1,2));
-    assert((configured==Surface{1280,720,2,WGPUPresentMode_Fifo}));
+    assert((configured==Surface{1280,720,2,At1HalPresentMode_Fifo}));
     assert(current_extent().width==1200 && current_extent().height==900);
     const auto before_limit=configured;
     g_video_limits.maxStorageBufferBindingSize=32;surface_called=false;
@@ -259,7 +259,7 @@ int main(){
     assert(!surface_called && configured==before_limit && current_extent().width==1200 && current_extent().height==900);
     g_video_limits.maxStorageBufferBindingSize=64u<<20;
     assert(!configure_window_video(1920,1080,150,0,0));
-    assert((configured==Surface{1920,1080,0,WGPUPresentMode_Mailbox}));
+    assert((configured==Surface{1920,1080,0,At1HalPresentMode_Mailbox}));
     assert(current_extent().width==2160 && current_extent().height==1620);
 }
 '''
@@ -269,5 +269,5 @@ int main(){
     subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     '-I' + str(ROOT / 'native'),
-                    '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'), str(cpp), '-o', str(exe)], check=True)
+                    '-I' + str(ROOT / 'native/hal/include'), str(cpp), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

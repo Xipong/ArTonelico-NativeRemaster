@@ -22,7 +22,6 @@ DEPS = {
  'cmake': ('https://github.com/Kitware/CMake/releases/download/v3.31.8/cmake-3.31.8-windows-x86_64.zip','81aa9964dbabd71fe02e7ec50472fd3ad56138c49944515ece9001efbff8d719'),
  'ninja': ('https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip','07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65'),
  'sdl': ('https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip','f15cff5fca62ec9381a016ef1d42a95c638cd72d2f226ba5781c76fe43dbd1ac'),
- 'wgpu': ('https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-gnu-release.zip','d471e3614733c1d4ddd61bfd19868356477d0d37bf531bf8c6cb64a7f579bd2a'),
 }
 ELF_SHA='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 BINARIES={'ArTonelico.exe','SDL2.dll','libc++.dll','libunwind.dll','libwinpthread-1.dll'}
@@ -64,8 +63,9 @@ def dependency_key():
 
 def notice_key():
     names = ('ci_wgpu_notices.py', 'ci_wgpu_legal_pins.json')
-    return hashlib.sha256(json.dumps({name: digest(Path(__file__).with_name(name))
-                                    for name in names}, sort_keys=True).encode()).hexdigest()[:20]
+    files={name:digest(Path(__file__).with_name(name)) for name in names}
+    files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'native/hal/Cargo.lock')
+    return hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()[:20]
 
 
 def sdk_paths(root):
@@ -73,7 +73,7 @@ def sdk_paths(root):
     sdl=root/'sdl/SDL2-2.32.10/x86_64-w64-mingw32'
     return {'llvm':llvm, 'cc':llvm/'bin/clang++.exe',
             'cmake':root/'cmake/cmake-3.31.8-windows-x86_64/bin/cmake.exe',
-            'ninja':root/'ninja/ninja.exe', 'sdl':sdl, 'wgpu':root/'wgpu'}
+            'ninja':root/'ninja/ninja.exe', 'sdl':sdl}
 
 
 def sdk_complete(root):
@@ -81,9 +81,7 @@ def sdk_complete(root):
     required=[paths[name] for name in ('cc','cmake','ninja')]
     required.extend([paths['sdl']/'bin/SDL2.dll',
                      paths['sdl']/'include/SDL2/SDL.h',
-                     paths['sdl']/'lib/cmake/SDL2/sdl2-config.cmake',
-                     paths['wgpu']/'lib/libwgpu_native.a',
-                     paths['wgpu']/'include/webgpu/webgpu.h'])
+                     paths['sdl']/'lib/cmake/SDL2/sdl2-config.cmake'])
     return all(path.is_file() for path in required)
 
 
@@ -136,7 +134,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     from native_sources import direct_native_source
     from source_tree_binding import capture
     optimization=optimization or build_optimization_tools().Optimization()
-    llvm,cc,cmake,ninja,sdl,wgpu=(sdk[name] for name in ('llvm','cc','cmake','ninja','sdl','wgpu'))
+    llvm,cc,cmake,ninja,sdl=(sdk[name] for name in ('llvm','cc','cmake','ninja','sdl'))
     os.environ['PATH']=str(cc.parent)+os.pathsep+os.environ['PATH']
     started=time.perf_counter()
     runtime_source=src/'upstream/runtime'
@@ -158,11 +156,16 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     cache['workspace']=str(workspace.root)
     cache['workspace_reused']=workspace.reused
     timings['source_sync']=round(time.perf_counter()-started,3)
+    from build_wgpu_hal import build as build_hal, source_binding as hal_source_binding, WINDOWS_TARGET
+    started=time.perf_counter()
+    hal_library=build_hal(project=src,target=WINDOWS_TARGET,
+                          target_dir=workspace.root/'hal-target',linker=cc,jobs=jobs)
+    timings['hal']=round(time.perf_counter()-started,3)
     configure=[cmake,'-S',runtime,'-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
                '-DCMAKE_OBJECT_PATH_MAX=160',
                '-DCMAKE_CXX_FLAGS=-ffp-contract=off','-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
                f'-DCMAKE_CXX_COMPILER={cc}',f'-DCMAKE_MAKE_PROGRAM={ninja}',
-               f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DPS2_WGPU_DIR={wgpu}',
+               f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DAT1_HAL_LIBRARY={hal_library}',
                f'-DAT1_NATIVE_SOURCE_DIR={native}',f'-DPS2_EMBEDDED_PLAYER_SOURCE={native / "port_launcher.cpp"}',
                '-DPS2_GAME_LIB=','-DPS2_RUNTIME_LIB=']
     started=time.perf_counter()
@@ -264,6 +267,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     timings['package']=round(time.perf_counter()-started,3)
     receipt={'source_sha':head,'wgpu_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
     receipt['optimization']=optimization.receipt()
+    receipt['graphics']={'implementation':'at1-wgpu-hal','cargo_lock_sha256':digest(src/'native/hal/Cargo.lock'),'library_sha256':digest(hal_library),'sources':hal_source_binding(src)}
     if font_assets is not None:
         receipt['required_external_font_assets']=font_assets
     (out/'build-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')

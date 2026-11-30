@@ -34,7 +34,7 @@ Z из исходных дескрипторов (+40/+72). Исходные 7-q
 ```sh
 AT1_ELF=game-data/boot.elf AT1_TITLE_AOT=/path/to/pinned/pre-menu-aot \
   python -m pytest -q tests/test_title_backdrop.py tests/test_title_strip_sources.py
-AT1_LINUX_WGPU_ROOT=/path/to/pinned/wgpu-native \
+AT1_LINUX_WGPU_ROOT=/path/to/hal-sdk \
   agent-storage run --task title-wgpu -- agent-python -m pytest -q tests/test_title_whole_fusion_wgpu.py
 ```
 

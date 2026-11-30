@@ -11,7 +11,7 @@ struct NativeBatch {
     std::vector<std::uint32_t> shapes, setups;
 };
 std::vector<std::vector<NativeBatch>> submitted;
-std::vector<std::pair<unsigned,WGPUQueueWorkDoneCallbackInfo>> callbacks;
+std::vector<std::pair<unsigned,At1HalQueueWorkDoneCallbackInfo>> callbacks;
 unsigned split{}, kicks{};
 }
 namespace ps2::gs::gpu {
@@ -72,8 +72,8 @@ void fixture_finish(bool success,bool per_submit){
     const auto first=std::find_if(submitted.begin(),submitted.end(),[](const auto &batch){return !batch.empty();});
     const auto first_source=unsigned(first-submitted.begin())+1;
     for(const auto &[submission,cb]:callbacks){
-        cb.callback(success&&(!per_submit||submission==first_source)?WGPUQueueWorkDoneStatus_Success:WGPUQueueWorkDoneStatus_Error,
-                    {},cb.userdata1,cb.userdata2);
+        cb.callback(success&&(!per_submit||submission==first_source)?At1HalQueueWorkDoneStatus_Success:At1HalQueueWorkDoneStatus_Error,
+                    {},cb.userdata1);
     }
     callbacks.clear();
 }
@@ -86,10 +86,9 @@ SceneAttachment scene_attachment_for_color(SceneColorTarget) { fake::forbidden()
 bool scene_append(std::uint64_t, std::shared_ptr<const void>, RecordSceneWork, SceneDepthAccess,
                   const ::at1::effect_author::Group *) { fake::forbidden(); return false; }
 }
-extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice,const WGPURenderPipelineDescriptor *) { fake::forbidden(); return nullptr; }
-extern "C" void wgpuComputePipelineAddRef(WGPUComputePipeline) { fake::forbidden(); }
-extern "C" WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue,WGPUQueueWorkDoneCallbackInfo info){
+extern "C" At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice,const At1HalRenderPipelineDescriptor *) { fake::forbidden(); return nullptr; }
+extern "C" void at1HalComputePipelineAddRef(At1HalComputePipeline) { fake::forbidden(); }
+extern "C" void at1HalQueueOnSubmittedWorkDone(At1HalQueue,At1HalQueueWorkDoneCallbackInfo info){
     assert(info.callback && fake::submits>0);
     callbacks.emplace_back(fake::submits,info);
-    return {};
 }

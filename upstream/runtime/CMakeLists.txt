@@ -306,71 +306,36 @@ if(WIN32)
     target_link_libraries(ps2displaylinestest PRIVATE synchronization)
 endif()
 
-set(PS2_WGPU_DIR "${CMAKE_SOURCE_DIR}/third_party/wgpu-native" CACHE PATH "wgpu-native release folder")
-if(WIN32)
-    # MinGW normally prefers .dll.a; PLAYER ships no wgpu_native.dll.
-    set(PS2_WGPU_LIBRARY "")
-    if(EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
-        set(PS2_WGPU_LIBRARY "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
-    endif()
-else()
-    find_library(PS2_WGPU_LIBRARY NAMES wgpu_native libwgpu_native
-        PATHS "${PS2_WGPU_DIR}/lib" NO_DEFAULT_PATH)
-endif()
-if(PS2_GENERATED AND NOT PS2_WGPU_LIBRARY)
-    message(FATAL_ERROR "The native player requires wgpu-native; software rendering is retired")
-endif()
-if(PS2_WGPU_LIBRARY)
-    set(PS2_SOURCE_MEMORY_WGSL "${CMAKE_BINARY_DIR}/source_memory_wgsl.cpp")
-    add_custom_command(OUTPUT "${PS2_SOURCE_MEMORY_WGSL}"
-        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/source_memory.wgsl -DOUT=${PS2_SOURCE_MEMORY_WGSL} -DNAME=kSourceMemoryShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-        DEPENDS runtime/src/gs/gpu/source_memory.wgsl cmake/embed.cmake)
-    set(PS2_BLIT_WGSL "${CMAKE_BINARY_DIR}/blit_wgsl.cpp")
-    add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
-        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-        DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake)
-    set(PS2_WINDOW_UI_WGSL "${CMAKE_BINARY_DIR}/window_ui_wgsl.cpp")
-    add_custom_command(OUTPUT "${PS2_WINDOW_UI_WGSL}"
-        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/window_ui.wgsl -DOUT=${PS2_WINDOW_UI_WGSL} -DNAME=kWindowUiShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-        DEPENDS runtime/src/gs/gpu/window_ui.wgsl cmake/embed.cmake)
-    # Native hardware drawing and target caches used by the desktop renderer.
-    set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp runtime/src/gs/gpu/hwstat.cpp)
-    set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
-    add_custom_command(OUTPUT "${PS2_HW_WGSL}"
-        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-        DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
-    list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp engine/motion_presenter.cpp)
-    if(NOT PS2_PREBUILT)
-        target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp "${PS2_SOURCE_MEMORY_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
-    endif()
-    target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
-    if(NOT PS2_PREBUILT)
-        target_include_directories(ps2runtime PRIVATE "${PS2_WGPU_DIR}/include")
-    endif()
-    if(WIN32)
-        target_link_libraries(ps2runtime ${PS2_API} "${PS2_WGPU_LIBRARY}" ws2_32 userenv ntdll synchronization pthread m)
-    else()
-        target_link_libraries(ps2runtime ${PS2_API} "${PS2_WGPU_LIBRARY}" dl pthread m)
-    endif()
-    if(APPLE)
-        target_link_libraries(ps2runtime ${PS2_API} "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework CoreFoundation" "-framework IOKit" "-framework IOSurface" objc)
-    endif()
+include(cmake/hal.cmake)
 
+set(PS2_SOURCE_MEMORY_WGSL "${CMAKE_BINARY_DIR}/source_memory_wgsl.cpp")
+add_custom_command(OUTPUT "${PS2_SOURCE_MEMORY_WGSL}"
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/source_memory.wgsl -DOUT=${PS2_SOURCE_MEMORY_WGSL} -DNAME=kSourceMemoryShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/gs/gpu/source_memory.wgsl cmake/embed.cmake)
+set(PS2_BLIT_WGSL "${CMAKE_BINARY_DIR}/blit_wgsl.cpp")
+add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake)
+set(PS2_WINDOW_UI_WGSL "${CMAKE_BINARY_DIR}/window_ui_wgsl.cpp")
+add_custom_command(OUTPUT "${PS2_WINDOW_UI_WGSL}"
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/window_ui.wgsl -DOUT=${PS2_WINDOW_UI_WGSL} -DNAME=kWindowUiShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/gs/gpu/window_ui.wgsl cmake/embed.cmake)
+# Native hardware drawing and target caches used by the desktop renderer.
+set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp runtime/src/gs/gpu/hwstat.cpp)
+set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
+add_custom_command(OUTPUT "${PS2_HW_WGSL}"
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
+list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp engine/motion_presenter.cpp)
+if(NOT PS2_PREBUILT)
+    target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp "${PS2_SOURCE_MEMORY_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
 endif()
+target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
+target_link_libraries(ps2runtime ${PS2_API} at1_wgpu_hal)
 
 # Stand-alone measurements of what the card path asks of a graphics card: ninja ps2hwprobe. Uses wgpu only, not the runtime.
-if(PS2_WGPU_LIBRARY)
-    add_executable(ps2hwprobe EXCLUDE_FROM_ALL tests/hwprobe.cpp)
-    target_include_directories(ps2hwprobe PRIVATE "${PS2_WGPU_DIR}/include")
-    if(WIN32)
-        target_link_libraries(ps2hwprobe PRIVATE "${PS2_WGPU_LIBRARY}" ws2_32 userenv ntdll synchronization pthread m)
-    else()
-        target_link_libraries(ps2hwprobe PRIVATE "${PS2_WGPU_LIBRARY}" dl pthread m)
-    endif()
-    if(APPLE)
-        target_link_libraries(ps2hwprobe PRIVATE "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework CoreFoundation" "-framework IOKit" "-framework IOSurface" objc)
-    endif()
-endif()
+add_executable(ps2hwprobe EXCLUDE_FROM_ALL tests/hwprobe.cpp)
+target_link_libraries(ps2hwprobe PRIVATE at1_wgpu_hal)
 
 add_executable(ps2sifcmdtest EXCLUDE_FROM_ALL tests/sif_cmd_intr.cpp)
 target_include_directories(ps2sifcmdtest PRIVATE runtime/src)

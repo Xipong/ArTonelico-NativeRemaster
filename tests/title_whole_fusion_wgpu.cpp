@@ -8,11 +8,11 @@ namespace {
 unsigned rgb_only_passes;
 bool observe;
 }
-extern "C" WGPURenderPassEncoder __real_wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder, const WGPURenderPassDescriptor *);
-extern "C" WGPURenderPassEncoder __wrap_wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder enc, const WGPURenderPassDescriptor *d) {
-    if (observe && d && d->colorAttachmentCount==1 && !d->depthStencilAttachment && d->colorAttachments[0].loadOp==WGPULoadOp_Load)
+extern "C" At1HalRenderPass __real_at1HalEncoderBeginRenderPass(At1HalEncoder, const At1HalRenderPassDescriptor *);
+extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder enc, const At1HalRenderPassDescriptor *d) {
+    if (observe && d && d->colorAttachmentCount==1 && !d->depthStencilAttachment && d->colorAttachments[0].loadOp==At1HalLoadOp_Load)
         ++rgb_only_passes;
-    return __real_wgpuCommandEncoderBeginRenderPass(enc,d);
+    return __real_at1HalEncoderBeginRenderPass(enc,d);
 }
 
 namespace ps2::gs::gpu {
@@ -62,12 +62,12 @@ void test_title_whole() {
         const auto receipt=hw::scene_picture({0,10,1,0,0,logical_w,logical_h,0,false,false,tick},true,true);
         need(receipt.width==w && receipt.height==h,"actual native title source size");
         const unsigned pitch=(w*4+255)&~255u;
-        const auto dst=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto dst=make_buffer(std::uint64_t(pitch)*h,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(dst,pitch);
         submit(); observe=false;
         std::vector<std::uint32_t> result(pitch/4*h);
         need(read_back(dst,result.size()*4,result.data()),"read authored title color");
-        wgpuBufferRelease(dst);
+        at1HalBufferRelease(dst);
         need((result[(24*h/logical_h)*pitch/4+24*w/logical_w]&0xffffffu)==0x397ce1u,"later HUD was not preserved");
         return std::pair{std::move(result),rgb_only_passes};
     };
@@ -87,7 +87,7 @@ void test_title_whole() {
         std::cout<<"RGBA differences="<<different<<'\n';
         need(!different,"fused title RGBA differs from ordinary ordered draws");
     }
-    wgpuDevicePoll(g_device,true,nullptr);
+    at1HalDevicePoll(g_device,true,nullptr);
     std::cout<<"PASS real title two-kick fusion, full RGBA and later HUD parity\n";
 }
 }

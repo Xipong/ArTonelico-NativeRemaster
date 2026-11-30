@@ -10,8 +10,8 @@ namespace at1::wgpu_scene {
 // The main scene (index 0) is already populated; effect surfaces must be
 // explicitly cleared by their author before the first draw or sample.
 struct EffectTarget {
-    WGPUTextureView color{}, depth{};
-    WGPUBindGroup sampled{};
+    At1HalTextureView color{}, depth{};
+    At1HalBindGroup sampled{};
     std::uint32_t width{}, height{};
     std::uint32_t depth_max{};
     // Horizontal camera aperture. A wider view keeps the original pixel
@@ -20,11 +20,11 @@ struct EffectTarget {
 };
 struct EffectImage {
     std::uint16_t ordinal{};
-    WGPUBindGroup sampled{};
+    At1HalBindGroup sampled{};
 };
 struct EffectSnapshot {
-    WGPUTextureView color{}, depth{};
-    WGPUBindGroup sampled{}, original{};
+    At1HalTextureView color{}, depth{};
+    At1HalBindGroup sampled{}, original{};
 };
 struct EffectPlan {
     struct Batch {
@@ -43,7 +43,7 @@ struct EffectPlan {
 
     // Call before publishing the output. The caller supplies a uniquely
     // owned vertex upload range/buffer and the ordered scene encoder.
-    bool record(const Painter &painter, WGPUCommandEncoder encoder, WGPUBuffer buffer) const;
+    bool record(const Painter &painter, At1HalEncoder encoder, At1HalBuffer buffer) const;
 };
 
 // Owns geometry validation, homogeneous projection, scissor conversion,
@@ -56,7 +56,7 @@ public:
     // The device/queue are borrowed for this generation. Resetting the outer
     // render session destroys this owner; published recordings keep their own
     // references to the immutable ranges they already received.
-    SceneRenderer(WGPUDevice device,WGPUQueue queue) noexcept;
+    SceneRenderer(At1HalDevice device,At1HalQueue queue) noexcept;
     ~SceneRenderer();
     SceneRenderer(const SceneRenderer &) = delete;
     SceneRenderer &operator=(const SceneRenderer &) = delete;
@@ -67,7 +67,7 @@ public:
     // to a bounded page, otherwise an independent mapped buffer is uploaded.
     // A successful cache insertion may take the vector's storage. This method
     // never chooses materials, targets, ordering or motion identities.
-    WGPUBuffer upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
+    At1HalBuffer upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
                       std::uint64_t &offset);
 
     std::shared_ptr<const SpriteParameters> sprite(const MaterialPipeline &,const EffectPlan::Sprite &,bool sampled=false);
@@ -91,16 +91,16 @@ private:
     static constexpr std::size_t vertex_cache_slots=8;
     struct CachedVertices {
         std::vector<Vertex> data;
-        WGPUBuffer buffer{};
+        At1HalBuffer buffer{};
         std::uint64_t offset{}, last{};
         std::size_t hash{};
     };
     static bool cacheable(const std::vector<Vertex> &) noexcept;
     bool probe_vertices(const std::vector<Vertex> &) noexcept;
     static std::size_t vertex_hash(std::span<const Vertex>) noexcept;
-    WGPUBuffer reuse(std::span<const Vertex>,std::size_t &hash,std::uint64_t &offset) noexcept;
-    void remember(std::vector<Vertex> &,std::size_t hash,WGPUBuffer,std::uint64_t offset) noexcept;
-    WGPUBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
+    At1HalBuffer reuse(std::span<const Vertex>,std::size_t &hash,std::uint64_t &offset) noexcept;
+    void remember(std::vector<Vertex> &,std::size_t hash,At1HalBuffer,std::uint64_t offset) noexcept;
+    At1HalBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
 
     struct SpriteKey {
         std::uint64_t owner{};std::uint32_t author{},part{};
@@ -112,13 +112,13 @@ private:
         std::shared_ptr<const SpriteParameters> parameters;
     };
     std::map<SpriteKey,ResidentSprite> sprites_;
-    WGPUBuffer unit_quad_{},sprite_page_{};
-    WGPUBindGroup sprite_group_{};
+    At1HalBuffer unit_quad_{},sprite_page_{};
+    At1HalBindGroup sprite_group_{};
     std::uint32_t sprite_tail_{};
     std::uint64_t sprite_epoch_{};
-    WGPUDevice device_{};
-    WGPUQueue queue_{};
-    WGPUBuffer vertex_page{};
+    At1HalDevice device_{};
+    At1HalQueue queue_{};
+    At1HalBuffer vertex_page{};
     std::uint64_t vertex_tail{};
     std::array<CachedVertices,vertex_cache_slots> vertex_cache;
     CachedVertices *recent_vertices{};

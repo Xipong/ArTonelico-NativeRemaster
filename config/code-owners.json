@@ -14,11 +14,11 @@
       "id": "render",
       "label": "Материалы, alpha, depth и порядок рисования",
       "aliases": ["renderer", "materials", "depth", "blend", "alpha", "pabe", "date", "fbmsk", "z", "draw order", "pixel", "рендер", "материал", "глубина", "прозрачность", "смешивание", "альфа", "порядок рисования"],
-      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw", "scene_batch", "pipeline_for", "prepare_scene_pipelines"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp"}, {"path": "upstream/runtime/engine/material_pipeline.cpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_parameter_arena.hpp", "symbols": ["NativeParameterArena"]}],
+      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["scene_world_draw", "scene_batch", "WorldRenderPass", "pipeline_for", "prepare_scene_pipelines"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/scene_snapshot_batch.hpp"}, {"path": "upstream/runtime/engine/material_pipeline.cpp"}, {"path": "upstream/runtime/engine/scene_renderer.cpp", "symbols": ["SceneRenderer::compile"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/native_parameter_arena.hpp", "symbols": ["NativeParameterArena"]}, {"path": "native/hal/src/pipeline.rs"}, {"path": "native/hal/src/commands.rs", "symbols": ["RenderState"]}, {"path": "native/hal/src/convert.rs"}],
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry", "record_scene_input"]}],
       "contracts": ["docs/rendering/native-render-ownership.md", "docs/rendering/scene/shader-startup.md"],
-      "tests": ["tests/rendering/materials/test_world_pso_warmup.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/rendering/materials/test_native_parameter_arena.py"]
+      "tests": ["tests/rendering/materials/test_world_pso_warmup.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/rendering/materials/test_native_parameter_arena.py", "tests/rendering/hal/run_hal_pipeline.py", "tests/rendering/presentation/run_native_motion_prefix_wgpu.py"]
     },
     {
       "id": "textures",
@@ -34,21 +34,21 @@
       "id": "memory",
       "label": "DMA, VRAM, alias, feedback, offscreen и readback",
       "aliases": ["dma", "vram", "packed vram", "alias", "feedback", "offscreen", "readback", "transfer", "видеопамять", "память", "перенос", "чтение gpu", "обратное чтение", "scratchpad", "deferred scratch", "отложенные записи"],
-      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_memory_bridge.hpp", "symbols": ["Bridge"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/source_memory.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["export_dirty_surfaces"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"}, {"path": "upstream/runtime/runtime/include/ps2/scratch_revision.hpp", "symbols": ["DeferredRanges", "DeferredRange"]}, {"path": "native/at1_native_packets.hpp", "symbols": ["OperationHeader", "tag_boundaries"]}],
+      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_memory_bridge.hpp", "symbols": ["Bridge"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/source_memory.wgsl"}, {"path": "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp", "symbols": ["export_dirty_surfaces"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"}, {"path": "upstream/runtime/runtime/include/ps2/scratch_revision.hpp", "symbols": ["DeferredRanges", "DeferredRange"]}, {"path": "native/at1_native_packets.hpp", "symbols": ["OperationHeader", "tag_boundaries"]}, {"path": "native/hal/src/commands.rs"}, {"path": "native/hal/src/resources.rs"}],
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gif.cpp", "symbols": ["transfer_native", "transfer_deferred", "hold_operation"]}, {"path": "upstream/runtime/runtime/src/dmac.cpp", "symbols": ["deliver", "target"]}, {"path": "native/at1_deferred_enter.hpp", "symbols": ["reserve_source", "complete_bank"]}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/native_texture_cache.hpp"}],
       "contracts": ["docs/rendering/scene/vram-coherence.md", "docs/rendering/native-render-ownership.md"],
-      "tests": ["tests/rendering/source_memory/test_native_source_memory_runtime.py", "tests/rendering/source_memory/test_scratch_revision.py", "tests/rendering/effects/test_hse_dma_write_revisions.py", "tests/test_native_packet_transport.py", "tests/rendering/source_memory/test_gpu_page_cache.py", "tests/rendering/source_memory/test_vram_coherence.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/source_memory/test_gpu_pipeline_upload_coverage.py"]
+      "tests": ["tests/rendering/source_memory/run_wgpu_compute_order.py", "tests/rendering/source_memory/test_native_source_memory_runtime.py", "tests/rendering/source_memory/test_scratch_revision.py", "tests/rendering/effects/test_hse_dma_write_revisions.py", "tests/test_native_packet_transport.py", "tests/rendering/source_memory/test_gpu_page_cache.py", "tests/rendering/source_memory/test_vram_coherence.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/source_memory/test_gpu_pipeline_upload_coverage.py"]
     },
     {
       "id": "presentation",
       "label": "FPS, stalls, очередь GPU, кадры и ACK",
       "aliases": ["fps", "performance", "stall", "stalls", "frame pacing", "fence", "submission", "queue", "acquire", "present", "frame timing", "фпс", "производительность", "фриз", "фризы", "задержки", "частота кадров", "очередь", "синхронизация"],
-      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["LiveSubmissions", "present_scheduled_picture", "present"]}, {"path": "upstream/runtime/host/window.cpp", "symbols": ["service_gpu_presentation"]}, {"path": "upstream/runtime/host/presentation.hpp", "symbols": ["Boundary", "SourceAckJournal"]}, {"path": "upstream/runtime/host/simulation_clock.hpp"}, {"path": "upstream/runtime/host/simulation_wait.hpp"}, {"path": "upstream/runtime/runtime/src/gs/queue.cpp", "symbols": ["Ring::wait_for_deadline"]}],
+      "owners": [{"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["LiveSubmissions", "present_scheduled_picture", "present"]}, {"path": "upstream/runtime/host/window.cpp", "symbols": ["service_gpu_presentation"]}, {"path": "upstream/runtime/host/presentation.hpp", "symbols": ["Boundary", "SourceAckJournal"]}, {"path": "upstream/runtime/host/simulation_clock.hpp"}, {"path": "upstream/runtime/host/simulation_wait.hpp"}, {"path": "upstream/runtime/runtime/src/gs/queue.cpp", "symbols": ["Ring::wait_for_deadline"]}, {"path": "native/hal/src/commands.rs"}, {"path": "native/hal/src/resources.rs"}, {"path": "native/hal/src/device.rs"}, {"path": "native/hal/src/queue_timing.rs", "symbols": ["QueueTiming"]}],
       "adapters": [],
       "consumers": [],
       "contracts": ["docs/rendering/presentation/presentation-timing.md"],
-      "tests": ["tests/rendering/presentation/test_gpu_present_ack.py", "tests/rendering/presentation/run_gpu_presentation.py", "tests/test_host_presentation.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/presentation/test_simulation_clock.py", "tests/test_scene_transport.py", "tests/rendering/presentation/test_compare_frame_timing.py"]
+      "tests": ["tests/rendering/presentation/test_gpu_present_ack.py", "tests/rendering/presentation/run_gpu_presentation.py", "tests/test_host_presentation.py", "tests/rendering/source_memory/test_gpu_upload_batch.py", "tests/rendering/presentation/test_simulation_clock.py", "tests/test_scene_transport.py", "tests/rendering/presentation/test_compare_frame_timing.py", "tests/rendering/source_memory/run_wgpu_compute_order.py"]
     },
     {
       "id": "motion",
@@ -58,7 +58,7 @@
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp", "symbols": ["post_present"]}, {"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["field_camera::world_matrix", "field_camera::publish"]}, {"path": "upstream/runtime/runtime/include/at1_scene_camera.hpp"}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp", "symbols": ["service_gpu_presentation"]}],
       "contracts": ["docs/rendering/presentation/presentation-timing.md"],
-      "tests": ["tests/rendering/presentation/test_engine_scene_motion.py", "tests/rendering/presentation/test_runtime_scene_motion.py", "tests/run_qmap_apron_wgpu.py", "tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_scene_camera_math.py", "tests/test_host_presentation.py", "tests/input/test_pointer_spaces.py"]
+      "tests": ["tests/rendering/presentation/test_engine_scene_motion.py", "tests/rendering/presentation/test_runtime_scene_motion.py", "tests/run_qmap_apron_wgpu.py", "tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_scene_camera_math.py", "tests/test_host_presentation.py", "tests/input/test_pointer_spaces.py", "tests/rendering/presentation/run_native_motion_prefix_wgpu.py"]
     },
     {
       "id": "models",
@@ -164,11 +164,11 @@
       "id": "build",
       "label": "Build, SOURCE, PLAYER, hooks, mirrors",
       "aliases": ["package", "source", "player", "mirror", "mirrors", "hooks", "cmake", "ci", "сборка", "пакет", "упаковка", "зеркало", "зеркала", "компиляция"],
-      "owners": [{"path": "tools/build_local_translator.py"}, {"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS", "native_profile_sources", "validate_native_sources"]}, {"path": "tools/native_sources.py", "symbols": ["tracked_mirrors"]}, {"path": "tools/package_port.py"}, {"path": "tools/ci_windows_runtime.py"}, {"path": "upstream/runtime/CMakeLists.txt"}],
+      "owners": [{"path": "tools/build_local_translator.py"}, {"path": "tools/build_wgpu_hal.py"}, {"path": "native/hal"}, {"path": "upstream/runtime/cmake/hal.cmake"}, {"path": "native/hal/include/at1/hal.h"}, {"path": "tools/build_windows.py", "symbols": ["NATIVE_TRANSFORMS", "native_profile_sources", "validate_native_sources"]}, {"path": "tools/native_sources.py", "symbols": ["tracked_mirrors"]}, {"path": "tools/package_port.py"}, {"path": "tools/ci_windows_runtime.py"}, {"path": "upstream/runtime/CMakeLists.txt"}],
       "adapters": [],
       "consumers": [],
       "contracts": ["SOURCE-BUILD.md", "docs/build/portable-package.md", "docs/build/windows-runtime-ci.md", "docs/testing/portable-validation.md"],
-      "tests": ["tests/run_portable.py", "tests/test_package_port.py", "tests/build_tools/test_source_tree_binding.py", "tests/test_instrumentation_composition.py"]
+      "tests": ["tests/run_portable.py", "tests/test_package_port.py", "tests/build_tools/test_source_tree_binding.py", "tests/test_instrumentation_composition.py", "tests/hal_test_support.py"]
     }
   ]
 }

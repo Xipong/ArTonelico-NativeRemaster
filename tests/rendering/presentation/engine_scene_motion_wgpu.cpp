@@ -7,7 +7,7 @@
 #ifdef AT1_MOTION_WITNESS_TEST
 #include "../../../upstream/runtime/runtime/src/gs/gpu/scene_motion_witness.hpp"
 #endif
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 
 #include <algorithm>
 #include <array>
@@ -40,15 +40,15 @@ extern "C" void *__wrap__Znwm(std::size_t bytes) {
     if (measure_source_allocations && bytes>=4096) source_allocated+=bytes;
     return __real__Znwm(bytes);
 }
-extern "C" std::uint64_t __real_wgpuBufferGetSize(WGPUBuffer);
-extern "C" WGPUBufferUsage __real_wgpuBufferGetUsage(WGPUBuffer);
-extern "C" std::uint64_t __wrap_wgpuBufferGetSize(WGPUBuffer buffer) {
+extern "C" std::uint64_t __real_at1HalBufferGetSize(At1HalBuffer);
+extern "C" At1HalBufferUsage __real_at1HalBufferGetUsage(At1HalBuffer);
+extern "C" std::uint64_t __wrap_at1HalBufferGetSize(At1HalBuffer buffer) {
     if (observe_motion_validation) ++motion_buffer_queries;
-    return __real_wgpuBufferGetSize(buffer);
+    return __real_at1HalBufferGetSize(buffer);
 }
-extern "C" WGPUBufferUsage __wrap_wgpuBufferGetUsage(WGPUBuffer buffer) {
+extern "C" At1HalBufferUsage __wrap_at1HalBufferGetUsage(At1HalBuffer buffer) {
     if (observe_motion_validation) ++motion_buffer_queries;
-    return __real_wgpuBufferGetUsage(buffer);
+    return __real_at1HalBufferGetUsage(buffer);
 }
 #endif
 
@@ -60,17 +60,17 @@ constexpr std::uint32_t width=127, height=73, pitch=512;
 constexpr Color blue{0,0,255,255}, green{0,255,0,255}, red{255,0,0,255};
 
 struct Texture {
-    WGPUTexture image;
-    WGPUTextureView view;
-    Texture(WGPUDevice device, WGPUTextureFormat format, WGPUTextureUsage usage,
+    At1HalTexture image;
+    At1HalTextureView view;
+    Texture(At1HalDevice device, At1HalTextureFormat format, At1HalTextureUsage usage,
             std::uint32_t w=width, std::uint32_t h=height) {
-        auto d=WGPU_TEXTURE_DESCRIPTOR_INIT;
+        auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
         d.size={w,h,1}; d.format=format; d.usage=usage;
-        image=wgpuDeviceCreateTexture(device,&d); assert(image);
-        view=wgpuTextureCreateView(image,nullptr); assert(view);
+        image=at1HalDeviceCreateTexture(device,&d); assert(image);
+        view=at1HalTextureCreateView(image,nullptr); assert(view);
     }
     Texture(const Texture&)=delete;
-    ~Texture() { wgpuTextureViewRelease(view); wgpuTextureRelease(image); }
+    ~Texture() { at1HalTextureViewRelease(view); at1HalTextureRelease(image); }
 };
 
 
@@ -83,49 +83,49 @@ void quad(std::vector<gpu::Vertex> &v, int left, int top, int right, int bottom,
     add(right,top); add(right,bottom); add(left,bottom);
 }
 
-WGPUBuffer buffer(WGPUDevice d, std::size_t bytes, WGPUBufferUsage usage) {
-    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT; bd.size=bytes; bd.usage=usage;
-    auto b=wgpuDeviceCreateBuffer(d,&bd); assert(b); return b;
+At1HalBuffer buffer(At1HalDevice d, std::size_t bytes, At1HalBufferUsage usage) {
+    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT; bd.size=bytes; bd.usage=usage;
+    auto b=at1HalDeviceCreateBuffer(d,&bd); assert(b); return b;
 }
 
-std::vector<Color> readback(WGPUDevice device, WGPUQueue queue, const Texture &target,
-                            const std::function<void(WGPUCommandEncoder)> &record) {
-    auto rb=buffer(device,pitch*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
-    auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc);
+std::vector<Color> readback(At1HalDevice device, At1HalQueue queue, const Texture &target,
+                            const std::function<void(At1HalEncoder)> &record) {
+    auto rb=buffer(device,pitch*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
     record(enc);
-    auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target.image;
-    auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
+    auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target.image;
+    auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
     dst.layout.bytesPerRow=pitch; dst.layout.rowsPerImage=height;
-    const WGPUExtent3D extent{width,height,1};
-    wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-    auto commands=wgpuCommandEncoderFinish(enc,nullptr); assert(commands);
-    wgpuQueueSubmit(queue,1,&commands);
+    const At1HalExtent3D extent{width,height,1};
+    at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+    auto commands=at1HalEncoderFinish(enc,nullptr); assert(commands);
+    at1HalSubmit(queue,1,&commands);
     std::atomic_int mapped{0};
-    auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.mode=WGPUCallbackMode_AllowSpontaneous; cb.userdata1=&mapped;
-    cb.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void*) {
-        *static_cast<std::atomic_int*>(p)=s==WGPUMapAsyncStatus_Success?1:-1;
+    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.userdata1=&mapped;
+    cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) {
+        *static_cast<std::atomic_int*>(p)=s==At1HalMapAsyncStatus_Success?1:-1;
     };
-    wgpuBufferMapAsync(rb,WGPUMapMode_Read,0,pitch*height,cb);
-    while (!mapped.load()) wgpuDevicePoll(device,true,nullptr);
+    at1HalBufferMapAsync(rb,At1HalMapMode_Read,0,pitch*height,cb);
+    while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
     assert(mapped.load()==1);
-    const auto *bytes=static_cast<const Color*>(wgpuBufferGetConstMappedRange(rb,0,pitch*height)); assert(bytes);
+    const auto *bytes=static_cast<const Color*>(at1HalBufferGetConstMappedRange(rb,0,pitch*height)); assert(bytes);
     std::vector<Color> image;
     for (unsigned y=0;y<height;++y)
         image.insert(image.end(),bytes+y*(pitch/4),bytes+y*(pitch/4)+width);
-    wgpuBufferUnmap(rb);
-    wgpuBufferRelease(rb);
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(enc);
+    at1HalBufferUnmap(rb);
+    at1HalBufferRelease(rb);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
     return image;
 }
 
-std::vector<Color> render_scene(WGPUDevice device, WGPUQueue queue, const gpu::Painter &p,
+std::vector<Color> render_scene(At1HalDevice device, At1HalQueue queue, const gpu::Painter &p,
                                 const Texture &target, std::span<const gpu::Vertex> vertices,
                                 std::span<const gpu::ScenePass> passes, const gpu::EffectPlan *effect=nullptr,
-                                const std::function<void(WGPUCommandEncoder)> &further = {}) {
-    const auto vb=buffer(device,vertices.size_bytes(),WGPUBufferUsage_Vertex|WGPUBufferUsage_CopyDst);
-    wgpuQueueWriteBuffer(queue,vb,0,vertices.data(),vertices.size_bytes());
-    const auto image=readback(device,queue,target,[&](WGPUCommandEncoder enc) {
+                                const std::function<void(At1HalEncoder)> &further = {}) {
+    const auto vb=buffer(device,vertices.size_bytes(),At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(queue,vb,0,vertices.data(),vertices.size_bytes());
+    const auto image=readback(device,queue,target,[&](At1HalEncoder enc) {
         // A late invalid draw has not cleared the surface or begun a partial pass.
         const auto draws=passes.back().draws;
         if (!draws.empty()) {
@@ -139,18 +139,18 @@ std::vector<Color> render_scene(WGPUDevice device, WGPUQueue queue, const gpu::P
         if (effect) assert(effect->record(p,enc,vb));
         if (further) further(enc);
     });
-    wgpuBufferRelease(vb);
+    at1HalBufferRelease(vb);
     return image;
 }
 
-std::vector<Color> render(WGPUDevice device, WGPUQueue queue, const gpu::Painter &p,
+std::vector<Color> render(At1HalDevice device, At1HalQueue queue, const gpu::Painter &p,
                           const gpu::Pass &pass, const Texture &target,
                           std::span<const gpu::Vertex> vertices, std::span<const gpu::Draw> draws) {
     const gpu::ScenePass step{pass,draws};
     return render_scene(device,queue,p,target,vertices,std::span(&step,1));
 }
 
-void exercise(WGPUDevice device, WGPUQueue queue) {
+void exercise(At1HalDevice device, At1HalQueue queue) {
     gpu::Painter standard; assert(standard.init(device));
     gpu::Painter p; assert(p.init(device,gpu::NearDepth::small,gpu::Interpolation::enabled));
     auto background=std::make_shared<gpu::ImageMaterial>();
@@ -164,10 +164,10 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     const auto original=actor.group();
     assert(!actor.upload(p.materials(),device,queue,1,1,bytes(blue),false) && actor.group()==original);
     assert(foreground->upload(p.materials(),device,queue,1,1,bytes(green),false));
-    const Texture target(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|
-                         WGPUTextureUsage_CopySrc|WGPUTextureUsage_TextureBinding);
-    const Texture target2(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    const Texture target(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|
+                         At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding);
+    const Texture target2(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     constexpr std::int64_t end=16'666'667;
     constexpr gpu::PoseTarget layout{1,width,height}, replacement{2,width,height};
     const gpu::Pass pass{target.view,depth.view};
@@ -410,12 +410,12 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     const auto image=p.create_material(device,target.view,false); assert(image);
     std::vector<gpu::Vertex> overlay; quad(overlay,0,0,width,height,0.2f,0.5f);
     const std::array<gpu::Draw,1> overlay_draw{{{image,0,6,gpu::Paint::source_over}}};
-    const auto pixels=render(device,queue,p,{target2.view,depth.view,WGPULoadOp_Clear,{1,1,1,1}},target2,overlay,overlay_draw);
+    const auto pixels=render(device,queue,p,{target2.view,depth.view,At1HalLoadOp_Clear,{1,1,1,1}},target2,overlay,overlay_draw);
     const auto r=pixels[35*width+52]; // red actor at right endpoint over white
     assert(r[0]==255 && std::abs(int(r[1])-128)<=1 && std::abs(int(r[2])-128)<=1 && r[3]==255);
     const auto b=pixels[35*width+20];
     assert(b[2]==255 && std::abs(int(b[0])-128)<=1 && std::abs(int(b[1])-128)<=1);
-    wgpuBindGroupRelease(image);
+    at1HalBindGroupRelease(image);
 
     // Tune motion and depth independently. The moving near half of a
     // patterned additive draw writes depth without replacing target alpha;
@@ -441,7 +441,7 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
         assert(playback.configure(240));
         assert(playback.publish({1,1,0,layout,layers,textured(16,14,0.1f)}));
         assert(playback.publish({2,1,end,layout,layers,textured(48,26,0.7f)}));
-        const gpu::Pass alpha_pass{target.view,depth.view,WGPULoadOp_Clear,{0,0,0,0.25}};
+        const gpu::Pass alpha_pass{target.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0.25}};
         constexpr Color glow{63,64,8,64}, clear{0,0,0,64};
         const auto half=record([&](auto enc) {
             assert(playback.record_intermediate(deadline(6),p,enc,layout,alpha_pass));
@@ -482,19 +482,19 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     std::vector<gpu::Vertex> rectangle;
     quad(rectangle,0,0,width,height,0.5f);
     const std::array<gpu::Draw,1> layer{{{translucent.group(),0,6,gpu::Paint::source_over}}};
-    const auto intermediate=render(device,queue,p,{target.view,depth.view,WGPULoadOp_Clear,{0,0,0,0}},target,rectangle,layer);
+    const auto intermediate=render(device,queue,p,{target.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},target,rectangle,layer);
     const auto at=[](unsigned x,unsigned y) { return y*width+x; };
     assert((intermediate[at(12,11)]==Color{128,0,0,128}));
     assert((intermediate[at(112,11)]==Color{0,0,0,0}));
     const auto retained=p.create_material(device,target.view,false); assert(retained);
     const std::array<gpu::Draw,1> mix{{{retained,0,6,gpu::Paint::source_over}}};
     const std::array<gpu::ScenePass,2> composed_passes{{
-        {{target.view,depth.view,WGPULoadOp_Clear,{0,0,0,0}},layer},
-        {{target2.view,depth.view,WGPULoadOp_Clear,{0,0,1,1}},mix}}};
+        {{target.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},layer},
+        {{target2.view,depth.view,At1HalLoadOp_Clear,{0,0,1,1}},mix}}};
     const auto composed=render_scene(device,queue,p,target2,rectangle,composed_passes);
     assert((composed[at(12,11)]==Color{128,0,127,255}));
     assert(composed[at(112,11)]==blue);
-    wgpuBindGroupRelease(retained);
+    at1HalBindGroupRelease(retained);
 }
 
 // A complete four-draw test scene, rendered using the real Painter. This
@@ -507,7 +507,7 @@ class OrderedQuadReplay final : public gpu::MotionScene {
         Color tint;
     };
 public:
-    OrderedQuadReplay(WGPUDevice device, const gpu::Painter &painter,
+    OrderedQuadReplay(At1HalDevice device, const gpu::Painter &painter,
                      std::shared_ptr<const gpu::ImageMaterial> white, unsigned picture, int x, int overlay_x)
         : device_(device), painter_(painter), white_(std::move(white)), picture_(picture), ops_{{
             {0,2,0,width,height,0.8f,blue},
@@ -525,7 +525,7 @@ public:
     }
 
     bool record_to(const MotionScene &right, at1::scene_motion::Sample sample,
-                   WGPUCommandEncoder enc, const gpu::HeldSceneTarget &output) const override {
+                   At1HalEncoder enc, const gpu::HeldSceneTarget &output) const override {
         assert(sample.offset_ns>0 && sample.offset_ns<sample.span_ns);
         const auto &next=dynamic_cast<const OrderedQuadReplay &>(right);
         assert(moves_to(next));
@@ -542,7 +542,7 @@ public:
         return camera;
     }
 
-    bool record(WGPUCommandEncoder enc, const gpu::HeldSceneTarget &output,
+    bool record(At1HalEncoder enc, const gpu::HeldSceneTarget &output,
                 const OrderedQuadReplay *next=nullptr, double alpha=0) const {
         std::vector<gpu::Vertex> vertices;
         std::array<gpu::Draw,4> draws;
@@ -557,24 +557,24 @@ public:
                 v.r=op.tint[0]/255.f; v.g=op.tint[1]/255.f; v.b=op.tint[2]/255.f;
             }
             draws[i]={white_->group(),static_cast<std::uint32_t>(base),6,gpu::Paint::solid};
-            passes[i]={{views.color,views.depth,i ? WGPULoadOp_Load : WGPULoadOp_Clear,{0,0,0,1}},
+            passes[i]={{views.color,views.depth,i ? At1HalLoadOp_Load : At1HalLoadOp_Clear,{0,0,0,1}},
                        std::span(&draws[i],1)};
         }
-        auto upload=WGPU_BUFFER_DESCRIPTOR_INIT;
+        auto upload=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         upload.size=vertices.size()*sizeof(gpu::Vertex);
-        upload.usage=WGPUBufferUsage_Vertex;
+        upload.usage=At1HalBufferUsage_Vertex;
         upload.mappedAtCreation=true;
-        const auto vb=wgpuDeviceCreateBuffer(device_,&upload); assert(vb);
-        const auto data=wgpuBufferGetMappedRange(vb,0,upload.size); assert(data);
+        const auto vb=at1HalDeviceCreateBuffer(device_,&upload); assert(vb);
+        const auto data=at1HalBufferGetMappedRange(vb,0,upload.size); assert(data);
         std::memcpy(data,vertices.data(),upload.size);
-        wgpuBufferUnmap(vb);
+        at1HalBufferUnmap(vb);
         const bool recorded=painter_.encode_ordered(enc,vb,vertices.size(),passes);
-        wgpuBufferRelease(vb);
+        at1HalBufferRelease(vb);
         return recorded;
     }
 
 private:
-    WGPUDevice device_;
+    At1HalDevice device_;
     const gpu::Painter &painter_;
     std::shared_ptr<const gpu::ImageMaterial> white_;
     unsigned picture_;
@@ -597,12 +597,12 @@ std::array<ScheduledFixtureSlot,3> scheduled_fixture_slots(std::int64_t a,std::i
     return slots;
 }
 
-void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
+void ordered_replay_slots(At1HalDevice device, At1HalQueue queue) {
     constexpr gpu::PoseTarget layout{7,width,height};
     constexpr std::int64_t t0=20'000'000, span=16'666'667;
     const auto make_color=[&] { return Texture(device,gpu::Painter::color_format,
-        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc); };
-    const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment); };
+        At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc); };
+    const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment); };
     const auto lc=make_color(),rc=make_color(),oc=make_color(),pc=make_color();
     const auto lz=make_depth(),rz=make_depth(),oz=make_depth(),pz=make_depth();
     const auto l=gpu::HeldSceneTarget::retain(layout,1,lc.image,lz.image,999);
@@ -613,11 +613,11 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     const auto wrong_source=gpu::HeldSceneTarget::retain(layout,2,rc.image,rz.image,999,0.5f);
     const auto wrong_scale=gpu::HeldSceneTarget::retain(layout,6,pc.image,pz.image,999,0.5f);
     assert(l && r && out && spare && alias && wrong_source && wrong_scale);
-    const auto encoder=[&] { auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc); return enc; };
-    const auto submit=[&](WGPUCommandEncoder enc) {
-        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr); assert(cmd);
-        const auto index=wgpuQueueSubmitForIndex(queue,1,&cmd); assert(index);
-        wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(enc);
+    const auto encoder=[&] { auto enc=at1HalBeginEncoding(device,nullptr); assert(enc); return enc; };
+    const auto submit=[&](At1HalEncoder enc) {
+        const auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd);
+        const auto index=at1HalSubmit(queue,1,&cmd); assert(index);
+        at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc);
         return gpu::MotionFence{1,index};
     };
     gpu::Painter painter; assert(painter.init(device));
@@ -633,7 +633,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     };
     auto first=make(1,16,49), second=make(2,80,100);
     const auto a=seal(*first,l,1), b=seal(*second,r,2);
-    wgpuDevicePoll(device,true,&b.sealed.index);
+    at1HalDevicePoll(device,true,&b.sealed.index);
     gpu::MotionPresenter motion(device);
     const auto paired=[&] { return motion.paired(); };
     {
@@ -644,7 +644,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
         assert(motion.publish(b,second,false) && !paired() && first->matches==skipped);
         assert(motion.publish(c,third) && paired() && second->matches==resumed+1);
         motion.reset();
-        wgpuDevicePoll(device,true,&c.sealed.index);
+        at1HalDevicePoll(device,true,&c.sealed.index);
     }
     {
         auto c=seal(*second,r,3); // third transport token, second authored world state
@@ -668,13 +668,13 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
         auto wrong=slot;
         wrong.shown_token=c.held[0].token;
         assert(!motion.can_prepare(wrong)); // HUD-only token is not a world receipt
-        wgpuDevicePoll(device,true,&c.sealed.index);
+        at1HalDevicePoll(device,true,&c.sealed.index);
         const auto enc=encoder();
         const auto recorded=motion.try_record(slot,enc,out);
         assert(recorded);
         const auto fence=submit(enc);
         assert(motion.submitted(recorded,fence) && !motion.take_ready(slot));
-        wgpuDevicePoll(device,true,&fence.index);
+        at1HalDevicePoll(device,true,&fence.index);
         slot.completed=fence;
         assert(motion.take_ready(slot)==out);
         const auto sample=motion.claimed_sample(slot);
@@ -698,7 +698,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
         assert(motion.publish(a,first) && motion.publish(d,second) && paired());motion.reset();
         changed=d;changed.timeline.time_ns=a.timeline.time_ns+at1::scene_motion::nominal_pair_limit_ns+1;
         assert(motion.publish(a,first) && motion.publish(changed,second) && !paired());motion.reset();
-        wgpuDevicePoll(device,true,&d.sealed.index);
+        at1HalDevicePoll(device,true,&d.sealed.index);
     }
     assert(motion.publish(a,first) && !paired());
     auto bad=b; bad.target=wrong_source;
@@ -739,7 +739,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
         const auto fence=submit(enc);
         assert(!motion.submitted(last,b.sealed) && motion.submitted(last,fence));
         assert(!motion.take_ready(slot));
-        wgpuDevicePoll(device,true,&fence.index);
+        at1HalDevicePoll(device,true,&fence.index);
         slot.now_ns=deadline;
         assert(!motion.take_ready(slot)); // caller still only certifies older work
         assert(!motion.claimed_camera(slot));
@@ -786,7 +786,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     const auto midpoint=right.produced_ns+delay;
     assert(!motion.arm_midpoint(right.produced_ns,midpoint,right.deadline_ns+1));
     assert(motion.arm_midpoint(right.produced_ns,midpoint,midpoint+2'000'000));
-    wgpuDevicePoll(device,true,&right.sealed.index);
+    at1HalDevicePoll(device,true,&right.sealed.index);
     gpu::MotionSlot slot{&right,right.sealed,2,left.produced_ns+10'000'000,midpoint-6'000'000,
                          midpoint,midpoint+2'000'000,true,1,8'000'000};
     const auto enc=encoder();
@@ -800,7 +800,7 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     const auto fence=submit(enc);
     assert(recording && motion.submitted(recording,fence));
     assert(!motion.take_ready(late)); // an index is not completion
-    wgpuDevicePoll(device,true,&fence.index);
+    at1HalDevicePoll(device,true,&fence.index);
     late.completed=fence;
     assert(motion.take_ready(late)==out && !motion.take_ready(late));
     const auto rendered=readback(device,queue,oc,[](auto){});
@@ -815,24 +815,24 @@ public:
     explicit BankReplay(const gpu::Painter &painter) : painter_(painter) {}
     bool moves_to(const MotionScene &right) const noexcept override { return &right!=this; }
     bool record_to(const MotionScene &,at1::scene_motion::Sample sample,
-                   WGPUCommandEncoder encoder,const gpu::HeldSceneTarget &target) const override {
+                   At1HalEncoder encoder,const gpu::HeldSceneTarget &target) const override {
         const auto views=target.views();
-        return painter_.encode(encoder,{views.color,views.depth,WGPULoadOp_Clear,{sample.alpha(),0,1,1}},
+        return painter_.encode(encoder,{views.color,views.depth,At1HalLoadOp_Clear,{sample.alpha(),0,1,1}},
                                nullptr,0,{});
     }
 };
 
-void qhd_motion_bank_reuse(WGPUDevice device,WGPUQueue queue) {
+void qhd_motion_bank_reuse(At1HalDevice device,At1HalQueue queue) {
     namespace hp=host_presentation;
     using namespace std::chrono;
     using Output=ps2::gs::gpu::SceneMotionOutput;
     constexpr gpu::PoseTarget layout{7,3200,1800};
     constexpr unsigned slots=2*at1::scene_motion::max_rate_hz/at1::scene_motion::nominal_source_rate_hz-1;
     constexpr std::int64_t t0=20'000'000,interval=16'666'667;
-    const Texture lc(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment,layout.width,layout.height);
-    const Texture rc(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment,layout.width,layout.height);
-    const Texture lz(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment,layout.width,layout.height);
-    const Texture rz(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment,layout.width,layout.height);
+    const Texture lc(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment,layout.width,layout.height);
+    const Texture rc(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment,layout.width,layout.height);
+    const Texture lz(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment,layout.width,layout.height);
+    const Texture rz(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment,layout.width,layout.height);
     const auto l=gpu::HeldSceneTarget::retain(layout,1,lc.image,lz.image,999);
     const auto r=gpu::HeldSceneTarget::retain(layout,2,rc.image,rz.image,999);
     assert(l && r);
@@ -840,39 +840,39 @@ void qhd_motion_bank_reuse(WGPUDevice device,WGPUQueue queue) {
     const auto left=std::make_shared<const BankReplay>(painter);
     const auto right=std::make_shared<const BankReplay>(painter);
     const gpu::EffectRenderer unused_renderer;
-    const auto enqueue=[&](WGPUCommandBuffer command) {
-        return gpu::MotionFence{1,wgpuQueueSubmitForIndex(queue,1,&command)};
+    const auto enqueue=[&](At1HalCommandBuffer command) {
+        return gpu::MotionFence{1,at1HalSubmit(queue,1,&command)};
     };
-    const auto submit=[&](WGPUCommandEncoder enc) {
-        const Output::Commands command{wgpuCommandEncoderFinish(enc,nullptr)};
+    const auto submit=[&](At1HalEncoder enc) {
+        const Output::Commands command{at1HalEncoderFinish(enc,nullptr)};
         assert(command);
         return enqueue(command.get());
     };
     const auto seal=[&](const Output::Lease &target) {
-        const Output::Encoder enc{wgpuDeviceCreateCommandEncoder(device,nullptr)};
+        const Output::Encoder enc{at1HalBeginEncoding(device,nullptr)};
         const auto views=target->views();
-        assert(enc && painter.encode(enc.get(),{views.color,views.depth,WGPULoadOp_Clear,{0,0,0,1}},
+        assert(enc && painter.encode(enc.get(),{views.color,views.depth,At1HalLoadOp_Clear,{0,0,0,1}},
                                      nullptr,0,{}));
         return submit(enc.get());
     };
     const gpu::MotionSource a{1,t0,seal(l),l,0,{0,t0}};
     const gpu::MotionSource b{3,t0+2*interval,seal(r),r,0,{0,t0+2*interval},
         {gpu::HeldWorldSource{2,t0+interval,{0,t0+interval},l->color()}}};
-    wgpuDevicePoll(device,true,&b.sealed.index);
+    at1HalDevicePoll(device,true,&b.sealed.index);
     auto done=b.sealed;
 
-    auto entry=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    entry.visibility=WGPUShaderStage_Fragment;
-    entry.texture.sampleType=WGPUTextureSampleType_Float;
-    entry.texture.viewDimension=WGPUTextureViewDimension_2D;
-    auto descriptor=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    entry.visibility=At1HalShaderStage_Fragment;
+    entry.texture.sampleType=At1HalTextureSampleType_Float;
+    entry.texture.viewDimension=At1HalTextureViewDimension_2D;
+    auto descriptor=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     descriptor.entryCount=1; descriptor.entries=&entry;
-    const auto bindings=wgpuDeviceCreateBindGroupLayout(device,&descriptor);
-    const auto make_group=[&](WGPUTextureView view) {
-        auto texture=WGPU_BIND_GROUP_ENTRY_INIT; texture.textureView=view;
-        auto desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    const auto bindings=at1HalDeviceCreateBindGroupLayout(device,&descriptor);
+    const auto make_group=[&](At1HalTextureView view) {
+        auto texture=AT1_HAL_BIND_GROUP_ENTRY_INIT; texture.textureView=view;
+        auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
         desc.layout=bindings; desc.entryCount=1; desc.entries=&texture;
-        return wgpuDeviceCreateBindGroup(device,&desc);
+        return at1HalDeviceCreateBindGroup(device,&desc);
     };
     Output live(device);
     const auto publish=[&] {
@@ -896,7 +896,7 @@ void qhd_motion_bank_reuse(WGPUDevice device,WGPUQueue queue) {
     };
     const auto claim=[&](gpu::MotionSlot slot,gpu::MotionFence draw) {
         assert(!live.claim(slot)); // queue submission alone is insufficient
-        wgpuDevicePoll(device,true,&draw.index);
+        at1HalDevicePoll(device,true,&draw.index);
         slot.completed=draw;
         auto output=live.claim(slot);
         assert(output && live.group(output) && live.eligible(slot));
@@ -937,19 +937,19 @@ void qhd_motion_bank_reuse(WGPUDevice device,WGPUQueue queue) {
         assert(canceled && canceled.count==1 && canceled.target!=visible);
         live.expire(canceled_slot.expires_ns);
         assert(!live.can_record(slot_for(4))); // visible, unfinished draw, worker pin
-        const Output::Commands unsubmitted{wgpuCommandEncoderFinish(canceled.encoders.front().get(),nullptr)};
+        const Output::Commands unsubmitted{at1HalEncoderFinish(canceled.encoders.front().get(),nullptr)};
         assert(unsubmitted);
     } // finish worker drops the command before relinquishing the bank
     assert(live.can_record(slot_for(4)));
 
     // A real fallback reader sees exactly slot 1 after slot 2 changed a
     // different texture. Dropping the visible lease retains the reader's fence.
-    const auto pixel=buffer(device,256,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
-    const Output::Encoder fallback{wgpuDeviceCreateCommandEncoder(device,nullptr)};
-    auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=visible->color();
-    auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=pixel; to.layout.bytesPerRow=256;
-    const WGPUExtent3D one{1,1,1};
-    wgpuCommandEncoderCopyTextureToBuffer(fallback.get(),&from,&to,&one);
+    const auto pixel=buffer(device,256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
+    const Output::Encoder fallback{at1HalBeginEncoding(device,nullptr)};
+    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=visible->color();
+    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=pixel; to.layout.bytesPerRow=256;
+    const At1HalExtent3D one{1,1,1};
+    at1HalEncoderCopyTextureToBuffer(fallback.get(),&from,&to,&one);
     const auto reader=submit(fallback.get());
     assert(reader.index>missed_draw.index);
     live.consumed(visible,reader);
@@ -966,30 +966,30 @@ void qhd_motion_bank_reuse(WGPUDevice device,WGPUQueue queue) {
         auto next=live.prepare(slot_for(5),unused_renderer);
         assert(next && next.target->color()!=from.texture);
         assert(!live.can_record(slot_for(6)));
-        wgpuDevicePoll(device,true,&reader.index);
+        at1HalDevicePoll(device,true,&reader.index);
         done=reader;
         assert(live.can_record(slot_for(6)));
     }
 
     std::atomic_int mapped{};
-    auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-    cb.mode=WGPUCallbackMode_AllowSpontaneous; cb.userdata1=&mapped;
-    cb.callback=[](WGPUMapAsyncStatus status,WGPUStringView,void *context,void*) {
-        *static_cast<std::atomic_int*>(context)=status==WGPUMapAsyncStatus_Success ? 1 : -1;
+    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.userdata1=&mapped;
+    cb.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *context) {
+        *static_cast<std::atomic_int*>(context)=status==At1HalMapAsyncStatus_Success ? 1 : -1;
     };
-    wgpuBufferMapAsync(pixel,WGPUMapMode_Read,0,256,cb);
-    while (!mapped.load()) wgpuDevicePoll(device,true,nullptr);
+    at1HalBufferMapAsync(pixel,At1HalMapMode_Read,0,256,cb);
+    while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
     assert(mapped.load()==1);
-    const auto *rgba=static_cast<const Color*>(wgpuBufferGetConstMappedRange(pixel,0,256));
+    const auto *rgba=static_cast<const Color*>(at1HalBufferGetConstMappedRange(pixel,0,256));
     const auto red_channel=std::lround(255.0*(first_slot.deadline_ns-t0)/(2*interval));
     assert((rgba && *rgba==Color{static_cast<std::uint8_t>(red_channel),0,255,255}));
-    wgpuBufferUnmap(pixel);
-    wgpuBufferRelease(pixel);
-    wgpuBindGroupLayoutRelease(bindings);
+    at1HalBufferUnmap(pixel);
+    at1HalBufferRelease(pixel);
+    at1HalBindGroupLayoutRelease(bindings);
     std::cout<<"QHD/125%: 11 logical motion slots in 3 banks, exact fallback pixel, worker and GPU reader leases\n";
 }
 
-void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
+void authored_motion_slots(At1HalDevice device,At1HalQueue queue) {
     namespace author=at1::effect_author;
     constexpr gpu::PoseTarget layout{7,width,height};
     constexpr std::int64_t t0=20'000'000, span=16'666'667;
@@ -1017,8 +1017,8 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
                              {author::Clear{0,{0,0,128,128}},hidden,clipped,rectangle(1,x,x+24,500)}};
     };
     const auto make_color=[&] { return Texture(device,gpu::Painter::color_format,
-        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst); };
-    const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment); };
+        At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst); };
+    const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment); };
     const auto c0=make_color(),c1=make_color(),ca=make_color(),cb=make_color(),cc=make_color();
     const auto z0=make_depth(),z1=make_depth(),za=make_depth(),zb=make_depth(),zc=make_depth();
     const auto bank=[layout](unsigned generation,const Texture &color,const Texture &depth) {
@@ -1029,18 +1029,18 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     const auto shared_depth=bank(6,cb,za);
     const std::array<const Texture *,3> pixels{&ca,&cb,&cc};
     assert(left && right && banks[0] && banks[1] && banks[2] && shared_depth);
-    const auto submit=[&](WGPUCommandEncoder enc) {
-        const auto buffer=wgpuCommandEncoderFinish(enc,nullptr);assert(buffer);
-        const auto index=wgpuQueueSubmitForIndex(queue,1,&buffer);assert(index);
-        wgpuCommandBufferRelease(buffer);
-        wgpuCommandEncoderRelease(enc);
+    const auto submit=[&](At1HalEncoder enc) {
+        const auto buffer=at1HalEncoderFinish(enc,nullptr);assert(buffer);
+        const auto index=at1HalSubmit(queue,1,&buffer);assert(index);
+        at1HalCommandBufferRelease(buffer);
+        at1HalEncoderRelease(enc);
         return gpu::MotionFence{1,index};
     };
     gpu::Painter painter;assert(painter.init(device));
     const auto record_source=[&](const gpu::HeldSceneTarget::Lease &target,author::Group scene) {
-        auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc);
+        auto enc=at1HalBeginEncoding(device,nullptr);assert(enc);
         const auto views=target->views();
-        assert(painter.encode(enc,{views.color,views.depth,WGPULoadOp_Clear,{0,0,1,1}},nullptr,0,{}));
+        assert(painter.encode(enc,{views.color,views.depth,At1HalLoadOp_Clear,{0,0,1,1}},nullptr,0,{}));
         scene.passes.erase(scene.passes.begin());
         assert(renderer.record(enc,scene,target->views(),opacity));
         return submit(enc);
@@ -1054,7 +1054,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     assert(ticket_a && ticket_a->time_ns()==t0 && !motion.paired());
     const auto ticket_b=motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity);
     assert(ticket_b && ticket_b->time_ns()==t0+span && motion.paired());
-    wgpuDevicePoll(device,true,&b.sealed.index);
+    at1HalDevicePoll(device,true,&b.sealed.index);
     auto completed=b.sealed;
     gpu::MotionRecording previous;
     const auto plan=scheduled_fixture_slots(a.deadline_ns,b.deadline_ns);
@@ -1068,25 +1068,25 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             assert(live.paired());
         };
         publish();
-        auto entry=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-        entry.visibility=WGPUShaderStage_Fragment;
-        entry.texture.sampleType=WGPUTextureSampleType_Float;
-        entry.texture.viewDimension=WGPUTextureViewDimension_2D;
-        auto descriptor=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        auto entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        entry.visibility=At1HalShaderStage_Fragment;
+        entry.texture.sampleType=At1HalTextureSampleType_Float;
+        entry.texture.viewDimension=At1HalTextureViewDimension_2D;
+        auto descriptor=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
         descriptor.entryCount=1; descriptor.entries=&entry;
-        const auto bindings=wgpuDeviceCreateBindGroupLayout(device,&descriptor);
-            const auto make_group=[&](WGPUTextureView view) {
-            auto texture=WGPU_BIND_GROUP_ENTRY_INIT;
+        const auto bindings=at1HalDeviceCreateBindGroupLayout(device,&descriptor);
+            const auto make_group=[&](At1HalTextureView view) {
+            auto texture=AT1_HAL_BIND_GROUP_ENTRY_INIT;
             texture.textureView=view;
-            auto desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+            auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
             desc.layout=bindings; desc.entryCount=1; desc.entries=&texture;
-                return wgpuDeviceCreateBindGroup(device,&desc);
+                return at1HalDeviceCreateBindGroup(device,&desc);
         };
         live.warm_banks(1,completed,make_group);
         assert(live.paired());
         // A failed additional allocation leaves the first bank usable by
         // any offered ordinal. Prewarm only the requested capacity.
-        live.warm_banks(0b11,completed,[&](WGPUTextureView) -> WGPUBindGroup { return nullptr; });
+        live.warm_banks(0b11,completed,[&](At1HalTextureView) -> At1HalBindGroup { return nullptr; });
         assert(live.paired());
         for (const auto &window:plan) {
             const auto [deadline,expires,ordinal]=window;
@@ -1094,8 +1094,8 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             assert(live.can_record(slot));
         }
         live.warm_banks(0b111,completed,make_group);
-        auto queue_exact=[&](WGPUCommandBuffer command) {
-            return gpu::MotionFence{b.sealed.epoch,wgpuQueueSubmitForIndex(queue,1,&command)};
+        auto queue_exact=[&](At1HalCommandBuffer command) {
+            return gpu::MotionFence{b.sealed.epoch,at1HalSubmit(queue,1,&command)};
         };
         auto done=completed;
         gpu::MotionFence last_reader;
@@ -1105,19 +1105,19 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             auto unsupported=slot; unsupported.shown_token=0;
             assert(!live.can_record(unsupported)); // queued source isn't the first native ACK
             gpu::MotionFence drawing;
-            assert(live.record(slot,renderer,[&](WGPUCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
+            assert(live.record(slot,renderer,[&](At1HalCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
             assert(!live.record(slot,renderer,queue_exact)); // one encoder per ordinal
             slot.now_ns=deadline;
             assert(!live.claim(slot)); // index returned, completion not observed
-            wgpuDevicePoll(device,true,&drawing.index);
+            at1HalDevicePoll(device,true,&drawing.index);
             slot.completed=drawing;
             const auto output=live.claim(slot);
             assert(output && live.eligible(slot) && !live.claim(slot) && live.group(output));
-            const auto consumer=wgpuDeviceCreateCommandEncoder(device,nullptr);
-            auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            const auto consumer=at1HalBeginEncoding(device,nullptr);
+            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture=output->color(); to.texture=pixels[i]->image;
-            const WGPUExtent3D extent{width,height,1};
-            wgpuCommandEncoderCopyTextureToTexture(consumer,&from,&to,&extent);
+            const At1HalExtent3D extent{width,height,1};
+            at1HalEncoderCopyTextureToTexture(consumer,&from,&to,&extent);
 #ifdef AT1_MOTION_WITNESS_TEST
             ps2::gs::gpu::SceneMotionWitness witness(i==0 && std::getenv("AT1_TEST_MOTION_WITNESS") ? "1,2" : "");
             const bool sampled=witness.requested(a.token,b.token);
@@ -1133,7 +1133,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             if (sampled) {
                 // Offscreen: mock only the presentation receipt, not the
                 // real rendered targets or GPU copies.
-                witness.presented(WGPUStatus_Success);
+                witness.presented(At1HalStatus_Success);
                 witness.finish(device);
             }
 #endif
@@ -1160,21 +1160,21 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         live.warm_banks(1u<<(final_ordinal-1),done,make_group);
         assert(live.can_record(fast));
         gpu::MotionFence drawing;
-        assert(live.record(fast,renderer,[&](WGPUCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
+        assert(live.record(fast,renderer,[&](At1HalCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
         assert(!live.claim(fast));
-        wgpuDevicePoll(device,true,&drawing.index);
+        at1HalDevicePoll(device,true,&drawing.index);
         fast.completed=drawing;
         const auto output=live.claim(fast);
         const auto sample=live.claimed_sample(fast);
         assert(output && sample && sample->offset_ns==offset_360 && sample->span_ns==span);
-        const auto rendered=readback(device,queue,ca,[&](WGPUCommandEncoder encoder) {
-            auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        const auto rendered=readback(device,queue,ca,[&](At1HalEncoder encoder) {
+            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture=output->color(); to.texture=ca.image;
-            const WGPUExtent3D extent{width,height,1};
-            wgpuCommandEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
+            const At1HalExtent3D extent{width,height,1};
+            at1HalEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
         });
         assert(rendered[30*width+68]==blue && rendered[30*width+69]==red && rendered[30*width+52]==green);
-        wgpuBindGroupLayoutRelease(bindings);
+        at1HalBindGroupLayoutRelease(bindings);
     }
 #if defined(AT1_MOTION_TEST_WRAP_NEW)
     motion_buffer_queries=0;
@@ -1183,7 +1183,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         const auto [deadline,expires,ordinal]=plan[i];
         assert(deadline==t0+offsets[i] && expires==t0+offsets[i+1] && ordinal==i+1);
         gpu::MotionSlot slot{&b,completed,1,t0,deadline,deadline,expires,true,ordinal};
-        const auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc);
+        const auto enc=at1HalBeginEncoding(device,nullptr);assert(enc);
         auto bad=slot; bad.spare=false;
         assert(!motion.try_record(bad,renderer,enc,banks[i]));
         auto pending=slot; pending.completed=a.sealed;
@@ -1217,17 +1217,17 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             gpu::MotionPresenter other(device);
             assert(other.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
             assert(other.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
-            const auto enc2=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc2);
+            const auto enc2=at1HalBeginEncoding(device,nullptr);assert(enc2);
             const auto foreign=other.try_record(slot,renderer,enc2,banks[2]);assert(foreign);
             const auto fence2=submit(enc2);
             assert(!motion.submitted(foreign,fence2));
             assert(!other.submitted(rec,fence));
             assert(other.submitted(foreign,fence2));
-            wgpuDevicePoll(device,true,&fence2.index);
+            at1HalDevicePoll(device,true,&fence2.index);
         }
         assert(motion.submitted(rec,fence) && !motion.submitted(rec,fence));
         assert(!motion.take_ready(slot)); // not before the matching completion
-        wgpuDevicePoll(device,true,&fence.index);
+        at1HalDevicePoll(device,true,&fence.index);
         slot.completed=completed=fence;
         bad=slot;bad.deadline_ns--;
         assert(!motion.take_ready(bad));
@@ -1256,7 +1256,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     constexpr std::int64_t lead=1'000'000;
     gpu::MotionSlot early1{&b,completed,1,t0,t0+offsets[0]-lead,t0+offsets[0],t0+offsets[1],true,1,lead};
     gpu::MotionSlot early2{&b,completed,1,t0,t0+offsets[1]-lead,t0+offsets[1],t0+offsets[2],true,2,lead};
-    const auto enc1=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc1);
+    const auto enc1=at1HalBeginEncoding(device,nullptr); assert(enc1);
     auto probe=early1; --probe.now_ns;
     assert(!motion.try_record(probe,renderer,enc1,banks[0]));
     probe=early1; probe.lead_ns=0;
@@ -1266,11 +1266,11 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     assert(!motion.try_record(early1,renderer,nullptr,banks[0]));
     const auto r1=motion.try_record(early1,renderer,enc1,banks[0]); assert(r1);
     const auto f1=submit(enc1);
-    const auto enc2=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc2);
+    const auto enc2=at1HalBeginEncoding(device,nullptr); assert(enc2);
     assert(!motion.try_record(early2,renderer,enc2,shared_depth));
     const auto r2=motion.try_record(early2,renderer,enc2,banks[1]); assert(r2);
     const auto f2=submit(enc2);
-    wgpuDevicePoll(device,true,&f2.index);
+    at1HalDevicePoll(device,true,&f2.index);
     early1.completed=early2.completed=f2;
     // Delivery order of worker receipts does not change queue index order.
     assert(motion.submitted(r2,f2));
@@ -1292,10 +1292,10 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     auto early3=early2;
     early3.ordinal=3; early3.deadline_ns=t0+offsets[2]; early3.expires_ns=b.deadline_ns;
     early3.now_ns=early3.deadline_ns-lead;
-    const auto enc3=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc3);
+    const auto enc3=at1HalBeginEncoding(device,nullptr); assert(enc3);
     const auto r3=motion.try_record(early3,renderer,enc3,banks[2]); assert(r3);
     assert(!motion.submitted(r3,{})); // worker did not submit its encoder
-    wgpuCommandEncoderRelease(enc3);
+    at1HalEncoderRelease(enc3);
     early3.now_ns=early3.deadline_ns;
     assert(!motion.eligible(early3) && !motion.take_ready(early3));
     completed=f2;
@@ -1306,23 +1306,23 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     const auto original_b=motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity);
     assert(original_b);
     gpu::MotionSlot retired{&b,completed,1,t0,t0+offsets[0],t0+offsets[0],t0+offsets[1],true,1};
-    const auto late_enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(late_enc);
+    const auto late_enc=at1HalBeginEncoding(device,nullptr);assert(late_enc);
     assert(!motion.try_record(retired,renderer,late_enc,{})); // no spare bank; leave source available
     const auto late=motion.try_record(retired,renderer,late_enc,banks[0]);assert(late);
     const auto late_fence=submit(late_enc);
     const gpu::MotionSource c{3,t0+2*span,record_source(left,l),left,0,{0,t0+2*span}};
     assert(motion.publish(c,renderer,{3,1,t0+2*span,layout,ids,gpu::TargetCoverage::complete},l,opacity));
-    wgpuDevicePoll(device,true,&c.sealed.index);
+    at1HalDevicePoll(device,true,&c.sealed.index);
     retired.completed=c.sealed;
     assert(!motion.submitted(late,late_fence) && !motion.take_ready(retired));
     const auto shown=readback(device,queue,c1,[&](auto enc) { assert(original_b->record(renderer,enc,layout,right->views())); });
     assert(shown[30*width+90]==red && shown[30*width+52]==green);
     gpu::MotionSlot fresh{&c,c.sealed,2,t0+span,t0+span+offsets[0],t0+span+offsets[0],t0+span+offsets[1],true,1};
-    const auto fresh_enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(fresh_enc);
+    const auto fresh_enc=at1HalBeginEncoding(device,nullptr);assert(fresh_enc);
     const auto next=motion.try_record(fresh,renderer,fresh_enc,banks[1]);assert(next && next!=late);
     const auto next_fence=submit(fresh_enc);
     assert(!motion.submitted(late,next_fence) && motion.submitted(next,next_fence));
-    wgpuDevicePoll(device,true,&next_fence.index);
+    at1HalDevicePoll(device,true,&next_fence.index);
     fresh.completed=next_fence;
     assert(motion.take_ready(fresh)==banks[1]);
     // Per-pass scissor is part of correspondence, not just admission.
@@ -1370,7 +1370,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
 
 // Data from the installed archive, not a captured framebuffer. The camera
 // and opacity choices below are fixture inputs, not recovered game state.
-void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
+void retail_effect(At1HalDevice device,At1HalQueue queue,char **paths) {
     namespace source=at1::hse_source;
     namespace wave=at1::effect_wave;
     namespace hse=at1::hse_geometry;
@@ -1395,10 +1395,10 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
         assert(material[i].upload(p.materials(),device,queue,256,256,std::as_bytes(std::span(rgba)),false));
     }
     const Texture field(device,gpu::Painter::color_format,
-                        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc);
-    const Texture screen(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
-    const Texture field_depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+                        At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc);
+    const Texture screen(device,gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const Texture field_depth(device,gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
     const auto retained=p.create_material(device,field.view,false); assert(retained);
     gpu::EffectRenderer effects; assert(effects.init(device,queue,gpu::NearDepth::large));
     const hse::Trig trig{nullptr,[](void *,float angle) noexcept -> std::optional<hse::SinCos> {
@@ -1420,7 +1420,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
             assert(gpu::project_hse_quad(q,author,{1,1,1,1},std::span<gpu::Vertex,6>(vertices.data()+first,6)));
             parts.push_back({material[image].group(),first,6,gpu::Paint::source_over});
         }
-        const gpu::Pass source_pass{field.view,field_depth.view,WGPULoadOp_Clear,{0,0,0,0}};
+        const gpu::Pass source_pass{field.view,field_depth.view,At1HalLoadOp_Clear,{0,0,0,0}};
         const auto basis=render(device,queue,p,source_pass,field,vertices,parts);
         const auto coverage=std::count_if(basis.begin(),basis.end(),[](Color c){return c[3]!=0;});
         assert(coverage>100 && coverage<width*height/2);
@@ -1435,7 +1435,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
         assert(gpu::project_wave(strips,display,{1,1,1,1},std::span(vertices).subspan(first)));
         const std::array<gpu::Draw,1> composite{{{retained,first,6*strips.size(),gpu::Paint::source_over}}};
         const std::array<gpu::ScenePass,2> passes{{{source_pass,parts},
-            {{screen.view,depth.view,WGPULoadOp_Clear,{0,0,0,0}},composite}}};
+            {{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},composite}}};
         const auto out=render_scene(device,queue,p,screen,vertices,passes);
         const auto warped=std::count_if(out.begin(),out.end(),[](Color c){return c[3]!=0;});
         assert(warped>100 && warped<width*height/2 && out!=basis && out!=last);
@@ -1469,7 +1469,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
         assert(prepared);
         gpu::SceneRenderer resident(device,queue);
         assert(resident.prepare_instances(*prepared,p.materials()));
-        const gpu::ScenePass clear{{screen.view,depth.view,WGPULoadOp_Clear,{0,0,0,0}}, {}};
+        const gpu::ScenePass clear{{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}}, {}};
         const auto from_group=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),&*prepared);
         const auto compiled_coverage=std::count_if(from_group.begin(),from_group.end(),[](Color c){return c[3]!=0;});
         assert(std::abs(compiled_coverage-warped)<20);
@@ -1485,7 +1485,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
             assert(wide_pixels[y*width+x][3]==0&&wide_pixels[y*width+width-1-x][3]==0);
         const auto draw_effect=[&](source::Opacity opacity) {
             return render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
-                [&](WGPUCommandEncoder e) { assert(effects.record(e,group,targets[0],opacity,trig)); });
+                [&](At1HalEncoder e) { assert(effects.record(e,group,targets[0],opacity,trig)); });
         };
         const auto owned=draw_effect({0,255,255});
         assert(std::count_if(owned.begin(),owned.end(),[](Color c){return c[3]!=0;})>100);
@@ -1500,12 +1500,12 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
             for (auto &v:sprite.vertices) v.u16/=2,v.v16/=2;
         assert(effects.prepare(other,targets[0],{0,0,0},trig));
         const auto delayed=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
-            [&](WGPUCommandEncoder e) { assert(effects.record(e,*retained_work)); });
+            [&](At1HalEncoder e) { assert(effects.record(e,*retained_work)); });
         assert(delayed==owned);
         effects.reset();
         assert(effects.init(device,queue,gpu::NearDepth::large));
         const auto refused=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),nullptr,
-            [&](WGPUCommandEncoder e) { assert(!effects.record(e,*retained_work)); });
+            [&](At1HalEncoder e) { assert(!effects.record(e,*retained_work)); });
         assert(std::ranges::all_of(refused,[](Color c){return c[3]==0;}));
         const auto hidden=draw_effect({0,0,0});
         assert(std::ranges::all_of(hidden,[](Color c){return c[3]==0;}));
@@ -1522,8 +1522,8 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
         quad(vertices,x,y,x+1,y+1,0.9f);
         const std::array<gpu::Draw,1> cover{{{occluder.group(),cover_first,6,gpu::Paint::solid}}};
         const std::array<gpu::ScenePass,3> layered{{{source_pass,parts},
-            {{screen.view,depth.view,WGPULoadOp_Clear,{0,0,0,0}},cover},
-            {{screen.view,depth.view,WGPULoadOp_Load},composite}}};
+            {{screen.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},cover},
+            {{screen.view,depth.view,At1HalLoadOp_Load},composite}}};
         const auto image=render_scene(device,queue,p,screen,vertices,layered);
         assert(image[index]==green);
         for (unsigned j=0;j<image.size();++j) if (j!=index) assert(image[j]==out[j]);
@@ -1532,54 +1532,44 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
                  <<" wave_coverage="<<warped<<'\n';
         last=out;
     }
-    wgpuBindGroupRelease(retained);
+    at1HalBindGroupRelease(retained);
 }
 #include "qhd_motion_bench.inc"
 } // namespace
 
 int main(int argc,char **argv) {
     assert(argc==1 || argc==2 || argc==7);
-    auto instance=wgpuCreateInstance(nullptr); assert(instance);
-    WGPUAdapter adapter{};
-    auto options=WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+    auto instance=at1HalCreateContext(nullptr); assert(instance);
+    At1HalAdapter adapter{};
+    auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
 #ifdef _WIN32
-    options.backendType=WGPUBackendType_D3D12;
+    options.backendType=At1HalBackendType_D3D12;
 #else
-    options.backendType=WGPUBackendType_Vulkan;
+    options.backendType=At1HalBackendType_Vulkan;
 #endif
-    auto acb=WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-    acb.mode=WGPUCallbackMode_AllowProcessEvents; acb.userdata1=&adapter;
-    acb.callback=[](WGPURequestAdapterStatus s,WGPUAdapter a,WGPUStringView,void *p,void*) {
-        assert(s==WGPURequestAdapterStatus_Success); *static_cast<WGPUAdapter*>(p)=a;
-    };
-    wgpuInstanceRequestAdapter(instance,&options,acb);
-    while (!adapter) wgpuInstanceProcessEvents(instance);
-    auto info=WGPU_ADAPTER_INFO_INIT;
-    assert(wgpuAdapterGetInfo(adapter,&info)==WGPUStatus_Success && info.backendType==options.backendType);
+    adapter = at1HalSelectAdapter(instance,&options);
+    assert(adapter);
+    auto info=AT1_HAL_ADAPTER_INFO_INIT;
+    assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success && info.backendType==options.backendType);
     std::cout<<"adapter "<<std::string_view(info.device.data,info.device.length)<<" backend="<<info.backendType<<'\n';
-    wgpuAdapterInfoFreeMembers(info);
-    WGPUDevice device{};
-    auto dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-    dcb.mode=WGPUCallbackMode_AllowProcessEvents; dcb.userdata1=&device;
-    dcb.callback=[](WGPURequestDeviceStatus s,WGPUDevice d,WGPUStringView,void *p,void*) {
-        assert(s==WGPURequestDeviceStatus_Success); *static_cast<WGPUDevice*>(p)=d;
-    };
-    auto desc=WGPU_DEVICE_DESCRIPTOR_INIT;
+    at1HalAdapterInfoFreeMembers(info);
+    At1HalDevice device{};
+    auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     const bool gpu_timestamps=argc==2 && std::string_view(argv[1])=="--bench-qhd-gpu";
-    const WGPUFeatureName features[]={WGPUFeatureName_TimestampQuery,
-        static_cast<WGPUFeatureName>(WGPUNativeFeature_TimestampQueryInsideEncoders)};
+    const At1HalFeatureName features[]={At1HalFeatureName_TimestampQuery,
+        At1HalFeatureName_TimestampQueryInsideEncoders};
     if (gpu_timestamps) {
-        for (const auto f:features) assert(wgpuAdapterHasFeature(adapter,f));
+        for (const auto f:features) assert(at1HalAdapterHasFeature(adapter,f));
         desc.requiredFeatures=features; desc.requiredFeatureCount=std::size(features);
     }
     std::atomic_uint errors{};
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](const WGPUDevice*,WGPUErrorType,WGPUStringView v,void *p,void*) {
+    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView v,void *p) {
         ++*static_cast<std::atomic_uint*>(p); std::cerr.write(v.data,v.length)<<'\n';
     };
-    wgpuAdapterRequestDevice(adapter,&desc,dcb);
-    while (!device) wgpuInstanceProcessEvents(instance);
-    auto q=wgpuDeviceGetQueue(device); assert(q);
+    device = at1HalOpenDevice(adapter,&desc);
+    assert(device);
+    auto q=at1HalDeviceGetQueue(device); assert(q);
     if (gpu_timestamps || (argc==2 && std::string_view(argv[1])=="--bench-qhd")) benchmark_qhd_motion(device,q,gpu_timestamps);
     else {
         exercise(device,q);
@@ -1588,9 +1578,9 @@ int main(int argc,char **argv) {
         qhd_motion_bank_reuse(device,q);
         if (argc==7) retail_effect(device,q,argv+1);
     }
-    wgpuDevicePoll(device,true,nullptr);
+    at1HalDevicePoll(device,true,nullptr);
     assert(!errors.load());
-    wgpuQueueRelease(q); wgpuDeviceRelease(device); wgpuAdapterRelease(adapter); wgpuInstanceRelease(instance);
+    at1HalQueueRelease(q); at1HalDeviceRelease(device); at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
     if (argc!=2)
         std::cout<<"Native WGPU: immutable source tickets, 240/120 Hz geometry and occlusion, Off/cut/target/reset controls; ordered texture reuse and both wave orientations\n";
 }

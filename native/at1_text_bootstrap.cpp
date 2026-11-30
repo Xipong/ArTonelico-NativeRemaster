@@ -3,6 +3,9 @@
 #include "at1_text_source.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
+#ifdef _WIN32
+#include "at1_font_raster.hpp"
+#endif
 #include "at1_resource_selection.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
@@ -77,12 +80,18 @@ bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::str
         font.proportional = proportional == "1";
         const auto mode = mode_name == "present" ? Mode::present : Mode::observe_only;
         const auto rpk = installed_rpk_source();
+#ifdef _WIN32
+        font_backend::ColdRasterScope cold_font;
+#endif
         if (!configure(package, boot_elf, rpk, mode, font, error, edits)) return false;
         if (!ui_package.empty()) {
             if (!at1_ui_text::configure(ui_package, boot_elf, mode, font, error)) return false;
             // Names extend the same immutable UI pool before any guest allocation.
             if (!at1_name_text::configure(ui_package, boot_elf, mode, font, error)) return false;
         }
+#ifdef _WIN32
+        if (!cold_font.finish(error)) return false;
+#endif
         if (mode == Mode::present) at1_ui_text::set_dialogue_font(font);
         std::fprintf(stderr, "[at1-text] configured source-bound mode=%s proportional=%d font=%s; original EVD/VM remain unchanged\n",
                      mode_name.c_str(), font.proportional, font.face.c_str());

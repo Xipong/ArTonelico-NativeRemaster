@@ -22,7 +22,7 @@ public:
     bool requested(std::uint64_t before,std::uint64_t after) const noexcept {
         return first_ && !attempted_ && first_<=before && after<=last_ && after>before && after-before<=2;
     }
-    bool encode(WGPUDevice device,WGPUCommandEncoder encoder,const std::array<WGPUTexture,3> &textures,
+    bool encode(At1HalDevice device,At1HalEncoder encoder,const std::array<At1HalTexture,3> &textures,
                 std::uint64_t max_buffer,std::uint64_t before,std::uint64_t after,unsigned ordinal,
                 std::int64_t numerator,std::int64_t denominator,bool hud, bool held_hud=false) noexcept try {
         const bool held_world=after>before && after-before==2;
@@ -33,13 +33,13 @@ public:
         attempted_=true;
         if (!textures[0] || !textures[1] || !textures[2] || textures[0]==textures[1] ||
             textures[0]==textures[2] || textures[1]==textures[2]) return false;
-        width_=wgpuTextureGetWidth(textures[0]); height_=wgpuTextureGetHeight(textures[0]);
-        const auto format=wgpuTextureGetFormat(textures[0]);
+        width_=at1HalTextureGetWidth(textures[0]); height_=at1HalTextureGetHeight(textures[0]);
+        const auto format=at1HalTextureGetFormat(textures[0]);
         // 32 MiB per texture, less than 96 MiB total; no scaled substitute.
         const auto limit=std::min<std::uint64_t>(max_buffer,32ull<<20);
-        for (const auto tex:textures) if (wgpuTextureGetWidth(tex)!=width_ ||
-            wgpuTextureGetHeight(tex)!=height_ || wgpuTextureGetFormat(tex)!=format ||
-            wgpuTextureGetSampleCount(tex)!=1 || !(wgpuTextureGetUsage(tex)&WGPUTextureUsage_CopySrc)) return false;
+        for (const auto tex:textures) if (at1HalTextureGetWidth(tex)!=width_ ||
+            at1HalTextureGetHeight(tex)!=height_ || at1HalTextureGetFormat(tex)!=format ||
+            at1HalTextureGetSampleCount(tex)!=1 || !(at1HalTextureGetUsage(tex)&At1HalTextureUsage_CopySrc)) return false;
         const std::uint32_t identity[8]{width_,height_,0,0,0,width_,height_,0};
         const std::uint64_t tokens[]{before,before,after};
         // The launcher enters the explicit isolated user-data directory before
@@ -50,12 +50,12 @@ public:
             capture_[i].encode(device,encoder,textures[i],tokens[i],identity,limit);
             if (!capture_[i].pending()) { discard(); return false; }
         }
-        device_=device; wgpuDeviceAddRef(device_);
+        device_=device; at1HalDeviceAddRef(device_);
         before_=before; after_=after; ordinal_=ordinal; numerator_=numerator; denominator_=denominator; hud_=hud; held_hud_=held_hud;
         return true;
     } catch (...) { discard(); return false; }
-    void presented(WGPUStatus status) noexcept { shown_=device_ && status==WGPUStatus_Success; }
-    void finish(WGPUDevice current) noexcept try {
+    void presented(At1HalStatus status) noexcept { shown_=device_ && status==At1HalStatus_Success; }
+    void finish(At1HalDevice current) noexcept try {
         if (!shown_ || !device_ || current!=device_) { discard(); return; }
         const auto directory=ps2::os::path(directory_);
         if (!ps2::os::path_without_links(directory)) { discard(); return; }
@@ -78,13 +78,13 @@ public:
 private:
     void discard() noexcept {
         for (auto &image:capture_) image.complete(device_,false);
-        if (device_) wgpuDeviceRelease(device_);
+        if (device_) at1HalDeviceRelease(device_);
         device_=nullptr; shown_=false;
     }
     static constexpr const char *names_[3]{"motion-left.ppm","motion-middle.ppm","motion-right.ppm"};
     std::string directory_;
     std::array<present_capture::Capture,3> capture_;
-    WGPUDevice device_{};
+    At1HalDevice device_{};
     std::uint64_t first_{},last_{},before_{},after_{};
     std::int64_t numerator_{},denominator_{};
     unsigned ordinal_{},width_{},height_{};

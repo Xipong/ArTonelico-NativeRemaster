@@ -14,7 +14,7 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[1]
 WORK = Path('/home/xipong/agent-work-main')
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'native/hal'))
 
 
 def integration_source() -> str:
@@ -325,16 +325,12 @@ class ShaderStartupCPU(unittest.TestCase):
 
     def test_synchronous_production_init_returns_to_launcher_and_joins_failed_shader_work(self):
         for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module',
-                        'source-validation', 'source-oom', 'two-scoped-errors', 'success', 'dxc-default',
-                        'authored-material', 'pair-validation', 'blocked-scene-boundary', 'allowed-scene-boundary'):
+                        'source-null', 'success', 'dxc-default',
+                        'authored-material', 'pair-pipeline', 'blocked-scene-boundary', 'allowed-scene-boundary'):
             with self.subTest(failure=failure):
                 proc = self.run_case('init-' + failure)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('production initialization returned to launcher: PASS', proc.stdout)
-                if failure == 'two-scoped-errors':
-                    self.assertIn('scoped compilation failure with non-null handle', proc.stderr)
-                if failure in ('pair-validation', 'source-validation', 'source-oom'):
-                    self.assertIn('scoped compilation failure with non-null handle', proc.stderr)
                 if failure == 'blocked-scene-boundary':
                     self.assertIn('initial drawable 4096x2304 at 200% exceeds native scene GPU limits', proc.stderr)
 

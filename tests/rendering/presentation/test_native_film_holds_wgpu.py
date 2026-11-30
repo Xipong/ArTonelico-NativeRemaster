@@ -23,7 +23,7 @@ def test_native_film_seals_and_bank_holds(tmp_path, movie_scale):
     sdk_name = os.environ.get('AT1_LINUX_WGPU_ROOT')
     if not sdk_name:
         pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
-    library = (Path(sdk_name) / 'lib/libwgpu_native.so').resolve(strict=True)
+    library = (Path(sdk_name) / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     import numpy as np
     from run_fmv_whole_frame_wgpu import build, ipu_rgb, verify_native
 

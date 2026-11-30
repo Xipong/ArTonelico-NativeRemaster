@@ -5,7 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 
 namespace at1::wgpu_scene {
 
@@ -69,26 +69,26 @@ public:
     ~MaterialPipeline();
     MaterialPipeline(const MaterialPipeline &) = delete;
     MaterialPipeline &operator=(const MaterialPipeline &) = delete;
-    bool init(WGPUDevice, NearDepth, Interpolation);
+    bool init(At1HalDevice, NearDepth, Interpolation);
     void reset();
     bool ready() const noexcept { return materials_ != nullptr; }
     bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
-    WGPUBindGroup create_material(WGPUDevice, WGPUTextureView, bool linear) const;
-    WGPURenderPipeline select(Paint, const MaterialPolicy &, bool interpolated,bool sprite=false) const noexcept;
-    WGPUBindGroup create_sprite(WGPUDevice,WGPUBuffer,std::uint64_t bytes) const;
+    At1HalBindGroup create_material(At1HalDevice, At1HalTextureView, bool linear) const;
+    At1HalRenderPipeline select(Paint, const MaterialPolicy &, bool interpolated,bool sprite=false) const noexcept;
+    At1HalBindGroup create_sprite(At1HalDevice,At1HalBuffer,std::uint64_t bytes) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
     static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
         return (std::uint32_t(policy.rgb_weight) << 11u) |
             (std::uint32_t(policy.alpha.compare) << 8u) | policy.alpha.reference;
     }
-    static constexpr auto color_format = WGPUTextureFormat_RGBA8Unorm;
-    static constexpr auto depth_format = WGPUTextureFormat_Depth32Float;
+    static constexpr auto color_format = At1HalTextureFormat_RGBA8Unorm;
+    static constexpr auto depth_format = At1HalTextureFormat_Depth32Float;
 
 private:
-    using Pipelines = std::array<std::array<WGPURenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
-    WGPUBindGroupLayout materials_{},sprites_{};
+    using Pipelines = std::array<std::array<At1HalRenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
+    At1HalBindGroupLayout materials_{},sprites_{};
     NearDepth depth_ = NearDepth::small;
-    std::array<WGPUSampler,2> samplers_{};
+    std::array<At1HalSampler,2> samplers_{};
     Pipelines pipelines_{}, interpolated_{},sprite_pipelines_{};
 };
 

@@ -49,9 +49,9 @@ void swizzle_tables(std::vector<std::uint32_t> &out) {
     for (unsigned i = 0; i < out.size(); ++i) out[i] = i * 4;
 }
 }
-void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
-void wgpuTextureRelease(WGPUTexture) { std::abort(); }
-void wgpuTextureViewRelease(WGPUTextureView) { std::abort(); }
+void at1HalBufferRelease(At1HalBuffer) { std::abort(); }
+void at1HalTextureRelease(At1HalTexture) { std::abort(); }
+void at1HalTextureViewRelease(At1HalTextureView) { std::abort(); }
 namespace authored_scene { void invalidate_layout() {} }
 namespace ps2::gs::gpu::hw {
 void scene_dialogue_cancel() {} // This fixture never opens a dialogue capture.
@@ -60,27 +60,23 @@ struct Gen {
     unsigned w = 0, h = 0, logical_w = 0, logical_h = 0;
     bool widescreen = false;
     bool obsolete_extent = false;
-    WGPUTextureView color_view = nullptr;
-    WGPUTexture depth = nullptr, shadow = nullptr;
+    At1HalTextureView color_view = nullptr;
+    At1HalTexture depth = nullptr;
     bool depth_owner = false;
-    std::uint64_t scene_shadow_bytes = 0;
+    std::uint64_t source_snapshot_bytes = 0;
     ::at1::dialogue_scene::Receipt dialogue_paint{};
     ::at1::presented_geometry::Roster pointer_roster{};
     desktop_input::GeometryReceipt pointer_geometry{};
     std::uint64_t pointer_write_frame{};
     std::shared_ptr<const void> motion{};
-    void release_color_scratch() { scene_shadow_bytes = 0; }
+    void release_source_snapshot() { source_snapshot_bytes = 0; }
     std::weak_ptr<const void> sealed_color{};
-    WGPUBindGroup render_group = nullptr;
-    std::uint64_t render_gen = 0;
-    struct SrcGroup { std::uint64_t src = 0, gen = 0; WGPUBindGroup group = nullptr; };
-    SrcGroup src_groups[4]{};
     native_memory::Layout memory_layout{};
 };
-std::vector<WGPUBindGroup> released_groups;
+std::vector<At1HalBindGroup> released_groups;
 namespace memlog {
-void del_group(WGPUBindGroup group) { released_groups.push_back(group); }
-void del_texture(WGPUTexture texture) { wgpuTextureRelease(texture); }
+void del_group(At1HalBindGroup group) { released_groups.push_back(group); }
+void del_texture(At1HalTexture texture) { at1HalTextureRelease(texture); }
 }
 namespace live {
 using Pg = std::bitset<512>;
@@ -96,8 +92,8 @@ struct LOp {
     enum Kind { SceneCanvas, SourceWrite, MemoryImport } kind;
     unsigned after;
     Gen *g;
-    WGPUBindGroup canvas_group;
-    WGPUTexture canvas_scratch;
+    At1HalBindGroup canvas_group;
+    At1HalTexture canvas_scratch;
     native_memory::Layout memory_layout;
     std::uint64_t motion_epoch{};
     bool motion_host_import{};
@@ -111,6 +107,7 @@ struct {
     std::vector<unsigned> vertices, setups, runs, title_coats, title_recordings;
     unsigned cursor = 0, at = 0;
     std::uint64_t fringe_lifetime = 1;
+    std::uint64_t shadow_recording = 1;
     bool fringe_prepared = false;
     bool motion_capture = false;
     std::uint64_t motion_epoch = 1;
@@ -121,6 +118,9 @@ struct {
     struct { std::array<SeedSlot, 6> slots{}; } motion_depths;
     struct { std::array<CanvasSlot, 24> slots{}; } motion_canvases;
 } LV;
+void retire_idle_shadows(std::pair<std::uint32_t,std::uint32_t>) {} // No GPU scratch in this fixture.
+void release_idle_source_snapshots() {}
+void recycle_source_snapshot(Gen *) {}
 ''',
         *(scope(cpp, sig) for sig in ('void pointer_color_revoke(', 'LOp &push_op(', 'void scene_refuse(', 'void scene_import_transfer(')),
         '} // namespace live',
@@ -173,7 +173,7 @@ class Owner(unittest.TestCase):
                 os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                 '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME / 'engine/include'), '-I' + str(ROOT/'native'),
-                '-I' + str(GPU), '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'),
+                '-I' + str(GPU), '-I' + str(ROOT / 'native/hal/include'),
                 str(p / 'test.cpp'), '-o', str(p / 'test'),
             ], check=True)
             subprocess.run([str(p / 'test')], check=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

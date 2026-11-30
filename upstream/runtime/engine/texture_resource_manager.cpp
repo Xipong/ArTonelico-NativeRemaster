@@ -24,36 +24,36 @@ std::optional<TextureExtent> texture_extent(const Image &image) noexcept {
 }
 
 ImageMaterial::~ImageMaterial() {
-    if (group_) wgpuBindGroupRelease(group_);
-    if (view_) wgpuTextureViewRelease(view_);
+    if (group_) at1HalBindGroupRelease(group_);
+    if (view_) at1HalTextureViewRelease(view_);
 }
 
-bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,WGPUDevice device,
+bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,At1HalDevice device,
                                  const ImageMaterial &source,bool linear) {
     if (view_ || !device || !source.view_) return false;
     const auto group=materials.create_material(device,source.view_,linear);
     if (!group) return false;
     // The immutable view keeps its texture alive. Both sampler variants
     // independently retain the same view after either cache entry retires.
-    wgpuTextureViewAddRef(source.view_);
+    at1HalTextureViewAddRef(source.view_);
     view_=source.view_;
     group_=group;
     encoding_=source.encoding_;
     return true;
 }
 
-bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device, WGPUQueue queue,
+bool ImageMaterial::upload(const MaterialPipeline &materials, At1HalDevice device, At1HalQueue queue,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
     if (view_ || !device || !queue) return false;
-    auto limits=WGPU_LIMITS_INIT;
-    if (wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success) return false;
+    auto limits=AT1_HAL_LIMITS_INIT;
+    if (at1HalDeviceGetLimits(device,&limits)!=At1HalStatus_Success) return false;
     std::vector<std::byte> scratch;
     return upload_reusing(materials,device,queue,width,height,rgba,linear,encoding,
                           limits.maxTextureDimension2D,scratch);
 }
 
-bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice device,WGPUQueue queue,
+bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevice device,At1HalQueue queue,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
         bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
     if (view_ || !device || !queue || !width || !height ||
@@ -74,27 +74,27 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice 
     }
     if (!prepared.empty()) rgba=prepared;
 
-    auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};
     desc.format=MaterialPipeline::color_format;
-    desc.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
-    const auto texture=wgpuDeviceCreateTexture(device,&desc);
+    desc.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
+    const auto texture=at1HalDeviceCreateTexture(device,&desc);
     if (!texture) return false;
-    const auto view=wgpuTextureCreateView(texture,nullptr);
+    const auto view=at1HalTextureCreateView(texture,nullptr);
     const auto group=materials.create_material(device,view,linear);
     if (!group) {
-        if (view) wgpuTextureViewRelease(view);
-        wgpuTextureRelease(texture);
+        if (view) at1HalTextureViewRelease(view);
+        at1HalTextureRelease(texture);
         return false;
     }
 
-    auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture=texture;
-    auto layout=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
-    wgpuQueueWriteTexture(queue,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
-    wgpuTextureRelease(texture); // view_ retains the uploaded texture
+    at1HalQueueWriteTexture(queue,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
+    at1HalTextureRelease(texture); // view_ retains the uploaded texture
     view_=view;
     group_=group;
     encoding_=encoding;
@@ -102,10 +102,10 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice 
 }
 
 TextureResourceManager::TextureResourceManager(const MaterialPipeline &materials,
-        WGPUDevice device, WGPUQueue queue)
+        At1HalDevice device, At1HalQueue queue)
     : materials_(materials), device_(device), queue_(queue) {
-    auto limits = WGPU_LIMITS_INIT;
-    if (materials.ready() && device && queue && wgpuDeviceGetLimits(device, &limits) == WGPUStatus_Success)
+    auto limits = AT1_HAL_LIMITS_INIT;
+    if (materials.ready() && device && queue && at1HalDeviceGetLimits(device, &limits) == At1HalStatus_Success)
         max_extent_ = limits.maxTextureDimension2D;
 }
 
@@ -120,30 +120,30 @@ void TextureResourceManager::reset() noexcept {
 }
 
 TextureSurface::~TextureSurface() {
-    if (sampled) wgpuBindGroupRelease(sampled);
-    if (color) wgpuTextureViewRelease(color);
-    if (depth) wgpuTextureViewRelease(depth);
-    if (image_) wgpuTextureRelease(image_);
-    if (depth_image_) wgpuTextureRelease(depth_image_);
+    if (sampled) at1HalBindGroupRelease(sampled);
+    if (color) at1HalTextureViewRelease(color);
+    if (depth) at1HalTextureViewRelease(depth);
+    if (image_) at1HalTextureRelease(image_);
+    if (depth_image_) at1HalTextureRelease(depth_image_);
 }
 
 std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExtent size) const {
     auto surface = std::make_unique<TextureSurface>();
-    auto desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     desc.size = {size.width,size.height,1};
     desc.format = MaterialPipeline::color_format;
-    desc.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-    surface->image_ = wgpuDeviceCreateTexture(device_, &desc);
+    desc.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding;
+    surface->image_ = at1HalDeviceCreateTexture(device_, &desc);
     if (!surface->image_) return {};
-    surface->color = wgpuTextureCreateView(surface->image_, nullptr);
+    surface->color = at1HalTextureCreateView(surface->image_, nullptr);
     if (!surface->color) return {};
     surface->sampled = materials_.create_material(device_, surface->color, false);
     if (!surface->sampled) return {};
     desc.format = MaterialPipeline::depth_format;
-    desc.usage = WGPUTextureUsage_RenderAttachment;
-    surface->depth_image_ = wgpuDeviceCreateTexture(device_, &desc);
+    desc.usage = At1HalTextureUsage_RenderAttachment;
+    surface->depth_image_ = at1HalDeviceCreateTexture(device_, &desc);
     if (!surface->depth_image_) return {};
-    surface->depth = wgpuTextureCreateView(surface->depth_image_, nullptr);
+    surface->depth = at1HalTextureCreateView(surface->depth_image_, nullptr);
     if (!surface->depth) return {};
     surface->extent = size;
     return surface;

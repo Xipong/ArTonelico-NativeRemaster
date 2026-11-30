@@ -1,7 +1,6 @@
 #include "at1_hd_textures.hpp"
 #include "at1_native_ui.hpp"
-#include <webgpu/webgpu.h>
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 #include <atomic>
 #include <cassert>
 #include <cstdlib>
@@ -30,8 +29,8 @@ namespace {
 #include "resident_texture_production.hpp"
 constexpr std::uint64_t payload_bytes=8192,buffer_bytes=128*1024;
 using Image=at1::hd::Image;
-WGPUDevice device{};
-WGPUQueue queue{};
+At1HalDevice device{};
+At1HalQueue queue{};
 unsigned captures{};
 
 auto image(const std::string &key,unsigned seed=19) {
@@ -46,9 +45,9 @@ auto alias(const std::shared_ptr<Image> &source,const std::string &key) {
     value->key=key; value->width=64; value->height=128;
     return value;
 }
-WGPUBuffer buffer(std::uint64_t size,WGPUBufferUsage usage) {
-    auto desc=WGPU_BUFFER_DESCRIPTOR_INIT; desc.size=size; desc.usage=usage;
-    auto result=wgpuDeviceCreateBuffer(device,&desc); assert(result); return result;
+At1HalBuffer buffer(std::uint64_t size,At1HalBufferUsage usage) {
+    auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT; desc.size=size; desc.usage=usage;
+    auto result=at1HalDeviceCreateBuffer(device,&desc); assert(result); return result;
 }
 void reset() {
     g_arena.clear(); g_texture_resident.transfers.clear(); g_texture_resident.clear_entries();
@@ -68,36 +67,36 @@ std::uint64_t capture() {
     const auto size=g_arena.size()*4;
     assert(size && size<=buffer_bytes);
     std::vector<std::uint32_t> poison(g_arena.size(),0xdeadc0de);
-    wgpuQueueWriteBuffer(queue,g_data,0,poison.data(),size);
+    at1HalQueueWriteBuffer(queue,g_data,0,poison.data(),size);
     std::uint64_t uploaded{};
     upload_arena(g_arena,g_texture_resident.transfers,[&](auto offset,auto *bytes,auto count) {
-        uploaded+=count; wgpuQueueWriteBuffer(queue,g_data,offset,bytes,count);
+        uploaded+=count; at1HalQueueWriteBuffer(queue,g_data,offset,bytes,count);
     });
-    const auto read=buffer(size,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
-    const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
+    const auto read=buffer(size,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
+    const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
     encode_resident_textures(encoder);
     // The first consumer follows all warm and alias copies in this encoder.
-    wgpuCommandEncoderCopyBufferToBuffer(encoder,g_data,0,read,0,size);
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr); assert(commands);
-    wgpuQueueSubmit(queue,1,&commands);
+    at1HalEncoderCopyBufferToBuffer(encoder,g_data,0,read,0,size);
+    const auto commands=at1HalEncoderFinish(encoder,nullptr); assert(commands);
+    at1HalSubmit(queue,1,&commands);
     std::atomic_int mapped{};
-    auto callback=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-    callback.mode=WGPUCallbackMode_AllowSpontaneous; callback.userdata1=&mapped;
-    callback.callback=[](WGPUMapAsyncStatus status,WGPUStringView,void *p,void *) {
-        *static_cast<std::atomic_int *>(p)=status==WGPUMapAsyncStatus_Success?1:-1;
+    auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    callback.userdata1=&mapped;
+    callback.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void *p) {
+        *static_cast<std::atomic_int *>(p)=status==At1HalMapAsyncStatus_Success?1:-1;
     };
-    wgpuBufferMapAsync(read,WGPUMapMode_Read,0,size,callback);
-    while (!mapped.load()) wgpuDevicePoll(device,true,nullptr);
+    at1HalBufferMapAsync(read,At1HalMapMode_Read,0,size,callback);
+    while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
     assert(mapped.load()==1);
-    const auto *actual=wgpuBufferGetConstMappedRange(read,0,size); assert(actual);
+    const auto *actual=at1HalBufferGetConstMappedRange(read,0,size); assert(actual);
     assert(std::memcmp(actual,g_arena.data(),size)==0);
-    wgpuBufferUnmap(read); wgpuBufferRelease(read);
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    at1HalBufferUnmap(read); at1HalBufferRelease(read);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     ++captures; return uploaded;
 }
 void exercise() {
-    g_data=buffer(buffer_bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-    g_texture_resident.buffer=buffer(buffer_bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+    g_data=buffer(buffer_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    g_texture_resident.buffer=buffer(buffer_bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
     auto a=image("original"),b=alias(a,"alias-b"),c=alias(a,"alias-c");
     reset(); admit(a); admit(b); admit(c); admit(a);
     capture();
@@ -189,35 +188,25 @@ void exercise() {
     admit(changed,4,5005);admit(c,4,5005);capture();
     std::cout<<"Resident alias readback: "<<captures<<" exact arenas; "<<failures
              <<" allocation failures; generation, stale key, overlap, receipt and alias churn passed\n";
-    wgpuBufferRelease(g_texture_resident.buffer); g_texture_resident.buffer=nullptr;
-    wgpuBufferRelease(g_data); g_data=nullptr;
+    at1HalBufferRelease(g_texture_resident.buffer); g_texture_resident.buffer=nullptr;
+    at1HalBufferRelease(g_data); g_data=nullptr;
 }
 }
 int main() {
-    const auto instance=wgpuCreateInstance(nullptr); assert(instance);
-    WGPUAdapter adapter{};
-    auto options=WGPU_REQUEST_ADAPTER_OPTIONS_INIT; options.backendType=WGPUBackendType_Vulkan;
-    auto acb=WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-    acb.mode=WGPUCallbackMode_AllowProcessEvents; acb.userdata1=&adapter;
-    acb.callback=[](WGPURequestAdapterStatus status,WGPUAdapter a,WGPUStringView,void *p,void *) {
-        assert(status==WGPURequestAdapterStatus_Success); *static_cast<WGPUAdapter *>(p)=a;
-    };
-    wgpuInstanceRequestAdapter(instance,&options,acb);
-    while (!adapter) wgpuInstanceProcessEvents(instance);
+    const auto instance=at1HalCreateContext(nullptr); assert(instance);
+    At1HalAdapter adapter{};
+    auto options=AT1_HAL_ADAPTER_OPTIONS_INIT; options.backendType=At1HalBackendType_Vulkan;
+    adapter = at1HalSelectAdapter(instance,&options);
+    assert(adapter);
     std::atomic_uint errors{};
-    auto desc=WGPU_DEVICE_DESCRIPTOR_INIT;
+    auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](const WGPUDevice *,WGPUErrorType,WGPUStringView message,void *p,void *) {
+    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice *,At1HalErrorType,At1HalStringView message,void *p) {
         ++*static_cast<std::atomic_uint *>(p); std::cerr.write(message.data,message.length)<<'\n';
     };
-    auto dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-    dcb.mode=WGPUCallbackMode_AllowProcessEvents; dcb.userdata1=&device;
-    dcb.callback=[](WGPURequestDeviceStatus status,WGPUDevice d,WGPUStringView,void *p,void *) {
-        assert(status==WGPURequestDeviceStatus_Success); *static_cast<WGPUDevice *>(p)=d;
-    };
-    wgpuAdapterRequestDevice(adapter,&desc,dcb);
-    while (!device) wgpuInstanceProcessEvents(instance);
-    queue=wgpuDeviceGetQueue(device); assert(queue);
-    exercise(); wgpuDevicePoll(device,true,nullptr); assert(!errors.load());
-    wgpuQueueRelease(queue); wgpuDeviceRelease(device); wgpuAdapterRelease(adapter); wgpuInstanceRelease(instance);
+    device = at1HalOpenDevice(adapter,&desc);
+    assert(device);
+    queue=at1HalDeviceGetQueue(device); assert(queue);
+    exercise(); at1HalDevicePoll(device,true,nullptr); assert(!errors.load());
+    at1HalQueueRelease(queue); at1HalDeviceRelease(device); at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
 }

@@ -24,7 +24,7 @@ def parse(path):
     return rows
 
 
-KEYS = ["rss", "rss_anon", "rss_file", "rss_shmem", "threads", "submits", "inflight", "max_inflight", "card_tex", "card_tex_mb", "card_buf", "card_buf_mb", "card_bg", "card_rpipe", "w_buf", "w_tex", "w_view", "w_bg", "w_rpipe", "w_cpipe", "w_cmdbuf", "w_shader",
+KEYS = ["rss", "rss_anon", "rss_file", "rss_shmem", "threads", "submits", "inflight", "max_inflight", "card_tex", "card_tex_mb", "card_buf", "card_buf_mb", "card_bg", "card_rpipe", "w_buf", "w_tex", "w_view", "w_bg", "w_rpipe", "w_cpipe", "w_enc", "w_shader",
         "w_layout", "w_playout", "live_targets", "live_retired", "live_heights", "live_pictures_mb", "live_pipes", "live_vtx_mb", "live_setups_mb", "live_params_mb", "live_ops", "live_runs_mb",
         "made_tex", "made_buf", "made_bg", "made_rpipe", "made_enc", "made_rp", "made_cp"]
 

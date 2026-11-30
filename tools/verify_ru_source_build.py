@@ -367,7 +367,10 @@ def main():
         cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
         ninja = sdk / 'ninja-windows/ninja.exe'
         deps = sdk / 'ps2-native-deps/windows-x64'
-        report['toolchain'] = {str(p): bound(p) for p in (clang, cmake, ninja, deps / 'wgpu-native/lib/libwgpu_native.a', deps / 'sdl2/bin/SDL2.dll')}
+        hal = module(source / 'tools/build_wgpu_hal.py', '_at1_source_hal')
+        hal_library = hal.build(project=source, target=hal.WINDOWS_TARGET,
+                                target_dir=obj / 'hal-target', linker=clang, jobs=args.jobs)
+        report['toolchain'] = {str(p): bound(p) for p in (clang, cmake, ninja, hal_library, deps / 'sdl2/bin/SDL2.dll')}
         report['compiler_target'] = subprocess.check_output([str(clang), '-dumpmachine'], text=True).strip()
         if report['compiler_target'] != 'x86_64-w64-windows-gnu':
             raise ValueError('wrong native compiler target')
@@ -376,7 +379,7 @@ def main():
                      '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DCMAKE_CXX_FLAGS=-ffp-contract=off',
                      '-DCMAKE_CXX_COMPILER=' + win(clang), '-DCMAKE_MAKE_PROGRAM=' + win(ninja),
                      '-DSDL2_DIR=' + win(deps / 'sdl2/lib/cmake/SDL2'),
-                     '-DPS2_WGPU_DIR=' + win(deps / 'wgpu-native'),
+                     '-DAT1_HAL_LIBRARY=' + win(hal_library),
                      '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=']
         translator = obj / 't'
         batch('source-translator', translator, [configure + ['-DPS2_GENERATED='],

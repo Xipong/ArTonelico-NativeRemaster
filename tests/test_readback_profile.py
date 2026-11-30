@@ -106,7 +106,7 @@ class ReadbackProfileCPU(unittest.TestCase):
                           'ps2::gs::readback_profile::render_boundary(1);\n'
                           'return result; }\n')
         binary = self.out / 'readback-profile-gpu'
-        wgpu = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
+        wgpu = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'native/hal'))
         flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                  '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',

@@ -14,7 +14,7 @@ from wgpu_test_support import G, R, ROOT, painter_sources
 def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-    library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     engine = R.parent / 'engine'
     sources = [Path(__file__).with_name('native_motion_prefix_wgpu.cpp'), G / 'authored_painter.cpp',
                *(p for p in painter_sources(obj) if p != G / 'hwdraw.cpp'),
@@ -33,11 +33,10 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
-    wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit',
-             'wgpuQueueSubmitForIndex', 'wgpuDeviceCreateTexture', 'wgpuCommandEncoderCopyTextureToTexture',
-             'wgpuDeviceCreateBindGroup', 'wgpuCommandEncoderClearBuffer', 'wgpuDeviceCreateBuffer',
-             'wgpuQueueWriteBuffer', 'wgpuCommandEncoderCopyBufferToBuffer',
-             'wgpuComputePassEncoderDispatchWorkgroups', 'wgpuCommandEncoderBeginComputePass')
+    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
+             'at1HalDeviceCreateBindGroup', 'at1HalEncoderClearBuffer', 'at1HalDeviceCreateBuffer',
+             'at1HalQueueWriteBuffer', 'at1HalEncoderCopyBufferToBuffer',
+             'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}

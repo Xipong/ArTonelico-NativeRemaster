@@ -8,14 +8,14 @@ namespace ps2::gs {void build_tables();extern std::uint32_t g_offz32[32][64];}
 namespace ps2::gs::gpu {namespace {
 using U=std::uint32_t;
 void need(bool value,const char *reason){if(!value)throw std::runtime_error(reason);}
-std::vector<U> read_pixels(WGPUBuffer from,std::uint64_t bytes) {
-    auto status=WGPUMapAsyncStatus_Aborted;
-    auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;cb.mode=WGPUCallbackMode_AllowProcessEvents;cb.userdata1=&status;
-    cb.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void*){*static_cast<WGPUMapAsyncStatus*>(p)=s;};
-    wgpuBufferMapAsync(from,WGPUMapMode_Read,0,bytes,cb);wgpuDevicePoll(g_device,true,nullptr);wgpuInstanceProcessEvents(g_instance);
-    need(status==WGPUMapAsyncStatus_Success,"native readback mapping");
-    const auto *p=static_cast<const U*>(wgpuBufferGetConstMappedRange(from,0,bytes));need(p,"native readback bytes");
-    std::vector<U> out(p,p+bytes/4);wgpuBufferUnmap(from);return out;
+std::vector<U> read_pixels(At1HalBuffer from,std::uint64_t bytes) {
+    auto status=At1HalMapAsyncStatus_Aborted;
+    auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;cb.userdata1=&status;
+    cb.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p){*static_cast<At1HalMapAsyncStatus*>(p)=s;};
+    at1HalBufferMapAsync(from,At1HalMapMode_Read,0,bytes,cb);at1HalDevicePoll(g_device,true,nullptr);
+    need(status==At1HalMapAsyncStatus_Success,"native readback mapping");
+    const auto *p=static_cast<const U*>(at1HalBufferGetConstMappedRange(from,0,bytes));need(p,"native readback bytes");
+    std::vector<U> out(p,p+bytes/4);at1HalBufferUnmap(from);return out;
 }
 State target() {
     State s{};s.prmodecont=1;s.colclamp=1;s.prim=6;
@@ -128,9 +128,9 @@ void indexed_atlas_kicks() {
     const auto picture=hw::scene_picture({0,10,0,0,0,width,height,0,false,false});
     need(picture.width==width && picture.height==height,"world scene target");
     constexpr auto pitch=width*4;
-    auto raw=make_buffer(std::uint64_t(pitch)*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    auto raw=make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
     hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(raw,pitch);submit();
-    const auto pixels=read_pixels(raw,std::uint64_t(pitch)*height);wgpuBufferRelease(raw);
+    const auto pixels=read_pixels(raw,std::uint64_t(pitch)*height);at1HalBufferRelease(raw);
     for(unsigned version=0;version<2;++version) {
         for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x)for(unsigned left:{32u,96u,176u}) {
             const auto at=(24+version*20+y)*width+x+left;
@@ -140,9 +140,9 @@ void indexed_atlas_kicks() {
         need((pixels[center]&0xffffff)==(version?0xfe00u:0xfeu),"world palette or neighboring atlas cell sampled");
         need(pixels[center-7]!=pixels[center-7+64],"arbitrary UV was incorrectly atlas-clamped");
     }
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);hw::export_dirty_surfaces(encoder);
-    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);wgpuQueueSubmit(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);hw::export_dirty_surfaces(encoder);
+    auto commands=at1HalEncoderFinish(encoder,nullptr);at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
     std::vector<U> memory,clut;U scale=0;read_state(memory,scale,clut);need(scale==1,"world exact depth density");
     for(unsigned version=0;version<2;++version)for(unsigned x:{36u,68u,100u,132u,180u,212u}) {
         const unsigned y=28+version*20;
@@ -181,17 +181,17 @@ void world_z32_compare_ceiling() {
     flush_all();
     const auto picture=hw::scene_picture({color_bp,1,1,0,0,width,height,0,false,false});
     need(picture.width==width && picture.height==height,"native Z32 target extent");
-    const auto read=make_buffer(width*height*4,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    const auto read=make_buffer(width*height*4,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
     hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(read,width*4);submit();
     const auto rgba=read_pixels(read,width*height*4);
-    wgpuBufferRelease(read);
+    at1HalBufferRelease(read);
     constexpr unsigned row=16,left=12,right=48;
     need((rgba[row*width+right]&0xffffffu)==rgb,"World Z32 control passes against a smaller integer");
     need((rgba[row*width+left]&0xffffffu)==0,"World Z32 GEQUAL rejects a larger raw value even at the float ceiling");
 
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);hw::export_dirty_surfaces(encoder);
-    const auto work=wgpuCommandEncoderFinish(encoder,nullptr);wgpuQueueSubmit(g_queue,1,&work);
-    wgpuCommandBufferRelease(work);wgpuCommandEncoderRelease(encoder);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);hw::export_dirty_surfaces(encoder);
+    const auto work=at1HalEncoderFinish(encoder,nullptr);at1HalSubmit(g_queue,1,&work);
+    at1HalCommandBufferRelease(work);at1HalEncoderRelease(encoder);
     std::vector<U> memory,clut;U scale=0;read_state(memory,scale,clut);
     const auto raw_at=[&](unsigned column){return memory[(depth_bp*256+g_offz32[row][column])/4];};
     need(scale==1 && raw_at(left)==near_z && raw_at(right)==source_z,"World Z32 GEQUAL preserves or writes the exact raw value");
@@ -199,8 +199,8 @@ void world_z32_compare_ceiling() {
 }
 int run(const char *folder) {
     build_tables();g_options.widescreen=true;need(init(Mode::primary),"headless WGPU init");
-    auto info=WGPU_ADAPTER_INFO_INIT;need(wgpuAdapterGetInfo(g_adapter,&info)==WGPUStatus_Success,"adapter identity");
-    std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" backend="<<int(info.backendType)<<'\n';wgpuAdapterInfoFreeMembers(info);
+    auto info=AT1_HAL_ADAPTER_INFO_INIT;need(at1HalAdapterGetInfo(g_adapter,&info)==At1HalStatus_Success,"adapter identity");
+    std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" backend="<<int(info.backendType)<<'\n';at1HalAdapterInfoFreeMembers(info);
     hw::Context context{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kSourceMemoryShader};
     need(g_pc_scene=hw::scene_init(context),"native HW init");
     at1_scene_capture::configure(true);
@@ -231,9 +231,9 @@ int run(const char *folder) {
         need(picture.width==width&&picture.height==height,"native source reaches the current target");
         const U pitch=(width*4+255)&~255u;
         const auto bytes=std::uint64_t(pitch)*height;
-        auto raw=make_buffer(bytes,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+        auto raw=make_buffer(bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
         hw::scene_position(static_cast<U>(g_commands.size()));hw::scene_seal(raw,pitch);submit();
-        auto pixels=read_pixels(raw,bytes);wgpuBufferRelease(raw);
+        auto pixels=read_pixels(raw,bytes);at1HalBufferRelease(raw);
         for(unsigned i=0;i<8;++i){
             const U x=width/2,y=U((32.5+50*i)*height/448);
             need((pixels[std::size_t(y)*(pitch/4)+x]&0xffffff)==(colors[i]&0xffffff),"resident world draw missing from pixels");

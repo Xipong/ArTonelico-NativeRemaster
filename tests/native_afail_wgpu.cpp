@@ -10,34 +10,34 @@ namespace ps2::gs { extern std::uint32_t g_offz32[32][64]; }
 
 namespace {
 constexpr unsigned w = 64, h = 48;
-constexpr std::array formats{WGPUTextureFormat_RGBA8Unorm, WGPUTextureFormat_R32Uint,
-                             WGPUTextureFormat_Depth32Float};
-std::array<WGPUTexture, 3> planes{};
+constexpr std::array formats{At1HalTextureFormat_RGBA8Unorm, At1HalTextureFormat_R32Uint,
+                             At1HalTextureFormat_Depth32Float};
+std::array<At1HalTexture, 3> planes{};
 bool capture_targets{};
 unsigned draw_calls{};
 }
 
-extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice, const WGPUTextureDescriptor *);
-extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device, const WGPUTextureDescriptor *desc) {
-    auto texture = __real_wgpuDeviceCreateTexture(device, desc);
+extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice, const At1HalTextureDescriptor *);
+extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice device, const At1HalTextureDescriptor *desc) {
+    auto texture = __real_at1HalDeviceCreateTexture(device, desc);
     if (capture_targets && desc->size.width == w && desc->size.height == h &&
-        (desc->usage & WGPUTextureUsage_RenderAttachment) && (desc->usage & WGPUTextureUsage_CopySrc)) {
+        (desc->usage & At1HalTextureUsage_RenderAttachment) && (desc->usage & At1HalTextureUsage_CopySrc)) {
         for (unsigned i = 0; i < formats.size(); ++i) {
             if (desc->format != formats[i]) continue;
             if (!texture) std::terminate();
-            if (planes[i]) wgpuTextureRelease(planes[i]);
-            wgpuTextureAddRef(texture);
+            if (planes[i]) at1HalTextureRelease(planes[i]);
+            at1HalTextureAddRef(texture);
             planes[i] = texture;
         }
     }
     return texture;
 }
 
-extern "C" void __real_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder, uint32_t, uint32_t, uint32_t, uint32_t);
-extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder pass, uint32_t vertices,
+extern "C" void __real_at1HalRenderPassDraw(At1HalRenderPass, uint32_t, uint32_t, uint32_t, uint32_t);
+extern "C" void __wrap_at1HalRenderPassDraw(At1HalRenderPass pass, uint32_t vertices,
                                                 uint32_t instances, uint32_t first, uint32_t base) {
     ++draw_calls;
-    __real_wgpuRenderPassEncoderDraw(pass, vertices, instances, first, base);
+    __real_at1HalRenderPassDraw(pass, vertices, instances, first, base);
 }
 
 namespace ps2::gs::gpu {
@@ -91,8 +91,8 @@ void run_afail(const char *output) {
         rgba[address32(0, 1, x, y) / 4] = background(x, y);
         z[((y / 32) * page_bytes + g_offz32[y % 32][x]) / 4] = initial_z(y);
     }
-    wgpuQueueWriteBuffer(g_queue, g_vram, 0, rgba.data(), sizeof rgba);
-    wgpuQueueWriteBuffer(g_queue, g_vram, z_page * page_bytes, z.data(), sizeof z);
+    at1HalQueueWriteBuffer(g_queue, g_vram, 0, rgba.data(), sizeof rgba);
+    at1HalQueueWriteBuffer(g_queue, g_vram, z_page * page_bytes, z.data(), sizeof z);
     hw::source_memory_written();
 
     std::vector<Stamp> stamps{{0, 0, 0xd719c345, near_z, 0}};
@@ -113,35 +113,35 @@ void run_afail(const char *output) {
     need(attachment.generation && attachment.color && attachment.depth, "ordinary seed did not select a native target");
 
     hw::scene_prepare(nullptr);
-    auto encoder = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+    auto encoder = at1HalBeginEncoding(g_device, nullptr);
     for (unsigned i = 0; i < stamps.size(); ++i)
         if (auto compute = hw::scene_encode(encoder, i, nullptr, nullptr)) {
-            wgpuComputePassEncoderEnd(compute);
-            wgpuComputePassEncoderRelease(compute);
+            at1HalComputePassEnd(compute);
+            at1HalComputePassRelease(compute);
         }
 
     constexpr std::size_t plane_bytes = w * h * sizeof(unsigned);
-    const auto buf = make_buffer(plane_bytes * planes.size(), WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    const auto buf = make_buffer(plane_bytes * planes.size(), At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
     for (unsigned i = 0; i < planes.size(); ++i) {
-        auto from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto from = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture = planes[i];
-        if (formats[i] == WGPUTextureFormat_Depth32Float) from.aspect = WGPUTextureAspect_DepthOnly;
-        auto to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+        if (formats[i] == At1HalTextureFormat_Depth32Float) from.aspect = At1HalTextureAspect_DepthOnly;
+        auto to = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
         to.buffer = buf; to.layout.offset = plane_bytes * i; to.layout.bytesPerRow = w * sizeof(unsigned);
         to.layout.rowsPerImage = h;
-        const WGPUExtent3D size{w, h, 1};
-        wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &size);
+        const At1HalExtent3D size{w, h, 1};
+        at1HalEncoderCopyTextureToBuffer(encoder, &from, &to, &size);
     }
-    const auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
-    wgpuQueueSubmit(g_queue, 1, &commands);
+    const auto commands = at1HalEncoderFinish(encoder, nullptr);
+    at1HalSubmit(g_queue, 1, &commands);
     hw::scene_submitted();
-    wgpuCommandBufferRelease(commands);
-    wgpuCommandEncoderRelease(encoder);
+    at1HalCommandBufferRelease(commands);
+    at1HalEncoderRelease(encoder);
 
     std::array<unsigned, 3 * w * h> actual{};
     need(read_replay_buffer(buf, sizeof actual, actual.data()), "native attachment readback");
-    wgpuBufferRelease(buf);
-    for (auto texture : planes) wgpuTextureRelease(texture);
+    at1HalBufferRelease(buf);
+    for (auto texture : planes) at1HalTextureRelease(texture);
 
     // Independent pixel oracle: coverage at sample centres, followed by
     // the GS attachment write truth table. No edge can hit the diagonal

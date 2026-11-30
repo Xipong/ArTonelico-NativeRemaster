@@ -15,8 +15,8 @@ void native_z_only_snapshot_order() {
     const auto run=[&](bool control) {
         hw::scene_reset(true);
         hw::scene_extent(w,h,width,height);
-        wgpuQueueWriteBuffer(g_queue,g_vram,tex_a*256,&sources[0],4);
-        wgpuQueueWriteBuffer(g_queue,g_vram,tex_b*256,&sources[1],4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,tex_a*256,&sources[0],4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,tex_b*256,&sources[1],4);
         hw::source_memory_written();
         auto seed=state(0,PSMCT32);
         seed.ctx[0].zbuf=0x80u; // separate packed Z32, not the hardware float approximation
@@ -66,8 +66,18 @@ void native_z_only_snapshot_order() {
         emit(date,12,2,base+1,1);
         auto blend=text;
         blend.prim|=0x40u;
+        auto unit=blend;
+        unit.ctx[0].alpha=0x68u|(128ull<<32); // ordered Cs + Cd
+        emit(unit,18,2,base+1,0);
+        emit(unit,18,2,base+2,1); // same pixels, later draw must see the first
         blend.ctx[0].alpha=0x68u|(64ull<<32); // Cd + floor(Cs/2)
         emit(blend,24,2,base+1,0);
+        auto reverse=blend;
+        reverse.ctx[0].alpha=0x62u|(64ull<<32); // Cd - ceil(Cs/2)
+        emit(reverse,30,2,base+1,0);
+        auto overbright=blend;
+        overbright.ctx[0].alpha=0x68u|(255ull<<32); // contribution can exceed 255
+        emit(overbright,42,2,base+1,1);
         auto partial=text;
         partial.ctx[0].frame|=0x0f000000ull<<32; // bit mask, not a whole byte
         emit(partial,36,2,base+1,0);
@@ -83,21 +93,47 @@ void native_z_only_snapshot_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"ordered triangles failed to seal");
         hw::scene_prepare(nullptr);
-        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto before_copies=seal_copy_planes;
         const auto before_bytes=seal_copy_plane_bytes;
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
         hw::export_dirty_surfaces(encoder);
-        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);
-        wgpuCommandEncoderRelease(encoder);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);
+        at1HalEncoderRelease(encoder);
         hw::scene_submitted();
         Result result;
         result.rgba=seal_read(image);
         need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256),"ordered triangle Z32 readback");
+
+        // A new Z-only draw must not detach the still-published color or
+        // copy its destination RGBA, even when exact Z32 needs a snapshot.
+        auto depth_only=text;
+        depth_only.ctx[0].frame|=0xffffffffull<<32;
+        emit(depth_only,56,2,base+2,0);
+        hw::scene_position(position+1);
+        need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,653},true).width==w,
+             "depth-only writer retains the selected color");
+        const auto later=hw::scene_seal_texture();
+        need(later && later.color==image.color,"depth-only write must not detach published color");
+        hw::scene_prepare(nullptr);
+        const auto depth_encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto color_copies=seal_copy_planes[0];
+        count_seal_work=true;
+        if(auto pass=hw::scene_encode(depth_encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
+        count_seal_work=false;
+        need(seal_copy_planes[0]==color_copies,"depth-only write must not snapshot destination RGBA");
+        hw::export_dirty_surfaces(depth_encoder);
+        const auto depth_commands=at1HalEncoderFinish(depth_encoder,nullptr);
+        at1HalSubmit(g_queue,1,&depth_commands);
+        at1HalCommandBufferRelease(depth_commands);at1HalEncoderRelease(depth_encoder);
+        hw::scene_submitted();
+        need(seal_read(later)==result.rgba && seal_read(image)==result.rgba,"depth-only write changed a published pixel");
+        need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256) &&
+             result.depth[g_offz32[3][57]/4]==base+2,"masked draw must still write exact Z");
         for (unsigned i=0;i<2;++i) {
             result.copies[i]=seal_copy_planes[i]-before_copies[i];
             result.bytes[i]=seal_copy_plane_bytes[i]-before_bytes[i];
@@ -114,6 +150,9 @@ void native_z_only_snapshot_order() {
          "exact Z oracle missed a newly written depth or the one-ULP rejection");
     need(rgb(3,3)==(bg&0xff000000u)+(sources[0]&0xffffffu) && rgb(13,3)==sources[1] && rgb(25,3)==0x984d2f2d,
          "masked alpha, DATE and blend must preserve the actual destination RGBA");
+    need(rgb(19,3)==0xc0ffa876u && z(19,3)==base+2 &&
+         rgb(31,3)==0x98110700u && rgb(43,3)==0xc0ffe45eu,
+         "ordered unit/add/reverse-subtract attachment blends must match exact integer GS color");
     need(rgb(37,3)==((bg&0x0f000000u)|(sources[0]&~0x0f000000u)) &&
          rgb(49,3)==((bg&0x0000ff00u)|(sources[1]&~0x0000ff00u)),
          "partial-bit merge or native whole-byte source-only blend lost destination lanes");
@@ -134,7 +173,7 @@ void native_compose_without_snapshot_order() {
     const auto run=[&](bool serial) {
         hw::scene_reset(true);
         hw::scene_extent(w,h,width,height);
-        wgpuQueueWriteBuffer(g_queue,g_vram,source*256,&texel,4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,source*256,&texel,4);
         hw::source_memory_written();
         auto seed=state(0,PSMCT32);
         seed.ctx[0].zbuf=0x80u;
@@ -173,16 +212,16 @@ void native_compose_without_snapshot_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"native ALWAYS triangles failed to seal");
         hw::scene_prepare(nullptr);
-        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto before_passes=render_passes;
         const auto before_copies=seal_copy_planes;
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
         hw::export_dirty_surfaces(encoder);
-        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         hw::scene_submitted();
         Result result;
         result.passes=render_passes-before_passes;

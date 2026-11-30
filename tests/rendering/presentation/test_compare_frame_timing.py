@@ -16,6 +16,49 @@ spec.loader.exec_module(timing)
 
 
 class CompareFrameTiming(unittest.TestCase):
+    def test_pipeline_requires_completed_gpu_journal_and_same_executable(self):
+        source = (
+            '[native-source-ack-route] begin\n'
+            '[native-source-ack] frame=1 nanoseconds=1000000\n'
+            '[native-source-ack] frame=2 nanoseconds=17000000\n'
+            '[native-source-ack-route] end records=2\n'
+        )
+        timestamps = (
+            '[at1-gpu-queue] begin samples=2 period_ns=1\n'
+            '[at1-gpu-queue] submit=1 elapsed_ns=1000000\n'
+            '[at1-gpu-queue] submit=3 elapsed_ns=3000000\n'
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            cpu, gpu = (Path(folder) / f'{mode}.zip' for mode in ('cpu', 'gpu'))
+
+            def write(path, extra, *, sha='exe'):
+                report = {
+                    'pipeline_timing': {'mode': path.stem, 'adapter': 'reference adapter'},
+                    'exit_code': 0, 'requested_frames': 2, 'observed_frames': 2,
+                    'speed_limiter': 'enabled', 'runner_sha256': sha,
+                    'gpu_backend': {'actual': 'vulkan'}, 'surface_presentation': {},
+                    'presentation_settings': {}, 'audio_output': {}, 'language': 'japanese',
+                    'hd_disabled': True, 'resource_pack': None, 'qa_card_seed_sha256': None,
+                    'private_launch': {'cpu_times_valid': True, 'cpu_seconds': .02, 'wall_seconds': .03},
+                }
+                with ZipFile(path, 'w') as archive:
+                    archive.writestr('public-probe.json', json.dumps(report))
+                    archive.writestr('native.log', source + extra)
+
+            write(cpu, '')
+            write(gpu, timestamps)
+            with self.assertRaisesRegex(ValueError, 'complete native timestamp journal'):
+                timing.compare_pipeline({'before': cpu}, {'before': gpu})
+            footer = '[at1-gpu-queue] end samples=2\n'
+            write(gpu, timestamps + footer, sha='other exe')
+            with self.assertRaisesRegex(ValueError, 'very same executable'):
+                timing.compare_pipeline({'before': cpu}, {'before': gpu})
+            write(gpu, timestamps + footer)
+            report = timing.compare_pipeline({'before': cpu}, {'before': gpu})['runs']['before']
+            self.assertEqual(report['cpu']['process_cpu_seconds'], .02)
+            self.assertEqual(report['gpu']['gpu_queue_ms_per_ee_frame'], 2)
+            self.assertEqual(report['gpu']['gpu_submit_p95_ms'], 3)
+
     def test_motion_comparison_joins_real_present_records_not_submissions(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)

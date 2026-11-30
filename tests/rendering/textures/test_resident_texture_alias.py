@@ -16,13 +16,13 @@ def test_same_submit_resident_aliases_and_fallback(tmp_path):
     if not sdk_root:
         pytest.skip('set AT1_LINUX_WGPU_ROOT for the pinned native Vulkan readback')
     sdk = Path(sdk_root)
-    library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_wgpu_hal.so').resolve(strict=True)
     source = (GPU / 'gpu.cpp').read_text()
     # Compile these production definitions verbatim; the surrounding GS
     # scheduler/window and fake API are deliberately absent from this fixture.
     sections = [source[source.index('struct Arena {'):source.index('// Private whole-image material:')],
                 source[source.index('struct TitleIoCounters {'):source.index('struct TitleBackdrop {')],
-                'WGPUBuffer g_data{};\n',
+                'At1HalBuffer g_data{};\n',
                 source[source.index('template<class Write>\nvoid upload_arena('):
                        source.index('std::uint32_t g_clut_slot =')]]
     (tmp_path / 'resident_texture_production.hpp').write_text('\n'.join(sections))

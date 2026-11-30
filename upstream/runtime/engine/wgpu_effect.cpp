@@ -11,21 +11,21 @@ using Rect = std::array<std::uint32_t,4>;
 } // namespace
 
 struct EffectRenderer::Storage {
-    Storage(WGPUDevice device, WGPUQueue queue) : geometry(device,queue) {}
+    Storage(At1HalDevice device, At1HalQueue queue) : geometry(device,queue) {}
     Painter painter;
-    WGPUDevice device{};
-    WGPUQueue queue{};
+    At1HalDevice device{};
+    At1HalQueue queue{};
     NearDepth depth{};
     Interpolation interpolation{};
     std::unique_ptr<TextureResourceManager> textures;
     mutable SceneRenderer geometry;
-    mutable WGPUTextureView sampled_scene{};
-    mutable WGPUBindGroup sampled_material{};
+    mutable At1HalTextureView sampled_scene{};
+    mutable At1HalBindGroup sampled_material{};
     ~Storage() {
-        if(sampled_material)wgpuBindGroupRelease(sampled_material);
-        if(sampled_scene)wgpuTextureViewRelease(sampled_scene);
+        if(sampled_material)at1HalBindGroupRelease(sampled_material);
+        if(sampled_scene)at1HalTextureViewRelease(sampled_scene);
     }
-    WGPULimits limits=WGPU_LIMITS_INIT;
+    At1HalLimits limits=AT1_HAL_LIMITS_INIT;
 
     bool own_images(std::span<const Image> images, hse_source::Opacity opacity,
                     std::span<EffectImage> bindings, std::span<std::shared_ptr<ImageMaterial>> owned) {
@@ -43,21 +43,21 @@ EffectRenderer::~EffectRenderer()=default;
 EffectRenderer::Recording::~Recording() {
     for (const auto &p:passes_) {
         for (const auto &d:p.draws) {
-            wgpuBindGroupRelease(d.material);
-            if (d.backdrop) wgpuBindGroupRelease(d.backdrop);
+            at1HalBindGroupRelease(d.material);
+            if (d.backdrop) at1HalBindGroupRelease(d.backdrop);
         }
-        wgpuTextureViewRelease(p.target.depth);
-        wgpuTextureViewRelease(p.target.color);
+        at1HalTextureViewRelease(p.target.depth);
+        at1HalTextureViewRelease(p.target.color);
     }
-    if (vertices_) wgpuBufferRelease(vertices_);
+    if (vertices_) at1HalBufferRelease(vertices_);
 }
 
-bool EffectRenderer::init(WGPUDevice device,WGPUQueue queue,NearDepth depth,Interpolation interpolation) {
+bool EffectRenderer::init(At1HalDevice device,At1HalQueue queue,NearDepth depth,Interpolation interpolation) {
     if (!device || !queue) return false;
     if (storage_ && storage_->device==device && storage_->queue==queue && storage_->depth==depth &&
         storage_->interpolation==interpolation) return true;
     auto next=std::make_shared<Storage>(device,queue);
-    if (wgpuDeviceGetLimits(device,&next->limits)!=WGPUStatus_Success) return false;
+    if (at1HalDeviceGetLimits(device,&next->limits)!=At1HalStatus_Success) return false;
     if (!next->painter.init(device,depth,interpolation)) return false;
     next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device,queue);
     if (!next->textures->ready()) return false;
@@ -71,11 +71,11 @@ bool EffectRenderer::init(WGPUDevice device,WGPUQueue queue,NearDepth depth,Inte
 
 void EffectRenderer::reset() { storage_.reset(); }
 
-const Painter *EffectRenderer::painter_on(WGPUDevice device) const noexcept {
+const Painter *EffectRenderer::painter_on(At1HalDevice device) const noexcept {
     return storage_ && storage_->device==device ? &storage_->painter : nullptr;
 }
 
-WGPUBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::uint64_t &offset) const {
+At1HalBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::uint64_t &offset) const {
     return storage_ ? storage_->geometry.upload(vertices,storage_->limits.maxBufferSize,offset) : nullptr;
 }
 
@@ -92,7 +92,7 @@ std::optional<EffectRenderer::DirectPlan> EffectRenderer::prepare_direct(const G
     const auto images=std::span(bindings).first(source.images.size());
     std::array<std::size_t,127> author_indices{};
     auto plan=SceneRenderer::compile_direct(source,std::span(&scene,1),images,author_indices);
-    if (!plan || plan->batches.front().target.load!=WGPULoadOp_Clear) return {};
+    if (!plan || plan->batches.front().target.load!=At1HalLoadOp_Clear) return {};
     // A single target can change scissors throughout alpha/depth composition.
     // Flatten in author order; use one explicit nonempty rect per draw.
     DirectPlan direct{std::move(plan->vertices),{},{},plan->batches.front().target.clear};
@@ -100,7 +100,7 @@ std::optional<EffectRenderer::DirectPlan> EffectRenderer::prepare_direct(const G
     direct.parts.reserve(count);
     direct.clips.reserve(count);
     for (const auto &batch:plan->batches) {
-        if (batch.samples_surface || (direct.parts.size() && batch.target.load!=WGPULoadOp_Load)) return {};
+        if (batch.samples_surface || (direct.parts.size() && batch.target.load!=At1HalLoadOp_Load)) return {};
         const auto rect=batch.target.scissor[2] ? batch.target.scissor : Rect{0,0,scene.width,scene.height};
         for (const auto &item:batch.draws) {
             const auto i=direct.parts.size();
@@ -168,8 +168,8 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
 
     std::array<EffectSnapshot,TextureResourceManager::max_surfaces+1> snapshots{};
     struct Bindings {
-        std::array<WGPUBindGroup,TextureResourceManager::max_surfaces+1> source{};
-        ~Bindings() { for (const auto group:source) if (group) wgpuBindGroupRelease(group); }
+        std::array<At1HalBindGroup,TextureResourceManager::max_surfaces+1> source{};
+        ~Bindings() { for (const auto group:source) if (group) at1HalBindGroupRelease(group); }
     } bindings;
     for (std::size_t i=0;i<snapshot_sizes.size();++i) {
         if (!snapshot_sizes[i].width) continue;
@@ -202,13 +202,13 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     }
     for (const auto &batch:out->batches_) {
         const bool scene_depth=batch.target.depth==scene.depth;
-        if(scene_depth && batch.target.load==WGPULoadOp_Clear) out->writes_scene_depth_=true;
-        wgpuTextureViewAddRef(batch.target.color);
-        wgpuTextureViewAddRef(batch.target.depth);
+        if(scene_depth && batch.target.load==At1HalLoadOp_Clear) out->writes_scene_depth_=true;
+        at1HalTextureViewAddRef(batch.target.color);
+        at1HalTextureViewAddRef(batch.target.depth);
         for (const auto &d:batch.draws) {
             if(scene_depth && d.policy.writes_depth(d.paint)) out->writes_scene_depth_=true;
-            wgpuBindGroupAddRef(d.material);
-            if (d.backdrop) wgpuBindGroupAddRef(d.backdrop);
+            at1HalBindGroupAddRef(d.material);
+            if (d.backdrop) at1HalBindGroupAddRef(d.backdrop);
         }
         out->passes_.push_back({batch.target,batch.draws,batch.samples_surface});
     }
@@ -217,7 +217,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     return out;
 }
 
-bool EffectRenderer::record(WGPUCommandEncoder encoder,const Recording &recording) const {
+bool EffectRenderer::record(At1HalEncoder encoder,const Recording &recording) const {
     if (!storage_ || !encoder || recording.owner_.lock().get()!=storage_.get()) return false;
     return storage_->painter.encode_validated_passes(encoder,
         {.vertices=recording.vertices_,.vertex_offset=recording.vertex_offset_},recording.vertex_count_,recording.passes_);
@@ -281,7 +281,7 @@ bool EffectRenderer::moves_to(const Recording &a,const Recording &b) const noexc
     return false;
 }
 
-bool EffectRenderer::record_sample(WGPUCommandEncoder encoder,const Recording &left,const Recording *right,
+bool EffectRenderer::record_sample(At1HalEncoder encoder,const Recording &left,const Recording *right,
                                   double alpha,EffectTarget output) const {
     if(!encoder || !std::isfinite(alpha) || alpha<0 || alpha>1)return false;
     if(alpha==1 && right)return record_sample(encoder,*right,nullptr,0,output);
@@ -291,14 +291,14 @@ bool EffectRenderer::record_sample(WGPUCommandEncoder encoder,const Recording &l
        output.x_scale!=left.scene_.x_scale)return false;
     const bool pair=alpha>0 && right && left.source_owner_ && left.source_owner_==right->source_owner_ &&
         left.source_lifetime_==right->source_lifetime_ && left.owner_.lock()==right->owner_.lock();
-    WGPUBindGroup scene_material{};
+    At1HalBindGroup scene_material{};
     if(left.scene_sample_ && output.color!=left.scene_.color) {
         if(owner->sampled_scene!=output.color) {
             const auto material=owner->painter.create_material(owner->device,output.color,false);
             if(!material)return false;
-            if(owner->sampled_material)wgpuBindGroupRelease(owner->sampled_material);
-            if(owner->sampled_scene)wgpuTextureViewRelease(owner->sampled_scene);
-            owner->sampled_material=material;owner->sampled_scene=output.color;wgpuTextureViewAddRef(output.color);
+            if(owner->sampled_material)at1HalBindGroupRelease(owner->sampled_material);
+            if(owner->sampled_scene)at1HalTextureViewRelease(owner->sampled_scene);
+            owner->sampled_material=material;owner->sampled_scene=output.color;at1HalTextureViewAddRef(output.color);
         }
         scene_material=owner->sampled_material;
     }
@@ -326,7 +326,7 @@ bool EffectRenderer::record_sample(WGPUCommandEncoder encoder,const Recording &l
         {.vertices=left.vertices_,.vertex_offset=left.vertex_offset_},left.vertex_count_,passes);
 }
 
-bool EffectRenderer::record_batch(WGPUCommandEncoder encoder,std::span<const Recording *const> ordered) const {
+bool EffectRenderer::record_batch(At1HalEncoder encoder,std::span<const Recording *const> ordered) const {
     if (!storage_ || !encoder || ordered.empty() || ordered.size()>max_recordings) return false;
     std::array<Painter::RecordingView,max_recordings> views;
     for (std::size_t i=0;i<ordered.size();++i) {
@@ -337,7 +337,7 @@ bool EffectRenderer::record_batch(WGPUCommandEncoder encoder,std::span<const Rec
     return storage_->painter.encode_recordings(encoder,std::span(views).first(ordered.size()));
 }
 
-bool EffectRenderer::record(WGPUCommandEncoder encoder,const Group &source,EffectTarget scene,
+bool EffectRenderer::record(At1HalEncoder encoder,const Group &source,EffectTarget scene,
         hse_source::Opacity opacity,hse_geometry::Trig trig) {
     if (!encoder) return false;
     const auto recording=prepare(source,scene,opacity,trig);

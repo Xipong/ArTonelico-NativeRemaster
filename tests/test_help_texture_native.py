@@ -81,7 +81,7 @@ class HelpTextureNative(unittest.TestCase):
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             cls.flags += ['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
         cls.includes = ['-I'+str(p) for p in (obj,cls.out,gpu,overlay/'runtime/src',R/'runtime/src',R/'runtime/include',
-                          cls.generated,P/'native',P/'src',P/'tests',W/'toolchains/ps2-native-deps/windows-x64/wgpu-native/include')]
+                          cls.generated,P/'native',P/'src',P/'tests',P/'native/hal/include')]
         cls.gpu = gpu
         cls.binary = cls.compile(P/'tests/help_texture_native_cpu.cpp','help-native')
         cls.old = cls.compile(P/'tests/native_hd_cpu.cpp','existing-hd')

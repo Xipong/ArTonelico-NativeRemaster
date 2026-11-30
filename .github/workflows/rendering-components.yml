@@ -88,8 +88,13 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Install test runner
-        run: python -m pip install 'pytest==8.4.2'
+      - name: Prepare runtime test toolchain
+        run: |
+          python -m pip install 'pytest==8.4.2'
+          sudo apt-get update -qq
+          sudo apt-get install -y libclang-dev
+          rustup toolchain install 1.93.0 --profile minimal
+          rustup default 1.93.0
       - name: Check native execution, clocks and settings ownership
         run: |
           python -B tests/run_portable.py --compiler clang++ \
@@ -146,27 +151,25 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Prepare pinned native WGPU and software Vulkan
+      - name: Build direct HAL and prepare software Vulkan
         run: |
-          python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6' 'wgpu==0.33.0'
+          python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
           sudo apt-get update -qq
-          sudo apt-get install -y mesa-vulkan-drivers
+          sudo apt-get install -y mesa-vulkan-drivers libclang-dev libx11-dev xvfb xauth
+          rustup toolchain install 1.93.0 --profile minimal
+          rustup default 1.93.0
           export AT1_LINUX_WGPU_ROOT="$RUNNER_TEMP/at1-wgpu"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/at1-vulkan"
           mkdir -p "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
           python - <<'PY'
-          import ctypes, importlib.resources, os
+          import ctypes, os, subprocess, sys
           from pathlib import Path
-          source = Path(str(importlib.resources.files('wgpu.resources')))
           sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
-          (sdk/'include/webgpu').mkdir(parents=True)
-          (sdk/'lib').mkdir()
-          for name in ('webgpu.h', 'wgpu.h'):
-              (sdk/'include/webgpu'/name).symlink_to(source/name)
-          lib = source/'libwgpu_native-release.so'
-          assert ctypes.CDLL(str(lib)).wgpuGetVersion() == 0x1d000101
-          (sdk/'lib/libwgpu_native.so').symlink_to(lib)
+          subprocess.run([sys.executable, 'tools/build_wgpu_hal.py', '--sdk', str(sdk),
+                          '--target-dir', os.environ['RUNNER_TEMP']+'/at1-hal-target'], check=True)
+          lib = sdk/'lib/libat1_wgpu_hal.so'
+          assert ctypes.CDLL(str(lib)).at1HalAbiVersion() == 2
           drivers = sorted(p for p in Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json') if 'i686' not in p.name)
           assert len(drivers) == 1, drivers
           with open(os.environ['GITHUB_ENV'], 'a') as output:
@@ -174,6 +177,11 @@ jobs:
                   output.write(name+'='+os.environ[name]+'\n')
               output.write('VK_ICD_FILENAMES='+str(drivers[0])+'\n')
           PY
+      - name: Verify HAL resources, pipelines and ordered compute
+        run: |
+          xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"
+          python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_WGPU_ROOT/lib/libat1_wgpu_hal.so" --work-dir "$RUNNER_TEMP/hal-pipelines"
+          python tests/run_native_hud_window_wgpu.py --work-dir "$RUNNER_TEMP/hal-hud"
       - name: Verify retained color, motion and Qmap with real GPU pixels
         run: |
           python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py \
@@ -187,7 +195,7 @@ jobs:
             tests/rendering/source_memory/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_mirror_isolation \
             --junitxml="$RUNNER_TEMP/native-capture-cache.xml"
           mkdir -p "$RUNNER_TEMP/at1-portrait-dialogue"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue world-depth-snapshot-reuse world-storage-frontier world-floor-clip split-z16s-seed recycled-motion-history
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-portrait-dialogue" python -B tests/rendering/presentation/run_native_motion_prefix_wgpu.py qhd-portrait-dialogue world-persistent-source world-depth-snapshot-reuse world-storage-frontier world-floor-clip split-z16s-seed recycled-motion-history recycled-color-scratch
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
@@ -228,6 +236,7 @@ jobs:
             ${{ runner.temp }}/native-effect-gpu.xml
             ${{ runner.temp }}/native-hd-alias.xml
             ${{ runner.temp }}/native-blit/report.json
+            ${{ runner.temp }}/hal-hud/report.json
           if-no-files-found: warn
           retention-days: 7
 

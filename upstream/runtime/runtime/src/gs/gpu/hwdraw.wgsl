@@ -1557,9 +1557,13 @@ fn shade(in: VOut) -> Shaded {
     let b=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
     let flags=setups[b];
     let modes=setups[b+7u];
+    // 0: exact ordered destination read; 1: destination-independent
+    // integer output; 2: unit attachment blend; 3/4: integer source product
+    // for attachment add/reverse subtract. Z remains independent.
+    let native_color_mode=setups[b+51u];
     var previous=vec4u(0u);
     if (BMODE==5u) {
-        if (setups[b+51u]==0u) { previous=native_destination(in); }
+        if (native_color_mode==0u) { previous=native_destination(in); }
         if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
         if (!HARDWARE_Z && (flags&F_ZTE)!=0u) {
             let test=(modes>>8u)&3u;
@@ -1653,7 +1657,13 @@ fn shade(in: VOut) -> Shaded {
         let dst=vec3i(previous.rgb);
         let src=vec3i(r,g,bl);
         var rgb=src;
-        if ((flags&F_ABE)!=0u && ((flags&F_PABE)==0u || (a&128)!=0)) {
+        if (native_color_mode==3u || native_color_mode==4u) {
+            let c=select(a,i32(setups[b+9u]&255u),((modes>>16u)&3u)==2u);
+            // Arithmetic right shift of the negative GS term is floor;
+            // reverse subtract therefore needs ceil of its positive magnitude.
+            let bias=select(0,127,native_color_mode==4u);
+            rgb=(src*c+vec3i(bias))>>vec3u(7u);
+        } else if (native_color_mode!=2u && (flags&F_ABE)!=0u && ((flags&F_PABE)==0u || (a&128)!=0)) {
             let source_a=native_rgb_operand((modes>>12u)&3u,src,dst);
             let source_b=native_rgb_operand((modes>>14u)&3u,src,dst);
             let source_d=native_rgb_operand((modes>>18u)&3u,src,dst);

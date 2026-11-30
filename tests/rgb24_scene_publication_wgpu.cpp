@@ -1,7 +1,7 @@
 // One immutable RGB24 band publishes to packed memory and the native scene.
 #include "at1/wgpu_rgb24_compositor.hpp"
 #include "at1/wgpu_scene.hpp"
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 
 #include <algorithm>
 #include <array>
@@ -17,39 +17,39 @@ using Color = std::array<std::uint8_t,4>;
 constexpr unsigned w=9, h=7, width=29, height=23, pitch=256;
 constexpr Color seed{23,67,131,191}, probe{0,255,0,255};
 constexpr native::RGB24SceneBand projection{width,height,w,h,0,0,3,width-6};
-constexpr WGPUExtent3D extent{width,height,1};
+constexpr At1HalExtent3D extent{width,height,1};
 
-WGPUTexture texture(WGPUDevice device,WGPUTextureFormat format,WGPUTextureUsage usage) {
-    auto d=WGPU_TEXTURE_DESCRIPTOR_INIT;
+At1HalTexture texture(At1HalDevice device,At1HalTextureFormat format,At1HalTextureUsage usage) {
+    auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     d.format=format; d.usage=usage; d.size=extent;
-    auto result=wgpuDeviceCreateTexture(device,&d);
+    auto result=at1HalDeviceCreateTexture(device,&d);
     assert(result);
     return result;
 }
-WGPUBuffer buffer(WGPUDevice device,std::uint64_t bytes,WGPUBufferUsage usage) {
-    auto d=WGPU_BUFFER_DESCRIPTOR_INIT;
+At1HalBuffer buffer(At1HalDevice device,std::uint64_t bytes,At1HalBufferUsage usage) {
+    auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     d.size=bytes; d.usage=usage;
-    auto result=wgpuDeviceCreateBuffer(device,&d);
+    auto result=at1HalDeviceCreateBuffer(device,&d);
     assert(result);
     return result;
 }
-void exercise(WGPUDevice device,WGPUQueue queue) {
-    auto color=texture(device,native::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    auto depth=texture(device,native::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
-    auto color_view=wgpuTextureCreateView(color,nullptr), depth_view=wgpuTextureCreateView(depth,nullptr);
-    auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);
+void exercise(At1HalDevice device,At1HalQueue queue) {
+    auto color=texture(device,native::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    auto depth=texture(device,native::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    auto color_view=at1HalTextureCreateView(color,nullptr), depth_view=at1HalTextureCreateView(depth,nullptr);
+    auto enc=at1HalBeginEncoding(device,nullptr);
     assert(enc && color_view && depth_view);
 
-    auto ca=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    ca.view=color_view; ca.loadOp=WGPULoadOp_Clear; ca.storeOp=WGPUStoreOp_Store;
+    auto ca=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca.view=color_view; ca.loadOp=At1HalLoadOp_Clear; ca.storeOp=At1HalStoreOp_Store;
     ca.clearValue={seed[0]/255.0,seed[1]/255.0,seed[2]/255.0,seed[3]/255.0};
-    auto da=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-    da.view=depth_view; da.depthLoadOp=WGPULoadOp_Clear; da.depthStoreOp=WGPUStoreOp_Store; da.depthClearValue=.4f;
-    auto d=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    auto da=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    da.view=depth_view; da.depthLoadOp=At1HalLoadOp_Clear; da.depthStoreOp=At1HalStoreOp_Store; da.depthClearValue=.4f;
+    auto d=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
     d.colorAttachmentCount=1; d.colorAttachments=&ca; d.depthStencilAttachment=&da;
-    const auto clear=wgpuCommandEncoderBeginRenderPass(enc,&d);
+    const auto clear=at1HalEncoderBeginRenderPass(enc,&d);
     assert(clear);
-    wgpuRenderPassEncoderEnd(clear); wgpuRenderPassEncoderRelease(clear);
+    at1HalRenderPassEnd(clear); at1HalRenderPassRelease(clear);
 
     native::RGB24Compositor compositor;
     assert(compositor.init(device) && compositor.init_scene_pipeline());
@@ -67,10 +67,10 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     assert(!compositor.prepare_scene_band(*source,opt,color_view,projection));
     std::array<std::uint32_t,w*h> addresses{}, initial{};
     for(unsigned i=0;i<w*h;++i) { addresses[i]=w*h-1-i; initial[i]=0xedcba9u|(i<<24); }
-    auto layout=buffer(device,sizeof addresses,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
-    auto packed=buffer(device,sizeof initial,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-    wgpuQueueWriteBuffer(queue,layout,0,addresses.data(),sizeof addresses);
-    wgpuQueueWriteBuffer(queue,packed,0,initial.data(),sizeof initial);
+    auto layout=buffer(device,sizeof addresses,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst);
+    auto packed=buffer(device,sizeof initial,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    at1HalQueueWriteBuffer(queue,layout,0,addresses.data(),sizeof addresses);
+    at1HalQueueWriteBuffer(queue,packed,0,initial.data(),sizeof initial);
     assert(!compositor.prepare(*source,{neutral,neutral},packed,layout,0,h,2));
     auto job=compositor.prepare_band_publication(*source,neutral,packed,layout,color_view,projection);
     auto stale=compositor.prepare_scene_band(*source,neutral,color_view,projection);
@@ -78,8 +78,8 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     assert(compositor.record_committed_band(enc,*job) && !compositor.record_committed_band(enc,*job));
 
     constexpr auto read_bytes=2*pitch*height+2*sizeof initial;
-    auto read=buffer(device,read_bytes,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
-    wgpuCommandEncoderCopyBufferToBuffer(enc,packed,0,read,2*pitch*height,sizeof initial);
+    auto read=buffer(device,read_bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    at1HalEncoderCopyBufferToBuffer(enc,packed,0,read,2*pitch*height,sizeof initial);
     // A real two-image source still addresses its second plane and honors a
     // partial RGB write mask. It must not enter the neutral overwrite path.
     auto pair=compositor.prepare_source({pixels[0],pixels[1]},w,h);
@@ -87,12 +87,12 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     assert(pair);
     auto second=compositor.prepare(*pair,{neutral,masked},packed,layout,0,h,2);
     assert(second && compositor.record(enc,*second));
-    wgpuCommandEncoderCopyBufferToBuffer(enc,packed,0,read,2*pitch*height+sizeof initial,sizeof initial);
-    auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    at1HalEncoderCopyBufferToBuffer(enc,packed,0,read,2*pitch*height+sizeof initial,sizeof initial);
+    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=color;
-    auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
     to.buffer=read; to.layout.bytesPerRow=pitch; to.layout.rowsPerImage=height;
-    wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+    at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
 
     // The same depth saved before the color publication rejects the far
     // sample and admits the near sample in a later real depth-tested draw.
@@ -107,33 +107,33 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
         }};
     };
     constexpr auto far=rect(.8f), near=rect(.2f);
-    auto vb=buffer(device,2*sizeof(far),WGPUBufferUsage_Vertex|WGPUBufferUsage_CopyDst);
-    wgpuQueueWriteBuffer(queue,vb,0,far.data(),sizeof(far));
-    wgpuQueueWriteBuffer(queue,vb,sizeof(far),near.data(),sizeof(near));
+    auto vb=buffer(device,2*sizeof(far),At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(queue,vb,0,far.data(),sizeof(far));
+    at1HalQueueWriteBuffer(queue,vb,sizeof(far),near.data(),sizeof(near));
     const native::Draw far_draw{material.group(),0,6}, near_draw{material.group(),6,6};
-    assert(painter.encode(enc,{color_view,depth_view,WGPULoadOp_Load},vb,12,std::span(&far_draw,1)));
-    native::Pass load{color_view,depth_view,WGPULoadOp_Load};
+    assert(painter.encode(enc,{color_view,depth_view,At1HalLoadOp_Load},vb,12,std::span(&far_draw,1)));
+    native::Pass load{color_view,depth_view,At1HalLoadOp_Load};
     load.scissor={13,9,1,1};
     assert(painter.encode(enc,load,vb,12,std::span(&near_draw,1)));
     to.layout.offset=pitch*height;
-    wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+    at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
     compositor.reset();
     assert(compositor.init(device) && compositor.init_scene_pipeline());
     assert(!compositor.prepare_scene_band(*source,neutral,color_view,projection) && !compositor.record_scene(enc,*stale));
 
-    auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+    auto commands=at1HalEncoderFinish(enc,nullptr);
     assert(commands);
-    wgpuQueueSubmit(queue,1,&commands);
+    at1HalSubmit(queue,1,&commands);
     std::atomic_int ready{};
-    auto map=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-    map.mode=WGPUCallbackMode_AllowSpontaneous; map.userdata1=&ready;
-    map.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void *) {
-        *static_cast<std::atomic_int*>(p)=s==WGPUMapAsyncStatus_Success ? 1 : -1;
+    auto map=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    map.userdata1=&ready;
+    map.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) {
+        *static_cast<std::atomic_int*>(p)=s==At1HalMapAsyncStatus_Success ? 1 : -1;
     };
-    wgpuBufferMapAsync(read,WGPUMapMode_Read,0,read_bytes,map);
-    while (!ready) wgpuDevicePoll(device,true,nullptr);
+    at1HalBufferMapAsync(read,At1HalMapMode_Read,0,read_bytes,map);
+    while (!ready) at1HalDevicePoll(device,true,nullptr);
     assert(ready==1);
-    const auto *actual=static_cast<const Color *>(wgpuBufferGetConstMappedRange(read,0,read_bytes));
+    const auto *actual=static_cast<const Color *>(at1HalBufferGetConstMappedRange(read,0,read_bytes));
     assert(actual);
     const auto *raw=reinterpret_cast<const std::uint32_t *>(actual+2*pitch*height/4);
     for(unsigned i=0;i<w*h;++i) {
@@ -159,15 +159,15 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
         assert(actual[pitch*height/4+offset]==(x==13 && y==9 ? probe : expected));
     }
     assert(phase_controls>0);
-    wgpuBufferUnmap(read);
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(enc);
-    wgpuBufferRelease(vb); wgpuBufferRelease(read); wgpuBufferRelease(layout); wgpuBufferRelease(packed);
-    wgpuTextureViewRelease(depth_view); wgpuTextureViewRelease(color_view);
-    wgpuTextureRelease(depth); wgpuTextureRelease(color);
+    at1HalBufferUnmap(read);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
+    at1HalBufferRelease(vb); at1HalBufferRelease(read); at1HalBufferRelease(layout); at1HalBufferRelease(packed);
+    at1HalTextureViewRelease(depth_view); at1HalTextureViewRelease(color_view);
+    at1HalTextureRelease(depth); at1HalTextureRelease(color);
     std::printf("PASS %ux%u cut into %ux%u, exact RGBA and preserved depth, %u samples distinguish UV phase\n",w,h,width,height,phase_controls);
 }
 
-void whole_fade(WGPUDevice device,WGPUQueue queue) {
+void whole_fade(At1HalDevice device,At1HalQueue queue) {
     constexpr unsigned tw=640, th=448;
     std::array<native::RGB24WholePixels,2> pixels;
     for (unsigned j=0;j<2;++j) {
@@ -186,17 +186,17 @@ void whole_fade(WGPUDevice device,WGPUQueue queue) {
     auto b=a;
     ++b.tick;
     b.coats[1].rgba+=4u<<24u;
-    const auto color=texture(device,native::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    const auto color_view=wgpuTextureCreateView(color,nullptr);
-    const auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);
+    const auto color=texture(device,native::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    const auto color_view=at1HalTextureCreateView(color,nullptr);
+    const auto enc=at1HalBeginEncoding(device,nullptr);
     assert(enc && color_view);
-    auto ca=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    ca.view=color_view; ca.loadOp=WGPULoadOp_Clear; ca.storeOp=WGPUStoreOp_Store;
+    auto ca=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca.view=color_view; ca.loadOp=At1HalLoadOp_Clear; ca.storeOp=At1HalStoreOp_Store;
     ca.clearValue={0,0,0,seed[3]/255.0};
-    auto d=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    auto d=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
     d.colorAttachmentCount=1; d.colorAttachments=&ca;
-    auto pass=wgpuCommandEncoderBeginRenderPass(enc,&d);
-    assert(pass); wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
+    auto pass=at1HalEncoderBeginRenderPass(enc,&d);
+    assert(pass); at1HalRenderPassEnd(pass); at1HalRenderPassRelease(pass);
     auto mismatch=b; ++mismatch.layout;
     assert(!compositor.prepare_whole_fade(a,mismatch,.5,color_view));
     mismatch=b; mismatch.coats[1].rgba^=1u;
@@ -207,32 +207,32 @@ void whole_fade(WGPUDevice device,WGPUQueue queue) {
     assert(!compositor.prepare_whole_fade(a,mismatch,.5,color_view));
     mismatch=b; mismatch.images=compositor.whole_source({pixels[1],pixels[0]});
     assert(mismatch.images && !compositor.prepare_whole_fade(a,mismatch,.5,color_view));
-    const auto out=buffer(device,2*pitch*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
-    auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    const auto out=buffer(device,2*pitch*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=color;
-    auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
     to.buffer=out; to.layout.bytesPerRow=pitch; to.layout.rowsPerImage=height;
     for (unsigned i=0;i<2;++i) {
         auto layer=i ? compositor.prepare_whole_fade(a,b,.5,color_view) : compositor.prepare_whole_endpoint(a,color_view);
         assert(layer && compositor.record_scene(enc,*layer) && !compositor.record_scene(enc,*layer));
         to.layout.offset=i*pitch*height;
-        wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+        at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
     }
     compositor.reset();
     assert(compositor.init(device) && compositor.init_whole_fade_pipeline() && !compositor.prepare_whole_endpoint(a,color_view));
-    const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+    const auto cmd=at1HalEncoderFinish(enc,nullptr);
     assert(cmd);
-    wgpuQueueSubmit(queue,1,&cmd);
+    at1HalSubmit(queue,1,&cmd);
     std::atomic_int ready{};
-    auto map=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-    map.mode=WGPUCallbackMode_AllowSpontaneous; map.userdata1=&ready;
-    map.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void *) {
-        *static_cast<std::atomic_int*>(p)=s==WGPUMapAsyncStatus_Success ? 1 : -1;
+    auto map=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    map.userdata1=&ready;
+    map.callback=[](At1HalMapAsyncStatus s,At1HalStringView,void *p) {
+        *static_cast<std::atomic_int*>(p)=s==At1HalMapAsyncStatus_Success ? 1 : -1;
     };
-    wgpuBufferMapAsync(out,WGPUMapMode_Read,0,2*pitch*height,map);
-    while (!ready) wgpuDevicePoll(device,true,nullptr);
+    at1HalBufferMapAsync(out,At1HalMapMode_Read,0,2*pitch*height,map);
+    while (!ready) at1HalDevicePoll(device,true,nullptr);
     assert(ready==1);
-    const auto *actual=static_cast<const Color *>(wgpuBufferGetConstMappedRange(out,0,2*pitch*height));
+    const auto *actual=static_cast<const Color *>(at1HalBufferGetConstMappedRange(out,0,2*pitch*height));
     unsigned changed=0;
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
         const auto sx=std::min(((2*x+1)*tw+width)/(2*width),tw-1);
@@ -251,41 +251,31 @@ void whole_fade(WGPUDevice device,WGPUQueue queue) {
         }
     }
     assert(changed>width*height/2);
-    wgpuBufferUnmap(out); wgpuBufferRelease(out);
-    wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(enc);
-    wgpuTextureViewRelease(color_view); wgpuTextureRelease(color);
+    at1HalBufferUnmap(out); at1HalBufferRelease(out);
+    at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc);
+    at1HalTextureViewRelease(color_view); at1HalTextureRelease(color);
     std::printf("PASS exact RGB24 full title source and interior author modulation (%u distinct pixels); preserved alpha\n",changed);
 }
 }
 
 int main() {
-    const auto instance=wgpuCreateInstance(nullptr);
+    const auto instance=at1HalCreateContext(nullptr);
     assert(instance);
-    WGPUAdapter adapter{};
-    auto opts=WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-    opts.backendType=WGPUBackendType_Vulkan;
-    auto acb=WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-    acb.mode=WGPUCallbackMode_AllowProcessEvents; acb.userdata1=&adapter;
-    acb.callback=[](WGPURequestAdapterStatus s,WGPUAdapter a,WGPUStringView,void *p,void*) {
-        assert(s==WGPURequestAdapterStatus_Success); *static_cast<WGPUAdapter*>(p)=a;
-    };
-    wgpuInstanceRequestAdapter(instance,&opts,acb);
-    while (!adapter) wgpuInstanceProcessEvents(instance);
-    auto info=WGPU_ADAPTER_INFO_INIT;
-    assert(wgpuAdapterGetInfo(adapter,&info)==WGPUStatus_Success && info.backendType==WGPUBackendType_Vulkan);
+    At1HalAdapter adapter{};
+    auto opts=AT1_HAL_ADAPTER_OPTIONS_INIT;
+    opts.backendType=At1HalBackendType_Vulkan;
+    adapter = at1HalSelectAdapter(instance,&opts);
+    assert(adapter);
+    auto info=AT1_HAL_ADAPTER_INFO_INIT;
+    assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success && info.backendType==At1HalBackendType_Vulkan);
     std::printf("Vulkan: %.*s\n",int(info.device.length),info.device.data);
-    wgpuAdapterInfoFreeMembers(info);
-    WGPUDevice device{};
-    auto dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-    dcb.mode=WGPUCallbackMode_AllowProcessEvents; dcb.userdata1=&device;
-    dcb.callback=[](WGPURequestDeviceStatus s,WGPUDevice d,WGPUStringView,void *p,void*) {
-        assert(s==WGPURequestDeviceStatus_Success); *static_cast<WGPUDevice*>(p)=d;
-    };
-    wgpuAdapterRequestDevice(adapter,nullptr,dcb);
-    while (!device) wgpuInstanceProcessEvents(instance);
-    auto queue=wgpuDeviceGetQueue(device);
+    at1HalAdapterInfoFreeMembers(info);
+    At1HalDevice device{};
+    device = at1HalOpenDevice(adapter,nullptr);
+    assert(device);
+    auto queue=at1HalDeviceGetQueue(device);
     assert(queue);
     exercise(device,queue);
     whole_fade(device,queue);
-    wgpuQueueRelease(queue); wgpuDeviceRelease(device); wgpuAdapterRelease(adapter); wgpuInstanceRelease(instance);
+    at1HalQueueRelease(queue); at1HalDeviceRelease(device); at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
 }

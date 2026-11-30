@@ -10,9 +10,6 @@ import urllib.request
 import zipfile
 
 PACKAGES = [
-    {'name': 'wgpu-native', 'version': 'v29.0.1.1',
-     'url': 'https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-gnu-release.zip',
-     'sha256': 'd471e3614733c1d4ddd61bfd19868356477d0d37bf531bf8c6cb64a7f579bd2a', 'prefix': ''},
     {'name': 'sdl2', 'version': '2.32.10',
      'url': 'https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip',
      'sha256': 'f15cff5fca62ec9381a016ef1d42a95c638cd72d2f226ba5781c76fe43dbd1ac',
