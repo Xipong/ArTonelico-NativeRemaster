@@ -13,7 +13,7 @@ namespace {
 void check(bool value,const char *why) { if (!value) throw std::runtime_error(why); }
 constexpr unsigned display=0xade9c0,env=0xade670,stack=0x1f00000,gp=0x1e00000;
 constexpr unsigned sdk=0x8be8b0,returned=0x12345678;
-bool native_mode{};
+bool native_mode{},change_counter_between_descriptors{};
 std::map<unsigned,std::uint64_t> hardware;
 std::vector<std::pair<unsigned,std::uint64_t>> hardware_writes;
 std::vector<std::vector<ps2::Reg128>> submissions;
@@ -68,8 +68,22 @@ void unit_008F(Cpu &c,unsigned entry,unsigned) {
 void unit_0001(Cpu &c,unsigned entry,unsigned) {
     check(entry==249,"source main internal call");oracle::main_run(c,0x10681c);
 }
+void unit_0002(Cpu &c,unsigned entry,unsigned) {
+    if(entry==220 || entry==222) return oracle::dimensions_run(c,entry==220 ? 0x109f70 : 0x109fac);
+    leaf(c,2,entry);
+}
+void unit_0003(Cpu &c,unsigned entry,unsigned) {
+    if(entry==135 || entry==138) {
+        const auto pc=entry==135 ? 0x10d1ec : 0x10d288;
+        if(native_mode)oracle::native_descriptor_run(c,pc);else oracle::descriptor_run(c,pc);
+        if(entry==138 && change_counter_between_descriptors && c.r[16].w[0]==2)
+            st32(display+32,ld32(display+32)^1u);
+        return;
+    }
+    leaf(c,3,entry);
+}
 #define LEAF(UNIT,VALUE) void unit_##UNIT(Cpu&c,unsigned entry,unsigned){leaf(c,VALUE,entry);}
-LEAF(0003,3) LEAF(000C,0xc) LEAF(0013,0x13) LEAF(008B,0x8b)
+LEAF(000C,0xc) LEAF(0013,0x13) LEAF(008B,0x8b)
 LEAF(008C,0x8c) LEAF(008D,0x8d) LEAF(0090,0x90) LEAF(0091,0x91) LEAF(00B5,0xb5)
 #undef LEAF
 }
@@ -159,6 +173,9 @@ void frame() {
         auto c=registers();c.r[4].d[0]=display;
         const auto original=differential(c,0x10682c,true);
         check(turns.size()==1 && original.packets.size()==1,"frame source publication count");
+        check(at1_display_source::texture_descriptor(2)==turns[0].draw_color() &&
+              at1_display_source::texture_descriptor(3)==turns[0].present_color(),
+              "frame texture selections differ from original post-increment counter");
         const auto &turn=turns[0];const auto &packet=original.packets[0];
         check(turn.resources==resources && turn.resources->spec.width==640 && turn.resources->spec.height==448,"surface lifetime across frames");
         check(turn.clear.enabled==enabled && turn.clear.rgba==std::uint32_t(packet[19].d[0]),"native clear color equals authored RGBAQ");
@@ -170,6 +187,56 @@ void frame() {
     }
     st32(display+100,0xffffffffu);auto c=registers();c.r[4].d[0]=display;
     differential(c,0x10682c,true);check(turns.empty(),"disabled source frame published a turn");
+}
+void descriptors() {
+    initialize();
+    const auto resources=at1_display_source::owner.current();
+    check(!at1_display_source::texture_descriptor(2) && !at1_display_source::texture_descriptor(3),
+          "new lifetime inherited display texture selections");
+    // Change the old layout independently. Authored bank identity must not be
+    // rediscovered from these descriptor bits or from the final counter value.
+    st64(env+96,(ld64(env+96)&~511ull)|13u);
+    st64(env+464,(ld64(env+464)&~511ull)|27u);
+    for(bool intervening:{false,true})for(unsigned counter:{0u,1u,2u,0xffffffffu}) {
+        st32(display+32,counter);change_counter_between_descriptors=intervening;
+        auto input=registers();input.r[4].d[0]=display;input.r[31].d[0]=0x1068f4;
+        const auto saved=at1_display_source::snapshot();
+        const std::vector<std::uint8_t> before(g_ram,g_ram+kRamSize);
+        native_mode=false;auto reference=input;oracle::descriptor_run(reference,0x10d1ec);
+        const std::vector<std::uint8_t> expected(g_ram,g_ram+kRamSize);
+        std::memcpy(g_ram,before.data(),kRamSize);source_memory_revision::replace_ram(g_ram);
+        at1_display_source::restore(saved);
+        native_mode=true;auto actual=input;oracle::native_descriptor_run(actual,0x10d1ec);
+        cpu_equal(reference,actual);
+        check(!std::memcmp(g_ram,expected.data(),kRamSize),"native surface selection changed source descriptor or stack writes");
+        const auto bank2=(counter&1u)^1u,bank3=(counter&1u)^unsigned(intervening);
+        check(at1_display_source::texture_descriptor(2)==resources->colors[bank2] &&
+              at1_display_source::texture_descriptor(3)==resources->colors[bank3],
+              "display descriptors did not retain their separate source selection points");
+        const auto descriptor=[](unsigned index){return 0xadeae0u+320u*index;};
+        check((ld64(descriptor(2)+32)&0x3fffu)==(bank2 ? 27u : 13u)*32u &&
+              (ld64(descriptor(3)+32)&0x3fffu)==(bank3 ? 27u : 13u)*32u,
+              "original descriptor oracle selected the wrong physical bank");
+    }
+    change_counter_between_descriptors=false;
+    const std::array selected{at1_display_source::texture_descriptor(2),at1_display_source::texture_descriptor(3)};
+    state::Writer saved;at1_display_source::state(saved);
+    at1_display_source::owner.reset();scene_source::world_epoch.fetch_add(1);
+    source_memory_revision::replace_ram(g_ram);st32(display+32,0x13572468u);
+    state::Reader reader(saved.out.data(),saved.out.size());at1_display_source::state(reader);
+    check(at1_display_source::texture_descriptor(2)==selected[0] &&
+          at1_display_source::texture_descriptor(3)==selected[1],
+          "loaded mid-frame material recomputed its surface from a later counter");
+    const auto word=ld32(0x10d21c);st32(0x10d21c,word^1u);
+    check(!at1_display_source::texture_descriptor(2),"changed surface source code reused a cached proof");
+    st32(0x10d21c,word);
+    check(at1_display_source::texture_descriptor(2)==selected[0],"repaired surface source remained invalid");
+    auto foreign=at1_display_source::snapshot();foreign.texture_colors[0]={~0ull};
+    bool refused=false;try {at1_display_source::restore(foreign);}catch(const std::invalid_argument&){refused=true;}
+    check(refused,"loaded surface material accepted another resource lifetime");
+    at1_display_source::owner.initialize(display,scene_source::world_epoch.load(),resources->spec,resources->scanout);
+    check(!at1_display_source::texture_descriptor(2) && !at1_display_source::texture_descriptor(3),
+          "new display lifetime retained earlier texture identities");
 }
 void restore_case() {
     initialize();st32(display+84,13);st32(display+88,27);st32(display+92,51);
@@ -227,6 +294,6 @@ int main(int argc,char **argv) { try {
     at1::display_resources::consumer.store(receive);
     const std::string mode=argv[2];
     if(mode=="publisher")publisher();else if(mode=="frame")frame();else if(mode=="restore")restore_case();
-    else if(mode=="guards")guards();else if(mode=="lifetime")lifetime();else throw std::runtime_error("unknown case");
+    else if(mode=="guards")guards();else if(mode=="lifetime")lifetime();else if(mode=="descriptors")descriptors();else throw std::runtime_error("unknown case");
     std::printf("PASS %s\n",mode.c_str());return 0;
 } catch (const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;} }

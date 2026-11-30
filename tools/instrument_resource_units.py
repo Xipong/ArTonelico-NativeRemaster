@@ -431,6 +431,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     transformed[LOOK_AT_CAMERA_OWNER]=instrument_look_at_camera(files[LOOK_AT_CAMERA_OWNER].decode()).encode()
     transformed[display_source.OWNER]=display_source.instrument_unit(
         files[display_source.OWNER].decode(),resources.bound_elf(elf)).encode()
+    transformed[display_source.TEXTURE_OWNER]=display_source.instrument_texture_descriptors(
+        transformed[display_source.TEXTURE_OWNER].decode()).encode()
     for owner in hip_textures.OWNERS:
         transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,resources.bound_elf(elf)).encode()
     for owner,*_ in SPRITE_SPANS:

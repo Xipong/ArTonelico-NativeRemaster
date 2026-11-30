@@ -13,7 +13,11 @@ import struct
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 OWNER = 'unit_008F.cpp'
+TEXTURE_OWNER = 'unit_0003.cpp'
 SPANS = (
+    (TEXTURE_OWNER, 0x10d1ec, 0x10d3b4,
+     'afa41ffac1a53684fabf4cfcddc9de8652a03fc83a1fa55727cceeb890213f63',
+     'd8ec432eb3ba932f01b42878119b111b9dc33f3791e6f1862bb296a95277cc4c'),
     ('unit_0001.cpp', 0x106320, 0x10694c,
      '3de85e33413cdc2a94fcf385e2e7ff75ed0c64794d0a01024965dfdc593388a0',
      'c3b3363842aadca48edd001c19ea491b1e82022f4870d2ee97652d953ab28899'),
@@ -94,12 +98,16 @@ def validate(files, data):
 def prefix(data):
     validate_elf(data)
     lines = ['#include "at1_display_source.hpp"', 'namespace {']
-    for i, (_, first, last, _, _) in enumerate(SPANS):
+    for i, (name, first, last, _, _) in enumerate(SPANS):
+        if name == TEXTURE_OWNER:
+            continue  # separate cold proof for the per-frame texture author
         raw = data[first-0xff000:last-0xff000]
         lines.append('constexpr std::uint8_t at1_display_guard_' + str(i) + '[]={' +
                      ','.join(str(byte) for byte in raw) + '};')
     lines.append('constexpr ps2::at1_display_source::Guard at1_display_guards[]={')
-    for i, (_, first, _, _, _) in enumerate(SPANS):
+    for i, (name, first, _, _, _) in enumerate(SPANS):
+        if name == TEXTURE_OWNER:
+            continue
         lines.append(f'{{0x{first:x}u,at1_display_guard_{i}}},')
     lines += ['};', 'constexpr ps2::at1_display_source::Binding at1_display_binding{at1_display_guards};', '}']
     return '\n'.join(lines) + '\n'
@@ -119,3 +127,15 @@ def instrument_unit(source, data):
         owned += label + ':\n'
     owned += '    ps2::at1_display_source::retired_continuation();\n'
     return prefix(data) + source.replace(original, owned, 1)
+
+
+def instrument_texture_descriptors(source):
+    _, first, last, expected, _ = SPANS[0]
+    original = block(source, first, last)
+    if sha(original.encode()) != expected:
+        raise ValueError('native display texture descriptor author changed')
+    anchor = 'L_0010D21C:\n'
+    if original.count(anchor) != 1:
+        raise ValueError('native display texture descriptor selection changed')
+    return '#include "at1_display_source.hpp"\n' + source.replace(
+        anchor, anchor + '    ps2::at1_display_source::bind_texture_descriptor(c);\n', 1)

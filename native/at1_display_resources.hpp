@@ -85,6 +85,7 @@ struct Snapshot {
     std::uint64_t serial{};
     Clear last_clear{};
     bool active{};
+    std::array<SurfaceId,2> texture_colors{};
 };
 static_assert(std::is_trivially_copyable_v<Snapshot>);
 
@@ -95,11 +96,20 @@ class Owner {
     Lease current_;
     std::uint64_t serial_{};
     Clear last_clear_{};
+    std::array<SurfaceId,2> texture_colors_{};
 public:
     const Lease &current() const noexcept { return current_; }
-    void reset() noexcept { current_.reset(); }
+    void reset() noexcept { current_.reset();texture_colors_={}; }
+    SurfaceId texture_color(unsigned selection) const noexcept {
+        return selection<texture_colors_.size() ? texture_colors_[selection] : SurfaceId{};
+    }
+    void bind_texture_color(unsigned selection,unsigned bank) {
+        if(!current_ || selection>=texture_colors_.size() || bank>=current_->colors.size())
+            throw std::invalid_argument("invalid native display texture selection");
+        texture_colors_[selection]=current_->colors[bank];
+    }
     Snapshot snapshot() const noexcept {
-        return {current_ ? *current_ : DisplayResources{},serial_,last_clear_,bool(current_)};
+        return {current_ ? *current_ : DisplayResources{},serial_,last_clear_,bool(current_),texture_colors_};
     }
     void restore(const Snapshot &saved,std::uint64_t epoch) {
         if (!saved.active) { reset();return; }
@@ -113,6 +123,9 @@ public:
             !resources.scanout.width || !resources.scanout.height ||
             resources.scanout.width>4096 || resources.scanout.height>8192)
             throw std::invalid_argument("invalid native display snapshot");
+        for(auto id:saved.texture_colors)
+            if(id && id!=resources.colors[0] && id!=resources.colors[1])
+                throw std::invalid_argument("restored display texture belongs to another lifetime");
         resources.epoch=epoch;
         for (auto id:resources.colors) detail::reserve(detail::next_surface,id.value);
         detail::reserve(detail::next_surface,resources.depth.value);
@@ -120,6 +133,7 @@ public:
         current_=std::make_shared<const DisplayResources>(resources);
         if (serial_<saved.serial) serial_=saved.serial;
         last_clear_=saved.last_clear;
+        texture_colors_=saved.texture_colors;
     }
     Lease initialize(std::uint64_t object,std::uint64_t epoch,SurfaceSpec spec,Scanout scanout) {
         if (!object || !epoch || !spec.width || !spec.height ||
@@ -132,6 +146,7 @@ public:
             object,epoch,detail::take(detail::next_lifetime,1),
             {{{first},{first+1}}},{first+2},spec,scanout});
         last_clear_={true,0x80000000u,0};
+        texture_colors_={};
         return current_;
     }
     Turn turn(std::uint32_t source_counter,Clear clear,bool initializing=false) {
