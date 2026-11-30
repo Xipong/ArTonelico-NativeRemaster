@@ -32,21 +32,16 @@ using At1HalCommandBuffer=int;
 int g_device=1,g_queue=1;
 int polls=0,blocking_polls=0,drains=0,presents=0,idle_wakes=0;
 At1HalSubmissionIndex sequence=0;
+At1HalSubmissionIndex observed_completion=0;
 bool empty=false;
 bool at1HalDevicePoll(int,bool wait,const At1HalSubmissionIndex *) {
-    ++polls; blocking_polls+=wait; return empty;
+    ++polls;
+    blocking_polls+=wait;
+    if (empty) observed_completion=sequence;
+    return empty;
 }
+std::uint64_t at1HalDeviceGetCompletedSubmissionIndex(int) {return observed_completion;}
 std::uint64_t at1HalSubmit(int,int,const At1HalCommandBuffer *) {return ++sequence;}
-enum At1HalQueueWorkDoneStatus { At1HalQueueWorkDoneStatus_Success };
-using At1HalStringView=int;
-struct At1HalQueueWorkDoneCallbackInfo {
-    void *userdata1{};
-    void (*callback)(At1HalQueueWorkDoneStatus,At1HalStringView,void *){};
-};
-#define AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT {}
-// This fixture drives only the driver's empty-queue verdict. Completion
-// receipts and delayed polling are covered in the full GPU handoff fixture.
-void at1HalQueueOnSubmittedWorkDone(int,const At1HalQueueWorkDoneCallbackInfo &) {}
 void require_live_device() {}
 namespace ps2::terminal_log {
 void report(const char *,const char *,unsigned long long) { std::abort(); }
