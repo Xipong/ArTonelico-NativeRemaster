@@ -236,6 +236,41 @@ void discard_output(bool separate_encoders) {
                                 : "PASS discarded color within one encoder");
 }
 
+void aliased_attachments() {
+    auto target = texture(At1HalTextureFormat_RGBA8Unorm,
+                          At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
+    auto first = at1HalTextureCreateView(target, nullptr);
+    auto second = at1HalTextureCreateView(target, nullptr);
+    assert(first && second);
+    auto encoder = at1HalBeginEncoding(device, nullptr);
+    color_pass(encoder, first, At1HalLoadOp_Clear, At1HalStoreOp_Store, {1, 0, 0, 1});
+    submit(encoder);
+
+    std::array<At1HalRenderPassColorAttachment, 2> colors{
+        AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT, AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    colors[0].view = first;
+    colors[1].view = second;
+    for (auto &color : colors) {
+        color.loadOp = At1HalLoadOp_Clear;
+        color.storeOp = At1HalStoreOp_Store;
+        color.clearValue = {0, 1, 0, 1};
+    }
+    auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachmentCount = colors.size();
+    desc.colorAttachments = colors.data();
+    encoder = at1HalBeginEncoding(device, nullptr);
+    const auto before = errors;
+    assert(!at1HalEncoderBeginRenderPass(encoder, &desc) && errors == before + 1);
+    assert(!at1HalEncoderFinish(encoder, nullptr) && errors == before + 2);
+    errors = before;
+    at1HalEncoderRelease(encoder);
+    at1HalTextureViewRelease(second);
+    at1HalTextureViewRelease(first);
+    const Pixel red{255, 0, 0, 255};
+    for (auto pixel : readback(at1HalBeginEncoding(device, nullptr), target)) assert(pixel == red);
+    std::puts("PASS aliased clear attachments are rejected without altering pixels");
+}
+
 void unused_attachment_binding() {
     auto shader_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     shader_desc.code = text(R"(
@@ -375,7 +410,7 @@ int main(int argc, char **argv){
     device = at1HalOpenDevice(adapter,&desc);assert(device);queue=at1HalDeviceGetQueue(device);assert(queue);
     color_output(false);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
     stencil_output();blend_default();stencil_output(true);override_output();
-    discard_output(false);discard_output(true);unused_attachment_binding();
+    discard_output(false);discard_output(true);aliased_attachments();unused_attachment_binding();
     at1HalDevicePoll(device,true,nullptr);assert(!errors);
     at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalAdapterRelease(adapter);at1HalContextRelease(instance);
 }

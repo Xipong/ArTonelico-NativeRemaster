@@ -15,11 +15,22 @@ pub(crate) struct Buffer {
     pub usage: u64,
     pub state: Mutex<BufferState>,
     pub map_generation: std::sync::atomic::AtomicU64,
+    cpu_owned: Option<AtomicBool>,
     pub mapping: Mutex<commands::Mapping>,
 }
 impl Buffer {
     pub fn raw(&self) -> &dyn hal::DynBuffer {
         self.raw.as_deref().unwrap()
+    }
+    pub fn can_be_cpu_owned(&self) -> bool {
+        self.usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0
+            || self.is_cpu_owned()
+    }
+    pub fn is_cpu_owned(&self) -> bool {
+        self.cpu_owned.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+    pub fn set_cpu_owned(&self, value: bool) {
+        self.cpu_owned.as_ref().unwrap().store(value, Ordering::Release);
     }
 }
 impl Drop for Buffer {
@@ -228,6 +239,8 @@ pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
                 usage: d.usage,
                 state: Mutex::new(BufferState { usage: wgt::BufferUses::empty(), initialized: false }),
                 map_generation: std::sync::atomic::AtomicU64::new(1),
+                cpu_owned: (d.mappedAtCreation != 0 || d.usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0)
+                    .then(|| AtomicBool::new(d.mappedAtCreation != 0)),
                 mapping: Mutex::new(mapping),
             }))
         }

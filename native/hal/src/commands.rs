@@ -107,6 +107,7 @@ struct Recorded {
     buffers: HashMap<usize, BufferUse>,
     textures: HashMap<(usize, u32, u32), TextureUse>,
     surfaces: Vec<Arc<Texture>>,
+    mapped_candidates: Vec<usize>,
     keep: Vec<Keep>,
     uploads: Vec<UploadBuffer>,
     init_views: Vec<InitView>,
@@ -118,6 +119,7 @@ struct EncoderState {
     buffers: HashMap<usize, BufferUse>,
     textures: HashMap<(usize, u32, u32), TextureUse>,
     surfaces: Vec<Arc<Texture>>,
+    mapped_candidates: Vec<usize>,
     keep: Vec<Keep>,
     uploads: Vec<UploadBuffer>,
     init_views: Vec<InitView>,
@@ -302,6 +304,9 @@ impl EncoderState {
             }
             old.last = usage;
         } else {
+            if buffer.can_be_cpu_owned() {
+                self.mapped_candidates.push(key);
+            }
             self.buffers.insert(
                 key,
                 BufferUse {
@@ -454,6 +459,7 @@ impl EncoderState {
             buffers: std::mem::take(&mut self.buffers),
             textures: std::mem::take(&mut self.textures),
             surfaces: std::mem::take(&mut self.surfaces),
+            mapped_candidates: std::mem::take(&mut self.mapped_candidates),
             keep: std::mem::take(&mut self.keep),
             uploads: std::mem::take(&mut self.uploads),
             init_views: std::mem::take(&mut self.init_views),
@@ -485,6 +491,7 @@ unsafe fn new_state(
         buffers: HashMap::new(),
         textures: HashMap::new(),
         surfaces: Vec::new(),
+        mapped_candidates: Vec::new(),
         keep: Vec::new(),
         uploads: Vec::new(),
         init_views: Vec::new(),
@@ -534,6 +541,7 @@ pub unsafe extern "C" fn at1HalEncoderFinish(
         buffers: std::mem::take(&mut locked.buffers),
         textures: std::mem::take(&mut locked.textures),
         surfaces: std::mem::take(&mut locked.surfaces),
+        mapped_candidates: std::mem::take(&mut locked.mapped_candidates),
         keep: std::mem::take(&mut locked.keep),
         uploads: std::mem::take(&mut locked.uploads),
         init_views: std::mem::take(&mut locked.init_views),
@@ -984,6 +992,18 @@ fn attachment_ops(load: At1HalLoadOp, store: At1HalStoreOp) -> hal::AttachmentOp
     }
 }
 
+fn view_overlaps_texture(
+    view: &TextureView,
+    texture: &Arc<Texture>,
+    range: wgt::ImageSubresourceRange,
+) -> bool {
+    Arc::ptr_eq(&view.texture, texture)
+        && view.range.base_mip_level < range.base_mip_level + range.mip_level_count.unwrap()
+        && range.base_mip_level < view.range.base_mip_level + view.range.mip_level_count.unwrap()
+        && view.range.base_array_layer < range.base_array_layer + range.array_layer_count.unwrap()
+        && range.base_array_layer < view.range.base_array_layer + view.range.array_layer_count.unwrap()
+}
+
 fn aspect_ops(
     aspects: hal::FormatAspects,
     depth: hal::AttachmentOps,
@@ -1060,6 +1080,19 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             read_only,
         }
     });
+    let mut attachments = colors[..color_count]
+        .iter()
+        .flatten()
+        .flat_map(|a| std::iter::once(&a.view).chain(a.resolve.iter()))
+        .chain(depth.iter().map(|a| &a.view));
+    while let Some(view) = attachments.next() {
+        if attachments.clone().any(|other| view_overlaps_texture(view, &other.texture, other.range)) {
+            locked.failed = true;
+            drop(locked);
+            fail(&encoder.device, "Render attachments alias the same texture subresource");
+            return ptr::null_mut();
+        }
+    }
     let mut extent = wgt::Extent3d {
         width: u32::MAX,
         height: u32::MAX,
@@ -1454,23 +1487,7 @@ impl RenderState {
         texture: &Arc<Texture>,
         range: wgt::ImageSubresourceRange,
     ) -> bool {
-        let overlaps = |view: &Arc<TextureView>| {
-            Arc::ptr_eq(&view.texture, texture)
-                && (view.range.base_mip_level
-                    ..view.range.base_mip_level
-                        + view
-                            .range
-                            .mip_level_count
-                            .unwrap_or(texture.mip_count - view.range.base_mip_level))
-                    .contains(&range.base_mip_level)
-                && (view.range.base_array_layer
-                    ..view.range.base_array_layer
-                        + view
-                            .range
-                            .array_layer_count
-                            .unwrap_or(texture.layers() - view.range.base_array_layer))
-                    .contains(&range.base_array_layer)
-        };
+        let overlaps = |view: &Arc<TextureView>| view_overlaps_texture(view, texture, range);
         self.colors[..self.color_count]
             .iter()
             .flatten()
@@ -2605,38 +2622,47 @@ unsafe fn submit(
     if device.lost.load(Ordering::Acquire) {
         return 0;
     }
-    let mut bodies = Vec::with_capacity(commands.len() + 1);
-    for command in commands {
-        if command.is_null() {
-            drop(queue);
-            fail(device, "Null command buffer submitted");
-            return 0;
-        }
-        let command = ref_handle::<CommandBuffer, _>(*command);
-        if !Arc::ptr_eq(&command.device, device) {
-            drop(queue);
-            fail(device, "Command buffer belongs to another device");
-            return 0;
-        }
-        let Some(body) = command.recorded.lock().take() else {
-            drop(queue);
-            fail(device, "Command buffer has already been submitted");
-            return 0;
-        };
-        bodies.push(body);
+    if mapping.as_ref().is_some_and(|(_, map)| {
+        !matches!(*map.buffer.mapping.lock(), Mapping::Pending(generation) if generation == map.generation)
+    }) {
+        return 0;
     }
-    let mut present = Vec::new();
-    let recorded_surfaces = bodies.iter().flat_map(|body| &body.surfaces);
-    for texture in recorded_surfaces {
-        if texture.surface_is_retired() {
+    let claims = (|| {
+        let mut claims = Vec::with_capacity(commands.len());
+        let mut present = Vec::new();
+        for &command in commands {
+            if command.is_null() {
+                return Err("Null command buffer submitted");
+            }
+            let command = ref_handle::<CommandBuffer, _>(command);
+            if !Arc::ptr_eq(&command.device, device) {
+                return Err("Command buffer belongs to another device");
+            }
+            let claim = command.recorded.try_lock().ok_or("Repeated command buffer in one submission")?;
+            let body = claim.as_ref().ok_or("Command buffer has already been submitted")?;
+            if body.mapped_candidates.iter().any(|key| body.buffers[key].buffer.is_cpu_owned()) {
+                return Err("Submission refers to a CPU-owned buffer");
+            }
+            for texture in &body.surfaces {
+                if texture.surface_is_retired() {
+                    return Err("Submission refers to a retired swapchain acquisition");
+                }
+                if !present.iter().any(|surface| Arc::ptr_eq(surface, texture)) {
+                    present.push(texture.clone());
+                }
+            }
+            claims.push(claim);
+        }
+        Ok((claims, present))
+    })();
+    let (claims, present) = match claims {
+        Ok(claims) => claims,
+        Err(reason) => {
             drop(queue);
-            fail(device, "Submission refers to a retired swapchain acquisition");
+            fail(device, reason);
             return 0;
         }
-        if !present.iter().any(|surface| Arc::ptr_eq(surface, texture)) {
-            present.push(texture.clone());
-        }
-    }
+    };
     let pending = match queue.pending.take().map(|pending| pending.finish()).transpose() {
         Ok(pending) => pending,
         Err(error) => {
@@ -2650,7 +2676,10 @@ unsafe fn submit(
         Some((body, map)) => (Some(body), Some(map)),
         None => (None, None),
     };
-    let bodies = pending.into_iter().chain(bodies).chain(map_body);
+    let bodies = pending
+        .into_iter()
+        .chain(claims.into_iter().map(|mut claim| claim.take().unwrap()))
+        .chain(map_body);
     let mut lists = Vec::new();
     for body in bodies {
         match preamble(device, &body) {
@@ -2754,37 +2783,33 @@ pub unsafe extern "C" fn at1HalQueueGetTimestampPeriod(queue: At1HalQueue) -> f3
     ref_handle::<Device, _>(queue).queue.get_timestamp_period()
 }
 
-unsafe fn queue_buffer_upload(device: &Device, buffer: &Arc<Buffer>, offset: u64, bytes: &[u8]) {
+unsafe fn record_buffer_upload(
+    queue: &mut QueueState,
+    device: &Device,
+    buffer: &Arc<Buffer>,
+    offset: u64,
+    bytes: &[u8],
+) -> Result<(), hal::DeviceError> {
     let Some(size) = NonZeroU64::new(bytes.len() as u64) else {
-        return;
+        return Ok(());
     };
-    let result = (|| {
-        let mut queue = device.state.lock();
-        let (state, page, source) = queue.stage(device, size.get(), 4)?;
-        ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            page.mapping.ptr.as_ptr().add(source as usize),
-            bytes.len(),
-        );
-        state.use_buffer_overwrite(
-            buffer,
-            wgt::BufferUses::COPY_DST,
-            offset == 0 && size.get() == buffer.allocation_size,
-        );
-        state.raw.as_mut().unwrap().copy_buffer_to_buffer(
-            page.raw.as_ref(),
-            buffer.raw(),
-            &[hal::BufferCopy {
-                src_offset: source,
-                dst_offset: offset,
-                size,
-            }],
-        );
-        Ok(())
-    })();
-    if let Err(error) = result {
-        backend_error(device, error);
-    }
+    let (state, page, source) = queue.stage(device, size.get(), 4)?;
+    ptr::copy_nonoverlapping(
+        bytes.as_ptr(),
+        page.mapping.ptr.as_ptr().add(source as usize),
+        bytes.len(),
+    );
+    state.use_buffer_overwrite(
+        buffer,
+        wgt::BufferUses::COPY_DST,
+        offset == 0 && size.get() == buffer.allocation_size,
+    );
+    state.raw.as_mut().unwrap().copy_buffer_to_buffer(
+        page.raw.as_ref(),
+        buffer.raw(),
+        &[hal::BufferCopy { src_offset: source, dst_offset: offset, size }],
+    );
+    Ok(())
 }
 
 #[no_mangle]
@@ -2803,7 +2828,17 @@ pub unsafe extern "C" fn at1HalQueueWriteBuffer(
     if !buffer_bounds(device, &buffer, offset, size as u64) {
         return;
     }
-    queue_buffer_upload(device, &buffer, offset, slice(data.cast::<u8>(), size));
+    let mut queue = device.state.lock();
+    if buffer.is_cpu_owned() {
+        drop(queue);
+        fail(device, "Upload refers to a CPU-owned buffer");
+        return;
+    }
+    let result = record_buffer_upload(&mut queue, device, &buffer, offset, slice(data.cast::<u8>(), size));
+    drop(queue);
+    if let Err(error) = result {
+        backend_error(device, error);
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalQueueWriteTexture(
@@ -2942,6 +2977,7 @@ unsafe fn complete_map(device: &Device, pending: &PendingMap) -> bool {
         }
         Err(error) => {
             *state = Mapping::Unmapped;
+            pending.buffer.set_cpu_owned(false);
             drop(state);
             backend_error(device, error);
             false
@@ -3107,6 +3143,7 @@ fn cancel_map(buffer: &Buffer, generation: u64) {
     let mut mapping = buffer.mapping.lock();
     if matches!(*mapping, Mapping::Pending(current) if current == generation) {
         *mapping = Mapping::Unmapped;
+        buffer.set_cpu_owned(false);
     }
 }
 #[no_mangle]
@@ -3131,6 +3168,7 @@ pub unsafe extern "C" fn at1HalBufferMapAsync(
     info: At1HalBufferMapCallbackInfo,
 ) {
     let buffer = clone_handle::<Buffer, _>(b);
+    let queue = buffer.device.state.lock();
     let size = if size == usize::MAX {
         buffer.size.saturating_sub(offset as u64) as usize
     } else {
@@ -3140,7 +3178,7 @@ pub unsafe extern "C" fn at1HalBufferMapAsync(
     let mode_allowed = (mode == At1HalMapMode_Read && buffer.usage & At1HalBufferUsage_MapRead != 0)
         || (mode == At1HalMapMode_Write && buffer.usage & At1HalBufferUsage_MapWrite != 0);
     if !mode_allowed
-        || !matches!(*mapping, Mapping::Unmapped)
+        || buffer.is_cpu_owned()
         || offset
             .checked_add(size)
             .is_none_or(|end| end as u64 > buffer.size)
@@ -3149,6 +3187,7 @@ pub unsafe extern "C" fn at1HalBufferMapAsync(
         || size == 0
     {
         drop(mapping);
+        drop(queue);
         if let Some(cb) = info.callback {
             cb(
                 At1HalMapAsyncStatus_Error,
@@ -3160,7 +3199,9 @@ pub unsafe extern "C" fn at1HalBufferMapAsync(
     }
     let generation = buffer.map_generation.fetch_add(1, Ordering::Relaxed);
     *mapping = Mapping::Pending(generation);
+    buffer.set_cpu_owned(true);
     drop(mapping);
+    drop(queue);
     // Mapping changes the actual HAL state, not just our book-keeping. Its
     // submission also initializes the entire allocation before a first partial
     // map, and orders pending queue uploads before exposing host memory.
@@ -3268,7 +3309,13 @@ pub unsafe extern "C" fn at1HalBufferUnmap(b: At1HalBuffer) {
     match previous {
         Mapping::Initial(data) => {
             drop(mapping);
-            queue_buffer_upload(&buffer.device, &buffer, 0, &data);
+            let mut queue = buffer.device.state.lock();
+            let result = record_buffer_upload(&mut queue, &buffer.device, &buffer, 0, &data);
+            buffer.set_cpu_owned(false);
+            drop(queue);
+            if let Err(error) = result {
+                backend_error(&buffer.device, error);
+            }
         }
         Mapping::Ready {
             range,
@@ -3283,7 +3330,9 @@ pub unsafe extern "C" fn at1HalBufferUnmap(b: At1HalBuffer) {
                     .flush_mapped_ranges(buffer.raw(), &[range]);
             }
             buffer.device.raw().unmap_buffer(buffer.raw());
+            buffer.set_cpu_owned(false);
         }
-        Mapping::Pending(_) | Mapping::Unmapped => {}
+        Mapping::Pending(_) => buffer.set_cpu_owned(false),
+        Mapping::Unmapped => {}
     }
 }

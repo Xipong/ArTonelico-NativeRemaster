@@ -20,6 +20,8 @@ struct Context {
     At1HalDevice device{};
     At1HalQueue queue{};
     bool timestamps{}, encoder_timestamps{};
+    bool expect_validation{};
+    unsigned validations{};
     explicit Context(const char *backend) {
         const bool software = std::strcmp(backend, "vulkan-cpu") == 0 || std::strcmp(backend, "--software") == 0;
         const bool dx12 = std::strcmp(backend, "dx12") == 0;
@@ -45,7 +47,13 @@ struct Context {
         auto dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         dd.requiredFeatures = features;
         dd.requiredFeatureCount = encoder_timestamps ? 2 : timestamps ? 1 : 0;
-        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView message, void *) {
+        dd.uncapturedErrorCallbackInfo.userdata1 = this;
+        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType type, At1HalStringView message, void *userdata) {
+            auto &context = *static_cast<Context *>(userdata);
+            if (context.expect_validation && type == At1HalErrorType_Validation) {
+                ++context.validations;
+                return;
+            }
             std::fprintf(stderr, "HAL error: %.*s\n", int(message.length), message.data); std::abort();
         };
         device = at1HalOpenDevice(adapter, &dd);
@@ -194,6 +202,45 @@ static void partial_maps(Context &c) {
     at1HalBufferUnmap(initially_read);
     at1HalBufferRelease(initially_read);
     std::puts("PASS partial maps: full initial zero fill, repeated CPU/GPU transitions and disjoint ranges");
+}
+
+static void mapping_excludes_gpu(Context &c) {
+    constexpr std::uint32_t original = 0x44332211, replacement = 0x11223344;
+    auto mapped = c.buffer(4, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
+    auto source = c.buffer(4, At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(c.queue, mapped, 0, &original, 4);
+    at1HalQueueWriteBuffer(c.queue, source, 0, &replacement, 4);
+    auto encoder = c.encoder();
+    at1HalEncoderCopyBufferToBuffer(encoder, source, 0, mapped, 0, 4);
+    auto command = c.finish(encoder);
+
+    auto status = At1HalMapAsyncStatus_Force32;
+    auto callback = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+    callback.userdata1 = &status;
+    callback.callback = [](At1HalMapAsyncStatus result, At1HalStringView, void *out) {
+        *static_cast<At1HalMapAsyncStatus *>(out) = result;
+    };
+    at1HalBufferMapAsync(mapped, At1HalMapMode_Read, 0, 4, callback);
+    c.expect_validation = true;
+    require(at1HalSubmit(c.queue, 1, &command) == 0, "pending map rejects a later GPU copy");
+    at1HalQueueWriteBuffer(c.queue, mapped, 0, &replacement, 4);
+    require(c.validations == 2, "GPU copy and upload both refused during map");
+    at1HalDevicePoll(c.device, true, nullptr);
+    require(status == At1HalMapAsyncStatus_Success, "pending map completed after older upload");
+    require(at1HalSubmit(c.queue, 1, &command) == 0 && c.validations == 3,
+            "ready CPU read still excludes a later GPU copy");
+    c.expect_validation = false;
+    const auto *current = static_cast<const std::uint32_t *>(at1HalBufferGetConstMappedRange(mapped, 0, 4));
+    require(current && *current == original, "CPU reads the value before the refused submissions");
+    at1HalBufferUnmap(mapped);
+
+    require(at1HalSubmit(c.queue, 1, &command) != 0, "refused copy is retryable after unmap");
+    at1HalCommandBufferRelease(command);
+    auto bytes = c.read(mapped, 4);
+    require(std::memcmp(bytes.data(), &replacement, 4) == 0, "retried copy writes the replacement value");
+    at1HalBufferRelease(source);
+    at1HalBufferRelease(mapped);
+    std::puts("PASS pending and ready CPU maps own bytes until unmap");
 }
 
 static At1HalTexture texture(Context &c, At1HalTextureFormat format, At1HalTextureUsage usage, unsigned layers = 1, unsigned mips = 1) {
@@ -446,7 +493,7 @@ static void surface_acquisition(Context &c) {
 int main(int argc,char**argv){
     require(at1HalAbiVersion()==2,"direct HAL ABI");
     Context c(argc>=2?argv[1]:"vulkan");
-    buffers(c);partial_maps(c);textures(c);upload_pages(c);attachments(c);completion(c);
+    buffers(c);partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);completion(c);
 #ifdef AT1_TEST_XLIB
     if (argc==3 && std::strcmp(argv[2],"surface-x11")==0) surface_acquisition(c);
 #endif
