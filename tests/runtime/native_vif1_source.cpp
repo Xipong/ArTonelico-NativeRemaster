@@ -96,8 +96,11 @@ int main() {
         // REF consumes the current source, not a copy captured by the writer.
         std::memcpy(g_ram+source,expected.data(),expected.size());
         dmac::write(0x10009030,chain);dmac::write(0x10009020,0);dmac::write(0x10009000,0x145);
-        for(unsigned attempts=0;vif::stalled(1) && attempts<8;++attempts)vif::write(1,0x10,8);
-        assert(!vif::stalled(1));assert(dma_done==1);assert(vif::read(1,0x30)==0xa5);
+        // STAT.VIS can be set while the DMA FIFO still has room. A short
+        // pending MARK must wait for the guest to acknowledge the VIF IRQ.
+        constexpr unsigned vis=0x400;
+        for(unsigned attempts=0;(vif::read(1,0)&vis) && attempts<8;++attempts)vif::write(1,0x10,8);
+        assert(!(vif::read(1,0)&vis));assert(dma_done==1);assert(vif::read(1,0x30)==0xa5);
         assert(delivered==std::vector<std::uint8_t>(expected.begin(),expected.end()));
         assert(interrupt ? vif_irqs!=0 : vif_irqs==0);
     }
