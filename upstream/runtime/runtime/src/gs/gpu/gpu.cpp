@@ -5969,17 +5969,15 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_copy_words = (1u << 20) * g_scale * g_scale;
     g_field_words = (1u << 19) * g_scale * g_scale;
     g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
-    std::vector<std::uint32_t> tables;
-    swizzle_tables(tables);
-    g_swizzle = tables;
+    swizzle_tables(g_swizzle);
     // Fixed-frame diagnostics retain synchronous replacement timing. The
     // windowed player can display original art while optional HD files arrive.
     const auto hd_loading = target ? at1::hd::Consumer::UserHdLoading::background :
                                                            at1::hd::Consumer::UserHdLoading::immediate;
     if (!early_locale) configure_hd(hd_loading);
     if (!os::env("PS2_EXACT_SELFTEST").empty()) exact_selftest();
-    g_tables = make_buffer(tables.size() * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
-    at1HalQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
+    g_tables = make_buffer(g_swizzle.size() * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(g_queue, g_tables, 0, g_swizzle.data(), g_swizzle.size() * 4);
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
     hw::source_memory_written(); // new physical palette/packed allocation; old latch proofs are not transferable
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4,
@@ -6148,6 +6146,10 @@ bool init(Mode m, const SurfaceTarget *target) {
         const bool localized_title=title_locale && title_locale->layer==at1::hd::OverrideLayer::localization;
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kSourceMemoryShader, vulkan, localized_title, post::drain, g_discrete_adapter,
             [] { return motion::optional_finish.idle(); }};
+        // The canvas uses the checked source-memory shader. A trusted
+        // transfer module must never silently relax canvas runtime checks.
+        hc.startup_source_module=trusted ? nullptr : module.get();
+        hc.startup_swizzle=g_swizzle;
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         const auto authored_ready=hw::authored_scene_init(g_device,g_queue);

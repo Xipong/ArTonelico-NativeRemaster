@@ -34,6 +34,10 @@ struct Context {
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
     bool (*motion_allocation_idle)() = nullptr; // no concurrent optional Finish during device-global scopes
+    // Borrowed only for synchronous scene_init. The caller supplies the
+    // already validated checked module and the physical address tables.
+    At1HalShaderModule startup_source_module{};
+    std::span<const std::uint32_t> startup_swizzle{};
 };
 bool try_motion_allocation(const std::function<bool()> &allocate);
 

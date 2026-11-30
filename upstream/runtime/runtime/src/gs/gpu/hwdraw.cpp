@@ -3656,7 +3656,8 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     const auto layout = at1HalDeviceCreatePipelineLayout(ctx.device, &layout_desc);
     auto mod_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
     mod_desc.code = sv(ctx.source_memory_shader);
-    const auto module = at1HalCompileShader(ctx.device, &mod_desc);
+    const auto module = ctx.startup_source_module ? ctx.startup_source_module :
+        at1HalCompileShader(ctx.device, &mod_desc);
     if (layout && module) {
         auto desc = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         desc.layout = layout;
@@ -3713,7 +3714,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
             if (replay) at1HalBindGroupLayoutRelease(replay);
         }
     }
-    at1HalShaderModuleRelease(module);
+    if (!ctx.startup_source_module) at1HalShaderModuleRelease(module);
 }
 
 // Optional cold-key replay uses the material key and vertex path recorded
@@ -3895,6 +3896,10 @@ static bool init_scene(Context &ctx) {
     LV.world_sample_pose_page.reset();
     LV.world_images.clear();LV.world_image_cursor={};
     LV.ctx = ctx;
+    // The production startup owner keeps the borrowed module alive through
+    // this call; never leave its handle or address-table span in live state.
+    LV.ctx.startup_source_module=nullptr;
+    LV.ctx.startup_swizzle={};
     g_gpu.ctx = &LV.ctx;
     // Integer Z is a second native color attachment on every material draw.
     if (!build_layouts(ctx)) return false;
@@ -3908,8 +3913,12 @@ static bool init_scene(Context &ctx) {
     const auto *force_snapshot=std::getenv("AT1_AUTHORED_DEPTH_SNAPSHOT_QA");
     const bool allow_direct=!(force_snapshot && std::string_view(force_snapshot)=="1");
     if (!(allow_direct && build_depth_sync(true)) && !build_depth_sync(false)) return false;
-    std::vector<std::uint32_t> import_tables;
-    ps2::gs::swizzle_tables(import_tables);
+    std::vector<std::uint32_t> local_tables;
+    auto import_tables=ctx.startup_swizzle;
+    if (import_tables.empty()) {
+        ps2::gs::swizzle_tables(local_tables);
+        import_tables=local_tables;
+    }
     if (!native_texture_decoder.init(ctx.device,ctx.vram,ctx.tables,ctx.clut,ctx.scale,import_tables,ctx.discrete_adapter)) return false;
     make_scene_canvas_pipeline(ctx);
     if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;

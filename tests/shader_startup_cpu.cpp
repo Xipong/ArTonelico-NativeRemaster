@@ -128,6 +128,8 @@ void MotionPresenter::reset() noexcept { std::abort(); } // no presenter can be 
 }
 namespace ps2::gs::gpu::hw {
 bool scene_init(Context &ctx) {
+    fake::check(!ctx.startup_swizzle.empty(),"native decoder did not receive the existing address tables");
+    if (ctx.startup_source_module) fake::check_module(ctx.device,ctx.startup_source_module);
     fake::scene_grid = ctx.scale; return true;
 }
 bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
