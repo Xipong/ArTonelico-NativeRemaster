@@ -53,8 +53,7 @@ void reset_native_images() {
 }
 
 bool record_native_image(const at1_tim2_transfer::SourceIdentity &source,unsigned width,unsigned height,
-                         unsigned format,unsigned block,unsigned stride,std::span<const std::uint8_t> bytes,
-                         bool required) {
+                         unsigned format,unsigned block,unsigned stride,std::span<const std::uint8_t> bytes) {
     const auto bits=owned_image::bits_per_sample(format);
     const auto size=(std::uint64_t(width)*height*bits+7)/8;
     if(!g_pc_scene || !source.object || !source.valid() || !bits || !width || !height ||
@@ -67,7 +66,6 @@ bool record_native_image(const at1_tim2_transfer::SourceIdentity &source,unsigne
     // remain with that owner until its author is migrated to SurfaceUpdate.
     emit_all();
     const bool isolated=hw::scene_scratch_write_isolated(range.lo,range.hi);
-    if(!isolated && !required)return false;
     const owned_image::SourceKey key{source.object,source.part,source.bank};
     auto resource=g_native_images.upload(key,{width,height,format},bytes);
     if(!resource)return false;
@@ -106,14 +104,6 @@ bool record_native_image(const at1_tim2_transfer::SourceIdentity &source,unsigne
     }
     if(!isolated)materialize_images(range,true);
     return true;
-}
-
-bool accept_native_image(const std::uint8_t *bytes,std::size_t count) {
-    auto &im=g_image;
-    if(!im.source.object || im.done || im.lead_bits || !im.pending.empty() ||
-       im.dsax || im.dsay || !im.rrw || !im.total || im.total%im.rrw)return false;
-    if(!record_native_image(im.source,im.rrw,im.total/im.rrw,im.dpsm,im.dbp,im.dbw,{bytes,count},false))return false;
-    im.done=im.total;return true;
 }
 
 bool load_native_palette(std::uint64_t tex0,std::uint64_t texclut) {

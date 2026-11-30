@@ -999,6 +999,7 @@ void Patch::begin_portrait(const Cpu &c) noexcept {
 }
 
 void Patch::portrait_packet_store(const Cpu &c,unsigned kind) noexcept {
+    if (kind==3) at1_ui_texture_source::stage_sprite(c,c.r[13].w[0],c.r[17].w[0],at1_ui_texture_source::Writer::mirrored);
     const auto sp=c.r[29].w[0];
     const unsigned delta=kind==3?80:0;
     if (!portrait_input_.invocation || portrait_input_.cpu!=&c || (kind!=0 && kind!=3) ||
@@ -1044,7 +1045,8 @@ bool Patch::observe_portrait_part(const Cpu &c,unsigned kind,unsigned base) noex
     // The two stores are in one authenticated basic block with no yield or
     // calls. Claim the whole packet's write revision only after the second.
     const auto stamp=scratch_revision::snapshot80(packet-kScratchpadBase);
-    const auto texture=kind==0 ? at1_ui_texture_source::capture(c.r[18].w[0],ld64(packet+24)) : hud::TextureSource{};
+    const auto texture=at1_ui_texture_source::capture(c.r[kind==0?18:17].w[0],ld64(packet+24),
+        kind==0 ? at1_ui_texture_source::Writer::sprite : at1_ui_texture_source::Writer::mirrored);
     const auto position=p.next++;
     if (p.next!=total) return stage_portrait(p,position,stamp,first,second,texture);
     // Withhold the last ticket until the original wrapper returns. Earlier
@@ -1379,21 +1381,23 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
 }
 
 void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
-                            std::uint64_t original,std::uint32_t texture_index) noexcept {
+                            std::uint64_t original,std::uint32_t texture_index,unsigned texture_writer) noexcept {
     // Passive provenance for the completed source-owned pointer group. Both
     // original XYZ lanes and all packet bytes must survive to the real draw.
     // No coordinate or GS command is changed for input bookkeeping.
     namespace pg=::at1::presented_geometry;
     namespace hp=::at1::hud_packets;
     hp::TextureSource texture{};
-    const auto source_packet=c.r[13].w[0];
-    if (texture_index==c.r[18].w[0] && sprite==c.r[17].w[0] &&
+    const bool stretched=texture_writer==1;
+    const auto source_packet=c.r[stretched?12:13].w[0];
+    if (texture_writer<=1 && texture_index==c.r[stretched?21:18].w[0] && sprite==c.r[17].w[0] &&
         source_packet>=kScratchpadBase && source_packet<=kScratchpadBase+kScratchpadSize-80 &&
         !(source_packet&15) && source_packet%hp::bank_bytes<=hp::bank_bytes-80 &&
         (address==source_packet+48 || address==source_packet+64) &&
         ld64(source_packet)==hp::burst_fill_tag && ld64(source_packet+8)==hp::burst_fill_regs &&
         ld64(source_packet+16)==0x156)
-        texture=at1_ui_texture_source::capture(texture_index,ld64(source_packet+24));
+        texture=at1_ui_texture_source::capture(texture_index,ld64(source_packet+24),
+            stretched ? at1_ui_texture_source::Writer::stretched : at1_ui_texture_source::Writer::sprite);
     if (pg::active && pg::active.identity.source==hp::source_frame() &&
         address>=kScratchpadBase+64 && address<=kScratchpadBase+kScratchpadSize-16 && !(address&15)) {
         const auto packet=address-64;

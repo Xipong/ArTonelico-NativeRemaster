@@ -42,7 +42,7 @@ struct Session {
         return wide_party && at1_battle_hud::panel(0x1800000u-96,sprite)
             ? at1_battle_hud::right_xyz(v) : v+shift;
     }
-    void hud_panel_store(const Cpu &,unsigned,unsigned,std::uint64_t,unsigned=~0u){} // no window HUD in this fixture
+    void hud_panel_store(const Cpu &,unsigned,unsigned,std::uint64_t,unsigned=~0u,unsigned=0){} // no window HUD in this fixture
 };
 Session &session(){static Session s;return s;}
 }

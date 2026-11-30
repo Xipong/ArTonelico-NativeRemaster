@@ -41,7 +41,6 @@ namespace gif {
 void vif1_idle() {}
 bool authored_path3_boundary() { return false; }
 bool native_ui_transfer_ready() { return false; }
-bool try_tim2_upload(unsigned,const std::uint8_t *,unsigned) { return false; }
 void set_path3_masked(bool) { unexpected(); }
 void scan_signals(int,const std::uint8_t *,unsigned) { unexpected(); }
 void transfer(int path,const std::uint8_t *data,unsigned qwc) {

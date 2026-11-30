@@ -1,4 +1,5 @@
-// Complete retail 1147E8 is executed twice. Only its called material/residency
+// Complete retail standard, stretched and mirrored sprite arms execute twice.
+// Only their called material/residency
 // leaves and packet-bank flush are controlled boundaries; the author, CPU
 // continuation, packet stores and metadata transport are production code.
 #include "at1_widescreen.hpp"
@@ -17,6 +18,7 @@ namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on{};std::uint32_t g_watch_base{},g_watch_end{};
 void watch_hit(std::uint32_t,std::uint32_t,const char*) {throw std::runtime_error("unexpected watch");}
+void breakpoint(Cpu&,unsigned) {throw std::runtime_error("unexpected source division breakpoint");}
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected slow load");}
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected slow store");}
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
@@ -28,6 +30,7 @@ namespace {
 using namespace ps2;
 namespace hud=at1::hud_packets;
 namespace packets=at1::native_packets;
+using Writer=at1_ui_texture_source::Writer;
 constexpr unsigned index=25,descriptor=0xadeae0+320*index,sprite=0x480000,context=0x150000,stack=0x180000;
 unsigned checks{};
 void check(bool value,const char *why) {++checks;if(!value)throw std::runtime_error(why);}
@@ -56,14 +59,14 @@ void unit_0001(Cpu &c,unsigned entry,unsigned) {
 }
 /* RETAIL_AUTHORS */
 
-std::array<std::uint8_t,0x240> source_code{};
+std::array<std::uint8_t,0x114f44-0x113e98> source_code{};
 std::uint64_t tex0(unsigned relocation=0) {
     return (0x123u+relocation)|(1ull<<14)|(0x13ull<<20)|(5ull<<26)|(5ull<<30)|
         (1ull<<34)|(std::uint64_t(0x700+relocation)<<37)|(1ull<<55)|(2ull<<56)|(1ull<<61);
 }
-Cpu prepare(unsigned variant,unsigned relocation=0) {
+Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,unsigned mirror=0) {
     std::memset(g_ram,0,kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
-    std::memcpy(g_ram+0x1147e8,source_code.data(),source_code.size());
+    std::memcpy(g_ram+0x113e98,source_code.data(),source_code.size());
     source_memory_revision::replace_ram(g_ram);scratch_revision::invalidate();
     hud::reset();hud::enabled=true;hud::frame_provider=frame;
     at1::window_ui::publish_display({1280,720,2560,1440,7});
@@ -75,14 +78,19 @@ Cpu prepare(unsigned variant,unsigned relocation=0) {
     st16(descriptor+26,7);st16(descriptor+304,1);st16(descriptor+306,1);
     st64(descriptor+32,variant==2 ? (tex0(relocation)&~(63ull<<20)) : tex0(relocation));
     st32(0xc26534,12);st64(0xa7a778,0x3f80000080402010ull);st32(0xa7a798,0x10203040);
+    st32(0xa7a784,mirror);st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     calls.clear();defer=variant==1;suspended=false;
-    Cpu c{};c.budget=100000;c.pc=0x1147e8;
+    Cpu c{};c.budget=100000;c.pc=writer==Writer::sprite?0x1147e8:writer==Writer::stretched?0x114ccc:0x113e98;
     for (unsigned i=1;i<32;++i) {c.r[i].d[0]=0x1234567800000000ull+i;c.r[i].d[1]=0x9876543200000000ull+i;}
     c.r[4].d[0]=context;c.r[5].d[0]=sprite;c.r[6].d[0]=0x6d20;c.r[7].d[0]=0x7330;
     c.r[29].d[0]=stack;c.r[31].d[0]=0x180024;
+    c.r[8].d[0]=8*16;c.r[9].d[0]=9*16;
+    if(writer==Writer::mirrored){c.r[6].d[0]=100;c.r[7].d[0]=90;c.r[8].d[0]=c.r[9].d[0]=0x10203040;}
     return c;
 }
 using Author=void(*)(Cpu&,unsigned);
+constexpr std::array originals{original_sprite,original_stretched,original_mirrored};
+constexpr std::array observers{observed_sprite,observed_stretched,observed_mirrored};
 void execute(Author author,Cpu &c) {
     author(c,0);
     if (c.pc==0x10cd80) {
@@ -113,9 +121,10 @@ Captured seal(unsigned variant) {
     result.claims=hud::seal(offset,result.bytes);
     return result;
 }
-void source_case(unsigned variant) {
-    auto c=prepare(variant);execute(original,c);const Result control(c);
-    c=prepare(variant);execute(observed,c);control.same(c);
+void source_case(Writer writer,unsigned variant,unsigned mirror=0) {
+    const auto original=originals[static_cast<unsigned>(writer)],observed=observers[static_cast<unsigned>(writer)];
+    auto c=prepare(variant,0,writer,mirror);execute(original,c);const Result control(c);
+    c=prepare(variant,0,writer,mirror);execute(observed,c);control.same(c);
     auto issued=seal(variant);
     check(issued.claims.count==2,"complete native source author did not publish both endpoints");
     const auto selected=issued.claims.vertices[0].texture;
@@ -144,16 +153,19 @@ void source_case(unsigned variant) {
     auto mismatched=*pair;mismatched.second.texture.palette.row^=1;
     {hud::Scope scope(&mismatched);check(!hud::active_source,"different selected source palettes formed one sprite");}
     const auto previous=selected;
-    c=prepare(variant,0x100);execute(observed,c);const auto relocated=seal(variant).claims;
+    c=prepare(variant,0x100,writer,mirror);execute(observed,c);const auto relocated=seal(variant).claims;
     check(relocated.count==2 && relocated.vertices[0].texture.image==previous.image &&
           relocated.vertices[0].texture.tex0!=previous.tex0,
           "source texture identity depended on image/palette placement");
 }
 void invalidation() {
-    auto c=prepare(0);execute(observed,c);check(seal(0).claims.count==2,"cold source proof failed");
-    c=prepare(0);st32(0x1147ec,ld32(0x1147ec)^1);execute(observed,c);
-    check(!seal(0).claims.count,"mutated source code borrowed a cached texture identity");
-    c=prepare(0);execute(observed,c);check(seal(0).claims.count==2,"new RAM source proof did not recover");
+    for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored}) {
+        const auto i=static_cast<unsigned>(writer),pc=at1_ui_texture_source::sources[i].first+4;
+        auto c=prepare(0,0,writer);execute(observers[i],c);check(seal(0).claims.count==2,"cold source proof failed");
+        c=prepare(0,0,writer);st32(pc,ld32(pc)^1);execute(observers[i],c);
+        check(!seal(0).claims.count,"mutated source code borrowed a cached texture identity");
+        c=prepare(0,0,writer);execute(observers[i],c);check(seal(0).claims.count==2,"new RAM source proof did not recover");
+    }
     check(!at1_ui_texture_source::capture(index,tex0(1)).image &&
           !at1_ui_texture_source::capture(~0u,tex0()).image,"unmatched descriptor/material was accepted");
 }
@@ -161,11 +173,13 @@ void invalidation() {
 int main(int argc,char **argv) {
     try {
         check(argc==2,"retail ELF path required");std::ifstream input(argv[1],std::ios::binary);
-        input.seekg(0x1147e8-0xff000);input.read(reinterpret_cast<char*>(source_code.data()),source_code.size());
+        input.seekg(0x113e98-0xff000);input.read(reinterpret_cast<char*>(source_code.data()),source_code.size());
         check(input.good(),"retail code read failed");
-        for (unsigned variant=0;variant<4;++variant) source_case(variant);
+        for (const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored})
+            for (unsigned variant=0;variant<4;++variant) source_case(writer,variant);
+        for (unsigned mirror=1;mirror<4;++mirror) source_case(Writer::mirrored,0,mirror);
         invalidation();
-        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_author=1147e8 variants=4 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
+        std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=1147e8,114ccc,11449c variants=15 cpu_ram_packet=identical owned_palette=1 checks=%u\n",checks);
         return 0;
     } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL %s\n",error.what());return 1;}
 }

@@ -177,7 +177,7 @@ public:
     bool prepare_encounter_type0(Cpu &) noexcept;
     std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
     void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original,
-                         std::uint32_t texture_index=~0u) noexcept;
+                         std::uint32_t texture_index=~0u,unsigned texture_writer=0) noexcept;
     // Original 1251C0 entry / 125604 return, shared by both ordinary roots.
     void begin_portrait(const Cpu&) noexcept;
     void portrait_packet_store(const Cpu&, unsigned kind) noexcept;

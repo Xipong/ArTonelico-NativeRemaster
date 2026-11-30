@@ -25,7 +25,7 @@ namespace at1_widescreen {
 bool Patch::emit_encounter_packet_tail(Cpu &) noexcept { return false; }
 void Patch::portrait_packet_store(const Cpu &,std::uint32_t) noexcept {}
 std::uint64_t Patch::party_panel_xyz(const Cpu &,std::uint32_t,std::uint64_t xyz) noexcept { return xyz; }
-void Patch::hud_panel_store(const Cpu &,std::uint32_t,std::uint32_t,std::uint64_t,std::uint32_t) noexcept {}
+void Patch::hud_panel_store(const Cpu &,std::uint32_t,std::uint32_t,std::uint64_t,std::uint32_t,unsigned) noexcept {}
 std::uint64_t Patch::party_bar_xyz(const Cpu &,std::uint64_t xyz) noexcept { return xyz; }
 void Patch::hud_bar_store(const Cpu &,std::uint32_t,std::uint64_t) noexcept {}
 Patch &session() noexcept { static Patch patch; return patch; }

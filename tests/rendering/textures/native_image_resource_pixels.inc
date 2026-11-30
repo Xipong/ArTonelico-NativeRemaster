@@ -30,13 +30,17 @@ void upload_image(bool native,U base,U format,U w,U h,std::span<const U> samples
                   U part=0,U bank=0,std::uint64_t source=object,U x=0,U y=0) {
     need(samples.size()==std::size_t(w)*h,"fixture upload extent mismatch");
     auto bytes=payload(samples,format);
+    if(native) {
+        need(!x && !y,"source image publication cannot be a partial transfer");
+        publish_image({{source,part,bank},w,h,format,base,pitch(format)*64u,bytes});
+        return;
+    }
     State transfer{};
     transfer.bitbltbuf=(std::uint64_t(base)<<32)|(std::uint64_t(pitch(format))<<48)|
         (std::uint64_t(format)<<56);
     transfer.trxpos=(std::uint64_t(x)<<32)|(std::uint64_t(y)<<48);
     transfer.trxreg=w|(std::uint64_t(h)<<32);
     image_begin(transfer);
-    if(native) image_source({source,part,bank});
     image_data(bytes.data(),bytes.size());
 }
 std::uint64_t texture(U base,U format,U clut_base=palette_base,U csa=0,U csm=0,U cpsm=PSMCT32) {

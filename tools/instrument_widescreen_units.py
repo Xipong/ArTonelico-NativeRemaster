@@ -688,7 +688,8 @@ def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]', *, pc=0
     new = observed_store(old, SESSION+'.'+expression)
     if expression.startswith('party_panel_xyz(c, '):
         sprite = expression[len('party_panel_xyz(c, '):expression.rfind(', ')]
-        texture = ', c.r[18].w[0]' if pc in (0x1149ac, 0x114a00) else ''
+        texture = (', c.r[18].w[0]' if pc in (0x1149ac, 0x114a00) else
+                   ', c.r[21].w[0], 1u' if pc in (0x114e98, 0x114f14) else '')
         new += f'    {SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value}{texture});\n'
     elif expression.startswith('party_number_xyz(c, '):
         new += f'    {SESSION}.hud_number_store(c, (c.r[{base}].w[0] + {offset}u), {value});\n'

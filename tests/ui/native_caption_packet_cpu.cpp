@@ -25,7 +25,7 @@ namespace ps2::at1_widescreen {
 // write it to the source packet, including when it differs from the input.
 unsigned shift=0;struct Session {
     std::uint64_t party_panel_xyz(const Cpu &,unsigned,std::uint64_t v){return v+shift;}
-    void hud_panel_store(const Cpu &,unsigned,unsigned,std::uint64_t,unsigned=~0u){} // no window HUD in this fixture
+    void hud_panel_store(const Cpu &,unsigned,unsigned,std::uint64_t,unsigned=~0u,unsigned=0){} // no window HUD in this fixture
 };
 Session &session(){static Session s;return s;}
 }

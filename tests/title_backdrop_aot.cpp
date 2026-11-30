@@ -393,7 +393,6 @@ void image_begin(const State &s) {
         assert(s.trxreg==(16ull|(16ull<<32)));
     }
 }
-void image_source(const at1_tim2_transfer::SourceIdentity &) { std::abort(); }
 void record_new_game_upload(const std::uint8_t *data,std::size_t bytes,unsigned w,unsigned h) {
     const auto x=unsigned(new_game_upload.trxpos>>32)&2047u, y=unsigned(new_game_upload.trxpos>>48)&2047u;
     assert(new_game_upload.trxreg==(w|(std::uint64_t(h)<<32)) && bytes==w*h*3 &&
