@@ -18,7 +18,7 @@ std::uint64_t frame=42;
 std::uint64_t frame_count(){return frame;}
 std::uint32_t observed_cos{};
 unsigned material_calls{},texture_calls{},palette_calls{},flushes{},submissions{},retirements{};
-bool yielding_flush{};
+bool yielding_flush{},advance_palette_request_on_flush{};
 world::WorldDraw submitted;
 world::MaterialTail inherited;
 void raw_particle(Cpu &,unsigned);
@@ -33,7 +33,7 @@ void unit_00B3(Cpu &,unsigned,unsigned);
 void unit_0003(Cpu &c,unsigned entry,unsigned) {
     if(entry==249){++material_calls;st32(0xc26520+44,c.r[5].w[0]);st32(0xc26520+48,c.r[6].w[0]);}
     else if(entry==175 || entry==92)++texture_calls;
-    else if(entry==108)++palette_calls;
+    else if(entry==108){++palette_calls;st16(table+306,ld16(table+304));}
     else assert(false);
     // Opaque original material/texture callback work remains ordered before
     // the world reference; its bytes are not interpreted by the source owner.
@@ -45,6 +45,7 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
 void unit_0001(Cpu &c,unsigned entry,unsigned) {
     assert(entry==259);++flushes;
     if(yielding_flush){c.pc=0x10694c;return;}
+    if(advance_palette_request_on_flush)st16(table+304,ld16(table+304)+1);
     st32(context,ld32(context+4));st32(context+48,0);c.pc=c.r[31].w[0];
 }
 void dispatch(Cpu &c,unsigned,unsigned depth){assert(c.pc==0x10694c);unit_0001(c,259,depth);}
@@ -113,9 +114,12 @@ int main(int argc,char **argv){try {
     at1_geometry::world_retire.store(+[](unsigned address,unsigned bytes){check(address==actor && bytes==192);++retirements;});
     st32(metadata,counter);st32(metadata+4,actor);st32(metadata+8,1);st32(metadata+12,0);st32(counter,30);
     st16(actor+8,image);st8(actor+12,3);st16(actor+10,1);st32(actor+4,11);
-    st32(table,0);st16(table+16,1);st32(table+4,0xffffffff);st64(table+32,texture);
+    st32(table,0);st16(table+16,4);st32(table+4,0xffffffff);st64(table+32,texture);
+    st16(table+304,2);st16(table+306,1);
     st32(0xc26aa0,0);
     const auto native_draw=[&](bool yield=false) {
+        const auto tex0=ld64(table+32);
+        const auto palette_count=unsigned(ld16(table+16)!=0),palette_bank=unsigned(ld16(table+304));
         reset_writer();yielding_flush=yield;auto c=draw_cpu();native_particle(c,128,0);
         if(yield) {
             check(c.pc==0x10694c && submissions==0);
@@ -126,9 +130,13 @@ int main(int argc,char **argv){try {
             native_particle(c,138,0);check(submitted.source.anchor==retained);
         }
         check(c.pc==0x12f950 && c.r[29].w[0]==stack && c.r[16].w[0]==actor && c.r[17].w[0]==context);
-        check(submissions==1 && material_calls==1 && texture_calls==1 && palette_calls==1 && flushes>=1);
+        check(submissions==1 && material_calls==1 && texture_calls==1 && palette_calls==palette_count && flushes>=1);
         check(std::all_of(g_spr+48,g_spr+kScratchpadSize,[](auto b){return b==0xcd;}));
-        check(submitted.tex0==texture && !(inherited.mask&world::material_tex0) && inherited.prim==submitted.prim);
+        check(submitted.tex0==tex0 && !(inherited.mask&world::material_tex0) && inherited.prim==submitted.prim);
+        check(submitted.image_source==(world::ImageSource{table,0,0}));
+        const world::PaletteSource palette=palette_count ? world::PaletteSource{
+            {table,1,palette_bank},0,256,0,0,world::PaletteSource::Order::index8} : world::PaletteSource{};
+        check(submitted.palette_source==palette);
         check(inherited.rgbaq==(std::uint64_t{fp::kOne}<<32|submitted.tint));
         check(inherited.uv==((ld32(actor+104)&0x3fffu)|(std::uint64_t(ld32(actor+108)&0x3fffu)<<16)));
         return submitted;
@@ -163,6 +171,22 @@ int main(int argc,char **argv){try {
         const auto unchanged=native_draw();check(unchanged.instance==value.instance && unchanged.geometry==value.geometry);
         ++poses;
     }
+    // Both the completed palette bank and image identity belong to this draw.
+    // A suspended display flush can already request the next bank, while
+    // relocating TEX0 must not change the source object or an older draw.
+    st16(table+304,2);st16(table+306,1);advance_palette_request_on_flush=true;
+    const auto committed=native_draw(true);advance_palette_request_on_flush=false;
+    check(ld16(table+304)==3 && committed.palette_source.image.bank==2);
+    st64(table+32,(texture&~(0x3fffull|(0x3fffull<<37)))|0x2340ull|(0x1980ull<<37));
+    const auto relocated=native_draw();
+    check(relocated.tex0!=committed.tex0 && relocated.image_source==committed.image_source);
+    check(relocated.palette_source.image.bank==3 && committed.palette_source.image.bank==2);
+    check(relocated.geometry==committed.geometry && relocated.instance==committed.instance);
+    check(committed.tex0==texture);
+    st16(table+16,0);st64(table+32,ld64(table+32)&~(63ull<<20));
+    const auto direct=native_draw();
+    check(direct.image_source==committed.image_source && !direct.palette_source && committed.palette_source.image.bank==2);
+    st16(table+16,4);st64(table+32,texture);
     // The actual emitter birth store invalidates an occupied ring slot even
     // when all source bytes, material and source position repeat exactly.
     const auto old=submitted.instance;

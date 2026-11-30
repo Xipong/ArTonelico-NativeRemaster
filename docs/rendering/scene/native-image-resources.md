@@ -64,7 +64,7 @@ DMA padding и неиспользуемый последний nibble не яв�
 Освобождение удаляет текущую lookup-привязку; записанные материалы продолжают
 держать прежние leases. Новый lifetime получает новый ID.
 
-Qmap, actor и battle-body draw передают `ImageSource` непосредственно.
+Qmap, actor, battle-body и particle draw передают `ImageSource` непосредственно.
 Материальные хвосты HSE передают ту же привязку для последующего
 наследования. `PaletteSource` удерживает опубликованный банк
 `descriptor+306`, порядок индексов, диапазон и завершённый source row latch.

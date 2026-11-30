@@ -2,6 +2,7 @@
 #include "at1_battle_particle_binding.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_geometry.hpp"
+#include "at1_texture_manager.hpp"
 #include "at1/effect_trig.hpp"
 #include "ps2/system.hpp"
 #include <algorithm>
@@ -216,8 +217,10 @@ void complete(Cpu &c) {
     auto &life=prepared(c);auto &draw=life.draw;
     const auto record=c.r[17].w[0],writer=c.r[16].w[0];
     const auto image=ld16(record+8);const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t(image)*320;
-    if(descriptor>kRamSize-40)throw std::runtime_error("Particle texture descriptor is invalid");
+    if(descriptor>kRamSize-at1_texture_manager::stride)throw std::runtime_error("Particle texture descriptor is invalid");
     draw.tex0=ld64(descriptor+32);
+    draw.image_source={descriptor,0,0};
+    draw.palette_source=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),*draw.tex0);
     const auto submit=at1_geometry::world_submit.load(std::memory_order_acquire);
     if(!submit || !submit(c,writer,draw))throw std::runtime_error("Persistent particle publication failed");
     scene_source::MaterialTail tail;
