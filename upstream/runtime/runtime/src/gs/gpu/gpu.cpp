@@ -7722,13 +7722,18 @@ bool can_draw_fmv() {
 
 void draw_fmv(const State &s, const Vertex (&v)[2], std::shared_ptr<const ::at1::hd::Image> image,
               bool native_presentation) {
-    emit_title(s,v,image,hw::TitleLayer::none,hw::kOwnedFmvRgba);
-    const auto &c=s.ctx[0];
-    const auto bp=(c.frame&511u)*32u;
-    if(auto *bank=fmv_bank(bp);bank && g_pc_scene) {
-        const char *stage=nullptr;
-        // The stock AVAN frame keeps the classic GS raster and the normal
-        // presentation sampling. The decoded image still feeds one draw.
+    const auto bp=(s.ctx[0].frame&511u)*32u;
+    auto *bank=g_pc_scene ? fmv_bank(bp) : nullptr;
+    const char *stage=nullptr;
+    State draw=s;
+    if (!native_presentation && bank && certify_fmv_picture(s,v,image,stage).image) {
+        // Complete overwrite with GS alpha exactly 128. The certified
+        // source-over equation reduces to Cs on every pixel.
+        draw.prim&=~0x40u; // ABE, local to the native draw
+    }
+    emit_title(draw,v,image,hw::TitleLayer::none,hw::kOwnedFmvRgba);
+    if (bank && g_pc_scene) {
+        // Stock AVAN still uses the normal GS presentation sampling.
         *bank=native_presentation ? certify_fmv_picture(s,v,image,stage) : FmvPicture{};
         if(bank->image && g_raster_seal.wide)bank->after_wide_seal=g_raster_seal.frame;
     }
