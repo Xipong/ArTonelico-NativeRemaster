@@ -640,7 +640,6 @@ void readback(bool profile) {
         At1HalQuerySetDescriptor queries = AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;
         queries.count = 2;
         g_queries = at1HalDeviceCreateQuerySet(g_device, &queries);
-        g_query_resolve = buffer(16);
         g_query_read = buffer(16);
         g_timestamps = true;
     }

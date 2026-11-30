@@ -83,71 +83,54 @@ unsafe fn resolve(device: &Device, page: &Page, period: f64) -> Result<(), hal::
     let raw = device.raw();
     let count = (page.submissions.len() * 2) as u32;
     let size = u64::from(count) * hal::QUERY_SIZE;
-    let resolved = raw.create_buffer(&hal::BufferDescriptor {
-        label: Some("AT1 queue timestamp resolve"),
+    // Resolve into host-visible memory for Windows RDNA2 Vulkan (gfx-rs/wgpu#6406).
+    let readback = raw.create_buffer(&hal::BufferDescriptor {
+        label: Some("AT1 queue timestamp readback"),
         size,
-        usage: wgt::BufferUses::QUERY_RESOLVE | wgt::BufferUses::COPY_SRC,
+        usage: wgt::BufferUses::COPY_DST | wgt::BufferUses::MAP_READ,
         memory_flags: MEMORY_FLAGS,
     })?;
     let result = (|| {
-        let readback = raw.create_buffer(&hal::BufferDescriptor {
-            label: Some("AT1 queue timestamp readback"),
-            size,
-            usage: wgt::BufferUses::COPY_DST | wgt::BufferUses::MAP_READ,
-            memory_flags: MEMORY_FLAGS,
+        let mut encoder = raw.create_command_encoder(&hal::CommandEncoderDescriptor {
+            label: Some("AT1 GPU timing report"),
+            queue: device.queue.as_ref(),
         })?;
+        encoder.begin_encoding(None)?;
+        encoder.transition_buffers(&[
+            barrier(readback.as_ref(), wgt::BufferUses::empty(), wgt::BufferUses::COPY_DST),
+        ]);
+        encoder.copy_query_results(
+            page.set.as_ref(), 0..count, readback.as_ref(), 0,
+            NonZeroU64::new(hal::QUERY_SIZE).unwrap(),
+        );
+        encoder.transition_buffers(&[barrier(
+            readback.as_ref(), wgt::BufferUses::COPY_DST, wgt::BufferUses::MAP_READ,
+        )]);
+        let command = encoder.end_encoding()?;
+        let mut fence = raw.create_fence()?;
         let result = (|| {
-            let mut encoder = raw.create_command_encoder(&hal::CommandEncoderDescriptor {
-                label: Some("AT1 GPU timing report"),
-                queue: device.queue.as_ref(),
-            })?;
-            encoder.begin_encoding(None)?;
-            encoder.transition_buffers(&[
-                barrier(resolved.as_ref(), wgt::BufferUses::empty(), wgt::BufferUses::QUERY_RESOLVE),
-                barrier(readback.as_ref(), wgt::BufferUses::empty(), wgt::BufferUses::COPY_DST),
-            ]);
-            encoder.copy_query_results(
-                page.set.as_ref(), 0..count, resolved.as_ref(), 0,
-                NonZeroU64::new(hal::QUERY_SIZE).unwrap(),
-            );
-            encoder.transition_buffers(&[barrier(
-                resolved.as_ref(), wgt::BufferUses::QUERY_RESOLVE, wgt::BufferUses::COPY_SRC,
-            )]);
-            encoder.copy_buffer_to_buffer(
-                resolved.as_ref(), readback.as_ref(),
-                &[hal::BufferCopy { src_offset: 0, dst_offset: 0, size: NonZeroU64::new(size).unwrap() }],
-            );
-            encoder.transition_buffers(&[barrier(
-                readback.as_ref(), wgt::BufferUses::COPY_DST, wgt::BufferUses::MAP_READ,
-            )]);
-            let command = encoder.end_encoding()?;
-            let mut fence = raw.create_fence()?;
-            let result = (|| {
-                device.queue.submit(&[command.as_ref()], &[], (fence.as_mut(), 1))?;
-                if !raw.wait(fence.as_ref(), 1, None)? {
-                    return Err(hal::DeviceError::Unexpected);
-                }
-                let range = 0..size;
-                let mapping = raw.map_buffer(readback.as_ref(), range.clone())?;
-                if !mapping.is_coherent {
-                    raw.invalidate_mapped_ranges(readback.as_ref(), &[range]);
-                }
-                let ticks = std::slice::from_raw_parts(mapping.ptr.as_ptr().cast::<u64>(), count as usize);
-                for (submission, pair) in page.submissions.iter().zip(ticks.chunks_exact(2)) {
-                    let duration = pair[1].wrapping_sub(pair[0]) as f64 * period;
-                    eprintln!("[at1-gpu-queue] submit={submission} elapsed_ns={duration:.0}");
-                }
-                raw.unmap_buffer(readback.as_ref());
-                Ok(())
-            })();
-            encoder.reset_all(vec![command]);
-            raw.destroy_fence(fence);
-            result
+            device.queue.submit(&[command.as_ref()], &[], (fence.as_mut(), 1))?;
+            if !raw.wait(fence.as_ref(), 1, None)? {
+                return Err(hal::DeviceError::Unexpected);
+            }
+            let range = 0..size;
+            let mapping = raw.map_buffer(readback.as_ref(), range.clone())?;
+            if !mapping.is_coherent {
+                raw.invalidate_mapped_ranges(readback.as_ref(), &[range]);
+            }
+            let ticks = std::slice::from_raw_parts(mapping.ptr.as_ptr().cast::<u64>(), count as usize);
+            for (submission, pair) in page.submissions.iter().zip(ticks.chunks_exact(2)) {
+                let duration = pair[1].wrapping_sub(pair[0]) as f64 * period;
+                eprintln!("[at1-gpu-queue] submit={submission} elapsed_ns={duration:.0}");
+            }
+            raw.unmap_buffer(readback.as_ref());
+            Ok(())
         })();
-        raw.destroy_buffer(readback);
+        encoder.reset_all(vec![command]);
+        raw.destroy_fence(fence);
         result
     })();
-    raw.destroy_buffer(resolved);
+    raw.destroy_buffer(readback);
     result
 }
 

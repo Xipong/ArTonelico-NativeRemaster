@@ -297,6 +297,12 @@ pub unsafe extern "C" fn at1HalDeviceCreateTexture(
     };
     match device.raw.create_texture(&descriptor) {
         Ok(raw) => {
+            // Vulkan HAL 29.0.3 decrements this counter on destruction but
+            // increments it only through add_raw_texture. Other backends
+            // already count an owned texture when creating it.
+            if device.adapter.info.backend == wgt::Backend::Vulkan {
+                device.raw.add_raw_texture(raw.as_ref());
+            }
             let count = (d.mipLevelCount * size.depth_or_array_layers) as usize;
             arc_handle(Arc::new(Texture {
                 storage: TextureStorage::Owned(Some(raw)),

@@ -95,11 +95,9 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalQueue queue, bool gpu_times
     }
     if (queries) {
         constexpr auto bytes=samples*2*sizeof(std::uint64_t);
-        auto resolved=buffer(device,bytes,At1HalBufferUsage_QueryResolve|At1HalBufferUsage_CopySrc);
         auto rb=buffer(device,bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
         auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
-        at1HalEncoderResolveQuerySet(enc,queries,0,samples*2,resolved,0);
-        at1HalEncoderCopyBufferToBuffer(enc,resolved,0,rb,0,bytes);
+        at1HalEncoderResolveQuerySet(enc,queries,0,samples*2,rb,0);
         auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd); at1HalSubmit(queue,1,&cmd);
         std::atomic_int mapped{};
         auto cb=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT; cb.userdata1=&mapped;
@@ -112,7 +110,7 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalQueue queue, bool gpu_times
         for (unsigned i=0;i<samples*2;i+=2) {
             assert(ts[i+1]>ts[i]); gpu_time.push_back(double(ts[i+1]-ts[i])*ns/1e6);
         }
-        at1HalBufferUnmap(rb); at1HalBufferRelease(rb); at1HalBufferRelease(resolved);
+        at1HalBufferUnmap(rb); at1HalBufferRelease(rb);
         at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc); at1HalQuerySetRelease(queries);
     }
     for(auto [name,times]:{std::pair{"encode-submit",&host},std::pair{"through-fence",&completed},std::pair{"GPU",&gpu_time}}) {

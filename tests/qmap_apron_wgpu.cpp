@@ -742,6 +742,8 @@ void retained_target_pressure() {
         submit();
     }
     const auto baseline_handles=stat();
+    need(!live_textures.empty() && baseline_handles>=live_textures.size(),
+        "HAL texture count includes the live retained targets");
     std::vector<std::uint32_t> tables;
     swizzle_tables(tables);
     hw::TextureDecoder decoder;

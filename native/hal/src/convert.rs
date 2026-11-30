@@ -58,10 +58,6 @@ pub(crate) fn buffer_uses(usage: u64) -> wgt::BufferUses {
             wgt::BufferUses::STORAGE_READ_ONLY | wgt::BufferUses::STORAGE_READ_WRITE,
         ),
         (ffi::At1HalBufferUsage_Indirect, wgt::BufferUses::INDIRECT),
-        (
-            ffi::At1HalBufferUsage_QueryResolve,
-            wgt::BufferUses::QUERY_RESOLVE,
-        ),
     ] {
         if usage & flag != 0 {
             result |= state;

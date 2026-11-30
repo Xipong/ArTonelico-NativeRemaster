@@ -1562,7 +1562,7 @@ impl RenderState {
         for (buffer, usage) in &self.dependencies.buffers {
             let key = Arc::as_ptr(buffer) as usize;
             let exclusive =
-                usage.intersects(wgt::BufferUses::EXCLUSIVE | wgt::BufferUses::QUERY_RESOLVE);
+                usage.intersects(wgt::BufferUses::EXCLUSIVE);
             if !encoder.buffers.get(&key).is_some_and(|previous| {
                 previous.last == *usage && (!exclusive || self.segment_buffer_writes.contains(&key))
             }) {
@@ -2099,7 +2099,8 @@ pub unsafe extern "C" fn at1HalEncoderResolveQuerySet(
     let Some(mut state) = encoder.outside_pass() else {
         return;
     };
-    state.use_buffer(&buffer, wgt::BufferUses::QUERY_RESOLVE);
+    // Vulkan and DX12 write query results as a transfer to the destination.
+    state.use_buffer(&buffer, wgt::BufferUses::COPY_DST);
     if state.failed {
         return;
     }

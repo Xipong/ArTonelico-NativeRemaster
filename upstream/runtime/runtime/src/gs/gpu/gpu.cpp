@@ -488,7 +488,7 @@ bool g_timestamps = false;
 bool g_discrete_adapter = false;
 std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
 At1HalQuerySet g_queries = nullptr;
-At1HalBuffer g_query_resolve = nullptr, g_query_read = nullptr;
+At1HalBuffer g_query_read = nullptr;
 bool g_query_pending = false, g_query_ready = false;
 std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0;
 At1HalDevice g_device = nullptr;
@@ -1099,7 +1099,7 @@ struct Shapes {
     }
 } g_shapes;
 std::vector<std::uint32_t> g_shape_params;  // diagnostic shape offsets in the logical combined arena
-static const char *g_shader_backend = "webgpu";
+static const char *g_shader_backend = "unselected";
 
 // The submit thread can stage source data, finish the encoder, submit, and
 // present while the render owner begins the next frame. The handoff carries
@@ -5118,10 +5118,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame, Readbac
     if (g_fmv_seal.group) fmv_scene_encode(enc);
     if (readback.source) hw::export_dirty_surfaces(enc);
     readback.encode(enc);
-    if (measure) {
-        at1HalEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
-        at1HalEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
-    }
+    if (measure) at1HalEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_read, 0);
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     if (trace)
         trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
@@ -6042,7 +6039,6 @@ bool init(Mode m, const SurfaceTarget *target) {
         qd.type = At1HalQueryType_Timestamp;
         qd.count = 2;
         g_queries = at1HalDeviceCreateQuerySet(g_device, &qd);
-        g_query_resolve = make_buffer(16, At1HalBufferUsage_QueryResolve | At1HalBufferUsage_CopySrc);
         g_query_read = make_buffer(16, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
     }
 

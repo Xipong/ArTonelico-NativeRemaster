@@ -498,7 +498,6 @@ static const At1HalBufferUsage At1HalBufferUsage_Storage = 0x0000000000000080;
 
 static const At1HalBufferUsage At1HalBufferUsage_Indirect = 0x0000000000000100;
 
-static const At1HalBufferUsage At1HalBufferUsage_QueryResolve = 0x0000000000000200;
 
 typedef At1HalFlags At1HalColorWriteMask;
 

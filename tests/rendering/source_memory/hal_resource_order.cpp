@@ -31,6 +31,12 @@ struct Context {
         options.backendType = dx12 ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan; options.forceFallbackAdapter = software;
         adapter = at1HalSelectAdapter(instance, &options);
         require(adapter, "HAL adapter");
+        auto info = AT1_HAL_ADAPTER_INFO_INIT;
+        require(at1HalAdapterGetInfo(adapter, &info)==At1HalStatus_Success && info.backendType==options.backendType,
+                "requested HAL backend is active");
+        std::printf("HAL backend %s: %.*s (vendor %04x, device %04x)\n", backend,
+                    int(info.device.length), info.device.data, info.vendorID, info.deviceID);
+        at1HalAdapterInfoFreeMembers(info);
         timestamps = at1HalAdapterHasFeature(adapter, At1HalFeatureName_TimestampQuery);
         const At1HalFeatureName features[] = {
             At1HalFeatureName_TimestampQuery, At1HalFeatureName_TimestampQueryInsideEncoders,
@@ -344,7 +350,6 @@ static void completion(Context &c) {
         qd.count=c.encoder_timestamps ? 4 : 2;
         const auto bytes=qd.count*sizeof(std::uint64_t);
         auto query=at1HalDeviceCreateQuerySet(c.device,&qd);require(query,"timestamp query");
-        auto resolve=c.buffer(bytes,At1HalBufferUsage_QueryResolve|At1HalBufferUsage_CopySrc);
         auto mapped=c.buffer(bytes,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
         auto writes=AT1_HAL_PASS_TIMESTAMP_WRITES_INIT;writes.querySet=query;writes.beginningOfPassWriteIndex=0;writes.endOfPassWriteIndex=1;
         auto pd=AT1_HAL_COMPUTE_PASS_DESCRIPTOR_INIT;pd.timestampWrites=&writes;
@@ -353,13 +358,18 @@ static void completion(Context &c) {
             at1HalEncoderWriteTimestamp(e,query,2);
             at1HalEncoderWriteTimestamp(e,query,3);
         }
-        at1HalEncoderResolveQuerySet(e,query,0,qd.count,resolve,0);
-        at1HalEncoderCopyBufferToBuffer(e,resolve,0,mapped,0,bytes);
-        auto command=c.finish(e);at1HalQuerySetRelease(query);at1HalBufferRelease(resolve);c.submit(command);
+        at1HalEncoderResolveQuerySet(e,query,0,qd.count,mapped,0);
+        auto command=c.finish(e);at1HalQuerySetRelease(query);c.submit(command);
         const auto data=c.read(mapped,bytes);
         std::uint64_t ticks[4]{};
         std::memcpy(ticks,data.data(),bytes);
-        require(ticks[0]>0&&ticks[1]>=ticks[0]&&at1HalQueueGetTimestampPeriod(c.queue)>0,"timestamp query values and conversion period");
+        const auto period=at1HalQueueGetTimestampPeriod(c.queue);
+        if (!(ticks[0]>0 && ticks[1]>=ticks[0] && period>0)) {
+            std::fprintf(stderr, "timestamp values: pass=%llu,%llu encoder=%llu,%llu period_ns=%g\n",
+                         static_cast<unsigned long long>(ticks[0]), static_cast<unsigned long long>(ticks[1]),
+                         static_cast<unsigned long long>(ticks[2]), static_cast<unsigned long long>(ticks[3]), period);
+            require(false,"timestamp query values and conversion period");
+        }
         if (c.encoder_timestamps) require(ticks[2]>0 && ticks[3]>=ticks[2],"direct encoder timestamp values");
         at1HalBufferRelease(mapped);
     }
