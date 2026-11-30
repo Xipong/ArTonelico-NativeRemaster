@@ -16,7 +16,7 @@ struct At1HalBufferImpl {
     std::vector<std::uint8_t> bytes;
     std::uint8_t *external = nullptr;
     enum Map { unmapped, pending, mapped, failed } map = unmapped;
-    int copy_submit = 0;
+    int written_submit = 0;
     std::uint8_t *data() { return external ? external : bytes.data(); }
 };
 struct At1HalBindGroupImpl { At1HalBuffer buffers[8] = {}; };
@@ -707,7 +707,7 @@ void readback(bool profile) {
     for (std::uint32_t k = 0; k < 7; ++k) check(standalone[k] == 0x81000000u + k, "standalone source/offset changed");
     check(pending_maps.empty(), "readback left a dangling map callback");
     check(blocking_polls > 0, "deferred maps never exercised the native blocking poll");
-    if (profile) check(g_query_read->copy_submit > 0, "timestamp profiling never encoded a query copy");
+    if (profile) check(g_query_read->written_submit > 0, "timestamp results never reached the readback buffer");
     std::printf("readback%s mode=%d scales=1/4 submits=%d resolves=%d copies=%d maps=%d completions=%d unmaps=%d (deferred maps, nonzero offsets, serial/busy/failure/growth, full destination exact)\n",
                 profile ? "-profile" : "", post::mode(), submits, resolves, buffer_copies, maps, map_completions, unmaps);
 }
@@ -1518,14 +1518,14 @@ void at1HalEncoderCopyBufferToBuffer(At1HalEncoder e, At1HalBuffer from, std::ui
         fake::check(to->map == At1HalBufferImpl::unmapped || to->map == At1HalBufferImpl::failed, "copy submitted to a mapped buffer");
         fake::check(off + size <= from->bytes.size() && dst + size <= to->bytes.size(), "buffer copy out of bounds");
         std::memcpy(to->data() + dst, from->data() + off, size);
-        to->copy_submit = fake::submits;
+        to->written_submit = fake::submits;
         ++fake::buffer_copies;
         fake::copy_records.push_back({from, to, off, dst, size, fake::submits});
     });
 }
 void at1HalBufferMapAsync(At1HalBuffer b, At1HalMapMode, std::size_t offset, std::size_t size, At1HalBufferMapCallbackInfo cb) {
     fake::check(b->map == At1HalBufferImpl::unmapped || b->map == At1HalBufferImpl::failed, "duplicate map of a busy buffer");
-    fake::check(b->copy_submit > 0 && offset + size <= b->bytes.size(), "map preceded its copy submit");
+    fake::check(b->written_submit > 0 && offset + size <= b->bytes.size(), "map preceded its producer submit");
     const bool download = b == ps2::gs::gpu::g_readback || b == ps2::gs::gpu::g_pending.buffer;
     if (download) fake::check(ps2::gs::gpu::post::try_idle(), "download map preceded post::drain");
     b->map = At1HalBufferImpl::pending; ++fake::maps;
@@ -1599,7 +1599,12 @@ At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDesc
 }
 void at1HalEncoderResolveQuerySet(At1HalEncoder e, At1HalQuerySet q, std::uint32_t first, std::uint32_t count, At1HalBuffer target, std::uint64_t offset) {
     fake::check(!e->compute_open && first + count <= q->count, "invalid diagnostic query resolve");
-    e->ops.push_back([=] { std::memset(target->data() + offset, 0, count * 8); }); // no GPU timing claim
+    e->ops.push_back([=] {
+        fake::check(target->map == At1HalBufferImpl::unmapped && offset + count * 8 <= target->bytes.size(),
+                    "query resolve targets an unmapped in-bounds buffer");
+        std::memset(target->data() + offset, 0, count * 8); // no GPU timing claim
+        target->written_submit = fake::submits;
+    });
 }
 At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder e, const At1HalRenderPassDescriptor *) { return new At1HalRenderPassImpl{e}; }
 void at1HalRenderPassSetViewport(At1HalRenderPass p, float x, float y, float w, float h, float, float) {
