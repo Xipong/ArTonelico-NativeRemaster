@@ -166,7 +166,6 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
                '-DCMAKE_CXX_FLAGS=-ffp-contract=off','-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
                f'-DCMAKE_CXX_COMPILER={cc}',f'-DCMAKE_MAKE_PROGRAM={ninja}',
                f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DAT1_HAL_LIBRARY={hal_library}',
-               f'-DAT1_WEBGPU_INCLUDE_DIR={src / "third_party/webgpu-headers/include"}',
                f'-DAT1_NATIVE_SOURCE_DIR={native}',f'-DPS2_EMBEDDED_PLAYER_SOURCE={native / "port_launcher.cpp"}',
                '-DPS2_GAME_LIB=','-DPS2_RUNTIME_LIB=']
     started=time.perf_counter()

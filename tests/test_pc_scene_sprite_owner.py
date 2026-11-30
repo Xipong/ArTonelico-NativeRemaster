@@ -49,9 +49,9 @@ void swizzle_tables(std::vector<std::uint32_t> &out) {
     for (unsigned i = 0; i < out.size(); ++i) out[i] = i * 4;
 }
 }
-void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
-void wgpuTextureRelease(WGPUTexture) { std::abort(); }
-void wgpuTextureViewRelease(WGPUTextureView) { std::abort(); }
+void at1HalBufferRelease(At1HalBuffer) { std::abort(); }
+void at1HalTextureRelease(At1HalTexture) { std::abort(); }
+void at1HalTextureViewRelease(At1HalTextureView) { std::abort(); }
 namespace authored_scene { void invalidate_layout() {} }
 namespace ps2::gs::gpu::hw {
 void scene_dialogue_cancel() {} // This fixture never opens a dialogue capture.
@@ -60,8 +60,8 @@ struct Gen {
     unsigned w = 0, h = 0, logical_w = 0, logical_h = 0;
     bool widescreen = false;
     bool obsolete_extent = false;
-    WGPUTextureView color_view = nullptr;
-    WGPUTexture depth = nullptr, shadow = nullptr;
+    At1HalTextureView color_view = nullptr;
+    At1HalTexture depth = nullptr, shadow = nullptr;
     bool depth_owner = false;
     std::uint64_t scene_shadow_bytes = 0;
     ::at1::dialogue_scene::Receipt dialogue_paint{};
@@ -71,16 +71,16 @@ struct Gen {
     std::shared_ptr<const void> motion{};
     void release_color_scratch() { scene_shadow_bytes = 0; }
     std::weak_ptr<const void> sealed_color{};
-    WGPUBindGroup render_group = nullptr;
+    At1HalBindGroup render_group = nullptr;
     std::uint64_t render_gen = 0;
-    struct SrcGroup { std::uint64_t src = 0, gen = 0; WGPUBindGroup group = nullptr; };
+    struct SrcGroup { std::uint64_t src = 0, gen = 0; At1HalBindGroup group = nullptr; };
     SrcGroup src_groups[4]{};
     native_memory::Layout memory_layout{};
 };
-std::vector<WGPUBindGroup> released_groups;
+std::vector<At1HalBindGroup> released_groups;
 namespace memlog {
-void del_group(WGPUBindGroup group) { released_groups.push_back(group); }
-void del_texture(WGPUTexture texture) { wgpuTextureRelease(texture); }
+void del_group(At1HalBindGroup group) { released_groups.push_back(group); }
+void del_texture(At1HalTexture texture) { at1HalTextureRelease(texture); }
 }
 namespace live {
 using Pg = std::bitset<512>;
@@ -96,8 +96,8 @@ struct LOp {
     enum Kind { SceneCanvas, SourceWrite, MemoryImport } kind;
     unsigned after;
     Gen *g;
-    WGPUBindGroup canvas_group;
-    WGPUTexture canvas_scratch;
+    At1HalBindGroup canvas_group;
+    At1HalTexture canvas_scratch;
     native_memory::Layout memory_layout;
     std::uint64_t motion_epoch{};
     bool motion_host_import{};
@@ -173,7 +173,7 @@ class Owner(unittest.TestCase):
                 os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                 '-I' + str(RUNTIME_INCLUDE), '-I' + str(RUNTIME / 'engine/include'), '-I' + str(ROOT/'native'),
-                '-I' + str(GPU), '-I' + str(ROOT / 'third_party/webgpu-headers/include'),
+                '-I' + str(GPU), '-I' + str(ROOT / 'native/hal/include'),
                 str(p / 'test.cpp'), '-o', str(p / 'test'),
             ], check=True)
             subprocess.run([str(p / 'test')], check=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

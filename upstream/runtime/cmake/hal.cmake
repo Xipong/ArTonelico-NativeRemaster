@@ -1,16 +1,8 @@
-# The only graphics implementation is the project-owned direct HAL adapter.
-# The declaration-only WebGPU C interface is shared with renderer fixtures.
 set(AT1_HAL_SOURCE_DIR "${AT1_NATIVE_SOURCE_DIR}/hal" CACHE PATH "Direct HAL crate")
-set(AT1_WEBGPU_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/webgpu-headers/include"
-    CACHE PATH "Canonical graphics C declarations")
+set(AT1_HAL_INCLUDE_DIR "${AT1_HAL_SOURCE_DIR}/include")
 set(AT1_HAL_LIBRARY "" CACHE FILEPATH "Source-built at1_wgpu_hal static archive")
-# Retained pre-migration CMake caches may still contain these obsolete entries.
-# Remove them; they cannot select or link any graphics implementation.
-unset(PS2_WGPU_DIR CACHE)
-unset(PS2_WGPU_STATIC_LIBRARY CACHE)
-unset(PS2_WGPU_LIBRARY CACHE)
-if(NOT EXISTS "${AT1_WEBGPU_INCLUDE_DIR}/webgpu/wgpu.h")
-    message(FATAL_ERROR "Missing canonical HAL C declarations: ${AT1_WEBGPU_INCLUDE_DIR}")
+if(NOT EXISTS "${AT1_HAL_INCLUDE_DIR}/at1/hal.h")
+    message(FATAL_ERROR "Missing HAL declarations: ${AT1_HAL_INCLUDE_DIR}")
 endif()
 if(NOT AT1_HAL_LIBRARY)
     find_program(AT1_CARGO cargo REQUIRED)
@@ -32,8 +24,7 @@ if(NOT AT1_HAL_LIBRARY)
             --cargo "${AT1_CARGO}" --target-dir "${AT1_HAL_TARGET_DIR}" ${_hal_target_args}
         DEPENDS ${_hal_sources} "${AT1_HAL_SOURCE_DIR}/Cargo.toml"
             "${AT1_HAL_SOURCE_DIR}/Cargo.lock" "${AT1_HAL_SOURCE_DIR}/build.rs" "${_hal_builder}"
-            "${AT1_WEBGPU_INCLUDE_DIR}/webgpu/wgpu.h"
-            "${AT1_WEBGPU_INCLUDE_DIR}/webgpu/webgpu.h"
+            "${AT1_HAL_INCLUDE_DIR}/at1/hal.h"
         USES_TERMINAL VERBATIM)
     add_custom_target(at1_hal_build DEPENDS "${_hal_archive}")
     set(AT1_HAL_LIBRARY "${_hal_archive}")
@@ -42,7 +33,7 @@ elseif(NOT EXISTS "${AT1_HAL_LIBRARY}")
 endif()
 add_library(at1_wgpu_hal STATIC IMPORTED GLOBAL)
 set_target_properties(at1_wgpu_hal PROPERTIES IMPORTED_LOCATION "${AT1_HAL_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${AT1_WEBGPU_INCLUDE_DIR}")
+    INTERFACE_INCLUDE_DIRECTORIES "${AT1_HAL_INCLUDE_DIR}")
 if(TARGET at1_hal_build)
     add_dependencies(at1_wgpu_hal at1_hal_build)
 endif()

@@ -29,8 +29,8 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj/'native-ct16-consumer'
-    subprocess.run([cxx,*objects,'-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
-                    '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex','-pthread',
+    subprocess.run([cxx,*objects,'-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass',
+                    '-Wl,--wrap=at1HalSubmit','-pthread',
                     str(lib),'-Wl,-rpath,'+str(lib.parent),'-o',binary],
                    check=True, timeout=120)
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_') and k!='AT1_AUTHORED_SCENE_EXPAND_QA'}

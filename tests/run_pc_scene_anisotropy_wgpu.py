@@ -182,7 +182,7 @@ def build(fixture, obj, software, wgpu_library=None):
         else:
             dll = wgpu_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
-        headers = ROOT / 'third_party/webgpu-headers/include'
+        headers = ROOT / 'native/hal/include'
         subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
                         str(fixture), str(dll), '-Wl,-rpath,' + str(dll.parent), '-o', str(exe)],
                        check=True, timeout=120)

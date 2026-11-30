@@ -1,7 +1,7 @@
 #pragma once
 // Native texture resources. Packed source memory is an import ABI; no material
 // or fragment shader needs its addressing, CLUT or lifetime rules.
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -31,12 +31,12 @@ inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s
 }
 
 struct DecodedTexture {
-    WGPUBuffer pixels{},levels{};
+    At1HalBuffer pixels{},levels{};
     std::uint64_t bytes{};
     std::uint32_t width{},height{},level_count{};
     ~DecodedTexture() {
-        if(pixels)wgpuBufferRelease(pixels);
-        if(levels)wgpuBufferRelease(levels);
+        if(pixels)at1HalBufferRelease(pixels);
+        if(levels)at1HalBufferRelease(levels);
     }
 };
 
@@ -52,16 +52,16 @@ class TextureDecoder {
             return static_cast<std::size_t>(h);
         }
     };
-    WGPUDevice device_{};
-    WGPUQueue queue_{};
-    WGPUBuffer memory_{},tables_{},clut_{},unused_palette_{},palette_scratch_{},latched_scratch_{};
-    NativeParameterArena<64,WGPUBufferUsage_Storage> setups_;
-    struct LevelEntry { WGPUBuffer buffer{}; std::uint64_t used{}; };
+    At1HalDevice device_{};
+    At1HalQueue queue_{};
+    At1HalBuffer memory_{},tables_{},clut_{},unused_palette_{},palette_scratch_{},latched_scratch_{};
+    NativeParameterArena<64,At1HalBufferUsage_Storage> setups_;
+    struct LevelEntry { At1HalBuffer buffer{}; std::uint64_t used{}; };
     std::map<std::array<std::uint32_t,32>,LevelEntry> level_buffers_;
     std::uint64_t level_clock_{};
-    WGPUBindGroupLayout layout_{};
-    WGPUPipelineLayout pipeline_layout_{};
-    WGPUComputePipeline pipeline_{},palette_pipeline_{},finish_pipeline_{};
+    At1HalBindGroupLayout layout_{};
+    At1HalPipelineLayout pipeline_layout_{};
+    At1HalComputePipeline pipeline_{},palette_pipeline_{},finish_pipeline_{};
     NativeTextureOverlay overlay_;
     std::uint32_t samples_=1;
     std::uint64_t epoch_{},bytes_{},budget_evictions_{},revision_replacements_{};
@@ -78,17 +78,17 @@ class TextureDecoder {
     std::unordered_map<Key,Entry,Hash> cache_;
     std::uint64_t budget_=96ull<<20;
 
-    static WGPUStringView text(const char *value) { return {value,std::strlen(value)}; }
-    WGPUBuffer buffer(std::uint64_t bytes,WGPUBufferUsage usage,const void *initial=nullptr) {
-        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+    static At1HalStringView text(const char *value) { return {value,std::strlen(value)}; }
+    At1HalBuffer buffer(std::uint64_t bytes,At1HalBufferUsage usage,const void *initial=nullptr) {
+        auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.label=text("native decoded texture");
         desc.size=bytes;desc.usage=usage;desc.mappedAtCreation=initial!=nullptr;
-        auto value=wgpuDeviceCreateBuffer(device_,&desc);
+        auto value=at1HalDeviceCreateBuffer(device_,&desc);
         if(!value)throw std::runtime_error("Cannot allocate native decoded texture");
         if(initial) {
-            auto dst=wgpuBufferGetMappedRange(value,0,bytes);
-            if(!dst) {wgpuBufferRelease(value);throw std::runtime_error("Cannot initialize native texture descriptor");}
-            std::memcpy(dst,initial,bytes);wgpuBufferUnmap(value);
+            auto dst=at1HalBufferGetMappedRange(value,0,bytes);
+            if(!dst) {at1HalBufferRelease(value);throw std::runtime_error("Cannot initialize native texture descriptor");}
+            std::memcpy(dst,initial,bytes);at1HalBufferUnmap(value);
         }
         return value;
     }
@@ -98,30 +98,30 @@ class TextureDecoder {
     // Descriptors depend only on dimensions and mip count, not on source
     // address or palette generation. Cap the interned table; live textures
     // (and recorded bindings) retain their own immutable references.
-    WGPUBuffer retain_levels(const std::array<std::uint32_t,32> &levels) {
+    At1HalBuffer retain_levels(const std::array<std::uint32_t,32> &levels) {
         if(auto found=level_buffers_.find(levels);found!=level_buffers_.end()) {
             found->second.used=++level_clock_;
-            wgpuBufferAddRef(found->second.buffer);
+            at1HalBufferAddRef(found->second.buffer);
             return found->second.buffer;
         }
         constexpr std::size_t level_budget=64; // same maximum interned buffers
         if(level_buffers_.size()>=level_budget) {
             const auto oldest=std::min_element(level_buffers_.begin(),level_buffers_.end(),
                 [](const auto &a,const auto &b) {return a.second.used<b.second.used;});
-            wgpuBufferRelease(oldest->second.buffer);
+            at1HalBufferRelease(oldest->second.buffer);
             level_buffers_.erase(oldest);
         }
         auto &group=level_buffers_[levels];
         try {
-            group={buffer(sizeof(levels),WGPUBufferUsage_Storage,levels.data()),++level_clock_};
+            group={buffer(sizeof(levels),At1HalBufferUsage_Storage,levels.data()),++level_clock_};
         } catch(...) {
             level_buffers_.erase(levels);
             throw;
         }
-        wgpuBufferAddRef(group.buffer);return group.buffer;
+        at1HalBufferAddRef(group.buffer);return group.buffer;
     }
     void clear_levels() {
-        for(const auto &entry:level_buffers_)wgpuBufferRelease(entry.second.buffer);
+        for(const auto &entry:level_buffers_)at1HalBufferRelease(entry.second.buffer);
         level_buffers_.clear();level_clock_=0;
     }
 
@@ -144,19 +144,19 @@ public:
     void reset() {
         clear_cache();clear_levels();epoch_=0;
         setups_.reset();overlay_.reset();
-        if(latched_scratch_)wgpuBufferRelease(std::exchange(latched_scratch_,nullptr));
-        if(palette_scratch_)wgpuBufferRelease(palette_scratch_);
-        if(unused_palette_)wgpuBufferRelease(unused_palette_);
-        if(queue_)wgpuQueueRelease(queue_);
+        if(latched_scratch_)at1HalBufferRelease(std::exchange(latched_scratch_,nullptr));
+        if(palette_scratch_)at1HalBufferRelease(palette_scratch_);
+        if(unused_palette_)at1HalBufferRelease(unused_palette_);
+        if(queue_)at1HalQueueRelease(queue_);
         unused_palette_=palette_scratch_=nullptr;queue_=nullptr;
-        if(pipeline_)wgpuComputePipelineRelease(pipeline_);
-        if(palette_pipeline_)wgpuComputePipelineRelease(palette_pipeline_);
-        if(finish_pipeline_)wgpuComputePipelineRelease(finish_pipeline_);
-        if(pipeline_layout_)wgpuPipelineLayoutRelease(pipeline_layout_);
-        if(layout_)wgpuBindGroupLayoutRelease(layout_);
+        if(pipeline_)at1HalComputePipelineRelease(pipeline_);
+        if(palette_pipeline_)at1HalComputePipelineRelease(palette_pipeline_);
+        if(finish_pipeline_)at1HalComputePipelineRelease(finish_pipeline_);
+        if(pipeline_layout_)at1HalPipelineLayoutRelease(pipeline_layout_);
+        if(layout_)at1HalBindGroupLayoutRelease(layout_);
         pipeline_={};palette_pipeline_={};finish_pipeline_={};pipeline_layout_={};layout_={};device_={};
     }
-    bool init(WGPUDevice device,WGPUBuffer memory,WGPUBuffer tables,WGPUBuffer clut,std::uint32_t scale,
+    bool init(At1HalDevice device,At1HalBuffer memory,At1HalBuffer tables,At1HalBuffer clut,std::uint32_t scale,
               std::span<const std::uint32_t> source_tables,bool discrete_adapter=false) {
         // Battle materials alternate between more decoded images than fit in 96 MiB.
         // Allocate on demand and keep a bounded working set on dedicated GPUs.
@@ -170,57 +170,56 @@ public:
         }
         reset();device_=device;memory_=memory;tables_=tables;clut_=clut;samples_=std::max(1u,scale*scale);
         if(!overlay_.init(device,source_tables))return false;
-        queue_=wgpuDeviceGetQueue(device);
+        queue_=at1HalDeviceGetQueue(device);
         // The direct palette path is not taken with this zeroed placeholder.
         // A binding is still required by the common pipeline layout.
-        unused_palette_=buffer(sizeof(std::uint32_t),WGPUBufferUsage_Storage);
-        std::array<WGPUBindGroupLayoutEntry,7> entries{};
+        unused_palette_=buffer(sizeof(std::uint32_t),At1HalBufferUsage_Storage);
+        std::array<At1HalBindGroupLayoutEntry,7> entries{};
         for(unsigned i=0;i<entries.size();++i) {
-            entries[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;entries[i].binding=i;
-            entries[i].visibility=WGPUShaderStage_Compute;
-            entries[i].buffer.type=(i==4 || i==6)?WGPUBufferBindingType_Storage:WGPUBufferBindingType_ReadOnlyStorage;
+            entries[i]=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;entries[i].binding=i;
+            entries[i].visibility=At1HalShaderStage_Compute;
+            entries[i].buffer.type=(i==4 || i==6)?At1HalBufferBindingType_Storage:At1HalBufferBindingType_ReadOnlyStorage;
         }
-        auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        ld.entries=entries.data();ld.entryCount=entries.size();layout_=wgpuDeviceCreateBindGroupLayout(device_,&ld);
-        auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&layout_;
-        pipeline_layout_=wgpuDeviceCreatePipelineLayout(device_,&pd);
-        auto source=WGPU_SHADER_SOURCE_WGSL_INIT;source.code=text(shader());
-        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&source.chain;
-        auto module=wgpuDeviceCreateShaderModule(device_,&md);
+        auto ld=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        ld.entries=entries.data();ld.entryCount=entries.size();layout_=at1HalDeviceCreateBindGroupLayout(device_,&ld);
+        auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&layout_;
+        pipeline_layout_=at1HalDeviceCreatePipelineLayout(device_,&pd);
+        auto md=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.code = text(shader());
+        auto module=at1HalCompileShader(device_,&md);
         if(!module)return false;
-        auto cd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        auto cd=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.label=text("native texture import");cd.layout=pipeline_layout_;
         cd.compute.module=module;cd.compute.entryPoint=text("import_source_texels");
-        pipeline_=wgpuDeviceCreateComputePipeline(device_,&cd);
-        cd.compute.entryPoint=text("import_source_palette");palette_pipeline_=wgpuDeviceCreateComputePipeline(device_,&cd);
-        cd.compute.entryPoint=text("finish_native_texture");finish_pipeline_=wgpuDeviceCreateComputePipeline(device_,&cd);
-        wgpuShaderModuleRelease(module);
+        pipeline_=at1HalDeviceCreateComputePipeline(device_,&cd);
+        cd.compute.entryPoint=text("import_source_palette");palette_pipeline_=at1HalDeviceCreateComputePipeline(device_,&cd);
+        cd.compute.entryPoint=text("finish_native_texture");finish_pipeline_=at1HalDeviceCreateComputePipeline(device_,&cd);
+        at1HalShaderModuleRelease(module);
         return pipeline_ && palette_pipeline_ && finish_pipeline_ && queue_;
     }
     // Dedicated scratch cannot alias a live local transfer or scanout.
     // Each gather is consumed by its CLUT dispatch before the next gather.
-    WGPUBuffer gather_latched(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
-                             WGPUBuffer records,unsigned first,unsigned count,
+    At1HalBuffer gather_latched(At1HalEncoder encoder,At1HalComputePass &pass,
+                             At1HalBuffer records,unsigned first,unsigned count,
                              std::span<const native_memory::NativePlane> planes) {
-        constexpr unsigned capacity=512;
+        constexpr unsigned capacity=texture_import::clut_submit_capacity;
         if(!pipeline_ || !count || count>capacity || planes.empty()) return nullptr;
-        if(!latched_scratch_)latched_scratch_=buffer(capacity*256u*4u,WGPUBufferUsage_Storage);
-        if(!pass)pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
+        if(!latched_scratch_)latched_scratch_=buffer(capacity*256u*4u,At1HalBufferUsage_Storage);
+        if(!pass)pass=at1HalEncoderBeginComputePass(encoder,nullptr);
         overlay_.gather_latched(pass,tables_,records,memory_,latched_scratch_,first,count,samples_,planes);
         return latched_scratch_;
     }
     // The ordered renderer calls this outside a pass. Returned buffers are
     // immutable until their last native draw has completed; WGPU command refs
     // retain them even when a later source-memory generation evicts the cache.
-    std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder enc,const std::uint32_t *setup,std::uint64_t epoch,
+    std::shared_ptr<DecodedTexture> decode(At1HalEncoder enc,const std::uint32_t *setup,std::uint64_t epoch,
                                          std::span<const native_memory::NativePlane> native_sources={}) {
-        return decode(enc,setup,epoch,native_sources,[](std::uint64_t) {});
+        return decode(enc,setup,epoch,native_sources,[] {});
     }
 
-    // On a miss, the caller may close/submit its current encoder before the
-    // import. The reference then names the *new* encoder for the actual work.
+    // The caller closes an overlapping render pass before recording an import.
     template<class BeforeImport>
-    std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder &enc,const std::uint32_t *setup,std::uint64_t epoch,
+    std::shared_ptr<DecodedTexture> decode(At1HalEncoder enc,const std::uint32_t *setup,std::uint64_t epoch,
                                          std::span<const native_memory::NativePlane> native_sources,BeforeImport before_import,
                                          std::uint64_t packed_revision=0,texture_import::PaletteIdentity palette={},
                                          bool trace_replacements=false) {
@@ -269,15 +268,12 @@ public:
             cache_.erase(found);
             ++revision_replacements_;
         }
-        // Charge only new dispatches. The caller may submit a closed prefix
-        // and replace the encoder before this miss records any new work.
         const bool finish_inline=native_sources.empty();
         const bool overlay_palette=direct_palette && !finish_inline;
         // CT32 and Z32 already have their final word representation even
         // after ordered alias overlays. Other formats still need conversion.
         const bool finish_after=!finish_inline && (direct_palette || (setup[14]!=0u && setup[14]!=0x30u));
-        before_import(1u+unsigned(finish_after)+unsigned(overlay_palette)+
-            std::uint64_t(native_sources.size())*(direct_palette ? 2u : 1u));
+        before_import();
         std::array<std::uint32_t,64> state{};std::copy_n(setup,60,state.data());state[60]=samples_;
         state[61]=level_count;
         state[62]=finish_inline;
@@ -292,7 +288,7 @@ public:
             words+=w*h;
         }
         const auto columns=(width+7u)/8u;
-        const WGPUExtent3D grid{columns,(tiles+columns-1u)/columns,1};
+        const At1HalExtent3D grid{columns,(tiles+columns-1u)/columns,1};
         const std::uint64_t pixels_bytes=std::uint64_t(words)*4;
         const std::uint64_t bytes=pixels_bytes+sizeof(levels);
         while(!cache_.empty() && bytes_+bytes>budget_) {
@@ -304,25 +300,25 @@ public:
         value->width=width;value->height=height;value->level_count=state[61];
         const auto descriptor=setups_.upload(device_,queue_,state);
         value->levels=retain_levels(levels);
-        value->pixels=buffer(pixels_bytes,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
+        value->pixels=buffer(pixels_bytes,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
         // Unlatched aliased palettes are temporary. Import writes all 256
         // entries, then overlays and finish consume them in this same pass.
         // Neither a material nor a frozen/motion draw binds this scratch.
-        if(overlay_palette && !palette_scratch_)palette_scratch_=buffer(1024,WGPUBufferUsage_Storage);
-        const std::array<WGPUBuffer,7> buffers{memory_,tables_,clut_,nullptr,value->pixels,value->levels,
+        if(overlay_palette && !palette_scratch_)palette_scratch_=buffer(1024,At1HalBufferUsage_Storage);
+        const std::array<At1HalBuffer,7> buffers{memory_,tables_,clut_,nullptr,value->pixels,value->levels,
             overlay_palette?palette_scratch_:unused_palette_};
-        std::array<WGPUBindGroupEntry,7> entries{};
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=WGPU_WHOLE_SIZE;}
+        std::array<At1HalBindGroupEntry,7> entries{};
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=AT1_HAL_WHOLE_SIZE;}
         descriptor.bind(entries[3]);
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entries=entries.data();gd.entryCount=entries.size();
-        auto group=wgpuDeviceCreateBindGroup(device_,&gd);
+        auto gd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entries=entries.data();gd.entryCount=entries.size();
+        auto group=at1HalDeviceCreateBindGroup(device_,&gd);
         if(!group)throw std::runtime_error("Cannot bind native texture import");
-        auto pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
-        wgpuComputePassEncoderSetPipeline(pass,pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);
+        auto pass=at1HalEncoderBeginComputePass(enc,nullptr);
+        at1HalComputePassSetPipeline(pass,pipeline_);at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+        at1HalComputePassDispatchWorkgroups(pass,grid.width,grid.height,1);
         if(overlay_palette) {
-            wgpuComputePassEncoderSetPipeline(pass,palette_pipeline_);
-            wgpuComputePassEncoderDispatchWorkgroups(pass,4,1,1);
+            at1HalComputePassSetPipeline(pass,palette_pipeline_);
+            at1HalComputePassDispatchWorkgroups(pass,4,1,1);
         }
         // Every phase binds the imported buffers as storage and reads a fixed
         // source generation. No draw/transfer interleaves with the overlays.
@@ -331,11 +327,11 @@ public:
         overlay_.apply(pass,tables_,descriptor,value->levels,value->pixels,
             overlay_palette?palette_scratch_:nullptr,native_sources,grid);
         if(finish_after) {
-            wgpuComputePassEncoderSetPipeline(pass,finish_pipeline_);
-            wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-            wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);
+            at1HalComputePassSetPipeline(pass,finish_pipeline_);
+            at1HalComputePassSetBindGroup(pass,0,group,0,nullptr);
+            at1HalComputePassDispatchWorkgroups(pass,grid.width,grid.height,1);
         }
-        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
+        at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);at1HalBindGroupRelease(group);
         std::vector<std::uint64_t> overlays;
         overlays.reserve(native_sources.size());
         for(const auto &plane:native_sources)overlays.push_back(plane.revision);

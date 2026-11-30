@@ -14,23 +14,23 @@ namespace at1::wgpu_scene {
 class HeldSceneTarget {
 public:
     using Lease = std::shared_ptr<const HeldSceneTarget>;
-    static Lease retain(PoseTarget, std::uint64_t generation, WGPUTexture color, WGPUTexture depth,
+    static Lease retain(PoseTarget, std::uint64_t generation, At1HalTexture color, At1HalTexture depth,
                         std::uint32_t depth_max, float x_scale=1.f);
     ~HeldSceneTarget();
     HeldSceneTarget(const HeldSceneTarget &) = delete;
     HeldSceneTarget &operator=(const HeldSceneTarget &) = delete;
     PoseTarget layout() const noexcept { return layout_; }
     std::uint64_t generation() const noexcept { return generation_; }
-    WGPUTexture color() const noexcept { return color_; }
-    WGPUTexture depth() const noexcept { return depth_; }
+    At1HalTexture color() const noexcept { return color_; }
+    At1HalTexture depth() const noexcept { return depth_; }
     EffectTarget views() const noexcept { return views_; }
     bool disjoint(const HeldSceneTarget &) const noexcept;
 
 private:
-    HeldSceneTarget(PoseTarget, std::uint64_t, WGPUTexture, WGPUTexture, std::uint32_t, float);
+    HeldSceneTarget(PoseTarget, std::uint64_t, At1HalTexture, At1HalTexture, std::uint32_t, float);
     PoseTarget layout_;
     std::uint64_t generation_;
-    WGPUTexture color_, depth_;
+    At1HalTexture color_, depth_;
     EffectTarget views_;
 };
 
@@ -60,11 +60,11 @@ public:
     // must submit on the same ordered queue or release the previous command
     // buffer/encoder before any further recording may reuse that scratch.
     virtual bool record_to(const MotionScene &right, scene_motion::Sample,
-                           WGPUCommandEncoder, const HeldSceneTarget &) const = 0;
+                           At1HalEncoder, const HeldSceneTarget &) const = 0;
     // Record one ordered transaction across the supplied encoders. The
     // caller finishes every used encoder and submits them in this order.
     virtual unsigned record_ordered(const MotionScene &right,scene_motion::Sample sample,
-            std::span<const WGPUCommandEncoder> encoders,const HeldSceneTarget &output) const {
+            std::span<const At1HalEncoder> encoders,const HeldSceneTarget &output) const {
         return !encoders.empty() && record_to(right,sample,encoders.front(),output) ? 1u : 0u;
     }
     // Report only the matrix actually used by record_to, with complete world
@@ -90,7 +90,7 @@ struct HeldWorldSource {
     std::uint64_t token{};
     std::int64_t deadline_ns{};
     scene_motion::SourceTime timeline;
-    WGPUTexture color{};
+    At1HalTexture color{};
     explicit operator bool() const noexcept { return token!=0; }
     bool operator==(const HeldWorldSource &) const = default;
 };
@@ -141,7 +141,7 @@ struct MotionRecording {
 // nonoverlapping; no submit, surface access, poll, sleep or ACK.
 class MotionPresenter {
 public:
-    explicit MotionPresenter(WGPUDevice device);
+    explicit MotionPresenter(At1HalDevice device);
     void reset() noexcept;
     [[nodiscard]] ScenePlayback::SourceTicket publish(const MotionSource &, const EffectRenderer &,
         const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
@@ -163,11 +163,11 @@ public:
     // requires the exact source and output completions. Keep the bank exclusive
     // through the optional submission and any downstream consumer, even if
     // the qualification is retired.
-    [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &, WGPUCommandEncoder,
+    [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &, At1HalEncoder,
                                              HeldSceneTarget::Lease output);
     [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &,
-        std::span<const WGPUCommandEncoder>, HeldSceneTarget::Lease, unsigned &used);
-    [[nodiscard]] MotionRecording try_record(const MotionSlot &, WGPUCommandEncoder,
+        std::span<const At1HalEncoder>, HeldSceneTarget::Lease, unsigned &used);
+    [[nodiscard]] MotionRecording try_record(const MotionSlot &, At1HalEncoder,
                                              HeldSceneTarget::Lease output);
     // Report the actual queue index for that recording (or {} on failure),
     // transferring a worker receipt back to the render owner if needed.
@@ -211,7 +211,7 @@ private:
     void advance_source(const MotionSource &) noexcept;
     bool window_valid(const MotionSlot &, bool prepare) const noexcept;
     MotionRecording try_record(const MotionSlot &, const EffectRenderer *,
-        std::span<const WGPUCommandEncoder>, HeldSceneTarget::Lease, unsigned &used);
+        std::span<const At1HalEncoder>, HeldSceneTarget::Lease, unsigned &used);
     void retire() noexcept;
     ScenePlayback playback_;
     const std::uint64_t owner_;

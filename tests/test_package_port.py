@@ -732,7 +732,9 @@ class ExportTests(unittest.TestCase):
         expected = {'native/hal/Cargo.toml': b'[package]\nname="fixture"\n',
                     'native/hal/Cargo.lock': b'version = 4\n',
                     'native/hal/build.rs': b'fn main() {}\n',
+                    'native/hal/include/at1/hal.h': b'#pragma once\n',
                     'native/hal/src/lib.rs': b'pub fn direct_hal() {}\n'}
+        expected.update({name: (PROJECT / name).read_bytes() for name in port.HAL_DECLARATION_LICENSES})
         for name, data in expected.items():
             put(self.project, name, data)
         excluded = 'native/hal/target/debug/build/generated.rs'
@@ -744,15 +746,15 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn(excluded, archive.namelist())
 
     def test_source_retains_vendored_license_and_notice_files(self):
-        # The real pinned WGPU headers have LICENSE.MIT and LICENSE.BSD-3-Clause.
+        # Retain third-party notices with non-source suffixes.
         # Their legal texts must survive SOURCE export with non-source suffixes.
         expected = {}
         for name in ('LICENSE', 'LICENSE.MIT', 'LICENSE.BSD-3-Clause', 'LICENCE', 'COPYING.vendor', 'NOTICE'):
-            relative = 'third_party/webgpu-headers/' + name
+            relative = 'third_party/dr_flac/' + name
             expected[relative] = ('unchanged invented license ' + name + '\n').encode()
             put(self.project, relative, expected[relative])
-        excluded = ('third_party/webgpu-headers/LICENSE.elf',
-                    'third_party/webgpu-headers/NOTICE.dds',
+        excluded = ('third_party/dr_flac/LICENSE.elf',
+                    'third_party/dr_flac/NOTICE.dds',
                     'tests/private/LICENSE.MIT', 'localization/NOTICE')
         for name in excluded:
             put(self.project, name, b'private or non-source fixture')

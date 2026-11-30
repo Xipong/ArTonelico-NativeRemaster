@@ -157,7 +157,7 @@ def build(args):
     (obj/'shaders.cpp').write_text('\n'.join(f'extern const char {sym}[]=R"FMV({shader_text[name]})FMV";' for sym,name in shaders))
     sources=[local(own_sources[0]),obj/'boundaries.cpp',obj/'memory.cpp',obj/'shaders.cpp',*map(local,native_sources)]
     includes=(obj,local(R/'src'),local(R/'include'),local(ROOT/'native'),local(engine/'include'),
-              G,G.parent,R/'src',R/'include',engine/'include',ROOT/'native',ROOT/'third_party/webgpu-headers/include')
+              G,G.parent,R/'src',R/'include',engine/'include',ROOT/'native',ROOT/'native/hal/include')
     flags=[os.environ.get('CXX','c++'),'-std=c++20','-DPS2_GPU','-O0','-ffp-contract=off',
         '-ffunction-sections','-fdata-sections',*['-I'+str(p) for p in includes]]
     def compile_one(src):

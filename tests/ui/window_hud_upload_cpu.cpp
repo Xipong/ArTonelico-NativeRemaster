@@ -1,29 +1,27 @@
 // Production GPU staging, with an in-memory WebGPU transport. No real GPU.
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 #include "at1_window_ui.hpp"
-#include "gs/gpu/ordered_scene_queue.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstring>
 #include <iostream>
 
 namespace ui=at1::window_ui;
-namespace ordered_scene_queue=ps2::gs::gpu::ordered_scene_queue;
-struct WGPUBufferImpl { std::vector<std::uint8_t> bytes; };
-struct WGPUBindGroupImpl {};
+struct At1HalBufferImpl { std::vector<std::uint8_t> bytes; };
+struct At1HalBindGroupImpl {};
 namespace {
 std::uint64_t bytes_written=0, creates=0, writes=0;
 bool fail_group=false;
 }
-extern "C" WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice,const WGPUBufferDescriptor *d) {
-    ++creates;return new WGPUBufferImpl{std::vector<std::uint8_t>(d->size)};
+extern "C" At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *d) {
+    ++creates;return new At1HalBufferImpl{std::vector<std::uint8_t>(d->size)};
 }
-extern "C" void wgpuBufferRelease(WGPUBuffer b) {delete b;}
-extern "C" WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice,const WGPUBindGroupDescriptor *) {
-    return fail_group?nullptr:new WGPUBindGroupImpl;
+extern "C" void at1HalBufferRelease(At1HalBuffer b) {delete b;}
+extern "C" At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *) {
+    return fail_group?nullptr:new At1HalBindGroupImpl;
 }
-extern "C" void wgpuBindGroupRelease(WGPUBindGroup g) {delete g;}
-extern "C" void wgpuQueueWriteBuffer(WGPUQueue,WGPUBuffer b,std::uint64_t off,const void *data,std::size_t bytes) {
+extern "C" void at1HalBindGroupRelease(At1HalBindGroup g) {delete g;}
+extern "C" void at1HalQueueWriteBuffer(At1HalQueue,At1HalBuffer b,std::uint64_t off,const void *data,std::size_t bytes) {
     assert(bytes && !(bytes%4) && !(off%4) && off<=b->bytes.size() && bytes<=b->bytes.size()-off);
     std::memcpy(b->bytes.data()+off,data,bytes);bytes_written+=bytes;++writes;
 }
@@ -32,14 +30,14 @@ namespace {
 ui::Pictures<WindowLayer> g_window_pictures;
 enum class Mode { primary };
 constexpr auto g_mode=Mode::primary;
-const auto g_device=reinterpret_cast<WGPUDevice>(1);
-const auto g_surface=reinterpret_cast<WGPUSurface>(1);
-WGPUQueue g_queue=nullptr;
-WGPUBindGroupLayout g_window_layout=nullptr;
+const auto g_device=reinterpret_cast<At1HalDevice>(1);
+const auto g_surface=reinterpret_cast<At1HalSurface>(1);
+At1HalQueue g_queue=nullptr;
+At1HalBindGroupLayout g_window_layout=nullptr;
 std::atomic<bool> g_device_lost=false;
 unsigned g_surface_width=1920,g_surface_height=1080;
 struct {std::uint64_t maxBufferSize=1<<20,maxStorageBufferBindingSize=1<<20;} g_video_limits;
-WGPURenderPipeline g_window_pipeline=nullptr;
+At1HalRenderPipeline g_window_pipeline=nullptr;
 }
 #include "window_hud_upload_functions.inc"
 
@@ -91,7 +89,7 @@ int main() {
     const char *failure=nullptr;
     assert(!draw_window_ui(hud,&failure) && !std::strcmp(failure,"window-pipeline-unavailable"));
     assert(!creates && !writes);
-    g_window_pipeline=reinterpret_cast<WGPURenderPipeline>(1);
+    g_window_pipeline=reinterpret_cast<At1HalRenderPipeline>(1);
     hud.images.clear();
     std::uint64_t naive=0,naive_creates=0;
     for(unsigned i=0;i<48;++i) {

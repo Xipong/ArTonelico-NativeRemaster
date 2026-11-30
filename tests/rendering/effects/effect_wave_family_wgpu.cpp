@@ -2,7 +2,7 @@
 // comes from the original retail dispatcher and author; the candidate Group
 // comes from the packet-free native recipe. Neither is reconstructed from GS.
 #include "at1/wgpu_effect.hpp"
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 
 #include <algorithm>
 #include <atomic>
@@ -28,40 +28,40 @@ unsigned texture_refusals{}, vertex_refusals{};
 }
 
 extern "C" {
-WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice, const WGPUTextureDescriptor *);
-WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice device, const WGPUTextureDescriptor *desc) {
+At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice, const At1HalTextureDescriptor *);
+At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice device, const At1HalTextureDescriptor *desc) {
     if (std::exchange(refuse_texture, false)) { ++texture_refusals; return nullptr; }
-    return __real_wgpuDeviceCreateTexture(device, desc);
+    return __real_at1HalDeviceCreateTexture(device, desc);
 }
-WGPUBuffer __real_wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *);
-WGPUBuffer __wrap_wgpuDeviceCreateBuffer(WGPUDevice device, const WGPUBufferDescriptor *desc) {
-    if (refuse_vertex && (desc->usage & WGPUBufferUsage_Vertex)) { ++vertex_refusals; return nullptr; }
-    return __real_wgpuDeviceCreateBuffer(device, desc);
+At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *);
+At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device, const At1HalBufferDescriptor *desc) {
+    if (refuse_vertex && (desc->usage & At1HalBufferUsage_Vertex)) { ++vertex_refusals; return nullptr; }
+    return __real_at1HalDeviceCreateBuffer(device, desc);
 }
 }
 
 namespace {
 struct Attachment {
-    WGPUTexture color{}, depth{};
-    WGPUTextureView cv{}, dv{};
+    At1HalTexture color{}, depth{};
+    At1HalTextureView cv{}, dv{};
     unsigned width, height;
-    Attachment(WGPUDevice device, unsigned w, unsigned h) : width(w), height(h) {
-        auto desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    Attachment(At1HalDevice device, unsigned w, unsigned h) : width(w), height(h) {
+        auto desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
         desc.size = {w,h,1};
-        desc.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc | WGPUTextureUsage_TextureBinding;
+        desc.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc | At1HalTextureUsage_TextureBinding;
         desc.format = gpu::Painter::color_format;
-        color = wgpuDeviceCreateTexture(device,&desc);
+        color = at1HalDeviceCreateTexture(device,&desc);
         desc.format = gpu::Painter::depth_format;
-        desc.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
-        depth = wgpuDeviceCreateTexture(device,&desc);
+        desc.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc;
+        depth = at1HalDeviceCreateTexture(device,&desc);
         assert(color && depth);
-        cv = wgpuTextureCreateView(color,nullptr);
-        dv = wgpuTextureCreateView(depth,nullptr);
+        cv = at1HalTextureCreateView(color,nullptr);
+        dv = at1HalTextureCreateView(depth,nullptr);
         assert(cv && dv);
     }
     ~Attachment() {
-        wgpuTextureViewRelease(cv); wgpuTextureViewRelease(dv);
-        wgpuTextureRelease(color); wgpuTextureRelease(depth);
+        at1HalTextureViewRelease(cv); at1HalTextureViewRelease(dv);
+        at1HalTextureRelease(color); at1HalTextureRelease(depth);
     }
 };
 
@@ -72,10 +72,10 @@ struct Readback {
 };
 
 class Witness {
-    WGPUInstance instance{};
-    WGPUAdapter adapter{};
-    WGPUDevice device{};
-    WGPUQueue queue{};
+    At1HalContext instance{};
+    At1HalAdapter adapter{};
+    At1HalDevice device{};
+    At1HalQueue queue{};
     std::atomic_uint errors{};
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
@@ -86,36 +86,36 @@ class Witness {
     std::set<std::pair<std::uint32_t,std::uint32_t>> modes;
     std::set<at1::effect_wave::Axis> axes, refusal_axes;
 
-    Readback read(WGPUCommandEncoder encoder, const Attachment &target) {
+    Readback read(At1HalEncoder encoder, const Attachment &target) {
         const auto pitch = (target.width*4+255)&~255u;
         const std::uint64_t plane = std::uint64_t(pitch)*target.height;
-        auto desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+        auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size = plane*2;
-        desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
-        const auto buffer = wgpuDeviceCreateBuffer(device,&desc);
+        desc.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+        const auto buffer = at1HalDeviceCreateBuffer(device,&desc);
         assert(buffer);
-        auto src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-        auto dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+        auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
         src.texture = target.color;
         dst.buffer = buffer; dst.layout.bytesPerRow = pitch;
-        const WGPUExtent3D extent{target.width,target.height,1};
-        wgpuCommandEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        src.texture = target.depth; src.aspect = WGPUTextureAspect_DepthOnly;
+        const At1HalExtent3D extent{target.width,target.height,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+        src.texture = target.depth; src.aspect = At1HalTextureAspect_DepthOnly;
         dst.layout.offset = plane;
-        wgpuCommandEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        const auto commands = wgpuCommandEncoderFinish(encoder,nullptr);
+        at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+        const auto commands = at1HalEncoderFinish(encoder,nullptr);
         assert(commands);
-        wgpuQueueSubmit(queue,1,&commands);
-        auto cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+        at1HalSubmit(queue,1,&commands);
+        auto cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
         std::atomic_int mapped{};
-        cb.mode = WGPUCallbackMode_AllowSpontaneous; cb.userdata1 = &mapped;
-        cb.callback = [](WGPUMapAsyncStatus status,WGPUStringView,void *p,void *) {
-            *static_cast<std::atomic_int *>(p) = status==WGPUMapAsyncStatus_Success ? 1 : -1;
+        cb.userdata1 = &mapped;
+        cb.callback = [](At1HalMapAsyncStatus status,At1HalStringView,void *p) {
+            *static_cast<std::atomic_int *>(p) = status==At1HalMapAsyncStatus_Success ? 1 : -1;
         };
-        wgpuBufferMapAsync(buffer,WGPUMapMode_Read,0,desc.size,cb);
-        while (!mapped.load()) wgpuDevicePoll(device,true,nullptr);
+        at1HalBufferMapAsync(buffer,At1HalMapMode_Read,0,desc.size,cb);
+        while (!mapped.load()) at1HalDevicePoll(device,true,nullptr);
         assert(mapped.load()==1);
-        const auto *raw = static_cast<const std::byte *>(wgpuBufferGetConstMappedRange(buffer,0,desc.size));
+        const auto *raw = static_cast<const std::byte *>(at1HalBufferGetConstMappedRange(buffer,0,desc.size));
         assert(raw);
         Readback result;
         result.color.resize(std::size_t(target.width)*target.height);
@@ -124,8 +124,8 @@ class Witness {
             std::memcpy(result.color.data()+std::size_t(y)*target.width,raw+std::size_t(y)*pitch,target.width*4);
             std::memcpy(result.depth.data()+std::size_t(y)*target.width,raw+plane+std::size_t(y)*pitch,target.width*4);
         }
-        wgpuBufferUnmap(buffer); wgpuBufferRelease(buffer);
-        wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+        at1HalBufferUnmap(buffer); at1HalBufferRelease(buffer);
+        at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
         assert(errors.load()==0);
         return result;
     }
@@ -156,8 +156,8 @@ class Witness {
                     const Attachment &target,float aperture, bool fail_texture=false, bool fail_vertex=false,
                     bool obstruct=true, bool invalid_order=false) {
         const gpu::EffectTarget destination{target.cv,target.dv,nullptr,target.width,target.height,0xffffffu,aperture};
-        const auto encoder = wgpuDeviceCreateCommandEncoder(device,nullptr);
-        assert(encoder && clear.encode(encoder,{target.cv,target.dv,WGPULoadOp_Clear,{17/255.,31/255.,47/255.,1}},nullptr,0,{}));
+        const auto encoder = at1HalBeginEncoding(device,nullptr);
+        assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1HalLoadOp_Clear,{17/255.,31/255.,47/255.,1}},nullptr,0,{}));
         if (obstruct) {
             const auto obstruction = renderer.prepare(marker(clip),destination,{});
             assert(obstruction && renderer.record(encoder,*obstruction));
@@ -193,41 +193,29 @@ class Witness {
 
 public:
     Witness() {
-        instance = wgpuCreateInstance(nullptr); assert(instance);
-        auto options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-        options.backendType = WGPUBackendType_Vulkan;
-        auto acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-        acb.mode = WGPUCallbackMode_AllowProcessEvents; acb.userdata1 = &adapter;
-        acb.callback = [](WGPURequestAdapterStatus status,WGPUAdapter value,WGPUStringView,void *p,void *) {
-            assert(status==WGPURequestAdapterStatus_Success);
-            *static_cast<WGPUAdapter *>(p) = value;
-        };
-        wgpuInstanceRequestAdapter(instance,&options,acb);
-        while (!adapter) wgpuInstanceProcessEvents(instance);
-        auto info = WGPU_ADAPTER_INFO_INIT;
-        assert(wgpuAdapterGetInfo(adapter,&info)==WGPUStatus_Success && info.backendType==WGPUBackendType_Vulkan);
+        instance = at1HalCreateContext(nullptr); assert(instance);
+        auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
+        options.backendType = At1HalBackendType_Vulkan;
+        adapter = at1HalSelectAdapter(instance,&options);
+        assert(adapter);
+        auto info = AT1_HAL_ADAPTER_INFO_INIT;
+        assert(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success && info.backendType==At1HalBackendType_Vulkan);
         std::cout << family_name << " Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
-        wgpuAdapterInfoFreeMembers(info);
-        auto desc = WGPU_DEVICE_DESCRIPTOR_INIT;
+        at1HalAdapterInfoFreeMembers(info);
+        auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         desc.uncapturedErrorCallbackInfo.userdata1 = &errors;
-        desc.uncapturedErrorCallbackInfo.callback = [](const WGPUDevice *,WGPUErrorType,WGPUStringView message,void *p,void *) {
+        desc.uncapturedErrorCallbackInfo.callback = [](const At1HalDevice *,At1HalErrorType,At1HalStringView message,void *p) {
             ++*static_cast<std::atomic_uint *>(p);
             std::cerr.write(message.data,message.length) << '\n';
         };
-        auto dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-        dcb.mode = WGPUCallbackMode_AllowProcessEvents; dcb.userdata1 = &device;
-        dcb.callback = [](WGPURequestDeviceStatus status,WGPUDevice value,WGPUStringView,void *p,void *) {
-            assert(status==WGPURequestDeviceStatus_Success);
-            *static_cast<WGPUDevice *>(p) = value;
-        };
-        wgpuAdapterRequestDevice(adapter,&desc,dcb);
-        while (!device) wgpuInstanceProcessEvents(instance);
-        queue = wgpuDeviceGetQueue(device); assert(queue);
+        device = at1HalOpenDevice(adapter,&desc);
+        assert(device);
+        queue = at1HalDeviceGetQueue(device); assert(queue);
         assert(renderer.init(device,queue,gpu::NearDepth::large));
         assert(clear.init(device,gpu::NearDepth::large));
     }
     ~Witness() {
-        wgpuDevicePoll(device,true,nullptr);
+        at1HalDevicePoll(device,true,nullptr);
         if (!cases || visible!=cases || wave_controls!=cases || order_controls!=cases ||
             blend_controls!=cases || !depth_controls || errors.load())
             std::cerr << family_name << " control cases=" << cases << " visible=" << visible << " geometry=" << wave_controls
@@ -251,8 +239,8 @@ public:
                   << " layered_cases=" << layered_cases << " coverage_cases=" << coverage_cases
                   << " texture_refusals=" << texture_refusals << " vertex_refusals=" << vertex_refusals << '\n';
         renderer.reset(); clear.reset();
-        wgpuQueueRelease(queue); wgpuDeviceRelease(device);
-        wgpuAdapterRelease(adapter); wgpuInstanceRelease(instance);
+        at1HalQueueRelease(queue); at1HalDeviceRelease(device);
+        at1HalAdapterRelease(adapter); at1HalContextRelease(instance);
     }
     void compare(const model::Group &original,const model::Group &native,std::uint32_t mode,std::uint32_t subtype) {
         // Select the multi-generation source inputs once per dispatch identity

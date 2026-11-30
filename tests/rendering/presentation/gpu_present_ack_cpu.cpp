@@ -26,7 +26,7 @@ std::mutex mutex;
 std::condition_variable cv;
 std::vector<Ack> acks;
 unsigned overlay_allocated=0, overlay_released=0;
-bool fail_overlay_group=false, fail_overlay_validation=false;
+bool fail_overlay_group=false, fail_overlay_pipeline=false;
 template<class Handle> Handle overlay_resource() {
     return reinterpret_cast<Handle>(std::uintptr_t(1000+ ++overlay_allocated));
 }
@@ -36,27 +36,27 @@ template<class Handle> void release_overlay(Handle handle) {
 }
 bool block = false, inside_present = false, release = false;
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
-std::vector<WGPUCommandBuffer> submitted_commands;
+std::vector<At1HalCommandBuffer> submitted_commands;
 // Hold only the optional command encoder handed to Finish. Canonical
 // command buffers stay independent and their queue/ACKs remain observable.
 struct OptionalFinish {
     std::mutex mutex;
     std::condition_variable cv;
     std::thread::id render_owner;
-    WGPUCommandEncoder encoder{};
+    At1HalEncoder encoder{};
     unsigned entered{}, finished{}, released{}, queued{}, wakes{};
     bool allowed{};
 } optional_finish;
 struct ParallelFinish {
     std::mutex mutex;
     std::condition_variable cv;
-    std::vector<WGPUCommandEncoder> encoders;
+    std::vector<At1HalEncoder> encoders;
     unsigned entered{}, allowed{}, finished{}, disposed{}, commands_disposed{}, fail{};
 } parallel_finish;
 struct NativeFinish {
     std::mutex mutex;
     std::condition_variable cv;
-    WGPUCommandEncoder encoder{};
+    At1HalEncoder encoder{};
     bool entered{},released{};
 } native_finish;
 std::size_t world_pending_draws{};
@@ -64,20 +64,20 @@ std::uintptr_t encoder_id=20000;
 bool queue_empty = true;
 bool trace_present_completion=false;
 std::vector<std::string_view> present_completion_steps;
-WGPUSubmissionIndex poll_completed_index{};
-std::vector<WGPUSubmissionIndex> waited;
-struct WorkDone { WGPUSubmissionIndex index; WGPUQueueWorkDoneCallbackInfo callback; };
+At1HalSubmissionIndex poll_completed_index{};
+std::vector<At1HalSubmissionIndex> waited;
+struct WorkDone { At1HalSubmissionIndex index; At1HalQueueWorkDoneCallbackInfo callback; };
 std::vector<WorkDone> completion;
-void complete_work(WGPUSubmissionIndex through) {
+void complete_work(At1HalSubmissionIndex through) {
     while (!completion.empty() && completion.front().index<=through) {
         const auto cb=completion.front().callback;
         completion.erase(completion.begin());
-        cb.callback(WGPUQueueWorkDoneStatus_Success,{},cb.userdata1,cb.userdata2);
+        cb.callback(At1HalQueueWorkDoneStatus_Success,{},cb.userdata1);
     }
 }
 bool outstanding_image = false;
-WGPUSurfaceGetCurrentTextureStatus acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
-WGPUStatus present_status = WGPUStatus_Success;
+At1HalSurfaceGetCurrentTextureStatus acquire = At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
+At1HalStatus present_status = At1HalStatus_Success;
 bool missing_texture = false, missing_view = false;
 std::function<void()> after_acquire;
 bool lose_on_submit = false, lose_on_present = false;
@@ -86,15 +86,15 @@ bool lose_on_oldest_fence = false;
 std::uint64_t expected_window_frame=0;bool expected_window_receipt=false,window_ack_valid=true;
 at1::window_ui::Layer expected_window_layer=at1::window_ui::Layer::modal;
 struct Draw {
-    WGPUBindGroup group{};
+    At1HalBindGroup group{};
     std::array<unsigned,4> viewport{},scissor{};
     unsigned vertices{},instances{},first_instance{};
 };
 Draw current_draw;
 std::vector<Draw> encoded_draws;
 std::uint64_t latest_ee_frame = 0;
-WGPUTexture texture = reinterpret_cast<WGPUTexture>(2);
-WGPUTextureView target = reinterpret_cast<WGPUTextureView>(3);
+At1HalTexture texture = reinterpret_cast<At1HalTexture>(2);
+At1HalTextureView target = reinterpret_cast<At1HalTextureView>(3);
 std::vector<Ack> events() { std::lock_guard lock(mutex); return acks; }
 void expect_ack(std::size_t count, std::uint64_t frame, bool success, bool source_viewport_matches=true) {
     auto values = events();
@@ -149,33 +149,33 @@ void native_pointer_presented(std::uint64_t frame,bool success,bool source_viewp
         fake::window_ack_valid=at1::window_ui::presented(frame,at1::window_ui::display().revision,77,fake::expected_window_layer)==fake::expected_window_receipt;
     fake::acks.push_back({frame,success,source_viewport_matches,std::move(geometry)});
     if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view ||
-        fake::lose_on_oldest_fence || fake::present_status==WGPUStatus_Error)
+        fake::lose_on_oldest_fence || fake::present_status==At1HalStatus_Error)
         std::fprintf(stderr, "terminal source ACK %llu %d\n", static_cast<unsigned long long>(frame), int(success));
 }
 }
 
 extern "C" {
-void wgpuSurfaceGetCurrentTexture(WGPUSurface, WGPUSurfaceTexture *out) {
+void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalSurfaceTexture *out) {
     fake::check(!fake::outstanding_image, "next acquire while previous image is outstanding");
     ++fake::acquisitions;
     out->status = fake::acquire;
     out->texture = fake::missing_texture ? nullptr : fake::texture;
-    fake::outstanding_image = out->texture && (out->status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                                               out->status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
+    fake::outstanding_image = out->texture && (out->status == At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+                                               out->status == At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
     if (fake::lose_on_acquire)
-        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     if (auto callback=std::exchange(fake::after_acquire,{})) callback();
 }
-WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureViewDescriptor *) {
+At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTextureViewDescriptor *) {
     fake::check(!fake::lose_on_acquire, "texture-view creation after terminal acquire callback");
     fake::check(texture != nullptr, "creating a view without an acquired texture");
     if (fake::lose_on_view) {
-        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
         return nullptr;
     }
     return fake::missing_view ? nullptr : fake::target;
 }
-WGPUStatus wgpuSurfacePresent(WGPUSurface) {
+At1HalStatus at1HalSurfacePresent(At1HalSurface) {
     std::unique_lock lock(fake::mutex);
     fake::inside_present = true;
     fake::cv.notify_all();
@@ -186,22 +186,22 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface) {
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("present");
     fake::inside_present = false;
     if (fake::lose_on_present)
-        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
     return fake::present_status;
 }
-void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
-void wgpuTextureViewRelease(WGPUTextureView) { ++fake::view_releases; }
-void wgpuBindGroupAddRef(WGPUBindGroup) {}
-void wgpuBindGroupRelease(WGPUBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
-void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout handle) { fake::release_overlay(handle); }
-void wgpuComputePipelineRelease(WGPUComputePipeline) { std::abort(); }
-void wgpuRenderPipelineRelease(WGPURenderPipeline handle) { fake::release_overlay(handle); }
-void wgpuDeviceAddRef(WGPUDevice) {}
-void wgpuDeviceRelease(WGPUDevice) {}
-bool scene_texture_fixture(WGPUTexture);
-void wgpuTextureRelease(WGPUTexture texture) {
+void at1HalSurfaceConfigure(At1HalSurface, const At1HalSurfaceConfiguration *) {}
+void at1HalTextureViewRelease(At1HalTextureView) { ++fake::view_releases; }
+void at1HalBindGroupAddRef(At1HalBindGroup) {}
+void at1HalBindGroupRelease(At1HalBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
+void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout handle) { fake::release_overlay(handle); }
+void at1HalComputePipelineRelease(At1HalComputePipeline) { std::abort(); }
+void at1HalRenderPipelineRelease(At1HalRenderPipeline handle) { fake::release_overlay(handle); }
+void at1HalDeviceAddRef(At1HalDevice) {}
+void at1HalDeviceRelease(At1HalDevice) {}
+bool scene_texture_fixture(At1HalTexture);
+void at1HalTextureRelease(At1HalTexture texture) {
     if (scene_texture_fixture(texture)) return;
-    fake::check(!fake::lose_on_view && fake::present_status!=WGPUStatus_Error, "invalid post-error discard crossed the C ABI");
+    fake::check(!fake::lose_on_view && fake::present_status!=At1HalStatus_Error, "invalid post-error discard crossed the C ABI");
     // A failed view is an explicit discard in this fixture; a successful view
     // must reach native present, not be abandoned by a late cap veto.
     fake::check(!fake::outstanding_image || fake::missing_view, "acquired image released without present/discard");
@@ -209,11 +209,11 @@ void wgpuTextureRelease(WGPUTexture texture) {
     ++fake::texture_releases;
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("release");
 }
-void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer, std::uint64_t, const void *, std::size_t) {}
-WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandEncoderDescriptor *) {
-    return reinterpret_cast<WGPUCommandEncoder>(++fake::encoder_id);
+void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
+At1HalEncoder at1HalBeginEncoding(At1HalDevice, const At1HalCommandEncoderDescriptor *) {
+    return reinterpret_cast<At1HalEncoder>(++fake::encoder_id);
 }
-WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder enc, const WGPUCommandBufferDescriptor *) {
+At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder enc, const At1HalCommandBufferDescriptor *) {
     {
         auto &f=fake::parallel_finish;
         std::unique_lock lock(f.mutex);
@@ -224,7 +224,7 @@ WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder enc, const WGPUCom
             if (!f.cv.wait_for(lock,std::chrono::seconds(5),[&]{return f.allowed&bit;})) std::abort();
             f.finished|=bit;
             f.cv.notify_all();
-            return f.fail&bit ? nullptr : reinterpret_cast<WGPUCommandBuffer>(enc);
+            return f.fail&bit ? nullptr : reinterpret_cast<At1HalCommandBuffer>(enc);
         }
     }
     {
@@ -246,57 +246,54 @@ WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder enc, const WGPUCom
         if (!f.cv.wait_for(lock,std::chrono::seconds(5),[&] { return f.allowed; })) std::abort();
         ++f.finished;
         f.cv.notify_all();
-        return reinterpret_cast<WGPUCommandBuffer>(enc);
+        return reinterpret_cast<At1HalCommandBuffer>(enc);
     }
-    return reinterpret_cast<WGPUCommandBuffer>(12);
+    return reinterpret_cast<At1HalCommandBuffer>(12);
 }
-WGPURenderPassEncoder wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder,const WGPURenderPassDescriptor *) {
+At1HalRenderPass at1HalEncoderBeginRenderPass(At1HalEncoder,const At1HalRenderPassDescriptor *) {
     using namespace fake;
     current_draw={};encoded_draws.clear();
     current_draw.scissor={0,0,ps2::gs::gpu::g_surface_width,ps2::gs::gpu::g_surface_height};
-    return reinterpret_cast<WGPURenderPassEncoder>(13);
+    return reinterpret_cast<At1HalRenderPass>(13);
 }
-void wgpuRenderPassEncoderSetViewport(WGPURenderPassEncoder,float x,float y,float w,float h,float,float) {
+void at1HalRenderPassSetViewport(At1HalRenderPass,float x,float y,float w,float h,float,float) {
     fake::current_draw.viewport={unsigned(x),unsigned(y),unsigned(w),unsigned(h)};
 }
-void wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder,std::uint32_t x,std::uint32_t y,std::uint32_t w,std::uint32_t h) {
+void at1HalRenderPassSetScissorRect(At1HalRenderPass,std::uint32_t x,std::uint32_t y,std::uint32_t w,std::uint32_t h) {
     fake::current_draw.scissor={x,y,w,h};
 }
-void wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder,WGPURenderPipeline) {}
-void wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder,std::uint32_t,WGPUBindGroup group,std::size_t,const std::uint32_t *) {
+void at1HalRenderPassSetPipeline(At1HalRenderPass,At1HalRenderPipeline) {}
+void at1HalRenderPassSetBindGroup(At1HalRenderPass,std::uint32_t,At1HalBindGroup group,std::size_t,const std::uint32_t *) {
     fake::current_draw.group=group;
 }
-void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder,std::uint32_t n,std::uint32_t count,std::uint32_t,std::uint32_t first_instance) {
+void at1HalRenderPassDraw(At1HalRenderPass,std::uint32_t n,std::uint32_t count,std::uint32_t,std::uint32_t first_instance) {
     auto &draw=fake::current_draw;draw.vertices=n;draw.instances=count;draw.first_instance=first_instance;
     fake::encoded_draws.push_back(draw);
 }
-void wgpuRenderPassEncoderEnd(WGPURenderPassEncoder) {}
-void wgpuRenderPassEncoderRelease(WGPURenderPassEncoder) {}
+void at1HalRenderPassEnd(At1HalRenderPass) {}
+void at1HalRenderPassRelease(At1HalRenderPass) {}
 
-void wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,
-                                           const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *) { std::abort(); }
-void wgpuQueueSubmit(WGPUQueue, std::size_t count, const WGPUCommandBuffer *commands) {
-    ++fake::submissions;
-    fake::submitted_commands.insert(fake::submitted_commands.end(),commands,commands+count);
-}
-WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, std::size_t count, const WGPUCommandBuffer *commands) {
-    if (count && commands[0]!=reinterpret_cast<WGPUCommandBuffer>(12)) {
+void at1HalEncoderCopyTextureToBuffer(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
+                                           const At1HalTexelCopyBufferInfo *,const At1HalExtent3D *) { std::abort(); }
+At1HalSubmissionIndex at1HalSubmit(At1HalQueue, std::size_t count, const At1HalCommandBuffer *commands) {
+    if (count && commands[0]!=reinterpret_cast<At1HalCommandBuffer>(12)) {
         auto &f=fake::optional_finish;
         std::lock_guard lock(f.mutex);
         fake::check(std::this_thread::get_id()==f.render_owner,"finish-only worker submitted optional GPU work");
         ++f.queued;
     }
-    wgpuQueueSubmit(queue, count, commands);
+    ++fake::submissions;
+    fake::submitted_commands.insert(fake::submitted_commands.end(), commands, commands + count);
     if (fake::lose_on_submit)
-        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
-    return WGPUSubmissionIndex(fake::submissions);
+        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
+    return At1HalSubmissionIndex(fake::submissions);
 }
-void wgpuCommandBufferRelease(WGPUCommandBuffer cmd) {
-    if (cmd==reinterpret_cast<WGPUCommandBuffer>(12)) return;
+void at1HalCommandBufferRelease(At1HalCommandBuffer cmd) {
+    if (cmd==reinterpret_cast<At1HalCommandBuffer>(12)) return;
     {
         auto &f=fake::parallel_finish;
         std::lock_guard lock(f.mutex);
-        const auto at=std::ranges::find(f.encoders,reinterpret_cast<WGPUCommandEncoder>(cmd));
+        const auto at=std::ranges::find(f.encoders,reinterpret_cast<At1HalEncoder>(cmd));
         if (cmd && at!=f.encoders.end()) {
             f.commands_disposed|=1u<<(at-f.encoders.begin());
             f.cv.notify_all();
@@ -308,7 +305,7 @@ void wgpuCommandBufferRelease(WGPUCommandBuffer cmd) {
     ++f.released;
     f.cv.notify_all();
 }
-void wgpuCommandEncoderRelease(WGPUCommandEncoder enc) {
+void at1HalEncoderRelease(At1HalEncoder enc) {
     auto &f=fake::parallel_finish;
     std::lock_guard lock(f.mutex);
     const auto at=std::ranges::find(f.encoders,enc);
@@ -317,15 +314,14 @@ void wgpuCommandEncoderRelease(WGPUCommandEncoder enc) {
         f.cv.notify_all();
     }
 }
-WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo callback) {
-    fake::completion.push_back({WGPUSubmissionIndex(fake::submissions),callback});
-    return {};
+void at1HalQueueOnSubmittedWorkDone(At1HalQueue, At1HalQueueWorkDoneCallbackInfo callback) {
+    fake::completion.push_back({At1HalSubmissionIndex(fake::submissions),callback});
 }
-WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool sync, const WGPUSubmissionIndex *index) {
+At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissionIndex *index) {
     if (sync && index) fake::waited.push_back(*index);
     if (sync && index && fake::lose_on_oldest_fence) {
         fake::check(!fake::acquisitions,"surface acquired before oldest-fence wait");
-        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+        ps2::gs::gpu::on_device_lost(nullptr, At1HalDeviceLostReason_Unknown, {}, nullptr);
         return false;
     }
     if (fake::trace_present_completion) {
@@ -340,34 +336,28 @@ WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool sync, const WGPUSubmissionIndex *in
     else if (fake::poll_completed_index) fake::complete_work(std::exchange(fake::poll_completed_index,0));
     return fake::queue_empty;
 }
-WGPUFuture wgpuBufferMapAsync(WGPUBuffer, WGPUMapMode, std::size_t, std::size_t, WGPUBufferMapCallbackInfo) { std::abort(); }
-const void *wgpuBufferGetConstMappedRange(WGPUBuffer, std::size_t, std::size_t) { std::abort(); }
-void wgpuBufferUnmap(WGPUBuffer) { std::abort(); }
+void at1HalBufferMapAsync(At1HalBuffer, At1HalMapMode, std::size_t, std::size_t, At1HalBufferMapCallbackInfo) { std::abort(); }
+const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
+void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
 // The static isolated-replay owner's destructor is linked even when the fixture
 // never allocates replay resources.
-void wgpuBufferRelease(WGPUBuffer handle) { fake::release_overlay(handle); }
+void at1HalBufferRelease(At1HalBuffer handle) { fake::release_overlay(handle); }
 // GCC sanitizer metadata may retain the unused mip compiler worker thunk.
-WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *) { std::abort(); }
-void wgpuShaderModuleRelease(WGPUShaderModule handle) { fake::release_overlay(handle); }
-WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice,const WGPUBufferDescriptor *) { return fake::overlay_resource<WGPUBuffer>(); }
-WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice,const WGPUShaderModuleDescriptor *) { return fake::overlay_resource<WGPUShaderModule>(); }
-WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice,const WGPURenderPipelineDescriptor *) {
-    return fake::overlay_resource<WGPURenderPipeline>();
+At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice, const At1HalComputePipelineDescriptor *) { std::abort(); }
+void at1HalShaderModuleRelease(At1HalShaderModule handle) { fake::release_overlay(handle); }
+At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *) { return fake::overlay_resource<At1HalBuffer>(); }
+At1HalShaderModule at1HalCompileShader(At1HalDevice,const At1HalShaderModuleDescriptor *) { return fake::overlay_resource<At1HalShaderModule>(); }
+At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice,const At1HalRenderPipelineDescriptor *) {
+    if (std::exchange(fake::fail_overlay_pipeline, false)) return nullptr;
+    return fake::overlay_resource<At1HalRenderPipeline>();
 }
-WGPUBindGroupLayout wgpuDeviceCreateBindGroupLayout(WGPUDevice,const WGPUBindGroupLayoutDescriptor *) { return fake::overlay_resource<WGPUBindGroupLayout>(); }
-WGPUPipelineLayout wgpuDeviceCreatePipelineLayout(WGPUDevice,const WGPUPipelineLayoutDescriptor *) { return fake::overlay_resource<WGPUPipelineLayout>(); }
-void wgpuPipelineLayoutRelease(WGPUPipelineLayout handle) { fake::release_overlay(handle); }
-WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice,const WGPUBindGroupDescriptor *) {
-    return fake::fail_overlay_group ? nullptr : fake::overlay_resource<WGPUBindGroup>();
+At1HalBindGroupLayout at1HalDeviceCreateBindGroupLayout(At1HalDevice,const At1HalBindGroupLayoutDescriptor *) { return fake::overlay_resource<At1HalBindGroupLayout>(); }
+At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice,const At1HalPipelineLayoutDescriptor *) { return fake::overlay_resource<At1HalPipelineLayout>(); }
+void at1HalPipelineLayoutRelease(At1HalPipelineLayout handle) { fake::release_overlay(handle); }
+At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice,const At1HalBindGroupDescriptor *) {
+    return fake::fail_overlay_group ? nullptr : fake::overlay_resource<At1HalBindGroup>();
 }
-void wgpuDevicePushErrorScope(WGPUDevice,WGPUErrorFilter) {}
-WGPUFuture wgpuDevicePopErrorScope(WGPUDevice,WGPUPopErrorScopeCallbackInfo info) {
-    const auto fail=std::exchange(fake::fail_overlay_validation,false);
-    info.callback(WGPUPopErrorScopeStatus_Success,fail ? WGPUErrorType_Validation : WGPUErrorType_NoError,{},info.userdata1,info.userdata2);
-    return {};
-}
-void wgpuDeviceDestroy(WGPUDevice) { std::abort(); }
-void wgpuInstanceProcessEvents(WGPUInstance) {}
+void at1HalDeviceDestroy(At1HalDevice) { std::abort(); }
 
 }
 
@@ -411,7 +401,7 @@ void verify_parallel_finish() {
             gate.entered=gate.allowed=gate.finished=gate.disposed=gate.commands_disposed=0;
             gate.fail=scenario==1 ? 1u : 0u;
             for (unsigned i=0;i<lanes;++i) {
-                gate.encoders[i]=reinterpret_cast<WGPUCommandEncoder>(std::uintptr_t(30100+scenario*3+i));
+                gate.encoders[i]=reinterpret_cast<At1HalEncoder>(std::uintptr_t(30100+scenario*3+i));
                 recording.encoders[i].reset(gate.encoders[i]);
             }
         }
@@ -449,10 +439,10 @@ void verify_parallel_finish() {
             const auto result=finish.take(key);
             check(result && result.count==lanes && fake::submitted_commands.size()==commands_before,
                   "unfinished batch reached the GPU or lost a command");
-            std::vector<WGPUCommandBuffer> ordered(lanes);
+            std::vector<At1HalCommandBuffer> ordered(lanes);
             for (unsigned i=0;i<lanes;++i) {
                 ordered[i]=result.commands[i].get();
-                check(ordered[i]==reinterpret_cast<WGPUCommandBuffer>(gate.encoders[i]),
+                check(ordered[i]==reinterpret_cast<At1HalCommandBuffer>(gate.encoders[i]),
                       "reverse completion changed queue order");
             }
             const auto index=g_live_submissions.submit(std::span(ordered),"motion-draw",key.after);
@@ -476,39 +466,39 @@ int main(int argc, char **argv) {
     using fake::check;
     try {
         // Surface policy uses the real production selector, not a fixture enum.
-        WGPUPresentMode fallback_modes[]={WGPUPresentMode_FifoRelaxed,WGPUPresentMode_Immediate,WGPUPresentMode_Fifo};
-        WGPUPresentMode mailbox_modes[]={WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox};
-        WGPUSurfaceCapabilities fallback=WGPU_SURFACE_CAPABILITIES_INIT;
+        At1HalPresentMode fallback_modes[]={At1HalPresentMode_FifoRelaxed,At1HalPresentMode_Immediate,At1HalPresentMode_Fifo};
+        At1HalPresentMode mailbox_modes[]={At1HalPresentMode_Fifo,At1HalPresentMode_Mailbox};
+        At1HalSurfaceCapabilities fallback=AT1_HAL_SURFACE_CAPABILITIES_INIT;
         fallback.presentModes=fallback_modes;fallback.presentModeCount=3;
         auto mailbox=fallback;mailbox.presentModes=mailbox_modes;mailbox.presentModeCount=2;
         auto tearing=fallback;tearing.presentModeCount=2;
-        check(choose_surface_mode(fallback,0,true)==WGPUPresentMode_Fifo,"Auto must not select tearing");
-        check(choose_surface_mode(mailbox,0,false)==WGPUPresentMode_Mailbox,"Auto prefers offered Mailbox");
-        check(choose_surface_mode(fallback,3,false)==WGPUPresentMode_Immediate &&
-              choose_surface_mode(fallback,4,false)==WGPUPresentMode_FifoRelaxed,"explicit offered modes are honored");
-        check(choose_surface_mode(fallback,2,true)==WGPUPresentMode_Fifo &&
-              choose_surface_mode(fallback,2,false)==WGPUPresentMode_Undefined,"boot fallback differs from unsupported live preview");
-        check(choose_surface_mode(tearing,0,true)==WGPUPresentMode_Undefined,"Auto refuses tearing-only capabilities");
+        check(choose_surface_mode(fallback,0,true)==At1HalPresentMode_Fifo,"Auto must not select tearing");
+        check(choose_surface_mode(mailbox,0,false)==At1HalPresentMode_Mailbox,"Auto prefers offered Mailbox");
+        check(choose_surface_mode(fallback,3,false)==At1HalPresentMode_Immediate &&
+              choose_surface_mode(fallback,4,false)==At1HalPresentMode_FifoRelaxed,"explicit offered modes are honored");
+        check(choose_surface_mode(fallback,2,true)==At1HalPresentMode_Fifo &&
+              choose_surface_mode(fallback,2,false)==At1HalPresentMode_Undefined,"boot fallback differs from unsupported live preview");
+        check(choose_surface_mode(tearing,0,true)==At1HalPresentMode_Undefined,"Auto refuses tearing-only capabilities");
         // Saturation waits for the oldest unfinished work. Completed prefixes
         // restore admission without claiming that newer work has completed.
         LiveSubmissions busy;
         fake::queue_empty = false;
         const auto start = fake::submissions;
         for (unsigned i=0; i<LiveSubmissions::limit()+3; ++i) {
-            busy.admit(); busy.submit(reinterpret_cast<WGPUCommandBuffer>(12)); busy.poll();
+            busy.admit(); busy.submit(reinterpret_cast<At1HalCommandBuffer>(12)); busy.poll();
         }
         check(!busy.try_spare(), "saturated queue admitted optional work ahead of canonical work");
-        check(fake::waited == std::vector<WGPUSubmissionIndex>{unsigned(start+1),unsigned(start+2),unsigned(start+3)},
+        check(fake::waited == std::vector<At1HalSubmissionIndex>{unsigned(start+1),unsigned(start+2),unsigned(start+3)},
               "queue throttling must wait for the oldest indexed submit only");
         fake::queue_empty = true;
         busy.poll(); busy.admit();
         check(busy.try_spare() && fake::waited.size()==3,"completed work did not restore admission without another wait");
 
         fake::queue_empty=false;
-        const auto command=reinterpret_cast<WGPUCommandBuffer>(12);
+        const auto command=reinterpret_cast<At1HalCommandBuffer>(12);
         busy.bind_queue();
         const auto first=busy.submit(command);
-        WGPUSubmissionIndex abandoned=first;
+        At1HalSubmissionIndex abandoned=first;
         for(unsigned n=1;n<LiveSubmissions::limit();++n)abandoned=busy.submit(command);
         fake::complete_work(first); busy.poll();
         check(!busy.try_spare(),"one completion released newer unfinished work");
@@ -522,7 +512,7 @@ int main(int argc, char **argv) {
         fake::complete_work(current); busy.poll();
         check(busy.try_spare(),"current queue completion did not restore optional admission");
         fake::queue_empty=true;
-        g_surface = reinterpret_cast<WGPUSurface>(1);
+        g_surface = reinterpret_cast<At1HalSurface>(1);
         g_surface_width = 1280; g_surface_height = 720;
         g_video_limits.maxTextureDimension2D = 16384;
         DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
@@ -544,7 +534,7 @@ int main(int argc, char **argv) {
                 host_presentation::boundary.configure(0);
                 edge.defer(frame); // seal early, before this source can present
                 auto &worker = fake::native_finish;
-                worker.encoder = reinterpret_cast<WGPUCommandEncoder>(11);
+                worker.encoder = reinterpret_cast<At1HalEncoder>(11);
                 check(present(src, frame), "early source was not retained");
                 {
                     std::unique_lock lock(worker.mutex);
@@ -672,7 +662,7 @@ int main(int argc, char **argv) {
                         std::fputs("host retained complete terminal line\n",stdout); std::fflush(stdout);
                     }
                 };
-                on_error(nullptr, WGPUErrorType_Validation, {"bounded callback message",WGPU_STRLEN}, nullptr, nullptr);
+                on_error(nullptr, At1HalErrorType_Validation, {"bounded callback message",AT1_HAL_STRLEN}, nullptr, nullptr);
                 std::_Exit(38);
             }
             // A returning native submit publishes terminal device loss before
@@ -687,7 +677,7 @@ int main(int argc, char **argv) {
                 for (unsigned i=0;i<LiveSubmissions::limit();++i) { submit(); post::drain(); }
                 fake::lose_on_oldest_fence=true;
             }
-            if(where=="surface-error" || where=="retained-surface-error") fake::present_status=WGPUStatus_Error;
+            if(where=="surface-error" || where=="retained-surface-error") fake::present_status=At1HalStatus_Error;
             const bool retained=where=="lose-on-retained-acquire" || where=="lose-on-retained-view" || where=="retained-surface-error";
             if (retained) set_scheduled_presentation(true);
             present(src, 99);
@@ -721,19 +711,19 @@ int main(int argc, char **argv) {
             submit(); post::drain();
             check(fake::events().size() == expected, "non-present submit replayed a completed frame");
         }
-        for (auto status : {WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal,
-                            WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal}) {
+        for (auto status : {At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal,
+                            At1HalSurfaceGetCurrentTextureStatus_SuccessSuboptimal}) {
             fake::acquire = status;
             const auto frame = 200 + expected;
             check(present(src, frame), "successful present changed handled contract");
             post::drain();
             fake::expect_ack(++expected, frame, true);
         }
-        for (auto status : {WGPUSurfaceGetCurrentTextureStatus_Timeout,
-                            WGPUSurfaceGetCurrentTextureStatus_Outdated,
-                            WGPUSurfaceGetCurrentTextureStatus_Lost,
-                            WGPUSurfaceGetCurrentTextureStatus_Error,
-                            static_cast<WGPUSurfaceGetCurrentTextureStatus>(WGPUSurfaceGetCurrentTextureStatus_Occluded)}) {
+        for (auto status : {At1HalSurfaceGetCurrentTextureStatus_Timeout,
+                            At1HalSurfaceGetCurrentTextureStatus_Outdated,
+                            At1HalSurfaceGetCurrentTextureStatus_Lost,
+                            At1HalSurfaceGetCurrentTextureStatus_Error,
+                            static_cast<At1HalSurfaceGetCurrentTextureStatus>(At1HalSurfaceGetCurrentTextureStatus_Occluded)}) {
             fake::acquire = status;
             const int before = fake::presents;
             const auto frame = 300 + expected;
@@ -742,7 +732,7 @@ int main(int argc, char **argv) {
             fake::expect_ack(++expected, frame, false);
             check(fake::presents == before, "failed acquire reached surfacePresent");
         }
-        fake::acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+        fake::acquire = At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
         for (bool no_texture : {true, false}) {
             fake::missing_texture = no_texture; fake::missing_view = !no_texture;
             const int before = fake::presents;
@@ -810,14 +800,14 @@ int main(int argc, char **argv) {
         // Successful presentation of the game image alone is insufficient.
         namespace ui=at1::window_ui;
         ui::publish_display({1280,720,1280,720,9});
-        g_window_pipeline=reinterpret_cast<WGPURenderPipeline>(82);
+        g_window_pipeline=reinterpret_cast<At1HalRenderPipeline>(82);
         const auto stage_layer=[](std::uint64_t frame,ui::Layer kind,unsigned binding,unsigned count,
                                   std::uint64_t epoch=77,unsigned encounter_draws=0) {
             auto layer=std::make_shared<WindowLayer>();layer->packet.space=ui::space();
             layer->packet.frame=frame;layer->packet.owner_epoch=epoch;layer->packet.layer=kind;
             layer->packet.draws.resize(count);
             layer->packet.encounter_base_draws=encounter_draws;
-            auto gpu=std::make_shared<WindowLayer::Payload>();gpu->group=reinterpret_cast<WGPUBindGroup>(std::uintptr_t(binding));
+            auto gpu=std::make_shared<WindowLayer::Payload>();gpu->group=reinterpret_cast<At1HalBindGroup>(std::uintptr_t(binding));
             layer->gpu=std::move(gpu);
             check(g_window_pictures.stage(layer),"window layer source staging");
         };
@@ -826,18 +816,18 @@ int main(int argc, char **argv) {
             stage_layer(frame,ui::Layer::modal,kind==2?0:83,1);
             check(!ui::presented(frame,9,77),"submission invented a native receipt");
             fake::expected_window_frame=frame;fake::expected_window_receipt=kind==0;
-            fake::acquire=kind==1?WGPUSurfaceGetCurrentTextureStatus_Outdated:WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+            fake::acquire=kind==1?At1HalSurfaceGetCurrentTextureStatus_Outdated:At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
             check(present(src,frame),"window layer source not handled");post::drain();
             check(fake::window_ack_valid,"window layer native acknowledgement must precede pointer ACK");
             fake::expect_ack(++expected,frame,kind!=1);
             check(ui::presented(frame,9,77)==(kind==0),"window receipt ignored render/present outcome");
             check(ui::presented(900,9,77)==(kind<2),"failed acquire retired visible UI or blank present kept it");
         }
-        fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+        fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
         // Native scene refusal changes only the source image to centered 4:3.
         // Surface completion and a separately encoded modal stay successful;
         // source pointer geometry must carry the exact rendered viewport.
-        fake::present_status=WGPUStatus_Success;
+        fake::present_status=At1HalStatus_Success;
         ps2::g_options.widescreen=true;
         for(bool promoted:{false,true}) {
             const std::uint64_t frame=1000+unsigned(promoted);
@@ -872,8 +862,8 @@ int main(int argc, char **argv) {
             check(fake::window_ack_valid && ui::presented(frame,9,77),
                   "source 4:3 fallback revoked independently presented native modal");
             check(fake::encoded_draws.size()==3 && fake::encoded_draws[0].vertices==3 &&
-                  fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(84) &&
-                  fake::encoded_draws[2].group==reinterpret_cast<WGPUBindGroup>(83) &&
+                  fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
+                  fake::encoded_draws[2].group==reinterpret_cast<At1HalBindGroup>(83) &&
                   fake::encoded_draws[1].scissor==fake::encoded_draws[0].viewport &&
                   fake::encoded_draws[2].scissor==std::array<unsigned,4>{0,0,1280,720},
                   "canonical compositor lost scene -> fitted HUD -> full-window modal order");
@@ -903,7 +893,7 @@ int main(int argc, char **argv) {
         g_surface_width=1280;g_surface_height=720;g_hardware_scene_wide=false;
         ::at1::camera::request_aspect(::at1::camera::classic_aspect);
         ps2::g_options.widescreen=false;fake::scene_promoted=false;
-        fake::present_status=WGPUStatus_Success;
+        fake::present_status=At1HalStatus_Success;
         auto interlaced = src;
         interlaced.halved = true;
         for (unsigned i=0; i<2; ++i) {
@@ -934,7 +924,7 @@ int main(int argc, char **argv) {
         fake::encounter_target={0,10,1};
         fake::native_texture_without_motion=true;
         fake::encounter_field=668;
-        g_scene_texture.group=reinterpret_cast<WGPUBindGroup>(89);
+        g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(89);
         auto encounter_display=ui::display();
         const auto retire=[&](std::uint32_t frame) {
             for(unsigned i=1;i<=3;++i)
@@ -957,8 +947,8 @@ int main(int argc, char **argv) {
         show(scanout_b,2446);
         check(g_picture.window.encounter_base==h.window.layers[0] &&
               motion_window_pair(h,g_picture,encounter_display) &&
-              fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(84) &&
-              fake::encoded_draws[1].instances==3 && fake::encoded_draws[2].group==reinterpret_cast<WGPUBindGroup>(85),
+              fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
+              fake::encoded_draws[1].instances==3 && fake::encoded_draws[2].group==reinterpret_cast<At1HalBindGroup>(85),
               "B did not draw exactly H's base below its own overlay");
         check(!ui::presented(2445,encounter_display.revision,epoch,ui::Layer::hud) &&
                ui::presented(2446,encounter_display.revision,epoch,ui::Layer::hud),
@@ -978,7 +968,7 @@ int main(int argc, char **argv) {
             if(refusal==3)stage_layer(frame+1,ui::Layer::hud,85,3,epoch,3);
             if(refusal==4) {++encounter_display.revision;ui::publish_display(encounter_display);}
             if(refusal==5)even.movie_observed=true;
-            if(refusal==6) {g_overlay.on=true;g_overlay.group=reinterpret_cast<WGPUBindGroup>(87);}
+            if(refusal==6) {g_overlay.on=true;g_overlay.group=reinterpret_cast<At1HalBindGroup>(87);}
             show(even,frame+1,timeline+unsigned(refusal==7));
             check(!g_picture.window.encounter_base,"wrong bank, field, modal, fresh gauge, resize, movie, overlay, timeline, or unauthenticated kicks reused H");
             if(refusal==1)--fake::encounter_field;
@@ -998,7 +988,7 @@ int main(int argc, char **argv) {
         };
         check(ps2::os::set_env("PS2_PRESENT_CAPTURE_DIR",ps2::os::env("AGENT_OUT_DIR")) &&
               ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES","1053,1057,1100"),"fixture capture environment");
-        g_present_capture.configure(WGPUTextureUsage_CopySrc,WGPUTextureFormat_BGRA8Unorm);
+        g_present_capture.configure(At1HalTextureUsage_CopySrc,At1HalTextureFormat_BGRA8Unorm);
         stage_field(src,1051,false);
         stage_field(interlaced,1052,false);fake::expect_ack(++expected,1051,false);
         stage_field(interlaced,1053,true);fake::expect_ack(++expected,1052,false);
@@ -1088,7 +1078,7 @@ int main(int argc, char **argv) {
         g_picture.motion_deadline=edge.motion_deadline(1080);
         g_picture.texture_scene=true;
         g_picture.pointer_geometry=geometry_a;
-        g_scene_texture.group=reinterpret_cast<WGPUBindGroup>(81);
+        g_scene_texture.group=reinterpret_cast<At1HalBindGroup>(81);
         check(!scheduled_picture_available() && fake::events().size()==expected,"qualified A escaped before its presentation edge");
         edge.defer(1081);
         stage_layer(1081,ui::Layer::hud,85,2);
@@ -1120,16 +1110,16 @@ int main(int argc, char **argv) {
               "a modal source admitted a motion pair");
         changed=right;changed.blit[5]+=2;
         check(!motion_window_pair(left,changed,display),"different scene viewport admitted a motion pair");
-        const auto enc=reinterpret_cast<WGPUCommandEncoder>(11);
-        const auto interior=reinterpret_cast<WGPUBindGroup>(86);
+        const auto enc=reinterpret_cast<At1HalEncoder>(11);
+        const auto interior=reinterpret_cast<At1HalBindGroup>(86);
         const auto original=g_delayed_sources[g_delayed_head].texture.group;
         const auto tickets=encode_picture(enc,fake::target,left,left.blit,interior,false);
         check(tickets==WindowReceipts{},"motion blit invented a window receipt");
-        const auto test_motion_blit=[&](WGPUBindGroup available,bool fresh) {
+        const auto test_motion_blit=[&](At1HalBindGroup available,bool fresh) {
             check(encode_motion_picture(enc,fake::target,left,right,original,available)==fresh,
                   "post-acquire motion admitted the wrong scene");
             check(fake::encoded_draws.size()==2 && fake::encoded_draws[0].group==(fresh?interior:original) &&
-                  fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(84) &&
+                  fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
                   fake::encoded_draws[1].instances==1 && fake::encoded_draws[1].scissor==fake::encoded_draws[0].viewport &&
                   fake::encoded_draws[1].first_instance==((1280u-left.blit[5])<<ui::draw_index_bits),
                   "motion composition must draw exact left HUD at the scene viewport without any ticket");
@@ -1143,7 +1133,7 @@ int main(int argc, char **argv) {
         edge.configure_motion(0); // normal disable removes A's playout delay, not the original
         fake::expected_window_frame=1080;fake::expected_window_layer=ui::Layer::hud;
         const auto overlay=g_overlay;
-        g_overlay.on=true;g_overlay.group=reinterpret_cast<WGPUBindGroup>(87);g_overlay.width=g_overlay.height=16;
+        g_overlay.on=true;g_overlay.group=reinterpret_cast<At1HalBindGroup>(87);g_overlay.width=g_overlay.height=16;
         block_pointer_completion();
         scheduled(false);
         complete_pointer(geometry_a);g_picture.pointer_geometry=geometry_b;
@@ -1151,10 +1141,10 @@ int main(int argc, char **argv) {
         fake::expect_ack(++expected,1080,true);
         check(fake::window_ack_valid && ui::presented(1080,10,77,ui::Layer::hud) && !ui::presented(1081,10,77,ui::Layer::hud),
               "older canonical source lost its own HUD ticket or acknowledged the successor's ticket");
-        check(fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(84) &&
+        check(fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(84) &&
               fake::encoded_draws[1].vertices==6 && fake::encoded_draws[1].instances==1,
               "older canonical source did not draw its exact HUD after blit");
-        check(fake::encoded_draws[2].group==reinterpret_cast<WGPUBindGroup>(87) &&
+        check(fake::encoded_draws[2].group==reinterpret_cast<At1HalBindGroup>(87) &&
               fake::encoded_draws[2].scissor==std::array<unsigned,4>{0,0,1280,720},
               "older source HUD clipped the independent window overlay");
         check(g_pending_present_source.load()==1081 && !scheduled_picture_available(),"A's present stole the held B token");
@@ -1165,7 +1155,7 @@ int main(int argc, char **argv) {
         fake::expect_ack(++expected,1081,true);
         check(!ui::presented(1080,10,77,ui::Layer::hud) &&
               ui::presented(1081,10,77,ui::Layer::hud) && fake::encoded_draws.size()==2 &&
-              fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(85) && fake::encoded_draws[1].instances==2,
+              fake::encoded_draws[1].group==reinterpret_cast<At1HalBindGroup>(85) && fake::encoded_draws[1].instances==2,
               "canonical successor did not switch to its own HUD");
         fake::expected_window_frame=0;
         set_scheduled_presentation(false);
@@ -1174,8 +1164,8 @@ int main(int argc, char **argv) {
         check(fake::events().size() == expected, "unhandled source stole fallback ACK ownership");
         ps2::native_pointer_presented(600, false); // stand-in for caller fallback completion
         fake::expect_ack(++expected, 600, false);
-        g_surface = reinterpret_cast<WGPUSurface>(1);
-        g_surface_format=WGPUTextureFormat_RGBA8Unorm;
+        g_surface = reinterpret_cast<At1HalSurface>(1);
+        g_surface_format=At1HalTextureFormat_RGBA8Unorm;
         g_video_limits.maxBufferSize=g_video_limits.maxStorageBufferBindingSize=8u<<20;
         std::vector<std::uint32_t> panel(800*800,0xff123456);
         const auto overlay_visible=[&] {
@@ -1185,10 +1175,10 @@ int main(int argc, char **argv) {
             });
         };
         const auto resources_before=fake::overlay_allocated-fake::overlay_released;
-        fake::fail_overlay_validation=true;
+        fake::fail_overlay_pipeline=true;
         set_overlay(panel.data(),16,16,0,0);
         check(!overlay_visible() && fake::overlay_allocated-fake::overlay_released==resources_before,
-              "failed overlay validation drew pixels or leaked GPU resources");
+              "failed overlay pipeline creation drew pixels or leaked GPU resources");
         set_overlay(panel.data(),16,16,0,0);
         check(overlay_visible(),"same-size overlay retry did not draw");
         fake::fail_overlay_group=true;
@@ -1213,11 +1203,11 @@ int main(int argc, char **argv) {
         set_overlay(panel.data(),16,16,0,0);
         acknowledge_present(0,true);
         check(scheduled_picture_needs_present(),"older completion retired newer overlay");
-        fake::acquire=WGPUSurfaceGetCurrentTextureStatus_Timeout;
+        fake::acquire=At1HalSurfaceGetCurrentTextureStatus_Timeout;
         check(present_scheduled_picture(false,false)==PictureAdmission::rejected &&
               scheduled_picture_needs_present(),"failed admission retired dirty overlay");
         set_scheduled_presentation(false);
-        fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+        fake::acquire=At1HalSurfaceGetCurrentTextureStatus_SuccessOptimal;
         check(present(src,1201),"legacy source not staged");
         post::drain();
         fake::expect_ack(++expected,1201,true);

@@ -162,7 +162,7 @@ public:
         if (now >= next) return std::min(maximum, 0.25);
         return std::min(maximum, std::max(0.25, std::chrono::duration<double, std::milli>(next - now).count()));
     }
-    // Call immediately BEFORE the actual SDL_RenderPresent/wgpuSurfacePresent.
+    // Call immediately BEFORE the actual SDL_RenderPresent/at1HalSurfacePresent.
     // No sleep or source-clock change. Keep phase across normal source jitter,
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {

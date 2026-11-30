@@ -25,7 +25,7 @@ def test_wave_family_retail_vulkan(tmp_path):
         *(ENGINE/name for name in ('effect_projection.cpp', 'effect_wave.cpp',
                                   'wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         ROOT/'upstream/runtime/runtime/src/at1_native_effect_assets.cpp',
-        '-Wl,--wrap=wgpuDeviceCreateTexture', '-Wl,--wrap=wgpuDeviceCreateBuffer',
+        '-Wl,--wrap=at1HalDeviceCreateTexture', '-Wl,--wrap=at1HalDeviceCreateBuffer',
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=120)
     runtime = tmp_path/'runtime'

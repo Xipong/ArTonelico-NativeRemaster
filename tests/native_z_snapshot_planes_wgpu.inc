@@ -15,8 +15,8 @@ void native_z_only_snapshot_order() {
     const auto run=[&](bool control) {
         hw::scene_reset(true);
         hw::scene_extent(w,h,width,height);
-        wgpuQueueWriteBuffer(g_queue,g_vram,tex_a*256,&sources[0],4);
-        wgpuQueueWriteBuffer(g_queue,g_vram,tex_b*256,&sources[1],4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,tex_a*256,&sources[0],4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,tex_b*256,&sources[1],4);
         hw::source_memory_written();
         auto seed=state(0,PSMCT32);
         seed.ctx[0].zbuf=0x80u; // separate packed Z32, not the hardware float approximation
@@ -83,17 +83,17 @@ void native_z_only_snapshot_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"ordered triangles failed to seal");
         hw::scene_prepare(nullptr);
-        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto before_copies=seal_copy_planes;
         const auto before_bytes=seal_copy_plane_bytes;
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
         hw::export_dirty_surfaces(encoder);
-        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);
-        wgpuCommandEncoderRelease(encoder);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);
+        at1HalEncoderRelease(encoder);
         hw::scene_submitted();
         Result result;
         result.rgba=seal_read(image);
@@ -134,7 +134,7 @@ void native_compose_without_snapshot_order() {
     const auto run=[&](bool serial) {
         hw::scene_reset(true);
         hw::scene_extent(w,h,width,height);
-        wgpuQueueWriteBuffer(g_queue,g_vram,source*256,&texel,4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,source*256,&texel,4);
         hw::source_memory_written();
         auto seed=state(0,PSMCT32);
         seed.ctx[0].zbuf=0x80u;
@@ -173,16 +173,16 @@ void native_compose_without_snapshot_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"native ALWAYS triangles failed to seal");
         hw::scene_prepare(nullptr);
-        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         const auto before_passes=render_passes;
         const auto before_copies=seal_copy_planes;
         count_seal_work=true;
-        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);}
+        if(auto pass=hw::scene_encode(encoder,~0u,nullptr,nullptr)){at1HalComputePassEnd(pass);at1HalComputePassRelease(pass);}
         count_seal_work=false;
         hw::export_dirty_surfaces(encoder);
-        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         hw::scene_submitted();
         Result result;
         result.passes=render_passes-before_passes;

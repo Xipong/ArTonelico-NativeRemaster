@@ -7,7 +7,7 @@ namespace at1::wgpu_scene::fan {
 // The actual pair at the render owner's ordered insertion point. Views are
 // borrowed only during admission; a successful append must retain the pair.
 struct Pair {
-    WGPUTextureView color{}, depth{};
+    At1HalTextureView color{}, depth{};
     std::uint64_t generation{}, layout{}, recording_epoch{};
     std::uint32_t width{}, height{}, logical_w{}, logical_h{}, depth_max{};
     float x_scale{};

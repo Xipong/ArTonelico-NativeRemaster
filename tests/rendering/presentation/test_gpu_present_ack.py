@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 PROJECT = Path(__file__).resolve().parents[3]
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'third_party/webgpu-headers'))
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'native/hal'))
 RUNTIME_MOTION_CASES = (
     'slots', 'source-fence', 'draw-fence', 'expired', 'acquire-failure',
     'acquire-expiry', 'acquire-resize', 'completion-poll', 'reset', 'cut', 'epoch-cut',
@@ -43,9 +43,9 @@ def scope(source: str, marker: str) -> str:
 
 
 def presentation_scopes(source: str) -> str:
-    submit = scope(source, 'void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {')
+    submit = scope(source, 'void submit(At1HalTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {')
     handover = scope(submit, 'if (async) {')
-    standin = '''void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
+    standin = '''void submit(At1HalTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
     (void)present_frame;
     const rb::Token profile{};
     if (readback.source) throw std::runtime_error("unexpected readback in presentation-only fixture");
@@ -55,10 +55,6 @@ def presentation_scopes(source: str) -> str:
     const bool card_work = false;
     post::g_presented_async = false;
     const bool measure = false, post_writes = post::mode() == 1;
-    // No native prefix is recorded, so only the final owner can upload.
-    constexpr bool overlap_prefixes = false;
-    const struct { bool deferred_upload; unsigned submitted; } chunk_state{post_writes,0};
-    SceneMotionOutput::Commands finished_suffix;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.
@@ -69,13 +65,13 @@ def presentation_scopes(source: str) -> str:
 
     const EncodeFrontierTrace *trace = nullptr; // no encoder-frontier instrumentation in this stand-in
     const std::uint64_t trace_frame = 0;
-    WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
+    At1HalEncoder enc = reinterpret_cast<At1HalEncoder>(11);
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     ''' + handover + ''' else {
-        WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+        At1HalCommandBuffer cmd = at1HalEncoderFinish(enc, nullptr);
         g_live_submissions.submit(cmd,"source",present_frame,0,motion_seal);
-        wgpuCommandBufferRelease(cmd);
-        wgpuCommandEncoderRelease(enc);
+        at1HalCommandBufferRelease(cmd);
+        at1HalEncoderRelease(enc);
         if (!present_view) g_live_submissions.poll();
     }
 }'''
@@ -391,10 +387,10 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertIn('window layer native acknowledgement',proc.stderr)
 
     def test_reintroduced_late_cap_veto_is_detected(self):
-        present = 'status = wgpuSurfacePresent(g_surface);'
+        present = 'status = at1HalSurfacePresent(g_surface);'
         self.assertIn(present, self.scoped)
         mutant = self.compile(self.scoped.replace(
-            present, 'status = host_presentation::begin() ? wgpuSurfacePresent(g_surface) : WGPUStatus_Success;'),
+            present, 'status = host_presentation::begin() ? at1HalSurfacePresent(g_surface) : At1HalStatus_Success;'),
             'gpu-present-late-cap')
         proc = self.run_case(mutant, 0)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)

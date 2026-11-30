@@ -8,7 +8,6 @@ on:
       - 'docs/**'
       - '*.md'
       - 'native/**'
-      - 'third_party/webgpu-headers/**'
       - 'src/**'
       - 'config/**'
       - 'localization/**'
@@ -170,7 +169,7 @@ jobs:
           subprocess.run([sys.executable, 'tools/build_wgpu_hal.py', '--sdk', str(sdk),
                           '--target-dir', os.environ['RUNNER_TEMP']+'/at1-hal-target'], check=True)
           lib = sdk/'lib/libat1_wgpu_hal.so'
-          assert ctypes.CDLL(str(lib)).at1HalAbiVersion() == 1
+          assert ctypes.CDLL(str(lib)).at1HalAbiVersion() == 2
           drivers = sorted(p for p in Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json') if 'i686' not in p.name)
           assert len(drivers) == 1, drivers
           with open(os.environ['GITHUB_ENV'], 'a') as output:
@@ -182,6 +181,7 @@ jobs:
         run: |
           xvfb-run -a python tests/rendering/source_memory/run_wgpu_compute_order.py --surface-x11 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/hal-compute"
           python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_WGPU_ROOT/lib/libat1_wgpu_hal.so" --work-dir "$RUNNER_TEMP/hal-pipelines"
+          python tests/run_native_hud_window_wgpu.py --work-dir "$RUNNER_TEMP/hal-hud"
       - name: Verify retained color, motion and Qmap with real GPU pixels
         run: |
           python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py tests/rendering/textures/test_resident_texture_alias.py \

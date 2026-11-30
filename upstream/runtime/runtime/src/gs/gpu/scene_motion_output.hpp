@@ -18,12 +18,12 @@ class SceneMotionOutput {
     using Source = ::at1::wgpu_scene::MotionSource;
     using Slot = ::at1::wgpu_scene::MotionSlot;
     using Renderer = ::at1::wgpu_scene::EffectRenderer;
-    struct ReleaseEncoder { void operator()(WGPUCommandEncoder e) const { wgpuCommandEncoderRelease(e); } };
-    struct ReleaseCommands { void operator()(WGPUCommandBuffer c) const { wgpuCommandBufferRelease(c); } };
+    struct ReleaseEncoder { void operator()(At1HalEncoder e) const { at1HalEncoderRelease(e); } };
+    struct ReleaseCommands { void operator()(At1HalCommandBuffer c) const { at1HalCommandBufferRelease(c); } };
 public:
     static constexpr unsigned max_chunks=::at1::wgpu_scene::MotionScene::max_encoder_count;
-    using Encoder = std::unique_ptr<std::remove_pointer_t<WGPUCommandEncoder>,ReleaseEncoder>;
-    using Commands = std::unique_ptr<std::remove_pointer_t<WGPUCommandBuffer>,ReleaseCommands>;
+    using Encoder = std::unique_ptr<std::remove_pointer_t<At1HalEncoder>,ReleaseEncoder>;
+    using Commands = std::unique_ptr<std::remove_pointer_t<At1HalCommandBuffer>,ReleaseCommands>;
     using Receipt = ::at1::wgpu_scene::MotionRecording;
     using Lease = Target::Lease;
     struct Recording {
@@ -33,7 +33,7 @@ public:
         unsigned count{};
         explicit operator bool() const noexcept { return bool(receipt); }
     };
-    explicit SceneMotionOutput(WGPUDevice device) : device_(device), presenter_(device) {}
+    explicit SceneMotionOutput(At1HalDevice device) : device_(device), presenter_(device) {}
     bool publish(const Source &source, ::at1::wgpu_scene::MotionScene::Lease scene, bool link_previous=true) {
         if (!presenter_.publish(source,std::move(scene),link_previous)) { reset(); return false; }
         left_=std::move(right_);
@@ -77,20 +77,19 @@ public:
             if (!needed) break;
             if (bank.compatible(*right_.target) || !bank.reusable(completed)) continue;
             bank.clear();
-            auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
-            desc.dimension=WGPUTextureDimension_2D;
+            auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
             desc.size={layout.width,layout.height,1};
             desc.mipLevelCount=desc.sampleCount=1;
             desc.format=::at1::wgpu_scene::Painter::color_format;
-            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|
-                WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
-            using Texture=std::unique_ptr<std::remove_pointer_t<WGPUTexture>,decltype(&wgpuTextureRelease)>;
-            Texture color(nullptr,wgpuTextureRelease),depth(nullptr,wgpuTextureRelease);
+            desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc|
+                At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
+            using Texture=std::unique_ptr<std::remove_pointer_t<At1HalTexture>,decltype(&at1HalTextureRelease)>;
+            Texture color(nullptr,at1HalTextureRelease),depth(nullptr,at1HalTextureRelease);
             const auto create=[&] {
-                color.reset(wgpuDeviceCreateTexture(device_,&desc));
+                color.reset(at1HalDeviceCreateTexture(device_,&desc));
                 desc.format=::at1::wgpu_scene::Painter::depth_format;
-                desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
-                depth.reset(wgpuDeviceCreateTexture(device_,&desc));
+                desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
+                depth.reset(at1HalDeviceCreateTexture(device_,&desc));
                 return bool(color) && bool(depth);
             };
             // Check non-null WGPU error handles before querying properties.
@@ -112,10 +111,10 @@ public:
         attempted_[slot.ordinal-1]=true;
         Recording recording;
         recording.target=bank->target;
-        std::array<WGPUCommandEncoder,max_chunks> handles{};
+        std::array<At1HalEncoder,max_chunks> handles{};
         unsigned available=0;
         for (;available<std::min(max_encoders,max_chunks);++available) {
-            const auto encoder=wgpuDeviceCreateCommandEncoder(device_,nullptr);
+            const auto encoder=at1HalBeginEncoding(device_,nullptr);
             if (!encoder) break;
             recording.encoders[available].reset(encoder);
             handles[available]=encoder;
@@ -138,7 +137,7 @@ public:
     bool record(const Slot &slot, const Renderer &renderer, auto &&submit) {
         const auto recording=prepare(slot,renderer);
         if (!recording) return false;
-        const Commands commands{wgpuCommandEncoderFinish(recording.encoders.front().get(),nullptr)};
+        const Commands commands{at1HalEncoderFinish(recording.encoders.front().get(),nullptr)};
         return submitted(recording.target,recording.receipt,commands ? submit(commands.get()) : Fence{});
     }
     Target::Lease claim(const Slot &slot) noexcept { return presenter_.take_ready(slot); }
@@ -156,7 +155,7 @@ public:
     bool ready(const Slot &slot) const noexcept { return presenter_.ready(slot); }
     void release_claim(const Slot &slot) noexcept { presenter_.release_claim(slot); }
     void expire(std::int64_t now_ns) noexcept { presenter_.expire_outputs(now_ns); }
-    WGPUBindGroup group(const Lease &target) const noexcept {
+    At1HalBindGroup group(const Lease &target) const noexcept {
         for (const auto &bank:banks_) if (target && bank.target==target) return bank.group;
         return nullptr;
     }
@@ -172,10 +171,10 @@ private:
     struct Bank {
         Target::Lease target;
         Fence used;
-        WGPUBindGroup group{};
+        At1HalBindGroup group{};
         ~Bank() { clear(); }
         void clear() noexcept {
-            if (group) wgpuBindGroupRelease(group);
+            if (group) at1HalBindGroupRelease(group);
             group=nullptr;
             target.reset();
             used={};
@@ -194,7 +193,7 @@ private:
             if (bank.compatible(*right_.target) && bank.reusable(slot.completed)) return &bank;
         return nullptr;
     }
-    WGPUDevice device_;
+    At1HalDevice device_;
     ::at1::wgpu_scene::MotionPresenter presenter_;
     Source left_,right_;
     // Last visible, outstanding GPU reader, and the next optional draw.

@@ -39,7 +39,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     from hal_test_support import library_path
     library = args.wgpu_library.resolve(strict=True) if args.wgpu_library else library_path()
-    if ctypes.CDLL(str(library)).at1HalAbiVersion() != 1:
+    if ctypes.CDLL(str(library)).at1HalAbiVersion() != 2:
         raise RuntimeError('Direct HAL ABI mismatch')
     inputs = [gpu / name for name in ('hwdraw.cpp', 'hwdraw.hpp', 'hwdraw.wgsl', 'source_memory.wgsl')]
     inputs += [runtime / 'src/gs/gs.cpp', ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp', Path(__file__)]
@@ -67,7 +67,7 @@ def main():
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
                *['-I' + str(p) for p in (work, gpu, runtime / 'src', runtime / 'include',
                                          source / 'upstream/runtime/engine/include',
-                                         source / 'native', source / 'third_party/webgpu-headers/include')],
+                                         source / 'native', source / 'native/hal/include')],
                str(ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp'), *map(str, dependencies), str(library),
                '-Wl,-rpath,' + str(library.parent), '-o', str(binary)]
     report = {'scope': 'Synthetic offscreen production CT24 upload, exact dirty-region batching and native canvas readback; no game/window acceptance.',

@@ -81,21 +81,20 @@ const auto textures = [] {
 }();
 
 void fence() {
-    WGPUQueueWorkDoneStatus status{};
+    At1HalQueueWorkDoneStatus status{};
     bool done = false;
-    struct Wait { WGPUQueueWorkDoneStatus &status; bool &done; } wait{status, done};
-    auto info = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    info.mode = WGPUCallbackMode_AllowProcessEvents;
+    struct Wait { At1HalQueueWorkDoneStatus &status; bool &done; } wait{status, done};
+    auto info = AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
     info.userdata1 = &wait;
-    info.callback = [](WGPUQueueWorkDoneStatus s, WGPUStringView, void *opaque, void *) {
+    info.callback = [](At1HalQueueWorkDoneStatus s, At1HalStringView, void *opaque) {
         auto &state = *static_cast<Wait *>(opaque);
         state.status = s;
         state.done = true;
     };
-    wgpuQueueOnSubmittedWorkDone(g_queue, info);
-    wgpuDevicePoll(g_device, true, nullptr);
+    at1HalQueueOnSubmittedWorkDone(g_queue, info);
+    at1HalDevicePoll(g_device, true, nullptr);
     wait_until(done);
-    need(status == WGPUQueueWorkDoneStatus_Success, "queue completion failed");
+    need(status == At1HalQueueWorkDoneStatus_Success, "queue completion failed");
 }
 
 hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
@@ -136,33 +135,32 @@ hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
 }
 
 std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
-    auto bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+    auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     bd.size = std::uint64_t(qhd_w) * qhd_h * 4;
-    bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
-    auto buf = wgpuDeviceCreateBuffer(g_device, &bd);
-    auto enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
-    auto src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    bd.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+    auto buf = at1HalDeviceCreateBuffer(g_device, &bd);
+    auto enc = at1HalBeginEncoding(g_device, nullptr);
+    auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = seal.color;
-    auto dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
     dst.buffer = buf;
     dst.layout.bytesPerRow = qhd_w * 4;
     dst.layout.rowsPerImage = qhd_h;
-    const WGPUExtent3D size{qhd_w, qhd_h, 1};
-    wgpuCommandEncoderCopyTextureToBuffer(enc, &src, &dst, &size);
-    auto cmd = wgpuCommandEncoderFinish(enc, nullptr);
-    wgpuQueueSubmit(g_queue, 1, &cmd);
-    wgpuCommandBufferRelease(cmd);
-    wgpuCommandEncoderRelease(enc);
-    WGPUMapAsyncStatus status{};
-    auto info = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-    info.mode = WGPUCallbackMode_AllowProcessEvents;
+    const At1HalExtent3D size{qhd_w, qhd_h, 1};
+    at1HalEncoderCopyTextureToBuffer(enc, &src, &dst, &size);
+    auto cmd = at1HalEncoderFinish(enc, nullptr);
+    at1HalSubmit(g_queue, 1, &cmd);
+    at1HalCommandBufferRelease(cmd);
+    at1HalEncoderRelease(enc);
+    At1HalMapAsyncStatus status{};
+    auto info = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
     info.userdata1 = &status;
-    info.callback = [](WGPUMapAsyncStatus s, WGPUStringView, void *out, void *) { *static_cast<WGPUMapAsyncStatus *>(out) = s; };
-    wgpuBufferMapAsync(buf, WGPUMapMode_Read, 0, bd.size, info);
-    wgpuDevicePoll(g_device, true, nullptr);
-    while (!status) wgpuInstanceProcessEvents(g_instance);
-    need(status == WGPUMapAsyncStatus_Success, "texture map failed");
-    const auto *bytes = static_cast<const std::uint8_t *>(wgpuBufferGetConstMappedRange(buf, 0, bd.size));
+    info.callback = [](At1HalMapAsyncStatus s, At1HalStringView, void *out) { *static_cast<At1HalMapAsyncStatus *>(out) = s; };
+    at1HalBufferMapAsync(buf, At1HalMapMode_Read, 0, bd.size, info);
+    at1HalDevicePoll(g_device, true, nullptr);
+    while (!status) at1HalDevicePoll(g_device, true, nullptr);
+    need(status == At1HalMapAsyncStatus_Success, "texture map failed");
+    const auto *bytes = static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(buf, 0, bd.size));
     need(bytes != nullptr, "missing texture map");
     const auto check = [&](U x, U y, U want) {
         const auto *p = bytes + (y * qhd_w + x) * 4;
@@ -177,8 +175,8 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     check(qhd_w / 2, 64, background);
     std::uint64_t hash = 14695981039346656037ull;
     for (std::size_t i = 0; i < bd.size; ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
-    wgpuBufferUnmap(buf);
-    wgpuBufferRelease(buf);
+    at1HalBufferUnmap(buf);
+    at1HalBufferRelease(buf);
     return hash;
 }
 
@@ -191,21 +189,21 @@ U count(const char *arg) {
 }
 
 void prove_adapter(std::string_view backend) {
-    auto info = WGPU_ADAPTER_INFO_INIT;
-    need(wgpuAdapterGetInfo(g_adapter, &info) == WGPUStatus_Success, "adapter query failed");
-    const auto sv = [](WGPUStringView s) { return s.data ? std::string_view(s.data, s.length) : std::string_view(""); };
+    auto info = AT1_HAL_ADAPTER_INFO_INIT;
+    need(at1HalAdapterGetInfo(g_adapter, &info) == At1HalStatus_Success, "adapter query failed");
+    const auto sv = [](At1HalStringView s) { return s.data ? std::string_view(s.data, s.length) : std::string_view(""); };
     std::printf("ADAPTER vendor=%04x device=%04x type=%d backend=%d hal_abi=%u name=%.*s driver=%.*s\n",
                 info.vendorID, info.deviceID, info.adapterType, info.backendType, at1HalAbiVersion(),
                 int(sv(info.device).size()), sv(info.device).data(), int(sv(info.description).size()), sv(info.description).data());
     std::fflush(stdout);
-    need(at1HalAbiVersion() == 1, "expected project direct HAL implementation");
-    need(info.backendType == (backend == "dx12" ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan),
+    need(at1HalAbiVersion() == 2, "expected project direct HAL implementation");
+    need(info.backendType == (backend == "dx12" ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan),
          "wrong adapter backend");
 #ifdef _WIN32
-    need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.adapterType == WGPUAdapterType_DiscreteGPU &&
+    need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.adapterType == At1HalAdapterType_DiscreteGPU &&
          sv(info.device).find("RX 6800 XT") != std::string_view::npos, "expected physical RX 6800 XT");
 #endif
-    wgpuAdapterInfoFreeMembers(info);
+    at1HalAdapterInfoFreeMembers(info);
     need(!g_surface && g_scale == 1, "surface or noncanonical GS scale");
 }
 } // namespace

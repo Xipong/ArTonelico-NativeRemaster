@@ -11,7 +11,7 @@ static void test_wrapped_copy_to_retained_scene() {
         SC.gen->w = 2560; SC.gen->h = 1440;
         SC.gen->logical_w = 640; SC.gen->logical_h = 448;
         SC.gen->widescreen = true;
-        SC.gen->color_view = reinterpret_cast<WGPUTextureView>(&color_handles[handle]);
+        SC.gen->color_view = reinterpret_cast<At1HalTextureView>(&color_handles[handle]);
         SC.valid = true;
         SC.fbp = bp; SC.fbw = 10; SC.fpsm = 1;
         SC.sprites = 1;
@@ -77,7 +77,7 @@ static void test_wrapped_copy_to_retained_scene() {
 static void test_pool_releases_cached_groups() {
     for (auto &spare : LV.recycled) spare.reset();
     unsigned handles[3]{};
-    const auto group = [&](unsigned i) { return reinterpret_cast<WGPUBindGroup>(&handles[i]); };
+    const auto group = [&](unsigned i) { return reinterpret_cast<At1HalBindGroup>(&handles[i]); };
     auto pooled = std::make_unique<Gen>(Gen{777});
     pooled->w = 64; pooled->h = 48;
     pooled->render_group = group(0); pooled->render_gen = 9;
@@ -86,7 +86,7 @@ static void test_pool_releases_cached_groups() {
     LV.retired.push_back(std::move(pooled));
     released_groups.clear();
     scene_submitted();
-    const std::vector<WGPUBindGroup> expected{group(0), group(1), group(2)};
+    const std::vector<At1HalBindGroup> expected{group(0), group(1), group(2)};
     assert(std::is_permutation(released_groups.begin(), released_groups.end(), expected.begin(), expected.end()));
     assert(LV.retired.empty());
     const auto &recycled = LV.recycled.front();
@@ -101,8 +101,8 @@ static void test_pruned_bank_releases_source_group() {
     native_targets.clear();
     SC.gen = std::make_unique<Gen>(Gen{99});
     unsigned handles[2]{};
-    const auto stale = reinterpret_cast<WGPUBindGroup>(handles);
-    const auto live = reinterpret_cast<WGPUBindGroup>(handles + 1);
+    const auto stale = reinterpret_cast<At1HalBindGroup>(handles);
+    const auto live = reinterpret_cast<At1HalBindGroup>(handles + 1);
     auto &dead = native_targets[{32,1,0}];
     dead.gen = std::make_unique<Gen>(Gen{11});
     auto &kept = native_targets[{64,1,0}];
@@ -118,7 +118,7 @@ static void test_pruned_bank_releases_source_group() {
     scene_submitted();
     assert(native_targets.size() == 1 && native_targets.begin()->second.gen->id == 12);
     assert(!SC.gen->src_groups[0].group && SC.gen->src_groups[1].group == live);
-    assert(released_groups == std::vector<WGPUBindGroup>{stale});
+    assert(released_groups == std::vector<At1HalBindGroup>{stale});
 }
 
 int main() {

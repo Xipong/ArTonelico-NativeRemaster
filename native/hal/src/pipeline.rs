@@ -9,8 +9,15 @@ use std::ptr;
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
     raw: Option<Box<dyn hal::DynShaderModule>>,
-    module: naga::Module,
-    info: naga::valid::ModuleInfo,
+    entries: Vec<ShaderEntry>,
+}
+
+type ShaderBindings = Vec<(u32, wgt::BindGroupLayoutEntry)>;
+
+struct ShaderEntry {
+    name: String,
+    stage: naga::ShaderStage,
+    bindings: Result<ShaderBindings, String>,
 }
 pub(crate) struct BindGroupLayout {
     pub device: Arc<Device>,
@@ -26,25 +33,61 @@ pub(crate) struct BindGroup {
     pub device: Arc<Device>,
     raw: Option<Box<dyn hal::DynBindGroup>>,
     pub layout: Arc<BindGroupLayout>,
-    pub buffers: Vec<(Arc<Buffer>, wgt::BufferUses)>,
-    pub textures: Vec<(Arc<TextureView>, wgt::TextureUses)>,
+    buffers: Vec<(Arc<Buffer>, wgt::BufferUses)>,
+    textures: Vec<(Arc<TextureView>, wgt::TextureUses)>,
     samplers: Vec<Arc<Sampler>>,
+    resources: Vec<BindingResource>,
     /// Bounds for dynamic buffer bindings in binding-number order.
     pub dynamic: Vec<(u64, u64, u64, u64)>, // base, size, buffer_size, alignment
 }
+enum BindingResource {
+    Buffer(usize),
+    Texture(usize),
+    Sampler,
+}
+pub(crate) enum BindingResourceRef<'a> {
+    Buffer(&'a Arc<Buffer>, wgt::BufferUses),
+    Texture(&'a Arc<TextureView>, wgt::TextureUses),
+}
+impl BindGroup {
+    pub fn dependencies<'a>(
+        &'a self,
+        positions: &'a [usize],
+    ) -> impl Iterator<Item = BindingResourceRef<'a>> + 'a {
+        positions.iter().filter_map(|&position| match self.resources[position] {
+            BindingResource::Buffer(index) => {
+                let (buffer, usage) = &self.buffers[index];
+                Some(BindingResourceRef::Buffer(buffer, *usage))
+            }
+            BindingResource::Texture(index) => {
+                let (view, usage) = &self.textures[index];
+                Some(BindingResourceRef::Texture(view, *usage))
+            }
+            BindingResource::Sampler => None,
+        })
+    }
+}
+
+type UsedBindings = Vec<(usize, Vec<usize>)>;
+
 pub(crate) struct ComputePipeline {
     pub device: Arc<Device>,
     raw: Option<Box<dyn hal::DynComputePipeline>>,
     pub layout: Arc<PipelineLayout>,
+    pub used_bindings: UsedBindings,
+    pub used_groups: u64,
 }
 pub(crate) struct RenderPipeline {
     pub device: Arc<Device>,
     raw: Option<Box<dyn hal::DynRenderPipeline>>,
     pub layout: Arc<PipelineLayout>,
+    pub used_bindings: UsedBindings,
+    pub used_groups: u64,
+    pub used_vertex_slots: u32,
 }
 
 macro_rules! resource {
-    ($ty:ident, $raw:ident, $destroy:ident, $add:ident, $release:ident, $handle:ty) => {
+    ($ty:ident, $raw:ident, $destroy:ident, $release:ident, $handle:ty $(, $add:ident)?) => {
         impl $ty {
             pub(crate) fn raw(&self) -> &dyn hal::$raw {
                 self.raw.as_deref().unwrap()
@@ -59,10 +102,12 @@ macro_rules! resource {
                 }
             }
         }
-        #[no_mangle]
-        pub unsafe extern "C" fn $add(handle: $handle) {
-            add_ref::<$ty, _>(handle);
-        }
+        $(
+            #[no_mangle]
+            pub unsafe extern "C" fn $add(handle: $handle) {
+                add_ref::<$ty, _>(handle);
+            }
+        )?
         #[no_mangle]
         pub unsafe extern "C" fn $release(handle: $handle) {
             release::<$ty, _>(handle);
@@ -73,56 +118,53 @@ resource!(
     ShaderModule,
     DynShaderModule,
     destroy_shader_module,
-    wgpuShaderModuleAddRef,
-    wgpuShaderModuleRelease,
-    ffi::WGPUShaderModule
+    at1HalShaderModuleRelease,
+    ffi::At1HalShaderModule
 );
 resource!(
     BindGroupLayout,
     DynBindGroupLayout,
     destroy_bind_group_layout,
-    wgpuBindGroupLayoutAddRef,
-    wgpuBindGroupLayoutRelease,
-    ffi::WGPUBindGroupLayout
+    at1HalBindGroupLayoutRelease,
+    ffi::At1HalBindGroupLayout
 );
 resource!(
     PipelineLayout,
     DynPipelineLayout,
     destroy_pipeline_layout,
-    wgpuPipelineLayoutAddRef,
-    wgpuPipelineLayoutRelease,
-    ffi::WGPUPipelineLayout
+    at1HalPipelineLayoutRelease,
+    ffi::At1HalPipelineLayout
 );
 resource!(
     BindGroup,
     DynBindGroup,
     destroy_bind_group,
-    wgpuBindGroupAddRef,
-    wgpuBindGroupRelease,
-    ffi::WGPUBindGroup
+    at1HalBindGroupRelease,
+    ffi::At1HalBindGroup,
+    at1HalBindGroupAddRef
 );
 resource!(
     ComputePipeline,
     DynComputePipeline,
     destroy_compute_pipeline,
-    wgpuComputePipelineAddRef,
-    wgpuComputePipelineRelease,
-    ffi::WGPUComputePipeline
+    at1HalComputePipelineRelease,
+    ffi::At1HalComputePipeline,
+    at1HalComputePipelineAddRef
 );
 resource!(
     RenderPipeline,
     DynRenderPipeline,
     destroy_render_pipeline,
-    wgpuRenderPipelineAddRef,
-    wgpuRenderPipelineRelease,
-    ffi::WGPURenderPipeline
+    at1HalRenderPipelineRelease,
+    ffi::At1HalRenderPipeline,
+    at1HalRenderPipelineAddRef
 );
 
-fn created<T, H>(device: &Device, value: Result<Arc<T>, String>) -> *mut H {
+fn created<T, H>(value: Result<Arc<T>, String>) -> *mut H {
     match value {
         Ok(object) => arc_handle(object),
         Err(message) => {
-            device.report_error(ffi::WGPUErrorType_Validation, &message);
+            eprintln!("[at1-hal] {message}");
             ptr::null_mut()
         }
     }
@@ -160,30 +202,11 @@ fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
 
 unsafe fn create_shader(
     device: Arc<Device>,
-    descriptor: *const ffi::WGPUShaderModuleDescriptor,
+    descriptor: *const ffi::At1HalShaderModuleDescriptor,
     checks: wgt::ShaderRuntimeChecks,
 ) -> Result<Arc<ShaderModule>, String> {
     let desc = descriptor.as_ref().ok_or("null shader descriptor")?;
-    let mut chain = desc.nextInChain;
-    let mut source = None;
-    while let Some(extension) = chain.as_ref() {
-        match extension.sType {
-            ffi::WGPUSType_ShaderSourceWGSL => {
-                if source.is_some() {
-                    return Err("multiple shader sources".into());
-                }
-                source = Some(str_view((*chain.cast::<ffi::WGPUShaderSourceWGSL>()).code));
-            }
-            _ => {
-                return Err(format!(
-                    "unsupported shader source extension {}",
-                    extension.sType
-                ))
-            }
-        }
-        chain = extension.next;
-    }
-    let source = source.ok_or("WGSL source is required")?;
+    let source = str_view(desc.code);
     let module =
         naga::front::wgsl::parse_str(&source).map_err(|error| error.emit_to_string(&source))?;
     let info = naga::valid::Validator::new(
@@ -192,6 +215,16 @@ unsafe fn create_shader(
     )
     .validate(&module)
     .map_err(|error| error.emit_to_string(&source))?;
+    let entries = module
+        .entry_points
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| ShaderEntry {
+            name: entry.name.clone(),
+            stage: entry.stage,
+            bindings: reflect(&module, info.get_entry_point(index), entry.stage),
+        })
+        .collect();
     let label = label_view(desc.label);
     let raw = device
         .raw()
@@ -201,8 +234,8 @@ unsafe fn create_shader(
                 runtime_checks: checks,
             },
             hal::ShaderInput::Naga(hal::NagaShader {
-                module: Cow::Owned(module.clone()),
-                info: info.clone(),
+                module: Cow::Owned(module),
+                info,
                 debug_source: Some(hal::DebugSource {
                     file_name: Cow::Owned(label.clone().unwrap_or_else(|| "at1.wgsl".into())),
                     source_code: Cow::Owned(source),
@@ -213,22 +246,20 @@ unsafe fn create_shader(
     Ok(Arc::new(ShaderModule {
         device,
         raw: Some(raw),
-        module,
-        info,
+        entries,
     }))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateShaderModule(
-    device: ffi::WGPUDevice,
-    descriptor: *const ffi::WGPUShaderModuleDescriptor,
-) -> ffi::WGPUShaderModule {
+pub unsafe extern "C" fn at1HalCompileShader(
+    device: ffi::At1HalDevice,
+    descriptor: *const ffi::At1HalShaderModuleDescriptor,
+) -> ffi::At1HalShaderModule {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     created(
-        &device,
         create_shader(
             device.clone(),
             descriptor,
@@ -238,29 +269,29 @@ pub unsafe extern "C" fn wgpuDeviceCreateShaderModule(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateShaderModuleTrusted(
-    device: ffi::WGPUDevice,
-    descriptor: *const ffi::WGPUShaderModuleDescriptor,
-    checks: ffi::WGPUShaderRuntimeChecks,
-) -> ffi::WGPUShaderModule {
+pub unsafe extern "C" fn at1HalCompileTrustedShader(
+    device: ffi::At1HalDevice,
+    descriptor: *const ffi::At1HalShaderModuleDescriptor,
+    checks: ffi::At1HalShaderRuntimeChecks,
+) -> ffi::At1HalShaderModule {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     let checks = wgt::ShaderRuntimeChecks {
-        bounds_checks: checks & ffi::WGPUShaderRuntimeChecks_BoundsChecks != 0,
-        force_loop_bounding: checks & ffi::WGPUShaderRuntimeChecks_ForceLoopBounding != 0,
+        bounds_checks: checks & ffi::At1HalShaderRuntimeChecks_BoundsChecks != 0,
+        force_loop_bounding: checks & ffi::At1HalShaderRuntimeChecks_ForceLoopBounding != 0,
         ray_query_initialization_tracking: checks
-            & ffi::WGPUShaderRuntimeChecks_RayQueryInitializationTracking
+            & ffi::At1HalShaderRuntimeChecks_RayQueryInitializationTracking
             != 0,
         task_shader_dispatch_tracking: checks
-            & ffi::WGPUShaderRuntimeChecks_TaskShaderDispatchTracking
+            & ffi::At1HalShaderRuntimeChecks_TaskShaderDispatchTracking
             != 0,
         mesh_shader_primitive_indices_clamp: checks
-            & ffi::WGPUShaderRuntimeChecks_MeshShaderPrimitiveIndicesClamp
+            & ffi::At1HalShaderRuntimeChecks_MeshShaderPrimitiveIndicesClamp
             != 0,
     };
-    created(&device, create_shader(device.clone(), descriptor, checks))
+    created(create_shader(device.clone(), descriptor, checks))
 }
 
 unsafe fn make_bgl(
@@ -291,23 +322,19 @@ unsafe fn make_bgl(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateBindGroupLayout(
-    device: ffi::WGPUDevice,
-    descriptor: *const ffi::WGPUBindGroupLayoutDescriptor,
-) -> ffi::WGPUBindGroupLayout {
+pub unsafe extern "C" fn at1HalDeviceCreateBindGroupLayout(
+    device: ffi::At1HalDevice,
+    descriptor: *const ffi::At1HalBindGroupLayoutDescriptor,
+) -> ffi::At1HalBindGroupLayout {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     created(
-        &device,
         (|| {
             let desc = descriptor
                 .as_ref()
                 .ok_or("null bind group layout descriptor")?;
-            if !desc.nextInChain.is_null() {
-                return Err("unsupported bind group layout extension".into());
-            }
             let entries = slice(desc.entries, desc.entryCount)
                 .iter()
                 .map(convert::bgl_entry)
@@ -320,7 +347,6 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroupLayout(
 unsafe fn make_layout(
     device: Arc<Device>,
     groups: Vec<Arc<BindGroupLayout>>,
-    immediate_size: u32,
     label: Option<&str>,
 ) -> Result<Arc<PipelineLayout>, String> {
     for group in &groups {
@@ -334,7 +360,7 @@ unsafe fn make_layout(
             flags: hal::PipelineLayoutFlags::FIRST_VERTEX_INSTANCE
                 | hal::PipelineLayoutFlags::NUM_WORK_GROUPS,
             bind_group_layouts: &raw_groups,
-            immediate_size,
+            immediate_size: 0,
         })
         .map_err(|error| format!("HAL pipeline layout: {error}"))?;
     Ok(Arc::new(PipelineLayout {
@@ -345,26 +371,19 @@ unsafe fn make_layout(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreatePipelineLayout(
-    device: ffi::WGPUDevice,
-    descriptor: *const ffi::WGPUPipelineLayoutDescriptor,
-) -> ffi::WGPUPipelineLayout {
+pub unsafe extern "C" fn at1HalDeviceCreatePipelineLayout(
+    device: ffi::At1HalDevice,
+    descriptor: *const ffi::At1HalPipelineLayoutDescriptor,
+) -> ffi::At1HalPipelineLayout {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     created(
-        &device,
         (|| {
             let desc = descriptor
                 .as_ref()
                 .ok_or("null pipeline layout descriptor")?;
-            if !desc.nextInChain.is_null() {
-                return Err("unsupported pipeline layout extension".into());
-            }
-            if desc.immediateSize != 0 {
-                return Err("immediate data is not used by the game HAL interface".into());
-            }
             let groups = slice(desc.bindGroupLayouts, desc.bindGroupLayoutCount)
                 .iter()
                 .map(|&handle| {
@@ -375,22 +394,21 @@ pub unsafe extern "C" fn wgpuDeviceCreatePipelineLayout(
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            make_layout(device.clone(), groups, 0, label_view(desc.label).as_deref())
+            make_layout(device.clone(), groups, label_view(desc.label).as_deref())
         })(),
     )
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
-    device: ffi::WGPUDevice,
-    descriptor: *const ffi::WGPUBindGroupDescriptor,
-) -> ffi::WGPUBindGroup {
+pub unsafe extern "C" fn at1HalDeviceCreateBindGroup(
+    device: ffi::At1HalDevice,
+    descriptor: *const ffi::At1HalBindGroupDescriptor,
+) -> ffi::At1HalBindGroup {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     created(
-        &device,
         (|| {
             let desc = descriptor.as_ref().ok_or("null bind group descriptor")?;
             if desc.layout.is_null() {
@@ -406,15 +424,13 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
             let mut buffers = Vec::new();
             let mut textures = Vec::new();
             let mut samplers = Vec::new();
+            let mut resources = Vec::with_capacity(source.len());
             let mut ranges = Vec::new();
             let mut entries = Vec::new();
             let mut dynamic = Vec::new();
             for (input, binding) in source.iter().zip(&layout.entries) {
                 if input.binding != binding.binding {
                     return Err("bind group bindings differ from its layout".into());
-                }
-                if !input.nextInChain.is_null() {
-                    return Err("bind group arrays/extensions are not supported".into());
                 }
                 let index = match binding.ty {
                     wgt::BindingType::Buffer {
@@ -427,9 +443,6 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                         }
                         let buffer = clone_handle::<Buffer, _>(input.buffer);
                         same_device(&device, &buffer.device)?;
-                        if buffer.destroyed.load(Ordering::Acquire) {
-                            return Err("bind group refers to a destroyed buffer".into());
-                        }
                         let size = if input.size == u64::MAX {
                             buffer
                                 .size
@@ -453,7 +466,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                         let (usage, required, alignment) = match ty {
                             wgt::BufferBindingType::Uniform => (
                                 wgt::BufferUses::UNIFORM,
-                                ffi::WGPUBufferUsage_Uniform,
+                                ffi::At1HalBufferUsage_Uniform,
                                 device.limits.min_uniform_buffer_offset_alignment as u64,
                             ),
                             wgt::BufferBindingType::Storage { read_only } => (
@@ -462,7 +475,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                                 } else {
                                     wgt::BufferUses::STORAGE_READ_WRITE
                                 },
-                                ffi::WGPUBufferUsage_Storage,
+                                ffi::At1HalBufferUsage_Storage,
                                 device.limits.min_storage_buffer_offset_alignment as u64,
                             ),
                         };
@@ -473,6 +486,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                             dynamic.push((input.offset, size, buffer.size, alignment));
                         }
                         let index = buffers.len() as u32;
+                        resources.push(BindingResource::Buffer(index as usize));
                         ranges.push((input.offset, size));
                         buffers.push((buffer, usage));
                         index
@@ -484,6 +498,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                         let sampler = clone_handle::<Sampler, _>(input.sampler);
                         same_device(&device, &sampler.device)?;
                         let index = samplers.len() as u32;
+                        resources.push(BindingResource::Sampler);
                         samplers.push(sampler);
                         index
                     }
@@ -493,9 +508,6 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                         }
                         let view = clone_handle::<TextureView, _>(input.textureView);
                         same_device(&device, &view.texture.device)?;
-                        if view.texture.destroyed.load(Ordering::Acquire) {
-                            return Err("bind group refers to a destroyed texture".into());
-                        }
                         let usage = match binding.ty {
                             wgt::BindingType::StorageTexture {
                                 access,
@@ -504,7 +516,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                             } => {
                                 if view.format != format
                                     || view.dimension != view_dimension
-                                    || view.texture.usage & ffi::WGPUTextureUsage_StorageBinding
+                                    || view.texture.usage & ffi::At1HalTextureUsage_StorageBinding
                                         == 0
                                 {
                                     return Err(
@@ -533,7 +545,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                             } => {
                                 if view.dimension != view_dimension
                                     || (view.texture.sample_count > 1) != multisampled
-                                    || view.texture.usage & ffi::WGPUTextureUsage_TextureBinding
+                                    || view.texture.usage & ffi::At1HalTextureUsage_TextureBinding
                                         == 0
                                 {
                                     return Err(
@@ -561,6 +573,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                             _ => unreachable!(),
                         };
                         let index = textures.len() as u32;
+                        resources.push(BindingResource::Texture(index as usize));
                         textures.push((view, usage));
                         index
                     }
@@ -608,6 +621,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateBindGroup(
                 buffers,
                 textures,
                 samplers,
+                resources,
                 dynamic,
             }))
         })(),
@@ -620,8 +634,7 @@ fn entry_point(
     stage: naga::ShaderStage,
 ) -> Result<usize, String> {
     let mut candidates = shader
-        .module
-        .entry_points
+        .entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
@@ -642,12 +655,8 @@ fn reflected_image_dimension(
     arrayed: bool,
 ) -> Result<wgt::TextureViewDimension, String> {
     Ok(match (dimension, arrayed) {
-        (naga::ImageDimension::D1, false) => wgt::TextureViewDimension::D1,
         (naga::ImageDimension::D2, false) => wgt::TextureViewDimension::D2,
         (naga::ImageDimension::D2, true) => wgt::TextureViewDimension::D2Array,
-        (naga::ImageDimension::D3, false) => wgt::TextureViewDimension::D3,
-        (naga::ImageDimension::Cube, false) => wgt::TextureViewDimension::Cube,
-        (naga::ImageDimension::Cube, true) => wgt::TextureViewDimension::CubeArray,
         _ => return Err("unsupported shader texture dimension".into()),
     })
 }
@@ -703,19 +712,18 @@ fn storage_format(format: naga::StorageFormat) -> wgt::TextureFormat {
 /// Only globals reachable from this entry point become automatic bindings.
 /// A module can contain several copy/composition helpers with disjoint bindings.
 fn reflect(
-    shader: &ShaderModule,
-    index: usize,
-) -> Result<Vec<(u32, wgt::BindGroupLayoutEntry)>, String> {
-    let entry = &shader.module.entry_points[index];
-    let info = shader.info.get_entry_point(index);
-    let visibility = match entry.stage {
+    module: &naga::Module,
+    info: &naga::valid::FunctionInfo,
+    stage: naga::ShaderStage,
+) -> Result<ShaderBindings, String> {
+    let visibility = match stage {
         naga::ShaderStage::Vertex => wgt::ShaderStages::VERTEX,
         naga::ShaderStage::Fragment => wgt::ShaderStages::FRAGMENT,
         naga::ShaderStage::Compute => wgt::ShaderStages::COMPUTE,
         _ => return Err("unsupported programmable stage".into()),
     };
     let mut bindings = Vec::new();
-    for (handle, variable) in shader.module.global_variables.iter() {
+    for (handle, variable) in module.global_variables.iter() {
         if info[handle].is_empty() {
             continue;
         }
@@ -735,7 +743,7 @@ fn reflect(
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
-            naga::AddressSpace::Handle => match shader.module.types[variable.ty].inner {
+            naga::AddressSpace::Handle => match module.types[variable.ty].inner {
                 naga::TypeInner::Sampler { comparison } => {
                     wgt::BindingType::Sampler(if comparison {
                         wgt::SamplerBindingType::Comparison
@@ -843,12 +851,13 @@ fn binding_compatible(layout: &wgt::BindingType, shader: &wgt::BindingType) -> b
 
 unsafe fn pipeline_layout(
     device: Arc<Device>,
-    explicit: ffi::WGPUPipelineLayout,
+    explicit: ffi::At1HalPipelineLayout,
     stages: &[(&ShaderModule, usize)],
-) -> Result<Arc<PipelineLayout>, String> {
+) -> Result<(Arc<PipelineLayout>, UsedBindings), String> {
     let mut entries = BTreeMap::<(u32, u32), wgt::BindGroupLayoutEntry>::new();
     for &(shader, index) in stages {
-        for (group, next) in reflect(shader, index)? {
+        let bindings = shader.entries[index].bindings.as_ref().map_err(Clone::clone)?;
+        for (group, next) in bindings.iter().cloned() {
             match entries.entry((group, next.binding)) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(next);
@@ -882,21 +891,30 @@ unsafe fn pipeline_layout(
     if !explicit.is_null() {
         let layout = clone_handle::<PipelineLayout, _>(explicit);
         same_device(&device, &layout.device)?;
+        let mut used = UsedBindings::new();
         for ((group, binding), required) in entries {
+            let group = group as usize;
             let actual = layout
                 .groups
-                .get(group as usize)
-                .and_then(|group| group.entries.iter().find(|entry| entry.binding == binding))
+                .get(group)
+                .and_then(|group| {
+                    group.entries.binary_search_by_key(&binding, |entry| entry.binding)
+                        .ok().map(|position| (position, &group.entries[position]))
+                })
                 .ok_or_else(|| format!("pipeline layout is missing binding {group}:{binding}"))?;
-            if !actual.visibility.contains(required.visibility)
-                || !binding_compatible(&actual.ty, &required.ty)
+            if !actual.1.visibility.contains(required.visibility)
+                || !binding_compatible(&actual.1.ty, &required.ty)
             {
                 return Err(format!(
                     "pipeline layout binding {group}:{binding} differs from shader"
                 ));
             }
+            if used.last().is_none_or(|&(index, _)| index != group) {
+                used.push((group, Vec::new()));
+            }
+            used.last_mut().unwrap().1.push(actual.0);
         }
-        return Ok(layout);
+        return Ok((layout, used));
     }
     let count = entries
         .keys()
@@ -913,11 +931,15 @@ unsafe fn pipeline_layout(
             .collect();
         groups.push(make_bgl(device.clone(), bindings, None)?);
     }
-    make_layout(device, groups, 0, None)
+    let used = groups.iter().enumerate()
+        .filter(|(_, group)| !group.entries.is_empty())
+        .map(|(index, group)| (index, (0..group.entries.len()).collect()))
+        .collect();
+    Ok((make_layout(device, groups, None)?, used))
 }
 
 unsafe fn constants(
-    values: *const ffi::WGPUConstantEntry,
+    values: *const ffi::At1HalConstantEntry,
     count: usize,
 ) -> Result<naga::back::PipelineConstants, String> {
     let mut result = naga::back::PipelineConstants::default();
@@ -931,23 +953,19 @@ unsafe fn constants(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateComputePipeline(
-    device: ffi::WGPUDevice,
-    descriptor: *const ffi::WGPUComputePipelineDescriptor,
-) -> ffi::WGPUComputePipeline {
+pub unsafe extern "C" fn at1HalDeviceCreateComputePipeline(
+    device: ffi::At1HalDevice,
+    descriptor: *const ffi::At1HalComputePipelineDescriptor,
+) -> ffi::At1HalComputePipeline {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     created(
-        &device,
         (|| {
             let desc = descriptor
                 .as_ref()
                 .ok_or("null compute pipeline descriptor")?;
-            if !desc.nextInChain.is_null() || !desc.compute.nextInChain.is_null() {
-                return Err("unsupported compute pipeline extension".into());
-            }
             if desc.compute.module.is_null() {
                 return Err("compute shader is required".into());
             }
@@ -958,7 +976,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateComputePipeline(
                 &str_view(desc.compute.entryPoint),
                 naga::ShaderStage::Compute,
             )?;
-            let layout = pipeline_layout(device.clone(), desc.layout, &[(shader, index)])?;
+            let (layout, used_bindings) = pipeline_layout(device.clone(), desc.layout, &[(shader, index)])?;
             let constants = constants(desc.compute.constants, desc.compute.constantCount)?;
             let label = label_view(desc.label);
             let raw = device
@@ -968,7 +986,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateComputePipeline(
                     layout: layout.raw(),
                     stage: hal::ProgrammableStage {
                         module: shader.raw(),
-                        entry_point: &shader.module.entry_points[index].name,
+                        entry_point: &shader.entries[index].name,
                         constants: &constants,
                         zero_initialize_workgroup_memory: true,
                     },
@@ -979,29 +997,27 @@ pub unsafe extern "C" fn wgpuDeviceCreateComputePipeline(
                 device: device.clone(),
                 raw: Some(raw),
                 layout,
+                used_groups: used_bindings.iter().fold(0, |mask, (index, _)| mask | 1 << index),
+                used_bindings,
             }))
         })(),
     )
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
-    device: ffi::WGPUDevice,
-    descriptor: *const ffi::WGPURenderPipelineDescriptor,
-) -> ffi::WGPURenderPipeline {
+pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
+    device: ffi::At1HalDevice,
+    descriptor: *const ffi::At1HalRenderPipelineDescriptor,
+) -> ffi::At1HalRenderPipeline {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     created(
-        &device,
         (|| {
             let desc = descriptor
                 .as_ref()
                 .ok_or("null render pipeline descriptor")?;
-            if !desc.nextInChain.is_null() || !desc.vertex.nextInChain.is_null() {
-                return Err("unsupported render pipeline extension".into());
-            }
             if desc.vertex.module.is_null() {
                 return Err("vertex shader is required".into());
             }
@@ -1013,8 +1029,8 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
                 naga::ShaderStage::Vertex,
             )?;
             let fragment = if let Some(fragment) = desc.fragment.as_ref() {
-                if fragment.module.is_null() || !fragment.nextInChain.is_null() {
-                    return Err("invalid fragment stage".into());
+                if fragment.module.is_null() {
+                    return Err("fragment shader is required".into());
                 }
                 let shader = ref_handle::<ShaderModule, _>(fragment.module);
                 same_device(&device, &shader.device)?;
@@ -1031,7 +1047,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
             if let Some((_, shader, index)) = fragment {
                 stages.push((shader, index));
             }
-            let layout = pipeline_layout(device.clone(), desc.layout, &stages)?;
+            let (layout, used_bindings) = pipeline_layout(device.clone(), desc.layout, &stages)?;
             let vertex_constants = constants(desc.vertex.constants, desc.vertex.constantCount)?;
             let fragment_constants = if let Some((descriptor, _, _)) = fragment {
                 constants(descriptor.constants, descriptor.constantCount)?
@@ -1039,6 +1055,12 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
                 naga::back::PipelineConstants::default()
             };
             let source_buffers = slice(desc.vertex.buffers, desc.vertex.bufferCount);
+            if source_buffers.len() > hal::MAX_VERTEX_BUFFERS {
+                return Err("vertex buffer layout exceeds HAL slot limit".into());
+            }
+            let used_vertex_slots = source_buffers.iter().enumerate().fold(0, |mask, (slot, entry)| {
+                mask | (u32::from(entry.attributeCount != 0) << slot)
+            });
             let attributes = source_buffers
                 .iter()
                 .map(|buffer| {
@@ -1060,7 +1082,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
                 .zip(&attributes)
                 .map(|(buffer, attributes)| hal::VertexBufferLayout {
                     array_stride: buffer.arrayStride,
-                    step_mode: if buffer.stepMode == ffi::WGPUVertexStepMode_Instance {
+                    step_mode: if buffer.stepMode == ffi::At1HalVertexStepMode_Instance {
                         wgt::VertexStepMode::Instance
                     } else {
                         wgt::VertexStepMode::Vertex
@@ -1072,11 +1094,8 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
                 slice(descriptor.targets, descriptor.targetCount)
                     .iter()
                     .map(|target| {
-                        if target.format == ffi::WGPUTextureFormat_Undefined {
+                        if target.format == ffi::At1HalTextureFormat_Undefined {
                             return Ok(None);
-                        }
-                        if !target.nextInChain.is_null() {
-                            return Err("unsupported color target extension".to_string());
                         }
                         Ok(Some(wgt::ColorTargetState {
                             format: convert::format(target.format)
@@ -1092,45 +1111,11 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
                 Vec::new()
             };
             let depth_stencil = if let Some(depth) = desc.depthStencil.as_ref() {
-                if !depth.nextInChain.is_null() {
-                    return Err("unsupported depth/stencil extension".into());
-                }
                 Some(convert::depth_stencil(depth).ok_or("unsupported depth/stencil format")?)
             } else {
                 None
             };
-            let mut primitive = convert::primitive(&desc.primitive);
-            let mut extension = desc.primitive.nextInChain;
-            while let Some(chain) = extension.as_ref() {
-                if chain.sType != ffi::WGPUSType_PrimitiveStateExtras {
-                    return Err("unsupported primitive state extension".into());
-                }
-                let extras = &*extension.cast::<ffi::WGPUPrimitiveStateExtras>();
-                primitive.polygon_mode = match extras.polygonMode {
-                    ffi::WGPUPolygonMode_Fill => wgt::PolygonMode::Fill,
-                    ffi::WGPUPolygonMode_Line
-                        if device.features.contains(wgt::Features::POLYGON_MODE_LINE) =>
-                    {
-                        wgt::PolygonMode::Line
-                    }
-                    ffi::WGPUPolygonMode_Point
-                        if device.features.contains(wgt::Features::POLYGON_MODE_POINT) =>
-                    {
-                        wgt::PolygonMode::Point
-                    }
-                    _ => return Err("unsupported polygon mode or required feature missing".into()),
-                };
-                primitive.conservative = extras.conservative != 0;
-                if primitive.conservative
-                    && (!device
-                        .features
-                        .contains(wgt::Features::CONSERVATIVE_RASTERIZATION)
-                        || primitive.polygon_mode != wgt::PolygonMode::Fill)
-                {
-                    return Err("unsupported conservative rasterization".into());
-                }
-                extension = chain.next;
-            }
+            let primitive = convert::primitive(&desc.primitive);
             let label = label_view(desc.label);
             let raw = device
                 .raw()
@@ -1141,7 +1126,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
                         vertex_buffers: &buffers,
                         vertex_stage: hal::ProgrammableStage {
                             module: vertex.raw(),
-                            entry_point: &vertex.module.entry_points[vertex_index].name,
+                            entry_point: &vertex.entries[vertex_index].name,
                             constants: &vertex_constants,
                             zero_initialize_workgroup_memory: true,
                         },
@@ -1155,7 +1140,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
                     },
                     fragment_stage: fragment.map(|(_, shader, index)| hal::ProgrammableStage {
                         module: shader.raw(),
-                        entry_point: &shader.module.entry_points[index].name,
+                        entry_point: &shader.entries[index].name,
                         constants: &fragment_constants,
                         zero_initialize_workgroup_memory: true,
                     }),
@@ -1168,22 +1153,24 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
                 device: device.clone(),
                 raw: Some(raw),
                 layout,
+                used_groups: used_bindings.iter().fold(0, |mask, (index, _)| mask | 1 << index),
+                used_bindings,
+                used_vertex_slots,
             }))
         })(),
     )
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuComputePipelineGetBindGroupLayout(
-    pipeline: ffi::WGPUComputePipeline,
+pub unsafe extern "C" fn at1HalComputePipelineGetBindGroupLayout(
+    pipeline: ffi::At1HalComputePipeline,
     index: u32,
-) -> ffi::WGPUBindGroupLayout {
+) -> ffi::At1HalBindGroupLayout {
     if pipeline.is_null() {
         return ptr::null_mut();
     }
     let pipeline = ref_handle::<ComputePipeline, _>(pipeline);
     created(
-        &pipeline.device,
         pipeline
             .layout
             .groups
@@ -1193,16 +1180,15 @@ pub unsafe extern "C" fn wgpuComputePipelineGetBindGroupLayout(
     )
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuRenderPipelineGetBindGroupLayout(
-    pipeline: ffi::WGPURenderPipeline,
+pub unsafe extern "C" fn at1HalRenderPipelineGetBindGroupLayout(
+    pipeline: ffi::At1HalRenderPipeline,
     index: u32,
-) -> ffi::WGPUBindGroupLayout {
+) -> ffi::At1HalBindGroupLayout {
     if pipeline.is_null() {
         return ptr::null_mut();
     }
     let pipeline = ref_handle::<RenderPipeline, _>(pipeline);
     created(
-        &pipeline.device,
         pipeline
             .layout
             .groups

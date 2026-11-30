@@ -20,8 +20,8 @@ void setup(unsigned scale = 1) {
     g_mode = Mode::primary;
     g_current_mode = Mode::primary;
     g_download_page.owner = std::this_thread::get_id();
-    g_device = reinterpret_cast<WGPUDevice>(1);
-    g_queue = reinterpret_cast<WGPUQueue>(1);
+    g_device = reinterpret_cast<At1HalDevice>(1);
+    g_queue = reinterpret_cast<At1HalQueue>(1);
     g_scale = scale;
     g_vram = buffer(std::size_t(kMemorySize) * scale * scale);
     if (scale == 1) g_vram->external = ps2::gs::memory();
@@ -98,7 +98,7 @@ void errors() {
         reset_downloads(true);
         std::vector<std::uint8_t> actual(kMemorySize, 0xCC);
         if (null) null_range = true;
-        else next_map_status = WGPUMapAsyncStatus_Error;
+        else next_map_status = At1HalMapAsyncStatus_Error;
         if (asynchronous) {
             check(download_async(actual.data(), at, size, 91), "map-error async was not admitted");
             check(!finish_download(91), "map-error/null range certified successful completion");
@@ -243,7 +243,7 @@ void sequence(unsigned scale, bool native_bank = false) {
         std::memcpy(g_vram->bytes.data(), g_vram->data(), kMemorySize);
         g_vram->external = nullptr;
         std::memset(ps2::gs::memory(), 0xCC, kMemorySize);
-        g_surface = reinterpret_cast<WGPUSurface>(1);
+        g_surface = reinterpret_cast<At1HalSurface>(1);
         g_surface_width = 1280;
         g_surface_height = 720;
         set_scheduled_presentation(true);
@@ -390,7 +390,7 @@ void capture_headless() {
     s.bitbltbuf=marker.color_format|marker.source_block;
     s.trxpos=64; s.trxreg=marker.extent; s.trxdir=1;
     hw::source_memory_written();
-    next_map_status=WGPUMapAsyncStatus_Error;
+    next_map_status=At1HalMapAsyncStatus_Error;
     gs::g_native_capture_source=&marker;
     bool refused=false;
     try { gs::download_source(s); }

@@ -1,5 +1,5 @@
 // Readbacks exercise the exact C entrypoints used by PLAYER, linked only to HAL.
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -11,23 +11,23 @@ extern "C" std::uint32_t at1HalAbiVersion();
 namespace {
 constexpr unsigned width=8,height=4,pitch=256;
 using Pixel=std::array<std::uint8_t,4>;
-WGPUStringView text(const char *value){return {value,std::strlen(value)};}
-WGPUDevice device{};
-WGPUQueue queue{};
+At1HalStringView text(const char *value){return {value,std::strlen(value)};}
+At1HalDevice device{};
+At1HalQueue queue{};
 unsigned errors{};
 
-WGPUBuffer buffer(std::uint64_t size,WGPUBufferUsage usage,const void *data=nullptr){
-    auto d=WGPU_BUFFER_DESCRIPTOR_INIT;
+At1HalBuffer buffer(std::uint64_t size,At1HalBufferUsage usage,const void *data=nullptr){
+    auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     d.size=size;d.usage=usage;d.mappedAtCreation=data!=nullptr;
-    auto result=wgpuDeviceCreateBuffer(device,&d);assert(result);
-    if(data){auto out=wgpuBufferGetMappedRange(result,0,size);assert(out);std::memcpy(out,data,size);wgpuBufferUnmap(result);}
+    auto result=at1HalDeviceCreateBuffer(device,&d);assert(result);
+    if(data){auto out=at1HalBufferGetMappedRange(result,0,size);assert(out);std::memcpy(out,data,size);at1HalBufferUnmap(result);}
     return result;
 }
-WGPUTexture texture(WGPUTextureFormat format,WGPUTextureUsage usage){
-    auto d=WGPU_TEXTURE_DESCRIPTOR_INIT;d.size={width,height,1};d.format=format;d.usage=usage;
-    auto result=wgpuDeviceCreateTexture(device,&d);assert(result);return result;
+At1HalTexture texture(At1HalTextureFormat format,At1HalTextureUsage usage){
+    auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;d.size={width,height,1};d.format=format;d.usage=usage;
+    auto result=at1HalDeviceCreateTexture(device,&d);assert(result);return result;
 }
-WGPUShaderModule shader(bool dual){
+At1HalShaderModule shader(bool dual){
     const char *common=R"(
 @group(0) @binding(3) var<uniform> tint:vec4f;
 @group(0) @binding(0) var<storage,read_write> unrelated:array<u32>;
@@ -49,166 +49,333 @@ struct Colors{@location(0) @blend_src(0) color:vec4f,@location(0) @blend_src(1) 
 )";
     char source[4096]{};
     std::snprintf(source,sizeof(source),"%s%s%s",dual?"enable dual_source_blending;\n":"",common,dual?secondary:plain);
-    auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code=text(source);
-    auto d=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;d.nextInChain=&code.chain;
-    auto result=wgpuDeviceCreateShaderModule(device,&d);assert(result);return result;
+    auto d=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    d.code = text(source);
+    auto result=at1HalCompileShader(device,&d);assert(result);return result;
 }
-WGPURenderPipeline pipeline(WGPUShaderModule module,bool dual,int stencil_mode=0,bool constant_blend=false,bool specialize=false){
-    auto attribute=WGPU_VERTEX_ATTRIBUTE_INIT;attribute.format=WGPUVertexFormat_Float32x2;
-    auto vertices=WGPU_VERTEX_BUFFER_LAYOUT_INIT;vertices.arrayStride=2*sizeof(float);vertices.attributeCount=1;vertices.attributes=&attribute;
-    auto target=WGPU_COLOR_TARGET_STATE_INIT;target.format=WGPUTextureFormat_RGBA8Unorm;
-    auto blend=WGPU_BLEND_STATE_INIT;
-    if(dual){blend.color.srcFactor=WGPUBlendFactor_Src1;blend.color.dstFactor=WGPUBlendFactor_OneMinusSrc1;target.blend=&blend;}
-    if(constant_blend){blend.color.srcFactor=WGPUBlendFactor_Constant;blend.color.dstFactor=WGPUBlendFactor_OneMinusConstant;target.blend=&blend;}
-    if(stencil_mode==1)target.writeMask=WGPUColorWriteMask_None;
-    auto fragment=WGPU_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("fs");fragment.targetCount=1;fragment.targets=&target;
-    auto depth=WGPU_DEPTH_STENCIL_STATE_INIT;depth.format=WGPUTextureFormat_Depth24PlusStencil8;depth.depthWriteEnabled=WGPUOptionalBool_False;depth.depthCompare=WGPUCompareFunction_Always;
-    depth.stencilFront.compare=stencil_mode==1?WGPUCompareFunction_Always:WGPUCompareFunction_Equal;
-    depth.stencilFront.passOp=stencil_mode==1?WGPUStencilOperation_Replace:WGPUStencilOperation_Keep;depth.stencilBack=depth.stencilFront;
+At1HalRenderPipeline pipeline(At1HalShaderModule module,bool dual,int stencil_mode=0,bool constant_blend=false,bool specialize=false){
+    auto attribute=AT1_HAL_VERTEX_ATTRIBUTE_INIT;attribute.format=At1HalVertexFormat_Float32x2;
+    auto vertices=AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;vertices.arrayStride=2*sizeof(float);vertices.attributeCount=1;vertices.attributes=&attribute;
+    auto target=AT1_HAL_COLOR_TARGET_STATE_INIT;target.format=At1HalTextureFormat_RGBA8Unorm;
+    auto blend=AT1_HAL_BLEND_STATE_INIT;
+    if(dual){blend.color.srcFactor=At1HalBlendFactor_Src1;blend.color.dstFactor=At1HalBlendFactor_OneMinusSrc1;target.blend=&blend;}
+    if(constant_blend){blend.color.srcFactor=At1HalBlendFactor_Constant;blend.color.dstFactor=At1HalBlendFactor_OneMinusConstant;target.blend=&blend;}
+    if(stencil_mode==1)target.writeMask=At1HalColorWriteMask_None;
+    auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("fs");fragment.targetCount=1;fragment.targets=&target;
+    auto depth=AT1_HAL_DEPTH_STENCIL_STATE_INIT;depth.format=At1HalTextureFormat_Depth24PlusStencil8;depth.depthWriteEnabled=At1HalOptionalBool_False;depth.depthCompare=At1HalCompareFunction_Always;
+    depth.stencilFront.compare=stencil_mode==1?At1HalCompareFunction_Always:At1HalCompareFunction_Equal;
+    depth.stencilFront.passOp=stencil_mode==1?At1HalStencilOperation_Replace:At1HalStencilOperation_Keep;depth.stencilBack=depth.stencilFront;
     depth.stencilReadMask=depth.stencilWriteMask=0xff;
-    auto desc=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto desc=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.vertex.module=module;desc.vertex.entryPoint=text("vs");desc.vertex.bufferCount=1;desc.vertex.buffers=&vertices;desc.fragment=&fragment;
-    const WGPUConstantEntry vertex_constant{nullptr,text("vertex_scale"),1.0};
-    const WGPUConstantEntry fragment_constants[]{{nullptr,text("9"),1.0},{nullptr,text("alpha"),1.0}};
+    const At1HalConstantEntry vertex_constant{text("vertex_scale"),1.0};
+    const At1HalConstantEntry fragment_constants[]{{text("9"),1.0},{text("alpha"),1.0}};
     if(specialize){desc.vertex.constantCount=1;desc.vertex.constants=&vertex_constant;fragment.constantCount=2;fragment.constants=fragment_constants;}
     if(stencil_mode)desc.depthStencil=&depth;
-    auto result=wgpuDeviceCreateRenderPipeline(device,&desc);assert(result);return result;
+    auto result=at1HalDeviceCreateRenderPipeline(device,&desc);assert(result);return result;
 }
-WGPUBindGroup binding(WGPURenderPipeline pipeline,const std::array<float,4>&color){
-    auto data=buffer(sizeof(color),WGPUBufferUsage_Uniform,color.data());
-    auto layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);assert(layout);
-    auto entry=WGPU_BIND_GROUP_ENTRY_INIT;entry.binding=3;entry.buffer=data;entry.size=sizeof(color);
-    auto d=WGPU_BIND_GROUP_DESCRIPTOR_INIT;d.layout=layout;d.entryCount=1;d.entries=&entry;
-    auto result=wgpuDeviceCreateBindGroup(device,&d);assert(result);
-    wgpuBufferRelease(data);wgpuBindGroupLayoutRelease(layout);return result;
+At1HalBindGroup binding(At1HalRenderPipeline pipeline,const std::array<float,4>&color){
+    auto data=buffer(sizeof(color),At1HalBufferUsage_Uniform,color.data());
+    auto layout=at1HalRenderPipelineGetBindGroupLayout(pipeline,0);assert(layout);
+    auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;entry.binding=3;entry.buffer=data;entry.size=sizeof(color);
+    auto d=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;d.layout=layout;d.entryCount=1;d.entries=&entry;
+    auto result=at1HalDeviceCreateBindGroup(device,&d);assert(result);
+    at1HalBufferRelease(data);at1HalBindGroupLayoutRelease(layout);return result;
 }
-std::array<Pixel,width*height> readback(WGPUCommandEncoder encoder,WGPUTexture target){
-    auto read=buffer(pitch*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
-    auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target;
-    auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;dst.layout.bytesPerRow=pitch;dst.layout.rowsPerImage=height;
-    const WGPUExtent3D extent{width,height,1};wgpuCommandEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);assert(commands);
-    wgpuCommandEncoderRelease(encoder);wgpuTextureRelease(target);
-    wgpuQueueSubmit(queue,1,&commands);wgpuCommandBufferRelease(commands);
-    int mapped{};auto callback=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;callback.mode=WGPUCallbackMode_AllowSpontaneous;callback.userdata1=&mapped;
-    callback.callback=[](WGPUMapAsyncStatus status,WGPUStringView,void*out,void*){*static_cast<int*>(out)=status==WGPUMapAsyncStatus_Success?1:-1;};
-    wgpuBufferMapAsync(read,WGPUMapMode_Read,0,pitch*height,callback);
-    while(!mapped)wgpuDevicePoll(device,true,nullptr);
+std::array<Pixel,width*height> readback(At1HalEncoder encoder,At1HalTexture target){
+    auto read=buffer(pitch*height,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target;
+    auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;dst.layout.bytesPerRow=pitch;dst.layout.rowsPerImage=height;
+    const At1HalExtent3D extent{width,height,1};at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+    auto commands=at1HalEncoderFinish(encoder,nullptr);assert(commands);
+    at1HalEncoderRelease(encoder);at1HalTextureRelease(target);
+    at1HalSubmit(queue,1,&commands);at1HalCommandBufferRelease(commands);
+    int mapped{};auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;callback.userdata1=&mapped;
+    callback.callback=[](At1HalMapAsyncStatus status,At1HalStringView,void*out){*static_cast<int*>(out)=status==At1HalMapAsyncStatus_Success?1:-1;};
+    at1HalBufferMapAsync(read,At1HalMapMode_Read,0,pitch*height,callback);
+    while(!mapped)at1HalDevicePoll(device,true,nullptr);
     assert(mapped==1);
-    const auto *data=static_cast<const std::uint8_t*>(wgpuBufferGetConstMappedRange(read,0,pitch*height));assert(data);
+    const auto *data=static_cast<const std::uint8_t*>(at1HalBufferGetConstMappedRange(read,0,pitch*height));assert(data);
     std::array<Pixel,width*height> pixels{};
     for(unsigned y=0;y<height;++y)std::memcpy(pixels.data()+y*width,data+y*pitch,width*4);
-    wgpuBufferUnmap(read);wgpuBufferRelease(read);return pixels;
+    at1HalBufferUnmap(read);at1HalBufferRelease(read);return pixels;
 }
-WGPUBuffer vertices(){
+At1HalBuffer vertices(){
     // firstVertex=3 skips deliberately degenerate vertices. No COPY_DST usage:
     // mappedAtCreation must still deliver the vertex bytes before submission.
     constexpr std::array<float,12> values{0,0,0,0,0,0,-1,-1,3,-1,-1,3};
-    return buffer(sizeof(values),WGPUBufferUsage_Vertex,values.data());
+    return buffer(sizeof(values),At1HalBufferUsage_Vertex,values.data());
 }
 void color_output(bool dual){
-    auto module=shader(dual);auto render=pipeline(module,dual);wgpuShaderModuleRelease(module);
+    auto module=shader(dual);auto render=pipeline(module,dual);at1HalShaderModuleRelease(module);
     auto group=binding(render,{1,0,0,1});auto vertex=vertices();
-    auto target=texture(WGPUTextureFormat_RGBA8Unorm,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    auto view=wgpuTextureCreateView(target,nullptr);assert(view);
-    auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);
-    auto color=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=WGPULoadOp_Clear;color.storeOp=WGPUStoreOp_Store;color.clearValue={0,0,1,1};
-    auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
-    auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);assert(pass);
-    wgpuRenderPassEncoderSetPipeline(pass,render);wgpuRenderPassEncoderSetBindGroup(pass,0,group,0,nullptr);
-    wgpuRenderPassEncoderSetVertexBuffer(pass,0,vertex,0,WGPU_WHOLE_SIZE);wgpuRenderPassEncoderDraw(pass,3,1,3,5);
-    wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
+    auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    auto view=at1HalTextureCreateView(target,nullptr);assert(view);
+    auto encoder=at1HalBeginEncoding(device,nullptr);
+    auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;color.clearValue={0,0,1,1};
+    auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
+    auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
+    at1HalRenderPassSetPipeline(pass,render);at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+    at1HalRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_HAL_WHOLE_SIZE);at1HalRenderPassDraw(pass,3,1,3,5);
+    at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
     // Commands retain every referenced object after public handles disappear.
-    wgpuRenderPipelineRelease(render);wgpuBindGroupRelease(group);wgpuBufferRelease(vertex);wgpuTextureViewRelease(view);
+    at1HalRenderPipelineRelease(render);at1HalBindGroupRelease(group);at1HalBufferRelease(vertex);at1HalTextureViewRelease(view);
     auto pixels=readback(encoder,target);
     const Pixel expected=dual?Pixel{64,0,191,255}:Pixel{255,0,0,255};
     for(auto pixel:pixels)if(pixel!=expected){std::fprintf(stderr,"color dual=%u: %u %u %u %u\n",dual,pixel[0],pixel[1],pixel[2],pixel[3]);std::abort();}
     std::printf("PASS sparse auto layout + mapped vertex/uniform + firstVertex/firstInstance + early release%s\n",dual?" + dual-source blend":"");
 }
 void blend_default(){
-    auto module=shader(false);auto render=pipeline(module,false,0,true);wgpuShaderModuleRelease(module);
+    auto module=shader(false);auto render=pipeline(module,false,0,true);at1HalShaderModuleRelease(module);
     auto group=binding(render,{1,0,0,1});auto vertex=vertices();
-    auto target=texture(WGPUTextureFormat_RGBA8Unorm,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    auto view=wgpuTextureCreateView(target,nullptr);assert(view);
-    auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);
-    auto color=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=WGPULoadOp_Clear;color.storeOp=WGPUStoreOp_Store;color.clearValue={0,0,1,1};
-    auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
+    auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    auto view=at1HalTextureCreateView(target,nullptr);assert(view);
+    auto encoder=at1HalBeginEncoding(device,nullptr);
+    auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;color.clearValue={0,0,1,1};
+    auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
     for(unsigned index=0;index<2;++index){
-        auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);assert(pass);
-        wgpuRenderPassEncoderSetPipeline(pass,render);wgpuRenderPassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        if(index==0){const WGPUColor constant{1,1,1,1};wgpuRenderPassEncoderSetBlendConstant(pass,&constant);}
-        wgpuRenderPassEncoderSetVertexBuffer(pass,0,vertex,0,WGPU_WHOLE_SIZE);wgpuRenderPassEncoderDraw(pass,3,1,3,5);
-        wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
+        auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
+        at1HalRenderPassSetPipeline(pass,render);at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);
+        if(index==0){const At1HalColor constant{1,1,1,1};at1HalRenderPassSetBlendConstant(pass,&constant);}
+        at1HalRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_HAL_WHOLE_SIZE);at1HalRenderPassDraw(pass,3,1,3,5);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
     }
-    wgpuRenderPipelineRelease(render);wgpuBindGroupRelease(group);wgpuBufferRelease(vertex);wgpuTextureViewRelease(view);
+    at1HalRenderPipelineRelease(render);at1HalBindGroupRelease(group);at1HalBufferRelease(vertex);at1HalTextureViewRelease(view);
     const Pixel blue{0,0,255,255};for(auto pixel:readback(encoder,target))assert(pixel==blue);
     std::puts("PASS blend constant resets to zero for each render pass");
 }
 void override_output(){
-    auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code=text(R"(
+    auto sd=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    sd.code =text(R"(
 override vertex_scale:f32=0.0;
 @id(9) override red:f32=0.0;
 override alpha:f32=0.0;
 @vertex fn vs(@location(0) position:vec2f)->@builtin(position) vec4f{return vec4f(position*vertex_scale,0.5,1.0);}
 @fragment fn fs()->@location(0) vec4f{return vec4f(red,0.0,0.0,alpha);}
 )");
-    auto sd=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;sd.nextInChain=&code.chain;
-    auto module=wgpuDeviceCreateShaderModule(device,&sd);assert(module);
-    auto render=pipeline(module,false,0,false,true);wgpuShaderModuleRelease(module);auto vertex=vertices();
-    auto target=texture(WGPUTextureFormat_RGBA8Unorm,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    auto view=wgpuTextureCreateView(target,nullptr);assert(view);
-    auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);
-    auto color=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=WGPULoadOp_Clear;color.storeOp=WGPUStoreOp_Store;color.clearValue={0,0,1,1};
-    auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
-    auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);assert(pass);
-    wgpuRenderPassEncoderSetPipeline(pass,render);wgpuRenderPassEncoderSetVertexBuffer(pass,0,vertex,0,WGPU_WHOLE_SIZE);wgpuRenderPassEncoderDraw(pass,3,1,3,5);
-    wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
-    wgpuRenderPipelineRelease(render);wgpuBufferRelease(vertex);wgpuTextureViewRelease(view);
+    auto module=at1HalCompileShader(device,&sd);assert(module);
+    auto render=pipeline(module,false,0,false,true);at1HalShaderModuleRelease(module);auto vertex=vertices();
+    auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    auto view=at1HalTextureCreateView(target,nullptr);assert(view);
+    auto encoder=at1HalBeginEncoding(device,nullptr);
+    auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;color.clearValue={0,0,1,1};
+    auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
+    auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
+    at1HalRenderPassSetPipeline(pass,render);at1HalRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_HAL_WHOLE_SIZE);at1HalRenderPassDraw(pass,3,1,3,5);
+    at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+    at1HalRenderPipelineRelease(render);at1HalBufferRelease(vertex);at1HalTextureViewRelease(view);
     const Pixel red{255,0,0,255};for(auto pixel:readback(encoder,target))assert(pixel==red);
     std::puts("PASS independent vertex/fragment override values by name and numeric ID");
 }
 void stencil_output(bool default_reference=false){
-    auto module=shader(false);auto write=pipeline(module,false,1), test=pipeline(module,false,2);wgpuShaderModuleRelease(module);
+    auto module=shader(false);auto write=pipeline(module,false,1), test=pipeline(module,false,2);at1HalShaderModuleRelease(module);
     auto group=binding(write,{0,1,0,1}), checked=binding(test,{0,1,0,1});auto vertex=vertices();
-    auto target=texture(WGPUTextureFormat_RGBA8Unorm,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    auto depth=texture(WGPUTextureFormat_Depth24PlusStencil8,WGPUTextureUsage_RenderAttachment);
-    auto view=wgpuTextureCreateView(target,nullptr), depth_view=wgpuTextureCreateView(depth,nullptr);assert(view&&depth_view);
-    auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr);
-    auto color=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=WGPULoadOp_Clear;color.storeOp=WGPUStoreOp_Store;color.clearValue={0,0,1,1};
-    auto ds=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;ds.view=depth_view;ds.depthLoadOp=WGPULoadOp_Clear;ds.depthStoreOp=WGPUStoreOp_Store;ds.depthClearValue=1;ds.stencilLoadOp=WGPULoadOp_Clear;ds.stencilStoreOp=WGPUStoreOp_Store;
-    auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;desc.depthStencilAttachment=&ds;
-    auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);assert(pass);
-    wgpuRenderPassEncoderSetPipeline(pass,write);wgpuRenderPassEncoderSetBindGroup(pass,0,group,0,nullptr);wgpuRenderPassEncoderSetStencilReference(pass,3);
-    wgpuRenderPassEncoderSetScissorRect(pass,0,0,width/2,height);wgpuRenderPassEncoderSetVertexBuffer(pass,0,vertex,0,WGPU_WHOLE_SIZE);wgpuRenderPassEncoderDraw(pass,3,1,3,5);
+    auto target=texture(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    auto depth=texture(At1HalTextureFormat_Depth24PlusStencil8,At1HalTextureUsage_RenderAttachment);
+    auto view=at1HalTextureCreateView(target,nullptr), depth_view=at1HalTextureCreateView(depth,nullptr);assert(view&&depth_view);
+    auto encoder=at1HalBeginEncoding(device,nullptr);
+    auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;color.clearValue={0,0,1,1};
+    auto ds=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;ds.view=depth_view;ds.depthLoadOp=At1HalLoadOp_Clear;ds.depthStoreOp=At1HalStoreOp_Store;ds.depthClearValue=1;ds.stencilLoadOp=At1HalLoadOp_Clear;ds.stencilStoreOp=At1HalStoreOp_Store;
+    auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;desc.depthStencilAttachment=&ds;
+    auto pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
+    at1HalRenderPassSetPipeline(pass,write);at1HalRenderPassSetBindGroup(pass,0,group,0,nullptr);at1HalRenderPassSetStencilReference(pass,3);
+    at1HalRenderPassSetScissorRect(pass,0,0,width/2,height);at1HalRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_HAL_WHOLE_SIZE);at1HalRenderPassDraw(pass,3,1,3,5);
     if(default_reference){
-        wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
-        color.loadOp=WGPULoadOp_Load;ds.depthLoadOp=WGPULoadOp_Load;ds.stencilLoadOp=WGPULoadOp_Load;
-        pass=wgpuCommandEncoderBeginRenderPass(encoder,&desc);assert(pass);
-        wgpuRenderPassEncoderSetVertexBuffer(pass,0,vertex,0,WGPU_WHOLE_SIZE);
+        at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+        color.loadOp=At1HalLoadOp_Load;ds.depthLoadOp=At1HalLoadOp_Load;ds.stencilLoadOp=At1HalLoadOp_Load;
+        pass=at1HalEncoderBeginRenderPass(encoder,&desc);assert(pass);
+        at1HalRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_HAL_WHOLE_SIZE);
     }
-    wgpuRenderPassEncoderSetPipeline(pass,test);wgpuRenderPassEncoderSetBindGroup(pass,0,checked,0,nullptr);wgpuRenderPassEncoderSetScissorRect(pass,0,0,width,height);wgpuRenderPassEncoderDraw(pass,3,1,3,5);
-    wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
-    wgpuRenderPipelineRelease(write);wgpuRenderPipelineRelease(test);wgpuBindGroupRelease(group);wgpuBindGroupRelease(checked);wgpuBufferRelease(vertex);wgpuTextureViewRelease(view);wgpuTextureViewRelease(depth_view);wgpuTextureRelease(depth);
+    at1HalRenderPassSetPipeline(pass,test);at1HalRenderPassSetBindGroup(pass,0,checked,0,nullptr);at1HalRenderPassSetScissorRect(pass,0,0,width,height);at1HalRenderPassDraw(pass,3,1,3,5);
+    at1HalRenderPassEnd(pass);at1HalRenderPassRelease(pass);
+    at1HalRenderPipelineRelease(write);at1HalRenderPipelineRelease(test);at1HalBindGroupRelease(group);at1HalBindGroupRelease(checked);at1HalBufferRelease(vertex);at1HalTextureViewRelease(view);at1HalTextureViewRelease(depth_view);at1HalTextureRelease(depth);
     auto pixels=readback(encoder,target);
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)assert(pixels[y*width+x]==((x<width/2)!=default_reference?Pixel{0,255,0,255}:Pixel{0,0,255,255}));
     std::puts(default_reference?"PASS stencil reference resets to zero for each render pass":"PASS stencil replacement/test, scissor, color write mask and retained attachment lifetime");
 }
+
+void submit(At1HalEncoder encoder) {
+    auto commands = at1HalEncoderFinish(encoder, nullptr);
+    assert(commands);
+    at1HalEncoderRelease(encoder);
+    at1HalSubmit(queue, 1, &commands);
+    at1HalCommandBufferRelease(commands);
 }
-int main(){
-    assert(at1HalAbiVersion()==1);
-    auto instance=wgpuCreateInstance(nullptr);assert(instance);
-    WGPUAdapter adapter{};auto options=WGPU_REQUEST_ADAPTER_OPTIONS_INIT;options.backendType=WGPUBackendType_Vulkan;
-    auto acb=WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;acb.mode=WGPUCallbackMode_AllowSpontaneous;acb.userdata1=&adapter;
-    acb.callback=[](WGPURequestAdapterStatus status,WGPUAdapter adapter,WGPUStringView,void*out,void*){assert(status==WGPURequestAdapterStatus_Success);*static_cast<WGPUAdapter*>(out)=adapter;};
-    wgpuInstanceRequestAdapter(instance,&options,acb);assert(adapter);
-    const bool dual=wgpuAdapterHasFeature(adapter,WGPUFeatureName_DualSourceBlending);
-    auto desc=WGPU_DEVICE_DESCRIPTOR_INIT;WGPUFeatureName feature=WGPUFeatureName_DualSourceBlending;
+
+void color_pass(At1HalEncoder encoder, At1HalTextureView target, At1HalLoadOp load,
+                At1HalStoreOp store, At1HalColor value = {}) {
+    auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view = target;
+    color.loadOp = load;
+    color.storeOp = store;
+    color.clearValue = value;
+    auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachmentCount = 1;
+    desc.colorAttachments = &color;
+    auto pass = at1HalEncoderBeginRenderPass(encoder, &desc);
+    assert(pass);
+    at1HalRenderPassEnd(pass);
+    at1HalRenderPassRelease(pass);
+}
+
+void discard_output(bool separate_encoders) {
+    auto target = texture(At1HalTextureFormat_RGBA8Unorm,
+                          At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
+    auto view = at1HalTextureCreateView(target, nullptr);
+    auto encoder = at1HalBeginEncoding(device, nullptr);
+    color_pass(encoder, view, At1HalLoadOp_Clear, At1HalStoreOp_Discard, {1, 0, 0, 1});
+    if (separate_encoders) {
+        submit(encoder);
+        encoder = at1HalBeginEncoding(device, nullptr);
+    }
+    color_pass(encoder, view, At1HalLoadOp_Load, At1HalStoreOp_Store);
+    at1HalTextureViewRelease(view);
+    const Pixel discarded{};
+    for (auto pixel : readback(encoder, target)) assert(pixel == discarded);
+    std::puts(separate_encoders ? "PASS discarded color after queue submission"
+                                : "PASS discarded color within one encoder");
+}
+
+void unused_attachment_binding() {
+    auto shader_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    shader_desc.code = text(R"(
+@group(0) @binding(0) var color_input: texture_2d<f32>;
+@group(0) @binding(1) var other_input: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let positions = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+    return vec4f(positions[i], 0, 1);
+}
+fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
+@fragment fn used(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    return read_color(vec2i(p.xy));
+}
+@fragment fn unused(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    return textureLoad(other_input, vec2i(p.xy), 0);
+}
+)");
+    auto module = at1HalCompileShader(device, &shader_desc);
+    assert(module);
+
+    std::array<At1HalBindGroupLayoutEntry, 2> slots{
+        AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    for (unsigned i = 0; i < slots.size(); ++i) {
+        slots[i].binding = i;
+        slots[i].visibility = At1HalShaderStage_Fragment;
+        slots[i].texture.sampleType = At1HalTextureSampleType_Float;
+        slots[i].texture.viewDimension = At1HalTextureViewDimension_2D;
+    }
+    auto bindings_desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    bindings_desc.entryCount = slots.size();
+    bindings_desc.entries = slots.data();
+    auto bindings = at1HalDeviceCreateBindGroupLayout(device, &bindings_desc);
+    assert(bindings);
+    auto layout_desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.bindGroupLayoutCount = 1;
+    layout_desc.bindGroupLayouts = &bindings;
+    auto layout = at1HalDeviceCreatePipelineLayout(device, &layout_desc);
+    assert(layout);
+
+    auto color_target = AT1_HAL_COLOR_TARGET_STATE_INIT;
+    color_target.format = At1HalTextureFormat_RGBA8Unorm;
+    auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
+    fragment.module = module;
+    fragment.entryPoint = text("used");
+    fragment.targetCount = 1;
+    fragment.targets = &color_target;
+    auto pipeline_desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pipeline_desc.layout = layout;
+    pipeline_desc.vertex.module = module;
+    pipeline_desc.vertex.entryPoint = text("vs");
+    pipeline_desc.fragment = &fragment;
+    auto render = at1HalDeviceCreateRenderPipeline(device, &pipeline_desc);
+    assert(render);
+
+    constexpr auto usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding;
+    auto input = texture(At1HalTextureFormat_RGBA8Unorm, usage);
+    auto second_input = texture(At1HalTextureFormat_RGBA8Unorm, usage);
+    auto target = texture(At1HalTextureFormat_RGBA8Unorm, usage | At1HalTextureUsage_CopySrc);
+    auto input_view = at1HalTextureCreateView(input, nullptr);
+    auto second_view = at1HalTextureCreateView(second_input, nullptr);
+    auto target_view = at1HalTextureCreateView(target, nullptr);
+    assert(input_view && second_view && target_view);
+    std::array<At1HalBindGroupEntry, 2> entries{AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
+    entries[0].binding = 0;
+    entries[0].textureView = input_view;
+    entries[1].binding = 1;
+    entries[1].textureView = target_view;
+    auto group_desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
+    group_desc.layout = bindings;
+    group_desc.entryCount = entries.size();
+    group_desc.entries = entries.data();
+    auto group = at1HalDeviceCreateBindGroup(device, &group_desc);
+    entries[0].textureView = second_view;
+    auto second_group = at1HalDeviceCreateBindGroup(device, &group_desc);
+    assert(group && second_group);
+    at1HalShaderModuleRelease(module);
+    at1HalPipelineLayoutRelease(layout);
+    at1HalBindGroupLayoutRelease(bindings);
+
+    auto encoder = at1HalBeginEncoding(device, nullptr);
+    color_pass(encoder, input_view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {0, 1, 0, 1});
+    color_pass(encoder, second_view, At1HalLoadOp_Clear, At1HalStoreOp_Store, {0, 0, 1, 1});
+    auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view = target_view;
+    color.loadOp = At1HalLoadOp_Clear;
+    color.storeOp = At1HalStoreOp_Store;
+    color.clearValue = {1, 0, 0, 1};
+    auto pass_desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    pass_desc.colorAttachmentCount = 1;
+    pass_desc.colorAttachments = &color;
+    auto pass = at1HalEncoderBeginRenderPass(encoder, &pass_desc);
+    assert(pass);
+    at1HalRenderPassSetPipeline(pass, render);
+    at1HalRenderPassSetBindGroup(pass, 0, group, 0, nullptr);
+    at1HalRenderPassSetScissorRect(pass, 0, 0, width / 2, height);
+    at1HalRenderPassDraw(pass, 3, 1, 0, 0);
+    at1HalRenderPassSetBindGroup(pass, 0, second_group, 0, nullptr);
+    at1HalRenderPassSetScissorRect(pass, width / 2, 0, width / 2, height);
+    at1HalRenderPassDraw(pass, 3, 1, 0, 0);
+    at1HalRenderPassEnd(pass);
+    at1HalRenderPassRelease(pass);
+    at1HalRenderPipelineRelease(render);
+    at1HalBindGroupRelease(group);
+    at1HalBindGroupRelease(second_group);
+    at1HalTextureViewRelease(input_view);
+    at1HalTextureViewRelease(second_view);
+    at1HalTextureViewRelease(target_view);
+    at1HalTextureRelease(input);
+    at1HalTextureRelease(second_input);
+    const Pixel green{0, 255, 0, 255}, blue{0, 0, 255, 255};
+    const auto pixels = readback(encoder, target);
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            assert(pixels[y * width + x] == (x < width / 2 ? green : blue));
+        }
+    }
+    std::puts("PASS sampled binding switch preserves earlier color with an unused attachment alias");
+}
+}
+int main(int argc, char **argv){
+    assert(argc == 1 || (argc == 2 && std::strcmp(argv[1], "dx12") == 0));
+    assert(at1HalAbiVersion()==2);
+    auto instance=at1HalCreateContext(nullptr);assert(instance);
+    At1HalAdapter adapter{};auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
+    options.backendType=argc==2?At1HalBackendType_D3D12:At1HalBackendType_Vulkan;
+    adapter = at1HalSelectAdapter(instance,&options);assert(adapter);
+    auto info = AT1_HAL_ADAPTER_INFO_INIT;
+    assert(at1HalAdapterGetInfo(adapter, &info) == At1HalStatus_Success);
+    assert(info.backendType == options.backendType);
+    std::printf("Adapter: %.*s (%.*s) on %s\n", int(info.device.length), info.device.data,
+                int(info.description.length), info.description.data, argc == 2 ? "DX12" : "Vulkan");
+    at1HalAdapterInfoFreeMembers(info);
+    const bool dual=at1HalAdapterHasFeature(adapter,At1HalFeatureName_DualSourceBlending);
+    auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;At1HalFeatureName feature=At1HalFeatureName_DualSourceBlending;
     if(dual){desc.requiredFeatureCount=1;desc.requiredFeatures=&feature;}
-    desc.uncapturedErrorCallbackInfo.callback=[](const WGPUDevice*,WGPUErrorType,WGPUStringView message,void*,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
-    auto dcb=WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;dcb.mode=WGPUCallbackMode_AllowSpontaneous;dcb.userdata1=&device;
-    dcb.callback=[](WGPURequestDeviceStatus status,WGPUDevice device,WGPUStringView,void*out,void*){assert(status==WGPURequestDeviceStatus_Success);*static_cast<WGPUDevice*>(out)=device;};
-    wgpuAdapterRequestDevice(adapter,&desc,dcb);assert(device);queue=wgpuDeviceGetQueue(device);assert(queue);
+    desc.uncapturedErrorCallbackInfo.callback=[](const At1HalDevice*,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
+    device = at1HalOpenDevice(adapter,&desc);assert(device);queue=at1HalDeviceGetQueue(device);assert(queue);
     color_output(false);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
-    stencil_output();blend_default();stencil_output(true);override_output();wgpuDevicePoll(device,true,nullptr);assert(!errors);
-    wgpuQueueRelease(queue);wgpuDeviceRelease(device);wgpuAdapterRelease(adapter);wgpuInstanceRelease(instance);
+    stencil_output();blend_default();stencil_output(true);override_output();
+    discard_output(false);discard_output(true);unused_attachment_binding();
+    at1HalDevicePoll(device,true,nullptr);assert(!errors);
+    at1HalQueueRelease(queue);at1HalDeviceRelease(device);at1HalAdapterRelease(adapter);at1HalContextRelease(instance);
 }

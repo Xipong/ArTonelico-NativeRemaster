@@ -26,34 +26,31 @@ bool same_layout(const HeldSceneTarget &a, const HeldSceneTarget &b) noexcept {
 
 } // namespace
 
-HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, WGPUTexture color,
-        WGPUTexture depth, std::uint32_t depth_max, float x_scale)
+HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, At1HalTexture color,
+        At1HalTexture depth, std::uint32_t depth_max, float x_scale)
     : layout_(layout), generation_(generation), color_(color), depth_(depth), views_{
         nullptr,nullptr,nullptr,layout.width,layout.height,depth_max,x_scale} {
-    wgpuTextureAddRef(color_);
-    wgpuTextureAddRef(depth_);
-    views_.color=wgpuTextureCreateView(color_,nullptr);
-    views_.depth=wgpuTextureCreateView(depth_,nullptr);
+    at1HalTextureAddRef(color_);
+    at1HalTextureAddRef(depth_);
+    views_.color=at1HalTextureCreateView(color_,nullptr);
+    views_.depth=at1HalTextureCreateView(depth_,nullptr);
 }
 
 HeldSceneTarget::~HeldSceneTarget() {
-    if (views_.color) wgpuTextureViewRelease(views_.color);
-    if (views_.depth) wgpuTextureViewRelease(views_.depth);
-    wgpuTextureRelease(color_);
-    wgpuTextureRelease(depth_);
+    if (views_.color) at1HalTextureViewRelease(views_.color);
+    if (views_.depth) at1HalTextureViewRelease(views_.depth);
+    at1HalTextureRelease(color_);
+    at1HalTextureRelease(depth_);
 }
 
 HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget layout, std::uint64_t generation,
-        WGPUTexture color, WGPUTexture depth, std::uint32_t depth_max, float x_scale) try {
-    const auto matches=[&](WGPUTexture tex,WGPUTextureFormat format) {
+        At1HalTexture color, At1HalTexture depth, std::uint32_t depth_max, float x_scale) try {
+    const auto matches=[&](At1HalTexture tex,At1HalTextureFormat format) {
         if (!tex) return false;
-        // An unspecified C descriptor dimension denotes the default 2D view.
-        const auto dimension=wgpuTextureGetDimension(tex);
-        return wgpuTextureGetFormat(tex)==format && wgpuTextureGetWidth(tex)==layout.width &&
-            wgpuTextureGetHeight(tex)==layout.height &&
-            (dimension==WGPUTextureDimension_2D || dimension==WGPUTextureDimension_Undefined) &&
-            wgpuTextureGetDepthOrArrayLayers(tex)==1 && wgpuTextureGetMipLevelCount(tex)==1 &&
-            wgpuTextureGetSampleCount(tex)==1 && (wgpuTextureGetUsage(tex)&WGPUTextureUsage_RenderAttachment);
+        return at1HalTextureGetFormat(tex)==format && at1HalTextureGetWidth(tex)==layout.width &&
+            at1HalTextureGetHeight(tex)==layout.height &&
+            at1HalTextureGetDepthOrArrayLayers(tex)==1 && at1HalTextureGetMipLevelCount(tex)==1 &&
+            at1HalTextureGetSampleCount(tex)==1 && (at1HalTextureGetUsage(tex)&At1HalTextureUsage_RenderAttachment);
     };
     if (!layout.generation || !layout.width || !layout.height || !generation || !depth_max ||
         !std::isfinite(x_scale) || x_scale<=0 || !matches(color,Painter::color_format) ||
@@ -67,7 +64,7 @@ bool HeldSceneTarget::disjoint(const HeldSceneTarget &other) const noexcept {
     return color_!=other.color_ && depth_!=other.depth_ && generation_!=other.generation_;
 }
 
-MotionPresenter::MotionPresenter(WGPUDevice device) : playback_(device,0), owner_(motion_owner_id()) {}
+MotionPresenter::MotionPresenter(At1HalDevice device) : playback_(device,0), owner_(motion_owner_id()) {}
 
 void MotionPresenter::retire() noexcept {
     slots_={};
@@ -225,24 +222,24 @@ bool MotionPresenter::eligible(const MotionSlot &slot) const noexcept {
 }
 
 MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
-        WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
+        At1HalEncoder encoder, HeldSceneTarget::Lease output) {
     unsigned used=0;
     return try_record(slot,&renderer,std::span(&encoder,1),std::move(output),used);
 }
 
 MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
-        std::span<const WGPUCommandEncoder> encoders,HeldSceneTarget::Lease output,unsigned &used) {
+        std::span<const At1HalEncoder> encoders,HeldSceneTarget::Lease output,unsigned &used) {
     return try_record(slot,&renderer,encoders,std::move(output),used);
 }
 
-MotionRecording MotionPresenter::try_record(const MotionSlot &slot, WGPUCommandEncoder encoder,
+MotionRecording MotionPresenter::try_record(const MotionSlot &slot, At1HalEncoder encoder,
         HeldSceneTarget::Lease output) {
     unsigned used=0;
     return try_record(slot,nullptr,std::span(&encoder,1),std::move(output),used);
 }
 
 MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer *renderer,
-        std::span<const WGPUCommandEncoder> encoders,HeldSceneTarget::Lease output,unsigned &used) {
+        std::span<const At1HalEncoder> encoders,HeldSceneTarget::Lease output,unsigned &used) {
     used=0;
     if (encoders.empty() || !encoders.front() || !window_valid(slot,true) || slot.ordinal<=last_recorded_ ||
         (last_recorded_ && slot.deadline_ns<slots_[last_recorded_-1].expires_ns) ||

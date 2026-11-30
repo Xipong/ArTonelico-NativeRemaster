@@ -14,41 +14,41 @@ namespace ps2::gs { void fixture_build_tables(); }
 
 namespace { unsigned compute_passes, dispatches, workgroups, exact_depth_copies; } // headless fixture submits synchronously
 
-extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(
-    WGPUCommandEncoder, const WGPUComputePassDescriptor *);
-extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(
-    WGPUCommandEncoder encoder, const WGPUComputePassDescriptor *desc) {
+extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(
+    At1HalEncoder, const At1HalComputePassDescriptor *);
+extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(
+    At1HalEncoder encoder, const At1HalComputePassDescriptor *desc) {
     ++compute_passes;
-    return __real_wgpuCommandEncoderBeginComputePass(encoder, desc);
+    return __real_at1HalEncoderBeginComputePass(encoder, desc);
 }
 
-extern "C" void __real_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder,unsigned,unsigned,unsigned);
-extern "C" void __wrap_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder pass,unsigned x,unsigned y,unsigned z) {
+extern "C" void __real_at1HalComputePassDispatchWorkgroups(At1HalComputePass,unsigned,unsigned,unsigned);
+extern "C" void __wrap_at1HalComputePassDispatchWorkgroups(At1HalComputePass pass,unsigned x,unsigned y,unsigned z) {
     ++dispatches;workgroups+=x*y*z;
-    __real_wgpuComputePassEncoderDispatchWorkgroups(pass,x,y,z);
+    __real_at1HalComputePassDispatchWorkgroups(pass,x,y,z);
 }
-extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(
-    WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
-extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder enc,
-    const WGPUTexelCopyTextureInfo *src,const WGPUTexelCopyTextureInfo *dst,const WGPUExtent3D *size) {
-    if(wgpuTextureGetFormat(src->texture)==WGPUTextureFormat_R32Uint) ++exact_depth_copies;
-    __real_wgpuCommandEncoderCopyTextureToTexture(enc,src,dst,size);
+extern "C" void __real_at1HalEncoderCopyTextureToTexture(
+    At1HalEncoder,const At1HalTexelCopyTextureInfo *,const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
+extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder enc,
+    const At1HalTexelCopyTextureInfo *src,const At1HalTexelCopyTextureInfo *dst,const At1HalExtent3D *size) {
+    if(at1HalTextureGetFormat(src->texture)==At1HalTextureFormat_R32Uint) ++exact_depth_copies;
+    __real_at1HalEncoderCopyTextureToTexture(enc,src,dst,size);
 }
 
 namespace {
 bool capture_material_planes{};
 unsigned capture_material_scale=1;
-std::array<WGPUTexture,3> material_planes{};
+std::array<At1HalTexture,3> material_planes{};
 }
-extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *);
-extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
-    const auto tex=__real_wgpuDeviceCreateTexture(d,desc);
-    if (capture_material_planes && (desc->usage & WGPUTextureUsage_RenderAttachment) &&
-        (desc->usage & WGPUTextureUsage_CopySrc) && desc->size.width==64*capture_material_scale && desc->size.height==32*capture_material_scale) {
-        constexpr std::array formats{WGPUTextureFormat_RGBA8Unorm,WGPUTextureFormat_R32Uint,WGPUTextureFormat_Depth32Float};
+extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *);
+extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
+    const auto tex=__real_at1HalDeviceCreateTexture(d,desc);
+    if (capture_material_planes && (desc->usage & At1HalTextureUsage_RenderAttachment) &&
+        (desc->usage & At1HalTextureUsage_CopySrc) && desc->size.width==64*capture_material_scale && desc->size.height==32*capture_material_scale) {
+        constexpr std::array formats{At1HalTextureFormat_RGBA8Unorm,At1HalTextureFormat_R32Uint,At1HalTextureFormat_Depth32Float};
         for (unsigned i=0;i<formats.size();++i) if (desc->format==formats[i] && !material_planes[i]) {
             material_planes[i]=tex;
-            wgpuTextureAddRef(tex);
+            at1HalTextureAddRef(tex);
         }
     }
     return tex;
@@ -56,21 +56,21 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTex
 
 namespace {
 struct PlaneReleases {
-    WGPUTexture texture{};
-    WGPUTextureView view{};
+    At1HalTexture texture{};
+    At1HalTextureView view{};
     unsigned textures{},views{};
 };
 std::array<PlaneReleases,2> watched_releases;
 }
-extern "C" void __real_wgpuTextureRelease(WGPUTexture);
-extern "C" void __wrap_wgpuTextureRelease(WGPUTexture texture) {
+extern "C" void __real_at1HalTextureRelease(At1HalTexture);
+extern "C" void __wrap_at1HalTextureRelease(At1HalTexture texture) {
     for(auto &watch:watched_releases) if(texture && watch.texture==texture) ++watch.textures;
-    __real_wgpuTextureRelease(texture);
+    __real_at1HalTextureRelease(texture);
 }
-extern "C" void __real_wgpuTextureViewRelease(WGPUTextureView);
-extern "C" void __wrap_wgpuTextureViewRelease(WGPUTextureView view) {
+extern "C" void __real_at1HalTextureViewRelease(At1HalTextureView);
+extern "C" void __wrap_at1HalTextureViewRelease(At1HalTextureView view) {
     for(auto &watch:watched_releases) if(view && watch.view==view) ++watch.views;
-    __real_wgpuTextureViewRelease(view);
+    __real_at1HalTextureViewRelease(view);
 }
 
 namespace ps2::gs::gpu {
@@ -79,26 +79,26 @@ void fixture_bridge_independent_planes() {
     constexpr unsigned color_page=48,stable_depth_page=340,updated_depth_page=370;
     constexpr std::uint32_t old_rgb=0xa52361e8,new_rgb=0xec73a241,
         stable_z=0xbc8925a3,old_z=0x625dc8b2,new_z=0x969b628a;
-    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.dimension=WGPUTextureDimension_2D;td.size={g_scale,g_scale,1};td.mipLevelCount=td.sampleCount=1;
-    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
-    const auto make=[&](WGPUTextureFormat format,std::uint32_t word) {
+    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    td.size={g_scale,g_scale,1};td.mipLevelCount=td.sampleCount=1;
+    td.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
+    const auto make=[&](At1HalTextureFormat format,std::uint32_t word) {
         td.format=format;
-        const auto texture=wgpuDeviceCreateTexture(g_device,&td);
-        auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=texture;
-        auto layout=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;layout.bytesPerRow=g_scale*4;layout.rowsPerImage=g_scale;
+        const auto texture=at1HalDeviceCreateTexture(g_device,&td);
+        auto dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=texture;
+        auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;layout.bytesPerRow=g_scale*4;layout.rowsPerImage=g_scale;
         std::vector<std::uint32_t> samples(g_scale*g_scale,word);
-        wgpuQueueWriteTexture(g_queue,&dst,samples.data(),samples.size()*4,&layout,&td.size);
-        return std::pair{texture,wgpuTextureCreateView(texture,nullptr)};
+        at1HalQueueWriteTexture(g_queue,&dst,samples.data(),samples.size()*4,&layout,&td.size);
+        return std::pair{texture,at1HalTextureCreateView(texture,nullptr)};
     };
-    const auto old_color=make(WGPUTextureFormat_RGBA8Unorm,old_rgb);
-    const auto next_color=make(WGPUTextureFormat_RGBA8Unorm,new_rgb);
-    const auto stable_depth=make(WGPUTextureFormat_R32Uint,stable_z);
-    const auto old_depth=make(WGPUTextureFormat_R32Uint,old_z);
-    const auto next_depth=make(WGPUTextureFormat_R32Uint,new_z);
+    const auto old_color=make(At1HalTextureFormat_RGBA8Unorm,old_rgb);
+    const auto next_color=make(At1HalTextureFormat_RGBA8Unorm,new_rgb);
+    const auto stable_depth=make(At1HalTextureFormat_R32Uint,stable_z);
+    const auto old_depth=make(At1HalTextureFormat_R32Uint,old_z);
+    const auto next_depth=make(At1HalTextureFormat_R32Uint,new_z);
     watched_releases={{{old_color.first,old_color.second},{old_depth.first,old_depth.second}}};
     const auto release=[](const auto &plane) {
-        wgpuTextureViewRelease(plane.second);wgpuTextureRelease(plane.first);
+        at1HalTextureViewRelease(plane.second);at1HalTextureRelease(plane.first);
     };
     Bridge bridge;
     if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
@@ -106,8 +106,8 @@ void fixture_bridge_independent_planes() {
     const auto publish=[&](const auto &color,const auto &depth) {
         bridge.record(layout,color.first,color.second,depth.first,depth.second);
     };
-    const auto before=make_buffer(std::uint64_t(kMemorySize)*g_scale*g_scale,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
-    const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto before=make_buffer(std::uint64_t(kMemorySize)*g_scale*g_scale,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     publish(old_color,stable_depth);
     if(!bridge.export_dirty(encoder,g_queue,before,g_tables))
         throw std::runtime_error("expected original color and Z before supersession");
@@ -128,11 +128,11 @@ void fixture_bridge_independent_planes() {
     release(next_color);release(stable_depth);release(next_depth);
     // Every command is still unsubmitted. WGPU must own the views
     // referenced by the original and the replacement bindings.
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
     watched_releases={};
-    const auto check=[&](WGPUBuffer buffer,unsigned offset,std::uint32_t expected) {
+    const auto check=[&](At1HalBuffer buffer,unsigned offset,std::uint32_t expected) {
         for(unsigned sample=0;sample<g_scale*g_scale;++sample) {
             std::uint32_t actual{};
             if(!read_back(buffer,4,&actual,offset*g_scale*g_scale+sample*4u) || actual!=expected)
@@ -144,7 +144,7 @@ void fixture_bridge_independent_planes() {
     check(before,updated_depth_page*8192+g_swizzle[2048],old_z);
     check(g_vram,color_page*8192,new_rgb);
     check(g_vram,updated_depth_page*8192+g_swizzle[2048],new_z);
-    wgpuBufferRelease(before);
+    at1HalBufferRelease(before);
     std::puts("independent bridge planes release old color and Z before finish; all five packed reads exact");
 }
 
@@ -152,25 +152,25 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
     using namespace hw::native_memory;
     constexpr std::uint32_t bp=44u*32u, zbp=350u*32u;
     constexpr std::uint32_t old_rgb=0x4576a389, new_rgba=0xad2136a9, exact_z=0xba6530f1;
-    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.dimension=WGPUTextureDimension_2D;td.size={custom_chart ? 8u : 1u,1,1};td.mipLevelCount=td.sampleCount=1;
-    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
-    const auto make=[&](WGPUTextureFormat format,std::uint32_t data) {
+    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    td.size={custom_chart ? 8u : 1u,1,1};td.mipLevelCount=td.sampleCount=1;
+    td.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
+    const auto make=[&](At1HalTextureFormat format,std::uint32_t data) {
         td.format=format;
-        const auto t=wgpuDeviceCreateTexture(g_device,&td);
-        auto dest=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dest.texture=t;
-        auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=4*td.size.width;bytes.rowsPerImage=1;
+        const auto t=at1HalDeviceCreateTexture(g_device,&td);
+        auto dest=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;dest.texture=t;
+        auto bytes=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=4*td.size.width;bytes.rowsPerImage=1;
         // In the 0.5 chart the first source cell exports from column 3 at
         // scale 1 and columns 2/3 at scale 2. Other columns distinguish the
         // custom chart from the classic and legacy-wide projections.
         const std::array pixels{custom_chart ? 0xdeadbeefu : data,0xdeadbeefu,g_scale==2 ? data : 0xdeadbeefu,data,
                                 0xdeadbeefu,0xdeadbeefu,0xdeadbeefu,0xdeadbeefu};
-        wgpuQueueWriteTexture(g_queue,&dest,pixels.data(),bytes.bytesPerRow,&bytes,&td.size);
-        return std::pair{t,wgpuTextureCreateView(t,nullptr)};
+        at1HalQueueWriteTexture(g_queue,&dest,pixels.data(),bytes.bytesPerRow,&bytes,&td.size);
+        return std::pair{t,at1HalTextureCreateView(t,nullptr)};
     };
-    const auto a=make(WGPUTextureFormat_RGBA8Unorm,old_rgb);
-    const auto b=make(WGPUTextureFormat_RGBA8Unorm,new_rgba);
-    const auto z=make(WGPUTextureFormat_R32Uint,exact_z);
+    const auto a=make(At1HalTextureFormat_RGBA8Unorm,old_rgb);
+    const auto b=make(At1HalTextureFormat_RGBA8Unorm,new_rgba);
+    const auto z=make(At1HalTextureFormat_R32Uint,exact_z);
     Bridge bridge;
     if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
     Layout l{bp,1,PSMCT24,zbp,PSMZ32,custom_chart ? 2u : 1u,1,td.size.width,1,g_scale,
@@ -186,18 +186,12 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
     hw::TextureDecoder decoder;
     if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
         throw std::runtime_error("native decoder init failed");
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    const auto before_import=[&](std::uint64_t) {
-        const auto done=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuQueueSubmit(g_queue,1,&done);
-        wgpuCommandBufferRelease(done);wgpuCommandEncoderRelease(encoder);
-        encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    };
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
     auto decode=[&](unsigned base,unsigned psm,std::uint64_t epoch=hw::texture_import::epoch) {
         std::array<std::uint32_t,60> setup{};
         setup[12]=base;setup[13]=1;setup[14]=psm;
         fmt_words(psm,base,1,setup.data()+25);
-        return decoder.decode(encoder,setup.data(),epoch,bridge.sources(),before_import);
+        return decoder.decode(encoder,setup.data(),epoch,bridge.sources());
     };
     // T8H/T4HL/T4HH indices live exclusively above a CT24 owner's bits.
     // CT32 and Z32 owners still matter; a direct palette can read CT24 RGB.
@@ -216,7 +210,7 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
 
     constexpr auto palette_source=325u*32u;
     const std::array<std::uint32_t,4> packed{0x00543210u,0,0,0}; // palette entry 0
-    wgpuQueueWriteBuffer(g_queue,g_vram,palette_source*256u*g_scale*g_scale,packed.data(),g_scale*g_scale*4u);
+    at1HalQueueWriteBuffer(g_queue,g_vram,palette_source*256u*g_scale*g_scale,packed.data(),g_scale*g_scale*4u);
     std::array<std::uint32_t,60> indexed_setup{};
     indexed_setup[12]=palette_source;indexed_setup[13]=1;indexed_setup[14]=PSMT8H;
     indexed_setup[41]=128u;indexed_setup[44]=bp;
@@ -228,10 +222,10 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
     if(!bridge.has_dirty_planes() || !bridge.export_dirty(encoder,g_queue,g_vram,g_tables) ||
         bridge.has_dirty_planes() || bridge.export_dirty(encoder,g_queue,g_vram,g_tables))
         throw std::runtime_error("bridge dirty planes exported an unexpected number of times");
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
-    const auto check=[&](WGPUBuffer buffer,std::uint64_t offset,std::uint32_t want,const char *label) {
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+    const auto check=[&](At1HalBuffer buffer,std::uint64_t offset,std::uint32_t want,const char *label) {
         std::uint32_t got{};
         if(!read_back(buffer,4,&got,offset) || got!=want) {
             std::fprintf(stderr,"%s: got %#010x, expected %#010x\n",label,got,want);
@@ -254,11 +248,11 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         bridge.forget_sources();
         l.fpsm=PSMCT32;l.color=l.depth=true;l.zbp=alias ? l.fbp : zbp;
         bridge.record(l,b.first,b.second,z.first,z.second);
-        const auto pair=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto pair=at1HalBeginEncoding(g_device,nullptr);
         if(!bridge.export_dirty(pair,g_queue,g_vram,g_tables) || bridge.has_dirty_planes())
             throw std::runtime_error("color/Z export did not publish its pending planes");
-        const auto cmd=wgpuCommandEncoderFinish(pair,nullptr);
-        wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(pair);
+        const auto cmd=at1HalEncoderFinish(pair,nullptr);
+        at1HalSubmit(g_queue,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(pair);
         check(g_vram,bp*256u*g_scale*g_scale,new_rgba,"paired export lost color");
         check(g_vram,(l.zbp*256u+tables[2048])*g_scale*g_scale,exact_z,"paired export lost depth");
     }
@@ -273,14 +267,14 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         l.fbp=b_base;bridge.record(l,a.first,a.second,z.first,z.second);
         l.fbp=a_base;bridge.record(l,b.first,b.second,z.first,z.second);
         l.fbp=d_base;bridge.record(l,a.first,a.second,z.first,z.second);
-        const auto submit=[](WGPUCommandEncoder enc) {
-            const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
-            wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+        const auto submit=[](At1HalEncoder enc) {
+            const auto cmd=at1HalEncoderFinish(enc,nullptr);
+            at1HalSubmit(g_queue,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
         };
         std::bitset<512> requested,written,expected_pages;
         requested.set(273);
         for(unsigned page=270;page<=273;++page)expected_pages.set(page);
-        const auto selected=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto selected=at1HalBeginEncoding(g_device,nullptr);
         if(!bridge.export_dirty(selected,g_queue,g_vram,g_tables,&requested,&written) ||
            written!=expected_pages)
             throw std::runtime_error("requested page did not retain exactly its transitive alias closure");
@@ -290,7 +284,7 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         check(g_vram,byte(c_base),old_rgb,"oldest third plane overwrote later second/third alias");
         check(g_vram,byte(c_base+31),new_rgba,"third plane lost independent tail");
         check(g_vram,byte(d_base),0x6d583412u,"unrelated plane was packed early");
-        const auto remaining=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto remaining=at1HalBeginEncoding(g_device,nullptr);
         if(!bridge.export_dirty(remaining,g_queue,g_vram,g_tables) || bridge.has_dirty_planes())
             throw std::runtime_error("full consumer lost remaining independent plane");
         submit(remaining);
@@ -300,7 +294,7 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
     }
     // Reuse these views across enough independent dispatches to roll the
     // aligned parameter page before any of this work is submitted.
-    const auto rollover=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto rollover=at1HalBeginEncoding(g_device,nullptr);
     l.fpsm=PSMCT32;l.color=true;l.depth=false;
     for(unsigned i=0;i<130;++i) {
         l.fbp=(100+i)*32;
@@ -308,12 +302,12 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
     }
     if(!bridge.export_dirty(rollover,g_queue,g_vram,g_tables) || bridge.has_dirty_planes())
         throw std::runtime_error("bridge parameter rollover lost pending transfers");
-    const auto rolled=wgpuCommandEncoderFinish(rollover,nullptr);
-    wgpuQueueSubmit(g_queue,1,&rolled);
-    wgpuCommandBufferRelease(rolled);wgpuCommandEncoderRelease(rollover);
+    const auto rolled=at1HalEncoderFinish(rollover,nullptr);
+    at1HalSubmit(g_queue,1,&rolled);
+    at1HalCommandBufferRelease(rolled);at1HalEncoderRelease(rollover);
     for(const unsigned i:{0u,126u,127u,128u,129u})
         check(g_vram,(100u+i)*8192u*g_scale*g_scale,new_rgba,"parameter page rollover lost an unsubmitted binding");
-    for(const auto &tex:{a,b,z}) {wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);}
+    for(const auto &tex:{a,b,z}) {at1HalTextureViewRelease(tex.second);at1HalTextureRelease(tex.first);}
     std::puts("ordered alias pixels and 130 pending export bindings preserved");
 }
 
@@ -323,22 +317,22 @@ void fixture_partial_alias_import() {
     constexpr std::array<std::uint32_t,2> old{0x00765432,0x00abcdef};
     constexpr std::array<std::uint32_t,2> later{0xb9123456,0xe9654321};
     constexpr std::uint32_t updated=0xb9fecda8;
-    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.dimension=WGPUTextureDimension_2D;td.size={2,1,1};td.mipLevelCount=td.sampleCount=1;
-    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
-    const auto make=[&](WGPUTextureFormat format,const auto &data) {
+    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    td.size={2,1,1};td.mipLevelCount=td.sampleCount=1;
+    td.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
+    const auto make=[&](At1HalTextureFormat format,const auto &data) {
         td.format=format;
-        const auto t=wgpuDeviceCreateTexture(g_device,&td);
-        auto dest=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dest.texture=t;
-        auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=sizeof(data);bytes.rowsPerImage=1;
-        wgpuQueueWriteTexture(g_queue,&dest,data.data(),sizeof(data),&bytes,&td.size);
-        return std::pair{t,wgpuTextureCreateView(t,nullptr)};
+        const auto t=at1HalDeviceCreateTexture(g_device,&td);
+        auto dest=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;dest.texture=t;
+        auto bytes=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=sizeof(data);bytes.rowsPerImage=1;
+        at1HalQueueWriteTexture(g_queue,&dest,data.data(),sizeof(data),&bytes,&td.size);
+        return std::pair{t,at1HalTextureCreateView(t,nullptr)};
     };
-    const auto a=make(WGPUTextureFormat_RGBA8Unorm,old);
-    const auto b=make(WGPUTextureFormat_RGBA8Unorm,later);
-    const auto refreshed=make(WGPUTextureFormat_RGBA8Unorm,old);
-    const auto z=make(WGPUTextureFormat_R32Uint,old);
-    const auto before_z=make(WGPUTextureFormat_R32Uint,old);
+    const auto a=make(At1HalTextureFormat_RGBA8Unorm,old);
+    const auto b=make(At1HalTextureFormat_RGBA8Unorm,later);
+    const auto refreshed=make(At1HalTextureFormat_RGBA8Unorm,old);
+    const auto z=make(At1HalTextureFormat_R32Uint,old);
+    const auto before_z=make(At1HalTextureFormat_R32Uint,old);
     Bridge bridge;
     if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
     Layout l{bp,1,PSMCT24,zbp,PSMZ32,2,1,2,1,g_scale,false,true,false};
@@ -346,12 +340,12 @@ void fixture_partial_alias_import() {
     l.fpsm=PSMCT32;
     bridge.record(l,b.first,b.second,z.first,z.second);
 
-    const auto submit=[](WGPUCommandEncoder enc) {
-        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    const auto submit=[](At1HalEncoder enc) {
+        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
     };
-    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto enc=at1HalBeginEncoding(g_device,nullptr);
     if(!bridge.export_dirty(enc,g_queue,g_vram,g_tables))
         throw std::runtime_error("missing native export before packed transfer");
     submit(enc);
@@ -359,11 +353,11 @@ void fixture_partial_alias_import() {
     // adjacent texel to the later CT32 view. CT24's physical view is refreshed
     // by the same masked import as a retained native target after a transfer.
     const std::array<std::uint32_t,4> samples{updated,updated,updated,updated};
-    wgpuQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
+    at1HalQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
     Coverage coverage;
     coverage.mark(bp*64u,0x00ffffffu);
     bridge.source_write(coverage);
-    enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    enc=at1HalBeginEncoding(g_device,nullptr);
     l.fpsm=PSMCT24;l.partial=true;
     bridge.import_surface(enc,g_queue,g_vram,g_tables,l,refreshed.second,z.second,a.second,before_z.second,&coverage,coverage.import_rect(l));
     bridge.record(l,refreshed.first,refreshed.second,z.first,z.second,false);
@@ -387,15 +381,15 @@ void fixture_partial_alias_import() {
     nibble.range(bp*256u,bp*256u+8192u,36);
     const auto word=address32(bp,1,1,0);
     const std::array<std::uint32_t,4> patched{0xb3001234u,0,0,0};
-    wgpuQueueWriteBuffer(g_queue,g_vram,word*g_scale*g_scale,patched.data(),g_scale*g_scale*4u);
+    at1HalQueueWriteBuffer(g_queue,g_vram,word*g_scale*g_scale,patched.data(),g_scale*g_scale*4u);
     bridge.source_write(nibble);
     const auto sources=bridge.sources();
     if(sources.size()!=1 || !sources[0].excluded || sources[0].excluded->bytes()!=2048u)
         throw std::runtime_error("texture overlay did not receive a compact exclusion page");
-    enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    enc=at1HalBeginEncoding(g_device,nullptr);
     const auto masked=decoder.decode(enc,setup.data(),hw::texture_import::epoch,sources);
     submit(enc);
-    for(const auto &tex:{a,b,refreshed,z,before_z}) {wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);}
+    for(const auto &tex:{a,b,refreshed,z,before_z}) {at1HalTextureViewRelease(tex.second);at1HalTextureRelease(tex.first);}
     for(unsigned x=0;x<2;++x) {
         std::uint32_t got{};
         const auto want=x ? later[x] : updated;
@@ -430,39 +424,39 @@ void fixture_sparse_import() {
 
     Bridge bridge;
     if(!bridge.initialize(g_device)) throw std::runtime_error("bridge init failed");
-    std::array<WGPUTexture,8> textures{};
-    std::array<WGPUTextureView,8> views{};
+    std::array<At1HalTexture,8> textures{};
+    std::array<At1HalTextureView,8> views{};
     std::vector<std::uint32_t> initial(pixels,0x793bb480);
     for(unsigned i=0;i<textures.size();++i) {
-        auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-        td.dimension=WGPUTextureDimension_2D;td.size={w,h,1};td.mipLevelCount=td.sampleCount=1;
-        td.format=i>=6 ? WGPUTextureFormat_Depth32Float : i%2 ? WGPUTextureFormat_R32Uint : WGPUTextureFormat_RGBA8Unorm;
-        td.usage=i>=6 ? (WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc) :
-            (WGPUTextureUsage_StorageBinding|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst);
-        textures[i]=wgpuDeviceCreateTexture(g_device,&td);views[i]=wgpuTextureCreateView(textures[i],nullptr);
+        auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+        td.size={w,h,1};td.mipLevelCount=td.sampleCount=1;
+        td.format=i>=6 ? At1HalTextureFormat_Depth32Float : i%2 ? At1HalTextureFormat_R32Uint : At1HalTextureFormat_RGBA8Unorm;
+        td.usage=i>=6 ? (At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc) :
+            (At1HalTextureUsage_StorageBinding|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst);
+        textures[i]=at1HalDeviceCreateTexture(g_device,&td);views[i]=at1HalTextureCreateView(textures[i],nullptr);
         if(i>=6) continue;
-        auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=textures[i];
-        auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=w*4;bytes.rowsPerImage=h;
-        wgpuQueueWriteTexture(g_queue,&dst,initial.data(),pixels*4, &bytes,&td.size);
+        auto dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=textures[i];
+        auto bytes=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=w*4;bytes.rowsPerImage=h;
+        at1HalQueueWriteTexture(g_queue,&dst,initial.data(),pixels*4, &bytes,&td.size);
     }
-    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
-    bd.size=pixels*4;bd.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
-    std::array<WGPUBuffer,6> results{};
-    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+    bd.size=pixels*4;bd.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc;
+    std::array<At1HalBuffer,6> results{};
+    auto enc=at1HalBeginEncoding(g_device,nullptr);
     bridge.import_surface(enc,g_queue,g_vram,g_tables,layout,views[0],views[1],views[4],views[5],&coverage,region);
     bridge.import_surface(enc,g_queue,g_vram,g_tables,layout,views[2],views[3],views[4],views[5],&dense_reference,{0,0,w,h});
     bridge.import_float_depth(enc,g_queue,g_tables,layout,views[1],views[6],&coverage,region);
     bridge.import_float_depth(enc,g_queue,g_tables,layout,views[3],views[7],&dense_reference,{0,0,w,h});
     for(unsigned i=0;i<results.size();++i) {
-        results[i]=wgpuDeviceCreateBuffer(g_device,&bd);
-        auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[i<4 ? i : i+2];
-        if(i>=4) src.aspect=WGPUTextureAspect_DepthOnly;
-        auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=results[i];dst.layout.bytesPerRow=w*4;
-        const WGPUExtent3D extent{w,h,1};
-        wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        results[i]=at1HalDeviceCreateBuffer(g_device,&bd);
+        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[i<4 ? i : i+2];
+        if(i>=4) src.aspect=At1HalTextureAspect_DepthOnly;
+        auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=results[i];dst.layout.bytesPerRow=w*4;
+        const At1HalExtent3D extent{w,h,1};
+        at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
     }
-    auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
-    wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+    auto cmd=at1HalEncoderFinish(enc,nullptr);
+    at1HalSubmit(g_queue,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
     std::vector<std::uint32_t> bounded(pixels),full(pixels);
     for(unsigned plane=0;plane<3;++plane) {
         const unsigned offset=plane==2 ? 4 : plane;
@@ -470,9 +464,9 @@ void fixture_sparse_import() {
            bounded!=full || (plane==2 ? std::none_of(full.begin(),full.end(),[](auto bits){return bits!=0;}) : full==initial))
             throw std::runtime_error("bounded import lost or skipped native samples");
     }
-    for(auto result:results) wgpuBufferRelease(result);
-    for(auto view:views) wgpuTextureViewRelease(view);
-    for(auto texture:textures) wgpuTextureRelease(texture);
+    for(auto result:results) at1HalBufferRelease(result);
+    for(auto view:views) at1HalTextureViewRelease(view);
+    for(auto texture:textures) at1HalTextureRelease(texture);
 }
 
 void fixture_bounded_dma_import() {
@@ -494,7 +488,7 @@ void fixture_bounded_dma_import() {
         const auto word=((bp*256u+(x/64+(y/32)*l.fbw)*8192u+tables[table+(y%32)*64+x%64])&0x3fffffu)/4;
         coverage.mark(word,bits);
         const std::array<std::uint32_t,4> samples{v,v,v,v};
-        wgpuQueueWriteBuffer(g_queue,g_vram,word*4*g_scale*g_scale,samples.data(),g_scale*g_scale*4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,word*4*g_scale*g_scale,samples.data(),g_scale*g_scale*4);
     };
     mark(cx,cy,l.fbp,0,0xffffffu,dma_rgba);
     mark(zx,zy,l.zbp,2048,0xffffu,dma_z);
@@ -505,38 +499,38 @@ void fixture_bounded_dma_import() {
     if(!area(color_region) || !area(depth_region) || !area(region) || area(region)>=w*h/2)
         throw std::runtime_error("partial color/Z scanned most of the native target");
 
-    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.dimension=WGPUTextureDimension_2D;td.size={w,h,1};td.mipLevelCount=td.sampleCount=1;
-    const auto make=[&](WGPUTextureFormat format,WGPUTextureUsage usage) {
+    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    td.size={w,h,1};td.mipLevelCount=td.sampleCount=1;
+    const auto make=[&](At1HalTextureFormat format,At1HalTextureUsage usage) {
         td.format=format;td.usage=usage;
-        const auto t=wgpuDeviceCreateTexture(g_device,&td);
-        return std::pair{t,wgpuTextureCreateView(t,nullptr)};
+        const auto t=at1HalDeviceCreateTexture(g_device,&td);
+        return std::pair{t,at1HalTextureCreateView(t,nullptr)};
     };
-    const auto color=make(WGPUTextureFormat_RGBA8Unorm,
-        WGPUTextureUsage_StorageBinding|WGPUTextureUsage_CopyDst|WGPUTextureUsage_CopySrc);
-    const auto integer=make(WGPUTextureFormat_R32Uint,
-        WGPUTextureUsage_StorageBinding|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst|WGPUTextureUsage_CopySrc);
-    const auto before_color=make(WGPUTextureFormat_RGBA8Unorm,WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst);
-    const auto before_depth=make(WGPUTextureFormat_R32Uint,WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst);
-    const auto depth=make(WGPUTextureFormat_Depth32Float,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
-    const auto seed=[&](WGPUTexture tex,std::uint32_t value) {
+    const auto color=make(At1HalTextureFormat_RGBA8Unorm,
+        At1HalTextureUsage_StorageBinding|At1HalTextureUsage_CopyDst|At1HalTextureUsage_CopySrc);
+    const auto integer=make(At1HalTextureFormat_R32Uint,
+        At1HalTextureUsage_StorageBinding|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst|At1HalTextureUsage_CopySrc);
+    const auto before_color=make(At1HalTextureFormat_RGBA8Unorm,At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
+    const auto before_depth=make(At1HalTextureFormat_R32Uint,At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst);
+    const auto depth=make(At1HalTextureFormat_Depth32Float,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
+    const auto seed=[&](At1HalTexture tex,std::uint32_t value) {
         const std::vector<std::uint32_t> initial(w*h,value);
-        auto out=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;out.texture=tex;
-        auto row=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;row.bytesPerRow=w*4;row.rowsPerImage=h;
-        wgpuQueueWriteTexture(g_queue,&out,initial.data(),w*h*4,&row,&td.size);
+        auto out=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;out.texture=tex;
+        auto row=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;row.bytesPerRow=w*4;row.rowsPerImage=h;
+        at1HalQueueWriteTexture(g_queue,&out,initial.data(),w*h*4,&row,&td.size);
     };
     seed(color.first,old_rgba);seed(integer.first,old_z);
-    const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    auto attachment=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-    attachment.view=depth.second;attachment.depthLoadOp=WGPULoadOp_Clear;attachment.depthStoreOp=WGPUStoreOp_Store;
+    const auto enc=at1HalBeginEncoding(g_device,nullptr);
+    auto attachment=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    attachment.view=depth.second;attachment.depthLoadOp=At1HalLoadOp_Clear;attachment.depthStoreOp=At1HalStoreOp_Store;
     attachment.depthClearValue=untouched_depth;
-    auto rd=WGPU_RENDER_PASS_DESCRIPTOR_INIT;rd.depthStencilAttachment=&attachment;
-    const auto clear=wgpuCommandEncoderBeginRenderPass(enc,&rd);
-    wgpuRenderPassEncoderEnd(clear);wgpuRenderPassEncoderRelease(clear);
-    const auto snapshot=[&](WGPUTexture from,WGPUTexture to,ImportRect box) {
-        auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto rd=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;rd.depthStencilAttachment=&attachment;
+    const auto clear=at1HalEncoderBeginRenderPass(enc,&rd);
+    at1HalRenderPassEnd(clear);at1HalRenderPassRelease(clear);
+    const auto snapshot=[&](At1HalTexture from,At1HalTexture to,ImportRect box) {
+        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         src.texture=from;dst.texture=to;src.origin=dst.origin={box.x,box.y,0};
-        const WGPUExtent3D size{box.width,box.height,1};wgpuCommandEncoderCopyTextureToTexture(enc,&src,&dst,&size);
+        const At1HalExtent3D size{box.width,box.height,1};at1HalEncoderCopyTextureToTexture(enc,&src,&dst,&size);
     };
     snapshot(color.first,before_color.first,color_region);
     snapshot(integer.first,before_depth.first,depth_region);
@@ -544,20 +538,20 @@ void fixture_bounded_dma_import() {
     if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
     bridge.import_surface(enc,g_queue,g_vram,g_tables,l,color.second,integer.second,before_color.second,before_depth.second,&coverage,region);
     bridge.import_float_depth(enc,g_queue,g_tables,l,integer.second,depth.second,&coverage,depth_region);
-    const auto transfer=[&](WGPUTexture tex,bool z_plane) {
-        auto d=WGPU_BUFFER_DESCRIPTOR_INIT;d.size=w*h*4;d.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
-        const auto buffer=wgpuDeviceCreateBuffer(g_device,&d);
-        auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=tex;
-        if(z_plane)src.aspect=WGPUTextureAspect_DepthOnly;
-        auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout.bytesPerRow=w*4;dst.layout.rowsPerImage=h;
-        const WGPUExtent3D size{w,h,1};wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&size);
+    const auto transfer=[&](At1HalTexture tex,bool z_plane) {
+        auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;d.size=w*h*4;d.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc;
+        const auto buffer=at1HalDeviceCreateBuffer(g_device,&d);
+        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=tex;
+        if(z_plane)src.aspect=At1HalTextureAspect_DepthOnly;
+        auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout.bytesPerRow=w*4;dst.layout.rowsPerImage=h;
+        const At1HalExtent3D size{w,h,1};at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&size);
         return buffer;
     };
     const auto read_color=transfer(color.first,false),read_int=transfer(integer.first,false),read_depth=transfer(depth.first,true);
-    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
-    const auto check=[&](WGPUBuffer b,unsigned expected_pixel,std::uint32_t before,std::uint32_t after) {
+    const auto commands=at1HalEncoderFinish(enc,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+    const auto check=[&](At1HalBuffer b,unsigned expected_pixel,std::uint32_t before,std::uint32_t after) {
         std::vector<std::uint32_t> data(w*h);
         if(!read_back(b,w*h*4,data.data()))throw std::runtime_error("DMA texture readback failed");
         for(unsigned i=0;i<data.size();++i) {
@@ -568,14 +562,14 @@ void fixture_bounded_dma_import() {
                 throw std::runtime_error("partial transfer changed the wrong native samples");
             }
         }
-        wgpuBufferRelease(b);
+        at1HalBufferRelease(b);
     };
     check(read_color,cy*w+dst_cx,old_rgba,new_rgba);
     check(read_int,zy*w+dst_zx,old_z,new_z);
     check(read_depth,zy*w+dst_zx,std::bit_cast<std::uint32_t>(untouched_depth),
           std::bit_cast<std::uint32_t>(float(new_z)/16777216.0f));
     for(const auto &tex:{color,integer,depth,before_color,before_depth}) {
-        wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);
+        at1HalTextureViewRelease(tex.second);at1HalTextureRelease(tex.first);
     }
     std::printf("bounded color/Z DMA snapshot bytes=%llu versus %u, import workgroups=%u versus %u\n",
         static_cast<unsigned long long>(4*(area(color_region)+area(depth_region))),w*h*8,
@@ -588,41 +582,41 @@ void fixture_complete_import() {
     const unsigned samples=g_scale*g_scale;
     std::vector<std::uint32_t> memory(kMemorySize/4*samples);
     for(unsigned i=0;i<memory.size();++i) memory[i]=i*2654435761u+(i>>4u);
-    wgpuQueueWriteBuffer(g_queue,g_vram,0,memory.data(),memory.size()*4);
+    at1HalQueueWriteBuffer(g_queue,g_vram,0,memory.data(),memory.size()*4);
 
     Bridge bridge;
     if(!bridge.initialize(g_device)) throw std::runtime_error("complete import init failed");
-    std::array<WGPUTexture,6> textures;
-    std::array<WGPUTextureView,6> views;
-    std::array<WGPUBuffer,6> buffers;
-    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;td.dimension=WGPUTextureDimension_2D;td.size={width,height,1};
+    std::array<At1HalTexture,6> textures;
+    std::array<At1HalTextureView,6> views;
+    std::array<At1HalBuffer,6> buffers;
+    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;td.size={width,height,1};
     td.sampleCount=td.mipLevelCount=1;
-    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;bd.size=count*4;bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
+    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;bd.size=count*4;bd.usage=At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst;
     for(unsigned i=0;i<6;++i) {
-        constexpr WGPUTextureFormat formats[]{WGPUTextureFormat_RGBA8Unorm,WGPUTextureFormat_R32Uint,WGPUTextureFormat_Depth32Float};
-        td.format=formats[i%3];td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc;
-        if(i%3!=2) td.usage|=WGPUTextureUsage_StorageBinding;
-        textures[i]=wgpuDeviceCreateTexture(g_device,&td);
-        views[i]=wgpuTextureCreateView(textures[i],nullptr);buffers[i]=wgpuDeviceCreateBuffer(g_device,&bd);
+        constexpr At1HalTextureFormat formats[]{At1HalTextureFormat_RGBA8Unorm,At1HalTextureFormat_R32Uint,At1HalTextureFormat_Depth32Float};
+        td.format=formats[i%3];td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopySrc;
+        if(i%3!=2) td.usage|=At1HalTextureUsage_StorageBinding;
+        textures[i]=at1HalDeviceCreateTexture(g_device,&td);
+        views[i]=at1HalTextureCreateView(textures[i],nullptr);buffers[i]=at1HalDeviceCreateBuffer(g_device,&bd);
     }
     for(const auto color:{PSMCT32,PSMCT24,PSMCT16,PSMCT16S}) {
         for(const auto z:{PSMZ32,PSMZ24,PSMZ16,PSMZ16S}) {
             const float chart=(color==PSMCT32 ? 1.f : color==PSMCT24 ? .75f : .625f);
             const Layout l{511u*32u+27u,2,color,130u*32u+9u,z,101,67,width,height,g_scale,
                            hw::scene_x_projection(chart),true,true};
-            auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            auto enc=at1HalBeginEncoding(g_device,nullptr);
             const ImportRect full{0,0,width,height};
             bridge.import_complete(enc,g_queue,g_vram,g_tables,l,views[0],views[1],views[2]);
             bridge.import_surface(enc,g_queue,g_vram,g_tables,l,views[3],views[4],views[0],views[1],nullptr,full);
             bridge.import_float_depth(enc,g_queue,g_tables,l,views[4],views[5],nullptr,full);
             for(unsigned i=0;i<6;++i) {
-                auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
-                if(i%3==2) from.aspect=WGPUTextureAspect_DepthOnly;
-                auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffers[i];to.layout.bytesPerRow=width*4;
-                wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&td.size);
+                auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
+                if(i%3==2) from.aspect=At1HalTextureAspect_DepthOnly;
+                auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffers[i];to.layout.bytesPerRow=width*4;
+                at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&td.size);
             }
-            auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuQueueSubmit(g_queue,1,&cmd);
-            wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+            auto cmd=at1HalEncoderFinish(enc,nullptr);at1HalSubmit(g_queue,1,&cmd);
+            at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
             std::vector<std::uint32_t> fused(count),reference(count);
             for(unsigned plane=0;plane<3;++plane) {
                 if(!read_back(buffers[plane],count*4,fused.data()) || !read_back(buffers[3+plane],count*4,reference.data()) ||
@@ -632,7 +626,7 @@ void fixture_complete_import() {
         }
     }
     for(unsigned i=0;i<6;++i) {
-        wgpuBufferRelease(buffers[i]);wgpuTextureViewRelease(views[i]);wgpuTextureRelease(textures[i]);
+        at1HalBufferRelease(buffers[i]);at1HalTextureViewRelease(views[i]);at1HalTextureRelease(textures[i]);
     }
 }
 
@@ -663,29 +657,29 @@ void fixture_mip_chain() {
             expected.push_back(color(index));
         }
     }
-    wgpuQueueWriteBuffer(g_queue,g_vram,0,packed.data(),packed.size()*4);
-    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;td.dimension=WGPUTextureDimension_2D;
+    at1HalQueueWriteBuffer(g_queue,g_vram,0,packed.data(),packed.size()*4);
+    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
     td.size={1,1,1};td.mipLevelCount=td.sampleCount=1;
-    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
-    td.format=WGPUTextureFormat_RGBA8Unorm;
-    const auto color_texture=wgpuDeviceCreateTexture(g_device,&td);
-    td.format=WGPUTextureFormat_R32Uint;
-    const auto depth_texture=wgpuDeviceCreateTexture(g_device,&td);
+    td.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
+    td.format=At1HalTextureFormat_RGBA8Unorm;
+    const auto color_texture=at1HalDeviceCreateTexture(g_device,&td);
+    td.format=At1HalTextureFormat_R32Uint;
+    const auto depth_texture=at1HalDeviceCreateTexture(g_device,&td);
     hw::native_memory::NativePlane plane;
     plane.layout={base+overlay_level*0x300,bw,PSMCT32,0,PSMZ32,1,1,1,1,g_scale,0,true,false};
-    plane.color_view=wgpuTextureCreateView(color_texture,nullptr);
-    plane.depth_view=wgpuTextureCreateView(depth_texture,nullptr);
+    plane.color_view=at1HalTextureCreateView(color_texture,nullptr);
+    plane.depth_view=at1HalTextureCreateView(depth_texture,nullptr);
     plane.revision=1;
-    auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=color_texture;
-    auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    auto dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=color_texture;
+    auto bytes=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     const unsigned replacement=0xab341567;
-    wgpuQueueWriteTexture(g_queue,&dst,&replacement,4,&bytes,&td.size);
+    at1HalQueueWriteTexture(g_queue,&dst,&replacement,4,&bytes,&td.size);
 
     std::vector<std::uint32_t> tables;swizzle_tables(tables);
     hw::TextureDecoder decoder;
     if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
         throw std::runtime_error("mip decoder init failed");
-    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto enc=at1HalBeginEncoding(g_device,nullptr);
     auto plain=decoder.decode(enc,setup.data(),1);
     auto alias=decoder.decode(enc,setup.data(),1,std::span(&plane,1));
 
@@ -697,16 +691,16 @@ void fixture_mip_chain() {
         const auto entry=(i&~0x18u)|((i&8u)<<1)|((i&16u)>>1);
         native_palette[entry]=color(i)^changed;
     }
-    td.size={16,16,1};td.format=WGPUTextureFormat_RGBA8Unorm;
-    const auto palette_texture=wgpuDeviceCreateTexture(g_device,&td);
+    td.size={16,16,1};td.format=At1HalTextureFormat_RGBA8Unorm;
+    const auto palette_texture=at1HalDeviceCreateTexture(g_device,&td);
     dst.texture=palette_texture;bytes.bytesPerRow=16*4;bytes.rowsPerImage=16;
-    wgpuQueueWriteTexture(g_queue,&dst,native_palette.data(),sizeof(native_palette),&bytes,&td.size);
+    at1HalQueueWriteTexture(g_queue,&dst,native_palette.data(),sizeof(native_palette),&bytes,&td.size);
     auto palette_plane=plane;
     palette_plane.layout={palette_base,1,PSMCT32,0,PSMZ32,16,16,16,16,g_scale,0,true,false};
-    palette_plane.color_view=wgpuTextureCreateView(palette_texture,nullptr);palette_plane.revision=2;
+    palette_plane.color_view=at1HalTextureCreateView(palette_texture,nullptr);palette_plane.revision=2;
     auto remapped=decoder.decode(enc,setup.data(),1,std::span(&palette_plane,1));
-    auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuQueueSubmit(g_queue,1,&cmd);
-    wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+    auto cmd=at1HalEncoderFinish(enc,nullptr);at1HalSubmit(g_queue,1,&cmd);
+    at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
     std::vector<std::uint32_t> actual(expected.size());
     const auto check=[&](const auto &texture) {
         if(!read_back(texture->pixels,actual.size()*4,actual.data()) || actual!=expected)
@@ -717,9 +711,9 @@ void fixture_mip_chain() {
     check(remapped);
     for(auto &texel:expected) texel^=changed;
     expected[overlay_pixel]=color(replacement>>24);check(alias);
-    wgpuTextureViewRelease(palette_plane.color_view);wgpuTextureRelease(palette_texture);
-    wgpuTextureViewRelease(plane.color_view);wgpuTextureViewRelease(plane.depth_view);
-    wgpuTextureRelease(color_texture);wgpuTextureRelease(depth_texture);
+    at1HalTextureViewRelease(palette_plane.color_view);at1HalTextureRelease(palette_texture);
+    at1HalTextureViewRelease(plane.color_view);at1HalTextureViewRelease(plane.depth_view);
+    at1HalTextureRelease(color_texture);at1HalTextureRelease(depth_texture);
 }
 
 void fixture_packed_texture_import() {
@@ -728,7 +722,7 @@ void fixture_packed_texture_import() {
     constexpr unsigned palette_bias=0x9fbc7031u;
     const auto write=[&](unsigned bp,unsigned value) {
         const std::array<std::uint32_t,4> samples{value,~value,~value,~value};
-        wgpuQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
+        at1HalQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
     };
     write(base,data);write(mip,smaller);write(base+64,0);
     std::vector<std::uint32_t> tables;
@@ -736,7 +730,7 @@ void fixture_packed_texture_import() {
     hw::TextureDecoder decoder;
     if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
         throw std::runtime_error("packed texture decoder init failed");
-    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto enc=at1HalBeginEncoding(g_device,nullptr);
     const auto first_pass=compute_passes;
     const auto decode=[&](unsigned psm,unsigned bp,bool levels=false) {
         std::array<std::uint32_t,60> s{};
@@ -751,9 +745,9 @@ void fixture_packed_texture_import() {
     const auto ct32=decode(PSMCT32,base,true), ct24=decode(PSMCT24,base), aem=decode(PSMCT24,base+64);
     const auto indexed=decode(PSMT8H,base), low=decode(PSMT4HL,base), high=decode(PSMT4HH,base);
     const auto passes=compute_passes-first_pass;
-    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
-    const auto check=[](WGPUBuffer pixels,unsigned at,std::uint32_t want) {
+    const auto commands=at1HalEncoderFinish(enc,nullptr);
+    at1HalSubmit(g_queue,1,&commands);at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+    const auto check=[](At1HalBuffer pixels,unsigned at,std::uint32_t want) {
         std::uint32_t got{};
         if(!read_back(pixels,4,&got,at*4u) || got!=want) {
             std::fprintf(stderr,"native texture texel %u: got %#010x, expected %#010x\n",at,got,want);
@@ -937,23 +931,23 @@ void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, u
     const auto seal=hw::scene_seal_texture();
     need(bool(seal),"could not seal the native display");
     flush();
-    auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
-    desc.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
+    auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+    desc.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc;
     desc.size=768;
-    const auto result=wgpuDeviceCreateBuffer(g_device,&desc);
-    const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto result=at1HalDeviceCreateBuffer(g_device,&desc);
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     const auto pixel=[&](U x,U offset) {
-        auto source=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         source.texture=seal.color;source.origin={x,physical_h*50/display_h,0};
-        auto destination=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+        auto destination=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
         destination.buffer=result;destination.layout.offset=offset;
         destination.layout.bytesPerRow=256;destination.layout.rowsPerImage=1;
-        const WGPUExtent3D one{1,1,1};
-        wgpuCommandEncoderCopyTextureToBuffer(encoder,&source,&destination,&one);
+        const At1HalExtent3D one{1,1,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&source,&destination,&one);
     };
     pixel(physical_w/32,0);pixel(physical_w-physical_w/32,256);pixel(physical_w/2,512);
-    const auto command=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(g_queue,1,&command);wgpuCommandBufferRelease(command);wgpuCommandEncoderRelease(encoder);
+    const auto command=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&command);at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     const auto check=[&](U offset,U expected,const char *label) {
         U value=0;
         need(read_back(result,4,&value,offset),"side-aperture readback failed");
@@ -962,7 +956,7 @@ void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, u
     check(0,wide?marker_l:background,"left triangle after offscreen target");
     check(256,wide?marker_r:background,"right sprite after offscreen target");
     check(512,background,"center must not change");
-    wgpuBufferRelease(result);
+    at1HalBufferRelease(result);
 }
 
 void upload(U address, U color, U width = 2) {
@@ -1130,7 +1124,7 @@ void wrapped_palette_epochs() {
     };
     for (U e=0;e<epochs;++e) {
         if (e) {
-            partial(29); // 513th load: cut, then seed from previous selected slot
+            partial(29); // seed from the previous window's selected slot
             indexed_draw(2*e-1);
         }
         full(cbp(e));
@@ -1340,12 +1334,12 @@ void scoped_texture_reuse() {
     hw::texture_import::Pages reads;
     reads.set(tex/page);reads.set(mip/page);
     const auto decode=[&] {
-        auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device,nullptr);
         auto texture=decoder.decode(enc,setup.data(),hw::texture_import::epoch,{},
-            [](std::uint64_t) {},hw::texture_import::versions.revision(reads));
-        auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+            [] {},hw::texture_import::versions.revision(reads));
+        auto commands=at1HalEncoderFinish(enc,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
         return texture;
     };
     const auto a=decode();
@@ -1680,24 +1674,24 @@ void copy_resident_rgb24() {
     capture_material_planes=false;
     const auto color_plane=std::exchange(material_planes[0],nullptr);
     for(auto &plane:material_planes) {
-        if(plane) wgpuTextureRelease(plane);
+        if(plane) at1HalTextureRelease(plane);
         plane=nullptr;
     }
     need(color_plane,"native CT24 attachment not captured");
     const auto pixels=[color_plane] {
-        auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;bd.size=256;bd.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
-        const auto b=wgpuDeviceCreateBuffer(g_device,&bd);
-        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=color_plane;
-        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=b;to.layout={0,256,1};
-        const WGPUExtent3D size{6*g_scale,1,1};
-        wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&size);
-        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-        wgpuQueueSubmit(g_queue,1,&commands);
-        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+        auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;bd.size=256;bd.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc;
+        const auto b=at1HalDeviceCreateBuffer(g_device,&bd);
+        const auto enc=at1HalBeginEncoding(g_device,nullptr);
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=color_plane;
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=b;to.layout={0,256,1};
+        const At1HalExtent3D size{6*g_scale,1,1};
+        at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&size);
+        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
         std::array<U,64> result{};
         need(read_back(b,sizeof(result),result.data()),"native CT24 color readback failed");
-        wgpuBufferRelease(b);
+        at1HalBufferRelease(b);
         return result;
     };
     const auto before=pixels();
@@ -1727,7 +1721,7 @@ void copy_resident_rgb24() {
         const auto color=x==2 || x==3 ? green : x==4 ? orange : before[i];
         equal(after[i]&0xffffffu,color&0xffffffu,"RGB-only copy rendered the wrong native sample");
     }
-    wgpuTextureRelease(color_plane);
+    at1HalTextureRelease(color_plane);
     Mirror m;
     download(m.bytes.data(),output,128);
     equal(m.word(address32(to,1,2,0)),0x27bcfe11,"RGB-only copy lost the first destination alpha");
@@ -1861,11 +1855,11 @@ void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
         // sprites initialize only their declared bit range.
         need(material_planes[1],"native depth attachment not captured");
         const std::vector<U> raw(2*g_scale*g_scale,old);
-        auto raw_dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto raw_dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         raw_dst.texture=material_planes[1];raw_dst.origin={2*g_scale,0,0};
-        const WGPUTexelCopyBufferLayout data{0,8*g_scale,g_scale};
-        const WGPUExtent3D size{2*g_scale,g_scale,1};
-        wgpuQueueWriteTexture(g_queue,&raw_dst,raw.data(),raw.size()*sizeof(U),&data,&size);
+        const At1HalTexelCopyBufferLayout data{0,8*g_scale,g_scale};
+        const At1HalExtent3D size{2*g_scale,g_scale,1};
+        at1HalQueueWriteTexture(g_queue,&raw_dst,raw.data(),raw.size()*sizeof(U),&data,&size);
     }
     capture_material_planes=false;
     if (from_color) {
@@ -1896,21 +1890,21 @@ void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
 
     const unsigned w=64*g_scale,h=32*g_scale;
     const std::uint64_t bytes=std::uint64_t(w)*h*4;
-    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT; bd.size=3*bytes;
-    bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
-    const auto buffer=wgpuDeviceCreateBuffer(g_device,&bd);
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT; bd.size=3*bytes;
+    bd.usage=At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst;
+    const auto buffer=at1HalDeviceCreateBuffer(g_device,&bd);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
     for (unsigned i=0;i<material_planes.size();++i) {
         need(material_planes[i],"native local depth transfer needs retained color/exact/float planes");
-        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=material_planes[i];
-        if(i==2) from.aspect=WGPUTextureAspect_DepthOnly;
-        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={i*bytes,w*4,h};
-        const WGPUExtent3D size{w,h,1};
-        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=material_planes[i];
+        if(i==2) from.aspect=At1HalTextureAspect_DepthOnly;
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={i*bytes,w*4,h};
+        const At1HalExtent3D size{w,h,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
     }
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     std::vector<U> image(3*w*h);
     need(read_back(buffer,bd.size,image.data()),"read native color and exact/float depth");
     const auto masked=[&](U value) { return value&mask; };
@@ -1931,8 +1925,8 @@ void copy_resident_depth(U format=PSMZ32,U source_format=PSMZ32) {
     std::printf("resident depth three-plane witness=%016llx packed read/write=%llu/%llu\n",
         static_cast<unsigned long long>(digest),static_cast<unsigned long long>(g_dispatches[kCopyRead]-reads),
         static_cast<unsigned long long>(g_dispatches[kCopyWrite]-writes));
-    wgpuBufferRelease(buffer);
-    for(auto &tex:material_planes) {wgpuTextureRelease(tex);tex=nullptr;}
+    at1HalBufferRelease(buffer);
+    for(auto &tex:material_planes) {at1HalTextureRelease(tex);tex=nullptr;}
 }
 
 void binding_reuse() {
@@ -1972,22 +1966,22 @@ void circular_materials() {
     submit();
     capture_material_planes=false;
     constexpr std::uint64_t bytes=w*h*4;
-    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT; bd.size=3*bytes;
-    bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
-    const auto buffer=wgpuDeviceCreateBuffer(g_device,&bd);
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT; bd.size=3*bytes;
+    bd.usage=At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst;
+    const auto buffer=at1HalDeviceCreateBuffer(g_device,&bd);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
     for (unsigned i=0;i<material_planes.size();++i) {
         need(material_planes[i], "native material rotation did not capture all attachments");
-        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture=material_planes[i];
-        if (i==2) from.aspect=WGPUTextureAspect_DepthOnly;
-        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buffer; to.layout={i*bytes,w*4,h};
-        const WGPUExtent3D size{w,h,1};
-        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        if (i==2) from.aspect=At1HalTextureAspect_DepthOnly;
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buffer; to.layout={i*bytes,w*4,h};
+        const At1HalExtent3D size{w,h,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
     }
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     std::array<U,3*w*h> image{};
     need(read_back(buffer,bd.size,image.data()),"native material color and two depth planes readback");
     for (unsigned x=0;x<w;++x) {
@@ -1998,8 +1992,8 @@ void circular_materials() {
     std::uint64_t identity=1469598103934665603ull;
     for (auto v:image) {identity^=v;identity*=1099511628211ull;}
     std::printf("ordered circular three-plane witness=%016llx\n",static_cast<unsigned long long>(identity));
-    wgpuBufferRelease(buffer);
-    for (auto tex:material_planes) wgpuTextureRelease(tex);
+    at1HalBufferRelease(buffer);
+    for (auto tex:material_planes) at1HalTextureRelease(tex);
 }
 
 void render_pass_alias() {

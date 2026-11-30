@@ -13,7 +13,7 @@ void qhd_portrait_dialogue_pixels() {
     };
     std::array<unsigned,8192/4> texels;
     texels.fill(tex_rgba);
-    wgpuQueueWriteBuffer(g_queue,g_vram,256u*tex_bp,texels.data(),sizeof texels);
+    at1HalQueueWriteBuffer(g_queue,g_vram,256u*tex_bp,texels.data(),sizeof texels);
     // Plate selector 43 shares the native packed color target. Sample two
     // distinct CLUT entries to prove the original direction of the UVs.
     constexpr unsigned tail_bp=1024, tail_bw=4;
@@ -24,8 +24,8 @@ void qhd_portrait_dialogue_pixels() {
         atlas[byte/4]=((u<94 ? 3u : 4u)<<24)|0x00edede0u;
     }
     const unsigned entries[]{0x80000000u|tail_l,0x80000000u|tail_r};
-    wgpuQueueWriteBuffer(g_queue,g_vram,256u*tail_bp,atlas.data(),atlas.size()*4);
-    wgpuQueueWriteBuffer(g_queue,g_clut,(g_clut_slot*kClutEntries+3)*4,entries,sizeof entries);
+    at1HalQueueWriteBuffer(g_queue,g_vram,256u*tail_bp,atlas.data(),atlas.size()*4);
+    at1HalQueueWriteBuffer(g_queue,g_clut,(g_clut_slot*kClutEntries+3)*4,entries,sizeof entries);
     hw::source_memory_written();
     const auto scale = at1::camera::x_scale({16, 9});
     constexpr unsigned width = 3200, height = 1800;
@@ -147,7 +147,7 @@ void qhd_portrait_dialogue_pixels() {
              "same-source portrait authorizes dialogue with a late frozen tail");
         const auto selected=scene_picture({0,10,1,0,0,640,448,0,false,false,invocation},true,true);
         need(selected.width==width,"selected portrait source");
-        const auto buffer=ps2::gs::gpu::make_buffer(std::uint64_t(pitch)*height,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+        const auto buffer=ps2::gs::gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         scene_seal(buffer,pitch);
         const auto painted = scene_dialogue_selected();
         need(painted.shown_at(invocation) && painted.dx == shift, "exact source bank receipt");
@@ -155,7 +155,7 @@ void qhd_portrait_dialogue_pixels() {
 
         std::vector<unsigned> pixels(pitch * height / 4);
         need(read_replay_buffer(buffer, pitch * height, pixels.data()), "portrait color readback");
-        wgpuBufferRelease(buffer);
+        at1HalBufferRelease(buffer);
         const auto rgb = [&](unsigned x, unsigned y) { return pixels[(pitch / 4) * y + x] & 0xffffffu; };
         const unsigned edge = left ? 3u : width - 4u;
         const unsigned portrait_y = 390 * height / 448;
@@ -241,17 +241,17 @@ void retained_pointer_geometry_pixels() {
     const auto pixel=[&](const SceneTexture &sealed) {
         const auto x=unsigned(at1::camera::project_x(200,640,scale)*width/640);
         const auto y=136u*height/448;
-        const auto read=ps2::gs::gpu::make_buffer(256,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
-        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;
-        const WGPUExtent3D extent{1,1,1};
-        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-        wgpuCommandEncoderRelease(encoder);wgpuQueueSubmit(g_queue,1,&commands);wgpuCommandBufferRelease(commands);
+        const auto read=ps2::gs::gpu::make_buffer(256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
+        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;
+        const At1HalExtent3D extent{1,1,1};
+        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        at1HalEncoderRelease(encoder);at1HalSubmit(g_queue,1,&commands);at1HalCommandBufferRelease(commands);
         std::array<unsigned,64> words{};
         need(read_replay_buffer(read,sizeof words,words.data()),"read selected pointer color");
-        wgpuBufferRelease(read);return words[0]&0xffffffu;
+        at1HalBufferRelease(read);return words[0]&0xffffffu;
     };
     const auto first=draw(frame);
     need(first.geometry && first.geometry->identity.source==frame && first.geometry->image==first.generation &&
@@ -288,7 +288,7 @@ void retained_pointer_geometry_pixels() {
     need(bool(fresh.geometry),"fresh complete source restores pointer geometry");
     const auto at=ps2::gs::address32(0,10,200,136);
     const unsigned replacement=0x0088bb22u;
-    wgpuQueueWriteBuffer(g_queue,g_vram,at,&replacement,sizeof replacement);
+    at1HalQueueWriteBuffer(g_queue,g_vram,at,&replacement,sizeof replacement);
     scene_position(static_cast<unsigned>(g_commands.size()));scene_writer(at,at+4,1,nullptr);
     const auto imported=select(frame+10);
     need(!imported.geometry && pixel(fresh)==fill,"unproved color import revokes only the new image receipt");

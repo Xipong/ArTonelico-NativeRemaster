@@ -4,70 +4,66 @@
 #undef main
 
 namespace {
-bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{};
+bool count_seal_work{}, fail_color_allocation{}, fail_fork_allocation{};
 unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{}, seal_depth_allocations{};
 unsigned packed_export_passes{};
 constexpr unsigned preview_base_w=320, preview_base_h=180;
-std::vector<WGPUTexture> preview_old_planes;
+std::vector<At1HalTexture> preview_old_planes;
 std::array<bool,4> preview_released{};
 bool observe_preview_allocations{};
 std::uint64_t seal_buffer_bytes{}, seal_texture_copy_bytes{};
 std::array<unsigned,2> seal_copy_planes{}; // RGBA8, exact R32Uint Z
 std::array<std::uint64_t,2> seal_copy_plane_bytes{};
 }
-extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder,const WGPUComputePassDescriptor *);
-extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder e,const WGPUComputePassDescriptor *d) {
+extern "C" At1HalComputePass __real_at1HalEncoderBeginComputePass(At1HalEncoder,const At1HalComputePassDescriptor *);
+extern "C" At1HalComputePass __wrap_at1HalEncoderBeginComputePass(At1HalEncoder e,const At1HalComputePassDescriptor *d) {
     if (d && d->label.data && d->label.length==27 &&
         std::string_view(d->label.data,d->label.length)=="native packed memory export") ++packed_export_passes;
-    return __real_wgpuCommandEncoderBeginComputePass(e,d);
+    return __real_at1HalEncoderBeginComputePass(e,d);
 }
-extern "C" void __real_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *);
-extern "C" void __wrap_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyBufferInfo *b,const WGPUExtent3D *n) {
+extern "C" void __real_at1HalEncoderCopyTextureToBuffer(At1HalEncoder,const At1HalTexelCopyTextureInfo *,const At1HalTexelCopyBufferInfo *,const At1HalExtent3D *);
+extern "C" void __wrap_at1HalEncoderCopyTextureToBuffer(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,const At1HalTexelCopyBufferInfo *b,const At1HalExtent3D *n) {
     if (count_seal_work) { ++seal_buffer_copies; seal_buffer_bytes+=std::uint64_t(n->width)*n->height*4; }
-    __real_wgpuCommandEncoderCopyTextureToBuffer(e,a,b,n);
+    __real_at1HalEncoderCopyTextureToBuffer(e,a,b,n);
 }
-extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
-extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
+extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
+extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
     if (count_seal_work) {
         ++seal_texture_copies;
         const auto bytes=std::uint64_t(n->width)*n->height*4;
         seal_texture_copy_bytes+=bytes;
-        const auto format=wgpuTextureGetFormat(a->texture);
-        if (format==WGPUTextureFormat_RGBA8Unorm || format==WGPUTextureFormat_R32Uint) {
-            const auto plane=unsigned(format==WGPUTextureFormat_R32Uint);
+        const auto format=at1HalTextureGetFormat(a->texture);
+        if (format==At1HalTextureFormat_RGBA8Unorm || format==At1HalTextureFormat_R32Uint) {
+            const auto plane=unsigned(format==At1HalTextureFormat_R32Uint);
             ++seal_copy_planes[plane];
             seal_copy_plane_bytes[plane]+=bytes;
         }
     }
-    __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
+    __real_at1HalEncoderCopyTextureToTexture(e,a,b,n);
 }
-extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextureDescriptor *);
-extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
-    const bool rgba=desc->format==WGPUTextureFormat_RGBA8Unorm;
-    const bool color=rgba && (desc->usage&WGPUTextureUsage_RenderAttachment);
+extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
+extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
+    const bool rgba=desc->format==At1HalTextureFormat_RGBA8Unorm;
+    const bool color=rgba && (desc->usage&At1HalTextureUsage_RenderAttachment);
 
-    if (count_seal_work && (desc->format==WGPUTextureFormat_Depth32Float || desc->format==WGPUTextureFormat_R32Uint))
+    if (count_seal_work && (desc->format==At1HalTextureFormat_Depth32Float || desc->format==At1HalTextureFormat_R32Uint))
         ++seal_depth_allocations;
     if (count_seal_work && color) {
         ++seal_color_allocations;
         if (std::exchange(fail_color_allocation,false)) return nullptr;
     }
-    if (color && std::exchange(fail_fork_validation,false)) {
-        auto invalid=*desc;
-        invalid.size.width=0; // the actual SDK reports a scoped error and returns an error handle
-        return __real_wgpuDeviceCreateTexture(d,&invalid);
-    }
-    const auto texture=__real_wgpuDeviceCreateTexture(d,desc);
+    if (color && std::exchange(fail_fork_allocation,false)) return nullptr;
+    const auto texture=__real_at1HalDeviceCreateTexture(d,desc);
     if (observe_preview_allocations && texture &&
         desc->size.width==preview_base_w && desc->size.height==preview_base_h)
         preview_old_planes.push_back(texture);
     return texture;
 }
-extern "C" void __real_wgpuTextureRelease(WGPUTexture);
-extern "C" void __wrap_wgpuTextureRelease(WGPUTexture t) {
+extern "C" void __real_at1HalTextureRelease(At1HalTexture);
+extern "C" void __wrap_at1HalTextureRelease(At1HalTexture t) {
     for (std::size_t i=0;i<std::min(preview_old_planes.size(),preview_released.size());++i)
         if (t==preview_old_planes[i]) preview_released[i]=true;
-    __real_wgpuTextureRelease(t);
+    __real_at1HalTextureRelease(t);
 }
 
 namespace ps2::gs::gpu {
@@ -91,30 +87,30 @@ hw::SceneTexture seal_selected(unsigned frame) {
 }
 void seal_submit() {
     hw::scene_prepare(nullptr);
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
     auto pass=hw::scene_encode(encoder,UINT32_MAX,nullptr,nullptr);
     need(!pass,"unexpected open compute pass");
-    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmitForIndex(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 }
 std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
     const auto row=(image.width*4+255)&~255u;
     const auto bytes=std::uint64_t(row)*image.height;
-    auto output=make_buffer(bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    auto source=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; source.texture=image.color;
-    auto target=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; target.buffer=output;
+    auto output=make_buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; source.texture=image.color;
+    auto target=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; target.buffer=output;
     target.layout.bytesPerRow=row; target.layout.rowsPerImage=image.height;
-    const WGPUExtent3D size{image.width,image.height,1};
-    wgpuCommandEncoderCopyTextureToBuffer(encoder,&source,&target,&size);
-    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmitForIndex(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    const At1HalExtent3D size{image.width,image.height,1};
+    at1HalEncoderCopyTextureToBuffer(encoder,&source,&target,&size);
+    auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     std::vector<unsigned> result(std::size_t(row/4)*image.height);
     need(read_replay_buffer(output,bytes,result.data()),"pinned image readback");
-    wgpuBufferRelease(output); return result;
+    at1HalBufferRelease(output); return result;
 }
 void seal_expect(const hw::SceneTexture &image,unsigned expected) {
     const auto actual=seal_read(image); const auto stride=(image.width+63)&~63u;
@@ -175,9 +171,9 @@ void scale_preview_retires_attachments() {
     seal_expect(image,blue);
     std::cout<<"PASS scale preview publishes the new extent and preserves held pixels\n";
 }
-void chunked_scene_order() {
+void dense_scene_order() {
     constexpr unsigned draws=583;
-    const auto run=[&](bool split) {
+    const auto run=[&](bool multiple_frontiers) {
         hw::scene_reset();hw::scene_extent(pw,ph,width,height);
         auto s=state(0,PSMCT24);
         s.ctx[0].zbuf=0x01000180;
@@ -192,53 +188,40 @@ void chunked_scene_order() {
         queue_state(s,make_sprite({0,0,width,height},green),2); // late Z=0 must reject over the earlier cells
         const auto output=seal_selected(210);
         hw::scene_prepare(nullptr);
-        struct Progress { unsigned splits{},last{}; } progress{0,render_passes};
-        const auto finish=[](WGPUCommandEncoder encoder) {
-            const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-            wgpuQueueSubmitForIndex(g_queue,1,&commands);
-            wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+        const auto finish=[](At1HalEncoder encoder) {
+            const auto commands=at1HalEncoderFinish(encoder,nullptr);
+            at1HalSubmit(g_queue,1,&commands);
+            at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         };
-        hw::SceneEncodeChunks chunks{&progress,[](void *data,WGPUCommandEncoder &encoder) {
-            auto &p=*static_cast<Progress *>(data);
-            const auto passes=render_passes-p.last;
-            need(passes>0,"chunk callback made no progress");
-            ++p.splits;p.last=render_passes;
-            const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-            const auto fence=wgpuQueueSubmitForIndex(g_queue,1,&commands);
-            wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
-            wgpuDevicePoll(g_device,true,&fence);
-            encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-        }};
-        auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-        if(split) {
-            need(!hw::scene_encode(encoder,0,nullptr,nullptr,&chunks),
-                 "first ordered slice lost its accumulated work");
-            // Compatible runs share attachments, so the number of render
-            // passes and cuts may shrink without losing any ordered draws.
-            need(!hw::scene_encode(encoder,1,nullptr,nullptr,&chunks),
-                 "583 native draws were not bounded");
-            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr,&chunks),"split scene left a compute pass open");
+        auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        unsigned world_field_tag=0;
+        if(multiple_frontiers) {
+            need(!hw::scene_encode(encoder,0,nullptr,nullptr,&world_field_tag),
+                 "first ordered frontier left a compute pass open");
+            need(!hw::scene_encode(encoder,1,nullptr,nullptr,&world_field_tag),
+                 "second ordered frontier left a compute pass open");
+            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr,&world_field_tag),"final frontier left a compute pass open");
         } else {
             need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"reference scene left a compute pass open");
         }
         finish(encoder);hw::scene_submitted();
         return seal_read(output);
     };
-    const auto plain=run(false),chunked=run(true);
-    need(plain==chunked,"chunk boundaries changed native color/depth/order");
+    const auto plain=run(false),ordered=run(true);
+    need(plain==ordered,"ordered frontiers changed native color, depth, or order");
     constexpr auto stride=(pw+63)&~63u;
     for(unsigned i=0;i<draws;++i) {
         const auto x=(i%32*2+1)*pw/width,y=(i/32*2+1)*ph/height;
-        need((chunked[y*stride+x]&0xffffffu)==(0x200000u+i),"chunked native draw pixel missing");
+        need((ordered[y*stride+x]&0xffffffu)==(0x200000u+i),"ordered native draw pixel missing");
     }
-    std::cout<<"PASS 583 ordered draws: chunk boundaries preserve color, depth and order\n";
+    std::cout<<"PASS 583 ordered draws preserve color and depth across scene frontiers\n";
 }
-void cached_texture_uses_no_import_budget() {
+void cached_texture_pixels() {
     hw::scene_reset();hw::scene_extent(pw,ph,width,height);
     constexpr unsigned count=100,tbp=0x2000,texel=0x8039d45b;
     // This source is disjoint from color and depth. All draws need the same
     // immutable import, but each still contributes ordered draw work.
-    wgpuQueueWriteBuffer(g_queue,g_vram,tbp*256,&texel,sizeof texel);
+    at1HalQueueWriteBuffer(g_queue,g_vram,tbp*256,&texel,sizeof texel);
     hw::source_memory_written();
     seal_solid(0,0,width,height,0,red,true);
     auto s=state(0,PSMCT24);
@@ -248,21 +231,13 @@ void cached_texture_uses_no_import_budget() {
         queue_state(s,make_sprite({double(i%10*2),double(i/10*2),2,2},0),i+1);
     const auto output=seal_selected(211);
     hw::scene_prepare(nullptr);
-    unsigned splits=0;
-    const auto finish=[](WGPUCommandEncoder enc) {
-        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
-        wgpuQueueSubmit(g_queue,1,&cmd);
-        wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+    const auto finish=[](At1HalEncoder enc) {
+        const auto cmd=at1HalEncoderFinish(enc,nullptr);
+        at1HalSubmit(g_queue,1,&cmd);
+        at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
     };
-    hw::SceneEncodeChunks chunks{&splits,[](void *ctx,WGPUCommandEncoder &enc) {
-        ++*static_cast<unsigned *>(ctx);
-        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
-        wgpuQueueSubmit(g_queue,1,&cmd);
-        wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
-        enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    }};
-    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&chunks),"texture reuse left a pass open");
+    auto enc=at1HalBeginEncoding(g_device,nullptr);
+    need(!hw::scene_encode(enc,~0u,nullptr,nullptr),"texture reuse left a pass open");
     finish(enc);hw::scene_submitted();
     const auto pixels=seal_read(output);
     constexpr auto stride=(pw+63)&~63u;
@@ -287,7 +262,7 @@ int seal_run() {
     seal_solid(0,0,width,height,0,red,true);
     const auto preview=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,1},true,true);
     unsigned destination_attempts=0;
-    const auto refused_destination=hw::scene_seal_texture([](WGPUTextureView view,void *count) {
+    const auto refused_destination=hw::scene_seal_texture([](At1HalTextureView view,void *count) {
         need(view!=nullptr,"destination did not receive the selected view");
         ++*static_cast<unsigned *>(count);
         return false;
@@ -295,7 +270,7 @@ int seal_run() {
     need(!refused_destination && destination_attempts==1 && preview.audit_bank,
          "refused destination must leave a reversible source selection");
     // Submit the ordinary packed fallback, then continue in the same bank.
-    auto packed=make_buffer(std::uint64_t(pitch)*ph,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+    auto packed=make_buffer(std::uint64_t(pitch)*ph,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
     count_seal_work=true;
     hw::scene_seal(packed,pitch);
     seal_solid(0,0,width/2,height,200,blue);
@@ -303,7 +278,7 @@ int seal_run() {
     seal_submit(); count_seal_work=false;
     std::vector<unsigned> packed_pixels(std::size_t(pitch/4)*ph);
     need(read_replay_buffer(packed,packed_pixels.size()*sizeof(unsigned),packed_pixels.data()),"packed fallback readback");
-    wgpuBufferRelease(packed);
+    at1HalBufferRelease(packed);
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x)
         need((packed_pixels[y*pitch/4+x]&0xffffffu)==red,"packed fallback lost the pre-write color");
     const auto retained=seal_read(continued);
@@ -387,7 +362,7 @@ int seal_run() {
     const auto held_fork=hw::scene_seal_texture();
     need(bool(held_fork),"pinned color for fork fault");
     seal_submit();
-    fail_fork_validation=true;
+    fail_fork_allocation=true;
     bool fork_refused=false;
     try { seal_solid(0,0,width/2,height,200,blue); }
     catch (const std::runtime_error &e) {
@@ -395,7 +370,7 @@ int seal_run() {
         reset_batch();
         fork_refused=true;
     }
-    need(!fail_fork_validation && fork_refused && !hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,205},true).width,
+    need(!fail_fork_allocation && fork_refused && !hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,205},true).width,
          "failed native fork published a scene");
     seal_submit(); seal_expect(held_fork,red);
 
@@ -442,8 +417,8 @@ int seal_run() {
          "native import lost the source-memory CT24 upload");
     std::cout<<"PASS immutable native color: partial writes, depth, resize, delayed capture; 120 clears / "
              <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and ordered CT24 import\n";
-    chunked_scene_order();
-    cached_texture_uses_no_import_budget();
+    dense_scene_order();
+    cached_texture_pixels();
     native_draw_join_order();
     shared_depth_allocations();
     scale_preview_retires_attachments();

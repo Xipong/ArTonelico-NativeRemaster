@@ -1575,7 +1575,6 @@ def main() -> int:
                      '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=',
                      '-DCMAKE_CXX_COMPILER=' + winpath(compiler), '-DCMAKE_MAKE_PROGRAM=' + winpath(ninja),
                      '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(compile_generated),
-                     '-DAT1_WEBGPU_INCLUDE_DIR=' + winpath(project / 'third_party/webgpu-headers/include'),
                      '-DAT1_HAL_LIBRARY=' + winpath(wgpu_library),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
         configure.append('-DAT1_NATIVE_SOURCE_DIR=' + winpath(compile_project / 'native'))

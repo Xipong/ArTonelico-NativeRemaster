@@ -93,16 +93,16 @@ void native_packed_export_order(bool benchmark) {
         }
     };
     const auto seed=[&] {
-        wgpuQueueWriteBuffer(g_queue,g_vram,palette*256,&source,4);
-        wgpuQueueWriteBuffer(g_queue,g_vram,(palette+32)*256,&source,4);
-        wgpuQueueWriteBuffer(g_queue,g_vram,(palette+64)*256,&source,4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,palette*256,&source,4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,(palette+32)*256,&source,4);
+        at1HalQueueWriteBuffer(g_queue,g_vram,(palette+64)*256,&source,4);
         hw::source_memory_written();
     };
     seed(); batch(runs,true);
     if(!benchmark) return;
     seed();
     for(unsigned i=0;i<12;++i) batch(runs,false);
-    wgpuDevicePoll(g_device,true,nullptr);
+    at1HalDevicePoll(g_device,true,nullptr);
     for(unsigned i=0;i<48;++i) {
         const auto start=std::chrono::steady_clock::now();
         const auto exports=packed_export_passes;
@@ -110,7 +110,7 @@ void native_packed_export_order(bool benchmark) {
         const auto submits=queue_submits;
         batch(runs,false);
         const auto host=std::chrono::steady_clock::now();
-        wgpuDevicePoll(g_device,true,nullptr);
+        at1HalDevicePoll(g_device,true,nullptr);
         const auto complete=std::chrono::steady_clock::now();
         const auto ms=[](auto d) {return std::chrono::duration<double,std::milli>(d).count();};
         std::cout<<"EXPORT-SAMPLE "<<ms(host-start)<<' '<<ms(complete-start)<<' '

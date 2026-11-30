@@ -31,34 +31,34 @@ bool finite_atlas(const Vertex &v) noexcept {
 } // namespace
 
 SpriteParameters::~SpriteParameters() {
-    if(group)wgpuBindGroupRelease(group);
-    if(buffer)wgpuBufferRelease(buffer);
-    if(vertices)wgpuBufferRelease(vertices);
+    if(group)at1HalBindGroupRelease(group);
+    if(buffer)at1HalBufferRelease(buffer);
+    if(vertices)at1HalBufferRelease(vertices);
 }
 Painter::~Painter() = default;
 
 void Painter::reset() { materials_.reset(); }
 
-bool Painter::init(WGPUDevice device, NearDepth depth, Interpolation interpolation) {
+bool Painter::init(At1HalDevice device, NearDepth depth, Interpolation interpolation) {
     return materials_.init(device, depth, interpolation);
 }
 
-WGPUBindGroup Painter::create_material(WGPUDevice device, WGPUTextureView texture, bool linear) const {
+At1HalBindGroup Painter::create_material(At1HalDevice device, At1HalTextureView texture, bool linear) const {
     return materials_.create_material(device, texture, linear);
 }
 
-bool Painter::encode(WGPUCommandEncoder encoder, const Pass &pass, WGPUBuffer vertices,
+bool Painter::encode(At1HalEncoder encoder, const Pass &pass, At1HalBuffer vertices,
                      std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const {
     const ScenePass entry{pass,ordered_draws};
     return encode_ordered(encoder,vertices,vertex_count,std::span(&entry,1));
 }
 
-bool Painter::encode_ordered(WGPUCommandEncoder encoder, WGPUBuffer vertices,
+bool Painter::encode_ordered(At1HalEncoder encoder, At1HalBuffer vertices,
                              std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     return encode_passes(encoder, {vertices}, vertex_count, passes);
 }
 
-bool Painter::encode_interpolated(WGPUCommandEncoder encoder, const Pass &pass, Streams streams,
+bool Painter::encode_interpolated(At1HalEncoder encoder, const Pass &pass, Streams streams,
                                   std::uint32_t vertex_count, double fraction,
                                   std::span<const Draw> draws, std::span<const Clip> clips) const {
     if (!streams.previous || !streams.vertices || !(fraction > 0 && fraction < 1)) return false;
@@ -76,12 +76,12 @@ bool Painter::encode_interpolated(WGPUCommandEncoder encoder, const Pass &pass, 
     DrawState state;
     streams.fraction_bits=step << fraction_shift;
     record_draws(render,streams,std::uint64_t{vertex_count}*sizeof(Vertex),draws,state,clips);
-    wgpuRenderPassEncoderEnd(render);
-    wgpuRenderPassEncoderRelease(render);
+    at1HalRenderPassEnd(render);
+    at1HalRenderPassRelease(render);
     return true;
 }
 
-bool Painter::encode_clipped(WGPUCommandEncoder encoder, const Pass &pass, Streams streams,
+bool Painter::encode_clipped(At1HalEncoder encoder, const Pass &pass, Streams streams,
                              std::uint32_t vertex_count, std::span<const Draw> draws,
                              std::span<const Clip> clips) const {
     const ScenePass entry{pass,draws};
@@ -95,18 +95,18 @@ bool Painter::encode_clipped(WGPUCommandEncoder encoder, const Pass &pass, Strea
     if (!render) return false;
     DrawState state;
     record_draws(render,streams,std::uint64_t{vertex_count}*sizeof(Vertex),draws,state,clips);
-    wgpuRenderPassEncoderEnd(render);
-    wgpuRenderPassEncoderRelease(render);
+    at1HalRenderPassEnd(render);
+    at1HalRenderPassRelease(render);
     return true;
 }
 
-bool Painter::encode_passes(WGPUCommandEncoder encoder, Streams streams,
+bool Painter::encode_passes(At1HalEncoder encoder, Streams streams,
                             std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     return encoder && materials_.ready() && valid_passes(streams,vertex_count,passes) &&
            encode_validated_passes(encoder,streams,vertex_count,passes);
 }
 
-bool Painter::encode_validated_passes(WGPUCommandEncoder encoder, Streams streams,
+bool Painter::encode_validated_passes(At1HalEncoder encoder, Streams streams,
                                       std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     if (!encoder || !materials_.ready()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
@@ -115,8 +115,8 @@ bool Painter::encode_validated_passes(WGPUCommandEncoder encoder, Streams stream
         if (!render) return false;
         DrawState state;
         record_draws(render,streams,size,entry.draws,state);
-        wgpuRenderPassEncoderEnd(render);
-        wgpuRenderPassEncoderRelease(render);
+        at1HalRenderPassEnd(render);
+        at1HalRenderPassRelease(render);
     }
     return true;
 }
@@ -124,18 +124,18 @@ bool Painter::encode_validated_passes(WGPUCommandEncoder encoder, Streams stream
 bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     if (passes.empty()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
-    const auto has_vertex_range = [size](WGPUBuffer buffer, std::uint64_t offset) {
+    const auto has_vertex_range = [size](At1HalBuffer buffer, std::uint64_t offset) {
         if (!buffer || offset%4) return false;
-        const auto available = wgpuBufferGetSize(buffer);
+        const auto available = at1HalBufferGetSize(buffer);
         return offset<=available && size<=available-offset &&
-            (wgpuBufferGetUsage(buffer)&WGPUBufferUsage_Vertex);
+            (at1HalBufferGetUsage(buffer)&At1HalBufferUsage_Vertex);
     };
     if (streams.previous && !has_vertex_range(streams.previous,streams.previous_offset)) return false;
     bool has_draws=false;
     for (const auto &entry:passes) {
         const auto &target=entry.target;
         if (!target.color || !target.depth || !target.valid_scissor() ||
-            (target.load!=WGPULoadOp_Clear && target.load!=WGPULoadOp_Load)) return false;
+            (target.load!=At1HalLoadOp_Clear && target.load!=At1HalLoadOp_Load)) return false;
         for (const auto &draw:entry.draws) {
             const bool resident=bool(draw.sprite);
             has_draws|=!resident;
@@ -150,17 +150,17 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
     return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset);
 }
 
-bool Painter::encode_recordings(WGPUCommandEncoder encoder, std::span<const RecordingView> ordered) const {
+bool Painter::encode_recordings(At1HalEncoder encoder, std::span<const RecordingView> ordered) const {
     if (!encoder || !materials_.ready() || ordered.empty()) return false;
     // EffectRenderer verifies owner identity for the entire batch first.
     // Each Recording already validated these immutable ranges and passes.
-    WGPURenderPassEncoder render{};
+    At1HalRenderPass render{};
     DrawState state;
     const ScenePass *previous{};
     const auto close=[&] {
         if (!render) return;
-        wgpuRenderPassEncoderEnd(render);
-        wgpuRenderPassEncoderRelease(render);
+        at1HalRenderPassEnd(render);
+        at1HalRenderPassRelease(render);
         render=nullptr;
     };
     for (const auto &r:ordered) for (const auto &entry:r.passes) {
@@ -168,7 +168,7 @@ bool Painter::encode_recordings(WGPUCommandEncoder encoder, std::span<const Reco
         // Exact view identity fixes subresource, dimensions and usages. Do
         // not fold a clear, a produced-surface read or a scissor transition.
         const bool shares=previous && !previous->samples_surface && !entry.samples_surface &&
-            target.load==WGPULoadOp_Load &&
+            target.load==At1HalLoadOp_Load &&
             previous->target.color==target.color && previous->target.depth==target.depth &&
             previous->target.scissor==target.scissor;
         if (!shares) {
@@ -184,35 +184,35 @@ bool Painter::encode_recordings(WGPUCommandEncoder encoder, std::span<const Reco
     return true;
 }
 
-WGPURenderPassEncoder Painter::begin_pass(WGPUCommandEncoder encoder, const Pass &pass) const {
-    auto color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+At1HalRenderPass Painter::begin_pass(At1HalEncoder encoder, const Pass &pass) const {
+    auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = pass.color;
     color.loadOp = pass.load;
-    color.storeOp = WGPUStoreOp_Store;
+    color.storeOp = At1HalStoreOp_Store;
     color.clearValue = pass.clear;
-    auto depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    auto depth = AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     depth.view = pass.depth;
     depth.depthLoadOp = pass.load;
-    depth.depthStoreOp = WGPUStoreOp_Store;
+    depth.depthStoreOp = At1HalStoreOp_Store;
     depth.depthClearValue = materials_.clear_depth();
-    auto desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount = 1;
     desc.colorAttachments = &color;
     desc.depthStencilAttachment = &depth;
-    const auto render = wgpuCommandEncoderBeginRenderPass(encoder, &desc);
+    const auto render = at1HalEncoderBeginRenderPass(encoder, &desc);
     const auto [x,y,w,h]=pass.scissor;
-    if (render && w && h) wgpuRenderPassEncoderSetScissorRect(render,x,y,w,h);
+    if (render && w && h) at1HalRenderPassSetScissorRect(render,x,y,w,h);
     return render;
 }
 
-void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::uint64_t size,
+void Painter::record_draws(At1HalRenderPass render, Streams streams, std::uint64_t size,
                            std::span<const Draw> ordered_draws, DrawState &state,
                            std::span<const Clip> clips) const {
     if (ordered_draws.empty()) return;
-    const auto bind=[&](unsigned slot,WGPUBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
+    const auto bind=[&](unsigned slot,At1HalBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
         const DrawState::VertexRange range{buffer,offset,bytes};
         if (state.streams[slot]==range) return;
-        wgpuRenderPassEncoderSetVertexBuffer(render,slot,buffer,offset,bytes);
+        at1HalRenderPassSetVertexBuffer(render,slot,buffer,offset,bytes);
         state.streams[slot]=range;
     };
     // State is reset by the pass owner; never carry bindings across passes.
@@ -222,7 +222,7 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
         const auto &draw=ordered_draws[i];
         if (!clips.empty() && clips[i]!=active) {
             active=clips[i];
-            wgpuRenderPassEncoderSetScissorRect(render,active[0],active[1],active[2],active[3]);
+            at1HalRenderPassSetScissorRect(render,active[0],active[1],active[2],active[3]);
         }
         const bool resident=bool(draw.sprite);
         if(resident)bind(0,draw.sprite->vertices,0,6*sizeof(Vertex));
@@ -231,14 +231,14 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
             if(streams.previous)bind(1,streams.previous,streams.previous_offset,size);
         }
         const auto p = materials_.select(draw.paint, draw.policy, !resident && streams.previous != nullptr,resident);
-        if (state.pipeline != p) wgpuRenderPassEncoderSetPipeline(render, state.pipeline = p);
-        if (state.material != draw.material) wgpuRenderPassEncoderSetBindGroup(render, 0, state.material = draw.material, 0, nullptr);
-        const auto backdrop=draw.backdrop ? draw.backdrop : resident ? draw.material : nullptr;
+        if (state.pipeline != p) at1HalRenderPassSetPipeline(render, state.pipeline = p);
+        if (state.material != draw.material) at1HalRenderPassSetBindGroup(render, 0, state.material = draw.material, 0, nullptr);
+        const auto backdrop=draw.backdrop;
         if(backdrop && state.backdrop!=backdrop)
-            wgpuRenderPassEncoderSetBindGroup(render,1,state.backdrop=backdrop,0,nullptr);
+            at1HalRenderPassSetBindGroup(render,1,state.backdrop=backdrop,0,nullptr);
         if(resident && (state.sprite!=draw.sprite->group || state.sprite_offset!=draw.sprite->offset)) {
             state.sprite=draw.sprite->group;state.sprite_offset=draw.sprite->offset;
-            wgpuRenderPassEncoderSetBindGroup(render,2,state.sprite,1,&state.sprite_offset);
+            at1HalRenderPassSetBindGroup(render,2,state.sprite,1,&state.sprite_offset);
         }
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample
@@ -255,7 +255,7 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
             end += next.count;
             ++i;
         }
-        wgpuRenderPassEncoderDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
+        at1HalRenderPassDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
             draw.instances ? 0u : alpha_test | (resident ? 0u : streams.fraction_bits));
     }
 }

@@ -37,7 +37,7 @@ class Test(unittest.TestCase):
 #include "at1_hud_packets.hpp"
 #include "at1_q38_source.hpp"
 #include "at1/rgb24_title_layer.hpp"
-using WGPUTexture=void*;using WGPUTextureView=void*;
+using At1HalTexture=void*;using At1HalTextureView=void*;
 namespace q38_source=ps2::q38_source;
 namespace battle_numbers=::at1::battle_numbers;
 namespace hw {

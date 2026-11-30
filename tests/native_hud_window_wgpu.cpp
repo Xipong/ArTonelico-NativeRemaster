@@ -1,11 +1,9 @@
 // Connected offscreen gate: real HUD bridge/Consumer -> shipping window
-// admission/buffers/pipeline -> shipping encoder/WGSL. Python owns the pinned
-// WGPU device and offscreen attachment. Surface present and GS fallback raster
-// are outside this fixture; a source draw's suppression decision is observed.
+// admission/buffers/pipeline -> shipping encoder/WGSL -> direct HAL readback.
 #define main hud_cpu_replay_main
 #include "native_hud_gpu_cpu.cpp"
 #undef main
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -13,25 +11,34 @@
 namespace connected_window {
 using Mode=ps2::gs::gpu::Mode;
 Mode g_mode=Mode::primary;
-WGPUDevice g_device=nullptr;
-WGPUQueue g_queue=nullptr;
+At1HalDevice g_device=nullptr;
+At1HalQueue g_queue=nullptr;
 // The admission code only tests attachment availability. No real surface API
 // is called; the actual render target is supplied by the offscreen pass.
 bool g_surface=true;
 std::atomic_bool g_device_lost{false};
-WGPUTextureFormat g_surface_format=WGPUTextureFormat_RGBA8Unorm;
+At1HalTextureFormat g_surface_format=At1HalTextureFormat_RGBA8Unorm;
 std::uint32_t g_surface_width=0,g_surface_height=0;
-WGPULimits g_video_limits=WGPU_LIMITS_INIT;
+At1HalLimits g_video_limits=AT1_HAL_LIMITS_INIT;
 std::string shader;
 const char *kWindowUiShader=nullptr;
+struct {bool on{};} g_overlay;
 #include "hud_window_types.inc"
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
-WGPURenderPipeline g_window_pipeline=nullptr;
-WGPUBindGroupLayout g_window_layout=nullptr;
+At1HalRenderPipeline g_window_pipeline=nullptr;
+At1HalBindGroupLayout g_window_layout=nullptr;
 #include "hud_window_functions.inc"
 }
 namespace {
 std::string failure;
+std::string adapter_name;
+At1HalContext instance{};
+At1HalAdapter adapter{};
+template<auto Release,class Handle>
+auto own(Handle handle) {
+    return std::unique_ptr<std::remove_pointer_t<Handle>,decltype(Release)>(handle,Release);
+}
+
 bool connected_submit(const at1::window_ui::Canvas &canvas) {
     return connected_window::draw_window_ui(canvas,nullptr);
 }
@@ -59,14 +66,29 @@ void reference(const char *directory) {
 }
 extern "C" {
 const char *hud_window_error(){return failure.c_str();}
-int hud_window_begin(void *device,void *queue,unsigned width,unsigned height,const char *shader_path,const char *directory) {
+const char *hud_window_adapter(){return adapter_name.c_str();}
+int hud_window_begin(unsigned width,unsigned height,const char *shader_path,const char *directory) {
     try {
-        fixture::begin("connected real WGPU window admission");fixture::reset();
+        fixture::begin("connected direct HAL window admission");fixture::reset();
         ps2::gs::build_tables();ps2::gs::swizzle_tables(ps2::gs::gpu::g_swizzle);
-        connected_window::g_device=static_cast<WGPUDevice>(device);
-        connected_window::g_queue=static_cast<WGPUQueue>(queue);
+        instance=at1HalCreateContext(nullptr);
+        fixture::check(instance,"HAL instance unavailable");
+        auto options=AT1_HAL_ADAPTER_OPTIONS_INIT;
+        options.backendType=At1HalBackendType_Vulkan;
+        options.powerPreference=At1HalPowerPreference_LowPower;
+        adapter=at1HalSelectAdapter(instance,&options);
+        fixture::check(adapter,"Vulkan HAL adapter unavailable");
+        auto info=AT1_HAL_ADAPTER_INFO_INIT;
+        fixture::check(at1HalAdapterGetInfo(adapter,&info)==At1HalStatus_Success &&
+                       info.backendType==At1HalBackendType_Vulkan,"unexpected HAL adapter");
+        adapter_name.assign(info.device.data,info.device.length);
+        at1HalAdapterInfoFreeMembers(info);
+        connected_window::g_device=at1HalOpenDevice(adapter,nullptr);
+        fixture::check(connected_window::g_device,"cannot open HAL device");
+        connected_window::g_queue=at1HalDeviceGetQueue(connected_window::g_device);
+        fixture::check(connected_window::g_queue,"HAL queue unavailable");
         connected_window::g_surface_width=width;connected_window::g_surface_height=height;
-        fixture::check(wgpuDeviceGetLimits(connected_window::g_device,&connected_window::g_video_limits)==WGPUStatus_Success,
+        fixture::check(at1HalDeviceGetLimits(connected_window::g_device,&connected_window::g_video_limits)==At1HalStatus_Success,
                        "cannot read real device limits");
         std::ifstream source(shader_path);
         connected_window::shader={std::istreambuf_iterator<char>(source),{}};
@@ -114,8 +136,14 @@ int hud_window_begin(void *device,void *queue,unsigned width,unsigned height,con
         reference(directory);return 1;
     }catch(const std::exception &error){failure=error.what();return 0;}
 }
-std::uint64_t hud_window_encode(void *pass,std::uint64_t frame,int x,int y,int w,int h) {
+std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
+                                std::uint8_t *pixels,std::size_t size) {
     try {
+        using namespace connected_window;
+        const auto width=g_surface_width, height=g_surface_height;
+        const std::size_t row=std::size_t(width)*4;
+        const auto pitch=(row+255)&~std::size_t(255);
+        fixture::check(pixels && size==row*height,"invalid pixel destination");
         auto &pictures=connected_window::g_window_pictures;
         const auto previous=pictures.shown(at1::window_ui::display())[0];
         if(frame==12 && (!previous || previous->packet.frame!=frame)) {
@@ -126,20 +154,79 @@ std::uint64_t hud_window_encode(void *pass,std::uint64_t frame,int x,int y,int w
             fixture::check(previous && current && previous!=current && previous->gpu==current->gpu,
                            "identical HUD data reuploaded or stale frame reused");
         } else pictures.seal(frame);
-        const auto receipts=connected_window::encode_window_ui(static_cast<WGPURenderPassEncoder>(pass),{x,y,w,h});
-        const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
-        fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"encode forged a surface receipt");
-        if(hud.frame)fixture::check(hud.frame==frame && hud.revision==41 && hud.owner_epoch==(frame==12?8u:7u) &&
-                                  hud.layer==at1::window_ui::Layer::hud,"encoded layer ticket lost source owner");
-        return hud.frame;
+        const auto display=at1::window_ui::display();
+        const WindowPicture window{display,pictures.shown(display),{}};
+        auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+        td.format=At1HalTextureFormat_RGBA8Unorm;
+        td.size={width,height,1};
+        td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
+        auto target=own<at1HalTextureRelease>(at1HalDeviceCreateTexture(g_device,&td));
+        fixture::check(bool(target),"offscreen target");
+        auto view=own<at1HalTextureViewRelease>(at1HalTextureCreateView(target.get(),nullptr));
+        auto encoder=own<at1HalEncoderRelease>(at1HalBeginEncoding(g_device,nullptr));
+        fixture::check(view && encoder,"offscreen view or encoder");
+        auto attachment=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        attachment.view=view.get();
+        attachment.loadOp=At1HalLoadOp_Clear;
+        attachment.storeOp=At1HalStoreOp_Store;
+        attachment.clearValue={0,0,0,0};
+        auto rd=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        rd.colorAttachmentCount=1;
+        rd.colorAttachments=&attachment;
+        {
+            auto pass=own<at1HalRenderPassRelease>(at1HalEncoderBeginRenderPass(encoder.get(),&rd));
+            fixture::check(bool(pass),"offscreen pass");
+            const auto receipts=encode_window_ui(pass.get(),window,{x,y,w,h},true);
+            at1HalRenderPassEnd(pass.get());
+            const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
+            fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"encode forged a surface receipt");
+            if(hud.frame)fixture::check(hud.frame==frame && hud.revision==41 && hud.owner_epoch==(frame==12?8u:7u) &&
+                                      hud.layer==at1::window_ui::Layer::hud,"encoded layer ticket lost source owner");
+            frame=hud.frame;
+        }
+        auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+        bd.size=pitch*height;
+        bd.usage=At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead;
+        auto readback=own<at1HalBufferRelease>(at1HalDeviceCreateBuffer(g_device,&bd));
+        fixture::check(bool(readback),"offscreen readback buffer");
+        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        src.texture=target.get();
+        auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+        dst.buffer=readback.get();
+        dst.layout.bytesPerRow=pitch;
+        dst.layout.rowsPerImage=height;
+        at1HalEncoderCopyTextureToBuffer(encoder.get(),&src,&dst,&td.size);
+        auto commands=own<at1HalCommandBufferRelease>(at1HalEncoderFinish(encoder.get(),nullptr));
+        fixture::check(bool(commands),"finish HUD frame");
+        auto recorded=commands.get();
+        at1HalSubmit(g_queue,1,&recorded);
+        auto mapped=At1HalMapAsyncStatus_Force32;
+        auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+        callback.userdata1=&mapped;
+        callback.callback=[](At1HalMapAsyncStatus state,At1HalStringView,void *result) {
+            *static_cast<At1HalMapAsyncStatus *>(result)=state;
+        };
+        at1HalBufferMapAsync(readback.get(),At1HalMapMode_Read,0,bd.size,callback);
+        while(mapped==At1HalMapAsyncStatus_Force32)at1HalDevicePoll(g_device,true,nullptr);
+        fixture::check(mapped==At1HalMapAsyncStatus_Success,"map HUD pixels");
+        const auto *data=static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(readback.get(),0,bd.size));
+        fixture::check(data,"read mapped HUD pixels");
+        for(unsigned y=0;y<height;++y)std::memcpy(pixels+y*row,data+y*pitch,row);
+        at1HalBufferUnmap(readback.get());
+        return frame;
     }catch(const std::exception &error){failure=error.what();return UINT64_MAX;}
 }
 void hud_window_end() {
     boundary::native_submit=nullptr;
     connected_window::g_window_pictures.reset();
-    if(connected_window::g_window_pipeline)wgpuRenderPipelineRelease(connected_window::g_window_pipeline);
-    if(connected_window::g_window_layout)wgpuBindGroupLayoutRelease(connected_window::g_window_layout);
+    if(connected_window::g_window_pipeline)at1HalRenderPipelineRelease(connected_window::g_window_pipeline);
+    if(connected_window::g_window_layout)at1HalBindGroupLayoutRelease(connected_window::g_window_layout);
     connected_window::g_window_pipeline=nullptr;connected_window::g_window_layout=nullptr;
+    if(connected_window::g_queue)at1HalQueueRelease(connected_window::g_queue);
+    if(connected_window::g_device)at1HalDeviceRelease(connected_window::g_device);
+    if(adapter)at1HalAdapterRelease(adapter);
+    if(instance)at1HalContextRelease(instance);
     connected_window::g_device=nullptr;connected_window::g_queue=nullptr;
+    adapter=nullptr;instance=nullptr;
 }
 }

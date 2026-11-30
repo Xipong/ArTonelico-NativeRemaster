@@ -8,7 +8,7 @@ namespace ps2::gs::gpu::hw {
 namespace {
 ::at1::wgpu_scene::EffectRenderer authored_renderer;
 }
-bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
+bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
     return authored_renderer.init(device,queue,::at1::wgpu_scene::NearDepth::large,
         ::at1::wgpu_scene::Interpolation::enabled);
 }
@@ -34,7 +34,7 @@ bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_aut
         if (!work) return false;
         const auto depth=work->writes_scene_depth() ? SceneDepthAccess::may_write : SceneDepthAccess::read_only;
         std::shared_ptr<const Recording> resident=work;
-        return scene_append(target.generation,std::move(work),[](WGPUCommandEncoder enc,std::span<const void *const> ordered) noexcept {
+        return scene_append(target.generation,std::move(work),[](At1HalEncoder enc,std::span<const void *const> ordered) noexcept {
             static_assert(kSceneAuthoredLimit<=painter::EffectRenderer::max_recordings);
             std::array<const Recording *,kSceneAuthoredLimit> recordings;
             for (std::size_t i=0;i<ordered.size();++i) recordings[i]=static_cast<const Recording *>(ordered[i]);

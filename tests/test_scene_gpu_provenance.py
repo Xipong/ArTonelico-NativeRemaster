@@ -29,10 +29,10 @@ def test_production_queue_completion(tmp_path):
 #include <cstdint>
 #include <map>
 #include <vector>
-using WGPUQueueWorkDoneStatus=int; using WGPUStringView=int;
-constexpr int WGPUQueueWorkDoneStatus_Success=1,WGPUCallbackMode_AllowProcessEvents=2;
-struct WGPUQueueWorkDoneCallbackInfo {int mode{};void (*callback)(int,int,void*,void*){};void *userdata1{};};
-#define WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT {}
+using At1HalQueueWorkDoneStatus=int; using At1HalStringView=int;
+constexpr int At1HalQueueWorkDoneStatus_Success=1;
+struct At1HalQueueWorkDoneCallbackInfo {void (*callback)(int,int,void*){};void *userdata1{};};
+#define AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT {}
 int g_queue=1;
 namespace hse {
 enum class RasterStage {prepared,submitted,completed,failed,unobserved};
@@ -44,14 +44,14 @@ bool raster_submit_status(std::uint64_t serial,RasterStage from,RasterStage to) 
  return true;
 }
 }
-std::vector<WGPUQueueWorkDoneCallbackInfo> pending;
-void wgpuQueueOnSubmittedWorkDone(int q,WGPUQueueWorkDoneCallbackInfo c){
+std::vector<At1HalQueueWorkDoneCallbackInfo> pending;
+void at1HalQueueOnSubmittedWorkDone(int q,At1HalQueueWorkDoneCallbackInfo c){
  assert(q==1 && c.callback && c.userdata1);
  pending.push_back(c);
 }
 void finish(unsigned i,int status) {
  auto c=pending.at(i);pending.at(i)={};
- assert(c.callback);c.callback(status,0,c.userdata1,nullptr);
+ assert(c.callback);c.callback(status,0,c.userdata1);
 }
 '''
     text=stub+function+r'''

@@ -331,9 +331,6 @@ if(NOT PS2_PREBUILT)
     target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp "${PS2_SOURCE_MEMORY_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
 endif()
 target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
-if(NOT PS2_PREBUILT)
-    target_include_directories(ps2runtime PRIVATE "${AT1_WEBGPU_INCLUDE_DIR}")
-endif()
 target_link_libraries(ps2runtime ${PS2_API} at1_wgpu_hal)
 
 # Stand-alone measurements of what the card path asks of a graphics card: ninja ps2hwprobe. Uses wgpu only, not the runtime.

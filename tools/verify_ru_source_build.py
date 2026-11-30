@@ -380,7 +380,6 @@ def main():
                      '-DCMAKE_CXX_COMPILER=' + win(clang), '-DCMAKE_MAKE_PROGRAM=' + win(ninja),
                      '-DSDL2_DIR=' + win(deps / 'sdl2/lib/cmake/SDL2'),
                      '-DAT1_HAL_LIBRARY=' + win(hal_library),
-                     '-DAT1_WEBGPU_INCLUDE_DIR=' + win(source / 'third_party/webgpu-headers/include'),
                      '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=']
         translator = obj / 't'
         batch('source-translator', translator, [configure + ['-DPS2_GENERATED='],

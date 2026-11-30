@@ -8,7 +8,6 @@ from pathlib import Path
 os.environ.setdefault('XDG_RUNTIME_DIR', '/tmp')
 os.environ.setdefault('MESA_SHADER_CACHE_DIR', '/tmp/at1-mesa-cache')
 import numpy as np
-from hal_test_support import hal_wgpu as wgpu
 
 
 def area_axis(a, n, axis):
@@ -49,6 +48,8 @@ def fixture(w,h,names):
 
 
 def main():
+    import wgpu
+
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--names',type=Path);p.add_argument('--out',type=Path,default=Path('/tmp/at1-blit-test'));args=p.parse_args();args.out.mkdir(parents=True,exist_ok=True)
     source=Path(__file__).resolve().parents[1]/'upstream/runtime/runtime/src/gs/gpu/blit.wgsl'
     shader=source.read_text()

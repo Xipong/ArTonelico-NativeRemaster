@@ -93,7 +93,7 @@ def prepare(out):
     for r in records:
         chunks.append('\n'+'='*72+'\n'+json.dumps({k:v for k,v in r.items() if k!='texts'},ensure_ascii=False,indent=2)+'\n')
         for name,text in r['texts']:chunks.append('\n--- '+name+' ---\n'+text+'\n')
-    header_root=root/'third_party/webgpu-headers'
+    header_root=root/'licenses/hal'
     for name in ('LICENSE.MIT','LICENSE.BSD-3-Clause'):
         chunks.append('\n--- C ABI declarations: '+name+' ---\n'+(header_root/name).read_text()+'\n')
     out.mkdir(parents=True)

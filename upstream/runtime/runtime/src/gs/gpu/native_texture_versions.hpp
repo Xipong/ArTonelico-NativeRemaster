@@ -10,6 +10,9 @@
 namespace ps2::gs::gpu::hw::texture_import {
 using Pages = std::bitset<512>;
 inline constexpr unsigned clut_slots = 2048;
+// Keep the oldest slot read by the preceding logical submit outside the next
+// write window, leaving two slots for carry-over seeds.
+inline constexpr unsigned clut_submit_capacity = (clut_slots - 3) / 2;
 
 struct PaletteIdentity {
     std::uint64_t revision{};

@@ -26,10 +26,9 @@ WINDOWS_TARGET = 'x86_64-pc-windows-gnu'
 def source_binding(project=ROOT):
     project = Path(project).resolve()
     files = {}
-    for folder in ('native/hal', 'third_party/webgpu-headers'):
-        for path in sorted((project / folder).rglob('*')):
-            if path.is_file() and 'target' not in path.relative_to(project).parts:
-                files[path.relative_to(project).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in sorted((project / 'native/hal').rglob('*')):
+        if path.is_file() and 'target' not in path.relative_to(project).parts:
+            files[path.relative_to(project).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return files
 
 
@@ -143,7 +142,7 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if sdk is not None:
         sdk = Path(sdk).resolve()
         sdk.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(project / 'third_party/webgpu-headers/include', sdk / 'include',
+        shutil.copytree(project / 'native/hal/include', sdk / 'include',
                         dirs_exist_ok=True)
         (sdk / 'lib').mkdir(exist_ok=True)
         for name in (library.name, 'at1_wgpu_hal.dll', 'libat1_wgpu_hal.dll.a',

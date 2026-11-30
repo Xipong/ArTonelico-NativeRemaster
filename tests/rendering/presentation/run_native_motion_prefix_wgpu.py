@@ -33,11 +33,10 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
-    wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit',
-             'wgpuQueueSubmitForIndex', 'wgpuDeviceCreateTexture', 'wgpuCommandEncoderCopyTextureToTexture',
-             'wgpuDeviceCreateBindGroup', 'wgpuCommandEncoderClearBuffer', 'wgpuDeviceCreateBuffer',
-             'wgpuQueueWriteBuffer', 'wgpuCommandEncoderCopyBufferToBuffer',
-             'wgpuComputePassEncoderDispatchWorkgroups', 'wgpuCommandEncoderBeginComputePass')
+    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalRenderPassDraw', 'at1HalSubmit', 'at1HalDeviceCreateTexture', 'at1HalEncoderCopyTextureToTexture',
+             'at1HalDeviceCreateBindGroup', 'at1HalEncoderClearBuffer', 'at1HalDeviceCreateBuffer',
+             'at1HalQueueWriteBuffer', 'at1HalEncoderCopyBufferToBuffer',
+             'at1HalComputePassDispatchWorkgroups', 'at1HalEncoderBeginComputePass')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}

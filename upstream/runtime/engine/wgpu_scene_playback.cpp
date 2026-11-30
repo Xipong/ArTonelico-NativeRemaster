@@ -12,23 +12,23 @@ namespace {
 
 bool accepts(PoseTarget expected, PoseTarget actual, const Pass &pass) noexcept {
     if (actual != expected || !pass.color || !pass.depth || !pass.valid_scissor() ||
-        (pass.load != WGPULoadOp_Clear && pass.load != WGPULoadOp_Load)) return false;
+        (pass.load != At1HalLoadOp_Clear && pass.load != At1HalLoadOp_Load)) return false;
     const auto [x, y, w, h] = pass.scissor;
     return !w || !h || (x < actual.width && w <= actual.width - x &&
                         y < actual.height && h <= actual.height - y);
 }
 
-WGPUBuffer upload_vertices(WGPUDevice device, std::span<const Vertex> vertices) {
-    auto desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+At1HalBuffer upload_vertices(At1HalDevice device, std::span<const Vertex> vertices) {
+    auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     desc.size = vertices.size_bytes();
-    desc.usage = WGPUBufferUsage_Vertex;
+    desc.usage = At1HalBufferUsage_Vertex;
     desc.mappedAtCreation = true;
-    const auto buffer = wgpuDeviceCreateBuffer(device, &desc);
+    const auto buffer = at1HalDeviceCreateBuffer(device, &desc);
     if (!buffer) return nullptr;
-    auto *dst = static_cast<std::byte *>(wgpuBufferGetMappedRange(buffer, 0, vertices.size_bytes()));
-    if (!dst) { wgpuBufferRelease(buffer); return nullptr; }
+    auto *dst = static_cast<std::byte *>(at1HalBufferGetMappedRange(buffer, 0, vertices.size_bytes()));
+    if (!dst) { at1HalBufferRelease(buffer); return nullptr; }
     std::memcpy(dst, vertices.data(), vertices.size_bytes());
-    wgpuBufferUnmap(buffer);
+    at1HalBufferUnmap(buffer);
     return buffer;
 }
 
@@ -54,7 +54,7 @@ std::optional<Pass> ScenePlayback::AuthoredState::pass_for(const EffectRenderer 
     const auto owner=renderer.lock();
     if (!owner || owner.get()!=effect.storage_.get() || scene.width!=target.width || scene.height!=target.height ||
         scene.depth_max!=depth_max || scene.x_scale!=x_scale) return {};
-    return Pass{scene.color,scene.depth,WGPULoadOp_Clear,clear};
+    return Pass{scene.color,scene.depth,At1HalLoadOp_Clear,clear};
 }
 
 ScenePlayback::Source::Source(const NativePose &input)
@@ -78,7 +78,7 @@ ScenePlayback::Source::Source(const NativePose &input)
 }
 
 ScenePlayback::Source::~Source() {
-    if (buffer_) wgpuBufferRelease(buffer_);
+    if (buffer_) at1HalBufferRelease(buffer_);
 }
 
 scene_motion::ScenePose ScenePlayback::Source::pose() const noexcept {
@@ -94,14 +94,14 @@ bool ScenePlayback::Source::same_shading(const Source &other) const noexcept {
     }) && std::ranges::equal(shading_,other.shading_);
 }
 
-bool ScenePlayback::Source::record(const Painter &painter, WGPUCommandEncoder encoder,
+bool ScenePlayback::Source::record(const Painter &painter, At1HalEncoder encoder,
                                    PoseTarget target, const Pass &pass) const {
     return !authored_ && accepts(target_, target, pass) &&
            painter.encode_clipped(encoder,pass,{.vertices=buffer_,.vertex_offset=vertex_offset_},
                                   static_cast<std::uint32_t>(points_.size()),draws_,{});
 }
 
-bool ScenePlayback::Source::record(const EffectRenderer &renderer, WGPUCommandEncoder encoder,
+bool ScenePlayback::Source::record(const EffectRenderer &renderer, At1HalEncoder encoder,
                                    PoseTarget target, EffectTarget scene) const {
     if (!authored_ || !encoder || target!=target_) return false;
     const auto pass=authored_->pass_for(renderer,scene,target);
@@ -111,12 +111,12 @@ bool ScenePlayback::Source::record(const EffectRenderer &renderer, WGPUCommandEn
                                   static_cast<std::uint32_t>(points_.size()),draws_,authored_->clips);
 }
 
-ScenePlayback::ScenePlayback(WGPUDevice device, std::int64_t playout_delay_ns)
+ScenePlayback::ScenePlayback(At1HalDevice device, std::int64_t playout_delay_ns)
     : device_(device), delay_ns_(playout_delay_ns) {
     if (!device_) return;
-    wgpuDeviceAddRef(device_);
-    auto limits = WGPU_LIMITS_INIT;
-    if (wgpuDeviceGetLimits(device_, &limits) == WGPUStatus_Success) {
+    at1HalDeviceAddRef(device_);
+    auto limits = AT1_HAL_LIMITS_INIT;
+    if (at1HalDeviceGetLimits(device_, &limits) == At1HalStatus_Success) {
         max_buffer_size_ = limits.maxBufferSize;
         max_extent_ = limits.maxTextureDimension2D;
     }
@@ -124,7 +124,7 @@ ScenePlayback::ScenePlayback(WGPUDevice device, std::int64_t playout_delay_ns)
 
 ScenePlayback::~ScenePlayback() {
     reset();
-    if (device_) wgpuDeviceRelease(device_);
+    if (device_) at1HalDeviceRelease(device_);
 }
 
 ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input) try {
@@ -241,12 +241,12 @@ void ScenePlayback::reset() noexcept {
 }
 
 bool ScenePlayback::record_intermediate(std::int64_t now_ns, const Painter &painter,
-                                        WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) {
+                                        At1HalEncoder encoder, PoseTarget target, const Pass &pass) {
     return pair_ && !current_->authored_ && record_pair(now_ns,painter,encoder,target,pass);
 }
 
 bool ScenePlayback::record_intermediate(std::int64_t now_ns, const EffectRenderer &renderer,
-                                        WGPUCommandEncoder encoder, PoseTarget target, EffectTarget scene) {
+                                        At1HalEncoder encoder, PoseTarget target, EffectTarget scene) {
     if (!pair_ || !current_->authored_ || target!=current_->target_) return false;
     const auto pass=current_->authored_->pass_for(renderer,scene,target);
     const auto *painter=renderer.painter_on(device_);
@@ -254,14 +254,14 @@ bool ScenePlayback::record_intermediate(std::int64_t now_ns, const EffectRendere
 }
 
 bool ScenePlayback::record_pair(std::int64_t now_ns, const Painter &painter,
-                                WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) {
+                                At1HalEncoder encoder, PoseTarget target, const Pass &pass) {
     if (!pair_ || !encoder || !painter.supports_interpolation() || !accepts(current_->target_, target, pass))
         return false;
     const auto sample = cadence_.next(*pair_, now_ns, delay_ns_);
     return sample && record_sample(*sample,painter,encoder,target,pass);
 }
 
-bool ScenePlayback::record_authored_sample(const EffectRenderer &renderer, WGPUCommandEncoder encoder,
+bool ScenePlayback::record_authored_sample(const EffectRenderer &renderer, At1HalEncoder encoder,
         PoseTarget target, EffectTarget scene, scene_motion::Sample sample) const {
     if (sample.offset_ns<=0 || sample.offset_ns>=sample.span_ns) return false;
     if (!pair_ || !current_->authored_ || target!=current_->target_) return false;
@@ -271,7 +271,7 @@ bool ScenePlayback::record_authored_sample(const EffectRenderer &renderer, WGPUC
 }
 
 bool ScenePlayback::record_sample(scene_motion::Sample sample, const Painter &painter,
-                                  WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) const {
+                                  At1HalEncoder encoder, PoseTarget target, const Pass &pass) const {
     // A native pose may name a coverage paint, but has no ordered backdrop
     // binding to supply it. Preserve the recording refusal, not a partial pass.
     if (!encoder || !painter.supports_interpolation() || !accepts(current_->target_,target,pass) ||

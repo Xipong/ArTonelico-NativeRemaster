@@ -11,12 +11,13 @@ import json
 import subprocess
 
 import numpy as np
-from hal_test_support import hal_wgpu as wgpu
 
 from run_pc_scene_feedback_bounds_wgpu import GPU, build_producer
 
 
 def main():
+    import wgpu
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-dir', type=Path, required=True)
     work = parser.parse_args().work_dir.resolve()

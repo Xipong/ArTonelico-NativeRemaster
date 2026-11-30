@@ -2,7 +2,7 @@
 
 // Native diagnostics only: copy the acquired drawable after the last render
 // pass, then publish only if this very image was accepted by SurfacePresent.
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 #include "ps2/os.hpp"
 #include <algorithm>
 #include <array>
@@ -41,7 +41,7 @@ struct Request {
 class Capture {
 public:
     // Surface setup, after the prior presentation worker has drained.
-    void configure(WGPUTextureUsage usages, WGPUTextureFormat format) {
+    void configure(At1HalTextureUsage usages, At1HalTextureFormat format) {
         copy_src_ = false;
         scene_name_ = nullptr;
         request_ = {};
@@ -54,7 +54,7 @@ public:
             std::fprintf(stderr, "[present-capture] disabled: need an existing PS2_PRESENT_CAPTURE_DIR and 1..64 comma-separated positive PS2_PRESENT_CAPTURE_FRAMES\n");
             return;
         }
-        if (!(usages & WGPUTextureUsage_CopySrc) || !rgba8(format)) {
+        if (!(usages & At1HalTextureUsage_CopySrc) || !rgba8(format)) {
             std::fprintf(stderr, "[present-capture] disabled: this native surface lacks CopySrc or an 8-bit RGBA/BGRA format; no raw substitute\n");
             return;
         }
@@ -70,7 +70,7 @@ public:
         copy_src_=true;
     }
 
-    WGPUTextureUsage extra_usage() const { return copy_src_ ? WGPUTextureUsage_CopySrc : WGPUTextureUsage_None; }
+    At1HalTextureUsage extra_usage() const { return copy_src_ ? At1HalTextureUsage_CopySrc : At1HalTextureUsage_None; }
     bool armed() const { return copy_src_ && !request_.frames.empty(); }
     bool pending() const { return buffer_ != nullptr; }
     bool requested(std::uint64_t frame) const {
@@ -101,14 +101,14 @@ public:
 
     // Called after the scene and overlay pass. The producer and present owner
     // are serialized by the same post::drain() that guards the acquired image.
-    void encode(WGPUDevice device, WGPUCommandEncoder encoder, WGPUTexture texture,
+    void encode(At1HalDevice device, At1HalEncoder encoder, At1HalTexture texture,
                 std::uint64_t source_frame, const std::uint32_t (&blit)[8], std::uint64_t max_buffer_size) {
         if (!texture || !requested(source_frame) || pending()) return;
-        const auto width = wgpuTextureGetWidth(texture), height = wgpuTextureGetHeight(texture);
+        const auto width = at1HalTextureGetWidth(texture), height = at1HalTextureGetHeight(texture);
         constexpr std::uint64_t max_bytes = 128ull << 20;
         const auto stride = (std::uint64_t{width} * 4 + 255) & ~std::uint64_t{255};
-        const auto format = wgpuTextureGetFormat(texture);
-        if (!width || !height || !rgba8(format) || !(wgpuTextureGetUsage(texture) & WGPUTextureUsage_CopySrc) ||
+        const auto format = at1HalTextureGetFormat(texture);
+        if (!width || !height || !rgba8(format) || !(at1HalTextureGetUsage(texture) & At1HalTextureUsage_CopySrc) ||
             blit[5] > width || blit[6] > height || stride > std::min(max_bytes, max_buffer_size) / height) {
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: unsupported acquired drawable extent, usage, format or buffer limit\n",
                          static_cast<unsigned long long>(source_frame));
@@ -121,44 +121,43 @@ public:
         stride_ = static_cast<std::uint32_t>(stride);
         format_ = format;
         std::copy_n(blit, 8, blit_.begin());
-        auto bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+        auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         bd.size = size();
-        bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
-        buffer_ = wgpuDeviceCreateBuffer(device, &bd);
+        bd.usage = At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead;
+        buffer_ = at1HalDeviceCreateBuffer(device, &bd);
         if (!buffer_) {
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: cannot allocate readback buffer\n", static_cast<unsigned long long>(frame_));
             retire(frame_);
             return;
         }
-        auto from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto from = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture = texture;
-        auto to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+        auto to = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
         to.buffer = buffer_;
         to.layout.bytesPerRow = stride_;
         to.layout.rowsPerImage = height_;
-        const WGPUExtent3D extent{width_, height_, 1};
-        wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
+        const At1HalExtent3D extent{width_, height_, 1};
+        at1HalEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
     }
 
-    bool complete(WGPUDevice device, bool presented) {
+    bool complete(At1HalDevice device, bool presented) {
         if (!buffer_) return false;
         bool saved = false;
         if (presented) {
-            auto result = WGPUMapAsyncStatus_Force32;
-            auto cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-            cb.mode = WGPUCallbackMode_AllowProcessEvents;
+            auto result = At1HalMapAsyncStatus_Force32;
+            auto cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
             cb.userdata1 = &result;
-            cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *state, void *) {
-                *static_cast<WGPUMapAsyncStatus *>(state) = status;
+            cb.callback = [](At1HalMapAsyncStatus status, At1HalStringView, void *state) {
+                *static_cast<At1HalMapAsyncStatus *>(state) = status;
             };
-            wgpuBufferMapAsync(buffer_, WGPUMapMode_Read, 0, size(), cb);
+            at1HalBufferMapAsync(buffer_, At1HalMapMode_Read, 0, size(), cb);
             // Poll until this map callback has run, so its stack state cannot
             // outlive the frame. This wait exists only on selected captures.
-            while (result == WGPUMapAsyncStatus_Force32) wgpuDevicePoll(device, true, nullptr);
-            if (result == WGPUMapAsyncStatus_Success) {
-                const auto *pixels = static_cast<const std::uint8_t *>(wgpuBufferGetConstMappedRange(buffer_, 0, size()));
+            while (result == At1HalMapAsyncStatus_Force32) at1HalDevicePoll(device, true, nullptr);
+            if (result == At1HalMapAsyncStatus_Success) {
+                const auto *pixels = static_cast<const std::uint8_t *>(at1HalBufferGetConstMappedRange(buffer_, 0, size()));
                 if (pixels) saved = write(pixels);
-                wgpuBufferUnmap(buffer_);
+                at1HalBufferUnmap(buffer_);
             }
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: %s (%ux%u drawable, %ux%u GS)\n",
                          static_cast<unsigned long long>(frame_), saved ? "saved" : "readback/write failed (check directory and existing file)",
@@ -167,17 +166,17 @@ public:
         } else if (!scene_name_) {
             std::fprintf(stderr, "[present-capture] frame %llu: native present rejected; nothing saved\n", static_cast<unsigned long long>(frame_));
         }
-        wgpuBufferRelease(buffer_);
+        at1HalBufferRelease(buffer_);
         buffer_ = nullptr;
         return saved;
     }
 
 private:
-    static bool bgra8(WGPUTextureFormat format) {
-        return format == WGPUTextureFormat_BGRA8Unorm || format == WGPUTextureFormat_BGRA8UnormSrgb;
+    static bool bgra8(At1HalTextureFormat format) {
+        return format == At1HalTextureFormat_BGRA8Unorm || format == At1HalTextureFormat_BGRA8UnormSrgb;
     }
-    static bool rgba8(WGPUTextureFormat format) {
-        return bgra8(format) || format == WGPUTextureFormat_RGBA8Unorm || format == WGPUTextureFormat_RGBA8UnormSrgb;
+    static bool rgba8(At1HalTextureFormat format) {
+        return bgra8(format) || format == At1HalTextureFormat_RGBA8Unorm || format == At1HalTextureFormat_RGBA8UnormSrgb;
     }
     std::size_t size() const { return static_cast<std::size_t>(stride_) * height_; }
     void retire(std::uint64_t frame) {
@@ -213,11 +212,11 @@ private:
     Request request_;
     const char *scene_name_{}; // fixed lifetime name for an exact retained texture
     bool copy_src_ = false;
-    WGPUBuffer buffer_ = nullptr;
+    At1HalBuffer buffer_ = nullptr;
     std::uint64_t frame_ = 0;
     std::uint64_t last_source_ = 0;
     std::uint32_t width_ = 0, height_ = 0, stride_ = 0;
-    WGPUTextureFormat format_ = WGPUTextureFormat_Undefined;
+    At1HalTextureFormat format_ = At1HalTextureFormat_Undefined;
     std::array<std::uint32_t, 8> blit_{};
 };
 

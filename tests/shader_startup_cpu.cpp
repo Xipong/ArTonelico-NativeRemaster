@@ -1,4 +1,4 @@
-// CPU-only: actual production GPU initialization with a fake WebGPU C API.
+// CPU-only: actual production GPU initialization with a fake HAL entrypoints.
 // Linker GC discards the game and draw paths. No GPU/SDK library.
 #include "shader_startup_gpu.inc"
 #include <condition_variable>
@@ -10,25 +10,25 @@
 namespace fake {
 std::atomic<int> checks{0};
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
-WGPUInstance instance = reinterpret_cast<WGPUInstance>(1);
-WGPUAdapter adapter = reinterpret_cast<WGPUAdapter>(2);
-WGPUDevice device = reinterpret_cast<WGPUDevice>(3);
-WGPUSurface surface = reinterpret_cast<WGPUSurface>(4);
-WGPUTexture blit_dummy = reinterpret_cast<WGPUTexture>(30);
-WGPUTextureView blit_dummy_view = reinterpret_cast<WGPUTextureView>(31);
+At1HalContext instance = reinterpret_cast<At1HalContext>(1);
+At1HalAdapter adapter = reinterpret_cast<At1HalAdapter>(2);
+At1HalDevice device = reinterpret_cast<At1HalDevice>(3);
+At1HalSurface surface = reinterpret_cast<At1HalSurface>(4);
+At1HalTexture blit_dummy = reinterpret_cast<At1HalTexture>(30);
+At1HalTextureView blit_dummy_view = reinterpret_cast<At1HalTextureView>(31);
 ps2::gs::gpu::SurfaceTarget target{ps2::gs::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
 std::uint32_t incompatible_mask = 0, empty_caps_mask = 0;
 int surfaces_created = 0, surfaces_released = 0, caps_queried = 0, caps_freed = 0, devices_requested = 0;
 bool expect_surface = false, live_surface = false, caps_validated = false;
 std::vector<std::uint32_t> device_attempts;
 std::vector<std::string> cleanup;
-WGPUBackendType backend = WGPUBackendType_Vulkan;
+At1HalBackendType backend = At1HalBackendType_Vulkan;
 std::uint32_t mask = 0, fail_mask = 0;
 int fail_stage = 0, instances_released = 0, adapters_released = 0, devices_released = 0, infos_freed = 0;
 int instances_created = 0, adapters_created = 0, devices_created = 0;
 bool software_vulkan = false, software_all = false, timestamp = true, dual = true;
 std::string init_failure;
-std::map<WGPUShaderModule,unsigned> module_refs;
+std::map<At1HalShaderModule,unsigned> module_refs;
 int buffers_created = 0;
 std::mutex shader_mutex;
 std::condition_variable shader_ready;
@@ -56,24 +56,22 @@ int texture_configs = 0, locale_prepares = 0;
 std::atomic<bool> compiling{false};
 int authored_starts = 0, authored_resets = 0;
 bool authored_available=false;
-WGPUShaderModule rgb24_module = reinterpret_cast<WGPUShaderModule>(14);
+At1HalShaderModule rgb24_module = reinterpret_cast<At1HalShaderModule>(14);
 std::vector<std::uint64_t> buffer_sizes;
 std::vector<bool> buffer_live;
 std::uint32_t scene_grid = 0;
 std::array<std::uint32_t, 2> scene_target{};
-std::vector<WGPUErrorFilter> shader_scopes;
-std::array<bool, 2> shader_errors{};
 std::vector<std::uint32_t> attempts;
-void limits(WGPULimits *v) {
-    *v = WGPU_LIMITS_INIT;
+void limits(At1HalLimits *v) {
+    *v = AT1_HAL_LIMITS_INIT;
     v->maxStorageBufferBindingSize = 512ull << 20;
     v->maxBufferSize = 1ull << 30;
     v->maxTextureDimension2D = 16384;
 }
-std::string_view text(WGPUStringView v) {
-    return {v.data, v.length == WGPU_STRLEN ? std::strlen(v.data) : v.length};
+std::string_view text(At1HalStringView v) {
+    return {v.data, v.length == AT1_HAL_STRLEN ? std::strlen(v.data) : v.length};
 }
-void check_module(WGPUDevice d, WGPUShaderModule module) {
+void check_module(At1HalDevice d, At1HalShaderModule module) {
     check(d==device && module_refs[module]>0,"pipeline compilation used an unavailable device or shader module");
 }
 void reset() {
@@ -91,13 +89,12 @@ void reset() {
     software_vulkan = software_all = false; timestamp = dual = true;
     init_failure.clear(); buffers_created = 0;
     shader_in_flight=0;hold_shaders=false;allow_shader_finish=true;fault_injected=false;
-    pipelines.clear();module_refs.clear();shader_errors.fill(false);g_native_clut_pipeline=nullptr;
+    pipelines.clear();module_refs.clear();g_native_clut_pipeline=nullptr;
     texture_configs = locale_prepares = 0;
     compiling = false;
     setenv("PS2_AT1_TEXTURE_LOCALE_ROOT", "test-locale", 1);
     authored_starts = authored_resets = 0;authored_available=false;
     buffer_sizes.clear();buffer_live.clear();scene_grid = 0; scene_target = {};
-    shader_scopes.clear();
     instances_created=adapters_created=devices_created=0;
     instances_released = adapters_released = devices_released = infos_freed = 0;
     unsetenv("PS2_GPU_BACKEND"); unsetenv("PS2_GPU_FALLBACK"); unsetenv("PS2_GPU_LOW_POWER");
@@ -133,7 +130,7 @@ namespace ps2::gs::gpu::hw {
 bool scene_init(Context &ctx) {
     fake::scene_grid = ctx.scale; return true;
 }
-bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
+bool authored_scene_init(At1HalDevice device,At1HalQueue queue) {
     fake::check(device==fake::device && queue,"material startup has no usable device or queue");
     fake::check(!ps2::gs::authored_scene::wide_geometry_owner.load(),
                 "renderer admission published before required material setup completed");
@@ -177,108 +174,101 @@ void Consumer::prepare_localization() {
 }
 }
 extern "C" {
-void wgpuSetLogCallback(WGPULogCallback,void *) {}
-void wgpuSetLogLevel(WGPULogLevel) {}
-WGPUInstance wgpuCreateInstance(const WGPUInstanceDescriptor *d) {
+void at1HalSetLogCallback(At1HalLogCallback,void *) {}
+void at1HalSetLogLevel(At1HalLogLevel) {}
+At1HalContext at1HalCreateContext(const At1HalContextDescriptor *d) {
     using namespace fake;
-    check(d && d->nextInChain, "missing instance extras");
-    const auto *extras = reinterpret_cast<const WGPUInstanceExtras *>(d->nextInChain);
-    check(extras->chain.sType == static_cast<WGPUSType>(WGPUSType_InstanceExtras), "wrong extras ABI");
-    mask = extras->backends; attempts.push_back(mask);
+    check(d, "missing instance descriptor");
+    mask = d->backends; attempts.push_back(mask);
     if (init_failure == "dxc-default")
-        check(mask == WGPUInstanceBackend_DX12 && extras->dx12ShaderCompiler == WGPUDx12Compiler_Dxc &&
-              text(extras->dxcPath) == "fake-dxcompiler.dll", "DX12 startup did not request the discovered DXC");
+        check(mask == At1HalInstanceBackend_DX12 && d->dx12ShaderCompiler == At1HalDx12Compiler_Dxc &&
+              text(d->dxcPath) == "fake-dxcompiler.dll", "DX12 startup did not request the discovered DXC");
     check(!live_surface, "next instance created before failed surface release");
     caps_validated = false;
-    backend = mask == WGPUInstanceBackend_DX12 ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan;
+    backend = mask == At1HalInstanceBackend_DX12 ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan;
     if(fail_stage==1)return nullptr;
     ++instances_created;return instance;
 }
-WGPUSurface wgpuInstanceCreateSurface(WGPUInstance i, const WGPUSurfaceDescriptor *d) {
+At1HalSurface at1HalCreateSurface(At1HalContext i, const At1HalSurfaceDescriptor *d) {
     using namespace fake;
-    check(i == instance && d && d->nextInChain, "surface not created from current instance");
+    check(i == instance && d, "surface not created from current instance");
     check(!live_surface, "duplicate native surface creation");
-    const auto *xlib = reinterpret_cast<const WGPUSurfaceSourceXlibWindow *>(d->nextInChain);
-    check(xlib->chain.sType == WGPUSType_SurfaceSourceXlibWindow && xlib->display == target.display && xlib->window == target.window,
+    check(d->kind == At1HalNativeSurfaceKind_Xlib && d->display == target.display && d->window == target.window,
           "actual native target lost at surface creation");
     if (fail_stage == 8) return nullptr;
     ++surfaces_created; live_surface = true;
     return surface;
 }
-WGPUStatus wgpuSurfaceGetCapabilities(WGPUSurface s, WGPUAdapter a, WGPUSurfaceCapabilities *c) {
+At1HalStatus at1HalSurfaceGetCapabilities(At1HalSurface s, At1HalAdapter a, At1HalSurfaceCapabilities *c) {
     using namespace fake;
     check(s == surface && a == adapter && live_surface, "capabilities queried on wrong surface/adapter");
     ++caps_queried;
-    static WGPUTextureFormat formats[] = {WGPUTextureFormat_BGRA8UnormSrgb, WGPUTextureFormat_BGRA8Unorm};
-    static WGPUPresentMode modes[] = {WGPUPresentMode_Fifo, WGPUPresentMode_Immediate, WGPUPresentMode_Mailbox};
+    static At1HalTextureFormat formats[] = {At1HalTextureFormat_BGRA8UnormSrgb, At1HalTextureFormat_BGRA8Unorm};
+    static At1HalPresentMode modes[] = {At1HalPresentMode_Fifo, At1HalPresentMode_Immediate, At1HalPresentMode_Mailbox};
     c->formatCount = fail_stage == 10 || (empty_caps_mask & mask) ? 0 : std::size(formats);
     c->formats = formats;
     c->presentModeCount = fail_stage == 11 ? 0 : std::size(modes);
     c->presentModes = modes;
-    c->usages = fail_stage == 12 ? WGPUTextureUsage_None : WGPUTextureUsage_RenderAttachment;
+    c->usages = fail_stage == 12 ? At1HalTextureUsage_None : At1HalTextureUsage_RenderAttachment;
     caps_validated = fail_stage != 9 && c->formatCount && c->presentModeCount && c->usages;
-    return fail_stage == 9 ? WGPUStatus_Error : WGPUStatus_Success;
+    return fail_stage == 9 ? At1HalStatus_Error : At1HalStatus_Success;
 }
-void wgpuSurfaceCapabilitiesFreeMembers(WGPUSurfaceCapabilities) { ++fake::caps_freed; }
-void wgpuSurfaceRelease(WGPUSurface s) {
+void at1HalSurfaceCapabilitiesFreeMembers(At1HalSurfaceCapabilities) { ++fake::caps_freed; }
+void at1HalSurfaceRelease(At1HalSurface s) {
     fake::check(s == fake::surface && fake::live_surface, "surface released twice/wrong handle");
     ++fake::surfaces_released; fake::live_surface = false; fake::cleanup.push_back("surface");
 }
-WGPUFuture wgpuInstanceRequestAdapter(WGPUInstance, const WGPURequestAdapterOptions *o, WGPURequestAdapterCallbackInfo cb) {
+At1HalAdapter at1HalSelectAdapter(At1HalContext, const At1HalAdapterOptions *o) {
     using namespace fake;
     check(o->forceFallbackAdapter == (!expect_surface && std::getenv("PS2_GPU_FALLBACK") != nullptr), "fallback selector changed");
-    check(o->powerPreference == (std::getenv("PS2_GPU_LOW_POWER") ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance), "power selector changed");
+    check(o->powerPreference == (std::getenv("PS2_GPU_LOW_POWER") ? At1HalPowerPreference_LowPower : At1HalPowerPreference_HighPerformance), "power selector changed");
     check(o->compatibleSurface == (expect_surface ? surface : nullptr), "adapter did not select against actual surface/headless changed");
     check(!expect_surface || live_surface, "adapter selection preceded surface creation");
     const bool fail = fail_stage == 2 || (fail_mask & mask) || (o->compatibleSurface && (incompatible_mask & mask));
     if(!fail)++adapters_created;
-    cb.callback(fail ? WGPURequestAdapterStatus_Unavailable : WGPURequestAdapterStatus_Success,
-                fail ? nullptr : adapter, {"fake adapter response", WGPU_STRLEN}, cb.userdata1, cb.userdata2);
-    return {};
+    return fail ? nullptr : adapter;
 }
-WGPUStatus wgpuAdapterGetInfo(WGPUAdapter, WGPUAdapterInfo *i) {
+At1HalStatus at1HalAdapterGetInfo(At1HalAdapter, At1HalAdapterInfo *i) {
     using namespace fake;
-    if (fail_stage == 3) return WGPUStatus_Error;
-    i->backendType = fail_stage == 7 ? WGPUBackendType_Metal : backend;
-    i->adapterType = software_all || (software_vulkan && backend == WGPUBackendType_Vulkan) ? WGPUAdapterType_CPU : WGPUAdapterType_DiscreteGPU;
+    if (fail_stage == 3) return At1HalStatus_Error;
+    i->backendType = fail_stage == 7 ? At1HalBackendType_Metal : backend;
+    i->adapterType = software_all || (software_vulkan && backend == At1HalBackendType_Vulkan) ? At1HalAdapterType_CPU : At1HalAdapterType_DiscreteGPU;
     i->vendorID = 0x1234;
     i->device = {"fake GPU", 8}; i->description = {"CPU-only fixture", 16};
-    return WGPUStatus_Success;
+    return At1HalStatus_Success;
 }
-void wgpuAdapterInfoFreeMembers(WGPUAdapterInfo) { ++fake::infos_freed; }
-WGPUStatus wgpuAdapterGetLimits(WGPUAdapter, WGPULimits *l) {
-    fake::limits(l); return fake::fail_stage == 4 ? WGPUStatus_Error : WGPUStatus_Success;
+void at1HalAdapterInfoFreeMembers(At1HalAdapterInfo) { ++fake::infos_freed; }
+At1HalStatus at1HalAdapterGetLimits(At1HalAdapter, At1HalLimits *l) {
+    fake::limits(l); return fake::fail_stage == 4 ? At1HalStatus_Error : At1HalStatus_Success;
 }
-WGPUBool wgpuAdapterHasFeature(WGPUAdapter, WGPUFeatureName f) {
-    return f == WGPUFeatureName_TimestampQuery ? fake::timestamp : f == WGPUFeatureName_DualSourceBlending ? fake::dual : false;
+At1HalBool at1HalAdapterHasFeature(At1HalAdapter, At1HalFeatureName f) {
+    return f == At1HalFeatureName_TimestampQuery ? fake::timestamp : f == At1HalFeatureName_DualSourceBlending ? fake::dual : false;
 }
-WGPUFuture wgpuAdapterRequestDevice(WGPUAdapter, const WGPUDeviceDescriptor *d, WGPURequestDeviceCallbackInfo cb) {
+At1HalDevice at1HalOpenDevice(At1HalAdapter, const At1HalDeviceDescriptor *d) {
     using namespace fake;
     ++devices_requested; device_attempts.push_back(mask);
     check(!expect_surface || (live_surface && caps_validated), "device created before surface compatibility was established");
-    WGPULimits supported;limits(&supported);
+    At1HalLimits supported;limits(&supported);
     if(d->requiredLimits) {
         const auto &requested=*d->requiredLimits;
-        check(requested.maxStorageBufferBindingSize==WGPU_LIMIT_U64_UNDEFINED || requested.maxStorageBufferBindingSize<=supported.maxStorageBufferBindingSize,
+        check(requested.maxStorageBufferBindingSize==AT1_HAL_LIMIT_U64_UNDEFINED || requested.maxStorageBufferBindingSize<=supported.maxStorageBufferBindingSize,
               "requested unavailable storage capacity");
-        check(requested.maxBufferSize==WGPU_LIMIT_U64_UNDEFINED || requested.maxBufferSize<=supported.maxBufferSize,
+        check(requested.maxBufferSize==AT1_HAL_LIMIT_U64_UNDEFINED || requested.maxBufferSize<=supported.maxBufferSize,
               "requested unavailable buffer capacity");
-        check(requested.maxTextureDimension2D==WGPU_LIMIT_U32_UNDEFINED || requested.maxTextureDimension2D<=supported.maxTextureDimension2D,
+        check(requested.maxTextureDimension2D==AT1_HAL_LIMIT_U32_UNDEFINED || requested.maxTextureDimension2D<=supported.maxTextureDimension2D,
               "requested unavailable texture extent");
     }
     for(std::size_t n=0;n<d->requiredFeatureCount;++n)
-        check(wgpuAdapterHasFeature(adapter,d->requiredFeatures[n]),"requested an unsupported device feature");
+        check(at1HalAdapterHasFeature(adapter,d->requiredFeatures[n]),"requested an unsupported device feature");
     const auto &uncaptured = d->uncapturedErrorCallbackInfo;
     check(uncaptured.callback!=nullptr,"device has no uncaptured error handler");
     if (init_failure == "uncaptured-error")
-        uncaptured.callback(&device, WGPUErrorType_Validation, {"injected validation error", WGPU_STRLEN},
-                            uncaptured.userdata1, uncaptured.userdata2);
+        uncaptured.callback(&device, At1HalErrorType_Validation, {"injected validation error", AT1_HAL_STRLEN},
+                            uncaptured.userdata1);
     if(fail_stage!=5)++devices_created;
-    cb.callback(fail_stage == 5 ? WGPURequestDeviceStatus_Error : WGPURequestDeviceStatus_Success,
-                fail_stage == 5 ? nullptr : device, {"fake device response", 20}, cb.userdata1, cb.userdata2);
-    return {};
+    return fail_stage == 5 ? nullptr : device;
 }
-WGPUStatus wgpuDeviceGetLimits(WGPUDevice, WGPULimits *l) {
+At1HalStatus at1HalDeviceGetLimits(At1HalDevice, At1HalLimits *l) {
     fake::limits(l);
     if (fake::init_failure == "capacity") l->maxStorageBufferBindingSize = 1;
     if (fake::init_failure.ends_with("-scene-boundary")) {
@@ -286,103 +276,79 @@ WGPUStatus wgpuDeviceGetLimits(WGPUDevice, WGPULimits *l) {
         l->maxBufferSize = 256ull << 20;
         l->maxTextureDimension2D = 8192;
     }
-    return fake::fail_stage == 6 ? WGPUStatus_Error : WGPUStatus_Success;
+    return fake::fail_stage == 6 ? At1HalStatus_Error : At1HalStatus_Success;
 }
-void wgpuInstanceRelease(WGPUInstance) {
+void at1HalContextRelease(At1HalContext) {
     fake::check(!fake::live_surface, "instance released before its surface");
     ++fake::instances_released; fake::cleanup.push_back("instance");
 }
-void wgpuAdapterRelease(WGPUAdapter) { ++fake::adapters_released; fake::cleanup.push_back("adapter"); }
-void wgpuDeviceRelease(WGPUDevice) { ++fake::devices_released; fake::cleanup.push_back("device"); }
+void at1HalAdapterRelease(At1HalAdapter) { ++fake::adapters_released; fake::cleanup.push_back("adapter"); }
+void at1HalDeviceRelease(At1HalDevice) { ++fake::devices_released; fake::cleanup.push_back("device"); }
 // Attach runs the real surface reuse, configuration and blit descriptor path;
 // these fake C calls perform no shader compilation and create no GPU resources.
-void wgpuSurfaceConfigure(WGPUSurface s, const WGPUSurfaceConfiguration *c) {
+void at1HalSurfaceConfigure(At1HalSurface s, const At1HalSurfaceConfiguration *c) {
     using namespace fake;
     check(s == surface && live_surface && c->device == device, "configured wrong surface/device");
     check(c->width == target.width && c->height == target.height, "drawable dimensions changed");
-    check((c->format==WGPUTextureFormat_BGRA8Unorm || c->format==WGPUTextureFormat_BGRA8UnormSrgb) &&
-          (c->presentMode==WGPUPresentMode_Fifo || c->presentMode==WGPUPresentMode_Immediate || c->presentMode==WGPUPresentMode_Mailbox),
+    check((c->format==At1HalTextureFormat_BGRA8Unorm || c->format==At1HalTextureFormat_BGRA8UnormSrgb) &&
+          (c->presentMode==At1HalPresentMode_Fifo || c->presentMode==At1HalPresentMode_Immediate || c->presentMode==At1HalPresentMode_Mailbox),
           "surface configured with an unsupported format or presentation mode");
 }
-WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice, const WGPUShaderModuleDescriptor *d) {
+At1HalShaderModule at1HalCompileShader(At1HalDevice, const At1HalShaderModuleDescriptor *d) {
     if(fake::init_failure=="module")return nullptr;
-    auto result=reinterpret_cast<WGPUShaderModule>(10);
-    if(d->nextInChain && d->nextInChain->sType==WGPUSType_ShaderSourceWGSL) {
-        const auto &wgsl=*reinterpret_cast<const WGPUShaderSourceWGSL *>(d->nextInChain);
-        if(fake::text(wgsl.code).find("fn pair_fragment(")!=std::string_view::npos)result=fake::rgb24_module;
-    }
+    auto result=reinterpret_cast<At1HalShaderModule>(10);
+    if (fake::text(d->code).find("fn pair_fragment(") != std::string_view::npos)
+        result = fake::rgb24_module;
     std::lock_guard lock(fake::shader_mutex);++fake::module_refs[result];return result;
 }
-WGPUShaderModule wgpuDeviceCreateShaderModuleTrusted(WGPUDevice device, const WGPUShaderModuleDescriptor *d, WGPUShaderRuntimeChecks) {
-    return wgpuDeviceCreateShaderModule(device, d);
+At1HalShaderModule at1HalCompileTrustedShader(At1HalDevice device, const At1HalShaderModuleDescriptor *d, At1HalShaderRuntimeChecks) {
+    return at1HalCompileShader(device, d);
 }
-WGPUBindGroupLayout wgpuDeviceCreateBindGroupLayout(WGPUDevice, const WGPUBindGroupLayoutDescriptor *) { return reinterpret_cast<WGPUBindGroupLayout>(11); }
-WGPUPipelineLayout wgpuDeviceCreatePipelineLayout(WGPUDevice, const WGPUPipelineLayoutDescriptor *) { return reinterpret_cast<WGPUPipelineLayout>(12); }
-WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice device, const WGPURenderPipelineDescriptor *d) {
+At1HalBindGroupLayout at1HalDeviceCreateBindGroupLayout(At1HalDevice, const At1HalBindGroupLayoutDescriptor *) { return reinterpret_cast<At1HalBindGroupLayout>(11); }
+At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice, const At1HalPipelineLayoutDescriptor *) { return reinterpret_cast<At1HalPipelineLayout>(12); }
+At1HalRenderPipeline at1HalDeviceCreateRenderPipeline(At1HalDevice device, const At1HalRenderPipelineDescriptor *d) {
     std::lock_guard lock(fake::shader_mutex);
     fake::check_module(device,d->vertex.module);
     const bool pair=d->vertex.module==fake::rgb24_module;
-    if(pair && fake::init_failure=="pair-validation")fake::shader_errors[0]=true;
+    if (pair && fake::init_failure == "pair-pipeline") return nullptr;
     fake::pipelines.push_back({pair,false});
-    return reinterpret_cast<WGPURenderPipeline>(&fake::pipelines.back());
+    return reinterpret_cast<At1HalRenderPipeline>(&fake::pipelines.back());
 }
-void wgpuRenderPipelineRelease(WGPURenderPipeline p) { fake::release_pipeline(p); }
-WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *d) {
+void at1HalRenderPipelineRelease(At1HalRenderPipeline p) { fake::release_pipeline(p); }
+At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *d) {
     ++fake::buffers_created;
     fake::buffer_sizes.push_back(d->size);
     fake::buffer_live.push_back(fake::init_failure!="buffer");
-    return fake::init_failure == "buffer" ? nullptr : reinterpret_cast<WGPUBuffer>(fake::buffers_created);
+    return fake::init_failure == "buffer" ? nullptr : reinterpret_cast<At1HalBuffer>(fake::buffers_created);
 }
-WGPUTexture wgpuDeviceCreateTexture(WGPUDevice device, const WGPUTextureDescriptor *d) {
+At1HalTexture at1HalDeviceCreateTexture(At1HalDevice device, const At1HalTextureDescriptor *d) {
     fake::check(device==fake::device && d->size.width && d->size.height && d->size.depthOrArrayLayers,
                 "invalid startup texture request");
     return fake::blit_dummy;
 }
-WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureViewDescriptor *) {
+At1HalTextureView at1HalTextureCreateView(At1HalTexture texture, const At1HalTextureViewDescriptor *) {
     fake::check(texture == fake::blit_dummy, "unexpected startup texture view");
     return fake::blit_dummy_view;
 }
-WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescriptor *) { return reinterpret_cast<WGPUBindGroup>(15); }
-void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) {}
-void wgpuBindGroupRelease(WGPUBindGroup) {}
-void wgpuPipelineLayoutRelease(WGPUPipelineLayout) {}
-void wgpuBufferRelease(WGPUBuffer buffer) {
+At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice, const At1HalBindGroupDescriptor *) { return reinterpret_cast<At1HalBindGroup>(15); }
+void at1HalBindGroupLayoutRelease(At1HalBindGroupLayout) {}
+void at1HalBindGroupRelease(At1HalBindGroup) {}
+void at1HalPipelineLayoutRelease(At1HalPipelineLayout) {}
+void at1HalBufferRelease(At1HalBuffer buffer) {
     const auto index=reinterpret_cast<std::uintptr_t>(buffer)-1;
     fake::check(index<fake::buffer_live.size() && fake::buffer_live[index],"unknown or released buffer");
     fake::buffer_live[index]=false;
 }
 // Sanitizer metadata can retain the optional render worker, but startup must never encode.
-WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder, const WGPUCommandBufferDescriptor *) { std::abort(); }
-void wgpuCommandEncoderRelease(WGPUCommandEncoder) { std::abort(); }
-void wgpuCommandBufferRelease(WGPUCommandBuffer) { std::abort(); }
+At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder, const At1HalCommandBufferDescriptor *) { std::abort(); }
+void at1HalEncoderRelease(At1HalEncoder) { std::abort(); }
+void at1HalCommandBufferRelease(At1HalCommandBuffer) { std::abort(); }
 // GCC's sanitizer build retains DenseEffectTarget's destructor via shared_ptr
 // metadata even though this startup fixture never allocates one.
-void wgpuTextureViewRelease(WGPUTextureView view) { fake::check(view == fake::blit_dummy_view,"unexpected startup view release"); }
-void wgpuTextureRelease(WGPUTexture texture) { fake::check(texture == fake::blit_dummy,"unexpected startup texture release"); }
-void wgpuDevicePushErrorScope(WGPUDevice, WGPUErrorFilter f) {
-    std::lock_guard lock(fake::shader_mutex);
-    fake::shader_scopes.push_back(f);
-}
-WGPUFuture wgpuDevicePopErrorScope(WGPUDevice, WGPUPopErrorScopeCallbackInfo callback) {
-    std::lock_guard lock(fake::shader_mutex);
-    fake::check(fake::shader_in_flight==0,"error result was requested before shader work completed");
-    fake::check(!fake::shader_scopes.empty(), "error scopes unbalanced");
-    const auto filter = fake::shader_scopes.back();
-    fake::shader_scopes.pop_back();
-    const bool oom = filter == WGPUErrorFilter_OutOfMemory;
-    if (fake::shader_errors[oom]) {
-        fake::shader_errors[oom] = false;
-        callback.callback(WGPUPopErrorScopeStatus_Success, oom ? WGPUErrorType_OutOfMemory : WGPUErrorType_Validation,
-                          {"scoped compilation failure with non-null handle", WGPU_STRLEN},
-                          callback.userdata1, callback.userdata2);
-    } else {
-        callback.callback(WGPUPopErrorScopeStatus_Success, WGPUErrorType_NoError, WGPU_STRING_VIEW_INIT,
-                          callback.userdata1, callback.userdata2);
-    }
-    return WGPUFuture{};
-}
-void wgpuComputePipelineRelease(WGPUComputePipeline p) { fake::release_pipeline(p); }
-WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice device, const WGPUComputePipelineDescriptor *d) {
+void at1HalTextureViewRelease(At1HalTextureView view) { fake::check(view == fake::blit_dummy_view,"unexpected startup view release"); }
+void at1HalTextureRelease(At1HalTexture texture) { fake::check(texture == fake::blit_dummy,"unexpected startup texture release"); }
+void at1HalComputePipelineRelease(At1HalComputePipeline p) { fake::release_pipeline(p); }
+At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice device, const At1HalComputePipelineDescriptor *d) {
     using namespace fake;
     std::unique_lock lock(shader_mutex);
     check_module(device,d->compute.module);
@@ -393,27 +359,24 @@ WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice device, const WGP
     if(!pair && !fault_injected) {
         fault_injected=true;
         if(init_failure=="source-null")return nullptr;
-        if(init_failure=="source-validation" || init_failure=="two-scoped-errors")shader_errors[0]=true;
-        if(init_failure=="source-oom" || init_failure=="two-scoped-errors")shader_errors[1]=true;
     }
     pipelines.push_back({pair,false});
-    return reinterpret_cast<WGPUComputePipeline>(&pipelines.back());
+    return reinterpret_cast<At1HalComputePipeline>(&pipelines.back());
 }
-void wgpuShaderModuleRelease(WGPUShaderModule module) {
+void at1HalShaderModuleRelease(At1HalShaderModule module) {
     std::lock_guard lock(fake::shader_mutex);
     fake::check(fake::shader_in_flight==0,"shader module released while compilation still uses it");
     auto &refs=fake::module_refs[module];
     fake::check(refs>0,"unknown or already released shader module");--refs;
 }
-WGPUQueue wgpuDeviceGetQueue(WGPUDevice) { return reinterpret_cast<WGPUQueue>(17); }
-WGPUQuerySet wgpuDeviceCreateQuerySet(WGPUDevice, const WGPUQuerySetDescriptor *) { return reinterpret_cast<WGPUQuerySet>(18); }
-void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer, std::uint64_t, const void *, std::size_t) {}
-void wgpuBufferUnmap(WGPUBuffer) { std::abort(); }
-const void *wgpuBufferGetConstMappedRange(WGPUBuffer, std::size_t, std::size_t) { std::abort(); }
-void wgpuInstanceProcessEvents(WGPUInstance) {}
-WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *) { return true; }
+At1HalQueue at1HalDeviceGetQueue(At1HalDevice) { return reinterpret_cast<At1HalQueue>(17); }
+At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice, const At1HalQuerySetDescriptor *) { return reinterpret_cast<At1HalQuerySet>(18); }
+void at1HalQueueWriteBuffer(At1HalQueue, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
+void at1HalBufferUnmap(At1HalBuffer) { std::abort(); }
+const void *at1HalBufferGetConstMappedRange(At1HalBuffer, std::size_t, std::size_t) { std::abort(); }
+At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool, const At1HalSubmissionIndex *) { return true; }
 std::uint32_t at1HalAbiVersion() { return 1; }
-float wgpuQueueGetTimestampPeriod(WGPUQueue) { return 1.0f; }
+float at1HalQueueGetTimestampPeriod(At1HalQueue) { return 1.0f; }
 }
 
 int main(int argc, char **argv) {
@@ -484,7 +447,7 @@ int main(int argc, char **argv) {
                 std::string failure;
                 // A held driver callback must keep startup pending, whether
                 // the owner compiles serially or uses any number of workers.
-                const bool delayed=fake::init_failure=="success" || fake::init_failure=="source-null" || fake::init_failure=="two-scoped-errors";
+                const bool delayed=fake::init_failure=="success" || fake::init_failure=="source-null";
                 fake::hold_shaders=delayed;fake::allow_shader_finish=!delayed;
                 auto startup=std::async(std::launch::async,[&] {
                     try { ready=init(Mode::primary,&fake::target); }
@@ -500,7 +463,7 @@ int main(int argc, char **argv) {
                 }
                 startup.get();
                 const bool caught = !failure.empty();
-                const bool pair_refused = fake::init_failure == "pair-validation";
+                const bool pair_refused = fake::init_failure == "pair-pipeline";
                 const bool expected_ready = fake::init_failure == "success" || dxc ||
                                             fake::init_failure == "allowed-scene-boundary" || pair_refused;
                 check(ready == expected_ready, "production initialization failure did not reach its caller");
@@ -508,8 +471,6 @@ int main(int argc, char **argv) {
                       "partial renderer was published as ready");
                 check(ps2::gs::authored_scene::wide_geometry_owner.load() == ready,
                       "renderer admission callbacks did not follow startup readiness");
-                check(fake::shader_scopes.empty(), "shader startup left active error scopes");
-                check(fake::shader_errors == std::array{false, false}, "shader startup lost a scoped error");
                 if (fake::init_failure == "unavailable")
                     check(fake::locale_prepares>0, "adapter refusal did not join the localization preload");
                 if (expected_ready) {
@@ -528,7 +489,7 @@ int main(int argc, char **argv) {
                           !fake::authored_available &&
                           fake::scene_target==std::array{0u,0u}, "failed authored pipeline escaped startup cleanup");
                 } else {
-                    if(fake::init_failure.starts_with("source-") || fake::init_failure=="two-scoped-errors") {
+                    if(fake::init_failure.starts_with("source-")) {
                         check(caught && failure=="Required source conversion shader compilation failed" && fake::shader_in_flight==0,
                               "shader failure bypassed the caller or left compilation unfinished");
                         check(fake::live_pipelines()==0 && std::ranges::all_of(fake::module_refs,[](auto &entry){return entry.second==0;}),
@@ -547,15 +508,15 @@ int main(int argc, char **argv) {
                 returned = !select_backend(true);
             } else if (which == "unavailable") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
-                fake::fail_mask = WGPUInstanceBackend_Vulkan;
+                fake::fail_mask = At1HalInstanceBackend_Vulkan;
                 returned = !select_backend(true);
             } else if (which == "surface-unavailable" || which == "surface-empty-caps") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
                 fake::expect_surface = true;
-                fake::incompatible_mask = which == "surface-unavailable" ? WGPUInstanceBackend_Vulkan : 0;
-                fake::empty_caps_mask = which == "surface-empty-caps" ? WGPUInstanceBackend_Vulkan : 0;
+                fake::incompatible_mask = which == "surface-unavailable" ? At1HalInstanceBackend_Vulkan : 0;
+                fake::empty_caps_mask = which == "surface-empty-caps" ? At1HalInstanceBackend_Vulkan : 0;
                 returned = !select_backend(true, &fake::target);
-                check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan}, "forced incompatible API tried another backend");
+                check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan}, "forced incompatible API tried another backend");
                 check(fake::devices_requested == 0 && !fake::live_surface && !g_surface && !g_adapter && !g_device && !g_instance,
                       "forced incompatible API created device or left resources");
                 std::fprintf(stderr, "forced surface refusal cleanup: PASS\n");
@@ -573,7 +534,7 @@ int main(int argc, char **argv) {
                 fake::software_all = true;
                 fake::expect_surface = true;
                 returned = !select_backend(true, &fake::target);
-                check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan} &&
+                check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan} &&
                       fake::device_attempts.empty() && !fake::live_surface, "forced Vulkan accepted CPU or tried another API");
             } else if (which == "uncaptured-error") {
                 fake::init_failure = which;
@@ -589,7 +550,7 @@ int main(int argc, char **argv) {
             fake::reset();setenv("PS2_GPU_BACKEND",choice,1);
             check(select_backend(true),"explicit backend selection failed");
             const bool vulkan=choice[0]=='v'||choice[0]=='V';
-            check(fake::backend==(vulkan?WGPUBackendType_Vulkan:WGPUBackendType_D3D12),"selected backend differs from user request");
+            check(fake::backend==(vulkan?At1HalBackendType_Vulkan:At1HalBackendType_D3D12),"selected backend differs from user request");
         }
         for(const char *choice:{"auto","vulakn","vulkan "," dx12","metal","0","vulkan,dx12"}) {
             fake::reset();setenv("PS2_GPU_BACKEND",choice,1);
@@ -597,27 +558,27 @@ int main(int argc, char **argv) {
         }
         fake::reset();
         check(select_backend(true), "default selection failed");
-        check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan}, "default entered HLSL path");
+        check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan}, "default entered HLSL path");
         check(g_dx12_compiler == nullptr && std::strcmp(g_shader_backend, "vulkan") == 0 && g_vendor_id == 0x1234, "selected backend identity");
         check(g_video_limits.maxStorageBufferBindingSize == 512ull << 20, "granted limits lost");
-        fake::reset(); fake::fail_mask = WGPUInstanceBackend_Vulkan;
+        fake::reset(); fake::fail_mask = At1HalInstanceBackend_Vulkan;
         check(select_backend(true), "DX12 fallback unavailable");
-        check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan, WGPUInstanceBackend_DX12} && std::strcmp(g_dx12_compiler, "FXC") == 0, "fallback routing/compiler");
+        check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan, At1HalInstanceBackend_DX12} && std::strcmp(g_dx12_compiler, "FXC") == 0, "fallback routing/compiler");
         check(fake::instances_created-fake::instances_released==int(g_instance!=nullptr),"failed backend retained an instance");
         fake::reset(); fake::software_vulkan = true; fake::expect_surface = true;
         setenv("PS2_GPU_FALLBACK", "1", 1);
         check(select_backend(true, &fake::target) && fake::attempts.size() == 2 && g_dx12_compiler &&
-              fake::device_attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_DX12},
+              fake::device_attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_DX12},
               "Auto must skip CPU Vulkan and select hardware DX12");
         fake::reset(); fake::software_all = true; fake::expect_surface = true;
         check(!select_backend(true, &fake::target) &&
-              fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan, WGPUInstanceBackend_DX12} &&
+              fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan, At1HalInstanceBackend_DX12} &&
               !g_instance && !g_device && !g_surface && fake::device_attempts.empty(),
               "CPU-only desktop must stop after both hardware candidates");
-        fake::reset(); fake::fail_mask = WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_DX12;
+        fake::reset(); fake::fail_mask = At1HalInstanceBackend_Vulkan | At1HalInstanceBackend_DX12;
         check(!select_backend(true) && fake::attempts.size() == 2, "default failure boundedness");
         fake::reset(); setenv("PS2_GPU_BACKEND", "D3D12", 1);
-        check(select_backend(true) && fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_DX12}, "forced DX12 override");
+        check(select_backend(true) && fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_DX12}, "forced DX12 override");
         fake::reset(); fake::software_all = true;
         setenv("PS2_GPU_BACKEND", "VULKAN", 1); setenv("PS2_GPU_LOW_POWER", "1", 1);
         check(!select_backend(true) && !g_device, "headless CPU adapter was selected implicitly");
@@ -628,18 +589,18 @@ int main(int argc, char **argv) {
               "headless device was allowed to acquire a desktop surface");
         for (int stage : {1, 2, 3, 4, 5, 6, 7}) {
             fake::reset(); fake::fail_stage = stage;
-            check(!open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", {}), "injected failure ignored");
+            check(!open_backend(At1HalInstanceBackend_Vulkan, "Vulkan", {}), "injected failure ignored");
             check(!g_instance && !g_device, "failed startup left live GPU state");
             fake::no_device_leaks();
         }
         // Surface-aware selection: no device/shader work on incompatible Vulkan.
         for (bool adapter_refuses : {true, false}) {
             fake::reset(); fake::expect_surface = true;
-            if (adapter_refuses) fake::incompatible_mask = WGPUInstanceBackend_Vulkan;
-            else fake::empty_caps_mask = WGPUInstanceBackend_Vulkan;
+            if (adapter_refuses) fake::incompatible_mask = At1HalInstanceBackend_Vulkan;
+            else fake::empty_caps_mask = At1HalInstanceBackend_Vulkan;
             check(select_backend(true, &fake::target), "compatible DX12 fallback failed");
-            check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan, WGPUInstanceBackend_DX12}, "surface fallback order changed");
-            check(fake::device_attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_DX12}, "incompatible backend created device");
+            check(fake::attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan, At1HalInstanceBackend_DX12}, "surface fallback order changed");
+            check(fake::device_attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_DX12}, "incompatible backend created device");
             check(fake::surfaces_created-fake::surfaces_released==int(fake::live_surface) && g_surface==fake::surface,
                   "failed candidate surface not released or selected surface not retained");
             check(fake::caps_freed == fake::caps_queried, "startup capabilities allocation leaked");
@@ -651,20 +612,20 @@ int main(int argc, char **argv) {
         }
         fake::reset(); fake::expect_surface = true;
         check(select_backend(true, &fake::target) && fake::attempts.size() == 1, "compatible Vulkan was not preferred");
-        check(fake::device_attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan}, "compatible Vulkan not retained");
-        fake::reset(); fake::incompatible_mask = WGPUInstanceBackend_Vulkan;
+        check(fake::device_attempts == std::vector<std::uint32_t>{At1HalInstanceBackend_Vulkan}, "compatible Vulkan not retained");
+        fake::reset(); fake::incompatible_mask = At1HalInstanceBackend_Vulkan;
         check(select_backend(true) && fake::attempts.size() == 1 && !g_surface && fake::surfaces_created == 0 && fake::caps_queried == 0,
               "headless compute adapter incorrectly required a surface");
         // Every failed stage releases its owned instance/surface/adapter/device.
         for (int stage = 1; stage <= 12; ++stage) {
             fake::reset(); fake::fail_stage = stage; fake::expect_surface = true;
-            check(!open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", {}, &fake::target), "surface startup failure ignored");
+            check(!open_backend(At1HalInstanceBackend_Vulkan, "Vulkan", {}, &fake::target), "surface startup failure ignored");
             check(!g_instance && !g_adapter && !g_device && !g_surface && !fake::live_surface, "surface startup failure left live state");
             fake::no_device_leaks();
         }
         for (bool timestamp : {false, true}) for (bool dual : {false, true}) {
             fake::reset(); fake::timestamp = timestamp; fake::dual = dual;
-            check(open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", {}), "feature combination failed");
+            check(open_backend(At1HalInstanceBackend_Vulkan, "Vulkan", {}), "feature combination failed");
         }
 
         std::printf("shader startup CPU: PASS (%d assertions; fake C API only)\n", fake::checks.load());

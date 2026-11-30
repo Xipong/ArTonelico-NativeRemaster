@@ -9,70 +9,58 @@ namespace ps2::gs::gpu::hw {
 namespace {
 void check(bool ok, const char *what) { if (!ok) throw std::runtime_error(what); }
 struct Device {
-    WGPUInstance instance{};
-    WGPUAdapter adapter{};
-    WGPUDevice device{};
-    WGPUQueue queue{};
+    At1HalContext instance{};
+    At1HalAdapter adapter{};
+    At1HalDevice device{};
+    At1HalQueue queue{};
     std::atomic<unsigned> errors{};
 
     Device() {
-        check(at1HalAbiVersion() == 1, "expected project direct HAL implementation");
-        instance = wgpuCreateInstance(nullptr);
-        WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-        options.backendType = WGPUBackendType_Vulkan;
-        options.forceFallbackAdapter = WGPU_TRUE;
-        auto ac = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-        ac.mode = WGPUCallbackMode_AllowProcessEvents; ac.userdata1 = this;
-        ac.callback = [](WGPURequestAdapterStatus s, WGPUAdapter a, WGPUStringView, void *p, void *) {
-            static_cast<Device *>(p)->adapter = s == WGPURequestAdapterStatus_Success ? a : nullptr;
-        };
-        wgpuInstanceRequestAdapter(instance, &options, ac);
-        wgpuInstanceProcessEvents(instance);
+        check(at1HalAbiVersion() == 2, "expected project direct HAL implementation");
+        instance = at1HalCreateContext(nullptr);
+        At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
+        options.backendType = At1HalBackendType_Vulkan;
+        options.forceFallbackAdapter = AT1_HAL_TRUE;
+        adapter = at1HalSelectAdapter(instance, &options);
         check(adapter, "offscreen Vulkan adapter");
-        auto info = WGPU_ADAPTER_INFO_INIT;
-        wgpuAdapterGetInfo(adapter, &info);
-        check(info.backendType == WGPUBackendType_Vulkan && info.adapterType == WGPUAdapterType_CPU, "expected software Vulkan");
+        auto info = AT1_HAL_ADAPTER_INFO_INIT;
+        at1HalAdapterGetInfo(adapter, &info);
+        check(info.backendType == At1HalBackendType_Vulkan && info.adapterType == At1HalAdapterType_CPU, "expected software Vulkan");
         std::cout << "adapter=" << std::string(info.device.data, info.device.length) << '\n';
-        wgpuAdapterInfoFreeMembers(info);
-        auto desc = WGPU_DEVICE_DESCRIPTOR_INIT;
+        at1HalAdapterInfoFreeMembers(info);
+        auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         desc.uncapturedErrorCallbackInfo.userdata1 = this;
-        desc.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const *, WGPUErrorType, WGPUStringView m, void *p, void *) {
+        desc.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView m, void *p) {
             ++static_cast<Device *>(p)->errors;
             std::cerr << std::string(m.data, m.length) << '\n';
         };
-        auto dc = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-        dc.mode = WGPUCallbackMode_AllowProcessEvents; dc.userdata1 = this;
-        dc.callback = [](WGPURequestDeviceStatus s, WGPUDevice d, WGPUStringView, void *p, void *) {
-            static_cast<Device *>(p)->device = s == WGPURequestDeviceStatus_Success ? d : nullptr;
-        };
-        wgpuAdapterRequestDevice(adapter, &desc, dc);
-        wgpuInstanceProcessEvents(instance);
+        device = at1HalOpenDevice(adapter, &desc);
         check(device, "offscreen device");
-        queue = wgpuDeviceGetQueue(device);
+        queue = at1HalDeviceGetQueue(device);
     }
-    WGPUBuffer upload(const void *data, std::size_t bytes) const {
-        const auto out = buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-        wgpuQueueWriteBuffer(queue, out, 0, data, bytes);
+    At1HalBuffer upload(const void *data, std::size_t bytes) const {
+        const auto out = buffer(bytes, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst);
+        at1HalQueueWriteBuffer(queue, out, 0, data, bytes);
         return out;
     }
-    WGPUBuffer buffer(std::size_t bytes, WGPUBufferUsage usage) const {
-        auto b = WGPU_BUFFER_DESCRIPTOR_INIT;
+    At1HalBuffer buffer(std::size_t bytes, At1HalBufferUsage usage) const {
+        auto b = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         b.size = bytes; b.usage = usage;
-        return wgpuDeviceCreateBuffer(device, &b);
+        return at1HalDeviceCreateBuffer(device, &b);
     }
-    void save(WGPUBuffer b, std::size_t bytes, const std::string &path) const {
-        WGPUMapAsyncStatus status = WGPUMapAsyncStatus_Aborted;
-        auto map = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-        map.mode = WGPUCallbackMode_AllowProcessEvents; map.userdata1 = &status;
-        map.callback = [](WGPUMapAsyncStatus s, WGPUStringView, void *p, void *) { *static_cast<WGPUMapAsyncStatus *>(p) = s; };
-        wgpuBufferMapAsync(b, WGPUMapMode_Read, 0, bytes, map);
-        wgpuDevicePoll(device, true, nullptr);
-        wgpuInstanceProcessEvents(instance);
-        check(status == WGPUMapAsyncStatus_Success, "RGBA readback");
+    void save(At1HalBuffer b, std::size_t bytes, const std::string &path) const {
+        At1HalMapAsyncStatus status = At1HalMapAsyncStatus_Aborted;
+        auto map = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+        map.userdata1 = &status;
+        map.callback = [](At1HalMapAsyncStatus s, At1HalStringView, void *p) { *static_cast<At1HalMapAsyncStatus *>(p) = s; };
+        at1HalBufferMapAsync(b, At1HalMapMode_Read, 0, bytes, map);
+        at1HalDevicePoll(device, true, nullptr);
+
+        check(status == At1HalMapAsyncStatus_Success, "RGBA readback");
         std::ofstream file(path, std::ios::binary);
-        file.write(static_cast<const char *>(wgpuBufferGetConstMappedRange(b, 0, bytes)), bytes);
+        file.write(static_cast<const char *>(at1HalBufferGetConstMappedRange(b, 0, bytes)), bytes);
         check(bool(file), "RGBA write");
-        wgpuBufferUnmap(b);
+        at1HalBufferUnmap(b);
     }
 };
 
@@ -126,12 +114,12 @@ void exact_materials(const Device &gpu, const std::string &work, unsigned width,
     for (const auto &op:live::LV.ops) if (op.kind==live::LOp::Copy) ++copies;
     check(copies==4,"one destination snapshot per dependent primitive");
     const auto bytes=std::size_t(pitch)*height;
-    auto readback=gpu.buffer(bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+    auto readback=gpu.buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
     scene_seal(readback,pitch);scene_prepare(nullptr);
-    auto encoder=wgpuDeviceCreateCommandEncoder(gpu.device,nullptr);
+    auto encoder=at1HalBeginEncoding(gpu.device,nullptr);
     check(!scene_encode(encoder,0,nullptr,nullptr),"exact material pending compute");
-    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(gpu.queue,1,&commands);
+    auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(gpu.queue,1,&commands);
     const auto file=work+"/native-material.rgba";
     gpu.save(readback,bytes,file);
     std::ifstream input(file,std::ios::binary);
@@ -151,7 +139,7 @@ void exact_materials(const Device &gpu, const std::string &work, unsigned width,
     sample(280,200,0x2045a7d0u);
     sample(320,230,0x8044a6cfu);
     scene_submitted();
-    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);wgpuBufferRelease(readback);
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);at1HalBufferRelease(readback);
 }
 
 int run(int argc, char **argv) {
@@ -168,17 +156,17 @@ int run(int argc, char **argv) {
     for (unsigned i = 1; i < 256; ++i)
         if (i % 7) clut[i] = (i & 1 ? 0x8000u : 0u) | ((i * 3 & 31) << 10) | ((i * 7 & 31) << 5) | (i * 11 & 31);
     // Group 0 is used by the unchanged canvas startup pipeline, not by the test draws.
-    std::array<WGPUBindGroupLayoutEntry, 8> entries;
+    std::array<At1HalBindGroupLayoutEntry, 8> entries;
     for (unsigned i = 0; i < entries.size(); ++i) {
-        auto &e = entries[i]; e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-        e.binding = i; e.visibility = WGPUShaderStage_Compute;
-        e.buffer.type = i == 2 ? WGPUBufferBindingType_Uniform : (i == 1 || i == 3 || i == 6) ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
+        auto &e = entries[i]; e = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        e.binding = i; e.visibility = At1HalShaderStage_Compute;
+        e.buffer.type = i == 2 ? At1HalBufferBindingType_Uniform : (i == 1 || i == 3 || i == 6) ? At1HalBufferBindingType_ReadOnlyStorage : At1HalBufferBindingType_Storage;
     }
-    auto desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     desc.entries = entries.data(); desc.entryCount = entries.size();
     Context ctx{gpu.device, gpu.queue, gpu.upload(ps2::gs::g_memory, sizeof ps2::gs::g_memory),
         gpu.upload(tables.data(), tables.size() * 4), gpu.upload(clut.data(), sizeof clut),
-        wgpuDeviceCreateBindGroupLayout(gpu.device, &desc), 1, kFixtureSourceMemoryShader};
+        at1HalDeviceCreateBindGroupLayout(gpu.device, &desc), 1, kFixtureSourceMemoryShader};
     check(scene_init(ctx), "production PC scene init");
     const unsigned width = std::stoul(argv[2]), height = std::stoul(argv[3]), pitch = (width * 4 + 255) & ~255u;
     const bool wide = std::stoul(argv[4]), clip = std::stoul(argv[5]);
@@ -228,16 +216,16 @@ int run(int argc, char **argv) {
             ++copies; copied += op.rect[2] * op.rect[3];
         }
         std::cout << "mode=" << mode << " copies=" << copies << " copied_pixels=" << copied << '\n';
-        const auto readback = gpu.buffer(std::size_t(pitch) * height, WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead);
+        const auto readback = gpu.buffer(std::size_t(pitch) * height, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
         scene_seal(readback, pitch);
         scene_prepare(nullptr);
-        auto encoder = wgpuDeviceCreateCommandEncoder(gpu.device, nullptr);
+        auto encoder = at1HalBeginEncoding(gpu.device, nullptr);
         check(!scene_encode(encoder, 0, nullptr, nullptr), "pending compute pass");
-        auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
-        wgpuQueueSubmit(gpu.queue, 1, &commands);
+        auto commands = at1HalEncoderFinish(encoder, nullptr);
+        at1HalSubmit(gpu.queue, 1, &commands);
         gpu.save(readback, std::size_t(pitch) * height, std::string(argv[1]) + '/' + std::to_string(mode) + ".rgba");
         scene_submitted();
-        wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder); wgpuBufferRelease(readback);
+        at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder); at1HalBufferRelease(readback);
     }
     exact_materials(gpu,argv[1],width,height,wide,pitch);
     check(!gpu.errors, "uncaptured GPU validation error");

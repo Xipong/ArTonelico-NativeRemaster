@@ -15,7 +15,7 @@
 // normal frame boundary, so any profiling/replay operation is a failure.
 void ps2::gs::gpu::stat::frame_end() { fake::forbidden(); }
 
-extern "C" WGPUBufferUsage wgpuBufferGetUsage(WGPUBuffer) { fake::forbidden(); return WGPUBufferUsage_None; }
+extern "C" At1HalBufferUsage at1HalBufferGetUsage(At1HalBuffer) { fake::forbidden(); return At1HalBufferUsage_None; }
 
 namespace hdtest {
 using namespace ps2::gs;

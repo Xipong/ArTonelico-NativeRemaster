@@ -21,7 +21,7 @@ def test_native_surface_coverage(tmp_path):
         '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/rendering/effects/surface_compositor_wgpu.cpp',
         *(ENGINE / name for name in ('wgpu_effect.cpp', 'wgpu_scene.cpp', 'hse_geometry.cpp', 'material_pipeline.cpp',
                                   'texture_resource_manager.cpp', 'scene_renderer.cpp')),
-        '-Wl,--wrap=wgpuDeviceCreateTexture', f'-Wl,-rpath,{library.parent}', library,
+        '-Wl,--wrap=at1HalDeviceCreateTexture', f'-Wl,-rpath,{library.parent}', library,
         '-pthread', '-o', binary,
     ], check=True, timeout=90)
     runtime = tmp_path / 'runtime'

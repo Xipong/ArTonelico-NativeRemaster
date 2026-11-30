@@ -1,8 +1,4 @@
-//! The game's C rendering interface, implemented directly on wgpu-hal.
-//!
-//! The public handles retain their existing C ABI. They own HAL resources, not
-//! Core IDs: command recording, dependency barriers and submission lifetimes
-//! are implemented here and there is no alternate implementation to fall back to.
+//! Private boundary between Ar tonelico's C++ renderer and wgpu-hal.
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
 pub(crate) use parking_lot::Mutex;
@@ -27,6 +23,7 @@ mod commands;
 mod convert;
 mod device;
 mod pipeline;
+mod queue_timing;
 mod resources;
 pub(crate) use device::*;
 pub(crate) use pipeline::*;
@@ -60,7 +57,7 @@ pub(crate) unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
         std::slice::from_raw_parts(ptr, len)
     }
 }
-pub(crate) unsafe fn str_view(value: ffi::WGPUStringView) -> String {
+pub(crate) unsafe fn str_view(value: ffi::At1HalStringView) -> String {
     if value.data.is_null() {
         return String::new();
     }
@@ -72,23 +69,18 @@ pub(crate) unsafe fn str_view(value: ffi::WGPUStringView) -> String {
         String::from_utf8_lossy(slice(value.data.cast::<u8>(), value.length)).into_owned()
     }
 }
-pub(crate) unsafe fn label_view(value: ffi::WGPUStringView) -> Option<String> {
+pub(crate) unsafe fn label_view(value: ffi::At1HalStringView) -> Option<String> {
     (!value.data.is_null()).then(|| str_view(value))
 }
-pub(crate) fn message_view(value: &str) -> ffi::WGPUStringView {
-    ffi::WGPUStringView {
+pub(crate) fn message_view(value: &str) -> ffi::At1HalStringView {
+    ffi::At1HalStringView {
         data: value.as_ptr().cast(),
         length: value.len(),
     }
 }
 
-/// Build tools and PLAYER use this symbol to reject an old Core archive.
+/// Identifies the declaration layout used by standalone GPU fixtures.
 #[no_mangle]
 pub extern "C" fn at1HalAbiVersion() -> u32 {
-    1
-}
-
-#[no_mangle]
-pub extern "C" fn wgpuGetVersion() -> u32 {
-    (29 << 24) | (1 << 8) | 1
+    2
 }

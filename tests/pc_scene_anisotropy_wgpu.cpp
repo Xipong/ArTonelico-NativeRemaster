@@ -1,5 +1,5 @@
 // Windowless production scene WGSL offscreen readback with synthetic bindings.
-#include <webgpu/wgpu.h>
+#include <at1/hal.h>
 #include <array>
 #include <atomic>
 #include <fstream>
@@ -14,11 +14,11 @@ namespace {
 constexpr unsigned side = 16, row = 256;
 constexpr std::array<unsigned, 6> words{96, 72, 4, 64*25, 64, 512};
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
-void message(WGPUStringView s) { std::cerr.write(s.data, s.length) << '\n'; }
-WGPUBuffer buffer(WGPUDevice d, unsigned size, WGPUBufferUsage usage) {
-    WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+void message(At1HalStringView s) { std::cerr.write(s.data, s.length) << '\n'; }
+At1HalBuffer buffer(At1HalDevice d, unsigned size, At1HalBufferUsage usage) {
+    At1HalBufferDescriptor desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     desc.size = size; desc.usage = usage;
-    return wgpuDeviceCreateBuffer(d, &desc);
+    return at1HalDeviceCreateBuffer(d, &desc);
 }
 }
 
@@ -26,53 +26,31 @@ int main(int argc, char **argv) try {
     check(argc == 5, "usage: fixture SHADER INPUT READBACK vulkan|dx12|vulkan-cpu");
     const bool dx12 = std::string(argv[4]) == "dx12";
     const bool software = std::string(argv[4]) == "vulkan-cpu";
-    WGPUInstanceExtras extras{};
-    extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
-    extras.backends = dx12 ? WGPUInstanceBackend_DX12 : WGPUInstanceBackend_Vulkan;
-    extras.flags = WGPUInstanceFlag_Validation;
-    WGPUInstanceDescriptor id = WGPU_INSTANCE_DESCRIPTOR_INIT; id.nextInChain = &extras.chain;
-    auto instance = wgpuCreateInstance(&id); check(instance, "instance");
-    WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-    options.backendType = dx12 ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan;
+    auto id = AT1_HAL_CONTEXT_DESCRIPTOR_INIT;
+    id.backends = dx12 ? At1HalInstanceBackend_DX12 : At1HalInstanceBackend_Vulkan;
+    id.flags = At1HalInstanceFlag_Validation;
+    auto instance = at1HalCreateContext(&id); check(instance, "instance");
+    At1HalAdapterOptions options = AT1_HAL_ADAPTER_OPTIONS_INIT;
+    options.backendType = dx12 ? At1HalBackendType_D3D12 : At1HalBackendType_Vulkan;
     options.forceFallbackAdapter = software;
-    struct Adapter { WGPUAdapter handle{}; std::atomic<bool> done{}; } adapter;
-    WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-    acb.mode = WGPUCallbackMode_AllowProcessEvents; acb.userdata1 = &adapter;
-    acb.callback = [](WGPURequestAdapterStatus s, WGPUAdapter a, WGPUStringView m, void *p, void *) {
-        auto &r = *static_cast<Adapter *>(p);
-        if (s == WGPURequestAdapterStatus_Success) r.handle = a; else message(m);
-        r.done = true;
-    };
-    wgpuInstanceRequestAdapter(instance, &options, acb);
-    const auto wait = [&](const auto &r) {
-        while (!r.done) { wgpuInstanceProcessEvents(instance); std::this_thread::yield(); }
-    };
-    wait(adapter); check(adapter.handle, "adapter");
-    WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT; wgpuAdapterGetInfo(adapter.handle, &info);
-    check(!software || info.adapterType == WGPUAdapterType_CPU, "expected Vulkan CPU adapter");
+    auto adapter = at1HalSelectAdapter(instance, &options);
+    check(adapter, "adapter");
+    At1HalAdapterInfo info = AT1_HAL_ADAPTER_INFO_INIT; at1HalAdapterGetInfo(adapter, &info);
+    check(!software || info.adapterType == At1HalAdapterType_CPU, "expected Vulkan CPU adapter");
     std::cout << "adapter="; std::cout.write(info.device.data, info.device.length);
     std::cout << " backend=" << argv[4] << '\n';
-    wgpuAdapterInfoFreeMembers(info);
-    const WGPUFeatureName dual_feature = WGPUFeatureName_DualSourceBlending;
-    const bool dual = wgpuAdapterHasFeature(adapter.handle, dual_feature);
+    at1HalAdapterInfoFreeMembers(info);
+    const At1HalFeatureName dual_feature = At1HalFeatureName_DualSourceBlending;
+    const bool dual = at1HalAdapterHasFeature(adapter, dual_feature);
     std::atomic<unsigned> errors{};
-    WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+    At1HalDeviceDescriptor dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
     dd.requiredFeatureCount = dual; dd.requiredFeatures = dual ? &dual_feature : nullptr;
     dd.uncapturedErrorCallbackInfo.userdata1 = &errors;
-    dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const *, WGPUErrorType, WGPUStringView m, void *p, void *) {
+    dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView m, void *p) {
         ++*static_cast<std::atomic<unsigned> *>(p); message(m);
     };
-    struct Device { WGPUDevice handle{}; std::atomic<bool> done{}; } device;
-    WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-    dcb.mode = WGPUCallbackMode_AllowProcessEvents; dcb.userdata1 = &device;
-    dcb.callback = [](WGPURequestDeviceStatus s, WGPUDevice d, WGPUStringView m, void *p, void *) {
-        auto &r = *static_cast<Device *>(p);
-        if (s == WGPURequestDeviceStatus_Success) r.handle = d; else message(m);
-        r.done = true;
-    };
-    wgpuAdapterRequestDevice(adapter.handle, &dd, dcb);
-    wait(device); auto d = device.handle; check(d, "device");
-    auto q = wgpuDeviceGetQueue(d);
+    auto d = at1HalOpenDevice(adapter, &dd); check(d, "device");
+    auto q = at1HalDeviceGetQueue(d);
     std::ifstream shader_file(argv[1], std::ios::binary);
     std::string shader{std::istreambuf_iterator<char>(shader_file), {}};
     check(!shader.empty(), "shader read failed");
@@ -82,105 +60,105 @@ int main(int argc, char **argv) try {
         check(b < e && e < shader.size(), "dual feature markers");
         shader.erase(b, e-b);
     }
-    WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT; source.code = {shader.data(), shader.size()};
-    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT; md.nextInChain = &source.chain;
-    auto module = wgpuDeviceCreateShaderModule(d, &md); check(module && !errors, "WGSL module rejected");
-    WGPUBindGroupLayoutEntry entries[7]; WGPUBindGroupEntry bindings[7]; WGPUBuffer buffers[6];
+    At1HalShaderModuleDescriptor md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    md.code = {shader.data(), shader.size()};
+    auto module = at1HalCompileShader(d, &md); check(module && !errors, "WGSL module rejected");
+    At1HalBindGroupLayoutEntry entries[7]; At1HalBindGroupEntry bindings[7]; At1HalBuffer buffers[6];
     for (unsigned i=0; i<7; ++i) {
-        entries[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT; entries[i].binding = i;
-        entries[i].visibility = WGPUShaderStage_Fragment;
-        bindings[i] = WGPU_BIND_GROUP_ENTRY_INIT; bindings[i].binding = i;
+        entries[i] = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT; entries[i].binding = i;
+        entries[i].visibility = At1HalShaderStage_Fragment;
+        bindings[i] = AT1_HAL_BIND_GROUP_ENTRY_INIT; bindings[i].binding = i;
         if (i==6) {
-            entries[i].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
-            entries[i].texture.viewDimension = WGPUTextureViewDimension_2D;
+            entries[i].texture.sampleType = At1HalTextureSampleType_UnfilterableFloat;
+            entries[i].texture.viewDimension = At1HalTextureViewDimension_2D;
         } else {
             const bool uniform = i==2;
-            if (uniform) entries[i].visibility |= WGPUShaderStage_Vertex;
-            entries[i].buffer.type = uniform ? WGPUBufferBindingType_Uniform : WGPUBufferBindingType_ReadOnlyStorage;
+            if (uniform) entries[i].visibility |= At1HalShaderStage_Vertex;
+            entries[i].buffer.type = uniform ? At1HalBufferBindingType_Uniform : At1HalBufferBindingType_ReadOnlyStorage;
             bindings[i].size = words[i]*4;
-            bindings[i].buffer = buffers[i] = buffer(d, words[i]*4, WGPUBufferUsage_CopyDst |
-                                                      (uniform ? WGPUBufferUsage_Uniform : WGPUBufferUsage_Storage));
+            bindings[i].buffer = buffers[i] = buffer(d, words[i]*4, At1HalBufferUsage_CopyDst |
+                                                      (uniform ? At1HalBufferUsage_Uniform : At1HalBufferUsage_Storage));
         }
     }
-    WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT; ld.entryCount = 7; ld.entries = entries;
-    auto layout = wgpuDeviceCreateBindGroupLayout(d, &ld);
-    WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT; pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &layout;
-    auto pl = wgpuDeviceCreatePipelineLayout(d, &pld);
-    WGPUVertexAttribute attrs[6];
-    const WGPUVertexFormat formats[]{WGPUVertexFormat_Float32x2,WGPUVertexFormat_Float32,WGPUVertexFormat_Float32x4,
-                                    WGPUVertexFormat_Float32x3,WGPUVertexFormat_Float32,WGPUVertexFormat_Uint32};
+    At1HalBindGroupLayoutDescriptor ld = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT; ld.entryCount = 7; ld.entries = entries;
+    auto layout = at1HalDeviceCreateBindGroupLayout(d, &ld);
+    At1HalPipelineLayoutDescriptor pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT; pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &layout;
+    auto pl = at1HalDeviceCreatePipelineLayout(d, &pld);
+    At1HalVertexAttribute attrs[6];
+    const At1HalVertexFormat formats[]{At1HalVertexFormat_Float32x2,At1HalVertexFormat_Float32,At1HalVertexFormat_Float32x4,
+                                    At1HalVertexFormat_Float32x3,At1HalVertexFormat_Float32,At1HalVertexFormat_Uint32};
     const unsigned offsets[]{0,8,12,28,40,44};
     for (unsigned i=0; i<6; ++i) {
-        attrs[i] = WGPU_VERTEX_ATTRIBUTE_INIT; attrs[i].format = formats[i]; attrs[i].offset = offsets[i]; attrs[i].shaderLocation = i;
+        attrs[i] = AT1_HAL_VERTEX_ATTRIBUTE_INIT; attrs[i].format = formats[i]; attrs[i].offset = offsets[i]; attrs[i].shaderLocation = i;
     }
-    WGPUVertexBufferLayout vb = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
-    vb.arrayStride = 48; vb.stepMode = WGPUVertexStepMode_Vertex; vb.attributeCount = 6; vb.attributes = attrs;
-    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT; color.format = WGPUTextureFormat_RGBA8Unorm;
-    WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
-    fs.module = module; fs.entryPoint = WGPUStringView{"fs", 2}; fs.targetCount = 1; fs.targets = &color;
-    WGPUConstantEntry hc = WGPU_CONSTANT_ENTRY_INIT; hc.key = WGPUStringView{"PC_SCENE_RGBA8", 14};
+    At1HalVertexBufferLayout vb = AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT;
+    vb.arrayStride = 48; vb.stepMode = At1HalVertexStepMode_Vertex; vb.attributeCount = 6; vb.attributes = attrs;
+    At1HalColorTargetState color = AT1_HAL_COLOR_TARGET_STATE_INIT; color.format = At1HalTextureFormat_RGBA8Unorm;
+    At1HalFragmentState fs = AT1_HAL_FRAGMENT_STATE_INIT;
+    fs.module = module; fs.entryPoint = At1HalStringView{"fs", 2}; fs.targetCount = 1; fs.targets = &color;
+    At1HalConstantEntry hc = AT1_HAL_CONSTANT_ENTRY_INIT; hc.key = At1HalStringView{"PC_SCENE_RGBA8", 14};
     fs.constantCount = 1; fs.constants = &hc;
-    WGPURenderPipelineDescriptor pd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    pd.layout = pl; pd.vertex.module = module; pd.vertex.entryPoint = WGPUStringView{"vs", 2};
+    At1HalRenderPipelineDescriptor pd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pd.layout = pl; pd.vertex.module = module; pd.vertex.entryPoint = At1HalStringView{"vs", 2};
     pd.vertex.bufferCount = 1; pd.vertex.buffers = &vb; pd.fragment = &fs;
-    WGPURenderPipeline pipes[2];
-    for (unsigned i=0; i<2; ++i) { hc.value = i; pipes[i] = wgpuDeviceCreateRenderPipeline(d, &pd); }
+    At1HalRenderPipeline pipes[2];
+    for (unsigned i=0; i<2; ++i) { hc.value = i; pipes[i] = at1HalDeviceCreateRenderPipeline(d, &pd); }
     check(pipes[0] && pipes[1] && !errors, "production pipeline creation failed");
-    const WGPUExtent3D extent{side,side,1};
-    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.dimension = WGPUTextureDimension_2D; td.format = color.format; td.size = extent;
-    td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
-    auto feedback = wgpuDeviceCreateTexture(d, &td);
-    bindings[6].textureView = wgpuTextureCreateView(feedback, nullptr);
-    td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
-    auto target = wgpuDeviceCreateTexture(d, &td); auto target_view = wgpuTextureCreateView(target, nullptr);
-    WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT; gd.layout = layout; gd.entryCount = 7; gd.entries = bindings;
-    auto group = wgpuDeviceCreateBindGroup(d, &gd);
-    auto vertices = buffer(d, 6*48, WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst);
-    auto readback = buffer(d, side*row, WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead);
-    WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture = target;
-    WGPUTexelCopyBufferInfo dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    const At1HalExtent3D extent{side,side,1};
+    At1HalTextureDescriptor td = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    td.format = color.format; td.size = extent;
+    td.usage = At1HalTextureUsage_TextureBinding | At1HalTextureUsage_CopyDst;
+    auto feedback = at1HalDeviceCreateTexture(d, &td);
+    bindings[6].textureView = at1HalTextureCreateView(feedback, nullptr);
+    td.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc;
+    auto target = at1HalDeviceCreateTexture(d, &td); auto target_view = at1HalTextureCreateView(target, nullptr);
+    At1HalBindGroupDescriptor gd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT; gd.layout = layout; gd.entryCount = 7; gd.entries = bindings;
+    auto group = at1HalDeviceCreateBindGroup(d, &gd);
+    auto vertices = buffer(d, 6*48, At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
+    auto readback = buffer(d, side*row, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
+    At1HalTexelCopyTextureInfo src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture = target;
+    At1HalTexelCopyBufferInfo dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
     dst.buffer = readback; dst.layout.bytesPerRow = row; dst.layout.rowsPerImage = side;
     std::ifstream input(argv[2], std::ios::binary);
     std::ofstream output(argv[3], std::ios::binary);
     const auto read = [&](auto *p, unsigned size) { check(bool(input.read(reinterpret_cast<char *>(p), size)), "fixture packet read"); };
     std::array<char, side*side*4> feedback_data;
     read(feedback_data.data(), feedback_data.size());
-    WGPUTexelCopyTextureInfo fb = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; fb.texture = feedback;
-    WGPUTexelCopyBufferLayout fb_layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    At1HalTexelCopyTextureInfo fb = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; fb.texture = feedback;
+    At1HalTexelCopyBufferLayout fb_layout = AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     fb_layout.bytesPerRow = side*4; fb_layout.rowsPerImage = side;
-    wgpuQueueWriteTexture(q, &fb, feedback_data.data(), feedback_data.size(), &fb_layout, &extent);
+    at1HalQueueWriteTexture(q, &fb, feedback_data.data(), feedback_data.size(), &fb_layout, &extent);
     unsigned cases; read(&cases, 4);
     for (unsigned k=0; k<cases; ++k) {
         unsigned hd; read(&hd, 4); check(hd<=1, "fixture source kind");
         std::array<char, 6*48> v;
-        read(v.data(), v.size()); wgpuQueueWriteBuffer(q, vertices, 0, v.data(), v.size());
+        read(v.data(), v.size()); at1HalQueueWriteBuffer(q, vertices, 0, v.data(), v.size());
         for (unsigned i=0; i<6; ++i) {
             std::vector<char> data(words[i]*4); read(data.data(), data.size());
-            wgpuQueueWriteBuffer(q, buffers[i], 0, data.data(), data.size());
+            at1HalQueueWriteBuffer(q, buffers[i], 0, data.data(), data.size());
         }
-        auto encoder = wgpuDeviceCreateCommandEncoder(d, nullptr);
-        WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        ca.view = target_view; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
-        WGPURenderPassDescriptor rp = WGPU_RENDER_PASS_DESCRIPTOR_INIT; rp.colorAttachmentCount = 1; rp.colorAttachments = &ca;
-        auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &rp);
-        wgpuRenderPassEncoderSetPipeline(pass, pipes[hd]); wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
-        wgpuRenderPassEncoderSetVertexBuffer(pass, 0, vertices, 0, 6*48);
-        wgpuRenderPassEncoderDraw(pass, 6, 1, 0, 0); wgpuRenderPassEncoderEnd(pass);
-        wgpuCommandEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
-        auto command = wgpuCommandEncoderFinish(encoder, nullptr); wgpuQueueSubmit(q, 1, &command);
-        struct Map { WGPUMapAsyncStatus status{}; bool done{}; } map;
-        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_AllowProcessEvents; cb.userdata1 = &map;
-        cb.callback = [](WGPUMapAsyncStatus s, WGPUStringView, void *p, void *) { *static_cast<Map *>(p) = {s,true}; };
-        wgpuBufferMapAsync(readback, WGPUMapMode_Read, 0, side*row, cb);
-        wgpuDevicePoll(d, true, nullptr); wgpuInstanceProcessEvents(instance);
-        check(map.done && map.status==WGPUMapAsyncStatus_Success && !errors, "offscreen submit/map failed");
-        auto data = static_cast<const char *>(wgpuBufferGetConstMappedRange(readback, 0, side*row));
+        auto encoder = at1HalBeginEncoding(d, nullptr);
+        At1HalRenderPassColorAttachment ca = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        ca.view = target_view; ca.loadOp = At1HalLoadOp_Clear; ca.storeOp = At1HalStoreOp_Store;
+        At1HalRenderPassDescriptor rp = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT; rp.colorAttachmentCount = 1; rp.colorAttachments = &ca;
+        auto pass = at1HalEncoderBeginRenderPass(encoder, &rp);
+        at1HalRenderPassSetPipeline(pass, pipes[hd]); at1HalRenderPassSetBindGroup(pass, 0, group, 0, nullptr);
+        at1HalRenderPassSetVertexBuffer(pass, 0, vertices, 0, 6*48);
+        at1HalRenderPassDraw(pass, 6, 1, 0, 0); at1HalRenderPassEnd(pass);
+        at1HalEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
+        auto command = at1HalEncoderFinish(encoder, nullptr); at1HalSubmit(q, 1, &command);
+        struct Map { At1HalMapAsyncStatus status{}; bool done{}; } map;
+        At1HalBufferMapCallbackInfo cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+        cb.userdata1 = &map;
+        cb.callback = [](At1HalMapAsyncStatus s, At1HalStringView, void *p) { *static_cast<Map *>(p) = {s,true}; };
+        at1HalBufferMapAsync(readback, At1HalMapMode_Read, 0, side*row, cb);
+        at1HalDevicePoll(d, true, nullptr);
+        check(map.done && map.status==At1HalMapAsyncStatus_Success && !errors, "offscreen submit/map failed");
+        auto data = static_cast<const char *>(at1HalBufferGetConstMappedRange(readback, 0, side*row));
         check(data, "mapped range");
         for (unsigned y=0; y<side; ++y) output.write(data+y*row,side*4);
-        wgpuBufferUnmap(readback); wgpuCommandBufferRelease(command);
-        wgpuRenderPassEncoderRelease(pass); wgpuCommandEncoderRelease(encoder);
+        at1HalBufferUnmap(readback); at1HalCommandBufferRelease(command);
+        at1HalRenderPassRelease(pass); at1HalEncoderRelease(encoder);
     }
     check(output && input.peek()==EOF && !errors, "offscreen readback file");
     std::cout << "PASS PC scene shader cases=" << cases << " dual=" << dual << " validation_errors=" << errors << '\n';

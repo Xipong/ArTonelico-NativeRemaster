@@ -24,7 +24,7 @@ def test_engine_scene_material_wgpu(tmp_path, fixture):
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include',
-        *(['-DAT1_COUNT_NATIVE_DRAWS','-Wl,--wrap=wgpuRenderPassEncoderDraw'] if fixture=='engine_scene_material_wgpu' else []),
+        *(['-DAT1_COUNT_NATIVE_DRAWS','-Wl,--wrap=at1HalRenderPassDraw'] if fixture=='engine_scene_material_wgpu' else []),
         ROOT / 'tests' / f'{fixture}.cpp', ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp',
         library, f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
     ], check=True, timeout=90)

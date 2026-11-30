@@ -10,68 +10,56 @@ namespace {
 void check(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }
 
 struct Device {
-    WGPUInstance instance{};
-    WGPUAdapter adapter{};
-    WGPUDevice device{};
-    WGPUQueue queue{};
+    At1HalContext instance{};
+    At1HalAdapter adapter{};
+    At1HalDevice device{};
+    At1HalQueue queue{};
     std::atomic<unsigned> errors{0};
     Device() {
-        instance = wgpuCreateInstance(nullptr);
-        auto options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-        options.backendType = WGPUBackendType_Vulkan;
-        options.forceFallbackAdapter = WGPU_TRUE;
-        auto ac = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-        ac.mode = WGPUCallbackMode_AllowProcessEvents; ac.userdata1 = this;
-        ac.callback = [](WGPURequestAdapterStatus s, WGPUAdapter a, WGPUStringView, void *p, void *) {
-            static_cast<Device *>(p)->adapter = s == WGPURequestAdapterStatus_Success ? a : nullptr;
-        };
-        wgpuInstanceRequestAdapter(instance, &options, ac);
-        wgpuInstanceProcessEvents(instance);
+        instance = at1HalCreateContext(nullptr);
+        auto options = AT1_HAL_ADAPTER_OPTIONS_INIT;
+        options.backendType = At1HalBackendType_Vulkan;
+        options.forceFallbackAdapter = AT1_HAL_TRUE;
+        adapter = at1HalSelectAdapter(instance, &options);
         check(adapter, "offscreen Vulkan adapter");
-        auto info = WGPU_ADAPTER_INFO_INIT;
-        wgpuAdapterGetInfo(adapter, &info);
-        check(info.backendType == WGPUBackendType_Vulkan && info.adapterType == WGPUAdapterType_CPU,
+        auto info = AT1_HAL_ADAPTER_INFO_INIT;
+        at1HalAdapterGetInfo(adapter, &info);
+        check(info.backendType == At1HalBackendType_Vulkan && info.adapterType == At1HalAdapterType_CPU,
               "expected software Vulkan");
         std::cout << "adapter=" << std::string(info.device.data, info.device.length) << '\n';
-        wgpuAdapterInfoFreeMembers(info);
-        auto desc = WGPU_DEVICE_DESCRIPTOR_INIT;
+        at1HalAdapterInfoFreeMembers(info);
+        auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
         desc.uncapturedErrorCallbackInfo.userdata1 = this;
-        desc.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const *, WGPUErrorType, WGPUStringView m, void *p, void *) {
+        desc.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView m, void *p) {
             ++static_cast<Device *>(p)->errors;
             std::cerr << std::string(m.data, m.length) << '\n';
         };
-        auto dc = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-        dc.mode = WGPUCallbackMode_AllowProcessEvents; dc.userdata1 = this;
-        dc.callback = [](WGPURequestDeviceStatus s, WGPUDevice d, WGPUStringView, void *p, void *) {
-            static_cast<Device *>(p)->device = s == WGPURequestDeviceStatus_Success ? d : nullptr;
-        };
-        wgpuAdapterRequestDevice(adapter, &desc, dc);
-        wgpuInstanceProcessEvents(instance);
+        device = at1HalOpenDevice(adapter, &desc);
         check(device, "offscreen device");
-        queue = wgpuDeviceGetQueue(device);
+        queue = at1HalDeviceGetQueue(device);
     }
-    WGPUBuffer buffer(std::size_t bytes, WGPUBufferUsage usage, const void *data = nullptr) const {
-        auto desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+    At1HalBuffer buffer(std::size_t bytes, At1HalBufferUsage usage, const void *data = nullptr) const {
+        auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size = bytes; desc.usage = usage;
-        const auto result = wgpuDeviceCreateBuffer(device, &desc);
+        const auto result = at1HalDeviceCreateBuffer(device, &desc);
         check(result, "buffer allocation");
-        if (data) wgpuQueueWriteBuffer(queue, result, 0, data, bytes);
+        if (data) at1HalQueueWriteBuffer(queue, result, 0, data, bytes);
         return result;
     }
-    std::vector<unsigned> read(WGPUBuffer buffer, std::size_t bytes) const {
-        WGPUMapAsyncStatus status = WGPUMapAsyncStatus_Aborted;
-        auto cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_AllowProcessEvents; cb.userdata1 = &status;
-        cb.callback = [](WGPUMapAsyncStatus s, WGPUStringView, void *p, void *) {
-            *static_cast<WGPUMapAsyncStatus *>(p) = s;
+    std::vector<unsigned> read(At1HalBuffer buffer, std::size_t bytes) const {
+        At1HalMapAsyncStatus status = At1HalMapAsyncStatus_Aborted;
+        auto cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
+        cb.userdata1 = &status;
+        cb.callback = [](At1HalMapAsyncStatus s, At1HalStringView, void *p) {
+            *static_cast<At1HalMapAsyncStatus *>(p) = s;
         };
-        wgpuBufferMapAsync(buffer, WGPUMapMode_Read, 0, bytes, cb);
-        wgpuDevicePoll(device, true, nullptr); wgpuInstanceProcessEvents(instance);
-        check(status == WGPUMapAsyncStatus_Success, "native image readback");
-        const auto *words = static_cast<const unsigned *>(wgpuBufferGetConstMappedRange(buffer, 0, bytes));
+        at1HalBufferMapAsync(buffer, At1HalMapMode_Read, 0, bytes, cb);
+        at1HalDevicePoll(device, true, nullptr);
+        check(status == At1HalMapAsyncStatus_Success, "native image readback");
+        const auto *words = static_cast<const unsigned *>(at1HalBufferGetConstMappedRange(buffer, 0, bytes));
         check(words, "native image map");
         std::vector<unsigned> result(words, words + bytes / 4);
-        wgpuBufferUnmap(buffer);
+        at1HalBufferUnmap(buffer);
         return result;
     }
 };
@@ -121,46 +109,46 @@ struct Fixture {
     Device gpu;
     unsigned scale, width, height, pitch;
     bool wide;
-    WGPUBuffer vram{}, tables{}, clut{};
-    WGPUBindGroupLayout layout{};
-    WGPUComputePipeline upload{};
+    At1HalBuffer vram{}, tables{}, clut{};
+    At1HalBindGroupLayout layout{};
+    At1HalComputePipeline upload{};
 
     Fixture(unsigned s, unsigned w, unsigned h, bool is_wide)
         : scale(s), width(w), height(h), pitch((w + 63) & ~63u), wide(is_wide) {
         ps2::gs::build_tables();
         std::vector<unsigned> swizzle; ps2::gs::swizzle_tables(swizzle);
-        constexpr auto usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+        constexpr auto usage = At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst;
         std::vector<unsigned> initial((ps2::gs::kMemorySize / 4) * scale * scale, 0xd76ca62au);
         vram = gpu.buffer(initial.size() * 4, usage, initial.data());
         tables = gpu.buffer(swizzle.size() * 4, usage, swizzle.data());
         clut = gpu.buffer(2048, usage);
-        std::array<WGPUBindGroupLayoutEntry, 8> entries;
+        std::array<At1HalBindGroupLayoutEntry, 8> entries;
         for (unsigned i = 0; i < entries.size(); ++i) {
-            auto &e = entries[i]; e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-            e.binding = i; e.visibility = WGPUShaderStage_Compute;
-            e.buffer.type = i == 2 ? WGPUBufferBindingType_Uniform :
-                (i == 1 || i == 3 || i == 6) ? WGPUBufferBindingType_ReadOnlyStorage : WGPUBufferBindingType_Storage;
+            auto &e = entries[i]; e = AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+            e.binding = i; e.visibility = At1HalShaderStage_Compute;
+            e.buffer.type = i == 2 ? At1HalBufferBindingType_Uniform :
+                (i == 1 || i == 3 || i == 6) ? At1HalBufferBindingType_ReadOnlyStorage : At1HalBufferBindingType_Storage;
             e.buffer.hasDynamicOffset = i == 2;
             if (i == 2) e.buffer.minBindingSize = 256;
         }
-        auto desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        auto desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
         desc.entries = entries.data(); desc.entryCount = entries.size();
-        layout = wgpuDeviceCreateBindGroupLayout(gpu.device, &desc);
+        layout = at1HalDeviceCreateBindGroupLayout(gpu.device, &desc);
         Context ctx{gpu.device, gpu.queue, vram, tables, clut, layout, scale, kFixtureGsShader};
         check(scene_init(ctx), "production scene init");
         scene_extent(width, height, 640, 448, wide);
 
-        auto source = WGPU_SHADER_SOURCE_WGSL_INIT; source.code = sv(kFixtureGsShader);
-        auto md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT; md.nextInChain = &source.chain;
-        const auto module = wgpuDeviceCreateShaderModule(gpu.device, &md);
-        auto pd = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT; pd.bindGroupLayoutCount = 1; pd.bindGroupLayouts = &layout;
-        const auto pl = wgpuDeviceCreatePipelineLayout(gpu.device, &pd);
-        auto constant = WGPU_CONSTANT_ENTRY_INIT; constant.key = sv("SCALE"); constant.value = scale;
-        auto cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        auto md = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.code = sv(kFixtureGsShader);
+        const auto module = at1HalCompileShader(gpu.device, &md);
+        auto pd = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT; pd.bindGroupLayoutCount = 1; pd.bindGroupLayouts = &layout;
+        const auto pl = at1HalDeviceCreatePipelineLayout(gpu.device, &pd);
+        auto constant = AT1_HAL_CONSTANT_ENTRY_INIT; constant.key = sv("SCALE"); constant.value = scale;
+        auto cd = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = pl; cd.compute.module = module; cd.compute.entryPoint = sv("upload");
         cd.compute.constantCount = 1; cd.compute.constants = &constant;
-        upload = wgpuDeviceCreateComputePipeline(gpu.device, &cd);
-        wgpuPipelineLayoutRelease(pl); wgpuShaderModuleRelease(module);
+        upload = at1HalDeviceCreateComputePipeline(gpu.device, &cd);
+        at1HalPipelineLayoutRelease(pl); at1HalShaderModuleRelease(module);
         check(upload && !gpu.errors, "production upload pipeline");
     }
 
@@ -177,10 +165,10 @@ struct Fixture {
         for (unsigned i = 0; i < initial.size(); ++i)
             initial[i] = ((37*i + 19) & 255u) << 24 | ((53*i + 31) & 255u) << 16
                 | ((17*i + 43) & 255u) << 8 | ((23*i + 73) & 255u);
-        auto target = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; target.texture = SC.gen->color;
-        auto rows = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT; rows.bytesPerRow = width * 4; rows.rowsPerImage = height;
-        const WGPUExtent3D size{width, height, 1};
-        wgpuQueueWriteTexture(gpu.queue, &target, initial.data(), initial.size() * 4, &rows, &size);
+        auto target = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; target.texture = SC.gen->color;
+        auto rows = AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT; rows.bytesPerRow = width * 4; rows.rowsPerImage = height;
+        const At1HalExtent3D size{width, height, 1};
+        at1HalQueueWriteTexture(gpu.queue, &target, initial.data(), initial.size() * 4, &rows, &size);
 
         std::vector<unsigned> arena(tiles.size() * 12), coverage(640 * 448);
         unsigned total = 0;
@@ -214,37 +202,37 @@ struct Fixture {
             check(parameters.at(op.param / 256)[24] == (batched ? 2u : 1u), "wrong canvas source mode");
         }
 
-        const auto param_buf = gpu.buffer(parameters.size() * 256, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst,
+        const auto param_buf = gpu.buffer(parameters.size() * 256, At1HalBufferUsage_Uniform | At1HalBufferUsage_CopyDst,
                                           parameters.data());
-        const auto data_buf = gpu.buffer(arena.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst, arena.data());
-        const WGPUBuffer dummy[]{gpu.buffer(256, WGPUBufferUsage_Storage), gpu.buffer(256, WGPUBufferUsage_Storage),
-                                 gpu.buffer(256, WGPUBufferUsage_Storage)};
-        const WGPUBuffer buffers[]{vram, tables, param_buf, data_buf, clut, dummy[0], dummy[1], dummy[2]};
-        WGPUBindGroupEntry entries[8];
+        const auto data_buf = gpu.buffer(arena.size() * 4, At1HalBufferUsage_Storage | At1HalBufferUsage_CopyDst, arena.data());
+        const At1HalBuffer dummy[]{gpu.buffer(256, At1HalBufferUsage_Storage), gpu.buffer(256, At1HalBufferUsage_Storage),
+                                 gpu.buffer(256, At1HalBufferUsage_Storage)};
+        const At1HalBuffer buffers[]{vram, tables, param_buf, data_buf, clut, dummy[0], dummy[1], dummy[2]};
+        At1HalBindGroupEntry entries[8];
         for (unsigned i = 0; i < 8; ++i) {
-            entries[i] = WGPU_BIND_GROUP_ENTRY_INIT; entries[i].binding = i; entries[i].buffer = buffers[i];
-            entries[i].size = i == 2 ? 256 : WGPU_WHOLE_SIZE;
+            entries[i] = AT1_HAL_BIND_GROUP_ENTRY_INIT; entries[i].binding = i; entries[i].buffer = buffers[i];
+            entries[i].size = i == 2 ? 256 : AT1_HAL_WHOLE_SIZE;
         }
-        auto bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT; bd.layout = layout; bd.entryCount = 8; bd.entries = entries;
-        const auto group = wgpuDeviceCreateBindGroup(gpu.device, &bd);
-        const auto readback = gpu.buffer(std::size_t(pitch) * height * 4, WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead);
-        const auto encoder = wgpuDeviceCreateCommandEncoder(gpu.device, nullptr);
+        auto bd = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT; bd.layout = layout; bd.entryCount = 8; bd.entries = entries;
+        const auto group = at1HalDeviceCreateBindGroup(gpu.device, &bd);
+        const auto readback = gpu.buffer(std::size_t(pitch) * height * 4, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
+        const auto encoder = at1HalBeginEncoding(gpu.device, nullptr);
         check(!scene_encode(encoder, 0, nullptr, group) && LV.cursor == 0, "mirror ran before upload");
-        const auto pass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
-        wgpuComputePassEncoderSetPipeline(pass, upload);
-        wgpuComputePassEncoderSetBindGroup(pass, 0, group, 1, &canonical_param);
+        const auto pass = at1HalEncoderBeginComputePass(encoder, nullptr);
+        at1HalComputePassSetPipeline(pass, upload);
+        at1HalComputePassSetBindGroup(pass, 0, group, 1, &canonical_param);
         const auto groups = (total + 63) / 64;
-        wgpuComputePassEncoderDispatchWorkgroups(pass, std::min(groups, 1024u), (groups + 1023) / 1024, 1);
-        wgpuComputePassEncoderEnd(pass); wgpuComputePassEncoderRelease(pass);
+        at1HalComputePassDispatchWorkgroups(pass, std::min(groups, 1024u), (groups + 1023) / 1024, 1);
+        at1HalComputePassEnd(pass); at1HalComputePassRelease(pass);
         check(!scene_encode(encoder, 1, nullptr, group), "mirror left compute pass open");
-        auto destination = WGPU_TEXEL_COPY_BUFFER_INFO_INIT; destination.buffer = readback;
+        auto destination = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; destination.buffer = readback;
         destination.layout.bytesPerRow = pitch * 4; destination.layout.rowsPerImage = height;
-        wgpuCommandEncoderCopyTextureToBuffer(encoder, &target, &destination, &size);
+        at1HalEncoderCopyTextureToBuffer(encoder, &target, &destination, &size);
         // Exercise real encoder ownership of transient canvas bind groups
         // and textures after the recording owner drops its references.
         if (batched) scene_submitted();
-        const auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
-        wgpuQueueSubmit(gpu.queue, 1, &commands);
+        const auto commands = at1HalEncoderFinish(encoder, nullptr);
+        at1HalSubmit(gpu.queue, 1, &commands);
         const auto padded = gpu.read(readback, std::size_t(pitch) * height * 4);
         std::vector<unsigned> actual(initial.size());
         unsigned changed = 0, untouched = 0;
@@ -270,9 +258,9 @@ struct Fixture {
                   << " uploads=" << tiles.size() << " mirrors=" << expected_mirrors
                   << " checked=" << actual.size() << " changed=" << changed << " untouched=" << untouched << '\n';
         if (!batched) scene_submitted();
-        wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder); wgpuBufferRelease(readback);
-        wgpuBindGroupRelease(group); wgpuBufferRelease(param_buf); wgpuBufferRelease(data_buf);
-        for (const auto buffer : dummy) wgpuBufferRelease(buffer);
+        at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder); at1HalBufferRelease(readback);
+        at1HalBindGroupRelease(group); at1HalBufferRelease(param_buf); at1HalBufferRelease(data_buf);
+        for (const auto buffer : dummy) at1HalBufferRelease(buffer);
         return actual;
     }
 };

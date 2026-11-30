@@ -23,16 +23,16 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
     const bool freeze_chrome=actor && blend_chrome;
     constexpr unsigned background=0x5d9f4c1e,replay_background=0xa8327fbc;
     std::vector<unsigned> initial(f.width*f.height,background);
-    auto target=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;target.texture=SC.gen->color;
-    auto replay_target=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto target=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;target.texture=SC.gen->color;
+    auto replay_target=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     auto replay=make_gen(f.width,f.height,640,448,false);
     check(bool(replay),"dialogue replay attachment");
     replay_target.texture=replay->color;
-    auto rows=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=f.width*4;rows.rowsPerImage=f.height;
-    const WGPUExtent3D size{f.width,f.height,1};
-    wgpuQueueWriteTexture(f.gpu.queue,&target,initial.data(),initial.size()*4,&rows,&size);
+    auto rows=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=f.width*4;rows.rowsPerImage=f.height;
+    const At1HalExtent3D size{f.width,f.height,1};
+    at1HalQueueWriteTexture(f.gpu.queue,&target,initial.data(),initial.size()*4,&rows,&size);
     std::fill(initial.begin(),initial.end(),replay_background);
-    wgpuQueueWriteTexture(f.gpu.queue,&replay_target,initial.data(),initial.size()*4,&rows,&size);
+    at1HalQueueWriteTexture(f.gpu.queue,&replay_target,initial.data(),initial.size()*4,&rows,&size);
 
     // Admit the actual unclobbered canvas through the real renderer bridge.
     // This is a controlled full-screen CT24 target, not a gameplay capture.
@@ -93,7 +93,7 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
             setup[0]|=2u|16u;setup[7]|=1u<<20;rect[13]=0x40fafafau;
             setup[12]=texture_block;setup[13]=1;
             setup[25]=texture_block*256;setup[26]=1;setup[28]=6u|(5u<<4);setup[29]=~0u;
-            wgpuQueueWriteBuffer(f.gpu.queue,f.vram,std::uint64_t(setup[25])*f.scale*f.scale,&texel,sizeof texel);
+            at1HalQueueWriteBuffer(f.gpu.queue,f.vram,std::uint64_t(setup[25])*f.scale*f.scale,&texel,sizeof texel);
             SC.gen->memory_layout={SC.fbp,SC.fbw,SC.fpsm,SC.zbp,SC.zpsm,SC.logical_w,SC.logical_h,
                 SC.width,SC.height,f.scale,scene_x_projection(scale),true,false};
         }
@@ -122,8 +122,8 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
                 setup[25]=texture_block*256;setup[26]=4;setup[28]=6u|(5u<<4)|(24u<<11);setup[29]=0xfu;
                 check((scene_pages(texture_block,4,0x24u,{0,0,0,0})&SC.color_pages).any(),
                       "actor-tip fixture lost the packed page alias");
-                wgpuQueueWriteBuffer(f.gpu.queue,f.vram,std::uint64_t(setup[25])*f.scale*f.scale,&word,sizeof word);
-                wgpuQueueWriteBuffer(f.gpu.queue,f.clut,index*sizeof palette,&palette,sizeof palette);
+                at1HalQueueWriteBuffer(f.gpu.queue,f.vram,std::uint64_t(setup[25])*f.scale*f.scale,&word,sizeof word);
+                at1HalQueueWriteBuffer(f.gpu.queue,f.clut,index*sizeof palette,&palette,sizeof palette);
                 scene_position(2);
             }
             SceneBatch tip{rect.data(),1,setup.data(),1,0,10,1,0,0,false,false,
@@ -253,22 +253,22 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
         check(texture && texture.dialogue.shown_at(ticket.source) && texture.dialogue.generation==texture.generation &&
               texture.dialogue.serial==ticket.serial,"texture seal lost its actual painted balloon");
     }
-    const auto param=f.gpu.buffer(256,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst,parameters.data());
-    const auto data=f.gpu.buffer(canvas.rgba.size()*4,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst,canvas.rgba.data());
-    const WGPUBuffer dummy[]{f.gpu.buffer(256,WGPUBufferUsage_Storage),f.gpu.buffer(256,WGPUBufferUsage_Storage),
-                             f.gpu.buffer(256,WGPUBufferUsage_Storage)};
-    const WGPUBuffer buffers[]{f.vram,f.tables,param,data,f.clut,dummy[0],dummy[1],dummy[2]};
-    WGPUBindGroupEntry entries[8];
+    const auto param=f.gpu.buffer(256,At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst,parameters.data());
+    const auto data=f.gpu.buffer(canvas.rgba.size()*4,At1HalBufferUsage_Storage|At1HalBufferUsage_CopyDst,canvas.rgba.data());
+    const At1HalBuffer dummy[]{f.gpu.buffer(256,At1HalBufferUsage_Storage),f.gpu.buffer(256,At1HalBufferUsage_Storage),
+                             f.gpu.buffer(256,At1HalBufferUsage_Storage)};
+    const At1HalBuffer buffers[]{f.vram,f.tables,param,data,f.clut,dummy[0],dummy[1],dummy[2]};
+    At1HalBindGroupEntry entries[8];
     for(unsigned i=0;i<8;++i) {
-        entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].buffer=buffers[i];
-        entries[i].size=i==2?256:WGPU_WHOLE_SIZE;
+        entries[i]=AT1_HAL_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].buffer=buffers[i];
+        entries[i].size=i==2?256:AT1_HAL_WHOLE_SIZE;
     }
-    auto bd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;bd.layout=f.layout;bd.entryCount=8;bd.entries=entries;
-    const auto group=wgpuDeviceCreateBindGroup(f.gpu.device,&bd);
+    auto bd=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;bd.layout=f.layout;bd.entryCount=8;bd.entries=entries;
+    const auto group=at1HalDeviceCreateBindGroup(f.gpu.device,&bd);
     const auto bytes=std::size_t(f.pitch)*f.height*4;
-    const auto readback=f.gpu.buffer(bytes*2,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+    const auto readback=f.gpu.buffer(bytes*2,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
     if (side) scene_prepare(data);
-    const auto encoder=wgpuDeviceCreateCommandEncoder(f.gpu.device,nullptr);
+    const auto encoder=at1HalBeginEncoding(f.gpu.device,nullptr);
     check(!scene_encode(encoder,0,nullptr,group) && LV.cursor==0,"dialogue scene ran before source boundary");
     if (freeze_chrome) {
         check(!scene_encode(encoder,1,nullptr,group) && LV.cursor==3,"first native batch crossed the late freeze");
@@ -281,13 +281,13 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
         const auto *ink=std::get_if<OrderedSceneFrame::Canvas>(&owner.motion->native->actions.front());
         check(ink && replay_held_canvas(encoder,replay->color,replay->color_view,*ink),"actual dialogue ink did not replay");
     }
-    auto destination=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;destination.buffer=readback;
+    auto destination=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;destination.buffer=readback;
     destination.layout.bytesPerRow=f.pitch*4;destination.layout.rowsPerImage=f.height;
-    wgpuCommandEncoderCopyTextureToBuffer(encoder,&target,&destination,&size);
+    at1HalEncoderCopyTextureToBuffer(encoder,&target,&destination,&size);
     destination.layout.offset=bytes;
-    wgpuCommandEncoderCopyTextureToBuffer(encoder,&replay_target,&destination,&size);
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(f.gpu.queue,1,&commands);
+    at1HalEncoderCopyTextureToBuffer(encoder,&replay_target,&destination,&size);
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(f.gpu.queue,1,&commands);
     const auto actual=f.gpu.read(readback,bytes*2);
 
     // Independent rational-area oracle: invert the fitted scene chart at
@@ -376,9 +376,9 @@ void dialogue_canvas(Fixture &f,const at1::native_ui::Canvas &canvas,unsigned in
              <<" high_lane_freeze="<<freeze_chrome<<" max_rgb_lsb="<<max_error<<'\n';
     scene_submitted();
     scene_motion_capture(false);
-    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);wgpuBufferRelease(readback);
-    wgpuBindGroupRelease(group);wgpuBufferRelease(param);wgpuBufferRelease(data);
-    for(const auto buffer:dummy)wgpuBufferRelease(buffer);
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);at1HalBufferRelease(readback);
+    at1HalBindGroupRelease(group);at1HalBufferRelease(param);at1HalBufferRelease(data);
+    for(const auto buffer:dummy)at1HalBufferRelease(buffer);
 }
 
 void dialogue_receipt_banks(Fixture &f) {

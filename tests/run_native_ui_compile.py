@@ -18,7 +18,7 @@ def win(path):
 def main():
     out = Path(os.environ['AGENT_OUT_DIR'])
     compiler = WORK / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
-    sdk = ROOT / 'third_party/webgpu-headers'
+    sdk = ROOT / 'native/hal'
     env = os.environ.copy()
     env['TEMP'] = env['TMP'] = win(Path(os.environ['AGENT_RUN_DIR']))
     env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':') if s and s.split('/')[0] not in ('TEMP', 'TMP')] + ['TEMP', 'TMP'])

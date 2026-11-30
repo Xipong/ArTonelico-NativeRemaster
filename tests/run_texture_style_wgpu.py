@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import struct
 
-from hal_test_support import hal_wgpu as wgpu
 
 from cpp_source import scope
 
@@ -13,6 +12,8 @@ SHADER = ROOT / 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
 
 
 def main():
+    import wgpu
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-dir', type=Path, required=True)
     args = parser.parse_args()

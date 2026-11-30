@@ -4,33 +4,33 @@
 #include <iostream>
 #include <vector>
 
-struct WGPUBufferImpl {
+struct At1HalBufferImpl {
     std::vector<std::byte> bytes;
     unsigned refs=1;
 };
 namespace {
 unsigned writes{},created{},destroyed{};
 unsigned alignment=256;
-WGPUDevice device=reinterpret_cast<WGPUDevice>(1);
-WGPUQueue queue=reinterpret_cast<WGPUQueue>(2);
+At1HalDevice device=reinterpret_cast<At1HalDevice>(1);
+At1HalQueue queue=reinterpret_cast<At1HalQueue>(2);
 }
-extern "C" WGPUStatus wgpuDeviceGetLimits(WGPUDevice,WGPULimits *limits) {
+extern "C" At1HalStatus at1HalDeviceGetLimits(At1HalDevice,At1HalLimits *limits) {
     limits->minUniformBufferOffsetAlignment=alignment;
     limits->minStorageBufferOffsetAlignment=alignment;
     limits->maxBufferSize=1u<<24;
-    return WGPUStatus_Success;
+    return At1HalStatus_Success;
 }
-extern "C" WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice,const WGPUBufferDescriptor *desc) {
-    assert((desc->usage&WGPUBufferUsage_CopyDst)!=0);
+extern "C" At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *desc) {
+    assert((desc->usage&At1HalBufferUsage_CopyDst)!=0);
     ++created;
-    return new WGPUBufferImpl{std::vector<std::byte>(desc->size,std::byte{0xcc})};
+    return new At1HalBufferImpl{std::vector<std::byte>(desc->size,std::byte{0xcc})};
 }
-extern "C" void wgpuBufferAddRef(WGPUBuffer buffer) { ++buffer->refs; }
-extern "C" void wgpuBufferRelease(WGPUBuffer buffer) {
+extern "C" void at1HalBufferAddRef(At1HalBuffer buffer) { ++buffer->refs; }
+extern "C" void at1HalBufferRelease(At1HalBuffer buffer) {
     assert(buffer && buffer->refs);
     if(!--buffer->refs) { ++destroyed;delete buffer; }
 }
-extern "C" void wgpuQueueWriteBuffer(WGPUQueue q,WGPUBuffer buffer,std::uint64_t offset,
+extern "C" void at1HalQueueWriteBuffer(At1HalQueue q,At1HalBuffer buffer,std::uint64_t offset,
                                     const void *data,std::size_t bytes) {
     assert(q==queue && offset+bytes<=buffer->bytes.size());
     assert(offset%4==0 && bytes%4==0);
@@ -51,14 +51,14 @@ template<std::size_t Words> void equal(NativeBufferSlice slice,const Values<Word
 }
 
 template<std::size_t Words> void immutable_pages() {
-    NativeParameterArena<Words,WGPUBufferUsage_Uniform,true> arena;
+    NativeParameterArena<Words,At1HalBufferUsage_Uniform,true> arena;
     std::vector<NativeBufferSlice> retained;
     constexpr unsigned count=4097;
     const auto begin=writes;
     for(unsigned i=0;i<count;++i) {
         const auto slice=arena.upload(device,queue,value<Words>(i));
         assert(slice.offset%alignment==0);
-        wgpuBufferAddRef(slice.buffer);
+        at1HalBufferAddRef(slice.buffer);
         retained.push_back(slice);
         // This stands in for a binding retained across a page rollover and
         // several later encoders. Before its ordered handoff, flush the tail.
@@ -78,7 +78,7 @@ template<std::size_t Words> void immutable_pages() {
     // Arena retirement cannot revoke buffers already owned by older frames.
     arena.reset();
     for(unsigned i=0;i<count;++i)equal(retained[i],value<Words>(i));
-    for(auto slice:retained)wgpuBufferRelease(slice.buffer);
+    for(auto slice:retained)at1HalBufferRelease(slice.buffer);
     std::cout<<Words*4<<"-byte parameters: "<<count<<" records, "<<writes-begin
              <<" queue writes including three ordered handoffs; retained bytes exact\n";
 }
@@ -91,7 +91,7 @@ int main() {
         immutable_pages<160>();
     }
     {
-        NativeParameterArena<52,WGPUBufferUsage_Uniform,true> staged;
+        NativeParameterArena<52,At1HalBufferUsage_Uniform,true> staged;
         const auto before=writes;
         const auto initial=staged.upload(device,queue,value<52>(10));
         const auto pending=staged.upload(device,queue,value<52>(10));
@@ -110,10 +110,10 @@ int main() {
     }
     // Immediate/GPU-written arenas keep their contract and do not overwrite
     // a reserved output when a later CPU value is published.
-    NativeParameterArena<4,WGPUBufferUsage_Storage> immediate;
+    NativeParameterArena<4,At1HalBufferUsage_Storage> immediate;
     const auto before=writes;
     auto first=immediate.upload(device,queue,value<4>(1));
-    wgpuBufferAddRef(first.buffer);
+    at1HalBufferAddRef(first.buffer);
     auto output=immediate.reserve(device);
     std::fill_n(output.buffer->bytes.data()+output.offset,output.size,std::byte{0x7b});
     auto next=immediate.upload(device,queue,value<4>(2));
@@ -121,6 +121,6 @@ int main() {
     immediate.flush();assert(writes==before+2);
     equal(first,value<4>(1));equal(next,value<4>(2));
     for(unsigned i=0;i<output.size;++i)assert(output.buffer->bytes[output.offset+i]==std::byte{0x7b});
-    immediate.reset();wgpuBufferRelease(first.buffer);
+    immediate.reset();at1HalBufferRelease(first.buffer);
     assert(created==destroyed);
 }

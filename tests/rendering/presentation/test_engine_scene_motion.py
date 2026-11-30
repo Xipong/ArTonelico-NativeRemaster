@@ -41,7 +41,7 @@ def _run_scene_wgpu(tmp_path, assets=()):
         '-I', ENGINE / 'include', '-I', sdk / 'include',
         '-I', runtime_source/'include', '-DAT1_MOTION_WITNESS_TEST',
         '-DAT1_MOTION_TEST_WRAP_NEW', '-Wl,--wrap=_Znwm',
-        '-Wl,--wrap=wgpuBufferGetSize,--wrap=wgpuBufferGetUsage',
+        '-Wl,--wrap=at1HalBufferGetSize,--wrap=at1HalBufferGetUsage',
         ROOT / 'tests/rendering/presentation' / 'engine_scene_motion_wgpu.cpp', ENGINE / 'scene_motion.cpp',
         ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'motion_presenter.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'scene_renderer.cpp',
         ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp', runtime_source/'src/os.cpp', library,

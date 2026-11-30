@@ -369,7 +369,7 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
     helper = project/'tools/texture_localization_variants_cpu.cpp'
     gpu = runtime_dir/'runtime/src/gs/gpu'
     includes = (gpu, runtime_dir/'runtime/src', runtime_dir/'runtime/include', project/'src', project/'tests',
-                project/'third_party/webgpu-headers/include')
+                project/'native/hal/include')
     binary = obj/'texture-format-keys'
     cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-DPS2_GPU',
            '-ffp-contract=off', '-pthread', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

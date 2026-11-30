@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Compile complete shipping shaders and startup layouts with the production direct HAL adapter.
+"""Compile shipping shaders and startup layouts using the independent wgpu-py reference backend.
 
 This is an explicit acceptance command: missing wgpu, an unavailable requested
-backend, shader validation errors or SDK drift fail the command, never skip it.
+backend or shader validation errors fail the command.
 No retail data, game window or user saves are read. This validates shaders and
 pipeline layouts; it does not establish Windows gameplay or hardware timing.
 The default scope is all shipping startup shaders. --scope native validates
@@ -30,14 +30,8 @@ def validate(backend: str, scope: str = 'all') -> dict:
     os.environ['WGPU_BACKEND_TYPE'] = {
         'vulkan': 'Vulkan', 'gl': 'OpenGL', 'dx12': 'D3D12', 'metal': 'Metal',
     }[backend]
-    from hal_test_support import load_hal_wgpu
-    wgpu = load_hal_wgpu()
-    from wgpu.backends.wgpu_native._ffi import lib_version_info
+    import wgpu
 
-    pin = ROOT / 'third_party/webgpu-headers/manifest.json'
-    expected = tuple(int(part) for part in json.loads(pin.read_text())['wgpu_native']['tag'].removeprefix('v').split('.'))
-    if tuple(lib_version_info) != expected:
-        raise RuntimeError(f'Python descriptors differ from production headers: {lib_version_info}, expected {expected}')
     adapter = wgpu.gpu.request_adapter_sync(power_preference='low-power')
     info = dict(adapter.info)
     if info['backend_type'] != BACKENDS[backend]:
@@ -178,7 +172,7 @@ def validate(backend: str, scope: str = 'all') -> dict:
     description = ('complete shipping WGSL modules and startup pipeline layouts' if scope == 'all' else
                    'complete native renderer WGSL module, production layout, original and HD texture constants')
     return {'scope': description + '; no game or physical GPU acceptance', 'shader_scope': scope,
-            'adapter': info, 'wgpu_python': wgpu.__version__, 'graphics': 'direct-wgpu-hal', 'c_abi': list(lib_version_info),
+            'adapter': info, 'wgpu_python': wgpu.__version__, 'graphics': 'wgpu-py-reference',
             'source_sha256': hashes, 'cases_passed': len(cases), 'cases': cases}
 
 

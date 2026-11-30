@@ -276,33 +276,33 @@ fn wave_diagonal(band: u32) -> vec4f {
 }
 
 )";
-constexpr WGPUStringView name(std::string_view value) { return {value.data(), value.size()}; }
-constexpr WGPUBlendComponent blend(WGPUBlendFactor src, WGPUBlendFactor dst) {
-    return {WGPUBlendOperation_Add, src, dst};
+constexpr At1HalStringView name(std::string_view value) { return {value.data(), value.size()}; }
+constexpr At1HalBlendComponent blend(At1HalBlendFactor src, At1HalBlendFactor dst) {
+    return {At1HalBlendOperation_Add, src, dst};
 }
 
-WGPURenderPipeline pipeline(WGPUDevice device, WGPUShaderModule module,
-                            WGPUPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
+At1HalRenderPipeline pipeline(At1HalDevice device, At1HalShaderModule module,
+                            At1HalPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
                             bool interpolate,bool sprite=false) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
     const bool subtractive = paint == Paint::subtractive_rgb;
-    constexpr auto one = WGPUBlendFactor_One;
-    constexpr auto inverse = WGPUBlendFactor_OneMinusSrcAlpha;
-    const WGPUBlendState alpha{subtractive ? WGPUBlendComponent{WGPUBlendOperation_ReverseSubtract,one,one} :
+    constexpr auto one = At1HalBlendFactor_One;
+    constexpr auto inverse = At1HalBlendFactor_OneMinusSrcAlpha;
+    const At1HalBlendState alpha{subtractive ? At1HalBlendComponent{At1HalBlendOperation_ReverseSubtract,one,one} :
         blend(one, (paint==Paint::additive || paint==Paint::surface_additive || rgb_only) ? one : inverse),
-        blend(one,paint==Paint::source_over_replace_alpha ? WGPUBlendFactor_Zero : inverse)};
-    auto color = WGPU_COLOR_TARGET_STATE_INIT;
+        blend(one,paint==Paint::source_over_replace_alpha ? At1HalBlendFactor_Zero : inverse)};
+    auto color = AT1_HAL_COLOR_TARGET_STATE_INIT;
     color.format = MaterialPipeline::color_format;
     color.blend = solid || coverage ? nullptr : &alpha;
-    if (rgb_only) color.writeMask = WGPUColorWriteMask_Red | WGPUColorWriteMask_Green | WGPUColorWriteMask_Blue;
-    auto depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+    if (rgb_only) color.writeMask = At1HalColorWriteMask_Red | At1HalColorWriteMask_Green | At1HalColorWriteMask_Blue;
+    auto depth = AT1_HAL_DEPTH_STENCIL_STATE_INIT;
     depth.format = MaterialPipeline::depth_format;
-    depth.depthCompare = near_depth==NearDepth::large ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_LessEqual;
-    depth.depthWriteEnabled = depth_write ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+    depth.depthCompare = near_depth==NearDepth::large ? At1HalCompareFunction_GreaterEqual : At1HalCompareFunction_LessEqual;
+    depth.depthWriteEnabled = depth_write ? At1HalOptionalBool_True : At1HalOptionalBool_False;
 
-    auto fragment = WGPU_FRAGMENT_STATE_INIT;
+    auto fragment = AT1_HAL_FRAGMENT_STATE_INIT;
     fragment.module = module;
     fragment.entryPoint = name(paint==Paint::surface_source_over || paint==Paint::surface_additive ? "fs_surface" :
                               paint==Paint::nonzero_source_over_rgb ? "fs_nonzero_source_over_rgb" :
@@ -311,22 +311,22 @@ WGPURenderPipeline pipeline(WGPUDevice device, WGPUShaderModule module,
     fragment.targetCount = 1;
     fragment.targets = &color;
 
-    const std::array formats{WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x2,
-                             WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float32};
+    const std::array formats{At1HalVertexFormat_Float32x3, At1HalVertexFormat_Float32x2,
+                             At1HalVertexFormat_Float32x4, At1HalVertexFormat_Float32};
     const std::array offsets{offsetof(Vertex,x), offsetof(Vertex,u), offsetof(Vertex,r), offsetof(Vertex,w)};
-    WGPUVertexAttribute attributes[4];
+    At1HalVertexAttribute attributes[4];
     for (unsigned i = 0; i < formats.size(); ++i) {
-        attributes[i] = WGPU_VERTEX_ATTRIBUTE_INIT;
+        attributes[i] = AT1_HAL_VERTEX_ATTRIBUTE_INIT;
         attributes[i].format = formats[i];
         attributes[i].offset = offsets[i];
         attributes[i].shaderLocation = i;
     }
-    WGPUVertexBufferLayout vertices[]{WGPU_VERTEX_BUFFER_LAYOUT_INIT,WGPU_VERTEX_BUFFER_LAYOUT_INIT};
-    vertices[0].stepMode = WGPUVertexStepMode_Vertex;
+    At1HalVertexBufferLayout vertices[]{AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT,AT1_HAL_VERTEX_BUFFER_LAYOUT_INIT};
+    vertices[0].stepMode = At1HalVertexStepMode_Vertex;
     vertices[0].arrayStride = sizeof(Vertex);
     vertices[0].attributeCount = formats.size();
     vertices[0].attributes = attributes;
-    WGPUVertexAttribute endpoint[]{attributes[0], attributes[3]};
+    At1HalVertexAttribute endpoint[]{attributes[0], attributes[3]};
     if (interpolate) {
         // Same immutable layout; only clip position is read from the previous pose.
         endpoint[0].shaderLocation = 4;
@@ -335,17 +335,17 @@ WGPURenderPipeline pipeline(WGPUDevice device, WGPUShaderModule module,
         vertices[1].attributeCount = 2;
         vertices[1].attributes = endpoint;
     }
-    auto desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
     desc.vertex.module = module;
     desc.vertex.entryPoint = name(sprite ? "vs_sprite" : interpolate ? "vs_interpolated" : "vs");
     desc.vertex.bufferCount = interpolate ? 2 : 1;
     desc.vertex.buffers = vertices;
-    desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
-    desc.primitive.cullMode = WGPUCullMode_None;
+    desc.primitive.topology = At1HalPrimitiveTopology_TriangleList;
+    desc.primitive.cullMode = At1HalCullMode_None;
     desc.depthStencil = &depth;
     desc.fragment = &fragment;
-    return wgpuDeviceCreateRenderPipeline(device, &desc);
+    return at1HalDeviceCreateRenderPipeline(device, &desc);
 }
 } // namespace
 
@@ -370,67 +370,65 @@ MaterialPipeline::~MaterialPipeline() { reset(); }
 
 void MaterialPipeline::reset() {
     for (auto *set : {&pipelines_, &interpolated_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
-        if (p) wgpuRenderPipelineRelease(p);
+        if (p) at1HalRenderPipelineRelease(p);
         p = nullptr;
     }
     for (auto &s : samplers_) {
-        if (s) wgpuSamplerRelease(s);
+        if (s) at1HalSamplerRelease(s);
         s = nullptr;
     }
-    if (materials_) wgpuBindGroupLayoutRelease(materials_);
+    if (materials_) at1HalBindGroupLayoutRelease(materials_);
     materials_ = nullptr;
-    if(sprites_)wgpuBindGroupLayoutRelease(sprites_);
+    if(sprites_)at1HalBindGroupLayoutRelease(sprites_);
     sprites_=nullptr;
 }
 
-bool MaterialPipeline::init(WGPUDevice device, NearDepth depth, Interpolation interpolation) {
+bool MaterialPipeline::init(At1HalDevice device, NearDepth depth, Interpolation interpolation) {
     reset();
     if (!device || (depth!=NearDepth::small && depth!=NearDepth::large) ||
         (interpolation!=Interpolation::disabled && interpolation!=Interpolation::enabled)) return false;
     depth_ = depth;
-    WGPUBindGroupLayoutEntry entries[] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
-    entries[0].visibility = entries[1].visibility = WGPUShaderStage_Fragment;
-    entries[0].texture.sampleType = WGPUTextureSampleType_Float;
-    entries[0].texture.viewDimension = WGPUTextureViewDimension_2D;
+    At1HalBindGroupLayoutEntry entries[] = {AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    entries[0].visibility = entries[1].visibility = At1HalShaderStage_Fragment;
+    entries[0].texture.sampleType = At1HalTextureSampleType_Float;
+    entries[0].texture.viewDimension = At1HalTextureViewDimension_2D;
     entries[1].binding = 1;
-    entries[1].sampler.type = WGPUSamplerBindingType_Filtering;
-    auto material_desc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    entries[1].sampler.type = At1HalSamplerBindingType_Filtering;
+    auto material_desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     material_desc.entryCount = 2;
     material_desc.entries = entries;
-    materials_ = wgpuDeviceCreateBindGroupLayout(device, &material_desc);
+    materials_ = at1HalDeviceCreateBindGroupLayout(device, &material_desc);
     if (!materials_) return false;
     for (unsigned i = 0; i < samplers_.size(); ++i) {
-        auto sampler = WGPU_SAMPLER_DESCRIPTOR_INIT;
-        sampler.magFilter = sampler.minFilter = i ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
-        samplers_[i] = wgpuDeviceCreateSampler(device, &sampler);
+        auto sampler = AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
+        sampler.magFilter = sampler.minFilter = i ? At1HalFilterMode_Linear : At1HalFilterMode_Nearest;
+        samplers_[i] = at1HalDeviceCreateSampler(device, &sampler);
         if (!samplers_[i]) { reset(); return false; }
     }
-    auto layout_desc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    auto layout_desc = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     layout_desc.bindGroupLayoutCount = 1;
     layout_desc.bindGroupLayouts = &materials_;
-    const auto layout = wgpuDeviceCreatePipelineLayout(device, &layout_desc);
+    const auto layout = at1HalDeviceCreatePipelineLayout(device, &layout_desc);
     if (!layout) { reset(); return false; }
-    const WGPUBindGroupLayout groups[]{materials_,materials_};
+    const At1HalBindGroupLayout groups[]{materials_,materials_};
     layout_desc.bindGroupLayouts = groups;
     layout_desc.bindGroupLayoutCount = 2;
-    const auto coverage_layout=wgpuDeviceCreatePipelineLayout(device,&layout_desc);
-    if (!coverage_layout) { wgpuPipelineLayoutRelease(layout); reset(); return false; }
-    auto sprite_entry=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    sprite_entry.visibility=WGPUShaderStage_Vertex;sprite_entry.buffer.type=WGPUBufferBindingType_Uniform;
+    const auto coverage_layout=at1HalDeviceCreatePipelineLayout(device,&layout_desc);
+    if (!coverage_layout) { at1HalPipelineLayoutRelease(layout); reset(); return false; }
+    auto sprite_entry=AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    sprite_entry.visibility=At1HalShaderStage_Vertex;sprite_entry.buffer.type=At1HalBufferBindingType_Uniform;
     sprite_entry.buffer.hasDynamicOffset=true;sprite_entry.buffer.minBindingSize=sizeof(SpriteState);
-    auto sprite_desc=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    auto sprite_desc=AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
-    sprites_=wgpuDeviceCreateBindGroupLayout(device,&sprite_desc);
-    const WGPUBindGroupLayout sprite_groups[]{materials_,materials_,sprites_};
+    sprites_=at1HalDeviceCreateBindGroupLayout(device,&sprite_desc);
+    const At1HalBindGroupLayout sprite_groups[]{materials_,materials_,sprites_};
     layout_desc.bindGroupLayouts=sprite_groups;layout_desc.bindGroupLayoutCount=3;
-    const auto sprite_layout=sprites_ ? wgpuDeviceCreatePipelineLayout(device,&layout_desc) : nullptr;
-    if(!sprite_layout) { wgpuPipelineLayoutRelease(layout);wgpuPipelineLayoutRelease(coverage_layout);reset();return false; }
+    const auto sprite_layout=sprites_ ? at1HalDeviceCreatePipelineLayout(device,&layout_desc) : nullptr;
+    if(!sprite_layout) { at1HalPipelineLayoutRelease(layout);at1HalPipelineLayoutRelease(coverage_layout);reset();return false; }
     const auto create = [&](Pipelines &set, std::string_view code, bool interpolate,bool sprite=false) {
-        auto wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-        wgsl.code = name(code);
-        auto module_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-        module_desc.nextInChain = &wgsl.chain;
-        const auto module = wgpuDeviceCreateShaderModule(device, &module_desc);
+        auto module_desc = AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        module_desc.code = name(code);
+        const auto module = at1HalCompileShader(device, &module_desc);
         bool ready = module != nullptr;
         if (module) {
             for (unsigned i = 0; ready && i < set.size(); ++i) {
@@ -442,7 +440,7 @@ bool MaterialPipeline::init(WGPUDevice device, NearDepth depth, Interpolation in
                     ready = variant != nullptr;
                 }
             }
-            wgpuShaderModuleRelease(module);
+            at1HalShaderModuleRelease(module);
         }
         return ready;
     };
@@ -453,34 +451,34 @@ bool MaterialPipeline::init(WGPUDevice device, NearDepth depth, Interpolation in
         ready = create(interpolated_, motion, true);
     }
     if(ready) { std::string code(shader);code.append(sprite_vertex);ready=create(sprite_pipelines_,code,false,true); }
-    wgpuPipelineLayoutRelease(layout);
-    wgpuPipelineLayoutRelease(coverage_layout);
-    wgpuPipelineLayoutRelease(sprite_layout);
+    at1HalPipelineLayoutRelease(layout);
+    at1HalPipelineLayoutRelease(coverage_layout);
+    at1HalPipelineLayoutRelease(sprite_layout);
     if (!ready) reset();
     return ready;
 }
 
-WGPUBindGroup MaterialPipeline::create_material(WGPUDevice device,WGPUTextureView texture,bool linear) const {
+At1HalBindGroup MaterialPipeline::create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const {
     if (!materials_ || !device || !texture) return nullptr;
-    WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    At1HalBindGroupEntry entries[] = {AT1_HAL_BIND_GROUP_ENTRY_INIT, AT1_HAL_BIND_GROUP_ENTRY_INIT};
     entries[0].textureView = texture;
     entries[1].binding = 1;
     entries[1].sampler = samplers_[linear];
-    auto desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    auto desc = AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;
     desc.layout = materials_;
     desc.entryCount = 2;
     desc.entries = entries;
-    return wgpuDeviceCreateBindGroup(device, &desc);
+    return at1HalDeviceCreateBindGroup(device, &desc);
 }
 
-WGPUBindGroup MaterialPipeline::create_sprite(WGPUDevice device,WGPUBuffer buffer,std::uint64_t bytes) const {
+At1HalBindGroup MaterialPipeline::create_sprite(At1HalDevice device,At1HalBuffer buffer,std::uint64_t bytes) const {
     if(!sprites_ || !device || !buffer || bytes!=sizeof(SpriteState))return nullptr;
-    auto entry=WGPU_BIND_GROUP_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
-    auto desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
-    return wgpuDeviceCreateBindGroup(device,&desc);
+    auto entry=AT1_HAL_BIND_GROUP_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+    auto desc=AT1_HAL_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
+    return at1HalDeviceCreateBindGroup(device,&desc);
 }
 
-WGPURenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
+At1HalRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
                                             bool interpolated,bool sprite) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
     const auto &set = sprite ? sprite_pipelines_ : interpolated ? interpolated_ : pipelines_;

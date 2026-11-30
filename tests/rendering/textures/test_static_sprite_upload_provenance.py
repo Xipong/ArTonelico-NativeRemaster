@@ -23,7 +23,7 @@ def test_real_static_sprite_upload_provenance(tmp_path):
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(runtime / 'runtime/src'), '-I' + str(runtime / 'runtime/include'),
         '-I' + str(runtime / 'engine/include'), '-I' + str(ROOT / 'native'),
-        '-I' + str(ROOT / 'tests'), '-I' + str(ROOT / 'third_party/webgpu-headers/include'), str(cpp),
+        '-I' + str(ROOT / 'tests'), '-I' + str(ROOT / 'native/hal/include'), str(cpp),
         str(runtime / 'runtime/src/gs/gpu/at1_hd_textures.cpp'), '-o', str(exe),
     ], check=True, timeout=180)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}

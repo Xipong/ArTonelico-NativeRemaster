@@ -72,7 +72,7 @@ class ResourceProvenance(unittest.TestCase):
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
-                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'third_party/webgpu-headers/include']
+                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'native/hal/include']
         binary = out / 'direct-color-source'
         built = subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                                 *('-I' + str(p) for p in includes),
@@ -117,7 +117,7 @@ class ResourceProvenance(unittest.TestCase):
         if os.environ.get('AT1_RESOURCE_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
         includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
-                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'third_party/webgpu-headers/include']
+                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'native/hal/include']
         binary = out / 'source-provenance'
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                *('-I' + str(p) for p in includes), str(ROOT / 'tests/resources/resource_provenance_cpu.cpp'),

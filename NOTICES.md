@@ -8,6 +8,6 @@ The runtime derives from exoteric33/ps2-native-recomp; its license and IPU attri
 
 The supported player uses the project's native renderer over direct wgpu-hal. The external PCSX2 GS adapter, its vendor source tree and its dependency bundle have been removed. Project-owned HD replacement naming adapters remain part of the native renderer and preserve their source comments and format attribution.
 
-PLAYER export includes SDL2, LLVM/MinGW, wgpu-hal/Naga and locked dependency notices under `licenses/`. Fonts retain their SIL OFL and author notices under `assets/fonts`. Shared WebGPU C declarations retain their pinned upstream provenance and licenses under `third_party/webgpu-headers`; the project supplies their implementation in `native/hal`.
+PLAYER export includes SDL2, LLVM/MinGW, wgpu-hal/Naga and locked dependency notices under `licenses/`. Fonts retain their SIL OFL and author notices under `assets/fonts`. The project HAL header includes declarations derived from work by the WebGPU-Native and gfx-rs developers. Their licenses are in `licenses/hal`.
 
 Windows system libraries and GPU drivers are operating-system prerequisites. Distribute the built PLAYER with its matching SOURCE and the notices for all actually bundled dependencies.

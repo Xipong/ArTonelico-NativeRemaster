@@ -102,14 +102,14 @@ bool append_mesh(EffectPlan &plan,const MeshDraw &draw,const EffectTarget &targe
 }
 } // namespace
 
-SceneRenderer::SceneRenderer(WGPUDevice device,WGPUQueue queue) noexcept : device_(device),queue_(queue) {}
+SceneRenderer::SceneRenderer(At1HalDevice device,At1HalQueue queue) noexcept : device_(device),queue_(queue) {}
 
 SceneRenderer::~SceneRenderer() {
-    for (auto &entry:vertex_cache) if (entry.buffer) wgpuBufferRelease(entry.buffer);
-    if (vertex_page) wgpuBufferRelease(vertex_page);
-    if(unit_quad_)wgpuBufferRelease(unit_quad_);
-    if(sprite_page_)wgpuBufferRelease(sprite_page_);
-    if(sprite_group_)wgpuBindGroupRelease(sprite_group_);
+    for (auto &entry:vertex_cache) if (entry.buffer) at1HalBufferRelease(entry.buffer);
+    if (vertex_page) at1HalBufferRelease(vertex_page);
+    if(unit_quad_)at1HalBufferRelease(unit_quad_);
+    if(sprite_page_)at1HalBufferRelease(sprite_page_);
+    if(sprite_group_)at1HalBindGroupRelease(sprite_group_);
 }
 
 std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipeline &materials,
@@ -137,37 +137,37 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
         for(unsigned col=0;col<4;++col)state.clip[col]=product(state.projection,model[col]);
     }
     if(!unit_quad_) {
-        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;desc.size=6*sizeof(Vertex);
-        desc.usage=WGPUBufferUsage_Vertex;desc.mappedAtCreation=true;
-        unit_quad_=wgpuDeviceCreateBuffer(device_,&desc);if(!unit_quad_)return {};
-        auto *out=static_cast<Vertex *>(wgpuBufferGetMappedRange(unit_quad_,0,desc.size));
-        if(!out) { wgpuBufferRelease(unit_quad_);unit_quad_=nullptr;return {}; }
+        auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=6*sizeof(Vertex);
+        desc.usage=At1HalBufferUsage_Vertex;desc.mappedAtCreation=true;
+        unit_quad_=at1HalDeviceCreateBuffer(device_,&desc);if(!unit_quad_)return {};
+        auto *out=static_cast<Vertex *>(at1HalBufferGetMappedRange(unit_quad_,0,desc.size));
+        if(!out) { at1HalBufferRelease(unit_quad_);unit_quad_=nullptr;return {}; }
         for(unsigned i=0;i<6;++i) {
             const auto n=triangles[i];out[i]={n&1 ? 1.f : -1.f,n&2 ? 1.f : -1.f,0,
                 n&1 ? 1.f : 0.f,n&2 ? 1.f : 0.f,1,1,1,1};
         }
-        wgpuBufferUnmap(unit_quad_);
+        at1HalBufferUnmap(unit_quad_);
     }
     // Each state occupies one immutable aligned range. Old recordings retain
     // the exact lease; advancing animation never overwrites an in-flight pose.
     constexpr std::uint32_t stride=512,page_bytes=256*1024;
     static_assert(sizeof(SpriteState)<=stride);
     if(!sprite_page_ || sprite_tail_>page_bytes-stride) {
-        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;desc.size=page_bytes;
-        desc.usage=WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst;
-        const auto page=wgpuDeviceCreateBuffer(device_,&desc);if(!page)return {};
+        auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;desc.size=page_bytes;
+        desc.usage=At1HalBufferUsage_Uniform|At1HalBufferUsage_CopyDst;
+        const auto page=at1HalDeviceCreateBuffer(device_,&desc);if(!page)return {};
         const auto group=materials.create_sprite(device_,page,sizeof(SpriteState));
-        if(!group){wgpuBufferRelease(page);return {};}
-        if(sprite_page_)wgpuBufferRelease(sprite_page_);
-        if(sprite_group_)wgpuBindGroupRelease(sprite_group_);
+        if(!group){at1HalBufferRelease(page);return {};}
+        if(sprite_page_)at1HalBufferRelease(sprite_page_);
+        if(sprite_group_)at1HalBindGroupRelease(sprite_group_);
         sprite_page_=page;sprite_group_=group;sprite_tail_=0;
     }
     auto lease=std::make_shared<SpriteParameters>();
-    lease->vertices=unit_quad_;wgpuBufferAddRef(unit_quad_);
-    lease->buffer=sprite_page_;wgpuBufferAddRef(sprite_page_);
-    lease->group=sprite_group_;wgpuBindGroupAddRef(sprite_group_);
+    lease->vertices=unit_quad_;at1HalBufferAddRef(unit_quad_);
+    lease->buffer=sprite_page_;at1HalBufferAddRef(sprite_page_);
+    lease->group=sprite_group_;at1HalBindGroupAddRef(sprite_group_);
     lease->offset=sprite_tail_;sprite_tail_+=stride;
-    wgpuQueueWriteBuffer(queue_,sprite_page_,lease->offset,&state,sizeof state);
+    at1HalQueueWriteBuffer(queue_,sprite_page_,lease->offset,&state,sizeof state);
     // A visual sample owns its transient parameters. Preserve the source
     // state's lease so an unchanged next original frame stays zero-write.
     if(!sampled)sprites_[key]={source.state,source.lifetime,lease};
@@ -199,7 +199,7 @@ std::size_t SceneRenderer::vertex_hash(std::span<const Vertex> vertices) noexcep
     return std::hash<std::string_view>{}({reinterpret_cast<const char *>(vertices.data()),vertices.size_bytes()});
 }
 
-WGPUBuffer SceneRenderer::reuse(std::span<const Vertex> vertices,std::size_t &hash,std::uint64_t &offset) noexcept {
+At1HalBuffer SceneRenderer::reuse(std::span<const Vertex> vertices,std::size_t &hash,std::uint64_t &offset) noexcept {
     const auto matches=[&](const CachedVertices &entry) {
         return entry.buffer && entry.data.size()==vertices.size() &&
             !std::memcmp(entry.data.data(),vertices.data(),vertices.size_bytes());
@@ -209,7 +209,7 @@ WGPUBuffer SceneRenderer::reuse(std::span<const Vertex> vertices,std::size_t &ha
         vertex_misses=vertex_skip=0;
         recent_vertices=&entry;
         offset=entry.offset;
-        wgpuBufferAddRef(entry.buffer);
+        at1HalBufferAddRef(entry.buffer);
         return entry.buffer;
     };
     // A consecutive repeated stream needs one exact comparison, avoiding
@@ -226,15 +226,15 @@ WGPUBuffer SceneRenderer::reuse(std::span<const Vertex> vertices,std::size_t &ha
     return {};
 }
 
-void SceneRenderer::remember(std::vector<Vertex> &vertices,std::size_t hash,WGPUBuffer buffer,
+void SceneRenderer::remember(std::vector<Vertex> &vertices,std::size_t hash,At1HalBuffer buffer,
                              std::uint64_t offset) noexcept {
     auto &entry=*std::ranges::min_element(vertex_cache,{},&CachedVertices::last);
     // The compiler already owns this exact byte stream. Retain it without
     // a second allocation/copy, so a cache miss adds no upload or copy and
     // cannot turn valid prepared work into an allocation failure.
     entry.data=std::move(vertices);
-    wgpuBufferAddRef(buffer);
-    if (entry.buffer) wgpuBufferRelease(entry.buffer);
+    at1HalBufferAddRef(buffer);
+    if (entry.buffer) at1HalBufferRelease(entry.buffer);
     entry.buffer=buffer;
     entry.offset=offset;
     entry.hash=hash;
@@ -247,17 +247,17 @@ void SceneRenderer::remember(std::vector<Vertex> &vertices,std::size_t hash,WGPU
     if (vertex_misses==vertex_cache_slots) vertex_skip=31;
 }
 
-WGPUBuffer SceneRenderer::stream(std::span<const Vertex> vertices, std::uint64_t max_buffer_size,
+At1HalBuffer SceneRenderer::stream(std::span<const Vertex> vertices, std::uint64_t max_buffer_size,
                                  std::uint64_t &offset) {
     const auto size=vertices.size_bytes();
     if (size>small_recording_bytes || max_buffer_size<vertex_page_bytes) return {};
     if (!vertex_page || size>vertex_page_bytes-vertex_tail) {
-        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+        auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size=vertex_page_bytes;
-        desc.usage=WGPUBufferUsage_Vertex|WGPUBufferUsage_CopyDst;
-        const auto next=wgpuDeviceCreateBuffer(device_,&desc);
+        desc.usage=At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst;
+        const auto next=at1HalDeviceCreateBuffer(device_,&desc);
         if (!next) return {};
-        if (vertex_page) wgpuBufferRelease(vertex_page);
+        if (vertex_page) at1HalBufferRelease(vertex_page);
         vertex_page=next;
         vertex_tail=0;
     }
@@ -269,12 +269,12 @@ WGPUBuffer SceneRenderer::stream(std::span<const Vertex> vertices, std::uint64_t
     // submit may pick it up early, but cannot overlap any earlier range.
     offset=vertex_tail;
     vertex_tail+=size;
-    wgpuQueueWriteBuffer(queue_,vertex_page,offset,vertices.data(),size);
-    wgpuBufferAddRef(vertex_page);
+    at1HalQueueWriteBuffer(queue_,vertex_page,offset,vertices.data(),size);
+    at1HalBufferAddRef(vertex_page);
     return vertex_page;
 }
 
-WGPUBuffer SceneRenderer::upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
+At1HalBuffer SceneRenderer::upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
                                  std::uint64_t &offset) {
     offset=0;
     const bool probe=probe_vertices(vertices);
@@ -283,24 +283,24 @@ WGPUBuffer SceneRenderer::upload(std::vector<Vertex> &vertices,std::uint64_t max
     const bool reused=buffer;
     if (!reused) buffer=stream(vertices,max_buffer_size,offset);
     if (!buffer) {
-        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+        auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size=vertices.size()*sizeof(Vertex);
-        desc.usage=WGPUBufferUsage_Vertex;
+        desc.usage=At1HalBufferUsage_Vertex;
         desc.mappedAtCreation=true;
-        buffer=wgpuDeviceCreateBuffer(device_,&desc);
+        buffer=at1HalDeviceCreateBuffer(device_,&desc);
         if (!buffer) return {};
-        const auto dst=wgpuBufferGetMappedRange(buffer,0,desc.size);
+        const auto dst=at1HalBufferGetMappedRange(buffer,0,desc.size);
         if (dst) std::memcpy(dst,vertices.data(),desc.size);
-        wgpuBufferUnmap(buffer);
+        at1HalBufferUnmap(buffer);
         // Upload owns the provisional buffer until publication, including
         // the failure to obtain its mapped range.
-        if (!dst) { wgpuBufferRelease(buffer); return {}; }
+        if (!dst) { at1HalBufferRelease(buffer); return {}; }
     }
     if (probe && !reused) remember(vertices,hash,buffer,offset);
     return buffer;
 }
 
-bool EffectPlan::record(const Painter &painter, WGPUCommandEncoder encoder, WGPUBuffer buffer) const {
+bool EffectPlan::record(const Painter &painter, At1HalEncoder encoder, At1HalBuffer buffer) const {
     if (batches.empty() || vertices.size()>max_vertices) return false;
     std::vector<ScenePass> passes;
     passes.reserve(batches.size());
@@ -394,18 +394,18 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     std::array<bool,32> ready{}, read{};
     ready[0]=!complete_direct;
     unsigned previous=targets.size();
-    const auto push=[&](unsigned index, Rect rect, WGPULoadOp load, WGPUColor clear) -> EffectPlan::Batch & {
+    const auto push=[&](unsigned index, Rect rect, At1HalLoadOp load, At1HalColor clear) -> EffectPlan::Batch & {
         previous=index;
         const auto &dest=targets[index];
         return plan.batches.emplace_back(EffectPlan::Batch{{dest.color,dest.depth,load,clear,rect},{}});
     };
     std::size_t author_index=0, emitted=0;
-    const auto emit=[&](unsigned index,Rect rect,WGPUBindGroup material,Paint paint,unsigned first,MaterialPolicy policy,
-                        bool samples_surface=false,WGPUBindGroup backdrop=nullptr) {
+    const auto emit=[&](unsigned index,Rect rect,At1HalBindGroup material,Paint paint,unsigned first,MaterialPolicy policy,
+                        bool samples_surface=false,At1HalBindGroup backdrop=nullptr) {
         const unsigned count=plan.vertices.size()-first;
         if (!count) return;
         if (previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
-            push(index,rect,WGPULoadOp_Load,{});
+            push(index,rect,At1HalLoadOp_Load,{});
         auto &b=plan.batches.back();
         if (b.draws.empty()) b.target.scissor=rect;
         b.samples_surface |= samples_surface;
@@ -424,10 +424,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (const auto *clear=std::get_if<Clear>(&entry)) {
             if (ready[index]) return std::nullopt;
             const auto &c=clear->rgba;
-            if (clear->rgba8_exact) push(index,{},WGPULoadOp_Clear,{c[0]/255.0,c[1]/255.0,c[2]/255.0,c[3]/255.0});
+            if (clear->rgba8_exact) push(index,{},At1HalLoadOp_Clear,{c[0]/255.0,c[1]/255.0,c[2]/255.0,c[3]/255.0});
             else {
                 const double alpha=std::min(c[3]/128.0,1.0);
-                push(index,{},WGPULoadOp_Clear,{std::min(c[0]/128.0,1.0)*alpha,
+                push(index,{},At1HalLoadOp_Clear,{std::min(c[0]/128.0,1.0)*alpha,
                     std::min(c[1]/128.0,1.0)*alpha,std::min(c[2]/128.0,1.0)*alpha,alpha});
             }
             ready[index]=true;
@@ -456,7 +456,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
                 plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),part.offset});
                 if(previous!=index || (plan.batches.back().target.scissor!=Rect{} && !plan.batches.back().draws.empty()))
-                    push(index,{},WGPULoadOp_Load,{});
+                    push(index,{},At1HalLoadOp_Load,{});
                 auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor={};
                 Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
                 batch.draws.push_back(std::move(item));
@@ -493,7 +493,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),
                     static_cast<std::uint32_t>(draw->motion_part)});
                 if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
-                    push(index,*clipped,WGPULoadOp_Load,{});
+                    push(index,*clipped,At1HalLoadOp_Load,{});
                 auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
                 Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
                 batch.draws.push_back(std::move(item));
@@ -543,7 +543,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const bool wave=resident.wave[3]>0;
             if(wave && (resident.wave[3]>8192 || std::floor(resident.wave[3])!=resident.wave[3] ||
                 resident.box[2]<=0 || resident.box[3]<=0 || resident.wave[1]<=0 || draw.material.uses_surface_coverage()))return {};
-            WGPUBindGroup backdrop{};
+            At1HalBindGroup backdrop{};
             if(draw.material.uses_surface_coverage()) {
                 if(snapshots.size()!=targets.size())return {};
                 const auto &snapshot=snapshots[index];
@@ -555,7 +555,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 Draw item{snapshot.original,0,6,Paint::solid,{{},DepthWrite::disabled}};item.sprite_index=slot;
                 // The GPU owns the projected extent. Copy the effective
                 // source scissor once before this ordered surface consumer.
-                plan.batches.push_back({{snapshot.color,snapshot.depth,WGPULoadOp_Clear,{},*clipped},{std::move(item)},true});
+                plan.batches.push_back({{snapshot.color,snapshot.depth,At1HalLoadOp_Clear,{},*clipped},{std::move(item)},true});
                 previous=targets.size();backdrop=snapshot.sampled;
             }
             SpriteState state;state.x=instance.x;state.y=instance.y;state.tint=draw.material.tint;
@@ -572,7 +572,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
             plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),0});
             if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
-                push(index,*clipped,WGPULoadOp_Load,{});
+                push(index,*clipped,At1HalLoadOp_Load,{});
             auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
             batch.samples_surface=true;
             Draw item{targets[draw.source].sampled,0,6,shading->paint,shading->policy,backdrop};
@@ -622,7 +622,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 // Copy NDC/UVs are identical for every destination; scissor,
                 // original binding and execution order are still per snapshot.
                 if (!snapshot_quad) snapshot_quad=start;
-                plan.batches.push_back({{snapshot.color,snapshot.depth,WGPULoadOp_Clear,{},{l,t,r-l,b-t}},
+                plan.batches.push_back({{snapshot.color,snapshot.depth,At1HalLoadOp_Clear,{},{l,t,r-l,b-t}},
                     {{snapshot.original,*snapshot_quad,6,Paint::solid,{{},DepthWrite::disabled}}},true});
                 previous=targets.size();
                 emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,

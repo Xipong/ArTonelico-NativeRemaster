@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 
 namespace at1::wgpu_scene {
 
@@ -32,28 +32,28 @@ struct SpriteState {
     bool operator==(const SpriteState &) const=default;
 };
 struct SpriteParameters {
-    WGPUBuffer vertices{},buffer{};
-    WGPUBindGroup group{};
+    At1HalBuffer vertices{},buffer{};
+    At1HalBindGroup group{};
     std::uint32_t offset{};
     ~SpriteParameters();
 };
 
 struct Draw {
-    WGPUBindGroup material{};
+    At1HalBindGroup material{};
     std::uint32_t first{}, count{};
     Paint paint{};
     MaterialPolicy policy{};
     // Required only for coverage paints. This is an immutable
     // snapshot of this draw's destination, supplied by the ordered owner.
-    WGPUBindGroup backdrop{};
+    At1HalBindGroup backdrop{};
     std::shared_ptr<const SpriteParameters> sprite{};
     std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
     std::uint32_t instances{}; // procedural source strips; zero denotes one ordinary instance
 };
 struct Pass {
-    WGPUTextureView color{}, depth{};
-    WGPULoadOp load = WGPULoadOp_Clear;
-    WGPUColor clear{0,0,0,1}; // premultiplied, like the attachment contents
+    At1HalTextureView color{}, depth{};
+    At1HalLoadOp load = At1HalLoadOp_Clear;
+    At1HalColor clear{0,0,0,1}; // premultiplied, like the attachment contents
     std::array<std::uint32_t,4> scissor{}; // x,y,w,h; only four zeros mean full target
     constexpr bool valid_scissor() const noexcept {
         const auto [x,y,w,h] = scissor;
@@ -76,15 +76,15 @@ public:
     Painter(const Painter &) = delete;
     Painter &operator=(const Painter &) = delete;
     // Ordinary passes always use the original single-stream pipelines.
-    bool init(WGPUDevice device, NearDepth depth = NearDepth::small,
+    bool init(At1HalDevice device, NearDepth depth = NearDepth::small,
               Interpolation interpolation = Interpolation::disabled);
     void reset();
-    WGPUBindGroup create_material(WGPUDevice device,WGPUTextureView texture,bool linear) const;
-    bool encode(WGPUCommandEncoder encoder, const Pass &pass, WGPUBuffer vertices,
+    At1HalBindGroup create_material(At1HalDevice device,At1HalTextureView texture,bool linear) const;
+    bool encode(At1HalEncoder encoder, const Pass &pass, At1HalBuffer vertices,
                 std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const;
     // Compose transient surfaces and their consumers in one command encoder.
     // Malformed draw ranges and missing handles are rejected before recording.
-    bool encode_ordered(WGPUCommandEncoder encoder, WGPUBuffer vertices,
+    bool encode_ordered(At1HalEncoder encoder, At1HalBuffer vertices,
                         std::uint32_t vertex_count, std::span<const ScenePass> passes) const;
 
     const MaterialPipeline &materials() const noexcept { return materials_; }
@@ -96,7 +96,7 @@ private:
     friend class EffectRenderer;
     friend class ScenePlayback;
     struct Streams {
-        WGPUBuffer vertices{}, previous{}; // current supplies XYZ and all shading attributes
+        At1HalBuffer vertices{}, previous{}; // current supplies XYZ and all shading attributes
         std::uint32_t fraction_bits{};
         std::uint64_t vertex_offset{}, previous_offset{}; // two immutable ranges
     };
@@ -107,37 +107,37 @@ private:
     };
     struct DrawState {
         struct VertexRange {
-            WGPUBuffer buffer{};
+            At1HalBuffer buffer{};
             std::uint64_t offset{},size{};
             bool operator==(const VertexRange &) const = default;
         };
         std::array<VertexRange,2> streams{};
-        WGPURenderPipeline pipeline{};
-        WGPUBindGroup material{};
-        WGPUBindGroup backdrop{},sprite{};
+        At1HalRenderPipeline pipeline{};
+        At1HalBindGroup material{};
+        At1HalBindGroup backdrop{},sprite{};
         std::uint32_t sprite_offset{};
     };
     bool supports_interpolation() const noexcept { return materials_.supports_interpolation(); }
     using Clip = std::array<std::uint32_t,4>;
     // ScenePlayback has already validated the owned source streams and the
     // exact output pass. Unlike encode_clipped, this is not a general encoder.
-    bool encode_interpolated(WGPUCommandEncoder, const Pass &, Streams,
+    bool encode_interpolated(At1HalEncoder, const Pass &, Streams,
                              std::uint32_t vertex_count, double fraction, std::span<const Draw>,
                              std::span<const Clip>) const;
-    bool encode_clipped(WGPUCommandEncoder, const Pass &, Streams, std::uint32_t vertex_count,
+    bool encode_clipped(At1HalEncoder, const Pass &, Streams, std::uint32_t vertex_count,
                         std::span<const Draw>, std::span<const Clip>) const;
-    bool encode_passes(WGPUCommandEncoder, Streams, std::uint32_t vertex_count,
+    bool encode_passes(At1HalEncoder, Streams, std::uint32_t vertex_count,
                        std::span<const ScenePass>) const;
     // An owning Recording may use this only after valid_passes succeeds
     // on its final immutable ranges and draw list.
-    bool encode_validated_passes(WGPUCommandEncoder, Streams, std::uint32_t vertex_count,
+    bool encode_validated_passes(At1HalEncoder, Streams, std::uint32_t vertex_count,
                                  std::span<const ScenePass>) const;
     // Only EffectRenderer can certify ordered work with owned immutable images
     // and explicit reads of its temporary attachments.
-    bool encode_recordings(WGPUCommandEncoder, std::span<const RecordingView>) const;
+    bool encode_recordings(At1HalEncoder, std::span<const RecordingView>) const;
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;
-    WGPURenderPassEncoder begin_pass(WGPUCommandEncoder, const Pass &) const;
-    void record_draws(WGPURenderPassEncoder, Streams, std::uint64_t vertex_bytes,
+    At1HalRenderPass begin_pass(At1HalEncoder, const Pass &) const;
+    void record_draws(At1HalRenderPass, Streams, std::uint64_t vertex_bytes,
                       std::span<const Draw>, DrawState &, std::span<const Clip> = {}) const;
     MaterialPipeline materials_;
 };

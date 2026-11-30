@@ -45,10 +45,8 @@ python3 tools/build_windows.py \
 
 ## Прямой HAL
 
-Единственный графический путь — проектный C ABI поверх `wgpu-hal` 29.0.3.
-`wgpu-core` и `wgpu-native` не входят в граф зависимостей и не скачиваются.
-Общие C-декларации находятся в `third_party/webgpu-headers`; сохранённые имена
-`wgpu*` обозначают интерфейс потребителей, а не прежнюю реализацию.
+Рендерер использует `wgpu-hal` 29.0.3. Игровой C++ обращается к HAL через
+внутренние декларации в `native/hal/include/at1/hal.h`.
 Windows-драйверы автоматически собирают статический `at1_wgpu_hal` из текущего
 исходника и сохраняют хеш библиотеки и `Cargo.lock` в build receipt.
 
@@ -62,12 +60,16 @@ python tests/rendering/source_memory/run_wgpu_compute_order.py --backend vulkan-
 
 Для Windows/WSL установите Rust target `x86_64-pc-windows-gnu` и host-версию
 `llvm-dlltool` или `x86_64-w64-mingw32-dlltool` (можно задать `AT1_HAL_DLLTOOL`).
-Cargo собирает статический архив без запуска Windows linker; окончательную
+Cargo собирает статический архив без запуска Windows linker. Окончательную
 линковку выполняет штатный llvm-mingw builder. Сборщик находит target CRT
 headers рядом с llvm-mingw. Настройте `LIBCLANG_PATH` и при необходимости
 `BINDGEN_EXTRA_CLANG_ARGS`, если host libclang установлен отдельно. CMake при
-обычной сборке самостоятельно вызывает Cargo; драйверы с постоянным кэшем
-передают уже собранный архив. Неиспользуемые параметры старого SDK удаляются из постоянного CMake-кэша.
+обычной сборке самостоятельно вызывает Cargo. Драйверы с постоянным кэшем
+передают уже собранный архив.
+
+Для пиксельных проверок на Windows передайте собранный Windows-архив HAL,
+llvm-mingw и каталог DXC в `tests/rendering/hal/run_hal_pipeline.py`.
+Параметр `--backend` принимает `vulkan` или `dx12`.
 
 ## Быстрые повторные сборки
 

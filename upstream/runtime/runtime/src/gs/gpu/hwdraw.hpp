@@ -1,7 +1,7 @@
 #pragma once
 #include <bitset>
 // Native PC scene resources and ordered submission into the GPU command stream.
-#include <webgpu/webgpu.h>
+#include <at1/hal.h>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -23,10 +23,10 @@ namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
 
 namespace ps2::gs::gpu::hw {
 struct Context {
-    WGPUDevice device;
-    WGPUQueue queue;
-    WGPUBuffer vram, tables, clut;
-    WGPUBindGroupLayout layout;
+    At1HalDevice device;
+    At1HalQueue queue;
+    At1HalBuffer vram, tables, clut;
+    At1HalBindGroupLayout layout;
     std::uint32_t scale;
     const char *source_memory_shader;
     bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
@@ -76,8 +76,8 @@ struct FringePosition {
     std::uint64_t lifetime{}, generation{}, render_generation{};
     std::array<std::uint32_t, 5> target{}; // FBP, FBW, FPSM, ZBP, ZPSM; from the open prefix if not bound
     std::array<std::uint32_t, 4> extent{};
-    WGPUTexture color{}, depth{};
-    WGPUTextureView color_view{}, depth_view{};
+    At1HalTexture color{}, depth{};
+    At1HalTextureView color_view{}, depth_view{};
     std::size_t prior_ops{}; // only for the exact same-batch opening path
     bool awaiting_clear{};
     bool operator==(const FringePosition &) const = default;
@@ -104,7 +104,7 @@ struct SceneFringe {
 // The submit owner keeps the view alive through encoding and must order every
 // write of a reused view after all consumers of its previous generation.
 struct NativeEffect {
-    WGPUTextureView view = nullptr;
+    At1HalTextureView view = nullptr;
     std::uint64_t generation = 0; // zero is absent; never an address-based key
     std::uint32_t tbp = 0, tbw = 0, width = 0, height = 0; // guest TEX0 layout
     std::uint32_t psm = 2; // PSMCT16; producer must explicitly opt into the CT16S layout
@@ -256,15 +256,15 @@ struct ScenePicture {
 // Sprite-only promotion requires a wide-source decision, an authenticated
 // classic title, or a complete clear-owned raster for actual 4:3 scanout.
 ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false, bool audit = false);
-void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes);
+void scene_seal(At1HalBuffer pixels, std::uint32_t pitch_bytes);
 // Immutable color of the exact selected picture. The lease keeps its view
 // alive through delayed presents; later writers detach before changing it.
 struct SceneTexture {
-    WGPUTextureView view{};
+    At1HalTextureView view{};
     std::shared_ptr<const void> owner;
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
-    WGPUTexture color{}; // same pinned image, for explicit ordered capture
+    At1HalTexture color{}; // same pinned image, for explicit ordered capture
     // Exact source token with a possible typed draw in this seal. Zero proves
     // no candidate; nonzero is not coverage or permission to interpolate.
     std::uint64_t motion_candidate{};
@@ -274,7 +274,7 @@ struct SceneTexture {
     explicit operator bool() const { return view && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
-using SceneTextureDestination = bool (*)(WGPUTextureView, void *);
+using SceneTextureDestination = bool (*)(At1HalTextureView, void *);
 SceneTexture scene_seal_texture(SceneTextureDestination destination = nullptr, void *context = nullptr);
 void scene_reset(bool source_replaced = false);
 
@@ -282,7 +282,7 @@ void scene_position(std::uint32_t commands);
 // Hardware scene attachments at the current source position, not scanout.
 // Only the render owner can observe and append to this generation.
 struct SceneAttachment {
-    WGPUTextureView color{}, depth{};
+    At1HalTextureView color{}, depth{};
     std::uint64_t generation{};
     std::uint32_t width{}, height{}, logical_w{}, logical_h{};
     float x_scale{1};
@@ -304,7 +304,7 @@ SceneAttachment scene_resume_attachment_for_buffers(SceneColorTarget, std::uint3
 bool scene_has_attachment_for_buffers(SceneColorTarget,std::uint32_t zbp,std::uint32_t zpsm);
 bool scene_color_write_isolated(SceneColorTarget, std::uint64_t lo, std::uint64_t hi);
 bool scene_scratch_write_isolated(std::uint64_t lo, std::uint64_t hi);
-bool authored_scene_init(WGPUDevice device,WGPUQueue queue);
+bool authored_scene_init(At1HalDevice device,At1HalQueue queue);
 void authored_scene_device_reset();
 void scene_title_device_reset() noexcept;
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
@@ -329,7 +329,7 @@ void scene_motion_audit(std::uint64_t picture) noexcept;
 // compatibility; it must close any render pass before returning.
 inline constexpr std::size_t kSceneAuthoredLimit = 32;
 enum class SceneDepthAccess { read_only, may_write };
-using RecordSceneWork = void (*)(WGPUCommandEncoder, std::span<const void *const>) noexcept;
+using RecordSceneWork = void (*)(At1HalEncoder, std::span<const void *const>) noexcept;
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
 bool scene_authored_room();
@@ -347,14 +347,14 @@ bool scene_before(std::uint32_t command);
 // producer, replaced raster, transfer, snapshot, or unknown) is a barrier.
 enum class SceneCommand { barrier, raster, palette, frozen_raster };
 using SceneCommandAt = SceneCommand (*)(std::uint32_t);
-void scene_prepare(WGPUBuffer scene_arena);
+void scene_prepare(At1HalBuffer scene_arena);
 namespace detail {
 // Borrow the submit owner's classifier only during synchronous preparation.
 // Keeping the ordinary one-argument boundary also serves standalone painters.
 inline thread_local SceneCommandAt scene_command_at = nullptr;
 inline thread_local std::span<ScenePartyParam> scene_params;
 }
-inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
+inline void scene_prepare(At1HalBuffer scene_arena, SceneCommandAt command_at,
                           std::span<ScenePartyParam> params = {}) {
     struct Restore {
         SceneCommandAt previous = detail::scene_command_at;
@@ -367,13 +367,13 @@ inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
 }
 // Query after encoding preceding native work, even while a pass is open.
 bool has_dirty_surfaces();
-bool copy_resident_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,unsigned frontier,bool spare,
-                         WGPUBuffer scratch,std::uint64_t scratch_bytes,const unsigned *read,const unsigned *write,unsigned scale,
+bool copy_resident_attachment(At1HalEncoder encoder,At1HalComputePass &pass,unsigned frontier,bool spare,
+                         At1HalBuffer scratch,std::uint64_t scratch_bytes,const unsigned *read,const unsigned *write,unsigned scale,
                          const std::bitset<512> &reads,const std::bitset<512> &writes);
-bool copy_native_attachment(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,WGPUBuffer scratch,
+bool copy_native_attachment(At1HalEncoder encoder,At1HalComputePass &pass,At1HalBuffer scratch,
                        const unsigned *read,unsigned scale,const std::bitset<512> &pages);
-WGPUBuffer gather_native_palette(WGPUCommandEncoder encoder,WGPUComputePassEncoder &pass,
-                                 WGPUBuffer records,unsigned first,unsigned count,unsigned scale,
+At1HalBuffer gather_native_palette(At1HalEncoder encoder,At1HalComputePass &pass,
+                                 At1HalBuffer records,unsigned first,unsigned count,unsigned scale,
                                  const std::bitset<512> &pages);
 bool dirty_surfaces_touch(const std::bitset<512> &pages);
 // Check pending native writers after the already encoded palette frontier.
@@ -382,39 +382,27 @@ bool scene_palette_batch_disjoint(std::uint32_t through,const std::bitset<512> &
 // source-memory read/write boundary. Packed bytes are an export of native
 // attachments and never an independent raster result.
 // With a classified footprint, retain any disjoint dirty alias components.
-void export_dirty_surfaces(WGPUCommandEncoder enc, const std::bitset<512> *required_pages=nullptr);
+void export_dirty_surfaces(At1HalEncoder enc, const std::bitset<512> *required_pages=nullptr);
 void source_memory_written();
 void source_memory_written(const std::bitset<512> &pages);
 void source_palette_written(const std::uint32_t *record);
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.
-WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto,
-                                    WGPUComputePassEncoder pass, WGPUBindGroup scene_data);
-// One budget per logical submit. split submits the closed prefix and replaces
-// enc, without consuming or resetting pending scene work or source state.
-struct SceneEncodeChunks {
-    void *context{};
-    void (*split)(void *, WGPUCommandEncoder &){};
-    unsigned work{};
-    // Only the canonical logical submit can carry tagged field lanes across
-    // several scene_encode calls. Each split starts a fresh encoder domain.
-    unsigned world_field_tag{};
-};
 // Borrowed submit-arena records in increasing command order, all at or
 // before upto. Packed CLUT storage has already been recorded by the caller.
 struct ScenePaletteLatch {
     std::uint32_t command;
     const std::uint32_t *record;
 };
-WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
-                                    WGPUComputePassEncoder pass, WGPUBindGroup scene_data,
-                                    SceneEncodeChunks *chunks,
+At1HalComputePass scene_encode(At1HalEncoder enc, std::uint32_t upto,
+                                    At1HalComputePass pass, At1HalBindGroup scene_data,
+                                    unsigned *world_field_tag = nullptr,
                                     std::span<const ScenePaletteLatch> palette_latches = {});
 void scene_submitted();
 
 extern bool g_memlog;
-void memlog_report(void *instance, void *queue, std::uint64_t frame);
-inline void memlog_tick(void *instance, void *queue, std::uint64_t frame) {
-    if (g_memlog) memlog_report(instance, queue, frame);
+void memlog_report(void *device, void *queue, std::uint64_t frame);
+inline void memlog_tick(void *device, void *queue, std::uint64_t frame) {
+    if (g_memlog) memlog_report(device, queue, frame);
 }
 }

@@ -1,10 +1,11 @@
 use crate::*;
 use ffi::*;
-use std::{
-    cell::UnsafeCell,
-    ptr,
-    sync::{atomic::AtomicUsize, Weak},
-};
+use std::{cell::UnsafeCell, ptr, sync::{atomic::AtomicUsize, Weak}};
+
+pub(crate) struct BufferState {
+    pub usage: wgt::BufferUses,
+    pub initialized: bool,
+}
 
 pub(crate) struct Buffer {
     pub raw: Option<Box<dyn hal::DynBuffer>>,
@@ -12,9 +13,8 @@ pub(crate) struct Buffer {
     pub size: u64,
     pub allocation_size: u64,
     pub usage: u64,
-    pub state: Mutex<wgt::BufferUses>,
-    pub initialized: AtomicBool,
-    pub destroyed: AtomicBool,
+    pub state: Mutex<BufferState>,
+    pub map_generation: std::sync::atomic::AtomicU64,
     pub mapping: Mutex<commands::Mapping>,
 }
 impl Buffer {
@@ -31,21 +31,48 @@ impl Drop for Buffer {
     }
 }
 
-/// A swapchain acquisition is consumed once, by present or discard. The game
-/// serializes acquisition/presentation with submission; encoded work retains
-/// Texture and TextureView until the submission fence has completed.
+/// The public texture handles collectively own the acquisition. Views and
+/// recorded commands only retain resources until their submission fence.
 pub(crate) struct SurfaceFrame {
-    pub raw: UnsafeCell<Option<Box<dyn hal::DynSurfaceTexture>>>,
-    pub surface: Weak<Surface>,
-    // Only C texture handles carry the right to present; internal views
-    // and queued commands are not extra acquisition owners.
-    pub public_refs: AtomicUsize,
+    raw: UnsafeCell<Option<Box<dyn hal::DynSurfaceTexture>>>,
+    surface: Weak<Surface>,
+    public_refs: AtomicUsize,
+    retired: AtomicBool,
 }
+// Acquisition consumption and submission are serialized by the device queue.
+// The renderer carries a public handle throughout recording and presentation.
 unsafe impl Send for SurfaceFrame {}
 unsafe impl Sync for SurfaceFrame {}
+impl SurfaceFrame {
+    pub fn new(raw: Box<dyn hal::DynSurfaceTexture>, surface: Weak<Surface>) -> Self {
+        Self {
+            raw: UnsafeCell::new(Some(raw)),
+            surface,
+            public_refs: AtomicUsize::new(1),
+            retired: AtomicBool::new(false),
+        }
+    }
+
+    /// The caller holds the device queue lock, or is retiring an idle surface.
+    pub unsafe fn take(&self) -> Option<Box<dyn hal::DynSurfaceTexture>> {
+        self.retired.store(true, Ordering::Release);
+        (*self.raw.get()).take()
+    }
+}
 pub(crate) enum TextureStorage {
     Owned(Option<Box<dyn hal::DynTexture>>),
     Surface(SurfaceFrame),
+}
+#[derive(Clone, Copy)]
+pub(crate) struct TextureState {
+    pub usage: wgt::TextureUses,
+    pub initialized: hal::FormatAspects,
+}
+impl TextureState {
+    pub const NEW: Self = Self {
+        usage: wgt::TextureUses::UNINITIALIZED,
+        initialized: hal::FormatAspects::empty(),
+    };
 }
 pub(crate) struct Texture {
     pub storage: TextureStorage,
@@ -54,11 +81,8 @@ pub(crate) struct Texture {
     pub mip_count: u32,
     pub sample_count: u32,
     pub format: wgt::TextureFormat,
-    pub dimension: wgt::TextureDimension,
     pub usage: u64,
-    pub states: Mutex<Vec<wgt::TextureUses>>,
-    pub initialized: Mutex<Vec<bool>>,
-    pub destroyed: AtomicBool,
+    pub states: Mutex<Vec<TextureState>>,
 }
 impl Texture {
     pub fn raw(&self) -> &dyn hal::DynTexture {
@@ -67,7 +91,7 @@ impl Texture {
             TextureStorage::Surface(frame) => unsafe {
                 (*frame.raw.get())
                     .as_deref()
-                    .expect("surface texture already presented")
+                    .expect("surface acquisition already retired")
                     .borrow()
             },
         }
@@ -78,12 +102,14 @@ impl Texture {
             TextureStorage::Surface(frame) => unsafe { (*frame.raw.get()).as_deref() },
         }
     }
+    pub fn is_surface(&self) -> bool {
+        matches!(self.storage, TextureStorage::Surface(_))
+    }
+    pub fn surface_is_retired(&self) -> bool {
+        matches!(&self.storage, TextureStorage::Surface(frame) if frame.retired.load(Ordering::Acquire))
+    }
     pub fn layers(&self) -> u32 {
-        if self.dimension == wgt::TextureDimension::D3 {
-            1
-        } else {
-            self.size.depth_or_array_layers
-        }
+        self.size.depth_or_array_layers
     }
 }
 impl Drop for Texture {
@@ -153,23 +179,23 @@ impl Drop for QuerySet {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateBuffer(
-    device: WGPUDevice,
-    desc: *const WGPUBufferDescriptor,
-) -> WGPUBuffer {
+pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
+    device: At1HalDevice,
+    desc: *const At1HalBufferDescriptor,
+) -> At1HalBuffer {
     if device.is_null() || desc.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     let d = &*desc;
     if d.size > device.limits.max_buffer_size {
-        device.report_error(WGPUErrorType_Validation, "buffer exceeds device limit");
+        eprintln!("[at1-hal] {}", "buffer exceeds device limit");
         return ptr::null_mut();
     }
     let label = label_view(d.label);
     // HAL may make a uniform's accessible range wider than its logical C
     // binding. Initialize that padding as well as the public buffer bytes.
-    let alignment = if d.usage & WGPUBufferUsage_Uniform != 0 {
+    let alignment = if d.usage & At1HalBufferUsage_Uniform != 0 {
         device
             .adapter
             .capabilities
@@ -200,31 +226,30 @@ pub unsafe extern "C" fn wgpuDeviceCreateBuffer(
                 size: d.size,
                 allocation_size: actual_size,
                 usage: d.usage,
-                state: Mutex::new(wgt::BufferUses::empty()),
-                initialized: AtomicBool::new(false),
-                destroyed: AtomicBool::new(false),
+                state: Mutex::new(BufferState { usage: wgt::BufferUses::empty(), initialized: false }),
+                map_generation: std::sync::atomic::AtomicU64::new(1),
                 mapping: Mutex::new(mapping),
             }))
         }
         Err(e) => {
-            device.report_error(WGPUErrorType_OutOfMemory, &format!("create buffer: {e}"));
+            eprintln!("[at1-hal] {}", &format!("create buffer: {e}"));
             ptr::null_mut()
         }
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateTexture(
-    device: WGPUDevice,
-    desc: *const WGPUTextureDescriptor,
-) -> WGPUTexture {
+pub unsafe extern "C" fn at1HalDeviceCreateTexture(
+    device: At1HalDevice,
+    desc: *const At1HalTextureDescriptor,
+) -> At1HalTexture {
     if device.is_null() || desc.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
     let d = &*desc;
     let Some(format) = convert::format(d.format) else {
-        device.report_error(WGPUErrorType_Validation, "unsupported texture format");
+        eprintln!("[at1-hal] {}", "unsupported texture format");
         return ptr::null_mut();
     };
     let size = wgt::Extent3d {
@@ -239,12 +264,11 @@ pub unsafe extern "C" fn wgpuDeviceCreateTexture(
         || d.sampleCount == 0
     {
         device.report_error(
-            WGPUErrorType_Validation,
+            At1HalErrorType_Validation,
             "empty texture extent, mip count or sample count",
         );
         return ptr::null_mut();
     }
-    let dimension = convert::dimension(d.dimension);
     let label = label_view(d.label);
     let mut usage = convert::texture_uses(d.usage, format);
     if d.sampleCount == 1 {
@@ -262,7 +286,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateTexture(
         size,
         mip_level_count: d.mipLevelCount,
         sample_count: d.sampleCount,
-        dimension,
+        dimension: wgt::TextureDimension::D2,
         format,
         usage,
         memory_flags: hal::MemoryFlags::empty(),
@@ -273,12 +297,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateTexture(
     };
     match device.raw.create_texture(&descriptor) {
         Ok(raw) => {
-            let layers = if dimension == wgt::TextureDimension::D3 {
-                1
-            } else {
-                size.depth_or_array_layers
-            };
-            let count = (d.mipLevelCount * layers) as usize;
+            let count = (d.mipLevelCount * size.depth_or_array_layers) as usize;
             arc_handle(Arc::new(Texture {
                 storage: TextureStorage::Owned(Some(raw)),
                 device,
@@ -286,59 +305,49 @@ pub unsafe extern "C" fn wgpuDeviceCreateTexture(
                 mip_count: d.mipLevelCount,
                 sample_count: d.sampleCount,
                 format,
-                dimension,
                 usage: d.usage,
-                states: Mutex::new(vec![wgt::TextureUses::UNINITIALIZED; count]),
-                initialized: Mutex::new(vec![false; count]),
-                destroyed: AtomicBool::new(false),
+                states: Mutex::new(vec![TextureState::NEW; count]),
             }))
         }
         Err(e) => {
-            device.report_error(WGPUErrorType_OutOfMemory, &format!("create texture: {e}"));
+            eprintln!("[at1-hal] {}", &format!("create texture: {e}"));
             ptr::null_mut()
         }
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureCreateView(
-    texture: WGPUTexture,
-    desc: *const WGPUTextureViewDescriptor,
-) -> WGPUTextureView {
+pub unsafe extern "C" fn at1HalTextureCreateView(
+    texture: At1HalTexture,
+    desc: *const At1HalTextureViewDescriptor,
+) -> At1HalTextureView {
     if texture.is_null() {
         return ptr::null_mut();
     }
     let texture = clone_handle::<Texture, _>(texture);
-    if texture.destroyed.load(Ordering::Acquire) {
-        texture
-            .device
-            .report_error(WGPUErrorType_Validation, "view of destroyed texture");
+    if texture.surface_is_retired() {
+        texture.device.report_error(At1HalErrorType_Validation, "view of a retired surface acquisition");
         return ptr::null_mut();
     }
-    let default = WGPUTextureViewDescriptor {
+    let default = At1HalTextureViewDescriptor {
         mipLevelCount: u32::MAX,
         arrayLayerCount: u32::MAX,
         ..Default::default()
     };
     let d = desc.as_ref().unwrap_or(&default);
-    let format = if d.format == WGPUTextureFormat_Undefined {
+    let format = if d.format == At1HalTextureFormat_Undefined {
         texture.format
     } else {
         let Some(f) = convert::format(d.format) else {
             texture
                 .device
-                .report_error(WGPUErrorType_Validation, "unsupported texture view format");
+                .report_error(At1HalErrorType_Validation, "unsupported texture view format");
             return ptr::null_mut();
         };
         f
     };
-    let dimension = if d.dimension == WGPUTextureViewDimension_Undefined {
-        match texture.dimension {
-            wgt::TextureDimension::D1 => wgt::TextureViewDimension::D1,
-            wgt::TextureDimension::D3 => wgt::TextureViewDimension::D3,
-            _ if texture.layers() > 1 => wgt::TextureViewDimension::D2Array,
-            _ => wgt::TextureViewDimension::D2,
-        }
+    let dimension = if d.dimension == At1HalTextureViewDimension_Undefined && texture.layers() > 1 {
+        wgt::TextureViewDimension::D2Array
     } else {
         convert::view_dimension(d.dimension)
     };
@@ -359,7 +368,7 @@ pub unsafe extern "C" fn wgpuTextureCreateView(
     {
         texture
             .device
-            .report_error(WGPUErrorType_Validation, "texture view range out of bounds");
+            .report_error(At1HalErrorType_Validation, "texture view range out of bounds");
         return ptr::null_mut();
     }
     let range = wgt::ImageSubresourceRange {
@@ -392,31 +401,31 @@ pub unsafe extern "C" fn wgpuTextureCreateView(
         Err(e) => {
             texture
                 .device
-                .report_error(WGPUErrorType_OutOfMemory, &format!("create view: {e}"));
+                .report_error(At1HalErrorType_OutOfMemory, &format!("create view: {e}"));
             ptr::null_mut()
         }
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateSampler(
-    device: WGPUDevice,
-    desc: *const WGPUSamplerDescriptor,
-) -> WGPUSampler {
+pub unsafe extern "C" fn at1HalDeviceCreateSampler(
+    device: At1HalDevice,
+    desc: *const At1HalSamplerDescriptor,
+) -> At1HalSampler {
     let device = clone_handle::<Device, _>(device);
-    let default = WGPUSamplerDescriptor {
+    let default = At1HalSamplerDescriptor {
         lodMaxClamp: 32.0,
         maxAnisotropy: 1,
         ..Default::default()
     };
     let d = desc.as_ref().unwrap_or(&default);
     let address = |v| match v {
-        WGPUAddressMode_Repeat => wgt::AddressMode::Repeat,
-        WGPUAddressMode_MirrorRepeat => wgt::AddressMode::MirrorRepeat,
+        At1HalAddressMode_Repeat => wgt::AddressMode::Repeat,
+        At1HalAddressMode_MirrorRepeat => wgt::AddressMode::MirrorRepeat,
         _ => wgt::AddressMode::ClampToEdge,
     };
     let filter = |v| {
-        if v == WGPUFilterMode_Linear {
+        if v == At1HalFilterMode_Linear {
             wgt::FilterMode::Linear
         } else {
             wgt::FilterMode::Nearest
@@ -432,13 +441,13 @@ pub unsafe extern "C" fn wgpuDeviceCreateSampler(
         ],
         mag_filter: filter(d.magFilter),
         min_filter: filter(d.minFilter),
-        mipmap_filter: if d.mipmapFilter == WGPUMipmapFilterMode_Linear {
+        mipmap_filter: if d.mipmapFilter == At1HalMipmapFilterMode_Linear {
             wgt::MipmapFilterMode::Linear
         } else {
             wgt::MipmapFilterMode::Nearest
         },
         lod_clamp: d.lodMinClamp..d.lodMaxClamp,
-        compare: if d.compare == WGPUCompareFunction_Undefined {
+        compare: if d.compare == At1HalCompareFunction_Undefined {
             None
         } else {
             Some(convert::compare(d.compare))
@@ -452,24 +461,24 @@ pub unsafe extern "C" fn wgpuDeviceCreateSampler(
             device,
         })),
         Err(e) => {
-            device.report_error(WGPUErrorType_OutOfMemory, &format!("create sampler: {e}"));
+            eprintln!("[at1-hal] {}", &format!("create sampler: {e}"));
             ptr::null_mut()
         }
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wgpuDeviceCreateQuerySet(
-    device: WGPUDevice,
-    desc: *const WGPUQuerySetDescriptor,
-) -> WGPUQuerySet {
+pub unsafe extern "C" fn at1HalDeviceCreateQuerySet(
+    device: At1HalDevice,
+    desc: *const At1HalQuerySetDescriptor,
+) -> At1HalQuerySet {
     let device = clone_handle::<Device, _>(device);
     let d = &*desc;
     let ty = match d.type_ {
-        WGPUQueryType_Timestamp => wgt::QueryType::Timestamp,
-        WGPUQueryType_Occlusion => wgt::QueryType::Occlusion,
+        At1HalQueryType_Timestamp => wgt::QueryType::Timestamp,
+        At1HalQueryType_Occlusion => wgt::QueryType::Occlusion,
         _ => {
-            device.report_error(WGPUErrorType_Validation, "unsupported query type");
+            eprintln!("[at1-hal] {}", "unsupported query type");
             return ptr::null_mut();
         }
     };
@@ -487,7 +496,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateQuerySet(
             ty,
         })),
         Err(e) => {
-            device.report_error(WGPUErrorType_OutOfMemory, &format!("create query set: {e}"));
+            eprintln!("[at1-hal] {}", &format!("create query set: {e}"));
             ptr::null_mut()
         }
     }
@@ -505,24 +514,27 @@ macro_rules! refs {
         }
     };
 }
-refs!(Buffer, WGPUBuffer, wgpuBufferAddRef, wgpuBufferRelease);
+refs!(Buffer, At1HalBuffer, at1HalBufferAddRef, at1HalBufferRelease);
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureAddRef(h: WGPUTexture) {
-    if !h.is_null() {
-        if let TextureStorage::Surface(frame) = &ref_handle::<Texture, _>(h).storage {
-            frame.public_refs.fetch_add(1, Ordering::Relaxed);
-        }
-        add_ref::<Texture, _>(h);
+pub unsafe extern "C" fn at1HalTextureAddRef(h: At1HalTexture) {
+    if h.is_null() {
+        return;
     }
+    if let TextureStorage::Surface(frame) = &ref_handle::<Texture, _>(h).storage {
+        frame.public_refs.fetch_add(1, Ordering::Relaxed);
+    }
+    add_ref::<Texture, _>(h);
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureRelease(h: WGPUTexture) {
+pub unsafe extern "C" fn at1HalTextureRelease(h: At1HalTexture) {
     if h.is_null() {
         return;
     }
     let texture = Arc::from_raw(h.cast::<Texture>());
     if let TextureStorage::Surface(frame) = &texture.storage {
-        if frame.public_refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+        if frame.public_refs.fetch_sub(1, Ordering::AcqRel) == 1
+            && !frame.retired.load(Ordering::Acquire)
+        {
             if let Some(surface) = frame.surface.upgrade() {
                 surface.discard_if_current(&texture);
             }
@@ -531,73 +543,50 @@ pub unsafe extern "C" fn wgpuTextureRelease(h: WGPUTexture) {
 }
 refs!(
     TextureView,
-    WGPUTextureView,
-    wgpuTextureViewAddRef,
-    wgpuTextureViewRelease
+    At1HalTextureView,
+    at1HalTextureViewAddRef,
+    at1HalTextureViewRelease
 );
-refs!(Sampler, WGPUSampler, wgpuSamplerAddRef, wgpuSamplerRelease);
+refs!(Sampler, At1HalSampler, at1HalSamplerAddRef, at1HalSamplerRelease);
 refs!(
     QuerySet,
-    WGPUQuerySet,
-    wgpuQuerySetAddRef,
-    wgpuQuerySetRelease
+    At1HalQuerySet,
+    at1HalQuerySetAddRef,
+    at1HalQuerySetRelease
 );
-// Logical destruction prevents future use. Encoders and submitted work retain
-// the physical object until their fence, so destroy never frees in-flight data.
 #[no_mangle]
-pub unsafe extern "C" fn wgpuBufferDestroy(h: WGPUBuffer) {
-    let buffer = ref_handle::<Buffer, _>(h);
-    if !buffer.destroyed.swap(true, Ordering::AcqRel) {
-        commands::cleanup_mapping(buffer);
-    }
-}
-#[no_mangle]
-pub unsafe extern "C" fn wgpuTextureDestroy(h: WGPUTexture) {
-    ref_handle::<Texture, _>(h)
-        .destroyed
-        .store(true, Ordering::Release);
-}
-#[no_mangle]
-pub unsafe extern "C" fn wgpuBufferGetSize(h: WGPUBuffer) -> u64 {
+pub unsafe extern "C" fn at1HalBufferGetSize(h: At1HalBuffer) -> u64 {
     ref_handle::<Buffer, _>(h).size
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuBufferGetUsage(h: WGPUBuffer) -> u64 {
+pub unsafe extern "C" fn at1HalBufferGetUsage(h: At1HalBuffer) -> u64 {
     ref_handle::<Buffer, _>(h).usage
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureGetWidth(h: WGPUTexture) -> u32 {
+pub unsafe extern "C" fn at1HalTextureGetWidth(h: At1HalTexture) -> u32 {
     ref_handle::<Texture, _>(h).size.width
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureGetHeight(h: WGPUTexture) -> u32 {
+pub unsafe extern "C" fn at1HalTextureGetHeight(h: At1HalTexture) -> u32 {
     ref_handle::<Texture, _>(h).size.height
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureGetDepthOrArrayLayers(h: WGPUTexture) -> u32 {
+pub unsafe extern "C" fn at1HalTextureGetDepthOrArrayLayers(h: At1HalTexture) -> u32 {
     ref_handle::<Texture, _>(h).size.depth_or_array_layers
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureGetMipLevelCount(h: WGPUTexture) -> u32 {
+pub unsafe extern "C" fn at1HalTextureGetMipLevelCount(h: At1HalTexture) -> u32 {
     ref_handle::<Texture, _>(h).mip_count
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureGetSampleCount(h: WGPUTexture) -> u32 {
+pub unsafe extern "C" fn at1HalTextureGetSampleCount(h: At1HalTexture) -> u32 {
     ref_handle::<Texture, _>(h).sample_count
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureGetUsage(h: WGPUTexture) -> u64 {
+pub unsafe extern "C" fn at1HalTextureGetUsage(h: At1HalTexture) -> u64 {
     ref_handle::<Texture, _>(h).usage
 }
 #[no_mangle]
-pub unsafe extern "C" fn wgpuTextureGetFormat(h: WGPUTexture) -> WGPUTextureFormat {
+pub unsafe extern "C" fn at1HalTextureGetFormat(h: At1HalTexture) -> At1HalTextureFormat {
     convert::format_to_c(ref_handle::<Texture, _>(h).format)
-}
-#[no_mangle]
-pub unsafe extern "C" fn wgpuTextureGetDimension(h: WGPUTexture) -> WGPUTextureDimension {
-    match ref_handle::<Texture, _>(h).dimension {
-        wgt::TextureDimension::D1 => WGPUTextureDimension_1D,
-        wgt::TextureDimension::D2 => WGPUTextureDimension_2D,
-        wgt::TextureDimension::D3 => WGPUTextureDimension_3D,
-    }
 }

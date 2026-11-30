@@ -17,7 +17,6 @@ import re
 import subprocess
 
 import numpy as np
-from hal_test_support import hal_wgpu as wgpu
 
 from test_pc_scene_feedback import source
 from test_pc_scene_sprite_owner import scope
@@ -143,6 +142,8 @@ def interior_pixels(width, height, clip):
 
 
 def main():
+    import wgpu
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-dir', type=Path, required=True)
     args = parser.parse_args()

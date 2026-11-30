@@ -51,11 +51,11 @@ struct AuthoredPose {
 class ScenePlayback {
     struct AuthoredState {
         std::weak_ptr<const void> renderer;
-        WGPUDevice device;
+        At1HalDevice device;
         std::uint32_t depth_max;
         float x_scale;
         effect_author::ClipTransform clip;
-        WGPUColor clear;
+        At1HalColor clear;
         std::vector<std::array<std::uint32_t,4>> clips;
         std::vector<std::uint32_t> topology;
         bool matches(const AuthoredState &) const noexcept;
@@ -72,9 +72,9 @@ public:
         std::int64_t time_ns() const noexcept { return time_ns_; }
         PoseTarget target() const noexcept { return target_; }
         // Painter, resources, encoder and attachments must use the same device.
-        bool record(const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &) const;
+        bool record(const Painter &, At1HalEncoder, PoseTarget, const Pass &) const;
         // Authored tickets replay their own clear/scissor, not borrowed pixels.
-        bool record(const EffectRenderer &, WGPUCommandEncoder, PoseTarget, EffectTarget) const;
+        bool record(const EffectRenderer &, At1HalEncoder, PoseTarget, EffectTarget) const;
 
     private:
         friend class ScenePlayback;
@@ -94,12 +94,12 @@ public:
         std::vector<Draw> draws_;
         bool needs_backdrop_{}; // NativePose supplies immutable images, not destination snapshots.
         std::optional<AuthoredState> authored_;
-        WGPUBuffer buffer_{};
+        At1HalBuffer buffer_{};
         std::uint64_t vertex_offset_{};
     };
     using SourceTicket = std::shared_ptr<const Source>;
 
-    ScenePlayback(WGPUDevice device, std::int64_t playout_delay_ns);
+    ScenePlayback(At1HalDevice device, std::int64_t playout_delay_ns);
     ~ScenePlayback();
     ScenePlayback(const ScenePlayback &) = delete;
     ScenePlayback &operator=(const ScenePlayback &) = delete;
@@ -129,24 +129,24 @@ public:
     // not select/present a source or acknowledge a game tick. A separate
     // owner chooses whether to record a source, repeat, or skip.
     [[nodiscard]] bool record_intermediate(std::int64_t now_ns, const Painter &,
-                                           WGPUCommandEncoder, PoseTarget, const Pass &);
+                                           At1HalEncoder, PoseTarget, const Pass &);
     // The matching renderer must be initialized with Interpolation::enabled.
     // Record to a compatible same-generation attachment separate from any
     // pending source encoding; the render owner submits and presents.
     [[nodiscard]] bool record_intermediate(std::int64_t now_ns, const EffectRenderer &,
-                                           WGPUCommandEncoder, PoseTarget, EffectTarget);
+                                           At1HalEncoder, PoseTarget, EffectTarget);
 
 private:
     friend class MotionPresenter;
     SourceTicket publish_authored(const EffectRenderer &, const AuthoredPose &,
         const effect_author::Group &, EffectTarget, hse_source::Opacity, bool measured);
-    bool record_authored_sample(const EffectRenderer &, WGPUCommandEncoder, PoseTarget, EffectTarget,
+    bool record_authored_sample(const EffectRenderer &, At1HalEncoder, PoseTarget, EffectTarget,
                                 scene_motion::Sample) const;
     SourceTicket publish(const NativePose &, std::optional<AuthoredState>, bool measured = false,
                          const EffectRenderer *renderer = nullptr,std::vector<Vertex> *owned_vertices = nullptr);
-    bool record_pair(std::int64_t now_ns, const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &);
-    bool record_sample(scene_motion::Sample, const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &) const;
-    WGPUDevice device_{};
+    bool record_pair(std::int64_t now_ns, const Painter &, At1HalEncoder, PoseTarget, const Pass &);
+    bool record_sample(scene_motion::Sample, const Painter &, At1HalEncoder, PoseTarget, const Pass &) const;
+    At1HalDevice device_{};
     std::int64_t delay_ns_;
     std::uint64_t max_buffer_size_{};
     std::uint32_t max_extent_{};

@@ -24,13 +24,13 @@ public:
         friend class EffectRenderer;
         Recording() = default;
         std::weak_ptr<const void> owner_;
-        WGPUBuffer vertices_{};
+        At1HalBuffer vertices_{};
         std::uint64_t vertex_offset_{};
         std::uint32_t vertex_count_{};
         bool writes_scene_depth_{};
         std::uint64_t source_owner_{},source_lifetime_{};
         EffectTarget scene_{};
-        WGPUBindGroup scene_sample_{}; // borrowed from the recording's retained draw bindings
+        At1HalBindGroup scene_sample_{}; // borrowed from the recording's retained draw bindings
         std::vector<EffectPlan::Sprite> sprites_;
         std::vector<EffectPlan::Batch> batches_;
         std::vector<ScenePass> passes_;
@@ -43,23 +43,23 @@ public:
     // same device/queue/depth/interpolation preserves resources and recordings;
     // reset or a successful change starts a new generation. The caller keeps
     // the device and queue alive until reset or replacement.
-    bool init(WGPUDevice device, WGPUQueue queue, NearDepth depth,
+    bool init(At1HalDevice device, At1HalQueue queue, NearDepth depth,
               Interpolation interpolation = Interpolation::disabled);
     void reset();
     std::unique_ptr<Recording> prepare(const effect_author::Group &source, EffectTarget scene,
         hse_source::Opacity opacity, hse_geometry::Trig trig = {});
-    bool record(WGPUCommandEncoder encoder, const Recording &recording) const;
+    bool record(At1HalEncoder encoder, const Recording &recording) const;
     // Source and interpolated pictures share immutable mesh/material leases.
     // Sampling writes only changed instance parameters and retargets the main
     // attachment; it never compiles an authored draw stream or uploads vertices.
     bool moves_to(const Recording &,const Recording &) const noexcept;
-    bool record_sample(WGPUCommandEncoder,const Recording &left,const Recording *right,
+    bool record_sample(At1HalEncoder,const Recording &left,const Recording *right,
                        double alpha,EffectTarget output) const;
     // One consecutive run at a single ordered consumer position. Callers
     // must end the run before any work not owned by this renderer.
     static constexpr std::size_t max_recordings = 32;
-    bool record_batch(WGPUCommandEncoder, std::span<const Recording *const>) const;
-    bool record(WGPUCommandEncoder encoder, const effect_author::Group &source,
+    bool record_batch(At1HalEncoder, std::span<const Recording *const>) const;
+    bool record(At1HalEncoder encoder, const effect_author::Group &source,
                 EffectTarget scene, hse_source::Opacity opacity, hse_geometry::Trig trig = {});
 
 private:
@@ -74,12 +74,12 @@ private:
         std::vector<Vertex> vertices;
         std::vector<DirectPart> parts;
         std::vector<std::array<std::uint32_t,4>> clips;
-        WGPUColor clear;
+        At1HalColor clear;
     };
     std::optional<DirectPlan> prepare_direct(const effect_author::Group &, EffectTarget,
                                              hse_source::Opacity) const;
-    const Painter *painter_on(WGPUDevice) const noexcept;
-    WGPUBuffer upload_geometry(std::vector<Vertex> &,std::uint64_t &offset) const;
+    const Painter *painter_on(At1HalDevice) const noexcept;
+    At1HalBuffer upload_geometry(std::vector<Vertex> &,std::uint64_t &offset) const;
     struct Storage;
     std::shared_ptr<Storage> storage_;
 };

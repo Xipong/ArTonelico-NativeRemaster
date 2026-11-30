@@ -134,6 +134,40 @@ Hide/restore, меню, reset/load и shutdown не воскрешают кви�
 
 Берите фактический backend и DXC/FXC из PLAYER log; установленный DLL или объявленная опция не устанавливают, что выбран именно этот маршрут. Сравнение swapchain buffering не измеряет лимит `LiveSubmissions`. Для A/B на одном PLAYER установите `AT1_GPU_SUBMISSION_DEPTH_QA=2`, `3` или `4` в дочернем процессе; проверьте значение в `[gpu] live submission limit`. Штатное значение остаётся 2, точный захват — 1. [`test_live_submission_depth_wgpu.py`](../../../tests/test_live_submission_depth_wgpu.py) проверяет одну сборку с разными кредитами; [`test_native_source_memory_runtime.py`](../../../tests/rendering/source_memory/test_native_source_memory_runtime.py) проверяет упорядоченное наследование CLUT при обороте слотов. Offscreen не измеряет задержку ввода или выигрыш в кампании.
 
+### Полный конвейер PLAYER
+
+Соберите обе ревизии с поддержкой `AT1_HAL_QUEUE_TIMING` и зафиксируйте их SHA. В обычном прогоне Windows измеряет суммарное CPU-время процесса, а журнал отмечает успешные показы исходников. Отдельный GPU-прогон ставит HAL timestamp до первого и после последнего списка каждой отправки, включая загрузки, барьеры, рисование и переход к показу. Чтение timestamp выполняется при завершении. Сумма интервалов характеризует очередь GPU, физическая развёртка требует отдельного измерения.
+
+Из корня checkout задайте абсолютные `BEFORE`, `AFTER`, `GAME_DATA`, `JAPANESE_PACK` и `AGENT_WORK` (корень общего workspace). Создайте каталог `RESULTS` вне Git. Пример сохраняет все четыре архива одного повторения на Vulkan. Повторите для DX12, чередуя порядок baseline/candidate между повторениями.
+
+```bash
+backend=vulkan
+for mode in cpu gpu; do
+  for side in before after; do
+    if [ "$side" = before ]; then player=$BEFORE; else player=$AFTER; fi
+    task="at1-pipeline-$backend-$mode-$side"
+    "$AGENT_WORK/scripts/agent-storage" run --task "$task" -- bash -c '
+      "$7" -B tools/probe_portable.py --root "$1" --game-data "$2" \
+        --resource-pack "$3" --gpu-backend "$4" --pipeline-timing "$5" \
+        --width 2560 --height 1440 --render-percent 125 --widescreen 1 --skip-opening 0 \
+        --fps-limit 60 --interpolation-hz 0 --present-mode fifo --frame-latency 0 \
+        --frames 7505 --timeout 240 --frame-timing --real-audio \
+        --press 1800:start:6 --press 2700:circle:6 --press 3600:start:6 \
+        --press 4500:circle:6 --press 5400:circle:6 --press 7300:circle:6 &&
+      cp "$AGENT_OUT_DIR/public-probe.zip" "$6"
+    ' _ "$player" "$GAME_DATA" "$JAPANESE_PACK" "$backend" "$mode" "$RESULTS/$task.zip" \
+      "$AGENT_WORK/scripts/agent-python"
+  done
+done
+python tools/compare_frame_timing.py --source-acks --range 7370:7470 \
+  --before "$RESULTS/at1-pipeline-$backend-cpu-before.zip" \
+  --after "$RESULTS/at1-pipeline-$backend-cpu-after.zip" \
+  --pipeline-gpu "$RESULTS/at1-pipeline-$backend-gpu-before.zip" "$RESULTS/at1-pipeline-$backend-gpu-after.zip" \
+  --output "$RESULTS/$backend-pipeline.json"
+```
+
+Для pixel A/B повторите тот же ввод и профиль с `--present-frame 7407 --present-frame 7410` вместо `--pipeline-timing`, `--frame-timing` и `--real-audio`. Сопоставьте полное декодированное изображение каждого исходника. Храните исходные кадры и журналы приватно.
+
 ## Проверки по владельцам
 
 - Окна и независимые часы: [`test_host_presentation.py`](../../../tests/test_host_presentation.py), [`test_simulation_clock.py`](../../../tests/rendering/presentation/test_simulation_clock.py).

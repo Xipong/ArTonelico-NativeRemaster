@@ -7,20 +7,15 @@
 #include <stdexcept>
 
 namespace { unsigned render_passes{}, queue_submits{}; }
-extern "C" WGPURenderPassEncoder __real_wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder,const WGPURenderPassDescriptor *);
-extern "C" WGPURenderPassEncoder __wrap_wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder encoder,const WGPURenderPassDescriptor *desc) {
+extern "C" At1HalRenderPass __real_at1HalEncoderBeginRenderPass(At1HalEncoder,const At1HalRenderPassDescriptor *);
+extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder encoder,const At1HalRenderPassDescriptor *desc) {
     ++render_passes;
-    return __real_wgpuCommandEncoderBeginRenderPass(encoder,desc);
+    return __real_at1HalEncoderBeginRenderPass(encoder,desc);
 }
-extern "C" void __real_wgpuQueueSubmit(WGPUQueue,std::size_t,const WGPUCommandBuffer *);
-extern "C" void __wrap_wgpuQueueSubmit(WGPUQueue queue,std::size_t size,const WGPUCommandBuffer *commands) {
+extern "C" At1HalSubmissionIndex __real_at1HalSubmit(At1HalQueue,std::size_t,const At1HalCommandBuffer *);
+extern "C" At1HalSubmissionIndex __wrap_at1HalSubmit(At1HalQueue queue,std::size_t size,const At1HalCommandBuffer *commands) {
     ++queue_submits;
-    __real_wgpuQueueSubmit(queue,size,commands);
-}
-extern "C" WGPUSubmissionIndex __real_wgpuQueueSubmitForIndex(WGPUQueue,std::size_t,const WGPUCommandBuffer *);
-extern "C" WGPUSubmissionIndex __wrap_wgpuQueueSubmitForIndex(WGPUQueue queue,std::size_t size,const WGPUCommandBuffer *commands) {
-    ++queue_submits;
-    return __real_wgpuQueueSubmitForIndex(queue,size,commands);
+    return __real_at1HalSubmit(queue,size,commands);
 }
 
 namespace ps2::gs { void build_tables(); }
@@ -32,8 +27,8 @@ constexpr unsigned bg=0x302010, compat=0xe01898;
 constexpr unsigned alpha0=27, alpha1=133, alpha_ref=62;
 using Sprite=std::array<Vertex,2>;
 void need(bool ok,const char *why) { if (!ok) throw std::runtime_error(why); }
-bool read_replay_buffer(WGPUBuffer source,std::uint64_t bytes,void *out) {
-    return source && g_readback && bounded_readback::copy(wgpuBufferGetSize(source),wgpuBufferGetSize(g_readback),bytes,out,
+bool read_replay_buffer(At1HalBuffer source,std::uint64_t bytes,void *out) {
+    return source && g_readback && bounded_readback::copy(at1HalBufferGetSize(source),at1HalBufferGetSize(g_readback),bytes,out,
         [&](std::uint64_t offset,std::uint64_t count,void *destination) {
             return read_back(source,count,destination,offset);
         });
@@ -110,21 +105,21 @@ unsigned packed(unsigned generation,int x,int y) {
     return r|(g<<5)|(b<<10)|(((x+y+generation)%3==0)?0x8000u:0u);
 }
 
-WGPUBuffer staging(unsigned generation) {
+At1HalBuffer staging(unsigned generation) {
     std::array<unsigned,row*sh/4> data{};
     for (unsigned y=0;y<sh;++y) for (unsigned x=0;x<sw;++x) data[y*row/4+x]=0x67ba0000|packed(generation,x,y);
-    const auto b=make_buffer(sizeof data,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
-    wgpuQueueWriteBuffer(g_queue,b,0,data.data(),sizeof data);
+    const auto b=make_buffer(sizeof data,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    at1HalQueueWriteBuffer(g_queue,b,0,data.data(),sizeof data);
     return b;
 }
 
-void producer(WGPUCommandEncoder enc,WGPUTexture tex,WGPUBuffer buf) {
-    auto src=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+void producer(At1HalEncoder enc,At1HalTexture tex,At1HalBuffer buf) {
+    auto src=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
     src.buffer=buf; src.layout.bytesPerRow=row; src.layout.rowsPerImage=sh;
-    auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture=tex;
-    const WGPUExtent3D size{sw,sh,1};
-    wgpuCommandEncoderCopyBufferToTexture(enc,&src,&dst,&size);
+    const At1HalExtent3D size{sw,sh,1};
+    at1HalEncoderCopyBufferToTexture(enc,&src,&dst,&size);
 }
 
 // CPU oracle: in logical UV units, translate each tap centre to the addressed
@@ -194,18 +189,18 @@ int cold_states() {
     constexpr hw::SceneDisplay display{0,1,PSMCT24,0,0,width,height,0,false,false,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"cold-state scene selection");
-    const auto output=make_buffer(pitch*ph,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+    const auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     hw::scene_seal(output,pitch);
     hw::scene_prepare(nullptr);
-    const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto enc=at1HalBeginEncoding(g_device,nullptr);
     hw::scene_encode(enc,0,nullptr,nullptr);
     hw::scene_submitted();
-    const auto buf=wgpuCommandEncoderFinish(enc,nullptr);
-    wgpuQueueSubmit(g_queue,1,&buf);
-    wgpuCommandBufferRelease(buf); wgpuCommandEncoderRelease(enc);
+    const auto buf=at1HalEncoderFinish(enc,nullptr);
+    at1HalSubmit(g_queue,1,&buf);
+    at1HalCommandBufferRelease(buf); at1HalEncoderRelease(enc);
     std::array<unsigned,pitch*ph/4> pixels{};
     need(read_back(output,sizeof pixels,pixels.data()),"cold-state readback");
-    wgpuBufferRelease(output);
+    at1HalBufferRelease(output);
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned area=(2*x+1)*width;
         const auto expected=area<32*pw ? bg : area<64*pw ? green : blue;
@@ -249,11 +244,11 @@ int authored_batch() {
     constexpr hw::SceneDisplay display{0,1,PSMCT24,0,0,width,height,0,false,false,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");
-    const auto output=make_buffer(pitch*ph,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+    const auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     hw::scene_position(4);
     hw::scene_seal(output,pitch);
     hw::scene_prepare(nullptr);
-    const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
 
     hw::scene_encode(encoder,0,nullptr,nullptr);
 
@@ -264,14 +259,14 @@ int authored_batch() {
     hw::scene_encode(encoder,4,nullptr,nullptr);
 
 
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands);
-    wgpuCommandEncoderRelease(encoder);
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands);
+    at1HalEncoderRelease(encoder);
     hw::scene_submitted();
     std::array<unsigned,pitch*ph/4> pixels{};
     need(read_back(output,sizeof pixels,pixels.data()),"authored scene readback");
-    wgpuBufferRelease(output);
+    at1HalBufferRelease(output);
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned u=(2*x+1)*width;
         const auto expected=u<(width/2)*pw ? 0xff0000u : u<width*pw ? 0x00ffffu : 0xff00ffu;
@@ -303,7 +298,7 @@ int authored_capacity(unsigned limit) {
 
     struct Mark { unsigned *calls; };
     unsigned calls=0;
-    const auto record=[](WGPUCommandEncoder,std::span<const void *const> jobs) noexcept {
+    const auto record=[](At1HalEncoder,std::span<const void *const> jobs) noexcept {
         if (jobs.size()!=1) std::terminate();
         ++*static_cast<const Mark *>(jobs.front())->calls;
     };
@@ -343,11 +338,11 @@ int authored_capacity(unsigned limit) {
     constexpr hw::SceneDisplay display{0,1,PSMCT24,0,0,width,height,0,false,false,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");
-    const auto output=make_buffer(pitch*ph,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    const auto output=make_buffer(pitch*ph,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
     hw::scene_position(4);
     hw::scene_seal(output,pitch);
     hw::scene_prepare(nullptr);
-    const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     hw::scene_encode(encoder,0,nullptr,nullptr);
 
     hw::scene_encode(encoder,1,nullptr,nullptr);
@@ -355,41 +350,40 @@ int authored_capacity(unsigned limit) {
 
     // Canonical observer overwrites color, not depth. A later draw that
     // passes on the left must still fail under the 33rd draw's deeper mark.
-    auto color=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view=target.color; color.loadOp=WGPULoadOp_Clear; color.storeOp=WGPUStoreOp_Store;
+    auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view=target.color; color.loadOp=At1HalLoadOp_Clear; color.storeOp=At1HalStoreOp_Store;
     color.clearValue={0,0,1,1};
-    auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount=1; desc.colorAttachments=&color;
-    const auto observer=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
-    wgpuRenderPassEncoderEnd(observer); wgpuRenderPassEncoderRelease(observer);
+    const auto observer=at1HalEncoderBeginRenderPass(encoder,&desc);
+    at1HalRenderPassEnd(observer); at1HalRenderPassRelease(observer);
 
     hw::scene_encode(encoder,2,nullptr,nullptr);
     need(calls==unsigned(expanded),"lost callback at the requested boundary");
     need(!hw::scene_before(3),"refusal modified the scene tape");
     hw::scene_encode(encoder,4,nullptr,nullptr);
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
-    const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
-    wgpuQueueSubmitForIndex(g_queue,1,&commands);
-    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    at1HalSubmit(g_queue,1,&commands);
+    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 
     // Read the sealed buffer directly so the pixel oracle needs no extra submit.
-    WGPUMapAsyncStatus status{};
-    auto map=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-    map.mode=WGPUCallbackMode_AllowProcessEvents;
+    At1HalMapAsyncStatus status{};
+    auto map=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
     map.userdata1=&status;
-    map.callback=[](WGPUMapAsyncStatus result,WGPUStringView,void *out,void *) { *static_cast<WGPUMapAsyncStatus *>(out)=result; };
-    wgpuBufferMapAsync(output,WGPUMapMode_Read,0,pitch*ph,map);
+    map.callback=[](At1HalMapAsyncStatus result,At1HalStringView,void *out) { *static_cast<At1HalMapAsyncStatus *>(out)=result; };
+    at1HalBufferMapAsync(output,At1HalMapMode_Read,0,pitch*ph,map);
     while (!status) pump();
-    need(status==WGPUMapAsyncStatus_Success,"authored capacity readback");
-    const auto *pixels=static_cast<const unsigned *>(wgpuBufferGetConstMappedRange(output,0,pitch*ph));
+    need(status==At1HalMapAsyncStatus_Success,"authored capacity readback");
+    const auto *pixels=static_cast<const unsigned *>(at1HalBufferGetConstMappedRange(output,0,pitch*ph));
     need(pixels && queue_submits==submits+1,"expected one queue submit");
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned u=(2*x+1)*width;
         const unsigned expected=!expanded ? 0xff0000u : u<32*pw ? 0x00ff00u : u<96*pw ? 0xff0000u : 0x00ffffu;
         need((pixels[y*pitch/4+x]&0xffffffu)==expected,"depth/order across observer or last effect changed");
     }
-    wgpuBufferUnmap(output); wgpuBufferRelease(output);
+    at1HalBufferUnmap(output); at1HalBufferRelease(output);
     hw::authored_scene_device_reset();
     std::cout<<"authored capacity: "<<limit<<" accepted, "<<(limit+1)<<" refused; width 32, pixel and callback order, one submit\n";
     return 0;
@@ -402,16 +396,16 @@ int run() {
     auto cpu=state(source,PSMCT16);
     auto sprite=make_sprite({0,0,tw,th,0,0,0,0},compat);
     ++g_setup_generation; draw(cpu,sprite.data(),2);
-    flush_all(); submit(); need(wgpuDevicePoll(g_device,true,nullptr),"compatibility source completion");
+    flush_all(); submit(); need(at1HalDevicePoll(g_device,true,nullptr),"compatibility source completion");
 
     need(g_pc_scene,"production headless scene init");
     hw::scene_extent(pw,ph,width,height);
     queue_batch({0,0,width,height,0,0,0,0},0,bg,{},false);
-    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
-    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
-    td.dimension=WGPUTextureDimension_2D; td.size={sw,sh,1}; td.format=WGPUTextureFormat_RGBA8Unorm;
-    auto texture=wgpuDeviceCreateTexture(g_device,&td);
-    auto view=wgpuTextureCreateView(texture,nullptr);
+    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    td.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
+    td.size={sw,sh,1}; td.format=At1HalTextureFormat_RGBA8Unorm;
+    auto texture=at1HalDeviceCreateTexture(g_device,&td);
+    auto view=at1HalTextureCreateView(texture,nullptr);
     const hw::NativeEffect first{view,17,source,1,tw,th}, second{view,18,source,1,tw,th};
     for (const auto &q:thin) queue_batch(q,1,0,first);
     queue_batch(thin_next,2,0,second);
@@ -422,28 +416,28 @@ int run() {
     constexpr hw::SceneDisplay display{0,1,PSMCT24,0,0,width,height,0,false,false,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"scene selection");
-    auto output=make_buffer(pitch*ph,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+    auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     hw::scene_position(3); hw::scene_seal(output,pitch);
     const auto before=staging(1), after=staging(2);
     // Give adjacent strips a coalescible canonical classification. The exact
     // native generation must still break their join across the producer copy.
     hw::scene_prepare(nullptr,[](unsigned){return hw::SceneCommand::raster;});
-    const auto cmd=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto cmd=at1HalBeginEncoding(g_device,nullptr);
     hw::scene_encode(cmd,0,nullptr,nullptr);
     producer(cmd,texture,before);
     hw::scene_encode(cmd,1,nullptr,nullptr);
     producer(cmd,texture,after);
     hw::scene_encode(cmd,3,nullptr,nullptr);
-    const auto finish=wgpuCommandEncoderFinish(cmd,nullptr);
-    wgpuQueueSubmit(g_queue,1,&finish);
-    wgpuCommandBufferRelease(finish); wgpuCommandEncoderRelease(cmd);
+    const auto finish=at1HalEncoderFinish(cmd,nullptr);
+    at1HalSubmit(g_queue,1,&finish);
+    at1HalCommandBufferRelease(finish); at1HalEncoderRelease(cmd);
     hw::scene_submitted();
-    wgpuBufferRelease(before); wgpuBufferRelease(after);
-    wgpuTextureViewRelease(view); wgpuTextureRelease(texture);
+    at1HalBufferRelease(before); at1HalBufferRelease(after);
+    at1HalTextureViewRelease(view); at1HalTextureRelease(texture);
 
     std::array<unsigned,pitch*ph/4> pixels{};
     need(read_back(output,sizeof pixels,pixels.data()),"native readback");
-    wgpuBufferRelease(output);
+    at1HalBufferRelease(output);
     unsigned native1=0,native2=0,native_box=0,untouched=0,fallback=0;
     for (unsigned j=0;j<ph;++j) for (unsigned i=0;i<pw;++i) {
         const double x=(i+0.5)*width/pw, y=(j+0.5)*height/ph;
@@ -468,12 +462,12 @@ int run() {
     need(native1>=80 && native2>=30 && native_box>=70 && untouched>=30 && fallback>=600,"missing fixture coverage");
     // An apparently matching CT16 view cannot certify a read/write alias.
     // The prior scene remains valid until this actual alias batch is planned.
-    const auto poison=wgpuDeviceCreateTexture(g_device,&td);
-    const auto invalid_view=wgpuTextureCreateView(poison,nullptr);
+    const auto poison=at1HalDeviceCreateTexture(g_device,&td);
+    const auto invalid_view=at1HalTextureCreateView(poison,nullptr);
     queue_batch(box,5,0,{invalid_view,19,0,1,tw,th},true,0);
     const auto invalid=hw::scene_picture(display,true,true);
     need(!invalid.width && std::string_view(invalid.reason).find("alias")!=std::string_view::npos,"CT16 alias was admitted");
-    wgpuTextureViewRelease(invalid_view); wgpuTextureRelease(poison);
+    at1HalTextureViewRelease(invalid_view); at1HalTextureRelease(poison);
     std::cout<<"native CT16: two ordered generations, same view; "<<native1<<'+'<<native2<<" strip pixels, "<<native_box
              <<" whole-box pixels, "<<untouched<<" alpha-test discards, "<<fallback<<" legacy pixels; physical alias refused\n";
     return 0;

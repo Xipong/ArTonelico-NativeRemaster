@@ -4,13 +4,13 @@
 
 namespace { unsigned rgb_copies{}, z_copies{}; }
 namespace ps2::gs { extern std::uint32_t g_offz16s[64][64]; }
-extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,
-    const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
-extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,
-    const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
+extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,
+    const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
+extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,
+    const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
     rgb_copies+=a->texture==planes[0];
     z_copies+=a->texture==planes[1];
-    __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
+    __real_at1HalEncoderCopyTextureToTexture(e,a,b,n);
 }
 
 namespace ps2::gs::gpu {
@@ -81,38 +81,36 @@ void record(const Draw &s,unsigned at,bool z16) {
 }
 
 struct ScopedDepthWrite {
-    WGPUTextureView depth{};
-    WGPURenderPipeline pipeline{};
-    ~ScopedDepthWrite() { if(pipeline) wgpuRenderPipelineRelease(pipeline); }
+    At1HalTextureView depth{};
+    At1HalRenderPipeline pipeline{};
+    ~ScopedDepthWrite() { if(pipeline) at1HalRenderPipelineRelease(pipeline); }
 };
-std::shared_ptr<ScopedDepthWrite> authored_write(WGPUTextureView depth) {
+std::shared_ptr<ScopedDepthWrite> authored_write(At1HalTextureView depth) {
     auto work=std::make_shared<ScopedDepthWrite>();
     work->depth=depth;
-    auto wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code={R"WGSL(
+    auto shader=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    shader.code ={R"WGSL(
 @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
     let p=array<vec2<f32>,3>(vec2<f32>(-1.,-1.),vec2<f32>(3.,-1.),vec2<f32>(-1.,3.));
     return vec4<f32>(p[i],0.,1.);
 }
 @fragment fn fs()->@builtin(frag_depth) f32 { return bitcast<f32>(0x3e000001u); }
-)WGSL",WGPU_STRLEN};
-    auto shader=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader.nextInChain=&wgsl.chain;
-    const auto module=wgpuDeviceCreateShaderModule(g_device,&shader);
-    auto pipeline=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+)WGSL",AT1_HAL_STRLEN};
+    const auto module=at1HalCompileShader(g_device,&shader);
+    auto pipeline=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
     pipeline.vertex.module=module;
     pipeline.vertex.entryPoint={"vs",2};
-    auto fragment=WGPU_FRAGMENT_STATE_INIT;
+    auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
     fragment.module=module;
     fragment.entryPoint={"fs",2};
     pipeline.fragment=&fragment;
-    auto z=WGPU_DEPTH_STENCIL_STATE_INIT;
-    z.format=WGPUTextureFormat_Depth32Float;
-    z.depthCompare=WGPUCompareFunction_Always;
-    z.depthWriteEnabled=WGPUOptionalBool_True;
+    auto z=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
+    z.format=At1HalTextureFormat_Depth32Float;
+    z.depthCompare=At1HalCompareFunction_Always;
+    z.depthWriteEnabled=At1HalOptionalBool_True;
     pipeline.depthStencil=&z;
-    work->pipeline=wgpuDeviceCreateRenderPipeline(g_device,&pipeline);
-    wgpuShaderModuleRelease(module);
+    work->pipeline=at1HalDeviceCreateRenderPipeline(g_device,&pipeline);
+    at1HalShaderModuleRelease(module);
     need(work->pipeline,"scoped authored depth pipeline");
     return work;
 }
@@ -131,8 +129,8 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
         if (z16) z[g_offz16s[y][x]/4]|=initial(y)<<(8*(g_offz16s[y][x]%4));
         else z[((y/32)*page+g_offz32[y%32][x])/4]=initial(y);
     }
-    wgpuQueueWriteBuffer(g_queue,g_vram,0,rgba.data(),sizeof rgba);
-    wgpuQueueWriteBuffer(g_queue,g_vram,z_page*page,z.data(),sizeof z);
+    at1HalQueueWriteBuffer(g_queue,g_vram,0,rgba.data(),sizeof rgba);
+    at1HalQueueWriteBuffer(g_queue,g_vram,z_page*page,z.data(),sizeof z);
     hw::source_memory_written();
     capture_targets=true;
     record(sequence[0],0,z16);
@@ -144,50 +142,50 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
             // bridge rounds integer Z but does not rewrite that float.
             hw::scene_position(i);
             const auto owner=authored_write(attachment.depth);
-            need(hw::scene_append(attachment.generation,owner,+[](WGPUCommandEncoder enc,std::span<const void *const> work) noexcept {
+            need(hw::scene_append(attachment.generation,owner,+[](At1HalEncoder enc,std::span<const void *const> work) noexcept {
                 const auto &author=*static_cast<const ScopedDepthWrite *>(work.front());
-                auto depth=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
                 depth.view=author.depth;
-                depth.depthLoadOp=WGPULoadOp_Load; depth.depthStoreOp=WGPUStoreOp_Store;
-                auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
-                const auto pass=wgpuCommandEncoderBeginRenderPass(enc,&desc);
-                wgpuRenderPassEncoderSetScissorRect(pass,0,0,w,24); // preserve saturated raw Z below the cut
-                wgpuRenderPassEncoderSetPipeline(pass,author.pipeline);
-                wgpuRenderPassEncoderDraw(pass,3,1,0,0);
-                wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
+                depth.depthLoadOp=At1HalLoadOp_Load; depth.depthStoreOp=At1HalStoreOp_Store;
+                auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
+                const auto pass=at1HalEncoderBeginRenderPass(enc,&desc);
+                at1HalRenderPassSetScissorRect(pass,0,0,w,24); // preserve saturated raw Z below the cut
+                at1HalRenderPassSetPipeline(pass,author.pipeline);
+                at1HalRenderPassDraw(pass,3,1,0,0);
+                at1HalRenderPassEnd(pass); at1HalRenderPassRelease(pass);
             },hw::SceneDepthAccess::may_write),"ordered off-grid authored depth");
         }
         record(sequence[i],i,z16);
     }
     hw::scene_prepare(nullptr);
-    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto enc=at1HalBeginEncoding(g_device,nullptr);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(2*bytes*planes.size(),WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+    auto buf=make_buffer(2*bytes*planes.size(),At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     const auto snapshot=[&](unsigned checkpoint) {
         for (unsigned i=0;i<planes.size();++i) {
-            auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=planes[i];
-            if (i==2) from.aspect=WGPUTextureAspect_DepthOnly;
-            auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=planes[i];
+            if (i==2) from.aspect=At1HalTextureAspect_DepthOnly;
+            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
             to.buffer=buf; to.layout={bytes*(checkpoint*planes.size()+i),w*4,h};
-            const WGPUExtent3D size{w,h,1};
-            wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&size);
+            const At1HalExtent3D size{w,h,1};
+            at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&size);
         }
     };
     for (unsigned i=0;i<sequence.size();++i) {
         if (i==authored_at) snapshot(0);
         if (auto compute=hw::scene_encode(enc,i,nullptr,nullptr)) {
-            wgpuComputePassEncoderEnd(compute);
-            wgpuComputePassEncoderRelease(compute);
+            at1HalComputePassEnd(compute);
+            at1HalComputePassRelease(compute);
         }
     }
     snapshot(1);
-    auto commands=wgpuCommandEncoderFinish(enc,nullptr);
-    wgpuQueueSubmit(g_queue,1,&commands); hw::scene_submitted();
-    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    auto commands=at1HalEncoderFinish(enc,nullptr);
+    at1HalSubmit(g_queue,1,&commands); hw::scene_submitted();
+    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
     std::array<unsigned,2*3*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"three attachment readback");
-    wgpuBufferRelease(buf);
-    for (auto tex:planes) wgpuTextureRelease(tex);
+    at1HalBufferRelease(buf);
+    for (auto tex:planes) at1HalTextureRelease(tex);
 
     const auto sample_depth=[](unsigned depth) { return float(std::min(depth,0xffffffu))/16777216.f; };
     for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {

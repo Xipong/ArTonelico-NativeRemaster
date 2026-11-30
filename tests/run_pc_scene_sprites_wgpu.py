@@ -6,7 +6,6 @@ Needs g++, wgpu-py and numpy; writes only into --work-dir.
 from pathlib import Path
 import argparse, json, os, subprocess
 import numpy as np
-from hal_test_support import hal_wgpu as wgpu
 from test_pc_scene_sprite_owner import scope
 ROOT=Path(__file__).resolve().parents[1]
 G=ROOT/'upstream/runtime/runtime/src/gs/gpu'
@@ -43,6 +42,8 @@ constexpr unsigned kMemorySize=4u<<20; std::uint8_t g_memory[kMemorySize];
     subprocess.run([str(work/'inputs'),str(work)],check=True)
 
 def main():
+    import wgpu
+
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--work-dir',type=Path,required=True);p.add_argument('--scan-mask',type=int,choices=range(4),default=0);a=p.parse_args();work=a.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
     inputs(work)
     shader=(G/'hwdraw.wgsl').read_text()
