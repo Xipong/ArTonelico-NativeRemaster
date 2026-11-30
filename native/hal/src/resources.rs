@@ -13,11 +13,16 @@ pub(crate) struct Buffer {
     pub size: u64,
     pub allocation_size: u64,
     pub usage: u64,
-    pub state: Mutex<BufferState>,
+    // Queue submission is the sole reader/writer of this state. Recording keeps
+    // its own first/last uses until the device queue lock establishes order.
+    pub state: UnsafeCell<BufferState>,
     pub map_generation: std::sync::atomic::AtomicU64,
     cpu_owned: Option<AtomicBool>,
     pub mapping: Mutex<commands::Mapping>,
 }
+// `state` is protected by device.state; `mapping` retains its separate lock
+// because map completion and CPU unmap also run outside the queue lock.
+unsafe impl Sync for Buffer {}
 impl Buffer {
     pub fn raw(&self) -> &dyn hal::DynBuffer {
         self.raw.as_deref().unwrap()
@@ -93,8 +98,10 @@ pub(crate) struct Texture {
     pub sample_count: u32,
     pub format: wgt::TextureFormat,
     pub usage: u64,
-    pub states: Mutex<Vec<TextureState>>,
+    // Access only while holding device.state, including present transitions.
+    pub states: UnsafeCell<Vec<TextureState>>,
 }
+unsafe impl Sync for Texture {}
 impl Texture {
     pub fn raw(&self) -> &dyn hal::DynTexture {
         match &self.storage {
@@ -237,7 +244,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBuffer(
                 size: d.size,
                 allocation_size: actual_size,
                 usage: d.usage,
-                state: Mutex::new(BufferState { usage: wgt::BufferUses::empty(), initialized: false }),
+                state: UnsafeCell::new(BufferState { usage: wgt::BufferUses::empty(), initialized: false }),
                 map_generation: std::sync::atomic::AtomicU64::new(1),
                 cpu_owned: (d.mappedAtCreation != 0 || d.usage & (At1HalBufferUsage_MapRead | At1HalBufferUsage_MapWrite) != 0)
                     .then(|| AtomicBool::new(d.mappedAtCreation != 0)),
@@ -325,7 +332,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateTexture(
                 sample_count: d.sampleCount,
                 format,
                 usage: d.usage,
-                states: Mutex::new(vec![TextureState::NEW; count]),
+                states: UnsafeCell::new(vec![TextureState::NEW; count]),
             }))
         }
         Err(e) => {

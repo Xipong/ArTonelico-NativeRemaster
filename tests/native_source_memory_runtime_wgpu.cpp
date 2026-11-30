@@ -389,6 +389,25 @@ void fixture_partial_alias_import() {
     enc=at1HalBeginEncoding(g_device,nullptr);
     const auto masked=decoder.decode(enc,setup.data(),hw::texture_import::epoch,sources);
     submit(enc);
+    // Once the host replaces every bit of the source page, none of the
+    // old native aliases contributes to this texture. Earlier decoded
+    // images still own their immutable pixels through subsequent writes.
+    Coverage fragment;
+    fragment.mark(bp*64u,~0u);
+    bridge.source_write(fragment);
+    constexpr std::array<std::uint32_t,2> replacement{0x61726384u,0xfedcba98u};
+    for(unsigned x=0;x<replacement.size();++x) {
+        const std::array<std::uint32_t,4> values{replacement[x],replacement[x],replacement[x],replacement[x]};
+        at1HalQueueWriteBuffer(g_queue,g_vram,address32(bp,1,x,0)*g_scale*g_scale,
+            values.data(),g_scale*g_scale*4u);
+    }
+    Coverage overwritten;
+    overwritten.range(bp*256u,bp*256u+8192u,PSMCT32);
+    bridge.source_write(overwritten);
+    bridge.source_write(overwritten); // repeated exclusion does not change the native contribution
+    enc=at1HalBeginEncoding(g_device,nullptr);
+    const auto replaced=decoder.decode(enc,setup.data(),hw::texture_import::epoch,bridge.sources());
+    submit(enc);
     for(const auto &tex:{a,b,refreshed,z,before_z}) {at1HalTextureViewRelease(tex.second);at1HalTextureRelease(tex.first);}
     for(unsigned x=0;x<2;++x) {
         std::uint32_t got{};
@@ -400,6 +419,8 @@ void fixture_partial_alias_import() {
         const auto want_masked=(later[x]&~0x0f000000u)|((x ? patched[0] : updated)&0x0f000000u);
         if(!read_back(masked->pixels,4,&got,x*4u) || got!=want_masked)
             throw std::runtime_error("uniform exclusion replaced the wrong native texture lanes");
+        if(!read_back(replaced->pixels,4,&got,x*4u) || got!=replacement[x])
+            throw std::runtime_error("fully overwritten native alias replaced newer host pixels");
     }
 }
 

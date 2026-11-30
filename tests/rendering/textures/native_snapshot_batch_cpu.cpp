@@ -85,7 +85,7 @@ static void test_world_frontiers() {
 }
 
 int main() {
-    batch::ExactDepthSnapshot<unsigned,unsigned> depth;
+    batch::AttachmentSnapshot<unsigned,unsigned> depth;
     const batch::Rect copied{10,20,40,30}, inside{15,21,12,5};
     assert(!depth.covers(1,2,3,inside));
     depth.record(1,2,3,copied);
@@ -97,6 +97,12 @@ int main() {
     assert(!depth.covers(1,2,3,{9,21,12,5}));
     assert(!depth.covers(1,2,3,{15,21,36,5}));
     assert(!depth.covers(1,2,3,{15,21,0,5}));
+    depth.written({0,0,10,80}); // touching edge, disjoint scissor
+    depth.written({50,20,10,30});
+    assert(depth.covers(1,2,3,inside));
+    depth.written({49,20,1,30});
+    assert(!depth.covers(1,2,3,inside));
+    depth.record(1,2,3,copied);
     depth.invalidate();
     assert(!depth.covers(1,2,3,inside));
     depth.record(1,2,3,{0,0,5,5});

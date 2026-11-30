@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 #ifdef AT1_TEST_XLIB
 #include <X11/Xlib.h>
@@ -73,7 +74,11 @@ struct Context {
         auto command = at1HalEncoderFinish(encoder, nullptr);
         require(command, "finish command encoder"); at1HalEncoderRelease(encoder); return command;
     }
-    void submit(At1HalCommandBuffer command) { at1HalSubmit(queue, 1, &command); at1HalCommandBufferRelease(command); }
+    At1HalSubmissionIndex submit(At1HalCommandBuffer command) {
+        const auto index = at1HalSubmit(queue, 1, &command);
+        at1HalCommandBufferRelease(command);
+        return index;
+    }
     std::vector<std::uint8_t> read(At1HalBuffer buffer, std::size_t bytes) {
         At1HalMapAsyncStatus status = At1HalMapAsyncStatus_Force32;
         auto cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
@@ -376,21 +381,97 @@ static void attachments(Context &c) {
     at1HalBufferRelease(b);std::puts("PASS attachments: render clear, depth initial contents, released attachment views");
 }
 
+static void released_device_recordings(Context &c) {
+    for (bool finish : {false, true}) {
+        auto dd = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+        dd.uncapturedErrorCallbackInfo.callback = [](At1HalDevice const *, At1HalErrorType, At1HalStringView, void *) {
+            require(false, "recording cleanup after public device release must remain valid");
+        };
+        const auto device = at1HalOpenDevice(c.adapter, &dd);
+        require(device, "early release device");
+        const auto queue = at1HalDeviceGetQueue(device);
+        auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+        bd.size = 64;
+        bd.usage = At1HalBufferUsage_CopyDst;
+        const auto buffer = at1HalDeviceCreateBuffer(device, &bd);
+        require(buffer, "early release buffer");
+        const auto encoder = at1HalBeginEncoding(device, nullptr);
+        at1HalEncoderClearBuffer(encoder, buffer, 0, bd.size);
+        At1HalCommandBuffer command{};
+        if (finish) {
+            command = at1HalEncoderFinish(encoder, nullptr);
+            require(command, "early release command buffer");
+            at1HalEncoderRelease(encoder);
+        }
+        at1HalBufferRelease(buffer);
+        at1HalQueueRelease(queue);
+        at1HalDeviceRelease(device);
+        // The final recording owns everything needed for cleanup. No queue
+        // submission or public device handle is required to abandon its work.
+        if (finish) at1HalCommandBufferRelease(command);
+        else at1HalEncoderRelease(encoder);
+    }
+    std::puts("PASS abandoned encoders and unsubmitted commands outlive public device/resource handles");
+}
+
+static void concurrent_submissions(Context &c) {
+    constexpr unsigned lanes = 4, words = 8;
+    const auto readback = c.buffer(lanes * words * 4, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
+    for (unsigned round = 0; round < 3; ++round) {
+        std::array<At1HalBuffer, lanes> sources{};
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+            sources[lane] = c.buffer(words * 4, At1HalBufferUsage_CopySrc, true);
+            auto *data = static_cast<std::uint32_t *>(at1HalBufferGetMappedRange(sources[lane], 0, words * 4));
+            require(data, "parallel upload mapping");
+            for (unsigned i = 0; i < words; ++i) data[i] = round * 1000 + lane * 100 + i + 1;
+            at1HalBufferUnmap(sources[lane]);
+        }
+        std::array<std::thread, lanes> workers;
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+            workers[lane] = std::thread([&, lane] {
+                const auto e = c.encoder();
+                at1HalEncoderCopyBufferToBuffer(e, sources[lane], 0, readback, lane * words * 4, words * 4);
+                c.submit(c.finish(e));
+                at1HalBufferRelease(sources[lane]);
+            });
+        }
+        for (auto &worker : workers) worker.join();
+        const auto data = c.read(readback, lanes * words * 4);
+        for (unsigned lane = 0; lane < lanes; ++lane) for (unsigned i = 0; i < words; ++i) {
+            std::uint32_t value{};
+            std::memcpy(&value, data.data() + (lane * words + i) * 4, 4);
+            require(value == round * 1000 + lane * 100 + i + 1,
+                    "parallel submissions preserve all ranges across retirement and resource replacement");
+        }
+    }
+    at1HalBufferRelease(readback);
+    std::puts("PASS parallel recording/submission, resource release and repeated buffer reuse");
+}
+
 static void completion(Context &c) {
     auto source=c.buffer(16,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     auto readback=c.buffer(16,At1HalBufferUsage_CopyDst|At1HalBufferUsage_MapRead);
     std::array<unsigned,2> receipts{};
+    const auto completed_before = at1HalDeviceGetCompletedSubmissionIndex(c.device);
+    At1HalSubmissionIndex submitted = 0;
     for(unsigned i=0;i<2;++i){
         const std::uint32_t value=19+i;at1HalQueueWriteBuffer(c.queue,source,0,&value,sizeof(value));
-        auto e=c.encoder();at1HalEncoderCopyBufferToBuffer(e,source,0,readback,i*4,4);c.submit(c.finish(e));
+        auto e=c.encoder();at1HalEncoderCopyBufferToBuffer(e,source,0,readback,i*4,4);submitted=c.submit(c.finish(e));
         auto callback=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;callback.userdata1=&receipts[i];
         callback.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void*p){require(status==At1HalQueueWorkDoneStatus_Success,"queue callback status");++*static_cast<unsigned*>(p);};
         at1HalQueueOnSubmittedWorkDone(c.queue,callback);
     }
+    require(submitted > completed_before, "new submission follows the observed completed prefix");
+    require(at1HalDeviceGetCompletedSubmissionIndex(c.device) == completed_before,
+            "completion getter only returns the observed fence without polling or waiting");
     const auto bytes=c.read(readback,16);std::uint32_t values[2]{};std::memcpy(values,bytes.data(),sizeof(values));
     require(values[0]==19&&values[1]==20,"queue upload prefix values");
     require(receipts[0]==1&&receipts[1]==1,"completion callbacks occur once for their queue prefixes");
+    const auto completed_after = at1HalDeviceGetCompletedSubmissionIndex(c.device);
+    require(completed_after >= submitted, "blocking readback poll publishes its completed prefix");
     at1HalDevicePoll(c.device,false,nullptr);require(receipts[0]==1&&receipts[1]==1,"completion callbacks do not repeat");
+    require(at1HalDeviceGetCompletedSubmissionIndex(c.device) >= completed_after,
+            "observed completion never moves backwards");
     at1HalBufferRelease(source);at1HalBufferRelease(readback);
     if(c.timestamps){
         auto qd=AT1_HAL_QUERY_SET_DESCRIPTOR_INIT;qd.type=At1HalQueryType_Timestamp;
@@ -493,7 +574,7 @@ static void surface_acquisition(Context &c) {
 int main(int argc,char**argv){
     require(at1HalAbiVersion()==2,"direct HAL ABI");
     Context c(argc>=2?argv[1]:"vulkan");
-    buffers(c);partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);completion(c);
+    buffers(c);partial_maps(c);mapping_excludes_gpu(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);concurrent_submissions(c);completion(c);
 #ifdef AT1_TEST_XLIB
     if (argc==3 && std::strcmp(argv[2],"surface-x11")==0) surface_acquisition(c);
 #endif

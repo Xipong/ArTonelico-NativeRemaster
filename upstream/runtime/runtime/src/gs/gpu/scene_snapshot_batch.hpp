@@ -28,10 +28,10 @@ inline Rect unite(Rect a, Rect b) {
 }
 
 // An exact attachment copy proves only the actual copied rectangle in the
-// current recording/plane pair. Any untracked operation or depth writer
-// retires the proof; neither color writes nor a render-pass boundary do.
+// current recording/plane pair. An untracked operation or an overlapping
+// writer retires the proof. Disjoint writes and pass boundaries preserve it.
 template<class Encoder, class Texture>
-struct ExactDepthSnapshot {
+struct AttachmentSnapshot {
     Encoder encoder{};
     Texture live{}, snapshot{};
     Rect copied{};
@@ -46,6 +46,9 @@ struct ExactDepthSnapshot {
         *this={enc,source,destination,region};
     }
     void invalidate() { *this={}; }
+    void written(Rect bounds) {
+        if (snapshot_conflict(copied,1,bounds,1)) invalidate();
+    }
 };
 
 // Regions already belong to one authorized copy frontier for one plane.

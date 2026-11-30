@@ -3178,21 +3178,7 @@ struct LiveSubmissions {
     std::uint64_t epoch{}, seal_frame{};
     host_presentation::Clock::time_point seal_produced{};
     unsigned size = 0, next = 0;
-    std::atomic<std::uint64_t> waits{0}, partial_retirements{0}, unobserved{0};
-
-    // A callback belongs to the exact queue prefix registered immediately
-    // after its submit. It publishes only a verdict, never ring state: the
-    // render/post owner that acquired the CPU handoff retires the credits.
-    // Indexed fallback can complete a fence before its callback is delivered.
-    // Keep those records until the callback itself returns (also on rebind),
-    // with a bounded observer pool and no per-submit allocations or wakeups.
-    enum class Verdict : std::uint8_t { free, waiting, success, failed };
-    struct Receipt {
-        std::atomic<Verdict> verdict{Verdict::free};
-        std::uint64_t epoch{};
-        At1HalSubmissionIndex fence{};
-    };
-    std::array<Receipt, 4 * max_limit> receipts{};
+    std::atomic<std::uint64_t> waits{0}, partial_retirements{0};
 
     void bind_queue() {
         ++epoch;
@@ -3209,38 +3195,12 @@ struct LiveSubmissions {
     }
 
     void collect() {
-        auto done=completed;
-        for (auto &receipt:receipts) {
-            const auto verdict=receipt.verdict.load(std::memory_order_acquire);
-            if (verdict!=Verdict::success && verdict!=Verdict::failed) continue;
-            if (verdict==Verdict::success && receipt.epoch==epoch)
-                done=std::max(done,receipt.fence);
-            receipt.verdict.store(Verdict::free,std::memory_order_relaxed);
-        }
-        // A callback failure never releases a credit. Terminal device loss
-        // keeps its existing owner; recoverable/abandoned callbacks fall back
-        // to the same indexed wait that was used before this observer.
+        // HAL already owns the fence and observes it during the existing
+        // polls. Reuse that completed prefix without another callback ring,
+        // callback allocation or GPU query for every renderer submission.
+        const auto done=std::min(last,at1HalDeviceGetCompletedSubmissionIndex(g_device));
         if (done>completed && done<last) partial_retirements.fetch_add(1,std::memory_order_relaxed);
         retire_through(done);
-    }
-
-    void watch(At1HalSubmissionIndex fence) {
-        for (auto &receipt:receipts) {
-            if (receipt.verdict.load(std::memory_order_relaxed)!=Verdict::free) continue;
-            receipt.epoch=epoch;
-            receipt.fence=fence;
-            receipt.verdict.store(Verdict::waiting,std::memory_order_relaxed);
-            At1HalQueueWorkDoneCallbackInfo cb=AT1_HAL_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-            cb.userdata1=&receipt;
-            cb.callback=[](At1HalQueueWorkDoneStatus status,At1HalStringView,void *data) {
-                static_cast<Receipt *>(data)->verdict.store(
-                    status==At1HalQueueWorkDoneStatus_Success ? Verdict::success : Verdict::failed,
-                    std::memory_order_release);
-            };
-            at1HalQueueOnSubmittedWorkDone(g_queue,cb);
-            return;
-        }
-        unobserved.fetch_add(1,std::memory_order_relaxed);
     }
 
     void admit(const char *route = "gpu", std::uint64_t frame = 0) {
@@ -3251,19 +3211,15 @@ struct LiveSubmissions {
         const unsigned budget = g_present_capture.armed() ? capture_limit : limit();
         if (size>=budget) {
             collect();
-            // AllowProcessEvents receipts may still be pending delivery even
-            // after the GPU completed a prefix. Process them without waiting
-            // before deciding that the oldest indexed fence must block.
+            // Refresh the actual completed prefix without waiting before
+            // deciding that the oldest indexed fence must block.
             if (size>=budget) poll();
         }
         while (size >= budget) {
             const LiveStep step{LiveStep::fence, route, frame, 0, size};
             const auto oldest = fences[(next + max_limit - size) % max_limit];
-            // 'false' means other work is still queued, not that this
-            // particular blocking wait failed.
-            const bool empty = at1HalDevicePoll(g_device, true, &oldest);
+            at1HalDevicePoll(g_device, true, &oldest);
             require_live_device();
-            retire_through(empty ? last : oldest);
             collect();
             waits.fetch_add(1, std::memory_order_relaxed);
         }
@@ -3307,14 +3263,12 @@ struct LiveSubmissions {
         next = (next + 1) % max_limit;
         ++size;
         collect();
-        watch(fence); // no subsequent queue producer can run before this registration
         return fence;
     }
     void poll() {
-        const bool empty = at1HalDevicePoll(g_device, false, nullptr);
+        at1HalDevicePoll(g_device, false, nullptr);
         require_live_device();
         collect();
-        if (empty) retire_through(last);
     }
 } g_live_submissions;
 
@@ -7973,7 +7927,6 @@ bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t by
     if (profile) rb::add(profile, rb::submit_mode, post::mode());
     const auto prepare_from = rb::clock_ns(profile);
     flush_all();
-    { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
     if (page_cache_lookup(offset, bytes, profile)) {
         g_pending.memory = memory;
         g_pending.offset = offset;
@@ -7987,6 +7940,9 @@ bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t by
         rb::elapsed(profile, rb::gpu_prepare_ns, prepare_from);
         return true;
     }
+    // The cached page is an immutable completed copy. A presentation-only
+    // worker cannot change its source version and need not finish first.
+    { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
     const bool candidate = page_cache_scope(offset, bytes);
     if (g_pending.capacity < bytes) {
         if (g_pending.buffer) at1HalBufferRelease(g_pending.buffer);
@@ -8051,13 +8007,13 @@ void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
     if (profile) rb::add(profile, rb::submit_mode, post::mode());
     const auto prepare_from = rb::clock_ns(profile);
     flush_all();
-    { rb::Scope draining(profile, rb::gpu_drain_before_ns); post::drain(); }
     if (!g_pending.busy && page_cache_lookup(offset, bytes, profile)) {
         std::memcpy(memory + offset, g_download_page.bytes.data(), kDownloadPageBytes);
         rb::add(profile, rb::page_cache_hit_sync);
         rb::elapsed(profile, rb::gpu_prepare_ns, prepare_from);
         return;
     }
+    // read_back owns the drain on a miss; a completed CPU snapshot needs none.
     const bool candidate = !g_pending.busy && page_cache_scope(offset, bytes);
     auto copy_key = page_key(offset);
     if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
@@ -8202,11 +8158,10 @@ void stats() {
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
-    std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu partial-completions=%llu observer-overflows=%llu\n",
+    std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu partial-completions=%llu\n",
                  LiveSubmissions::limit(), LiveSubmissions::capture_limit,
                  static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(g_live_submissions.partial_retirements.load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(g_live_submissions.unobserved.load(std::memory_order_relaxed)));
+                 static_cast<unsigned long long>(g_live_submissions.partial_retirements.load(std::memory_order_relaxed)));
     std::fprintf(stderr,"[gpu] CLUT: %llu requests, %llu current-slot reuses (generation-checked, no-HD/locale-only)\n",
                  static_cast<unsigned long long>(g_clut_requests),
                  static_cast<unsigned long long>(g_clut_reused - g_clut_native_rebound));

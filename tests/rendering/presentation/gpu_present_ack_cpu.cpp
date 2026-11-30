@@ -65,10 +65,12 @@ bool queue_empty = true;
 bool trace_present_completion=false;
 std::vector<std::string_view> present_completion_steps;
 At1HalSubmissionIndex poll_completed_index{};
+At1HalSubmissionIndex completed_index{};
 std::vector<At1HalSubmissionIndex> waited;
 struct WorkDone { At1HalSubmissionIndex index; At1HalQueueWorkDoneCallbackInfo callback; };
 std::vector<WorkDone> completion;
 void complete_work(At1HalSubmissionIndex through) {
+    completed_index=std::max(completed_index,through);
     while (!completion.empty() && completion.front().index<=through) {
         const auto cb=completion.front().callback;
         completion.erase(completion.begin());
@@ -318,6 +320,7 @@ void at1HalQueueOnSubmittedWorkDone(At1HalQueue, At1HalQueueWorkDoneCallbackInfo
     fake::completion.push_back({At1HalSubmissionIndex(fake::submissions),callback});
 }
 void at1HalFinishQueueTiming(At1HalDevice) {}
+At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice) { return fake::completed_index; }
 At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool sync, const At1HalSubmissionIndex *index) {
     if (sync && index) fake::waited.push_back(*index);
     if (sync && index && fake::lose_on_oldest_fence) {

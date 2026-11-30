@@ -199,6 +199,8 @@ struct SceneWorldDraw {
     std::uint64_t replacement_generation{};
     bool static_texture{};
 };
+// Requires a source accepted by scene_source::valid, as supplied by
+// gpu::draw_world_geometry; the render-owner adapter does not mutate it.
 void scene_world_draw(const SceneWorldDraw &);
 void scene_world_prepare(const scene_source::WorldMeshResource &);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);

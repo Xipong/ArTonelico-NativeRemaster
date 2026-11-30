@@ -1568,6 +1568,7 @@ At1HalBool at1HalDevicePoll(At1HalDevice, At1HalBool wait, const At1HalSubmissio
 #endif
     return fake::retired == At1HalSubmissionIndex(fake::submits);
 }
+At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice) { return fake::retired; }
 float at1HalQueueGetTimestampPeriod(At1HalQueue) { return 1.0f; }
 namespace fake { void (*before_surface_present)() = nullptr; }
 At1HalStatus at1HalSurfacePresent(At1HalSurface) {

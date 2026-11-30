@@ -791,7 +791,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
                 sample_count: 1,
                 format: config.format,
                 usage: state.usage,
-                states: Mutex::new(vec![TextureState::NEW]),
+                states: std::cell::UnsafeCell::new(vec![TextureState::NEW]),
             });
             out.texture = arc_handle(texture.clone());
             state.texture = Some(texture);

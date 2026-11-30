@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_parameter_arena.hpp"
+#include "native_texture_versions.hpp"
 #include <at1/hal.h>
 #include <algorithm>
 #include <array>
@@ -96,17 +97,38 @@ public:
     bool partial_words() const noexcept {return partial_words_;}
     bool page(unsigned page) const noexcept {return page<512 && pages_[page];}
     std::uint64_t bytes() const { return words_.size()*sizeof(std::uint32_t); }
-    void merge(const Coverage &other,const std::bitset<512> &pages) {
-        if(&other==this) return;
+    bool covers(const std::bitset<512> &pages,std::uint32_t bits) const {
+        if ((pages & ~pages_).any()) return false;
+        bool covered=true;
+        texture_import::visit_page_blocks(pages,[&](unsigned block,std::uint64_t selected) {
+            while (selected && covered) {
+                const auto entry=words_[block*64+std::countr_zero(selected)];
+                // Only an inline whole-page mask proves all contributing
+                // bits gone. Never scan a sparse page on a texture lookup.
+                covered=entry>=inline_mask_min && (entry&bits)==bits;
+                selected&=selected-1;
+            }
+        },std::make_index_sequence<8>{});
+        return covered;
+    }
+    bool merge(const Coverage &other,const std::bitset<512> &pages) {
+        if(&other==this) return false;
+        bool added=false;
         partial_words_|=other.partial_words_;
         const auto shared=pages & other.pages_;
         for(unsigned page=0;page<512;++page) if(shared[page]) {
             const auto entry=other.words_[page];
             const auto current=words_[page];
             if(current==~0u) continue;
+            if(entry==~0u) {
+                // A whole-page write supersedes even a fragmented exclusion.
+                // Keep the proof inline instead of walking 2048 stale words.
+                discard_buffer();words_[page]=~0u;pages_.set(page);added=true;
+                continue;
+            }
             if(!current || current>=inline_mask_min) {
                 if(entry>=inline_mask_min) {
-                    if(entry&~current) {discard_buffer();cover_page(page,entry);}
+                    if(entry&~current) {discard_buffer();cover_page(page,entry);added=true;}
                     continue;
                 }
                 const auto *src=other.words_.data()+entry;
@@ -116,6 +138,7 @@ public:
                 discard_buffer(); // invalidate before an allocating mutation
                 auto *dst=page_words(page);
                 for(unsigned i=0;i<2048;++i) dst[i]|=src[i];
+                added=true;
             } else {
                 auto *dst=words_.data()+current;
                 const auto *src=entry<inline_mask_min ? other.words_.data()+entry : nullptr;
@@ -127,9 +150,10 @@ public:
                 }
                 // A previous encoded draw owns its old bound copy. Retain
                 // its immutable GPU buffer if the exclusion did not change.
-                if(changed) discard_buffer();
+                if(changed) {discard_buffer();added=true;}
             }
         }
+        return added;
     }
     void mark(std::uint32_t word,std::uint32_t bits) {
         if(!bits) return;
@@ -771,11 +795,11 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         for(auto &[key,s]:surfaces_) {
             if(s.layout.color && (coverage.pages() & s.color_pages).any()) {
                 if(!s.color_excluded)s.color_excluded=std::make_shared<Coverage>();
-                s.color_excluded->merge(coverage,s.color_pages);s.color_revision=++serial_;
+                if(s.color_excluded->merge(coverage,s.color_pages)) s.color_revision=++serial_;
             }
             if(s.layout.depth && (coverage.pages() & s.depth_pages).any()) {
                 if(!s.depth_excluded)s.depth_excluded=std::make_shared<Coverage>();
-                s.depth_excluded->merge(coverage,s.depth_pages);s.depth_revision=++serial_;
+                if(s.depth_excluded->merge(coverage,s.depth_pages)) s.depth_revision=++serial_;
             }
         }
     }
@@ -790,11 +814,16 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
             for(unsigned depth=0;depth<2;++depth) {
                 if(!(depth?s.layout.depth:s.layout.color)) continue;
                 auto layout=s.layout;layout.color=!depth;layout.depth=depth;
-                if(reads && (*reads & (depth?s.depth_pages:s.color_pages)).none()) continue;
-                if(high_lane && ((depth ? layout.zpsm : layout.fpsm)&15u)==1u) continue;
+                const auto &pages=depth?s.depth_pages:s.color_pages;
+                const auto selected=reads ? *reads & pages : pages;
+                if(selected.none()) continue;
+                const auto bits=((depth ? layout.zpsm : layout.fpsm)&15u)==1u ? 0x00ffffffu : 0xffffffffu;
+                if(high_lane && !(bits&0xff000000u)) continue;
+                const auto &excluded=depth?s.depth_excluded:s.color_excluded;
+                if(excluded && excluded->covers(selected,high_lane ? bits&0xff000000u : bits)) continue;
                 result.push_back({layout,depth ? empty_color_ : s.color_view,
                     depth ? s.depth_view : empty_depth_,bool(depth),
-                    depth?s.depth_revision:s.color_revision,depth?s.depth_excluded:s.color_excluded,
+                    depth?s.depth_revision:s.color_revision,excluded,
                     depth?s.depth_order:s.color_order});
             }
         }

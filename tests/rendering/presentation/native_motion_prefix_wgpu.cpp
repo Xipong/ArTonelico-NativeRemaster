@@ -477,15 +477,19 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         return;
     }
     if (snapshot_reuse_fixture) {
-        constexpr unsigned spot=6*width+6,plane=width*height;
+        constexpr unsigned spot=6*width+6,right=6*width+20,plane=width*height;
         const auto reader=[&](unsigned id,unsigned z,unsigned color) {
             auto n=stamp(id,z,color,2,0x30);
             n->material->look.storage_depth=true;
             n->material->look.sloped_depth=false;
             n->material->look.zwrite=false;
+            n->scissor={0,0,16,height};
             return n;
         };
         add(reader(1,65534,0x80112233u));
+        auto disjoint=stamp(5,65537,0x80332211u,1,0x30);
+        disjoint->scissor={16,0,width-16,height};
+        add(disjoint);
         add(reader(2,65535,0x80445566u));
         const auto read_only=run();
         setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
@@ -493,14 +497,19 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
         unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
         need(read_only[spot]==0x9a445566u && read_only[spot+plane]==65534u &&
             read_only[spot+2*plane]==std::bit_cast<unsigned>(65534.f/16777216.f),
-            "overlapping read-only World draws reuse one exact Z snapshot");
-        add(stamp(3,65536,0x80778899u,1,0x30));
+            "read-only World draws preserve exact Z across a disjoint writer");
+        need(read_only[right+plane]==65537u &&
+            read_only[right+2*plane]==std::bit_cast<unsigned>(65537.f/16777216.f),
+            "disjoint writer must still update both of its depth planes");
+        auto overlapping=stamp(3,65536,0x80778899u,1,0x30);
+        overlapping->scissor={0,0,16,height};
+        add(overlapping);
         add(reader(4,65535,0x80ffffffu)); // Must see Z = 65536, not the stale seed.
         const auto after_write=run();
         need(after_write[spot]==0x9a778899u && after_write[spot+plane]==65536u &&
             after_write[spot+2*plane]==std::bit_cast<unsigned>(65536.f/16777216.f),
             "depth writer invalidates the snapshot before the next reader");
-        std::cout<<"World depth snapshots: overlapping readers and "
+        std::cout<<"World depth snapshots: disjoint writers, overlapping readers and "
                     "post-write readers preserve expected color/raw/float pixels.\n";
         return;
     }
@@ -1410,6 +1419,158 @@ void canonical_world_fixture(const auto &stamp,const auto &submit,At1HalRenderPa
     verify_import();
 }
 
+void persistent_world_source_fixture() {
+    using namespace live;
+    constexpr unsigned width=64,height=32,plane=width*height;
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    hw::scene_reset(true);
+    hw::scene_motion_capture(false);
+    hw::scene_extent(width,height,width,height);
+    const std::array<unsigned,8192/sizeof(unsigned)> zero{};
+    at1HalQueueWriteBuffer(g_queue,g_vram,0,zero.data(),sizeof zero);
+    at1HalQueueWriteBuffer(g_queue,g_vram,0x80u*8192,zero.data(),sizeof zero);
+    hw::source_memory_written();
+    auto state=gpu::state(0,PSMCT32);
+    state.prim=3;
+    state.ctx[0].zbuf=0x80;
+    state.ctx[0].test=0x50000; // Always Z; no blend, alpha test or texture.
+    state.ctx[0].scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
+    for(unsigned i=0;i<3;++i) {
+        geometry->vertices[i].local={i==1 ? 20.f : 2.f,i==2 ? 20.f : 2.f,32.f,1.f};
+        geometry->vertices[i].rgba=0x80808080u;
+    }
+    scene_source::WorldDraw source;
+    source.instance=source.resource=77;source.lifetime=55;source.frame=1;
+    source.geometry=geometry;source.prim=3;source.space=scene_source::WorldSpace::world;
+    source.source.version=scene_source::qmap_version;source.source.kind=scene_source::actor_strip;
+    source.source.camera.identity=source.source.camera.generation=source.source.camera.sample=1;
+    source.source.camera.view=source.source.camera.projection=identity;
+    source.tint=0x80000080u;
+
+    const auto read=[&](At1HalEncoder encoder,const Gen &target) {
+        std::array<unsigned,plane*3> pixels{};
+        const auto output=gpu::make_buffer(sizeof pixels,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        unsigned lane=0;
+        for(const auto texture:{target.color,target.depth_owner->integer,target.depth}) {
+            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+            if(lane==2)from.aspect=At1HalTextureAspect_DepthOnly;
+            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
+            to.layout={plane*4ull*lane++,width*4,height};
+            const At1HalExtent3D size{width,height,1};
+            at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        }
+        flush_world_parameters();
+        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        need(commands,"finish persistent source pixels");
+        at1HalSubmit(g_queue,1,&commands);
+        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        hw::scene_submitted();
+        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read persistent source color and both Z planes");
+        at1HalBufferRelease(output);
+        return pixels;
+    };
+    const auto submitted=[&] {
+        hw::scene_prepare(nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        if(const auto compute=hw::scene_encode(encoder,~0u,nullptr,nullptr)) {
+            at1HalComputePassEnd(compute);at1HalComputePassRelease(compute);
+        }
+        return read(encoder,*SC.gen);
+    };
+    const auto replayed=[&](const WorldInstance &node) {
+        auto target=make_gen(width,height,width,height);
+        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        colors[0].view=target->color_view;colors[1].view=target->depth_owner->integer_view;
+        for(auto &color:colors) {color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;}
+        auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view=target->depth_view;depth.depthLoadOp=At1HalLoadOp_Clear;depth.depthStoreOp=At1HalStoreOp_Store;
+        auto pass=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
+        const auto clear=at1HalEncoderBeginRenderPass(encoder,&pass);
+        at1HalRenderPassEnd(clear);at1HalRenderPassRelease(clear);
+        WorldRenderPass world;
+        SceneBindings bindings;
+        need(record_world_instance(encoder,world,bindings,node,node.source,*target,
+                target->color,target->color_view,target->depth_view,false),"render a retained source pose");
+        need(world.close(),"finish retained source draw");
+        return read(encoder,*target);
+    };
+    gpu::draw_world_geometry(state,source);
+    const auto held=LV.ops.back().world; // An older source endpoint remains in use.
+    need(bool(held),"published world draw");
+    source.model[3][0]=24;source.tint=0x80008000u;++source.frame;
+    gpu::draw_world_geometry(state,source);
+    const auto first=submitted();
+    constexpr unsigned left=6*width+6,right=6*width+30;
+    need(first[left]==0x80000080u && first[right]==0x80008000u &&
+         first[left+plane]==32 && first[right+plane]==32,
+         "two queued poses of one instance preserve both colors and depths");
+    source.tint=0x80800000u;++source.frame;
+    gpu::draw_world_geometry(state,source);
+    const auto changed=submitted();
+    need(changed[left]==first[left] && changed[right]==0x80800000u,
+         "a later instance update changes only its current pose");
+    for(unsigned frame=0;frame<3;++frame) {
+        ++source.frame;
+        gpu::draw_world_geometry(state,source);
+        need(submitted()==changed,"unchanged resident source preserves every attachment pixel");
+    }
+    source.tint=0x80808080u;++source.frame;
+    state.ctx[0].frame|=0xffull<<32; // New material preserves the previous red channel.
+    gpu::draw_world_geometry(state,source);
+    const auto material_changed=submitted();
+    need(material_changed[right]==0x80808000u && material_changed[left]==first[left],
+         "resident material revision preserves its channel mask and unrelated pixels");
+
+    // The presenter retains both endpoints while the next source is
+    // admitted. Keep that overlap through several retirements, plus the
+    // independently held first pose above, and replay every old endpoint.
+    hw::scene_motion_capture(true);
+    std::array<std::shared_ptr<const OrderedSceneFrame>,2> endpoints;
+    std::array<std::array<unsigned,plane*3>,2> endpoint_pixels{};
+    const OrderedSceneFrame::WorldKey key{source.lifetime,source.instance};
+    constexpr std::array tints{0x80000080u,0x80008000u,0x80800000u,0x80808080u};
+    for(unsigned frame=0;frame<12;++frame) {
+        source.resource=frame<6 ? 177 : 178;
+        source.model[3][0]=frame%2 ? 24 : 0;
+        source.tint=tints[frame%tints.size()];
+        ++source.frame;
+        const auto mask=frame%3==1 ? 0xffu : 0u;
+        state.ctx[0].frame=(state.ctx[0].frame&0xffffffffull)|(std::uint64_t(mask)<<32);
+        gpu::draw_world_geometry(state,source);
+        // Establish the same ordered native tape that a source-owned clear
+        // starts. The real encoder captures this admitted World action.
+        auto &draw=LV.ops.back();
+        draw.picture_layout=77;
+        motion_begin_native(*draw.g,draw);
+        submitted();
+        need(SC.gen->motion && SC.gen->motion->native,"source captured its native motion tape");
+        std::shared_ptr<const OrderedSceneFrame> next=std::move(SC.gen->motion->native);
+        SC.gen->motion.reset();
+        const auto current=replayed(*next->world_nodes.at(key));
+        const auto at=frame%2 ? right : left,away=frame%2 ? left : right;
+        need(current[at]==(source.tint&~mask) && current[away]==0 &&
+             current[at+plane]==32 && current[at+2*plane]==first[left+2*plane],
+             "captured pose uses its current transform, material and both depths");
+        if(frame==6) hw::scene_world_retire_range(177,1);
+        for(unsigned endpoint=0;endpoint<endpoints.size();++endpoint) if(endpoints[endpoint])
+            need(replayed(*endpoints[endpoint]->world_nodes.at(key))==endpoint_pixels[endpoint],
+                 "both retained endpoints stay pixel exact across reuse, material replacement and resource retirement");
+        endpoints[frame%endpoints.size()]=std::move(next);
+        endpoint_pixels[frame%endpoints.size()]=current;
+    }
+    hw::scene_motion_capture(false);
+    hw::scene_world_retire(source.lifetime);
+    const auto old=replayed(*held);
+    need(old[left]==first[left] && old[left+plane]==first[left+plane] &&
+         old[left+2*plane]==first[left+2*plane] && old[right]==0,
+         "held pose keeps its original pixels and GPU resources after later draws and retirement");
+    std::puts("Persistent World source: queued poses, cycling captured endpoints and an older held pose preserve exact color/raw/float depth.");
+}
+
 void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snapshots) {
     using namespace live;
     constexpr unsigned rgb0=0x4f32a175, rgb1=0xc84d12e9, raw_z=0x9ab34121;
@@ -1855,6 +2016,10 @@ int main(int argc,char **argv) try {
         hw::retained_pointer_geometry_pixels();
         return 0;
     }
+    if(argc==2 && std::string_view(argv[1])=="world-persistent-source") {
+        hw::persistent_world_source_fixture();
+        return 0;
+    }
     if(argc==2 && std::string_view(argv[1])=="world-floor-clip") {
         hw::world_z16_replay_fixture(false,false,false,false,false,true);
         return 0;
@@ -1895,6 +2060,7 @@ int main(int argc,char **argv) try {
     hw::finish_order_fixture();
     hw::world_field_clear_fixture();
     hw::world_z16_replay_fixture();
+    hw::persistent_world_source_fixture();
     hw::seed_pool_fixture();
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

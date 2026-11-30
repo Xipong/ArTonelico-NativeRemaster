@@ -84,26 +84,23 @@ impl Drop for InitView {
     }
 }
 
-pub(crate) type EncoderPool = Arc<Mutex<Vec<Box<dyn hal::DynCommandEncoder>>>>;
+pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
 
-struct NativeList {
-    pool: EncoderPool,
-    encoder: Option<Box<dyn hal::DynCommandEncoder>>,
-    command: Option<Box<dyn hal::DynCommandBuffer>>,
-}
-impl Drop for NativeList {
-    fn drop(&mut self) {
-        if let Some(mut encoder) = self.encoder.take() {
-            unsafe {
-                encoder.reset_all(self.command.take().into_iter().collect());
-            }
-            self.pool.lock().push(encoder);
-        }
-    }
+// Recycle the CPU allocation capacity with the native encoder. Values are
+// cleared at retirement, so the idle pool never retains resources/devices.
+pub(crate) struct PooledEncoder {
+    raw: Box<dyn hal::DynCommandEncoder>,
+    buffers: HashMap<usize, BufferUse>,
+    textures: HashMap<(usize, u32, u32), TextureUse>,
+    surfaces: Vec<Arc<Texture>>,
+    mapped_candidates: Vec<usize>,
+    keep: Vec<Keep>,
 }
 
 struct Recorded {
-    native: NativeList,
+    pool: EncoderPool,
+    encoder: Option<Box<dyn hal::DynCommandEncoder>>,
+    command: Option<Box<dyn hal::DynCommandBuffer>>,
     buffers: HashMap<usize, BufferUse>,
     textures: HashMap<(usize, u32, u32), TextureUse>,
     surfaces: Vec<Arc<Texture>>,
@@ -111,6 +108,26 @@ struct Recorded {
     keep: Vec<Keep>,
     uploads: Vec<UploadBuffer>,
     init_views: Vec<InitView>,
+}
+impl Drop for Recorded {
+    fn drop(&mut self) {
+        if let Some(mut raw) = self.encoder.take() {
+            unsafe { raw.reset_all(self.command.take().into_iter().collect()) };
+            self.buffers.clear();
+            self.textures.clear();
+            self.surfaces.clear();
+            self.mapped_candidates.clear();
+            self.keep.clear();
+            self.pool.lock().push(PooledEncoder {
+                raw,
+                buffers: std::mem::take(&mut self.buffers),
+                textures: std::mem::take(&mut self.textures),
+                surfaces: std::mem::take(&mut self.surfaces),
+                mapped_candidates: std::mem::take(&mut self.mapped_candidates),
+                keep: std::mem::take(&mut self.keep),
+            });
+        }
+    }
 }
 
 struct EncoderState {
@@ -128,8 +145,10 @@ struct EncoderState {
     failed: bool,
 }
 pub(crate) struct Encoder {
-    device: Arc<Device>,
+    // Drop recording resources/recycle the encoder before releasing the
+    // device, including an encoder abandoned after its public device handle.
     state: Mutex<EncoderState>,
+    device: Arc<Device>,
 }
 impl Encoder {
     fn outside_pass(&self) -> Option<parking_lot::MutexGuard<'_, EncoderState>> {
@@ -150,13 +169,27 @@ impl Drop for EncoderState {
                 raw.discard_encoding();
                 raw.reset_all(Vec::new());
             }
-            self.pool.lock().push(raw);
+            self.buffers.clear();
+            self.textures.clear();
+            self.surfaces.clear();
+            self.mapped_candidates.clear();
+            self.keep.clear();
+            self.pool.lock().push(PooledEncoder {
+                raw,
+                buffers: std::mem::take(&mut self.buffers),
+                textures: std::mem::take(&mut self.textures),
+                surfaces: std::mem::take(&mut self.surfaces),
+                mapped_candidates: std::mem::take(&mut self.mapped_candidates),
+                keep: std::mem::take(&mut self.keep),
+            });
         }
     }
 }
 pub(crate) struct CommandBuffer {
-    device: Arc<Device>,
+    // An unsubmitted command can outlive every public device/resource handle.
+    // Recorded::drop must finish recycling before this final device lease dies.
     recorded: Mutex<Option<Recorded>>,
+    device: Arc<Device>,
 }
 
 fn subresource(texture: &Texture, mip: u32, layer: u32) -> usize {
@@ -451,11 +484,9 @@ impl EncoderState {
         let mut encoder = self.raw.take().unwrap();
         let command = encoder.end_encoding()?;
         Ok(Recorded {
-            native: NativeList {
-                pool: self.pool.clone(),
-                encoder: Some(encoder),
-                command: Some(command),
-            },
+            pool: self.pool.clone(),
+            encoder: Some(encoder),
+            command: Some(command),
             buffers: std::mem::take(&mut self.buffers),
             textures: std::mem::take(&mut self.textures),
             surfaces: std::mem::take(&mut self.surfaces),
@@ -475,24 +506,29 @@ unsafe fn new_state(
         return Err(hal::DeviceError::Lost);
     }
     let recycled = device.encoder_pool.lock().pop();
-    let mut raw = match recycled {
+    let PooledEncoder { mut raw, buffers, textures, surfaces, mapped_candidates, keep } = match recycled {
         Some(encoder) => encoder,
-        None => device
-            .raw()
-            .create_command_encoder(&hal::CommandEncoderDescriptor {
-                label,
-                queue: device.queue.as_ref(),
-            })?,
+        None => PooledEncoder {
+            raw: device.raw().create_command_encoder(&hal::CommandEncoderDescriptor {
+                    label,
+                    queue: device.queue.as_ref(),
+                })?,
+            buffers: HashMap::new(),
+            textures: HashMap::new(),
+            surfaces: Vec::new(),
+            mapped_candidates: Vec::new(),
+            keep: Vec::new(),
+        },
     };
     raw.begin_encoding(label)?;
     Ok(EncoderState {
         raw: Some(raw),
         pool: device.encoder_pool.clone(),
-        buffers: HashMap::new(),
-        textures: HashMap::new(),
-        surfaces: Vec::new(),
-        mapped_candidates: Vec::new(),
-        keep: Vec::new(),
+        buffers,
+        textures,
+        surfaces,
+        mapped_candidates,
+        keep,
         uploads: Vec::new(),
         init_views: Vec::new(),
         has_discards: false,
@@ -665,8 +701,11 @@ struct ComputeState {
 }
 pub(crate) struct ComputePass {
     encoder: Arc<Encoder>,
-    state: Mutex<ComputeState>,
+    // The one active pass and its encoder share one lock, as RenderPass does.
+    // Every access to this cell holds encoder.state.
+    state: std::cell::UnsafeCell<ComputeState>,
 }
+unsafe impl Sync for ComputePass {}
 
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderBeginComputePass(
@@ -699,7 +738,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginComputePass(
     drop(state);
     arc_handle(Arc::new(ComputePass {
         encoder,
-        state: Mutex::new(ComputeState {
+        state: std::cell::UnsafeCell::new(ComputeState {
             label,
             timestamps,
             pipeline: None,
@@ -720,7 +759,8 @@ pub unsafe extern "C" fn at1HalComputePassSetPipeline(
     pipeline: At1HalComputePipeline,
 ) {
     let pass = ref_handle::<ComputePass, _>(pass);
-    let mut state = pass.state.lock();
+    let _encoder = pass.encoder.state.lock();
+    let state = &mut *pass.state.get();
     if state.ended || pipeline.is_null() {
         fail(&pass.encoder.device, "Cannot set the pipeline for this compute pass");
         return;
@@ -739,7 +779,8 @@ pub unsafe extern "C" fn at1HalComputePassSetBindGroup(
     offsets: *const u32,
 ) {
     let pass = ref_handle::<ComputePass, _>(pass);
-    let mut state = pass.state.lock();
+    let _encoder = pass.encoder.state.lock();
+    let state = &mut *pass.state.get();
     if state.ended || index >= pass.encoder.device.limits.max_bind_groups || index >= u64::BITS {
         fail(&pass.encoder.device, "Cannot set this compute bind group");
         return;
@@ -777,7 +818,8 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
 ) {
     let pass = ref_handle::<ComputePass, _>(pass);
     let device = &pass.encoder.device;
-    let mut state = pass.state.lock();
+    let mut encoder = pass.encoder.state.lock();
+    let state = &mut *pass.state.get();
     if state.ended {
         fail(device, "Compute pass has ended");
         return;
@@ -787,7 +829,6 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
         fail(device, "Compute dispatch dimensions exceed the device limits");
         return;
     }
-    let mut encoder = pass.encoder.state.lock();
     if encoder.failed {
         return;
     }
@@ -877,9 +918,9 @@ pub unsafe extern "C" fn at1HalComputePassDispatchWorkgroups(
 #[no_mangle]
 pub unsafe extern "C" fn at1HalComputePassEnd(pass: At1HalComputePass) {
     let pass = ref_handle::<ComputePass, _>(pass);
-    let mut state = pass.state.lock();
+    let mut encoder = pass.encoder.state.lock();
+    let state = &mut *pass.state.get();
     if !state.ended {
-        let mut encoder = pass.encoder.state.lock();
         let raw = encoder.raw.as_mut().unwrap();
         if state.raw_active {
             if let Some((set, end)) = state.timestamps.as_ref().and_then(|timestamps| {
@@ -903,11 +944,10 @@ pub unsafe extern "C" fn at1HalComputePassInsertDebugMarker(
     label: At1HalStringView,
 ) {
     let pass = ref_handle::<ComputePass, _>(pass);
-    let state = pass.state.lock();
+    let mut encoder = pass.encoder.state.lock();
+    let state = &*pass.state.get();
     if !state.ended {
-        pass.encoder
-            .state
-            .lock()
+        encoder
             .raw
             .as_mut()
             .unwrap()
@@ -2504,7 +2544,8 @@ unsafe fn preamble(
     let mut texture_barriers = Vec::new();
     for use_ in body.buffers.values() {
         let b = &use_.buffer;
-        let mut previous = b.state.lock();
+        // submit() holds this device's queue lock for the complete batch.
+        let previous = &mut *b.state.get();
         let mut from = previous.usage;
         if !previous.initialized && !use_.first_initializes {
             let state = dependency_encoder(device, &mut state)?;
@@ -2533,7 +2574,7 @@ unsafe fn preamble(
     for use_ in body.textures.values() {
         let t = &use_.texture;
         let index = subresource(t, use_.mip, use_.layer);
-        let mut states = t.states.lock();
+        let states = &mut *t.states.get();
         let previous = &mut states[index];
         let mut from = previous.usage;
         let missing = use_.initialize_before - previous.initialized;
@@ -2698,7 +2739,7 @@ unsafe fn submit(
         let epilogue = (|| {
             let mut epilogue = new_state(device, Some("AT1 present dependencies"))?;
             for texture in &present {
-                let mut states = texture.states.lock();
+                let states = &mut *texture.states.get();
                 let from = states[0].usage;
                 if from != wgt::TextureUses::PRESENT {
                     epilogue
@@ -2732,7 +2773,7 @@ unsafe fn submit(
     let surfaces: Vec<_> = present.iter().map(|texture| texture.surface_raw().unwrap()).collect();
     let native: Vec<&dyn hal::DynCommandBuffer> = lists
         .iter()
-        .map(|list| list.native.command.as_deref().unwrap())
+        .map(|list| list.command.as_deref().unwrap())
         .collect();
     let index = queue.last + 1;
     queue.uploads.submit(device.raw(), index);
@@ -3157,6 +3198,13 @@ pub unsafe extern "C" fn at1HalDevicePoll(
         wait != 0,
         index.as_ref().copied(),
     ) as At1HalBool
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalDeviceGetCompletedSubmissionIndex(
+    device: At1HalDevice,
+) -> At1HalSubmissionIndex {
+    ref_handle::<Device, _>(device).state.lock().completed
 }
 
 #[no_mangle]

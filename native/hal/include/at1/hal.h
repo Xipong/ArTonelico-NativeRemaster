@@ -1555,6 +1555,8 @@ void at1HalGetResourceCounts(At1HalDevice device, At1HalResourceCounts *counts);
 At1HalSubmissionIndex at1HalSubmit(At1HalQueue queue, size_t commandCount, At1HalCommandBuffer const *commands);
 float at1HalQueueGetTimestampPeriod(At1HalQueue queue);
 At1HalBool at1HalDevicePoll(At1HalDevice device, At1HalBool wait, At1HalSubmissionIndex const *submissionIndex);
+/* Last fence completion already observed by the HAL; never polls or waits itself. */
+At1HalSubmissionIndex at1HalDeviceGetCompletedSubmissionIndex(At1HalDevice device);
 void at1HalSetLogCallback(At1HalLogCallback callback, void *userdata);
 void at1HalSetLogLevel(At1HalLogLevel level);
 At1HalShaderModule at1HalCompileTrustedShader(At1HalDevice device, At1HalShaderModuleDescriptor const * descriptor, At1HalShaderRuntimeChecks runtimeChecks);

@@ -92,6 +92,41 @@ void late() {
     check(expected()!=old,"test writer did not change the source page");
     sync_exact(); // a late completion may never overwrite the new source version
 }
+void cached_page_during_present() {
+    setup();
+    g_surface=reinterpret_cast<At1HalSurface>(1);
+    g_surface_width=1280;
+    g_surface_height=720;
+    set_scheduled_presentation(true);
+    const DisplaySource source{0,10,0,0,0,640,448,false,{}};
+    check(present(source,91,0),"initial cached-page source was not sealed");
+    post::drain();
+    sync_exact();
+    const auto oracle=expected();
+    for (const bool asynchronous:{false,true}) {
+        {
+            std::lock_guard lock(present_mutex);
+            present_released=present_timed_out=false;
+        }
+        if (post::enabled()) before_surface_present=hold_host_blit;
+        present_again();
+        std::vector<std::uint8_t> actual(kMemorySize,0xCC);
+        bool accepted=true;
+        if (asynchronous) {
+            accepted=download_async(actual.data(),at,size,171);
+            if (accepted) accepted=finish_download(171);
+        } else download(actual.data(),at,size);
+        {
+            std::lock_guard lock(present_mutex);
+            present_released=true;
+        }
+        present_changed.notify_one();
+        post::drain();
+        before_surface_present=nullptr;
+        check(accepted && !present_timed_out,"completed CPU page waited for unrelated Present");
+        check(actual==oracle,"read during Present changed the completed source bytes");
+    }
+}
 void errors() {
     setup();
     for (bool asynchronous : {false, true}) for (bool null : {false, true}) {
@@ -431,6 +466,7 @@ int main(int argc, char **argv) {
         else if (test == "baseline") page_test::cold(1, false);
         else if (test == "async") page_test::async();
         else if (test == "late") page_test::late();
+        else if (test == "cached-page-present") page_test::cached_page_during_present();
         else if (test == "errors") page_test::errors();
         else if (test == "writers") page_test::writers();
         else if (test == "lifecycle") page_test::lifecycle();

@@ -29,6 +29,7 @@
 #include <at1/hal.h>
 
 #include <atomic>
+#include <cassert>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -1718,6 +1719,12 @@ struct SceneWork {
         WorldDrawParameters state;WorldParameters uniform;
         WorldModelUniform program_state;WorldParameters program_uniform;
         std::shared_ptr<WorldMaterial> material;
+        // Keep overlapping immutable publications until their tape/history
+        // leases expire. Admission reuses one expired pose and drops any
+        // others, so capture reaches steady reuse as old endpoints retire.
+        // At admission, size follows live publications plus at most one idle
+        // writer; pointer capacity keeps that high-water mark until retirement.
+        std::vector<std::shared_ptr<WorldInstance>> instances;
         std::map<std::uint64_t,WorldUvCalculation> uv_values;
     };
     std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
@@ -5160,6 +5167,14 @@ void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes) {
         return (address>=begin && std::uint64_t(address)<end) ||
             (instance>=begin && std::uint64_t(instance)<end);
     });
+    // The current instance may already name a replacement resource while a
+    // captured older publication still owns the retired one. Release only
+    // this cache's lease; its retained readers keep the old pose intact.
+    for(auto &[key,state]:live::LV.world_states)
+        std::erase_if(state.instances,[=](const auto &instance) {
+            const auto address=std::uint32_t(instance->source.object.resource);
+            return address>=begin && std::uint64_t(address)<end;
+        });
 }
 
 static void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
@@ -5177,7 +5192,10 @@ static void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
 void scene_world_draw(const SceneWorldDraw &draw) {
     using namespace live;
     const auto &object=draw.object;
-    if (!SC.on || !scene_source::valid(object)) throw std::runtime_error("Invalid resident world source");
+    if (!SC.on) throw std::runtime_error("Resident world renderer is not initialized");
+    // draw_world_geometry validates the complete immutable source before
+    // adapting its material. Admission must not rescan every matrix here.
+    assert(scene_source::valid(object));
     const auto *setup=draw.setup.data();
     auto look=classify(setup,decodable_of(setup));
     if (!look.ok) throw std::runtime_error(std::string("World material: ")+look.why);
@@ -5269,8 +5287,24 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         material->replacement=resident_world_image(draw);
         parameters.material=std::move(material);
     }
-    auto instance=std::make_shared<WorldInstance>();
+    std::shared_ptr<WorldInstance> instance;
+    for(const auto &candidate:parameters.instances) if(candidate.use_count()==1) {
+        instance=candidate;
+        break;
+    }
+    // Copy the selected lease before compacting: it then has two owners and
+    // survives while every other expired publication releases its resources.
+    std::erase_if(parameters.instances,[](const auto &candidate) { return candidate.use_count()==1; });
+    if(!instance) {
+        instance=std::make_shared<WorldInstance>();
+        parameters.instances.push_back(instance);
+    }
     instance->source=draw; instance->mesh=resource.mesh; instance->material=parameters.material;
+    // Decoding belongs to this draw's ordered source-memory boundary. A
+    // reused untextured/replacement pose must not retain its previous texels.
+    instance->texture.reset();
+    instance->sampled_uniform={};
+    instance->sampled_program_uniform={};
     instance->state=world_uniform(draw,*SC.gen,*resource.mesh);
     if (!parameters.uniform || parameters.state!=instance->state) {
         parameters.resource=object.resource;parameters.state=instance->state;
@@ -5294,7 +5328,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     scene_physical_scissor(setup,instance->scissor.data());
     if (!instance->scissor[2] || !instance->scissor[3]) return;
     auto &op=push_op(LOp::World,SC.gen.get());
-    op.world=std::move(instance);
+    op.world=instance;
     op.memory_layout.color=access.color; op.memory_layout.depth=access.depth;
     if (access.color) pointer_color_write(*op.g,object.frame);
     op.motion_marked=op.motion_owner_written=true;
@@ -8062,7 +8096,7 @@ class WorldRenderPass {
     unsigned next_field_tag_=first_world_tag;
     FieldBatch field_;
     SceneBindings field_inputs_;
-    scene_snapshot_batch::ExactDepthSnapshot<At1HalEncoder,At1HalTexture> exact_snapshot_;
+    scene_snapshot_batch::AttachmentSnapshot<At1HalEncoder,At1HalTexture> color_snapshot_,exact_snapshot_;
     ReplayWorldUploads *replay_{};
 
     void end_pass() {
@@ -8095,11 +8129,14 @@ class WorldRenderPass {
         constexpr std::uint64_t padding_pixels=(16u<<10)/4;
         std::array<scene_snapshot_batch::Rect,draw_limit> regions;
         for (bool raw_depth:{false,true}) {
+            auto &snapshot=raw_depth ? exact_snapshot_ : color_snapshot_;
+            const auto source=raw_depth ? target.exact : target.color;
+            const auto destination=raw_depth ? target.depth_snapshot : target.shadow;
             unsigned count=0;
             for (const auto &run:runs) {
                 if (!(raw_depth ? run.copy_depth : run.copy_color)) continue;
-                if (raw_depth && exact_snapshot_.covers(enc,target.exact,target.depth_snapshot,run.bounds)) {
-                    ++depth_snapshot_reuses;
+                if (snapshot.covers(enc,source,destination,run.bounds)) {
+                    if (raw_depth) ++depth_snapshot_reuses;
                     continue;
                 }
                 regions[count++]=run.bounds;
@@ -8107,14 +8144,14 @@ class WorldRenderPass {
             bool copied=false;
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(count),[&](auto box) {
                 auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-                from.texture=raw_depth ? target.exact : target.color;
-                to.texture=raw_depth ? target.depth_snapshot : target.shadow;
+                from.texture=source;
+                to.texture=destination;
                 from.origin=to.origin={box.x,box.y,0};
                 const At1HalExtent3D extent{box.w,box.h,1};
                 at1HalEncoderCopyTextureToTexture(enc,&from,&to,&extent);
                 copied=true;
                 ++(raw_depth ? depth_copies : color_copies);
-                if (raw_depth) exact_snapshot_.record(enc,target.exact,target.depth_snapshot,box);
+                snapshot.record(enc,source,destination,box);
             },copy_union_ ? padding_pixels : 0);
             if (copied) at1HalEncoderPrepareSampledView(enc,raw_depth ? target.depth_snapshot_view : target.shadow_view);
         }
@@ -8150,7 +8187,12 @@ class WorldRenderPass {
         return static_cast<unsigned>(runs.size());
     }
     bool paint(const WorldPaint &run) {
-        if (run.writes & scene_snapshot_batch::depth) exact_snapshot_.invalidate();
+        // Scissor is the hardware write bound, including every alpha/Z
+        // subpass. A write elsewhere cannot stale this copied rectangle.
+        const auto &sc=run.scissor;
+        const scene_snapshot_batch::Rect writes{sc[0],sc[1],sc[2],sc[3]};
+        if (run.writes & scene_snapshot_batch::color) color_snapshot_.written(writes);
+        if (run.writes & scene_snapshot_batch::depth) exact_snapshot_.written(writes);
         return run.paint(commands_,binding_audit);
     }
     bool snapshot(std::span<const WorldPaint> runs) {
@@ -8316,8 +8358,12 @@ class WorldRenderPass {
                 draw.camera_sample_count=dynamic ? 2u : 1u;
                 return draw;
             });
-        // The ordered field resolve may write the live integer plane.
-        exact_snapshot_.invalidate();
+        // Resolve only touches its one or two bounded rectangles. Preserve
+        // copies outside them; an overlapping read still gets a fresh copy.
+        for (const auto box:{admitted,extra}) {
+            color_snapshot_.written(box);
+            exact_snapshot_.written(box);
+        }
         pass_count+=2;
         draw_count+=count;
         ++field_groups;
@@ -8403,6 +8449,7 @@ public:
         const auto ok=flush();
         // Import, non-World draw, encoder split, or any other external
         // user of the attachments is outside this recorder's proof.
+        color_snapshot_.invalidate();
         exact_snapshot_.invalidate();
         return ok;
     }
@@ -8474,7 +8521,11 @@ bool record_world_instance(At1HalEncoder encoder,WorldRenderPass &world_pass,Sce
         const std::shared_ptr<const WorldUvResident> &sampled_uv={},ReplayWorldUploads *replay=nullptr,
         WorldPhaseCamera *phase_camera=nullptr) {
     std::optional<WorldDrawParameters> evaluated;
-    const auto &state=phase_camera ? node.state : evaluated.emplace(world_uniform(sample,target,*node.mesh));
+    // The original source draw already prepared this exact target's pose at
+    // admission. Re-evaluating it repeats particle transforms and floor-plane
+    // certification. Interpolated/replayed poses still evaluate their sample.
+    const bool original=&sample==&node.source && !replay;
+    const auto &state=phase_camera || original ? node.state : evaluated.emplace(world_uniform(sample,target,*node.mesh));
     const auto &sample_camera=phase_camera ? phase_camera->camera : sample.object.source.camera;
     auto program=sampled_program ? *sampled_program : node.program_state;
     if (!sampled_uv && sample.object.program && sample.object.program->uv && !world_pass.close()) return false;

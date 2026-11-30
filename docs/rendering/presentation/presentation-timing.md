@@ -7,7 +7,7 @@
 | Граница | Канонический код | Что подтверждает переход |
 | --- | --- | --- |
 | Игровой тик → исходный кадр | [`host/window.cpp`](../../../upstream/runtime/host/window.cpp): `pace`, `service_gpu_presentation`; [`simulation_clock.hpp`](../../../upstream/runtime/host/simulation_clock.hpp), [`presentation.hpp`](../../../upstream/runtime/host/presentation.hpp): `SourceEdge`, `Boundary` | Токен исходной картинки и отдельное разрешение её показа. `pace` сохраняет фазу при обычном опоздании, исключает ранний unsigned underflow и сбрасывает долг после двух пропущенных периодов. Аудиоуправление, starvation ceiling и `PS2_NO_LIMIT` независимы от FPS вывода. |
-| Команды → GPU | [`gpu.cpp`](../../../upstream/runtime/runtime/src/gs/gpu/gpu.cpp): `post`, `LiveSubmissions`, `seal_pc_scene` | CPU handoff освобождает владельца, не GPU-кредит. Префикс освобождается по наблюдённому completion подтверждённой отправки своей эпохи; чужой или неуспешный callback не является таким подтверждением. Штатно до двух отправок, при точном захвате — одна. Буферы и attachments удерживаются до последнего читателя. |
+| Команды → GPU | [`gpu.cpp`](../../../upstream/runtime/runtime/src/gs/gpu/gpu.cpp): `post`, `LiveSubmissions`, `seal_pc_scene` | CPU handoff освобождает владельца, не GPU-кредит. Префикс освобождается по индексу завершения, который HAL наблюдает при существующих poll/wait; повторного кольца callbacks у рендерера нет. Штатно до двух отправок, при точном захвате — одна. Буферы и attachments удерживаются до последнего читателя. |
 | Исходный кадр → SDL/WGPU | `gpu.cpp`: `present`, `present_scheduled_picture`, `present_retained` | `Boundary` проверяется до acquire. Первый успешный Present подтверждает исходный токен. Вытеснение, отказ и обработанная потеря устройства возвращают отрицательный ACK. Удержанная картинка получает одну попытку с исходным токеном. При интерполяции следующий оригинал получает приоритет на своём дедлайне. При совпадающем с EE лимите и выключенной интерполяции Windows использует исходные токены из ограниченной очереди по порядку. |
 | Известная пара → новая поза | [`hwdraw.cpp`](../../../upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp): `seal_motion`, `OrderedSceneFrame`; [`scene_motion_output.hpp`](../../../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp); [`motion_presenter.cpp`](../../../upstream/runtime/engine/motion_presenter.cpp); `gpu.cpp::present_motion` | Закреплённые color/depth, подтверждённое соответствие и два точных исходных токена. До трёх переиспользуемых выходных комплектов цвета и глубины с индексами записи и последнего чтения. Если этот draw — единственная незавершённая отправка, blit может идти за ним в той же очереди без ожидания CPU callback; это не помечает draw завершённым. Успешная необязательная поза не создаёт source или pointer ACK. |
 
@@ -90,7 +90,7 @@ GPU-кредита сохраняют собственные причины за
 возвращает отрицательный ACK именно активному токену. Сбой внутри C API,
 не вернувший управление, не даёт C++ выдать квитанцию. После успешной
 подачи действует `SurfacePresent → release → completion poll`: точный
-callback blit освобождает кредит даже при непустой очереди, без source ACK.
+индекс завершённого blit освобождает кредит даже при непустой очереди, без source ACK.
 Hide/restore, меню, reset/load и shutdown не воскрешают квитанции.
 
 <a id="mixed-native-scene-submission-and-terminal-surface-errors"></a>

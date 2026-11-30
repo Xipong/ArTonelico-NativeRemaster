@@ -18,7 +18,7 @@
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp"}, {"path": "upstream/runtime/runtime/src/gs/gif.cpp"}],
       "consumers": [{"path": "upstream/runtime/runtime/src/gs/gpu/authored_painter.cpp", "symbols": ["append_authored_scene"]}, {"path": "upstream/runtime/runtime/src/gs/gpu/gpu.cpp", "symbols": ["draw_world_geometry", "record_scene_input"]}],
       "contracts": ["docs/rendering/native-render-ownership.md", "docs/rendering/scene/shader-startup.md"],
-      "tests": ["tests/rendering/materials/test_world_pso_warmup.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/rendering/materials/test_native_parameter_arena.py", "tests/rendering/hal/run_hal_pipeline.py"]
+      "tests": ["tests/rendering/materials/test_world_pso_warmup.py", "tests/rendering/materials/test_engine_scene_material_wgpu.py", "tests/rendering/effects/test_surface_compositor_wgpu.py", "tests/rendering/materials/test_native_parameter_arena.py", "tests/rendering/hal/run_hal_pipeline.py", "tests/rendering/presentation/run_native_motion_prefix_wgpu.py"]
     },
     {
       "id": "textures",
@@ -58,7 +58,7 @@
       "adapters": [{"path": "upstream/runtime/runtime/src/gs/gs.cpp", "symbols": ["post_present"]}, {"path": "upstream/runtime/runtime/include/at1_field_camera.hpp", "symbols": ["field_camera::world_matrix", "field_camera::publish"]}, {"path": "upstream/runtime/runtime/include/at1_scene_camera.hpp"}],
       "consumers": [{"path": "upstream/runtime/host/window.cpp", "symbols": ["service_gpu_presentation"]}],
       "contracts": ["docs/rendering/presentation/presentation-timing.md"],
-      "tests": ["tests/rendering/presentation/test_engine_scene_motion.py", "tests/rendering/presentation/test_runtime_scene_motion.py", "tests/run_qmap_apron_wgpu.py", "tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_scene_camera_math.py", "tests/test_host_presentation.py", "tests/input/test_pointer_spaces.py"]
+      "tests": ["tests/rendering/presentation/test_engine_scene_motion.py", "tests/rendering/presentation/test_runtime_scene_motion.py", "tests/run_qmap_apron_wgpu.py", "tests/rendering/geometry/test_field_camera_source.py", "tests/rendering/geometry/test_scene_camera_math.py", "tests/test_host_presentation.py", "tests/input/test_pointer_spaces.py", "tests/rendering/presentation/run_native_motion_prefix_wgpu.py"]
     },
     {
       "id": "models",
