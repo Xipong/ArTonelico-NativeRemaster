@@ -264,6 +264,7 @@ jobs:
             --suite tests/rendering/geometry/test_native_model_visibility.py --suite tests/rendering/geometry/test_native_actor_visibility.py \
             --suite tests/rendering/textures/test_native_texture_manager.py --suite tests/rendering/textures/test_native_texture_preload.py \
             --suite tests/rendering/textures/test_native_hip_textures.py \
+            --suite tests/ui/test_native_ui_texture_source.py \
             --suite tests/rendering/presentation/test_native_display_source.py \
             --suite tests/runtime/test_native_vif1_source.py \
             --suite tests/test_new_game_native_capture.py --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
