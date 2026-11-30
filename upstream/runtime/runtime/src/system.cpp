@@ -1196,11 +1196,12 @@ void run_vu_thread() {
             // trace, tag them with the next expected marker, not a display ID.
             const auto next_marker = last_present + 1;
             const bool instrument = trace_vu && last_present && tail_trace::includes(next_marker) &&
-                (h.type == gs::queue::kVif1 || h.type == gs::queue::kVif1Write ||
+                (h.type == gs::queue::kVif1 || h.type == gs::queue::kVif1Capture || h.type == gs::queue::kVif1Write ||
                  h.type == gs::queue::kPath3Idle || h.type == gs::queue::kVuFence);
             const auto work_begin = instrument ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
             switch (h.type) {
             case gs::queue::kVif1: vif::transfer_queued(h.arg0, payload, h.bytes); break;
+            case gs::queue::kVif1Capture: vif::transfer_queued_capture(payload, h.bytes); break;
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes); break;
             case gs::queue::kGifScene: {
@@ -1263,7 +1264,7 @@ void run_vu_thread() {
                     tail_trace::event("vu-message",next_marker,h.type,h.bytes,work_begin,end);
             }
             in.pop(h);
-            if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write &&
+            if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Capture && h.type != gs::queue::kVif1Write &&
                 h.type != gs::queue::kGif && h.type != gs::queue::kScratchUpload && h.type != gs::queue::kPath3Idle)) {
                 out.flush();
                 if (batch) out.hold();

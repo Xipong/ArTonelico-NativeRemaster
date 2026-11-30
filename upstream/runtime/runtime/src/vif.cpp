@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 #if defined(__SSE4_1__)
@@ -509,7 +510,7 @@ std::uint32_t data_words(std::uint32_t cmd, const Unit &u) {
     }
 }
 
-void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c, const ReadbackSlice *capture) {
+void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c, const ReadbackSlice *capture = nullptr) {
     Unit &u = c.u;
     const std::uint32_t op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu, num = (cmd >> 16) & 0xFFu;
     if (unit == 1 && u.vu_pending) {
@@ -622,8 +623,7 @@ void decode(int unit, std::uint32_t cmd) {
 }
 
 // `base` is the stream position of words[0], for the history.
-std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::uint64_t base,
-                const ReadbackSlice *capture = nullptr) {
+std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::uint64_t base) {
     const bool vu_thread = on_vu_thread();
     const bool side = unit == 1 && vu_thread;  // the vector thread's own copy of VIF1
     const Ctx c{side ? g_vu_side : g_units[unit], vu_thread, unit == 1 && gs::queue::vu_active() && !vu_thread};
@@ -639,13 +639,27 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
             break;
         }
         h.last[h.head++ & 7u] = {cmd, need, base + pos};
-        // The authenticated capture has one final DIRECT following three
-        // complete VIF commands. Pending or stalled input stays ordinary.
-        execute(unit, cmd, words + start, c,
-                unit == 1 && start == 4 && cmd == 0x50000006 && start + need == count ? capture : nullptr);
+        execute(unit, cmd, words + start, c);
         pos = start + need;
     }
     return pos;
+}
+
+void retire_capture_setup(const std::uint32_t *words, const ReadbackSlice &slice) {
+    const bool vu_thread = on_vu_thread();
+    const Ctx c{state(1), vu_thread, shadow(1)};
+    auto &h = g_hist[hist_index(1)];
+    const auto base = h.received;
+    h.received += kCaptureSetupWords;
+    // The DMA owner authenticated this complete VIF sequence. Execute its
+    // state, VU flush and DIRECT effects in the same original order.
+    for (unsigned i = 0; i < 3; ++i) {
+        h.last[h.head++ & 7u] = {words[i], 0, base + i};
+        execute(1, words[i], nullptr, c);
+    }
+    const std::uint32_t direct = words[3];
+    h.last[h.head++ & 7u] = {direct, kCaptureSetupWords - 4, base + 3};
+    execute(1, direct, words + 4, c, &slice);
 }
 
 void process(int unit) {
@@ -701,12 +715,7 @@ void describe_vu1() {
 
 // `count` words, not quadwords: the 64 bits of a DMA tag that a chain with the tag transfer enabled sends ahead of its data are two
 // words, and a command waiting for data (an UNPACK that spans several tags) takes exactly those two.
-static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint32_t count, const ReadbackSlice *capture) {
-    if (shadow(unit)) {
-        auto &out = gs::queue::vu();
-        if (capture) out.post_with_trailer(gs::queue::kVif1, count, 0, words, count * 4, capture, sizeof *capture);
-        else out.post(gs::queue::kVif1, count, 0, words, count * 4);
-    }
+static void transfer_local_words(int unit, const std::uint32_t *words, std::uint32_t count) {
     Unit &u = state(unit);
     History &h = g_hist[hist_index(unit)];
     std::uint64_t base = h.received;
@@ -728,15 +737,13 @@ static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint3
         if (take < missing) return;
         run(unit, u.pending.data(), u.pending.size(), base - old);
         u.pending.clear();
-        // A capture can qualify only on an originally self-contained feed.
-        capture = nullptr;
         words += take;
         count -= static_cast<std::uint32_t>(take);
         base += take;
     }
     if (!count) return;
     if (!u.stalled) {
-        const std::size_t pos = run(unit, words, count, base, capture);
+        const std::size_t pos = run(unit, words, count, base);
         if (pos < count) u.pending.assign(words + pos, words + count);
     } else {
         u.pending.insert(u.pending.end(), words, words + count);
@@ -744,25 +751,34 @@ static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint3
 }
 
 void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
-    transfer_words_impl(unit, words, count, nullptr);
+    if (shadow(unit)) gs::queue::vu().post(gs::queue::kVif1, count, 0, words, count * 4);
+    transfer_local_words(unit, words, count);
 }
 
 void transfer_capture_setup(const std::uint8_t *data, const ReadbackSlice &slice) {
-    transfer_words_impl(1, reinterpret_cast<const std::uint32_t *>(data), kCaptureSetupWords, &slice);
+    const auto *words = reinterpret_cast<const std::uint32_t *>(data);
+    // The VU receiver needs the original words if its FIFO cannot take the
+    // complete capture. Both byte ranges belong to this required message.
+    if (shadow(1) && !gs::queue::vu().post_split(gs::queue::kVif1Capture, 0, 0,
+            words, kCaptureSetupWords * 4, &slice, sizeof slice))
+        throw std::logic_error("native VIF capture publication failed");
+    const auto &u = state(1);
+    if (u.stalled || !u.pending.empty()) transfer_local_words(1, words, kCaptureSetupWords);
+    else retire_capture_setup(words, slice);
 }
 
 void transfer_queued(std::uint32_t count, const std::uint8_t *data, std::uint32_t bytes) {
     if (count > bytes / 4) return;
-    constexpr auto packet_bytes = kCaptureSetupWords * 4;
-    if (count == kCaptureSetupWords && bytes == packet_bytes + sizeof(ReadbackSlice)) {
-        ReadbackSlice slice{};
-        std::memcpy(&slice, data + packet_bytes, sizeof slice);
-        if (gs::at1_new_game_transition::qualify_capture_setup(slice, {data, packet_bytes})) {
-            transfer_capture_setup(data, slice);
-            return;
-        }
-    }
     transfer_words(1, reinterpret_cast<const std::uint32_t *>(data), count);
+}
+
+void transfer_queued_capture(const std::uint8_t *data, std::uint32_t bytes) {
+    constexpr auto packet_bytes = kCaptureSetupWords * 4;
+    if (bytes != packet_bytes + sizeof(ReadbackSlice))
+        throw std::logic_error("invalid native VIF capture message");
+    ReadbackSlice slice;
+    std::memcpy(&slice, data + packet_bytes, sizeof slice);
+    transfer_capture_setup(data, slice);
 }
 
 void transfer(int unit, const std::uint8_t *data, std::uint32_t qwc) {
