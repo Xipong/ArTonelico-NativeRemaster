@@ -462,13 +462,13 @@ void world_z16_replay_fixture(bool camera_fixture=false,bool fused_wave_fixture=
             return node;
         };
         add(polygon(true));
-        const auto actual=run(0,0);
+        const auto actual=run();
         setenv("AT1_WORLD_SERIAL_SNAPSHOT_QA","1",1);
-        need(actual==run(0,0),"authored floor matches serial composition");
+        need(actual==run(),"authored floor matches serial composition");
         unsetenv("AT1_WORLD_SERIAL_SNAPSHOT_QA");
         frame.actions.clear();frame.world_nodes.clear();frame.geometry.reset();
         add(polygon(false));
-        const auto expected=run(0,0);
+        const auto expected=run();
         constexpr unsigned inside=18*width+32, outside=8*width+12,plane=width*height;
         need(actual==expected && actual[inside]!=actual[outside] &&
              actual[inside+plane]==65535u && actual[outside+plane]==65534u,
