@@ -15,7 +15,7 @@ struct Range {
 enum class Proof : unsigned {
     actor, portrait, encounter_tint, encounter_layout, encounter_packet, hse_owner, hse_dma,
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
-    adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, hip_textures, count,
+    adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, hip_textures, native_capture, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 32);
 struct BoundRange {
@@ -32,6 +32,7 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x126328, 0x126f18}, Proof::hse_dma},
     {{0x127a88, 0x1287d8}, Proof::actor},
     {{0x128f2c, 0x12903c}, Proof::actor},
+    {{0x134420, 0x134590}, Proof::native_capture},
     {{0x183cfc, 0x183d30}, Proof::display_source},
     {{0x18bb2c, 0x18bb80}, Proof::portrait},
     {{0x1af380, 0x1af3ec}, Proof::actor},

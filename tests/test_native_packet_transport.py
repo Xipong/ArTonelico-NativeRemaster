@@ -53,9 +53,9 @@ def production_transport_source():
             '#include "at1_new_game_transition.hpp"\n'
             '#include "at1_tim2_transfer.hpp"\n'
             'namespace ps2::gs::at1_new_game_transition {\n'
-            'void render_capture_setup(const std::uint8_t*,std::uint32_t,const ReadbackSlice&){std::abort();}\n}\n'
+            '}\n'
             'namespace ps2::vif {\n'
-            'void transfer_capture_setup(const std::uint8_t*,const gs::at1_new_game_transition::ReadbackSlice&){std::abort();}\n}\n'
+            '}\n'
             +source.replace('/* ACTUAL_GIF */','\n'.join(pieces)))
     typed_hse='\n'.join(scope(gs,name) for name in ('static bool select_packed_trace(', 'void render_hse_sprite('))
     source=source.replace('/* ACTUAL_HSE_RETIRE */',typed_hse)

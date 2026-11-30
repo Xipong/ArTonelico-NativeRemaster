@@ -316,7 +316,7 @@ namespace ps2::ipu { void dma_started(int){std::abort();} }
 namespace ps2::vif {
 void transfer(int,const std::uint8_t *,unsigned){std::abort();}
 void transfer_words(int,const unsigned *,unsigned){std::abort();}
-void transfer_capture_setup(const std::uint8_t *,const ps2::gs::at1_new_game_transition::ReadbackSlice &){std::abort();}
+
 void flush(int){}
 bool stalled(int){return false;}
 }
@@ -435,7 +435,7 @@ Mode g_current_mode=Mode::primary;
 bool draw_title_sprite(const State &,const Vertex *,int){ std::abort(); }
 void consume_title_sprite(const State &,const Vertex *){ std::abort(); }
 bool draw_authored_rgb24_band(const State &,const Vertex *,std::span<const std::uint8_t>,bool){ std::abort(); }
-std::span<const std::uint8_t> native_capture_page(unsigned,unsigned){ std::abort(); }
+
 void draw(const State &s,const Vertex *v,int count) {
     if(s.prim==6) {assert((trial==path1 || trial==path2) && kicks==39); ++overlays; return;}
     const auto i=kicks++;

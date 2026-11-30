@@ -6,6 +6,7 @@
 #include <fstream>
 #include "replacement_stream.hpp"
 #include "pcsx2_replacement_key.hpp"
+#include "native_image_binding.hpp"
 #define XXH_INLINE_ALL
 #include "at1_hd_xxhash.h"
 #include <algorithm>
@@ -448,7 +449,7 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); payloads_.clear(); ++payload_revision_;
-    memo_.clear(); stats_={}; locale_extra_=0;
+    memo_.clear(); native_memo_.clear(); stats_={}; locale_extra_=0;
     previous_frame_clock_=frame_clock_=clock_;
     frame_requested_=false;
     // Changing an art selection does not write GS memory. Keep original HUD
@@ -620,7 +621,7 @@ void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>
     if (source_catalog_==catalog) return;
     ++source_binding_;
     source_shapes_.clear();
-    source_catalog_=std::move(catalog); matches_.clear();
+    source_catalog_=std::move(catalog); matches_.clear(); native_memo_.clear();
     if (!source_catalog_ && !enabled_ && !original_tracking_) clear_tracking();
     else ensure_tracking();
     if (!source_catalog_) return;
@@ -906,6 +907,12 @@ std::size_t Consumer::SourceHash::operator()(const SourceKey &s) const noexcept 
         std::uint64_t(s.width)|(std::uint64_t(s.height)<<32)};
     return static_cast<std::size_t>(XXH3_64bits(fields.data(),sizeof(fields)));
 }
+std::size_t Consumer::NativeHash::operator()(const NativeKey &key) const noexcept {
+    return static_cast<std::size_t>(XXH3_64bits(key.data(),sizeof(key)));
+}
+std::size_t Consumer::NativeHash::operator()(const NativeSourceKey &key) const noexcept {
+    return static_cast<std::size_t>(XXH3_64bits(key.data(),sizeof(key)));
+}
 std::string Consumer::hash(const Request &r) {
     const auto psm=std::uint32_t((r.tex0>>20)&63), tw=std::uint32_t((r.tex0>>26)&15), th=std::uint32_t((r.tex0>>30)&15);
     const auto count=stream::palette_entries(psm), cpsm=std::uint32_t((r.tex0>>51)&15);
@@ -1006,6 +1013,171 @@ const std::string &Consumer::compatible_key(const Request &r) {
     if (m.revision!=revision_) { m.key=hash(r); m.revision=revision_; }
     return m.key;
 }
+namespace {
+namespace owned_image = ps2::gs::gpu::hw::native_image;
+template<class T> bool same_native_owner(const std::weak_ptr<const T> &old,
+                                       const std::shared_ptr<const T> &current) {
+    return !old.owner_before(current) && !current.owner_before(old);
+}
+std::uint64_t native_texa(const owned_image::Texture &texture) {
+    return (texture.texa&255u) | (std::uint64_t((texture.texa>>8)&255u)<<32) |
+        (texture.aem ? 0x8000u : 0u);
+}
+}
+std::string Consumer::native_hash(const Request &r,const owned_image::Texture &texture) {
+    const auto psm=std::uint32_t((r.tex0>>20)&63),tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
+    const auto count=stream::palette_entries(psm),cpsm=texture.palette_format;
+    if ((!count && psm!=0) || tw>10 || th>10 || r.mipmapped || texture.levels!=1 ||
+        (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10)) { ++stats_.unsupported; return {}; }
+    const auto &image=*texture.images[0];
+    const auto region=stream::source_region(r.tex0,r.clamp);
+    const NativeSourceKey source_key{image.id,image.revision,(r.tex0>>20)&0x3fffu,r.clamp};
+    auto found=native_sources_.find(source_key);
+    if (found==native_sources_.end() || !same_native_owner(found->second.image,texture.images[0])) {
+        XXH3_state_t state; XXH3_64bits_reset(&state);
+        std::array<std::uint32_t,64> words{};
+        struct IncompleteImage {};
+        const auto pixel=[&](unsigned x,unsigned y) {
+            if (x>=image.width || y>=image.height) throw IncompleteImage{};
+            return image.samples[std::size_t(y)*image.width+x];
+        };
+        const auto block=[&](unsigned x,unsigned y) {
+            // Compatibility filenames encode GS block order. Serialize one
+            // local block from owned samples; the fixed origin is a format
+            // codec, never an address lookup or a read of shadow memory.
+            words.fill(0);
+            const auto width=psm==0x13 ? 16u : psm==0x14 ? 32u : 8u;
+            const auto height=psm==0x13 || psm==0x14 ? 16u : 8u;
+            const auto bits=owned_image::bits_per_sample(psm);
+            for (unsigned row=0;row<height;++row) for (unsigned column=0;column<width;++column) {
+                const auto at=locate_(psm,0,1,column,row);
+                if (at.word>=words.size() || at.shift>32u-bits || at.mask!=(~0u>>(32u-bits)))
+                    throw std::logic_error("native replacement block codec has an invalid layout");
+                words[at.word]|=(pixel(x+column,y+row)&at.mask)<<at.shift;
+            }
+            return std::span<const std::uint8_t,256>(reinterpret_cast<const std::uint8_t *>(words.data()),256);
+        };
+        const auto update=[&](auto bytes) { XXH3_64bits_update(&state,bytes.data(),bytes.size()); };
+        stream::Result result;
+        try {
+            result=count ? stream::stream_indexed_level(psm,tw,th,region,pixel,block,update) :
+                           stream::stream_color32_level(tw,th,region,pixel,block,update);
+        } catch (const IncompleteImage &) { ++stats_.incoherent; return {}; }
+        if (result!=stream::Result::ok) { ++stats_.unsupported; return {}; }
+        if (found==native_sources_.end() && native_sources_.size()>=2048) native_sources_.clear();
+        found=native_sources_.insert_or_assign(source_key,
+            NativeSourceMemo{texture.images[0],XXH3_64bits_digest(&state)}).first;
+    }
+    std::uint64_t palette_hash=0;
+    const auto texa=native_texa(texture);
+    if (count) {
+        if (!texture.palette || texture.palette_first>512u-count) { ++stats_.incoherent; return {}; }
+        const auto &palette=*texture.palette;
+        for (unsigned i=0;i<count;++i)
+            if (!palette.valid[texture.palette_first+i]) { ++stats_.incoherent; return {}; }
+        const auto *values=palette.entries.data()+texture.palette_first;
+        if (cpsm==2 || cpsm==10) {
+            const auto ta0=texture.texa&255u,ta1=(texture.texa>>8)&255u;
+            std::array<std::uint32_t,256> expanded;
+            for (unsigned i=0;i<count;++i) {
+                const auto value=values[i];
+                const auto alpha=(value&0x8000u) ? ta1 : texture.aem && !(value&0x7fffu) ? 0u : ta0;
+                expanded[i]=((value&31u)<<3)|(((value>>5)&31u)<<11)|(((value>>10)&31u)<<19)|(alpha<<24);
+            }
+            palette_hash=XXH3_64bits(expanded.data(),count*sizeof(std::uint32_t));
+        } else palette_hash=XXH3_64bits(values,count*sizeof(std::uint32_t));
+    }
+    return artonelico::hd::ReplacementKey::from_compatible_hashes(found->second.digest,palette_hash,
+        r.tex0,texa,region.width,region.height).lookup_name();
+}
+SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Texture &texture) const {
+    if (!source_catalog_ || r.mipmapped || texture.levels!=1) return {};
+    const auto psm=std::uint32_t((r.tex0>>20)&63),tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
+    const auto count=stream::palette_entries(psm);
+    const bool color16=psm==2 || psm==10;
+    if ((!count && !color16 && psm!=0 && psm!=1) || tw>10 || th>10 ||
+        (count && (!texture.palette || texture.palette_format!=0 || texture.palette_first>512u-count))) return {};
+    const auto region=stream::source_region(r.tex0,r.clamp);
+    if (region.x || region.y || region.width || region.height) return {}; // no inferred crop
+    const auto width=1u<<tw,height=1u<<th;
+    const auto &image=*texture.images[0];
+    if (image.width<width || image.height<height) return {};
+    const auto bucket=source_shapes_.find(tim2_shape(tim2_psm_class(psm),tw,th));
+    if (bucket==source_shapes_.end()) return {};
+    const auto pixel=[&](unsigned i) {return image.samples[std::size_t(i/width)*image.width+i%width];};
+    const auto shortlist=bucket->second.find(tim2_probe(width*height,pixel));
+    if (shortlist==bucket->second.end()) return {};
+    const auto bits=count==16 ? 4u : count ? 8u : color16 ? 16u : psm==1 ? 24u : 32u;
+    SourceMatch result;
+    for (const auto &candidate:shortlist->second) {
+        bool same=true;
+        for (unsigned k=0;same && k<count;++k) {
+            const auto logical=texture.palette_first+k;
+            const auto stored=count==256 ? (k&~24u)|((k&8u)<<1)|((k&16u)>>1) : k;
+            same=texture.palette->valid[logical] && texture.palette->entries[logical]==u32(candidate.clut,stored*4);
+        }
+        for (unsigned i=0;same && i<width*height;++i)
+            same=pixel(i)==tim2_pixel(candidate.image,i,bits);
+        if (same) {
+            if (result.status!=SourceMatch::Status::unresolved) return {SourceMatch::Status::ambiguous,nullptr,0};
+            result={SourceMatch::Status::unique_package_content,candidate.asset,0};
+        }
+    }
+    return result;
+}
+std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,const owned_image::Texture &texture,
+                                                    std::string *computed_key) {
+    if (computed_key) computed_key->clear();
+    if (!enabled_) return {};
+    ++stats_.lookup;
+    const bool try_compatible=computed_key || overrides_.may_have_compatible_key(r.tex0);
+    const bool try_source=overrides_.source_keys();
+    if (!try_compatible && !try_source) return {};
+    const auto tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
+    const auto &image=texture.images[0];
+    if (texture.levels!=1 || !image || !image->id || !image->revision ||
+        image->format!=((r.tex0>>20)&63u) || tw>10 || th>10 ||
+        texture.width<(1u<<tw) || texture.height<(1u<<th) ||
+        image->width<texture.width || image->height<texture.height ||
+        std::uint64_t(image->width)*image->height!=image->samples.size()) {
+        ++stats_.unsupported; ++stats_.reject; return {};
+    }
+    try {
+        NativeKey key{};
+        const auto identity=texture.key();
+        std::copy(identity.begin(),identity.end(),key.begin());
+        key[21]=((r.tex0>>20)&0x3fffu)|(std::uint64_t(r.mipmapped)<<14);
+        key[22]=r.clamp;
+        auto found=native_memo_.find(key);
+        if (found==native_memo_.end()) {
+            if (native_memo_.size()>=2048) native_memo_.clear();
+            found=native_memo_.try_emplace(key).first;
+        }
+        auto &memo=found->second;
+        // Registries can be replaced while retained materials stay alive.
+        // Numeric IDs alone cannot conflate two independent owner domains.
+        if (!same_native_owner(memo.image,image) || !same_native_owner(memo.palette,texture.palette)) {
+            memo={}; memo.image=image; memo.palette=texture.palette;
+        }
+        if (try_compatible && !memo.compatible_ready) {
+            memo.key=native_hash(r,texture); memo.compatible_ready=true;
+        }
+        if (try_source && !memo.source_ready) {
+            const auto source=native_source_match(r,texture);
+            if (source.status==SourceMatch::Status::unique_package_content)
+                memo.source_key="asset-"+source.asset->asset_id.substr(4);
+            memo.source_ready=true;
+        }
+        if (computed_key) *computed_key=memo.key;
+        if (memo.key.empty() && memo.source_key.empty()) {
+            if (try_compatible) ++stats_.reject;
+            return {};
+        }
+        return lookup_resolved(memo.key,memo.source_key,nullptr);
+    } catch (const std::bad_alloc &) {
+        ++stats_.cache_pressure; ++stats_.reject; return {};
+    }
+}
 std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *computed_key) {
     return lookup_selected(r,computed_key,nullptr);
 }
@@ -1043,6 +1215,9 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
         if (try_compatible) ++stats_.reject;
         return {};
     }
+    return lookup_resolved(key,source_key,refused);
+}
+std::shared_ptr<const Image> Consumer::lookup_resolved(const std::string &key,const std::string &source_key,bool *refused) {
     const auto *file=overrides_.resolve(key,source_key); if (!file) return {};
     frame_requested_=true;
     // Native UI needs to distinguish no replacement from an explicit selection

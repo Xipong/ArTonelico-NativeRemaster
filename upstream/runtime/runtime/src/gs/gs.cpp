@@ -3,6 +3,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_title_backdrop.hpp"
 #include "at1_new_game_transition.hpp"
+#include "at1_native_capture_source.hpp"
 #include "at1_fmv_hooks.hpp"
 #include "at1_scene_fade.hpp"
 #include "at1_tim2_transfer.hpp"
@@ -88,6 +89,7 @@ std::optional<::at1::display_resources::Turn> g_native_display_control;
 struct WorldMaterialBinding {
     scene_source::ImageSource image;
     scene_source::PaletteSource palette;
+    std::array<scene_source::ImageSource,6> mips{};
 };
 std::array<WorldMaterialBinding,2> g_world_material_bindings{}; // render owner
 ClutComparators g_clut_comparators;
@@ -110,10 +112,11 @@ struct ImageUploadWork {
     at1_tim2_transfer::SourceIdentity source;
     std::uint32_t width,height,format,block,pitch;
     std::vector<std::uint8_t> pixels;
+    bool placement;
     explicit ImageUploadWork(const at1_tim2_transfer::Upload &value)
         :source(value.source),width(value.width),height(value.height),format(value.format),
-         block(value.block),pitch(value.pitch),pixels(value.pixels.begin(),value.pixels.end()) {}
-    at1_tim2_transfer::Upload view() const {return {source,width,height,format,block,pitch,pixels};}
+         block(value.block),pitch(value.pitch),pixels(value.pixels.begin(),value.pixels.end()),placement(value.placement) {}
+    at1_tim2_transfer::Upload view() const {return {source,width,height,format,block,pitch,pixels,placement};}
 };
 struct ImageRetirement {std::uint64_t object;};
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource,
@@ -298,6 +301,45 @@ void consume_world_uv_readback(const queue::Header &header,const std::uint8_t *p
     queue::notify(request->done);
 }
 
+struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest> {
+    ::at1::display_resources::CaptureTile source;
+    std::array<std::uint8_t,::at1::display_resources::capture_tile_bytes> result;
+    std::atomic<std::uint32_t> done{};
+    bool accepted{};
+    std::exception_ptr error;
+};
+bool capture_native_color(Cpu &,const ::at1::display_resources::CaptureTile &source,
+                          std::span<std::uint8_t,::at1::display_resources::capture_tile_bytes> result) {
+#ifdef PS2_GPU
+    if(!gpu_on() || !source.valid())return false;
+    if(!queue::active())return gpu::capture_tile(source,result);
+    if(queue::role()!=queue::Role::Emulation || !gif::authored_path3_boundary())return false;
+    auto request=std::make_shared<NativeCaptureRequest>();request->source=source;
+    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kNativeCapture,0,0,&pointer,sizeof pointer);
+    queue::outbox().flush();
+    for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
+        queue::wait(request->done,done);
+    if(request->error)std::rethrow_exception(request->error);
+    if(request->accepted)std::copy(request->result.begin(),request->result.end(),result.begin());
+    return request->accepted;
+#else
+    (void)source;(void)result;return false;
+#endif
+}
+void consume_native_capture(const queue::Header &header,const std::uint8_t *payload) {
+    if(header.bytes!=sizeof(std::uintptr_t))throw std::logic_error("invalid native capture request");
+    std::uintptr_t pointer;std::memcpy(&pointer,payload,sizeof pointer);
+    auto request=reinterpret_cast<NativeCaptureRequest *>(pointer)->shared_from_this();
+    try {
+        if(header.arg0)throw std::logic_error("native capture overtook an unfinished transfer");
+#ifdef PS2_GPU
+        request->accepted=gpu_on() && gpu::capture_tile(request->source,request->result);
+#endif
+    } catch(...) {request->error=std::current_exception();}
+    request->done.store(1,std::memory_order_release);queue::notify(request->done);
+}
+
 bool valid_native_display(const ::at1::display_resources::Turn &turn) {
     namespace display=::at1::display_resources;
     const auto &r=turn.resources;
@@ -353,9 +395,13 @@ void apply_native_display(const ::at1::display_resources::Turn &turn) {
 }
 
 void retire_image_binding(std::uint64_t object) {
+    const auto retired=[&](std::uint64_t value) {
+        return object ? value==object : !(value&at1_tim2_transfer::kNativeSourceBit);
+    };
     for(auto &binding:g_world_material_bindings) {
-        if(!object || binding.image.object==object)binding.image={};
-        if(!object || binding.palette.image.object==object)binding.palette={};
+        if(retired(binding.image.object))binding.image={};
+        if(retired(binding.palette.image.object))binding.palette={};
+        for(auto &mip:binding.mips)if(retired(mip.object))mip={};
     }
 #ifdef PS2_GPU
     gpu::retire_images(object);
@@ -1496,16 +1542,6 @@ void forget(const DownloadKey &key) {
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_seen_ranges;
 std::uint32_t g_transfer_serial = 0, g_stale_first = 0, g_stale_bytes = 0;
 bool g_transfer_stale = false;
-const at1_new_game_transition::ReadbackSlice *g_native_capture_source = nullptr; // render owner, one FIFO item
-
-struct NativeCaptureTile {
-    explicit NativeCaptureTile(at1_new_game_transition::ReadbackSlice source) : source(source) {}
-    at1_new_game_transition::ReadbackSlice source;
-    std::array<std::uint8_t, at1_new_game_transition::tile_bytes> rgb;
-    std::size_t cursor = 0;
-};
-std::optional<NativeCaptureTile> g_native_capture_tile;
-
 void download_source(const State &s) {
     const auto profile = rb::render_token();
     rb::Scope downloading(profile, rb::render_source_ns);
@@ -1522,25 +1558,8 @@ void download_source(const State &s) {
     const std::uint32_t pw = spsm == PSMT8 || spsm == PSMT4 ? 128 : 64, ph = spsm == PSMT4 ? 128 : spsm == PSMT8 || half ? 64 : 32;
     const std::uint32_t first = page_address(sbp, sbw, x, y, pw, ph);
     const std::uint32_t end = page_address(sbp, sbw, x + w - 1, y + h - 1, pw, ph) + 8192;
-    g_native_capture_tile.reset();
     ++g_transfer_serial;
     g_transfer_stale = false;
-    if (g_native_capture_source) {
-        if (!g_native_capture_source->matches(s.bitbltbuf, s.trxpos, s.trxreg, s.trxdir, 0) ||
-            end - first != 8192)
-            throw std::logic_error("authenticated StoreImage setup changed before native capture");
-        rb::add(profile, rb::range_first, first);
-        rb::add(profile, rb::range_bytes, end - first);
-        const auto page = gpu::native_capture_page(sbp * 256, first);
-        if (page.empty()) throw std::runtime_error("native StoreImage could not read its CT24 bank");
-        auto &tile = g_native_capture_tile.emplace(*g_native_capture_source);
-        constexpr unsigned extent = at1_new_game_transition::tile;
-        std::size_t rgb = 0;
-        for (unsigned row = y; row < y + extent; ++row)
-            for (unsigned col = x; col < x + extent; ++col, rgb += 3)
-                std::memcpy(tile.rgb.data() + rgb, page.data() + g_off32[row & 31][col & 63], 3);
-        return;
-    }
     if (!w || !h || x + w > 2048 || y + h > 2048 || end > kMemorySize) {
         rb::add(profile, rb::source_invalid_full);
         rb::add(profile, rb::range_first, 0);
@@ -1582,7 +1601,6 @@ std::size_t g_carried = 0;
 
 #ifdef PS2_GPU
 void retire_rgb24_transfer(unsigned block,unsigned tile_count,unsigned page) {
-    g_native_capture_tile.reset();
     namespace ng = at1_new_game_transition;
     // The authenticated chain contains only the same tile extent and
     // host-to-local writes. No intermediate register value has a reader.
@@ -1646,22 +1664,25 @@ void draw_world(const scene_source::WorldDraw &draw, bool raster) {
         draw.material ? draw.material->image_source : scene_source::ImageSource{};
     const auto palette=draw.palette_source ? draw.palette_source :
         draw.material ? draw.material->palette_source : scene_source::PaletteSource{};
+    const auto &mips=draw.image_source ? draw.mip_sources :
+        draw.material ? draw.material->mip_sources : draw.mip_sources;
     // An authored write replaces this context's binding. A draw with no
     // material write inherits the earlier source-owned resource selection.
     if (draw.tex0) {
         g_state.ctx[context].tex0=*draw.tex0;
-        binding={image,palette};
+        binding={image,palette,mips};
         ++g_setup_generation;
         load_world_palette(*draw.tex0,palette);
     } else {
-        if(image)binding.image=image;
+        if(image) {binding.image=image;binding.mips=mips;}
+        else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
         if(palette)binding.palette=palette;
     }
     if(raster) {
         if(!draw.tex0 && binding.palette && !gpu::select_palette(binding.palette))
             throw std::logic_error("inherited native palette source is unavailable");
         auto selected=draw;
-        selected.image_source=binding.image;selected.palette_source=binding.palette;
+        selected.image_source=binding.image;selected.palette_source=binding.palette;selected.mip_sources=binding.mips;
         gpu::draw_world_geometry(g_state,selected);
     }
 }
@@ -1709,7 +1730,7 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
     case 0x06: case 0x07:
         selected_binding=true;
         s.ctx[reg-6].tex0=value;
-        g_world_material_bindings[reg-6]={material.image_source,material.palette_source};
+        g_world_material_bindings[reg-6]={material.image_source,material.palette_source,material.mip_sources};
         load_world_palette(value,material.palette_source);break;
     case 0x08: case 0x09: s.ctx[reg-8].clamp=value; break;
     case 0x0a: s.fog=value; break;
@@ -1718,8 +1739,8 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
         selected_binding=true;
         auto &c=s.ctx[reg-0x16]; constexpr std::uint64_t mask=0xffffffe003f00000ull;
         auto &binding=g_world_material_bindings[reg-0x16];
-        if((c.tex0^value)&(63ull<<20))binding.image={};
-        if(material.image_source)binding.image=material.image_source;
+        if((c.tex0^value)&(63ull<<20)) {binding.image={};binding.mips={};}
+        if(material.image_source) {binding.image=material.image_source;binding.mips=material.mip_sources;}
         binding.palette=material.palette_source;
         c.tex0=(c.tex0&~mask)|(value&mask);load_world_palette(c.tex0,material.palette_source);break;
     }
@@ -1728,8 +1749,12 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
     case 0x1b: s.prmode=value; break;
     case 0x1c: s.texclut=value; break;
     case 0x22: s.scanmsk=value; break;
-    case 0x34: case 0x35: s.ctx[reg-0x34].miptbp1=value; break;
-    case 0x36: case 0x37: s.ctx[reg-0x36].miptbp2=value; break;
+    case 0x34: case 0x35:
+        s.ctx[reg-0x34].miptbp1=value;
+        std::copy_n(material.mip_sources.begin(),3,g_world_material_bindings[reg-0x34].mips.begin());break;
+    case 0x36: case 0x37:
+        s.ctx[reg-0x36].miptbp2=value;
+        std::copy_n(material.mip_sources.begin()+3,3,g_world_material_bindings[reg-0x36].mips.begin()+3);break;
     case 0x3b: s.texa=value; break;
     case 0x3d: s.fogcol=value; break;
     case 0x3f:
@@ -1751,7 +1776,9 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
     }
     if(!selected_binding) {
         auto &binding=g_world_material_bindings[(s.prim>>9)&1u];
-        if(material.image_source)binding.image=material.image_source;
+        if(material.image_source) {binding.image=material.image_source;binding.mips=material.mip_sources;}
+        else if(std::any_of(material.mip_sources.begin(),material.mip_sources.end(),
+            [](const auto &mip){return bool(mip);}))binding.mips=material.mip_sources;
         if(material.palette_source)binding.palette=material.palette_source;
     }
     ++g_setup_generation;
@@ -1889,6 +1916,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_tim2_transfer::submit.store(submit_source_image,std::memory_order_release);
     at1_tim2_transfer::retire.store(retire_source_images,std::memory_order_release);
     ::at1::display_resources::consumer.store(submit_native_display,std::memory_order_release);
+    at1_new_game_transition::capture.store(capture_native_color,std::memory_order_release);
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
     at1::dialogue_scene::source_now.store(+[]()->std::uint64_t {
         const auto frame=frame_count();return !g_options.widescreen || frame==UINT64_MAX?0:frame+1;
@@ -1922,7 +1950,6 @@ void render_reset() {
     at1::native_packets::reset();
 
 #ifdef PS2_GPU
-    g_native_capture_tile.reset();
     if (gpu::title_pending) gpu::reset_title();
     gpu::reset_downloads(true);
     g_seen_ranges.clear();
@@ -1947,7 +1974,6 @@ void soft_reset() {
     at1::native_packets::reset();
 
 #ifdef PS2_GPU
-    g_native_capture_tile.reset();
     if (gpu::title_pending) gpu::reset_title();
     gpu::reset_downloads(false);
 #endif
@@ -2293,17 +2319,6 @@ void end_strips(const Cpu &c, bool complete) {
 }
 
 namespace at1_new_game_transition {
-void render_capture_setup(const std::uint8_t *data, std::uint32_t qwc, const ReadbackSlice &slice) {
-#ifdef PS2_GPU
-    auto *previous=std::exchange(g_native_capture_source,&slice);
-#endif
-    gif::render(2,data,qwc);
-#ifdef PS2_GPU
-    g_native_capture_source=previous;
-#else
-    (void)slice;
-#endif
-}
 #ifdef PS2_GPU
 namespace {
 thread_local const Cpu *armed_cpu;
@@ -2697,7 +2712,6 @@ void write_transfer_direction(std::uint64_t value,[[maybe_unused]] bool execute)
     g_transfer = Transfer{};
     g_carried = 0;
 #ifdef PS2_GPU
-    g_native_capture_tile.reset();
     if (execute && gpu_on() && !g_title_skip_uploads) {
         if ((value & 3u) == 0) gpu::image_begin(s);
         else if ((value & 3u) == 2) gpu::local_copy(s);
@@ -2764,7 +2778,7 @@ void write(std::uint32_t reg, std::uint64_t value) {
         Context &c = s.ctx[reg - 0x16];
         const std::uint64_t mask = 0xFFFFFFE0'03F00000ull;
         auto &binding=g_world_material_bindings[reg-0x16];
-        if((c.tex0^value)&(63ull<<20))binding.image={};
+        if((c.tex0^value)&(63ull<<20)) {binding.image={};binding.mips={};}
         binding.palette={};
         c.tex0 = (c.tex0 & ~mask) | (value & mask);
         load_clut(c.tex0);
@@ -2775,8 +2789,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
     case 0x1B: s.prmode = value; break;
     case 0x1C: s.texclut = value; break;
     case 0x22: s.scanmsk = value; break;
-    case 0x34: case 0x35: s.ctx[reg - 0x34].miptbp1 = value; break;
-    case 0x36: case 0x37: s.ctx[reg - 0x36].miptbp2 = value; break;
+    case 0x34: case 0x35:
+        s.ctx[reg-0x34].miptbp1=value;
+        std::fill_n(g_world_material_bindings[reg-0x34].mips.begin(),3,scene_source::ImageSource{});break;
+    case 0x36: case 0x37:
+        s.ctx[reg-0x36].miptbp2=value;
+        std::fill_n(g_world_material_bindings[reg-0x36].mips.begin()+3,3,scene_source::ImageSource{});break;
     case 0x3B: s.texa = value; break;
     case 0x3D: s.fogcol = value; break;
     case 0x3F:
@@ -3295,28 +3313,6 @@ void render_read_image(std::uint8_t *data, std::uint32_t qwords) {
     const std::size_t bytes = static_cast<std::size_t>(qwords) * 16;
     std::memset(data, 0, bytes);
     if (!g_transfer.active || (g_state.trxdir & 3u) != 1) return;
-#ifdef PS2_GPU
-    if (g_native_capture_tile) {
-        auto &tile = *g_native_capture_tile;
-        if (!tile.source.matches(g_state.bitbltbuf, g_state.trxpos, g_state.trxreg, g_state.trxdir, 0))
-            throw std::logic_error("authenticated StoreImage registers changed during native capture");
-        const auto count = std::min(bytes, tile.rgb.size() - tile.cursor);
-        if (!count) return;
-        std::memcpy(data, tile.rgb.data() + tile.cursor, count);
-        tile.cursor += count;
-        // Keep the ordinary SDK transfer cursor and split-pixel carry.
-        const auto pixels = (tile.cursor + 2) / 3;
-        constexpr unsigned extent = at1_new_game_transition::tile;
-        g_transfer.x = pixels % extent;
-        g_transfer.y = pixels / extent;
-        g_transfer.active = tile.cursor < tile.rgb.size();
-        g_carried = pixels * 3 - tile.cursor;
-        std::memcpy(g_carry, tile.rgb.data() + (pixels - 1) * 3, 3);
-        if (!g_transfer.active) g_native_capture_tile.reset();
-        rb::add(profile, rb::packed_bytes, count);
-        return;
-    }
-#endif
     const std::uint64_t buf = g_state.bitbltbuf, pos = g_state.trxpos, reg = g_state.trxreg;
     const std::uint32_t sbp = static_cast<std::uint32_t>(buf) & 0x3FFFu, sbw = static_cast<std::uint32_t>(buf >> 16) & 0x3Fu;
     const std::uint32_t spsm = static_cast<std::uint32_t>(buf >> 24) & 0x3Fu;
@@ -3810,6 +3806,9 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kWorldUvResolve:
             consume_world_uv_readback(h,payload);
             break;
+        case queue::kNativeCapture:
+            consume_native_capture(h,payload);
+            break;
         case queue::kWorldMaterial: {
             if (h.arg0 || h.bytes!=sizeof(scene_source::MaterialTail))
                 throw std::logic_error("world material overtook an unfinished transfer");
@@ -4184,11 +4183,15 @@ void native_display_state(ps2::state::Stream &s) {
 
 void world_material_state(ps2::state::Stream &s) {
     for(auto &binding:g_world_material_bindings) {
-        for(auto *image:{&binding.image,&binding.palette.image}) {
-            s.pod(image->object);s.pod(image->part);s.pod(image->bank);
-            if(s.loading() && ((!image->object && (image->part || image->bank)) || image->part>1))
+        const auto image_state=[&](auto &image) {
+            s.pod(image.object);s.pod(image.part);s.pod(image.bank);
+            if(s.loading() && !at1_tim2_transfer::SourceIdentity{image.object,image.part,image.bank}.valid())
                 throw std::runtime_error("invalid native material image state");
+        };
+        for(auto *image:{&binding.image,&binding.palette.image}) {
+            image_state(*image);
         }
+        for(auto &mip:binding.mips)image_state(mip);
         auto &palette=binding.palette;
         s.pod(palette.first);s.pod(palette.count);s.pod(palette.row);s.pod(palette.column);s.pod(palette.order);
         if(s.loading() && palette && (palette.image.part!=1 || palette.first>=512 ||
@@ -4209,7 +4212,6 @@ void render_state(ps2::state::Stream &s) {
             g_download_cache.clear();
         }
 #ifdef PS2_GPU
-        g_native_capture_tile.reset();
         gpu::reset_downloads(true);
         g_seen_ranges.clear();
         g_transfer_stale = false;
@@ -4267,7 +4269,10 @@ void render_state(ps2::state::Stream &s) {
         gpu::write_state(vram, scale, clut);
     }
     gpu::image_state(s);
-    if(s.loading() && gpu_on())gpu::restore_display(g_native_display_control ? &*g_native_display_control : nullptr);
+    if(s.loading() && gpu_on()) {
+        gpu::restore_display(g_native_display_control ? &*g_native_display_control : nullptr);
+    }
+    gpu::surface_state(s);
 #endif
 }
 

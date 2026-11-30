@@ -2,6 +2,7 @@
 // uploads use a linear locator; this is not evidence for GS/GPU/game rendering.
 #include "at1_hd_textures.hpp"
 #include "at1_model_sha256.hpp"
+#include "native_image_binding.hpp"
 #include <algorithm>
 #include <bit>
 #include <atomic>
@@ -198,6 +199,98 @@ void precedence(const Path &root) {
     // The familiar PCSX2 pack parent remains an accepted user-HD root.
     const auto pack=root/"pack";save(pack/"replacements"/(f.ka+".dds"),dds(0x41));
     c.configure(pack.string());verify(c,f.a,0x41,OverrideLayer::user_hd);
+}
+void native_owned(const Path &root) {
+    namespace owned=ps2::gs::gpu::hw::native_image;
+    Fixture f(root); Consumer c(locate); owned::Registry registry;
+    const auto publish=[&](owned::Registry &owner,const Source &source) {
+        owned::Texture texture;
+        texture.images[0]=owner.upload({0xc800000000000001ull,0,0},{4,4,0},source.bytes);
+        texture.width=texture.height=4;
+        return texture;
+    };
+    auto a=publish(registry,f.a);
+    for (unsigned layers=1;layers<8;++layers) {
+        c.configure((layers&1)?f.hd.string():"",(layers&4)?f.ru.string():"",(layers&2)?f.fix.string():"");
+        f.b.feed(c); // Reused legacy placement deliberately contains another asset.
+        std::string key;
+        auto image=c.lookup_native(f.a.request,a,&key);
+        check(key==f.ka && image && image->blocks[0]==((layers&4)?0x31u:(layers&2)?0x21u:0x11u),
+              "native source selected the foreign address shadow or changed layer priority");
+    }
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    f.b.feed(c);
+    const auto original=c.lookup_native(f.a.request,a);
+    check(original && original->source.layer==OverrideLayer::localization,"native source lost localized replacement");
+    check(c.lookup(f.a.request)->key==f.kb,"foreign-shadow fixture did not establish its independent selection");
+    auto relocated=f.a.request;
+    relocated.tex0^=0x5a5aull | (17ull<<14) | (1234ull<<37) | (3ull<<56);
+    relocated.slot=1777;
+    check(c.lookup_native(relocated,a)==original,"native source key depended on TBP/TBW/CBP/CSA or mutable slot");
+    c.reset();
+    check(!c.lookup(f.a.request) && c.lookup_native(f.a.request,a)==original,
+          "shadow reset invalidated immutable native replacement selection");
+    {
+        cache_probe::Scope no_allocation(1);
+        check(c.lookup_native(relocated,a)==original,"warm immutable native lookup required a new allocation");
+    }
+    auto updated=publish(registry,f.b);
+    check(c.lookup_native(f.a.request,updated)->key==f.kb && c.lookup_native(f.a.request,a)==original,
+          "source update changed an older retained material or reused its stale key");
+    owned::Registry independent;
+    auto foreign=publish(independent,f.c);
+    check(c.lookup_native(f.a.request,foreign)->key==f.kc && c.lookup_native(f.a.request,a)==original,
+          "independent registry numeric identities aliased cached content");
+
+    auto catalog=std::make_shared<at1::resources::SourceCatalog>();
+    Bytes tim2(64);
+    put(tim2,0,0x324d4954);put(tim2,4,0x00010004);
+    put(tim2,16,112);put(tim2,24,64);put(tim2,28,48);
+    put(tim2,32,0x03000100);put(tim2,36,0x00040004);
+    put(tim2,40,std::uint32_t(f.a.request.tex0));put(tim2,44,std::uint32_t(f.a.request.tex0>>32));
+    tim2.insert(tim2.end(),f.a.bytes.begin(),f.a.bytes.end());
+    auto &asset=catalog->assets.emplace_back();
+    asset.asset_id="at1:"+std::string(64,'a');asset.tim2=std::move(tim2);
+    const auto source_key="asset-"+std::string(64,'a');
+    save(f.ru/(source_key+".dds"),dds(0x71));
+    c.bind_sources(catalog);c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    check(c.lookup_native(relocated,a)->key==f.ka,"native source naming changed same-layer exact-key precedence");
+    std::filesystem::remove(f.ru/(f.ka+".dds"));
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    f.b.feed(c);
+    const auto selected_source=c.lookup_native(relocated,a);
+    check(selected_source && selected_source->key==source_key && selected_source->blocks[0]==0x71,
+          "native source catalogue proof did not select its own localized asset");
+    auto ambiguous=std::make_shared<at1::resources::SourceCatalog>(*catalog);
+    ambiguous->assets.push_back(ambiguous->assets.front());ambiguous->assets.back().asset_id="at1:"+std::string(64,'b');
+    c.bind_sources(ambiguous);
+    check(c.lookup_native(relocated,a)->key==f.ka,"ambiguous native content retained a guessed source identity");
+    c.bind_sources(catalog);save(f.ru/(source_key+".dds"),Bytes{1,2,3});
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    check(!c.lookup_native(relocated,a),"corrupt source-selected locale fell through to a lower replacement");
+    unsigned colour_case=0;
+    for (unsigned format:{1u,2u,10u}) {
+        const auto id=std::string(64,"cde"[colour_case++]);
+        auto raw=f.a.bytes;raw.resize(16*(format==1 ? 3u : 2u));
+        auto request=f.a.request;request.tex0=(request.tex0&~(63ull<<20))|(std::uint64_t(format)<<20);
+        owned::Texture colour;colour.width=colour.height=4;
+        colour.images[0]=registry.upload({0xc800000000000100ull+format,0,0},{4,4,format},raw);
+        auto source=std::make_shared<at1::resources::SourceCatalog>();
+        Bytes body(64);put(body,0,0x324d4954);put(body,4,0x00010004);
+        put(body,16,48+unsigned(raw.size()));put(body,24,unsigned(raw.size()));put(body,28,48);
+        put(body,32,((format==1 ? 2u : 1u)<<24)|0x100u);put(body,36,0x00040004);
+        put(body,40,std::uint32_t(request.tex0));put(body,44,std::uint32_t(request.tex0>>32));
+        body.insert(body.end(),raw.begin(),raw.end());
+        auto &resource=source->assets.emplace_back();resource.asset_id="at1:"+id;resource.tim2=std::move(body);
+        const auto key="asset-"+id;save(f.ru/(key+".dds"),dds(0x80+format));
+        c.bind_sources(source);c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+        std::string compatible;const auto replacement=c.lookup_native(request,colour,&compatible);
+        check(compatible.empty() && replacement && replacement->key==key && replacement->blocks[0]==0x80+format,
+              "native direct-colour asset was blocked by unsupported legacy compatible hashing");
+    }
+    const auto weak=std::weak_ptr(a.images[0]);
+    a.images[0].reset();updated.images[0].reset();registry.clear();
+    check(weak.expired(),"native HD memo retained a retired source image");
 }
 void localization_startup(const Path &root) {
     Fixture f(root);
@@ -913,6 +1006,7 @@ int main(int argc,char **argv) {
         check(argc==3,"test case and isolated fixture root required");
         const std::string mode=argv[1];const Path root=argv[2];
         if (mode=="precedence") precedence(root);
+        else if (mode=="native-owned") native_owned(root);
         else if (mode=="localization-startup") localization_startup(root);
         else if (mode=="localization-aliases") localization_aliases(root);
         else if (mode=="payload-layers") payload_layers(root,false);

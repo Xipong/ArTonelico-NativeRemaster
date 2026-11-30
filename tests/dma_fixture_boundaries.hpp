@@ -14,5 +14,5 @@ void transfer_sparse_hse(const at1::native_packets::Message &) { std::abort(); }
 void transfer_fade(const std::uint8_t *,std::uint32_t,gs::scene_fade::Receipt) { std::abort(); }
 }
 namespace ps2::vif {
-void transfer_capture_setup(const std::uint8_t *,const gs::at1_new_game_transition::ReadbackSlice &) { std::abort(); }
+
 }

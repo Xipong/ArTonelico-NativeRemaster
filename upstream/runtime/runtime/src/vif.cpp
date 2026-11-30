@@ -24,8 +24,6 @@ namespace ps2::vif {
 
 namespace {
 
-using gs::at1_new_game_transition::ReadbackSlice;
-constexpr std::uint32_t kCaptureSetupWords = 7 * 4;
 
 struct Unit {
     std::uint32_t stat = 0, err = 0, mark = 0, cycle = 0, mode = 0, num = 0, mask = 0, code = 0;
@@ -509,7 +507,7 @@ std::uint32_t data_words(std::uint32_t cmd, const Unit &u) {
     }
 }
 
-void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c, const ReadbackSlice *capture) {
+void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
     const std::uint32_t op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu, num = (cmd >> 16) & 0xFFu;
     if (unit == 1 && u.vu_pending) {
@@ -591,7 +589,6 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
     }
     case 0x50: case 0x51:
         if (c.dry) gif::scan_signals(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
-        else if (capture) gif::transfer_native_capture(reinterpret_cast<const std::uint8_t *>(data), imm, *capture);
         else gif::transfer(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
         break;
     default:
@@ -622,8 +619,7 @@ void decode(int unit, std::uint32_t cmd) {
 }
 
 // `base` is the stream position of words[0], for the history.
-std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::uint64_t base,
-                const ReadbackSlice *capture = nullptr) {
+std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::uint64_t base) {
     const bool vu_thread = on_vu_thread();
     const bool side = unit == 1 && vu_thread;  // the vector thread's own copy of VIF1
     const Ctx c{side ? g_vu_side : g_units[unit], vu_thread, unit == 1 && gs::queue::vu_active() && !vu_thread};
@@ -639,10 +635,7 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
             break;
         }
         h.last[h.head++ & 7u] = {cmd, need, base + pos};
-        // The authenticated capture has one final DIRECT following three
-        // complete VIF commands. Pending or stalled input stays ordinary.
-        execute(unit, cmd, words + start, c,
-                unit == 1 && start == 4 && cmd == 0x50000006 && start + need == count ? capture : nullptr);
+        execute(unit, cmd, words + start, c);
         pos = start + need;
     }
     return pos;
@@ -701,11 +694,10 @@ void describe_vu1() {
 
 // `count` words, not quadwords: the 64 bits of a DMA tag that a chain with the tag transfer enabled sends ahead of its data are two
 // words, and a command waiting for data (an UNPACK that spans several tags) takes exactly those two.
-static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint32_t count, const ReadbackSlice *capture) {
+static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint32_t count) {
     if (shadow(unit)) {
         auto &out = gs::queue::vu();
-        if (capture) out.post_with_trailer(gs::queue::kVif1, count, 0, words, count * 4, capture, sizeof *capture);
-        else out.post(gs::queue::kVif1, count, 0, words, count * 4);
+        out.post(gs::queue::kVif1, count, 0, words, count * 4);
     }
     Unit &u = state(unit);
     History &h = g_hist[hist_index(unit)];
@@ -728,15 +720,13 @@ static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint3
         if (take < missing) return;
         run(unit, u.pending.data(), u.pending.size(), base - old);
         u.pending.clear();
-        // A capture can qualify only on an originally self-contained feed.
-        capture = nullptr;
         words += take;
         count -= static_cast<std::uint32_t>(take);
         base += take;
     }
     if (!count) return;
     if (!u.stalled) {
-        const std::size_t pos = run(unit, words, count, base, capture);
+        const std::size_t pos = run(unit, words, count, base);
         if (pos < count) u.pending.assign(words + pos, words + count);
     } else {
         u.pending.insert(u.pending.end(), words, words + count);
@@ -744,24 +734,13 @@ static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint3
 }
 
 void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
-    transfer_words_impl(unit, words, count, nullptr);
+    transfer_words_impl(unit, words, count);
 }
 
-void transfer_capture_setup(const std::uint8_t *data, const ReadbackSlice &slice) {
-    transfer_words_impl(1, reinterpret_cast<const std::uint32_t *>(data), kCaptureSetupWords, &slice);
-}
+
 
 void transfer_queued(std::uint32_t count, const std::uint8_t *data, std::uint32_t bytes) {
     if (count > bytes / 4) return;
-    constexpr auto packet_bytes = kCaptureSetupWords * 4;
-    if (count == kCaptureSetupWords && bytes == packet_bytes + sizeof(ReadbackSlice)) {
-        ReadbackSlice slice{};
-        std::memcpy(&slice, data + packet_bytes, sizeof slice);
-        if (gs::at1_new_game_transition::qualify_capture_setup(slice, {data, packet_bytes})) {
-            transfer_capture_setup(data, slice);
-            return;
-        }
-    }
     transfer_words(1, reinterpret_cast<const std::uint32_t *>(data), count);
 }
 

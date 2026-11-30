@@ -1233,6 +1233,9 @@ void run_vu_thread() {
                 // already-authored world object; preserve prior material order.
                 out.post(static_cast<gs::queue::Type>(h.type),h.arg0 || !gif::native_ui_transfer_ready(),h.arg1,payload,h.bytes);
                 break;
+            case gs::queue::kNativeCapture:
+                out.post(gs::queue::kNativeCapture,h.arg0 || !gif::native_ui_transfer_ready(),h.arg1,payload,h.bytes);
+                break;
             case gs::queue::kWorldRetire:
                 out.post(gs::queue::kWorldRetire,h.arg0,h.arg1,payload,h.bytes);
                 break;

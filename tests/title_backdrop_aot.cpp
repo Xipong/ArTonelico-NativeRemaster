@@ -258,7 +258,7 @@ namespace ps2::ipu { void dma_started(int){std::abort();} }
 namespace ps2::vif {
 void transfer(int,const std::uint8_t *,unsigned){std::abort();}
 void transfer_words(int,const unsigned *,unsigned){std::abort();}
-void transfer_capture_setup(const std::uint8_t *,const ps2::gs::at1_new_game_transition::ReadbackSlice &){std::abort();}
+
 void flush(int){}
 bool stalled(int){return false;}
 }
@@ -452,7 +452,7 @@ void load_clut(std::uint64_t tex0,std::uint64_t){
 }
 void download(std::uint8_t*,unsigned,unsigned){std::abort();}
 bool download_async(std::uint8_t*,unsigned,unsigned,unsigned){std::abort();}
-std::span<const std::uint8_t> native_capture_page(unsigned,unsigned){std::abort();}
+
 void reset_title(){std::abort();}
 void reset_downloads(bool){std::abort();}
 void draw_fmv(const State &,const Vertex (&)[2],std::shared_ptr<const at1::hd::Image>,bool){std::abort();}

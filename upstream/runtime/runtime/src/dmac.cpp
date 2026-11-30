@@ -204,13 +204,6 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     switch (ch) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1:
-        if (qwc == 7 && (g_ch[1].chcr & 0xdu) == 1u) {
-            const auto slice = gs::at1_new_game_transition::SetupDma::current({data,bytes});
-            if (slice) {
-                vif::transfer_capture_setup(data, *slice);
-                break;
-            }
-        }
         vif::transfer(1, data, qwc);
         break;
     case 2: {
